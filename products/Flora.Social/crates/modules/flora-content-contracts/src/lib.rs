@@ -1,4 +1,4 @@
-//! Контракты модуля Content — DTO и trait-порты без бизнес-логики (next-architecture.md §2.2).
+//! Контракты модуля Content — DTO и trait-порты без бизнес-логики (architecture.md §2.2).
 
 use std::future::Future;
 use std::pin::Pin;

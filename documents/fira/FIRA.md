@@ -6,7 +6,7 @@
 
 > Изменения 0.3 → 0.4: **User Controls v1.1 выполнены** (Rust-сторона): настройки ленты, «не интересно» (посты/люди/сообщества/треки), скрытие авторов, seen-post demotion — нормативные разделы в компонентных спеках (FIRA-F §User Controls; FIRA-P/C/M §Feedback Loop). Дорожная карта §17 и инварианты суверенитета §16 обновлены. Паритетная поверхность не расширена: нейтральные дефолты дают бит-в-бит прежние Score, golden-вектора не регенерировались.
 >
-> Изменения 0.2 → 0.3 (ревью спека ↔ код ↔ миграция): статус реализации и карта отклонений (§14); детерминизм и числовой паритет для параллельно разрабатываемого Rust-бэкенда (§15, [`next-architecture.md`](../../next-architecture.md)); governance и суверенитет ленты (§16, [`FGP.md`](../fgp/FGP.md)); дорожная карта v1.1/v2/v3 (§17); нормативная нормализация компонентов Score для v2 (§3); владение UIP перенесено из `Flora.Shared` в `Flora.Users.Contracts`; закрыты open questions по UIP persistence и cross-component UIP.
+> Изменения 0.2 → 0.3 (ревью спека ↔ код ↔ миграция): статус реализации и карта отклонений (§14); детерминизм и числовой паритет для параллельно разрабатываемого Rust-бэкенда (§15, [`architecture.md`](../../architecture.md)); governance и суверенитет ленты (§16, [`FGP.md`](../fgp/FGP.md)); дорожная карта v1.1/v2/v3 (§17); нормативная нормализация компонентов Score для v2 (§3); владение UIP перенесено из `Flora.Shared` в `Flora.Users.Contracts`; закрыты open questions по UIP persistence и cross-component UIP.
 
 **Смежные документы:** [`../FIRA-REVIEW.md`](../FIRA-REVIEW.md) — ревью спека ↔ as-built C# ↔ Rust-порт ↔ golden (2026-07-14): вердикт, M1–M3, остаток v1.1, порядок remediation.
 
@@ -57,7 +57,7 @@ Apps → flora-api → flora-social
 
 1. **Баланс индивидуального и глобального.** Персонализация улучшает попадание, но не изолирует пользователя. Каждый компонент гарантирует квоту неперсонализированного контента для открытия нового.
 
-2. **Privacy-first.** Сигналы строятся исключительно на публичном поведении и явных предпочтениях. E2E-переписка никогда не читается и не анализируется. Протокол чата: [`documents/fscp/FSCP.md`](../fscp/FSCP.md). Платформенная модель и границы приватности: [`documents/fscp/e2e-security.md`](../fscp/e2e-security.md), раздел «Поиск и рекомендации без plaintext чатов».
+2. **Privacy-first.** Сигналы строятся исключительно на публичном поведении и явных предпочтениях. E2E-переписка никогда не читается и не анализируется. Протокол чата: [`documents/security/fscp.md`](../security/fscp.md). Платформенная модель и границы приватности: [`documents/security/e2e-security.md`](../security/e2e-security.md), раздел «Поиск и рекомендации без plaintext чатов».
 
 3. **Прозрачность.** Все параметры алгоритма — именованные настраиваемые константы, не магические числа. Каждый вес документирован и обоснован.
 
@@ -459,7 +459,7 @@ HTTP Request
 
 Это единственное место, где данные из разных модулей объединяются. Бизнес-логики в этой сборке нет — только агрегация DTO. `Flora.Social` не знает о внутренней структуре UIP или графа; он оперирует только публичными контрактами (`Flora.Users.Contracts`, `Flora.Content.Contracts`).
 
-> **As-built (v1):** пока UIP не существует, `FiraContext` не собирается. Модули получают `userUuid` и читают социальный граф сами через контракт `IFollowGraphReader` (`Flora.Users.Contracts`) в своём Application-слое; `Flora.Social` только маршрутизирует HTTP и сериализует ответ. Это соответствует правилам зависимостей (модуль видит чужие Contracts) и уже учтено планом миграции: `IFollowGraphReader` — один из портов, становящихся gRPC-мостом в Фазе 2b, когда Users уедет в Rust раньше Content (next-architecture.md §5.2). Централизованная сборка `FiraContext` в composition-слое вводится вместе с UIP (v2) — предпочтительно уже на Rust-стороне (§17).
+> **As-built (v1):** пока UIP не существует, `FiraContext` не собирается. Модули получают `userUuid` и читают социальный граф сами через контракт `IFollowGraphReader` (`Flora.Users.Contracts`) в своём Application-слое; `Flora.Social` только маршрутизирует HTTP и сериализует ответ. Это соответствует правилам зависимостей (модуль видит чужие Contracts) и уже учтено планом миграции: `IFollowGraphReader` — один из портов, становящихся gRPC-мостом в Фазе 2b, когда Users уедет в Rust раньше Content (architecture.md §5.2). Централизованная сборка `FiraContext` в composition-слое вводится вместе с UIP (v2) — предпочтительно уже на Rust-стороне (§17).
 
 ---
 
@@ -612,7 +612,7 @@ effectiveUip_hotzone[topic]   = effectiveUip[topic] × hotZoneFactor(topic, u)
 1. **Фильтр приватных сообществ.** Каждый кандидатный запрос ленты (trending, exploration, latest, посты 2-й степени, CF) обязан исключать посты сообществ с `isPrivate = true`, в которых пользователь не состоит. Фильтр в одном источнике не покрывает остальные пути утечки — проверяется на уровне каждого запроса.
 2. **Блоклист.** FIRA-P исключает кандидатов с блокировкой в любом направлении; FIRA-F исключает посты авторов, заблокировавших пользователя или заблокированных им. Блокировка — более сильный сигнал, чем любой скоринг: она не «понижает», а исключает.
 
-Подробная модель угроз и криптографические гарантии: [`documents/fscp/e2e-security.md`](../fscp/e2e-security.md).
+Подробная модель угроз и криптографические гарантии: [`documents/security/e2e-security.md`](../security/e2e-security.md).
 
 ---
 
@@ -711,9 +711,9 @@ GET /api/auth/{resource}/has-new?since=<generatedAt>
 
 ## 14. Статус реализации (as-built v1)
 
-Нормативная карта «спека ↔ код». Детальные as-built разделы — в спеках компонентов (секция `Implementation Status`). Правки формул в C# и Rust синхронизируются через golden-вектора (§15); владелец модуля определяется таблицей `next-architecture.md` §6.0.
+Нормативная карта «спека ↔ код». Детальные as-built разделы — в спеках компонентов (секция `Implementation Status`). Правки формул в C# и Rust синхронизируются через golden-вектора (§15); владелец модуля определяется таблицей `architecture.md` §6.0.
 
-| Компонент | Модуль | Код (ядро) | Конфиг-секция | Rust-фаза (§6 next-architecture.md) | Состояние v1 |
+| Компонент | Модуль | Код (ядро) | Конфиг-секция | Rust-фаза (§6 architecture.md) | Состояние v1 |
 |-----------|--------|------------|---------------|--------------------------------------|--------------|
 | FIRA-F | `Flora.Content` | [`FeedRecommendationService.cs`](../../Modules/Flora.Content/Flora.Content.Application/Feed/FeedRecommendationService.cs), [`FiraFeedScorer.cs`](../../Modules/Flora.Content/Flora.Content.Application/Feed/FiraFeedScorer.cs) | `FiraFeed` + `FeedRecommendation` | Фаза 3 | Phase 0 (α=0): формулы GR/SP/тандем по спеке; exploration, author diversity, has-new, refresh-shuffle |
 | FIRA-C | `Flora.Content` | [`CommunityRecommendationService.cs`](../../Modules/Flora.Content/Flora.Content.Application/Communities/CommunityRecommendationService.cs) | `CommunityRecommendation` | Фаза 3 | Эвристика v1: log10-сумма + линейный recency; целевые формулы — v2 |
@@ -738,7 +738,7 @@ GET /api/auth/{resource}/has-new?since=<generatedAt>
 
 ## 15. Детерминизм и числовой паритет (Rust-миграция)
 
-Rust-бэкенд пишется параллельно; формулы v1 переносятся **1:1** — «улучшения» при переносе запрещены (next-architecture.md §1.2, §4, §10). Правила паритета:
+Rust-бэкенд пишется параллельно; формулы v1 переносятся **1:1** — «улучшения» при переносе запрещены (architecture.md §1.2, §4, §10). Правила паритета:
 
 **Детерминированная часть.** Скоринг — чистые функции `f64`, `nowUtc` инъецируется параметром. Tie-break'и нормативны и обязаны совпадать на обоих бэкендах:
 
@@ -751,7 +751,7 @@ Rust-бэкенд пишется параллельно; формулы v1 пе�
 
 **Стохастические точки** (паритет не требуется, исключаются из differential-диффа `flora-diff`): exploration-выборка (SQL `ORDER BY random()`), случайный exploration-хвост FIRA-M, refresh-shuffle FIRA-F (`refresh=true`). Дифф ленты выполняется при `refresh=false`; exploration-позиции FIRA-F детерминированно вычислимы по period-формуле интерливинга и вырезаются из сравнения.
 
-**Golden-вектора (сняты).** [`documents/test-vectors/fira/`](../test-vectors/fira/) — фикстуры «кандидат → Score» для всех четырёх скореров + позиционные фикстуры постобработки (author diversity, интерливинг). Сгенерированы из C#-реализации (эталон) **после** приватностной v1.1-гигиены (§17) и до фаз миграции; генератор — [`FiraGoldenVectorGenerator.cs`](../../tests/Flora.GoldenVectors/FiraGoldenVectorGenerator.cs) (`./scripts/generate-golden-vectors.ps1`), freeze-контроль — тест `Fira_vectors_match_reference_implementation`. Consumer-тесты обязательны с обеих сторон: C# [`GoldenVectorTests.cs`](../../tests/Flora.GoldenVectors/GoldenVectorTests.cs), Rust [`fira_vectors.rs`](../../backend/Tests/parity/tests/fira_vectors.rs). После снятия векторов и до cutover модуля изменения формул запрещены (freeze-дисциплина, next-architecture.md §5.3).
+**Golden-вектора (сняты).** [`documents/test-vectors/fira/`](../test-vectors/fira/) — фикстуры «кандидат → Score» для всех четырёх скореров + позиционные фикстуры постобработки (author diversity, интерливинг). Сгенерированы из C#-реализации (эталон) **после** приватностной v1.1-гигиены (§17) и до фаз миграции; генератор — [`FiraGoldenVectorGenerator.cs`](../../tests/Flora.GoldenVectors/FiraGoldenVectorGenerator.cs) (`./scripts/generate-golden-vectors.ps1`), freeze-контроль — тест `Fira_vectors_match_reference_implementation`. Consumer-тесты обязательны с обеих сторон: C# [`GoldenVectorTests.cs`](../../tests/Flora.GoldenVectors/GoldenVectorTests.cs), Rust [`fira_vectors.rs`](../../backend/Tests/parity/tests/fira_vectors.rs). После снятия векторов и до cutover модуля изменения формул запрещены (freeze-дисциплина, architecture.md §5.3).
 
 **Rust-порты скореров (выполнены заранее, трафик не обслуживают до cutover):** FIRA-F/C — [`flora-content/src/application/`](../../backend/crates/modules/flora-content/src/application/), FIRA-P — [`flora-users/src/application/people.rs`](../../backend/crates/modules/flora-users/src/application/people.rs), FIRA-M — [`flora-music/src/application/recommendations.rs`](../../backend/crates/modules/flora-music/src/application/recommendations.rs). Паритетные примитивы в `flora-shared`: `dotnet_time` (тики `DateTime`, `TotalHours`/`TotalDays` — то же IEEE-деление, что в .NET 10) и `ordinal` (simple-uppercase ordinal ignore-case, эквивалент `StringComparer.OrdinalIgnoreCase` для валидных Unicode-строк). Сравнение `Uuid` в Rust побайтово совпадает с `Guid.CompareTo`. Score сравнивается с относительным допуском `1e-12` (расхождение libm ≤ ~1 ulp), порядок ранжирования — точно; ожидаемый точный 0 обязан быть точным 0.
 
@@ -817,7 +817,7 @@ FIRA — субъект нормативных требований [`FGP.md`](.
 
 **Решено в 0.3:**
 
-- ~~UIP persistence~~ — таблицы в схеме модуля `Flora.Users` (владелец данных, §14/§17); shared read model нарушала бы владение данными (next-architecture.md §5.3).
+- ~~UIP persistence~~ — таблицы в схеме модуля `Flora.Users` (владелец данных, §14/§17); shared read model нарушала бы владение данными (architecture.md §5.3).
 - ~~Cross-component UIP~~ — read-only DTO в `Flora.Users.Contracts` (§1.2); при разъезде модулей по языкам транспортом становится gRPC-мост Фазы 2b, контракт не меняется.
 
 **Открыто:**

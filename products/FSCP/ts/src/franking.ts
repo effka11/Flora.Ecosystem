@@ -1,7 +1,7 @@
 /**
  * Message franking v1 — эталонная реализация FSCP-FRANK (documents/fscp/franking.md).
  *
- * Wire-активация — v1.1+ (после снятия заморозки, next-architecture.md §1.2);
+ * Wire-активация — v1.1+ (после снятия заморозки, architecture.md §1.2);
  * сами примитивы — чистые функции без wire-побочек, реализованы заранее, чтобы
  * RFC был исполняемым и закреплён golden-вектором (franking-v1.json) до активации.
  *

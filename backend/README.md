@@ -22,6 +22,6 @@ Local strangler parity (Web/Mobile → `:5290`):
 ```
 
 Shared Jwt: `../local/.flora/dev-jwt.secret`. One-shot: `../scripts/zed-dev-api-web.ps1`.
-App/functional products live under [`products/`](../products/). See [`next-architecture.md`](../next-architecture.md) §2 and [`architecture.md`](../architecture.md) §1.1.
+App/functional products live under [`products/`](../products/). See [`architecture.md`](../architecture.md) §2 and §1.1.
 
 Toolchain: repo-root [`rust-toolchain.toml`](../rust-toolchain.toml) (copy kept here for convenience).

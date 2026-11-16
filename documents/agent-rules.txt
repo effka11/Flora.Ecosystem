@@ -54,8 +54,8 @@ tools/                 — Validate-Architecture.ps1 и прочие прове�
 
 | Область | Документ |
 | --- | --- |
-| E2E чат (wire, RKE, envelope) | `documents/fscp/FSCP.md` |
-| E2E платформа (epochs, backup, FSM, API) | `documents/fscp/e2e-security.md` |
+| E2E чат (wire, RKE, envelope) | `documents/security/fscp.md` |
+| E2E платформа (epochs, backup, FSM, API) | `documents/security/e2e-security.md` |
 | Рекомендации (ядро + компоненты) | `documents/fira/FIRA.md`, `FIRA-F/P/C/M.md` |
 | Медиа-кодеки | `documents/codecs/codecs.md`, `codecs-audio.md`, `codecs-video.md` |
 | Golden-векторы FSCP | `documents/test-vectors/` |

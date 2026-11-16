@@ -16,7 +16,7 @@ pub const LIV_TICKER: &str = "LIV";
 /// Число десятичных знаков канонической записи: `10^LIV_DECIMALS == LIV_IN_GRAINS`.
 pub const LIV_DECIMALS: u32 = 6;
 
-/// Метка времени — Unix-миллисекунды UTC (совместимо с ISO 8601, next-architecture.md §4.3).
+/// Метка времени — Unix-миллисекунды UTC (совместимо с ISO 8601, architecture.md §4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Timestamp(pub i64);
 

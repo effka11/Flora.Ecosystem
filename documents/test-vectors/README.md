@@ -1,6 +1,6 @@
 # Test vectors (FSCP / E2E)
 
-Машиночитаемые golden-векторы для **FSCP v1.0** и аддитивной дельты **v1.1 (franking)** — см. [fscp/FSCP.md](../fscp/FSCP.md) §Test vectors. Платформенные векторы (backup, unlock, device) — [e2e-security.md](../fscp/e2e-security.md).
+Машиночитаемые golden-векторы для **FSCP v1.0** и аддитивной дельты **v1.1 (franking)** — см. [security/fscp.md](../security/fscp.md) §Test vectors. Платформенные векторы (backup, unlock, device) — [e2e-security.md](../security/e2e-security.md).
 
 Кросс-языковые векторы паритета бэкенда (UUID, JWT, Argon2id) — [backend-parity/](backend-parity/README.md): исторический эталон C# (Фаза 5 снята), файлы **заморожены**; живые consumers — Rust `backend/Tests/parity` (+ TS `deriveIds` для uuid).
 
@@ -15,10 +15,10 @@
 | Файл | Vector id | Назначение |
 | --- | --- | --- |
 | [fscp-rke-wrap-key-v1.json](fscp-rke-wrap-key-v1.json) | `fscp_rke_wrap_key_v1_success` | X25519 + HKDF (RFC 5869, SHA-256, info=AAD) + XChaCha20-Poly1305 **IETF** (libsodium) для unwrap 32-байтового `messageKey` |
-| [fingerprint-v1.json](fingerprint-v1.json) | `fingerprint_v1_success` | Safety number 1:1: SHA-256 от UTF-8 preimage (см. [fscp/FSCP.md](../fscp/FSCP.md) §Safety number) |
-| [fscp-wire-validator-v1.json](fscp-wire-validator-v1.json) | `fscp_wire_validator_v1` | Серверная структурная валидация FSCP wire: позитив + негативы с точными строками ошибок (исторический эталон C# `FscpWireEnvelopeValidator`; форма заморожена — next-architecture.md §4.4; consumer — Rust `fscp_wire_vectors.rs`) |
+| [fingerprint-v1.json](fingerprint-v1.json) | `fingerprint_v1_success` | Safety number 1:1: SHA-256 от UTF-8 preimage (см. [security/fscp.md](../security/fscp.md) §Safety number) |
+| [fscp-wire-validator-v1.json](fscp-wire-validator-v1.json) | `fscp_wire_validator_v1` | Серверная структурная валидация FSCP wire: позитив + негативы с точными строками ошибок (исторический эталон C# `FscpWireEnvelopeValidator`; форма заморожена — architecture.md §4.4; consumer — Rust `fscp_wire_vectors.rs`) |
 | [fscp-message-transcript-v1.json](fscp-message-transcript-v1.json) | `fscp_message_transcript_v1` | **Полный транскрипт** сообщения: plaintext (unicode) → body AEAD → RKE → canonical JSON → Ed25519 → `fscp1:`-wire со всеми промежуточными значениями + варианты `signature_tampered` / `legacy_unsigned` |
-| [franking-v1.json](franking-v1.json) | `fscp_franking_v1` | Message franking ([fscp/franking.md](../fscp/franking.md)): commit → HMAC-тег → квитанция → verify жюри + негативы; франкуется сообщение транскрипт-вектора |
+| [franking-v1.json](franking-v1.json) | `fscp_franking_v1` | Message franking ([fscp/franking.md](../security/franking.md)): commit → HMAC-тег → квитанция → verify жюри + негативы; франкуется сообщение транскрипт-вектора |
 
 ## Файлы (v1.1 franking)
 
@@ -31,7 +31,7 @@
 
 | Файл | Vector id | Назначение |
 | --- | --- | --- |
-| [fscp-hybrid-kem-v2draft-v1.json](fscp-hybrid-kem-v2draft-v1.json) | `fscp_hybrid_kem_v2draft_v1` | Вне нормы v1: гибридный пост-квантовый KEM X25519+ML-KEM-768 ([fscp/FSCP.md](../fscp/FSCP.md) §Целевой алгоритм → Post-quantum) — детерминированные FIPS 203 keygen/encaps/decaps, transcript-hash, гибридный HKDF, AEAD, негативы (implicit rejection, AAD mismatch) |
+| [fscp-hybrid-kem-v2draft-v1.json](fscp-hybrid-kem-v2draft-v1.json) | `fscp_hybrid_kem_v2draft_v1` | Вне нормы v1: гибридный пост-квантовый KEM X25519+ML-KEM-768 ([security/fscp.md](../security/fscp.md) §Целевой алгоритм → Post-quantum) — детерминированные FIPS 203 keygen/encaps/decaps, transcript-hash, гибридный HKDF, AEAD, негативы (implicit rejection, AAD mismatch) |
 
 Consumer-тесты (обязательны, см. правила ниже): TS `@flora/fscp` — [`products/FSCP/ts/src/goldenVectors.test.ts`](../../products/FSCP/ts/src/goldenVectors.test.ts), `transcriptVector.test.ts`, `frankingVector.test.ts`, `hybridKemVector.test.ts`, `webParity.test.ts`, `frankingWireVectorV1_1.test.ts`, `frankingDisclosureBundleVector.test.ts`; Rust — `backend/Tests/parity/tests/fscp_wire_vectors.rs`, `fscp_client_crypto_vectors.rs`, `fscp_transcript_vectors.rs`, `fscp_franking_vectors.rs`, `fscp_franking_wire_v1_1.rs`, `fscp_hybrid_kem_vectors.rs` (RustCrypto + ed25519-dalek + ml-kem + canonical JSON `backend/Tests/parity/src/canonical_json.rs`). C#-consumer `tests/Flora.GoldenVectors/*` снят с Фазой 5; текущий CI — `npm run test` / `cargo test`.
 
@@ -66,8 +66,8 @@ npm run generate:franking-disclosure-bundle-v2-vector --workspace=@flora/fscp
 
 - поле `protocolVersion` / `fscpProtocolVersion` в каждом файле;
 - base64url **без padding**;
-- для строк AAD — **байт-в-байт** совпадение с нормативным текстом в [fscp/FSCP.md](../fscp/FSCP.md);
+- для строк AAD — **байт-в-байт** совпадение с нормативным текстом в [security/fscp.md](../security/fscp.md);
 - негативные векторы — отдельные файлы с полем `expectedError`;
-- каждый вектор **обязан** иметь consumer-тест (клиент + сервер), иначе compliance-пункт не выполнен — см. [fscp/FSCP.md](../fscp/FSCP.md) §Test vectors «требование потребления». Файлы здесь — regenerate-only (не редактировать руками).
+- каждый вектор **обязан** иметь consumer-тест (клиент + сервер), иначе compliance-пункт не выполнен — см. [security/fscp.md](../security/fscp.md) §Test vectors «требование потребления». Файлы здесь — regenerate-only (не редактировать руками).
 
-Ссылки: [fscp/FSCP.md](../fscp/FSCP.md), [e2e-security.md](../fscp/e2e-security.md).
+Ссылки: [security/fscp.md](../security/fscp.md), [e2e-security.md](../security/e2e-security.md).

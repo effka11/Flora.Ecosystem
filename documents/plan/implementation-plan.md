@@ -1,0 +1,459 @@
+# Implementation plan — Flora target rev 21.3
+
+**Статус:** execution breakdown (derived). Документ описывает **порядок работ**, а не новые архитектурные решения. При расхождении побеждает нормативный источник.
+
+**Нормативные источники:**
+
+- карта и решения — [`next-architecture.md`](../../next-architecture.md);
+- волны и DoD — [`transition.md`](transition.md);
+- статусы — [`status-matrix.md`](status-matrix.md);
+- числа бюджетов — [`budgets.md`](../perf/budgets.md);
+- оценки — [`estimates.md`](estimates.md);
+- W0a-гейты — [`w0a-decision-record.md`](w0a-decision-record.md);
+- committed routes — [`committed-routes.md`](committed-routes.md);
+- Stage 2B — [`stage2b-rust-ui.md`](stage2b-rust-ui.md);
+- Desktop — [`desktop-track.md`](desktop-track.md) (future reference, не план).
+
+**Правило:** этот документ не дублирует DoD волн. Он отвечает на вопросы «что делать первым», «что от чего зависит», «чем закрывается фаза» и «что проверять».
+
+**Rev 21.3 delta (2026-11-15):**
+
+- `W2c1b` разведён на `W2c1b-security` (non-chat removal after fallback window, не гейтится `W7b2a2`) и `W2c1b-chat` (30-day canary после `W7b2a2`, затем chat TS removal); `W7c` зависит от обеих фаз.
+- ADR-23 — `accepted` 2026-11-15: Leptos primary; Dioxus — contingency внутри Rust UI substrate; активация только записанным решением framework spike; superseding ADR не требуется; один substrate в production.
+- Choices 40–43: native DPoP (ES256, per-device key, proof, `jti` replay cache, refresh family bound to `jkt`); shell→`flora-api` short-lived service JWT; i18n SoT ICU MessageFormat 1 subset; ADR-23.
+- ReplayStore (Redis TTL registry для `bridge_ticket`/`form_token` + form idempotency; fail closed); `form_token` TTL 30/60 min; form idempotency 10 min; upstream kill switch; `ClientCacheSnapshot` — единственный client-side cache; `wrap_aead`/`wrap_nonce` policy.
+- Desktop shell — не разрабатывается: Desktop-волны и Desktop-крейты не создаются; `W3/W4/W5a/W5b/W6` не входят в план; запуск — только новым ADR после `W7c`/`W9e`.
+
+## 0. Правила планирования
+
+1. **Фаза — это группировка волн для исполнения.** Волны и их DoD остаются в `transition.md`; ID задач ниже — execution-разметка, не новые волны.
+2. **Календарных обещаний нет.** Сроки — только в `estimates.md` как FTE-недели сложности. Порядок и зависимости нормативны; длительность уточняется по факту.
+3. **Одна фаза — один основной поток записи.** Параллельные потоки не пишут в одни и те же крейты/файлы без явного разделения.
+4. **Каждая задача имеет:** deliverable, проверку, зависимости и review-владельца. Задача без проверки не закрывается.
+5. **Verification loop:** implement → local gate → independent review → integration gate → evidence record. Реализация — ИИ-агентами; скорость не приоритет; дефицит — review и verification.
+6. **Capped remediation:** ≤2 цикла на гейт, затем продуктовое решение. Открытый «remediation only» запрещён.
+7. **`committed` ≠ `ready`.** Статус решения — в `status-matrix.md`; готовность к волне — по её entry-gate.
+8. **Git:** изменения не коммитятся и не пушатся без явной просьбы пользователя.
+9. **Rust-гейты фазы.** Exit gate каждой фазы, меняющей Rust-код, включает `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (`transition.md` §12); docs-only фазы — без них.
+10. **Rev 21.3-решения не переопределяются планом.** `W2c1b` всегда пишется с суффиксом (`-security`/`-chat`); `W2c1b` без суффикса — только исторический aggregate label.
+11. **Desktop не является фазой плана.** `desktop-track.md` — future reference; новые Desktop-крейты/волны/оценки не создаются до отдельного ADR после `W7c`/`W9e`.
+12. **Новый крейт — регистрация в том же item.** P1 scaffold crates (P1-1…P1-6) регистрируются в P1-7 baseline registry; все post-P1 крейты — своим item: `tools/architecture.toml` (adjacency/owner), перегенерация §10.1/status-matrix, drift/red fixture; без этого item не закрывается.
+
+## 1. Текущая точка
+
+**Target — rev 21.3.** Product scope: Stage 1 + Stage 2A full + Stage 2B + Mobile + W2d/chat; Desktop — reserved. Web — Leptos; Mobile — native Kotlin/Compose + Swift/SwiftUI + Rust core; core — Rust everywhere.
+
+**W0a:** product owner signed 2026-11-12. **W0b заблокирован** пятью группами гейтов:
+
+| Гейт | Что закрывает | Владелец |
+| --- | --- | --- |
+| ADR-10 accepted | production chat и messaging origin; waiver запрещён | security + web |
+| ADR-04 accepted/waived | W6b и design-SoT | design + web |
+| ADR-09, 11–15 accept/waive; ADR-10 accept only | item 30; зависимые волны | architect |
+| Baseline rows 1–29 | W0b entry, item 11/33 | perf/CI |
+| Named signatures + sign-off | W0a record §4, item 34 | architect + security + FSCP + media + Flora.Client lead |
+
+Плюс W0b-scaffold, который не является архитектурным решением: `artifacts/contracts`, `apps/_shared` scaffold (`server`/`ui`), `tools/architecture.toml`, feature-matrix CI, auth suite scope, Next.js SLA, `doc-lint` numeric/cross-doc.
+
+**Уже закрыто:** ADR-16 rev 20 + errata ADR-00/08; ADR-18/19/20/21/22 accepted; **ADR-23 accepted 2026-11-15**; review closure rev 20.1/20.2/20.4/20.6; baseline new-artifact правило (`N/A (new artifact)`); choices 40–43 записаны (DPoP, service JWT, i18n, ADR-23). **Web Tier 1:** product owner approved 2026-11-12; architect/security named sign-off — residual W0a item 4 (owner web + security), не блокирует W0b.
+
+**W7a1 security gates (не блокируют W0b scaffold, но блокируют W7a1):**
+
+- Next.js form trust model — accept vs mitigate (P0-D10);
+- form-token contract closure — ordering, статусы, cache policy, anonymous rate-limit (P0-D11);
+- service JWT + ReplayStore + upstream kill switch (P4-2a/P4-2b/P4-3).
+
+**Mobile auth gates (не блокируют W7a1):** DPoP replay-cache topology + failure-mode test — P7-1/P7-3; W7a1 от DPoP не зависит.
+
+## 2. Карта фаз
+
+| Фаза | Волны | Цель | Entry gate | Exit gate |
+| --- | --- | --- | --- | --- |
+| **P0** | W0a | закрыть решения, baseline, подписи | — | W0b decision-side entry зелёный; scaffold — первые коммиты P1 |
+| **P1** | W0b | каркасы, contracts, CI, validator | P0 | workspace/validator/CI зелёные; `wasm-entry` нет |
+| **P2** | W2a1s, W2a1, W2b1 + W1a, W1b | Stage 1 product + FSCP parity | P1 | `/feed` + `/login`; vectors byte-identical; TS SoT |
+| **P3** | W2a2, W2b2, W2c1a, W2c2, W2d | Stage 2A: Rust-домен за TS UI | P2 | code SoT Rust; shadow import; production write/wipe disabled до P3-G |
+| **P4** | W6b, W7a1–W7a3 | Stage 2B foundation | P3 (P4-1a); P3-G (P4-2a…P4-4); P0-D10/P0-D11 (P4-2a/P4-2b); ADR-10 (P4-4); Redis HA provisioning (P4-2b); media-origin provisioning (P4-4) | single auth edge; W6b scaffold (P4-1a); HTTP/media/SSE/no-JS conformance; service JWT/ReplayStore/form token |
+| **P5** | W7b1-ssr, W7b1-hydrated | G1/G2 pilot | P4 | G1 и G2 signed; cache/navigation budget |
+| **P6** | W7b2a1, W7b2a2, W2c1b-security, W2c1b-chat, W7b2b, W7c, W8, W9a-early (`P7-1a`; §2.1) | rollout, chat, TS removal, Gov | P5; P4-1b; P3-G (P6-3a); ADR-10 (P6-2); messaging-origin provisioning (P6-2); P7-1a (P6-3a; или recorded ADR exception per §15) | committed route list 0 TS; no chat residual; `W2c1b-security` before `W7c` |
+| **P7** | W9a–W9e | Mobile native UI + Rust core | P3 + P4-1a (W9a); P7-1a closed in P6 (§2.1); P6 (W9e); DPoP gate before W9c1 production | committed Mobile route list; no TS/Expo при отсутствии supported residual consumer (`W9e`) |
+
+**P4-1b — post-P5-1 bridge, before P6-1; не P4 exit (§7).** **Desktop — не фаза.** `W3/W4/W5a/W5b/W6` не планируются; `apps/social-desktop`/`apps/gov-desktop` — README-only; `desktop-track.md` — future reference. Запуск — только new ADR after `W7c`/`W9e` (см. §11).
+
+### 2.1. Cross-phase gates и early slices
+
+| Item | Phase owner | Entry | Gate / closes |
+| --- | --- | --- | --- |
+| P0-D9 | P0 (post-exit tracking) | P0-D4 | P6-1 entry (W0a item 4) |
+| P3-G | P3 (post-exit gate) | exit P3 | P4-2a entry |
+| P4-1b | P4 (post-P5-1 bridge) | P5-1 | P6-1 entry |
+| P7-1a | P6 (early W9a slice) | exit P3, P0-E3, P0-D6 | P6-3a entry (или recorded ADR exception per §15); P7-1 prerequisite |
+
+## 3. Phase 0 — W0a closure
+
+**Цель:** снять блокировку W0b, не меняя product scope. Дорожки P0-D (decisions), P0-B (baseline), P0-E (execution prerequisites) идут параллельно, кроме зависимостей, указанных в таблицах.
+
+**Запись документов:** `w0a-decision-record.md` и `status-matrix.md` не редактируются параллельно; P0-D1…P0-D9, P0-D13 и P0-E4 фиксируют свои секции через одного record-owner (architect; item 4/31/39 — web + security) и sequential patch + integration gate; P0-B пишет только `baseline-capture.md`, кроме P0-B6 (запись в `w0a-decision-record.md` и `client-state-envelope.md` §6 — через record-owner, sequential после P0-D5); P0-D10/D11 пишут `web-upstream-trust.md`/`stage2b-rust-ui.md` после решения.
+
+### 3.1. Decisions
+
+| ID | Задача | Deliverable | Проверка | Depends |
+| --- | --- | --- | --- | --- |
+| P0-D1 | ADR-10 accept | ADR-10 status `accepted`; запись item 31 с owner/date | нет waiver; §0.7 согласован | — |
+| P0-D2 | ADR-04 accept/waive | ADR-04 решение до W6b | запись в W0a record | — |
+| P0-D3 | ADR-09, 11–15 accept/waive; ADR-10 accept only; ADR-23 status/errata | item 30 закрыт по каждому ADR; ADR-10 accepted, waiver запрещён; **ADR-23 accepted 2026-11-15**, Dioxus — contingency only by recorded framework-spike decision | `status-matrix.md` без дрейфа; ADR-10 accepted; ADR-23 status | P0-D1 |
+| P0-D4 | Named signatures | architect + security подписали W0a record §4; Web Tier 1 named sign-off — residual owner web + security (W0a item 4); residual фиксируется с owner/date; закрытие/waiver item 4 — отдельная задача P0-D9 (post-P0, target before P6-1/Tier 1 rollout) | подписи и дата; residual записан с owner/date; closure/waiver трекается в P0-D9 | P0-D1…P0-D3, P0-D6 |
+| P0-D5 | Normative sign-off | подписаны `legacy-state-migration.md` (включая errata §5: native-adapter fixtures — P7-1a/W9a residual (closure — P7-1a; P7-1 regression), owner FSCP + Flora.Client lead + security, date; **errata §5 записывается FSCP + Flora.Client lead + security до sign-off**), `client-state-envelope.md` (item 20/23), `signed-urls.md` (media + security, включая Bearer→DPoP transition, W9a gate) | sign-off таблицы; errata §5 записана с owner/date до sign-off; Bearer→DPoP transition записан; signers включают Flora.Client lead (legacy) и media (signed-urls) — item 34/W0a record §5 | P0-D1, P0-D2, P0-D6, P0-D7 |
+| P0-D6 | Ratify items 35–43 | native media (Bearer→DPoP transition at W9a gate), residual topology, `state_kinds`, `profile_id`/key meta, Next.js SLA; **choices 40–43: DPoP, service JWT, i18n ICU MF1, ADR-23**; owner/date; SLA value в item 39 | записи с owner/date; ADR-23 accepted; DPoP/service JWT/i18n решения записаны | P0-D3, P0-E4 |
+| P0-D7 | Source-doc sync | `next-architecture.md` §0.5/§7.5/§15, `committed-routes.md` §Post-W7c, `transition.md` W0b row (`apps/_shared` logical split → web-only `server`/`ui`) и W9e, `stage2b-rust-ui.md` §3.17/§4, `architecture.md` target note §1.1/§2.0 и §9, `pre-execution-decisions.md` §4 приведены к правилу W2c1b split: `W2c1b-security` (non-chat; not gated on `W7b2a2`) + `W2c1b-chat` (after `W7b2a2`); `products/FSCP/ts` — `W2c1b-security` безусловно (единственное исключение — recorded ADR exception по триггеру P7-1a proof-fail, §15; re-entry до `W7c`); residual-consumer условие — `@flora/client-core`/`flora-design`/`products/fgce/bindings/ts` в W9e; ADR-23 status в §15; `signed-urls.md` §4.1/item 35 — Bearer→DPoP transition at W9a gate; `legacy-state-migration.md` §2.3 errata split: organizer-cache deferral to P6-2 (W2c2 non-chat import does not wipe organizer cache; TS `/messages` recreates it) + chat-kinds discard/no-import at P6-2 (shadow-namespace cleanup; messaging origin re-bootstraps); `products/fgce/bindings/ts` — existing generated, Desktop future reference; `w0a-decision-record.md` §2/item 14 и item 29 — append-only errata: item 14 — `apps/_shared` scaffold web-only (`server`/`ui`), `apps/_shared/web`/`apps/_shared/desktop` не создаются; item 29 — W2c1b split (`security`/`chat`), `W7c` зависит от обеих фаз | документы согласованы; diff + sign-off web + FSCP + architect с owner/date; errata item 14/29 и §2 записаны; doc-lint/contradiction check: ни один нормативный документ не содержит single `W2c1b` after `W7b2a2` (stage2b §3.17, architecture.md, item 29 синхронизированы) | — |
+| P0-D8 | Close W0a items 12/22 | item 12: gRPC/protos archive + dual-run sunset plan (architect); item 22: OTA Mobile policy bundled-only v1 (mobile lead) | записи с owner/date в `w0a-decision-record.md`; dual-run sunset согласован с P6-5/W7c; OTA policy подтверждена Mobile lead | — |
+| P0-D9 | W0a item 4 closure/waiver (post-P0 tracking) | Web Tier 1 named sign-off closed/waived with owner web + security, date, evidence; residual registry updated; target before P6-1/Tier 1 rollout | item 4 closed/waived evidence before P6-1; residual registry без открытого item 4; re-plan trigger, если не закрыт к P6-1 | P0-D4 |
+| P0-D10 | Next.js form trust model | Решение: **accept residual** (компрометация Next.js = auth-edge incident; same-origin rendered forms в scope) **или mitigate** (shell-rendered state-changing forms / signed form schema / field allowlist); синхронизировать `web-upstream-trust.md` и `stage2b-rust-ui.md`; добавить compromised-upstream form-field test | запись решения с owner/date; спецификации не противоречат друг другу; тест «compromised upstream меняет поля → mutation rejected» или signed residual acceptance | P0-D3, P0-D7 |
+| P0-D11 | Form-token contract closure | Детерминированный порядок: verify → idempotency lookup by token hash → atomic consume + in-flight → execute → store result; точные статусы (`403` vs `409`) после окна; `Cache-Control: no-store` для страниц с `form_token`; rate-limit/bot mitigation для anonymous no-JS форм; тесты double-submit/retry/cached result/expiry | запись в `web-upstream-trust.md`; contract tests; security sign-off | P0-D10 |
+| P0-D13 | TS fallback window + forced date | Максимальное окно TS-fallback после `W2c2` и дата принудительного `W2c1b-security`; owner FSCP + security; превышение — feature-disable/release block | запись в `w0a-decision-record.md`; ссылка из P3-G/P6-3a; security sign-off | P0-D6, P0-D7 |
+
+P0-D12 не используется (tombstone; ID зарезервирован).
+
+### 3.2. Baseline
+
+| ID | Задача | Deliverable | Проверка | Depends |
+| --- | --- | --- | --- | --- |
+| P0-B1 | Freeze baseline commit | commit hash, runner class, browser/OS, toolchain, CPU throttling | шапка отчёта `baseline-capture.md` | — |
+| P0-B2 | Measure current stack | строки 1–3, 12, 14–15, 17–18, 20–21, 29; TS baseline 19/28; time-to-change + defect/regression baseline; time-to-change metric definition (task class, sample, protocol) в `baseline-capture.md` | отчёты с hash артефакта; метрика time-to-change зафиксирована и используется P6-5 | P0-B1 |
+| P0-B3 | Fill new-artifact rows | строки 4–11, 13, 16, 22–27: `N/A (new artifact)` + owner + absolute + first wave | правило §1.8 `baseline-capture.md` | P0-B1 |
+| P0-B4 | Fix W0a absolutes | числа для строк 12/13/27 | web lead signature | P0-B2, P0-B3 |
+| P0-B5 | Sign baseline | perf/CI + architect + security (media/SSE/crypto) | item 11/33 closed | P0-B2, P0-B3, P0-B4 |
+| P0-B6 | Key-backup cadence/RPO | cadence/RPO, last-backup UX, stale/offline restore-drill plan (execution — P3-G); production envelope write gate включает RPO; запись — через record-owner, sequential после P0-D5 | запись в `w0a-decision-record.md`; `client-state-envelope.md` §6 (через record-owner); restore-drill plan recorded; sign-off security + FSCP; verified end-to-end drill — P3-G (human-only) | P0-D6, P0-D5 |
+
+### 3.3. Execution prerequisites
+
+| ID | Задача | Deliverable | Проверка | Depends |
+| --- | --- | --- | --- | --- |
+| P0-E1 | Execution plan record | agent waves, review owner, verification/context budget | item 25 принят 2026-11-12; per-task/wave review-owner mapping присутствует и совпадает с §3–§13 | — |
+| P0-E2 | Crate/feature budget | accepted budget | item 21 уже принят 2026-11-12 (W0a record) | — |
+| P0-E3 | Framework + Mobile native spike | Leptos/Dioxus decision (ADR-23); Compose/SwiftUI + FFI spike; CSS/TT proof; DPoP/native token binding notes for W9a | ADR-20 §10; ADR-22; ADR-23; spike note | — |
+| P0-E4 | CI scope record | feature-matrix CI, auth adversarial suite, Next.js maintenance owner/SLA (owner web + security; P0-D6 ratifies), `doc-lint` numeric/cross-doc | item 39; CI scope recorded | — |
+| P0-E5 | `tools/architecture.toml` | schema + generator owner; decision IDs + canonical sources; `state_kinds` | item 24; schema/owner | — |
+| P0-E6 | Scaffold plan | `artifacts/contracts` paths; `apps/_shared` logical split plan (`server`/`ui`; без новых `web`/`desktop` каталогов) | первый коммит W0b готов | P0-E5 |
+
+### 3.4. Exit gate P0
+
+**Decision-side P0 (блокирует P1):**
+
+- [ ] все W0a items closed, waived или зафиксированы как residual/deferred с owner/date (ADR-10 — только accepted; item 4 — residual owner web + security, closure/waiver tracked by P0-D9; item 5 — owner Gov lead, W8 trigger; item 14 — owner host owner, первый коммит P1; items 12/22 — P0-D8; item 28 — budget decision closed, full-route-group measurement deferred to P4-1b/W6b per `budgets.md`; items 35–43 — P0-D6);
+- [ ] ADR-10 accepted; ADR-04 accepted/waived; ADR-09, 11–15 recorded; **ADR-23 accepted**;
+- [ ] choices 40–43 recorded: DPoP, service JWT, i18n ICU MF1, ADR-23;
+- [ ] baseline rows 1–29 signed (measured или `N/A (new artifact)`);
+- [ ] named architect/security signatures;
+- [ ] три нормативных sign-off;
+- [ ] P0-E1 execution plan record (per-task review-owner mapping), P0-E5 `tools/architecture.toml` schema/owner, P0-E6 scaffold plan closed; без них P1 не стартует;
+- [ ] key-backup cadence/RPO + restore-drill plan (P0-B6); verified end-to-end drill — P3-G;
+- [ ] P0-D13 fallback window/date recorded;
+- [ ] `pwsh ./tools/validate-architecture-rust.ps1` зелёный;
+- [ ] P0-D7 source-doc sync закрыт;
+- [ ] P0-E3 spike decision recorded: Leptos/Dioxus (ADR-23), native Mobile (Compose/SwiftUI + FFI), CSS/TT proof; Stage 2B/Mobile entry требует его закрытия;
+- [ ] W0b decision-side entry закрыт: W0a items 1–39 closed/waived/residual или deferred (item 4 — residual, closure/waiver tracked by P0-D9; items 5/14 — deferred; items 12/22 — P0-D8; item 28 — measurement deferred to P4-1b) с owner/date; baseline; подписи; scaffold-пункты (`artifacts/contracts`, `apps/_shared`, `architecture.toml`, CI scopes, validator) запланированы как первые коммиты P1 и не блокируют старт P1.
+
+**Full closure P0 (блокирует P4-2a/P4-2b, не блокирует P1):**
+
+- [ ] P0-D10/P0-D11 decisions recorded (form trust, form-token contract) — **before P4-2a/P4-2b**, не блокируют W0b scaffold.
+
+**Post-P0 tracking (не блокирует P4; gate P6-1):**
+
+- [ ] P0-D9 W0a item 4 closure/waiver tracked (post-P0, до P6-1/Tier 1 rollout).
+
+**Не начинать до P0 decision-side exit:** W0b-крейты, Stage 2A wasm, Stage 2B UI, production chat, Mobile UI.
+
+## 4. Phase 1 — W0b scaffolds
+
+**Цель:** workspace, contracts и CI готовы к Stage 1/2A; production behavior не меняется; `wasm-entry` не создаётся.
+
+**Граница P0/P1:** `w0a-decision-record.md` §2 смешивает entry criteria и первые W0b-коммиты. P0 закрывает decisions/baseline/signatures; P1 выполняет scaffold-пункты как свои первые коммиты. P1 не начинается, пока P0 decision-side не закрыт.
+
+| ID | Задача | Deliverable | Проверка | Depends |
+| --- | --- | --- | --- | --- |
+| P1-1 | Contracts schema + codegen | `flora-contracts-schema`; `artifacts/contracts` scaffold; `bridge_abi_version` schema (только ABI-конверт; `flora-client-bridge-contracts` — P7-1a, `media-signing-contracts` — owner P2-S1; в W0b не создаются); `fscp-contracts`; checked-in codegen | `contract-schema`; schema-diff; `bridge_abi_version` fixture | P1-9 |
+| P1-2 | Client contract crates | `flora-client-api-contracts`, `flora-client-request`, `flora-client-state` skeletons; bridge-крейт — P7-1a | `cargo test -p ...`; placement | P1-1 |
+| P1-3 | FSCP crate skeletons | `fscp-crypto`, `fscp-core`, `fscp-client`; purity CI; no I/O | `cargo test -p fscp-crypto -p fscp-core -p fscp-client`; purity | P1-9, P1-1 |
+| P1-4 | FSCP state crate | `flora-client-fscp-state` skeleton; `FscpState` contract; `ClientStateEnvelope` kind mapping | round-trip fixture stub | P1-2, P1-3 |
+| P1-5 | `flora-client-web` profiles | `core`/`fscp`; feature matrix; no `wasm-entry` | `cargo build ... --features core`; `cargo build ... --features fscp`; feature-matrix CI | P1-2, P1-3, P1-4 |
+| P1-6 | BFF/shell contracts | `bff-contract`; `shell-contract` schema/codegen (`artifacts/contracts/shell`; `UpstreamContext`/`RenderContext`/`form_token`/`bridge_ticket`/SSE envelope shapes (`form_token`/`RenderContext` — stub only; final schema lands in P4-2a after P0-D10/P0-D11, before P4-2b); `ClientCacheSnapshot` schema/version, field allowlist, version-mismatch fallback); `apps/_shared/server` placeholder; `flora-api` listener/route partition test stub | `shell-contract` schema-diff + stub fixture (`form_token`/`RenderContext` marked provisional; final schema-diff in P4-2a after P0-D10/P0-D11); snapshot version-mismatch fixture; `/flora-fscp-e2e` applied; probe plan | P1-1, P1-9 |
+| P1-7 | Architecture SoT | `tools/architecture.toml`; baseline registry for all P1 crates + `flora-auth-contracts` + `apps/*/server` thin binaries; generated §10.1/status-matrix; decision registry (ID → canonical source); `doc-lint` numeric TTL/cross-doc contradictions; drift CI | `architecture-docs` job; baseline registry covers P1 crates + `flora-auth-contracts` + `apps/*/server`; `doc-lint` red/green fixture | P0-E5, P1-1…P1-6, P1-9 |
+| P1-8 | Validator + TS allowlist | per-crate adjacency; hand-written domain TS gate; реализация CI jobs `ts-allowlist`, `js-allowlist`, `native-bridge-allowlist`, `ts-import-boundary` + per-file LOC ratchet + red/green fixtures; baseline-файл инвентаризации hand-written TS (`apps/Web`, `apps/Gov`) до включения `ts-allowlist`; validator globs покрывают `apps/_shared/{server,ui}`; server adjacency red fixture; `forbidden_crates` rules для Desktop-reserved paths (`apps/_shared/desktop`, `apps/social-desktop`/`apps/gov-desktop` — README-only, `libs/ui-contracts`, `libs/fgui`, `libs/fgm`, `libs/fgfx`, `libs/fgt`, `libs/a11y`) | `validate-architecture-rust.ps1`; TS-inventory baseline зафиксирован; allowlist red test; server adjacency red fixture; desktop-crate red fixture (`apps/social-desktop`/`apps/gov-desktop`); forbidden-crates red fixture; §7.5 jobs red/green fixtures | P1-2…P1-6, P1-7, P1-9 |
+| P1-9 | `apps/_shared` scaffold | Создание `apps/_shared/{server,ui}` первым коммитом P1, до новых крейтов; канонический путь — `apps/_shared/server` (не `apps/_shared/web/server`); `libs/flora-tokens` — единственный token-крейт (P4-1a), без `apps/_shared/tokens` package/path; `apps/_shared/web` и `apps/_shared/desktop` не создаются (Desktop reserved); физический `git mv` существующих путей — только по записанному ADR-исключению и измеренному path churn, блокирующему W0b, с evidence/owner/date | `cargo metadata`; docs link-check; workspace builds; path-churn evidence (если физический `git mv`) | P0-E6 |
+| P1-10 | CI wiring | `contract-schema`, `contract-parity`, `feature-matrix`, `shell-contract` schema-diff + stub, `budget` (absolute + baseline × 1.10; red fixture), `doc-lint`; wiring jobs `ts-allowlist`, `js-allowlist`, `native-bridge-allowlist`, `ts-import-boundary` + LOC ratchet (реализация — P1-8); **явные `apps/Web`/`apps/Gov` typecheck/lint/test/audit jobs** (root `npm run ci` их не покрывает); `client-state`/`fscp-legacy-import` — создаются в P3-4/P3-6 | все jobs P1 зелёные на baseline; `apps/Web`/`apps/Gov` jobs red/green; `client-state`/`fscp-legacy-import` — wiring создан в P1, green — P3 exit (P3-4/P3-6) | P1-1…P1-8, P1-9 |
+
+**Exit gate P1:** `cargo fmt/clippy/test`, `npm run ci`, validator, `cargo deny check`, §7.5 allowlist jobs (`ts-allowlist`/`js-allowlist`/`native-bridge-allowlist`/`ts-import-boundary` + LOC ratchet), contract jobs, `doc-lint` numeric/cross-doc, budget job, generated tables, **`apps/Web`/`apps/Gov` typecheck/lint/test/audit jobs red/green**; один client-domain артефакт на route group возможен, `wasm-entry` отсутствует.
+
+## 5. Phase 2 — Stage 1 + FSCP parity
+
+Две параллельные дорожки: P2-S (Stage 1 product) и P2-F (FSCP parity). Общий ресурс — `flora-client-request`/`state`; `fscp-core` — общий крейт: writes только sequential patch + integration gate (P2-S1 и P2-F1 не пишут параллельно).
+
+### 5.1. Stage 1 product
+
+| ID | Задача | Deliverable | Проверка | Depends |
+| --- | --- | --- | --- | --- |
+| P2-S1 | W2a1s server prerequisites | auth DTO → `flora-auth-contracts`; `FscpEpochCheck` → `flora-messaging-contracts`; `fscp-core` validates primitives (`last_epoch`/`last_sequence`), `flora-messaging` maps; no `fscp-core → flora-messaging-contracts` edge; epoch store — owner `flora-messaging`, persisted + `flora-migrate`/rollback (default); ephemeral — только accepted security exception с owner/date; web internal route + native public `POST /fscp/epoch-check` — `flora-api` (Bearer + rate-limit until DPoP gate; DPoP-bound after W9a); **`media-signing-contracts` shared DTO**; `fscp-core` changes — sequential patch + integration gate (shared with P2-F1); schema export | `cargo test -p flora-auth -p fscp-core -p flora-messaging -p flora-api`; `contract-schema`; storage/migration decision recorded; если persistence — `flora-migrate` up/down + rollback test; иначе accepted security exception с owner/date; native epoch-check listener/route matrix (Bearer+rate-limit before DPoP gate; DPoP after W9a; internal route 404 на native listener); `media-signing-contracts` schema/fixture + registration in `tools/architecture.toml`/adjacency/generated tables + drift/red fixture; `flora-auth-contracts` adjacency/edges + drift fixture confirmed (baseline slot P1-7); security sign-off | P1 |
+| P2-S2 | W2a1 contracts + consumer | generated contracts; `/feed` — один TS consumer; fixtures | `contract-parity`; consumer fixtures; `npm run typecheck` + workspace lint/test | P2-S1 |
+| P2-S3 | W2b1 BFF + session security | cookies/CSRF, refresh rotation/reuse detection, `jti` idempotency, auth adversarial suite, CSP baseline; legacy BFF/session path + rollback ≤5 min; `/login` consumes generated auth contracts; shell proxy `/api/fscp/epoch-check` (auth/CSRF/rate-limit; bff route table) → `flora-api` internal route; `flora-client` web token-free; shell — единственный refresh owner; `flora-api` browser-facing Bearer-only after W7a + browser-path isolation | login/refresh/2FA e2e; auth suite; logout revoke refresh family + Clear-Site-Data + stolen-refresh → 401 fixture; lock on 401/renew failure; cookie/CSRF fixture; `/login` contract-parity; epoch-check route-table test; stop-go/rollback evidence (previous Next.js auth path + cookie/CSRF fixture; ≤5 min); `npm run typecheck` + workspace lint/test | P2-S2 |
+
+### 5.2. FSCP parity
+
+| ID | Задача | Deliverable | Проверка | Depends |
+| --- | --- | --- | --- | --- |
+| P2-F1 | W1a crypto/canonical/wire | `fscp-crypto` + primitives `fscp-core` (sequential patch + integration gate, shared with P2-S1); Rust vector generators; differential transcript | regenerated vectors byte-identical; `cargo test -p fscp-crypto -p fscp-core`; zeroize/redaction/RNG; client crypto ops/ratchet p95 ≤ TS baseline × 1.10, ratchet ≤ 2 ms p95 mid-tier (`budgets.md` — client crypto ops/ratchet step) | P1-3 |
+| P2-F2 | W1b FSM parity | `fscp-client` modules; parity matrix; property/negative tests; fuzz | 25 `*.test.ts` ported; `cargo test -p fscp-client`; purity; fuzz; group fan-out 128 / key backup/restore / device recovery / organizer p95 ≤ TS baseline × 1.10 with load fixture + vectors (`budgets.md` — FSCP group fan-out/key backup/restore/device recovery/organizer) | P2-F1 |
+| P2-F3 | Parity review prep | independent review package; vector freeze; known gaps | review checklist; no open P1/P2 | P2-F2 |
+
+**Exit gate P2:** Stage 1 product работает на `/feed` и `/login`; FSCP parity-target полон; crypto/FSCP perf budgets (`budgets.md` — client crypto ops/ratchet step + FSCP group fan-out); TS остаётся SoT; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `npm run typecheck` + workspace lint/test; `validate-architecture-rust.ps1` + `cargo deny check` зелёные; security sign-off P2-S1/P2-S3/P2-F; `W2c1a` разрешён.
+
+## 6. Phase 3 — Stage 2A
+
+**Цель:** code SoT крипто/FSM → Rust; транспорт/auth/session/storage → Rust; shadow import legacy state; production write не включается.
+
+### 6.1. Streams
+
+| ID | Задача | Deliverable | Проверка | Depends |
+| --- | --- | --- | --- | --- |
+| P3-1 | W2a2 transport | `flora-client-request` + `flora-client` core; `flora-client-web` `core`; SSE/backoff; legacy TS path/flag; rollback ≤5 min | contract fixtures; request parity; cutover `apiClient`/`authorizedFetch`/`realtimeApi`; no domain TS duplicate; `cargo test`; wasm build `core`; stop-go/rollback evidence; security review; `npm run typecheck` + workspace lint/test | P2-S2 |
+| P3-2 | W2b2 auth/session | auth/session **state**/2FA flow в `flora-client`; web — token-free (refresh — shell); native — `TokenStore`/`SessionTransport`, core owns tokens via OS secure store; cutover TS UI; legacy TS auth path/flag; rollback ≤5 min; **DPoP binding — P7-1, не P3** | login/refresh/2FA e2e; `cargo test -p flora-client`; wasm не видит access/refresh; native `TokenStore`/`SessionTransport` + mock-OS-secure-store adapter fixture; no domain TS duplicate; stop-go/rollback evidence; security review; `npm run typecheck` + workspace lint/test | P3-1 |
+| P3-3 | W2c1a code SoT + shadow | one cutover `W1a+W1b+W2c1a`; `fscp` profile; shadow import `<origin>.shadow.v1`; minimal `StateStore`/`ClientStateEnvelope` writer (P3-4 hardens keyring/meta MAC/rotation); TS fallback flag; legacy mapping/fixtures; shadow import exit criteria (`legacy-state-migration.md` §3/§5); canary thresholds from `transition.md` §13 + `legacy-state-migration.md` §4 (numeric exit/abort; owner/date; FSCP + security); cohort source = `account_id` + salt recorded with thresholds | vectors frozen; property/fuzz; shadow round-trip; minimal writer ownership recorded; all legacy fixtures green on web adapter (IndexedDB/WebCrypto); native-adapter fixtures — P7-1a/W9a residual (closure — P7-1a; P7-1 regression); `legacy-state-migration.md` §5 errata recorded in P0-D5 (owner FSCP + security; date), P3 exit closes web fixtures only; round-trip/idempotency; shadow readback; old/new tab fixture; old TS forced reload/feature-disable; TS fallback flag signed release/config + downgrade fail-closed test; XSS residual for transitional /messages recorded with owner/date; numeric canary thresholds recorded (`transition.md` §13/`legacy-state-migration.md` §4); fscp wasm build `cargo build -p flora-client-web --features fscp --target wasm32-unknown-unknown`; `fscp` ≤1.1 MB compressed / startup ≤300 ms (`budgets.md` — Web wasm `fscp` size/startup); production not touched | P2-F3 |
+| P3-4 | W2c2 storage/keyring | `ClientStateEnvelope` + `MigrationRegistry`; DEK per kind; key meta MAC; `wrap_aead`/`wrap_nonce` policy (AES-KW без nonce или AES-GCM с CSPRNG nonce, unique per KEK, wrap limit + rotation); rotation; kill-switch (ratchet/keys preserved); CI job `client-state`; **dry-run production import; production write/legacy wipe disabled** | one-writer per profile + Web Locks; unknown-newer-version recovery-prompt; tamper/cross-account/rotation/crash/two-tabs; `wrap_aead`/`wrap_nonce` uniqueness/rotation; nonce uniqueness at 1M writes/key (12/24-byte); meta 1M-writes boundary; rotation boundary (`writes == write_limit - 1`, `== write_limit`, after rotation); kill-switch preservation test; storage-budget: metric/profile/absolute recorded in `budgets.md` before P3-4 start (owner perf/CI + client + security, date), measured ≤ absolute; `cargo test -p flora-client-api-contracts -p flora-client-state -p flora-client`; CI `client-state`; dry-run import evidence; rollback N−1; production write/legacy wipe disabled | P3-3, P3-1, P3-2, P3-7 |
+| P3-5 | W2d domain mirrors | `flora-client-chat`; economy — `flora-economy-contracts` + `flora-economy-wasm`; personhood — `fpp-contracts` + `fpp-core`; frc-i — `frc-i` + `frc-i-wasm`; no additional Flora.Client crates for economy/personhood/frc-i (12-crate budget, item 21); owner FEP/FPP/FRC + Flora.Client lead, named in execution plan record before start (owner/date); no production chat | FEP/FPP/FRC vectors; `cargo test -p flora-client -p flora-client-chat`; `cargo test -p fpp-core`; `cargo build -p flora-economy-wasm --target wasm32-unknown-unknown`; `cargo build -p frc-i-wasm --no-default-features --target wasm32-unknown-unknown`; contract/version parity for `flora-economy-contracts`/`fpp-contracts`/`frc-i`; new crates registered in `tools/architecture.toml`/adjacency/generated tables + drift/red fixture; no TS duplicate; `/flora-fscp-e2e`; owner/date recorded; security review | P3-1, P3-4 |
+| P3-6 | Legacy migration post-production abort/rollback | rollback/abort matrix; staged canary plan; key-backup restore abort fixture; CI job `fscp-legacy-import` | round-trip, rollback N−1, two-tabs, crash, cross-account/profile swap; key-backup restore abort; CI `fscp-legacy-import` | P3-3, P3-4 |
+| P3-7 | Epoch check integration | client consumes `W2a1s`; shell `/api/fscp/epoch-check` route; mismatch/re-unlock test | auth/rate-limit; mismatch test; shell route fixture; security review | P2-S1, P2-S3, P3-1 |
+| P3-G | W2c2 production gate (post-P3, before P4) | production import enabled для non-chat kinds (chat-kinds остаются в shadow до P6-2); legacy cleanup по `legacy-state-migration.md` §2.3 для non-chat (flat keys, LS profile); organizer cache и chat-kinds — P6-2 (production `/messages` остаётся TS до P6-2; TS воссоздаёт legacy organizer cache); shadow chat-kinds disposition: discard at P6-2 with shadow-namespace cleanup; no chat-kind production import; messaging origin re-bootstraps; rollback — key-backup restore; sealed vault `profiles`/`meta` сохраняется: non-chat rollback source — до `W2c1b-security`, chat rollback source — до `W2c1b-chat`; ADR-20 §5 exit criterion; staged canary 1% → 10% → 50% → 100%; legacy read-only до конца canary; **RPO/restore drill + read-only export/downgrade decision; production write не включается без RPO** | cohort key = salted `account_id` (`hash(account_id + salt)`; salt per release/cohort; `profile_id` — per-origin constant, not a cohort key); per-stage dwell/sample and stage exit/abort (separate from W2c1b-chat 30-day gate); numeric canary thresholds (P3-3; `transition.md` §13/`legacy-state-migration.md` §4) + staged canary metrics; one-writer/Web Locks evidence; unknown-newer-version recovery-prompt; key-backup restore abort fixture; old TS forced reload/feature-disable evidence; rollback N−1; production write enabled; legacy cleanup scope §2.3 (non-chat; organizer cache/chat-kinds — P6-2); sealed vault presence evidence; **verified end-to-end restore drill + RPO (обязателен); read-only export/downgrade или signed data-loss acceptance — только для data-loss, drill не заменяет (restore drill/data-loss acceptance — human-only per §13; agent records evidence)**; fallback window/date per P0-D13; security sign-off | P3-4, P3-5, P3-6, P3-7, P0-B6 |
+
+### 6.2. Порядок внутри P3
+
+1. P3-1 и P3-3 стартуют параллельно после P2; P3-2 после P3-1. Writes разделены: P3-1 — `profiles/core`; P3-3 — `profiles/fscp`; общий `lib.rs`/`Cargo.toml`/workspace — sequential patch + integration gate (§12).
+2. P3-4 после P3-3, P3-1/P3-2 и P3-7 (epoch check до dry-run/production gate).
+3. P3-6 после P3-3/P3-4; production write/legacy wipe остаются выключенными.
+4. P3-5 после P3-1 и P3-4; P3-7 после P3-1, P2-S1 и P2-S3 (shell route); P3-4 — после P3-7 (epoch check нужен до dry-run/production gate).
+5. P3-G — P3 post-exit gate (§2.1) после exit P3 и до P4-2a; P4-1a может стартовать после exit P3; production write/legacy cleanup включаются только в P3-G.
+
+**Exit gate P3:** code SoT Rust; TS fallback жив; shadow import подтверждён; production envelope/legacy wipe выключены; **P3-G — отдельный `W2c2` production gate после exit P3, до P4**; `/feed` + `/login` на Rust domain; coverage для covered routes — ноль hand-written domain TS; CI `ts-allowlist`/`ts-import-boundary` зелёные; Stage 2A fscp wasm build (`--features fscp --target wasm32-unknown-unknown`) + `fscp` ≤1.1 MB / startup ≤300 ms; `wrap_aead`/`wrap_nonce` tests; P0-B6 RPO decision recorded; verified end-to-end restore drill — P3-G (post-exit); `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `npm run typecheck` + workspace lint/test; `validate-architecture-rust.ps1` + `cargo deny check` зелёные; W2d domain mirrors (FEP/FPP/FRC vectors, `flora-client-chat` tests, no TS duplicate, `/flora-fscp-e2e`); security sign-off P3-1/P3-2/P3-3/P3-4/P3-5/P3-6/P3-7/P3-G.
+
+## 7. Phase 4 — Stage 2B foundation
+
+**Цель:** Rust shell, design system, SSR/SEO/no-JS, media/SSE/proxy, auth-edge security gates. Это ещё не rollout UI.
+
+| ID | Задача | Deliverable | Проверка | Depends |
+| --- | --- | --- | --- | --- |
+| P4-1a | W6b scaffold | `design/*.json` — единственный design-SoT; `flora-tokens` scaffold + i18n codegen — host-neutral `libs/*` (`libs/flora-tokens` — единственный token-крейт; owner web + design; token/i18n artifact contract; Mobile consumes generated Kotlin/Swift, без source-level зависимости на `apps/_shared`); `flora-ui` scaffold component set (owner `apps/_shared/ui`); `libs/view-id` + `libs/render-contracts`; **i18n SoT ICU MF1**; closed MF1 construction list (choice 42) frozen before start (owner design + web + i18n, date); Rust/CSS generation stub; **регистрация `flora-tokens`/`flora-ui`/`libs/view-id`/`libs/render-contracts` в `tools/architecture.toml` + adjacency + перегенерация §10.1/status-matrix**; единственный UI substrate (`leptos`) зафиксирован в `tools/architecture.toml`; второй UI framework-крейт запрещён без recorded framework-spike decision | parity CSS/Rust/Tokens scaffold; grid snapshot; i18n key/plural parity scaffold; closed MF1 list recorded with owner/date before start; `cargo test -p flora-tokens -p flora-ui -p view-id -p render-contracts`; validator adjacency для `libs/view-id`/`libs/render-contracts`; second-framework red fixture (второй UI-крейт отклоняется validator-ом); architecture-docs drift зелёный | P3, P0-D2, P0-E3 |
+| P4-1b | W6b full | full `flora-ui` component set; published `flora-tokens` + i18n artifact/contract (Mobile Kotlin/Swift consumes contract, not `apps/_shared` source); Rust/CSS generation; **full i18n catalog/codegen + `i18n-parity` по закрытому списку конструкций MF1 (choice 42 в `w0a-decision-record.md`; список зафиксирован в P4-1a с owner/date)**; future Desktop consumption — только после отдельного ADR, сейчас не создаётся | parity CSS/Rust/Tokens; grid snapshot; `cargo test -p flora-ui`; post-P5-1 (не P4 exit); UI sub-budget ≤0.7 MB и route-group ≤2.0 MB проверяются на route-group gates (P5-3/P6-1/P6-2) — отдельного UI-wasm на P4-1b нет; full-route-group spike (W6b/W7b1 — joint with P5-1/P5-3; not a P4 exit condition); i18n parity en/ru/ar против закрытого списка конструкций MF1 (P4-1a); i18n signed review — human-only per §13 (not agent DoD); no Desktop work | P4-1a, P5-1 (full-route-group spike) |
+| P4-2a | W7a1 shell/auth edge — shell substrate | `apps/_shared/server` (shared shell) + `apps/social-web/server`/`apps/gov-web/server` thin binaries; `ShellPolicy`; `shell-contract` full schema/codegen + generated `apps/_shared/server/schema` (`RenderContext`/`UpstreamContext`/`form_token` — final schema after P0-D10/P0-D11, supersedes P1-6 stub; `ClientCacheSnapshot`/SSE envelope); `bff-contract` parity; `flora-client-http`; cookies/CSRF/CSP; listener/route partition; epoch-check route re-home (`/api/fscp/epoch-check` → shell route table; auth/CSRF/rate-limit; internal route only on shell-facing listener); `UpstreamContext` public-key distribution (KMS/keyring, rotation) | HTTP-conformance; cookie/CSRF fixture; single auth edge; shell-contract parity; login form posts to shell; auth listener probe (shell-facing auth, native auth); epoch-check route re-home fixture; final `form_token`/`RenderContext` schema-diff (post-P0-D10/P0-D11; supersedes P1-6 stub); upstream-context test; key distribution/rotation evidence; `flora-client-http` + `apps/social-web/server`/`apps/gov-web/server` thin binaries registered in `tools/architecture.toml`/adjacency/generated tables + drift/red fixture; thin-binary smoke + per-app server gates (`fmt`/`clippy`/`test` with `--manifest-path` или root `--workspace`); rollback/stop-go (previous Next.js front-door + cookie/CSRF fixture); `/flora-fscp-e2e` applied; security review | P3-G, P2-S3, P0-E3, P0-D10, P0-D11, P4-1a |
+| P4-2b | W7a1 shell/auth edge — service identity + replay/form token | **service JWT** (EdDSA, KMS `kid`, `aud=flora-api-internal`, TTL ≤5 min, refresh at 50%, overlap ≥ TTL + 60 s, rotation/revocation, non-shell probe 403/404); **ReplayStore** (Redis, atomic `SET NX PX`, key hash, fail closed; key kinds: `bridge_ticket` (TTL, origin/aud binding) + `form_token`; in-memory dev only; Redis HA provisioning — owner infrastructure + security, date before P4-2b); Redis instance — infrastructure-owned shared store with keyspace→owner map: `bridge:`/`form:` shell; DPoP replay cache — per-instance in-memory `flora-auth`, not this store; credentials/TTL-sweep/eviction owner infrastructure + security; no cross-module DB access; **`form_token`** (30/60 min, `aud=web-form`, single-use, anonymous binding, consumed marker, idempotency 10 min, in-flight 409, after-window status per P0-D11, clock skew ±60 s); **upstream kill switch**; `flora-api` browser-facing Bearer-only + browser-path isolation | service-JWT rotation/revocation/non-shell probe; ReplayStore atomic consume/fail-closed/Redis HA/SLO/restart/multi-instance; `bridge_ticket` TTL/origin-aud binding/replay/missing → fail-closed fixture; Redis HA provisioning evidence (owner infrastructure + security, date before P4-2b); form-token single-use/TTL/anonymous/idempotency/in-flight/expiry/no-store; after-window status per P0-D11; auth adversarial suite re-run; logout revoke + Clear-Site-Data + stolen-refresh fixture; per-endpoint degradation matrix + runbook (Redis/ReplayStore/form_token/upstream kill switch); server-ref: shell→flora-api hop ≤10 ms p95, SSR ≤50 ms p95 / RSS ≤256 MB / 5xx ≤0.1%; security review | P4-2a |
+| P4-3 | W7a2 SSR/SEO/no-JS/assets | Rust DOM shell; SSR data-loading; asset pipeline; **upstream trust: allowlist rewriter, strip scripts/inline handlers/meta-refresh/preload, fail closed, compromised-upstream test, data-plane cache `private, no-store` + `Vary: Cookie`, kill switch**; `ClientCacheSnapshot` default for authenticated routes; public/SEO streaming without snapshot | no-JS; asset parity; compromised-upstream test (mXSS/SVG/MathML/encoded/redirect/Set-Cookie); proxy allowlist; data-plane cache cross-user isolation; rewriter fail-closed; kill switch; SSR data-loading; snapshot version-mismatch/fallback test; cache policy; security review | P4-2b |
+| P4-4 | W7a3 media/SSE/proxy | signed URL via `media-signing-contracts`; batch sign `POST /internal/media/sign` for list/feed (signed-urls §4; batch DTO = array of single-sign request/response in `media-signing-contracts`; если shape меняется — schema/fixture/`contract-parity` extension, owner P2-S1); per-module signing/access (`flora-content` — general media; `flora-messaging` — chat attachments; KMS key/`kid` ring; foreign `media_id` → 403); native `POST /media/sign` (Bearer + rate-limit until DPoP gate; DPoP-bound after W9a); media origin (provisioning — human/infra entry gate per §13; owner web + infrastructure); SSE broker/cursor/resync (Redis pub/sub when >1 shell instance); observability | expiry/tamper/scope/access; batch sign page-level p95/N+1 absence/no-JS/refresh-on-403 (`budgets.md`); `flora-content`/`flora-messaging` signing/access tests; foreign `media_id` → 403; media-byte route internal; native media sign Bearer→DPoP transition; batch DTO contract parity; SSE caps; SSE ≥1k concurrent (`server-ref`); reconnect/resync; media-origin provisioning evidence (entry gate, human/infra); proxy hardening; egress; `/flora-fscp-e2e` applied | P4-2b, P4-3, P0-D1 |
+
+**Порядок:** P4-1a стартует после P3; P4-1b — P4 bridge (§2.1) после P5-1 (full-route-group spike), не является P4 exit; P4-2a — после P3-G; P4-2b — после P4-2a; P4-3 → P4-4 последовательно после P4-2b (общий `apps/_shared/server` — sequential patch + integration gate). W7b1-ssr (P5-1) требует одновременно W6b scaffold (P4-1a) и W7a2 (P4-3), но W7a1 не ждёт полного design system; W6b full (P4-1b) — до P6-1.
+
+**Exit gate P4:** single auth edge; shell-contract parity; W6b scaffold (P4-1a); Next.js upstream без cookies/CSP/CSRF; service JWT; ReplayStore; form token; upstream kill switch; per-endpoint degradation matrix/runbook; media sign и media-byte route; SSE caps; server-ref budgets: hop ≤10 ms p95, SSR ≤50 ms p95/RSS ≤256 MB, SSE ≥1k concurrent; no-JS public; upstream HTML trust; auth adversarial suite re-run; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `npm run ci`; `validate-architecture-rust.ps1`; `cargo deny check`; security sign-off P4-2a/P4-2b/P4-3/P4-4; G1 inputs готовы.
+
+## 8. Phase 5 — G1/G2 pilot
+
+| ID | Задача | Deliverable | Проверка | Depends |
+| --- | --- | --- | --- | --- |
+| P5-0 | G1 dev-velocity + G2 goal metric/threshold | запись в `budgets.md`: G1 dev-velocity метрика/порог и G2 product-value метрика/порог, профиль, owner/date; **G2 cache/navigation budget**; ссылки из P5-2/P5-4 | подписи perf/CI + product owner; значения зафиксированы до P5-1 (G1) и P5-3 (G2) | P4-1a, P4-3 |
+| P5-1 | W7b1-ssr | Rust DOM shell + view-layer + `flora-ui` scaffold; exact 2–3 read-only routes без wasm, fixed at P5-1 start (owner web lead) | TTFB/LCP/dev velocity; a11y/SEO/no-JS; parity; exact route set recorded | P4-1a, P4-3, P5-0 |
+| P5-2 | G1 | SSR quality gate + G1 sign-off (product owner + architect, owner/date) | axe 0 critical/serious; keyboard; screen-reader smoke (human-only per §13); SEO/no-JS; dev velocity report по метрике/порогу из P5-0 — обязателен для подписи; human-judgment record не заменяет порог: провал → capped remediation (P5-5, §0.6), waiver — только продуктовое решение с owner/date и записью в residual registry; per-browser matrix CSP/TT/COEP + WebKit/Firefox runs; SSR output encoding/XSS payloads; raw HTML/`innerHTML` ban; подписи | P5-1 |
+| P5-3 | W7b1-hydrated | `wasm-entry` UI + `core`; hydration; entry contract; **`ClientCacheSnapshot` default authenticated; public/SEO streaming without snapshot; no client-side read-through** | INP/TBT/startup; route-group ≤2.0 MB + UI ≤0.7 MB compressed (`budgets.md`; P5-3 route-group gate); hydration mismatch tests; snapshot field allowlist/no secrets; navigation budget | P5-2, P5-0 |
+| P5-4 | G2 | hydrated quality gate | a11y/IME/CSP/TT; per-browser matrix CSP/TT/COEP + WebKit/Firefox runs; goal metric и product-value threshold из `budgets.md` (P5-0); **cache/navigation budget: snapshot TTL/invalidation, prefetch, feed→profile→back navigation; opt-out only W0a with measured TTFB/LCP; no second cache; server-side read-through only public/non-user data**; подписи product owner + architect | P5-3, P5-0 |
+| P5-5 | Remediation loop (G1 или G2) | ≤2 цикла на проваленный гейт; evidence; возврат в P5-1 (G1) или P5-3 (G2) | fixed scope + verification budget | P5-2 (fail) или P5-4 (fail) |
+
+**Exit gate P5:** G1 и G2 signed; G2 route-group ≤2.0 MB / UI ≤0.7 MB compressed; cache/navigation budget validates; per-browser CSP/TT/COEP + WebKit/Firefox evidence; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `npm run ci`; `validate-architecture-rust.ps1`; `cargo deny check`; W7b2a/W7b2b/W8 разрешены; при провале — capped remediation, затем продуктовое решение.
+
+## 9. Phase 6 — Stage 2B rollout + W2c1b split
+
+| ID | Задача | Deliverable | Проверка | Depends |
+| --- | --- | --- | --- | --- |
+| P6-1 | W7b2a1 non-chat Tier 1 | Tier 1 non-chat routes в одном route group (`apps/Web/wasm-entry`); route-group artifacts; Tier 2 route groups — только отдельным ADR; **`W2c1b-security` может стартовать после fallback window, не гейтится P6-2** | entry: W0a item 4 closed/waived (P0-D9; web + security, owner/date) before Tier 1 rollout; route-group matrix; **per-route G1/G2 evidence (SSR/hydration/a11y/IME/SEO/no-JS; G2 INP/TBT/startup metrics) для каждого Tier 1 route; G2-метрики (INP/TBT/startup + a11y/IME), измеренные в P5-3 на том же Rust UI substrate, распространяются на остальные Tier 1 routes; P6-1 повторяет их per-route**; budgets; no hand-written TS UI для мигрированных routes (TS crypto/FSM остаются до `W2c1b-security`); per-route dual-run Next.js ↔ Rust; rollback by flag | P5-4, P4-1b, P0-D9 |
+| P7-1a | W9a core/FFI/bridge — early slice for Expo/RN FSCP | `flora-client-ffi` без `chat`; `flora-client-native`; `flora-client-bridge-contracts`; bridge contract via FFI; generated Kotlin/Swift/Rust; `bridge_abi_version`/`ui_build_id` handshake; ABI additive; Expo native-module host glue; FSCP facade on Expo/RN via FFI; `apps/Mobile/AGENTS.md` (+ Expo docs) applied; no wasm UI; owner Mobile lead + FSCP + security | FFI/bridge smoke/layout; capacity/null/overflow/alignment; `catch_unwind`/`panic=abort`; command/cancel/backpressure; ASan/TSan; budgets (`budgets.md` — bridge/FFI; Mobile budgets — P7-5); native mobile security; `native-bridge-allowlist`; `flora-client-ffi`/`flora-client-native`/`flora-client-bridge-contracts` registered in `tools/architecture.toml`/adjacency/generated tables + drift/red fixture; bridge capabilities + confirmation; incompatible UI refused; Expo native-module smoke; `apps/Mobile/AGENTS.md` rules checked; FSCP facade parity vs TS on Expo/RN; `legacy-state-migration` §3 fixtures on native adapter (closes W2c1a residual); Android/iOS cross-build: `cargo build -p flora-client-ffi --target aarch64-linux-android` / `--target aarch64-apple-ios`; Gradle/Xcode build; no wasm UI; security review | P3 exit, P0-E3, P0-D6 |
+| P6-2 | W7b2a2 production chat | messaging origin provisioning prerequisite (human/infra: DNS/TLS/cookie domain/origin allowlist; owner web + infrastructure; owner/date; §13 human-only) — entry gate before chat cut; `chat` profile; bridge `aud=messaging`; `flora-messaging` bootstrap cut (approve/key-backup); shell-origin chat keys wiped after approve/write; no E2E chat keys on shell origin; sealed vault остаётся rollback source до `W2c1b-chat`; organizer cache cleanup после chat cut (rebuild-only для TS до cut); verify `legacy-state-migration.md` §2.3 errata (organizer-cache deferral + chat-kinds discard) recorded by P0-D7; shadow chat-kinds cleanup (no chat-kind import); canary consumer | FSM SoT gate; messaging-origin provisioning evidence (entry gate, human/infra); `flora-messaging` bootstrap contract/tests; bootstrap/approve tests; chat-key wipe evidence; key-absence/origin check; organizer cache cleanup/plaintext-cache fixture; shadow chat-kinds absence/no-import evidence; §2.3 errata (deferral + discard) verified; key-backup restore fixture (`messaging-no-active-device`); post-wipe abort path; lock/logout; a11y/IME; chat+UI route-group budget gate (route group ≤2.0 MB; UI ≤0.7 MB; `chat` ≤1.3 MB compressed; startup до интерактивности ≤300 ms; fallback from W0a item 28); **cache/navigation budget re-run for chat route group (snapshot TTL/invalidation, prefetch, feed→profile→back navigation; §17 Stage 2B)**; canary-consumer readiness evidence (`W2c1b-chat`); epoch-check under bridge scope (`aud=messaging`, allowed/denied); origin-bridge matrix (wrong origin, replay, expired, cross-tab, missing ticket, ticket-in-URL absence, renewal, rate limit, CORS, logout/account switch) | P6-1, P4-1b, P4-2b, P3-5, P4-4, P0-D1 |
+| P6-3a | W2c1b-security (non-chat; P7-1a — или recorded ADR exception per §15) | fallback window closes per P0-D13; non-chat TS crypto/FSM removal; `products/FSCP/ts` removed; `apps/Web/lib/fscp` removed; `@flora/client-core` FSCP subpath — wasm-backed facade via `flora-client-web` `fscp` profile without TS crypto/FSM (web residual; Expo/RN — `flora-client-ffi`, P7-1a); chat-only TS inventory (paths/packages) fixed before removal; transitional production `/messages` (TS, remains until P6-2) rewired to `@flora/client-core` wasm-backed FSCP facade before removing `apps/Web/lib/fscp`/`products/FSCP/ts`; if rewire/E2E fails — chat feature-disable until P6-2 (recorded); mobile Expo/RN FSCP = `flora-client-ffi` native bridge (Expo native module) before `W9d`; no wasm FSCP in Expo/RN; TS FSCP branch forbidden by Rev 21.3; feature-disable; not gated on `W7b2a2` | CI no TS fallback for non-chat; explicit `apps/Web/lib/fscp` + `products/FSCP/ts` absence; import scan; `fscp_fallback_disabled` test; chat-only TS inventory recorded; production `/messages` smoke/E2E on wasm FSCP facade green before removal (chat-only inventory excludes `apps/Web/lib/fscp`/`products/FSCP/ts`); else chat feature-disable evidence; Expo/RN `flora-client-ffi` native-bridge parity green before P6-3a closure; native-adapter legacy fixtures green (closure — P7-1a); bridge ABI additive; no wasm FSCP/wasm UI in Expo/RN; if P7-1a FFI/bridge parity proof fails — stop; ADR exception per §15/P0-D7 only (owner/date; re-entry before W7c); any other failure — stop without exception; no TS FSCP branch; security sign-off (TS crypto/FSM removal) | P6-1, P3-G, P7-1a (или recorded ADR exception per §15) |
+| P6-3b | W2c1b-chat (after W7b2a2) | 30-day canary + один релиз после canary exit (chat-only TS inventory from P6-3a present; no FSCP TS crypto/FSM; chat abort — re-unlock + key-backup restore, не живой TS chat fallback); после canary exit и релиза — chat TS removed; sealed vault `profiles`/`meta` wipe after canary exit (scope — только состояние, покрытое key-backup restore; иначе signed data-loss acceptance security + FSCP с owner/date, residual registry, до wipe); `@flora/client-core` FSCP subpath residual until W9d | canary exit/abort — `transition.md` §13; один релиз после canary exit; post-wipe abort — key-backup restore; sealed vault wipe evidence + wipe-scope покрытие key-backup (или accepted data-loss с записью в residual registry); chat-only TS paths recorded in P6-3a; CI `no chat TS fallback` red→green; security sign-off | P6-2, P6-3a |
+| P6-4 | W7b2b DOM fragments | composer preview/collages; media hardening; DOM-to-image share export (1080×1350) | a11y/keyboard/Playwright; media signed URL; origin-bridge matrix (share/collage paths); composer/collage sanitizer + share-export taint test; security review; share export p95 ≤ 300 ms (`budgets.md` — DOM-to-image share export) | P5-4, P6-2 |
+| P6-5 | W7c parity + sunset | committed route list on Rust; Next.js removed для списка; per-route sunset с dual-run evidence; bootstrap telemetry; predictability report; **depends on both `W2c1b-security` and `W2c1b-chat`** | 0 hand-written production TS; one UI substrate evidence (`cargo tree`/workspace deps без второго UI framework); per-route Next.js absence probe (no `apps/Web/app/<route>`, Next.js entry/dependency removed, route served by Rust shell); W2c1b-security exception re-entry closed (if exception was used — `products/FSCP/ts`/`apps/Web/lib/fscp` absence re-checked at W7c; no open exception); asset/a11y/IME/SEO parity; no chat residual; no shell-origin chat keys; unbootstrapped users — re-unlock + key-backup restore; W7c gate ≤ baseline × 1.10 (time-to-change; metric P0-B2 — human-only wait-state per §13); per-route closure matrix (`committed-routes.md` row → route group → dual-run/evidence; no route dropped); defect/regression rate report; residual registry без открытых P1/P2; residual-topology acceptance signed (security + web + product); W0a item 4 closed/waived (P0-D9) before W7c | P6-2, P6-3a, P6-3b, P6-4 |
+| P6-6 | W8 Gov | Gov shell (`apps/Gov` view-layer + `apps/gov-web/server` thin binary) + route list signed at start (floor = current `apps/Gov` route inventory, source `apps/Gov/app/**/page.tsx`; no route dropped); writes only `apps/Gov` + `apps/gov-web/server` + Gov i18n keys; shared `design/*.json`/`flora-ui` changes via sequential patch + integration gate | HTTP-conformance; Lighthouse; a11y/IME/SEO/no-JS; signed route list covers inventory floor, no route dropped; no-JS auth (proactive refresh before POST, no replay after 401); security review (no-JS auth/cookies/CSRF/refresh-replay); Gov thin-binary smoke + per-app server gates; 0 TS; no parallel design-SoT writes | P5-4, P4-4, P4-1b |
+
+**Порядок:** P6-1 → P6-2 → P6-3b; P7-1a — early slice, owner P6 (§2.1), после P3 exit; P6-3a — после P6-1, fallback window и P7-1a, независимо от P6-2; P6-4 после P6-2 (chat route group, sequential patch); P6-5 после P6-2/P6-3a/P6-3b/P6-4; P6-6 после P5-4, P4-4 и P4-1b, параллельно P6-1…P6-5.
+
+**Exit gate P6:** committed route list (Tier 1 + chat) — 0 hand-written production TS; один Rust UI substrate в production (второй framework отсутствует); Next.js shell removed для списка; `W2c1b-security` и `W2c1b-chat` закрыты; `W2c1b-security` exception re-entry closed (or no exception; `products/FSCP/ts`/`apps/Web/lib/fscp` absent); Gov route list — 0 TS; cache/navigation budget green (chat route group); security sign-off P6-2/P6-3a/P6-3b/P6-4/P6-6/P7-1a (P7-1a — или recorded ADR exception per §15); P7-1a FFI/bridge early slice green (or recorded ADR exception per §15; re-entry closed before W7c); `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `npm run ci`; `validate-architecture-rust.ps1`; `cargo deny check`; residual Tier 2 non-chat/Tier 3 — Next.js upstream за Rust shell.
+
+## 10. Phase 7 — Mobile
+
+**P7-1a** — early W9a slice, owner P6 (§2.1/§9); P7-1 depends on it.
+
+| ID | Задача | Deliverable | Проверка | Depends |
+| --- | --- | --- | --- | --- |
+| P7-1 | W9a — DPoP + Mobile route list + rollout policy | preview-only `fscp-mobile-ffi` retirement target W9e; **DPoP: per-device non-exportable key в OS secure store (Android Keystore/StrongBox, iOS Secure Enclave), proof `htm`/`htu`/`iat`/`jti`/`ath`, `jti` replay cache per `jkt` (TTL ≥2× window; per-instance in-memory `flora-auth` cache; sticky-by-`jkt` ingress routing when >1 instance, owner infrastructure; Redis на native hot path не вводится; cache loss/failover behavior recorded; no second store), refresh family bound to `jkt`; server-side verifier (`flora-auth`) + `flora-api` public-route enforcement; verifier port/DTO in `flora-auth-contracts`, `flora-api` middleware wiring; verifier owner security + architect (flora-auth/flora-api); gate owner security + Mobile lead; after DPoP gate, plain Bearer rejected for native public requests; before gate, legacy native Bearer allowed with rate-limit**; Mobile route list fixed/signed at W9a start (`committed-routes.md`, Mobile section created and signed; floor = current `apps/Mobile` route inventory + W9c1/W9c2/W9c3 groups auth/tabs, messages/chat, feed/profile/settings; no route dropped); i18n ICU MF1 (codegen scaffold — P4-1a); min supported app version + feature/route kill switch + forced update policy; staged rollout/crash-free gate plan | DPoP proof/binding/replay-cache topology/failure-mode tests, sticky-by-jkt/failover replay test, post-gate plain Bearer rejection test; `cargo test -p flora-auth -p flora-api` server-side verifier tests; `flora-auth-contracts` verifier port + `flora-api` middleware boundary/import test; replay-cache fail-closed/degradation test; min-version/kill-switch/forced-update policy recorded; staged rollout/crash-free gate plan; `fscp-mobile-ffi` preview-symbol inventory; legacy-state-migration §3 fixtures on native adapter — regression-check (closure — P7-1a); Mobile route-list section + signatures; signed route list covers inventory floor, no route dropped; no wasm UI; i18n keys/plural parity | P7-1a, P4-1a |
+| P7-2 | W9b native modules | camera/push/audio/files/APK plugins; Kotlin/Swift glue; push token registration/rotation, deep-link validation, payload allowlist (ids/type, no plaintext); Expo-обёртки для мигрированных модулей заменены | module tests; permissions/background; glue budget; push/deep-link contract tests; Expo-wrapper absence: import/scan без Expo-обёрток для мигрированных модулей | P7-1 |
+| P7-3 | W9c1 M1 | Native auth/tabs: Compose + SwiftUI; `apps/Mobile/android`/`ios`; **internal/TestFlight-only до закрытия DPoP token binding gate** | device shell + 2–3 screens; VoiceOver/TalkBack (human-only per §13); IME/selection/focus/RTL/zoom; cold start; crash-free; DPoP gate evidence (record owner/date); production auth — только после gate | P7-2, P4-1b, P0-D6 |
+| P7-3b | M1 gate | M1 signed + evidence (device shell, a11y/IME/selection/focus/RTL/zoom, cold start, crash-free, DPoP gate closed (gate record owner/date), i18n parity per P4-1b; i18n signed review — human-only per §13; min supported version/kill switch/forced update policy) | подписи architect + product owner + security | P7-3 |
+| P7-4 | W9c2/W9c3 M2 | Native messages/feed/profile/settings; enable `chat` feature in `flora-client-ffi`/bridge (ABI additive); **W9c2 blocked until DPoP gate closed**; native media sign consumer | parity matrix; E2E FSCP; chat feature smoke; native media sign; a11y/IME; security review (chat feature/FFI bridge surface); DPoP gate evidence | P7-3b, P3-5, P4-4, P4-1b |
+| P7-4b | M2 gate | M2 signed + evidence (parity matrix, E2E FSCP, native media sign, a11y/IME, INP/startup/memory/app size) | подписи architect + product owner | P7-4 |
+| P7-5 | W9d Expo cutover | Expo/RN removed; store packaging | no TS/Expo residual; import-scan: no `@flora/design`/`@flora/client-core`; device a11y/IME; mobile perf budgets (`budgets.md` — Mobile native UI: cold start ≤2.5 s / first interactive ≤3.0 s / INP p75 ≤200 ms / memory ≤200 MB / host glue ≤500 строк / ≤30 KB); staged rollout + crash-free gate — human-only wait-state per §13 (not agent DoD); min supported version/kill switch evidence; store review | P7-4b |
+| P7-6 | W9e TS removal | `@flora/client-core`, `products/FRC/ts`, `packages/flora-design`, `fscp-mobile-ffi` crate/artifacts, tests/configs; `products/fgce/bindings/ts` — existing generated; remove at W9e only when no supported consumer; «supported» фиксируется named sign-off (security + web + product, owner/date) в residual registry; supported-consumer record = named ADR/product + consumer inventory entry (path/package/owner/date); sign-off verifies the record; иначе deferred residual с owner/date; no new Desktop work; verify `products/FSCP/ts` already removed at `W2c1b-security` | empty allowlist или split/deferred с owner/date и записанным supported residual consumer + named sign-off security + web + product; supported-consumer record present; Mobile per-route closure matrix vs `committed-routes.md` Mobile section; `products/FSCP/ts` absent; `fscp-mobile-ffi` absent; `products/fgce/bindings/ts` в generated-списке или deferred residual с owner/date; no chat residual; residual registry closed; CI no new hand-written TS | P7-5, P6-5, P6-6 |
+
+**Exit gate P7:** Mobile committed route list на native UI + Rust core; no TS/Expo при отсутствии supported residual consumer (`W9e`; «supported» — named sign-off security + web + product); residual registry; M1 signed; M2 signed; store review; **DPoP gate closed before W9c1 production**; security sign-off P7-1/P7-2/P7-4 (P7-1a — P6 exit); Mobile cross-build gates (Android/iOS FFI, Gradle/Xcode); `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `npm run ci`; `validate-architecture-rust.ps1` + `cargo deny check` зелёные; `W9e` при отсутствии supported residual consumer.
+
+## 11. Desktop — reserved (не фаза)
+
+**Desktop shell не разрабатывается.** `apps/social-desktop`/`apps/gov-desktop` — README-only; `apps/_shared/desktop`, `libs/ui-contracts`, `libs/fgui`, `libs/fgm`, `libs/fgfx`, `libs/fgt`, `libs/a11y` не создаются; `W3/W4/W5a/W5b/W6` не планируются и не оцениваются как текущие волны.
+
+Сохраняются только швы: FGCE engine/bindings существуют; `libs/view-id`/`libs/render-contracts` используются web Stage 2B; `desktop-track.md` — future reference; `products/fgce/bindings/ts` — existing generated bindings, W9e conditional only when no supported consumer.
+
+**Запуск:** new ADR after `W7c`/`W9e`, с named продуктом/сценарием, capacity, design partner, security/a11y review и отдельными оценками. До этого любые Desktop-крейты/волны — нарушение INV-31. В этом плане **нет P8, Desktop-задач и Desktop-exit gate**.
+
+### 11.1. Rename-wave — out of scope
+
+Слот rename-волны — **после `W9e`, вне target rev 21.3**; mid-wave rename запрещён; rename-задач в этом плане нет; запуск — отдельная задача после program exit (owner architect + web). P5-3/P6-1 не зависят от rename.
+
+## 12. Critical path и параллелизм
+
+```mermaid
+flowchart TB
+    P0[P0 W0a closure] --> P1[P1 W0b scaffolds]
+    P1 --> P2S[P2S Stage 1]
+    P1 --> P2F[P2F W1a/W1b parity]
+    P2S --> P3[P3 Stage 2A]
+    P2F --> P3
+    P3 --> P3G[P3-G W2c2 production gate]
+    P3 --> P4A[P4-1a W6b scaffold]
+    P4A --> P4A2[P4-1b W6b full]
+    P3G --> P4B[P4-2a…P4-4 shell/SSR/media]
+    P4A --> P50[P5-0 G1/G2 metrics]
+    P4B --> P50
+    P50 --> P5[P5 G1/G2]
+    P50 --> P51
+    P4A --> P5
+    P4B --> P5
+    P51[P5-1 W7b1-ssr] --> P5
+    P4A --> P51
+    P4B --> P51
+    P51 --> P4A2
+    P4A2 --> P6[P6 Stage 2B rollout]
+    P5 --> P6
+    P6 --> P6C[P6-2 W7b2a2 chat]
+    P6 --> P6S[P6-3a W2c1b-security]
+    P6C --> P6H[P6-3b W2c1b-chat]
+    P6C --> P64[P6-4 DOM fragments]
+    P64 --> P6W[P6-5 W7c]
+    P6S --> P6W
+    P6H --> P6W
+    P3 --> P7[P7 Mobile]
+    P3 --> P71A[P7-1a W9a FFI early]
+    P71A --> P6S
+    P71A --> P7
+    P7 --> P7E[P7 W9e]
+```
+
+**Критический путь (частичная цепочка):** P0 → P1 → W1a → W1b → W2c1a → W2c2 gate (P3-G) → P4-2a → P4-2b → P4-3 → G1 → G2 → W7b2a1 → W7b2a2 → W2c1b-chat → W7c → W9e; P4-4 — параллельная ветка от P4-3, join на P6-2 (P5 от P4-4 не зависит); `W2c1b-security` идёт после fallback window (P6-1/P3-G) и до W7c, не гейтится W7b2a2; P7-1a (ранний срез W9a, owner P6, §2.1; после P3 exit; P4-1a требуется для P7-1, не для P7-1a) → P6-3a; W7c зависит от P6-3a и P6-3b; P4-1a завершается до P4-2a (P4-2a Depends: P4-1a) и идёт параллельно P3-G после exit P3; P4-2b…P4-4 — после P4-2a; full-route-group spike P4-1b — после P5-1 (`P5-1 → P4-1b`), то есть не параллельно P4-3/P4-4; P4-1b — до P6-1. Внешние wait-states: Redis HA — до P4-2b; media-origin provisioning — до P4-4; messaging-origin provisioning — до P6-2. Полный граф — mermaid выше и таблицы зависимостей; цепочка не отменяет W2a1s/W2a1/W2a2/W2b2/W2d, от которых зависят W2c2/P3-G/P4/W7b2a2.
+
+**Параллельные потоки:**
+
+| Поток | Стартует после | Идёт параллельно | Риск пересечения |
+| --- | --- | --- | --- |
+| Stage 1 | P1 | FSCP parity | низкий: разные крейты, кроме `fscp-core` — sequential patch + integration gate |
+| W2d domain | W2a2 + W2c2 | внутри P3 до exit P3-5; не параллелится со Stage 2B (P4-1a после P3; P4-2a после P3-G) | `flora-client-chat`/`flora-client` — координировать writes |
+| Stage 2B | P3 (P4-1a) / P3-G (P4-2a) | Mobile W9a | design tokens, shell, `flora-client`; `tools/architecture.toml`/§10.1/status-matrix — sequential patch + integration gate |
+| W2c1b-security | P6-1 + fallback window + P7-1a (или recorded ADR exception per §15) + P3-G | P6-2 | `apps/Web/lib/fscp`, `products/FSCP/ts`, `@flora/client-core` FSCP subpath; P6-3b — после P6-3a и P6-2 |
+| Mobile | P3 exit (P7-1a); P4-1a — для P7-1 | Stage 2B | bridge/`flora-client`; **P7-1a — ранний срез W9a, owner P6, для P6-3a; P7-1 — после P7-1a**; design tokens: P4-1b producer, Mobile consumer с P7-3; W9e ждёт W7c/W8; DPoP gate before W9c1 production |
+
+**Правило разделения:** один поток — один набор крейтов/файлов; общий крейт меняется только через sequential patch + integration gate; общие `tools/architecture.toml` и generated §10.1/status-matrix — тоже sequential patch + integration gate.
+
+## 13. Review и verification protocol
+
+| Роль | Ответственность |
+| --- | --- |
+| Implementer | код, тесты, локальные gates, evidence |
+| Independent reviewer | свежий проход по diff: цель, границы, тесты, отсутствие fitted/deleted tests |
+| Integrator | merge-order, конфликты, прогон общих gates; residual registry owner |
+| Security reviewer | crypto/state/media/auth/upstream trust/DPoP/form token |
+| Perf/CI owner | baseline, бюджеты, CI jobs |
+| Product owner | G2 product-value metric/threshold; подпись G2 |
+| Architect | ADR/gates, финальная приёмка фазы |
+
+**Review-owner:** на задачу/волну фиксируется в execution plan record (item 25); §13 задаёт роли, таблицы §3–§11 — deliverable/DoD/deps. До старта P1 mapping `task ID → review-owner` обязателен; запись без per-task mapping не закрывает P0-E1.
+
+**Цикл задачи:**
+
+1. Implementer пишет код и тесты; локальные gates зелёные.
+2. Independent reviewer проверяет diff и evidence; замечания — в task log.
+3. Integrator прогоняет общие gates; фиксирует результат.
+4. Security reviewer подключается на P0-D, P0-D10/D11, P2-S1, P2-S3, P2-F, P3-1/P3-2/P3-3/P3-4/P3-5/P3-6/P3-7, P3-G, P4-2a/P4-2b/P4-3/P4-4, P6-2/P6-3a/P6-3b/P6-4/P6-6, P7-1a/P7-1/P7-2/P7-3/P7-4; exit gates P2/P3/P4/P6/P7 включают security sign-off.
+5. Задача закрывается только с evidence: команда, вывод, hash отчёта, для UI — скриншот/Playwright.
+
+**Human-only (не DoD агента):** именные подписи W0a; подписи G1/G2 (product owner + architect); M1/M2 gate sign-off; route-list sign-off (Web Tier 1, Gov W8, Mobile W9a); residual-topology acceptance (security + web + product); **W9e supported residual consumer (security + web + product; owner/date)**; **DPoP gate** (owner security + Mobile lead; date; evidence = P7-1 DPoP topology/failure-mode tests + gate record); **P6-3b sealed vault wipe data-loss acceptance** (security + FSCP; owner/date; residual registry); W2c1b-chat 30-day canary exit (wait-state, owner/date); P3-G staged canary 1% → 10% → 50% → 100% (wait-state, owner/date; FSCP + security); **P3-G restore drill (обязателен) + read-only export/downgrade or signed data-loss acceptance (только data-loss; owner FSCP + security; owner/date)**; screen-reader smoke G1/G2; device a11y/IME M1/M2; store review W9d; Redis HA provisioning (owner infrastructure + security; wait-state, owner/date; **before P4-2b**); messaging origin provisioning (DNS/TLS/cookie domain/origin allowlist; owner web + infrastructure; wait-state, owner/date; **before P6-2**); **media-origin provisioning (DNS/TLS/origin allowlist; owner web + infrastructure; wait-state, owner/date; before P4-4)**; i18n signed review (web + mobile + design); W7c time-to-change/defect-rate measurement (wait-state, owner/date); W9d staged rollout/crash-free evidence (wait-state, owner/date).
+
+**Запрещено:** ослаблять тесты ради зелёного; удалять проверки без замены; отмечать `done` без прогона; выдавать proposed ADR за accepted; писать `W2c1b` без суффикса в execution-задачах.
+
+## 14. Первые 10 действий
+
+| # | Действие | Владелец | Выход |
+| --- | --- | --- | --- |
+| 1 | Freeze baseline commit + environment | perf/CI | шапка отчёта |
+| 2 | Прогнать current-stack baseline | perf/CI | строки 1–3, 12, 14–15, 17–18, 20–21, 29; TS 19/28 |
+| 3 | Заполнить `N/A (new artifact)` rows | perf/CI + owners | строки 4–11, 13, 16, 22–27 |
+| 4 | Зафиксировать absolute строк 12/13/27 | web lead | числа + подпись |
+| 5 | Подготовить записи ADR-10/ADR-04 | architect + security + web | draft decision entries |
+| 6 | Подготовить sign-off таблицы + key-backup RPO/restore drill | FSCP + client + security + media | таблицы; P0-B6 |
+| 7 | Ratify items 12, 22, 35–43 (including choices 40–43 and ADR-23 status) | architect + security + mobile lead | записи с owner/date |
+| 8 | Зафиксировать P0-D10/P0-D11 (form trust, form-token contract) | security + web | decision records; tests plan |
+| 9 | Сверить execution plan record (item 25) с планом; зафиксировать review owners; включить `doc-lint` numeric/cross-doc | architect + CI | agent waves/review/verification |
+| 10 | Подготовить `artifacts/contracts` + `apps/_shared` plan | web + architect | первый коммит W0b готов |
+
+Шаги 1–10 — старт P0; P0 exit gate — после закрытия P0-D3 (ADR-09, 11–15), P0-D4 (named signatures; item 4 residual tracked by P0-D9), P0-E2/E3/E4, P0-B6 и остальных пунктов §3; затем P1.
+
+## 15. Re-plan triggers
+
+| Триггер | Реакция |
+| --- | --- |
+| ADR-10 не accepted | production chat не стартует; waiver запрещён; re-plan chat/W7b2a2 |
+| ADR-04 не accepted/waived | W6b не стартует; design-SoT re-plan |
+| Dioxus activation без recorded spike decision | W6b/W7b1 не стартуют; framework re-plan; Leptos primary остаётся |
+| Baseline > absolute | блокер с планом; waiver запрещён |
+| Framework spike hard fail | Dioxus only explicit decision (ADR-23); иначе remediation |
+| DPoP gate не закрыт | W9c1 production не стартует; W9c1 — internal/TestFlight; W9c2 blocked |
+| Form trust model не решён (P0-D10) | W7a1 не стартует; re-plan form rendering/allowlist |
+| Form-token contract не закрыт (P0-D11) | W7a1 не стартует; re-plan idempotency/cache/rate-limit |
+| Shadow import mismatch | стоп W2c1a; re-unlock + key-backup restore; re-plan |
+| P3-G production gate fail | production write/wipe остаются выключенными; W2c1b-security/W2c1b-chat/W7b2a2 re-plan |
+| G1/G2 fail 2 cycles | продуктовое решение: framework/design/route-list cut/stop |
+| W2c1b-security fail | W7c не стартует; TS fallback для non-chat остаётся; re-plan |
+| P7-1a FFI/bridge parity fail | P6-3a не стартует, кроме recorded ADR exception (owner/date; re-entry до W7c); Expo FSCP re-plan |
+| W2c1b-chat canary fail | W7c не стартует; chat TS fallback остаётся; re-plan |
+| M1/M2 fail | capped remediation; смена host/framework; не возврат к native UI |
+| Route-list cut | rebaseline `estimates.md`/`budgets.md`; обновить committed routes |
+| Новый ADR меняет scope | P0-P7 re-plan; status-matrix update |
+| Desktop request до W7c/W9e | отказ; future ADR только после W7c/W9e |
+| Mid-wave rename request | отказ; слот rename-волны — после `W9e`, вне target rev 21.3; отдельная задача после program exit |
+
+## 16. Traceability
+
+| Фаза | Волны | Нормативная карта | Детали | Skills |
+| --- | --- | --- | --- | --- |
+| P0 | W0a | §0.3/§0.7, W0a record | `budgets.md`, `baseline-capture.md`, `pre-execution-decisions.md` | — |
+| P1 | W0b | §8.1/§10.1, `architecture.md` §2.3 | `transition.md` §11 | `/flora-fscp-e2e` (bridge_ticket/SSE envelope) |
+| P2 | W2a1s/W2a1/W2b1, W1a/W1b | §5/§8.2/§9.2 | `transition.md` §11; `architecture.md` §2.3/§6.0 (P2-S1 route partition) | `/flora-fscp-e2e` (W1) |
+| P3 | W2a2/W2b2/W2c1a/W2c2/W2d | §8.2/§8.3 | `client-state-envelope.md`, `legacy-state-migration.md`; P3-G production gate | `/flora-fscp-e2e` |
+| P4 | W6b (P4-1a/P4-1b)/W7a1–W7a3 | §9.2, §10.1 | `signed-urls.md`, `stage2b-rust-ui.md`; `AGENTS.md`, `architecture.md` §2.3/§6.0 | `/apps-web-grid-placement`; `/apps-web-messages-chat` для chat; `/flora-fscp-e2e` (bridge ticket/SSE/epoch-check) |
+| P5 | W7b1-ssr/W7b1-hydrated | §7.2, §9.2 | `stage2b-rust-ui.md` §1.1, `budgets.md` | `/apps-web-grid-placement` |
+| P6 | W7b2a1/W7b2a2/W2c1b-security/W2c1b-chat/W7b2b/W7c/W8/W9a-early (`P7-1a`) | §7.5/§9.2/§14 | `committed-routes.md`, `signed-urls.md` | `/apps-web-messages-chat`, `/apps-web-grid-placement`, `/flora-fscp-e2e`, `apps/Mobile/AGENTS.md` (P7-1a) |
+| P7 | W9a–W9e | §7.2, ADR-22 | `apps/Mobile/AGENTS.md`, `signed-urls.md` §4.1 | `/flora-fscp-e2e`, `/apps-web-messages-chat` |
+| Desktop future | W3/W5a/W5b1/W4/W6, W5b2 conditional — **не план** | §4, ADR-22/ADR-17 | `desktop-track.md` (future reference) | — |
+
+## 17. Program exit checklist
+
+- [ ] W0a record: item 4 closed/waived (tracking — P0-D9); остальные items closed/waived или residual/deferred с owner/date (ADR-10 — только accepted; ADR-23 accepted; choices 40–43 recorded; P0-D13 fallback window/date).
+- [ ] Stage 1: `/feed` + `/login` на generated contracts и BFF; auth adversarial suite зелёный.
+- [ ] Stage 2A: code SoT Rust; TS fallback; shadow import; production gate `W2c2` (P3-G) пройден; production write/legacy wipe — только после P3-G; RPO/restore drill и `wrap_aead`/`wrap_nonce` закрыты; W2d domain mirrors closed (FEP/FPP/FRC vectors, `flora-client-chat` tests, no TS duplicate, `/flora-fscp-e2e`).
+- [ ] `W2c1b-security`: non-chat TS crypto/FSM removed; `products/FSCP/ts` removed (безусловно; или recorded ADR exception с owner/date только по триггеру P7-1a proof-fail — re-entry до `W7c`, §15); `apps/Web/lib/fscp` removed; chat-only TS inventory recorded; not gated on `W7b2a2`; **requires P7-1a early `flora-client-ffi`/bridge for Expo/RN** (или recorded ADR exception per §15; re-entry closed before W7c).
+- [ ] `W2c1b-chat`: 30-day canary after `W7b2a2`; chat-only TS inventory from `W2c1b-security`; chat TS removed; sealed vault wipe (или signed data-loss acceptance security + FSCP, owner/date, residual registry — только для uncovered state); `W7c` depends on both.
+- [ ] Stage 2B: committed route list (Tier 1 + chat) — 0 hand-written production TS; один Rust UI substrate в production (второй framework отсутствует); per-route closure matrix; Next.js shell removed для списка; service JWT/ReplayStore/form token/upstream kill switch closed; cache/navigation budget green.
+- [ ] Gov: W8 route list — 0 TS (signed list floor = current `apps/Gov` route inventory; no route dropped).
+- [ ] Mobile: committed route list на Rust (signed list floor = current `apps/Mobile` route inventory + W9c1/W9c2/W9c3 groups; no route dropped); per-route closure matrix; no TS/Expo при отсутствии supported residual consumer (`W9e`; «supported» — named sign-off security + web + product); residual registry; store review; **DPoP gate closed before W9c1 production**; **P7-1a early `flora-client-ffi`/bridge parity (Expo FSCP, owner P6) before P6-3a** (или recorded ADR exception per §15); i18n parity; i18n signed review; min supported version/kill switch/forced update/staged rollout evidence.
+- [ ] Desktop: не фаза; Desktop-крейты/волны не создаются; `products/fgce/bindings/ts` — existing generated, W9e conditional; запуск — future ADR after W7c/W9e.
+- [ ] Residual Tier 2 non-chat/Tier 3 — Next.js upstream за Rust shell, вне DoD; signed acceptance (security + web + product) recorded.
+- [ ] Все гейты G1/G2/M1/M2 signed; бюджеты зелёные; committed route list — empty TS allowlist; для остального — residual registry без открытых P1/P2 (открытые P3-остатки перечислены с owner/date); `doc-lint` numeric/cross-doc зелёный.

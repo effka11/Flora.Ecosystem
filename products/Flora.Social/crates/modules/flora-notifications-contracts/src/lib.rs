@@ -1,4 +1,4 @@
-//! Контракты модуля Notifications — DTO и trait-порты без бизнес-логики (next-architecture.md §2.2).
+//! Контракты модуля Notifications — DTO и trait-порты без бизнес-логики (architecture.md §2.2).
 //!
 //! Realtime SSE payloads — паритет `RealtimeContracts.cs`. Чужим модулям разрешена
 //! зависимость только от этого crate (§2.3).

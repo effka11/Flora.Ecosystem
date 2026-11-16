@@ -1,4 +1,4 @@
-//! Контракты модуля Music — wire DTO без бизнес-логики (next-architecture.md §2.2).
+//! Контракты модуля Music — wire DTO без бизнес-логики (architecture.md §2.2).
 //!
 //! Формы совпадают с anonymous Map* в `MusicController` / `MusicTrackResponseHelpers`
 //! (string scope/kind/joinerBefore; null omit как WhenWritingNull).

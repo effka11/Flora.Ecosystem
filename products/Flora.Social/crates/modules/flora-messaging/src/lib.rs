@@ -1,4 +1,4 @@
-//! Модуль Messaging. Перенос — Фаза 4, вместе с Notifications (next-architecture.md §6).
+//! Модуль Messaging. Перенос — Фаза 4, вместе с Notifications (architecture.md §6).
 //! Перед правками E2E-поверхности обязателен skill `/flora-fscp-e2e`; владелец — таблица §6.0.
 //!
 //! FSCP wire validation — functional product `products/FSCP` (`fscp_core`).
@@ -52,7 +52,7 @@ impl std::fmt::Debug for FrankingHostConfig {
 }
 
 /// Rust-миграции модуля Messaging (первые после cutover; применяются flora-migrate
-/// в таблицу истории `__flora_migrations_messaging`, next-architecture.md §11.1).
+/// в таблицу истории `__flora_migrations_messaging`, architecture.md §11.1).
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
 /// Собранный модуль: защищённый роутер (JWT навешивает flora-social).

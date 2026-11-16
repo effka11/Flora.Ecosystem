@@ -8,7 +8,7 @@
 //! журнал, инварианты) — отдельный crate [`flora_economy_crypto`]: он же собирается в wasm32
 //! для клиентской верификации.
 //!
-//! Слои (next-architecture.md §2.2):
+//! Слои (architecture.md §2.2):
 //! - [`domain`] — идентичность аккаунтов, часы секвенсора;
 //! - [`application`] — [`application::EconomyService`]: единственный писатель журнала;
 //! - [`infrastructure`] — хранилища журнала и косайнов (in-memory / JSONL append-only);

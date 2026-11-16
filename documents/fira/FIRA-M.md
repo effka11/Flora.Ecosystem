@@ -7,7 +7,7 @@
 
 > Изменения 0.3 → 0.4: **дисмисс трека реализован (v1.1)** — «не интересно»: `POST/DELETE /api/music/tracks/{trackUuid}/not-interested`, таблица `flora_core.music_track_dismissals` (владелец — Music). Трек персистентно исключается из волны (все скоупы) до undo; кэш снапшотов пользователя инвалидируется. Серверный аналог `dislike` из §Feedback Loop в части исключения; негативный сигнал в UIP — по-прежнему v2. Скоринг не изменён.
 
-> Изменения 0.2 → 0.3: снята пометка Forward Spec — модуль `Flora.Music` создан (треки, артисты, жанры, плейлисты, избранное) и **Phase 0 FIRA-M работает в production** как «Music Flow» (`GET /api/music/flow`). Listening-инфраструктура (`ListeningEvent`, onboarding, skip-сигналы) остаётся целевой (v2). Добавлен раздел **Implementation Status (as-built v1)**. **Критично для миграции:** `Flora.Music` — **Фаза 1** Rust-миграции, первый FIRA-компонент, уходящий в Rust; формулы as-built замораживаются и переносятся 1:1, целевые расширения (v2) реализуются уже на Rust-стороне (`next-architecture.md` §5.1, §6).
+> Изменения 0.2 → 0.3: снята пометка Forward Spec — модуль `Flora.Music` создан (треки, артисты, жанры, плейлисты, избранное) и **Phase 0 FIRA-M работает в production** как «Music Flow» (`GET /api/music/flow`). Listening-инфраструктура (`ListeningEvent`, onboarding, skip-сигналы) остаётся целевой (v2). Добавлен раздел **Implementation Status (as-built v1)**. **Критично для миграции:** `Flora.Music` — **Фаза 1** Rust-миграции, первый FIRA-компонент, уходящий в Rust; формулы as-built замораживаются и переносятся 1:1, целевые расширения (v2) реализуются уже на Rust-стороне (`architecture.md` §5.1, §6).
 
 ---
 

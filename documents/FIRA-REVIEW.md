@@ -2,7 +2,7 @@
 
 **Дата:** 2026-07-14  
 **Объект:** [`documents/fira/FIRA.md`](./fira/FIRA.md) (v0.3) + компонентные спеки FIRA-F/P/C/M; as-built C# (Phase 0 / v1.1-гигиена); Rust-порт скореров; golden-векторы  
-**Контекст:** числовой паритет C# ↔ Rust ([`next-architecture.md`](../next-architecture.md) §6–§7), governance и суверенитет ленты ([`fgp/FGP.md`](./fgp/FGP.md) §1.2, анти-захват рекомендаций)  
+**Контекст:** числовой паритет C# ↔ Rust ([`architecture.md`](../architecture.md) §6–§7), governance и суверенитет ленты ([`fgp/FGP.md`](./fgp/FGP.md) §1.2, анти-захват рекомендаций)  
 **Статус ревью:** зафиксировано; пункты remediation — ниже (§Рекомендуемый порядок)
 
 ---
@@ -32,7 +32,7 @@
 | Конфиг | `Flora.API/appsettings.json` vs code defaults vs Rust `Default` |
 | Rust | `flora-content` (`feed`, `communities`), `flora-users` (`people`), `flora-music` (`recommendations`), `flora-shared` (`dotnet_time`, `ordinal`) |
 | Векторы | `documents/test-vectors/fira/*.json`, C# freeze-контроль, `backend/Tests/parity/tests/fira_vectors.rs` |
-| Миграция | `next-architecture.md` Фазы 1 / 2b / 3 (FIRA-M / P / F+C) |
+| Миграция | `architecture.md` Фазы 1 / 2b / 3 (FIRA-M / P / F+C) |
 
 ---
 
@@ -160,7 +160,7 @@ CacheKey(userUuid, genreId, subgenreId) // flora:fira-m:v1:{user}:{genre}:{subge
 
 - Норма: [`documents/fira/FIRA.md`](./fira/FIRA.md), [`FIRA-F.md`](./fira/FIRA-F.md), [`FIRA-P.md`](./fira/FIRA-P.md), [`FIRA-C.md`](./fira/FIRA-C.md), [`FIRA-M.md`](./fira/FIRA-M.md)
 - Векторы: [`documents/test-vectors/fira/`](./test-vectors/fira/), [`documents/test-vectors/README.md`](./test-vectors/README.md)
-- Миграция: [`next-architecture.md`](../next-architecture.md) §6 (Фазы 1 / 2b / 3), §7 (golden / differential)
+- Миграция: [`architecture.md`](../architecture.md) §6 (Фазы 1 / 2b / 3), §7 (golden / differential)
 - FGP: [`documents/fgp/FGP.md`](./fgp/FGP.md) (суверенитет рекомендаций, anti-capture)
 - C#: `Modules/Flora.Content|Users|Music/.../Application/...` (скореры, сервисы), `.../Infrastructure/*Queries.cs`
 - Rust: `backend/crates/modules/flora-{content,users,music}/src/application/`, `flora-shared` (`dotnet_time`, `ordinal`)

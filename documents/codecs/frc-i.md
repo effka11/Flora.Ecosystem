@@ -2675,7 +2675,7 @@ mean S2 −0.78% против порога −1.0%; BA CI picsum содержи�
 
 - Кодек — **функциональный продукт** без бизнес-логики:
   `products/FRC/crates/frc-i` (семейство FRC, см. §2.0
-  `next-architecture.md`). Никаких зависимостей на модули; модули используют
+  `architecture.md`). Никаких зависимостей на модули; модули используют
   кодек через technical adapter `products/FRC/crates/frc-i-integration`
   и свой Infrastructure-слой.
 - Владелец пайплайна фото постов — `Flora.Content`; аватарки — `Flora.Users`;

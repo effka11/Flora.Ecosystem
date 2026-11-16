@@ -50,7 +50,7 @@ If the plan touches a zone but does not name the required skill/doc → `flora_s
 | `apps/Web` messages chat | `/apps-web-messages-chat` |
 | Messaging / FSCP E2E | `/flora-fscp-e2e` |
 | `apps/Mobile` | `apps/Mobile/AGENTS.md` (+ Expo v56 docs) |
-| `backend/` host cutover context | `AGENTS.md` + `next-architecture.md` §6.0 |
+| `backend/` host cutover context | `AGENTS.md` + `architecture.md` §2.3, §6.0 |
 
 ## 5) Gates by stack
 

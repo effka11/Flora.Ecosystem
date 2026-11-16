@@ -106,7 +106,7 @@ pwsh ./tools/validate-architecture-rust.ps1
 
 ## FSCP и E2E
 
-Перед правками wire, крипто сообщений, key backup, эпох, устройств, freeze, franking, группового конверта или органайзера чатов — skill **`/flora-fscp-e2e`**. Спеки — `documents/fscp/`. Сетка и UI чата — **`/apps-web-messages-chat`**.
+Перед правками wire, крипто сообщений, key backup, эпох, устройств, freeze, franking, группового конверта или органайзера чатов — skill **`/flora-fscp-e2e`**. Спеки — `documents/security/`. Сетка и UI чата — **`/apps-web-messages-chat`**.
 
 ## Данные и миграции
 

@@ -1,4 +1,4 @@
-//! Модуль Music. Перенос — Фаза 1 (next-architecture.md §6); владелец — таблица §6.0.
+//! Модуль Music. Перенос — Фаза 1 (architecture.md §6); владелец — таблица §6.0.
 //!
 //! Prep без cutover: HTTP монтируется продуктом только при `Music:ServeNative=true`.
 

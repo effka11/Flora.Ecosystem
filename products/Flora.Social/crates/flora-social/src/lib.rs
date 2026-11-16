@@ -1,7 +1,7 @@
 //! Продукт Flora.Social — единственное место композиции модулей
 //! (порт `products/Flora.Social/FloraSocialComposition.cs`). Без бизнес-логики.
 //!
-//! Вместо DI-контейнера — явная композиция (next-architecture.md §2.4).
+//! Вместо DI-контейнера — явная композиция (architecture.md §2.4).
 
 mod jwt_layer;
 

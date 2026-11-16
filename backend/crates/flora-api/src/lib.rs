@@ -10,6 +10,7 @@ pub mod routes;
 pub mod versions;
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::Router;
 use flora_shared::config::FloraConfig;
@@ -22,15 +23,20 @@ pub struct BuiltHost {
 }
 
 /// Собирает полный роутер хоста. PgPool — при Music/Auth ServeNative и/или Verification gRPC.
-pub async fn build_host(cfg: &FloraConfig, versions: versions::FloraVersionResponse) -> BuiltHost {
+///
+/// Если пул нужен, но недоступен, хост не стартует: иначе все нативные модули уходят
+/// в офлайн и сервис отвечает 404 на бизнес-маршруты, оставаясь "healthy" для systemd.
+pub async fn build_host(
+    cfg: &FloraConfig,
+    versions: versions::FloraVersionResponse,
+) -> anyhow::Result<BuiltHost> {
     let pool = if flora_social::host_needs_pool(cfg) {
-        match flora_social::connect_pool(cfg).await {
-            Ok(pool) => Some(pool),
-            Err(e) => {
-                eprintln!("flora-api: не удалось открыть PgPool для native-модулей: {e}");
-                None
-            }
-        }
+        Some(
+            connect_with_retry("PgPool для native-модулей", || {
+                flora_social::connect_pool(cfg)
+            })
+            .await?,
+        )
     } else {
         None
     };
@@ -54,7 +60,7 @@ pub async fn build_host(cfg: &FloraConfig, versions: versions::FloraVersionRespo
         None => native,
     };
     let client_ip_resolver = client_ip::ClientIpResolver::from_config(cfg);
-    BuiltHost {
+    Ok(BuiltHost {
         router: routed
             .layer(axum::middleware::from_fn_with_state(
                 client_ip_resolver,
@@ -62,12 +68,52 @@ pub async fn build_host(cfg: &FloraConfig, versions: versions::FloraVersionRespo
             ))
             .layer(axum::middleware::from_fn(access_log::access_log)),
         worker_handles,
+    })
+}
+
+/// Подключение к БД с повторами: при старте системы PostgreSQL может подниматься
+/// позже хоста (unattended-upgrade рестартит оба юнита без гарантии порядка).
+const POOL_CONNECT_ATTEMPTS: u32 = 12;
+const POOL_CONNECT_BACKOFF: Duration = Duration::from_millis(500);
+const POOL_CONNECT_MAX_BACKOFF: Duration = Duration::from_secs(5);
+
+async fn connect_with_retry<T, F, Fut>(what: &str, mut connect: F) -> anyhow::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut last_error = String::new();
+    for attempt in 1..=POOL_CONNECT_ATTEMPTS {
+        match connect().await {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                last_error = error;
+                if attempt < POOL_CONNECT_ATTEMPTS {
+                    let delay = POOL_CONNECT_BACKOFF
+                        .saturating_mul(attempt)
+                        .min(POOL_CONNECT_MAX_BACKOFF);
+                    tracing::warn!(
+                        attempt,
+                        delay_ms = delay.as_millis() as u64,
+                        error = %last_error,
+                        "{what} недоступен — повтор подключения"
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
     }
+    anyhow::bail!(
+        "flora-api: не удалось открыть {what} после {POOL_CONNECT_ATTEMPTS} попыток: {last_error}"
+    )
 }
 
 /// Обратная совместимость тестов/вызовов без workers.
-pub async fn build_router(cfg: &FloraConfig, versions: versions::FloraVersionResponse) -> Router {
-    build_host(cfg, versions).await.router
+pub async fn build_router(
+    cfg: &FloraConfig,
+    versions: versions::FloraVersionResponse,
+) -> anyhow::Result<Router> {
+    Ok(build_host(cfg, versions).await?.router)
 }
 
 fn cors_layer(cfg: &FloraConfig) -> Option<CorsLayer> {
@@ -91,4 +137,34 @@ pub fn listen_addr(cfg: &FloraConfig) -> anyhow::Result<SocketAddr> {
         .unwrap_or("127.0.0.1:5290");
     raw.parse()
         .map_err(|e| anyhow::anyhow!("Gateway:Listen '{raw}' не является адресом host:port: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Старт хоста не должен падать от транзиентной недоступности БД (гонка с PostgreSQL).
+    #[tokio::test]
+    async fn connect_with_retry_succeeds_after_transient_failure() {
+        let attempts = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&attempts);
+
+        let value = super::connect_with_retry("PgPool", move || {
+            let counter = Arc::clone(&counter);
+            async move {
+                let attempt = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                if attempt < 3 {
+                    Err(format!("попытка {attempt}"))
+                } else {
+                    Ok(attempt)
+                }
+            }
+        })
+        .await
+        .expect("третья попытка успешна");
+
+        assert_eq!(value, 3);
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    }
 }

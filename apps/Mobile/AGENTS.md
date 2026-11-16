@@ -1,5 +1,16 @@
 # Expo HAS CHANGED
 
+> **Target note (ADR-22, rev 21):** Mobile UI — **native** (Kotlin/Compose на Android + Swift/SwiftUI на iOS) + Rust core `flora-client-ffi`; WebView/Tauri UI не используются; Kotlin/Swift UI-экраны — target, не residual. Этот файл описывает текущий Expo/RN до `W9d`; новые UI-фичи сверх committed route list в Expo не добавлять — target-экран идёт в `apps/Mobile/android`/`ios`. После `W9d` правила Expo заменяются правилами native Mobile.
+
+## Native Mobile target rules (ADR-22)
+
+- UI: `apps/Mobile/android` (Kotlin/Compose), `apps/Mobile/ios` (Swift/SwiftUI); `flora-tokens` → Kotlin/Swift; `flora-ui` — web only.
+- Core: `flora-client-ffi` — единственный владелец auth/session/FSCP/state/secrets; UI не получает токены/ключи.
+- Bridge: `artifacts/contracts/bridge` + `flora-client-bridge-contracts`; FFI — единственный транспорт; generated Kotlin/Swift/Rust; `bridge_abi_version`/`ui_build_id`; no second contract.
+- Security: OS keystore/secure enclave; app sandbox; no WebView for user content; deep link/intent validation; markdown allowlist-sanitizer; FFI payload validation; wipe on logout.
+- Gates: M1 — native shell + 2–3 screens, VoiceOver/TalkBack, IME/selection/focus/RTL/zoom, cold start, crash-free; M2 — full route list, chat, INP/startup/memory/app size, store review.
+- No WebView, no Tauri Mobile, no wasm UI on Mobile.
+
 Read the exact versioned docs at https://docs.expo.dev/versions/v56.0.0/ before writing any code.
 
 ## Плавность свайпов / пейджеры (Android, Fabric)

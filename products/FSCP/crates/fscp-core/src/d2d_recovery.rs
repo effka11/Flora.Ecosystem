@@ -1,7 +1,7 @@
 //! Серверная валидация DeviceToDeviceRecoveryEnvelope
 //! (documents/fscp/e2e-security.md §DeviceToDeviceRecoveryEnvelope, §Devices recover-key).
 //!
-//! Сервер **не расшифровывает** payload (инвариант next-architecture.md §4.4):
+//! Сервер **не расшифровывает** payload (инвариант architecture.md §4.4):
 //! проверяется только форма конверта, binding-инварианты (`targetAgreementPublicKeyId`)
 //! и Ed25519-подпись source-устройства над canonical JSON без поля подписи.
 //! Референс-реализация клиента — `deviceRecovery.ts` в `@flora/fscp`.

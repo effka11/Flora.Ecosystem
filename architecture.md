@@ -1,6 +1,8 @@
 # Архитектурная карта Flora.Ecosystem
 
-> Высокоуровневая карта системы «с высоты птичьего полёта»: глобальное назначение, границы модулей, сквозные потоки данных и технический долг. Документ описывает **взаимосвязи**, а не внутренности методов. Нормативные спецификации лежат в [`documents/`](documents/), правила границ — в [`.agents/skills/`](.agents/skills/) и [`AGENTS.md`](AGENTS.md). Целевая продуктовая топология (пиры App / Functional) и путь миграции C#→Rust — [`next-architecture.md`](next-architecture.md).
+> Единая карта системы «с высоты птичьего полёта»: назначение, продуктовая топология, границы модулей, сквозные потоки данных, нормативные инварианты и технический долг. Документ описывает **взаимосвязи**, а не внутренности методов. Нормативные спецификации — в [`documents/`](documents/), правила границ — в [`AGENTS.md`](AGENTS.md) и [`.agents/skills/`](.agents/skills/).
+>
+> **История.** Ранее здесь был as-is-снимок C#-эпохи, а [`next-architecture.md`](next-architecture.md) — планом миграции C#→Rust. Миграция завершена 2026-07-15 (Фаза 5), оба документа сведены в этот файл: §§1–4 и §§7–12 описывают действующую Rust-систему и её инварианты, §§5–6 сохраняют историю strangler-миграции. **Будущая архитектура** (полный уход от TypeScript, клиентский Rust-стек, движки композиции) описана в новом [`next-architecture.md`](next-architecture.md).
 
 ---
 
@@ -8,9 +10,9 @@
 
 Flora.Ecosystem — модульная некоммерческая цифровая экосистема. Архитектурно это **модульный монолит** на хосте плюс набор **равноправных продуктов** под [`products/`](products/).
 
-**As-is (Фаза 5+):** единый процесс-хост Rust [`flora-api`](backend/crates/flora-api) разворачивает доменные модули Social (`products/Flora.Social/crates/modules/*`). Модули общаются через `*-contracts`. Functional-пиры в `products/{FIRA,FSCP,…}` — отдельные crates.
+**As-is:** единый процесс-хост Rust [`flora-api`](backend/crates/flora-api) разворачивает доменные модули Social ([`products/Flora.Social/crates/modules/*`](products/Flora.Social/crates/modules)). Модули общаются через `*-contracts`. Functional-пиры в `products/{FIRA,FSA,FSCP,FRC,FEP,FGP,FPP,fgce}` — отдельные крейты.
 
-Стек: **Rust** на бэкенде, **Next.js 16 / TypeScript** и **Expo / React Native** на клиентах, PostgreSQL (`flora_core`). Клиенты разделяют [`@flora/client-core`](packages/flora-client-core); functional-клиентский код (FSCP и др.) имеет SoT в соответствующем `products/<Name>/`. Исторический план strangler C#→Rust — [`next-architecture.md`](next-architecture.md) (архив).
+Стек: **Rust** на бэкенде (axum + sqlx + tokio), **Next.js 16 / TypeScript** и **Expo / React Native** на клиентах, PostgreSQL (схема `flora_core`). Клиенты разделяют [`@flora/client-core`](packages/flora-client-core); functional-клиентский код (FSCP, FRC-I, FEP) имеет SoT в соответствующем `products/<Name>/`. Целевой уход от TypeScript — [`next-architecture.md`](next-architecture.md).
 
 ### 1.1. Продуктовая топология (пиры)
 
@@ -23,7 +25,9 @@ Flora.Ecosystem — модульная некоммерческая цифров
 
 Functional **не зависят** от Social; Social (и другие App) зависят от их kernel/contracts (и опционально `*-runtime`). «Вставить в чужой проект» = зависимость на **kernel** (+ contracts). `*-runtime` — Flora-host adapter (sqlx/axum + `flora-shared`); владеет только своими таблицами.
 
-**apps/** остаются в корне (shells: Web, Www, Mobile, Gov). Запрещено `products/*` → `apps/*`. Три слоя клиента: shell → optional App `client/` → functional TS/wasm SoT в продукте; `@flora/client-core` — транспорт + реэкспорт.
+**Target note (next-architecture rev 21.2, 2026-11-14).** `Flora.Client` — functional-продукт: `flora-client-api-contracts` (generated API/SSR DTO) + `flora-client-bridge-contracts` (generated bridge DTO) + `flora-client-request` (request-building) + `flora-client-state` (envelope/key meta) + `flora-client-fscp-state` (persistence `FscpState`), `flora-client`, `flora-client-web` — wasm-bindgen-библиотека для web (`core`/`fscp`/`chat`), `flora-client-http` — Stage 2B Rust shell/SSR, `flora-client-native`, `flora-client-ffi` — Mobile UI path + background, `flora-client-chat`. `flora-client-host` удалён. Functional peer dependency допускается только по allowlist (`flora-client-fscp-state → fscp-client`, `flora-client-chat → fscp-client`, `flora-client-web(security/chat) → fscp-client`, адаптеры → kernels), без циклов, Social и apps. `libs/*` — host-neutral contracts/библиотеки (`view-id`, `render-contracts`); `libs/ui-contracts`/`fgui`/`fgm`/`fgfx`/`fgt`/`a11y` — future Desktop, не создаются; `apps/_shared` — только host-адаптеры/UI/drivers. **Target rev 21.2:** Stage 1 — contracts + BFF + один TS consumer (`W2a1s+W2a1+W2b1`); **Stage 2A — Rust-домен за переходным Next.js UI** (`W1a+W1b+W2c1a+W2a2+W2b2+W2c2`) — committed full; `W2c1b` — Stage 2B cleanup after `W7b2a2`; **Stage 2B — Leptos web UI + `flora-client-http` — committed (ADR-18)**; TS/React UI удаляется per-route до W7c/W8; W2d — domain-only, production web chat — W7b2a2; Tier 2 non-chat/Tier 3 — вне 0-TS DoD; `products/FSCP/ts` — W2c1b; `@flora/client-core`/`packages/flora-design` — W9e. **Mobile — native Kotlin/Compose + Swift/SwiftUI + Rust core — committed (ADR-22); ADR-19 superseded; one FFI/bridge contract; no WebView/Tauri; W9a–W9e; chat — W9c2.** **Desktop shell — not developed/reserved (ADR-17 deferred); `apps/social-desktop`/`apps/gov-desktop` — reserved README-only; Desktop-крейты/волны не создаются; FGCE engine/bindings существуют.** `flora-ui-contracts` — future Desktop-only. Pre-execution closure — [`ADR-20`](documents/adr/ADR-20-pre-execution-closure.md) (`accepted` 2026-11-12, W0a): artifact per route group, Mobile IPC/handshake (rev 21: FFI/bridge), a11y/IME/SEO gates, legacy state migration, native mobile security, no-JS/SSR data-loading, capped remediation, execution premise, Tier 1 route list. **Review closure:** end-state chat/Gov, auth-edge topology (`UpstreamContext` read-only, form-scoped `RenderContext`, callback hop), token lifecycle (web token-free, native secure store), FFI critical/droppable + snapshot/resync, backup RPO, DEK keyring, bff/shell ownership, FCS-1/FCS-2 split, media signing per media-owning module + `media-signing-contracts`, legacy mapping, `profile_id` per origin, key-meta account binding, `state_kinds` registry, W2c1a shadow semantics, residual topology, native media sign — [`next-architecture.md`](next-architecture.md) §0.5/§0.6/§0.7/§0.8.
+
+**apps/** остаются в корне (target shells: `social-web`, `gov-web`, `social-mobile`, `www`; reserved: `social-desktop`, `gov-desktop`). **Desktop — not developed/reserved (ADR-22); `apps/social-desktop`/`apps/gov-desktop` — reserved README-only; detail — `documents/plan/desktop-track.md` (future reference).** Запрещено `products/*` → `apps/*`. Три слоя клиента: shell → optional App `client/` → functional TS/wasm SoT в продукте; `@flora/client-core` — транспорт + реэкспорт.
 
 Нормативные спеки — только в [`documents/`](documents/). Пустые каталоги будущих App не создавать.
 
@@ -53,141 +57,214 @@ flowchart TB
   FSA -. "AffinitySnapshot (данные, не код)" .-> FIRA
 ```
 
-Детали workspace, UIP (`fira-contracts`), FPP (таблицы у Verification), scope FSCP — [`next-architecture.md`](next-architecture.md) §2.
+### 1.2. Рамки и заморозки
+
+Действуют до отдельного архитектурного решения; нарушение — не «улучшение», а смена контракта.
+
+- **Публичный HTTP-контракт заморожен:** пути, формы JSON, статус-коды, заголовки. Исключения оформляются явно (например, вывод legacy-маршрутов после консолидации клиента).
+- **Данные:** одна БД и схема `flora_core`; каждый модуль владеет своими таблицами и меняет их только сам. Прямое чтение/запись чужой БД запрещены.
+- **FSCP wire:** v1 и bootstrap-epoch заморожены; franking v1.1 реализован, эмиссия тега выключена по умолчанию — включение только после снятия заморозки wire ([`documents/security/franking.md`](documents/security/franking.md)). **Crypto suite:** `FCS-1` (v1) заморожен; `FCS-2` — целевой v2 ([`ADR-21`](documents/adr/ADR-21-crypto-suite-pq-migration.md)); v1 байты не меняются.
+- **Формулы** (FIRA и пр.) не меняются без golden-векторов; [`documents/test-vectors/**`](documents/test-vectors) и [`artifacts/contract-fixtures/**`](artifacts/contract-fixtures) руками не редактируются — только регенерация из эталонной реализации.
+- **Публичные порты** живут только в `*-contracts`; внутренние типы модуля наружу не экспортируются.
 
 ---
 
-## 2. Карта модулей (Component & Module Map)
+## 2. Продукты и Rust workspace
 
-### 2.1. Компонентная схема
+### 2.0. Продуктовая топология
+
+Пиры под [`products/`](products/). Классы и правила — §1.1. Ключевое:
+
+- **App:** Flora.Social — доменные модули Auth/Users/Content/Messaging/Chat Organizer/Music/Notifications/Verification являются **внутренностями** Social, а не пирами.
+- **Functional:** FIRA, FSA, FSCP, FRC, FGP, FEP, FPP, FGCE — kernel/contracts (+ опц. runtime); не зависят от Social.
+- **UIP** — DTO в `fira-contracts`; Users владеет персистенцией и маппит в `InterestProfile`.
+- **FSA** — kernel+contracts (анализ/индекс/BM25F/персонализация); мост FIRA→FSA — данные (`AffinitySnapshot`), не код.
+- **FPP** — kernel+contracts; таблицы `personhood_*` пишет только Verification (Social).
+- **FSCP scope:** wire + crypto + серверный валидатор + клиентский session FSM. Epochs/backup/devices — Messaging / [`documents/security/e2e-security.md`](documents/security/e2e-security.md). **Клиентский SoT сегодня — TypeScript** (`products/FSCP/ts`); Rust-клиента сессии пока нет. **Crypto suite:** `FCS-1` (v1) frozen; `FCS-2` (v2) — [`ADR-21`](documents/adr/ADR-21-crypto-suite-pq-migration.md).
+- **Flora.Client (target, rev 21)** — functional product: `flora-client-api-contracts` + `flora-client-bridge-contracts` + `flora-client-request` + `flora-client-state` + `flora-client-fscp-state`, `flora-client` (core), `flora-client-web` (wasm-bindgen-библиотека; профили `core`/`fscp`/`chat`), `flora-client-http` (Stage 2B Rust shell/SSR), `flora-client-native`, `flora-client-ffi` (Mobile UI path + background), `flora-client-chat`; core → api-contracts + request; request → api-contracts; state → external; fscp-state → state + `fscp-client`; chat → core + fscp + state + fscp-state; ffi → native + chat + fscp-state + bridge DTO; kernels — только адаптеры; без Social/apps. **Stage 2A — Rust-домен за переходным Next.js UI; Stage 2B — Leptos web UI + `flora-client-http` committed (ADR-18); Mobile — native UI + Rust core committed (ADR-22); `flora-client-host` удалён.**
+- **Desktop (reserved, ADR-22)** — not developed: reserved shells `apps/social-desktop` + `apps/gov-desktop` (README-only); Track B (`libs/ui-contracts`, `fgui`, `fgm`, `fgfx`, `fgt`, `a11y`, `ui-driver`, `fgce-adapter`, `text-adapter`, `canvas-ui`) не создаётся; web-target Track B не содержит; future ADR after W7c/W9e.
+- **FGCE scope:** растр + композиция + дерево боксов; текста, ввода, анимации и эффектов в ядре нет ([`products/fgce/docs/fgce.md`](products/fgce/docs/fgce.md)).
+- **Один Cargo workspace** — корень [`Cargo.toml`](Cargo.toml). FGCE — исключение: собственный standalone workspace с контрактом копирования крейта.
+- Functional → Social = **запрещено** (валидатор).
+
+**Shell vs product.** `apps/*` — оболочки доставки (origin, auth edge, SSR, cookies, CSP, deploy). `products/*` — доменные продукты. `apps/social-web` — Social web shell; домен — `products/flora-social`. `apps/gov-web` — Gov web shell; Gov-специфичная доменная логика, если появится, идёт в `products/gov`, а не в shell. `apps/social-mobile` — Social mobile shell; Rust core — `products/Flora.Client`. `apps/www` — static apex. `apps/social-desktop`/`apps/gov-desktop` — reserved README-only. Целевые имена — lowercase; текущие `apps/Web`/`apps/Gov`/`apps/Mobile` — legacy до rename-волны.
+
+| Shell | Target path | Домен / канал | Замечание |
+| --- | --- | --- | --- |
+| social-web | `apps/social-web` | Social / web | текущий `apps/Web`; Social domain — `products/flora-social` |
+| gov-web | `apps/gov-web` | Gov / web | текущий `apps/Gov`; gov-specific domain logic — `products/gov` при появлении |
+| social-mobile | `apps/social-mobile` | Social / mobile | текущий `apps/Mobile`; Rust core — `products/flora-client` |
+| www | `apps/www` | apex / static | host-based exception |
+| social-desktop | `apps/social-desktop` | Social / desktop | reserved README-only; no code until future ADR |
+| gov-desktop | `apps/gov-desktop` | Gov / desktop | reserved README-only; no code until future ADR |
+
+### 2.1. Расположение и структура
+
+Единый Cargo workspace — **корень репозитория** [`Cargo.toml`](Cargo.toml). Каталог `backend/` хранит host-крейты, конфиг и паритет-харнесс.
+
+```
+Cargo.toml                      # workspace members → backend/crates + products/*/crates
+products/
+  Flora.Social/                 # PRODUCT_CLASS: app — composition + modules/*
+  FIRA/ FSA/ FSCP/ FRC/ FEP/ FGP/ FPP/
+  fgce/                         # PRODUCT_CLASS: functional — standalone workspace (§1, «Поставка»)
+backend/
+  crates/ flora-api, flora-shared, flora-migrate, infrastructure/flora-grpc-bridge
+  Tests/parity/
+  appsettings.json
+apps/  packages/  documents/  infrastructure/
+libs/                           # target rev 21.2: host-neutral; Stage 2B web (view-id, render-contracts); ui-contracts/fgui/fgm/fgfx/fgt/a11y — future Desktop, не создаются; Web — Leptos; Mobile — native UI + Rust core (ADR-22); Next.js — transitional, read-only upstream
+```
+
+### 2.2. Гранулярность крейтов
+
+- **App Social:** два крейта на доменный модуль (`flora-<module>` + `flora-<module>-contracts`); слоистость внутри крейта (`domain/application/infrastructure/http` + `compose()`).
+- **Functional:** `*-contracts` + `*-core`/`*-crypto` (portable, wasm32 где нужно) + опц. `*-runtime` (Flora-host). FRC: `frc-a-core`, `frc-i`, `frc-v`, CLI tools — members того же workspace.
+- **FGCE:** один публичный крейт `fgce` (без зависимостей и `unsafe`), адаптер `fgce-wasm` с C ABI — отдельный крейт, в поставку ядра не входит.
+- Модуль/runtime экспортирует `compose` / `router` / `spawn_workers` по мере готовности HTTP.
+
+### 2.3. Правила зависимостей (порт Validate-Architecture)
+
+| Crate | Может зависеть от |
+| --- | --- |
+| `flora-api` | `flora-social`, `flora-shared` |
+| `flora-social` | корни модулей Social, functional `*-runtime`/`*-core` по необходимости, `flora-shared` |
+| `flora-<module>` (Social) | свой/чужие `*-contracts`, functional contracts/core, свой crypto, `flora-shared` |
+| `*-contracts` | `flora-shared` (Social) или только внешние (functional, предпочтительно) |
+| functional `*-crypto` / FRC cores / `fscp-core` / `fira-core` / `fsa-core` | только внешние crates (+ другие crates того же functional-продукта) |
+| `functional *-runtime` | свой crypto/contracts, `flora-shared`, другие **functional**-contracts |
+| `flora-client-api-contracts` | только внешние (generated API/SSR DTO) |
+| `flora-client-bridge-contracts` | только внешние (generated bridge DTO; без логики) |
+| `flora-client-request` | `flora-client-api-contracts`; без I/O |
+| `flora-client-state` | только внешние (envelope/key meta) |
+| `flora-client-fscp-state` | `flora-client-state`, `fscp-client` |
+| `flora-client` (core) | `flora-client-api-contracts`, `flora-client-request`, `flora-client-state`; без FSCP/kernels |
+| `flora-client-chat` | `flora-client`, `fscp-client`, `flora-client-state`, `flora-client-fscp-state` |
+| `flora-client-web` | core/request/state/fscp/fscp-state; `flora-client-chat` — feature `chat`; kernels — только адаптеры |
+| `flora-client-http` | `flora-client-request`, `flora-client-api-contracts`; Stage 2B |
+| `flora-client-ffi` | `flora-client-native`, `flora-client-fscp-state`, `flora-client-bridge-contracts` (bridge command/event DTO); FFI envelope — owner `flora-client-ffi`; `flora-client-chat` — feature `chat` (W2d); **Mobile UI path** |
+| `flora-client-host` (removed) | — |
+| `flora-client-native` | `flora-client`, `flora-economy-crypto`, `fpp-core`, `frc-i` (только адаптеры kernels) |
+| `libs/*` | только внешние + `libs/view-id`/`libs/ui-contracts`; не apps/products/Social |
+| `apps/_shared/*` | `libs/*`, functional kernels/adapters; не apps |
+| `fgce` (ядро) | **ничего**: `[dependencies]` пуст, `unsafe_code = "forbid"` |
+| `flora-shared` | только внешние crates |
+| Любой Functional | **не** `flora-social` и не `modules/flora-*` Social |
+
+Проверка — [`tools/validate-architecture-rust.ps1`](tools/validate-architecture-rust.ps1) + CI (`fmt`, `clippy -D warnings`, `cargo deny`).
+
+### 2.4. Композиция вместо DI-контейнера
+
+`flora-social` собирает модули Social и подключает functional engines (FIRA, FSCP validator, FEP/FGP runtime, FRC через infrastructure). Порядок слияния роутеров: `Users → Verification → Auth → Notifications → Content → Messaging → Chat Organizer → Music` (+ Economy по флагу). Точка входа — [`compose_product`](products/Flora.Social/crates/flora-social/src/lib.rs); результат — `ProductComposition { router, background }`.
+
+### 2.5. Карта компонентов (as-is)
 
 ```mermaid
 flowchart TD
-    subgraph apps [Apps — клиенты]
+    subgraph clients [apps — клиенты]
         Web["apps/Web — Next.js 16"]
-        Www["apps/Www — apex static"]
         Gov["apps/Gov — Next.js 16"]
         Mobile["apps/Mobile — Expo RN"]
+        Www["apps/Www — static"]
     end
-    subgraph pkg [Packages]
+    subgraph pkg [packages]
         Core["@flora/client-core — TS SDK"]
+        Design["@flora/design"]
     end
-    subgraph host [Flora.API — хост]
-        Program["Program.cs: middleware, JWT, CORS, rate limit"]
+    subgraph host [backend/crates]
+        Api["flora-api — хост, middleware, gateway"]
+        Shared["flora-shared — утилиты"]
+        Migrate["flora-migrate — sqlx migrate"]
+        Bridge["flora-grpc-bridge — переходный"]
     end
-    subgraph product [Products]
-        Social["Flora.Social: композиция + legacy HTTP"]
+    subgraph product [products/Flora.Social]
+        Social["flora-social — композиция"]
     end
-    subgraph modules [Modules — бизнес-логика]
-        Auth["Flora.Auth"]
-        Users["Flora.Users"]
-        Content["Flora.Content"]
-        Messaging["Flora.Messaging"]
-        Music["Flora.Music"]
-        Notifications["Flora.Notifications"]
-        Verification["Flora.Verification — email-коды"]
+    subgraph modules [modules — бизнес-логика]
+        Auth["flora-auth"]
+        Users["flora-users"]
+        Content["flora-content"]
+        Messaging["flora-messaging"]
+        Organizer["flora-chat-organizer"]
+        Music["flora-music"]
+        Notif["flora-notifications"]
+        Verify["flora-verification"]
     end
-    subgraph infra [Infrastructure и Shared]
-        Grpc["Flora.gRPC — auth.proto, opt-in"]
-        Shared["Flora.Shared — утилиты"]
-        Migrations["Flora.Migrations — design-time EF"]
-    end
-    Db[("PostgreSQL — схема flora_core")]
+    Db[("PostgreSQL — flora_core")]
 
     Web --> Core
     Gov --> Core
     Mobile --> Core
-    Web -->|"REST / SSE"| Program
-    Gov -->|"REST"| Program
-    Mobile -->|"REST / SSE"| Program
-    Program --> Social
-    Social --> Auth
+    Web -->|"REST / SSE"| Api
+    Gov -->|"REST"| Api
+    Mobile -->|"REST / SSE"| Api
+    Api --> Social
     Social --> Users
+    Social --> Verify
+    Social --> Auth
+    Social --> Notif
     Social --> Content
     Social --> Messaging
+    Social --> Organizer
     Social --> Music
-    Social --> Notifications
-    Social --> Verification
-    Auth -->|"IVerificationChallengeService"| Verification
-    Auth --> Grpc
-    Auth --> Shared
-    Users --> Shared
-    Content --> Shared
-    Messaging --> Shared
-    Music --> Shared
-    Notifications --> Shared
     Auth --> Db
     Users --> Db
     Content --> Db
     Messaging --> Db
+    Organizer --> Db
     Music --> Db
-    Notifications --> Db
-    Verification --> Db
-    Migrations -.->|"design-time"| Db
+    Notif --> Db
+    Verify --> Db
+    Migrate -.->|"миграции"| Db
 ```
 
-### 2.2. Хост и слой композиции
+| Компонент | Зона ответственности | Точки входа |
+| --- | --- | --- |
+| **flora-api** | Хостинг: конфиг, tracing, CORS, проверка версии клиента, client IP, access log, нативные `/`, `/health`, `/version`, gateway-fallback. **Без бизнес-логики.** | [`src/lib.rs`](backend/crates/flora-api/src/lib.rs), [`routes.rs`](backend/crates/flora-api/src/routes.rs), [`client_version.rs`](backend/crates/flora-api/src/client_version.rs), [`proxy.rs`](backend/crates/flora-api/src/proxy.rs) |
+| **flora-social** | Composition root продукта: сборка роутеров модулей, JWT-слой, фоновые задачи (Music workers, Verification gRPC). Без бизнес-логики. | [`src/lib.rs`](products/Flora.Social/crates/flora-social/src/lib.rs), [`jwt_layer.rs`](products/Flora.Social/crates/flora-social/src/jwt_layer.rs) |
+| **flora-auth** | Аккаунты, Argon2id, JWT/refresh-сессии, 2FA/TOTP, регистрация по email (через Verification), смена email/телефона, журнал безопасности, rate limit | [`src/lib.rs`](products/Flora.Social/crates/modules/flora-auth/src/lib.rs), [`http/mod.rs`](products/Flora.Social/crates/modules/flora-auth/src/http/mod.rs) |
+| **flora-users** | Профили, аватары, граф подписок, приватность, блокировки, presence, FIRA-P | [`src/lib.rs`](products/Flora.Social/crates/modules/flora-users/src/lib.rs) |
+| **flora-content** | Посты, черновики, комментарии/лайки/репосты/просмотры, сообщества, FIRA-F/C, транскод видео (ffmpeg) | [`src/lib.rs`](products/Flora.Social/crates/modules/flora-content/src/lib.rs) |
+| **flora-messaging** | DM (шифртекст FSCP), пагинация диалогов, voice/image/video-ассеты, E2E-инфраструктура (epochs, key/recovery backup, устройства, unlock-challenge), идемпотентность; структурная валидация конверта — через `fscp-core` | [`src/lib.rs`](products/Flora.Social/crates/modules/flora-messaging/src/lib.rs), [`fscp-core`](products/FSCP/crates/fscp-core/src/lib.rs) |
+| **flora-chat-organizer** | Opaque FSCP-ORG blob store: папки/архив/mute без чтения plaintext | [`src/lib.rs`](products/Flora.Social/crates/modules/flora-chat-organizer/src/lib.rs) |
+| **flora-music** | Треки, плейлисты, избранное, артисты, транскод аудио, FIRA-M, жанры, фоновые workers | [`src/lib.rs`](products/Flora.Social/crates/modules/flora-music/src/lib.rs) |
+| **flora-notifications** | In-app inbox, FCM/APNs push, SSE-хаб, диспетчер push, display-name для push | [`src/lib.rs`](products/Flora.Social/crates/modules/flora-notifications/src/lib.rs), [`src/http/mod.rs`](products/Flora.Social/crates/modules/flora-notifications/src/http/mod.rs) |
+| **flora-verification** | Одноразовые email-challenge: код, SHA-256-хеш, SMTP, TTL 15 мин, validate/cancel, опциональный tonic-сервер | [`src/lib.rs`](products/Flora.Social/crates/modules/flora-verification/src/lib.rs) |
+| **flora-shared** | Низкоуровневые утилиты: UUID v5/v7, latin-identifiers, конфиг ASP.NET-семантики, npgsql-строка. Без бизнес-логики. | [`backend/crates/flora-shared`](backend/crates/flora-shared) |
+| **flora-migrate** | Применение миграций: sqlx migrate, отдельная таблица истории на модуль | [`src/registry.rs`](backend/crates/flora-migrate/src/registry.rs) |
+| **flora-grpc-bridge** | Переходный межъязыковой мост (история, §5.2); protos сохранены в [`infrastructure/Flora.gRPC/Protos/`](infrastructure/Flora.gRPC/Protos) | [`src/lib.rs`](backend/crates/infrastructure/flora-grpc-bridge/src/lib.rs) |
 
-| Компонент                 | Зона ответственности                                                                                                                                                                                                                               | Точки входа                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Связанность                                                                                                                                                                                                                                               |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Flora.API**             | Хостинг, конвейер middleware (CORS, проверка версии клиента, JWT-аутентификация, авторизация, rate limit), служебные эндпоинты `GET /`, `/health`, `/version`. **Не содержит** бизнес-логики и ссылок на модули.                                   | [`Flora.API/Program.cs`](Flora.API/Program.cs), [`FloraClientVersionMiddleware.cs`](Flora.API/FloraClientVersionMiddleware.cs), [`FloraVersions.cs`](Flora.API/FloraVersions.cs)                                                                                                                                                                                                                                                                                                                               | Единственная зависимость — `Flora.Social`. Всю реальную регистрацию DI делегирует продукту.                                                                                                                                                               |
-| **products/Flora.Social** | Composition root: регистрирует 7 модулей, настраивает JWT/rate-limit, монтирует HTTP-контроллеры (legacy в продукте + application parts модулей Music/Notifications) и (опционально) gRPC. Ссылается **только** на корни модулей и `Flora.Shared`. | [`products/Flora.Social/Class1.cs`](products/Flora.Social/Class1.cs) (`FloraSocialComposition`), legacy-контроллеры [`ImportedSocialController.cs`](products/Flora.Social/ImportedSocialController.cs), [`MessagingController.cs`](products/Flora.Social/MessagingController.cs); модульные HTTP: [`Modules/Flora.Music/MusicController.cs`](Modules/Flora.Music/MusicController.cs), [`Modules/Flora.Notifications/NotificationsController.cs`](Modules/Flora.Notifications/NotificationsController.cs) и др. | Ссылается на корни 7 модулей + `Flora.Shared` (без прямых `*.Application`/`*.Infrastructure`). Порядок регистрации: `Users → Verification → Auth` (Auth зависит от `IVerificationChallengeService`), затем `Notifications → Content → Messaging → Music`. |
+### 2.6. Клиентский слой
 
-Порядок middleware: `CORS → FloraClientVersionMiddleware → Authentication (JWT) → Authorization → RateLimiter`.
+| Компонент | Роль | Ключевые точки входа | Связанность |
+| --- | --- | --- | --- |
+| **packages/flora-client-core** | Общий «мозг» клиента: REST-транспорт, сессии/JWT, контракты, FSCP (реэкспорт SoT), экономика LIV, realtime-сигналы, телеметрия, UI-хелперы | Экспорты `./api`, `./auth`, `./fscp`, `./contracts`, `./signals`, `./storage`, `./telemetry`, `./crypto`, `./economy`, `./display`; [`src/api/client.ts`](packages/flora-client-core/src/api/client.ts) | Платформенно-независим; хранилища/sodium внедряются приложениями |
+| **apps/Web** | Толстый клиент Next.js App Router: `login` + `(dashboard)`: feed, messages, people, communities, music, notifications, profile, settings | Прокси [`app/api/*/route.ts`](apps/Web/app), [`lib/socialApi.ts`](apps/Web/lib/socialApi.ts), [`lib/auth.ts`](apps/Web/lib/auth.ts), [`lib/fscp/`](apps/Web/lib/fscp) | Использует client-core выборочно; держит **параллельный** REST/FSCP-слой (§9). Состояние: React Context + TTL-кэши |
+| **apps/Www** | Шелл apex `flora-s.net`: статика (`/`, `/health`), без Next и без Social/Gov | [`apps/Www/public/`](apps/Www/public) | Не импортирует Web/Gov; не ходит в API |
+| **apps/Gov** | Гражданский портал `gov.flora-s.net`, отдельный origin (порт 3001) | Same-origin прокси [`lib/floraApiProxy.ts`](apps/Gov/lib/floraApiProxy.ts); [`app/_shell/GovShell.tsx`](apps/Gov/app/_shell/GovShell.tsx) | Потребляет `@flora/client-core`; не импортирует `apps/Web` |
+| **apps/Mobile** | Expo SDK 56 / RN, expo-router: `(auth)` и `(tabs)`; **target — native Kotlin/Compose + Swift/SwiftUI + Rust core (ADR-22)** | [`lib/api.ts`](apps/Mobile/lib/api.ts), [`lib/session.ts`](apps/Mobile/lib/session.ts), zustand + react-query | Консолидирован на `@flora/client-core`; нативные адаптеры: secure-store, MMKV, libsodium, quick-crypto; target — native Rust core + `flora-client-ffi`; WebView/Tauri UI отсутствуют |
+| **apps/social-desktop**, **apps/gov-desktop** | **Не разрабатываются (ADR-22); reserved; future ADR after W7c/W9e** | `documents/plan/desktop-track.md` (future reference) | Desktop-крейты/волны не создаются; reserved README-only; web-target Track B не содержит |
 
-### 2.3. Бизнес-модули
-
-| Модуль                  | Отвечает за                                                                                                                                                                             | НЕ отвечает за                                                                                                 | DbContext / владение данными                                                                                                          | Точка входа                                                                                                                                                                                                                                                                                                                                                              | Межмодульная связанность (через Contracts)                                                                                                                                                                 |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Flora.Auth**          | Аккаунты, пароли (Argon2), JWT/refresh-сессии, 2FA/TOTP, оркестрация регистрации по email (через Verification), смена email, журнал безопасности                                        | Профили, аватары, граф подписок, контент, сообщения, **хранение кодов верификации** (делегирует Verification)  | `AuthDbContext` — `UserAccount`, `UserSession`, `PendingRegistration` (черновик аккаунта, без кода), `UserSecurityLogs`               | [`AuthModuleComposition.cs`](Modules/Flora.Auth/AuthModuleComposition.cs) (`AddAuthModule`, `MapAuthModuleGrpc`)                                                                                                                                                                                                                                                         | → `Flora.Users.Contracts` (`IUserProfileProvisioner`, `IUserProfileReadQueries`); → `Flora.Verification.Contracts` (`IVerificationChallengeService`); использует `Flora.gRPC`                              |
-| **Flora.Users**         | Профили, аватары, граф подписок, приватность, блокировки, presence, рекомендации людей (**FIRA-P**)                                                                                     | Учётные данные, контент, сообщения                                                                             | `UsersDbContext` — `UserProfile`, `UserAvatar`, `UserFollower`, `UserPrivacySettings`, `UserBlock`, `UserPresence`                    | [`UsersModuleComposition.cs`](Modules/Flora.Users/UsersModuleComposition.cs) (`AddUsersModule`)                                                                                                                                                                                                                                                                          | **Нет исходящих** зависимостей (эталонный модуль). Публикует широкий набор портов в `Flora.Users.Contracts`                                                                                                |
-| **Flora.Content**       | Посты, черновики, комментарии/лайки/репосты/просмотры, сообщества и членство, ранжирование ленты (**FIRA-F**), рекомендации сообществ (**FIRA-C**), транскод видео (ffmpeg)             | Учётные данные, граф подписок (читает через порт), сообщения, музыка                                           | `ContentDbContext` — `UserPost`, `PostDraft`, `PostComment/Like/Repost/View`, `PostImage/Video`, `Community`, `UserCommunity`         | [`ContentModuleComposition.cs`](Modules/Flora.Content/ContentModuleComposition.cs) (`AddContentModule`)                                                                                                                                                                                                                                                                  | → `Flora.Users.Contracts` (`IFollowGraphReader`); **реализует** `IPublicCommunityFollowingStats` (порт, объявленный в Users)                                                                               |
-| **Flora.Messaging**     | DM (хранение **шифртекста** FSCP), список/пагинация диалогов, voice/image/video-ассеты, E2E-инфраструктура (epochs, key/recovery backup, устройства, unlock-challenge), идемпотентность | Доставка push (делегирует Notifications), отображаемые имена в push (делегирует Notifications), аутентификация | `MessagingDbContext` — `UserMessage`, `UserE2EKey`, ассеты, `KeyEpochPublicIdentity`, `UserDeviceKey`, `UserE2EUnlockChallenge` и др. | [`MessagingModuleComposition.cs`](Modules/Flora.Messaging/MessagingModuleComposition.cs) (`AddMessagingModule`)                                                                                                                                                                                                                                                          | **Объявляет порт** `IMessageSentNotifier` (реализуется Notifications)                                                                                                                                      |
-| **Flora.Notifications** | In-app inbox, реестр FCM push-токенов, realtime-хаб (SSE, in-memory), диспетчер push для сообщений, разрешение display name для push                                                    | Хранение сообщений, аутентификация, контент                                                                    | `NotificationsDbContext` — `UserNotification`, `UserPushToken`                                                                        | [`Class1.cs`](Modules/Flora.Notifications/Class1.cs) (`NotificationsModuleComposition.AddNotificationsModule`); HTTP: [`NotificationsController.cs`](Modules/Flora.Notifications/NotificationsController.cs), [`PushTokenController.cs`](Modules/Flora.Notifications/PushTokenController.cs), [`SignalsController.cs`](Modules/Flora.Notifications/SignalsController.cs) | → `Flora.Messaging.Contracts` (**реализует** `IMessageSentNotifier`); → `Flora.Users.Contracts` + `Flora.Auth.Contracts` (`IUserProfileReadQueries`, `IAccountReadQueries` для `IUserDisplayNameResolver`) |
-| **Flora.Music**         | Треки, плейлисты, избранное, артисты, транскод аудио (ffmpeg), рекомендации (**FIRA-M**), таксономия жанров, фоновые hosted-сервисы                                                     | Профили, лента, сообщения, аутентификация                                                                      | `MusicDbContext` — `MusicTrack`, `MusicFavorite`, `MusicPlaylist(+Track)`, `MusicArtist`, `MusicTrackArtist`                          | [`MusicModuleComposition.cs`](Modules/Flora.Music/MusicModuleComposition.cs) (`AddMusicModule`, `AddMusicModuleControllers`); HTTP: [`MusicController.cs`](Modules/Flora.Music/MusicController.cs)                                                                                                                                                                       | **Нет** межмодульных зависимостей                                                                                                                                                                          |
-| **Flora.Verification**  | Одноразовые email-challenge: генерация 6-значного кода, SHA-256-хеш, SMTP-доставка, TTL 15 мин, validate/cancel                                                                         | Учётные записи, профили, JWT, черновики регистрации (владеет Auth)                                             | `VerificationDbContext` — `VerificationChallenge` (таблица `verification_challenges`)                                                 | [`Class1.cs`](Modules/Flora.Verification/Class1.cs) (`VerificationModuleComposition.AddVerificationModule`); порт: [`IVerificationChallengeService`](Modules/Flora.Verification/Flora.Verification.Contracts/IVerificationChallengeService.cs)                                                                                                                           | **Нет исходящих** зависимостей; потребители: `Flora.Auth.Infrastructure`                                                                                                                                   |
-
-### 2.4. Инфраструктура и общий код
-
-| Компонент                        | Назначение                                                                                                                                                                                                                    | Заметки                                                                                                                                                                              |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **infrastructure/Flora.gRPC**    | Транспорт gRPC между модулями. Содержит единственный контракт [`Protos/auth.proto`](infrastructure/Flora.gRPC/Protos/auth.proto) (генерация **только server-side**).                                                          | Включается флагом `Grpc:AuthService:Enabled`; клиентов в репозитории нет, межмодульно фактически не используется (см. раздел 4).                                                     |
-| **Flora.Shared**                 | Низкоуровневые утилиты: [`FloraUuid.cs`](Flora.Shared/FloraUuid.cs) (UUID v7), [`UuidV5.cs`](Flora.Shared/UuidV5.cs) (детерминированные ID, синхронизированы с TS-клиентом), `LatinIdentifiers`, `TimestampAuditInterceptor`. | Бизнес-логики нет — соответствует правилам.                                                                                                                                          |
-| **Flora.Migrations**             | Design-time проект для `dotnet ef`. Мигрирует **7** DbContext в **одну** БД PostgreSQL с отдельными таблицами истории на модуль.                                                                                              | Порядок применения: `Auth → Verification → Users → Content → Messaging → Notifications → Music`. Скрипт: [`scripts/apply-flora-migrations.ps1`](scripts/apply-flora-migrations.ps1). |
-| **tests/Flora.ContractFixtures** | Контрактные тесты HTTP-поверхности и биндинга DTO; генерирует JSON-фикстуры в `artifacts/contract-fixtures/`.                                                                                                                 | Используется TS-парсерами client-core для проверки паритета контрактов.                                                                                                              |
-
-### 2.5. Клиентский слой
-
-| Компонент                      | Роль                                                                                                                                                                        | Ключевые точки входа                                                                                                                                                                                                                                                  | Связанность                                                                                                                                                                                                             |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **packages/flora-client-core** | Общий «мозг» клиента: REST-транспорт, сессии/JWT, парсеры контрактов, криптография FSCP, экономика LIV (кошелёк, лёгкий клиент, wasm-верификатор), realtime-сигналы, телеметрия, UI-хелперы.                                          | Экспорты `./api`, `./auth`, `./fscp`, `./contracts`, `./signals`, `./storage`, `./telemetry`, `./crypto`, `./economy`, `./display`; [`src/fscp/envelope.ts`](packages/flora-client-core/src/fscp/envelope.ts), [`src/api/client.ts`](packages/flora-client-core/src/api/client.ts), [`src/economy/`](packages/flora-client-core/src/economy) | Платформенно-независим; конкретные хранилища/sodium внедряются приложениями.                                                                                                                                            |
-| **apps/Web**                   | Толстый клиент (Next.js App Router). Маршруты `login` и группа `(dashboard)`: `feed`, `messages`, `people`, `communities`, `music`, `notifications`, `profile`, `settings`. | Прокси [`app/api/*/route.ts`](apps/Web/app), API-слой [`lib/socialApi.ts`](apps/Web/lib/socialApi.ts), [`lib/auth.ts`](apps/Web/lib/auth.ts), [`lib/messagingApi.ts`](apps/Web/lib/messagingApi.ts); FSCP в [`lib/fscp/`](apps/Web/lib/fscp)                          | Использует client-core **выборочно** (fscp-bootstrap, signals, display, telemetry); держит **параллельный** REST/FSCP-слой (см. раздел 4). Состояние: React Context + TTL-кэши (без zustand/react-query).               |
-| **apps/Www**                   | Шелл apex `flora-s.net`: пока статика (`GET /`, `GET /health`), без Next и без Social/Gov. `www` → 301 на apex. | [`apps/Www/public/`](apps/Www/public), nginx `/var/www/flora-www` из web-bootstrap. | Не импортирует Web/Gov; не ходит в API. |
-| **apps/Gov**                   | Гражданский портал Flora Gov (`gov.flora-s.net`) — отдельный origin от Social, порт 3001. Гражданская ИА из 8 маршрутов: `overview`, `moderation`, `constitution`, `journal`, `proposals`, `sortition`, `treasury`, `circles`. Живая только модерация; секции FGP — спроектированные оболочки без runtime FGP. Регистрация остаётся в Social. | Same-origin прокси [`lib/floraApiProxy.ts`](apps/Gov/lib/floraApiProxy.ts) на `flora-api` (HttpOnly refresh cookie); [`app/api/auth/[...path]`](apps/Gov/app/api/auth), [`app/api/messaging/[...path]`](apps/Gov/app/api/messaging); шелл [`app/_shell/GovShell.tsx`](apps/Gov/app/_shell/GovShell.tsx) и гейт [`GovAuthGate.tsx`](apps/Gov/app/_shell/GovAuthGate.tsx); сессия [`lib/govSessionStore.ts`](apps/Gov/lib/govSessionStore.ts); модерация [`app/(civic)/moderation`](apps/Gov/app/(civic)/moderation). | Потребляет `@flora/client-core` (auth, api, contracts); **не** импортирует `apps/Web`. Ключ сессии `flora_gov_session_v1`, отдельно от Social. Franking-модерация — замороженный контракт `/api/messaging/franking/*`. Раскрытие disclosure после claim реализовано в анкете модерации; plaintext только на клиенте Gov. |
-| **apps/Mobile**                | Expo SDK 56 / React Native. expo-router: `(auth)` и `(tabs)` (feed, music, messages, notifications, profile; people/communities скрыты).                                    | [`lib/api.ts`](apps/Mobile/lib/api.ts), [`lib/session.ts`](apps/Mobile/lib/session.ts), [`providers/FloraProviders.tsx`](apps/Mobile/providers/FloraProviders.tsx), zustand-стора `stores/*`                                                                          | **Консолидирован** на `@flora/client-core` (api/auth/fscp/contracts/signals). Нативные адаптеры: expo-secure-store, react-native-mmkv, react-native-libsodium, react-native-quick-crypto. State: zustand + react-query. |
-
-### 2.6. Граф связанности модулей (только Contracts)
+### 2.7. Граф связанности модулей (только Contracts)
 
 ```mermaid
 flowchart LR
-    Auth["Flora.Auth"]
-    Users["Flora.Users"]
-    Content["Flora.Content"]
-    Messaging["Flora.Messaging"]
-    Notifications["Flora.Notifications"]
-    Verification["Flora.Verification"]
-    Music["Flora.Music — изолирован"]
+    Auth["flora-auth"]
+    Users["flora-users"]
+    Content["flora-content"]
+    Messaging["flora-messaging"]
+    Notif["flora-notifications"]
+    Verify["flora-verification"]
+    Music["flora-music — изолирован"]
 
-    Auth -->|"IUserProfileProvisioner, IUserProfileReadQueries"| Users
-    Auth -->|"IVerificationChallengeService"| Verification
-    Content -->|"IFollowGraphReader"| Users
-    Content -.->|"реализует IPublicCommunityFollowingStats"| Users
-    Notifications -->|"реализует IMessageSentNotifier"| Messaging
-    Notifications -->|"IUserProfileReadQueries, IAccountReadQueries"| Users
-    Notifications -->|"IAccountReadQueries"| Auth
+    Auth -->|"UserProfileProvisioner, UserProfileQueries, AccountDirectory"| Users
+    Auth -->|"VerificationChallengePort"| Verify
+    Content -->|"FollowGraphReader, AccountSanctionStatus"| Users
+    Notif -->|"MessageSentNotifier, MessageTypingNotifier, MessageReadNotifier"| Messaging
+    Notif -->|"UserProfileReadQueries, AccountDirectory"| Users
 ```
 
-Связанность **низкая** и однонаправленная. Внутри `Modules/` нет ссылок на чужой `Domain`/`Infrastructure` — связи идут через `Contracts` (в т.ч. межмодульные `*.Contracts`, разрешённые [`tools/Validate-Architecture.ps1`](tools/Validate-Architecture.ps1)). Инверсии портов: `IMessageSentNotifier` (Messaging → Notifications), `IPublicCommunityFollowingStats` (Users → Content). `Flora.Music` и `Flora.Verification` не имеют исходящих межмодульных зависимостей. Остаточные нарушения — только в legacy-контроллерах продукта (см. раздел 4).
+Связанность **низкая и однонаправленная**. Внутри модулей нет ссылок на чужой `domain`/`infrastructure` — связи идут через `*-contracts`. Инверсии портов: `MessageSentNotifier`/`MessageTypingNotifier` (Messaging → Notifications), `CommunityFollowStats` (Users → Content), `PasswordResetHook` (Auth → Messaging). `flora-music` и `flora-verification` не имеют исходящих межмодульных зависимостей.
 
 ---
 
@@ -199,17 +276,17 @@ flowchart LR
 sequenceDiagram
     participant U as Браузер (apps/Web)
     participant N as Next route handler (app/api/*)
-    participant A as Flora.API (middleware)
-    participant C as Flora.Social (controller)
-    participant M as Сервис модуля / DbContext
+    participant A as flora-api (middleware)
+    participant C as flora-social (router)
+    participant M as модуль (application)
     participant DB as PostgreSQL
 
-    U->>N: fetch /api/auth/feed (Bearer JWT)
+    U->>N: fetch /api/... (Bearer JWT)
     N->>A: проксирование на FLORA_API_UPSTREAM
-    A->>A: проверка версии клиента, JWT, rate limit
-    A->>C: маршрутизация к action контроллера
+    A->>A: версия клиента, JWT, rate limit, CORS
+    A->>C: маршрутизация
     C->>M: вызов сервиса модуля (Contracts)
-    M->>DB: запрос EF Core (свой DbContext)
+    M->>DB: sqlx-запрос (свои таблицы)
     DB-->>M: строки
     M-->>C: DTO
     C-->>A: JSON (camelCase)
@@ -217,14 +294,14 @@ sequenceDiagram
     N-->>U: JSON
 ```
 
-Веб по умолчанию ходит на собственный origin (`/api/*`), а Next проксирует на `Flora.API` (`FLORA_API_UPSTREAM`); мобильный обращается к API напрямую. При истечении access-токена клиент выполняет single-flight `refresh`. Идеальный путь — `контроллер → сервис модуля → DbContext модуля`; легаси-путь (прямой доступ к нескольким DbContext из контроллера) описан в разделе 4.
+Веб по умолчанию ходит на собственный origin (`/api/*`), Next проксирует на `flora-api` (`FLORA_API_UPSTREAM`); мобильный обращается к API напрямую. При истечении access-токена клиент выполняет single-flight `refresh`.
 
 ### 3.2. FSCP — отправка и чтение E2E-сообщения
 
 ```mermaid
 sequenceDiagram
     participant S as Отправитель (client-core/fscp)
-    participant API as Flora.API / Flora.Messaging
+    participant API as flora-api / flora-messaging
     participant R as Получатель (client-core/fscp)
 
     Note over S,R: Bootstrap — один раз на устройство
@@ -235,8 +312,8 @@ sequenceDiagram
     S->>API: GET e2e-public-key получателя
     API-->>S: X25519 pub получателя
     S->>S: messageKey 32B; тело XChaCha20-Poly1305 (AAD)
-    S->>S: RKE на отправителя и получателя: эфемерный X25519 ECDH + HKDF-SHA256
-    S->>S: подпись конверта Ed25519, сериализация fscp1:base64url(JSON)
+    S->>S: RKE отправителя и получателя: X25519 ECDH + HKDF-SHA256
+    S->>S: подпись конверта Ed25519, fscp1:base64url(JSON)
     S->>API: POST messages { encryptedForReceiver, encryptedForSender }
     API->>API: валидация ТОЛЬКО формы конверта (без расшифровки)
 
@@ -246,20 +323,20 @@ sequenceDiagram
     R->>R: проверка Ed25519 → unwrap RKE → расшифровка тела
 ```
 
-Ключевой инвариант: **сервер никогда не видит plaintext** — он хранит и маршрутизирует строку `fscp1:...` и проверяет только структуру конверта. Криптопримитивы: X25519 (согласование ключей, ECDH в RKE), Ed25519 (подпись конверта и привязка устройств), XChaCha20-Poly1305 (тело сообщения, обёртка ключа в RKE, бэкапы), HKDF-SHA256 (вывод wrap-ключа), Argon2id (парольный бэкап), AES-GCM (медиа-блобы). Нормативные источники: [`documents/fscp/FSCP.md`](documents/fscp/FSCP.md), [`documents/fscp/e2e-security.md`](documents/fscp/e2e-security.md); реализация — [`packages/flora-client-core/src/fscp/`](packages/flora-client-core/src/fscp) и (на вебе) [`apps/Web/lib/fscp/`](apps/Web/lib/fscp).
+Ключевой инвариант: **сервер никогда не видит plaintext** — он хранит и маршрутизирует `fscp1:...` и проверяет только структуру конверта (§4.4). Криптопримитивы: X25519, Ed25519, XChaCha20-Poly1305, HKDF-SHA256, Argon2id, AES-GCM (медиа). Нормативные источники: [`documents/security/fscp.md`](documents/security/fscp.md), [`documents/security/e2e-security.md`](documents/security/e2e-security.md); клиент — [`products/FSCP/ts`](products/FSCP/ts) (SoT) и [`apps/Web/lib/fscp/`](apps/Web/lib/fscp); серверный валидатор — [`fscp-core`](products/FSCP/crates/fscp-core/src/lib.rs).
 
 ### 3.3. Realtime-сигналы (новое сообщение/уведомление → UI)
 
 ```mermaid
 flowchart LR
-    Msg["Flora.Messaging: новое сообщение"]
-    Notif["Flora.Notifications: UserRealtimeHub + SignalsController"]
+    Msg["flora-messaging: новое сообщение"]
+    Notif["flora-notifications: SSE-хаб + FCM"]
     Sse["SSE GET /api/auth/signals/stream"]
     Sig["@flora/client-core/signals"]
     UI["UI: бейджи, инвалидация кэшей"]
-    Fcm["FCM push (Mobile, release)"]
+    Fcm["FCM/APNs push (Mobile)"]
 
-    Msg -->|"IMessageSentNotifier"| Notif
+    Msg -->|"MessageSentNotifier"| Notif
     Notif --> Sse
     Notif -.-> Fcm
     Sse --> Sig
@@ -267,25 +344,25 @@ flowchart LR
     Fcm -.-> UI
 ```
 
-Realtime реализован через **SSE** (in-memory хаб в `Flora.Notifications`), без WebSocket и без брокера сообщений. Эндпоинт `GET /api/auth/signals/stream` живёт в [`Modules/Flora.Notifications/SignalsController.cs`](Modules/Flora.Notifications/SignalsController.cs). Клиент получает лёгкие сигналы `message`/`notification` и инвалидирует кэши/счётчики; параллельно работает polling счётчиков (`has-new`, `unread-count`). На мобильном в release добавляется доставка через FCM. Межмодульное событие «сообщение отправлено» проходит синхронным вызовом порта `IMessageSentNotifier` (Messaging → Notifications), а не через шину событий.
+Realtime — **SSE** (in-memory хаб в `flora-notifications`), без WebSocket и брокера. Эндпоинт `GET /api/auth/signals/stream`; heartbeat `: ping` каждые 25 с (§4.6). Клиент получает лёгкие сигналы `message`/`notification`/`typing`/`read`/`presence` и инвалидирует кэши; параллельно — polling счётчиков. На мобильном в release добавляется FCM/APNs.
 
 ### 3.4. Регистрация по email и смена email (Auth + Verification)
 
 ```mermaid
 sequenceDiagram
     participant C as Клиент
-    participant API as Flora.Social (HTTP)
-    participant Auth as Flora.Auth
-    participant V as Flora.Verification
-    participant DB_A as AuthDbContext
-    participant DB_V as VerificationDbContext
+    participant API as flora-auth (HTTP)
+    participant Auth as flora-auth (application)
+    participant V as flora-verification
+    participant DB_A as таблицы Auth
+    participant DB_V as verification_challenges
     participant SMTP as SMTP
 
     Note over C,SMTP: Регистрация — begin
     C->>API: POST register { email, password }
     API->>Auth: BeginAsync
-    Auth->>V: BeginAsync(EmailRegistration, email)
-    V->>DB_V: INSERT VerificationChallenge (code hash)
+    Auth->>V: VerificationChallengePort.begin
+    V->>DB_V: INSERT challenge (code hash)
     V->>SMTP: SendEmailVerificationCodeAsync
     V-->>Auth: token, expiresAt, devCode (Development)
     Auth->>DB_A: INSERT PendingRegistration (черновик)
@@ -294,70 +371,260 @@ sequenceDiagram
     Note over C,SMTP: Регистрация — complete
     C->>API: POST verify-registration { token, code }
     API->>Auth: CompleteVerificationAsync
-    Auth->>V: ValidateAsync(token, code)
+    Auth->>V: validate(token, code)
     V->>DB_V: проверка hash, TTL
     V-->>Auth: Success
     Auth->>DB_A: UserAccount + UserSession, DELETE PendingRegistration
-    Auth->>V: CancelAsync (best-effort)
+    Auth->>V: cancel (best-effort)
     Auth-->>C: JWT + refresh
-
-    Note over C,DB_A: Отмена / смена email — тот же порт Verification; черновик Auth удаляется первым (без распределённой транзакции), challenge гасится best-effort или по TTL
 ```
 
-Верификация **владеет** challenge и SMTP; Auth **владеет** черновиком регистрации (`PendingRegistration`) и финальным аккаунтом. Между `AuthDbContext` и `VerificationDbContext` нет общей транзакции: при `CancelAsync`/`Complete` сначала коммитится состояние Auth, затем best-effort `Verification.CancelAsync` (см. [`AuthEmailRegistrationOrchestrator`](Modules/Flora.Auth/Flora.Auth.Infrastructure/Services/AuthEmailRegistrationOrchestrator.cs)). Просроченные строки чистятся по TTL в обоих модулях.
+Верификация **владеет** challenge и SMTP; Auth **владеет** черновиком регистрации (`PendingRegistration`) и финальным аккаунтом. Общей транзакции между модулями нет: сначала коммитится состояние Auth, затем best-effort `cancel` (или TTL).
 
 ---
 
-## 4. Технический долг и «мёртвый код»
+## 4. Нормативные инварианты
 
-Список приоритизирован: сверху — нарушения архитектурных границ, снизу — косметика. Каждый пункт — кандидат на рефакторинг.
+Rust-реализация обязана воспроизводить следующее бит-в-бит; проверяется golden-векторами и фикстурами (§7). Источники истины — код и [`documents/`](documents/).
 
-### 4.1. Нарушения границ (высокий приоритет)
+### 4.1. Аутентификация
 
-- **God-контроллер.** [`products/Flora.Social/ImportedSocialController.cs`](products/Flora.Social/ImportedSocialController.cs) — **~3560 строк**. Внедряет `AuthDbContext`, `UsersDbContext`, `ContentDbContext`, `MessagingDbContext` и выполняет прямые EF-запросы, `Add`/`Remove`, `SaveChangesAsync` над доменными сущностями. Это бизнес-логика и персистентность в продуктовом слое — прямое нарушение правила «бизнес-логика только в Modules». Самый крупный долг; декомпозировать на use-cases в `Application`-слоях модулей, оставив в продукте тонкие HTTP-адаптеры.
-- **MessagingController с прямым EF.** [`products/Flora.Social/MessagingController.cs`](products/Flora.Social/MessagingController.cs) — аналогично обращается к `MessagingDbContext` из продукта. Вынести в `Flora.Messaging` по образцу Music/Notifications.
-- **Интерфейсы в Application, а не в Contracts.** `IConversationService`, `INotificationInboxService`, `IContentFeedQueries` объявлены в `Application`-проектах, из-за чего продукт тянет `Application` модулей транзитивно через корни. Поднять публичные интерфейсы в `Contracts`.
+| Инвариант | Значение | Источник |
+| --- | --- | --- |
+| JWT | HS256, issuer `Flora.Auth`, audience `Flora.Ecosystem`, access 15 мин, clock skew **1 мин**, секрет ≥32 символов (`Jwt:Secret`) | [`infrastructure/jwt.rs`](products/Flora.Social/crates/modules/flora-auth/src/infrastructure/jwt.rs) |
+| Клеймы токена | `sub`, `email`, `jti`; фактический wire-набор зафиксирован фикстурой | там же |
+| Refresh | 64 случайных байта → Base64; ротация: новый `jti`, новый refresh, продление на 7 дней; статус-модель `UserSession` | [`application/refresh.rs`](products/Flora.Social/crates/modules/flora-auth/src/application/refresh.rs) |
+| Пароли | Argon2id: salt 16 B, hash 32 B, **t=4, m=65536 KiB, p=2**, хранение `Base64(salt‖hash)` (не PHC-строка) | [`infrastructure/password.rs`](products/Flora.Social/crates/modules/flora-auth/src/infrastructure/password.rs) |
+| Lockout | 5 неудачных логинов → блок 15 мин | [`application/login.rs`](products/Flora.Social/crates/modules/flora-auth/src/application/login.rs) |
+| TOTP | secret 20 B (Base32), issuer `FLORA`, шаг 30 с, окно ±1 | [`infrastructure/totp.rs`](products/Flora.Social/crates/modules/flora-auth/src/infrastructure/totp.rs) |
 
-### 4.2. Дублирование
+### 4.2. Идентификаторы
 
-- **Параллельный клиентский слой на вебе.** [`apps/Web/lib/fscp/`](apps/Web/lib/fscp) и `apps/Web/lib/*Api.ts` дублируют логику, уже имеющуюся в [`@flora/client-core`](packages/flora-client-core) (`./fscp`, `./api`, `./contracts`). Мобильное приложение консолидировано на SDK, веб — нет. Риск: рассинхрон криптопротокола и контрактов между платформами. Цель — свести веб на client-core, оставив только тонкие платформенные обёртки.
+- UUID **v7** для новых сущностей (`uuid::Uuid::now_v7()`).
+- UUID **v5**: namespace DNS `6ba7b810-9dad-11d1-80b4-00c04fd430c8`; деривации `DmConversationUuid` (`"{min}|{max}|fscp-dm-v1"`, ordinal-сортировка строковых UUID) и `AgreementPublicKeyId` (`"{user}|{epoch}|agreement-v1"`) — байтовый паритет с TS (`products/FSCP/ts/src/floraUuid.ts`).
+- GUID в JSON — lowercase, с дефисами.
 
-### 4.3. Заглушки и неиспользуемый код
+### 4.3. JSON-сериализация
 
-- **No-op эндпоинты.** `MapUsersModuleEndpoints()`, `MapContentModuleEndpoints()`, `MapMessagingModuleEndpoints()`, `MapMusicModuleEndpoints()` в композиции продукта — пустые заглушки (маршруты Music/Notifications уже подхватываются через `AddApplicationPart` модулей).
-- **Неиспользуемая зависимость.** `tweetnacl` присутствует в [`apps/Web/package.json`](apps/Web/package.json), но не импортируется в исходниках.
+- camelCase; **null-поля сериализуются явно** — в serde не использовать `skip_serializing_if` на nullable-полях контрактов.
+- Даты — ISO 8601 UTC.
+- Курсоры пагинации (`nextCursor`) — **opaque-контракт**; формат фиксируется фикстурами по эндпоинтам.
+- Формы ошибок (тела 4xx/5xx) — часть контракта.
 
-### 4.4. Преждевременная сложность (overengineering)
+### 4.4. FSCP (серверная валидация формы конверта)
 
-- **gRPC-инфраструктура без потребителей.** [`infrastructure/Flora.gRPC`](infrastructure/Flora.gRPC) и `AuthGrpcService` существуют, но: контракт один (`auth.proto`), генерация только серверная, клиентов нет, по умолчанию выключено, межмодульно не используется (модули общаются in-process через `Contracts`). Дублирует HTTP-аутентификацию. Держать как «спящую» опцию осознанно либо удалить до реального перехода на межсервисное взаимодействие.
+Сервер не расшифровывает — только структурная валидация `fscp1:base64url(JSON)`: версия=1, лимиты (конверт ≤200k символов, внутренний JSON ≤120k байт, тело ≤64 KB), bootstrap-epoch `00000000-0000-4000-8000-000000000001`, ровно 2 получателя (1:1 DM), `conversationUuid`/`agreementPublicKeyId` через UUID v5 (§4.2), RKE `x25519-hkdf-xchacha20poly1305` (ephemeral 32 B, salt 32 B, nonce 24 B), Ed25519 (pub 32 B, подпись 64 B), совпадение `encryptedForReceiver == encryptedForSender`.
 
-### 4.5. Косметика (naming smells)
+Реализация — [`fscp-core`](products/FSCP/crates/fscp-core/src/lib.rs); паритет закреплён вектором `fscp-wire-validator-v1.json` (+22 негатива, точные строки ошибок) и тестами [`backend/Tests/parity`](backend/Tests/parity). Полный golden-транскрипт `fscp-message-transcript-v1.json` проходит клиентский путь на Rust (canonical JSON, Ed25519, RKE unwrap, расшифровка). Гибридный FSCP v2 (X25519 + ML-KEM-768) закреплён векторами заранее; в продакшн-крейты не входит.
 
-- **Файлы `Class1.cs` как composition root.** Дефолтные имена не переименованы: [`products/Flora.Social/Class1.cs`](products/Flora.Social/Class1.cs) (содержит `FloraSocialComposition`), [`Modules/Flora.Notifications/Class1.cs`](Modules/Flora.Notifications/Class1.cs), [`Modules/Flora.Verification/Class1.cs`](Modules/Flora.Verification/Class1.cs) (уже содержит `VerificationModuleComposition`, но имя файла — `Class1.cs`), [`Flora.gRPC`](infrastructure/Flora.gRPC). Переименовать в осмысленные (`*ModuleComposition.cs`) для навигации.
+### 4.5. Rate limiting (fixed window, 429)
 
-### 4.6. Контроль регрессий границ
+| Политика | Партиция | Лимит / окно |
+| --- | --- | --- |
+| `social-login` | IP | 10 / 5 мин |
+| `social-register` | IP | 8 / 15 мин |
+| `social-verify` | IP | 12 / 15 мин |
+| `social-refresh` | IP | 60 / 5 мин |
+| `social-account-sensitive` | JWT sub → IP | 10 / 15 мин |
+| `social-write` | JWT sub → IP | 60 / 5 мин |
+| `social-upload` | JWT sub → IP | 30 / 10 мин |
+| `e2e-key-backup-write` | user | 5 / сутки |
+| `e2e-recovery-read` | user | 5 / сутки |
+| `e2e-challenge` | user | 20 / сутки |
 
-Проверку однонаправленности зависимостей и изоляции модулей автоматизирует [`tools/Validate-Architecture.ps1`](tools/Validate-Architecture.ps1): для `module-application` и `module-infrastructure` разрешены ссылки на любой `Modules/**/*.Contracts`, запрещены чужие `Application`/`Domain`/`Infrastructure`. Продукт (`Flora.Social`) должен ссылаться только на **корни** модулей и `Flora.Shared`. Рекомендуется прогонять скрипт в CI.
+Источники: [`flora-auth/src/http/rate_limit.rs`](products/Flora.Social/crates/modules/flora-auth/src/http/rate_limit.rs), [`flora-content/src/http/rate_limit.rs`](products/Flora.Social/crates/modules/flora-content/src/http/rate_limit.rs), [`flora-users/src/http/rate_limit.rs`](products/Flora.Social/crates/modules/flora-users/src/http/rate_limit.rs). IP-партиция читает первый hop `X-Forwarded-For` — шлюз обязан корректно передавать XFF. Семантика — fixed window, не GCRA.
 
-### 4.7. Недавно закрыто (для контекста)
+### 4.6. Realtime (SSE)
 
-- **Flora.Verification** — выделен из Auth: `VerificationDbContext`, `IVerificationChallengeService`, SMTP (`Smtp` в конфиге), миграция `verification_challenges`; из Auth удалены `PendingEmailChange`, `verification_code_hash`, локальный SMTP.
-- **IUserDisplayNameResolver** — реализация перенесена в [`Modules/Flora.Notifications/Flora.Notifications.Infrastructure/UserDisplayNameResolver.cs`](Modules/Flora.Notifications/Flora.Notifications.Infrastructure/UserDisplayNameResolver.cs) через `IUserProfileReadQueries` + `IAccountReadQueries`.
-- **HTTP-образец переиспользования** — контроллеры Music и Notifications/Push/Signals в корневых сборках модулей; продукт подключает их через `AddMusicModuleControllers()` / `AddNotificationsModuleControllers()`.
-- **Flora.Social.csproj** — только корни 7 модулей + `Flora.Shared` (без прямых ссылок на слои).
+`GET /api/auth/signals/stream`: `text/event-stream`, кадр `event: {name}\ndata: {json}\n\n`, heartbeat `: ping\n\n` каждые **25 с**, события `connected` (connectionId), `message`, `notification`, `notification_removed` (`{ notificationUuid, groupKey? }`; companion data-only FCM `type=notification_dismiss` + `tag`), `presence`, `typing` (коалесинг ~1/с), `read` (metadata only). Хаб in-memory (per-user / per-connection каналы), без брокера; presence watch scoped to SSE connection. Клиенты, не понимающие новое событие, его игнорируют (additive).
+
+### 4.7. Заголовки и middleware
+
+- `X-Flora-Client: {platform}/{version}` → при `version < FloraMobile:MinClientVersion` ответ **426** с `{ error, minClientVersion }` ([`client_version.rs`](backend/crates/flora-api/src/client_version.rs)); также используется Notifications для фильтра платформ.
+- Порядок конвейера: `CORS → проверка версии клиента → JWT-аутентификация → авторизация → rate limiter`.
+- CORS: `FloraWeb:CorsOrigins`, credentials.
+
+### 4.8. Конфигурация
+
+Слои и семантика ASP.NET сохранены: `appsettings.json` → `appsettings.{Environment}.json` → (Development) `appsettings.Local.json` → env-переменные с `__` (`Jwt__Secret`, `ConnectionStrings__FloraDatabase`, `Smtp__Host`, `Media__FfmpegPath`, `Flora__AdminBroadcastToken`, `Push__Firebase__*`, `FloraMobile__MinClientVersion`). Ключи регистронезависимы; каталог переопределяется `FLORA_CONFIG_DIR`; реализация — `flora_shared::config`.
 
 ---
 
-### Сводка для навигации
+## 5. Переходная топология (strangler fig, архив)
 
-| Хочу понять…                           | Смотреть                                                                                                                                                                                     |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Точку входа и middleware               | [`Flora.API/Program.cs`](Flora.API/Program.cs)                                                                                                                                               |
-| Что и как собирается в продукт         | [`products/Flora.Social/Class1.cs`](products/Flora.Social/Class1.cs)                                                                                                                         |
-| Email-верификация (модуль)             | [`Modules/Flora.Verification`](Modules/Flora.Verification), порт [`IVerificationChallengeService`](Modules/Flora.Verification/Flora.Verification.Contracts/IVerificationChallengeService.cs) |
-| HTTP Music / Notifications (в модулях) | [`Modules/Flora.Music/MusicController.cs`](Modules/Flora.Music/MusicController.cs), [`Modules/Flora.Notifications/`](Modules/Flora.Notifications/)                                           |
-| Границы и правила                      | [`AGENTS.md`](AGENTS.md), [`.agents/skills/`](.agents/skills/)                                                                                                                               |
-| E2E-протокол                           | [`documents/fscp/FSCP.md`](documents/fscp/FSCP.md), [`packages/flora-client-core/src/fscp/`](packages/flora-client-core/src/fscp)                                                                      |
-| Рекомендации                           | [`documents/fira/FIRA.md`](documents/fira/FIRA.md)                                                                                                                                                     |
-| Поиск (ядро + модули)                  | [`documents/fsa/FSA.md`](documents/fsa/FSA.md), [`products/FSA`](products/FSA)                                                                                                                          |
-| Схему БД и порядок миграций            | [`Flora.Migrations`](Flora.Migrations)                                                                                                                                                       |
+> Миграция завершена 2026-07-15 (§6.0). Раздел сохранён как история решений и как источник инвариантов §5.3.
+
+### 5.1. Rust-хост как единая точка входа
+
+```mermaid
+flowchart LR
+    Clients["apps/Web (Next proxy) + apps/Mobile"] --> Nginx["nginx (VPS)"]
+    Nginx --> Gate["flora-api (Rust), единая точка входа"]
+    Gate -->|"маршруты"| RustMods["flora-social + модули"]
+    Gate -.->|"legacy fallback (выключен)"| DotNet["Flora.API (.NET) — удалён"]
+    RustMods --> Db[("PostgreSQL flora_core")]
+```
+
+Маршрутизацию ведёт Rust-хост (таблица маршрутов в коде, покрыта тестами), а не nginx по regex-спискам. После Фазы 5 `Gateway:DotnetUpstream` пуст: незаматченные маршруты отвечают 404, .NET-fallback отсутствует.
+
+### 5.2. Межъязыковые порты (история)
+
+Когда модуль уезжал в Rust, а потребители ещё на C#, in-process порт заменялся внутренним gRPC (tonic ⇄ Grpc.AspNetCore), транспорт — localhost, наружу не публиковался. Protos остались в [`infrastructure/Flora.gRPC/Protos/`](infrastructure/Flora.gRPC/Protos).
+
+| Порт | Направление | Жил с фазы | Умер в фазе |
+| --- | --- | --- | --- |
+| `IVerificationChallengeService` | C# Auth → Rust Verification | 2a | 2b |
+| `IUserProfileReadQueries`, `IFollowGraphReader` | C# Content/Notifications → Rust Users | 2b | 3 / 4 |
+| `IAccountReadQueries` | C# Notifications → Rust Auth | 2b | 4 |
+| `IPublicCommunityFollowingStats` | Rust Users → C# Content | 2b | 3 |
+
+Судьба `flora-grpc-bridge` и protos — открытый вопрос §11.2.
+
+### 5.3. Данные и владение
+
+- Одна БД, одна схема, **нулевая миграция данных**: cutover модуля — флип маршрутов + переключение исполнителя фоновых задач.
+- В окно cutover схема модуля **заморожена**; после стабилизации новые миграции пишет только `flora-migrate`, история — в отдельной таблице модуля (`__flora_migrations_<module>`).
+- Правило «один писатель на таблицу в каждый момент» соблюдается флипом маршрутов целиком по модулю; фоновые задачи переезжают одновременно с HTTP.
+- Откат внутри окна безопасен: схема не менялась.
+
+### 5.4. Соответствие технологий (история)
+
+| Было (.NET) | Стало (Rust) | Примечание |
+| --- | --- | --- |
+| ASP.NET Core (Kestrel, MVC) | axum + tower + hyper, tokio | SSE и multipart нативно |
+| DI-контейнер | Явная композиция + `Arc<AppState>` | §2.4 |
+| EF Core + Npgsql (7 DbContext) | sqlx (Postgres, compile-time проверка) | Общий `PgPool`, владение таблицами по модулям |
+| EF-миграции (`Flora.Migrations`) | `flora-migrate`: sqlx migrate | Отдельная таблица истории на модуль |
+| System.Text.Json (camelCase) | serde/serde_json (`rename_all = "camelCase"`) | §4.3 |
+| JwtBearer middleware | jsonwebtoken + tower-слой | HS256, общий секрет — §4.1 |
+| Konscious Argon2id | argon2 (RustCrypto) | Формат хранения бит-в-бит — §4.1 |
+| Otp.NET (TOTP) | totp-rs | issuer `FLORA`, окно ±1 |
+| `RandomNumberGenerator` | rand / getrandom (OsRng) | refresh 64 B, CSRF 32 B, HMAC-key 64 B |
+| ASP.NET RateLimiter (fixed window) | Собственный tower-слой fixed window | Семантика — §4.5; GCRA не подходит |
+| SSE (`SignalsController`) | axum `Sse` + tokio broadcast per user | Формат кадров и ping — §4.6 |
+| FirebaseAdmin SDK (FCM) | FCM HTTP v1: reqwest + gcp_auth | Тот же service-account JSON |
+| SMTP-клиент (Verification) | lettre | Секция `Smtp` без изменений |
+| ffmpeg через `Process` | ffmpeg через `tokio::process` | Те же `Media:FfmpegPath` / `Media:FfprobePath` |
+| `IHostedService` / `BackgroundService` | tokio-задачи + graceful shutdown | Music workers, Verification gRPC |
+| Grpc.AspNetCore (`Flora.gRPC`, спящий) | tonic / prost | Мост эпохи миграции — §5.2 |
+| `ILogger` | tracing + tracing-subscriber | JSON-логи |
+| `Flora.Shared` (`FloraUuid`, `UuidV5`) | `flora-shared` (uuid v5/v7) | Байтовый паритет — §4.2 |
+| `TimestampAuditInterceptor` (EF) | Явное `created_at`/`updated_at` в репозиториях | Интерцепторов нет — поле задаётся кодом |
+
+---
+
+## 6. Фазы миграции (архив)
+
+| Фаза | Скоуп | Эндпоинты | ~LOC ушедшего кода | Межъязыковые мосты |
+| --- | --- | --- | --- | --- |
+| 0 | Фундамент: workspace, шлюз, parity-харнесс, CI | 3 (`/`, `/health`, `/version`) | — | нет |
+| 1 | **Music** | 22 | 3.5k | нет |
+| 2a | **Verification** | 0 (только порт) | 0.3k | Verification-сервер (Rust) |
+| 2b | **Users + Auth** | 35 | 2.6k + доля god-контроллера | users-read, auth-read; content-stats |
+| 3 | **Content** (FIRA-F/C) | 39 | 2.5k + доля god-контроллера | все мосты Users/Content умирают |
+| 4 | **Messaging + Notifications** (FSCP, SSE, FCM) | 51 | 3.8k + `MessagingController` | все мосты умирают |
+| 5 | Вывод .NET, смена тулинга | — | −22k | — |
+
+### 6.0. Статус владения
+
+> Обновляется в том же PR, что и событие. Агенты и люди сверяются с таблицей до правок кода модуля.
+
+| Единица | Владелец сейчас | Статус | Freeze-окно |
+| --- | --- | --- | --- |
+| Хост / шлюз (`/`, `/health`, `/version`) | **Rust** `flora-api` (:5290) | C# удалён; `Gateway:DotnetUpstream` пуст | — |
+| Music | **Rust** | HTTP + workers | — |
+| Verification | **Rust** | порт + опциональный tonic | — |
+| Users | **Rust** | HTTP + FIRA-P | — |
+| Auth | **Rust** | HTTP (login/register/sessions/…) | — |
+| Content | **Rust** | HTTP + media/video worker | — |
+| Messaging | **Rust** | HTTP + E2E FSM | — |
+| Chat Organizer | **Rust** | opaque FSCP-ORG blob store | — |
+| Notifications | **Rust** | inbox + SSE + FCM/APNs | — |
+| Economy (FEP) | **Rust** (родной) | вне strangler; `Economy:Enabled` | — |
+
+**Фаза 5 завершена (2026-07-15):** проекты `Flora.API`, `Modules/*`, `Flora.Shared`, `Flora.Migrations`, C#-часть `products/Flora.Social` удалены; CI без `dotnet`; `Validate-Architecture.ps1` снят (остался `validate-architecture-rust.ps1`); protos сохранены.
+
+---
+
+## 7. Стратегия верификации
+
+1. **Golden-вектора (unit):** UUID v5/v7, Argon2 (verify существующих хешей), TOTP, JWT, FSCP-конверты, FIRA-скореры всех четырёх компонентов «кандидат → Score» + позиционные фикстуры постобработки FIRA-F ([`documents/test-vectors/`](documents/test-vectors)). Вектора не редактируются руками; consumer-тесты — [`backend/Tests/parity/tests/fira_vectors.rs`](backend/Tests/parity/tests/fira_vectors.rs), `fscp_*_vectors.rs`, `fscp_transcript_vectors.rs`.
+2. **Contract fixtures (контракт):** `artifacts/contract-fixtures/` → TS-тесты client-core. Rust-интеграционные тесты обязаны выдавать те же формы; набор фикстур — арбитр публичного контракта (§1.2).
+3. **Differential/shadow (система):** `flora-diff` (replay GET на два апстрима, семантический дифф) — инструмент эпохи миграции; после Фазы 5 применяется точечно при рискованных изменениях.
+4. **Смоки клиентов (e2e):** `npm run ci` (typecheck/lint/test всех workspaces) + ручной прогон Web/Mobile на staging: логин, лента, отправка E2E-сообщения, пуш.
+5. **Нагрузочные:** k6/vegeta на горячие маршруты (feed, messages, медиа) и удержание массовых SSE; критерий — p95 и RSS не хуже базлайна.
+6. **Conformance движков:** для FGCE — карта §12 спеки и [`products/fgce/tests/conformance`](products/fgce/tests/conformance) (fuzz, benchmark, байтовые фикстуры); для FRC — гейты wasm/wire версий.
+
+---
+
+## 8. Эксплуатация
+
+- **Деплой:** VPS; `flora-api` — systemd-юнит (или контейнер) на внутреннем порту; nginx смотрит на Rust-хост. Канарейка — на уровне таблицы маршрутов/процента, откат — конфиг-флип.
+- **Наблюдаемость:** tracing (JSON), access log хоста; метрики латентности per-route, доля 4xx/5xx, удержание SSE.
+- **Секреты:** только env (`Jwt__Secret`, `Smtp__*`, `Push__Firebase__*`, `Flora__AdminBroadcastToken`); machine-local — в `local/` (gitignored), см. [`security.md`](security.md).
+- **CI:** `npm run ci` (typecheck + lint + test) и cargo-конвейер: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, [`tools/validate-architecture-rust.ps1`](tools/validate-architecture-rust.ps1).
+
+---
+
+## 9. Технический долг
+
+Актуальное (по убыванию приоритета):
+
+- **Параллельный клиентский слой на вебе.** [`apps/Web/lib/fscp/`](apps/Web/lib/fscp) (~2.9k строк) и `apps/Web/lib/*Api.ts` дублируют логику [`@flora/client-core`](packages/flora-client-core) (`./fscp`, `./api`, `./contracts`). Мобильное приложение консолидировано, веб — нет. Риск: рассинхрон криптопротокола и контрактов. Целевой путь — Rust-клиент по [`next-architecture.md`](next-architecture.md) §8: Stage 2A full committed (W1a+W1b+W2c1a+W2a2+W2b2+W2c2), W2d/chat committed; W2c1b — Stage 2B after W7b2a2; `apps/Web/lib/fscp` удаляется в W2c1b (Stage 2B); `products/FSCP/ts` — W2c1b; `@flora/client-core`/`packages/flora-design` — W9e; residual отсутствует.
+- **FSCP-клиент: SoT в TypeScript.** Rust-крейты `fscp-core`/`fscp-crypto` покрывают серверную валидацию и часть крипто-примитивов; клиентского session FSM (conversation/group/key backup/device recovery) в Rust нет. Это главный блокер перехода клиентов на Rust ([`next-architecture.md`](next-architecture.md)); cutover — атомарный W1a+W1b+W2c1a; canary/TS removal W2c1b — Stage 2B after W7b2a2 (committed chat consumer).
+- **FGCE не подключён.** Ни один shell (`apps/*`) и ни один пакет не ссылается на `fgce`; контракт C ABI v3 существует, интеграции нет.
+- **Legacy-маршруты messaging.** [`flora-messaging/src/http/legacy.rs`](products/Flora.Social/crates/modules/flora-messaging/src/http/legacy.rs) сохраняет старую форму `/api/auth/messages*`; судьба — после перехода веба на Rust-клиент (`next-architecture.md` W7b2a/W7b2b–W7c).
+- **Спящая gRPC-инфраструктура.** `flora-grpc-bridge` и protos не имеют потребителей после Фазы 5; Verification использует tonic опционально. Решение — §11.2.
+- **Неиспользуемая зависимость.** `tweetnacl` присутствует в [`apps/Web/package.json`](apps/Web/package.json), но в исходниках не импортируется.
+- **Устаревшие описания крейтов.** `description` в `Cargo.toml` модулей всё ещё говорит «переносится в Фазе N» — косметика после Фазы 5.
+
+Исторический долг, закрытый миграцией: god-контроллер `ImportedSocialController` (~3.5k строк) декомпозирован по модулям; `MessagingController` с прямым EF поглощён `flora-messaging`; интерфейсы из `Application` перенесены в `*-contracts`; no-op `Map*ModuleEndpoints` и `Class1.cs`-имена исчезли вместе с C#.
+
+---
+
+## 10. Риски и меры
+
+| Риск | Мера |
+| --- | --- |
+| Регрессии JSON-сериализации (даты, null, регистр) | Инварианты §4.3, contract fixtures, TS-парсеры как арбитр |
+| Числовой паритет FIRA (f64, порядок операций) | Golden-вектора + differential top-K с допуском; формулы переносятся 1:1 |
+| Дрейф клиентской криптографии TS ↔ Rust | Один набор test vectors; `webParity.test.ts` в `products/FSCP/ts`; запрет «улучшений» при переносе |
+| Крупные `bytea`-ответы и память | Стриминг ответов, лимиты размера, мониторинг RSS |
+| Два писателя в таблицы модуля при частичном изменении | Владение таблицами по модулям; миграции только через `flora-migrate` |
+| SSE-шторм при реконнекте | Heartbeat 25 с, reconnect с backoff, per-user каналы |
+| Судьба protos и gRPC-моста | Решение до первого межсервисного выноса (§11.2) |
+
+---
+
+## 11. Решения и открытые вопросы
+
+### 11.1. Закрытые решения (действуют)
+
+- **Миграции** — `sqlx migrate`, история в отдельной таблице на модуль (`__flora_migrations_<module>`); refinery отвергнут: sqlx уже в стеке. Реестр — [`flora-migrate/src/registry.rs`](backend/crates/flora-migrate/src/registry.rs).
+- **Пиновка версий** — toolchain в [`rust-toolchain.toml`](rust-toolchain.toml); версии crates объявляются только в `workspace.dependencies`; фактическая пиновка — закоммиченный `Cargo.lock`; CI собирает с `--locked`; `cargo deny` следит за лицензиями, дублями и advisories.
+- **Конфиг хоста** — слои и семантика ASP.NET (§4.8), реализация `flora_shared::config`, каталог переопределяется `FLORA_CONFIG_DIR`.
+
+### 11.2. Открытые вопросы
+
+1. **Судьба protos** (`infrastructure/Flora.gRPC/Protos/`) и `flora-grpc-bridge`: контракты будущих микросервисов или архив? До решения новые protos не добавляются.
+2. **Legacy-маршруты messaging**: вывод после консолидации веба на client-core либо сохранение как совместимость.
+3. **Активация FSCP franking**: включение эмиссии тега после снятия заморозки wire и проверки на golden-векторах.
+4. **FSCP v2 (PQ hybrid)**: активация X25519+ML-KEM-768 — отдельное решение с миграцией эпох и устройств.
+
+---
+
+## 12. Навигация
+
+| Хочу понять… | Смотреть |
+| --- | --- |
+| Точку входа и middleware | [`backend/crates/flora-api/src/lib.rs`](backend/crates/flora-api/src/lib.rs), [`routes.rs`](backend/crates/flora-api/src/routes.rs) |
+| Как собирается продукт | [`flora-social/src/lib.rs`](products/Flora.Social/crates/flora-social/src/lib.rs) (`compose_product`) |
+| Email-верификация | [`flora-verification`](products/Flora.Social/crates/modules/flora-verification), порт `VerificationChallengePort` |
+| FSCP-валидатор | [`fscp-core`](products/FSCP/crates/fscp-core/src/lib.rs), [`documents/security/fscp.md`](documents/security/fscp.md) |
+| Схему БД и миграции | [`flora-migrate`](backend/crates/flora-migrate), [`src/registry.rs`](backend/crates/flora-migrate/src/registry.rs) |
+| Границы и правила | [`AGENTS.md`](AGENTS.md), [`.agents/skills/`](.agents/skills/) |
+| E2E-протокол | [`documents/security/fscp.md`](documents/security/fscp.md), [`products/FSCP/ts`](products/FSCP/ts) |
+| Рекомендации | [`documents/fira/FIRA.md`](documents/fira/FIRA.md) |
+| Поиск | [`documents/fsa/FSA.md`](documents/fsa/FSA.md), [`products/FSA`](products/FSA) |
+| Композиция 2D | [`products/fgce/docs/fgce.md`](products/fgce/docs/fgce.md) |
+| Будущую Rust-архитектуру | [`next-architecture.md`](next-architecture.md) |

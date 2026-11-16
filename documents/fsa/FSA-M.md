@@ -3,7 +3,7 @@
 **Status:** Active — нормативная спека; реализация v1 в `fsa_core::messages`  
 **Version:** 0.1  
 **Date:** 2026-08-02  
-**Depends on:** [`FSA.md`](./FSA.md) · [`../fscp/FSCP.md`](../fscp/FSCP.md) · [`../fscp/e2e-security.md`](../fscp/e2e-security.md)
+**Depends on:** [`FSA.md`](./FSA.md) · [`../security/fscp.md`](../security/fscp.md) · [`../security/e2e-security.md`](../security/e2e-security.md)
 
 ---
 

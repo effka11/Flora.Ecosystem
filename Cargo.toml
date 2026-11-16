@@ -1,4 +1,4 @@
-# Flora.Ecosystem Cargo workspace (next-architecture.md §2).
+# Flora.Ecosystem Cargo workspace (architecture.md §2).
 # Root includes backend/crates (host) + products/* (App + Functional).
 # Future "Platform" rename = this root layout. Rules: §2.3, tools/validate-architecture-rust.ps1.
 

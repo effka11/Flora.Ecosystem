@@ -50,7 +50,7 @@ async fn main() -> anyhow::Result<()> {
             None => tracing::info!(
                 module = module.module,
                 owner = module.current_owner,
-                "миграциями владеет C#/EF — пропуск (next-architecture.md §5.3)",
+                "миграциями владеет C#/EF — пропуск (architecture.md §5.3)",
             ),
         }
     }

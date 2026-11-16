@@ -253,7 +253,8 @@ fi
 cat >/etc/systemd/system/flora-api.service <<'EOF'
 [Unit]
 Description=Flora API
-After=network.target
+After=network.target postgresql.service
+Wants=postgresql.service
 # Phase 5: sole HTTP host — do not Wants= flora-api-dotnet.
 
 [Service]

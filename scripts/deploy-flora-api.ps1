@@ -225,7 +225,13 @@ try {
     }
 
     $sshExe = @(New-SshTransportOpts -IdentityKey $IdentityFile) + @("${User}@${Server}")
-    $tarPath = (Get-Command -Name tar -CommandType Application -ErrorAction Stop).Path
+    # Several tar.exe may be in PATH (Git for Windows + System32); prefer Windows bsdtar,
+    # because GNU tar reads the "C:" drive prefix as a remote host.
+    $tarCandidates = @(Get-Command -Name tar -CommandType Application -ErrorAction Stop)
+    $systemTar = $tarCandidates |
+        Where-Object { $_.Path -like (Join-Path $env:SystemRoot "System32\tar.exe") } |
+        Select-Object -First 1
+    $tarPath = if ($systemTar) { $systemTar.Path } else { $tarCandidates[0].Path }
 
     if ($BuildMode -eq "Remote") {
         Write-Host "Packing source for remote cargo build..."

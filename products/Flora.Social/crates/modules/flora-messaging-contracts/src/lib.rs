@@ -1,4 +1,4 @@
-//! Контракты модуля Messaging — DTO и trait-порты без бизнес-логики (next-architecture.md §2.2).
+//! Контракты модуля Messaging — DTO и trait-порты без бизнес-логики (architecture.md §2.2).
 //!
 //! Публичные порты для Notifications (`MessageSentNotifier` / C# `IMessageSentNotifier`).
 //! Чужим модулям разрешена зависимость только от этого crate (§2.3).
@@ -925,7 +925,7 @@ pub enum FrankingResolveDecision {
 /// Signing public key plus optional submit-time wrap roster.
 ///
 /// Wrap targets are nested on this frozen GET (`/franking/server-key`,
-/// next-architecture.md §1.2) instead of a new path. Roster SQL must not
+/// architecture.md §1.2) instead of a new path. Roster SQL must not
 /// change the GET status: failure yields empty wraps and the signing key.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

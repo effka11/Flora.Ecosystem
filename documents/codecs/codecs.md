@@ -39,7 +39,7 @@ CODECS — политика сжатия и хранения медиа в эк�
 
 **Non-Goals:**
 
-- Спецификация FSCP wire-format — [`documents/fscp/FSCP.md`](../fscp/FSCP.md).
+- Спецификация FSCP wire-format — [`documents/security/fscp.md`](../security/fscp.md).
 - Выбор UI плеера и дизайн контролов — зона apps/Web.
   Фото-пайплайн (FRC-I + WebP) — [`codecs-image.md`](./codecs-image.md).
 
@@ -193,4 +193,4 @@ FRC-кодеки — инфраструктурные библиотеки бе�
 
 ---
 
-*E2E-протокол сообщений: [`documents/fscp/FSCP.md`](../fscp/FSCP.md). Платформа E2E: [`documents/fscp/e2e-security.md`](../fscp/e2e-security.md).*
+*E2E-протокол сообщений: [`documents/security/fscp.md`](../security/fscp.md). Платформа E2E: [`documents/security/e2e-security.md`](../security/e2e-security.md).*

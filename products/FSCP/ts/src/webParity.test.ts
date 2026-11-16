@@ -1,7 +1,7 @@
 /**
  * Cross-impl parity (documents/fscp/FSCP.md §Test vectors): байт-критичные модули
  * apps/Web/lib/fscp обязаны давать идентичный результат с @flora/fscp
- * (products/FSCP/ts) до консолидации клиентов (next-architecture.md §9). Дрейф =
+ * (products/FSCP/ts) до консолидации клиентов (architecture.md §9). Дрейф =
  * молчаливая потеря совместимости wire между Web и Mobile.
  */
 import { createRequire } from "node:module";

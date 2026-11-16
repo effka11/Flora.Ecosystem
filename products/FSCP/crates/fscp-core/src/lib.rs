@@ -1,6 +1,6 @@
 //! Серверная структурная валидация FSCP wire — порт `products/Flora.Social/FscpWireEnvelopeValidator.cs`.
 //!
-//! Functional product: `products/FSCP`. Инвариант next-architecture.md §4.4: сервер **не расшифровывает**.
+//! Functional product: `products/FSCP`. Инвариант architecture.md §4.4: сервер **не расшифровывает**.
 //! Golden: `documents/test-vectors/fscp-wire-validator-v1.json`.
 
 mod d2d_recovery;

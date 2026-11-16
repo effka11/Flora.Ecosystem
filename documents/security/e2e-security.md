@@ -2,11 +2,11 @@
 
 ## Описание
 
-Этот документ описывает целевую production-модель безопасности для сообщений FLORA: настоящее end-to-end encryption, восстановление доступа, recovery-фразу, смену email, заморозку украденного аккаунта, доверенные устройства, API-контракты, rollout и release gates. Защищённый личный чат — протокол **FSCP** (Flora Secure Communication Protocol): нормативная спецификация wire-format, криптографии сообщений и серверной валидации — [FSCP.md](FSCP.md). Этот файл покрывает **платформенный** контур (key epochs, backup/recovery, FSM, trusted devices, freeze).
+Этот документ описывает целевую production-модель безопасности для сообщений FLORA: настоящее end-to-end encryption, восстановление доступа, recovery-фразу, смену email, заморозку украденного аккаунта, доверенные устройства, API-контракты, rollout и release gates. Защищённый личный чат — протокол **FSCP** (Flora Secure Communication Protocol): нормативная спецификация wire-format, криптографии сообщений и серверной валидации — [fscp.md](fscp.md). Этот файл покрывает **платформенный** контур (key epochs, backup/recovery, FSM, trusted devices, freeze).
 
 Главная цель: для пользователя сообщения выглядят как обычный мессенджер, но сервер FLORA не имеет технической возможности расшифровать историю переписки.
 
-**Смежные документы:** [`FSCP.md`](FSCP.md) — wire/крипто сообщений; [`../fgp/FGP.md`](../fgp/FGP.md) — governance-инварианты (тайна переписки, запрет обязательного клиентского сканирования §1.2 п. 7, franking как единственный канал модерации §6.5); [`../../next-architecture.md`](../../next-architecture.md) §4.4 — заморозка формы валидации на время миграции на Rust.
+**Смежные документы:** [`fscp.md`](fscp.md) — wire/крипто сообщений; [`../fgp/FGP.md`](../fgp/FGP.md) — governance-инварианты (тайна переписки, запрет обязательного клиентского сканирования §1.2 п. 7, franking как единственный канал модерации §6.5); [`../../architecture.md`](../../architecture.md) §4.4 — заморозка формы валидации на время миграции на Rust.
 
 Вход осуществляется по email + пароль. На этом фундаменте строится архитектура безопасности, но email и пароль решают разные задачи:
 
@@ -112,7 +112,7 @@ Email восстанавливает доступ к аккаунту, но не
 **Конституционная граница (FGP).** Модерация E2E-пространства подчинена не-полномочиям governance ([`../fgp/FGP.md`](../fgp/FGP.md) §1.2, §6.5). Нормативно:
 
 - **обязательное клиентское сканирование (client-side scanning) запрещено** конституционно (FGP §1.2 п. 7): governance не может обязать клиент сканировать plaintext до отправки. Это **hard-инвариант**, не продуктовая вилка;
-- **единственный** санкционированный канал для приватной переписки — **добровольная жалоба участника** через **message franking** (FGP §6.5): криптографическое доказательство «это сообщение отправлено этим отправителем через этот сервер» **без** доступа к остальной истории. Спецификация — RFC-draft [`franking.md`](franking.md) (FSCP-FRANK; обзор — [`FSCP.md`](FSCP.md) §Целевой алгоритм → Message franking); активация в v1.1+ после снятия заморозки wire;
+- **единственный** санкционированный канал для приватной переписки — **добровольная жалоба участника** через **message franking** (FGP §6.5): криптографическое доказательство «это сообщение отправлено этим отправителем через этот сервер» **без** доступа к остальной истории. Спецификация — RFC-draft [`franking.md`](franking.md) (FSCP-FRANK; обзор — [`fscp.md`](fscp.md) §Целевой алгоритм → Message franking); активация в v1.1+ после снятия заморозки wire;
 - **серверный escrow** «расшифровать по запросу модерации» запрещён (ломает модель E2E и FGP §1.2 п. 1).
 
 Разбор по типам контента:
@@ -205,13 +205,13 @@ Recovery-фраза не хранится на сервере.
 
 Сервер не должен хранить `recoveryVerifierHash` или другой проверяемый hash recovery-фразы. Корректность recovery проверяется локальной попыткой расшифровки ciphertext. Это снижает риск offline/online brute force по server-side verifier.
 
-### Recovery-фраза из 12 слов
+### Recovery-фраза: 12 слов (v1) / 24 слова (v2)
 
 Требования:
 
 - генерируется только на клиенте через криптографически стойкий random;
 - слова выбираются из фиксированного словаря, например 2048 слов;
-- 12 слов дают примерно 132 бита энтропии, если слова действительно случайные;
+- 12 слов (v1) дают примерно 132 бита; 24 слова (v2) — 256 бит, если слова действительно случайные;
 - пользователь не должен придумывать слова сам;
 - фраза показывается как аварийный ключ, а не как обычный пароль;
 - для применения recovery всегда нужно подтверждение по email;
@@ -219,6 +219,8 @@ Recovery-фраза не хранится на сервере.
 - ошибка recovery не должна раскрывать, какое именно слово неверное;
 - после нескольких серверных recovery-flow попыток нужен cooldown и security event;
 - локальные ошибки ввода слов клиент может ограничивать для UX, но не должен отправлять слова или позиции ошибок на сервер.
+
+**v2 target (ADR-21).** Новые recovery backup используют **24 слова / 256 бит**; 12-словные v1-backup остаются читаемыми, upgrade — при следующей ротации backup. 12 слов = 132 бита, то есть ~66 бит против Grover — недостаточно для новых долгоживущих backup.
 
 ### Нормализация recovery-фразы
 
@@ -479,7 +481,7 @@ Production baseline:
 
 Для групп в будущем — MLS или sender keys.
 
-Детализация **FSCP v1 / message layer** (состояние 1:1 сессии, RKE, safety number, MVP vs target ratchet, pre-keys): [FSCP.md](FSCP.md).
+Детализация **FSCP v1 / message layer** (состояние 1:1 сессии, RKE, safety number, MVP vs target ratchet, pre-keys): [fscp.md](fscp.md).
 
 ## Lazy decrypt и загрузка истории
 
@@ -854,7 +856,9 @@ Production stack:
 | Random | WebCrypto secure random | Вся генерация ключей/nonce/word indexes только через CSPRNG |
 | Hash/fingerprint | SHA-256 / BLAKE2b | Только для fingerprint, не для password KDF |
 
-Для протокола v1 fallback на AES-GCM запрещён. Если в будущем нужен AES-GCM режим, он должен быть отдельной версией протокола с отдельными test vectors, nonce rules и migration policy.
+**FCS-2 (v2 target, [`ADR-21`](../adr/ADR-21-crypto-suite-pq-migration.md)).** Гибрид `X25519 + ML-KEM-768` для key agreement, гибрид `Ed25519 + ML-DSA-65` для подписей, `XChaCha20-Poly1305` для media, 24-словная recovery, `SHA-512`/`BLAKE3-512` для safety number. `FCS-1` v1 остаётся текущим; v1 backup/media читаются. AES-GCM на wire и в media v2 не используется. 24-словная recovery и `XChaCha` media используют новые `backupFormatVersion`/`recoveryFormatVersion`/media descriptor `version`; новые записи — только v2. `UserDeviceKey` v2 добавляет `mlKemEncapsulationKey` и `mlDsaPublicKey`; backup v2 содержит PQ private keys.
+
+Для протокола v1 fallback на AES-GCM запрещён. Если в будущем нужен AES-GCM режим, он должен быть отдельной версией протокола с отдельными test vectors, nonce rules и migration policy. `AES-256-GCM` допускается только как at-rest примитив web `ClientStateEnvelope` (WebCrypto non-extractable); на wire и для media v2 — `XChaCha20-Poly1305`.
 
 ### KDF-параметры
 
@@ -865,6 +869,8 @@ Production stack:
 | Password backup desktop | 64 MiB | 3 | 1 | 16-32 bytes |
 | Password backup low-end/mobile | 32 MiB | 3 | 1 | 16-32 bytes |
 | Recovery backup | 64 MiB | 4 | 1 | 16-32 bytes |
+
+Для 24-словной recovery-фразы (v2, ADR-21) entropy — 256 бит; Argon2id-параметры не снижать.
 
 Правила:
 
@@ -1078,7 +1084,7 @@ flora.messaging.device-key.v1 | userUuid | keyEpochId | deviceUuid | signingPubl
 
 ### MessageEnvelope (FSCP)
 
-Схема `MessageEnvelope`, plaintext сообщения, AAD, RKE unwrap, подпись envelope и правила `preKeyId` — нормативно в [FSCP.md](FSCP.md) (§MessageEnvelope, §Key agreement v1, §Canonical encoding, §Server-side validation). Golden-векторы: [test-vectors/fscp-rke-wrap-key-v1.json](../test-vectors/fscp-rke-wrap-key-v1.json), [test-vectors/fingerprint-v1.json](../test-vectors/fingerprint-v1.json).
+Схема `MessageEnvelope`, plaintext сообщения, AAD, RKE unwrap, подпись envelope и правила `preKeyId` — нормативно в [fscp.md](fscp.md) (§MessageEnvelope, §Key agreement v1, §Canonical encoding, §Server-side validation). Golden-векторы: [test-vectors/fscp-rke-wrap-key-v1.json](../test-vectors/fscp-rke-wrap-key-v1.json), [test-vectors/fingerprint-v1.json](../test-vectors/fingerprint-v1.json).
 
 ### DeviceToDeviceRecoveryEnvelope
 
@@ -1643,12 +1649,12 @@ Auth + Messaging: restore locked or active state
 - frontend не хранит root key / FSCP device private keys plaintext в `localStorage` (web: sealed IDB vault, SEC-1);
 - CSP запрещает inline scripts;
 - есть test vectors для backup decrypt, recovery decrypt и message decrypt;
-- **FSCP v1.0 (формальный релиз спецификации):** соблюдены проверки из [FSCP.md](FSCP.md); в CI или аналоге прогоняются golden-векторы [test-vectors/fscp-rke-wrap-key-v1.json](../test-vectors/fscp-rke-wrap-key-v1.json) и [test-vectors/fingerprint-v1.json](../test-vectors/fingerprint-v1.json);
+- **FSCP v1.0 (формальный релиз спецификации):** соблюдены проверки из [fscp.md](fscp.md); в CI или аналоге прогоняются golden-векторы [test-vectors/fscp-rke-wrap-key-v1.json](../test-vectors/fscp-rke-wrap-key-v1.json) и [test-vectors/fingerprint-v1.json](../test-vectors/fingerprint-v1.json);
 - реализованы `GET recovery-backups` и `GET recovery-backup/{recoveryKeyId}` с разделением политики (метаданные vs ciphertext);
 - реализованы `POST .../unlock-complete/challenge`, поля `epochIdentityPublicKeys` / `epochUnlockSignatures` и индекс `KeyEpochPublicIdentity`;
 - есть ручной security review перед релизом;
 - **соц-продукт:** зафиксированы границы E2E для ленты/постов/профиля (раздел **Границы E2E в продукте FLORA**), политика жалоб без plaintext, push/email без цитирования E2E-текста, отдельные rate limits или бюджеты на соц-действия при злоупотреблениях;
-- **протокол сообщений (FSCP v1):** реализованы требования [FSCP.md](FSCP.md) для v1 (включая handshake и негативный сценарий после revoke device).
+- **протокол сообщений (FSCP v1):** реализованы требования [fscp.md](fscp.md) для v1 (включая handshake и негативный сценарий после revoke device).
 
 ## Test vectors и проверяемость
 
@@ -1680,7 +1686,7 @@ Auth + Messaging: restore locked or active state
 | `recipient_key_envelope_v1_wrong_aad` | изменение recipient/user/device/keyEpoch ломает decrypt |
 | `fscp_rke_wrap_key_v1_success` | X25519 + HKDF + XChaCha20-Poly1305 IETF → 32-байтовый `messageKey`; данные: [test-vectors/fscp-rke-wrap-key-v1.json](../test-vectors/fscp-rke-wrap-key-v1.json) |
 | `fingerprint_v1_success` | safety number 1:1: SHA-256 от UTF-8 preimage; данные: [test-vectors/fingerprint-v1.json](../test-vectors/fingerprint-v1.json) |
-| `message_session_revoked_device_v1_failure` | цепочка: handshake/сессия 1:1 → encrypt → decrypt на peer → `POST .../devices/{id}/revoke` отправителя → повторный decrypt или отправка с тем же device id падает по ожидаемой ошибке (см. [FSCP.md](FSCP.md)); данные: [test-vectors/fscp-revoked-device-v1.json](../test-vectors/fscp-revoked-device-v1.json), потребители TS `revokedDeviceVector.test.ts` + Rust `fscp_revoked_device_vectors.rs` |
+| `message_session_revoked_device_v1_failure` | цепочка: handshake/сессия 1:1 → encrypt → decrypt на peer → `POST .../devices/{id}/revoke` отправителя → повторный decrypt или отправка с тем же device id падает по ожидаемой ошибке (см. [fscp.md](fscp.md)); данные: [test-vectors/fscp-revoked-device-v1.json](../test-vectors/fscp-revoked-device-v1.json), потребители TS `revokedDeviceVector.test.ts` + Rust `fscp_revoked_device_vectors.rs` |
 | `device_to_device_recovery_envelope_v1_success` | trusted device передаёт выбранные epochs новому device; данные: [test-vectors/fscp-d2d-recovery-v1.json](../test-vectors/fscp-d2d-recovery-v1.json), потребители TS `d2dRecoveryVector.test.ts` + Rust `fscp_d2d_recovery_vectors.rs` |
 | `device_to_device_recovery_envelope_v1_wrong_challenge` | изменение recovery request или target device ломает decrypt/signature (кейсы `_wrong_challenge`, `_tampered_ciphertext`, `_foreign_signature`, `_empty_epochs` в том же файле) |
 | `device_signature_v1_success` | device key signature валидна |
@@ -1757,7 +1763,7 @@ Race condition rule: если состав devices изменился между
 | Device display name | 100 символов |
 | Security event metadata | 8 KiB |
 
-Если нужны большие вложения, они не входят в plaintext `body`: файл шифруется отдельным file key, загружается как encrypted object storage payload, а сообщение содержит encrypted attachment descriptor.
+Если нужны большие вложения, они не входят в plaintext `body`: файл шифруется отдельным file key, загружается как encrypted object storage payload, а сообщение содержит encrypted attachment descriptor. **Media v2 (ADR-21):** `XChaCha20-Poly1305` STREAM; v1 `AES-GCM` descriptors остаются читаемыми.
 
 ## Миграция и rollout
 
@@ -1872,7 +1878,7 @@ E2E нельзя включать для всех пользователей, п
    - device-to-device recovery envelope проходит positive/negative vectors;
    - sender device signature проверяется через epoch account identity;
    - dependency audit крипто-библиотек;
-   - требования **FSCP v1.0** ([FSCP.md](FSCP.md)) — envelope, RKE unwrap, safety number, негатив после revoke — закрыты тестами, включая golden [test-vectors/fscp-rke-wrap-key-v1.json](../test-vectors/fscp-rke-wrap-key-v1.json) и [test-vectors/fingerprint-v1.json](../test-vectors/fingerprint-v1.json);
+   - требования **FSCP v1.0** ([fscp.md](fscp.md)) — envelope, RKE unwrap, safety number, негатив после revoke — закрыты тестами, включая golden [test-vectors/fscp-rke-wrap-key-v1.json](../test-vectors/fscp-rke-wrap-key-v1.json) и [test-vectors/fingerprint-v1.json](../test-vectors/fingerprint-v1.json);
 
 2. **Security policy gate**
    - password reset переводит account-level E2E в FSM **`locked`** (продуктово — **E2E locked**, см. глоссарий);

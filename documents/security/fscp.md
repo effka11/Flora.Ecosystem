@@ -19,7 +19,7 @@ FSCP (Flora Secure Communication Protocol) — протокол защищённ
 - [`e2e-security.md`](./e2e-security.md) — платформенный контур (epochs, backup/recovery, FSM, devices, freeze).
 - [`franking.md`](./franking.md) — FSCP-FRANK, RFC-draft message franking (модерация E2E по добровольной жалобе; активация v1.1+).
 - [`../fgp/FGP.md`](../fgp/FGP.md) — governance. FSCP реализует конституционные инварианты FGP §1.1–§1.2: «тайна переписки» (сервер хранит только ciphertext) и запрет обязательного клиентского сканирования (§1.2 п. 7). Модерация E2E-пространства проходит **только** по добровольной жалобе через message franking (FGP §6.5, см. §Целевой алгоритм → Message franking).
-- [`../../next-architecture.md`](../../next-architecture.md) §1.2, §4.4 — на время миграции бэкенда на Rust wire FSCP v1 и bootstrap-epoch **заморожены**; сервер лишь воспроизводит структурную валидацию бит-в-бит.
+- [`../../architecture.md`](../../architecture.md) §1.2, §4.4 — на время миграции бэкенда на Rust wire FSCP v1 и bootstrap-epoch **заморожены**; сервер лишь воспроизводит структурную валидацию бит-в-бит.
 - [`../FSCP-REVIEW.md`](../FSCP-REVIEW.md) — ревью спецификации и реализации (2026-07-14): вердикт, actionable-находки, расхождения docs↔факт, порядок remediation.
 
 **Ревизии:**
@@ -116,6 +116,8 @@ Production stack для **сообщений** FSCP v1:
 | Fingerprint | SHA-256 |
 | Random | CSPRNG (WebCrypto / libsodium) |
 
+**Crypto suite.** Таблица выше — `FCS-1` и замороженный wire v1. Целевой v2 — `FCS-2` ([`ADR-21`](../adr/ADR-21-crypto-suite-pq-migration.md)): `X25519 + ML-KEM-768`, `Ed25519 + ML-DSA-65`, `XChaCha20-Poly1305`, `Argon2id`, 24-словная recovery. v1 байты **не меняются**; `FCS-2` входит major bump v2.
+
 Для v1 **запрещён** fallback на AES-GCM. Password/recovery KDF (Argon2id) — в [`e2e-security.md`](./e2e-security.md).
 
 **Версии payload (v1):**
@@ -209,7 +211,7 @@ fscp1:<base64url(UTF-8 JSON MessageEnvelope)>
 ```
 
 - `blocks[]` — упорядоченный список; `kind ∈ { text, voice, image, video }`. Неизвестный `kind` получатель **сохраняет** как placeholder-блок (не выбрасывает молча): без этого старый клиент показал бы сообщение нового типа как пустое (v1.0-errata-5, forward-compat).
-- Медиа-блоки (`voice`/`image`/`video`) **не** несут байты в plaintext: они содержат `assetUuid` и `encryption { algorithm: "aes-gcm", keyBase64Url, nonceBase64Url }`; сам ассет шифруется отдельным file key и грузится как encrypted object (см. [`e2e-security.md`](./e2e-security.md) §Размерные лимиты — attachment descriptor). `messageKey` беседы **не** переиспользуется как file key.
+- Медиа-блоки (`voice`/`image`/`video`) **не** несут байты в plaintext: они содержат `assetUuid` и `encryption { algorithm: "aes-gcm", keyBase64Url, nonceBase64Url }`; сам ассет шифруется отдельным file key и грузится как encrypted object (см. [`e2e-security.md`](./e2e-security.md) §Размерные лимиты — attachment descriptor). `messageKey` беседы **не** переиспользуется как file key. **v2 target (ADR-21):** `XChaCha20-Poly1305` STREAM; v1 `AES-GCM` descriptor остаётся читаемым.
 - `replyTo` опционален (денормализованный превью реплая).
 - **Read-compat:** получатель обязан принимать legacy-форму `{ "type": "text", "body": "…", "clientCreatedAt": "…" }` и нормализовать её в единственный `text`-блок. Отправитель v1.0-errata-1 пишет только блочную форму.
 - **Паддинг длины (v1.0-errata-5):** перед AEAD compact-JSON plaintext дополняется top-level полем `"pad": "00…0"` до фиксированных бакетов — шаг 256 Б до 4 КиБ, дальше шаг 1 КиБ (`padPlaintextJsonV1` / `fscpPlaintextBucketBytes` в `@flora/fscp`). Серверу и наблюдателю канала утекает только номер бакета, а не точная длина сообщения. Получатель игнорирует `pad` как неизвестное top-level поле — паддинг read-compatible со старыми читателями и **не** меняет байты конверта.
@@ -278,7 +280,7 @@ Golden: [`test-vectors/fscp-rke-wrap-key-v1.json`](../test-vectors/fscp-rke-wrap
     messageKeyId  ← UUIDv7 (CSPRNG)          # в v1 — uuid, не счётчик
     createdAt     ← now() в ISO-8601 UTC
     keyEpochId    ← FSCP_BOOTSTRAP_KEY_EPOCH_ID
-    conversationUuid ← UUIDv5(ns, "{min}|{max}|fscp-dm-v1")   # см. §4.2 next-architecture
+    conversationUuid ← UUIDv5(ns, "{min}|{max}|fscp-dm-v1")   # см. architecture.md §4.2
     senderDeviceUuid = receiverDeviceUuid = FSCP_BOOTSTRAP_DEVICE_UUID
  2. messageKey    ← 32 случайных байта (CSPRNG)
  3. bodyAad       ← messageBodyAadLine(...)  # UTF-8, UUID в нижнем регистре
@@ -331,7 +333,7 @@ Golden: [`test-vectors/fscp-rke-wrap-key-v1.json`](../test-vectors/fscp-rke-wrap
 
 ### C. Сервер — структурная валидация (без расшифровки)
 
-Нормативный порядок (реализация — [`products/FSCP/crates/fscp-core/src/lib.rs`](../../products/FSCP/crates/fscp-core/src/lib.rs), `try_validate_dual_wire`; форма и строки ошибок заморожены — [`next-architecture.md`](../../next-architecture.md) §4.4):
+Нормативный порядок (реализация — [`products/FSCP/crates/fscp-core/src/lib.rs`](../../products/FSCP/crates/fscp-core/src/lib.rs), `try_validate_dual_wire`; форма и строки ошибок заморожены — [`architecture.md`](../../architecture.md) §4.4):
 
 ```text
  1. dual-wire: encryptedForReceiver == encryptedForSender (Ordinal)     # legacy-мост, см. §Known limitations
@@ -413,6 +415,8 @@ flora.fscp.v1.safety-number|<keyEpochId>|<conversationUuid>|<pkLowB64u>|<pkHighB
 **Выход:** `fingerprintSha256Hex` = lowercase hex SHA-256(preimage), 64 символа.
 
 Golden: [`test-vectors/fingerprint-v1.json`](../test-vectors/fingerprint-v1.json).
+
+**v2 target (ADR-21).** Safety number v2 включает Ed25519 и ML-DSA public keys; hash — `SHA-512` или `BLAKE3-512`; v1 `fingerprintSha256Hex` остаётся для v1-истории и не переиспользуется как v2-safety-number.
 
 **Phase 1 (до key transparency):**
 
@@ -530,7 +534,7 @@ recipientInstallationUuid | previewKeyId | issuedAt | expiresAt
 
 ## Целевой алгоритм (roadmap, не входит в замороженный v1 wire)
 
-Раздел нормативен как **план**. Pre-keys и v2 активируются только явным bump версии. Wire-дельта franking **реализована в коде**, но эмиссия тега выключена (`emitFrankTag` off) — байты v1 не меняются, пока не пройдена ступень 3 [`franking.md`](./franking.md) §Активация и не снята заморозка wire ([`next-architecture.md`](../../next-architecture.md) §1.2). Остальное ниже (pre-keys, ratchet, PQ в продакшене) по-прежнему **после** bump'а.
+Раздел нормативен как **план**. Pre-keys и v2 активируются только явным bump версии. Wire-дельта franking **реализована в коде**, но эмиссия тега выключена (`emitFrankTag` off) — байты v1 не меняются, пока не пройдена ступень 3 [`franking.md`](./franking.md) §Активация и не снята заморозка wire ([`architecture.md`](../../architecture.md) §1.2). Остальное ниже (pre-keys, ratchet, PQ в продакшене) по-прежнему **после** bump'а.
 
 ### v1.1 — one-time pre-keys (roadmap; не текущий wire)
 
@@ -559,7 +563,7 @@ SK  = HKDF(DH1 ‖ DH2 ‖ DH3 ‖ DH4)  # root key начальной сесс�
 - **DH ratchet:** при смене направления стороны обмениваются новыми ephemeral DH public (в заголовке сообщения), root key продвигается (`KDF_RK`) — даёт post-compromise security.
 - **Заголовок сообщения:** `dhPublic`, `previousChainLength (PN)`, `messageNumber (N)` для доставки out-of-order и skipped-message keys (буфер с лимитом).
 
-**Отображение на wire v2 (эскиз, отдельная спецификация):** `MessageEnvelope.version = 2`; `recipientKeyEnvelope` заменяется на `ratchetHeader { dhPublicBase64Url, pn, n }` + `messageKeyId`, ассоциированный с ratchet-шагом; AAD-строки получают суффикс `.v2` и включают `dhPublic`, `pn`, `n`. Тело по-прежнему XChaCha20-Poly1305 IETF под per-message key.
+**Отображение на wire v2 (эскиз, отдельная спецификация):** `MessageEnvelope.version = 2` + `cryptoSuite` (`FCS-2`); `recipientKeyEnvelope` заменяется на `ratchetHeader { dhPublicBase64Url, pn, n }` + `messageKeyId`, ассоциированный с ratchet-шагом; подпись envelope — две компоненты (`ed25519` + `ml-dsa-65`), обе проверяются; AAD-строки получают суффикс `.v2` и включают `dhPublic`, `pn`, `n`. Тело по-прежнему XChaCha20-Poly1305 IETF под per-message key.
 
 **Инварианты миграции v1→v2:**
 
@@ -569,15 +573,16 @@ SK  = HKDF(DH1 ‖ DH2 ‖ DH3 ‖ DH4)  # root key начальной сесс�
 
 ### Post-quantum (v2+, нормативное направление)
 
-Актуальная угроза уже для v1 — **harvest-now-decrypt-later**: адверсарий записывает ciphertext сегодня и расшифровывает после появления криптографически значимого квантового компьютера. Для долгоживущей личной переписки это главный PQ-риск; подпись/аутентификация, напротив, требует атаки в реальном времени и мигрирует позже.
+Актуальная угроза уже для v1 — **harvest-now-decrypt-later**: адверсарий записывает ciphertext сегодня и расшифровывает после появления криптографически значимого квантового компьютера. Для долгоживущей личной переписки это главный PQ-риск; подпись/аутентификация менее критичны для HNDL, но долгоживущая identity требует hybrid-подписи уже в v2 (FCS-2).
 
 Нормативные решения:
 
 1. **Гибрид, не замена.** Key agreement переводится на **X25519 + ML-KEM-768** (FIPS 203): `ss = KDF(ss_x25519 ‖ ss_mlkem ‖ transcript)`. Чистый PQ-KEM без классической компоненты запрещён — молодые схемы не имеют сопоставимой истории криптоанализа; взлом любой из двух компонент не раскрывает сессию.
 2. **Точки внедрения.** v1.1 pre-key bundle расширяется до пары (X25519 pre-key, ML-KEM encapsulation key), обе подписаны epoch identity; X3DH v2 выполняется по PQXDH-схеме (референс: Signal PQXDH — ML-KEM закрывает initial handshake). PQ-укрепление самого ratchet (направление Signal SPQR / triple ratchet) — отдельное решение после стабилизации, DH-шаги ratchet до тех пор классические.
-3. **Подписи.** Ed25519 остаётся для аутентификации; миграция на ML-DSA (FIPS 204) — отдельный milestone после вызревания экосистемы (размер подписи ≥ 2420 B против 64 B — цена, не оправданная моделью угроз аутентификации сегодня).
-4. **Размеры и wire.** ML-KEM-768: encapsulation key 1184 B, ciphertext 1088 B — RKE-лимит 8 KiB выдерживает гибрид с запасом; растёт только RKE, тело сообщения не меняется (XChaCha20-Poly1305 — symmetric, PQ-стойкость при 256-битном ключе достаточна).
-5. **Gate.** Активация — вместе с major bump v2: KAT-векторы FIPS 203 + собственные гибридные транскрипт-векторы (та же дисциплина потребления, §Test vectors) + внешний криптоаудит гибридного KDF.
+3. **Подписи.** `FCS-2`: гибрид **Ed25519 + ML-DSA-65** (FIPS 204) для envelope и device/epoch identity; обе подписи обязательны, downgrade запрещён. Чистый ML-DSA без Ed25519 не вводится; Ed25519 без PQ-компоненты остаётся только для чтения v1-истории. `FCS-2C` использует **Ed25519 + SLH-DSA-128s** (hash-based, консервативный; цена — ~7.8 KB и медленная подпись) для долгоживущей identity. Точные размеры и suite ID — [`ADR-21`](../adr/ADR-21-crypto-suite-pq-migration.md).
+4. **Размеры и wire.** ML-KEM-768: encapsulation key 1184 B, ciphertext 1088 B; ML-DSA-65: public key 1952 B, signature 3309 B — RKE-лимит 8 KiB и body-лимит 64 KiB выдерживают гибрид для 1:1; тело сообщения не меняется (XChaCha20-Poly1305 — symmetric, PQ-стойкость при 256-битном ключе достаточна). Групповой fan-out с per-recipient ML-KEM не масштабируется — группы v2 переходят на sender keys/MLS ([`groups-and-organizer.md`](./groups-and-organizer.md)).
+5. **Gate.** Активация — вместе с major bump v2: KAT-векторы FIPS 203/204 + собственные гибридные транскрипт-векторы (та же дисциплина потребления, §Test vectors) + негативы downgrade/implicit rejection + внешний криптоаудит гибридного KDF и композиции подписи.
+6. **Crypto suite ID.** v2 envelope несёт `cryptoSuite` (или `kemId`/`sigId`/`aeadId`/`hashId`); v1-клиенты читают только v1; v2-клиенты обязаны отклонять downgrade и неизвестный suite. Реестр — [`ADR-21`](../adr/ADR-21-crypto-suite-pq-migration.md).
 
 **Прототип комбинера (выполнено, v2-draft).** Конкретная инстанциация формулы п. 1, закреплённая golden-вектором `fscp_hybrid_kem_v2draft_v1` (§Test vectors) с тремя независимыми реализациями ML-KEM (kyber-py ↔ @noble/post-quantum ↔ RustCrypto `ml-kem`); в продакшн-код не входит до v2 design review:
 
@@ -640,7 +645,7 @@ MLS или sender keys — отдельная спецификация. Не с�
 | --- | --- | --- |
 | `fscp_rke_wrap_key_v1_success` | [fscp-rke-wrap-key-v1.json](../test-vectors/fscp-rke-wrap-key-v1.json) | X25519 + HKDF + AEAD → 32-байтовый `messageKey` |
 | `fingerprint_v1_success` | [fingerprint-v1.json](../test-vectors/fingerprint-v1.json) | Safety number preimage + SHA-256 |
-| `fscp_wire_validator_v1` | [fscp-wire-validator-v1.json](../test-vectors/fscp-wire-validator-v1.json) | Серверная структурная валидация wire: позитив + 26 негативов (27 кейсов), точные строки ошибок (форма заморожена, [`next-architecture.md`](../../next-architecture.md) §4.4 — Rust воспроизводит байт-в-байт) |
+| `fscp_wire_validator_v1` | [fscp-wire-validator-v1.json](../test-vectors/fscp-wire-validator-v1.json) | Серверная структурная валидация wire: позитив + 26 негативов (27 кейсов), точные строки ошибок (форма заморожена, [`architecture.md`](../../architecture.md) §4.4 — Rust воспроизводит байт-в-байт) |
 | `fscp_message_transcript_v1` | [fscp-message-transcript-v1.json](../test-vectors/fscp-message-transcript-v1.json) | **Полный транскрипт** Algorithm A/B: plaintext (unicode) → body AEAD → RKE обоих получателей → canonical JSON → Ed25519 → `fscp1:`-wire, со всеми промежуточными значениями; варианты `signature_tampered` (клиент и серверная криптопроверка отклоняют, форма проходит) и `legacy_unsigned` (v1.0-errata-5: клиент отклоняет по умолчанию, читает только через явный `allowUnsignedLegacy`; сервер отклоняет) |
 | `fscp_franking_v1` | [franking-v1.json](../test-vectors/franking-v1.json) | Message franking ([`franking.md`](./franking.md)): commit → HMAC-тег → квитанция сервера → полная верификация жюри + негативы с причинами отказа; франкуется **сообщение транскрипт-вектора** (жалоба доказуема для реального wire) |
 | `message_session_revoked_device_v1_failure` | [fscp-revoked-device-v1.json](../test-vectors/fscp-revoked-device-v1.json) | **Golden transcript revoke-сценария** (§Device revocation): M1 до revoke (decrypt ok, сессия ready) → revoke sender-устройства → M2 и повтор M1 отклоняются policy-слоем сервера (`REVOKED_SENDER_DEVICE_ERROR`) и клиента (`evaluateInboundSenderDevice` → `compromised_local`), исходящие блокирует session FSM; кейс `cryptoBypassDecrypt: ok` фиксирует, что криптография wire остаётся валидной — отказ политика, не крипто |
@@ -666,7 +671,7 @@ MLS или sender keys — отдельная спецификация. Не с�
 **Требование потребления (v1.0-errata-1, устраняет разрыв «вектор есть, но не проверяется»):** golden-векторы обязаны иметь **consumer-тесты**, иначе compliance-пункт считается невыполненным. Текущие потребители (CI: `npm run test` / `cargo test`):
 
 - клиентский тест [`goldenVectors.test.ts`](../../products/FSCP/ts/src/goldenVectors.test.ts): RKE unwrap даёт `messageKeyBase64Url` бит-в-бит (плюс покомпонентно: AAD-строка, X25519 shared secret, HKDF wrap key, детерминированный AEAD-шифротекст); `fingerprint-v1.json` — реализация safety number даёт `fingerprintSha256Hex`; `backend-parity/uuid-v1.json` — клиентские `deriveIds` сходятся с **замороженным** golden (исторический C#-эталон, Фаза 5 снята);
-- **cross-impl parity:** [`webParity.test.ts`](../../products/FSCP/ts/src/webParity.test.ts) утверждает, что `apps/Web/lib/fscp/{constants,aad,canonicalJson,deriveIds}` дают **идентичный** результат с `@flora/fscp` (`products/FSCP/ts`) на общих входах (защита от дрейфа двух клиентских реализаций до их консолидации, [`next-architecture.md`](../../next-architecture.md) §9);
+- **cross-impl parity:** [`webParity.test.ts`](../../products/FSCP/ts/src/webParity.test.ts) утверждает, что `apps/Web/lib/fscp/{constants,aad,canonicalJson,deriveIds}` дают **идентичный** результат с `@flora/fscp` (`products/FSCP/ts`) на общих входах (защита от дрейфа двух клиентских реализаций до их консолидации, [`architecture.md`](../../architecture.md) §9);
 - серверный тест (Rust) [`fscp_wire_vectors.rs`](../../backend/Tests/parity/tests/fscp_wire_vectors.rs) прогоняет `fscp-wire-validator-v1.json` через `flora_messaging::fscp` (`fscp-core`): accept/reject и **точная строка ошибки**. Исторический C#-эталон `FscpWireEnvelopeValidator` снят вместе с хостом (Фаза 5); golden заморожен и больше не регенерируется из C#;
 - клиентская криптография на RustCrypto: [`fscp_client_crypto_vectors.rs`](../../backend/Tests/parity/tests/fscp_client_crypto_vectors.rs) воспроизводит RKE-вектор (X25519, HKDF, XChaCha20-Poly1305) и fingerprint-вектор — тройная верификация (python-генератор ↔ TS ↔ Rust) и задел Rust client-core;
 - **полный транскрипт** `fscp_message_transcript_v1` потребляют TS [`transcriptVector.test.ts`](../../products/FSCP/ts/src/transcriptVector.test.ts) (decrypt через `decryptFscpWireEnvelope`, canonical signing payload) и Rust [`fscp_transcript_vectors.rs`](../../backend/Tests/parity/tests/fscp_transcript_vectors.rs) (RustCrypto + ed25519-dalek + порт canonical JSON [`canonical_json.rs`](../../backend/Tests/parity/src/canonical_json.rs)). Это замыкает пару «клиентская криптография ⇄ серверная форма/подпись» на **одном** сообщении. Исторический C#-прогон того же wire снят с Фазой 5;
@@ -712,7 +717,7 @@ E2E-переписка **не** используется для рекоменд
 | Safety number / fingerprint в UI | ✅ UI закрыт (errata-6) | `computeSafetyNumberV1` из `@flora/client-core/fscp` + «Проверка шифрования» в меню 1:1; peer identity берётся только из успешно расшифрованного и проверенного входящего wire, поэтому до первого входящего модал честно показывает not-ready. Локальный `verified contact` остаётся future work |
 | `FscpV1ConversationSession` / session state | **реализовано (библиотека)** | чистая FSM [`conversationSession.ts`](../../products/FSCP/ts/src/conversationSession.ts) в `@flora/fscp` (реэкспорт `@flora/client-core/fscp`; переходы + re-handshake, unit-тесты); интеграция в UI-поток — вместе с safety number surface |
 | Golden-векторы в CI | ✅ подключены | consumer-тесты: `goldenVectors.test.ts` + `transcriptVector.test.ts` (`@flora/fscp`), `fscp_*_vectors.rs` (Rust, включая `fscp_wire_vectors.rs`); полный транскрипт покрывает байт-критичные пути — см. §Test vectors |
-| Две параллельные клиентские реализации FSCP | **дрейф-риск, огорожен** | `apps/Web/lib/fscp` vs `@flora/fscp` (`products/FSCP/ts`); байт-критичные модули покрыты parity-тестом `webParity.test.ts`; консолидация форка на SoT `@flora/fscp` остаётся — [`next-architecture.md`](../../next-architecture.md) §2.0 / §9 |
+| Две параллельные клиентские реализации FSCP | **дрейф-риск, огорожен** | `apps/Web/lib/fscp` vs `@flora/fscp` (`products/FSCP/ts`); байт-критичные модули покрыты parity-тестом `webParity.test.ts`; консолидация форка на SoT `@flora/fscp` остаётся — [`architecture.md`](../../architecture.md) §2.0 / §9 |
 | Golden transcript после device revoke | ✅ закрыто (errata-6) | `message_session_revoked_device_v1_failure` — [fscp-revoked-device-v1.json](../test-vectors/fscp-revoked-device-v1.json) + потребители TS/Rust; серверный device-policy на send-пути (`REVOKED_SENDER_DEVICE_ERROR`), клиентский inbound-policy `evaluateInboundSenderDevice`; HTTP `approve` (errata-5) и `recover-key` (errata-6) выставлены |
 | Enforcement device-policy на send-пути ограничен | by design (v1) | v1-wire несёт bootstrap sentinel device (bindings нет — проверка не срабатывает); policy активируется автоматически с переходом на реальные per-device UUID в wire (v1.1+); отзыв материала при revoke уже действует через FSM/devices API |
 
@@ -745,7 +750,7 @@ E2E-переписка **не** используется для рекоменд
 - ✅ Серверная криптопроверка Ed25519 подписи envelope (defense-in-depth) — выполнено в errata-5 (`fscp_core::verify_envelope_signature`, Algorithm C шаг 12).
 - ✅ Golden transcript `message_session_revoked_device_v1_failure` + HTTP `recover-key` (POST/GET, серверная валидация + хранилище с TTL) — выполнено в errata-6; `approve` выставлен ранее (errata-5, [`e2e-security.md`](./e2e-security.md) §Devices).
 - Safety number: добавить локальный `verified contact` и сбрасывать его при смене epoch identity; сам OOB fingerprint UI 1:1 выполнен в errata-6.
-- Консолидация Web-форка `apps/Web/lib/fscp` на SoT `@flora/fscp` (`products/FSCP/ts`; `@flora/client-core/fscp` остаётся реэкспортом, [`next-architecture.md`](../../next-architecture.md) §2.0 / §9); parity-тест уже защищает от дрейфа байт-критичных модулей.
+- Консолидация Web-форка `apps/Web/lib/fscp` на SoT `@flora/fscp` (`products/FSCP/ts`; `@flora/client-core/fscp` остаётся реэкспортом, [`architecture.md`](../../architecture.md) §2.0 / §9); parity-тест уже защищает от дрейфа байт-критичных модулей.
 - Переход с bootstrap epoch на реальные per-device UUID и key epochs.
 - ✅ Message franking wire-дельта v1.1: реализована в `@flora/fscp` (SoT `products/FSCP/ts`, форк `apps/Web/lib/fscp`); серверный подписант квитанций — из конфигурации `Messaging:FrankingSigningSeed`. Эмиссия `frankTag` выключена по умолчанию (`emitFrankTag`); в бою не включена. Боевой rollout — [`franking.md`](./franking.md) §Активация (три ступени). Не закрыто продуктом: экран раскрытия Gov, multi-select в UI чата, приём bundle на Social, обязательный reject untagged-сообщений, ротация server key — см. тот же §.
 - Post-quantum: ✅ прототип комбинера X25519+ML-KEM-768 закреплён вектором `fscp_hybrid_kem_v2draft_v1` (три реализации ML-KEM, потребители TS + Rust). До v2 design review остаются: перенос комбинера в pre-key bundle/PQXDH-поток и внешний криптоаудит гибридного KDF.

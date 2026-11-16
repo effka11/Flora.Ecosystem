@@ -57,9 +57,9 @@ FGP (Flora Governance Protocol) — протокол распределения 
 
 ## Architecture Position
 
-FGP — бизнес-логика будущего модуля **Governance**. Целевой стек бэкенда — Rust-workspace `backend/` ([`next-architecture.md`](../../next-architecture.md)); модуль реализуется парой крейтов `flora-governance` + `flora-governance-contracts` в `backend/crates/modules/`, композиция — `flora-social`, хост — `flora-api`. Внутри крейта сохраняется слоистость Clean Architecture (`src/domain | application | infrastructure | http` + `compose()`); схема данных — свои таблицы в `flora_core` со своей историей миграций (`flora-migrate`).
+FGP — бизнес-логика будущего модуля **Governance**. Целевой стек бэкенда — Rust-workspace `backend/` ([`architecture.md`](../../architecture.md)); модуль реализуется парой крейтов `flora-governance` + `flora-governance-contracts` в `backend/crates/modules/`, композиция — `flora-social`, хост — `flora-api`. Внутри крейта сохраняется слоистость Clean Architecture (`src/domain | application | infrastructure | http` + `compose()`); схема данных — свои таблицы в `flora_core` со своей историей миграций (`flora-migrate`).
 
-**Governance не участвует в strangler-миграции:** модуля не существует в .NET, он рождается сразу в Rust — без freeze-окон, двойной записи и переносного долга. Работы стартуют не раньше Фазы 0 миграции (фундамент workspace); статус фаз — таблица §6.0 `next-architecture.md`. Межмодульная граница компилируема: чужие модули могут зависеть только от `flora-governance-contracts` (правила зависимостей — §2.3 там же). Governance не читает чужие БД: personhood — контракт Verification ([`FPP.md`](../fpp/FPP.md)), применение правил видимости — модулем Content по контрактам, уведомления — через Notifications. Детали — §8.
+**Governance не участвует в strangler-миграции:** модуля не существует в .NET, он рождается сразу в Rust — без freeze-окон, двойной записи и переносного долга. Работы стартуют не раньше Фазы 0 миграции (фундамент workspace); статус фаз — таблица §6.0 `architecture.md`. Межмодульная граница компилируема: чужие модули могут зависеть только от `flora-governance-contracts` (правила зависимостей — §2.3 там же). Governance не читает чужие БД: personhood — контракт Verification ([`FPP.md`](../fpp/FPP.md)), применение правил видимости — модулем Content по контрактам, уведомления — через Notifications. Детали — §8.
 
 ```
 apps/Web, apps/Mobile (+ верификация тэлли в @flora/client-core, WASM-ядро)
@@ -93,7 +93,7 @@ apps/Web, apps/Mobile (+ верификация тэлли в @flora/client-core
 
 | Право | Реализация | Статус в Flora |
 | --- | --- | --- |
-| Тайна переписки | FSCP: сервер хранит только ciphertext, ключей нет физически ([`documents/fscp/FSCP.md`](../fscp/FSCP.md)) | реализовано |
+| Тайна переписки | FSCP: сервер хранит только ciphertext, ключей нет физически ([`documents/security/fscp.md`](../security/fscp.md)) | реализовано |
 | Суверенитет ленты | FIRA: пользовательские настройки пайплайна; **нормативно по FGP**: каждый ранжирующий компонент обязан иметь user-override и хронологический fallback; target — исполнение ранжирования на клиенте / выбираемом узле | частично ([`documents/fira/FIRA.md`](../fira/FIRA.md)) |
 | Переносимость данных | Полный машиночитаемый экспорт; идентичность = ключи пользователя (identity key из e2e-security), переносимая между инсталляциями | частично |
 | Неотзываемость кода | AGPL-3.0-only: каждая **выпущенная** версия необратимо остаётся форкаемой. Точная юридическая рамка (dual licensing, CLA, охрана обозначений) — [`legal.md`](../../legal.md); честная граница гарантии — §9.5 | реализовано |
@@ -691,7 +691,7 @@ show(n) ⇔ b_n ≥ τ  (τ ≈ 0.4)  ∧  оценщиков ≥ 30  ∧  пр�
 
 ### 8.1. Модуль (Rust)
 
-Целевой стек — Rust-workspace `backend/` ([`next-architecture.md`](../../next-architecture.md)). Governance рождается в нём сразу (см. Architecture Position): в strangler-миграции не участвует, freeze-окон и двойной записи не имеет.
+Целевой стек — Rust-workspace `backend/` ([`architecture.md`](../../architecture.md)). Governance рождается в нём сразу (см. Architecture Position): в strangler-миграции не участвует, freeze-окон и двойной записи не имеет.
 
 ```
 backend/crates/modules/
@@ -735,7 +735,7 @@ backend/crates/modules/
 
 | Фаза | Полномочия | Предусловия перехода |
 | --- | --- | --- |
-| **v0 — advisory** | все решения совещательные; калибровка параметров (β, капы, пороги) на реальных данных; песочница и симуляции (§8.4) | Фаза 0 Rust-миграции завершена (workspace-фундамент, `next-architecture.md` §6) — модуль не рождается в уходящем стеке |
+| **v0 — advisory** | все решения совещательные; калибровка параметров (β, капы, пороги) на реальных данных; песочница и симуляции (§8.4) | Фаза 0 Rust-миграции завершена (workspace-фундамент, `architecture.md` §6) — модуль не рождается в уходящем стеке |
 | **v1 — binding для R0/R1** | правила модерации, продуктовые дефолты | **FPP P1** (церемонии V1, web-of-trust V2, 2 квартальных замера `C_hat` — [`FPP.md`](../fpp/FPP.md) §11); `C_identity` ≥ порога R1; ≥ 2 полных цикла S0–S8 в v0 без критических инцидентов; витнессов журнала ≥ 3; ≥ 1 red-team учение пройдено (THREATS §3) |
 | **v2 — binding для R2/R3** | roadmap, релизный поезд (CI-гейт: деплой R2+ требует governance-аттестации ратификации + конформанс-подписи §5.7) | **FPP P2** (ZK-креденшалы, внешние якоря V3); `C_identity` ≥ порога R3; DKG-комитеты обкатаны в v1; клиентская верификация тэлли в проде; reproducible builds в проде; внешний криптоаудит; franking-RFC в FSCP принят хотя бы как draft |
 
@@ -997,7 +997,7 @@ backend/crates/modules/
 
 ### B.3. Ревью 0.3 → 0.4 (третий проход: согласование с целевым Rust-стеком и юридическим слоем)
 
-Контекст прохода: бэкенд переводится на Rust ([`next-architecture.md`](../../next-architecture.md); workspace `backend/` существует, миграцию ведёт отдельный трек), опубликован юридический манифест ([`legal.md`](../../legal.md)). Проверялось: где спецификация противоречит реальному стеку и юридической реальности.
+Контекст прохода: бэкенд переводится на Rust ([`architecture.md`](../../architecture.md); workspace `backend/` существует, миграцию ведёт отдельный трек), опубликован юридический манифест ([`legal.md`](../../legal.md)). Проверялось: где спецификация противоречит реальному стеку и юридической реальности.
 
 | # | С. | Дыра в v0.3 | Закрытие в v0.4 |
 | --- | --- | --- | --- |

@@ -50,7 +50,7 @@ flora-economy-crypto (детерминированное ядро: движок 
                       хеш-цепочка, Merkle, Q32.32; native + wasm32)
 ```
 
-Правило зависимостей (next-architecture.md §2.3): `flora-economy-crypto` не видит ни одного бизнес-модуля; модуль `flora-economy` общается с чужими модулями только через `*-contracts`.
+Правило зависимостей (architecture.md §2.3): `flora-economy-crypto` не видит ни одного бизнес-модуля; модуль `flora-economy` общается с чужими модулями только через `*-contracts`.
 
 ---
 

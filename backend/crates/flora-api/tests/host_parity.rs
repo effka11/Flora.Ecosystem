@@ -31,7 +31,9 @@ fn load_fixture(name: &str) -> serde_json::Value {
 async fn native_router() -> axum::Router {
     let manifest = repo_root().join("version");
     let versions = FloraVersionResponse::build(Some(&manifest), None);
-    flora_api::build_router(&FloraConfig::default(), versions).await
+    flora_api::build_router(&FloraConfig::default(), versions)
+        .await
+        .expect("native router")
 }
 
 async fn get_json(path: &str) -> serde_json::Value {
@@ -86,7 +88,9 @@ async fn outdated_client_gets_426_on_native_route() {
         &[serde_json::json!({ "FloraMobile": { "MinClientVersion": "1.2.0" } })],
         &[],
     );
-    let router = flora_api::build_router(&cfg, FloraVersionResponse::build(None, None)).await;
+    let router = flora_api::build_router(&cfg, FloraVersionResponse::build(None, None))
+        .await
+        .expect("router");
     let response = router
         .oneshot(
             Request::builder()
@@ -112,7 +116,9 @@ async fn cors_preflight_allows_configured_origin_with_credentials() {
         &[serde_json::json!({ "FloraWeb": { "CorsOrigins": ["http://localhost:3000"] } })],
         &[],
     );
-    let router = flora_api::build_router(&cfg, FloraVersionResponse::build(None, None)).await;
+    let router = flora_api::build_router(&cfg, FloraVersionResponse::build(None, None))
+        .await
+        .expect("router");
     let response = router
         .oneshot(
             Request::builder()

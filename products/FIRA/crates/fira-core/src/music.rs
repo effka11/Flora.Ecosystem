@@ -7,7 +7,7 @@
 //!
 //! Внимание: секции `FiraMusic` в `appsettings.json` **нет** — production работает на
 //! дефолтах кода, поэтому `Default` ниже нормативен и обязан совпадать с C# бит-в-бит
-//! (FIRA-M.md §Implementation Status, next-architecture.md §6 Фаза 1).
+//! (FIRA-M.md §Implementation Status, architecture.md §6 Фаза 1).
 
 use chrono::{DateTime, Utc};
 use flora_shared::dotnet_time::{ticks_between, total_days};

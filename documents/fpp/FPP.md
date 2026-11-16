@@ -46,7 +46,7 @@ FPP отвечает на один вопрос: **«за этим крипто�
 
 Владелец — модуль **Verification**. Сегодняшняя реализация (email-коды) — это V0; FPP расширяет модуль до полного personhood-стека. Governance — потребитель через контракт.
 
-Целевой стек — Rust-workspace `backend/` ([`next-architecture.md`](../../next-architecture.md)): `backend/crates/modules/flora-verification` + `flora-verification-contracts`. Verification переводится на Rust в **Фазе 2a** миграции; вся реализация FPP пишется **только в Rust после cutover 2a** — двойной реализации personhood не существует ни в один момент времени. До этого FPP-работы ограничены спецификацией, криптослоем ([`FGP-CRYPTO.md`](../fgp/FGP-CRYPTO.md)), test vectors и песочницей.
+Целевой стек — Rust-workspace `backend/` ([`architecture.md`](../../architecture.md)): `backend/crates/modules/flora-verification` + `flora-verification-contracts`. Verification переводится на Rust в **Фазе 2a** миграции; вся реализация FPP пишется **только в Rust после cutover 2a** — двойной реализации personhood не существует ни в один момент времени. До этого FPP-работы ограничены спецификацией, криптослоем ([`FGP-CRYPTO.md`](../fgp/FGP-CRYPTO.md)), test vectors и песочницей.
 
 ```
 flora-governance ──→ flora-verification-contracts   (trait PersonhoodAttestor, события)
@@ -326,7 +326,7 @@ trait LaborAnchorSource {                           // реализует Govern
 }
 ```
 
-Направления зависимостей соответствуют правилам workspace (`next-architecture.md` §2.3): `flora-governance → flora-verification-contracts` — и потребление аттестаций, и реализация `LaborAnchorSource` (инверсия порта).
+Направления зависимостей соответствуют правилам workspace (`architecture.md` §2.3): `flora-governance → flora-verification-contracts` — и потребление аттестаций, и реализация `LaborAnchorSource` (инверсия порта).
 
 ### 10.2. Данные
 
@@ -341,7 +341,7 @@ trait LaborAnchorSource {                           // реализует Govern
 
 ### 10.4. Согласование с Rust-миграцией
 
-- Verification мигрирует в Фазе 2a (`next-architecture.md` §6, статус — в таблице §6.0); FPP-имплементация стартует **после** cutover 2a, только в Rust.
+- Verification мигрирует в Фазе 2a (`architecture.md` §6, статус — в таблице §6.0); FPP-имплементация стартует **после** cutover 2a, только в Rust.
 - Церемонии §3 требуют P2P-видеоканала (WebRTC, E2E) — новой клиентской поверхности apps/Web и apps/Mobile; сервер — только сигналинг. Это самая дорогая часть P1 и она честно входит в его стоимость.
 - Test vectors: `documents/test-vectors/personhood/` — метрики натуральности (`personhood-naturalness-v1.json` + негативный `personhood-naturalness-negative-v1.json`, генератор `fpp-core`; consumer-тесты Rust и TS `@flora/client-core/personhood` — паритет server ↔ client по образцу FSCP); с профилями P1/P2 добавятся nullifier-деривации, membership/range-пруфы, дедуп-обязательства.
 

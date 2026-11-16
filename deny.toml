@@ -1,4 +1,4 @@
-# cargo-deny (next-architecture.md §2.3): лицензии — совместимость с AGPL-3.0-only,
+# cargo-deny (architecture.md §2.3): лицензии — совместимость с AGPL-3.0-only,
 # запрет дублей версий, аудит advisories. Запуск: cargo deny check (CI: job rust).
 
 [graph]

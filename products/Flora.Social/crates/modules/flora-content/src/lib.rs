@@ -1,4 +1,4 @@
-//! Модуль Content. Перенос — Фаза 3 (next-architecture.md §6); владелец — таблица §6.0.
+//! Модуль Content. Перенос — Фаза 3 (architecture.md §6); владелец — таблица §6.0.
 //!
 //! Уже перенесено: FIRA-F/C scorers; ServeNative HTTP: feed / has-new / create+delete post /
 //! like / unlike / repost / view / create+delete comment / comment like / comments (+ replies) /

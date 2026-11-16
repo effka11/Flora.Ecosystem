@@ -1,4 +1,4 @@
-//! Паритет серверной FSCP-валидации с C# (next-architecture.md §4.4):
+//! Паритет серверной FSCP-валидации с C# (architecture.md §4.4):
 //! golden-вектор fscp-wire-validator-v1.json (эталон FscpWireEnvelopeValidator.cs,
 //! регенерация: ./scripts/generate-golden-vectors.ps1) прогоняется через
 //! flora_messaging::fscp — accept/reject и **точная строка ошибки** байт-в-байт.

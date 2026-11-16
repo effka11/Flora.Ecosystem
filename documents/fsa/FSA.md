@@ -4,7 +4,7 @@
 **Version:** 0.1  
 **Date:** 2026-08-02
 
-**Смежные документы:** [`FIRA.md`](../fira/FIRA.md) — источник сигналов персонализации; [`../fscp/FSCP.md`](../fscp/FSCP.md) и [`../fscp/e2e-security.md`](../fscp/e2e-security.md) — границы E2E (поиск по сообщениям только на клиенте); [`FGP.md`](../fgp/FGP.md) — суверенитет пользовательских настроек; [`next-architecture.md`](../../next-architecture.md) §2.0 — классификация продуктов.
+**Смежные документы:** [`FIRA.md`](../fira/FIRA.md) — источник сигналов персонализации; [`../security/fscp.md`](../security/fscp.md) и [`../security/e2e-security.md`](../security/e2e-security.md) — границы E2E (поиск по сообщениям только на клиенте); [`FGP.md`](../fgp/FGP.md) — суверенитет пользовательских настроек; [`architecture.md`](../../architecture.md) §2.0 — классификация продуктов.
 
 **Компонентные спеки:** [FSA-F](./FSA-F.md) (лента) · [FSA-A](./FSA-A.md) (музыка) · [FSA-M](./FSA-M.md) (сообщения) · [FSA-P](./FSA-P.md) (люди) · [FSA-C](./FSA-C.md) (сообщества) · [FSA-N](./FSA-N.md) (уведомления) · [FSA-D](./FSA-D.md) (черновики)
 

@@ -1,0 +1,86 @@
+# Committed route list — Tier 1/2/3
+
+**Статус:** W0a baseline rev 20.6. **Web Tier 1 approved by product owner 2026-11-12** (9 экранов + root; architect/security named sign-off pending); Tier 2 non-chat — post-G2 expansion, не часть W7c 0-TS DoD до отдельного commitment; Tier 3 Web — deferred; **Gov Tier 1 — W8 start gate, не W0a**. **W2d/chat committed 2026-11-12; W2d — domain-only, production chat — W7b2a2.** Источник путей — `apps/Web/app/**/page.tsx` и `apps/Gov/app/**/page.tsx` (срез 2026-11-11).
+
+## Правила
+
+- **Tier 1** — committed route list Stage 2B для 0-TS/Next.js-removal DoD; каждая страница проходит G1/G2 (SSR/hydration, a11y/IME/SEO, no-JS где применимо). Tier 1 — shell route group (non-chat) + messaging route group (`chat`); страница грузит один артефакт на route group; Tier 2 route groups добавляются отдельным ADR.
+- **Tier 2** — после G2, по одной route group; non-chat Tier 2 **не входит** в W7c 0-TS DoD до отдельного commitment; **chat — committed exception: production UI + messaging origin W7b2a2**. **W7b2a1 — Tier 1 non-chat only;** Tier 2 non-chat — отдельный ADR/commitment.
+- **Tier 3** — Web-маршруты вне committed scope; остаются Next.js/TS до отдельного решения. **Gov — не Tier 3:** это отдельное committed-приложение W8 со своим route list, который фиксируется и подписывается на старте W8; до этого Gov — announced, не committed-closed.
+- Новая страница без tier-строки не коммитится.
+- Gov — отдельное приложение; W8 идёт после Social G2; Gov-страницы не входят в Tier 1.
+- Root `/` — redirect/entry, не экран; входит в smoke, не в a11y/SEO-матрицу как страница.
+
+## Tier 1 — Stage 2B pilot (Web)
+
+| Route | Тип | Зачем в Tier 1 | Гейт |
+| --- | --- | --- | --- |
+| `/login` | auth-форма | cookie/CSRF/redirect, форма с ошибками | G1/G2 |
+| `/feed` | список | SSR-список, пагинация/refresh, SEO | G1 |
+| `/feed/compose` | форма | валидация, autofill, optimistic/error states | G2 |
+| `/profile` | собственный профиль | форма/состояние, приватность | G2 |
+| `/profile/[username]` | динамический маршрут | SSR + SEO + back/forward + focus | G1/G2 |
+| `/settings` | формы | privacy/settings, validation, RTL/длинные строки | G2 |
+| `/people` | поиск/список | list + filter + keyboard/focus | G1/G2 |
+| `/notifications` | список/SSE | SSE lifetime/reconnect, empty/error | G2 |
+| `/rules` | статический контент | no-JS/SEO/canonical | G1 |
+| `/` | redirect/entry | smoke, auth redirect | smoke |
+
+**Tier 1 = 9 экранов + root redirect.** Этого достаточно, чтобы проверить все швы Stage 2B: SSR, hydration, формы, динамические маршруты, список, SSE, a11y/IME/SEO/no-JS.
+
+## Tier 2 — после G2 (Web)
+
+| Route | Тип | Условие |
+| --- | --- | --- |
+| `/communities` | список сообществ | после G2, отдельная route group |
+| `/communities/[communityId]` | детальная | после G2 |
+| `/communities/own` | свои сообщества | после G2 |
+| `/communities/[communityId]/settings` | формы | после G2 |
+| `/compose` | глобальный композер | после G2; DOM/CSS, без canvas |
+| `/messages` | чат | **committed: W2d — domain-only; production UI + messaging origin — W7b2a2**; `chat`-профиль; Leptos UI; no TS residual. |
+| `/music` | музыкальный хаб | после G2; DOM/SVG, без canvas |
+| `/music/artist/[artistId]` | артист | после G2 |
+| `/music/genre/[genreId]` | жанр | после G2 |
+| `/music/genre/[genreId]/[subgenreId]` | поджанр | после G2 |
+| `/music/playlist/[playlistId]` | плейлист | после G2 |
+| `/download` | статика | после G2; no-JS |
+
+**Tier 2 = 12 экранов.** Chat — committed exception (W2d domain-only; production UI W7b2a2). Non-chat Tier 2 — post-G2 expansion; их TS/Next.js не считается residual и не входит в W7c DoD до отдельного commitment.
+
+## Tier 3 — deferred
+
+| Surface | Почему deferred |
+| --- | --- |
+| Music player/visualization (если выделяется в отдельный экран) | DOM/SVG; canvas-островов нет; после Tier 2 |
+| Economy / personhood / FRC routes | W2d; отдельные доменные зеркала |
+| `apps/Www` static | отдаётся nginx; UI не содержит |
+| Desktop | reserved, not developed (ADR-22); не web-target |
+
+## Gov — отдельное committed-приложение (W8)
+
+Gov не входит в Tier 1/2 Web. Это отдельное приложение `apps/Gov` с собственным route list, который фиксируется и подписывается на старте W8 после Social G2 (ADR-18/20). До этого Gov — announced, не committed-closed; **без signed route list W8 не планируется и не оценивается**; W8 DoD — `hand-written production TS в Gov = 0` для этого route list; public-sector a11y/no-JS/store-grade — отдельный риск W8, не Tier 3 Web.
+
+## Mobile — committed routes (W9a gate)
+
+Mobile не входит в Web Tier 1/2/3. Это отдельное committed-приложение `apps/social-mobile` (current: `apps/Mobile`) с нативным UI (Kotlin/Compose + Swift/SwiftUI) и Rust core `flora-client-ffi`. Список Mobile committed routes фиксируется и подписывается на старте `W9a` в этом разделе (product + Mobile owner); до подписи `W9d`/`W9e` не стартуют. Черновые группы экранов — `W9c1` (auth/tabs), `W9c2` (messages/chat), `W9c3` (feed/profile/settings); они не заменяют signed list. Chat — committed (`W9c2`); no TS/Expo residual после `W9d`/`W9e`.
+
+## Closure over committed scope (rev 20.4)
+
+- **W2d/chat committed (2026-11-12).** W2d — domain mirrors only; production Web `/messages` — Leptos UI in W7b2a2 on the isolated messaging origin; Mobile chat — native UI W9c2; no TS/Expo residual для Web committed route list (Tier 1 + chat); Mobile — signed W9a list (см. выше); `products/FSCP/ts` removed at W2c1b-security (non-chat; after fallback window, not gated on W7b2a2); `@flora/client-core`/`packages/flora-design` at W9e.
+
+- **Chat origin.** Production Web `/messages` (W7b2a2) живёт на изолированном messaging origin (`messaging.<domain>`); W2d не выпускает production chat; Mobile chat — native Kotlin/Swift UI + Rust core; E2E-ключи не живут на shell origin; isolation mandatory, waiver not allowed for production chat.
+- **Gov.** W8 — отдельное committed-приложение; Tier 3 Web-маршруты остаются deferred и не входят в W8 DoD.
+- **Правило.** Любой committed DoD обязан явно сказать, что делает с chat/Gov: включает, исключает или оставляет на отдельном shell. Молчаливое расширение «0 TS» на некоммитнутые маршруты запрещено.
+
+## Post-W7c residual topology (rev 20.6)
+
+- **Один auth edge.** Rust shell остаётся единственной browser auth edge. Next.js, если остаётся для Tier 2 non-chat/Tier 3, — **read-only upstream renderer за Rust shell** (`UpstreamContext` read-only, form-scoped `RenderContext`, no cookies/CSP/CSRF session token), не второй shell; residual — signed acceptance + compromised-upstream test.
+- **Scope.** Tier 2 non-chat/Tier 3 — вне 0-TS/Next.js-removal DoD; `W7b2a1` — Tier 1 non-chat only; Tier 2 non-chat — отдельный ADR/commitment.
+- **Dependency removal.** `products/FSCP/ts` removal at `W2c1b-security` unconditionally; `@flora/client-core`/`packages/flora-design` at W9e — только при отсутствии supported residual consumer; иначе removal split/deferred с owner/date, residual consumer записан.
+
+## Связь
+
+- Route list → Tier → artifact/profile → features → budget: [`transition.md`](transition.md) §12.2.
+- A11y/IME/SEO gates: [`stage2b-rust-ui.md`](stage2b-rust-ui.md) §1.1.
+- Chat: [`flora-fscp-e2e`](../../.agents/skills/flora-fscp-e2e/SKILL.md), W2d + messaging origin.
+- Pre-execution decisions: [`pre-execution-decisions.md`](pre-execution-decisions.md).

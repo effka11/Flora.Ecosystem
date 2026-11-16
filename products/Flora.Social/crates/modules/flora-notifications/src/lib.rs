@@ -1,4 +1,4 @@
-//! Модуль Notifications. Перенос — Фаза 4 (next-architecture.md §6);
+//! Модуль Notifications. Перенос — Фаза 4 (architecture.md §6);
 //! владелец — таблица §6.0. SSE-инварианты — §4.6.
 //!
 //! ServeNative HTTP: inbox list/unread + mark-read + delete + push-token + SSE stream

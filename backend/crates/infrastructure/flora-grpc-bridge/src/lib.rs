@@ -1,4 +1,4 @@
-//! Переходный межъязыковой мост (next-architecture.md §5.2). Оживает в Фазе 2a:
+//! Переходный межъязыковой мост (architecture.md §5.2). Оживает в Фазе 2a:
 //! tonic/prost поверх protos из `infrastructure/Flora.gRPC/Protos/` (единый источник
 //! для Rust и C#), транспорт — localhost, наружу не публикуется.
 //!

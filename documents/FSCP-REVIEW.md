@@ -1,8 +1,8 @@
 # Ревью FSCP (Flora Secure Communication Protocol)
 
 **Дата:** 2026-07-14  
-**Объект:** [`documents/fscp/FSCP.md`](./fscp/FSCP.md) (v1.0 + errata-1…4), [`franking.md`](./fscp/franking.md), эталонная реализация `@flora/client-core/fscp`, серверный валидатор, golden-векторы  
-**Контекст:** заморозка wire v1 ([`next-architecture.md`](../next-architecture.md) §1.2, §4.4), конституционные рамки FGP ([`fgp/FGP.md`](./fgp/FGP.md) §1.2 п. 7, §6.5)  
+**Объект:** [`documents/security/fscp.md`](./security/fscp.md) (v1.0 + errata-1…4), [`franking.md`](./security/franking.md), эталонная реализация `@flora/client-core/fscp`, серверный валидатор, golden-векторы  
+**Контекст:** заморозка wire v1 ([`architecture.md`](../architecture.md) §1.2, §4.4), конституционные рамки FGP ([`fgp/FGP.md`](./fgp/FGP.md) §1.2 п. 7, §6.5)  
 **Статус ревью:** зафиксировано; remediation **выполнен 2026-07-19** (errata-5) — см. §Remediation внизу
 
 ---
@@ -24,9 +24,9 @@
 
 | Артефакт | Что смотрели |
 | --- | --- |
-| [`FSCP.md`](./fscp/FSCP.md) | Goals, wire, Algorithms A/B/C, Signature authenticity, Session, Safety number, Canonical, Server validation, Forward secrecy, roadmap (v1.1/v2/PQ/franking), Test vectors, Known limitations, Compliance |
-| [`franking.md`](./fscp/franking.md) | Commit, wire-дельта v1.1, receipt, jury verify, свойства, негативы |
-| [`e2e-security.md`](./fscp/e2e-security.md) | Модерация vs FGP (контекст, без полного re-read в этом проходе) |
+| [`fscp.md`](./security/fscp.md) | Goals, wire, Algorithms A/B/C, Signature authenticity, Session, Safety number, Canonical, Server validation, Forward secrecy, roadmap (v1.1/v2/PQ/franking), Test vectors, Known limitations, Compliance |
+| [`franking.md`](./security/franking.md) | Commit, wire-дельта v1.1, receipt, jury verify, свойства, негативы |
+| [`e2e-security.md`](./security/e2e-security.md) | Модерация vs FGP (контекст, без полного re-read в этом проходе) |
 | Client-core | `envelope.ts`, `aad.ts`, `canonicalJson.ts`, `rke.ts`, `franking.ts`, `conversationSession.ts`, `safetyNumber.ts`, golden consumers |
 | Web-дубликат | `apps/Web/lib/fscp/envelope.ts` vs client-core (diff) |
 | Сервер | `products/Flora.Social/FscpWireEnvelopeValidator.cs` (форма подписи) |
@@ -103,8 +103,8 @@ const signingPublicKey =
 
 | Место | Проблема |
 | --- | --- |
-| `FSCP.md` §Test vectors | «позитив + **22 негатива**» — в `fscp-wire-validator-v1.json` фактически **26** негативов (27 кейсов). Не хардкодить число или обновить. |
-| `FSCP.md` §Message franking | Ссылка на FSCP-FRANK **v0.1**; [`franking.md`](./fscp/franking.md) уже **v0.2**. |
+| `fscp.md` §Test vectors | «позитив + **22 негатива**» — в `fscp-wire-validator-v1.json` фактически **26** негативов (27 кейсов). Не хардкодить число или обновить. |
+| `fscp.md` §Message franking | Ссылка на FSCP-FRANK **v0.1**; [`franking.md`](./security/franking.md) уже **v0.2**. |
 | Compliance checklist | Заголовок «статус на errata-1», хотя правился по errata-4. |
 | Known limitations / хранение ключей | Ссылка на `apps/Web/lib/fscp/storage.ts`; адаптер в client-core — `keyStorage.ts`. |
 
@@ -143,7 +143,7 @@ const signingPublicKey =
 1. **Отклонять unsigned-конверты** на клиенте (находка 1) + обновить ожидание `legacy_unsigned` в транскрипт-векторе — максимальный выигрыш в безопасности при byte-neutral правке.
 2. **Убрать fallback случайного signing key** → `throw` (находка 2); расширить parity Web ↔ core на подпись.
 3. **Errata-5 (byte-neutral):** классификация decrypt-сбоев для FSM (находка 3); при желании — п. 4–5 (canonical malleability, unknown blocks).
-4. **Документационный пакет:** число негативов wire-validator, версия FRANK в `FSCP.md`, заголовок checklist, путь `keyStorage`.
+4. **Документационный пакет:** число негативов wire-validator, версия FRANK в `fscp.md`, заголовок checklist, путь `keyStorage`.
 
 Пункты 1–2 и 4 не меняют wire v1 и совместимы с freeze миграции на Rust.
 
@@ -151,7 +151,7 @@ const signingPublicKey =
 
 ## Remediation (2026-07-19, errata-5)
 
-Статус находок после hardening-пакета (норма — [`FSCP.md`](./fscp/FSCP.md) ревизия v1.0-errata-5; SoT клиентского кода переехал в `products/FSCP/ts` / `@flora/fscp`, client-core реэкспортирует):
+Статус находок после hardening-пакета (норма — [`fscp.md`](./security/fscp.md) ревизия v1.0-errata-5; SoT клиентского кода переехал в `products/FSCP/ts` / `@flora/fscp`, client-core реэкспортирует):
 
 | # | Находка | Статус | Как закрыто |
 | --- | --- | --- | --- |
@@ -171,15 +171,15 @@ const signingPublicKey =
 - **`DeviceToDeviceRecoveryEnvelope`** — референс-реализация build/open в `@flora/fscp` (`deviceRecovery.ts`) с негативами; серверный `recover-key` — следующий шаг;
 - **typed-обёртки клиента** — devices/unlock/recovery API в `@flora/client-core/api/messaging` (`apiGetEpochDevices`, `apiAddPendingDevice`, `apiApproveDevice`, `apiRevokeDevice`, `apiRequestUnlockChallenge`, `apiUnlockComplete`, `apiGetRecoveryBackupById` с извлечением proof-токена).
 
-Документационный пакет (п. 4 рекомендаций) применён целиком: все четыре пункта таблицы «Расхождения» исправлены в `FSCP.md` (26 негативов wire-validator, FRANK v0.2, заголовок checklist → errata-5, путь `keyStorage.ts`).
+Документационный пакет (п. 4 рекомендаций) применён целиком: все четыре пункта таблицы «Расхождения» исправлены в `fscp.md` (26 негативов wire-validator, FRANK v0.2, заголовок checklist → errata-5, путь `keyStorage.ts`).
 
 ---
 
 ## Связанные артефакты
 
-- Норма: [`documents/fscp/FSCP.md`](./fscp/FSCP.md), [`documents/fscp/franking.md`](./fscp/franking.md), [`documents/fscp/e2e-security.md`](./fscp/e2e-security.md)
+- Норма: [`documents/security/fscp.md`](./security/fscp.md), [`documents/security/franking.md`](./security/franking.md), [`documents/security/e2e-security.md`](./security/e2e-security.md)
 - Векторы: [`documents/test-vectors/README.md`](./test-vectors/README.md)
-- Миграция / freeze: [`next-architecture.md`](../next-architecture.md) §1.2, §4.4
+- Миграция / freeze: [`architecture.md`](../architecture.md) §1.2, §4.4
 - FGP: [`documents/fgp/FGP.md`](./fgp/FGP.md) §1.2 п. 7, §6.5, §8.3
 - Эталон: `packages/flora-client-core/src/fscp/`
 - Сервер: `products/Flora.Social/FscpWireEnvelopeValidator.cs`, `backend/crates/modules/flora-messaging/src/fscp.rs`

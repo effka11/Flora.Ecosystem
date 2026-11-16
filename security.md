@@ -13,6 +13,21 @@
 
 ---
 
+## Экстренные security-фиксы при двойном сопровождении
+
+Действует на время сосуществования TS- и Rust-клиентов FSCP (до W9e). Нормативное решение —
+[`documents/adr/ADR-05-fscp-sot.md`](documents/adr/ADR-05-fscp-sot.md).
+
+- **Обычный путь:** security-фикс сначала в Rust + новый вектор, затем backport TS. TS-only
+  крипто-изменение блокируется CI.
+- **Emergency:** TS-hotfix разрешён, если уязвимость эксплуатируется или production TS затронут,
+  а Rust ETA > 48 часов. Условия: approval security owner + incident ticket; минимальный патч без
+  wire-изменений; Rust-вектор и parity-тест — ≤ 5 рабочих дней; Rust-фикс — ≤ 14 дней;
+  CI-исключение timeboxed и tracked; post-incident review.
+- **Запрещено:** TS-only изменение wire/крипто без вектора; скрытый backport; снятие freeze без ADR.
+
+---
+
 ## Что уже реализовано (Security posture)
 
 В рамках подготовки к публичному релизу закрыты release-blocking проблемы:
@@ -35,7 +50,7 @@
   `DeveloperExceptionPage` — только в Development.
 - **FSCP (SEC-2, errata-5):** сервер криптографически проверяет Ed25519-подпись конверта
   (`fscp_core::verify_envelope_signature`) на send-пути после структурного валидатора формы —
-  defense-in-depth, без расшифровки содержимого. Норма: [`documents/fscp/FSCP.md`](documents/fscp/FSCP.md)
+  defense-in-depth, без расшифровки содержимого. Норма: [`documents/security/fscp.md`](documents/security/fscp.md)
   §Server-side validation (Algorithm C шаг 12). Клиентская верификация при decrypt сохраняется.
 - **FSCP web device keys (SEC-1):** приватные ключи device profile на вебе **не** хранятся plaintext
   в `localStorage`. At-rest: AES-GCM ciphertext в IndexedDB (`flora-fscp-vault`) под

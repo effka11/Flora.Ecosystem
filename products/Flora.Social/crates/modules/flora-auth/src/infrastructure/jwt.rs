@@ -1,6 +1,6 @@
 //! JWT HS256 — порт `JwtTokenService.cs` + валидационных параметров `FloraJwtExtensions.cs`.
 //!
-//! Инварианты (next-architecture.md §4.1): HS256, issuer `Flora.Auth`, audience
+//! Инварианты (architecture.md §4.1): HS256, issuer `Flora.Auth`, audience
 //! `Flora.Ecosystem`, clock skew 60 с, секрет ≥32 символов (UTF-8 байты — ключ HMAC).
 //! Wire-набор клеймов зафиксирован вектором `documents/test-vectors/backend-parity/jwt-hs256-v1.json`:
 //! `JwtSecurityToken` пишет клеймы без outbound-маппинга, поэтому дубли идут с полными

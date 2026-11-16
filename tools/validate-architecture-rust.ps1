@@ -65,6 +65,17 @@ function Get-CrateCategory {
         return "module-root"
     }
 
+    # Target rev 15: functional client product (Flora.Client).
+    if ($relative.StartsWith("products/Flora.Client/")) {
+        if ($name.EndsWith("-contracts")) { return "functional-contracts" }
+        return "functional-client"
+    }
+
+    # Target rev 15: host-neutral libs and app-side host adapters.
+    if ($relative.StartsWith("libs/")) { return "libs" }
+    if ($relative.StartsWith("apps/_shared/")) { return "apps-shared" }
+    if ($relative.StartsWith("apps/")) { return "apps-host" }
+
     if ($relative.StartsWith("products/FSCP/") -or
         $relative.StartsWith("products/FIRA/") -or
         $relative.StartsWith("products/FSA/") -or
@@ -83,6 +94,29 @@ function Get-CrateCategory {
     }
 
     return "unknown"
+}
+
+# Target rev 20.2: per-crate adjacency for Flora.Client (next-architecture.md §8.1).
+# Broad `flora-client*` matching is not enough: core must not gain FSCP, state must stay external-only,
+# request-building must be shared rather than duplicated in I/O adapters, and the Mobile UI bridge
+# (`flora-client-host`) must stay contract-only (no FSCP/state/secrets).
+$floraClientAdjacency = @{
+    "flora-client-api-contracts"    = @()
+    "flora-client-bridge-contracts" = @()
+    "flora-client-request"         = @("flora-client-api-contracts")
+    "flora-client-state"        = @()
+    "flora-client-fscp-state"   = @("flora-client-state", "fscp-client")
+    "flora-client"              = @("flora-client-api-contracts", "flora-client-request", "flora-client-state")
+    "flora-client-chat"         = @("flora-client", "fscp-client", "flora-client-state", "flora-client-fscp-state")
+    "flora-client-web"          = @(
+        "flora-client", "flora-client-request", "fscp-client", "fscp-crypto", "flora-client-state",
+        "flora-client-fscp-state", "flora-client-chat",
+        "flora-economy-wasm", "fpp-core", "frc-i-wasm"
+    )
+    "flora-client-http"         = @("flora-client-request", "flora-client-api-contracts")
+    "flora-client-native"       = @("flora-client", "flora-economy-crypto", "fpp-core", "frc-i")
+    "flora-client-host"         = @("flora-client-api-contracts", "flora-client-bridge-contracts")
+    "flora-client-ffi"          = @("flora-client-native", "flora-client-chat", "flora-client-state", "flora-client-fscp-state", "flora-client-bridge-contracts")
 }
 
 $errors = [System.Collections.Generic.List[string]]::new()
@@ -131,6 +165,35 @@ foreach ($package in $packages) {
                 $dep.EndsWith("-contracts") -or ($dep -eq "flora-shared") -or
                 ($dep -eq "$($package.name)-crypto") -or $functionalKernels.Contains($dep)
             }
+            "functional-client" {
+                # Flora.Client: own crates + FSCP kernel/chat + adapter kernels only.
+                $dep.StartsWith("flora-client") -or ($dep -eq "fscp-client") -or ($dep -eq "fscp-crypto") -or
+                $functionalKernels.Contains($dep)
+            }
+            "libs" {
+                # Host-neutral: external + libs contracts only.
+                ($dep -eq "view-id") -or ($dep -eq "flora-ui-contracts") -or
+                ($dep -eq "render-contracts") -or ($dep -eq "fgui") -or ($dep -eq "fgt")
+            }
+            "apps-shared" {
+                # Host adapters: libs + product contracts/kernels + transport adapter.
+                ($dep -eq "view-id") -or ($dep -eq "flora-ui-contracts") -or
+                ($dep -eq "render-contracts") -or ($dep -eq "fgui") -or ($dep -eq "fgt") -or
+                ($dep -eq "ui-driver") -or ($dep -eq "fgce-adapter") -or
+                ($dep -eq "text-adapter") -or ($dep -eq "canvas-ui") -or
+                ($dep -eq "flora-client-http") -or ($dep -eq "flora-tokens") -or
+                $dep.EndsWith("-contracts") -or $functionalKernels.Contains($dep)
+            }
+            "apps-host" {
+                # App views/shells/wasm-entry: libs + contracts/kernels + host adapters.
+                ($dep -eq "flora-ui") -or ($dep -eq "flora-tokens") -or
+                ($dep -eq "view-id") -or ($dep -eq "flora-ui-contracts") -or
+                ($dep -eq "render-contracts") -or ($dep -eq "fgui") -or ($dep -eq "fgt") -or
+                ($dep -eq "ui-driver") -or ($dep -eq "fgce-adapter") -or
+                ($dep -eq "text-adapter") -or ($dep -eq "canvas-ui") -or
+                ($dep -eq "flora-client-http") -or ($dep -eq "flora-client-web") -or
+                $dep.EndsWith("-contracts") -or $functionalKernels.Contains($dep)
+            }
         }
         # Hard ban: functional must never depend on Social modules / flora-social
         if ($category.StartsWith("functional") -and (
@@ -139,6 +202,15 @@ foreach ($package in $packages) {
         }
         if (-not $allowed) {
             $errors.Add("[$($package.name)] ($category) недопустимая зависимость -> [$dep]. Правила: next-architecture.md §2.3.")
+        }
+    }
+
+    if ($floraClientAdjacency.ContainsKey($package.name)) {
+        $allowedClientDeps = $floraClientAdjacency[$package.name]
+        foreach ($dependency in $internalDeps) {
+            if (-not ($allowedClientDeps -contains $dependency.name)) {
+                $errors.Add("[$($package.name)] Flora.Client adjacency violation -> [$($dependency.name)]. Разрешено: next-architecture.md §8.1.")
+            }
         }
     }
 }

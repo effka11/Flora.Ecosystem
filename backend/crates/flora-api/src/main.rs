@@ -1,6 +1,6 @@
 //! Точка входа Rust-хоста Flora. С Фазы 0 — единая точка входа за nginx:
 //! нативно отвечает на `/`, `/health`, `/version`, остальное прозрачно проксирует
-//! в .NET (next-architecture.md §5.1). Откат — флип nginx обратно на .NET.
+//! в .NET (architecture.md §5.1). Откат — флип nginx обратно на .NET.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -33,7 +33,7 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
-            let host = build_host(&cfg, versions).await;
+            let host = build_host(&cfg, versions).await?;
             let worker_handles = host.worker_handles;
             let result = serve(addr, host.router).await;
             for h in worker_handles {

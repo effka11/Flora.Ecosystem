@@ -3,7 +3,7 @@
 Статус: **draft → implemented (v1)**. Дата: 2026-08-02.
 
 Две независимые спецификации поверх криптопримитивов FSCP v1
-([`FSCP.md`](FSCP.md)). Замороженный DM-wire `fscp1:` **не изменяется**;
+([`fscp.md`](fscp.md)). Замороженный DM-wire `fscp1:` **не изменяется**;
 новые конверты используют собственные префиксы и AAD-домены, поэтому
 старые валидаторы отклоняют их целиком, а перенос ciphertext между
 доменами ломает AEAD-tag.
@@ -29,6 +29,9 @@
   (x25519-hkdf-xchacha20poly1305), завёрнутый на его agreement public
   key. MLS/sender-keys сознательно не используются — v1 наследует
   MVP-грейд FSCP (без Double Ratchet), безопасность соответствует DM v1.
+  **v2 note (ADR-21):** per-recipient RKE с `ML-KEM-768` не
+  масштабируется (≈1.2 KB на получателя, лимит 128); до включения PQ
+  группы переходят на sender keys/MLS, v1 остаётся per-recipient RKE.
 - `conversationUuid` — **server-issued** UUID группы (в отличие от DM,
   где UUID детерминированно выводится из пары).
 - Лимит: `1..=128` записей `recipients` (совокупно с отправителем).
@@ -78,7 +81,7 @@ UUID-компоненты — lowercase; `createdAt` — как в конвер�
 ### 1.4.1 Медиа (voice / image)
 
 Plaintext блоков тот же, что у DM (`voice` / `image` с `assetUuid` +
-AES-GCM descriptor; см. [`FSCP.md`](FSCP.md)). Байты файла — opaque
+AES-GCM descriptor; см. [`fscp.md`](fscp.md)). Байты файла — opaque
 object в Messaging:
 
 - таблицы `group_message_voice_assets` / `group_message_image_assets`
