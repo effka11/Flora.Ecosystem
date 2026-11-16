@@ -525,3 +525,46 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - `2 | P0-E4 | free DeepSeek Flash (main thread) | — | done (content) | doc-lint 107/0; validator 53 | создан documents/plan/ci-scope.md: 10 существующих CI jobs, 13 областей scope, 4 открытых решения (SLA → P0-D6)`
 - **Sign-off (human-only):** P0-D7 требует diff + подпись web + FSCP + architect; P0-E4 — architect + CI owner; P0-E5 — architect (item 24). Агентская часть закрыта, подписи нет.
 - **Гейты на конец волны 2:** `node tools/doc-lint.mjs` — 107 файлов, 0 битых ссылок; `pwsh ./tools/validate-architecture-rust.ps1` — 53 крейта, pass; `cargo fmt --all --check` — pass; `tools/architecture.toml` — tomllib + структурная сверка 53/53.
+
+### Wave 3 — 2026-11-16 (подготовка human-гейтов)
+
+- `3 | P0-D1/D2/D3, D5, D6, D8, D13 — draft; P0-D10/D11 — draft; P0-B6 — draft | free DeepSeek Flash (main thread) | — | done (drafts, unsigned) | doc-lint 110/0; validator 53 | созданы documents/plan/p0-decision-drafts.md, documents/security/form-token-contract-draft.md, documents/security/key-backup-rpo-draft.md`
+- **Смысл волны:** plan §14 действия 5/6/8 требуют *подготовить* записи решений и таблицы sign-off. Подготовлено evidence + пустые поля решений; ни одно решение не принято, ни одна нормативная запись не изменена.
+- **Что осталось на человека:** accept/waive ADR-04/09/11–15 и ADR-10 (только accept); именные подписи W0a §4; ratify items 35–39 + SLA; fallback window/date (P0-D13); три нормативных sign-off (P0-D5); cadence/RPO + restore drill (P0-B6); форма trust model и form-token статус после окна (P0-D10/D11); baseline rows 1–29 (P0-B2) + подпись (P0-B5); P0-E3 spike (нужен macOS/Xcode).
+- **Блокер P1 неизменен:** без закрытия P0 decision-side exit волна P1 не стартует.
+
+### Wave 4 — 2026-11-16 (harness и протокол замеров P0-B1/P0-B2)
+
+- `4 | P0-B1/P0-B2 (подготовка) | free DeepSeek Flash (main thread) | — | done | self-test PASS (html 705 B / brotli 53 B; assets 734 B, 2 same-origin; latency p50 15.18 ms; sha256 манифеста сверен с файлами); doc-lint 111/0; validator 53 | созданы tools/baseline/{run-baseline.mjs, profiles.json, README.md}, documents/perf/baseline-protocol.md, .github/workflows/baseline.yml; ссылка из baseline-capture.md §3`
+- **Что делает harness:** измеряет row 12 (HTML bytes raw/brotli), row 18 (same-/third-party script+css bytes), rows 14/20 (TTFB/total p50/p95/p99), rows 20/21 (SSE first-byte/reconnect), сливает внешние vitals (`--vitals`); пишет `baseline-report.{json,md}` + `manifest.json` с sha256 в `artifacts/baseline/` (каталог git-ignored). Запуск: `node tools/baseline/run-baseline.mjs --profile <id> --url <url>`.
+- **Границы:** новые зависимости не добавлены — Lighthouse/Playwright для rows 1–3 остаются открытым решением perf/CI (`baseline-protocol.md` §4); 1k SSE concurrency и device-lab строки — не автоматизированы; пороги в harness не дублируются (единственный источник — `budgets.md`).
+- **CI:** `baseline` — только `workflow_dispatch`, не входит в required status checks и не гейтит merge; `ci.yml` не тронут.
+- **Состояние дерева:** пользователь закоммитил волны 1–2 + P0-E5 в `e4b9c6d` («2»); волны 3–4 и правки журнала остаются незакоммиченными (коммит не создавался агентом).
+
+### Wave 4b — 2026-11-16 (vitals-обвязка и конфиг web-ci-раннера)
+
+- `4b | P0-B2 vitals | free DeepSeek Flash (main thread) | — | done (transform + слияние проверены; браузерный прогон — нет) | collect-vitals self-test PASS; pipeline smoke: сервер → harness --vitals → exit 3 (sse skipped), manifest sha256 b0674386…; doc-lint 111/0; validator 53; YAML распарсен (7 inputs) | tools/baseline/vitals/{collect-vitals.mjs, lighthouse-flags.mjs, package.json, README.md}; baseline-protocol.md §4; workflow baseline.yml — шаг конвертации`
+- **Что даёт:** `--print-flags` выдаёт готовую `npx lighthouse` команду под профиль (web-ci desktop/CPU×1, web-mobile, web-mobile-low-end CPU×4, throttling 4G по `budgets.md`); `--from-lighthouse` конвертирует отчёт в контракт vitals (ttfb/lcp/tbt/cls/inp), отсутствующие аудиты → `null` + warning, без оценок.
+- **Проверено:** self-test конвертера на двух фикстурах (полная/разреженная, 5+3 утверждения) + пустой отчёт обязан падать; сквозной smoke: локальный сервер → замеры строк 12/18/14 → слияние vitals в строки 1–3 → `baseline-report.{json,md}` + `manifest.json`.
+- **Не проверено и почему:** реальный браузерный прогон — в окружении нет Chromium/Lighthouse-обвязки, а закреплять версии вымышленными диапазонами запрещено. Поэтому путь через `npx` (без изменения lockfile); `inp_ms` остаётся `null` без interaction-trace.
+- **Границы:** `tools/baseline/vitals` вне npm workspaces — корневой `package.json`/lockfile не тронуты; `web-webkit` и серверные профили адаптер отклоняет явной ошибкой; `--dry-run` помечен `"synthetic": true` и в `baseline-capture.md` не переносится.
+
+### Wave 4c — 2026-11-16 (INP-трейс + слияние источников)
+
+- `4c | P0-B2 INP | free DeepSeek Flash (main thread) | — | done (логика проверена; браузерный прогон — нет) | collect-inp self-test PASS (INP 200 / TBT 131 / медианы); run-baseline self-test стабилен ×3; слияние двух vitals в одном прогоне: inp 145 из трейса + lcp 1900/ttfb 210/cls 0.02 из Lighthouse, оба источника в отчёте; doc-lint 111/0; validator 53; YAML: 8 inputs / 9 шагов | tools/baseline/vitals/collect-inp.mjs; `--vitals` в run-baseline стал повторяемым со слиянием; workflow-шаги `Install Playwright`/`Collect INP trace` (opt-in input `inp`); README/протокол обновлены`
+- **Причина правки self-test:** первая версия проверяла задержку на маршруте без задержки (порог 15 ms держался на loopback-шуме) — было флейки. Теперь отдельный `/slow` с 50 ms и порог 40 ms; три прогона подряд зелёные.
+- **Не проверено:** реальный браузерный INP-прогон (нет Playwright/Chromium в окружении); `--self-test`/`--dry-run` покрывают агрегацию и форму контракта, но не драйвер браузера. INP здесь — lab-прокси (p98 худших длительностей по interaction), не field-данные.
+
+### Wave 4d — 2026-11-16 (проверка на реальном браузере)
+
+- `4d | P0-B2 INP e2e | free DeepSeek Flash (main thread) | — | done | playwright + Chromium установлены локально; collect-inp: runs 2/2 → `inp_ms=120`, `tbt_ms=70..71`, `ttfb≈153` (CDP 150 ms), `lcp≈194`; run-baseline с этим файлом → отчёт + `manifest.json` sha256 `318e987a…`, exit 3 (SSE skipped); все self-test PASS; doc-lint 111/0; validator 53 | правка: `collect-inp`/`collect-vitals` теперь создают родительский каталог для `--out``
+- **Что подтвердилось на живом браузере:** драйвер запускается, CDP-троттлинг применяется (`ttfb≈153` = 150 ms эмуляции), `PerformanceObserver` собирает события (11 events), INP совпал с блокирующим обработчиком 120 ms, TBT = 120−50 = 70 ms, медиана по runs корректна, LCP считается, слияние в harness работает (`sources: playwright-trace`).
+- **Найденный и исправленный баг:** `--out` в несуществующий каталог падал с `ENOENT` (run-baseline делал `mkdir`, конвертеры — нет). Теперь оба конвертера создают `path.dirname(target)`.
+- **Окружение теста:** Playwright установлен в `tools/baseline/vitals/node_modules` (`--no-save --no-package-lock`, git-ignored), Chromium — в `%LOCALAPPDATA%\ms-playwright` (вне репо). Root `package.json`/lockfile не тронуты. Артефакты — `artifacts/baseline/**` (git-ignored).
+- **Осталось непроверенным:** прогон `baseline`-workflow на GitHub runner с `inp=true` и реальный staging-URL — только они дают reference-профиль `web-ci`.
+
+### Wave 5 — 2026-11-16 (готовность до старта P1)
+
+- `5 | P0 pre-implementation | free DeepSeek Flash (main thread) | — | done | fmt pass; clippy workspace pass; tests 153/1297 passed/0 failed/7 ignored; deny advisories+bans+licenses+sources ok; npm run ci pass; Web 130 / Gov 68 pass; validator 53; doc-lint 111/0 | создан documents/plan/p0-exit-checklist.md: технический baseline + 11 шагов человека + что делать после`
+- **Транзиент clippy:** первый `cargo clippy --workspace` упал на `flora-verification` (неразрешённые `infrastructure::repo`, `application::smtp::*`), повтор одиночного крейта и всего workspace — pass. Причина — устаревший инкрементальный target после `9d8f048` (lowercase dirs); в досье записан порядок действий, если повторится.
+- **Порядок до P1 зафиксирован:** подписи W0a §4 → item 30 (ADR-10 accept; ADR-09/11–15) → ADR-04 → P0-D13 → P0-D6 → P0-D5 → P0-B6 → baseline rows 1–29 → P0-E3 → P0-D7 sign-off → P0-D8; затем первый коммит `P1-9`.

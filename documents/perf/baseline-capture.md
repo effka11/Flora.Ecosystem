@@ -70,6 +70,8 @@ Rows 12/13/27 absolute values are pending P0-B4 (owner: web lead); measurements 
 4. При расхождении baseline > absolute — открыть блокер с планом; waiver запрещён (только ADR).
 5. Пересборка baseline — при смене runner, браузера, toolchain или профиля; старые строки не удаляются, добавляется новая дата.
 
+**Инструмент и протокол:** `node tools/baseline/run-baseline.mjs --profile <id> --url <url>` — операционный протокол в [`baseline-protocol.md`](baseline-protocol.md), профили в [`tools/baseline/profiles.json`](../../tools/baseline/profiles.json); артефакты (json/md/`manifest.json` с sha256) пишутся в `artifacts/baseline/` и не коммитятся. Ручной прогон в CI — workflow `baseline` (`workflow_dispatch`, не блокирует merge).
+
 ## 4. Подпись
 
 | Роль | Имя | Дата | Подпись |
