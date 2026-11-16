@@ -61,7 +61,7 @@ media_id || "\n" || scope || "\n" || exp || "\n" || user_id
 
 ### 4.1. Native media sign (Mobile/Desktop)
 
-1. Native client вызывает `POST /media/sign` на native public listener `flora-api` с Bearer; body `(media_id, scope, ttl)`; rate-limit per user/device.
+1. Native client вызывает `POST /media/sign` на native public listener `flora-api` с Bearer; body `(media_id, scope, ttl)`; rate-limit per user/device. **Bearer→DPoP — переход на `W9a` gate:** до гейта — plain Bearer + rate-limit; после гейта — DPoP-bound (per-device non-exportable key, proof на каждом native public запросе), plain Bearer отклоняется.
 2. `flora-api` маршрутизирует по owner media в `flora-content`/`flora-messaging`; модуль проверяет requester→media_id access и подписывает URL; response `{ url, kid, owner_module, exp }`.
 3. Client использует URL в native image/audio/video; media origin проверяет подпись; cookies не отправляются; browser CORS отсутствует.
 4. Foreign `media_id` → 403; internal/media-byte route на native listener → 404/403; browser path — только shell-mediated sign.

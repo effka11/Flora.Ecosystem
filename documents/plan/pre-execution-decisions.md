@@ -44,7 +44,7 @@
 
 ## 4. State migration: import critical, discard cache
 
-**Решение:** миграция выполняется в **W2c1a**, пока TS ещё читает legacy state; `W2c1a` включает минимальный `StateStore`, `W2c2` — hardening/keyring/rotation. **Импорт фиксирован в `W2c1a` (Stage 2A); `W2c1b` — Stage 2B TS removal after `W7b2a2`, не окно импорта.** Если flag-rollback после импорта признан небезопасным, rollback — re-unlock + key-backup restore. Стратегия по `kind`:
+**Решение:** миграция выполняется в **W2c1a**, пока TS ещё читает legacy state; `W2c1a` включает минимальный `StateStore`, `W2c2` — hardening/keyring/rotation. **Импорт фиксирован в `W2c1a` (Stage 2A); `W2c1b-security` (non-chat; not gated on `W7b2a2`) / `W2c1b-chat` (после `W7b2a2`) — удаление TS, не окно импорта.** Если flag-rollback после импорта признан небезопасным, rollback — re-unlock + key-backup restore. Стратегия по `kind`:
 
 | `kind` | Стратегия | Почему |
 | --- | --- | --- |
@@ -123,7 +123,7 @@ apps/_shared/
 **Rev 21.2 additions к W0a:** ADR-10 и ADR-04 — accepted в W0a (AD-10 — до W7b2a2/W7a3; ADR-04 — для W6b/W9a tokens); canonical specs (`web-upstream-trust`, `origin-bridge`, `csp`, `ffi-abi`, `token-lifecycle`) входят в record; token lifecycle (web token-free); Next.js upstream read-only + form-scoped CSRF; FFI critical/droppable + snapshot/resync; backup cadence/RPO + stale/offline restore drill; `media-signing-contracts` в W2a1s; Web/Gov CI jobs; link-check/doc-lint; FGCE/`products/FRC/ts`/`apps/_shared/server` path reconciliation.
 
 **Post-review additions (2026-11-12):**
-12. **Chat origin** — W2d/chat committed; Web `/messages` на messaging origin (Leptos UI); Mobile chat — native Kotlin/Swift UI + Rust core (W9c2); W9e all routes; `products/FSCP/ts` removed at W2c1b (Stage 2B after `W7b2a2`); isolation mandatory, waiver not allowed.
+12. **Chat origin** — W2d/chat committed; Web `/messages` на messaging origin (Leptos UI); Mobile chat — native Kotlin/Swift UI + Rust core (W9c2); W9e all routes; `products/FSCP/ts` removed at `W2c1b-security` (non-chat; not gated on `W7b2a2`); isolation mandatory, waiver not allowed.
 13. **FSCP cutover consumer/rollback** — W2d committed; flag mechanism (signed release vs signed remote config) + ≤5 min rollback test; legacy import after first envelope write forbids flag-rollback.
 14. **Media sign access** — per media-owning module; requester identity; owning module checks requester→media_id; media-byte route internal/media-origin-only; foreign `media_id` → 403.
 15. **Logout refresh revocation** — refresh token family revoke server-side; stolen refresh after logout → 401.
@@ -161,7 +161,7 @@ flowchart LR
 
 | Пункт | Решение | Гейт |
 | --- | --- | --- |
-| End-state | W7c удаляет Next.js для полного committed route list, включая `/messages`; Gov — отдельное committed W8; `products/FSCP/ts` — W2c1b; `@flora/client-core`/`packages/flora-design` — W9e; residual отсутствует | W7c/W8/W9e/W2c1b |
+| End-state | W7c удаляет Next.js для полного committed route list, включая `/messages`; Gov — отдельное committed W8; `products/FSCP/ts` — `W2c1b-security`; `@flora/client-core`/`packages/flora-design` — W9e; residual отсутствует | W7c/W8/W9e/`W2c1b-security` |
 | Auth edge | Rust shell front-door с W7a; Next.js upstream с `UpstreamContext`/`/_internal/upstream/*`; no cookies/CSP/CSRF | W7a |
 | DEK keyring | DEK per `kind`; `ClientStateKeyMeta` per kind; `writes`/limit/state per kind; KEK shared | W0b/W2c2 |
 | Entry contract | Production exports only `start`/`hydrate`/`on_sw_message`/`on_browser_event` + `entry_abi_version`; domain exports gated | W7b1 |
@@ -171,7 +171,7 @@ flowchart LR
 | FCS split | W1a — FCS-1 only; ML-KEM/ML-DSA — feature `fcs2`, FCS-2 program | W1a |
 | UI wasm | Route-group cap 2.0 MB; UI sub-budget W0a; full-route-group spike W6b/W7b1 | W0a/G2 |
 | Logout/restore/isolation | `bridge:lock/logout`; FSCP epoch check or re-unlock; `flora-api` separate endpoint mandatory | Stage 2A/2B |
-| W2d closure | **Committed 2026-11-12:** W2d — domain-only; production chat surface + messaging origin — W7b2a2; Web `/messages` — Leptos UI W7b2a2; Mobile chat — native Kotlin/Swift UI + Rust core W9c2; no residual для committed route list | W0a/W7b2a2/W2c1b |
+| W2d closure | **Committed 2026-11-12:** W2d — domain-only; production chat surface + messaging origin — W7b2a2; Web `/messages` — Leptos UI W7b2a2; Mobile chat — native Kotlin/Swift UI + Rust core W9c2; no residual для committed route list | W0a/W7b2a2/`W2c1b-security`/`W2c1b-chat` |
 | CSRF vs context | Stable `__Host-flora_csrf` отделён от 30-секундного `UpstreamContext`; anonymous Gov/public flow | W0a/W2b1 |
 | Native edge | Ingress allow-list — shell only; native public DPoP-bound Bearer (ES256, per-device key) + rate-limit; plain Bearer rejected; app attestation — optional issuance-time check | W0a/W7a |
 | Upstream keyring | KMS-backed key ring, `kid`, multi-instance, rotation/revoke | W0a/W7a |

@@ -66,7 +66,7 @@ Mobile не входит в Web Tier 1/2/3. Это отдельное committed-
 
 ## Closure over committed scope (rev 20.4)
 
-- **W2d/chat committed (2026-11-12).** W2d — domain mirrors only; production Web `/messages` — Leptos UI in W7b2a2 on the isolated messaging origin; Mobile chat — native UI W9c2; no TS/Expo residual для Web committed route list (Tier 1 + chat); Mobile — signed W9a list (см. выше); `products/FSCP/ts` removed at W2c1b-security (non-chat; after fallback window, not gated on W7b2a2); `@flora/client-core`/`packages/flora-design` at W9e.
+- **W2d/chat committed (2026-11-12).** W2d — domain mirrors only; production Web `/messages` — Leptos UI in W7b2a2 on the isolated messaging origin; Mobile chat — native UI W9c2; no TS/Expo residual для Web committed route list (Tier 1 + chat); Mobile — signed W9a list (см. выше); `products/FSCP/ts` removed at W2c1b-security (non-chat; after fallback window, not gated on W7b2a2); `@flora/client-core`/`packages/flora-design` at W9e; `products/fgce/bindings/ts` — existing generated, W9e conditional when no supported residual consumer.
 
 - **Chat origin.** Production Web `/messages` (W7b2a2) живёт на изолированном messaging origin (`messaging.<domain>`); W2d не выпускает production chat; Mobile chat — native Kotlin/Swift UI + Rust core; E2E-ключи не живут на shell origin; isolation mandatory, waiver not allowed for production chat.
 - **Gov.** W8 — отдельное committed-приложение; Tier 3 Web-маршруты остаются deferred и не входят в W8 DoD.
@@ -76,7 +76,7 @@ Mobile не входит в Web Tier 1/2/3. Это отдельное committed-
 
 - **Один auth edge.** Rust shell остаётся единственной browser auth edge. Next.js, если остаётся для Tier 2 non-chat/Tier 3, — **read-only upstream renderer за Rust shell** (`UpstreamContext` read-only, form-scoped `RenderContext`, no cookies/CSP/CSRF session token), не второй shell; residual — signed acceptance + compromised-upstream test.
 - **Scope.** Tier 2 non-chat/Tier 3 — вне 0-TS/Next.js-removal DoD; `W7b2a1` — Tier 1 non-chat only; Tier 2 non-chat — отдельный ADR/commitment.
-- **Dependency removal.** `products/FSCP/ts` removal at `W2c1b-security` unconditionally; `@flora/client-core`/`packages/flora-design` at W9e — только при отсутствии supported residual consumer; иначе removal split/deferred с owner/date, residual consumer записан.
+- **Dependency removal.** `products/FSCP/ts` removal at `W2c1b-security` unconditionally; `@flora/client-core`/`packages/flora-design`/`products/fgce/bindings/ts` at W9e — только при отсутствии supported residual consumer; иначе removal split/deferred с owner/date, residual consumer записан.
 
 ## Связь
 

@@ -125,3 +125,13 @@ Product scope, Stage 1/2A/2B/W9 DoD, security-модель и гейты не м
 | 43 | ADR-23 / framework contingency | **[`ADR-23`](../adr/ADR-23-framework-contingency.md) — `accepted` 2026-11-15** (errata to ADR-22): Leptos primary; Dioxus — contingency, activation only by recorded ADR-20 §10 framework-spike decision; no superseding ADR; one substrate in production | architect + Web owner | ADR-23 status; W0a/framework spike | 2026-11-15 |
 
 Audit trail: product-owner decision 2026-11-15; architect/security named confirmation остаётся pending в §4 и не подменяется этой записью.
+
+## 8. Rev 21.3 errata — item 14 (2026-11-16)
+
+Append-only: item 14 не переписывается; фиксируется только граница scaffold (P0-D7, `implementation-plan.md` §3.1).
+
+| Item | Rev 21.3 wording | Норма |
+| --- | --- | --- |
+| 14 | `apps/_shared` — logical split web-only: `apps/_shared/server` (канон, без `/web/`) + `apps/_shared/ui`; `apps/_shared/web` и `apps/_shared/desktop` не создаются (Desktop — reserved); `libs/flora-tokens` — единственный token-крейт (P4-1a), без `apps/_shared/tokens`. | [`pre-execution-decisions.md`](pre-execution-decisions.md) §7; [`implementation-plan.md`](implementation-plan.md) §4 P1-9; [`w0b-scaffold-plan.md`](w0b-scaffold-plan.md) §2 |
+
+Item 29 split (`W2c1b-security`/`W2c1b-chat`, `W7c` зависит от обеих фаз) уже зафиксирован в §6; здесь не дублируется.

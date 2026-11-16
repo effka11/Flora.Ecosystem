@@ -457,3 +457,71 @@ flowchart TB
 - [ ] Desktop: не фаза; Desktop-крейты/волны не создаются; `products/fgce/bindings/ts` — existing generated, W9e conditional; запуск — future ADR after W7c/W9e.
 - [ ] Residual Tier 2 non-chat/Tier 3 — Next.js upstream за Rust shell, вне DoD; signed acceptance (security + web + product) recorded.
 - [ ] Все гейты G1/G2/M1/M2 signed; бюджеты зелёные; committed route list — empty TS allowlist; для остального — residual registry без открытых P1/P2 (открытые P3-остатки перечислены с owner/date); `doc-lint` numeric/cross-doc зелёный.
+
+## Model routing
+
+**Дата маршрутизации:** 2026-11-16. **Источник slugs:** Zed Agent, `list_agents_and_models` (native). Семейств opus/sonnet/haiku/fable/gpt-sol в окружении нет; замены: opus → `opencode/go/qwen3.8-max`, sonnet → `opencode/go/deepseek-v4-pro`, haiku → `opencode/go/claude-haiku-5-5`, gemini → `opencode/go/gemini-4-argon`. Thinking level раннером субагентов не экспонируется — колонка фиксирует целевой уровень для перезапуска на раннере, который его поддерживает.
+
+**Область:** маршрутизируется только текущий разблокированный срез P0 (P0-E5, P0-E6, P0-E1, P0-B3; wave 2 — P0-D7a, P0-D7b, P0-E4). P1+ не маршрутизируется: entry gate P0 decision-side exit открыт (W0a §4 named signatures pending; item 30 ADR-09/10/11–15 — `proposed`; item 33 baseline rows 1–29 пусты; item 34 нормативные sign-off; item 39 Next.js SLA). Каждая следующая фаза маршрутизируется при закрытии её entry gate.
+
+| # | Part | Scope | Depends on | Wave | Model (slug) | Thinking | Rationale |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | Orchestrator — P0 executable slice | plan file + log + gates | — | — | `deepseek-flash-free` | medium | Free-тир; и оркестратор, и все части — free по директиве пользователя 2026-11-16 |
+| 1 | P0-E5 `tools/architecture.toml` | `tools/**` (new) | — | 1 | `deepseek-flash-free` | medium | Free-тир; бриф замораживает секции и инварианты; гейт — TOML-парсинг + структурная сверка с `cargo metadata` |
+| 2 | P0-E6 Scaffold plan | `documents/plan/w0b-scaffold-plan.md` (new) | 1 (schema keys зафиксированы в брифе) | 1 | `deepseek-flash-free` | medium | Закрыто в wave 1 до директивы; повтор не требуется |
+| 3 | P0-E1 Execution plan record | `documents/plan/execution-record.md` (new) | — | 1 | `deepseek-flash-free` | medium | Закрыто в wave 1 до директивы; повтор не требуется |
+| 4 | P0-B3 Baseline new-artifact rows | `documents/perf/baseline-capture.md` | — | 1 | `deepseek-flash-free` | low | Закрыто в wave 1 до директивы; повтор не требуется |
+| 5 | P0-D7a Source-doc sync — plan/architecture set | `next-architecture.md`, `documents/plan/{committed-routes,transition,pre-execution-decisions,w0a-decision-record}.md`, `architecture.md` | — | 2 | `deepseek-flash-free` | medium | Free-тир; решения записаны (rev 21.3), нужен точный перенос формулировок; гейт — doc-lint + contradiction scan |
+| 6 | P0-D7b Source-doc sync — security/UI set | `documents/plan/stage2b-rust-ui.md`, `documents/security/{signed-urls,legacy-state-migration}.md` | — | 2 | `deepseek-flash-free` | medium | Free-тир; нормативная формулировка задана в брифе дословно |
+| 7 | P0-E4 CI scope record | `documents/plan/ci-scope.md` (new) | — | 2 | `deepseek-flash-free` | low | Free-тир; записывает jobs/gates по существующим CI; SLA pending P0-D6 |
+
+**Политика стоимости (решение пользователя 2026-11-16):** все части и оркестратор — **только free-тир**, slug `deepseek-flash-free`. Платные модели (`deepseek-v4-pro`, `qwen3.8-max`, `kimi-k3`, `gemini-4-argon`, `claude-haiku-*`) в маршруте не используются. Эскалация на платную модель — только отдельным решением пользователя, с записью в `## Execution log`.
+
+**Примечание об окружении:** `list_agents_and_models` показывает slug’и вида `opencode/go/*`; free-тир адресуется как `deepseek-flash-free` (подтверждено пользователем 2026-11-16). Если раннер отклонит slug, часть выполняется в основном треде — модель треда и есть free DeepSeek Flash.
+
+**Бюджет:** весь срез — на free-тире; платных запусков нет. Историческая справка: wave 1 выполнен до директивы на платных моделях (`deepseek-v4-pro`, `kimi-k3`, `claude-haiku-5-5`); результат принят, повтор не требуется.
+
+## Execution log
+
+Append-only. Формат строки: `wave | part | model | subagent | status | gate | note`.
+
+### Baseline — 2026-11-16, до первой волны
+
+- commit `2563e7e` (branch `arch`), рабочее дерево чистое; Rust workspace — 53 крейта.
+- `pwsh ./tools/validate-architecture-rust.ps1` → pass (53 crates).
+- `node tools/doc-lint.mjs` → pass (104 markdown files, 0 broken links, 32 allowlisted legacy FIRA links).
+- `cargo fmt --all --check` → pass. `python -c "import tomllib"` → 3.12.10 (TOML-гейт доступен).
+- Pre-existing state: `apps/_shared`, `libs/`, `tools/architecture.toml`, `artifacts/contracts` отсутствуют; `documents/perf/baseline-capture.md` — template, строки 1–32 пусты.
+- **P0 decision-side exit открыт (human-only):** W0a §4 architect/security named signatures pending; item 30 ADR-09/10/11–15 — `proposed`; item 33 baseline rows 1–29 не измерены; item 34 нормативные sign-off; item 39 Next.js SLA. `P1` не стартует до их закрытия.
+- Оркестратор: `opencode/go/deepseek-v4.1-flash` (light) — достаточно для docs/scaffold-среза; для P1+ Rust-волн сессию перезапустить на `opencode/go/qwen3.8-max`.
+
+### Wave 1 — 2026-11-16
+
+- `1 | P0-E5 | qwen3.8-max | — | canceled | — | запуск отменён пользователем; часть возвращена в очередь под дешёвый роутинг`
+- `1 | P0-E6 | deepseek-v4-pro | bc0f1515-f820-480a-8661-973681584b27 | done | doc-lint 106/0; validator 53 | создан documents/plan/w0b-scaffold-plan.md (artifacts/contracts, apps/_shared, порядок P1-1…P1-10, non-goals, readiness)`
+- `1 | P0-E1 | kimi-k3 | d338df00-a43e-4047-9d93-d620c76a254c | done | ID-set 77/77 equal; doc-lint 105/0; validator 53 | создан documents/plan/execution-record.md (per-task mapping, human-only checklist, §12 streams)`
+- `1 | P0-B3 | claude-haiku-5-5 | ceb494a8-e8d2-4621-a171-3c69e86acf3c | done | python row check ok; doc-lint 104/0 | baseline rows 4–11, 13, 16, 22–27 = N/A (new artifact; first: <wave>)`
+
+- **Пере-роутинг 2026-11-16 (директива пользователя):** дефолт → `opencode/go/deepseek-v4.1-flash`; сильные модели — только после двух подряд провалов гейта на одной части (ступени: `deepseek-v4-pro` → `qwen3.8-max`, последняя — только для P0-E5/P0-D7a/P0-D7b). Секция `## Model routing` переписана; апгрейды фиксируются здесь.
+- **Приёмка wave 1 (оркестратор):** проверены `git status`/`git diff`, `node tools/doc-lint.mjs` (106/0), `pwsh ./tools/validate-architecture-rust.ps1` (53), содержимое обоих новых документов и diff `baseline-capture.md`. За зону никто не вышел; придуманных owner’ов/чисел не найдено.
+- **Посторонние правки в дереве (не мои):** `products/Flora.Social/crates/modules/flora-content/migrations/0002_post_edits.sql`, `scripts/build-frc-i-mobile-ios.sh` — content-diff пустой (только line-ending шум git); не тронуты.
+- **Замечание приёмки P0-E1:** в `execution-record.md` для P0-D4 independent reviewer указан `product owner` — планом эта роль для P0-D4 не названа; строка остаётся draft и уходит на подтверждение record-owner (architect).
+
+### Wave 2 — 2026-11-16 (не стартовала)
+
+- `2 | P0-E5, P0-D7a, P0-D7b, P0-E4 | — | — | canceled | — | все четыре запуска отменены пользователем до выполнения: запускаемые модель — платный `opencode/go/*`, не free-тир`
+- **Директива 2026-11-16 (уточнение):** только free-тир — free DeepSeek V4.1 Flash (teamorouter); платные модели (`deepseek-v4-pro`, `qwen3.8-max`, `kimi-k3`, `gemini-4-argon`, `claude-haiku-*`) не использовать. Секция `## Model routing` переписана: во всех строках — free-тир.
+- **Ограничение окружения:** `list_agents_and_models` возвращает slug’и только пространства `opencode/go/*`; free-ID teamorouter в этот список не попадает. Точная строка модели для `spawn_agent` запрошена у пользователя; до ответа subagent-волны не запускаются.
+- Частичных файлов после отмены нет: `tools/architecture.toml` не создан, `documents/plan/ci-scope.md` отсутствует, зоны D7a/D7b не тронуты.
+- Альтернатива без расхода subagent-бюджета: части P0-E5/P0-D7a/P0-D7b/P0-E4 выполняются в основном треде (модель треда — free DeepSeek V4.1 Flash).
+
+### Wave 2 — 2026-11-16 (продолжение, основной тред)
+
+- `2 | P0-E5 | free DeepSeek Flash (main thread) | — | done | tomllib: 53 crates / 28 decisions / 5 state_kinds / 9 forbidden / 4 edge_bans; crate set 53/53 equal to cargo metadata; dup names/paths/decisions/kinds = 0; bad paths/sources = 0; doc-lint 106/0; validator 53 | созданы tools/architecture.toml + tools/architecture.schema.md`
+- **Модель:** `spawn_agent` отклонил `deepseek-flash-free` ("Model deepseek-flash-free is unavailable") — субагентный список содержит только `opencode/go/*`; часть выполнена в основном треде на free-модели, расход субагентов нулевой.
+- **Осознанные границы P0-E5:** per-crate adjacency Flora.Client и крейты `libs/*`/`apps/_shared/*` не внесены — их создаёт P1; `[flora_client_adjacency]` оставлен резервом с `status = "planned"`;генератор и чтение валидатором — P1-7/P1-8 (отмечено в `[generator]`).
+- `2 | P0-D7a | free DeepSeek Flash (main thread) | — | done (content) | doc-lint 107/0; validator 53; W2c1b-скан: остались только строки с явным split/aggregate (§0.10) | next-architecture.md (волна W2c1a/cutover), architecture.md (§1.1/§2.0 target note + §9), transition.md (W0b `apps/_shared` web-only + canary), committed-routes.md (`fgce/bindings/ts`), pre-execution-decisions.md (§4 + §10), w0a-decision-record.md (§8 errata item 14)`
+- `2 | P0-D7b | free DeepSeek Flash (main thread) | — | done (content) | doc-lint 107/0; validator 53 | stage2b-rust-ui.md (§3.17 + 2 строки волн W2c1b-security/W2c1b-chat), documents/media/signed-urls.md §4.1 (Bearer→DPoP на `W9a` gate), documents/security/legacy-state-migration.md (суффиксы + errata §2.3: organizer cache → P6-2, chat-kinds discard)`
+- `2 | P0-E4 | free DeepSeek Flash (main thread) | — | done (content) | doc-lint 107/0; validator 53 | создан documents/plan/ci-scope.md: 10 существующих CI jobs, 13 областей scope, 4 открытых решения (SLA → P0-D6)`
+- **Sign-off (human-only):** P0-D7 требует diff + подпись web + FSCP + architect; P0-E4 — architect + CI owner; P0-E5 — architect (item 24). Агентская часть закрыта, подписи нет.
+- **Гейты на конец волны 2:** `node tools/doc-lint.mjs` — 107 файлов, 0 битых ссылок; `pwsh ./tools/validate-architecture-rust.ps1` — 53 крейта, pass; `cargo fmt --all --check` — pass; `tools/architecture.toml` — tomllib + структурная сверка 53/53.

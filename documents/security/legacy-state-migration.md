@@ -38,8 +38,8 @@
 
 | База / store | Ключ | Значение | Судьба |
 | --- | --- | --- | --- |
-| `flora-fscp-vault` v1 / `meta` | `wrapKey` | non-extractable AES-GCM `CryptoKey` | **не переносится**; остаётся до `W2c1b` как rollback source, затем wipe |
-| `flora-fscp-vault` v1 / `profiles` | `ownerNorm` | `SealedProfileBlob { v:1, iv:12B, ct }`, AAD = UTF-8 `ownerNorm` | → `fscp.profile` (decrypt тем же wrap key в процессе import); после readback — остаётся до `W2c1b` |
+| `flora-fscp-vault` v1 / `meta` | `wrapKey` | non-extractable AES-GCM `CryptoKey` | **не переносится**; остаётся как rollback source (non-chat — до `W2c1b-security`, chat — до `W2c1b-chat`), затем wipe |
+| `flora-fscp-vault` v1 / `profiles` | `ownerNorm` | `SealedProfileBlob { v:1, iv:12B, ct }`, AAD = UTF-8 `ownerNorm` | → `fscp.profile` (decrypt тем же wrap key в процессе import); после readback — остаётся как rollback source до `W2c1b-security` (chat — до `W2c1b-chat`) |
 
 Vault — SEC-1 at-rest слой; профиль там — точная копия `FscpProfileRecord`, поэтому `fscp.profile` импортируется из vault первым источником, LS — fallback (порядок как в `getProfile`).
 
@@ -90,9 +90,11 @@ Legacy `ownerUserUuid` используется только как guard: им�
 | --- | --- |
 | legacy flat keys | после успешного **production** readback `fscp.profile` (W2c2); shadow import не wipe-ит legacy |
 | `flora.fscp.profile.v1.*` | после успешного **production** readback (W2c2); shadow import не wipe-ит legacy |
-| sealed vault `profiles`/`meta` | `W2c1b` после canary exit; до этого — rollback source |
-| `flora_chatOrganizer:v1:*` | при production import W2c2 / cache rebuild; shadow не пишет `chat.cache` |
+| sealed vault `profiles`/`meta` | non-chat rollback source — до `W2c1b-security`; chat — до `W2c1b-chat` (sealed vault wipe — после canary exit) |
+| `flora_chatOrganizer:v1:*` | **deferred to P6-2:** production import `W2c2` для non-chat не wipe-ит organizer cache (`flora_chatOrganizer:v1:*` остаётся, TS `/messages` воссоздаёт его); cleanup + chat-kinds discard/no-import — P6-2 (shadow-namespace cleanup; messaging origin re-bootstraps) |
 | `flora_session_v1` + triplet | не импортируются; очищаются существующим logout/`Clear-Site-Data` |
+
+**Rev 21.3 errata (2026-11-15), синхронизировано P0-D7:** «cleanup» разведён по фазам — organizer cache остаётся до P6-2 (`W2c2` non-chat import его не wipe-ит; TS `/messages` воссоздаёт кэш); chat-kinds на P6-2 — discard/no-import + shadow-namespace cleanup, messaging origin re-bootstraps.
 
 ### 2.4. Messaging origin (W7b2a bootstrap)
 
@@ -111,7 +113,7 @@ Fixtures: `messaging-first-visit`, `messaging-approve-happy`, `messaging-approve
 
 | Fixture | Содержимое | Ожидание |
 | --- | --- | --- |
-| `healthy-vault` | sealed vault + LS profile отсутствует | `social.web.shadow.v1` `fscp.profile` создан; production/vault не тронуты до W2c1b |
+| `healthy-vault` | sealed vault + LS profile отсутствует | `social.web.shadow.v1` `fscp.profile` создан; production/vault не тронуты до `W2c1b-security`/`W2c1b-chat` |
 | `legacy-flat` | только 4 flat keys + owner tag | shadow `fscp.profile` создан; flat keys остаются до production W2c2 |
 | `legacy-flat-foreign-owner` | owner tag ≠ `account_id` | import не выполняется; источник не тронут |
 | `sealed-vault` | vault blob с корректным AAD | shadow profile импортирован; production envelope не тронут |
@@ -141,7 +143,7 @@ Fixtures: `messaging-first-visit`, `messaging-approve-happy`, `messaging-approve
 | После всех kind, canary | envelope SoT | rollback — только re-unlock + key-backup restore; TS-fallback не пишет в те же `kind` |
 | Production write (после `W2c2` gate) | envelope SoT | flag-rollback запрещён; только re-unlock + key-backup restore |
 | Old TS tab пишет legacy после envelope SoT | envelope SoT | flag-rollback запрещён; forced reload/feature-disable; test `old-ts-tab+new-rust-tab` |
-| `W2c1b` + release | TS-крипто удалено | emergency — Rust-only hotfix + feature-disable; TS-крипто не восстанавливается |
+| `W2c1b-security` + release | TS-крипто удалено (non-chat); chat TS — `W2c1b-chat` | emergency — Rust-only hotfix + feature-disable; TS-крипто не восстанавливается |
 | Нечитаемый `kind`/источник | fail closed | re-unlock + key-backup restore; молчаливый reset запрещён |
 
 Rollback-триггеры: decrypt failure rate, revision mismatch, cross-account reject, import partial > 1 release. Пороги — `transition.md` §13 canary; решение фиксирует FSCP owner + security owner.

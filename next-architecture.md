@@ -468,7 +468,7 @@ flowchart TB
 | Desktop ↔ Client domain | future: прямые Rust-вызовы | future ADR |
 | Host ↔ FGCE/FGT/FGUI | future: Rust-вызовы/C ABI | future ADR |
 | Contract schema | `artifacts/contracts/*.schema.json`; producer — server `*-contracts`; consumer — generated Rust/TS/Kotlin/Swift | schema version + `contract-schema` CI |
-| FSCP atomic cutover | Rust `fscp-crypto` + `fscp-client` + `FscpInput { now, rng }` + `flora-client-fscp-state`; Rust-генераторы векторов | W1a+W1b+W2c1a; W2c1b cleanup |
+| FSCP atomic cutover | Rust `fscp-crypto` + `fscp-client` + `FscpInput { now, rng }` + `flora-client-fscp-state`; Rust-генераторы векторов | W1a+W1b+W2c1a; `W2c1b-security` / `W2c1b-chat` cleanup |
 | Host ↔ Dehydrated state | `ClientCacheSnapshot` в HTML | версия + TTL; owner — `flora-client-api-contracts`; field allowlist — §8.3 |
 
 | DTO | Владелец | Потребители |
