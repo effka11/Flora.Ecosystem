@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -13,6 +14,86 @@ pub struct AccountPublicInfo {
     pub username: String,
     pub phone: String,
     pub email: String,
+}
+
+/// Тело `POST /api/auth/login`.
+///
+/// Wire-форма зафиксирована serde-атрибутами и тестами `flora-auth`; DTO живёт здесь,
+/// потому что форма — часть межмодульного контракта (`architecture.md` §2.2, W2a1s).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginRequest {
+    #[serde(alias = "Email")]
+    pub email: Option<String>,
+    #[serde(alias = "Phone")]
+    pub phone: Option<String>,
+    #[serde(alias = "Password")]
+    pub password: Option<String>,
+    #[serde(alias = "TwoFactorCode")]
+    pub two_factor_code: Option<String>,
+}
+
+/// Ответ login/refresh/verify: access + refresh пара и время истечения access-токена.
+///
+/// Имена полей сохранены при переносе DTO — wire-форма не меняется.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginResponse {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: String,
+    pub token_type: String,
+    pub requires_profile_completion: bool,
+}
+
+/// Тело `POST /api/auth/refresh`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshRequest {
+    #[serde(alias = "RefreshToken")]
+    pub refresh_token: Option<String>,
+}
+
+/// Второй фактор требуется: тело ответа login (HTTP 200, без токенов) до ввода кода.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwoFactorChallengeResponse {
+    pub requires_two_factor: bool,
+    pub error: Option<String>,
+}
+
+/// Тело `POST /api/auth/me/2fa/setup` (подтверждение паролем).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwoFactorPasswordRequest {
+    #[serde(alias = "Password")]
+    pub password: Option<String>,
+}
+
+/// Тело `POST /api/auth/me/2fa/enable` (подтверждение кодом TOTP).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwoFactorCodeRequest {
+    #[serde(alias = "Code")]
+    pub code: Option<String>,
+}
+
+/// Тело `DELETE /api/auth/me/2fa`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisableTwoFactorRequest {
+    #[serde(alias = "Password")]
+    pub password: Option<String>,
+    #[serde(alias = "Code")]
+    pub code: Option<String>,
+}
+
+/// Ответ `POST /api/auth/me/2fa/setup`: секрет TOTP и `otpauth://`-URI для приложения.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwoFactorSetupResponse {
+    pub secret: String,
+    pub otp_auth_uri: String,
 }
 
 /// Порт чтения аккаунта для Users/Content (C# `UserAccounts` AsNoTracking в god-controller).

@@ -6,6 +6,7 @@ pub mod client_ip;
 pub mod client_version;
 pub mod host_config;
 pub mod proxy;
+pub mod rate_limit;
 pub mod routes;
 pub mod versions;
 
@@ -62,6 +63,11 @@ pub async fn build_host(
     let client_ip_resolver = client_ip::ClientIpResolver::from_config(cfg);
     Ok(BuiltHost {
         router: routed
+            // Rate-limit читает `ClientIp`, который кладёт следующий (внешний) слой.
+            .layer(axum::middleware::from_fn_with_state(
+                rate_limit::EpochCheckRateLimit::default(),
+                rate_limit::epoch_check_fixed_window,
+            ))
             .layer(axum::middleware::from_fn_with_state(
                 client_ip_resolver,
                 client_ip::normalize_client_ip,

@@ -1,0 +1,73 @@
+{
+  "items": [
+    {
+      "postUuid": "0191a000-0000-7000-8000-000000000001",
+      "content": "First feed post: community card with a video.",
+      "createdAt": "2026-11-17T09:00:00Z",
+      "authorUserUuid": "0191a000-0000-7000-8000-0000000000a1",
+      "authorUsername": "anna_moroz",
+      "authorDisplayName": "Anna Moroz",
+      "authorAvatarUuid": "0191a000-0000-7000-8000-0000000000b1",
+      "authorAccountBlocked": false,
+      "communityId": "0191a000-0000-7000-8000-0000000000c1",
+      "communityName": "Flora Design",
+      "communitySlug": "flora-design",
+      "communityAvatarUuid": null,
+      "imageUuids": [
+        "0191a000-0000-7000-8000-0000000000d1",
+        "0191a000-0000-7000-8000-0000000000d2"
+      ],
+      "video": {
+        "videoUuid": "0191a000-0000-7000-8000-0000000000e1",
+        "status": "ready",
+        "width": 1920,
+        "height": 1080,
+        "durationMs": 42000
+      },
+      "commentsCount": 3,
+      "likesCount": 12,
+      "repostsCount": 1,
+      "viewsCount": 340,
+      "liked": true,
+      "reposted": false,
+      "hasCommented": true,
+      "followedReposts": [
+        {
+          "username": "boris_krav",
+          "displayName": "Boris Kravtsov",
+          "avatarUuid": "0191a000-0000-7000-8000-0000000000b2",
+          "userUuid": "0191a000-0000-7000-8000-0000000000a2",
+          "accountBlocked": false
+        }
+      ]
+    },
+    {
+      "postUuid": "0191a000-0000-7000-8000-000000000002",
+      "content": "Second feed post: personal card without media.",
+      "createdAt": "2026-11-17T08:30:00Z",
+      "authorUserUuid": "0191a000-0000-7000-8000-0000000000a3",
+      "authorUsername": "vera_sokol",
+      "authorDisplayName": "Vera Sokolova",
+      "authorAvatarUuid": null,
+      "authorAccountBlocked": false,
+      "communityId": null,
+      "communityName": null,
+      "communitySlug": null,
+      "communityAvatarUuid": null,
+      "imageUuids": [],
+      "video": null,
+      "commentsCount": 0,
+      "likesCount": 0,
+      "repostsCount": 0,
+      "viewsCount": 7,
+      "liked": false,
+      "reposted": false,
+      "hasCommented": false,
+      "followedReposts": null
+    }
+  ],
+  "nextCursor": "cursor:2026-11-17T08:30:00Z",
+  "hasMore": true,
+  "generatedAt": "2026-11-17T09:30:00Z",
+  "expiresAt": "2026-11-17T09:35:00Z"
+}

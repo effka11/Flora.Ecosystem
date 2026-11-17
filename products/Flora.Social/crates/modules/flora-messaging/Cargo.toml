@@ -18,6 +18,7 @@ ed25519-dalek = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
+thiserror = { workspace = true }
 flora-auth-contracts = { workspace = true }
 flora-messaging-contracts = { workspace = true }
 flora-shared = { workspace = true }

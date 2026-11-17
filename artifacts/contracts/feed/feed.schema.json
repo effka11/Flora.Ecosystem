@@ -1,0 +1,258 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "feed-contracts",
+  "description": "Feed wire DTOs emitted by flora-content (FeedSerializer::serialize_page and serialize_feed_post_dtos; architecture.md 4.3). Declares $defs only: there is no route definition here. Every object is closed, every field is required and every nullable field carries an explicit null.",
+  "x-feed-version": 1,
+  "$defs": {
+    "PostVideoStatus": {
+      "title": "PostVideoStatus",
+      "description": "Video processing state of a post video: flora-content maps 1 to ready, 2 to failed and anything else to processing.",
+      "type": "string",
+      "enum": ["processing", "ready", "failed"]
+    },
+    "PostVideoDto": {
+      "title": "PostVideoDto",
+      "description": "Video attached to a feed post; present only when the post has a video row.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["videoUuid", "status", "width", "height", "durationMs"],
+      "properties": {
+        "videoUuid": {
+          "description": "Video uuid; the client resolves the media URL from it.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Processing state reported by flora-content.",
+          "$ref": "#/$defs/PostVideoStatus"
+        },
+        "width": {
+          "description": "Video width in pixels; 0 until the probe completes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "height": {
+          "description": "Video height in pixels; 0 until the probe completes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "durationMs": {
+          "description": "Video duration in milliseconds; 0 until the probe completes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      }
+    },
+    "FollowedReposterDto": {
+      "title": "FollowedReposterDto",
+      "description": "Account followed by the viewer that reposted the post. The server drops rows without a username and blocked accounts.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["username", "displayName", "avatarUuid", "userUuid", "accountBlocked"],
+      "properties": {
+        "username": {
+          "description": "Reposter username.",
+          "type": "string"
+        },
+        "displayName": {
+          "description": "Reposter display name, falling back to the username.",
+          "type": "string"
+        },
+        "avatarUuid": {
+          "description": "Reposter avatar uuid; null when the profile has no avatar.",
+          "type": ["string", "null"]
+        },
+        "userUuid": {
+          "description": "Reposter user uuid.",
+          "type": "string"
+        },
+        "accountBlocked": {
+          "description": "Whether the reposter account is blocked.",
+          "type": "boolean"
+        }
+      }
+    },
+    "FeedPostDto": {
+      "title": "FeedPostDto",
+      "description": "One feed card: a personal or community post with author, community, media, counters and viewer flags.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "postUuid",
+        "content",
+        "createdAt",
+        "authorUserUuid",
+        "authorUsername",
+        "authorDisplayName",
+        "authorAvatarUuid",
+        "authorAccountBlocked",
+        "communityId",
+        "communityName",
+        "communitySlug",
+        "communityAvatarUuid",
+        "imageUuids",
+        "video",
+        "commentsCount",
+        "likesCount",
+        "repostsCount",
+        "viewsCount",
+        "liked",
+        "reposted",
+        "hasCommented",
+        "followedReposts"
+      ],
+      "properties": {
+        "postUuid": {
+          "description": "Post uuid.",
+          "type": "string"
+        },
+        "content": {
+          "description": "Post body as stored by flora-content.",
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "Post creation time, ISO 8601 UTC.",
+          "type": "string"
+        },
+        "authorUserUuid": {
+          "description": "Author user uuid.",
+          "type": "string"
+        },
+        "authorUsername": {
+          "description": "Author username.",
+          "type": "string"
+        },
+        "authorDisplayName": {
+          "description": "Author display name, falling back to the username.",
+          "type": "string"
+        },
+        "authorAvatarUuid": {
+          "description": "Author avatar uuid; null when the profile has no avatar.",
+          "type": ["string", "null"]
+        },
+        "authorAccountBlocked": {
+          "description": "Whether the author account is blocked.",
+          "type": "boolean"
+        },
+        "communityId": {
+          "description": "Community uuid; null for a personal post.",
+          "type": ["string", "null"]
+        },
+        "communityName": {
+          "description": "Community name; null for a personal post.",
+          "type": ["string", "null"]
+        },
+        "communitySlug": {
+          "description": "Community slug; null for a personal post.",
+          "type": ["string", "null"]
+        },
+        "communityAvatarUuid": {
+          "description": "Community avatar uuid; null when the community has no avatar or the post is personal.",
+          "type": ["string", "null"]
+        },
+        "imageUuids": {
+          "description": "Owned image uuids in display order; empty when the post has no images.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "video": {
+          "description": "Attached video; null when the post has no video.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PostVideoDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commentsCount": {
+          "description": "Visible comments on the post.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "likesCount": {
+          "description": "Likes on the post.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "repostsCount": {
+          "description": "Reposts of the post.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "viewsCount": {
+          "description": "Views of the post.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "liked": {
+          "description": "Whether the viewer liked the post.",
+          "type": "boolean"
+        },
+        "reposted": {
+          "description": "Whether the viewer reposted the post.",
+          "type": "boolean"
+        },
+        "hasCommented": {
+          "description": "Whether the viewer has commented on the post.",
+          "type": "boolean"
+        },
+        "followedReposts": {
+          "description": "Accounts followed by the viewer that reposted the post; null when none of them did.",
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FollowedReposterDto"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FeedPageDto": {
+      "title": "FeedPageDto",
+      "description": "One feed page: GET /api/auth/feed response body (FIRA.md 13.3). nextCursor is opaque and fixed by fixtures.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items", "nextCursor", "hasMore", "generatedAt", "expiresAt"],
+      "properties": {
+        "items": {
+          "description": "Feed cards in display order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FeedPostDto"
+          }
+        },
+        "nextCursor": {
+          "description": "Opaque cursor of the next page; null on the last page.",
+          "type": ["string", "null"]
+        },
+        "hasMore": {
+          "description": "Whether another page follows this one.",
+          "type": "boolean"
+        },
+        "generatedAt": {
+          "description": "ISO 8601 UTC - when the page was generated/cached.",
+          "type": "string"
+        },
+        "expiresAt": {
+          "description": "ISO 8601 UTC - generatedAt plus the feed TTL; the client may refresh when now is past it.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}

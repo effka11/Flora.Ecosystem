@@ -32,6 +32,14 @@ function deferred() {
   return { promise, resolve };
 }
 
+function csrfCookieValue(response: Response): string | null {
+  const cookie = response.headers
+    .getSetCookie()
+    .find((c) => c.startsWith("flora_csrf="));
+  if (!cookie) return null;
+  return cookie.slice("flora_csrf=".length).split(";")[0] ?? null;
+}
+
 test("auth proxy keeps refresh credentials out of browser-readable storage", async (t) => {
   const originalFetch = globalThis.fetch;
   const originalUpstream = process.env.FLORA_API_UPSTREAM;
@@ -558,6 +566,74 @@ test("auth proxy keeps refresh credentials out of browser-readable storage", asy
       assert.equal(browserRefreshCookie, "session-id.r3");
       assert.equal(loginReachedUpstream, true);
     });
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUpstream === undefined) delete process.env.FLORA_API_UPSTREAM;
+    else process.env.FLORA_API_UPSTREAM = originalUpstream;
+  }
+});
+
+test("bootstraps a CSRF cookie for pre-existing sessions", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalUpstream = process.env.FLORA_API_UPSTREAM;
+  process.env.FLORA_API_UPSTREAM = "https://flora-api.internal";
+
+  try {
+    let upstreamCalls = 0;
+    globalThis.fetch = (async () => {
+      upstreamCalls += 1;
+      return Response.json({ userUuid: "u-1", username: "alice", displayName: "Alice" });
+    }) as typeof fetch;
+
+    // Legacy session: refresh cookie + access token, but no CSRF cookie yet.
+    const bootstrap = await proxyFloraApiRequest(
+      new NextRequest("https://social.flora.example/api/auth/me", {
+        method: "GET",
+        headers: {
+          origin: "https://social.flora.example",
+          cookie: "flora_refresh=legacy-refresh",
+          authorization: "Bearer access-token",
+        },
+      }),
+    );
+    assert.equal(bootstrap.status, 200);
+    const csrf = csrfCookieValue(bootstrap);
+    assert.ok(csrf && csrf.length >= 32, "bootstrap must issue a CSRF cookie");
+    assert.equal(upstreamCalls, 1);
+
+    // Next state-changing request with the bootstrapped token succeeds.
+    upstreamCalls = 0;
+    const ok = await proxyFloraApiRequest(
+      new NextRequest("https://social.flora.example/api/auth/me/2fa/enable", {
+        method: "POST",
+        body: "{}",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://social.flora.example",
+          authorization: "Bearer access-token",
+          cookie: `flora_csrf=${csrf}`,
+          "x-flora-csrf": csrf,
+        },
+      }),
+    );
+    assert.equal(ok.status, 200);
+    assert.equal(upstreamCalls, 1);
+
+    // Without the token it still 403s.
+    upstreamCalls = 0;
+    const denied = await proxyFloraApiRequest(
+      new NextRequest("https://social.flora.example/api/auth/me/2fa/enable", {
+        method: "POST",
+        body: "{}",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://social.flora.example",
+          authorization: "Bearer access-token",
+        },
+      }),
+    );
+    assert.equal(denied.status, 403);
+    assert.equal(upstreamCalls, 0);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalUpstream === undefined) delete process.env.FLORA_API_UPSTREAM;

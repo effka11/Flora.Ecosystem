@@ -503,6 +503,35 @@ flowchart TB
 
 **Правило приёмки:** гейт каждой волны запускает оркестратор; `spawn_agent`-модель фиксируется в журнале. При отказе free-слага — fallback 1, затем fallback 2, с записью подстановки.
 
+### P2 routing — 2026-11-17 (директива пользователя)
+
+**Область:** P2-S1/S2/S3 (Stage 1 product) и P2-F1/F2/F3 (FSCP parity). Entry — exit gate P1 (`c446c5f`). Free-тир недоступен (директива пользователя 2026-11-17); вместо него `opencode/go/*` DeepSeek, приоритет провайдера OpenCode. Thinking level раннером субагентов не экспонируется — колонка фиксирует целевой уровень.
+
+**Ключевой slug:** `opencode/go/deepseek-v4.1-flash`. Security-часть P2-S3 — `opencode/go/deepseek-v4-pro` (Tier A: auth/session/CSRF/CSP; тот же провайдер и семейство, старший вариант). Эскалация иной модели — только отдельным решением пользователя с записью в журнале.
+
+**Разрез P2-S1 на три части** (plan item остаётся один; разрез описан здесь): contracts → server wiring → schema export/fixtures. Причина — «contracts/DTO → per-module implementation → integration» (`/flora-plan-router` §2.2) и разные review-владельцы. P2-F1 разрезан на primitives / RKE+franking / generators; P2-F2 — по группам 25 TS-тестов.
+
+| # | Part | Scope | Depends on | Wave | Model (slug) | Thinking | Rationale |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | Orchestrator — P2 | plan file + log + gates | — | — | `opencode/go/deepseek-v4.1-flash` | medium | 13 parts, 9 waves; основной тред уже на этой модели |
+| 1 | P2-S1a Contracts: auth DTO + `FscpEpochCheck` + `media-signing-contracts` | `flora-auth-contracts`, `flora-messaging-contracts`, new `media-signing-contracts`, `artifacts/contracts`, `tools/architecture.toml` registration, root `Cargo.toml` | P1 | 1 | `opencode/go/deepseek-v4.1-flash` | medium | Public inter-module contracts; DTO-форма задана ADR-16/20 и `signed-urls.md` — решение заморожено, нужна точная реализация |
+| 2 | P2-S1b Server wiring: epoch primitives + store + routes | `fscp-core` (epoch validation), `flora-messaging` (mapping + миграция), `flora-api` (web internal + native public) | 1 | 2 | `opencode/go/deepseek-v4.1-flash` | medium | Стандартная реализация за замороженными контрактами; store/migration — default «persisted» уже в плане |
+| 3 | P2-S1c Schema export + fixtures | `flora-contracts-schema`, `artifacts/contracts`, `contract-parity` fixtures | 1, 2 | 3 | `opencode/go/deepseek-v4.1-flash` | low | Механика: checked-in codegen + fixtures по готовой схеме |
+| 4 | P2-S2 `/feed` generated consumer | feed schema, `apps/Web/lib/socialApi.ts`, `packages/flora-client-core` contracts, fixtures | 1, 3 | 4 | `opencode/go/deepseek-v4.1-flash` | medium | Один TS consumer на generated contracts; риск — drift типов, покрывается `contract-parity` |
+| 5 | P2-S3 BFF + session security | `apps/Web/lib/{auth,apiClient,authorizedFetch,sessionStore,floraApiProxy}`, `app/api/auth`, `flora-auth`, e2e/fixtures | 4 | 5 | `opencode/go/deepseek-v4-pro` | high | Tier A: cookies/CSRF/CSP, refresh rotation/reuse detection, adversarial suite; цена ошибки — auth-инцидент |
+| 6 | P2-F1a1 Crypto primitives | `fscp-crypto` (keys, KDF, AEAD, base64url, AAD; no `fscp-core` writes) | P1-3 | 1 | `opencode/go/deepseek-v4.1-flash` | high | Параллельна S1a по зонам; крипто-инварианты требуют high thinking |
+| 7 | P2-F1a2 RKE + franking crypto | `fscp-crypto`, `fscp-core::franking` | 6, 2 | 3 | `opencode/go/deepseek-v4.1-flash` | high | FCS-1 wire/franking; sequential после fscp-core epoch-правки S1b |
+| 8 | P2-F1b Rust vector generators + differential | новый generator crate/bin, `documents/test-vectors` regeneration | 6, 7 | 4 | `opencode/go/deepseek-v4.1-flash` | medium | Byte-identical regeneration; механика сверки уже задана Python-генераторами |
+| 9 | P2-F2a Wire/envelope/transcript parity | `fscp-client` (canonical, envelope, transcript, golden/KEM/revoked/d2d vectors, web parity) | 8 | 5 | `opencode/go/deepseek-v4.1-flash` | high | Parity-тесты с байтовыми векторами; ошибка ловится тестами |
+| 10 | P2-F2b Group/conversation/organizer/preview parity | `fscp-client` | 9 | 6 | `opencode/go/deepseek-v4.1-flash` | high | FSM parity по модулям |
+| 11 | P2-F2c Key backup/device recovery/sync/bootstrap/login handoff/unlock parity | `fscp-client` | 10 | 7 | `opencode/go/deepseek-v4.1-flash` | high | Самые объёмные FSM-модули; тесты фиксируют поведение |
+| 12 | P2-F2d Franking/resilience parity | `fscp-client` | 11 | 8 | `opencode/go/deepseek-v4.1-flash` | high | Замыкает 25 `*.test.ts` |
+| 13 | P2-F3 Parity review prep | review package, vector freeze, known gaps | 12 | 9 | `opencode/go/deepseek-v4.1-flash` | low | Документная подготовка независимого review |
+
+**Бюджет:** 1 часть на `deepseek-v4-pro` (P2-S3, Tier A), 12 частей и оркестратор на `deepseek-v4.1-flash`. Free-тир не используется. Критический путь Stage 1: P2-S1a → S1b → S1c → S2 → S3. Критический путь FSCP: F1a1 → F1a2 → F1b → F2a–d.
+
+**Frozen invariants волны P2-1:** `fscp-core` в волне 1 не пишется (только `fscp-crypto`); `media-signing-contracts` — единственный shared DTO, signing key material в крейт не попадает; `flora-auth-contracts` не получает бизнес-логики и зависимостей на модули; `fscp-crypto` остаётся I/O-free (purity gate); `documents/test-vectors/**` в волне 1 не редактируются.
+
 ## Execution log
 
 Append-only. Формат строки: `wave | part | model | subagent | status | gate | note`.
@@ -640,3 +669,42 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - **Pass:** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `cargo deny check` (advisories/bans/licenses/sources ok); `npm run ci`; Web typecheck/test; Gov typecheck/lint/test (68); `node tools/doc-lint.mjs` (112/0, 0 numeric, 0 cross-doc); `doc-lint --self-test` + 38 node:test; `architecture-docs --check` + 48 self-test; validator 60 + 11 self-test; `ts-allowlist --check` + 10 red fixtures + 48 node:test; `check-fscp-purity` + 29 self-test; `flora-contracts-schema check` (4 schemas, green/red fixtures) + `generate --check` (6/6); feature-matrix 3 profiles; `npm --prefix apps/Web test`; `npm --prefix apps/Gov test`.
 - **Open blockers (not fixed silently):** `security-audit` красный — Web 5 vulns (1 critical Next.js RCE), Gov 1 critical; fix = Next.js patch, owner web + security (P0-D6 SLA). `budget` job не подключён — absolute + baseline × 1.10 требуют P0-B2 baseline rows 1–29. `apps/Web` lint остаётся закомментированным (pre-existing eslint debt).
 - **Tree:** 60 crates; generated blocks в `next-architecture.md` §10.1.1 и `status-matrix.md`; entry-gate waiver P0 записан; коммитов нет.
+
+### Wave P2-1 — 2026-11-17
+
+- `P2-1 | P2-S1a | opencode/go/deepseek-v4.1-flash | 25a8f8a7-8058-479e-83aa-dbba94404132 | done | fmt/clippy/test green; contract-schema 5 schemas; validator 61; architecture-docs 61+2/28; doc-lint 112/0; generate --check 6/6 | auth wire DTO (8 типов) → `flora-auth-contracts` с реэкспортом из `flora-auth`; `FscpEpochCheckRequest/Response` (camelCase) → `flora-messaging-contracts`; new `media-signing-contracts` + schema/green/red fixtures + `tools/architecture.toml`/root member; `next-architecture.md` §10.1.1 regenerated`
+- `P2-1 | P2-F1a1 | opencode/go/deepseek-v4.1-flash | 41af31d7-257e-4d8e-9d12-caf4bfde68b8 | done | fmt/clippy/test green (28 unit + 2 doctests); purity 3 crates/18 files/0; validator 61; doc-lint 112/0 | `fscp-crypto`: `SecureRandom` port, X25519 (keypair/scalarmult/base, low-order reject), Ed25519 (seed‖pub, strict verify), XChaCha20-Poly1305 IETF, Argon2id13 (p=1), strict base64url, AAD v1/v1_1 byte-identical to TS vectors`
+- **Приёмка волны:** зоны совпали (contracts vs `fscp-crypto`); test-diffs additive — только новые тесты; production-код без `unwrap()`/`expect()` (все совпадения — в `#[cfg(test)]`); `fscp-core` не тронут. `Cargo.lock` изменён обеими частями (generated, `--locked` гейты зелёные).
+- **Зафиксированные решения приёмки:** `FscpEpochCheck` schema producer — `artifacts/contracts/messaging` (owner `flora-messaging-contracts`); media batch fail-closed на весь батч при чужом/неизвестном `media_id` (per-item error envelope в замороженной форме нет); `MediaSignResponse.exp` остаётся `i64` без bound в схеме (политика media origin/module); `SecureRandom` остаётся в `fscp-crypto` до появления второго потребителя; строгий Ed25519 `verify_strict` нормативен для нового Rust-слоя, выравнивание `fscp-core::verify_envelope_signature` — P2-F2 parity review.
+- **Открытый вопрос к архитектору:** машинно-проверяемый per-crate Social adjacency для `media-signing-contracts` (сейчас — категория `module-contracts` + note; расширение схемы валидатора — P1-7/P1-8 owner).
+
+### Wave P2-2 — 2026-11-17
+
+- `P2-2 | P2-S1b | opencode/go/deepseek-v4.1-flash | cfeaa8d1-7597-4961-871d-9d977de3b425 | done | fmt/clippy/test green; fscp-core 44, flora-messaging 65, flora-api 32+5 listener; validator 61; doc-lint 112/0; contract-schema 7 | fscp-core::epoch_check (pure watermark decision); flora-messaging: migration `user_fscp_epoch_watermarks`, repo с SQL-guard, application service, оба маршрута `/_internal/fscp/epoch-check` + `/fscp/epoch-check`; flora-api path-aware rate-limit 60/min; listener partition spec обновлён`
+- `P2-2 | P2-S1c | opencode/go/deepseek-v4.1-flash | 53b214f5-90d7-4bba-820d-b3e3d44d766d | done | contract-schema 7; schema-diff 12; TS codegen 4 файла; typecheck pass; ts-allowlist ok; validator 61; doc-lint 112/0 | auth/epoch-check schemas + green/red fixtures; TS renderer (fail-closed, без any); generated Rust copy epoch-check в `flora-client-api-contracts`; generated TS в `packages/flora-client-core/src/contracts/generated/``
+- `P2-2-fix | P2-S1b | opencode/go/deepseek-v4.1-flash | cfeaa8d1-7597-4961-871d-9d977de3b425 | done | messaging 68 pass; clippy/fmt/validator/doc-lint green | account-block write-gate: epoch-check исключён (session restore для заблокированных), остальные POST — 403; 3 теста на точное совпадение путей`
+- **Приёмка:** zones совпали; production-код без unwrap/expect; тесты additive; `Cargo.lock` — generated. Замечание: рабочий индекс застейджен целиком (`git status` — `M `/`A `) — не коммитил, не разстейдживал.
+- **Open security decision:** watermark принимает максимум, заявленный любым аутентифицированным устройством — одно устройство может увести его вперёд и вызвать re-unlock остальных (DoS). До P3-7`/P3-G store — scaffold; production write выключен. Owner — security + messaging.
+- **Open docs:** строка политики rate-limit `/fscp/epoch-check` в `architecture.md` §4.5 (owner docs/security) — отдельным docs-коммитом.
+- **Не решено и не блокирует P2:** `format: uint64` в схеме как штатный приём для typify (зафиксировано локально в epoch-check/bridge); namespace-реэкспорт `generatedAuth` — временно до P2-S3.
+
+### Wave P2-3 — 2026-11-17
+
+- `P2-3 | P2-S2 | opencode/go/deepseek-v4.1-flash | 55fef390-88c5-463f-af78-d31ee9401223 | done | contract-schema 8; schema-diff 14; typecheck pass; Web 135/135; ts-allowlist ok; validator 61; doc-lint 112/0 | feed schema по `serialize.rs`, green/red fixtures; generated Rust+TS; `apps/Web/lib/socialApi.ts` — alias-ы `feedWire`, парсер заполняет required-поля; `socialApi.test.ts`; `contract-parity` += `cargo test -p flora-client-api-contracts``
+- `P2-3 | P2-F1a2 | opencode/go/deepseek-v4.1-flash | 59e14e20-a989-4002-abe8-783a1c9a9f98 | done | fscp-crypto 48, fscp-core 48, doctests 2; purity 3/21/0; validator 61; doc-lint 112/0; `cargo check --workspace` pass | RKE (HKDF-SHA-256 + X25519 + XChaCha20-Poly1305 + recipient envelope); franking crypto (HMAC tag, receipt, disclosure seal/open, wrap v1/v2, bundle, verdict); checked-in vectors byte-identical`
+- **Приёмка:** zones совпали, кроме осознанных: `apps/Web/lib/devLocalDemoData.ts` (required-поля demo-постов) и `tools/ts-allowlist*.json` (ratchet через `--update` для нового теста) — принято; `socialApi.ts` LOC ушёл вниз, baseline честный. Production-код без unwrap/expect; тесты additive.
+- **Поведенческий шов:** wire `generatedAt`/`expiresAt` стали required `string`; offline-demo теперь возвращает `""` вместо `null`. UI использует `if (!generatedAt) return;` — falsy-семантика сохранена, `feed/page.tsx` не менялся.
+- **Открыто:** UUID-поля feed — строки без `format: uuid` (решено в пользу простого генератора); `hasCommented` есть в wire, но не в нормализованном `contracts/feed.ts` (`mapCoreFeedPost` ставит `false`) — item P3-1; атрибуция падений `contract-parity` vs `web` — обсудить при росте consumer-тестов.
+- **Divergence routing:** P2-F1b (Rust vector generators) отложен: его вектор-набор частично требует envelope/FSM build (P2-F2), поэтому генерация сейчас дала бы ложный DoD. Следующая F-часть — F2a (wire/envelope parity) после Stage 1 product.
+
+### Wave P2-4 — 2026-11-17
+
+- `P2-4 | P2-S3 | opencode/go/deepseek-v4-pro | ef02e34a-0396-45d8-a0fc-e4bb7e8b204c | done | typecheck pass; Web 153/153; lint 0/148; ts-allowlist 436/2; validator 61; doc-lint 112/0 | CSRF double-submit `__Host-flora_csrf` (Stage 1 baseline, stable across access refresh, rotate on login); `/login` → `generatedAuth`; BFF `POST /api/fscp/epoch-check` → `flora-api /_internal/fscp/epoch-check` (same-origin + Bearer + CSRF + rate-limit 60/min); adversarial suite (CSRF/fixation/replay/logout); CSP baseline asserts; refresh rotation/reuse/jti уже серверные — не тронуты`
+- `P2-4-fix | P2-S3 | opencode/go/deepseek-v4-pro | ef02e34a-0396-45d8-a0fc-e4bb7e8b204c | done | Web 154/154; typecheck/lint/ts-allowlist/validator/doc-lint green | CSRF bootstrap для pre-existing сессий: первый успешный authenticated 2xx без cookie выдаёт токен; logout/2FA/epoch-check не требуют forced re-login`
+- **Отложено осознанно:** `RenderContext`/form token single-use и nonce/strict-dynamic CSP — Stage 2B (W7a/G2); `flora-client` web token-free и shell-единственный-refresh-owner — Stage 2A (P3/W2b2); `flora-api` browser-facing Bearer-only + browser-path isolation — P4/W7a.
+
+### P2 Stage 1 slice gate — 2026-11-17
+
+- **Pass:** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `cargo deny check` (advisories/bans/licenses/sources ok); `npm run ci` (doc-lint + typecheck + lint + test); Web 154/154; contract-schema 8 schemas + schema-diff 14; `generate --check`; fscp-purity 3 crates/21 files/0; validator 61; doc-lint 112/0; architecture-docs 61+2/28; ts-allowlist 436 hand-written / 2 generated / 23 accepted boundary.
+- **P2 exit не объявляется закрытым:** F-дорожка (F1b vector generators, F2a–d 25 TS-тестов, F3 review package) не выполнена; security sign-off P2-S1/S2/S3/F — human-only. Stage 1 product (S1+S2+S3) — зелёный.
+- **Tree:** 61 крейт; изменения не коммичены (индекс застейджен пользователем/внешним процессом до волны 3, не агентом).

@@ -9,3 +9,10 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# Generated epoch-check DTO only; no workspace-crate dependencies (contracts crate, architecture.md §2.3).
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

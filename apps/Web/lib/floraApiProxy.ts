@@ -47,6 +47,25 @@ const REFRESH_COOKIE_READ_NAMES = [
   "flora_refresh",
 ] as const;
 const REFRESH_COOKIE_MARKER = "http-only";
+/** Session-bound double-submit CSRF cookie. Browser-readable by design (no HttpOnly) so same-origin JS can echo it as a header. */
+const CSRF_COOKIE_NAME = IS_PRODUCTION ? "__Host-flora_csrf" : "flora_csrf";
+const CSRF_HEADER_NAME = "x-flora-csrf";
+/** Anonymous auth endpoints must keep working before a session (and its CSRF token) exists. */
+const CSRF_EXEMPT_PATHS = new Set([
+  "/api/auth/login",
+  "/api/auth/refresh",
+  "/api/auth/register",
+  "/api/auth/verify-registration",
+  "/api/auth/cancel-registration",
+  "/api/auth/password-reset/start",
+  "/api/auth/password-reset/verify",
+  "/api/auth/password-reset/complete",
+]);
+/** flora-api shell-only route registered by P2-S1b; never published to the browser directly. */
+const FSCP_EPOCH_CHECK_INTERNAL_PATH = "/_internal/fscp/epoch-check";
+const EPOCH_CHECK_LIMIT_PER_MINUTE = 60;
+const EPOCH_CHECK_WINDOW_MS = 60_000;
+const EPOCH_CHECK_MAX_BUCKETS = 10_000;
 const REFRESH_COOKIE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
 const BROWSER_SESSION_PATH = "/api/auth/browser-session";
 const AUTH_TOKEN_RESPONSE_PATHS = new Set([
@@ -80,6 +99,24 @@ function clearMediaAccessCookie(): string {
   return `${mediaAccessCookie("")}; Max-Age=0`;
 }
 
+function generateCsrfToken(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Double-submit token: readable by same-origin JS (no HttpOnly), bound to the session. */
+function csrfCookie(value: string): string {
+  return (
+    `${CSRF_COOKIE_NAME}=${value}; Path=/; SameSite=Strict; Priority=Medium` +
+    cookieSecureSuffix(CSRF_COOKIE_NAME)
+  );
+}
+
+function clearCsrfCookie(): string {
+  return `${CSRF_COOKIE_NAME}=; Path=/; SameSite=Strict; Max-Age=0; Priority=Medium${cookieSecureSuffix(CSRF_COOKIE_NAME)}`;
+}
+
 function clearOtherRefreshCookie(): string {
   const other =
     REFRESH_COOKIE_NAME === "__Host-flora_refresh"
@@ -92,6 +129,7 @@ function clearBrowserAuthCookies(headers: Headers): void {
   headers.set("Set-Cookie", clearRefreshCookie());
   headers.append("Set-Cookie", clearOtherRefreshCookie());
   headers.append("Set-Cookie", clearMediaAccessCookie());
+  headers.append("Set-Cookie", clearCsrfCookie());
 }
 
 function refreshCookieFromRequest(request: NextRequest): string | undefined {
@@ -166,6 +204,23 @@ function isSameOrigin(request: NextRequest): boolean {
  */
 function usesBrowserCookieSession(request: NextRequest): boolean {
   return request.headers.has("origin") || request.headers.has("sec-fetch-site");
+}
+
+function csrfTokenFromRequest(request: NextRequest): string | undefined {
+  const token = request.cookies.get(CSRF_COOKIE_NAME)?.value?.trim();
+  return token || undefined;
+}
+
+function isStateChangingMethod(method: string): boolean {
+  return method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+}
+
+/** Double-submit: the header must equal the session-bound cookie. */
+function verifyCsrf(request: NextRequest): boolean {
+  const cookie = csrfTokenFromRequest(request);
+  const header = request.headers.get(CSRF_HEADER_NAME)?.trim();
+  if (!cookie || !header) return false;
+  return cookie === header;
 }
 
 function upstreamBase(): string | null {
@@ -277,6 +332,22 @@ export async function proxyFloraApiRequest(request: NextRequest): Promise<Respon
     return new Response(null, { status: 204, headers });
   }
 
+  if (isStateChangingMethod(method) && !CSRF_EXEMPT_PATHS.has(request.nextUrl.pathname)) {
+    if (!verifyCsrf(request)) {
+      const denied = new Headers({
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json; charset=utf-8",
+      });
+      return withProxyCors(
+        request,
+        new Response(JSON.stringify({ error: "CSRF token missing or invalid." }), {
+          status: 403,
+          headers: denied,
+        }),
+      );
+    }
+  }
+
   const base = upstreamBase();
   if (!base) {
     console.error("Flora API proxy is not configured");
@@ -382,6 +453,11 @@ export async function proxyFloraApiRequest(request: NextRequest): Promise<Respon
         if (accessToken) {
           responseHeaders.append("Set-Cookie", mediaAccessCookie(accessToken));
         }
+        // CSRF token is issued/rotated on session establishment and stays stable
+        // across access refresh (refresh does not touch it).
+        if (pathname === "/api/auth/login" || pathname === "/api/auth/verify-registration") {
+          responseHeaders.append("Set-Cookie", csrfCookie(generateCsrfToken()));
+        }
         responseHeaders.set("content-type", "application/json; charset=utf-8");
         return withProxyCors(
           request,
@@ -420,6 +496,19 @@ export async function proxyFloraApiRequest(request: NextRequest): Promise<Respon
     clearBrowserAuthCookies(responseHeaders);
   }
 
+  // Pre-existing sessions predate the CSRF cookie: bootstrap one on the next successful
+  // authenticated (non-exempt) response when none is present. Login/verify-registration
+  // already rotate it; refresh keeps it stable; state-changing paths that reached here
+  // already carried a valid token, so this never rotates an existing one.
+  if (
+    browserCookieSession &&
+    upstream.ok &&
+    !CSRF_EXEMPT_PATHS.has(pathname) &&
+    !csrfTokenFromRequest(request)
+  ) {
+    responseHeaders.append("Set-Cookie", csrfCookie(generateCsrfToken()));
+  }
+
   return withProxyCors(
     request,
     new Response(upstream.body, {
@@ -432,4 +521,104 @@ export async function proxyFloraApiRequest(request: NextRequest): Promise<Respon
 
 export function floraApiProxyOptions(request: NextRequest): Response {
   return withProxyCors(request, new Response(null, { status: 204 }));
+}
+
+type EpochCheckBucket = { start: number; count: number };
+
+const epochCheckBuckets = new Map<string, EpochCheckBucket>();
+
+function epochCheckRateLimitKey(request: NextRequest): string {
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  const forwardedIp = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return realIp || forwardedIp || "anon";
+}
+
+/** Bounded fixed-window limiter for the BFF epoch-check hop (flora-api rate-limits the native public path, not `/_internal/*`). */
+function epochCheckRateLimited(key: string): boolean {
+  const now = Date.now();
+  const bucket = epochCheckBuckets.get(key);
+  if (bucket && now - bucket.start < EPOCH_CHECK_WINDOW_MS) {
+    if (bucket.count >= EPOCH_CHECK_LIMIT_PER_MINUTE) return true;
+    bucket.count += 1;
+    return false;
+  }
+  if (epochCheckBuckets.size >= EPOCH_CHECK_MAX_BUCKETS) {
+    for (const [k, b] of epochCheckBuckets) {
+      if (now - b.start >= EPOCH_CHECK_WINDOW_MS) epochCheckBuckets.delete(k);
+    }
+    if (epochCheckBuckets.size >= EPOCH_CHECK_MAX_BUCKETS) return true;
+  }
+  epochCheckBuckets.set(key, { start: now, count: 1 });
+  return false;
+}
+
+/** Test-only: clear in-memory epoch-check rate-limit state between cases. */
+export function resetFscpEpochCheckRateLimitForTests(): void {
+  epochCheckBuckets.clear();
+}
+
+/**
+ * Shell proxy for FSCP epoch check (ADR-16 rev 20.2): same-origin + Bearer access token +
+ * CSRF double-submit, rate-limited per IP, forwarded to flora-api `/_internal/fscp/epoch-check`.
+ * The DTO is returned unchanged.
+ */
+export async function proxyFscpEpochCheck(request: NextRequest): Promise<Response> {
+  if (request.method.toUpperCase() !== "POST") {
+    return Response.json({ error: "Method not allowed." }, { status: 405 });
+  }
+  if (!isSameOrigin(request)) {
+    return Response.json({ error: "Cross-origin epoch-check is not allowed." }, {
+      status: 403,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+  if (!verifyCsrf(request)) {
+    return Response.json({ error: "CSRF token missing or invalid." }, {
+      status: 403,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
+  const headers = forwardableHeaders(request);
+  if (!headers.has("authorization")) {
+    return Response.json({ error: "Authentication required." }, {
+      status: 401,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+  if (epochCheckRateLimited(epochCheckRateLimitKey(request))) {
+    return Response.json({ error: "Too many requests." }, {
+      status: 429,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
+  const base = upstreamBase();
+  if (!base) {
+    return Response.json({ error: "Сервис API временно недоступен." }, { status: 503 });
+  }
+
+  const raw = await request.arrayBuffer();
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${base}${FSCP_EPOCH_CHECK_INTERNAL_PATH}`, {
+      method: "POST",
+      headers,
+      body: raw.byteLength > 0 ? raw : undefined,
+      redirect: "manual",
+    });
+  } catch {
+    return Response.json({ error: "Сервис API временно недоступен." }, { status: 502 });
+  }
+
+  const responseHeaders = new Headers(upstream.headers);
+  responseHopByHop.forEach((name) => {
+    responseHeaders.delete(name);
+  });
+  responseHeaders.set("Cache-Control", "no-store");
+  return new Response(upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: responseHeaders,
+  });
 }

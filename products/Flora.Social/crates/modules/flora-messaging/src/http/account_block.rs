@@ -7,6 +7,8 @@
 //! Отличие Messaging от Users: `/api/messaging/franking/**` из-под gate исключён.
 //! Заблокированный аккаунт остаётся стороной разбирательства о себе (viewer-wrap,
 //! claim/release/resolve по своим заявкам), иначе бан обрывает модерацию.
+//! FSCP epoch-check исключён: это session-state/anti-rollback проверка серверного
+//! watermark, без неё заблокированный аккаунт не восстановит FSCP state для чтения.
 
 use std::sync::Arc;
 
@@ -26,6 +28,9 @@ pub(crate) const ACCOUNT_BLOCKED_MESSAGE: &str = "Аккаунт заблоки�
 /// FSCP-FRANK висит на общем роутере модуля — исключение только по префиксу пути.
 const FRANKING_PATH_PREFIX: &str = "/api/messaging/franking/";
 
+/// Epoch-check — session-state check, не user-content mutation (меняется только серверный watermark).
+const EPOCH_CHECK_PATHS: [&str; 2] = ["/_internal/fscp/epoch-check", "/fscp/epoch-check"];
+
 /// Навешивает write-gate на готовый роутер модуля (после `with_state`).
 pub(crate) fn write_gate(router: Router, status: Arc<dyn AccountSanctionStatus>) -> Router {
     router.layer(axum::middleware::from_fn_with_state(
@@ -36,6 +41,10 @@ pub(crate) fn write_gate(router: Router, status: Arc<dyn AccountSanctionStatus>)
 
 fn is_franking_path(path: &str) -> bool {
     path.starts_with(FRANKING_PATH_PREFIX)
+}
+
+fn is_epoch_check_path(path: &str) -> bool {
+    EPOCH_CHECK_PATHS.contains(&path)
 }
 
 /// GET/HEAD/OPTIONS проходят всегда — заблокированный аккаунт продолжает читать.
@@ -51,6 +60,10 @@ async fn deny_blocked_writes(
         return next.run(request).await;
     }
     if is_franking_path(request.uri().path()) {
+        return next.run(request).await;
+    }
+    // Session-state check: POST не мутирует пользовательский контент — чтение остаётся доступным.
+    if is_epoch_check_path(request.uri().path()) {
         return next.run(request).await;
     }
     let Some(user_uuid) = request.extensions().get::<CurrentUser>().map(|user| user.0) else {
@@ -102,7 +115,7 @@ mod tests {
     }
 
     /// Формы маршрутов Messaging: чтение диалогов, отправка в DM и в группу,
-    /// плюс franking-исключение (GET server-key и POST resolve).
+    /// плюс franking-исключение (GET server-key и POST resolve) и epoch-check.
     fn app(status: Arc<dyn AccountSanctionStatus>) -> Router {
         write_gate(
             Router::new()
@@ -130,7 +143,12 @@ mod tests {
                 .route(
                     "/api/messaging/franking/reports/{report_uuid}/resolve",
                     post(|| async { "resolved" }),
-                ),
+                )
+                .route(
+                    "/_internal/fscp/epoch-check",
+                    post(|| async { "epoch-check" }),
+                )
+                .route("/fscp/epoch-check", post(|| async { "epoch-check" })),
             status,
         )
     }
@@ -226,6 +244,45 @@ mod tests {
 
         let (status, _) = send(&router, "GET", "/api/messaging/franking/server-key", caller).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    /// Epoch-check — session-state check: блокировка не должна ломать restore для чтения.
+    #[tokio::test]
+    async fn blocked_caller_reaches_both_epoch_check_routes() {
+        let router = app(Arc::new(StubStatus(true)));
+        let caller = Some(Uuid::now_v7());
+
+        for path in ["/_internal/fscp/epoch-check", "/fscp/epoch-check"] {
+            let (status, body) = send(&router, "POST", path, caller).await;
+            assert_eq!(status, StatusCode::OK, "POST {path} для заблокированного");
+            assert_eq!(body, "epoch-check");
+        }
+    }
+
+    /// Исключение epoch-check не расширяет write-gate на остальные POST-маршруты.
+    #[tokio::test]
+    async fn blocked_caller_epoch_check_exemption_keeps_other_writes_denied() {
+        let router = app(Arc::new(StubStatus(true)));
+        let caller = Some(Uuid::now_v7());
+        let conversation = Uuid::now_v7();
+
+        let (status, body) = send(
+            &router,
+            "POST",
+            &format!("/api/messaging/conversations/{conversation}/messages"),
+            caller,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body, r#"{"error":"Аккаунт заблокирован."}"#);
+    }
+
+    #[test]
+    fn epoch_check_paths_match_exactly() {
+        assert!(is_epoch_check_path("/_internal/fscp/epoch-check"));
+        assert!(is_epoch_check_path("/fscp/epoch-check"));
+        assert!(!is_epoch_check_path("/fscp/epoch-check/extra"));
+        assert!(!is_epoch_check_path("/api/messaging/fscp/epoch-check"));
     }
 
     #[tokio::test]

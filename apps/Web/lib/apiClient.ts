@@ -18,7 +18,40 @@ const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 // Two coordinator attempts plus its 500 ms ambiguity delay finish before the
 // 16 s Web-Lock acquisition bound, so login/logout never bypass a live retry.
 const REFRESH_FETCH_TIMEOUT_MS = 7_000;
+const CSRF_HEADER_NAME = "x-flora-csrf";
+const CSRF_COOKIE_NAMES = ["__Host-flora_csrf", "flora_csrf"] as const;
 let apiClientInitialized = false;
+
+/** Session-bound double-submit CSRF token from the (non-HttpOnly) cookie. */
+function readCsrfToken(): string | null {
+  if (typeof document === "undefined") return null;
+  const jar = document.cookie;
+  if (!jar) return null;
+  for (const part of jar.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const name = part.slice(0, eq).trim();
+    const value = part.slice(eq + 1).trim();
+    if (value && (CSRF_COOKIE_NAMES as readonly string[]).includes(name)) {
+      return decodeURIComponent(value);
+    }
+  }
+  return null;
+}
+
+function isStateChangingMethod(method?: string): boolean {
+  return method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+}
+
+function withCsrfHeader(init: RequestInit): RequestInit {
+  if (!isStateChangingMethod(init.method)) return init;
+  const headers = new Headers(init.headers);
+  if (headers.has(CSRF_HEADER_NAME)) return init;
+  const token = readCsrfToken();
+  if (!token) return init;
+  headers.set(CSRF_HEADER_NAME, token);
+  return { ...init, headers };
+}
 
 /** Browser API root. Empty means same-origin Next proxy routes. */
 export function resolvePublicApiRoot(): string {
@@ -66,6 +99,7 @@ export async function webApiFetch(
   init: RequestInit = {},
   timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
 ): Promise<Response> {
+  init = withCsrfHeader(init);
   if (init.signal?.aborted) {
     throw new DOMException("The operation was aborted.", "AbortError");
   }

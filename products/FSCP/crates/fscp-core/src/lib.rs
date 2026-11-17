@@ -4,6 +4,7 @@
 //! Golden: `documents/test-vectors/fscp-wire-validator-v1.json`.
 
 mod d2d_recovery;
+pub mod epoch_check;
 mod franking;
 mod group;
 mod notification_preview;
@@ -21,9 +22,13 @@ pub use d2d_recovery::{
     device_agreement_public_key_id, try_validate_d2d_recovery_envelope,
     verify_d2d_recovery_signature,
 };
+pub use epoch_check::{EpochCheckDecision, EpochPrimitives, EpochWatermark};
 pub use franking::{
-    FSCP_FRANKING_RECEIPT_CONTEXT_V1, FrankReceiptContextV1, frank_receipt_payload_v1,
-    franking_public_key, server_franking_key_id, sign_frank_receipt, verify_frank_receipt,
+    FSCP_FRANK_RECEIPT_SIGNATURE_BYTES, FSCP_FRANK_TAG_BYTES, FSCP_FRANKING_CONTEXT_V1,
+    FSCP_FRANKING_KEY_BYTES, FSCP_FRANKING_RECEIPT_CONTEXT_V1, FrankCommitContextV1,
+    FrankComplaintV1, FrankReceiptContextV1, FrankVerificationV1, frank_commit_input_v1,
+    frank_receipt_payload_v1, frank_tag_v1, franking_public_key, server_franking_key_id,
+    sign_frank_receipt, verify_frank_receipt, verify_franked_message_v1,
 };
 pub use fscp_contracts::{
     BOOTSTRAP_DEVICE_UUID, BOOTSTRAP_KEY_EPOCH_ID, GROUP_MAX_MEMBERS, GROUP_WIRE_PREFIX,

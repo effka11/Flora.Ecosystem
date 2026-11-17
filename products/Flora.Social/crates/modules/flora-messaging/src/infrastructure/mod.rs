@@ -7,6 +7,7 @@ mod e2e_d2d_recovery;
 mod e2e_epochs;
 mod e2e_tokens;
 pub(crate) mod franking;
+mod fscp_epoch_watermarks;
 mod groups;
 mod repo;
 
@@ -17,5 +18,6 @@ pub use e2e_d2d_recovery::*;
 pub use e2e_epochs::*;
 pub use e2e_tokens::E2eProofTokens;
 pub use franking::{FrankingRepo, InsertFrankReceipt, StoredFrankReceipt};
+pub use fscp_epoch_watermarks::{FscpEpochWatermarkError, advance_watermark_tx, load_watermark};
 pub use groups::{GroupRepo, InsertMessageOutcome};
 pub use repo::MessagingRepo;

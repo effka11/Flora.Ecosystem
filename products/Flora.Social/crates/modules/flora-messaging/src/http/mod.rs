@@ -4,6 +4,7 @@ mod account_block;
 mod assets;
 mod e2e;
 mod franking;
+mod fscp_epoch_check;
 mod legacy;
 
 use std::sync::Arc;
@@ -27,8 +28,8 @@ pub(crate) use account_block::ACCOUNT_BLOCKED_MESSAGE;
 
 use crate::application::{
     AssetService, ChatListError, ChatListService, ConversationService, E2eEpochService,
-    E2eKeyBackupService, FrankingService, GroupSendError, GroupService, SendMessageError,
-    signing_unavailable_body,
+    E2eKeyBackupService, FrankingService, FscpEpochCheckService, GroupSendError, GroupService,
+    SendMessageError, signing_unavailable_body,
 };
 
 /// JWT user (тот же тип, что внедряет flora-social).
@@ -46,6 +47,7 @@ pub struct MessagingState {
     pub assets: Arc<AssetService>,
     pub e2e: Arc<E2eKeyBackupService>,
     pub epochs: Arc<E2eEpochService>,
+    pub epoch_check: Arc<FscpEpochCheckService>,
     pub franking: Arc<FrankingService>,
 }
 
@@ -191,6 +193,15 @@ pub fn protected_router(
             put(e2e::put_recovery_backup),
         )
         .route("/api/messaging/e2e/lock", post(e2e::lock_e2e))
+        // FSCP epoch check: shell-internal + native public; один сервис и один handler.
+        .route(
+            "/_internal/fscp/epoch-check",
+            post(fscp_epoch_check::post_epoch_check),
+        )
+        .route(
+            "/fscp/epoch-check",
+            post(fscp_epoch_check::post_epoch_check),
+        )
         .route("/api/messaging/e2e/epochs", post(e2e::create_epoch))
         .route(
             "/api/messaging/e2e/unlock-complete/challenge",
@@ -996,4 +1007,132 @@ pub(crate) fn internal(e: String) -> Response {
         Json(serde_json::json!({ "error": "Внутренняя ошибка сервера." })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod route_tests {
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use flora_auth_contracts::AccountDirectory;
+    use flora_messaging_contracts::{
+        NoopMessageReadNotifier, NoopMessageSentNotifier, NoopMessageTypingNotifier,
+        NoopPushPreviewTargetProvider,
+    };
+    use flora_users_contracts::{
+        AccountSanctionStatus, AccountSanctions, FeedAuthorProfiles, MessagesAccess,
+        OnlineStatusAccess, UserPresence,
+    };
+    use tower::util::ServiceExt;
+
+    use super::{MessagingState, protected_router};
+    use crate::application::test_ports::{
+        RecordingSanctions, StubAccounts, StubMessagesAccess, StubOnlineStatus, StubPresence,
+        StubProfiles, StubSanctionStatus, lazy_pool,
+    };
+    use crate::application::{
+        AssetService, ChatListService, ConversationService, E2eEpochService, E2eKeyBackupService,
+        FrankingService, FscpEpochCheckService, GroupService,
+    };
+    use crate::infrastructure::{
+        ChatListRepo, E2eProofTokens, FrankingRepo, GroupRepo, MessagingRepo,
+    };
+
+    fn test_state() -> MessagingState {
+        let pool = lazy_pool();
+        let accounts: Arc<dyn AccountDirectory> = Arc::new(StubAccounts);
+        let profiles: Arc<dyn FeedAuthorProfiles> = Arc::new(StubProfiles);
+        let presence: Arc<dyn UserPresence> = Arc::new(StubPresence);
+        let online: Arc<dyn OnlineStatusAccess> = Arc::new(StubOnlineStatus);
+        let messages_access: Arc<dyn MessagesAccess> = Arc::new(StubMessagesAccess(true));
+        let sanctions: Arc<dyn AccountSanctions> = Arc::new(RecordingSanctions::default());
+        let tokens = Arc::new(E2eProofTokens::new(None));
+
+        let repo = Arc::new(MessagingRepo::new(pool.clone()));
+        let franking = Arc::new(FrankingService::new(
+            Arc::new(FrankingRepo::new(pool.clone())),
+            None,
+            accounts.clone(),
+            sanctions,
+        ));
+        let conversations = Arc::new(ConversationService::new(
+            repo.clone(),
+            accounts.clone(),
+            profiles.clone(),
+            presence,
+            online,
+            messages_access.clone(),
+            Arc::new(NoopMessageSentNotifier),
+            Arc::new(NoopMessageTypingNotifier),
+            Arc::new(NoopMessageReadNotifier),
+            Arc::new(NoopPushPreviewTargetProvider),
+            franking.clone(),
+        ));
+        let e2e = Arc::new(E2eKeyBackupService::new(pool.clone(), tokens.clone()));
+        let groups = Arc::new(GroupService::new(
+            Arc::new(GroupRepo::new(pool.clone())),
+            repo,
+            accounts.clone(),
+            profiles,
+            messages_access.clone(),
+            e2e.clone(),
+            Arc::new(NoopMessageSentNotifier),
+        ));
+        let chat_list = Arc::new(ChatListService::new(Arc::new(ChatListRepo::new(
+            pool.clone(),
+        ))));
+        let assets = Arc::new(AssetService::new(pool.clone(), accounts, messages_access));
+        let epochs = Arc::new(E2eEpochService::new(pool.clone(), tokens));
+        let epoch_check = Arc::new(FscpEpochCheckService::new(pool));
+
+        MessagingState {
+            conversations,
+            groups,
+            chat_list,
+            assets,
+            e2e,
+            epochs,
+            epoch_check,
+            franking,
+        }
+    }
+
+    async fn send(router: &axum::Router, method: Method, path: &str) -> StatusCode {
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"lastEpoch":1,"lastSequence":1}"#))
+                    .expect("request"),
+            )
+            .await
+            .expect("response")
+            .status()
+    }
+
+    /// P2-S1b: оба epoch-check пути живут в module-роутере и вызывают один handler.
+    /// Bearer/JWT — слой `flora-social`; здесь проверяется только проводка маршрутов.
+    #[tokio::test]
+    async fn epoch_check_routes_are_wired_on_both_paths() {
+        let status: Arc<dyn AccountSanctionStatus> = Arc::new(StubSanctionStatus);
+        let router = protected_router(test_state(), status);
+
+        for path in ["/_internal/fscp/epoch-check", "/fscp/epoch-check"] {
+            assert_eq!(
+                send(&router, Method::GET, path).await,
+                StatusCode::METHOD_NOT_ALLOWED,
+                "GET {path}: маршрут зарегистрирован только под POST"
+            );
+            // Без `CurrentUser` handler не может пройти extractor — 404 исключён.
+            assert_eq!(
+                send(&router, Method::POST, path).await,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "POST {path}: handler достигнут"
+            );
+        }
+    }
 }

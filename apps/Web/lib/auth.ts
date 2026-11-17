@@ -29,6 +29,7 @@ import {
   webSessionStore,
 } from "@/lib/sessionStore";
 import { sharedPresenceStore } from "@flora/client-core/presence";
+import type { generatedAuth } from "@flora/client-core/contracts";
 
 export {
   ApiRequestError,
@@ -41,21 +42,24 @@ export {
   STORAGE_SESSION,
 };
 
-export type LoginResponse = {
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: string;
+/**
+ * Parsed login/refresh/verification response. Derived from the generated wire contract but
+ * tolerant to optional fields the server may omit (`tokenType`, `requiresProfileCompletion`);
+ * parsing keeps the camelCase/PascalCase fallbacks below.
+ */
+export type LoginResponse = Omit<
+  generatedAuth.LoginResponse,
+  "tokenType" | "requiresProfileCompletion"
+> & {
   tokenType?: string;
-  /** С сервера: пустое имя в user_profiles — надёжнее, чем только GET /me. */
   requiresProfileCompletion?: boolean;
 };
 
-/** Сервер принял пароль, но требует код TOTP (2FA). Токены ещё не выданы. */
-export type TwoFactorChallenge = {
-  requiresTwoFactor: true;
-  /** Заполняется при повторной попытке с неверным кодом. */
-  error?: string;
-};
+/** Wire body of POST /api/auth/login (generated contract). */
+export type LoginRequest = generatedAuth.LoginRequest;
+
+/** Server accepted the password but a TOTP (2FA) code is still required. No tokens yet. */
+export type TwoFactorChallenge = generatedAuth.TwoFactorChallengeResponse;
 
 export type LoginResult = LoginResponse | TwoFactorChallenge;
 
@@ -310,7 +314,12 @@ export async function apiLogin(
   return runWebAuthExclusive(async () => {
     const raw = await postAuthJson<unknown>(
       authEndpoint("/api/auth/login"),
-      { email, phone: email, password, twoFactorCode: twoFactorCode || undefined },
+      {
+        email,
+        phone: email,
+        password,
+        twoFactorCode: twoFactorCode || undefined,
+      } satisfies LoginRequest,
       "Ошибка входа"
     );
     if (raw && typeof raw === "object") {
@@ -661,10 +670,7 @@ export async function apiChangePhone(password: string, phone: string): Promise<v
   await authPatchJson("/api/auth/me/phone", { password, phone });
 }
 
-export type TwoFactorSetupResult = {
-  secret: string;
-  otpAuthUri: string;
-};
+export type TwoFactorSetupResult = generatedAuth.TwoFactorSetupResponse;
 
 export async function apiBeginTwoFactorSetup(password: string): Promise<TwoFactorSetupResult> {
   if (isDevLocalOfflineSession()) {

@@ -8,8 +8,8 @@ use std::sync::Mutex;
 use chrono::{DateTime, Utc};
 use flora_auth_contracts::{AccountDirectory, AccountPublicInfo, BoxFuture as AuthBoxFuture};
 use flora_users_contracts::{
-    AccountSanctions, BoxFuture as UsersBoxFuture, FeedAuthorProfile, FeedAuthorProfiles,
-    MessagesAccess,
+    AccountSanctionStatus, AccountSanctions, BoxFuture as UsersBoxFuture, FeedAuthorProfile,
+    FeedAuthorProfiles, LastSeenRow, MessagesAccess, OnlineStatusAccess, UserPresence,
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -80,6 +80,48 @@ impl MessagesAccess for StubMessagesAccess {
     fn can_send_messages(&self, _: Uuid, _: Uuid) -> UsersBoxFuture<'_, Result<bool, String>> {
         let can_send = self.0;
         Box::pin(async move { Ok(can_send) })
+    }
+}
+
+pub(crate) struct StubPresence;
+
+impl UserPresence for StubPresence {
+    fn touch(&self, _: Uuid) -> UsersBoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn last_seen_by_uuids(
+        &self,
+        _: &[Uuid],
+    ) -> UsersBoxFuture<'_, Result<Vec<LastSeenRow>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn is_online_by_uuids(
+        &self,
+        _: &[Uuid],
+    ) -> UsersBoxFuture<'_, Result<Vec<(Uuid, bool)>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+pub(crate) struct StubOnlineStatus;
+
+impl OnlineStatusAccess for StubOnlineStatus {
+    fn can_see_online(&self, _: Uuid, _: Uuid) -> UsersBoxFuture<'_, Result<bool, String>> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+pub(crate) struct StubSanctionStatus;
+
+impl AccountSanctionStatus for StubSanctionStatus {
+    fn is_blocked(&self, _: Uuid) -> UsersBoxFuture<'_, Result<bool, String>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn blocked_among(&self, _: &[Uuid]) -> UsersBoxFuture<'_, Result<Vec<Uuid>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 }
 

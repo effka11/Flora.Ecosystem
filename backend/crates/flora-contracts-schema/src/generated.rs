@@ -1,8 +1,9 @@
 //! Checked-in `typify` output.
 //!
-//! The bridge and FSCP manifest files live in `generated/` (outside `src/`) and the shared-shell
-//! contract modules live in `apps/_shared/server/schema/`; all are pulled in with `include!`, so
-//! `cargo fmt --all` never reformats generated code. Regenerate with
+//! The bridge and FSCP manifest files live in `generated/` (outside `src/`), the shared-shell
+//! contract modules live in `apps/_shared/server/schema/`, and the client epoch-check and feed
+//! copies live in `flora-client-api-contracts/src/generated/`; all are pulled in with
+//! `include!`, so `cargo fmt --all` never reformats generated code. Regenerate with
 //! `cargo run -p flora-contracts-schema -- generate`; `generate --check` fails on drift.
 //!
 //! The `allow` attributes cover output that only a consumer of the DTOs needs: the
@@ -53,4 +54,45 @@ pub mod shell_contract {
 )]
 pub mod bff_policy {
     include!("../../../../apps/_shared/server/schema/bff_policy.rs");
+}
+
+#[allow(
+    dead_code,
+    unused_qualifications,
+    non_camel_case_types,
+    rustdoc::broken_intra_doc_links,
+    clippy::all
+)]
+pub mod auth_contract {
+    include!("../generated/auth_contract.rs");
+}
+
+/// Generated copy owned by `flora-client-api-contracts`; included by path so both the producer's
+/// fixture tests and the client crate compile exactly the checked-in bytes.
+#[allow(
+    dead_code,
+    unused_qualifications,
+    non_camel_case_types,
+    rustdoc::broken_intra_doc_links,
+    clippy::all
+)]
+pub mod epoch_check {
+    include!(
+        "../../../../products/flora-client/crates/flora-client-api-contracts/src/generated/epoch_check.rs"
+    );
+}
+
+/// Generated copy owned by `flora-client-api-contracts`; included by path so both the producer's
+/// fixture tests and the client crate compile exactly the checked-in bytes.
+#[allow(
+    dead_code,
+    unused_qualifications,
+    non_camel_case_types,
+    rustdoc::broken_intra_doc_links,
+    clippy::all
+)]
+pub mod feed {
+    include!(
+        "../../../../products/flora-client/crates/flora-client-api-contracts/src/generated/feed.rs"
+    );
 }

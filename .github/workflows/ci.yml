@@ -157,10 +157,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
-      # Consumer parity (клиентские потребители против generated Rust/TS) подключается
-      # в P2-S2; на baseline P1 джоб зелёный на текущих contract-тестах.
+      # Consumer parity (клиентские потребители против generated Rust/TS): джоб держит
+      # contract-тесты producer-а и consumer-тесты generated client DTO (`/feed`, P2-S2).
       - name: Contract tests
         run: cargo test -p flora-contracts-schema -p fscp-contracts --locked
+      # Generated client copies (`FeedPageDto`, `FscpEpochCheck*`) против тех же checked-in фикстур.
+      - name: Client contract tests
+        run: cargo test -p flora-client-api-contracts --locked
 
   # Профили flora-client-web (P1-5): default/core/fscp; `wasm-entry` в W0b не существует.
   # Скрипт сам вызывает cargo, поэтому нужны оба тулчейна.

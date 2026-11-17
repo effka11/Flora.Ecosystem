@@ -32,6 +32,15 @@ use crate::http::rate_limit::{
     anonymous_auth_rate_limit,
 };
 
+// HTTP wire DTOs перенесены в `flora-auth-contracts` (W2a1s, ADR-16 rev 20): форма
+// запроса/ответа — межмодульный контракт, а не деталь модуля. Реэкспорт сохраняет
+// `flora_auth::http::*`, на который ссылаются handlers, application-слой и тесты.
+pub use flora_auth_contracts::{
+    DisableTwoFactorRequest, LoginRequest, LoginResponse, RefreshRequest,
+    TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
+    TwoFactorSetupResponse,
+};
+
 /// Пользователь из access-токена (внедряет flora-social JWT middleware).
 ///
 /// `session_id` — стабильный id сессии, разрешённый по JTI на этапе валидации.
@@ -296,29 +305,6 @@ pub struct ChangePhoneRequest {
     pub phone: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TwoFactorPasswordRequest {
-    #[serde(alias = "Password")]
-    pub password: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TwoFactorCodeRequest {
-    #[serde(alias = "Code")]
-    pub code: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisableTwoFactorRequest {
-    #[serde(alias = "Password")]
-    pub password: Option<String>,
-    #[serde(alias = "Code")]
-    pub code: Option<String>,
-}
-
 fn security_mutation_response(err: SecurityMutationError) -> Response {
     match err {
         SecurityMutationError::BadRequest(msg) => (
@@ -459,26 +445,6 @@ async fn disable_two_factor(
         .into_response(),
         Err(e) => security_mutation_response(e),
     }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RefreshRequest {
-    #[serde(alias = "RefreshToken")]
-    pub refresh_token: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoginRequest {
-    #[serde(alias = "Email")]
-    pub email: Option<String>,
-    #[serde(alias = "Phone")]
-    pub phone: Option<String>,
-    #[serde(alias = "Password")]
-    pub password: Option<String>,
-    #[serde(alias = "TwoFactorCode")]
-    pub two_factor_code: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -884,17 +850,6 @@ pub struct SecurityStatusResponse {
     pub phone_verified: bool,
 }
 
-/// Паритет `LoginResponse` (login/refresh/verify).
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoginResponse {
-    pub access_token: String,
-    pub refresh_token: String,
-    pub expires_at: String,
-    pub token_type: String,
-    pub requires_profile_completion: bool,
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterInitResponse {
@@ -930,20 +885,6 @@ pub struct EmailChangeBeginResponse {
     pub change_token: String,
     pub expires_at: String,
     pub dev_verification_code: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TwoFactorSetupResponse {
-    pub secret: String,
-    pub otp_auth_uri: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TwoFactorChallengeResponse {
-    pub requires_two_factor: bool,
-    pub error: Option<String>,
 }
 
 pub fn format_utc(dt: DateTime<Utc>) -> String {

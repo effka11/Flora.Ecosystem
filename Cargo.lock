@@ -1015,6 +1015,7 @@ dependencies = [
 name = "flora-auth-contracts"
 version = "0.15.0-alpha"
 dependencies = [
+ "serde",
  "uuid",
 ]
 
@@ -1048,6 +1049,10 @@ dependencies = [
 [[package]]
 name = "flora-client-api-contracts"
 version = "0.15.0-alpha"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "flora-client-fscp-state"
@@ -1240,6 +1245,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "thiserror 2.0.18",
  "tokio",
  "tower",
  "tracing",
@@ -1673,6 +1679,7 @@ dependencies = [
  "chrono",
  "ed25519-dalek",
  "fscp-contracts",
+ "hmac 0.12.1",
  "serde_json",
  "sha2 0.10.9",
  "uuid",
@@ -1682,6 +1689,7 @@ dependencies = [
 name = "fscp-crypto"
 version = "0.15.0-alpha"
 dependencies = [
+ "argon2",
  "base64",
  "chacha20poly1305",
  "chrono",
@@ -1692,8 +1700,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "thiserror 2.0.18",
  "uuid",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
@@ -2544,6 +2554,14 @@ checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
 dependencies = [
  "cfg-if",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "media-signing-contracts"
+version = "0.15.0-alpha"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

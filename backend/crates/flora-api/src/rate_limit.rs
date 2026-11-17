@@ -1,0 +1,265 @@
+//! Path-aware fixed-window rate limit для native public `POST /fscp/epoch-check`.
+//!
+//! ADR-16 rev 20.2: native public маршрут живёт на Bearer + rate-limit до DPoP gate
+//! (W9a), после — DPoP-bound. Ключ — нормализованный `ClientIp` (host выставляет его
+//! `client_ip` middleware); без TCP-адреса — общий fail-closed bucket `anon`.
+//! `flora-api` остаётся middleware/маршрутизацией: внутренности `flora-auth` не импортируются.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use axum::Json;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+
+use crate::client_ip::ClientIp;
+
+/// Единственный путь под этой политикой (§4.5 architecture.md).
+pub const EPOCH_CHECK_PATH: &str = "/fscp/epoch-check";
+pub const EPOCH_CHECK_LIMIT_PER_MINUTE: u32 = 60;
+pub const EPOCH_CHECK_WINDOW: Duration = Duration::from_secs(60);
+const ANONYMOUS_KEY: &str = "anon";
+
+#[derive(Debug, Clone, Copy)]
+struct Window {
+    started_at: Instant,
+    used: u32,
+}
+
+/// Fixed window (не GCRA): счётчик на ключ сбрасывается по истечении окна.
+struct FixedWindowLimiter {
+    limit: u32,
+    window: Duration,
+    buckets: Mutex<HashMap<String, Window>>,
+}
+
+impl FixedWindowLimiter {
+    fn new(limit: u32, window: Duration) -> Self {
+        Self {
+            limit,
+            window,
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn check_at(&self, key: &str, now: Instant) -> bool {
+        let mut buckets = self.lock();
+        buckets.retain(|_, window| now.duration_since(window.started_at) < self.window);
+
+        let window = buckets.entry(key.to_string()).or_insert(Window {
+            started_at: now,
+            used: 0,
+        });
+        if now.duration_since(window.started_at) >= self.window {
+            *window = Window {
+                started_at: now,
+                used: 0,
+            };
+        }
+        if window.used >= self.limit {
+            return false;
+        }
+        window.used += 1;
+        true
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Window>> {
+        // Отравленный mutex не должен выключать abuse control: состояние — только счётчики.
+        match self.buckets.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct EpochCheckRateLimit {
+    limiter: Arc<FixedWindowLimiter>,
+}
+
+impl EpochCheckRateLimit {
+    pub fn new(limit: u32, window: Duration) -> Self {
+        Self {
+            limiter: Arc::new(FixedWindowLimiter::new(limit, window)),
+        }
+    }
+
+    pub fn check(&self, key: &str) -> bool {
+        self.limiter.check_at(key, Instant::now())
+    }
+}
+
+impl Default for EpochCheckRateLimit {
+    fn default() -> Self {
+        Self::new(EPOCH_CHECK_LIMIT_PER_MINUTE, EPOCH_CHECK_WINDOW)
+    }
+}
+
+/// Middleware: лимитирует только `POST /fscp/epoch-check`, остальные пути пропускает.
+pub async fn epoch_check_fixed_window(
+    State(limiter): State<EpochCheckRateLimit>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.uri().path() == EPOCH_CHECK_PATH {
+        let key = request
+            .extensions()
+            .get::<ClientIp>()
+            .map(|ip| ip.0)
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| ANONYMOUS_KEY.to_string());
+        if !limiter.check(&key) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({ "error": "Слишком много запросов." })),
+            )
+                .into_response();
+        }
+    }
+    next.run(request).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::Router;
+    use axum::body::Body;
+    use axum::routing::get;
+    use http::{Method, Request as HttpRequest};
+    use std::net::IpAddr;
+    use tower::util::ServiceExt;
+
+    fn limiter_router(limit: u32) -> Router {
+        Router::new()
+            .route(EPOCH_CHECK_PATH, get(|| async { StatusCode::OK }))
+            .route("/health", get(|| async { StatusCode::OK }))
+            .layer(axum::middleware::from_fn_with_state(
+                EpochCheckRateLimit::new(limit, EPOCH_CHECK_WINDOW),
+                epoch_check_fixed_window,
+            ))
+    }
+
+    fn epoch_check_request(ip: Option<IpAddr>) -> HttpRequest<Body> {
+        let mut request = HttpRequest::builder()
+            .method(Method::GET)
+            .uri(EPOCH_CHECK_PATH)
+            .body(Body::empty())
+            .expect("request");
+        if let Some(ip) = ip {
+            request.extensions_mut().insert(ClientIp(ip));
+        }
+        request
+    }
+
+    async fn status(router: &Router, request: HttpRequest<Body>) -> StatusCode {
+        router
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("response")
+            .status()
+    }
+
+    #[test]
+    fn fixed_window_allows_limit_then_rejects() {
+        let limiter = FixedWindowLimiter::new(3, Duration::from_secs(60));
+        let now = Instant::now();
+        assert!(limiter.check_at("203.0.113.9", now));
+        assert!(limiter.check_at("203.0.113.9", now));
+        assert!(limiter.check_at("203.0.113.9", now));
+        assert!(!limiter.check_at("203.0.113.9", now));
+    }
+
+    #[test]
+    fn fixed_window_is_per_key() {
+        let limiter = FixedWindowLimiter::new(1, Duration::from_secs(60));
+        let now = Instant::now();
+        assert!(limiter.check_at("203.0.113.9", now));
+        assert!(!limiter.check_at("203.0.113.9", now));
+        assert!(limiter.check_at("198.51.100.7", now));
+    }
+
+    #[test]
+    fn fixed_window_resets_after_expiry() {
+        let limiter = FixedWindowLimiter::new(1, Duration::from_secs(60));
+        let now = Instant::now();
+        assert!(limiter.check_at("203.0.113.9", now));
+        assert!(!limiter.check_at("203.0.113.9", now));
+        assert!(limiter.check_at("203.0.113.9", now + Duration::from_secs(60)));
+    }
+
+    #[tokio::test]
+    async fn middleware_allows_n_then_returns_429() {
+        let router = limiter_router(2);
+        let ip = Some("203.0.113.9".parse::<IpAddr>().expect("ip"));
+        assert_eq!(
+            status(&router, epoch_check_request(ip)).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&router, epoch_check_request(ip)).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&router, epoch_check_request(ip)).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+
+    #[tokio::test]
+    async fn middleware_keys_are_independent() {
+        let router = limiter_router(1);
+        let first = Some("203.0.113.9".parse::<IpAddr>().expect("ip"));
+        let second = Some("198.51.100.7".parse::<IpAddr>().expect("ip"));
+        assert_eq!(
+            status(&router, epoch_check_request(first)).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&router, epoch_check_request(first)).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            status(&router, epoch_check_request(second)).await,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn other_paths_are_not_limited() {
+        let router = limiter_router(1);
+        let ip = Some("203.0.113.9".parse::<IpAddr>().expect("ip"));
+        assert_eq!(
+            status(&router, epoch_check_request(ip)).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&router, epoch_check_request(ip)).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+
+        for _ in 0..3 {
+            let request = HttpRequest::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .expect("request");
+            assert_eq!(status(&router, request).await, StatusCode::OK);
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_client_ip_uses_shared_anonymous_bucket() {
+        let router = limiter_router(1);
+        assert_eq!(
+            status(&router, epoch_check_request(None)).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&router, epoch_check_request(None)).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+}

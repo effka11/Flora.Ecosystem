@@ -23,7 +23,8 @@ use sqlx::PgPool;
 
 use crate::application::{
     AssetService, ChatListService, ConversationService, E2eEpochService, E2eKeyBackupService,
-    FrankingService, FrankingSigner, GroupService, parse_franking_seed, parse_reviewer_uuids,
+    FrankingService, FrankingSigner, FscpEpochCheckService, GroupService, parse_franking_seed,
+    parse_reviewer_uuids,
 };
 use crate::http::MessagingState;
 use crate::infrastructure::{ChatListRepo, E2eProofTokens, FrankingRepo, GroupRepo, MessagingRepo};
@@ -148,7 +149,8 @@ pub fn compose(
         messages_access.clone(),
     ));
     let e2e = Arc::new(E2eKeyBackupService::new(pool.clone(), proof_tokens.clone()));
-    let epochs = Arc::new(E2eEpochService::new(pool, proof_tokens));
+    let epochs = Arc::new(E2eEpochService::new(pool.clone(), proof_tokens));
+    let epoch_check = Arc::new(FscpEpochCheckService::new(pool));
     let groups = Arc::new(GroupService::new(
         group_repo,
         repo,
@@ -167,6 +169,7 @@ pub fn compose(
                 assets,
                 e2e,
                 epochs,
+                epoch_check,
                 franking,
             },
             account_status,

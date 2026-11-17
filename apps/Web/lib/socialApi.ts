@@ -21,6 +21,7 @@ import {
   parseMessageFrankingFields,
   type FeedPostDto as CoreFeedPostDto,
   type ServerFrankReceiptDto,
+  type feedWire,
 } from "@flora/client-core/contracts";
 import {
   devDemoFeedPosts,
@@ -86,48 +87,14 @@ export type PostEngagementSnapshot = {
 };
 
 /** Подписка, репостнувшая пост (FIRA-F repost signal). */
-export type FollowedReposterDto = {
-  username: string;
-  displayName: string;
-  avatarUuid?: string | null;
-  userUuid?: string | null;
-  accountBlocked?: boolean;
-};
+export type FollowedReposterDto = feedWire.FollowedReposterDto;
 
-export type PostVideoStatus = "processing" | "ready" | "failed";
+export type PostVideoStatus = feedWire.PostVideoStatus;
 
-export type PostVideoDto = {
-  videoUuid: string;
-  status: PostVideoStatus;
-  width: number;
-  height: number;
-  durationMs: number;
-};
+export type PostVideoDto = feedWire.PostVideoDto;
 
-export type FeedPostDto = {
-  postUuid: string;
-  content: string;
-  createdAt: string;
-  authorUserUuid?: string;
-  authorUsername: string;
-  authorDisplayName: string;
-  authorAvatarUuid?: string | null;
-  authorAccountBlocked?: boolean;
-  communityName: string | null;
-  communitySlug: string | null;
-  communityAvatarUuid?: string | null;
-  communityId?: string | null;
-  commentsCount: number;
-  likesCount: number;
-  repostsCount: number;
-  viewsCount: number;
-  liked: boolean;
-  reposted: boolean;
-  /** Подписки, репостнувшие этот пост (для индикатора в ленте). */
-  followedReposts?: FollowedReposterDto[];
-  imageUuids: string[];
-  video?: PostVideoDto | null;
-};
+/** Карточка ленты — wire-форма `feed-content` (`/feed` и поиск по ленте). */
+export type FeedPostDto = feedWire.FeedPostDto;
 
 export type CommunityPostDto = {
   postUuid: string;
@@ -164,15 +131,7 @@ export type PostCommentDto = {
   replies: PostCommentDto[];
 };
 
-export type FeedPageDto = {
-  items: FeedPostDto[];
-  nextCursor: string | null;
-  hasMore: boolean;
-  /** ISO 8601 UTC — момент вычисления/кэширования набора (FIRA.md §13.3). */
-  generatedAt: string | null;
-  /** ISO 8601 UTC — generatedAt + TTL; клиент может авторефрешнуть при now > expiresAt. */
-  expiresAt: string | null;
-};
+export type FeedPageDto = feedWire.FeedPageDto;
 
 function parseFollowedReposter(raw: unknown): FollowedReposterDto | null {
   if (!raw || typeof raw !== "object") return null;
@@ -183,7 +142,7 @@ function parseFollowedReposter(raw: unknown): FollowedReposterDto | null {
     username,
     displayName: readStr(o, ["displayName", "DisplayName"]) || username,
     avatarUuid: readStr(o, ["avatarUuid", "AvatarUuid"]) || null,
-    userUuid: readStr(o, ["userUuid", "UserUuid"]) || null,
+    userUuid: readStr(o, ["userUuid", "UserUuid"]),
     accountBlocked: readBool(o, ["accountBlocked", "AccountBlocked"]),
   };
 }
@@ -217,14 +176,14 @@ function parsePostVideoField(o: Record<string, unknown>): PostVideoDto | null {
   };
 }
 
-function parseFollowedReposts(raw: unknown): FollowedReposterDto[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
+function parseFollowedReposts(raw: unknown): FollowedReposterDto[] | null {
+  if (!Array.isArray(raw)) return null;
   const out: FollowedReposterDto[] = [];
   for (const item of raw) {
     const parsed = parseFollowedReposter(item);
     if (parsed) out.push(parsed);
   }
-  return out.length > 0 ? out : undefined;
+  return out.length > 0 ? out : null;
 }
 
 function parseFeedItem(raw: unknown): FeedPostDto | null {
@@ -236,31 +195,31 @@ function parseFeedItem(raw: unknown): FeedPostDto | null {
   const cs = readStr(o, ["communitySlug", "CommunitySlug"]);
   const authorAvatarUuid = readStr(o, ["authorAvatarUuid", "AuthorAvatarUuid"]) || null;
   const communityAvatarUuid = readStr(o, ["communityAvatarUuid", "CommunityAvatarUuid"]) || null;
-  const authorUserUuid = readStr(o, ["authorUserUuid", "AuthorUserUuid"]) || undefined;
   const communityId = readStr(o, ["communityId", "CommunityId"]) || null;
   const followedRepostsRaw = o.followedReposts ?? o.FollowedReposts;
   return {
     postUuid,
     content: readStr(o, ["content", "Content"]),
     createdAt: readStr(o, ["createdAt", "CreatedAt"]),
-    ...(authorUserUuid ? { authorUserUuid } : {}),
+    authorUserUuid: readStr(o, ["authorUserUuid", "AuthorUserUuid"]),
     authorUsername: readStr(o, ["authorUsername", "AuthorUsername"]),
     authorDisplayName: readStr(o, ["authorDisplayName", "AuthorDisplayName"]),
     authorAvatarUuid,
     authorAccountBlocked: readBool(o, ["authorAccountBlocked", "AuthorAccountBlocked"]),
+    communityId,
     communityName: cn.length > 0 ? cn : null,
     communitySlug: cs.length > 0 ? cs : null,
     communityAvatarUuid,
-    ...(communityId ? { communityId } : {}),
+    imageUuids: parseImageUuidsField(o),
+    video: parsePostVideoField(o),
     commentsCount: readNum(o, ["commentsCount", "CommentsCount"]),
     likesCount: readNum(o, ["likesCount", "LikesCount"]),
     repostsCount: readNum(o, ["repostsCount", "RepostsCount"]),
     viewsCount: readNum(o, ["viewsCount", "ViewsCount"]),
     liked: readBool(o, ["liked", "Liked"]),
     reposted: readBool(o, ["reposted", "Reposted"]),
+    hasCommented: readBool(o, ["hasCommented", "HasCommented"]),
     followedReposts: parseFollowedReposts(followedRepostsRaw),
-    imageUuids: parseImageUuidsField(o),
-    video: parsePostVideoField(o),
   };
 }
 
@@ -312,6 +271,28 @@ export type ApiGetFeedOptions = {
   refresh?: boolean;
 };
 
+/** Толерантный разбор тела `GET /api/auth/feed`: wire-поля camelCase, legacy PascalCase тоже читается. */
+export function parseFeedPageResponse(raw: unknown): FeedPageDto {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const itemsRaw = o.items ?? o.Items;
+  const items: FeedPostDto[] = [];
+  if (Array.isArray(itemsRaw)) {
+    for (const x of itemsRaw) {
+      const p = parseFeedItem(x);
+      if (p) items.push(p);
+    }
+  }
+  const nc = readStr(o, ["nextCursor", "NextCursor"]);
+  return {
+    items,
+    nextCursor: nc.length > 0 ? nc : null,
+    // Строгая семантика прежнего парсера: только boolean true включает hasMore.
+    hasMore: o.hasMore === true || o.HasMore === true,
+    generatedAt: readStr(o, ["generatedAt", "GeneratedAt"]),
+    expiresAt: readStr(o, ["expiresAt", "ExpiresAt"]),
+  };
+}
+
 export async function apiGetFeed(
   take = 30,
   cursor?: string | null,
@@ -326,38 +307,20 @@ export async function apiGetFeed(
         : devDemoFeedPosts(n, { refresh: options?.refresh === true && !cursor })
     ).filter((post) => !devDeletedPostUuids.has(post.postUuid));
     const now = new Date().toISOString();
+    // Wire-тип требует строки; пустая строка остаётся falsy для UI, как прежний null.
     return {
       items,
       nextCursor: null,
       hasMore: false,
-      generatedAt: kind === "recommendations" ? now : null,
-      expiresAt: kind === "recommendations" ? now : null,
+      generatedAt: kind === "recommendations" ? now : "",
+      expiresAt: kind === "recommendations" ? now : "",
     };
   }
   const q = new URLSearchParams({ take: String(take) });
   if (cursor) q.set("cursor", cursor);
   if (kind === "subscriptions") q.set("kind", "subscriptions");
   if (options?.refresh === true && kind === "recommendations" && !cursor) q.set("refresh", "true");
-  const raw = (await authGetJson(apiUrl(`/api/auth/feed?${q}`))) as Record<string, unknown>;
-  const itemsRaw = raw.items ?? raw.Items;
-  const items: FeedPostDto[] = [];
-  if (Array.isArray(itemsRaw)) {
-    for (const x of itemsRaw) {
-      const p = parseFeedItem(x);
-      if (p) items.push(p);
-    }
-  }
-  const nc = readStr(raw, ["nextCursor", "NextCursor"]);
-  const hasMore = raw.hasMore === true || raw.HasMore === true;
-  const generatedAt = readStr(raw, ["generatedAt", "GeneratedAt"]);
-  const expiresAt = readStr(raw, ["expiresAt", "ExpiresAt"]);
-  return {
-    items,
-    nextCursor: nc.length > 0 ? nc : null,
-    hasMore,
-    generatedAt: generatedAt.length > 0 ? generatedAt : null,
-    expiresAt: expiresAt.length > 0 ? expiresAt : null,
-  };
+  return parseFeedPageResponse(await authGetJson(apiUrl(`/api/auth/feed?${q}`)));
 }
 
 /** GET `/api/auth/feed/search` — bare FeedPostDto array. Empty q → [] (no request). */
@@ -382,25 +345,28 @@ function mapCoreFeedPost(post: CoreFeedPostDto): FeedPostDto {
     postUuid: post.postUuid,
     content: post.text,
     createdAt: post.createdAt,
-    ...(post.authorUserUuid ? { authorUserUuid: post.authorUserUuid } : {}),
+    authorUserUuid: post.authorUserUuid,
     authorUsername: post.authorUsername,
     authorDisplayName: post.authorDisplayName,
     authorAvatarUuid: post.authorAvatarUuid,
-    authorAccountBlocked: post.authorAccountBlocked,
+    authorAccountBlocked: post.authorAccountBlocked ?? false,
+    communityId: post.communityUuid,
     communityName: post.communityName,
     communitySlug: post.communitySlug,
     communityAvatarUuid: post.communityAvatarUuid,
-    ...(post.communityUuid ? { communityId: post.communityUuid } : {}),
+    imageUuids: post.imageUuids,
+    video: post.videoUuid
+      ? { videoUuid: post.videoUuid, status, width: 0, height: 0, durationMs: 0 }
+      : null,
     commentsCount: post.commentCount,
     likesCount: post.likeCount,
     repostsCount: post.repostCount,
     viewsCount: post.viewCount,
     liked: post.likedByMe,
     reposted: post.repostedByMe,
-    imageUuids: post.imageUuids,
-    video: post.videoUuid
-      ? { videoUuid: post.videoUuid, status, width: 0, height: 0, durationMs: 0 }
-      : null,
+    // Нормализованный `feed.ts` не несёт флаг комментария зрителя.
+    hasCommented: false,
+    followedReposts: null,
   };
 }
 

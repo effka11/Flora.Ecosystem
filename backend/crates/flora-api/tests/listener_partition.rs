@@ -42,16 +42,23 @@ const BROWSER_FACING: &[&str] = &["/api/auth/login", "/api/feed"];
 const SHELL_FACING_INTERNAL: &[&str] = &[
     "/_internal/upstream/feed",
     "/_internal/media/sign",
+    "/_internal/fscp/epoch-check",
     "/api/fscp/epoch-check",
 ];
 
 /// Native public listener: `/fscp/epoch-check` — публичный native route, не internal (§9.3).
 const NATIVE_PUBLIC: &[&str] = &["/fscp/epoch-check", "/media/sign"];
 
+/// FSCP epoch-check уже проведён в роутер `flora-messaging` (P2-S1b): `POST` на обоих
+/// путях. Runtime listener split — P4-2a, поэтому `host_router` (без module-роутеров)
+/// их пока не обслуживает; wiring закреплён тестом `flora-messaging::http`.
+const WIRED_EPOCH_CHECK: &[&str] = &["/_internal/fscp/epoch-check", "/fscp/epoch-check"];
+
 /// Представители `/_internal/*`, которые native listener обязан отвергать (404/403).
 const NATIVE_FORBIDDEN: &[&str] = &[
     "/_internal/upstream/feed",
     "/_internal/media/sign",
+    "/_internal/fscp/epoch-check",
     "/_internal/media/bytes/cnt_fixture",
     "/_internal/keys/upstream",
 ];
@@ -131,6 +138,16 @@ fn families_are_disjoint() {
     }
 }
 
+/// Повторная фиксация listener-контура после wiring P2-S1b: пути остаются в своих семьях.
+#[test]
+fn epoch_check_listener_families_are_fixed() {
+    assert!(SHELL_FACING_INTERNAL.contains(&"/_internal/fscp/epoch-check"));
+    assert!(!NATIVE_PUBLIC.contains(&"/_internal/fscp/epoch-check"));
+    assert!(NATIVE_PUBLIC.contains(&"/fscp/epoch-check"));
+    assert!(!SHELL_FACING_INTERNAL.contains(&"/fscp/epoch-check"));
+    assert_eq!(WIRED_EPOCH_CHECK.len(), 2);
+}
+
 #[tokio::test]
 async fn native_public_scaffold_answers_200() {
     for path in NATIVE_PUBLIC_SCAFFOLD {
@@ -142,12 +159,16 @@ async fn native_public_scaffold_answers_200() {
     }
 }
 
-/// Семьи объявлены спецификацией, но не проведены в роутере: 404, а не 405/401/403 —
-/// признак того, что маршрута нет вовсе. Переписать вместе с подключением (P4-2a/P4-4).
+/// Семьи объявлены спецификацией, но не проведены в `host_router`: 404, а не 405/401/403 —
+/// признак того, что маршрута нет вовсе. FSCP epoch-check проведён в module-роутер
+/// (P2-S1b) и здесь пропускается; остальное переписывается вместе с подключением (P4-2a/P4-4).
 #[tokio::test]
 async fn unwired_families_are_not_served_yet() {
     for family in RouteFamily::ALL {
         for path in family.paths() {
+            if WIRED_EPOCH_CHECK.contains(path) {
+                continue;
+            }
             assert!(
                 !NATIVE_PUBLIC_SCAFFOLD.contains(path),
                 "{path} уже отвечает как native public scaffold — это не {family:?}"

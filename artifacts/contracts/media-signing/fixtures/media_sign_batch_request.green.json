@@ -1,0 +1,14 @@
+{
+  "items": [
+    {
+      "mediaId": "cnt_01900000-0000-7000-8000-0000000000a1",
+      "scope": "public",
+      "ttlSeconds": 3600
+    },
+    {
+      "mediaId": "msg_01900000-0000-7000-8000-0000000000b2",
+      "scope": "user",
+      "ttlSeconds": 300
+    }
+  ]
+}

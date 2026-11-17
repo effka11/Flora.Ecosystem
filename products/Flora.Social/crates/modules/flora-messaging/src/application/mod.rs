@@ -7,9 +7,10 @@ mod cursor;
 mod e2e;
 mod e2e_epochs;
 mod franking;
+mod fscp_epoch_check;
 mod groups;
 #[cfg(test)]
-mod test_ports;
+pub(crate) mod test_ports;
 
 pub use assets::{AssetBlob, AssetError, AssetService};
 pub use chat_list::{ChatListError, ChatListService};
@@ -31,4 +32,5 @@ pub use franking::{
     SIGNING_UNAVAILABLE_CODE, TaggedIngest, parse_franking_seed, parse_reviewer_uuids,
     signing_unavailable_body, tagged_ingest_action,
 };
+pub use fscp_epoch_check::{FscpEpochCheckError, FscpEpochCheckService};
 pub use groups::{GroupDetailWithBlocksDto, GroupMemberWithBlockDto, GroupSendError, GroupService};

@@ -349,6 +349,34 @@ pub struct E2eStateResponseDto {
     pub updated_at: String,
 }
 
+// ── FSCP epoch check (W2a1s DTO; формы — `fscp-core` primitives, mapping — `flora-messaging`) ──
+
+/// Тело epoch-check: последняя известная клиенту серверная эпоха и sequence.
+///
+/// Контракт только описывает wire-форму: `fscp-core` валидирует примитивы
+/// `last_epoch`/`last_sequence`, `flora-messaging` отображает DTO → primitives
+/// (P2-S1b). Крейт контрактов не зависит от `fscp-core`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FscpEpochCheckRequest {
+    /// Последняя серверная эпоха, применённая клиентом.
+    pub last_epoch: u64,
+    /// Последний sequence в этой эпохе.
+    pub last_sequence: u64,
+}
+
+/// Ответ epoch-check: текущая серверная эпоха/sequence и требуется ли re-unlock.
+///
+/// `re_unlock_required = true` — клиент отстал или разошёлся с сервером: молчаливый reset
+/// запрещён, клиент идёт в re-unlock + key-backup restore (`client-state-envelope.md` §6).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FscpEpochCheckResponse {
+    pub current_epoch: u64,
+    pub current_sequence: u64,
+    pub re_unlock_required: bool,
+}
+
 /// Wordlist metadata embedded in recovery backup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1049,6 +1077,47 @@ pub struct FrankingAuditEventDto {
 pub struct FrankingAuditDto {
     pub viewer_account_count: i64,
     pub events: Vec<FrankingAuditEventDto>,
+}
+
+#[cfg(test)]
+mod epoch_check_wire_tests {
+    use super::*;
+
+    #[test]
+    fn epoch_check_request_is_camel_case() {
+        let request = FscpEpochCheckRequest {
+            last_epoch: 7,
+            last_sequence: 42,
+        };
+        let value = serde_json::to_value(&request).expect("request serializes");
+        assert_eq!(
+            value,
+            serde_json::json!({ "lastEpoch": 7, "lastSequence": 42 })
+        );
+
+        let parsed: FscpEpochCheckRequest =
+            serde_json::from_value(value).expect("request deserializes");
+        assert_eq!(parsed.last_epoch, 7);
+        assert_eq!(parsed.last_sequence, 42);
+    }
+
+    #[test]
+    fn epoch_check_response_is_camel_case() {
+        let response = FscpEpochCheckResponse {
+            current_epoch: 8,
+            current_sequence: 43,
+            re_unlock_required: true,
+        };
+        let value = serde_json::to_value(&response).expect("response serializes");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "currentEpoch": 8,
+                "currentSequence": 43,
+                "reUnlockRequired": true
+            })
+        );
+    }
 }
 
 #[cfg(test)]

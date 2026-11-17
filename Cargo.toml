@@ -29,6 +29,7 @@ members = [
     "products/Flora.Social/crates/modules/flora-notifications-contracts",
     "products/Flora.Social/crates/modules/flora-verification",
     "products/Flora.Social/crates/modules/flora-verification-contracts",
+    "products/Flora.Social/crates/modules/media-signing-contracts",
     # Functional: FSCP
     "products/FSCP/crates/fscp-contracts",
     "products/FSCP/crates/fscp-core",
@@ -171,6 +172,7 @@ tonic = { version = "0.13.1", features = ["transport"] }
 tonic-build = "0.13.1"
 prost = "0.13.5"
 subtle = "2.6.1"
+zeroize = { version = "1.9.0", features = ["derive"] }
 hex = "0.4.3"
 ipnet = "2.12.0"
 
