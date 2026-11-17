@@ -772,3 +772,20 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - `P2-16 | P2-F3 | orchestrator (main thread) | — | done (agent part) | doc-lint/validator/architecture-docs green | создан `documents/plan/p2-f2-parity-review.md`: матрица 25 тестов (22 kernel full, 2 transport-residual, 1 FCS-2), residual registry с owner/date, заморозка SHA-256 векторов, evidence, review checklist, open questions`
 - **F2 kernel status:** 22/25 TS-тестов закрыты; `fscp-client` 345. Transport-residual: `bootstrap` orchestration (8 кейсов) и `syncOnLogin` → `flora-client` (P3). `hybridKemVector` — FCS-2. Perf-бюджеты не замерены (load fixture).
 - **P2-F2 не объявлен закрытым:** нужны transport-тесты в P3, perf-замеры и security sign-off (human). Открытых P1/P2 в kernel нет.
+
+### P2 exit gate — 2026-11-17
+
+- **Baseline:** commit `0072269` (`arch`), дерево чистое (перед exit закоммичено пользователем: `p2`, `p2-f2c3b`, `p2-f2c2`, `p2 s1-3`).
+- **Pass:** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `npm run ci`; Web typecheck/test 154/lint 0 errors; Gov typecheck/test 68/lint 0 errors; validator 61; purity 3/59/0; doc-lint 113/0; architecture-docs 61+2/28; contract-schema 8; schema-diff 14; ts-allowlist 436/2; feature-matrix 3 profiles.
+- **Fail/blocked:** `cargo deny check` — `RUSTSEC-2026-0543` chrono unmaintained, safe upgrade нет (advisory DB обновился после P1-baseline); FSCP parity-target 22/25 (transport-residual `bootstrap`/`syncOnLogin` → P3; `hybridKem` — FCS-2); perf-бюджеты `budgets.md` строки 53/64 не измерены; security sign-off P2-S1/S3/F — human-only; pre-existing `security-audit` red (Next.js CVEs).
+- **Verdict:** P2 exit **не закрыт**; `W2c1a` не разрешён. Создан [`documents/plan/p2-exit-checklist.md`](p2-exit-checklist.md): baseline, покритериальный verdict, 5 блокеров с owner/action/evidence, порядок после закрытия.
+- **Решение по chrono не принималось:** молчаливый `ignore` в `deny.toml` не добавлялся — это security/architect decision (ignore с owner/date vs ADR миграции на `jiff`/`time`).
+
+### P2 exit remediation — 2026-11-17
+
+- **Chrono (блокер 1, вариант B):** создан [`ADR-24`](../adr/ADR-24-chrono-to-time-migration.md) — `chrono → time` (`OffsetDateTime`, UTC; `sqlx` feature `time`; wire/БД не меняются; `jiff` не вводится). ADR-24 добавлен в `tools/architecture.toml` decisions и сгенерированный реестр `status-matrix.md`; индекс `documents/adr/README.md` обновлён. Миграция staged (6 шагов), **не выполнена** — `cargo deny` остаётся красным до её завершения.
+- **FSCP transport (блокер 2):** [`p3-transport-plan.md`](p3-transport-plan.md) — порты `E2eApi`/`KeyStorage`/`Clock`/`RetrySleeper`/`Kdf`/`Telemetry`, маппинг 8 bootstrap + 12 syncOnLogin кейсов, DoD; residual закрывается в P3-1.
+- **Perf (блокер 3):** [`fscp-perf-protocol.md`](fscp-perf-protocol.md) — сценарии crypto/ratchet/group 128/backup/restore/device recovery/organizer, профили `web-mobile-low-end`/`mobile-ref`/`server-ref`, протокол p50/p95/p99, TS baseline; числа не выдумывались.
+- **Security sign-off (блокер 4):** [`p2-security-signoff.md`](p2-security-signoff.md) — evidence matrix S1/S3/F, 8 открытых вопросов с предлагаемой позицией, таблица подписей (pending).
+- **Next.js (блокер 5):** `next@16.4.6` в Web (`^16.4.6`) и Gov (`16.4.6`); `npm audit --omit=dev` → 0/0; Web typecheck/test 154/lint 0 errors; Gov typecheck/test 68/lint 0 errors; `security-audit` job (`--omit=dev`) зелёный. Dev-only audit residual (Web 15) вне production/CI job. `next build` smoke не выполнялся (нет полного env) — ручной шаг.
+- **P2 exit status:** всё ещё **не закрыт**. Осталось: завершить ADR-24 миграцию (или отдельное решение), закрыть transport-тесты в P3-1, замерить perf, получить security sign-off. Security-audit (production) снят с блокеров.

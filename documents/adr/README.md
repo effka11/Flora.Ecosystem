@@ -76,6 +76,7 @@
 | [ADR-21](ADR-21-crypto-suite-pq-migration.md) | Crypto suite FCS-2: `X25519 + ML-KEM-768`, `Ed25519 + ML-DSA-65`, `XChaCha20-Poly1305`, `Argon2id`, 24-словная recovery, `XChaCha` media, `SHA-512` safety number, sender keys/MLS для групп; `FCS-1` v1 wire заморожен; `FCS-2C` — опциональный консервативный suite; AES-GCM — только web at-rest | архитектор экосистемы + владелец безопасности + владелец FSCP | `accepted` | §1.1, §2, §8.4; `fscp.md`, `e2e-security.md`, `client-state-envelope.md`, `groups-and-organizer.md` |
 | [ADR-22](ADR-22-platform-ui-substrates.md) | Platform UI substrates: Web — Leptos committed (ADR-18); Mobile — native Kotlin/Compose + Swift/SwiftUI + Rust core; Desktop — not developed, reserved; one FFI/bridge contract; 0 TS; W9 re-scope | архитектор экосистемы + владельцы Web/Mobile | `accepted` | §0, §1, §2, §5, §7, §8.1, §10, §13 |
 | [ADR-23](ADR-23-framework-contingency.md) | Framework contingency: Leptos primary; Dioxus — approved contingency внутри Rust UI substrate; activation — только записанным ADR-20 §10 framework-spike decision; superseding ADR не требуется | архитектор экосистемы + владелец Web | `accepted` (2026-11-15) | §7.1, §13; `stage2b-rust-ui.md` |
+| [ADR-24](ADR-24-chrono-to-time-migration.md) | `chrono` unmaintained (`RUSTSEC-2026-0543`): миграция на `time` (`OffsetDateTime`, UTC); `sqlx` feature `time`; wire/БД не меняются; `jiff` не вводится в rev 21.3 | архитектор экосистемы + владелец безопасности | `accepted` (2026-11-17) | maintenance; `deny.toml`, `budgets.md`, `p2-exit-checklist.md` |
 
 ## Шаблон ADR
 

@@ -1054,6 +1054,14 @@ source = "documents/adr/ADR-23-framework-contingency.md"
 note = "errata to ADR-22: Leptos primary; Dioxus contingency only by recorded framework-spike decision"
 
 [[decision]]
+id = "ADR-24"
+status = "accepted"
+recorded = "2026-11-17"
+owner = "architect"
+source = "documents/adr/ADR-24-chrono-to-time-migration.md"
+note = "chrono unmaintained (RUSTSEC-2026-0543): migrate to time; sqlx feature time; wire/DB unchanged"
+
+[[decision]]
 id = "choice-40"
 status = "accepted"
 recorded = "2026-11-15"
