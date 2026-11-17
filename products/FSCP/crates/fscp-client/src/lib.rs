@@ -7,6 +7,10 @@
 //!   storage and lifecycle are owned by the caller;
 //! - the FSM never reads an ambient clock or RNG: `now` and `rng` are injected by the
 //!   caller as part of `FscpInput` in P2-F2;
+//! - bootstrap policy (`bootstrap.ts`) and login handoff (`loginHandoff.ts`) are ported as
+//!   pure policy only. Resolving/restoring/publishing material, retries, deadlines and
+//!   storage stay in `flora-client` (Stage 2A/P3): see the `bootstrap_policy` module docs for
+//!   the exact split;
 //! - persistence is owned by `flora-client-fscp-state`; wire constants live in
 //!   `fscp-contracts`.
 //!
@@ -17,6 +21,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+mod bootstrap_policy;
 mod canonical;
 mod conversation_session;
 mod device_recovery;
@@ -24,12 +29,18 @@ mod envelope;
 mod error;
 mod group;
 mod key_backup;
+mod local_material;
+mod login_handoff;
 mod notification_preview;
 mod organizer;
 mod plaintext;
+mod recovery_phrase;
+mod recovery_wordlist_en_v1;
 mod resilience;
 mod safety_number;
 
+#[cfg(test)]
+mod bootstrap_policy_tests;
 #[cfg(test)]
 mod d2d_recovery_vector;
 #[cfg(test)]
@@ -39,14 +50,26 @@ mod group_tests;
 #[cfg(test)]
 mod key_backup_tests;
 #[cfg(test)]
+mod local_material_tests;
+#[cfg(test)]
+mod login_handoff_tests;
+#[cfg(test)]
 mod notification_preview_tests;
 #[cfg(test)]
 mod organizer_tests;
 #[cfg(test)]
 mod parity_tests;
 #[cfg(test)]
+mod recovery_phrase_tests;
+#[cfg(test)]
 mod revoked_device_vector;
 
+pub use bootstrap_policy::{
+    AccountRequiresKeyRestoreParams, AgreementPublicKeyError, E2E_STATE_NOT_INITIALIZED,
+    FscpBootstrapResult, FscpBootstrapStatus, FscpPendingOperation, FscpTransportFailureClass,
+    account_requires_key_restore, agreement_pubkeys_equal, can_decrypt_fscp, can_send_fscp,
+    decode_agreement_public_key_bytes, has_decrypt_material, should_prefer_backup_over_local,
+};
 pub use canonical::{V1_WIRE_KEYS, compare_code_units};
 pub use conversation_session::{
     FSCP_DECRYPT_COMPROMISE_THRESHOLD, FSCP_PROTOCOL_VERSION, FscpDecryptFailureImpact,
@@ -99,6 +122,14 @@ pub use key_backup::{
     create_key_backup, create_recovery_backup, decrypt_key_backup, decrypt_recovery_backup,
     parse_key_backup_payload, parse_key_backup_plaintext,
 };
+pub use local_material::{
+    AGREEMENT_PRIVATE_KEY_BYTES, FscpLocalMaterial, FscpLocalMaterialError, FscpProfileRecord,
+    SELF_CHECK_PROBE, SIGNING_PRIVATE_KEY_BYTES, agreement_public_key_base64_url,
+    agreement_scalar32_from_box_secret, create_initial_fscp_identity,
+    derive_agreement_public_key_bytes, local_material_from_profile_record,
+    local_material_self_check, profile_record_from_local_material,
+};
+pub use login_handoff::{DEFAULT_TTL_MS as LOGIN_HANDOFF_DEFAULT_TTL_MS, LoginHandoff};
 pub use notification_preview::{
     BuildNotificationPreviewBundleParams, BuildNotificationPreviewParams,
     NOTIFICATION_PREVIEW_AAD_DOMAIN, NOTIFICATION_PREVIEW_AEAD_NAME,
@@ -130,6 +161,12 @@ pub use plaintext::{
     FscpAssetEncryption, FscpMessageBlock, FscpMessagePlaintext, FscpMessageReplyRef,
     extract_text_from_plaintext, format_photo_preview_count, message_blocks_to_preview,
     normalize_fscp_message_plaintext, plaintext_to_preview,
+};
+pub use recovery_phrase::{
+    generate_recovery_phrase, normalize_recovery_phrase, validate_recovery_phrase,
+};
+pub use recovery_wordlist_en_v1::{
+    RECOVERY_WORDLIST_EN_V1, RECOVERY_WORDLIST_ID, RECOVERY_WORDLIST_WORDS, RECOVERY_WORDS_COUNT,
 };
 pub use resilience::{FscpBackupError, FscpBackupErrorKind};
 pub use safety_number::{

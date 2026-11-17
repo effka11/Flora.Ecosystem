@@ -59,10 +59,11 @@ pub const KEY_BACKUP_KDF_MEMORY_KIB: u64 = 65_536;
 pub const KEY_BACKUP_KDF_ITERATIONS: u64 = 3;
 /// Default Argon2id pass count of a recovery backup (stricter than a password).
 pub const RECOVERY_BACKUP_KDF_ITERATIONS: u64 = 4;
-/// Default `wordlist.id` of a recovery backup.
-pub const RECOVERY_BACKUP_WORDLIST_ID: &str = "flora-recovery-en-v1";
-/// Default `wordlist.wordsCount` of a recovery backup.
-pub const RECOVERY_BACKUP_WORDS_COUNT: u64 = 12;
+/// Default `wordlist.id` of a recovery backup, shared with the wordlist module.
+pub const RECOVERY_BACKUP_WORDLIST_ID: &str = crate::recovery_wordlist_en_v1::RECOVERY_WORDLIST_ID;
+/// Default `wordlist.wordsCount` of a recovery backup, shared with the wordlist module.
+pub const RECOVERY_BACKUP_WORDS_COUNT: u64 =
+    crate::recovery_wordlist_en_v1::RECOVERY_WORDS_COUNT as u64;
 
 /// `Некорректный payload` — prefix every parse rejection carries, so consumers
 /// that still classify the TS way keep matching.

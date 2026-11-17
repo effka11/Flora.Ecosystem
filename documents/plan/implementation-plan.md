@@ -750,3 +750,17 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - `P2-11 | P2-F2c2 | teamorouter/deepseek-flash | f7a482c3-57d8-40c8-91b8-e6636c0d8aa2 | done | fmt/clippy/test green; fscp-client 184; fscp-crypto 48; fscp-core 48; purity 3/41/0; validator 61; doc-lint 112/0 | `fscp-client/src/device_recovery.rs` (D2D конверт, AAD, build/open, 5 категорий ошибок, device-approve canonical) + `device_recovery_tests.rs` + `d2d_recovery_vector.rs`; 11 TS-кейсов + 5 golden + негативы`
 - **Divergence:** `deny_unknown_fields` на конверте (строгость сервера; TS терпит лишние поля); malformed base64 ephemeral/salt/nonce/ciphertext → `decrypt_failed` (порядок TS); build принимает 32-байтный seed или 64-байтный libsodium secret; `device_agreement_public_key_id` — реэкспорт из `fscp-core`.
 - **Прогресс F2 (по 25 TS-тестам):** закрыты 15 — canonicalJson, envelope-roundtrip, envelopeHardening (вкл. anti-DoS), fscp, goldenVectors, transcriptVector, webParity, revokedDeviceVector, notificationPreview, group, chatOrganizer, conversationSession (unit-тесты), keyBackup, deviceRecovery, d2dRecoveryVector. Осталось 9: bootstrap, loginHandoff, syncOnLogin + шесть franking*. `hybridKemVector` — FCS-2, вне parity.
+
+### Wave P2-12 — 2026-11-17
+
+- `P2-12 | P2-F2c3a | teamorouter/deepseek-flash | 54e4194e-3396-40f3-942d-e78d51dbd6d4 | done | fmt/clippy/test green; fscp-client 214; fscp-crypto 48; fscp-core 48; purity 3/46/0; validator 61; doc-lint 112/0 | `local_material.rs` (identity/derive/self-check/record-кодек) + `recovery_phrase.rs` + `recovery_wordlist_en_v1.rs` (2048 слов, сверено с TS); +30 тестов`
+- **Boundary:** storage adapter, `load/persist/clear`, `loadOrCreateFscpLocalMaterial` — host/transport; в ядре только pure material/record-кодек. Wordlist — `static [&str; 2048]`, порядок сверен скриптом.
+- **Отклонение:** `FscpProfileRecord` + чистый base64url-кодек включены как единственное место правила `"" → None`; `generate_recovery_phrase` → `Result` (RNG может отказать); fail-closed 64-байтный signing secret.
+- **Мусор:** `nul` удалён агентом (собственный shell-артефакт); рабочее дерево чисто от него.
+
+### Wave P2-13 — 2026-11-17
+
+- `P2-13 | P2-F2c3b | teamorouter/deepseek-flash | ad783a5c-7f30-425e-b6f3-10896d2d211a | done | fmt/clippy/test green; fscp-client 264; fscp-crypto 48; fscp-core 48; purity 3/50/0; validator 61; doc-lint 112/0 | `bootstrap_policy.rs` (статусы/result + 6 pure helpers + `should_prefer_backup_over_local`) + `login_handoff.rs` (single-use TTL stash, injected now/ttl); портированы 4 `accountRequiresKeyRestore` кейса и все `loginHandoff.test.ts` кейсы (+50 тестов)`
+- **Boundary (архитектурное уточнение):** `resolveFscpMaterialOnDevice`/`ensureKeyBackupOnServer`/`syncFscpOnLogin`/retry/deadline/owner-mutex — transport/storage, переносятся в `flora-client` (Stage 2A/P3), не в I/O-free kernel. Соответственно `bootstrap.test.ts` (8 resilience-кейсов) и `syncOnLogin.test.ts` — transport-тесты, а не kernel-parity.
+- **Прогресс F2:** 16 из 24 in-scope тестов закрыты (вкл. `loginHandoff`); осталось 6 franking-тестов (F2d) + 2 transport-residual (`bootstrap` orchestration, `syncOnLogin`). `hybridKemVector` — FCS-2.
+- **Отклонение:** убран best-effort setTimeout (wall-clock в `take` — авторитетная проверка TS); `should_prefer_backup_over_local` → `Result`; flexible base64 в policy (не в crypto); `base64` — workspace-зависимость `fscp-client`.
