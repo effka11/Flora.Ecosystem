@@ -3,9 +3,10 @@
 //! checked-in `documents/test-vectors/fscp-notification-preview-v1.json` vector,
 //! plaintext normalization/truncation and the bundle fan-out rules.
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use fscp_core::{canonical_json, dm_conversation_uuid};
@@ -16,6 +17,7 @@ use fscp_crypto::random::{SecureRandom, random_bytes};
 use fscp_crypto::rke::derive_wrap_key;
 use fscp_crypto::x25519::{X25519PublicKey, X25519SecretKey, scalarmult};
 
+use crate::notification_preview::RFC3339_MILLIS_UTC;
 use crate::{
     BuildFscpWireEnvelopeParams, BuildNotificationPreviewBundleParams,
     BuildNotificationPreviewParams, FscpAead, FscpWireClock, NOTIFICATION_PREVIEW_AEAD_NAME,
@@ -45,10 +47,11 @@ fn uuid(value: &str) -> Uuid {
     Uuid::parse_str(value).expect("uuid literal")
 }
 
-fn time(value: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(value)
+/// Parses an RFC 3339 literal and normalises it to UTC.
+fn utc(value: &str) -> OffsetDateTime {
+    OffsetDateTime::parse(value, &Rfc3339)
         .expect("rfc3339 literal")
-        .with_timezone(&Utc)
+        .to_offset(UtcOffset::UTC)
 }
 
 fn b64u(value: &str) -> Vec<u8> {
@@ -169,7 +172,7 @@ fn open_preview(
         preview_key_id,
         recipient_preview_private_key: private_key,
         expected_sender_signing_public_key_base64_url: expected_sender,
-        now: time(now),
+        now: utc(now),
     })
 }
 
@@ -221,8 +224,9 @@ fn sealed_preview_wire(
         "the sealed envelope must carry the key of the main wire"
     );
 
-    let expires_at =
-        (time(issued_at) + Duration::hours(24)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let expires_at = (utc(issued_at) + Duration::hours(24))
+        .format(RFC3339_MILLIS_UTC)
+        .expect("frozen RFC 3339 millisecond form");
     let wire_message_uuid = metadata("messageUuid").to_lowercase();
     let wire_sha256_base64_url = base64url::encode(Sha256::digest(main_wire.as_bytes()).as_slice());
     let conversation_uuid = metadata("conversationUuid").to_lowercase();
@@ -707,7 +711,7 @@ fn bundle_keeps_first_eight_v1_targets_and_one_envelope_per_target() {
             preview_key_id: targets[index].preview_key_id,
             recipient_preview_private_key: secrets[index].as_bytes(),
             expected_sender_signing_public_key_base64_url: None,
-            now: time(ISSUED_AT),
+            now: utc(ISSUED_AT),
         })
         .expect("bundle entry opens for its own installation");
         assert_eq!(opened.preview, "bundle");

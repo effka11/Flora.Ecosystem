@@ -1,12 +1,13 @@
 use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
-use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use hkdf::Hkdf;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::Sha256;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 use x25519_dalek::x25519;
 
@@ -74,7 +75,7 @@ pub fn open_notification_preview(
     recipient_installation_uuid: Uuid,
     preview_key_id: Uuid,
     recipient_private_key: &[u8; 32],
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<NotificationPreviewPlaintext, NotificationPreviewError> {
     if wire.len() > MAX_WIRE_BYTES {
         return Err(NotificationPreviewError::Malformed);
@@ -96,15 +97,15 @@ pub fn open_notification_preview(
         return Err(NotificationPreviewError::Binding);
     }
 
-    let issued_at = DateTime::parse_from_rfc3339(&env.issued_at)
+    let issued_at = OffsetDateTime::parse(&env.issued_at, &Rfc3339)
         .map_err(|_| NotificationPreviewError::Malformed)?
-        .with_timezone(&Utc);
-    let expires_at = DateTime::parse_from_rfc3339(&env.expires_at)
+        .to_offset(UtcOffset::UTC);
+    let expires_at = OffsetDateTime::parse(&env.expires_at, &Rfc3339)
         .map_err(|_| NotificationPreviewError::Malformed)?
-        .with_timezone(&Utc);
+        .to_offset(UtcOffset::UTC);
     if expires_at <= issued_at
-        || expires_at - issued_at > chrono::Duration::hours(24)
-        || issued_at > now + chrono::Duration::minutes(5)
+        || expires_at - issued_at > Duration::hours(24)
+        || issued_at > now + Duration::minutes(5)
         || now > expires_at
     {
         return Err(NotificationPreviewError::Expired);
@@ -233,9 +234,9 @@ mod tests {
             Uuid::parse_str(vector["recipientInstallationUuid"].as_str().unwrap()).unwrap(),
             Uuid::parse_str(vector["previewKeyId"].as_str().unwrap()).unwrap(),
             &private_key,
-            DateTime::parse_from_rfc3339(vector["openAt"].as_str().unwrap())
+            OffsetDateTime::parse(vector["openAt"].as_str().unwrap(), &Rfc3339)
                 .unwrap()
-                .with_timezone(&Utc),
+                .to_offset(UtcOffset::UTC),
         )
         .expect("Rust crypto must open TS-generated vector");
         assert_eq!(

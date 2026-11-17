@@ -789,3 +789,11 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - **Security sign-off (блокер 4):** [`p2-security-signoff.md`](p2-security-signoff.md) — evidence matrix S1/S3/F, 8 открытых вопросов с предлагаемой позицией, таблица подписей (pending).
 - **Next.js (блокер 5):** `next@16.4.6` в Web (`^16.4.6`) и Gov (`16.4.6`); `npm audit --omit=dev` → 0/0; Web typecheck/test 154/lint 0 errors; Gov typecheck/test 68/lint 0 errors; `security-audit` job (`--omit=dev`) зелёный. Dev-only audit residual (Web 15) вне production/CI job. `next build` smoke не выполнялся (нет полного env) — ручной шаг.
 - **P2 exit status:** всё ещё **не закрыт**. Осталось: завершить ADR-24 миграцию (или отдельное решение), закрыть transport-тесты в P3-1, замерить perf, получить security sign-off. Security-audit (production) снят с блокеров.
+
+### ADR-24 migration — 2026-11-17
+
+- **Step 1:** `time = 0.3.53` добавлен в `[workspace.dependencies]` (`std/formatting/parsing/serde/macros`); `sqlx` features += `time` рядом с `chrono`; `cargo check --workspace` — pass.
+- **Wave 1 (FSCP):** `fscp-core`, `fscp-crypto`, `fscp-client`, `fscp-mobile-ffi` — `chrono → time` (`OffsetDateTime`, `Duration`); wire-формат закреплён `RFC3339_MILLIS_UTC` (`[subsecond digits:3]` + literal `Z`) и проверен вектором/тестами. Гейты: fscp-client 345, fscp-crypto 48, fscp-core 48; purity 3/59/0; clippy/fmt pass.
+- **Интеграция:** единственный внешний разрыв — `flora-messaging::is_fresh_at(Utc::now())`; точечно заменён на `time::OffsetDateTime::now_utc()` + `time` в deps (остальной модуль — chrono до волны 4). `cargo check --workspace --all-targets` — pass; `flora-messaging` тесты pass.
+- **Остаток:** 104 файла с chrono (Social-модули, FIRA, FEP, parity, shared, contracts); волны 2–4 по ADR-24. `cargo deny` остаётся красным до шага 6 (удаление chrono).
+- **Структурное ограничение:** `DateTime<Utc>` присутствует в публичных контрактах (`users-contracts`, `messaging-contracts`, `notifications-contracts`, `verification-contracts`) и в `flora-shared::dotnet_time`; поэтому волны 2–4 нельзя держать зелёными по отдельности — остаток миграции должен идти одним согласованным срезом (контракты + все потребители) с единым integration gate.

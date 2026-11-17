@@ -12,9 +12,9 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 base64 = { workspace = true }
-chrono = { workspace = true }
 fscp-crypto = { workspace = true }
 getrandom = { workspace = true }
+time = { workspace = true }
 uuid = { workspace = true }
 x25519-dalek = { workspace = true }
 

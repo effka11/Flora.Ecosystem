@@ -8,10 +8,13 @@
 //! ambient in the TS SoT (`now`, ids, RNG) is injected by the caller; this module
 //! performs no I/O and reads neither a clock nor an entropy source.
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use time::format_description::StaticFormatDescription;
+use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
+use time::{Duration, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use fscp_core::{WIRE_PREFIX, canonical_json};
@@ -45,6 +48,10 @@ pub const NOTIFICATION_PREVIEW_SIGNATURE_DOMAIN: &str =
 pub const NOTIFICATION_PREVIEW_AEAD_NAME: &str = "xchacha20-poly1305";
 /// Allowed plaintext sizes after padding.
 pub const NOTIFICATION_PREVIEW_PADDING_BUCKETS: [usize; 4] = [128, 256, 512, 768];
+/// Frozen wire form of `issuedAt`/`expiresAt`: RFC 3339 in UTC with exactly three
+/// fractional digits (`YYYY-MM-DDTHH:MM:SS.sssZ`).
+pub(crate) const RFC3339_MILLIS_UTC: StaticFormatDescription =
+    format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
 /// Envelope keys of a v1 wire, sorted — the exact set the parser accepts.
 const ENVELOPE_KEYS: [&str; 17] = [
     "aead",
@@ -449,11 +456,14 @@ where
         return Err(NotificationPreviewBuildError::SigningKeyMismatch);
     }
 
-    let issued_at = DateTime::parse_from_rfc3339(params.issued_at)
+    let issued_at = OffsetDateTime::parse(params.issued_at, &Rfc3339)
         .map_err(|_| NotificationPreviewBuildError::InvalidIssuedAt)?
-        .with_timezone(&Utc);
+        .to_offset(UtcOffset::UTC);
+    // The formatter only rejects a timestamp that cannot carry the frozen shape;
+    // fold that into `InvalidIssuedAt` rather than widen the public error enum.
     let expires_at = (issued_at + Duration::hours(NOTIFICATION_PREVIEW_TTL_HOURS))
-        .to_rfc3339_opts(SecondsFormat::Millis, true);
+        .format(RFC3339_MILLIS_UTC)
+        .map_err(|_| NotificationPreviewBuildError::InvalidIssuedAt)?;
 
     let wire_sha256_base64_url =
         base64url::encode(Sha256::digest(params.message_wire.as_bytes()).as_slice());
@@ -715,7 +725,7 @@ pub struct OpenNotificationPreviewParams<'a> {
     /// When set, the envelope must name exactly this sender signing key.
     pub expected_sender_signing_public_key_base64_url: Option<&'a str>,
     /// Injected wall clock; the caller owns it.
-    pub now: DateTime<Utc>,
+    pub now: OffsetDateTime,
 }
 
 /// `openNotificationPreviewEnvelope`: bind, verify, decrypt, validate plaintext.

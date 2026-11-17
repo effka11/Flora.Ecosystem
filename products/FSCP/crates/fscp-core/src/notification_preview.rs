@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 
 use base64::Engine as _;
-use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use super::{
@@ -27,12 +28,12 @@ pub struct NotificationPreviewSummary {
     pub recipient_installation_uuid: Uuid,
     pub preview_key_id: Uuid,
     pub sender_signing_public_key_base64_url: String,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub issued_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
 }
 
 impl NotificationPreviewSummary {
-    pub fn is_fresh_at(&self, now: DateTime<Utc>) -> bool {
+    pub fn is_fresh_at(&self, now: OffsetDateTime) -> bool {
         self.issued_at <= now + Duration::minutes(5) && self.expires_at > now
     }
 }
@@ -198,11 +199,11 @@ fn decode_exact(value: &Value, field: &str, expected: usize, max: usize) -> Resu
     Ok(())
 }
 
-fn parse_time(value: &Value, field: &str) -> Result<DateTime<Utc>, String> {
+fn parse_time(value: &Value, field: &str) -> Result<OffsetDateTime, String> {
     let raw = string_field(value, field)
         .ok_or_else(|| format!("FSCP notification preview: отсутствует {field}."))?;
-    DateTime::parse_from_rfc3339(raw)
-        .map(|time| time.with_timezone(&Utc))
+    OffsetDateTime::parse(raw, &Rfc3339)
+        .map(|parsed| parsed.to_offset(UtcOffset::UTC))
         .map_err(|_| format!("FSCP notification preview: неверный {field}."))
 }
 

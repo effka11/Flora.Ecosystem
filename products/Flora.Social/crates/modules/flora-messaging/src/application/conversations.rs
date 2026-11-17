@@ -393,7 +393,7 @@ impl ConversationService {
                         && summary.preview_key_id == candidate.preview_key_id
                         && summary.conversation_uuid == conversation_uuid
                         && summary.wire_message_uuid == wire_message_uuid
-                        && summary.is_fresh_at(Utc::now())
+                        && summary.is_fresh_at(time::OffsetDateTime::now_utc())
                         && seen_preview_targets
                             .insert((candidate.installation_uuid, candidate.preview_key_id)) =>
                 {

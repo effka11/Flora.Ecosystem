@@ -2,6 +2,7 @@ use std::ffi::{CStr, c_char};
 
 use base64::Engine as _;
 use fscp_crypto::open_notification_preview;
+use time::OffsetDateTime;
 use uuid::Uuid;
 use x25519_dalek::{X25519_BASEPOINT_BYTES, x25519};
 
@@ -33,7 +34,7 @@ fn open(
         installation,
         key_id,
         &private_key,
-        chrono::Utc::now(),
+        OffsetDateTime::now_utc(),
     )
     .map(|plaintext| plaintext.preview)
     .map_err(|_| FSCP_PREVIEW_OPEN_FAILED);

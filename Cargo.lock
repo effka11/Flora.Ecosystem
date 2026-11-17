@@ -701,6 +701,9 @@ name = "deranged"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "digest"
@@ -1246,6 +1249,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "thiserror 2.0.18",
+ "time",
  "tokio",
  "tower",
  "tracing",
@@ -1659,7 +1663,6 @@ name = "fscp-client"
 version = "0.15.0-alpha"
 dependencies = [
  "base64",
- "chrono",
  "fscp-core",
  "fscp-crypto",
  "hex",
@@ -1668,6 +1671,7 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "thiserror 2.0.18",
+ "time",
  "unicode-normalization",
  "uuid",
  "zeroize",
@@ -1687,12 +1691,12 @@ name = "fscp-core"
 version = "0.15.0-alpha"
 dependencies = [
  "base64",
- "chrono",
  "ed25519-dalek",
  "fscp-contracts",
  "hmac 0.12.1",
  "serde_json",
  "sha2 0.10.9",
+ "time",
  "uuid",
 ]
 
@@ -1703,7 +1707,6 @@ dependencies = [
  "argon2",
  "base64",
  "chacha20poly1305",
- "chrono",
  "ed25519-dalek",
  "fscp-contracts",
  "fscp-core",
@@ -1712,6 +1715,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.18",
+ "time",
  "uuid",
  "x25519-dalek",
  "zeroize",
@@ -1722,10 +1726,10 @@ name = "fscp-mobile-ffi"
 version = "0.15.0-alpha"
 dependencies = [
  "base64",
- "chrono",
  "fscp-crypto",
  "getrandom 0.3.4",
  "jni 0.21.1",
+ "time",
  "uuid",
  "x25519-dalek",
 ]
@@ -3882,6 +3886,7 @@ dependencies = [
  "sha2 0.10.9",
  "smallvec",
  "thiserror 2.0.18",
+ "time",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -3952,6 +3957,7 @@ dependencies = [
  "sha2 0.11.0",
  "sqlx-core",
  "thiserror 2.0.18",
+ "time",
  "tracing",
  "uuid",
 ]
@@ -3988,6 +3994,7 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror 2.0.18",
+ "time",
  "tracing",
  "uuid",
  "whoami",
@@ -4014,6 +4021,7 @@ dependencies = [
  "serde",
  "sqlx-core",
  "thiserror 2.0.18",
+ "time",
  "tracing",
  "url",
  "uuid",
