@@ -16,7 +16,7 @@ chrono = { workspace = true }
 flora-economy-contracts = { workspace = true }
 flora-economy-crypto = { workspace = true }
 flora-shared = { workspace = true }
-flora-verification-contracts = { workspace = true }
+fpp-contracts = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

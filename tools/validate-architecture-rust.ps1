@@ -1,222 +1,470 @@
-# Валидатор границ Rust-workspace (next-architecture.md §2.3).
-# Категории учитывают products/* (App Social + Functional) и backend/crates host.
+# Валидатор границ Rust-workspace.
+#
+# Единственный источник правил — `tools/architecture.toml` (схема — `tools/architecture.schema.md`).
+# Скрипт не содержит категорий, adjacency или запретов: он читает TOML (через python3/python +
+# `tomllib`, Python 3.11+, без новых зависимостей) и сверяет его с рабочим деревом из
+# `cargo metadata --format-version 1 --no-deps`.
+#
+# Семантика правил, которую скрипт добавляет к данным:
+#   * `own-crypto` в `[allowed_edges]` — собственный крейт `<package.name>-crypto`;
+#   * Functional-продукты не зависят от Flora.Social (architecture.md §2.3) — жёсткий запрет
+#     поверх `[[edge_ban]]`, действует и при неполной таблице запретов.
+#
+# Использование:
+#   pwsh ./tools/validate-architecture-rust.ps1            # проверка дерева
+#   pwsh ./tools/validate-architecture-rust.ps1 -SelfTest  # inline fixtures, без cargo и без записи
 
 param(
-    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot ".."))
+    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")),
+    [switch]$SelfTest
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-$manifestPath = Join-Path $RepoRoot "Cargo.toml"
-if (-not (Test-Path $manifestPath)) {
-    Write-Error "Не найден $manifestPath"
-    exit 1
+$RegistryRelativePath = "tools/architecture.toml"
+
+# --- Семантика схемы (не данные о крейтах) ----------------------------------
+$OwnCryptoSentinel = "own-crypto"
+$FunctionalCategoryPrefix = "functional"
+$FunctionalForbiddenTargetCategories = @("module-root", "product")
+$SocialCompositionCrate = "flora-social"
+
+function ConvertTo-RegistryPath {
+    param([string]$Path)
+
+    $normalized = ([string]$Path).Replace("\", "/")
+    while ($normalized.StartsWith("./")) {
+        $normalized = $normalized.Substring(2)
+    }
+    return $normalized.TrimEnd("/")
 }
 
-$repoRoot = $RepoRoot
-$metadataJson = cargo metadata --format-version 1 --no-deps --manifest-path $manifestPath
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "cargo metadata завершился с ошибкой"
-    exit 1
+function Get-OptionalStringArray {
+    param($Table, [string]$Field)
+
+    $property = $Table.PSObject.Properties[$Field]
+    if (-not $property) { return @() }
+    return @($property.Value | ForEach-Object { [string]$_ })
 }
-$metadata = $metadataJson | ConvertFrom-Json
 
-$packages = @($metadata.packages)
-$internalNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-foreach ($package in $packages) { [void]$internalNames.Add($package.name) }
+function ConvertFrom-TomlRegistry {
+    param([string]$Path)
 
-# Social module root names (App product internals)
-$socialModuleRoots = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-@(
-    "flora-auth", "flora-users", "flora-content", "flora-messaging",
-    "flora-chat-organizer", "flora-music", "flora-notifications", "flora-verification"
-) | ForEach-Object { [void]$socialModuleRoots.Add($_) }
-
-$functionalKernels = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-@(
-    "fscp-core", "fscp-crypto", "fscp-contracts",
-    "fira-core", "fira-contracts",
-    "fsa-core", "fsa-contracts",
-    "flora-economy-crypto", "flora-economy-contracts",
-    "flora-economy-wasm", "flora-economy-witness",
-    "flora-governance-crypto", "flora-governance-contracts",
-    "fpp-crypto", "fpp-contracts", "fpp-core",
-    "frc-i", "frc-i-integration", "frc-i-wasm", "frc-i-mobile-ffi",
-    "frc-a-core", "frc-a-cli", "frc-a-polygon", "frc-v", "frc-v-cli", "frc-v-polygon", "frc-v-wasm", "flora-codec-tools"
-) | ForEach-Object { [void]$functionalKernels.Add($_) }
-
-function Get-CrateCategory {
-    param($Package)
-
-    $name = $Package.name
-    $manifestDir = Split-Path -Parent $Package.manifest_path
-    $relative = [System.IO.Path]::GetRelativePath($repoRoot, $manifestDir).Replace("\", "/")
-
-    if ($relative -eq "backend/crates/flora-api") { return "api" }
-    if ($relative -eq "backend/crates/flora-shared") { return "shared" }
-    if ($relative -eq "backend/crates/flora-migrate") { return "migrate" }
-    if ($relative -eq "backend/Tests/parity") { return "parity" }
-    if ($relative.StartsWith("backend/crates/infrastructure/")) { return "infrastructure" }
-
-    if ($relative -eq "products/Flora.Social/crates/flora-social") { return "product" }
-    if ($relative.StartsWith("products/Flora.Social/crates/modules/")) {
-        if ($name.EndsWith("-contracts")) { return "module-contracts" }
-        return "module-root"
+    if (-not (Test-Path -LiteralPath $Path)) {
+        throw "Не найден $Path — правила читаются только из $RegistryRelativePath."
     }
 
-    # Target rev 15: functional client product (Flora.Client).
-    if ($relative.StartsWith("products/Flora.Client/")) {
-        if ($name.EndsWith("-contracts")) { return "functional-contracts" }
-        return "functional-client"
-    }
+    $converter = 'import tomllib,json,sys; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))'
+    $attempts = [System.Collections.Generic.List[string]]::new()
+    foreach ($candidate in @("python3", "python")) {
+        $command = Get-Command $candidate -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $command) { continue }
 
-    # Target rev 15: host-neutral libs and app-side host adapters.
-    if ($relative.StartsWith("libs/")) { return "libs" }
-    if ($relative.StartsWith("apps/_shared/")) { return "apps-shared" }
-    if ($relative.StartsWith("apps/")) { return "apps-host" }
-
-    if ($relative.StartsWith("products/FSCP/") -or
-        $relative.StartsWith("products/FIRA/") -or
-        $relative.StartsWith("products/FSA/") -or
-        $relative.StartsWith("products/FEP/") -or
-        $relative.StartsWith("products/FGP/") -or
-        $relative.StartsWith("products/FPP/") -or
-        $relative.StartsWith("products/FRC/")) {
-        if ($name -eq "flora-economy") { return "functional-runtime" }
-        if ($name.EndsWith("-contracts")) { return "functional-contracts" }
-        if ($name.EndsWith("-crypto") -or $name -eq "fscp-core" -or $name -eq "fira-core" -or
-            $name -eq "fsa-core" -or
-            $name.StartsWith("frc-") -or $name -eq "flora-codec-tools") {
-            return "functional-kernel"
+        $output = & $command.Source -c $converter $Path 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            $jsonText = (@($output) | Where-Object { $_ -is [string] }) -join ""
+            return ($jsonText | ConvertFrom-Json)
         }
-        return "functional-kernel"
+        $attempts.Add("$($command.Source): $((@($output) | ForEach-Object { [string]$_ }) -join ' ')")
     }
 
-    return "unknown"
+    $message = @(
+        "Не удалось прочитать ${RegistryRelativePath}: нужен Python 3.11+ с модулем tomllib (команда python3 или python).",
+        'Проверка: python3 -c "import tomllib"',
+        "Установка: https://www.python.org/downloads/",
+        "Попытки:"
+    ) + @($attempts)
+    throw ($message -join [Environment]::NewLine)
 }
 
-# Target rev 20.2: per-crate adjacency for Flora.Client (next-architecture.md §8.1).
-# Broad `flora-client*` matching is not enough: core must not gain FSCP, state must stay external-only,
-# request-building must be shared rather than duplicated in I/O adapters, and the Mobile UI bridge
-# (`flora-client-host`) must stay contract-only (no FSCP/state/secrets).
-$floraClientAdjacency = @{
-    "flora-client-api-contracts"    = @()
-    "flora-client-bridge-contracts" = @()
-    "flora-client-request"         = @("flora-client-api-contracts")
-    "flora-client-state"        = @()
-    "flora-client-fscp-state"   = @("flora-client-state", "fscp-client")
-    "flora-client"              = @("flora-client-api-contracts", "flora-client-request", "flora-client-state")
-    "flora-client-chat"         = @("flora-client", "fscp-client", "flora-client-state", "flora-client-fscp-state")
-    "flora-client-web"          = @(
-        "flora-client", "flora-client-request", "fscp-client", "fscp-crypto", "flora-client-state",
-        "flora-client-fscp-state", "flora-client-chat",
-        "flora-economy-wasm", "fpp-core", "frc-i-wasm"
-    )
-    "flora-client-http"         = @("flora-client-request", "flora-client-api-contracts")
-    "flora-client-native"       = @("flora-client", "flora-economy-crypto", "fpp-core", "frc-i")
-    "flora-client-host"         = @("flora-client-api-contracts", "flora-client-bridge-contracts")
-    "flora-client-ffi"          = @("flora-client-native", "flora-client-chat", "flora-client-state", "flora-client-fscp-state", "flora-client-bridge-contracts")
+function New-RegistryModel {
+    param($Registry)
+
+    $errors = [System.Collections.Generic.List[string]]::new()
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $byName = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $seenPaths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+
+    foreach ($crate in @($Registry.crate)) {
+        $name = [string]$crate.name
+        $path = ConvertTo-RegistryPath ([string]$crate.path)
+        if ($byName.ContainsKey($name)) {
+            $errors.Add("tools/architecture.toml: крейт '$name' зарегистрирован больше одного раза.")
+            continue
+        }
+        if (-not $seenPaths.Add($path)) {
+            $errors.Add("tools/architecture.toml: путь '$path' зарегистрирован больше одного раза.")
+        }
+        $row = [pscustomobject]@{
+            Name     = $name
+            Path     = $path
+            Category = [string]$crate.category
+            Status   = [string]$crate.status
+        }
+        $byName[$name] = $row
+        $rows.Add($row)
+    }
+
+    $allowedEdges = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $allowedEdgesProperty = $Registry.PSObject.Properties['allowed_edges']
+    if ($allowedEdgesProperty) {
+        foreach ($category in $allowedEdgesProperty.Value.PSObject.Properties) {
+            $targets = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($target in @($category.Value)) { [void]$targets.Add([string]$target) }
+            $allowedEdges[$category.Name] = $targets
+        }
+    }
+
+    $bans = [System.Collections.Generic.List[object]]::new()
+    $bansProperty = $Registry.PSObject.Properties['edge_ban']
+    if ($bansProperty) {
+        foreach ($ban in @($bansProperty.Value)) {
+            $bans.Add([pscustomobject]@{
+                    FromCategories = @(Get-OptionalStringArray -Table $ban -Field "from_categories")
+                    ToCategories   = @(Get-OptionalStringArray -Table $ban -Field "to_categories")
+                    ToCrates       = @(Get-OptionalStringArray -Table $ban -Field "to_crates")
+                    Reason         = [string]$ban.reason
+                })
+        }
+    }
+
+    $adjacency = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $adjacencyProperty = $Registry.PSObject.Properties['flora_client_adjacency']
+    if ($adjacencyProperty) {
+        $cratesProperty = $adjacencyProperty.Value.PSObject.Properties['crates']
+        if ($cratesProperty) {
+            foreach ($crate in $cratesProperty.Value.PSObject.Properties) {
+                $allowed = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                foreach ($dependency in @($crate.Value)) { [void]$allowed.Add([string]$dependency) }
+                $adjacency[$crate.Name] = $allowed
+            }
+        }
+    }
+
+    $forbidden = [System.Collections.Generic.List[object]]::new()
+    $forbiddenProperty = $Registry.PSObject.Properties['forbidden_crates']
+    if ($forbiddenProperty) {
+        foreach ($entry in @($forbiddenProperty.Value)) {
+            $forbidden.Add([pscustomobject]@{
+                    Path     = ConvertTo-RegistryPath ([string]$entry.path)
+                    Reason   = [string]$entry.reason
+                    Decision = [string]$entry.decision
+                })
+        }
+    }
+
+    return [pscustomobject]@{
+        CrateRows    = $rows
+        ByName       = $byName
+        AllowedEdges = $allowedEdges
+        Bans         = $bans
+        Adjacency    = $adjacency
+        Forbidden    = $forbidden
+        Errors       = $errors
+    }
+}
+
+function Resolve-CrateCategory {
+    param($Model, [string]$Name, [string]$RelativePath)
+
+    $path = ConvertTo-RegistryPath $RelativePath
+    if ($Model.ByName.ContainsKey($Name)) {
+        $row = $Model.ByName[$Name]
+        if ($row.Path -eq $path) { return $row.Category }
+    }
+
+    # Fallback: самый длинный зарегистрированный путь-префикс. Покрывает крейты внутри
+    # уже зарегистрированных каталогов, включая `apps/_shared/{server,ui}` и вложенные крейты.
+    $match = $null
+    foreach ($row in $Model.CrateRows) {
+        if ($path -eq $row.Path -or $path.StartsWith($row.Path + "/", [StringComparison]::Ordinal)) {
+            if (-not $match -or $row.Path.Length -gt $match.Path.Length) { $match = $row }
+        }
+    }
+    if ($match) { return $match.Category }
+    return $null
+}
+
+function Get-WorkspacePackages {
+    param([string]$RepoRoot)
+
+    $manifestPath = Join-Path $RepoRoot "Cargo.toml"
+    if (-not (Test-Path -LiteralPath $manifestPath)) {
+        throw "Не найден $manifestPath"
+    }
+
+    $metadataJson = cargo metadata --format-version 1 --no-deps --manifest-path $manifestPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo metadata завершился с ошибкой"
+    }
+    $metadata = $metadataJson | ConvertFrom-Json
+
+    $internalNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($package in @($metadata.packages)) { [void]$internalNames.Add([string]$package.name) }
+
+    $packages = [System.Collections.Generic.List[object]]::new()
+    foreach ($package in @($metadata.packages)) {
+        $manifestDir = Split-Path -Parent ([string]$package.manifest_path)
+        $relativePath = ConvertTo-RegistryPath ([System.IO.Path]::GetRelativePath($RepoRoot, $manifestDir))
+
+        $dependencies = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($dependency in @($package.dependencies)) {
+            if (-not $internalNames.Contains([string]$dependency.name)) { continue }
+            $kindProperty = $dependency.PSObject.Properties['kind']
+            $kind = if ($kindProperty) { $kindProperty.Value } else { $null }
+            if ($kind -and $kind -ne "normal") { continue }
+            [void]$dependencies.Add([string]$dependency.name)
+        }
+
+        $packages.Add([pscustomobject]@{
+                Name         = [string]$package.name
+                Path         = $relativePath
+                Dependencies = @($dependencies | Sort-Object)
+            })
+    }
+    return $packages
+}
+
+function Test-RegistryCoverage {
+    param($Model, $Packages)
+
+    $errors = [System.Collections.Generic.List[string]]::new()
+    $workspaceNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($package in $Packages) { [void]$workspaceNames.Add($package.Name) }
+
+    foreach ($package in $Packages) {
+        if (-not $Model.ByName.ContainsKey($package.Name)) {
+            $hint = Resolve-CrateCategory -Model $Model -Name $package.Name -RelativePath $package.Path
+            $hintText = if ($hint) { " Путь попадает в категорию '$hint'." } else { "" }
+            $errors.Add("[$($package.Name)] ($($package.Path)) отсутствует в tools/architecture.toml [[crate]].$hintText")
+            continue
+        }
+        $row = $Model.ByName[$package.Name]
+        if ($row.Status -ne "existing") {
+            $errors.Add("[$($package.Name)] зарегистрирован как '$($row.Status)', но пакет есть в workspace. Tools: tools/architecture.toml.")
+        }
+        if ($row.Path -ne $package.Path) {
+            $errors.Add("[[crate]] '$($package.Name)': path '$($row.Path)' не совпадает с manifest path '$($package.Path)'.")
+        }
+    }
+
+    foreach ($row in $Model.CrateRows) {
+        if ($row.Status -ne "existing") { continue }
+        if (-not $workspaceNames.Contains($row.Name)) {
+            $errors.Add("[[crate]] '$($row.Name)' (existing) отсутствует в workspace: ожидался $($row.Path).")
+        }
+    }
+
+    return $errors
+}
+
+function Test-PackageEdges {
+    param($Model, $Packages)
+
+    $errors = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($package in $Packages) {
+        $row = $null
+        if ($Model.ByName.ContainsKey($package.Name)) { $row = $Model.ByName[$package.Name] }
+        $category = if ($row) { $row.Category } else { Resolve-CrateCategory -Model $Model -Name $package.Name -RelativePath $package.Path }
+
+        if (-not $category) {
+            $errors.Add("[$($package.Name)] не классифицирован — добавьте [[crate]] в tools/architecture.toml.")
+            continue
+        }
+        if (-not $Model.AllowedEdges.ContainsKey($category)) {
+            $errors.Add("[$($package.Name)] категория '$category' отсутствует в [allowed_edges] tools/architecture.toml.")
+            continue
+        }
+
+        $allowedTargets = $Model.AllowedEdges[$category]
+        $ownCryptoName = "$($package.Name)-crypto"
+
+        foreach ($dependency in $package.Dependencies) {
+            if (-not $Model.ByName.ContainsKey($dependency)) { continue }
+            $dependencyCategory = $Model.ByName[$dependency].Category
+
+            $allowed = $allowedTargets.Contains($dependencyCategory)
+            if (-not $allowed -and $dependency -eq $ownCryptoName -and $allowedTargets.Contains($OwnCryptoSentinel)) {
+                $allowed = $true
+            }
+            if (-not $allowed) {
+                $errors.Add("[$($package.Name)] ($category) недопустимая зависимость -> [$dependency] ($dependencyCategory). Правила: tools/architecture.toml [allowed_edges].")
+            }
+
+            foreach ($ban in $Model.Bans) {
+                if ($ban.FromCategories -notcontains $category) { continue }
+                if ($ban.ToCategories -contains $dependencyCategory -or $ban.ToCrates -contains $dependency) {
+                    $errors.Add("[$($package.Name)] ($category) запрещённая зависимость -> [$dependency] ($dependencyCategory) [edge_ban]: $($ban.Reason).")
+                }
+            }
+
+            if ($category.StartsWith($FunctionalCategoryPrefix, [StringComparison]::Ordinal) -and
+                ($FunctionalForbiddenTargetCategories -contains $dependencyCategory -or $dependency -eq $SocialCompositionCrate)) {
+                $errors.Add("[$($package.Name)] ($category) недопустимая зависимость -> [$dependency] ($dependencyCategory). Functional-продукты не зависят от Flora.Social (architecture.md §2.3).")
+            }
+        }
+
+        if ($Model.Adjacency.ContainsKey($package.Name)) {
+            $allowedAdjacent = $Model.Adjacency[$package.Name]
+            foreach ($dependency in $package.Dependencies) {
+                if (-not $allowedAdjacent.Contains($dependency)) {
+                    $errors.Add("[$($package.Name)] Flora.Client adjacency violation -> [$dependency]. Разрешено: tools/architecture.toml [flora_client_adjacency] (next-architecture.md §8.1).")
+                }
+            }
+        }
+    }
+
+    return $errors
+}
+
+function Test-ForbiddenCrates {
+    param($Model, $Packages)
+
+    $errors = [System.Collections.Generic.List[string]]::new()
+    foreach ($package in $Packages) {
+        foreach ($forbidden in $Model.Forbidden) {
+            $isExact = $package.Path.Equals($forbidden.Path, [StringComparison]::OrdinalIgnoreCase)
+            $isNested = $package.Path.StartsWith($forbidden.Path + "/", [StringComparison]::OrdinalIgnoreCase)
+            if ($isExact -or $isNested) {
+                $errors.Add("[$($package.Name)] ($($package.Path)) — запрещённый путь крейта [forbidden_crates] '$($forbidden.Path)': $($forbidden.Reason); decision $($forbidden.Decision).")
+            }
+        }
+    }
+    return $errors
+}
+
+# --- Self-test --------------------------------------------------------------
+
+$script:selfTestChecks = 0
+$script:selfTestFailures = [System.Collections.Generic.List[string]]::new()
+
+function Assert-SelfTest {
+    param([string]$Description, [bool]$Condition, [string]$Detail = "")
+
+    $script:selfTestChecks++
+    if (-not $Condition) {
+        $script:selfTestFailures.Add("self-test FAILED: $Description$([Environment]::NewLine)  $Detail")
+    }
+}
+
+function New-SelfTestPackage {
+    param([string]$Name, [string]$Path, [string[]]$Dependencies = @())
+
+    return [pscustomobject]@{
+        Name         = $Name
+        Path         = ConvertTo-RegistryPath $Path
+        Dependencies = @($Dependencies)
+    }
+}
+
+function Add-RegistryFixtureRow {
+    param($Model, [string]$Name, [string]$Path, [string]$Category, [string]$Status = "planned")
+
+    $row = [pscustomobject]@{
+        Name     = $Name
+        Path     = ConvertTo-RegistryPath $Path
+        Category = $Category
+        Status   = $Status
+    }
+    $Model.CrateRows.Add($row)
+    if (-not $Model.ByName.ContainsKey($Name)) { $Model.ByName[$Name] = $row }
+}
+
+function Invoke-ValidatorSelfTest {
+    param($Model)
+
+    # Крейты, которые появятся в P4, — только fixtures, репозиторий не меняется.
+    Add-RegistryFixtureRow -Model $Model -Name "apps-shared-server" -Path "apps/_shared/server" -Category "apps-shared"
+    Add-RegistryFixtureRow -Model $Model -Name "apps-shared-ui" -Path "apps/_shared/ui" -Category "apps-shared"
+    Add-RegistryFixtureRow -Model $Model -Name "flora-client" -Path "products/flora-client/crates/flora-client" -Category "functional-client"
+    Add-RegistryFixtureRow -Model $Model -Name "flora-client-http" -Path "products/flora-client/crates/flora-client-http" -Category "functional-client"
+
+    $serversCategory = Resolve-CrateCategory -Model $Model -Name "apps-shared-server" -RelativePath "apps/_shared/server"
+    Assert-SelfTest "пакет в apps/_shared/server классифицируется как apps-shared" ($serversCategory -eq "apps-shared") "получено: '$serversCategory'"
+
+    $uiCategory = Resolve-CrateCategory -Model $Model -Name "apps-shared-ui" -RelativePath "apps/_shared/ui"
+    Assert-SelfTest "пакет в apps/_shared/ui классифицируется как apps-shared" ($uiCategory -eq "apps-shared") "получено: '$uiCategory'"
+
+    $nestedCategory = Resolve-CrateCategory -Model $Model -Name "apps-shared-server-shell" -RelativePath "apps/_shared/server/crates/shell"
+    Assert-SelfTest "вложенный крейт в apps/_shared/server получает apps-shared по префиксу" ($nestedCategory -eq "apps-shared") "получено: '$nestedCategory'"
+
+    $errors = @(Test-PackageEdges -Model $Model -Packages @(
+            (New-SelfTestPackage -Name "apps-shared-server" -Path "apps/_shared/server" -Dependencies @("flora-client-http"))
+        ))
+    Assert-SelfTest "apps-shared -> functional-client разрешён" ($errors.Count -eq 0) ($errors -join "; ")
+
+    $errors = @(Test-PackageEdges -Model $Model -Packages @(
+            (New-SelfTestPackage -Name "social-web-server" -Path "apps/social-web/server" -Dependencies @("flora-client-web"))
+        ))
+    Assert-SelfTest "apps-host -> functional-client разрешён" ($errors.Count -eq 0) ($errors -join "; ")
+
+    $errors = @(Test-ForbiddenCrates -Model $Model -Packages @(
+            (New-SelfTestPackage -Name "social-web-server" -Path "apps/social-web/server"),
+            (New-SelfTestPackage -Name "apps-shared-ui" -Path "apps/_shared/ui")
+        ))
+    $hasDesktopRule = @($Model.Forbidden | Where-Object { $_.Path -eq "apps/social-desktop" }).Count -eq 1
+    Assert-SelfTest "README-only apps/social-desktop не является crate-нарушением" ($hasDesktopRule -and $errors.Count -eq 0) "правило в registry: $hasDesktopRule; ошибки: $($errors -join '; ')"
+
+    $errors = @(Test-ForbiddenCrates -Model $Model -Packages @(
+            (New-SelfTestPackage -Name "social-desktop-app" -Path "apps/social-desktop")
+        ))
+    Assert-SelfTest "крейт под apps/social-desktop запрещён [forbidden_crates]" ($errors.Count -eq 1 -and $errors[0] -like "*forbidden_crates*") ($errors -join "; ")
+
+    $errors = @(Test-PackageEdges -Model $Model -Packages @(
+            (New-SelfTestPackage -Name "fscp-core" -Path "products/FSCP/crates/fscp-core" -Dependencies @("flora-auth"))
+        ))
+    $edgeBanFired = @($errors | Where-Object { $_ -like "*edge_ban*" }).Count -gt 0
+    Assert-SelfTest "functional-kernel -> module-root ловится [edge_ban]" ($edgeBanFired) ($errors -join "; ")
+
+    $errors = @(Test-PackageEdges -Model $Model -Packages @(
+            (New-SelfTestPackage -Name "flora-content" -Path "products/Flora.Social/crates/modules/flora-content" -Dependencies @("social-web-server"))
+        ))
+    $edgeBanFired = @($errors | Where-Object { $_ -like "*edge_ban*" }).Count -gt 0
+    Assert-SelfTest "module-root -> apps-host ловится [edge_ban]" ($edgeBanFired) ($errors -join "; ")
+
+    $errors = @(Test-PackageEdges -Model $Model -Packages @(
+            (New-SelfTestPackage -Name "flora-client" -Path "products/flora-client/crates/flora-client" -Dependencies @("fscp-core"))
+        ))
+    Assert-SelfTest "flora-client -> fscp-core ловится adjacency" ($errors.Count -eq 1 -and $errors[0] -like "*adjacency*") ($errors -join "; ")
+
+    $errors = @(Test-PackageEdges -Model $Model -Packages @(
+            (New-SelfTestPackage -Name "flora-client" -Path "products/flora-client/crates/flora-client" -Dependencies @("flora-client-request"))
+        ))
+    Assert-SelfTest "flora-client -> flora-client-request разрешён adjacency" ($errors.Count -eq 0) ($errors -join "; ")
+
+    if ($script:selfTestFailures.Count -gt 0) {
+        foreach ($failure in $script:selfTestFailures) { [Console]::Error.WriteLine($failure) }
+        [Console]::Error.WriteLine("validator self-test: $($script:selfTestFailures.Count) of $($script:selfTestChecks) checks failed")
+        exit 1
+    }
+
+    Write-Host "validator self-test: $($script:selfTestChecks) checks passed"
+}
+
+# --- Entry point ------------------------------------------------------------
+
+$repoRoot = [System.IO.Path]::GetFullPath([string]$RepoRoot)
+$registry = ConvertFrom-TomlRegistry -Path (Join-Path $repoRoot $RegistryRelativePath)
+$model = New-RegistryModel -Registry $registry
+
+if ($SelfTest) {
+    Invoke-ValidatorSelfTest -Model $model
+    exit 0
 }
 
 $errors = [System.Collections.Generic.List[string]]::new()
+foreach ($registryError in $model.Errors) { $errors.Add($registryError) }
 
-foreach ($package in $packages) {
-    $category = Get-CrateCategory -Package $package
-    if ($category -eq "unknown") {
-        $errors.Add("[$($package.name)] не классифицирован — обновите validate-architecture-rust.ps1 / next-architecture.md §2.3.")
-        continue
-    }
-    if ($category -eq "parity") { continue }
-
-    $internalDeps = @($package.dependencies | Where-Object {
-            $internalNames.Contains($_.name) -and
-            (-not $_.kind -or $_.kind -eq "normal")
-        })
-
-    foreach ($dependency in $internalDeps) {
-        $dep = $dependency.name
-        $allowed = switch ($category) {
-            "api" { ($dep -eq "flora-social") -or ($dep -eq "flora-shared") }
-            "product" {
-                # Composition: module roots + their contracts (ports) + shared + functional.
-                $socialModuleRoots.Contains($dep) -or ($dep -eq "flora-shared") -or
-                ($dep -eq "flora-economy") -or $functionalKernels.Contains($dep) -or
-                ($dep.StartsWith("flora-") -and $dep.EndsWith("-contracts"))
-            }
-            "module-root" {
-                $dep.EndsWith("-contracts") -or ($dep -eq "flora-shared") -or
-                ($dep -eq "$($package.name)-crypto") -or
-                $functionalKernels.Contains($dep) -or ($dep -eq "fira-core") -or ($dep -eq "fscp-core")
-            }
-            "module-contracts" { $dep -eq "flora-shared" }
-            "shared" { $false }
-            "migrate" { $socialModuleRoots.Contains($dep) -or ($dep -eq "flora-shared") -or ($dep -eq "flora-economy") }
-            "infrastructure" { $dep.EndsWith("-contracts") -or ($dep -eq "flora-shared") }
-            "functional-kernel" {
-                # Portable: only other functional crates + flora-shared for FIRA parity primitives.
-                $functionalKernels.Contains($dep) -or ($dep -eq "flora-shared") -or
-                $dep.EndsWith("-contracts")
-            }
-            "functional-contracts" {
-                $dep.EndsWith("-contracts") -or ($dep -eq "flora-shared") -or $functionalKernels.Contains($dep)
-            }
-            "functional-runtime" {
-                $dep.EndsWith("-contracts") -or ($dep -eq "flora-shared") -or
-                ($dep -eq "$($package.name)-crypto") -or $functionalKernels.Contains($dep)
-            }
-            "functional-client" {
-                # Flora.Client: own crates + FSCP kernel/chat + adapter kernels only.
-                $dep.StartsWith("flora-client") -or ($dep -eq "fscp-client") -or ($dep -eq "fscp-crypto") -or
-                $functionalKernels.Contains($dep)
-            }
-            "libs" {
-                # Host-neutral: external + libs contracts only.
-                ($dep -eq "view-id") -or ($dep -eq "flora-ui-contracts") -or
-                ($dep -eq "render-contracts") -or ($dep -eq "fgui") -or ($dep -eq "fgt")
-            }
-            "apps-shared" {
-                # Host adapters: libs + product contracts/kernels + transport adapter.
-                ($dep -eq "view-id") -or ($dep -eq "flora-ui-contracts") -or
-                ($dep -eq "render-contracts") -or ($dep -eq "fgui") -or ($dep -eq "fgt") -or
-                ($dep -eq "ui-driver") -or ($dep -eq "fgce-adapter") -or
-                ($dep -eq "text-adapter") -or ($dep -eq "canvas-ui") -or
-                ($dep -eq "flora-client-http") -or ($dep -eq "flora-tokens") -or
-                $dep.EndsWith("-contracts") -or $functionalKernels.Contains($dep)
-            }
-            "apps-host" {
-                # App views/shells/wasm-entry: libs + contracts/kernels + host adapters.
-                ($dep -eq "flora-ui") -or ($dep -eq "flora-tokens") -or
-                ($dep -eq "view-id") -or ($dep -eq "flora-ui-contracts") -or
-                ($dep -eq "render-contracts") -or ($dep -eq "fgui") -or ($dep -eq "fgt") -or
-                ($dep -eq "ui-driver") -or ($dep -eq "fgce-adapter") -or
-                ($dep -eq "text-adapter") -or ($dep -eq "canvas-ui") -or
-                ($dep -eq "flora-client-http") -or ($dep -eq "flora-client-web") -or
-                $dep.EndsWith("-contracts") -or $functionalKernels.Contains($dep)
-            }
-        }
-        # Hard ban: functional must never depend on Social modules / flora-social
-        if ($category.StartsWith("functional") -and (
-                $socialModuleRoots.Contains($dep) -or ($dep -eq "flora-social"))) {
-            $allowed = $false
-        }
-        if (-not $allowed) {
-            $errors.Add("[$($package.name)] ($category) недопустимая зависимость -> [$dep]. Правила: next-architecture.md §2.3.")
-        }
-    }
-
-    if ($floraClientAdjacency.ContainsKey($package.name)) {
-        $allowedClientDeps = $floraClientAdjacency[$package.name]
-        foreach ($dependency in $internalDeps) {
-            if (-not ($allowedClientDeps -contains $dependency.name)) {
-                $errors.Add("[$($package.name)] Flora.Client adjacency violation -> [$($dependency.name)]. Разрешено: next-architecture.md §8.1.")
-            }
-        }
-    }
-}
+$packages = Get-WorkspacePackages -RepoRoot $repoRoot
+foreach ($coverageError in (Test-RegistryCoverage -Model $model -Packages $packages)) { $errors.Add([string]$coverageError) }
+foreach ($edgeError in (Test-PackageEdges -Model $model -Packages $packages)) { $errors.Add([string]$edgeError) }
+foreach ($forbiddenError in (Test-ForbiddenCrates -Model $model -Packages $packages)) { $errors.Add([string]$forbiddenError) }
 
 if ($errors.Count -gt 0) {
-    $errors | ForEach-Object { Write-Error $_ }
+    foreach ($message in $errors) { [Console]::Error.WriteLine($message) }
     exit 1
 }
 

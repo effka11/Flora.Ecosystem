@@ -1,6 +1,9 @@
 # CI Flora.Ecosystem — обязательные ворота перед merge в main.
-# Имена джобов (architecture, ts, web, rust, supply-chain) используются как required status checks
-# в защите ветки — см. scripts/setup-github-protection.ps1. Не переименовывать без синхронизации.
+# Имена джобов используются как required status checks в защите ветки — см.
+# scripts/setup-github-protection.ps1 (required_status_checks.contexts). Не переименовывать
+# без синхронизации: architecture, architecture-docs, doc-lint, ts, ts-allowlist, js-allowlist,
+# native-bridge-allowlist, ts-import-boundary, web, rust, contract-schema, shell-contract,
+# contract-parity, feature-matrix, fscp-purity, supply-chain.
 name: CI
 
 on:
@@ -24,6 +27,175 @@ jobs:
       - name: Validate Rust crate boundaries
         shell: pwsh
         run: ./tools/validate-architecture-rust.ps1
+      # Red/green fixtures of the validator rules (per-crate adjacency, forbidden crates).
+      - name: Validator self-test
+        shell: pwsh
+        run: ./tools/validate-architecture-rust.ps1 -SelfTest
+
+  # --- P1 scaffold gates (P1-10 wiring) --------------------------------------
+  # Все джобы ниже запускают уже реализованные команды из tools/ без изменения их семантики.
+  # Осознанно не подключено:
+  #   * budget (absolute + baseline × 1.10) — нужны baseline-строки P0-B2, пороги не выдумываются;
+  #   * client-state / fscp-legacy-import — создаются в P3-4/P3-6.
+  architecture-docs:
+    name: architecture-docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # tomllib: Python >= 3.11; ubuntu-latest поставляет python3.
+          python-version: "3.12"
+      # SoT — tools/architecture.toml; generated-блоки в next-architecture.md §10.1
+      # и documents/plan/status-matrix.md. Любой дрейф = красный.
+      - name: Generated architecture blocks are in sync
+        run: python3 tools/architecture_docs.py --check
+      - name: Generator self-test
+        run: python3 tools/architecture_docs.py --self-test
+
+  doc-lint:
+    name: doc-lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      # Ссылки + numeric TTL + cross-doc правила.
+      - name: Docs gate
+        run: node tools/doc-lint.mjs
+      - name: Green/red fixture self-test
+        run: node tools/doc-lint.mjs --self-test
+      - name: Unit tests
+        run: node --test tools/doc-lint.test.mjs
+
+  # Hand-written TS inventory (next-architecture.md §7.5). Baseline-файлы — ratchet:
+  # дерево может только сокращаться. `--check` прогнал бы все пять job-ов одной командой;
+  # здесь они раздельные, чтобы каждый был самостоятельным required check.
+  ts-allowlist:
+    name: ts-allowlist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Hand-written TS allowlist
+        run: node tools/ts-allowlist.mjs --job ts-allowlist
+
+  js-allowlist:
+    name: js-allowlist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: JS glue allowlist
+        run: node tools/ts-allowlist.mjs --job js-allowlist
+
+  native-bridge-allowlist:
+    name: native-bridge-allowlist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Native host glue allowlist
+        run: node tools/ts-allowlist.mjs --job native-bridge-allowlist
+
+  ts-import-boundary:
+    name: ts-import-boundary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Import boundary for allowlisted UI files
+        run: node tools/ts-allowlist.mjs --job ts-import-boundary
+      - name: Per-file LOC ratchet
+        run: node tools/ts-allowlist.mjs --job loc-ratchet
+
+  # artifacts/contracts — checked-in SoT + checked-in codegen (w0b-scaffold-plan.md §1).
+  # `check` — well-formedness схем и fixtures; `generate --check` — schema-diff
+  # закоммиченного codegen (shell/bff/bridge) против детерминированного генератора.
+  contract-schema:
+    name: contract-schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - name: Validate contract schemas and fixtures
+        run: cargo run -p flora-contracts-schema --locked -- check
+
+  shell-contract:
+    name: shell-contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - name: Schema-diff of checked-in codegen
+        run: cargo run -p flora-contracts-schema --locked -- generate --check
+
+  contract-parity:
+    name: contract-parity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      # Consumer parity (клиентские потребители против generated Rust/TS) подключается
+      # в P2-S2; на baseline P1 джоб зелёный на текущих contract-тестах.
+      - name: Contract tests
+        run: cargo test -p flora-contracts-schema -p fscp-contracts --locked
+
+  # Профили flora-client-web (P1-5): default/core/fscp; `wasm-entry` в W0b не существует.
+  # Скрипт сам вызывает cargo, поэтому нужны оба тулчейна.
+  feature-matrix:
+    name: feature-matrix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Feature map + profile builds
+        run: node tools/check-client-web-features.mjs
+
+  # Клиентская поверхность FSCP остаётся I/O-free (INV-25): banned deps и banned tokens.
+  fscp-purity:
+    name: fscp-purity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      # Гейт читает `cargo metadata --no-deps` и сканирует production-исходники.
+      - name: Purity gate
+        run: node tools/check-fscp-purity.mjs
+      - name: Detector self-test
+        run: node tools/check-fscp-purity.mjs --self-test
 
   ts:
     name: ts

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bridge_abi_version",
+  "description": "Bridge ABI envelope marker between the Mobile UI host and flora-client-ffi: bridge_abi_version + ui_build_id. ABI envelope only; command/event DTOs are out of W0b scope (documents/plan/w0b-scaffold-plan.md 1.5).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["bridge_abi_version", "ui_build_id"],
+  "properties": {
+    "bridge_abi_version": {
+      "description": "ABI version of the bridge. Bumped on breaking command/event ABI changes; 1 is the first published version.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1
+    },
+    "ui_build_id": {
+      "description": "Identifier of the UI build that opened the bridge; used to reject stale shells at handshake.",
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

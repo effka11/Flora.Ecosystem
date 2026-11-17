@@ -1,0 +1,48 @@
+# Security audit — scheduled и ручной запуск. НЕ merge gate.
+#
+# Эти джобы сейчас КРАСНЫЕ из-за уже существующих CVE в Next.js (на момент wiring:
+# apps/Web — 5 уязвимостей, включая critical; apps/Gov — 1 critical). Поэтому workflow
+# не входит в required status checks (scripts/setup-github-protection.ps1) и не блокирует PR.
+#
+# Owner: web + security. Разблокировка — обновление Next.js в apps/Web и apps/Gov
+# (SLA — P0-D6 / отдельная security-задача). `continue-on-error` и понижение
+# `--audit-level` запрещены: красный результат здесь — сигнал, а не шум.
+
+name: security-audit
+
+on:
+  schedule:
+    # Еженедельно, понедельник 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-audit:
+    name: web-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      # `npm audit` читает package-lock.json — install не нужен.
+      - name: Audit apps/Web
+        run: npm --prefix apps/Web audit --audit-level=high --omit=dev
+
+  gov-audit:
+    name: gov-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Audit apps/Gov
+        run: npm --prefix apps/Gov audit --audit-level=high --omit=dev

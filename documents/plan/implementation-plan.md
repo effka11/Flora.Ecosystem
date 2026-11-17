@@ -481,6 +481,28 @@ flowchart TB
 
 **Бюджет:** весь срез — на free-тире; платных запусков нет. Историческая справка: wave 1 выполнен до директивы на платных моделях (`deepseek-v4-pro`, `kimi-k3`, `claude-haiku-5-5`); результат принят, повтор не требуется.
 
+### P1 routing — 2026-11-16 (директива пользователя)
+
+**Область:** P1-1…P1-10 (W0b scaffold). Секция выше маршрутизировала только P0-срез; P1 маршрутизируется здесь по прямой директиве пользователя. Entry-gate P0 остаётся формально открытым — waiver записан в `## Execution log`, P1 не меняет production behavior.
+
+**Модель субагентов:** primary `teamorouter/deepseek-flash-free` (free DeepSeek V4.1 Flash); fallback 1 `opencode/go/deepseek-v4.1-flash` (Opencode, приоритет провайдера); fallback 2 `teamorouter/deepseek-flash`. Все — 4.1 Flash. Thinking: medium для Rust/codegen/validator, low для docs-only. Эскалация на иную модель — только отдельным решением пользователя с записью в журнале.
+
+| # | Part | Scope | Depends on | Wave | Model | Thinking | Rationale |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | Orchestrator — P1 | plan file + log + gates | — | — | `opencode/go/deepseek-v4.1-flash` | medium | Основной тред; free-тир для сабагентов по директиве |
+| 1 | P1-9 `apps/_shared` scaffold | `apps/_shared/{server,ui}/**` (new) | — | 1 | `teamorouter/deepseek-flash-free` | medium | Первый коммит P1 по плану; README-only, нулевой риск |
+| 2 | P1-1 Contracts schema + codegen | `backend/crates/flora-contracts-schema`, `artifacts/contracts/**`, `fscp-contracts`, `.gitignore`, validator category | P1-9 | 2 | `teamorouter/deepseek-flash-free` | medium | Foundation: схема и checked-in codegen; ошибка здесь дорога всем следующим частям |
+| 3 | P1-2 Client contract crates | `products/flora-client/crates/{flora-client-api-contracts,flora-client-request,flora-client-state}`, root `Cargo.toml`, validator adjacency | P1-1 | 3 | `teamorouter/deepseek-flash-free` | medium | Скелеты контрактов Flora.Client; placement проверяется валидатором |
+| 4 | P1-3 FSCP crate skeletons | `products/FSCP/crates/fscp-client`, `fscp-crypto`/`fscp-core` skeletons, purity check, root `Cargo.toml` | P1-1, P1-9 | 4 | `teamorouter/deepseek-flash-free` | medium | I/O-free FSM скелет; purity-гейт новый |
+| 5 | P1-4 FSCP state crate | `products/flora-client/crates/flora-client-fscp-state`, `FscpState` contract, kind mapping | P1-2, P1-3 | 5 | `teamorouter/deepseek-flash-free` | medium | Persistence-контракт; зависит от обоих предыдущих |
+| 6 | P1-6 BFF/shell contracts | `artifacts/contracts/{shell,bff}`, `apps/_shared/server`, `flora-api` test stub | P1-1, P1-9 | 5 | `teamorouter/deepseek-flash-free` | medium | Параллельна P1-4: зоны не пересекаются |
+| 7 | P1-5 `flora-client-web` profiles | `products/flora-client/crates/flora-client-web`, feature matrix, root `Cargo.toml` | P1-2, P1-3, P1-4 | 6 | `teamorouter/deepseek-flash-free` | medium | Композиция профилей `core`/`fscp`; no `wasm-entry` |
+| 8 | P1-7 Architecture SoT | `tools/architecture.toml`, generator, generated §10.1/status-matrix, drift CI | P0-E5, P1-1…P1-6, P1-9 | 7 | `teamorouter/deepseek-flash-free` | medium | Регистрация всех P1-крейтов; генератор таблиц |
+| 9 | P1-8 Validator + TS allowlist | `tools/**`, `.github` red/green fixtures, TS inventory | P1-2…P1-7, P1-9 | 8 | `teamorouter/deepseek-flash-free` | medium | Реализация правил и red/green фикстур |
+| 10 | P1-10 CI wiring | `.github/workflows/ci.yml`, job wiring | P1-1…P1-9 | 9 | `teamorouter/deepseek-flash-free` | low | Wiring-only после реализации в P1-8 |
+
+**Правило приёмки:** гейт каждой волны запускает оркестратор; `spawn_agent`-модель фиксируется в журнале. При отказе free-слага — fallback 1, затем fallback 2, с записью подстановки.
+
 ## Execution log
 
 Append-only. Формат строки: `wave | part | model | subagent | status | gate | note`.
@@ -568,3 +590,53 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - `5 | P0 pre-implementation | free DeepSeek Flash (main thread) | — | done | fmt pass; clippy workspace pass; tests 153/1297 passed/0 failed/7 ignored; deny advisories+bans+licenses+sources ok; npm run ci pass; Web 130 / Gov 68 pass; validator 53; doc-lint 111/0 | создан documents/plan/p0-exit-checklist.md: технический baseline + 11 шагов человека + что делать после`
 - **Транзиент clippy:** первый `cargo clippy --workspace` упал на `flora-verification` (неразрешённые `infrastructure::repo`, `application::smtp::*`), повтор одиночного крейта и всего workspace — pass. Причина — устаревший инкрементальный target после `9d8f048` (lowercase dirs); в досье записан порядок действий, если повторится.
 - **Порядок до P1 зафиксирован:** подписи W0a §4 → item 30 (ADR-10 accept; ADR-09/11–15) → ADR-04 → P0-D13 → P0-D6 → P0-D5 → P0-B6 → baseline rows 1–29 → P0-E3 → P0-D7 sign-off → P0-D8; затем первый коммит `P1-9`.
+
+### P1 entry — 2026-11-16 (waiver + routing)
+
+- **Entry-gate waiver (директива пользователя 2026-11-16):** `P0 decision-side exit` формально открыт (W0a §4 named signatures; item 30 ADR-09/10/11–15; baseline rows 1–29; item 34; item 39 — pending). Пользователь явно распорядился начать P1; P1 создаёт только scaffolds, production behavior не меняется. Waiver записан как divergence; гейт P0 не объявляется закрытым.
+- **Маршрутизация P1:** секция `### P1 routing` добавлена; primary `teamorouter/deepseek-flash-free` (вызов проверен 2026-11-16), fallbacks: `opencode/go/deepseek-v4.1-flash` → `teamorouter/deepseek-flash`.
+- **Baseline P1:** commit `52bad91`; дерево чистое до старта; 53 пакета; doc-lint 112/0; validator 53; fmt pass; `apps/_shared`, `artifacts/contracts`, P1-крейты отсутствуют.
+
+### Wave P1-1 — 2026-11-16
+
+- `P1-W1 | P1-9 | teamorouter/deepseek-flash-free | 93af3f5b-993b-48c9-a71b-09375e4e0880 | done | cargo metadata 53; doc-lint 112/0; validator 53; fmt pass | созданы apps/_shared/{README.md,server/README.md,ui/README.md}; crate-кода/workspace members/wasm-entry нет; git mv не выполнялся`
+- `P1-W2 | P1-1 | teamorouter/deepseek-flash-free | d309f684-0130-4711-9a38-68911fb452cb | done | fmt pass; clippy pass; 12 tests pass; contract-schema pass (2 schemas, green/red fixtures); schema-diff 3/3; validator 54; doc-lint 112/0; packages 54 | backend/crates/flora-contracts-schema + artifacts/contracts/{README,shell,bff,bridge} + bridge_abi_version schema/fixtures + FscpContractsManifest + checked-in typify codegen; валидатор: категория backend-tooling`
+- **Побочный эффект P1-1:** `Cargo.lock` переразрешён — `socket2 0.5.10 → 0.6.4` (hyper-util/quinn) и `getrandom 0.3.4 → 0.4.3` (tempfile) в пределах требований; к гейтам отношения не имеет, зафиксировано как divergence.
+- `P1-W3 | P1-2 | teamorouter/deepseek-flash-free | 076a448e-a120-4888-8876-423c4af38a4f | done | fmt pass; clippy pass; 8 tests pass; validator 57; doc-lint 112/0; packages 57 | созданы products/flora-client/crates/{flora-client-api-contracts,flora-client-request,flora-client-state}; StateKind/ClientRequestMethod/owner mapping; валидатор принимает lowercase путь Flora.Client`
+- `P1-W3b | P1-2 fix | opencode/go/deepseek-v4.1-flash | 78dd85e8-b921-41ed-b7b1-cc308df18705 | done | fmt pass; clippy pass; tests 7 pass; validator 57 | добавлен #[non_exhaustive] к StateKind и ClientRequestMethod (next-architecture §5)`
+- **Подстановка модели (2026-11-16):** free-квота `teamorouter/deepseek-flash-free` исчерпана (402, сброс завтра). Все следующие волны — fallback 1 `opencode/go/deepseek-v4.1-flash` по директиве пользователя (Opencode приоритетнее teamorouter).
+- `P1-W4 | P1-3 | opencode/go/deepseek-v4.1-flash | 32cd0cb0-fbfc-4743-b015-555b3d91afb4 | done | fmt pass; clippy pass; tests 40 pass (fscp-core 38, crypto 1, client 1); purity self-test 29/29; purity 3 crates/9 files/0 violations; node:test 39/39; validator 58; doc-lint 112/0; packages 58 | создан fscp-client skeleton; tools/check-fscp-purity.mjs + тесты; fscp-core/fscp-crypto не тронуты (test-only I/O маскируется)
+
+### Wave P1-5 — 2026-11-16
+
+- `P1-W5a | P1-4 | opencode/go/deepseek-v4.1-flash | 9c03bc98-8405-4a94-b644-714a77eb7926 | done | fmt pass; clippy pass; tests 18 pass; purity 0 violations; validator 59; packages 59 | flora-client-fscp-state + FscpState contract (opaque versioned payload) + fscp.* kind mapping; green/red fixtures`
+- `P1-W5a2 | P1-4 fix | opencode/go/deepseek-v4.1-flash | 9c03bc98-8405-4a94-b644-714a77eb7926 | done | fmt pass; clippy pass; tests 18 pass; validator 59 | fail-closed на state_version > 1: UnsupportedStateVersion + v2 red fixture`
+- `P1-W5b | P1-6a | opencode/go/deepseek-v4.1-flash | dcc9b26a-037f-45e0-9cab-b2614b9bd259 | done | fmt pass; clippy pass; tests 22 pass; contract-schema 4 schemas; schema-diff 6/6; validator 59; packages 59 | artifacts/contracts/shell+bff схемы, 7 $defs, green/red fixtures, snapshot v2 reject; generated Rust в apps/_shared/server/schema; probe plan`
+- `P1-W5c | P1-6b | opencode/go/deepseek-v4.1-flash | c1aab59e-3042-4e9c-be6a-ecc84c08e810 | done | fmt pass; clippy pass; listener_partition 4/4; validator 59; doc-lint 112/0 | flora-api listener/route partition spec-as-test (4 families, disjointness, current 404 scaffold)`
+- **Приёмка W5:** совместный прогон fmt/clippy/test/check/generate --check/purity/validator/doc-lint зелёный; validator 59, packages 59. P1-6a использует `regress` (уже в lock) для pattern-newtype; P1-4 отклоняет неизвестную новую версию state.
+
+### Wave P1-6 — 2026-11-16
+
+- `P1-W6 | P1-5 | opencode/go/deepseek-v4.1-flash | 6ed2c909-11fb-4902-a958-61159fe556b4 | done | fmt pass; clippy --all-features pass; tests 5/5 (all-features) + 0/0 (no-default); 3 profile builds; feature self-test 8/8; node:test 22/22; validator 60; doc-lint 112/0; packages 60 | flora-client-web profiles `core`/`fscp`; no chat/wasm-entry; tools/check-client-web-features.mjs`
+
+### Wave P1-7 — 2026-11-16
+
+- `P1-W7a | P1-7a | opencode/go/deepseek-v4.1-flash | eb6062b5-fdf6-4275-a336-eff0cb327320 | done | architecture-docs 60+2/28 in sync; self-test 48; doc-lint 112/0; validator 60; packages 60 | tools/architecture.toml: Flora.Client + social-web/gov-web products, 7 existing + 2 planned crates, backend-tooling, active adjacency; tools/architecture_docs.py; generated blocks в next-architecture §10.1.1 и status-matrix с маркерами BEGIN/END GENERATED`
+- `P1-W7b | P1-7b | opencode/go/deepseek-v4.1-flash | 20dcf9e0-8ca9-44ee-af98-b0e725c2d77d | done | doc-lint 112/0 + 0 numeric TTL + 0 cross-doc; self-test 2 green/13 red; node:test 38/38; architecture-docs sync; validator 60 | tools/doc-lint.mjs: numeric TTL (Upstream/Render/form_token/bridge_ticket/service JWT/clock skew/idempotency) + W2c1b suffix + apps/_shared path rules; fixtures + node:test`
+
+### Wave P1-8 — 2026-11-16
+
+- `P1-W8a | P1-8a | opencode/go/deepseek-v4.1-flash | 2f4145de-b6fe-462e-acb1-6d1cfabf8dbb | done (после boundary fix) | validator 60; self-test 11/11; architecture-docs 60+2/28; doc-lint 112/0; FEP 21 + FPP 7 tests | валидатор читает tools/architecture.toml (python tomllib), registry equality 60/60, allowed_edges/edge_ban/adjacency/forbidden_crates, prefix-категория apps/_shared; parity edges уточнены`
+- `P1-W8a-fix | FEP boundary | opencode/go/deepseek-v4.1-flash | 295fa3de-2e3d-4aff-a847-08b08c7873ca | done | fmt/clippy/tests pass; validator 60; doc-lint 112/0; architecture-docs sync | PersonhoodAttestor/PersonhoodLevel → fpp-contracts; flora-economy зависит от fpp-contracts, Social-контракт больше не владеет портом`
+- `P1-W8a-docs | doc sync | opencode/go/deepseek-v4.1-flash | d433b5b5-3256-4604-b0b8-d9755b8639cd | done | doc-lint numeric/cross-doc 0; architecture-docs sync; validator 60 + self-test 11 | FEP/FGP/FPP ссылки на порт → fpp-contracts; architecture.schema.md статус потребителей обновлён`
+- `P1-W8b | P1-8b | opencode/go/deepseek-v4.1-flash | 244ba3d5-f347-468c-bcd6-2a2769f9fb80 | done (verified existing gate) | ts-allowlist 431/2/1/23 accepted; 5 jobs green; self-test 10 red; node:test 48/48; validator 60; doc-lint 112/0; architecture-docs sync | обнаружен существующий tools/ts-allowlist.mjs + 4 baseline (committed): покрывает §7.5 (ts/js/native-bridge/import-boundary/LOC), оставлен единственным; новый параллельный `tools/allowlist.*` удалён`
+
+### Wave P1-10 — 2026-11-16
+
+- `P1-W10 | P1-10a | opencode/go/deepseek-v4.1-flash | 8b373a3c-a0d9-4a77-a359-179a0d7e5f1a | done (partial: budget/audit blocked) | YAML parse ok; 11 new jobs green locally; validator 60; doc-lint 112/0; architecture-docs 60+2/28; contracts 4 schemas/6 artifacts; allowlists 5 jobs; purity 0 violations | ci.yml: architecture-docs, doc-lint, ts/js/native-bridge/import-boundary, contract-schema/parity, shell-contract, feature-matrix, fscp-purity; security-audit.yml (non-blocking, red Next.js CVE); branch protection contexts 16`
+
+### P1 final gate — 2026-11-16
+
+- **Pass:** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `cargo deny check` (advisories/bans/licenses/sources ok); `npm run ci`; Web typecheck/test; Gov typecheck/lint/test (68); `node tools/doc-lint.mjs` (112/0, 0 numeric, 0 cross-doc); `doc-lint --self-test` + 38 node:test; `architecture-docs --check` + 48 self-test; validator 60 + 11 self-test; `ts-allowlist --check` + 10 red fixtures + 48 node:test; `check-fscp-purity` + 29 self-test; `flora-contracts-schema check` (4 schemas, green/red fixtures) + `generate --check` (6/6); feature-matrix 3 profiles; `npm --prefix apps/Web test`; `npm --prefix apps/Gov test`.
+- **Open blockers (not fixed silently):** `security-audit` красный — Web 5 vulns (1 critical Next.js RCE), Gov 1 critical; fix = Next.js patch, owner web + security (P0-D6 SLA). `budget` job не подключён — absolute + baseline × 1.10 требуют P0-B2 baseline rows 1–29. `apps/Web` lint остаётся закомментированным (pre-existing eslint debt).
+- **Tree:** 60 crates; generated blocks в `next-architecture.md` §10.1.1 и `status-matrix.md`; entry-gate waiver P0 записан; коммитов нет.

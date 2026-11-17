@@ -8,6 +8,8 @@
 //! Порядковые величины — [`PersonhoodLevel`] (уровень V0–V3) и [`SignalBucket`]
 //! (квантованная величина 0..=4) — сохраняют смысловые коды, включая 0.
 
+use uuid::Uuid;
+
 /// Personhood attestation level V0–V3 (normative names; full API lands with Verification cutover).
 ///
 /// Код уровня = номер уровня (порядковая величина, `0` = V0 — не «не задано»).
@@ -54,6 +56,14 @@ impl PersonhoodLevel {
             PersonhoodLevel::V3 => "v3",
         }
     }
+}
+
+/// Порт аттестации человечности (FPP §2): потребители (Economy UBI, Governance)
+/// спрашивают активный уровень аккаунта. Порт объявлен в functional FPP — поэтому
+/// функциональные продукты не зависят от Social-модуля Verification, которому
+/// принадлежат данные `personhood_*`.
+pub trait PersonhoodAttestor: Send + Sync {
+    fn active_level(&self, account_uuid: Uuid) -> PersonhoodLevel;
 }
 
 /// Класс доказательности NS-сигнала (FPP-SIGNALS §1): вес сигнала определяется тем,

@@ -199,23 +199,17 @@ impl CosignStore for JsonlCosignStore {
 /// отзывать.
 pub struct ConservativeAttestor;
 
-impl flora_verification_contracts::PersonhoodAttestor for ConservativeAttestor {
-    fn active_level(
-        &self,
-        _account_uuid: uuid::Uuid,
-    ) -> flora_verification_contracts::PersonhoodLevel {
-        flora_verification_contracts::PersonhoodLevel::V0
+impl fpp_contracts::PersonhoodAttestor for ConservativeAttestor {
+    fn active_level(&self, _account_uuid: uuid::Uuid) -> fpp_contracts::PersonhoodLevel {
+        fpp_contracts::PersonhoodLevel::V0
     }
 }
 
 /// Аттестор с фиксированным уровнем — для тестов и dev-стендов.
-pub struct FixedLevelAttestor(pub flora_verification_contracts::PersonhoodLevel);
+pub struct FixedLevelAttestor(pub fpp_contracts::PersonhoodLevel);
 
-impl flora_verification_contracts::PersonhoodAttestor for FixedLevelAttestor {
-    fn active_level(
-        &self,
-        _account_uuid: uuid::Uuid,
-    ) -> flora_verification_contracts::PersonhoodLevel {
+impl fpp_contracts::PersonhoodAttestor for FixedLevelAttestor {
+    fn active_level(&self, _account_uuid: uuid::Uuid) -> fpp_contracts::PersonhoodLevel {
         self.0
     }
 }

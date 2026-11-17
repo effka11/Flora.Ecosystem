@@ -74,6 +74,8 @@ backend/secrets/*
 artifacts/*
 !artifacts/contract-fixtures/
 !artifacts/contract-fixtures/**
+!artifacts/contracts/
+!artifacts/contracts/**
 .tmp-build-check/
 .tmp-apk-inspect/
 apps/Web/.tmp-feed-compact-scroll/

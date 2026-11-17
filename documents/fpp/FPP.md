@@ -46,10 +46,11 @@ FPP отвечает на один вопрос: **«за этим крипто�
 
 Владелец — модуль **Verification**. Сегодняшняя реализация (email-коды) — это V0; FPP расширяет модуль до полного personhood-стека. Governance — потребитель через контракт.
 
-Целевой стек — Rust-workspace `backend/` ([`architecture.md`](../../architecture.md)): `backend/crates/modules/flora-verification` + `flora-verification-contracts`. Verification переводится на Rust в **Фазе 2a** миграции; вся реализация FPP пишется **только в Rust после cutover 2a** — двойной реализации personhood не существует ни в один момент времени. До этого FPP-работы ограничены спецификацией, криптослоем ([`FGP-CRYPTO.md`](../fgp/FGP-CRYPTO.md)), test vectors и песочницей.
+Целевой стек — Rust-workspace `backend/` ([`architecture.md`](../../architecture.md)): `backend/crates/modules/flora-verification` (реализация Verification) + `flora-verification-contracts` (challenge DTO/порты, `LaborAnchorSource`). Порт personhood — `PersonhoodLevel` и trait `PersonhoodAttestor` — объявлен в `fpp-contracts` (контракты функционального продукта FPP): функциональные потребители (FEP, FGP) зависят от контракта, а не от Social-модуля. Verification переводится на Rust в **Фазе 2a** миграции; вся реализация FPP пишется **только в Rust после cutover 2a** — двойной реализации personhood не существует ни в один момент времени. До этого FPP-работы ограничены спецификацией, криптослоем ([`FGP-CRYPTO.md`](../fgp/FGP-CRYPTO.md)), test vectors и песочницей.
 
 ```
-flora-governance ──→ flora-verification-contracts   (trait PersonhoodAttestor, события)
+flora-governance ──→ fpp-contracts                  (trait PersonhoodAttestor, события)
+flora-governance ──→ flora-verification-contracts   (trait LaborAnchorSource)
 flora-verification ──владеет──> personhood_*        (аттестации, поручительства, церемонии,
                                                      nullifier-реестр, ревокации; flora_core,
                                                      своя история миграций через flora-migrate)
@@ -307,10 +308,12 @@ nullifier(ctx)     эфемерный, на контекст (маска дел�
 
 Стабильные права — по `civic_id`; анонимные акты — по контекстным nullifier'ам. Двусмысленность ранних версий FGP («nullifier личности» обозначал и то и другое) устранена: FGP §4.1 привязывает бюджеты и репутацию к `civic_id`, маски и бюллетени — к `nullifier(ctx)`.
 
-### 10.1. Порты (`flora-verification-contracts`)
+### 10.1. Порты (`fpp-contracts`)
 
 ```rust
 // эскиз; финальные сигнатуры — в crate
+
+// fpp-contracts
 trait PersonhoodAttestor {
     fn attestation_root(&self) -> MerkleRoot;       // корень набора commitments
     fn revocation_head(&self) -> RevocationHead;
@@ -320,13 +323,14 @@ trait PersonhoodAttestor {
 }
 // события: PersonhoodLevelChanged { commitment, old, new }, PersonhoodRevoked { commitment }
 
-trait LaborAnchorSource {                           // реализует Governance (§5.2),
+// flora-verification-contracts; реализует Governance (§5.2),
+trait LaborAnchorSource {
     fn continuous_contribution_months(&self,        // внедряется композицией flora-social;
         civic: &CivicTag) -> u8;                    // вызов только по согласию пользователя
 }
 ```
 
-Направления зависимостей соответствуют правилам workspace (`architecture.md` §2.3): `flora-governance → flora-verification-contracts` — и потребление аттестаций, и реализация `LaborAnchorSource` (инверсия порта).
+Направления зависимостей соответствуют правилам workspace (`architecture.md` §2.3): `flora-governance → fpp-contracts` — потребление аттестаций; `flora-governance → flora-verification-contracts` — реализация `LaborAnchorSource` (инверсия порта).
 
 ### 10.2. Данные
 

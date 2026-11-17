@@ -66,7 +66,8 @@ apps/Web, apps/Mobile (+ верификация тэлли в @flora/client-core
   └─→ flora-api (Rust-хост)
         └─→ flora-social (композиция)
               └─→ flora-governance (предложения, жюри, репутация, бюллетени, журнал)
-                    ├─→ flora-verification-contracts (personhood: уровни V1–V3, FPP)
+                    ├─→ fpp-contracts (personhood: уровни V1–V3, FPP)
+                    ├─→ flora-verification-contracts (trait LaborAnchorSource)
                     ├─→ flora-users-contracts (read-only, только post-hoc)
                     └─→ flora-notifications-contracts (гражданские уведомления)
 ```
@@ -725,7 +726,7 @@ backend/crates/modules/
 
 ### 8.2. Границы и контракты
 
-- **Входящие порты Governance:** trait `PersonhoodAttestor` (`flora-verification-contracts`; нормативная спецификация — [`FPP.md`](../fpp/FPP.md), **блокирующее предусловие v1 — FPP P1**); `flora-users-contracts` (read-only, только post-hoc §3.7 — делиберация живёт на псевдонимах); контракты Notifications для гражданских уведомлений (включая приватную доставку креденшалов выборки §5.6).
+- **Входящие порты Governance:** trait `PersonhoodAttestor` (`fpp-contracts`; нормативная спецификация — [`FPP.md`](../fpp/FPP.md), **блокирующее предусловие v1 — FPP P1**); `flora-users-contracts` (read-only, только post-hoc §3.7 — делиберация живёт на псевдонимах); контракты Notifications для гражданских уведомлений (включая приватную доставку креденшалов выборки §5.6).
 - **Обратная инверсия для labor anchor:** trait `LaborAnchorSource` объявлен в `flora-verification-contracts`, реализует его Governance (данные вкладов — его домен), внедряет композиция `flora-social` — тот же паттерн, что `IMessageSentNotifier` (FPP §5.2). Циклов зависимостей не возникает.
 - **Исходящие артефакты:** Governance **не исполняет** модерацию и не трогает чужие данные. Он владеет правилами и журналом решений и публикует версионированные `PolicyArtifact` (манифесты L0–L4, ратифицированные параметры, хеши ратифицированных текстов), которые Content/Users/FIRA-компоненты потребляют через свои contracts-крейты. События: `GovernanceDecisionRatified`, `GovernanceModeChanged` (лестница деградации — потребители обязаны уважать advisory-режим).
 - **Клиентская верификация:** `@flora/client-core` получает модуль `governance` на WASM-сборке `flora-governance-crypto` (проверка ZK-пруфов тэлли, косайнов журнала, подписей релизов) — гарантии §4.6/§6.4 проверяемы на устройстве пользователя, не на слово серверу.

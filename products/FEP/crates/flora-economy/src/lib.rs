@@ -15,7 +15,7 @@
 //! - [`http`] — тонкие axum-хендлеры `/api/economy/*`.
 //!
 //! Межмодульные связи — только порты:
-//! - потребляет `flora_verification_contracts::PersonhoodAttestor` (UBI требует V1+, FPP §2);
+//! - потребляет `fpp_contracts::PersonhoodAttestor` (UBI требует V1+, FPP §2);
 //! - реализует `flora_economy_contracts::{EconomyAccountProvisioner, EconomyReadPort}`.
 
 pub mod application;
@@ -26,7 +26,7 @@ pub mod infrastructure;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flora_verification_contracts::PersonhoodAttestor;
+use fpp_contracts::PersonhoodAttestor;
 
 use crate::application::EconomyService;
 use crate::infrastructure::{CosignStore, LedgerStore};

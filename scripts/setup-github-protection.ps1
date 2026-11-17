@@ -51,10 +51,33 @@ function Invoke-GhApiChecked {
 # required_approving_review_count = 0: PR обязателен (мержит человек, ИИ не может),
 # но одиночный мейнтейнер не заблокирован невозможностью одобрить собственный PR.
 # contexts = имена джобов из .github/workflows/ci.yml — синхронизировать при переименовании.
+# Security-audit (web-audit/gov-audit, .github/workflows/security-audit.yml) — НЕ merge gate:
+# он красный из-за существующих Next.js CVE и в contexts не входит.
+# budget-job ещё не существует (нужны baseline-строки P0-B2) — в contexts не добавлять.
+# `gov` (зелёный) остаётся вне contexts: набор расширен только джобами P1-10.
+$requiredContexts = @(
+    "architecture",
+    "architecture-docs",
+    "doc-lint",
+    "ts",
+    "ts-allowlist",
+    "js-allowlist",
+    "native-bridge-allowlist",
+    "ts-import-boundary",
+    "web",
+    "rust",
+    "contract-schema",
+    "shell-contract",
+    "contract-parity",
+    "feature-matrix",
+    "fscp-purity",
+    "supply-chain"
+)
+
 $protection = @{
     required_status_checks = @{
         strict   = $true
-        contexts = @("architecture", "ts", "web", "rust", "supply-chain")
+        contexts = $requiredContexts
     }
     enforce_admins                = -not $NoEnforceAdmins.IsPresent
     required_pull_request_reviews = @{
@@ -68,7 +91,7 @@ $protection = @{
 } | ConvertTo-Json -Depth 5
 
 Invoke-GhApiChecked -Method PUT -Path "repos/$slug/branches/$Branch/protection" -Body $protection | Out-Null
-Write-Host "✓ Защита ветки $Branch включена (PR + required checks: architecture, ts, web, rust, supply-chain)"
+Write-Host "✓ Защита ветки $Branch включена (PR + $($requiredContexts.Count) required checks: $($requiredContexts -join ', '))"
 
 # --- 2. Secret scanning + push protection ----------------------------------
 # На публичных репозиториях GitHub Free secret scanning может быть недоступен

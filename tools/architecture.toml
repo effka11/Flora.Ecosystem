@@ -1,26 +1,28 @@
 # tools/architecture.toml — architecture SoT (schema skeleton)
 #
-# Plan item: P0-E5 (documents/plan/implementation-plan.md §3.3), W0a item 24.
+# Plan items: P0-E5 (schema + baseline), P1-7 (P1 registry + generator), P1-8 (validator reads this file).
 # Schema: tools/architecture.schema.md.
 #
-# Scope of this file today: schema + registry of CRATES THAT EXIST NOW (53 workspace
-# packages) + decision registry + state_kinds + category-level allowed edges.
+# Scope of this file today: schema + registry of CRATES THAT EXIST NOW (60 workspace
+# packages) + 2 planned thin-binary rows + decision registry + state_kinds +
+# category-level allowed edges + Flora.Client per-crate adjacency.
+# Generated documents (P1-7, generator `tools/architecture_docs.py`):
+#   - `next-architecture.md` §10.1.1 crate registry + mermaid edge list;
+#   - `documents/plan/status-matrix.md` decision registry.
 # NOT in this file yet:
-#   - generated tables (§10.1 next-architecture.md, status-matrix.md, mermaid edge list)
-#     — generator lands in P1-7, owner `architect`;
-#   - validator consumption — P1-8 (`validate-architecture-rust.ps1` reads this TOML);
-#   - crates that do not exist yet (Flora.Client, libs/*, apps/_shared/*) — added by the
-#     item that creates them (plan §0 rule 12).
+#   - crates that do not exist yet (libs/*, apps/_shared/*) — added by the item that
+#     creates them (plan §0 rule 12).
 #
-# Categories mirror tools/validate-architecture-rust.ps1 today, so the switch to this
-# file in P1-8 is a data move, not a reclassification.
+# Consumers: `tools/validate-architecture-rust.ps1` (P1-8) and `tools/architecture_docs.py`
+# (P1-7) read this file; categories, allowed edges, adjacency and forbidden paths are data.
+# Frozen top-level keys — w0b-scaffold-plan.md §3.
 
 [meta]
 schema_version = 1
 recorded = "2026-11-16"
 revision = "rev 21.3"
 owner = "architect"
-status = "baseline-existing-crates"
+status = "complete"
 normative_sources = [
   "architecture.md#2.3",
   "next-architecture.md#10.1",
@@ -31,12 +33,12 @@ normative_sources = [
 
 [generator]
 owner = "architect"
-status = "schema-only"
+status = "implemented"
 implementation_item = "P1-7"
 drift_ci_job = "architecture-docs"
 targets = [
   "next-architecture.md#10.1",
-  "status-matrix.md",
+  "documents/plan/status-matrix.md",
   "edge-list-mermaid",
 ]
 
@@ -105,8 +107,28 @@ owner = "FGCE owner"
 dirs = ["products/fgce"]
 note = "generated bindings only; no Rust crate in the Cargo workspace"
 
+[[product]]
+id = "Flora.Client"
+kind = "functional"
+owner = "Flora.Client lead"
+dirs = ["products/flora-client"]
+
+[[product]]
+id = "social-web"
+kind = "app"
+owner = "web lead"
+dirs = ["apps/Web"]
+note = "current path apps/Web; target apps/social-web"
+
+[[product]]
+id = "gov-web"
+kind = "app"
+owner = "Gov lead"
+dirs = ["apps/Gov"]
+note = "current path apps/Gov; target apps/gov-web"
+
 # ---------------------------------------------------------------------------
-# Crates — every workspace member that exists today (53)
+# Crates — every workspace member that exists today (60) + 2 planned rows
 # ---------------------------------------------------------------------------
 
 [[crate]]
@@ -286,6 +308,15 @@ path = "products/Flora.Social/crates/modules/flora-messaging-contracts"
 category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
+platform = "host"
+status = "existing"
+
+[[crate]]
+name = "flora-contracts-schema"
+path = "backend/crates/flora-contracts-schema"
+category = "backend-tooling"
+product = "host"
+owner = "host owner"
 platform = "host"
 status = "existing"
 
@@ -551,6 +582,15 @@ platform = "portable"
 status = "existing"
 
 [[crate]]
+name = "fscp-client"
+path = "products/FSCP/crates/fscp-client"
+category = "functional-kernel"
+product = "FSCP"
+owner = "FSCP owner"
+platform = "portable"
+status = "existing"
+
+[[crate]]
 name = "fscp-contracts"
 path = "products/FSCP/crates/fscp-contracts"
 category = "functional-contracts"
@@ -588,6 +628,86 @@ status = "existing"
 note = "preview-only; retirement target W9e (plan P7-1)"
 
 # ---------------------------------------------------------------------------
+# Flora.Client — client product (rev 15). Crates that do not exist yet
+# (`flora-client`, `flora-client-chat`, `flora-client-bridge-contracts`,
+# `flora-client-http`, `flora-client-native`, `flora-client-host`,
+# `flora-client-ffi`) are registered by the item that creates them; the full
+# adjacency table already lives in `[flora_client_adjacency.crates]` (P1-7).
+# ---------------------------------------------------------------------------
+
+[[crate]]
+name = "flora-client-api-contracts"
+path = "products/flora-client/crates/flora-client-api-contracts"
+category = "functional-contracts"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "portable"
+status = "existing"
+
+[[crate]]
+name = "flora-client-request"
+path = "products/flora-client/crates/flora-client-request"
+category = "functional-client"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "portable"
+status = "existing"
+
+[[crate]]
+name = "flora-client-state"
+path = "products/flora-client/crates/flora-client-state"
+category = "functional-client"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "portable"
+status = "existing"
+
+[[crate]]
+name = "flora-client-fscp-state"
+path = "products/flora-client/crates/flora-client-fscp-state"
+category = "functional-client"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "portable"
+status = "existing"
+
+[[crate]]
+name = "flora-client-web"
+path = "products/flora-client/crates/flora-client-web"
+category = "functional-client"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "wasm"
+status = "existing"
+
+# ---------------------------------------------------------------------------
+# Apps — thin binaries. Planned rows: the crate name is fixed in P4-2a, so the
+# paths below are targets, not existing directories.
+# ---------------------------------------------------------------------------
+
+[[crate]]
+name = "social-web-server"
+path = "apps/social-web/server"
+category = "apps-host"
+product = "social-web"
+owner = "web lead"
+platform = "host"
+status = "planned"
+item = "P4-2a"
+note = "thin binary; current Next.js front-door apps/Web"
+
+[[crate]]
+name = "gov-web-server"
+path = "apps/gov-web/server"
+category = "apps-host"
+product = "gov-web"
+owner = "Gov lead"
+platform = "host"
+status = "planned"
+item = "P4-2a"
+note = "thin binary; current Next.js front-door apps/Gov"
+
+# ---------------------------------------------------------------------------
 # Allowed dependency edges (category level) — mirrors
 # tools/validate-architecture-rust.ps1 today; becomes the only rule source in P1-8.
 # `own-crypto` = "<crate>-crypto" of the same module.
@@ -612,6 +732,7 @@ module-root = [
 ]
 module-contracts = ["shared"]
 shared = []
+backend-tooling = ["functional-contracts", "module-contracts"]
 migrate = ["module-root", "shared", "functional-runtime"]
 infrastructure = ["functional-contracts", "module-contracts", "shared"]
 functional-kernel = ["functional-kernel", "functional-contracts", "shared"]
@@ -624,14 +745,16 @@ apps-shared = [
   "apps-shared",
   "functional-contracts",
   "functional-kernel",
+  "functional-client",
 ]
 apps-host = [
   "libs",
   "apps-shared",
   "functional-contracts",
   "functional-kernel",
+  "functional-client",
 ]
-parity = []
+parity = ["module-root", "shared"]
 
 [[edge_ban]]
 from_categories = ["functional-kernel", "functional-contracts", "functional-runtime", "functional-client"]
@@ -654,12 +777,60 @@ from_categories = ["shared"]
 to_categories = ["api", "product", "module-root", "module-contracts", "functional-kernel", "functional-contracts", "apps-shared", "apps-host", "libs"]
 reason = "flora-shared has no internal dependencies"
 
-# Per-crate adjacency for the Flora.Client family is added by P1-7 together with the
-# crates themselves (flora-client-api-contracts, flora-client-request, ...).
+# Per-crate adjacency for the Flora.Client family (`next-architecture.md` §8.1).
+# Active from P1-7: values are moved verbatim from
+# `tools/validate-architecture-rust.ps1#$floraClientAdjacency`; P1-8 reads them.
+# Future crates are listed here before they exist — the crate that creates them
+# adds its `[[crate]]` row.
 [flora_client_adjacency]
-status = "planned"
+status = "active"
 implementation_item = "P1-7"
 source = "tools/validate-architecture-rust.ps1#floraClientAdjacency"
+
+[flora_client_adjacency.crates]
+"flora-client-api-contracts" = []
+"flora-client-bridge-contracts" = []
+"flora-client-request" = ["flora-client-api-contracts"]
+"flora-client-state" = []
+"flora-client-fscp-state" = ["flora-client-state", "fscp-client"]
+"flora-client" = [
+  "flora-client-api-contracts",
+  "flora-client-request",
+  "flora-client-state",
+]
+"flora-client-chat" = [
+  "flora-client",
+  "fscp-client",
+  "flora-client-state",
+  "flora-client-fscp-state",
+]
+"flora-client-web" = [
+  "flora-client",
+  "flora-client-request",
+  "fscp-client",
+  "fscp-crypto",
+  "flora-client-state",
+  "flora-client-fscp-state",
+  "flora-client-chat",
+  "flora-economy-wasm",
+  "fpp-core",
+  "frc-i-wasm",
+]
+"flora-client-http" = ["flora-client-request", "flora-client-api-contracts"]
+"flora-client-native" = [
+  "flora-client",
+  "flora-economy-crypto",
+  "fpp-core",
+  "frc-i",
+]
+"flora-client-host" = ["flora-client-api-contracts", "flora-client-bridge-contracts"]
+"flora-client-ffi" = [
+  "flora-client-native",
+  "flora-client-chat",
+  "flora-client-state",
+  "flora-client-fscp-state",
+  "flora-client-bridge-contracts",
+]
 
 # ---------------------------------------------------------------------------
 # ABI registry

@@ -27,7 +27,7 @@ use flora_economy_crypto::merkle;
 use flora_economy_crypto::params::Parameters;
 use flora_economy_crypto::sig::PublicKeyBytes;
 use flora_economy_crypto::witness::{HeadCosign, verify_head_cosign};
-use flora_verification_contracts::{PersonhoodAttestor, PersonhoodLevel};
+use fpp_contracts::{PersonhoodAttestor, PersonhoodLevel};
 use uuid::Uuid;
 
 use crate::domain::{account_id_of, sequencer_time, wall_clock_now_ms};

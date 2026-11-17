@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FscpContractsManifest",
+  "description": "Contract manifest / version envelope of the FSCP contract surface.\n\nThis is **not** an FSCP wire message: it is never emitted into or parsed from a `fscp1:` / `fscpg1:` / `fscporg1:` envelope. It is the schema-exported manifest that `flora-contracts-schema` turns into `artifacts/contracts/fscp-contracts.schema.json` plus checked-in Rust codegen (`next-architecture.md` §5), so the wire prefixes and the group bound travel with the schema version they belong to.",
+  "type": "object",
+  "required": [
+    "group_max_members",
+    "group_wire_prefix",
+    "organizer_wire_prefix",
+    "schema_version",
+    "wire_prefix"
+  ],
+  "properties": {
+    "group_max_members": {
+      "description": "[`GROUP_MAX_MEMBERS`] as it appears in the manifest.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0.0
+    },
+    "group_wire_prefix": {
+      "description": "[`GROUP_WIRE_PREFIX`] of the FSCP-G v1 group envelope.",
+      "type": "string"
+    },
+    "organizer_wire_prefix": {
+      "description": "[`ORGANIZER_WIRE_PREFIX`] of the FSCP-ORG v1 organizer envelope.",
+      "type": "string"
+    },
+    "schema_version": {
+      "description": "Manifest schema version — [`FscpContractsManifest::current`] publishes `1`.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0.0
+    },
+    "wire_prefix": {
+      "description": "[`WIRE_PREFIX`] of the FSCP v1 direct-message envelope.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,27 @@
+[package]
+name = "flora-client-web"
+description = "Flora.Client web surface: wasm-bindgen library profiles core/fscp (functional product Flora.Client)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Profile per build (`next-architecture.md` §8.1): `fscp` includes `core`, `default` stays empty
+# so an unconfigured build links no domain crate. `chat` is W2d and must not appear here.
+default = []
+core = ["dep:flora-client-request", "dep:flora-client-state"]
+fscp = ["core", "dep:fscp-client", "dep:flora-client-fscp-state"]
+
+[dependencies]
+# Optional domain crates selected by the profile. `flora-client-api-contracts` is not a direct
+# dependency: the `flora-client-web` adjacency in `tools/validate-architecture-rust.ps1` does not
+# allow it, and `next-architecture.md` §8.1 routes contracts through `flora-client` (P3-1).
+flora-client-fscp-state = { path = "../flora-client-fscp-state", optional = true }
+flora-client-request = { path = "../flora-client-request", optional = true }
+flora-client-state = { path = "../flora-client-state", optional = true }
+fscp-client = { path = "../../../FSCP/crates/fscp-client", optional = true }

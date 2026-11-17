@@ -1,6 +1,6 @@
 # `tools/architecture.toml` — schema and ownership
 
-**Статус:** schema + baseline registry существующих крейтов. Plan item **P0-E5** (`documents/plan/implementation-plan.md` §3.3), W0a item 24.
+**Статус:** schema + registry; файл читают оба потребителя — генератор [`architecture_docs.py`](architecture_docs.py) (P1-7) и валидатор [`validate-architecture-rust.ps1`](validate-architecture-rust.ps1) (P1-8). Plan item **P0-E5** (`documents/plan/implementation-plan.md` §3.3), W0a item 24.
 
 **Владелец данных:** `architect`. **Владелец генератора:** `architect` (поле `[generator].owner`).
 
@@ -16,7 +16,7 @@
 | Drift CI job `architecture-docs` | **P1-7** (job), **P1-10** (wiring) |
 | Регистрация крейтов Flora.Client / `libs/*` / `apps/_shared/*` | item, который создаёт крейт (plan §0 rule 12) |
 
-Сегодня TOML — **данные без потребителя**: валидатор и документы пока не читают его. Это осознанно: P1-8 переключает валидатор, P1-7 переключает генерацию.
+TOML — единственный источник для обоих потребителей. [`architecture_docs.py`](architecture_docs.py) (P1-7) генерирует §10.1.1 `next-architecture.md` (реестр крейтов + mermaid-список рёбер) и реестр решений `status-matrix.md`; [`validate-architecture-rust.ps1`](validate-architecture-rust.ps1) (P1-8) берёт из файла `[[crate]]`, `[allowed_edges]` и `[flora_client_adjacency]`. Drift ловит CI job `architecture-docs`.
 
 ## Верхний уровень
 
@@ -28,7 +28,7 @@
 | `[[crate]]` | array of tables | каждый workspace-крейт ровно один раз |
 | `[allowed_edges]` | table | разрешённые направления по категориям |
 | `[[edge_ban]]` | array of tables | явные запреты (категория → категория / категория → крейт) |
-| `[flora_client_adjacency]` | table | резерв под per-crate adjacency Flora.Client (P1-7) |
+| `[flora_client_adjacency]` | table | per-crate adjacency Flora.Client (active с P1-7; `crates` — quoted keys) |
 | `[abi.<name>]` | table | ABI-контракты; сейчас только `bridge` |
 | `[[state_kind]]` | array of tables | реестр client-state kinds |
 | `[[decision]]` | array of tables | реестр решений (ADR + choices) |
@@ -78,9 +78,9 @@
 | `status` | enum `existing \| planned` | да | `planned` — только с `item` |
 | `note` | string | нет | уточнение |
 
-**`category` enum:** `api`, `shared`, `migrate`, `parity`, `infrastructure`, `product`, `module-root`, `module-contracts`, `functional-kernel`, `functional-contracts`, `functional-runtime`, `functional-client`, `libs`, `apps-shared`, `apps-host`.
+**`category` enum:** `api`, `shared`, `migrate`, `backend-tooling`, `parity`, `infrastructure`, `product`, `module-root`, `module-contracts`, `functional-kernel`, `functional-contracts`, `functional-runtime`, `functional-client`, `libs`, `apps-shared`, `apps-host`.
 
-Категории совпадают с `Get-CrateCategory` в [`validate-architecture-rust.ps1`](validate-architecture-rust.ps1) на дату P0-E5, поэтому P1-8 — это перенос данных, а не переклассификация.
+Категории совпадали с `Get-CrateCategory` в [`validate-architecture-rust.ps1`](validate-architecture-rust.ps1) на дату P0-E5: P1-8 перенёс данные в TOML без переклассификации — теперь категории читаются отсюда.
 
 ## `[allowed_edges]`
 
@@ -104,7 +104,14 @@
 
 ## `[flora_client_adjacency]`
 
-Резерв: per-crate adjacency семейства Flora.Client. Пока `status = "planned"`, `implementation_item = "P1-7"`, `source` указывает на текущую реализацию в валидаторе. P1-7 заменяет `status` на `"active"` и переносит сюда таблицу из валидатора; P1-8 — читает.
+Per-crate adjacency семейства Flora.Client (`next-architecture.md` §8.1). С P1-7 — `status = "active"`: значения перенесены в `[flora_client_adjacency.crates]` из реализации валидатора, `source` указывает на неё; P1-8 читает таблицу из этого файла.
+
+| Поле | Тип | Обязательно | Смысл |
+| --- | --- | --- | --- |
+| `status` | enum `planned \| active` | да | `active` — таблица перенесена и используется генератором/валидатором |
+| `implementation_item` | string | да | item, который активировал таблицу (`P1-7`) |
+| `source` | string | да | исходная реализация (adjacency в валидаторе) |
+| `crates` | table | да | quoted key — имя крейта; значение — массив разрешённых внутренних зависимостей. Перечисляются и будущие крейты Flora.Client: `[[crate]]`-строку добавляет item, который создаёт крейт |
 
 ## `[abi.<name>]`
 
@@ -162,7 +169,7 @@
 | I8 | `[[crate]].status = "planned"` имеет `item` | схема | P1-8 |
 | I9 | `[allowed_edges]` не содержит циклов по категориям, запрещённых `[[edge_ban]]` | генератор | P1-7 |
 
-До P1-8 инварианты I1–I8 проверяются вручную при изменении файла (как в P0-E5): `cargo metadata` + сверка множеств.
+Инварианты I1–I6 и I8 проверяются автоматически в [`architecture_docs.py`](architecture_docs.py) на каждом `--check` (drift CI job `architecture-docs`); I7 и I9 — ревью при изменении файла.
 
 ## Правила изменения
 
@@ -175,5 +182,3 @@
 
 - Flora.Client-крейтов (`flora-client-*`), `libs/*`, `apps/_shared/*` — их создаёт P1 → регистрация в P1-7/P4-1a/P4-2a.
 - Полного bridge-контракта — только ABI-envelope (`[abi.bridge]`, P7-1a).
-- Сгенерированных таблиц и mermaid — P1-7.
-- Чтения валидатором — P1-8.

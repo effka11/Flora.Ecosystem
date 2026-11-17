@@ -417,7 +417,7 @@ mod tests {
     use flora_economy_crypto::domain as tags;
     use flora_economy_crypto::ledger::transfer_signing_bytes;
     use flora_economy_crypto::sig::{public_key, sign};
-    use flora_verification_contracts::PersonhoodLevel;
+    use fpp_contracts::PersonhoodLevel;
     use http_body_util::BodyExt;
     use tower::util::ServiceExt;
 

@@ -43,7 +43,7 @@ FEP — экономический протокол Flora: **пост-дефиц
 flora-api → flora-social (композиция; флаг Economy:Enabled)
         ▼
 flora-economy (модуль: application-секвенсор, JSONL/Postgres-журнал, HTTP)
-   │ порт PersonhoodAttestor ← flora-verification-contracts (FPP V1+)
+   │ порт PersonhoodAttestor ← fpp-contracts (FPP V1+)
    │ порты EconomyReadPort / EconomyAccountProvisioner → flora-economy-contracts
    ▼
 flora-economy-crypto (детерминированное ядро: движок состояния, инварианты,
@@ -216,7 +216,7 @@ Reference-хранилище — JSONL (одна запись = одна стр�
 
 | Направление | Механизм | Норма |
 | --- | --- | --- |
-| FPP → FEP | `PersonhoodAttestor` (V1+ для UBI) | FPP §2; порт в `flora-verification-contracts` |
+| FPP → FEP | `PersonhoodAttestor` (V1+ для UBI) | FPP §2; порт в `fpp-contracts` |
 | FGP → FEP | параметры (R2), бюджет казны (`policy_ref`) | FGP §4.0, §10.2 |
 | FEP → FGP | **запрещено** | A1: баланс не влияет ни на один параметр governance |
 | FEP → FPP | **запрещено** | оплата аттестаций LIV невозможна (иначе `C_identity` выражался бы в LIV и деньги покупали бы голоса транзитивно) |

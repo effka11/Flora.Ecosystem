@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bff-contract",
+  "description": "BFF behavior/policy contract (not wire). One owner per field: shell owns wire + SSE envelope + UpstreamContext, bff owns cookie/CSRF/refresh/SSE-lifetime behavior. Stage 1/2A (Next.js BFF-lite) and Stage 2B (Rust shell) implement the same policy; ShellPolicy parametrizes it and is not a second contract.",
+  "x-bff-version": 1,
+  "$defs": {
+    "BffPolicy": {
+      "title": "BffPolicy",
+      "description": "The BFF policy fields both implementations must agree on (next-architecture.md 9.2, INV-24). Behavior only: no DTOs, no URLs and no secret material.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bff_version",
+        "auth_edge",
+        "upstream_mode",
+        "mutation_owner",
+        "session_csrf_owner",
+        "upstream_cache"
+      ],
+      "properties": {
+        "bff_version": {
+          "description": "Policy contract version; mixed-version N/N-1 matrix is owned by the contract-schema CI job.",
+          "type": "integer",
+          "const": 1,
+          "enum": [1]
+        },
+        "auth_edge": {
+          "description": "Which implementation currently owns the browser auth edge.",
+          "type": "string",
+          "enum": ["nextjs", "rust-shell"]
+        },
+        "upstream_mode": {
+          "description": "Upstream render calls are read-only; mutations never traverse the upstream.",
+          "type": "string",
+          "const": "read-only",
+          "enum": ["read-only"]
+        },
+        "mutation_owner": {
+          "description": "Mutations are owned by the shell, never by the upstream renderer.",
+          "type": "string",
+          "const": "shell",
+          "enum": ["shell"]
+        },
+        "session_csrf_owner": {
+          "description": "Session CSRF (__Host-flora_csrf) is shell-owned and is not passed upstream.",
+          "type": "string",
+          "const": "shell",
+          "enum": ["shell"]
+        },
+        "upstream_cache": {
+          "description": "Cache-Control for upstream data-plane responses (next-architecture.md 9.2 hardening).",
+          "type": "string",
+          "const": "private,no-store",
+          "enum": ["private,no-store"]
+        }
+      }
+    }
+  }
+}

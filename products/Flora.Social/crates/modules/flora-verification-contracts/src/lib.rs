@@ -61,28 +61,3 @@ pub trait VerificationChallengePort: Send + Sync {
 
     fn cancel(&self, token: Uuid) -> BoxFuture<'_, Result<(), String>>;
 }
-
-/// Уровень подтверждённой человечности (FPP §2; права уровней — FGP §4.1.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum PersonhoodLevel {
-    V0,
-    V1,
-    V2,
-    V3,
-}
-
-pub trait PersonhoodAttestor: Send + Sync {
-    fn active_level(&self, account_uuid: Uuid) -> PersonhoodLevel;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn levels_are_ordered() {
-        assert!(PersonhoodLevel::V0 < PersonhoodLevel::V1);
-        assert!(PersonhoodLevel::V1 < PersonhoodLevel::V2);
-        assert!(PersonhoodLevel::V2 < PersonhoodLevel::V3);
-    }
-}
