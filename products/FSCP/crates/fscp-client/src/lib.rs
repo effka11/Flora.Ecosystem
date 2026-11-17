@@ -27,6 +27,8 @@ mod conversation_session;
 mod device_recovery;
 mod envelope;
 mod error;
+mod franking;
+mod franking_disclosure;
 mod group;
 mod key_backup;
 mod local_material;
@@ -45,6 +47,20 @@ mod bootstrap_policy_tests;
 mod d2d_recovery_vector;
 #[cfg(test)]
 mod device_recovery_tests;
+#[cfg(test)]
+mod franking_bundle_tests;
+#[cfg(test)]
+mod franking_disclosure_bundle_vector_tests;
+#[cfg(test)]
+mod franking_disclosure_tests;
+#[cfg(test)]
+mod franking_tests;
+#[cfg(test)]
+mod franking_vector_tests;
+#[cfg(test)]
+mod franking_wire_tests;
+#[cfg(test)]
+mod franking_wire_vector_v1_1_tests;
 #[cfg(test)]
 mod group_tests;
 #[cfg(test)]
@@ -100,6 +116,38 @@ pub use envelope::{
 pub use error::{
     EnvelopeBuildError, FscpDecryptError, FscpDecryptFailureCategory, PlaintextError,
     fscp_decrypt_failure_category,
+};
+pub use franking::{
+    FSCP_FRANK_RECEIPT_SIGNATURE_BYTES, FSCP_FRANK_TAG_BYTES, FSCP_FRANKING_BUNDLE_MAX_MESSAGES,
+    FSCP_FRANKING_BUNDLE_VERSION_V2, FSCP_FRANKING_CONTEXT_V1, FSCP_FRANKING_DISCLOSURE_AAD_V1,
+    FSCP_FRANKING_DISCLOSURE_NONCE_BYTES, FSCP_FRANKING_DISCLOSURE_VERSION_V1,
+    FSCP_FRANKING_KEY_BYTES, FSCP_FRANKING_RECEIPT_CONTEXT_V1,
+    FSCP_FRANKING_REPORT_CONTENT_KEY_BYTES, FSCP_FRANKING_WRAP_CONTEXT_V1,
+    FSCP_FRANKING_WRAP_CONTEXT_V2, FSCP_FRANKING_WRAP_EPHEMERAL_BYTES,
+    FSCP_FRANKING_WRAP_NONCE_BYTES, FSCP_FRANKING_WRAP_SALT_BYTES, FrankCommitContextV1,
+    FrankComplaintTupleV1, FrankComplaintV1, FrankReceiptContextV1, FrankTag, FrankVerificationV1,
+    FrankedPlaintextError, FrankingComplaintBundleInputV2, FrankingComplaintBundleV2,
+    FrankingComplaintDisclosureInputV1, FrankingComplaintDisclosureV1,
+    FrankingComplaintMissingFieldV1, FrankingComplaintVerdictV1, FrankingDisclosureSealV1,
+    FrankingError, FrankingKey, FrankingReportReceiptInput, FrankingReportV1, FrankingReportV2,
+    FrankingSealedReportV1, FrankingSealedReportV2, FrankingWrapAadParamsV1,
+    FrankingWrapAadParamsV2, FrankingWrapTarget, FrankingWrappedKey, ServerFrankReceiptV1,
+    assemble_franking_report_v1, assemble_franking_report_v2, decode_franking_complaint_bundle_v2,
+    decode_franking_complaint_disclosure_v1, encode_franking_complaint_bundle_v2,
+    encode_franking_complaint_disclosure_v1, frank_commit_input_v1, frank_receipt_payload_v1,
+    frank_tag_v1, franking_public_key, franking_report_blocked_by_missing_receipt,
+    franking_wrap_aad_v1, franking_wrap_aad_v2, open_franking_disclosure_v1,
+    parse_franked_plaintext_v1, seal_franking_complaint_bundle_v2,
+    seal_franking_complaint_disclosure_v1, seal_franking_disclosure_v1, server_franking_key_id,
+    sign_frank_receipt, unwrap_report_content_key_v1, unwrap_report_content_key_v2,
+    verify_frank_receipt, verify_franked_complaint_v1, verify_franked_message_v1,
+    wrap_report_content_key_v1, wrap_report_content_key_v2,
+};
+pub use franking_disclosure::{
+    FrankingComplaintBundleReviewV2, FrankingComplaintReviewV1,
+    review_franking_complaint_bundle_v2, review_franking_complaint_bundle_v2_from_base64_url,
+    review_franking_complaint_disclosure_v1,
+    review_franking_complaint_disclosure_v1_from_base64_url, review_franking_complaint_record_v1,
 };
 pub use group::{
     BuildFscpGroupWireEnvelopeParams, DecryptFscpGroupWireEnvelopeParams,
