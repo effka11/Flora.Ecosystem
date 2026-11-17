@@ -708,3 +708,45 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - **Pass:** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `cargo deny check` (advisories/bans/licenses/sources ok); `npm run ci` (doc-lint + typecheck + lint + test); Web 154/154; contract-schema 8 schemas + schema-diff 14; `generate --check`; fscp-purity 3 crates/21 files/0; validator 61; doc-lint 112/0; architecture-docs 61+2/28; ts-allowlist 436 hand-written / 2 generated / 23 accepted boundary.
 - **P2 exit не объявляется закрытым:** F-дорожка (F1b vector generators, F2a–d 25 TS-тестов, F3 review package) не выполнена; security sign-off P2-S1/S2/S3/F — human-only. Stage 1 product (S1+S2+S3) — зелёный.
 - **Tree:** 61 крейт; изменения не коммичены (индекс застейджен пользователем/внешним процессом до волны 3, не агентом).
+
+### Wave P2-5 — 2026-11-17
+
+- `P2-5 | P2-F2a1 | opencode/go/deepseek-v4-pro | 9e396b5a-b87d-4f82-b05d-c3b90f4bf77c | done | fmt/clippy/test green; fscp-client 63; fscp-crypto 48; fscp-core 48; purity 3/27/0; validator 61; doc-lint 112/0 | `fscp-client`: canonical comparator, plaintext-модель/нормализация, preview-хелперы, wire-envelope build/decrypt/hardening/подпись/паддинг/категории, safety number v1; портированы `canonicalJson`, `envelope-roundtrip`, `envelopeHardening` (кроме anti-DoS-блока), `fscp`, `goldenVectors`, `transcriptVector`, `webParity``
+- **Divergence cut:** `revokedDeviceVector` зависит от `conversationSession` → перенесён в F2b1; `d2dRecoveryVector` зависит от `deviceRecovery` → F2c; `hybridKemVector` — FCS-2 (ML-KEM), вне FCS-1 parity. F2a закрыт частью F2a1.
+- **Отклонение:** `build_fscp_wire_envelope` принимает сырой `message_payload: Option<Value>` для forward-compat (как TS `JSON.stringify`), типизированный путь — через `normalize_fscp_message_plaintext`. Записано как открытый вопрос к F2b.
+
+### Wave P2-6 — 2026-11-17
+
+- `P2-6 | P2-F2b1 | opencode/go/deepseek-v4-pro | 9f9c9b26-1c1a-4147-808c-20910dfd0146 | done (run canceled by user after code landed; accepted at gate) | fmt/clippy/test green; fscp-client tests grew; fscp-crypto 48; fscp-core 48; purity 3/29/0 | `fscp-client/src/conversation_session.rs` (FSM, anti-DoS порог 3, device-revocation policy, re-handshake) + `revoked_device_vector.rs` (golden vector) + anti-DoS-кейсы; типизированная ошибка outbound вместо `throw``
+- **Модель-директива 2026-11-17:** дальнейшие части — `teamorouter/deepseek-flash` (обычный DeepSeek V4.1 Flash от teamorouter). Предыдущая pro-часть была отменена пользователем; код уже был записан и принят по гейту, повтор не выполнялся. При отказе teamorouter — fallback `opencode/go/deepseek-v4.1-flash`, с записью подстановки.
+
+### Wave P2-7 — 2026-11-17
+
+- `P2-7 | P2-F2b2 | teamorouter/deepseek-flash | 2f2f727e-83fb-4208-8c44-c0ca9490725b | done | fmt/clippy/test green; fscp-client 96; fscp-crypto 48; fscp-core 48; purity 3/31/0; validator 61; doc-lint 112/0 | `fscp-client/src/notification_preview.rs` (build/bundle/parse/open, AAD, padding buckets, truncation, typed errors) + `notification_preview_tests.rs`; оба TS-кейса и unit-тесты портированы; decrypt делегирован в `fscp_crypto::open_notification_preview``
+- **Divergence:** ambient clock/RNG не вводились: `preview_id`, `issued_at`, `now`, bundle ids — инжектируются (purity); `previewId` вынесен из vector-overrides; RFC 3339-only parsing строже TS `Date.parse`; двойной parse (client + crypto) принят как замороженный API.
+- **Остаток F2:** F2b3 (group + organizer), F2c (keyBackup/bootstrap/sync/loginHandoff/deviceRecovery/d2d), F2d (franking-тесты). `hybridKemVector` — FCS-2, вне FCS-1 parity.
+
+### Wave P2-8 — 2026-11-17
+
+- `P2-8 | P2-F2b3a | teamorouter/deepseek-flash | f89f262a-9b91-448f-960f-b2b37e2879d9 | done | fmt/clippy/test green; fscp-client 112; fscp-crypto 48; fscp-core 48; purity 3/33/0; validator 61; doc-lint 112/0 | `fscp-client/src/group.rs` (fscpg1:, group AAD-домены, N получателей, build/decrypt/подпись, self-copy) + `group_tests.rs`; все 9 TS-кейсов + 7 негативных`
+- **Проверка 25-тестового DoD:** `conversationSession.test.ts` (7 кейсов) полностью покрыт unit-тестами F2b1; отдельный порт-файл не нужен.
+- **Divergence:** wire-порядок взят из TS `FscpGroupEnvelopeWire` (не из моего списка в брифе); поиск строки — по `userUuid` как в TS; `waveform` — `Vec<i64>` (существующая модель); RKE — через `wrap_message_key`/`unwrap_message_key`, не через DM-специфичные `build_recipient_key_envelope`.
+
+### Wave P2-9 — 2026-11-17
+
+- `P2-9 | P2-F2b3b | teamorouter/deepseek-flash | e43cd76e-a3ef-40bf-ac3c-c374f1e975a5 | done | fmt/clippy/test green; fscp-client 127; fscp-crypto 48; fscp-core 48; purity 3/35/0; validator 61; doc-lint 112/0 | `fscp-client/src/organizer.rs` (fscporg1:, state/key AAD, entity/state-модель + нормализация, build/decrypt, field-order golden) + `organizer_tests.rs`; все 5 TS-кейсов + 10 негативных`
+- **Divergence:** время инжектируется (`client_updated_at`, `now_ms`) вместо ambient; raw `Value` на build с нормализацией; структурные проверки `keyEnvelope`/`preKeyId`/`aead.name` добавлены на decrypt (сервер их и так требует, fail-closed); `avatarUri` — три-состояние; флаги — `BTreeMap`.
+- **Не проверено:** perf-бюджет organizer p95 ≤ TS baseline × 1.10 (load-fixture нет) — остаётся как отдельная perf-проверка P2-F2/F3.
+
+### Wave P2-10 — 2026-11-17
+
+- `P2-10 | P2-F2c1 | teamorouter/deepseek-flash | 85e7539c-49c4-40a5-ab09-5cde71d7b3ef | done | fmt/clippy/test green; fscp-client 148; fscp-crypto 48; fscp-core 48; purity 3/38/0; validator 61; doc-lint 112/0 | `fscp-client/src/key_backup.rs` (модели, parse, epoch-set hash/integrity, AAD, create/decrypt/classify, recovery) + `resilience.rs` (только `FscpBackupError` таксономия) + `key_backup_tests.rs`; все 7 TS-кейсов + 11 доп.`
+- **Boundary:** `withFscpRetry`/`FscpDeadline`/`classifyTransportFailure`/sleep/HTTP-ошибки — транспортный слой (Stage 2A `flora-client`), в I/O-free ядро не перенесены; в ядре только `FscpBackupError::kind`.
+- **Отклонение:** `primaryKeyEpochId` сверяется с plaintext, но не обязан входить в `keyEpochs` (как TS); типизированный `status` enum строже TS-строки в hash; `subtle` добавлен как workspace-зависимость для constant-time compare; `Missing`-state объявлен, но заполняется HTTP-вызывающим.
+- **Мусор в корне:** `?? nul` (29 B, `bash: svn: command not found`) — артефакт шелла, не агентский код; не удалял, не коммитил.
+
+### Wave P2-11 — 2026-11-17
+
+- `P2-11 | P2-F2c2 | teamorouter/deepseek-flash | f7a482c3-57d8-40c8-91b8-e6636c0d8aa2 | done | fmt/clippy/test green; fscp-client 184; fscp-crypto 48; fscp-core 48; purity 3/41/0; validator 61; doc-lint 112/0 | `fscp-client/src/device_recovery.rs` (D2D конверт, AAD, build/open, 5 категорий ошибок, device-approve canonical) + `device_recovery_tests.rs` + `d2d_recovery_vector.rs`; 11 TS-кейсов + 5 golden + негативы`
+- **Divergence:** `deny_unknown_fields` на конверте (строгость сервера; TS терпит лишние поля); malformed base64 ephemeral/salt/nonce/ciphertext → `decrypt_failed` (порядок TS); build принимает 32-байтный seed или 64-байтный libsodium secret; `device_agreement_public_key_id` — реэкспорт из `fscp-core`.
+- **Прогресс F2 (по 25 TS-тестам):** закрыты 15 — canonicalJson, envelope-roundtrip, envelopeHardening (вкл. anti-DoS), fscp, goldenVectors, transcriptVector, webParity, revokedDeviceVector, notificationPreview, group, chatOrganizer, conversationSession (unit-тесты), keyBackup, deviceRecovery, d2dRecoveryVector. Осталось 9: bootstrap, loginHandoff, syncOnLogin + шесть franking*. `hybridKemVector` — FCS-2, вне parity.

@@ -1658,8 +1658,16 @@ dependencies = [
 name = "fscp-client"
 version = "0.15.0-alpha"
 dependencies = [
+ "chrono",
+ "fscp-core",
+ "fscp-crypto",
+ "hex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.18",
+ "uuid",
 ]
 
 [[package]]

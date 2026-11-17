@@ -17,6 +17,126 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+mod canonical;
+mod conversation_session;
+mod device_recovery;
+mod envelope;
+mod error;
+mod group;
+mod key_backup;
+mod notification_preview;
+mod organizer;
+mod plaintext;
+mod resilience;
+mod safety_number;
+
+#[cfg(test)]
+mod d2d_recovery_vector;
+#[cfg(test)]
+mod device_recovery_tests;
+#[cfg(test)]
+mod group_tests;
+#[cfg(test)]
+mod key_backup_tests;
+#[cfg(test)]
+mod notification_preview_tests;
+#[cfg(test)]
+mod organizer_tests;
+#[cfg(test)]
+mod parity_tests;
+#[cfg(test)]
+mod revoked_device_vector;
+
+pub use canonical::{V1_WIRE_KEYS, compare_code_units};
+pub use conversation_session::{
+    FSCP_DECRYPT_COMPROMISE_THRESHOLD, FSCP_PROTOCOL_VERSION, FscpDecryptFailureImpact,
+    FscpDecryptFailureOutcome, FscpDeviceBindingStatus, FscpInboundDecryptOutcome,
+    FscpInboundSenderDevicePolicyOutcome, FscpSessionCompromiseReason, FscpSessionError,
+    FscpSessionState, FscpV1ConversationSession, can_send_outbound, classify_decrypt_failure,
+    create_conversation_session, evaluate_inbound_sender_device, mark_compromised_local,
+    note_inbound_decrypt_failure, note_inbound_decrypted, note_outbound_accepted, re_handshake,
+};
+pub use device_recovery::{
+    BuildDeviceRecoveryEnvelopeParams, DEVICE_APPROVE_CANONICAL_DOMAIN, DEVICE_RECOVERY_AAD_DOMAIN,
+    DEVICE_RECOVERY_AEAD_NAME, DEVICE_RECOVERY_SIGNATURE_DOMAIN, DEVICE_RECOVERY_VERSION,
+    DeviceApproveFields, DeviceRecoveryAadFields, DeviceRecoveryBuildError,
+    DeviceRecoveryExpectations, FSCP_MAX_TRANSFERRED_KEY_EPOCHS, FscpDeviceRecoveryEnvelope,
+    FscpDeviceRecoveryEpoch, FscpDeviceRecoveryOpenError, FscpDeviceRecoveryOpenErrorCategory,
+    FscpDeviceRecoveryPayload, OpenDeviceRecoveryEnvelopeParams, build_device_recovery_envelope,
+    device_agreement_public_key_id, device_approve_canonical, device_recovery_aad_line,
+    open_device_recovery_envelope,
+};
+pub use envelope::{
+    BODY_AEAD_NAME, BuildFscpWireEnvelopeParams, DecryptFscpWireEnvelopeParams,
+    ENVELOPE_SIGNATURE_CONTEXT_V1, FscpAead, FscpDecryptedWire, FscpEnvelopeWire,
+    FscpRecipientKeyEnvelopeWire, FscpRecipientWire, FscpWireClock, PAD_FIELD_OVERHEAD_BYTES,
+    RKE_ALGORITHM, build_fscp_wire_envelope, decrypt_fscp_wire_envelope,
+    decrypt_fscp_wire_envelope_detailed, envelope_wire_for_signing, fscp_plaintext_bucket_bytes,
+    is_fscp_wire_payload, pad_plaintext_json_v1, peek_fscp_wire_frank_tag_base64_url,
+};
+pub use error::{
+    EnvelopeBuildError, FscpDecryptError, FscpDecryptFailureCategory, PlaintextError,
+    fscp_decrypt_failure_category,
+};
+pub use group::{
+    BuildFscpGroupWireEnvelopeParams, DecryptFscpGroupWireEnvelopeParams,
+    FscpGroupDecryptedMessage, FscpGroupEnvelopeWire, FscpGroupRecipientInput,
+    GROUP_ENVELOPE_SIGNATURE_CONTEXT_V1, GROUP_ENVELOPE_VERSION, GROUP_MESSAGE_BODY_AAD_DOMAIN_V1,
+    GROUP_RECIPIENT_KEY_ENVELOPE_AAD_DOMAIN_V1, GroupEnvelopeBuildError, GroupMessageBodyAadParams,
+    GroupRecipientKeyEnvelopeAadParams, build_fscp_group_wire_envelope,
+    decrypt_fscp_group_wire_envelope, group_envelope_wire_for_signing, group_message_body_aad_line,
+    group_recipient_key_envelope_aad_line, is_fscp_group_wire_payload,
+};
+pub use key_backup::{
+    ConversationKeyBackup, CreateKeyBackupParams, CreateRecoveryBackupParams, FscpBackupState,
+    KEY_BACKUP_AAD_DOMAIN_V1, KEY_BACKUP_AEAD_NAME, KEY_BACKUP_KDF_ITERATIONS,
+    KEY_BACKUP_KDF_MEMORY_KIB, KEY_BACKUP_KDF_NAME, KEY_BACKUP_VERSION, KdfOverrides, KdfParams,
+    KeyBackupAadFields, KeyBackupBuildError, KeyBackupClassification, KeyBackupPayload,
+    KeyBackupPlaintext, KeyEpochBackupEntry, KeyEpochStatus, RECOVERY_BACKUP_AAD_DOMAIN_V1,
+    RECOVERY_BACKUP_KDF_ITERATIONS, RECOVERY_BACKUP_WORDLIST_ID, RECOVERY_BACKUP_WORDS_COUNT,
+    RecoveryAadFields, RecoveryBackupPayload, RecoveryWordlist, assert_epoch_set_integrity,
+    build_key_backup_aad, build_recovery_aad, classify_key_backup, compute_epoch_set_hash,
+    create_key_backup, create_recovery_backup, decrypt_key_backup, decrypt_recovery_backup,
+    parse_key_backup_payload, parse_key_backup_plaintext,
+};
+pub use notification_preview::{
+    BuildNotificationPreviewBundleParams, BuildNotificationPreviewParams,
+    NOTIFICATION_PREVIEW_AAD_DOMAIN, NOTIFICATION_PREVIEW_AEAD_NAME,
+    NOTIFICATION_PREVIEW_MAX_CHARS, NOTIFICATION_PREVIEW_MAX_WIRE_BYTES,
+    NOTIFICATION_PREVIEW_PADDING_BUCKETS, NOTIFICATION_PREVIEW_SIGNATURE_DOMAIN,
+    NOTIFICATION_PREVIEW_TTL_HOURS, NOTIFICATION_PREVIEW_VERSION, NOTIFICATION_PREVIEW_WIRE_PREFIX,
+    NotificationPreviewAadFields, NotificationPreviewBuildError, NotificationPreviewBundleEntry,
+    NotificationPreviewBundleTarget, NotificationPreviewEnvelope, NotificationPreviewError,
+    NotificationPreviewKind, NotificationPreviewPlaintext, NotificationPreviewVectorOverrides,
+    OpenNotificationPreviewParams, build_notification_preview_bundle,
+    build_notification_preview_envelope, notification_preview_aad_line,
+    open_notification_preview_envelope, parse_notification_preview_envelope,
+    truncate_notification_preview,
+};
+pub use organizer::{
+    BuildFscpOrganizerWireEnvelopeParams, DecryptFscpOrganizerWireEnvelopeParams,
+    FSCP_ORGANIZER_LABEL_MAX, FSCP_ORGANIZER_MAX_ENTITIES, FSCP_ORGANIZER_STATE_TYPE,
+    FSCP_ORGANIZER_STATE_VERSION, FSCP_ORGANIZER_WIRE_VERSION, FscpOrganizerAvatarUri,
+    FscpOrganizerDecrypted, FscpOrganizerEntity, FscpOrganizerEntityKind,
+    FscpOrganizerEnvelopeWire, FscpOrganizerNormalizeFallback, FscpOrganizerStatePlaintext,
+    ORGANIZER_KEY_ENVELOPE_AAD_DOMAIN_V1, ORGANIZER_SIGNATURE_DOMAIN,
+    ORGANIZER_STATE_AAD_DOMAIN_V1, OrganizerEnvelopeBuildError, OrganizerKeyEnvelopeAadParams,
+    OrganizerStateAadParams, OrganizerStateError, build_fscp_organizer_wire_envelope,
+    decrypt_fscp_organizer_wire_envelope, empty_fscp_organizer_state,
+    is_fscp_organizer_wire_payload, normalize_fscp_organizer_state,
+    organizer_key_envelope_aad_line, organizer_state_aad_line,
+};
+pub use plaintext::{
+    FscpAssetEncryption, FscpMessageBlock, FscpMessagePlaintext, FscpMessageReplyRef,
+    extract_text_from_plaintext, format_photo_preview_count, message_blocks_to_preview,
+    normalize_fscp_message_plaintext, plaintext_to_preview,
+};
+pub use resilience::{FscpBackupError, FscpBackupErrorKind};
+pub use safety_number::{
+    FSCP_SAFETY_NUMBER_CONTEXT_V1, SafetyNumberInputV1, compare_bytes, compute_safety_number_v1,
+    safety_number_preimage_v1,
+};
+
 /// Scaffold schema marker of the I/O-free FSCP client surface.
 ///
 /// Pins the shape of this scaffold only: the FSM, its transitions and
