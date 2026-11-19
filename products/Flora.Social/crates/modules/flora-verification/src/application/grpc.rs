@@ -31,9 +31,8 @@ impl VerificationChallengeService for VerificationGrpc {
         match self.inner.begin(req.kind, &req.target, subject).await {
             Ok(r) => Ok(Response::new(BeginResponse {
                 token: r.token.to_string(),
-                expires_at_utc: r
-                    .expires_at_utc
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                expires_at_utc: flora_shared::time_fmt::format_utc_millis(r.expires_at_utc)
+                    .map_err(|_| Status::internal("verification timestamp formatting failed"))?,
                 dev_code: r.dev_code.unwrap_or_default(),
             })),
             Err(e) => Err(map_error(e)),

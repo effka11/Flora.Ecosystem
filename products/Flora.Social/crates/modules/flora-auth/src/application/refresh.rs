@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use chrono::{Duration, Utc};
 use flora_users_contracts::UserProfileReadQueries;
+use time::{Duration, OffsetDateTime};
 
 use crate::application::replay_grant::{ReplayGrantV1, replay_aad};
 use crate::domain::refresh_machine::REFRESH_GRACE_SECONDS;
@@ -136,7 +136,7 @@ impl RefreshService {
             return Err(RefreshError::BadRequest("Refresh token is required."));
         }
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let session = self
             .repo
             .find_active_session_by_refresh(token, now)
@@ -228,7 +228,7 @@ impl RefreshService {
                 sub: session.user_uuid.to_string(),
                 email: identifier,
                 jti: new_jwt_id,
-                expires_at: access_expires.timestamp(),
+                expires_at: access_expires.unix_timestamp(),
             },
         );
 
@@ -268,7 +268,7 @@ impl RefreshService {
             return Err(RefreshError::BadRequest("Refresh token is required."));
         }
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
 
         // 1. Разрешить session_id. Крипто-привязанный (HMAC family) токен даёт
         //    session_id напрямую; иначе legacy-fallback по hash активной сессии.
@@ -350,7 +350,7 @@ impl RefreshService {
                 sub: user_uuid.to_string(),
                 email: identifier,
                 jti: new_jwt_id.clone(),
-                expires_at: access_expires.timestamp(),
+                expires_at: access_expires.unix_timestamp(),
             },
         );
         let response = LoginResponse {

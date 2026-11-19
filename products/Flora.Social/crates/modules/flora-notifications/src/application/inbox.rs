@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use chrono::Utc;
 use flora_auth_contracts::AccountDirectory;
 use flora_notifications_contracts::{AppUpdatePayload, RealtimeNotificationSignal};
 use flora_shared::flora_uuid::new_uuid;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::notifications_search::{NotificationSearchIndex, notification_doc};
@@ -81,7 +81,7 @@ impl InboxService {
             .list(recipient, category.as_deref(), skip, take, client_platform)
             .await?;
 
-        Ok(rows.into_iter().map(row_to_json).collect())
+        rows.into_iter().map(row_to_json).collect()
     }
 
     async fn list_search(
@@ -123,12 +123,12 @@ impl InboxService {
                 break;
             }
         }
-        Ok(visible
+        visible
             .into_iter()
             .skip(skip_n)
             .take(take_n)
             .map(row_to_json)
-            .collect())
+            .collect()
     }
 
     fn spawn_lazy_rebuild(&self, recipient: Uuid) {
@@ -290,7 +290,7 @@ impl InboxService {
         let mut rows = Vec::with_capacity(recipient_uuids.len());
         for recipient in recipient_uuids {
             let notification_uuid = new_uuid();
-            let created_at = Utc::now();
+            let created_at = OffsetDateTime::now_utc();
             self.repo
                 .insert_with_target(
                     notification_uuid,
@@ -373,17 +373,17 @@ impl InboxService {
     }
 }
 
-fn row_to_json(row: NotificationRow) -> Value {
-    json!({
+fn row_to_json(row: NotificationRow) -> Result<Value, String> {
+    Ok(json!({
         "notificationUuid": row.notification_uuid,
         "type": row.notification_type,
         "category": row.category,
         "text": row.text,
-        "createdAt": format_utc(row.created_at),
+        "createdAt": format_utc(row.created_at)?,
         "isRead": row.is_read,
         "postUuid": row.post_uuid,
         "commentUuid": row.comment_uuid,
-    })
+    }))
 }
 
 fn index_row_to_doc(row: NotificationIndexRow) -> fsa_core::notifications::NotificationDoc {

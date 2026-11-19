@@ -15,9 +15,10 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
 use flora_users_contracts::AccountSanctionStatus;
 use serde::Deserialize;
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use crate::application::comments::{
@@ -333,6 +334,15 @@ struct HasNewQuery {
     since: Option<String>,
 }
 
+/// ISO-8601 `since`: RFC3339 со смещением либо naive без зоны (трактуется как UTC).
+/// Результат нормализуется к UTC.
+fn parse_since(raw: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(raw, &Rfc3339)
+        .or_else(|_| OffsetDateTime::parse(&format!("{raw}Z"), &Rfc3339))
+        .ok()
+        .map(|value| value.to_offset(UtcOffset::UTC))
+}
+
 async fn feed_has_new(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
@@ -347,14 +357,7 @@ async fn feed_has_new(
         )
             .into_response();
     };
-    let Ok(since) = DateTime::parse_from_rfc3339(raw.trim())
-        .map(|dt| dt.with_timezone(&Utc))
-        .or_else(|_| {
-            chrono::NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%dT%H:%M:%S%.f")
-                .or_else(|_| chrono::NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%dT%H:%M:%S"))
-                .map(|n| DateTime::<Utc>::from_naive_utc_and_offset(n, Utc))
-        })
-    else {
+    let Some(since) = parse_since(raw.trim()) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
@@ -363,7 +366,7 @@ async fn feed_has_new(
         )
             .into_response();
     };
-    if since.timestamp() == 0 && since.timestamp_subsec_nanos() == 0 {
+    if since == OffsetDateTime::UNIX_EPOCH {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
@@ -376,7 +379,7 @@ async fn feed_has_new(
     match state.feed.has_new(user.0, since).await {
         Ok(has_new) => Json(serde_json::json!({
             "hasNew": has_new,
-            "checkedAt": format_utc(Utc::now()),
+            "checkedAt": format_utc(OffsetDateTime::now_utc()),
         }))
         .into_response(),
         Err(e) => internal(e),

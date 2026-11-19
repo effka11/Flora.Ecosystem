@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use flora_messaging_contracts::{
     AddPendingDeviceRequestDto, CreateEpochRequestDto, DeviceKeyEntryDto, KeyBackupPayloadDto,
@@ -12,6 +11,7 @@ use flora_messaging_contracts::{
 };
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use super::e2e::E2eAccountStateRow;
@@ -109,7 +109,7 @@ pub async fn create_epoch(
         ));
     }
 
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let kb = &request.key_backup;
 
     let existing_backup: Option<KeyBackupRevisionRow> = sqlx::query_as(
@@ -222,7 +222,7 @@ pub async fn request_unlock_challenge(
 
     let challenge_id = Uuid::now_v7();
     let reset_request_id = Uuid::now_v7();
-    let expires_at = Utc::now() + Duration::minutes(CHALLENGE_TTL_MINUTES);
+    let expires_at = OffsetDateTime::now_utc() + Duration::minutes(CHALLENGE_TTL_MINUTES);
     let preview = format!(
         "flora.messaging.unlock-complete.v1 | {user_uuid} | {reset_request_id} | {challenge_id} | \
          <backupKeyId> | <backupRevision> | <epochSetHashBase64Url> | <recoveredKeyEpochIds_sorted>"
@@ -241,7 +241,7 @@ pub async fn request_unlock_challenge(
     .bind(reset_request_id)
     .bind(&preview)
     .bind(expires_at)
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(pool)
     .await
     .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
@@ -382,7 +382,7 @@ pub async fn unlock_complete(
             "Challenge has already been used.".into(),
         ));
     }
-    if Utc::now() > challenge.expires_at {
+    if OffsetDateTime::now_utc() > challenge.expires_at {
         return Err(E2eEpochRepoError::ChallengeExpiredOrUsed(
             "Challenge has expired.".into(),
         ));
@@ -486,7 +486,7 @@ pub async fn unlock_complete(
         }
     }
 
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     upsert_key_backup_tx(&mut tx, user_uuid, kb, now).await?;
 
     for epoch_id in &recovered_set {
@@ -631,7 +631,7 @@ pub async fn add_pending_device(
         )));
     }
 
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let device_uuid = Uuid::now_v7();
     sqlx::query(
         r#"
@@ -810,7 +810,7 @@ pub async fn approve_device(
         .bind(device_uuid)
         .bind(user_uuid)
         .bind(key_epoch_id)
-        .bind(Utc::now())
+        .bind(OffsetDateTime::now_utc())
         .execute(pool)
         .await
         .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
@@ -858,7 +858,7 @@ pub async fn revoke_device(
     .bind(device_uuid)
     .bind(user_uuid)
     .bind(key_epoch_id)
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(pool)
     .await
     .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
@@ -869,7 +869,7 @@ async fn upsert_key_backup_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_uuid: Uuid,
     kb: &KeyBackupPayloadDto,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), E2eEpochRepoError> {
     let existing: Option<(Uuid,)> = sqlx::query_as(
         "SELECT user_uuid FROM flora_core.user_e2e_key_backups WHERE user_uuid = $1",
@@ -995,7 +995,7 @@ async fn record_idempotency(
     operation: &str,
     body_hash: &str,
 ) -> Result<(), E2eEpochRepoError> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     sqlx::query(
         r#"
         INSERT INTO flora_core.user_e2e_idempotency_records
@@ -1084,8 +1084,8 @@ fn db_state_to_api(state: &str) -> String {
     }
 }
 
-fn format_utc(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::Millis, true)
+fn format_utc(dt: OffsetDateTime) -> String {
+    flora_shared::time_fmt::format_utc_millis(dt).unwrap_or_default()
 }
 
 #[derive(sqlx::FromRow)]
@@ -1103,7 +1103,7 @@ struct EpochIdentityDbRow {
 #[derive(sqlx::FromRow)]
 struct UnlockChallengeRow {
     reset_request_id: Uuid,
-    expires_at: DateTime<Utc>,
+    expires_at: OffsetDateTime,
     is_used: bool,
 }
 
@@ -1115,9 +1115,9 @@ struct DeviceKeyDbRow {
     signing_public_key_base64url: String,
     agreement_public_key_base64url: String,
     status: String,
-    created_at: DateTime<Utc>,
-    last_seen_at: Option<DateTime<Utc>>,
-    revoked_at: Option<DateTime<Utc>>,
+    created_at: OffsetDateTime,
+    last_seen_at: Option<OffsetDateTime>,
+    revoked_at: Option<OffsetDateTime>,
 }
 
 #[derive(sqlx::FromRow)]

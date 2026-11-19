@@ -5,7 +5,6 @@
 
 use std::sync::Mutex;
 
-use chrono::{DateTime, Utc};
 use flora_auth_contracts::{AccountDirectory, AccountPublicInfo, BoxFuture as AuthBoxFuture};
 use flora_users_contracts::{
     AccountSanctionStatus, AccountSanctions, BoxFuture as UsersBoxFuture, FeedAuthorProfile,
@@ -13,6 +12,7 @@ use flora_users_contracts::{
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Пул без установленного соединения — конструирование репозиториев в БД не ходит.
@@ -126,7 +126,7 @@ impl AccountSanctionStatus for StubSanctionStatus {
 }
 
 /// Один `apply_block`: цель, срок (`None` — навсегда), автор.
-pub(crate) type BlockCall = (Uuid, Option<DateTime<Utc>>, Uuid);
+pub(crate) type BlockCall = (Uuid, Option<OffsetDateTime>, Uuid);
 
 #[derive(Default)]
 pub(crate) struct RecordingSanctions {
@@ -143,7 +143,7 @@ impl AccountSanctions for RecordingSanctions {
     fn apply_block(
         &self,
         user_uuid: Uuid,
-        blocked_until: Option<DateTime<Utc>>,
+        blocked_until: Option<OffsetDateTime>,
         created_by: Uuid,
     ) -> UsersBoxFuture<'_, Result<(), String>> {
         self.calls

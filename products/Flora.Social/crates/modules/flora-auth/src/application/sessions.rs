@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::http::{SessionListItem, format_utc};
@@ -19,7 +20,7 @@ impl SessionService {
         user_uuid: Uuid,
         current_session_id: Uuid,
     ) -> Result<Vec<SessionListItem>, sqlx::Error> {
-        let now = chrono::Utc::now();
+        let now = OffsetDateTime::now_utc();
         let rows = self.repo.list_active_sessions(user_uuid, now).await?;
         Ok(rows
             .into_iter()
@@ -42,7 +43,7 @@ impl SessionService {
         user_uuid: Uuid,
         current_session_id: Uuid,
     ) -> Result<u64, sqlx::Error> {
-        let now = chrono::Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .revoke_other_sessions_except_id(user_uuid, Some(current_session_id), now)
             .await

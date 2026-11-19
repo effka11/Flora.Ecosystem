@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use flora_auth_contracts::AccountDirectory;
 use flora_notifications_contracts::{CreateUserNotificationCommand, UserNotificationDispatcher};
 use flora_shared::flora_uuid::new_uuid;
 use flora_users_contracts::{FeedAuthorProfiles, ProfileAccess, ProfileAccessField};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::feed::FeedService;
@@ -105,7 +105,7 @@ impl CommentsService {
         };
 
         let comment_uuid = new_uuid();
-        let created_at = Utc::now();
+        let created_at = OffsetDateTime::now_utc();
         self.repo
             .insert_comment(
                 comment_uuid,
@@ -184,7 +184,7 @@ impl CommentsService {
         }
         if !row.is_deleted {
             self.repo
-                .soft_delete_comment(comment_uuid, Utc::now())
+                .soft_delete_comment(comment_uuid, OffsetDateTime::now_utc())
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -282,7 +282,12 @@ impl CommentsService {
             .map_err(|e| e.to_string())?;
         if !already {
             self.repo
-                .insert_comment_like(post_uuid, comment_uuid, user_uuid, Utc::now())
+                .insert_comment_like(
+                    post_uuid,
+                    comment_uuid,
+                    user_uuid,
+                    OffsetDateTime::now_utc(),
+                )
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -551,7 +556,7 @@ fn comment_json(
     author_display_name: String,
     author_account_blocked: bool,
     content: &str,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
     replies_count: usize,
     likes_count: i64,
     liked: bool,
@@ -603,7 +608,7 @@ mod tests {
             "Blocked".to_string(),
             true,
             "comment",
-            DateTime::<Utc>::UNIX_EPOCH,
+            OffsetDateTime::UNIX_EPOCH,
             0,
             0,
             false,

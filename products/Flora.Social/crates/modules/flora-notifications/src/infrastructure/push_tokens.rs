@@ -1,8 +1,8 @@
 //! Push token upsert/delete — паритет `PushTokenService` (C#).
 
-use chrono::Utc;
 use flora_shared::flora_uuid;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -45,7 +45,7 @@ impl PushTokenRepo {
         preview_key_id: Option<Uuid>,
         preview_public_key: Option<&str>,
     ) -> Result<(), String> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let updated = sqlx::query(
             r#"
             UPDATE flora_core.user_push_tokens

@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use flora_music_contracts::MusicFlowWaveDto;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::recommendations::{
@@ -17,7 +17,7 @@ use crate::infrastructure::repo::{MusicRepo, TrackListRow};
 
 struct Snapshot {
     ranked: Vec<TrackListRow>,
-    generated_at: DateTime<Utc>,
+    generated_at: OffsetDateTime,
 }
 
 struct CacheEntry {
@@ -56,7 +56,7 @@ impl FlowService {
             return Ok(false);
         }
         self.repo
-            .insert_track_dismissal(user, track, Utc::now())
+            .insert_track_dismissal(user, track, OffsetDateTime::now_utc())
             .await?;
         self.invalidate_user(user);
         Ok(true)
@@ -95,8 +95,7 @@ impl FlowService {
         let tracks = self.tracks.map_platform_rows(user, batch).await?;
 
         let ttl = Duration::from_secs(self.options.cache_ttl_seconds.max(10) as u64);
-        let expires_at =
-            snapshot.generated_at + chrono::Duration::from_std(ttl).unwrap_or_default();
+        let expires_at = snapshot.generated_at + time::Duration::try_from(ttl).unwrap_or_default();
 
         Ok(MusicFlowWaveDto {
             tracks,
@@ -137,7 +136,7 @@ impl FlowService {
             .collect();
         let weight_pairs = self.repo.get_user_genre_weights(user).await?;
         let weights = GenreWeights::from_pairs(weight_pairs);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
 
         let candidates: Vec<MusicFlowCandidate> = rows
             .iter()
@@ -276,8 +275,8 @@ mod tests {
                 track_kind_id: None,
                 has_cover_image: false,
                 duration_ms: 1,
-                created_at: Utc::now(),
-                published_at: Some(Utc::now()),
+                created_at: OffsetDateTime::now_utc(),
+                published_at: Some(OffsetDateTime::now_utc()),
             })
             .collect();
         let batch = pick_wave_batch(&rows, 20, 0.15);

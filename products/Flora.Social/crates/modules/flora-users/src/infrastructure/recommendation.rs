@@ -1,7 +1,7 @@
 //! FIRA-P candidate pool — паритет `UserRecommendationQueries.cs`.
 
-use chrono::{DateTime, Utc};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -9,7 +9,7 @@ pub struct RecommendationCandidateRow {
     pub user_uuid: Uuid,
     pub display_name: String,
     pub avatar_uuid: Option<Uuid>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: OffsetDateTime,
     pub follower_count: i32,
     pub followed_by_following_count: i32,
 }
@@ -46,7 +46,7 @@ impl SqlUserRecommendationQueries {
         .await?;
         excluded.extend(blocked);
 
-        let profiles: Vec<(Uuid, String, Option<Uuid>, DateTime<Utc>)> = sqlx::query_as(
+        let profiles: Vec<(Uuid, String, Option<Uuid>, OffsetDateTime)> = sqlx::query_as(
             r#"
             SELECT user_uuid, display_name, avatar_uuid, updated_at
             FROM flora_core.user_profiles
@@ -133,7 +133,7 @@ impl SqlUserRecommendationQueries {
         &self,
         user_uuid: Uuid,
         dismissed_user_uuid: Uuid,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<bool, sqlx::Error> {
         let result = sqlx::query(
             r#"

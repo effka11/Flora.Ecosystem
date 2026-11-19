@@ -2,17 +2,17 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 
 /// Тики Unix-эпохи в шкале `DateTime.Ticks` (.NET).
 const DOTNET_UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
 
-pub fn encode_cursor(at: DateTime<Utc>) -> String {
+pub fn encode_cursor(at: OffsetDateTime) -> String {
     let ticks = to_dotnet_ticks(at);
     URL_SAFE_NO_PAD.encode(ticks.to_string().as_bytes())
 }
 
-pub fn decode_cursor(cursor: Option<&str>) -> Option<DateTime<Utc>> {
+pub fn decode_cursor(cursor: Option<&str>) -> Option<OffsetDateTime> {
     let cursor = cursor.filter(|s| !s.is_empty())?;
     let padded = pad_b64(cursor);
     let bytes = base64::engine::general_purpose::STANDARD
@@ -30,30 +30,26 @@ fn pad_b64(s: &str) -> String {
     t
 }
 
-fn to_dotnet_ticks(dt: DateTime<Utc>) -> i64 {
-    let nanos = dt.timestamp_nanos_opt().unwrap_or(0);
-    nanos / 100 + DOTNET_UNIX_EPOCH_TICKS
+fn to_dotnet_ticks(dt: OffsetDateTime) -> i64 {
+    let unix_ticks = i64::try_from(dt.unix_timestamp_nanos() / 100).unwrap_or(0);
+    unix_ticks.saturating_add(DOTNET_UNIX_EPOCH_TICKS)
 }
 
-fn from_dotnet_ticks(ticks: i64) -> Option<DateTime<Utc>> {
+fn from_dotnet_ticks(ticks: i64) -> Option<OffsetDateTime> {
     let unix_nanos = ticks
         .checked_sub(DOTNET_UNIX_EPOCH_TICKS)?
         .checked_mul(100)?;
-    DateTime::from_timestamp(
-        unix_nanos.div_euclid(1_000_000_000),
-        u32::try_from(unix_nanos.rem_euclid(1_000_000_000)).ok()?,
-    )
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(unix_nanos)).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use time::format_description::well_known::Rfc3339;
 
     #[test]
     fn cursor_roundtrip() {
-        let at = DateTime::parse_from_rfc3339("2026-07-13T12:00:00.123Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let at = OffsetDateTime::parse("2026-07-13T12:00:00.123Z", &Rfc3339).expect("timestamp");
         let enc = encode_cursor(at);
         let dec = decode_cursor(Some(&enc)).expect("decode");
         assert_eq!(dec, at);

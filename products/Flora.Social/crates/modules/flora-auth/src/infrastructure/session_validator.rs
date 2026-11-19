@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use flora_auth_contracts::{AccessSessionValidator, BoxFuture};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::infrastructure::repo::AuthRepo;
@@ -27,7 +27,7 @@ impl AccessSessionValidator for SqlAccessSessionValidator {
         let jwt_id = jwt_id.to_string();
         Box::pin(async move {
             self.repo
-                .find_active_session_id_by_jwt(user_uuid, &jwt_id, Utc::now())
+                .find_active_session_id_by_jwt(user_uuid, &jwt_id, OffsetDateTime::now_utc())
                 .await
                 .map_err(|error| error.to_string())
         })

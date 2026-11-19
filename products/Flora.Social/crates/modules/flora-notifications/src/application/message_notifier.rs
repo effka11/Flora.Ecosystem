@@ -7,9 +7,9 @@
 use std::sync::Arc;
 
 use crate::application::UserRealtimePublisher;
-use chrono::Utc;
 use flora_messaging_contracts::{BoxFuture, MessageSentContext, MessageSentNotifier};
 use flora_notifications_contracts::RealtimeMessageSignal;
+use time::OffsetDateTime;
 
 pub struct MessagePushNotifier {
     realtime: Arc<UserRealtimePublisher>,
@@ -40,7 +40,7 @@ impl MessageSentNotifier for MessagePushNotifier {
             let signal = RealtimeMessageSignal {
                 conversation_uuid,
                 sender_user_uuid,
-                sent_at: Utc::now(),
+                sent_at: OffsetDateTime::now_utc(),
                 kind: Some(context.kind.as_realtime_str().into()),
             };
             realtime

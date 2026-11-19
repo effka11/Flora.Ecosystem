@@ -4,6 +4,7 @@ use data_encoding::BASE32_NOPAD;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use subtle::ConstantTimeEq;
+use time::OffsetDateTime;
 
 type HmacSha1 = Hmac<Sha1>;
 
@@ -23,7 +24,7 @@ pub fn verify_totp(base32_secret: Option<&str>, code: &str) -> bool {
     let Ok(key) = decode_base32(secret) else {
         return false;
     };
-    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
     let counter = now / STEP_SECS;
     for skew in [0i64, -1, 1] {
         let c = counter as i64 + skew;
@@ -40,7 +41,7 @@ pub fn verify_totp(base32_secret: Option<&str>, code: &str) -> bool {
 /// Код для текущего 30-сек окна (smoke / локальные тесты).
 pub fn current_totp_code(base32_secret: &str) -> Option<String> {
     let key = decode_base32(base32_secret).ok()?;
-    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
     Some(totp_code(&key, now / STEP_SECS))
 }
 

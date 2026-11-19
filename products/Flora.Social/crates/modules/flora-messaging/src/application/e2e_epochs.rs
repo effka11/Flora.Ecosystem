@@ -2,14 +2,15 @@
 
 use std::sync::Arc;
 
-use chrono::SecondsFormat;
 use flora_messaging_contracts::{
     AddPendingDeviceRequestDto, AddPendingDeviceResponseDto, ApproveDeviceRequestDto,
     ApproveDeviceResponseDto, CreateEpochRequestDto, DeviceKeyEntryDto,
     DeviceRecoveryEnvelopeResponseDto, PostDeviceRecoveryEnvelopeRequestDto,
     PostDeviceRecoveryEnvelopeResponseDto, UnlockChallengeResponseDto, UnlockCompleteRequestDto,
 };
+use flora_shared::time_fmt::format_utc_millis;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::infrastructure::{
@@ -169,7 +170,7 @@ impl E2eEpochService {
             trusted_device_approval_token: token.as_ref().map(|(t, _)| t.clone()),
             trusted_device_approval_token_expires_at: token
                 .as_ref()
-                .map(|(_, exp)| exp.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                .map(|(_, exp)| format_utc(*exp)),
         })
     }
 
@@ -277,7 +278,7 @@ impl E2eEpochService {
 
         Ok(PostDeviceRecoveryEnvelopeResponseDto {
             recovery_request_id: summary.recovery_request_id,
-            expires_at: expires_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+            expires_at: format_utc(expires_at),
         })
     }
 
@@ -318,12 +319,8 @@ impl E2eEpochService {
             envelope,
             source_device_uuid: stored.source_device_uuid,
             recovery_request_id: stored.recovery_request_id,
-            created_at: stored
-                .created_at
-                .to_rfc3339_opts(SecondsFormat::Millis, true),
-            expires_at: stored
-                .expires_at
-                .to_rfc3339_opts(SecondsFormat::Millis, true),
+            created_at: format_utc(stored.created_at),
+            expires_at: format_utc(stored.expires_at),
         })
     }
 
@@ -407,6 +404,12 @@ impl E2eEpochService {
         }
         Ok(())
     }
+}
+
+/// RFC3339 с миллисекундами — wire-формат заморожен (`...00.000Z`).
+/// `Err` недостижим: `OffsetDateTime` из `timestamptz` укладывается в год 0..=9999.
+fn format_utc(at: OffsetDateTime) -> String {
+    format_utc_millis(at).unwrap_or_default()
 }
 
 fn map_recover_key_repo_error(e: E2eEpochRepoError) -> RecoverKeyError {

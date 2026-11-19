@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use flora_chat_organizer_contracts::ChatOrganizerBlobDto;
+use flora_shared::time_fmt::format_utc_millis;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::infrastructure::OrganizerRepo;
@@ -32,9 +33,7 @@ impl OrganizerService {
         Ok(Some(ChatOrganizerBlobDto {
             revision: stored.revision,
             wire: stored.wire,
-            updated_at: stored
-                .updated_at
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            updated_at: format_utc_millis(stored.updated_at).map_err(|e| e.to_string())?,
         }))
     }
 
@@ -45,7 +44,7 @@ impl OrganizerService {
 
         let written = self
             .repo
-            .put_if_next_revision(owner, summary.revision, wire, Utc::now())
+            .put_if_next_revision(owner, summary.revision, wire, OffsetDateTime::now_utc())
             .await
             .map_err(|e| PutOrganizerError::Internal(e.to_string()))?;
 

@@ -2,16 +2,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
 use flora_shared::flora_uuid::new_uuid;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct FeedPostLite {
     pub post_uuid: Uuid,
     pub author_user_uuid: Uuid,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
     pub content: String,
     pub community_id: Option<Uuid>,
 }
@@ -20,7 +20,7 @@ pub struct FeedPostLite {
 pub struct PostRow {
     pub post_uuid: Uuid,
     pub content: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
     pub author_user_uuid: Uuid,
     pub community_id: Option<Uuid>,
 }
@@ -29,7 +29,7 @@ pub struct PostRow {
 pub struct IndexableFeedPost {
     pub post_uuid: Uuid,
     pub content: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
     pub author_user_uuid: Uuid,
     pub community_id: Option<Uuid>,
     pub community_name: Option<String>,
@@ -39,7 +39,7 @@ pub struct IndexableFeedPost {
 pub struct ProfilePostRow {
     pub post_uuid: Uuid,
     pub content: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -57,7 +57,7 @@ pub struct CommunityRow {
     pub slug: String,
     pub avatar_uuid: Option<Uuid>,
     pub is_private: bool,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -82,7 +82,7 @@ pub struct RecommendationCandidateRow {
     pub name: String,
     pub slug: String,
     pub avatar_uuid: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
     pub member_count: i32,
     pub recent_post_count: i32,
     pub followed_members_count: i32,
@@ -102,7 +102,7 @@ pub struct VideoLite {
 pub struct PostUpdateRow {
     pub post_uuid: Uuid,
     pub content: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
     pub author_user_uuid: Uuid,
     pub community_id: Option<Uuid>,
     pub is_deleted: bool,
@@ -114,8 +114,8 @@ pub struct PostDraftRow {
     pub label: String,
     pub content: String,
     pub community_id: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -125,8 +125,8 @@ pub struct PostDraftAuthRow {
     pub label: String,
     pub content: String,
     pub community_id: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -135,7 +135,7 @@ pub struct CommentRow {
     pub parent_comment_uuid: Option<Uuid>,
     pub author_user_uuid: Uuid,
     pub content: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -199,7 +199,7 @@ struct CommentLikeCountRow {
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct TrendingWindowRow {
     post_uuid: Uuid,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 pub struct ContentRepo {
@@ -214,7 +214,7 @@ impl ContentRepo {
     pub async fn posts_by_authors_since(
         &self,
         author_ids: &[Uuid],
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
         take: i64,
         viewer_user_uuid: Uuid,
     ) -> Result<Vec<FeedPostLite>, sqlx::Error> {
@@ -287,9 +287,9 @@ impl ContentRepo {
     pub async fn first_reposts_from_users(
         &self,
         user_ids: &[Uuid],
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
         limit: i64,
-    ) -> Result<Vec<(Uuid, DateTime<Utc>)>, sqlx::Error> {
+    ) -> Result<Vec<(Uuid, OffsetDateTime)>, sqlx::Error> {
         if user_ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -315,7 +315,7 @@ impl ContentRepo {
         &self,
         followed_user_ids: &[Uuid],
         visible_personal_author_ids: &[Uuid],
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
         viewer_user_uuid: Uuid,
     ) -> Result<bool, sqlx::Error> {
         if followed_user_ids.is_empty() {
@@ -392,12 +392,12 @@ impl ContentRepo {
 
     pub async fn exploration_posts(
         &self,
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
         exclude_post_ids: &[Uuid],
         limit: i64,
         viewer_user_uuid: Uuid,
     ) -> Result<Vec<FeedPostLite>, sqlx::Error> {
-        let epoch = DateTime::<Utc>::UNIX_EPOCH;
+        let epoch = OffsetDateTime::UNIX_EPOCH;
         sqlx::query_as(
             r#"
             SELECT p.post_uuid, p.author_user_uuid, p.created_at, p.content, p.community_id
@@ -432,7 +432,7 @@ impl ContentRepo {
     pub async fn community_posts_for_user(
         &self,
         user_uuid: Uuid,
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
         take: i64,
     ) -> Result<Vec<FeedPostLite>, sqlx::Error> {
         sqlx::query_as(
@@ -459,7 +459,7 @@ impl ContentRepo {
 
     pub async fn trending_post_ids(
         &self,
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
         limit: i64,
         exclude_authors: &[Uuid],
         viewer_user_uuid: Uuid,
@@ -511,7 +511,7 @@ impl ContentRepo {
             .count_engagement("post_reposts", &post_ids, false)
             .await?;
 
-        let mut scored: Vec<(Uuid, DateTime<Utc>, f64)> = window
+        let mut scored: Vec<(Uuid, OffsetDateTime, f64)> = window
             .into_iter()
             .map(|w| {
                 let l = likes.get(&w.post_uuid).copied().unwrap_or(0) as f64;
@@ -542,7 +542,7 @@ impl ContentRepo {
         if post_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let cutoff = Utc::now() - chrono::Duration::hours(48);
+        let cutoff = OffsetDateTime::now_utc() - time::Duration::hours(48);
         let likes = self
             .count_since("post_likes", "created_at", post_ids, cutoff, false)
             .await?;
@@ -603,7 +603,7 @@ impl ContentRepo {
         &self,
         user_uuid: Uuid,
         author_ids: &[Uuid],
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
     ) -> Result<HashMap<Uuid, f64>, sqlx::Error> {
         if author_ids.is_empty() {
             return Ok(HashMap::new());
@@ -676,7 +676,7 @@ impl ContentRepo {
     pub async fn reposts_from_users(
         &self,
         user_ids: &[Uuid],
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
         limit: i64,
     ) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
         if user_ids.is_empty() {
@@ -1124,7 +1124,7 @@ impl ContentRepo {
         author: Uuid,
         content: &str,
         community_id: Option<Uuid>,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1202,7 +1202,7 @@ impl ContentRepo {
         remove_video: bool,
     ) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let revision_no: i32 = sqlx::query_scalar(
             r#"
             SELECT COALESCE(MAX(revision_no), 0)::int + 1
@@ -1330,7 +1330,7 @@ impl ContentRepo {
     pub async fn soft_delete_post(
         &self,
         post_uuid: Uuid,
-        deleted_at: DateTime<Utc>,
+        deleted_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1437,7 +1437,7 @@ impl ContentRepo {
         &self,
         post_uuid: Uuid,
         user_uuid: Uuid,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1555,7 +1555,7 @@ impl ContentRepo {
         &self,
         post_uuid: Uuid,
         user_uuid: Uuid,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1621,7 +1621,7 @@ impl ContentRepo {
         &self,
         post_uuid: Uuid,
         user_uuid: Uuid,
-        viewed_at: DateTime<Utc>,
+        viewed_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1716,7 +1716,7 @@ impl ContentRepo {
         post_uuid: Uuid,
         comment_uuid: Uuid,
         user_uuid: Uuid,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1876,7 +1876,7 @@ impl ContentRepo {
         author_user_uuid: Uuid,
         content: &str,
         parent_comment_uuid: Option<Uuid>,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1918,7 +1918,7 @@ impl ContentRepo {
     pub async fn soft_delete_comment(
         &self,
         comment_uuid: Uuid,
-        deleted_at: DateTime<Utc>,
+        deleted_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -2071,8 +2071,8 @@ impl ContentRepo {
         community_id: Option<Uuid>,
         label: &str,
         content: &str,
-        created_at: DateTime<Utc>,
-        updated_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
+        updated_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -2114,7 +2114,7 @@ impl ContentRepo {
         draft_uuid: Uuid,
         label: &str,
         content: &str,
-        updated_at: DateTime<Utc>,
+        updated_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -2188,7 +2188,7 @@ impl ContentRepo {
         height: i32,
         duration_ms: i32,
     ) -> Result<(), sqlx::Error> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let empty: &[u8] = &[];
         sqlx::query(
             r#"
@@ -2287,7 +2287,7 @@ impl ContentRepo {
 
     pub async fn fail_stale_processing_videos(
         &self,
-        threshold: DateTime<Utc>,
+        threshold: OffsetDateTime,
     ) -> Result<u64, sqlx::Error> {
         let result = sqlx::query(
             r#"
@@ -2641,7 +2641,7 @@ impl ContentRepo {
         name: &str,
         slug: &str,
         is_private: bool,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -2665,7 +2665,7 @@ impl ContentRepo {
         user_uuid: Uuid,
         community_id: Uuid,
         role: &str,
-        joined_at: DateTime<Utc>,
+        joined_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -2726,7 +2726,7 @@ impl ContentRepo {
     pub async fn purge_community(
         &self,
         community_id: Uuid,
-        deleted_at: DateTime<Utc>,
+        deleted_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
 
@@ -2902,7 +2902,7 @@ impl ContentRepo {
         &self,
         user_uuid: Uuid,
         following_user_ids: &[Uuid],
-        activity_since: DateTime<Utc>,
+        activity_since: OffsetDateTime,
     ) -> Result<Vec<RecommendationCandidateRow>, sqlx::Error> {
         let communities: Vec<CommunityRow> = sqlx::query_as(
             r#"
@@ -3041,7 +3041,7 @@ impl ContentRepo {
         table: &str,
         time_column: &str,
         post_ids: &[Uuid],
-        cutoff: DateTime<Utc>,
+        cutoff: OffsetDateTime,
         exclude_deleted_comments: bool,
     ) -> Result<HashMap<Uuid, i32>, sqlx::Error> {
         let rows = match (table, time_column) {
@@ -3120,7 +3120,7 @@ impl ContentRepo {
         community_id: Uuid,
         content_type: &str,
         data: &[u8],
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -3219,7 +3219,7 @@ impl ContentRepo {
         user_uuid: Uuid,
         post_uuid: Uuid,
         author_user_uuid: Uuid,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<bool, sqlx::Error> {
         let result = sqlx::query(
             r#"
@@ -3286,7 +3286,7 @@ impl ContentRepo {
     pub async fn not_interested_author_counts(
         &self,
         user_uuid: Uuid,
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
     ) -> Result<HashMap<Uuid, i32>, sqlx::Error> {
         let rows: Vec<(Uuid, i64)> = sqlx::query_as(
             r#"
@@ -3308,7 +3308,7 @@ impl ContentRepo {
         &self,
         user_uuid: Uuid,
         author_user_uuid: Uuid,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<bool, sqlx::Error> {
         let result = sqlx::query(
             r#"
@@ -3362,7 +3362,7 @@ impl ContentRepo {
     pub async fn hidden_authors_with_dates(
         &self,
         user_uuid: Uuid,
-    ) -> Result<Vec<(Uuid, DateTime<Utc>)>, sqlx::Error> {
+    ) -> Result<Vec<(Uuid, OffsetDateTime)>, sqlx::Error> {
         sqlx::query_as(
             r#"
             SELECT author_user_uuid, created_at
@@ -3380,7 +3380,7 @@ impl ContentRepo {
         &self,
         user_uuid: Uuid,
         community_id: Uuid,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<bool, sqlx::Error> {
         let result = sqlx::query(
             r#"
@@ -3465,5 +3465,5 @@ pub struct FeedSettingsRow {
     pub community_posts: bool,
     pub seen_posts: String,
     pub author_diversity: String,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: OffsetDateTime,
 }

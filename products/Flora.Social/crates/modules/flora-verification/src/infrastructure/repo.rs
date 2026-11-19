@@ -1,7 +1,7 @@
 //! sqlx-репозиторий verification_challenges (схема без изменений).
 
-use chrono::{DateTime, Utc};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -11,9 +11,9 @@ pub struct ChallengeRow {
     pub target: String,
     pub subject_user_uuid: Option<Uuid>,
     pub code_hash: String,
-    pub expires_at: DateTime<Utc>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
     pub attempts: i32,
 }
 
@@ -66,7 +66,7 @@ impl VerificationRepo {
     pub async fn increment_attempts(
         &self,
         token: Uuid,
-        updated_at: DateTime<Utc>,
+        updated_at: OffsetDateTime,
     ) -> Result<Option<i32>, sqlx::Error> {
         sqlx::query_scalar(
             r#"
@@ -96,7 +96,7 @@ impl VerificationRepo {
         &self,
         token: Uuid,
         code_hash: &str,
-        utc_now: DateTime<Utc>,
+        utc_now: OffsetDateTime,
         max_attempts: i32,
     ) -> Result<bool, sqlx::Error> {
         let result = sqlx::query(
@@ -117,7 +117,7 @@ impl VerificationRepo {
         Ok(result.rows_affected() == 1)
     }
 
-    pub async fn remove_expired(&self, utc_now: DateTime<Utc>) -> Result<u64, sqlx::Error> {
+    pub async fn remove_expired(&self, utc_now: OffsetDateTime) -> Result<u64, sqlx::Error> {
         let result =
             sqlx::query("DELETE FROM flora_core.verification_challenges WHERE expires_at <= $1")
                 .bind(utc_now)

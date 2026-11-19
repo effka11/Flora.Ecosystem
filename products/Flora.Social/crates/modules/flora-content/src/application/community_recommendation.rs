@@ -4,11 +4,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use fira_core::communities::{CommunityCandidate, CommunityRecommendationOptions, score};
 use flora_shared::ordinal::cmp_ordinal_ignore_case;
 use flora_users_contracts::FollowGraphReader;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::time::format_utc;
@@ -17,7 +17,7 @@ use crate::infrastructure::repo::{ContentRepo, RecommendationCandidateRow};
 #[derive(Debug, Clone)]
 struct CommunitySnapshot {
     items: Vec<Value>,
-    generated_at: DateTime<Utc>,
+    generated_at: OffsetDateTime,
 }
 
 struct CacheEntry {
@@ -53,7 +53,7 @@ impl CommunityRecommendationService {
         let snapshot = self.get_or_compute_snapshot(user_uuid).await?;
         let items: Vec<Value> = snapshot.items.into_iter().take(take as usize).collect();
         let ttl = self.options.cache_ttl_seconds.max(10);
-        let expires_at = snapshot.generated_at + chrono::Duration::seconds(i64::from(ttl));
+        let expires_at = snapshot.generated_at + time::Duration::seconds(i64::from(ttl));
         Ok(json!({
             "items": items,
             "generatedAt": format_utc(snapshot.generated_at),
@@ -70,10 +70,10 @@ impl CommunityRecommendationService {
             return Ok(entry.snapshot.clone());
         }
 
-        let now_utc = Utc::now();
+        let now_utc = OffsetDateTime::now_utc();
         let following = self.follow.following_user_ids(user_uuid).await?;
         let activity_days = self.options.activity_days.max(1);
-        let activity_since = now_utc - chrono::Duration::days(i64::from(activity_days));
+        let activity_since = now_utc - time::Duration::days(i64::from(activity_days));
         let rows = self
             .repo
             .recommendation_candidates(user_uuid, &following, activity_since)

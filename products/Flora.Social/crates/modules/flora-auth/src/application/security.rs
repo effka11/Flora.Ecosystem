@@ -5,6 +5,7 @@ use std::sync::Arc;
 use flora_verification_contracts::{
     ChallengeValidateStatus, KIND_EMAIL_CHANGE, VerificationChallengePort,
 };
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::http::{EmailChangeBeginResponse, TwoFactorSetupResponse, format_utc};
@@ -197,7 +198,7 @@ impl SecurityService {
             ));
         }
 
-        let now = chrono::Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .update_account_email(user_uuid, &target, now)
             .await
@@ -256,7 +257,7 @@ impl SecurityService {
             ));
         }
 
-        let now = chrono::Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .update_account_phone(user_uuid, &normalized, now)
             .await
@@ -297,7 +298,7 @@ impl SecurityService {
         }
 
         let secret = generate_totp_secret();
-        let now = chrono::Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .set_two_factor_secret(user_uuid, &self.totp.seal(user_uuid, &secret), now)
             .await
@@ -357,7 +358,7 @@ impl SecurityService {
             ));
         }
 
-        let now = chrono::Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .enable_two_factor(user_uuid, now)
             .await
@@ -419,7 +420,7 @@ impl SecurityService {
             ));
         }
 
-        let now = chrono::Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .disable_two_factor(user_uuid, now)
             .await

@@ -3,12 +3,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{Duration as ChronoDuration, Utc};
 use flora_auth_contracts::PasswordResetHook;
 use flora_shared::flora_uuid::new_uuid;
 use flora_verification_contracts::{
     ChallengeValidateStatus, KIND_EMAIL_PASSWORD_RESET, VerificationChallengePort,
 };
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::http::rate_limit::FixedWindowLimiter;
@@ -90,7 +90,7 @@ impl PasswordResetService {
             return Err(PasswordResetStartError::RateLimited);
         }
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .cleanup_expired_password_resets(now)
             .await
@@ -156,7 +156,7 @@ impl PasswordResetService {
     ) -> Result<PasswordResetStartResponse, PasswordResetStartError> {
         tokio::time::sleep(SYNTHETIC_LATENCY).await;
         let token = new_uuid();
-        let expires = Utc::now() + ChronoDuration::minutes(CHALLENGE_TTL_MINUTES);
+        let expires = OffsetDateTime::now_utc() + time::Duration::minutes(CHALLENGE_TTL_MINUTES);
         Ok(PasswordResetStartResponse {
             reset_token: token.to_string(),
             expires_at: format_utc(expires),
@@ -175,7 +175,7 @@ impl PasswordResetService {
             ));
         }
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .cleanup_expired_password_resets(now)
             .await
@@ -256,7 +256,7 @@ impl PasswordResetService {
             .map_err(|e| PasswordResetVerifyError::Internal(e.to_string()))?;
 
         let completion_token = new_uuid();
-        let grant_expires = now + ChronoDuration::minutes(GRANT_TTL_MINUTES);
+        let grant_expires = now + time::Duration::minutes(GRANT_TTL_MINUTES);
         self.repo
             .insert_password_reset_grant(completion_token, pending.user_uuid, grant_expires, now)
             .await
@@ -299,7 +299,7 @@ impl PasswordResetService {
             .await
             .map_err(|e| PasswordResetCompleteError::Internal(e.to_string()))?;
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let user_uuid = self
             .repo
             .consume_password_reset_grant(completion_token, now)

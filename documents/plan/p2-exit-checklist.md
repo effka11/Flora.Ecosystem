@@ -10,16 +10,16 @@
 | --- | --- |
 | `cargo fmt --all --check` | pass |
 | `cargo clippy --workspace --all-targets -- -D warnings` | pass |
-| `cargo test --workspace` | pass (0 failed) |
-| `cargo deny check` | **FAIL** — `RUSTSEC-2026-0543` (chrono unmaintained; no safe upgrade); ADR-24 accepted, миграция на `time` не выполнена |
+| `cargo test --workspace` | pass — полный прогон после ADR-24 (чистая сборка); ранее падал на заполненном диске |
+| `cargo deny check` | **PASS** — chrono удалён (ADR-24), `lettre 0.11.24` (RUSTSEC-2026-0560/0561); advisories/bans/licenses/sources ok |
 | `npm audit --omit=dev` (Web/Gov) | **0 / 0** — после `next@16.4.6`; `security-audit` job (`--omit=dev`) зелёный |
 | `npm run ci` (doc-lint + typecheck + lint + test) | pass |
 | `npm --prefix apps/Web typecheck / test / lint` | pass / 154 passed / 0 errors, 148 pre-existing warnings |
 | `npm --prefix apps/Gov typecheck / test / lint` | pass / 68 passed / 0 errors |
 | `pwsh ./tools/validate-architecture-rust.ps1` | pass, 61 crate |
 | `node tools/check-fscp-purity.mjs` | 3 crates / 59 files / 0 violations |
-| `node tools/doc-lint.mjs` | 113 files, 0 broken links, 0 numeric TTL, 0 cross-doc |
-| `python3 tools/architecture_docs.py --check` | 61 existing + 2 planned / 28 decisions in sync |
+| `node tools/doc-lint.mjs` | 119 files, 0 broken links, 0 numeric TTL, 0 cross-doc |
+| `python3 tools/architecture_docs.py --check` | 61 existing + 2 planned / 29 decisions in sync |
 | `cargo run -p flora-contracts-schema -- check` | 8 schemas, green/red fixtures |
 | `cargo run -p flora-contracts-schema -- generate --check` | 14 artifacts match |
 | `node tools/ts-allowlist.mjs --check` | 436 hand-written / 2 generated / 23 accepted boundary |
@@ -44,18 +44,18 @@
 | `cargo fmt` / `clippy` / `test` | pass |
 | `npm run typecheck` + workspace lint/test | pass |
 | validator | pass (61) |
-| `cargo deny check` | **fail** — `RUSTSEC-2026-0543`; ADR-24 accepted, миграция `chrono → time` staged и не выполнена |
+| `cargo deny check` | **pass** — chrono удалён; `lettre 0.11.24`; advisories ok |
 | security-audit (production graph) | **pass** — Web/Gov 0 vulns (`next@16.4.6`); dev-only audit residual вне job |
 | Security sign-off P2-S1 / P2-S3 / P2-F | **pending** (human-only) |
 | `W2c1a` разрешён | **нет** — exit не закрыт |
 
-**Вердикт:** P2 exit **не закрыт**. Stage 1 — зелёный; kernel-FSCP — 22/25; security-audit (production) — зелёный. Остаются: миграция chrono (ADR-24), transport-тесты (P3-1), perf-замеры, security sign-off.
+**Вердикт:** P2 exit **не закрыт**. Stage 1 — зелёный; kernel-FSCP — 22/25; security-audit (production) — зелёный; ADR-24 (chrono) выполнен, `cargo deny` — зелёный. Остаются: transport-тесты (P3-1), perf-замеры, security sign-off.
 
 ## 3. Блокеры и порядок действий (нужен человек)
 
 | # | Блокер | Кто | Что сделать | Evidence закрытия |
 | --- | --- | --- | --- | --- |
-| 1 | `cargo deny`: `RUSTSEC-2026-0543` chrono unmaintained (все версии; safe upgrade нет) | security + architect | **Выбран вариант B:** ADR-24 — миграция `chrono → time` (sqlx feature `time`; `time 0.3.53` уже в lock). До завершения миграции `cargo deny` остаётся красным | [`ADR-24`](../adr/ADR-24-chrono-to-time-migration.md) accepted + `cargo tree -i chrono` пуст + `cargo deny check` зелёный |
+| 1 | ~~`cargo deny`: `RUSTSEC-2026-0543` chrono unmaintained~~ | security + architect | **Закрыто 2026-11-17:** ADR-24 выполнен — `chrono` удалён из workspace и `sqlx`-feature; `flora-shared::time_fmt` (chrono-совместимый RFC3339 + serde); wire/БД не менялись | `cargo tree -i chrono` пуст; `cargo deny check` advisories ok |
 | 2 | FSCP transport parity: `bootstrap.test.ts` (8 orchestration/resilience) и `syncOnLogin.test.ts` | client lead | **Проработано:** [`p3-transport-plan.md`](p3-transport-plan.md) — порты `E2eApi`/`KeyStorage`/`Clock`/`RetrySleeper`/`Kdf`, маппинг 20 кейсов, DoD | тесты в `flora-client` (P3-1); residual registry закрыт |
 | 3 | Perf budgets FSCP: crypto ops/ratchet p95 ≤ TS×1.10, ratchet ≤2 ms p95, group fan-out 128, key backup/restore, device recovery, organizer p95 | perf/CI + FSCP | **Проработано:** [`fscp-perf-protocol.md`](fscp-perf-protocol.md) — сценарии, фикстуры, профили, протокол p50/p95/p99, TS baseline | отчёт с commit/profile + вердикт в `p2-f2-parity-review.md` |
 | 4 | Security sign-off P2-S1 (contracts/epoch), P2-S3 (BFF/session/CSRF/CSP), P2-F (crypto/FSM parity) | security reviewer + FSCP + web | **Проработано:** [`p2-security-signoff.md`](p2-security-signoff.md) — evidence matrix, 8 открытых вопросов с предлагаемой позицией, таблица подписей | подписи с owner/date |

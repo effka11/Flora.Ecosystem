@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
 use flora_messaging_contracts::{
     ConversationPeerRow, DeleteConversationOutcome, DeleteMessageOutcome,
 };
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub struct MessagingRepo {
@@ -20,7 +20,7 @@ pub struct MessageRow {
     pub sender_user_uuid: Uuid,
     pub encrypted_for_me: Option<String>,
     pub content: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
     pub is_read: bool,
     pub is_from_me: bool,
     pub voice_asset_uuids: Vec<Uuid>,
@@ -32,7 +32,7 @@ pub struct MessageRow {
 #[derive(Debug, Clone)]
 pub struct SendMessageRow {
     pub message_uuid: Uuid,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
     pub encrypted_for_sender: String,
 }
 
@@ -215,7 +215,7 @@ impl MessagingRepo {
         &self,
         user_uuid: Uuid,
         other_user_uuid: Uuid,
-        cursor_at: Option<DateTime<Utc>>,
+        cursor_at: Option<OffsetDateTime>,
         take: usize,
     ) -> Result<Vec<MessageRow>, String> {
         let rows: Vec<MessageScanRow> = if let Some(at) = cursor_at {
@@ -378,7 +378,7 @@ impl MessagingRepo {
         frank_receipt: Option<&super::franking::InsertFrankReceipt>,
     ) -> Result<SendMessageRow, String> {
         let message_uuid = Uuid::now_v7();
-        let created_at = Utc::now();
+        let created_at = OffsetDateTime::now_utc();
 
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
 
@@ -732,7 +732,7 @@ struct MessageScanRow {
     content: Option<String>,
     encrypted_for_receiver: Option<String>,
     encrypted_for_sender: Option<String>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
     is_read: bool,
 }
 
@@ -741,7 +741,7 @@ struct LastPeer {
     content: Option<String>,
     enc_receiver: Option<String>,
     enc_sender: Option<String>,
-    at: DateTime<Utc>,
+    at: OffsetDateTime,
     from_me: bool,
     is_read: bool,
 }

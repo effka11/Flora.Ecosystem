@@ -5,9 +5,9 @@
 //! сортировка — `CommunityRecommendationService.GetOrComputeSnapshotAsync`.
 //! Golden-вектор: `documents/test-vectors/fira/fira-c-scorer-v1.json`.
 
-use chrono::{DateTime, Utc};
 use flora_shared::dotnet_time::{ticks_between, total_days};
 use flora_shared::ordinal::cmp_ordinal_ignore_case;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Порт `CommunityRecommendationOptions` (`Flora.Content.Contracts`, секция `CommunityRecommendation`).
@@ -47,7 +47,8 @@ impl Default for CommunityRecommendationOptions {
 pub struct CommunityCandidate {
     pub community_id: Uuid,
     pub name: String,
-    pub created_at: DateTime<Utc>,
+    /// Момент создания; скоринг использует разницу инстантов, поэтому смещение не влияет.
+    pub created_at: OffsetDateTime,
     pub member_count: i32,
     pub recent_post_count: i32,
     pub followed_members_count: i32,
@@ -61,7 +62,7 @@ pub struct CommunityCandidate {
 pub fn score(
     candidate: &CommunityCandidate,
     options: &CommunityRecommendationOptions,
-    now_utc: DateTime<Utc>,
+    now_utc: OffsetDateTime,
 ) -> f64 {
     let member_score =
         f64::from(candidate.member_count.max(0) + 1).log10() * options.weight_members;
@@ -84,7 +85,7 @@ pub fn score(
 pub fn rank(
     candidates: &[CommunityCandidate],
     options: &CommunityRecommendationOptions,
-    now_utc: DateTime<Utc>,
+    now_utc: OffsetDateTime,
 ) -> Vec<CommunityCandidate> {
     let mut scored: Vec<(f64, CommunityCandidate)> = candidates
         .iter()

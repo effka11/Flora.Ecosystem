@@ -42,7 +42,7 @@ fn load_dev_jwt_secret() -> Option<String> {
 fn mint_bearer(secret: String, user: Uuid) -> String {
     let mut options = JwtOptions::from_config(&FloraConfig::default());
     options.secret = secret;
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     issue_access_token(
         &options,
         &AccessTokenClaims {

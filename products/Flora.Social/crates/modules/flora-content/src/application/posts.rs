@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use flora_auth_contracts::AccountDirectory;
 use flora_notifications_contracts::{
     SocialActivityCommand, SocialActivityKind, UserNotificationDispatcher,
@@ -10,6 +9,7 @@ use flora_notifications_contracts::{
 use flora_shared::flora_uuid::new_uuid;
 use flora_users_contracts::FeedAuthorProfiles;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::feed::FeedService;
@@ -73,7 +73,7 @@ impl PostService {
             }
         }
         let post_uuid = new_uuid();
-        let created_at = Utc::now();
+        let created_at = OffsetDateTime::now_utc();
         self.repo
             .insert_post(post_uuid, author, content, community_id, created_at)
             .await
@@ -104,7 +104,7 @@ impl PostService {
             .map_err(|e| e.to_string())?;
         if !already {
             self.repo
-                .insert_like(post_uuid, user_uuid, Utc::now())
+                .insert_like(post_uuid, user_uuid, OffsetDateTime::now_utc())
                 .await
                 .map_err(|e| e.to_string())?;
             self.feed.invalidate(user_uuid);
@@ -164,7 +164,7 @@ impl PostService {
             .map_err(|e| e.to_string())?;
         if !already {
             self.repo
-                .insert_repost(post_uuid, user_uuid, Utc::now())
+                .insert_repost(post_uuid, user_uuid, OffsetDateTime::now_utc())
                 .await
                 .map_err(|e| e.to_string())?;
             self.feed.invalidate(user_uuid);
@@ -224,7 +224,7 @@ impl PostService {
             .map_err(|e| e.to_string())?;
         if !already {
             self.repo
-                .insert_view(post_uuid, user_uuid, Utc::now())
+                .insert_view(post_uuid, user_uuid, OffsetDateTime::now_utc())
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -256,7 +256,7 @@ impl PostService {
             return Ok(Ok(()));
         }
         self.repo
-            .soft_delete_post(post_uuid, Utc::now())
+            .soft_delete_post(post_uuid, OffsetDateTime::now_utc())
             .await
             .map_err(|e| e.to_string())?;
         self.feed.invalidate(user_uuid);
@@ -649,7 +649,7 @@ pub(crate) fn plan_post_edit(
 fn update_post_json(
     post_uuid: Uuid,
     content: &str,
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: OffsetDateTime,
     image_uuids: &[Uuid],
     video: Option<&VideoLite>,
 ) -> Value {
@@ -679,6 +679,7 @@ fn video_lite_json(video: &VideoLite) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use time::OffsetDateTime;
     use uuid::Uuid;
 
     use super::{
@@ -770,7 +771,13 @@ mod tests {
 
     #[test]
     fn update_json_omits_edited_flag() {
-        let body = super::update_post_json(Uuid::now_v7(), "hello", chrono::Utc::now(), &[], None);
+        let body = super::update_post_json(
+            Uuid::now_v7(),
+            "hello",
+            OffsetDateTime::now_utc(),
+            &[],
+            None,
+        );
         assert!(body.get("isEdited").is_none());
         assert!(body.get("editedAt").is_none());
         assert_eq!(body.get("content").and_then(|v| v.as_str()), Some("hello"));

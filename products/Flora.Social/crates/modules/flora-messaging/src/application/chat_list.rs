@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{SecondsFormat, Utc};
 use flora_messaging_contracts::{
     AddChatFolderMemberRequest, ChatListEntityDto, ChatListEntityKindDto, ChatListOverlayDto,
     CreateChatFolderRequest,
 };
+use flora_shared::time_fmt::format_utc_millis;
 use flora_shared::uuid_v5::dm_conversation_uuid;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::infrastructure::ChatListRepo;
@@ -53,6 +54,12 @@ fn is_allowed_folder_icon(icon: &str) -> bool {
     CHAT_LIST_FOLDER_ICONS.contains(&icon)
 }
 
+/// RFC3339 с миллисекундами — wire-формат заморожен (`...00.000Z`).
+/// `Err` недостижим: `OffsetDateTime` из `timestamptz` укладывается в год 0..=9999.
+fn format_utc(at: OffsetDateTime) -> String {
+    format_utc_millis(at).unwrap_or_default()
+}
+
 pub struct ChatListService {
     repo: Arc<ChatListRepo>,
 }
@@ -92,7 +99,7 @@ impl ChatListService {
                 icon: row.icon,
                 avatar_uri: row.avatar_uri,
                 member_peer_uuids: members_by_folder.remove(&row.folder_id).unwrap_or_default(),
-                created_at: row.created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                created_at: format_utc(row.created_at),
             });
         }
 
@@ -138,7 +145,7 @@ impl ChatListService {
             }
         };
         let folder_id = Uuid::now_v7();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let members: Vec<Uuid> = req
             .member_peer_uuids
             .into_iter()
@@ -182,7 +189,7 @@ impl ChatListService {
             icon,
             avatar_uri,
             member_peer_uuids: members,
-            created_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+            created_at: format_utc(now),
         })
     }
 
@@ -209,7 +216,12 @@ impl ChatListService {
         }
         let ok = self
             .repo
-            .add_folder_member(owner, folder_id, req.other_user_uuid, Utc::now())
+            .add_folder_member(
+                owner,
+                folder_id,
+                req.other_user_uuid,
+                OffsetDateTime::now_utc(),
+            )
             .await
             .map_err(|e| {
                 if e.contains("Нельзя") {
@@ -237,7 +249,7 @@ impl ChatListService {
                 owner,
                 other,
                 archived,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
                 CHAT_LIST_MAX_FOLDER_ICONS,
             )
             .await
@@ -253,7 +265,7 @@ impl ChatListService {
     ) -> Result<(), ChatListError> {
         let other = require_peer(owner, conversation_uuid, other_user_uuid)?;
         self.repo
-            .set_muted(owner, other, muted, Utc::now())
+            .set_muted(owner, other, muted, OffsetDateTime::now_utc())
             .await
             .map_err(|e| {
                 if e.contains("Некорректный") {

@@ -1,7 +1,7 @@
 //! sqlx-репозиторий Music. Схема `flora_core`, таблицы модуля без изменений.
 
-use chrono::{DateTime, Utc};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -18,8 +18,8 @@ pub struct TrackListRow {
     pub track_kind_id: Option<String>,
     pub has_cover_image: bool,
     pub duration_ms: i32,
-    pub created_at: DateTime<Utc>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub created_at: OffsetDateTime,
+    pub published_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -782,7 +782,7 @@ impl MusicRepo {
         &self,
         user: Uuid,
         track: Uuid,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<bool, sqlx::Error> {
         let result = sqlx::query(
             r#"
@@ -835,7 +835,7 @@ impl MusicRepo {
         &self,
         user: Uuid,
         track: Uuid,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -870,7 +870,7 @@ impl MusicRepo {
         playlist_uuid: Uuid,
         owner: Uuid,
         title: &str,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1030,7 +1030,7 @@ impl MusicRepo {
         created_by_user_uuid: Uuid,
         cover_data: Option<&[u8]>,
         cover_content_type: Option<&str>,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1162,7 +1162,7 @@ impl MusicRepo {
 
     pub async fn delete_orphaned_artists(
         &self,
-        created_before: DateTime<Utc>,
+        created_before: OffsetDateTime,
     ) -> Result<u64, sqlx::Error> {
         let ids: Vec<(Uuid,)> = sqlx::query_as(
             r#"
@@ -1214,8 +1214,8 @@ pub struct NewTrackRow {
     pub cover_content_type: Option<String>,
     pub duration_ms: i32,
     pub file_size_bytes: i64,
-    pub published_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
+    pub published_at: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone)]

@@ -8,13 +8,13 @@
 
 use std::path::PathBuf;
 
-use chrono::Utc;
 use flora_content::infrastructure::repo::ContentRepo;
 use flora_shared::config::FloraConfig;
 use flora_shared::flora_uuid::new_uuid;
 use flora_shared::npgsql::NpgsqlConnectionString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 fn enabled() -> bool {
@@ -78,9 +78,15 @@ async fn edit_snapshots_revision_and_hides_detached_images() {
     let repo = ContentRepo::new(pool.clone());
     let post_uuid = new_uuid();
     let image_uuid = new_uuid();
-    repo.insert_post(post_uuid, author, "old text", None, Utc::now())
-        .await
-        .expect("insert post");
+    repo.insert_post(
+        post_uuid,
+        author,
+        "old text",
+        None,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .expect("insert post");
     repo.insert_post_image(image_uuid, post_uuid, "image/jpeg", &[0xff, 0xd8, 0xff], 0)
         .await
         .expect("insert image");
@@ -144,7 +150,7 @@ async fn edit_snapshots_revision_and_hides_detached_images() {
     .expect("historical image");
     assert!(still_stored);
 
-    repo.soft_delete_post(post_uuid, Utc::now())
+    repo.soft_delete_post(post_uuid, OffsetDateTime::now_utc())
         .await
         .expect("cleanup");
 }
@@ -173,14 +179,27 @@ async fn comment_like_is_one_row_and_hidden_comments_are_not_written() {
     let post_uuid = new_uuid();
     let other_post_uuid = new_uuid();
     let comment_uuid = new_uuid();
-    repo.insert_post(post_uuid, author, "comment like post", None, Utc::now())
-        .await
-        .expect("insert post");
-    repo.insert_comment(comment_uuid, post_uuid, author, "hello", None, Utc::now())
-        .await
-        .expect("insert comment");
+    repo.insert_post(
+        post_uuid,
+        author,
+        "comment like post",
+        None,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .expect("insert post");
+    repo.insert_comment(
+        comment_uuid,
+        post_uuid,
+        author,
+        "hello",
+        None,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .expect("insert comment");
 
-    repo.insert_comment_like(post_uuid, comment_uuid, author, Utc::now())
+    repo.insert_comment_like(post_uuid, comment_uuid, author, OffsetDateTime::now_utc())
         .await
         .expect("like");
     assert_eq!(
@@ -188,7 +207,7 @@ async fn comment_like_is_one_row_and_hidden_comments_are_not_written() {
         1
     );
 
-    repo.insert_comment_like(post_uuid, comment_uuid, author, Utc::now())
+    repo.insert_comment_like(post_uuid, comment_uuid, author, OffsetDateTime::now_utc())
         .await
         .expect("like again");
     assert_eq!(
@@ -208,9 +227,14 @@ async fn comment_like_is_one_row_and_hidden_comments_are_not_written() {
         0
     );
 
-    repo.insert_comment_like(other_post_uuid, comment_uuid, author, Utc::now())
-        .await
-        .expect("like on other post");
+    repo.insert_comment_like(
+        other_post_uuid,
+        comment_uuid,
+        author,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .expect("like on other post");
     assert_eq!(
         repo.comment_like_count(comment_uuid)
             .await
@@ -218,10 +242,10 @@ async fn comment_like_is_one_row_and_hidden_comments_are_not_written() {
         0
     );
 
-    repo.soft_delete_comment(comment_uuid, Utc::now())
+    repo.soft_delete_comment(comment_uuid, OffsetDateTime::now_utc())
         .await
         .expect("delete comment");
-    repo.insert_comment_like(post_uuid, comment_uuid, author, Utc::now())
+    repo.insert_comment_like(post_uuid, comment_uuid, author, OffsetDateTime::now_utc())
         .await
         .expect("like deleted comment");
     assert_eq!(
@@ -231,7 +255,7 @@ async fn comment_like_is_one_row_and_hidden_comments_are_not_written() {
         0
     );
 
-    repo.soft_delete_post(post_uuid, Utc::now())
+    repo.soft_delete_post(post_uuid, OffsetDateTime::now_utc())
         .await
         .expect("cleanup");
 }

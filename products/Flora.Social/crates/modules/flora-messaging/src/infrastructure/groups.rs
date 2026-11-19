@@ -1,7 +1,7 @@
 //! SQL for FSCP-G group conversations / members / messages / reads.
 
-use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub struct GroupRepo {
@@ -13,7 +13,7 @@ pub struct GroupConversationRow {
     pub conversation_uuid: Uuid,
     pub title: String,
     pub created_by_user_uuid: Uuid,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
     pub current_key_epoch_id: Uuid,
 }
 
@@ -21,8 +21,8 @@ pub struct GroupConversationRow {
 pub struct GroupMemberRow {
     pub conversation_uuid: Uuid,
     pub user_uuid: Uuid,
-    pub joined_at: DateTime<Utc>,
-    pub left_at: Option<DateTime<Utc>>,
+    pub joined_at: OffsetDateTime,
+    pub left_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -31,7 +31,7 @@ pub struct GroupMessageRow {
     pub conversation_uuid: Uuid,
     pub sender_user_uuid: Uuid,
     pub encrypted_wire: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone)]
@@ -39,10 +39,10 @@ pub struct GroupListScanRow {
     pub conversation_uuid: Uuid,
     pub title: String,
     pub created_by_user_uuid: Uuid,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
     pub member_count: i32,
     pub last_message_encrypted_wire: Option<String>,
-    pub last_message_at: Option<DateTime<Utc>>,
+    pub last_message_at: Option<OffsetDateTime>,
     pub last_message_sender: Option<Uuid>,
     pub unread_count: i32,
 }
@@ -66,7 +66,7 @@ impl GroupRepo {
         title: &str,
         created_by: Uuid,
         key_epoch_id: Uuid,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), String> {
         sqlx::query(
             r#"
@@ -90,7 +90,7 @@ impl GroupRepo {
         tx: &mut Transaction<'_, Postgres>,
         conversation_uuid: Uuid,
         user_uuid: Uuid,
-        joined_at: DateTime<Utc>,
+        joined_at: OffsetDateTime,
     ) -> Result<(), String> {
         sqlx::query(
             r#"
@@ -114,7 +114,7 @@ impl GroupRepo {
         &self,
         conversation_uuid: Uuid,
         user_uuid: Uuid,
-        left_at: DateTime<Utc>,
+        left_at: OffsetDateTime,
     ) -> Result<bool, String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
         let res = sqlx::query(
@@ -173,7 +173,7 @@ impl GroupRepo {
         owner: Uuid,
         conversation_uuid: Uuid,
         archived: bool,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         max_folder_icons: i64,
     ) -> Result<(), String> {
         let membership = self.active_membership(conversation_uuid, owner).await?;
@@ -287,7 +287,7 @@ impl GroupRepo {
         &self,
         owner: Uuid,
         conversation_uuid: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), String> {
         let is_muted: Option<bool> = sqlx::query_scalar(
             r#"
@@ -450,9 +450,9 @@ impl GroupRepo {
         conversation_uuid: Uuid,
         sender_user_uuid: Uuid,
         encrypted_wire: &str,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<InsertMessageOutcome, String> {
-        let existing: Option<(String, DateTime<Utc>)> = sqlx::query_as(
+        let existing: Option<(String, OffsetDateTime)> = sqlx::query_as(
             r#"
             SELECT encrypted_wire, created_at
             FROM flora_core.group_messages
@@ -621,8 +621,8 @@ impl GroupRepo {
     pub async fn messages_page(
         &self,
         conversation_uuid: Uuid,
-        joined_at: DateTime<Utc>,
-        cursor_before: Option<DateTime<Utc>>,
+        joined_at: OffsetDateTime,
+        cursor_before: Option<OffsetDateTime>,
         take: i32,
     ) -> Result<Vec<GroupMessageRow>, String> {
         let take = take.clamp(1, 100);
@@ -670,7 +670,7 @@ impl GroupRepo {
         &self,
         conversation_uuid: Uuid,
         user_uuid: Uuid,
-        last_read_at: DateTime<Utc>,
+        last_read_at: OffsetDateTime,
     ) -> Result<(), String> {
         sqlx::query(
             r#"
@@ -796,10 +796,10 @@ impl GroupRepo {
 #[derive(Debug, Clone)]
 pub enum InsertMessageOutcome {
     Inserted {
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     },
     Idempotent {
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
         encrypted_wire: String,
     },
     Conflict,
@@ -810,10 +810,10 @@ struct GroupListSqlRow {
     conversation_uuid: Uuid,
     title: String,
     created_by_user_uuid: Uuid,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
     member_count: i32,
     last_message_encrypted_wire: Option<String>,
-    last_message_at: Option<DateTime<Utc>>,
+    last_message_at: Option<OffsetDateTime>,
     last_message_sender: Option<Uuid>,
     unread_count: i32,
 }

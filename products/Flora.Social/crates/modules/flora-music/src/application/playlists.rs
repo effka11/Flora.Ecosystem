@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use chrono::Utc;
 use flora_music_contracts::{
     CreateMusicPlaylistResultDto, MusicPlaylistDetailDto, MusicPlaylistSummaryDto,
     SYSTEM_PLAYLIST_UPLOADED_PERSONAL, SYSTEM_PLAYLIST_UPLOADED_PLATFORM, is_system_playlist_id,
 };
 use flora_shared::flora_uuid::new_uuid;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::tracks::TrackService;
@@ -138,7 +138,9 @@ impl PlaylistService {
             return Ok(false);
         }
         if !self.repo.is_favorite(user, track).await? {
-            self.repo.insert_favorite(user, track, Utc::now()).await?;
+            self.repo
+                .insert_favorite(user, track, OffsetDateTime::now_utc())
+                .await?;
         }
         Ok(true)
     }
@@ -165,7 +167,7 @@ impl PlaylistService {
         }
         let id = new_uuid();
         self.repo
-            .insert_playlist(id, user, normalized, Utc::now())
+            .insert_playlist(id, user, normalized, OffsetDateTime::now_utc())
             .await
             .map_err(CreatePlaylistError::Db)?;
         Ok(CreateMusicPlaylistResultDto {

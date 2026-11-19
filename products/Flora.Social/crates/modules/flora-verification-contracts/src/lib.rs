@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -27,7 +27,7 @@ pub enum ChallengeValidateStatus {
 #[derive(Debug, Clone)]
 pub struct ChallengeBeginResult {
     pub token: Uuid,
-    pub expires_at_utc: DateTime<Utc>,
+    pub expires_at_utc: OffsetDateTime,
     pub dev_code: Option<String>,
 }
 

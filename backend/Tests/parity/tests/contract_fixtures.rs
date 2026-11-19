@@ -4,6 +4,8 @@
 //! (для хост-эндпоинтов — backend/crates/flora-api/tests/host_parity.rs).
 
 use flora_parity::{contract_fixtures_dir, load_json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 fn all_fixtures() -> Vec<(String, serde_json::Value)> {
     let dir = contract_fixtures_dir();
@@ -92,7 +94,7 @@ fn datetime_fields_parse_as_utc_iso8601() {
             serde_json::Value::String(s)
                 if key.is_some_and(|k| k.ends_with("At") || k == "createdAt") =>
             {
-                let parsed = chrono::DateTime::parse_from_rfc3339(s);
+                let parsed = OffsetDateTime::parse(s, &Rfc3339);
                 assert!(parsed.is_ok(), "{name}: поле {key:?} не ISO 8601: {s}");
             }
             serde_json::Value::Object(map) => {

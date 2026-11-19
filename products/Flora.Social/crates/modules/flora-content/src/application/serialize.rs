@@ -687,6 +687,7 @@ fn followed_reposts_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use time::OffsetDateTime;
 
     #[test]
     fn blocked_author_is_removed_from_feed_candidates() {
@@ -696,14 +697,14 @@ mod tests {
             PostRow {
                 post_uuid: Uuid::from_u128(10),
                 content: "blocked post".to_string(),
-                created_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                created_at: OffsetDateTime::UNIX_EPOCH,
                 author_user_uuid: blocked,
                 community_id: None,
             },
             PostRow {
                 post_uuid: Uuid::from_u128(11),
                 content: "visible post".to_string(),
-                created_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                created_at: OffsetDateTime::UNIX_EPOCH,
                 author_user_uuid: visible,
                 community_id: None,
             },

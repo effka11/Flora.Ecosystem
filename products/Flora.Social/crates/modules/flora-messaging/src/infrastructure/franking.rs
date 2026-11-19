@@ -5,9 +5,9 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-use chrono::{DateTime, Utc};
 use flora_messaging_contracts::FrankingWrapTargetDto;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub struct StoredFrankReceipt {
     pub receipt_payload: String,
     pub signature: Vec<u8>,
     pub key_id: Uuid,
-    pub server_received_at: DateTime<Utc>,
+    pub server_received_at: OffsetDateTime,
 }
 
 impl fmt::Debug for StoredFrankReceipt {
@@ -58,7 +58,7 @@ pub struct InsertFrankReceipt {
     pub receipt_payload: String,
     pub signature: [u8; 64],
     pub key_id: Uuid,
-    pub server_received_at: DateTime<Utc>,
+    pub server_received_at: OffsetDateTime,
 }
 
 impl fmt::Debug for InsertFrankReceipt {
@@ -93,9 +93,9 @@ pub struct ReportRow {
     pub category: String,
     pub status: String,
     pub claimed_by: Option<Uuid>,
-    pub claimed_at: Option<DateTime<Utc>>,
+    pub claimed_at: Option<OffsetDateTime>,
     pub has_disclosure: bool,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Clone, sqlx::FromRow)]
@@ -140,7 +140,7 @@ pub struct AuditRow {
     pub event: String,
     pub actor_user_uuid: Uuid,
     pub subject_user_uuid: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 pub struct FrankingRepo {
@@ -237,7 +237,7 @@ impl FrankingRepo {
         if user_uuids.is_empty() {
             return Ok(());
         }
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         for user_uuid in user_uuids {
             sqlx::query(
                 r#"
@@ -460,7 +460,7 @@ impl FrankingRepo {
     pub async fn reports_created_since(
         &self,
         reporter: Uuid,
-        since: DateTime<Utc>,
+        since: OffsetDateTime,
     ) -> Result<i64, String> {
         sqlx::query_scalar(
             r#"
@@ -501,7 +501,7 @@ impl FrankingRepo {
             "#,
         )
         .bind(row.reporter_user_uuid)
-        .bind(row.created_at - chrono::Duration::hours(24))
+        .bind(row.created_at - time::Duration::hours(24))
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
@@ -603,7 +603,7 @@ impl FrankingRepo {
         &self,
         limit: i64,
         viewer: Uuid,
-        after: Option<(DateTime<Utc>, Uuid)>,
+        after: Option<(OffsetDateTime, Uuid)>,
     ) -> Result<Vec<ReportRow>, String> {
         match after {
             Some((created_at, report_uuid)) => sqlx::query_as(
@@ -721,7 +721,7 @@ impl FrankingRepo {
         &self,
         report_uuid: Uuid,
         caller: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<FetchedDisclosure, String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
         let locked: Option<(String, Uuid, Uuid, Uuid, Vec<u8>)> = sqlx::query_as(
@@ -805,7 +805,7 @@ impl FrankingRepo {
         report_uuid: Uuid,
         claimer: Uuid,
         reporter: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<bool, String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
         let updated = sqlx::query(
@@ -876,7 +876,7 @@ impl FrankingRepo {
         wraps: &[(Uuid, Uuid, Vec<u8>)],
         actor: Uuid,
         event: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         lock: WrapLock,
     ) -> Result<(), String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
@@ -1017,7 +1017,7 @@ impl FrankingRepo {
         report_uuid: Uuid,
         claimer: Uuid,
         reporter: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<bool, String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
         let updated = sqlx::query(
@@ -1083,7 +1083,7 @@ impl FrankingRepo {
         claimer: Uuid,
         status: &str,
         code: Option<&str>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<bool, String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
         let updated = sqlx::query(
@@ -1151,7 +1151,7 @@ async fn insert_audit_tx(
     event: &str,
     actor: Uuid,
     subject: Option<Uuid>,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<(), String> {
     sqlx::query(
         r#"

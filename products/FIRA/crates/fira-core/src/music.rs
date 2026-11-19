@@ -9,10 +9,10 @@
 //! дефолтах кода, поэтому `Default` ниже нормативен и обязан совпадать с C# бит-в-бит
 //! (FIRA-M.md §Implementation Status, architecture.md §6 Фаза 1).
 
-use chrono::{DateTime, Utc};
 use flora_shared::dotnet_time::{ticks_between, total_days};
 use flora_shared::ordinal::{cmp_ordinal_ignore_case, upper_invariant_key};
 use std::collections::HashMap;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Порт `MusicRecommendationOptions` (`Flora.Music.Contracts`, секция `FiraMusic`).
@@ -52,7 +52,8 @@ pub struct MusicFlowCandidate {
     pub track_uuid: Uuid,
     pub title: String,
     pub genre_id: Option<String>,
-    pub published_at: DateTime<Utc>,
+    /// Дата публикации; tie-break сравнивает инстанты, поэтому смещение не влияет.
+    pub published_at: OffsetDateTime,
 }
 
 /// Жанровые веса вкуса пользователя — аналог C#
@@ -98,7 +99,7 @@ pub fn score(
     genre_weights: &GenreWeights,
     max_genre_weight: i32,
     options: &MusicRecommendationOptions,
-    now_utc: DateTime<Utc>,
+    now_utc: OffsetDateTime,
 ) -> f64 {
     let recency_days = total_days(ticks_between(track.published_at, now_utc)).max(0.0);
     let recency_window = options.recency_boost_days.max(1);
@@ -125,7 +126,7 @@ pub fn rank(
     tracks: &[MusicFlowCandidate],
     genre_weights: &GenreWeights,
     options: &MusicRecommendationOptions,
-    now_utc: DateTime<Utc>,
+    now_utc: OffsetDateTime,
 ) -> Vec<MusicFlowCandidate> {
     let max_genre_weight = genre_weights.max_weight();
     let mut scored: Vec<(f64, MusicFlowCandidate)> = tracks

@@ -12,6 +12,7 @@ use flora_auth::http::AuthUser;
 use flora_auth::infrastructure::jwt::{JwtOptions, validate_access_token};
 use flora_auth_contracts::AccessSessionValidator;
 use flora_music::http::CurrentUser;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 const HOST_MEDIA_ACCESS_COOKIE_NAME: &str = "__Host-flora_media_access";
@@ -40,7 +41,7 @@ pub async fn require_bearer_jwt(
     else {
         return unauthorized();
     };
-    let now = chrono::Utc::now().timestamp();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
     let Ok(claims) = validate_access_token(&auth.options, token, now) else {
         return unauthorized();
     };
@@ -91,7 +92,7 @@ pub async fn optional_bearer_jwt(
         .or_else(|| cookie_value(req.headers(), HOST_MEDIA_ACCESS_COOKIE_NAME))
         .or_else(|| cookie_value(req.headers(), DEV_MEDIA_ACCESS_COOKIE_NAME));
     if let Some(token) = token {
-        let now = chrono::Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         if let Ok(claims) = validate_access_token(&auth.options, token, now)
             && let Ok(user_uuid) = Uuid::parse_str(&claims.sub)
             && let Some(sessions) = auth.sessions.as_ref()

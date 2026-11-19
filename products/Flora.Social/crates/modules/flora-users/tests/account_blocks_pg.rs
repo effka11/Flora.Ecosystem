@@ -8,11 +8,11 @@
 
 use std::path::PathBuf;
 
-use chrono::{Duration, Utc};
 use flora_shared::config::FloraConfig;
 use flora_shared::npgsql::NpgsqlConnectionString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 fn enabled() -> bool {
@@ -93,7 +93,11 @@ async fn apply_timed_forever_expiry_and_reapply() {
     let test_users = [timed, forever, expired];
 
     sanctions
-        .apply_block(timed, Some(Utc::now() + Duration::hours(1)), created_by)
+        .apply_block(
+            timed,
+            Some(OffsetDateTime::now_utc() + Duration::hours(1)),
+            created_by,
+        )
         .await
         .expect("apply timed block");
     assert!(status.is_blocked(timed).await.expect("timed status"));
@@ -105,7 +109,11 @@ async fn apply_timed_forever_expiry_and_reapply() {
     assert!(status.is_blocked(forever).await.expect("forever status"));
 
     sanctions
-        .apply_block(expired, Some(Utc::now() - Duration::seconds(1)), created_by)
+        .apply_block(
+            expired,
+            Some(OffsetDateTime::now_utc() - Duration::seconds(1)),
+            created_by,
+        )
         .await
         .expect("apply already-expired block");
     assert!(!status.is_blocked(expired).await.expect("expired status"));
@@ -121,7 +129,11 @@ async fn apply_timed_forever_expiry_and_reapply() {
     assert_eq!(active, expected);
 
     sanctions
-        .apply_block(timed, Some(Utc::now() - Duration::seconds(1)), reapplied_by)
+        .apply_block(
+            timed,
+            Some(OffsetDateTime::now_utc() - Duration::seconds(1)),
+            reapplied_by,
+        )
         .await
         .expect("reapply with expired deadline");
     assert!(
@@ -130,7 +142,7 @@ async fn apply_timed_forever_expiry_and_reapply() {
             .await
             .expect("status after expired reapply")
     );
-    let (expired_deadline, stored_creator): (Option<chrono::DateTime<Utc>>, Uuid) = sqlx::query_as(
+    let (expired_deadline, stored_creator): (Option<OffsetDateTime>, Uuid) = sqlx::query_as(
         r#"
             SELECT blocked_until, created_by
             FROM flora_core.user_account_blocks
@@ -141,7 +153,7 @@ async fn apply_timed_forever_expiry_and_reapply() {
     .fetch_one(&pool)
     .await
     .expect("reapplied row");
-    assert!(expired_deadline.is_some_and(|deadline| deadline < Utc::now()));
+    assert!(expired_deadline.is_some_and(|deadline| deadline < OffsetDateTime::now_utc()));
     assert_eq!(stored_creator, reapplied_by);
 
     sanctions
@@ -154,7 +166,7 @@ async fn apply_timed_forever_expiry_and_reapply() {
             .await
             .expect("status after forever reapply")
     );
-    let (forever_deadline, stored_creator): (Option<chrono::DateTime<Utc>>, Uuid) = sqlx::query_as(
+    let (forever_deadline, stored_creator): (Option<OffsetDateTime>, Uuid) = sqlx::query_as(
         r#"
             SELECT blocked_until, created_by
             FROM flora_core.user_account_blocks

@@ -9,9 +9,9 @@
 //! Трансцендентные функции (ln/exp/tanh) сверяются с относительным допуском 1e-12;
 //! порядок ранжирования и позиционная постобработка — точно.
 
-use chrono::{DateTime, Utc};
 use fira_contracts::{AuthorDiversity, ExplorationLevel, FeedFreshness, FeedPreferences};
 use flora_shared::dotnet_time::{ticks_between, total_hours};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Конфиг FIRA-F — порт `FiraFeedConfig` (`Flora.Content.Contracts`, секция `FiraFeed`).
@@ -150,7 +150,8 @@ pub fn apply_preferences(cfg: &mut FiraFeedConfig, prefs: &FeedPreferences) {
 pub struct FeedCandidate {
     pub post_uuid: Uuid,
     pub author_user_uuid: Uuid,
-    pub created_at: DateTime<Utc>,
+    /// Момент создания; возраст считается по разнице инстантов, смещение не влияет.
+    pub created_at: OffsetDateTime,
 
     // §GlobalRelevance — 48-часовые срезы
     pub likes_48h: i32,
@@ -181,7 +182,7 @@ pub struct FeedCandidate {
 /// §3 FIRA.md: Score = α·IndividualAffinity + β·GlobalRelevance + γ·SocialProximity,
 /// затем множители §User Controls (v1.1): демоция просмотренных и штраф «не интересно».
 /// Нейтральные входы (seen=false, count=0) не изменяют Score (ветвление, не умножение на 1).
-pub fn score(c: &FeedCandidate, cfg: &FiraFeedConfig, now_utc: DateTime<Utc>) -> f64 {
+pub fn score(c: &FeedCandidate, cfg: &FiraFeedConfig, now_utc: OffsetDateTime) -> f64 {
     let ia = individual_affinity(c);
     let gr = global_relevance(c, cfg, now_utc);
     let mut sp = social_proximity(c, ia, cfg);
@@ -214,14 +215,14 @@ pub fn individual_affinity(c: &FeedCandidate) -> f64 {
 }
 
 /// §GlobalRelevance: viral × exp(−λ × ageHours), viral = engagement / ln(followers + 2).
-pub fn global_relevance(c: &FeedCandidate, cfg: &FiraFeedConfig, now_utc: DateTime<Utc>) -> f64 {
+pub fn global_relevance(c: &FeedCandidate, cfg: &FiraFeedConfig, now_utc: OffsetDateTime) -> f64 {
     let eng = engagement_score(c);
     // ln(authorFollowers + 2): при 0 подписчиков = ln(2) ≈ 0.693 (нет деления на 0)
     let viral = eng / f64::from(c.author_follower_count + 2).ln();
     viral * freshness_decay(age_hours(c.created_at, now_utc), cfg.decay_lambda)
 }
 
-fn age_hours(created_at: DateTime<Utc>, now_utc: DateTime<Utc>) -> f64 {
+fn age_hours(created_at: OffsetDateTime, now_utc: OffsetDateTime) -> f64 {
     0.0_f64.max(total_hours(ticks_between(created_at, now_utc)))
 }
 
@@ -269,7 +270,7 @@ fn engagement_score(c: &FeedCandidate) -> f64 {
 pub fn rank(
     candidates: &[FeedCandidate],
     cfg: &FiraFeedConfig,
-    now_utc: DateTime<Utc>,
+    now_utc: OffsetDateTime,
 ) -> Vec<FeedCandidate> {
     let mut scored: Vec<(f64, FeedCandidate)> = candidates
         .iter()
@@ -369,14 +370,14 @@ pub fn exploration_period(exploration_quota: f64) -> usize {
 mod tests {
     use super::*;
     use fira_contracts::SeenPostsMode;
+    use time::format_description::well_known::Rfc3339;
 
     fn candidate() -> FeedCandidate {
         FeedCandidate {
             post_uuid: Uuid::from_u128(1),
             author_user_uuid: Uuid::from_u128(2),
-            created_at: DateTime::parse_from_rfc3339("2026-07-01T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            created_at: OffsetDateTime::parse("2026-07-01T12:00:00Z", &Rfc3339)
+                .expect("rfc3339 timestamp"),
             likes_48h: 10,
             comments_48h: 4,
             reposts_48h: 2,
@@ -391,10 +392,8 @@ mod tests {
         }
     }
 
-    fn now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-07-01T18:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc)
+    fn now() -> OffsetDateTime {
+        OffsetDateTime::parse("2026-07-01T18:00:00Z", &Rfc3339).expect("rfc3339 timestamp")
     }
 
     #[test]
@@ -481,15 +480,14 @@ mod tests {
 
     #[test]
     fn balanced_ages_social_proximity_below_a_newer_post() {
-        let now = DateTime::parse_from_rfc3339("2026-07-13T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now =
+            OffsetDateTime::parse("2026-07-13T12:00:00Z", &Rfc3339).expect("rfc3339 timestamp");
         let mut cfg = FiraFeedConfig::default();
         apply_preferences(&mut cfg, &FeedPreferences::default());
 
         let old = FeedCandidate {
             post_uuid: Uuid::from_u128(1),
-            created_at: now - chrono::Duration::hours(200),
+            created_at: now - time::Duration::hours(200),
             likes_48h: 0,
             comments_48h: 0,
             reposts_48h: 0,
@@ -502,7 +500,7 @@ mod tests {
         };
         let fresh = FeedCandidate {
             post_uuid: Uuid::from_u128(2),
-            created_at: now - chrono::Duration::hours(20),
+            created_at: now - time::Duration::hours(20),
             likes_48h: 2,
             comments_48h: 0,
             reposts_48h: 0,

@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use fira_core::people::{PeopleCandidate, UserRecommendationOptions, rank};
 use flora_users_contracts::FollowGraphReader;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::infrastructure::recommendation::{
@@ -24,7 +24,7 @@ pub struct RecommendedUser {
 #[derive(Debug, Clone)]
 struct PeopleSnapshot {
     full_list: Vec<RecommendedUser>,
-    generated_at: DateTime<Utc>,
+    generated_at: OffsetDateTime,
 }
 
 struct CacheEntry {
@@ -61,7 +61,7 @@ impl PeopleRecommendationService {
     /// «Не интересно» для рекомендации человека (жёсткое исключение из FIRA-P).
     pub async fn dismiss(&self, user_uuid: Uuid, target_uuid: Uuid) -> Result<(), String> {
         self.queries
-            .insert_dismissal(user_uuid, target_uuid, Utc::now())
+            .insert_dismissal(user_uuid, target_uuid, OffsetDateTime::now_utc())
             .await
             .map_err(|e| e.to_string())?;
         self.invalidate(user_uuid);
@@ -84,11 +84,11 @@ impl PeopleRecommendationService {
         &self,
         user_uuid: Uuid,
         take: i32,
-    ) -> Result<(Vec<RecommendedUser>, DateTime<Utc>, DateTime<Utc>), String> {
+    ) -> Result<(Vec<RecommendedUser>, OffsetDateTime, OffsetDateTime), String> {
         let take = take.clamp(1, 100);
         let snapshot = self.get_or_compute_snapshot(user_uuid).await?;
         let ttl_secs = i64::from(self.options.cache_ttl_seconds.max(10));
-        let expires_at = snapshot.generated_at + chrono::Duration::seconds(ttl_secs);
+        let expires_at = snapshot.generated_at + time::Duration::seconds(ttl_secs);
         let list = snapshot.full_list.into_iter().take(take as usize).collect();
         Ok((list, snapshot.generated_at, expires_at))
     }
@@ -102,7 +102,7 @@ impl PeopleRecommendationService {
             return Ok(entry.snapshot.clone());
         }
 
-        let now_utc = Utc::now();
+        let now_utc = OffsetDateTime::now_utc();
         let following = self
             .follow
             .following_user_ids(user_uuid)

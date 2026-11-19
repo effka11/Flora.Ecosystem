@@ -1,8 +1,8 @@
 //! PostgreSQL adapter for account-wide sanctions owned by Users.
 
-use chrono::{DateTime, Utc};
 use flora_users_contracts::{AccountSanctionStatus, AccountSanctions, BoxFuture};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Состояние аккаунт-санкции вместе со сроком — только для ответов самого Users.
@@ -17,7 +17,7 @@ pub enum AccountBlockState {
     /// Активная санкция без срока.
     Forever,
     /// Активная санкция до указанного момента.
-    Until(DateTime<Utc>),
+    Until(OffsetDateTime),
 }
 
 pub struct SqlAccountSanctions {
@@ -32,7 +32,7 @@ impl SqlAccountSanctions {
     /// Активная санкция и её срок одним запросом (`GET /api/auth/me`).
     /// Inherent, не метод порта: срок не покидает Users.
     pub async fn block_state(&self, user_uuid: Uuid) -> Result<AccountBlockState, String> {
-        let row: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(
+        let row: Option<(Option<OffsetDateTime>,)> = sqlx::query_as(
             r#"
             SELECT blocked_until
             FROM flora_core.user_account_blocks
@@ -56,7 +56,7 @@ impl AccountSanctions for SqlAccountSanctions {
     fn apply_block(
         &self,
         user_uuid: Uuid,
-        blocked_until: Option<DateTime<Utc>>,
+        blocked_until: Option<OffsetDateTime>,
         created_by: Uuid,
     ) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {

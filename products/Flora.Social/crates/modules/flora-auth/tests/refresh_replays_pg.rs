@@ -16,7 +16,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use chrono::{Duration, Utc};
 use flora_auth::application::replay_grant::{ReplayGrantV1, replay_aad};
 use flora_auth::http::LoginResponse;
 use flora_auth::infrastructure::auth_key_ring::AuthKeyRing;
@@ -28,6 +27,7 @@ use flora_shared::config::FloraConfig;
 use flora_shared::npgsql::NpgsqlConnectionString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 const SECRET: &[u8] = b"replay-pg-refresh-signing-key-0123456789";
@@ -104,7 +104,7 @@ async fn insert_session(
     rotation: i64,
 ) -> Uuid {
     let user_uuid = Uuid::now_v7();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let expires = now + Duration::days(7);
     sqlx::query(
         r#"
@@ -147,7 +147,7 @@ fn prepare(
     expected_rotation: i64,
     ring: &AuthKeyRing,
 ) -> (PreparedGrant, LoginResponse) {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let new_refresh = generate_refresh_token(session_id, SECRET);
     let refresh_expires = now + Duration::days(7);
     let new_rotation = expected_rotation + 1;
@@ -310,7 +310,7 @@ async fn legacy_raw_token_first_rotation() {
 
     // Fallback находит session_id по сырому токену.
     let found = AuthRepo::new(pool.clone())
-        .find_session_id_by_refresh(&raw, Utc::now())
+        .find_session_id_by_refresh(&raw, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(found, Some(session_id));
@@ -487,7 +487,7 @@ async fn bounded_cleanup_removes_only_expired() {
         .unwrap();
 
     let removed = AuthRepo::new(pool.clone())
-        .cleanup_expired_replays(Utc::now(), 100)
+        .cleanup_expired_replays(OffsetDateTime::now_utc(), 100)
         .await
         .unwrap();
     assert!(removed >= 1, "истёкшие replay удалены");
@@ -604,7 +604,7 @@ async fn logout_by_session_id_survives_concurrent_jti_rotation() {
             .await
             .unwrap();
     let resolved = repo
-        .find_active_session_id_by_jwt(user_uuid, &original_jti, Utc::now())
+        .find_active_session_id_by_jwt(user_uuid, &original_jti, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(resolved, Some(session_id));
@@ -637,7 +637,7 @@ async fn logout_by_session_id_survives_concurrent_jti_rotation() {
 
     // После logout старый JTI больше не разрешается в активную сессию.
     let after_logout = repo
-        .find_active_session_id_by_jwt(user_uuid, &original_jti, Utc::now())
+        .find_active_session_id_by_jwt(user_uuid, &original_jti, OffsetDateTime::now_utc())
         .await
         .unwrap();
     assert_eq!(after_logout, None);

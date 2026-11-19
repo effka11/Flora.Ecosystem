@@ -20,10 +20,10 @@ flora-messaging = { workspace = true }
 flora-music = { workspace = true }
 flora-users = { workspace = true }
 anyhow = { workspace = true }
-chrono = { workspace = true }
 clap = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
+time = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 uuid = { workspace = true }
 

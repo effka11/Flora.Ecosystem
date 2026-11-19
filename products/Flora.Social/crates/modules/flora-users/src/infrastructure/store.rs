@@ -1,11 +1,12 @@
 //! sqlx-реализации Users: privacy, blocks, presence, profile queries.
 
-use chrono::{DateTime, NaiveDate, Utc};
 use flora_users_contracts::{
     BlockRecord, BoxFuture, PrivacySettingsDto, PrivacySettingsPatch, ProfileSnapshot,
     UserBlocklist, UserFollowMutations, UserPresence, UserPrivacySettings, UserProfileQueries,
 };
 use sqlx::PgPool;
+use time::macros::format_description;
+use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 pub(crate) const VIS_ALL: i32 = 0;
@@ -44,7 +45,7 @@ struct ProfileRow {
     display_name: Option<String>,
     status: Option<String>,
     gender: Option<i32>,
-    birth_date: Option<NaiveDate>,
+    birth_date: Option<Date>,
     avatar_uuid: Option<Uuid>,
 }
 
@@ -209,7 +210,7 @@ impl UserPrivacySettings for SqlUsersStore {
                 current.online_strangers = parse_online(v, "onlineStrangers")?;
             }
 
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             sqlx::query(
                 r#"
                 INSERT INTO flora_core.user_privacy_settings (
@@ -253,7 +254,7 @@ impl UserPrivacySettings for SqlUsersStore {
 impl UserBlocklist for SqlUsersStore {
     fn list(&self, owner_user_uuid: Uuid) -> BoxFuture<'_, Result<Vec<BlockRecord>, String>> {
         Box::pin(async move {
-            let rows = sqlx::query_as::<_, (Uuid, DateTime<Utc>)>(
+            let rows = sqlx::query_as::<_, (Uuid, OffsetDateTime)>(
                 r#"
                 SELECT blocked_user_uuid, created_at
                 FROM flora_core.user_blocks
@@ -300,7 +301,7 @@ impl UserBlocklist for SqlUsersStore {
             if exists {
                 return Ok(());
             }
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             sqlx::query(
                 r#"
                 INSERT INTO flora_core.user_blocks (owner_user_uuid, blocked_user_uuid, created_at)
@@ -342,7 +343,7 @@ impl UserBlocklist for SqlUsersStore {
 impl UserPresence for SqlUsersStore {
     fn touch(&self, user_uuid: Uuid) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             sqlx::query(
                 r#"
                 INSERT INTO flora_core.user_presence (user_uuid, last_seen_at_utc)
@@ -362,7 +363,7 @@ impl UserPresence for SqlUsersStore {
     fn last_seen_by_uuids(
         &self,
         user_uuids: &[Uuid],
-    ) -> BoxFuture<'_, Result<Vec<(Uuid, DateTime<Utc>)>, String>> {
+    ) -> BoxFuture<'_, Result<Vec<(Uuid, OffsetDateTime)>, String>> {
         let ids = user_uuids.to_vec();
         Box::pin(async move {
             if ids.is_empty() {
@@ -411,11 +412,21 @@ impl UserProfileQueries for SqlUsersStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| e.to_string())?;
-            Ok(row.map(|r| ProfileSnapshot {
+            let Some(r) = row else {
+                return Ok(None);
+            };
+            let birth_date = r
+                .birth_date
+                .map(|d| {
+                    d.format(format_description!("[year]-[month]-[day]"))
+                        .map_err(|e| e.to_string())
+                })
+                .transpose()?;
+            Ok(Some(ProfileSnapshot {
                 display_name: r.display_name.unwrap_or_default().trim().to_string(),
                 status: r.status.unwrap_or_default(),
                 gender: r.gender,
-                birth_date: r.birth_date.map(|d| d.format("%Y-%m-%d").to_string()),
+                birth_date,
                 avatar_uuid: r.avatar_uuid,
             }))
         })
@@ -494,7 +505,7 @@ impl UserProfileQueries for SqlUsersStore {
         let status = status.map(str::to_string);
         let fallback_username = fallback_username.to_string();
         Box::pin(async move {
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             let existing = sqlx::query_as::<_, ProfileRow>(
                 r#"
                 SELECT display_name, status, gender, birth_date, avatar_uuid
@@ -511,9 +522,9 @@ impl UserProfileQueries for SqlUsersStore {
                 None => None,
                 Some("") => Some(None),
                 Some(s) => {
-                    let d = NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| {
-                        "Неверный формат даты рождения (ожидается ГГГГ-ММ-ДД).".to_string()
-                    })?;
+                    let d = Date::parse(s, format_description!("[year]-[month]-[day]")).map_err(
+                        |_| "Неверный формат даты рождения (ожидается ГГГГ-ММ-ДД).".to_string(),
+                    )?;
                     Some(Some(d))
                 }
             };

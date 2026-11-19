@@ -6,6 +6,7 @@
 //! экономика людей, Sybil-защита — на уровне personhood, а не «один человек — сто кошельков».
 
 use flora_economy_crypto::amount::{AccountId, Timestamp};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// UUID пользователя → идентификатор аккаунта ядра (те же 16 байт).
@@ -26,8 +27,12 @@ pub fn sequencer_time(wall_clock_ms: i64, last_entry_at: Timestamp) -> Timestamp
 }
 
 /// Текущее настенное время (Unix-мс UTC).
+///
+/// Раскладка та же, что у прежнего `Utc::now().timestamp_millis()`:
+/// секунды × 1000 + миллисекунды внутри секунды (значение всегда UTC-инстант).
 pub fn wall_clock_now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    let now = OffsetDateTime::now_utc();
+    now.unix_timestamp() * 1_000 + i64::from(now.millisecond())
 }
 
 #[cfg(test)]

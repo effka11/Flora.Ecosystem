@@ -7,11 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use chrono::Utc;
 use flora_auth_contracts::AccountDirectory;
 use flora_users_contracts::{BidirectionalBlocklist, UserProfileProvisioner, UserProfileQueries};
 use fsa_core::people::{PeopleQuery, PeopleSearch, PersonDoc};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
@@ -144,7 +144,7 @@ impl PeopleSearchHost {
             .collect();
 
         const SEARCH_BATCH: usize = 50;
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let mut visible = Vec::new();
         let mut fsa_offset = 0;
         loop {

@@ -5,7 +5,7 @@
 //! dotnet/runtime), корректно округлённое, поэтому при одинаковых тиках Rust получает
 //! бит-в-бит тот же f64. Разница тиков — точная целочисленная операция в обоих рантаймах.
 
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 
 /// 100-наносекундных тиков в часе (`TimeSpan.TicksPerHour`).
 pub const TICKS_PER_HOUR: i64 = 36_000_000_000;
@@ -16,13 +16,15 @@ pub const TICKS_PER_DAY: i64 = 864_000_000_000;
 /// Разница `later − earlier` в тиках .NET (100 нс) — аналог `(later - earlier).Ticks`.
 ///
 /// Точность источников данных (Postgres `timestamptz` — микросекунды; golden-вектора —
-/// миллисекунды) кратна 100 нс, поэтому деление наносекунд на 100 точное. Интервалы
-/// прикладные (возраст контента), переполнение i64-наносекунд (~292 года) недостижимо.
-pub fn ticks_between(earlier: DateTime<Utc>, later: DateTime<Utc>) -> i64 {
-    (later - earlier)
-        .num_nanoseconds()
-        .expect("интервал больше ~292 лет вне прикладной области")
-        / 100
+/// миллисекунды) кратна 100 нс, поэтому деление наносекунд на 100 точное.
+///
+/// Наносекунды считаются в i128, так что промежуточная разность не ограничена
+/// i64-наносекундами (~292 года): `time::OffsetDateTime` укладывается в ±9999 лет,
+/// это ≈6.3e20 нс и ≈6.3e18 тиков после деления — меньше `i64::MAX` (~9.2e18).
+/// Прикладные интервалы (возраст контента) на порядки меньше обоих пределов.
+pub fn ticks_between(earlier: OffsetDateTime, later: OffsetDateTime) -> i64 {
+    let nanos = (later - earlier).whole_nanoseconds();
+    i64::try_from(nanos / 100).expect("тиков больше, чем представляет i64; вне области DateTime")
 }
 
 /// `TimeSpan.TotalHours` от разницы в тиках: `(double)ticks / TicksPerHour`.
@@ -38,9 +40,10 @@ pub fn total_days(ticks: i64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use time::format_description::well_known::Rfc3339;
 
-    fn utc(s: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    fn utc(s: &str) -> OffsetDateTime {
+        OffsetDateTime::parse(s, &Rfc3339).expect("rfc3339 timestamp")
     }
 
     #[test]

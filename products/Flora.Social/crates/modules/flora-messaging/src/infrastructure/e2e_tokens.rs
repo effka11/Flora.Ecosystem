@@ -10,10 +10,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -70,15 +70,15 @@ impl E2eProofTokens {
         &self,
         user_uuid: Uuid,
         recovery_key_id: Uuid,
-    ) -> Option<(String, DateTime<Utc>)> {
-        let expires_at = Utc::now() + Duration::minutes(RECOVERY_UNLOCK_TTL_MINUTES);
+    ) -> Option<(String, OffsetDateTime)> {
+        let expires_at = OffsetDateTime::now_utc() + Duration::minutes(RECOVERY_UNLOCK_TTL_MINUTES);
         let payload = TokenPayload {
             kind: "recovery-unlock".into(),
             user_uuid,
             scope_id: recovery_key_id,
             new_device_uuid: None,
             approving_device_uuid: None,
-            expires_at_unix: expires_at.timestamp(),
+            expires_at_unix: expires_at.unix_timestamp(),
         };
         Some((self.sign(&payload)?, expires_at))
     }
@@ -89,15 +89,15 @@ impl E2eProofTokens {
         key_epoch_id: Uuid,
         new_device_uuid: Uuid,
         approving_device_uuid: Uuid,
-    ) -> Option<(String, DateTime<Utc>)> {
-        let expires_at = Utc::now() + Duration::minutes(DEVICE_APPROVAL_TTL_MINUTES);
+    ) -> Option<(String, OffsetDateTime)> {
+        let expires_at = OffsetDateTime::now_utc() + Duration::minutes(DEVICE_APPROVAL_TTL_MINUTES);
         let payload = TokenPayload {
             kind: "device-approval".into(),
             user_uuid,
             scope_id: key_epoch_id,
             new_device_uuid: Some(new_device_uuid),
             approving_device_uuid: Some(approving_device_uuid),
-            expires_at_unix: expires_at.timestamp(),
+            expires_at_unix: expires_at.unix_timestamp(),
         };
         Some((self.sign(&payload)?, expires_at))
     }
@@ -161,7 +161,7 @@ impl E2eProofTokens {
         if payload.user_uuid != user_uuid {
             return Err("Proof-токен выдан другому пользователю.".into());
         }
-        if Utc::now().timestamp() > payload.expires_at_unix {
+        if OffsetDateTime::now_utc().unix_timestamp() > payload.expires_at_unix {
             return Err("Proof-токен истёк.".into());
         }
         Ok(payload)
@@ -239,7 +239,7 @@ mod tests {
                 scope_id: Uuid::now_v7(),
                 new_device_uuid: None,
                 approving_device_uuid: None,
-                expires_at_unix: Utc::now().timestamp() + 10_000,
+                expires_at_unix: OffsetDateTime::now_utc().unix_timestamp() + 10_000,
             })
             .unwrap(),
         );

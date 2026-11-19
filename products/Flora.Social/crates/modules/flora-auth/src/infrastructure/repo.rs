@@ -1,7 +1,7 @@
 //! sqlx-репозиторий Auth (`user_sessions`, `user_accounts`).
 
-use chrono::{DateTime, Duration, Utc};
 use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::domain::refresh_machine::{RefreshDecision, ReplayRecord, SessionState, decide};
@@ -16,8 +16,8 @@ const STATUS_REVOKED_USER: i32 = 4;
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct SessionRow {
     pub session_id: Uuid,
-    pub created_at: DateTime<Utc>,
-    pub last_activity: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub last_activity: OffsetDateTime,
     pub ip_address: String,
     pub city: Option<String>,
     pub country_code: Option<String>,
@@ -59,7 +59,7 @@ pub struct LoginAccountRow {
 pub struct SecurityLogRow {
     pub user_uuid: Uuid,
     pub login_failures: i16,
-    pub login_locked_until: Option<DateTime<Utc>>,
+    pub login_locked_until: Option<OffsetDateTime>,
 }
 
 /// Строка TOTP-секрета для фонового бэкфилла и ротации ключей.
@@ -81,7 +81,7 @@ impl AuthRepo {
     pub async fn list_active_sessions(
         &self,
         user_uuid: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Vec<SessionRow>, sqlx::Error> {
         sqlx::query_as::<_, SessionRow>(
             r#"
@@ -104,7 +104,7 @@ impl AuthRepo {
         &self,
         user_uuid: Uuid,
         jwt_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(
             r#"
@@ -136,7 +136,7 @@ impl AuthRepo {
         &self,
         user_uuid: Uuid,
         jwt_id: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<Uuid>, sqlx::Error> {
         sqlx::query_scalar(
             r#"
@@ -179,7 +179,7 @@ impl AuthRepo {
         &self,
         user_uuid: Uuid,
         current_session_id: Option<Uuid>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<u64, sqlx::Error> {
         let result = sqlx::query(
             r#"
@@ -207,7 +207,7 @@ impl AuthRepo {
         &self,
         user_uuid: Uuid,
         current_jti: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<u64, sqlx::Error> {
         let result = sqlx::query(
             r#"
@@ -265,7 +265,7 @@ impl AuthRepo {
     pub async fn find_active_session_by_refresh(
         &self,
         refresh_token: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<RefreshSessionRow>, sqlx::Error> {
         let refresh_hash = hash_refresh_token(refresh_token);
         sqlx::query_as::<_, RefreshSessionRow>(
@@ -312,8 +312,8 @@ impl AuthRepo {
         expected_rotation_id: i64,
         new_jwt_id: &str,
         new_refresh_token: &str,
-        expires_at: DateTime<Utc>,
-        last_activity: DateTime<Utc>,
+        expires_at: OffsetDateTime,
+        last_activity: OffsetDateTime,
         new_rotation_id: i64,
     ) -> Result<bool, sqlx::Error> {
         let expected_refresh_hash = hash_refresh_token(expected_refresh_token);
@@ -373,7 +373,7 @@ impl AuthRepo {
     pub async fn find_session_id_by_refresh(
         &self,
         refresh_token: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<Uuid>, sqlx::Error> {
         let refresh_hash = hash_refresh_token(refresh_token);
         sqlx::query_scalar(
@@ -596,7 +596,7 @@ impl AuthRepo {
     /// `valid_until`. Возвращает число удалённых строк.
     pub async fn cleanup_expired_replays(
         &self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         batch_limit: i64,
     ) -> Result<u64, sqlx::Error> {
         let result = sqlx::query(
@@ -635,7 +635,7 @@ impl AuthRepo {
         Ok(result.rows_affected())
     }
 
-    pub async fn cleanup_expired_pending(&self, now: DateTime<Utc>) -> Result<u64, sqlx::Error> {
+    pub async fn cleanup_expired_pending(&self, now: OffsetDateTime) -> Result<u64, sqlx::Error> {
         let result = sqlx::query(
             r#"
             DELETE FROM flora_core.pending_registrations
@@ -685,9 +685,9 @@ impl AuthRepo {
     pub async fn record_login_failure(
         &self,
         user_uuid: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         max_failures: i16,
-        locked_until: DateTime<Utc>,
+        locked_until: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -725,7 +725,7 @@ impl AuthRepo {
     pub async fn clear_login_failures_on_success(
         &self,
         user_uuid: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -747,7 +747,7 @@ impl AuthRepo {
     pub async fn touch_account_last_login(
         &self,
         user_uuid: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -770,8 +770,8 @@ impl AuthRepo {
         user_uuid: Uuid,
         agent_hash: &str,
         ip_address: &str,
-        expires_at: DateTime<Utc>,
-        now: DateTime<Utc>,
+        expires_at: OffsetDateTime,
+        now: OffsetDateTime,
         jwt_id: &str,
         refresh_token: &str,
         csrf_token: &str,
@@ -846,8 +846,8 @@ impl AuthRepo {
         email: &str,
         username: &str,
         password_hash: &str,
-        expires_at: DateTime<Utc>,
-        now: DateTime<Utc>,
+        expires_at: OffsetDateTime,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -899,7 +899,7 @@ impl AuthRepo {
         username: &str,
         phone: &str,
         password_hash: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -958,7 +958,7 @@ impl AuthRepo {
         &self,
         user_uuid: Uuid,
         password_hash: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1009,7 +1009,7 @@ impl AuthRepo {
         &self,
         user_uuid: Uuid,
         keep_session_id: Option<Uuid>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<u64, sqlx::Error> {
         let result = sqlx::query(
             r#"
@@ -1036,7 +1036,7 @@ impl AuthRepo {
         &self,
         user_uuid: Uuid,
         current_jti: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<u64, sqlx::Error> {
         let result = sqlx::query(
             r#"
@@ -1130,7 +1130,7 @@ impl AuthRepo {
         &self,
         user_uuid: Uuid,
         email: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1151,7 +1151,7 @@ impl AuthRepo {
         &self,
         user_uuid: Uuid,
         phone: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1172,7 +1172,7 @@ impl AuthRepo {
         &self,
         user_uuid: Uuid,
         secret: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1192,7 +1192,7 @@ impl AuthRepo {
     pub async fn enable_two_factor(
         &self,
         user_uuid: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1211,7 +1211,7 @@ impl AuthRepo {
     pub async fn disable_two_factor(
         &self,
         user_uuid: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1281,7 +1281,7 @@ impl AuthRepo {
         user_uuid: Uuid,
         expected: &str,
         replacement: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<bool, sqlx::Error> {
         let result = sqlx::query(
             r#"
@@ -1367,7 +1367,7 @@ impl AuthRepo {
         user_uuid: Uuid,
         username: &str,
     ) -> Result<(), sqlx::Error> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         sqlx::query(
             r#"
             UPDATE flora_core.user_accounts
@@ -1434,7 +1434,7 @@ pub struct PreparedGrant {
     pub new_rotation_id: i64,
     pub new_jwt_id: String,
     pub new_refresh_hash: String,
-    pub refresh_expires_at: DateTime<Utc>,
+    pub refresh_expires_at: OffsetDateTime,
     pub spent_hash: String,
     pub key_id: String,
     pub nonce: Vec<u8>,
@@ -1450,7 +1450,7 @@ pub struct StoredGrant {
     pub spent_hash: String,
     pub replacement_hash: String,
     pub replacement_rotation_id: i64,
-    pub refresh_expires_at: DateTime<Utc>,
+    pub refresh_expires_at: OffsetDateTime,
     pub key_id: String,
     pub nonce: Vec<u8>,
     pub ciphertext: Vec<u8>,
@@ -1476,11 +1476,11 @@ pub enum RefreshOutcome {
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct LockedSessionRow {
     status: i32,
-    expires_at: DateTime<Utc>,
+    expires_at: OffsetDateTime,
     refresh_token: String,
     rotation_id: i64,
     user_uuid: Uuid,
-    db_now: DateTime<Utc>,
+    db_now: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -1488,8 +1488,8 @@ struct ReplayDbRow {
     spent_hash: String,
     replacement_hash: String,
     replacement_rotation_id: i64,
-    refresh_expires_at: DateTime<Utc>,
-    valid_until: DateTime<Utc>,
+    refresh_expires_at: OffsetDateTime,
+    valid_until: OffsetDateTime,
     key_id: String,
     nonce: Vec<u8>,
     ciphertext: Vec<u8>,
@@ -1521,7 +1521,7 @@ pub struct PendingRegistrationRow {
     pub email: String,
     pub username: String,
     pub password_hash: String,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -1529,7 +1529,7 @@ pub struct PendingPasswordResetRow {
     pub reset_token: Uuid,
     pub user_uuid: Uuid,
     pub email: String,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
 }
 
 impl AuthRepo {
@@ -1548,7 +1548,7 @@ impl AuthRepo {
 
     pub async fn cleanup_expired_password_resets(
         &self,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query("DELETE FROM flora_core.pending_password_resets WHERE expires_at <= $1")
             .bind(now)
@@ -1600,8 +1600,8 @@ impl AuthRepo {
         reset_token: Uuid,
         user_uuid: Uuid,
         email: &str,
-        expires_at: DateTime<Utc>,
-        now: DateTime<Utc>,
+        expires_at: OffsetDateTime,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1651,8 +1651,8 @@ impl AuthRepo {
         &self,
         completion_token: Uuid,
         user_uuid: Uuid,
-        expires_at: DateTime<Utc>,
-        now: DateTime<Utc>,
+        expires_at: OffsetDateTime,
+        now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
@@ -1674,7 +1674,7 @@ impl AuthRepo {
     pub async fn consume_password_reset_grant(
         &self,
         completion_token: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Option<Uuid>, sqlx::Error> {
         sqlx::query_scalar(
             r#"
@@ -1693,7 +1693,7 @@ impl AuthRepo {
     pub async fn revoke_all_sessions_for_password(
         &self,
         user_uuid: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<u64, sqlx::Error> {
         self.revoke_other_sessions_for_password_except_id(user_uuid, None, now)
             .await

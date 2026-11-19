@@ -11,6 +11,7 @@ use std::time::Duration;
 use flora_auth::infrastructure::jwt::{AccessTokenClaims, JwtOptions, issue_access_token};
 use flora_shared::config::FloraConfig;
 use flora_shared::uuid_v5::dm_conversation_uuid;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 fn gateway(path: &str) -> String {
@@ -43,7 +44,7 @@ fn load_dev_jwt_secret() -> Option<String> {
 fn mint_bearer(secret: String, user: Uuid) -> String {
     let mut options = JwtOptions::from_config(&FloraConfig::default());
     options.secret = secret;
-    let now = chrono::Utc::now().timestamp();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
     issue_access_token(
         &options,
         &AccessTokenClaims {

@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use chrono::{DateTime, Utc};
 use fsa_core::PersonalizationLevel;
 use fsa_core::audio::{AudioQuery, AudioSearch, AudioTrack};
+use time::OffsetDateTime;
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
@@ -54,7 +54,7 @@ impl AudioSearchHost {
         artist_id: Option<Uuid>,
         tags: Option<&str>,
         genre_id: Option<&str>,
-        published_at: Option<DateTime<Utc>>,
+        published_at: Option<OffsetDateTime>,
     ) {
         let Some(track) = catalog_audio_track(
             track_uuid,
@@ -95,7 +95,7 @@ impl AudioSearchHost {
         if q.is_empty() {
             return Vec::new();
         }
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let mut query = AudioQuery::new(q, now);
         query.limit = limit;
         query.offset = offset;
@@ -187,7 +187,7 @@ fn catalog_audio_track(
     artist_id: Option<Uuid>,
     tags: Option<&str>,
     genre_id: Option<&str>,
-    published_at: Option<DateTime<Utc>>,
+    published_at: Option<OffsetDateTime>,
 ) -> Option<AudioTrack> {
     if scope != 1 {
         return None;
@@ -210,7 +210,7 @@ fn catalog_audio_track(
             .filter(|s| !s.is_empty())
             .map(str::to_string),
         explicit: false,
-        published_at: published_at.timestamp(),
+        published_at: published_at.unix_timestamp(),
         popularity_rank: 0.0,
     })
 }
@@ -256,8 +256,8 @@ mod tests {
             .block_on(fut)
     }
 
-    fn published_at() -> DateTime<Utc> {
-        DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("timestamp")
+    fn published_at() -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("timestamp")
     }
 
     #[test]

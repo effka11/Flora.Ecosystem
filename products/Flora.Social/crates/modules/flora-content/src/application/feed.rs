@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use fira_core::feed::{
     FeedCandidate, FiraFeedConfig, apply_author_diversity, apply_preferences, author_affinity,
     interleave_exploration, rank,
@@ -13,6 +12,7 @@ use fira_core::{FeedPreferences, SeenPostsMode};
 use flora_users_contracts::{
     BidirectionalBlocklist, FollowGraphReader, ProfileAccess, ProfileAccessField,
 };
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::feed_controls::preferences_from_row;
@@ -34,14 +34,14 @@ pub struct FeedPage {
     pub post_uuids: Vec<Uuid>,
     pub next_cursor: Option<String>,
     pub has_more: bool,
-    pub generated_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub generated_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone)]
 struct FeedSnapshot {
     post_uuids: Vec<Uuid>,
-    generated_at: DateTime<Utc>,
+    generated_at: OffsetDateTime,
 }
 
 struct CacheEntry {
@@ -105,7 +105,7 @@ impl FeedService {
         }
     }
 
-    pub async fn has_new(&self, user_uuid: Uuid, since: DateTime<Utc>) -> Result<bool, String> {
+    pub async fn has_new(&self, user_uuid: Uuid, since: OffsetDateTime) -> Result<bool, String> {
         let blocked = self
             .blocklist
             .blocked_user_ids_bidirectional(user_uuid)
@@ -143,7 +143,7 @@ impl FeedService {
     async fn load_personalization(
         &self,
         user_uuid: Uuid,
-        since_interaction: DateTime<Utc>,
+        since_interaction: OffsetDateTime,
     ) -> Result<Personalization, String> {
         let prefs = self.load_preferences(user_uuid).await?;
         let not_interested: HashSet<Uuid> = self
@@ -192,13 +192,13 @@ impl FeedService {
             .into_iter()
             .filter(|id| !blocked.contains(id))
             .collect();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         if following.is_empty() {
             return Ok(empty_page(now));
         }
 
         let show_reposts = self.load_preferences(user_uuid).await?.show_reposts;
-        let since = now - chrono::Duration::days(i64::from(self.subscription_window_days()));
+        let since = now - time::Duration::days(i64::from(self.subscription_window_days()));
         let max_candidates = i64::from(self.subscription_posts_take_limit());
 
         let author_posts = self
@@ -222,11 +222,11 @@ impl FeedService {
             .filter(|id| !author_post_ids.contains(id))
             .collect();
 
-        let mut timeline: HashMap<Uuid, DateTime<Utc>> = HashMap::new();
+        let mut timeline: HashMap<Uuid, OffsetDateTime> = HashMap::new();
         for post in &author_posts {
             timeline.insert(post.post_uuid, post.created_at);
         }
-        let first_repost_at: HashMap<Uuid, DateTime<Utc>> = first_reposts.into_iter().collect();
+        let first_repost_at: HashMap<Uuid, OffsetDateTime> = first_reposts.into_iter().collect();
         if !repost_only.is_empty() {
             let repost_posts = self
                 .repo
@@ -240,7 +240,7 @@ impl FeedService {
             }
         }
 
-        let mut ordered: Vec<(Uuid, DateTime<Utc>)> = timeline.into_iter().collect();
+        let mut ordered: Vec<(Uuid, OffsetDateTime)> = timeline.into_iter().collect();
         ordered.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let ordered_ids: Vec<Uuid> = ordered.into_iter().map(|(id, _)| id).collect();
 
@@ -272,8 +272,8 @@ impl FeedService {
         } else {
             None
         };
-        let expires = snapshot.generated_at
-            + chrono::Duration::seconds(i64::from(self.fira.cache_ttl_seconds));
+        let expires =
+            snapshot.generated_at + time::Duration::seconds(i64::from(self.fira.cache_ttl_seconds));
         Ok(FeedPage {
             post_uuids: page,
             next_cursor: next.clone(),
@@ -324,7 +324,7 @@ impl FeedService {
         user_uuid: Uuid,
         post_uuids: Vec<Uuid>,
     ) -> Result<FeedSnapshot, String> {
-        let generated_at = Utc::now();
+        let generated_at = OffsetDateTime::now_utc();
         let snapshot = FeedSnapshot {
             post_uuids,
             generated_at,
@@ -393,13 +393,12 @@ impl FeedService {
     }
 
     async fn compute_fira_feed(&self, user_uuid: Uuid) -> Result<Vec<Uuid>, String> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let window_days = self.subscription_window_days();
-        let since_sub = now - chrono::Duration::days(i64::from(window_days));
-        let since_trending =
-            now - chrono::Duration::days(i64::from(self.fira.trending_window_days));
+        let since_sub = now - time::Duration::days(i64::from(window_days));
+        let since_trending = now - time::Duration::days(i64::from(self.fira.trending_window_days));
         let since_interaction =
-            now - chrono::Duration::days(i64::from(self.fira.interaction_history_days));
+            now - time::Duration::days(i64::from(self.fira.interaction_history_days));
 
         let personal = self
             .load_personalization(user_uuid, since_interaction)
@@ -504,7 +503,7 @@ impl FeedService {
             trending_ids = self
                 .repo
                 .trending_post_ids(
-                    now - chrono::Duration::days(30),
+                    now - time::Duration::days(30),
                     self.pool_limit(0.15),
                     &following_set.iter().copied().collect::<Vec<_>>(),
                     user_uuid,
@@ -720,7 +719,7 @@ impl FeedService {
     async fn build_cold_start(
         &self,
         user_uuid: Uuid,
-        since_sub: DateTime<Utc>,
+        since_sub: OffsetDateTime,
         blocked: &HashSet<Uuid>,
         not_interested: &HashSet<Uuid>,
     ) -> Result<Vec<Uuid>, String> {
@@ -761,7 +760,7 @@ impl FeedService {
         user_uuid: Uuid,
         feed: Vec<Uuid>,
         subscription_posts: &[FeedPostLite],
-        since_sub: DateTime<Utc>,
+        since_sub: OffsetDateTime,
         blocked: &HashSet<Uuid>,
         not_interested: &HashSet<Uuid>,
     ) -> Result<Vec<Uuid>, String> {
@@ -862,7 +861,7 @@ impl FeedService {
     async fn get_exploration_ids(
         &self,
         user_uuid: Uuid,
-        primary_since: DateTime<Utc>,
+        primary_since: OffsetDateTime,
         exclude: &[Uuid],
         blocked: &HashSet<Uuid>,
         not_interested: &HashSet<Uuid>,
@@ -873,8 +872,8 @@ impl FeedService {
         }
         let windows = [
             primary_since,
-            primary_since - chrono::Duration::days(23),
-            DateTime::<Utc>::UNIX_EPOCH,
+            primary_since - time::Duration::days(23),
+            OffsetDateTime::UNIX_EPOCH,
         ];
         let exclude_set: HashSet<Uuid> = exclude.iter().copied().collect();
         let exclude_vec: Vec<Uuid> = exclude_set.iter().copied().collect();
@@ -936,7 +935,7 @@ fn encode_cursor(offset: usize) -> String {
     offset.to_string()
 }
 
-fn empty_page(now: DateTime<Utc>) -> FeedPage {
+fn empty_page(now: OffsetDateTime) -> FeedPage {
     FeedPage {
         post_uuids: Vec::new(),
         next_cursor: None,
@@ -950,8 +949,8 @@ fn page_from_list(
     ordered: Vec<Uuid>,
     take: i32,
     cursor: Option<&str>,
-    generated_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    generated_at: OffsetDateTime,
+    expires_at: OffsetDateTime,
 ) -> FeedPage {
     let offset = parse_cursor(cursor);
     let page: Vec<Uuid> = ordered

@@ -4,11 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use chrono::{DateTime, Utc};
 use flora_auth_contracts::AccountDirectory;
 use flora_users_contracts::{BidirectionalBlocklist, FeedAuthorProfiles};
 use fsa_core::feed::{FeedPost, FeedQuery, FeedSearch};
 use serde_json::Value;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::serialize::FeedSerializer;
@@ -211,9 +211,12 @@ impl FeedSearchHost {
         }
         let take = take.clamp(1, 50) as usize;
         let skip = skip.max(0) as usize;
-        let ids = self
-            .index
-            .search_ids(query, skip, take, Utc::now().timestamp());
+        let ids = self.index.search_ids(
+            query,
+            skip,
+            take,
+            OffsetDateTime::now_utc().unix_timestamp(),
+        );
         let post_uuids: Vec<Uuid> = ids
             .iter()
             .filter_map(|id| Uuid::parse_str(id).ok())
@@ -240,7 +243,7 @@ impl FeedSearchHost {
         author: Uuid,
         content: &str,
         community_id: Option<Uuid>,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) {
         match self
             .feed_post_for(post_uuid, author, content, community_id, created_at)
@@ -353,7 +356,7 @@ impl FeedSearchHost {
         author: Uuid,
         content: &str,
         community_id: Option<Uuid>,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<Option<FeedPost>, String> {
         let (community_id, community_name, community_private) =
             if let Some(community_id) = community_id {
@@ -430,7 +433,7 @@ fn feed_post(
     author_name: &str,
     community_id: Option<Uuid>,
     community_name: Option<&str>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 ) -> FeedPost {
     FeedPost {
         id: post_uuid.to_string(),
@@ -442,7 +445,7 @@ fn feed_post(
         community_name: community_name.map(ToString::to_string),
         lang: None,
         is_repost: false,
-        created_at: created_at.timestamp(),
+        created_at: created_at.unix_timestamp(),
         engagement_rank: 0.0,
     }
 }

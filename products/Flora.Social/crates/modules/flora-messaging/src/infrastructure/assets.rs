@@ -1,7 +1,7 @@
 //! Opaque E2E media blobs — `user_message_*_assets` (bytea, server never decrypts).
 
-use chrono::Utc;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub struct ImageAssetRow {
@@ -49,7 +49,7 @@ pub async fn insert_image_asset(
     .bind(receiver_uuid)
     .bind(content_type)
     .bind(encrypted_bytes)
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -58,7 +58,7 @@ pub async fn insert_image_asset(
 
 pub async fn delete_stale_unbound_image_assets(
     pool: &PgPool,
-    older_than: chrono::DateTime<Utc>,
+    older_than: OffsetDateTime,
 ) -> Result<u64, String> {
     sqlx::query(
         r#"
@@ -96,7 +96,7 @@ pub async fn insert_voice_asset(
     .bind(content_type)
     .bind(duration_ms)
     .bind(encrypted_bytes)
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -126,7 +126,7 @@ pub async fn insert_video_asset(
     .bind(content_type)
     .bind(duration_ms)
     .bind(encrypted_bytes)
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -331,7 +331,7 @@ pub async fn insert_group_image_asset(
     .bind(uploader_uuid)
     .bind(content_type)
     .bind(encrypted_bytes)
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -361,7 +361,7 @@ pub async fn insert_group_voice_asset(
     .bind(content_type)
     .bind(duration_ms)
     .bind(encrypted_bytes)
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;

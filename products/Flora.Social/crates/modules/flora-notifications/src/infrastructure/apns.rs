@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use chrono::Utc;
 use flora_shared::config::FloraConfig;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::Serialize;
 use serde_json::json;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::infrastructure::PushTokenRepo;
@@ -70,7 +70,7 @@ impl ApnsPushSender {
             &header,
             &ApnsClaims {
                 iss: &credentials.team_id,
-                iat: Utc::now().timestamp(),
+                iat: OffsetDateTime::now_utc().unix_timestamp(),
             },
             &credentials.private_key,
         ) {
@@ -107,7 +107,7 @@ impl ApnsPushSender {
                 .header("apns-priority", "10")
                 .header(
                     "apns-expiration",
-                    (Utc::now().timestamp() + 24 * 60 * 60).to_string(),
+                    (OffsetDateTime::now_utc().unix_timestamp() + 24 * 60 * 60).to_string(),
                 )
                 .body(payload_bytes.clone())
                 .send()

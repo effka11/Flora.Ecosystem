@@ -4,9 +4,9 @@
 //! подписи в application-слое) до истечения TTL; ciphertext открывает только
 //! target-устройство. Replay-защита: `recoveryRequestId` + hash тела.
 
-use chrono::{DateTime, Duration, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use super::e2e_epochs::E2eEpochRepoError;
@@ -22,8 +22,8 @@ pub struct StoredRecoveryEnvelopeRow {
     pub transferred_key_epoch_ids: Vec<Uuid>,
     pub envelope_canonical_json: String,
     pub request_body_hash: String,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
 }
 
 /// Server-attested запись устройства для проверок authority/подписи.
@@ -70,9 +70,9 @@ pub async fn store_recovery_envelope(
     recovery_request_id: Uuid,
     transferred_key_epoch_ids: &[Uuid],
     envelope_canonical_json: &str,
-) -> Result<DateTime<Utc>, E2eEpochRepoError> {
+) -> Result<OffsetDateTime, E2eEpochRepoError> {
     let body_hash = compute_body_hash(envelope_canonical_json);
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
 
     let mut tx = pool
         .begin()
@@ -181,7 +181,7 @@ pub async fn fetch_recovery_envelope(
     .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
 
     let Some(row) = row else { return Ok(None) };
-    if row.expires_at <= Utc::now() {
+    if row.expires_at <= OffsetDateTime::now_utc() {
         sqlx::query(
             r#"
             DELETE FROM flora_core.user_device_recovery_envelopes

@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use flora_shared::flora_uuid::new_uuid;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::posts::MAX_POST_CONTENT_LENGTH;
@@ -66,7 +66,7 @@ impl DraftsService {
         }
         let label = normalize_post_draft_label(label, (count + 1) as usize);
         let draft_uuid = new_uuid();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .insert_post_draft(draft_uuid, author, community_id, &label, content, now, now)
             .await
@@ -116,7 +116,7 @@ impl DraftsService {
             }
             draft.content = raw_content.to_string();
         }
-        draft.updated_at = Utc::now();
+        draft.updated_at = OffsetDateTime::now_utc();
         self.repo
             .update_post_draft(draft_uuid, &draft.label, &draft.content, draft.updated_at)
             .await

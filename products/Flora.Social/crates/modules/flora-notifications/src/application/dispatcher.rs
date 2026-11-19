@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use flora_notifications_contracts::{
     BoxFuture, CreateUserNotificationCommand, RealtimeNotificationRemovedSignal,
     RealtimeNotificationSignal, SocialActivityCommand, SocialActivityKind,
     UserNotificationDispatcher,
 };
 use flora_shared::flora_uuid::new_uuid;
+use time::OffsetDateTime;
 
 use crate::application::UserRealtimePublisher;
 use crate::application::notifications_search::{NotificationSearchIndex, notification_doc};
@@ -75,7 +75,7 @@ impl InboxNotificationDispatcher {
         }
         let category = normalize_category(&command.category);
         let notification_uuid = new_uuid();
-        let created_at = Utc::now();
+        let created_at = OffsetDateTime::now_utc();
 
         self.repo
             .insert(
@@ -136,7 +136,7 @@ impl InboxNotificationDispatcher {
         let notification_type = notification_type(&command.kind);
         let post_uuid = post_uuid(&command.kind);
         let category = "social";
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
 
         let mut tx = self.repo.begin().await?;
         let existing = self

@@ -12,7 +12,6 @@ workspace = true
 
 [dependencies]
 axum = { workspace = true, features = ["multipart"] }
-chrono = { workspace = true }
 fira-core = { workspace = true }
 fsa-core = { workspace = true }
 flora-music-contracts = { workspace = true }
@@ -23,6 +22,7 @@ serde_json = { workspace = true }
 getrandom = { workspace = true }
 # macros — для sqlx::migrate! (MIGRATOR модуля, §11.1)
 sqlx = { workspace = true, features = ["macros"] }
+time = { workspace = true }
 tokio = { workspace = true, features = ["process", "io-util", "fs", "time", "rt", "sync"] }
 tracing = { workspace = true }
 uuid = { workspace = true }

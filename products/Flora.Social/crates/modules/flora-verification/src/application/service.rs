@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
 use flora_shared::flora_uuid::new_uuid;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::application::smtp::{SendError, SmtpVerificationCodeSender};
@@ -30,7 +30,7 @@ pub enum ValidateStatus {
 #[derive(Debug, Clone)]
 pub struct BeginResult {
     pub token: Uuid,
-    pub expires_at_utc: chrono::DateTime<Utc>,
+    pub expires_at_utc: OffsetDateTime,
     pub dev_code: Option<String>,
 }
 
@@ -86,7 +86,7 @@ impl ChallengeService {
         subject_user_uuid: Option<Uuid>,
     ) -> Result<BeginResult, ChallengeError> {
         let normalized = target.trim().to_lowercase();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
 
         self.repo
             .remove_expired(now)
@@ -148,7 +148,7 @@ impl ChallengeService {
             });
         };
 
-        if challenge.expires_at <= Utc::now() {
+        if challenge.expires_at <= OffsetDateTime::now_utc() {
             self.repo
                 .remove(challenge.token)
                 .await
@@ -166,7 +166,7 @@ impl ChallengeService {
         ) {
             let attempts = self
                 .repo
-                .increment_attempts(challenge.token, Utc::now())
+                .increment_attempts(challenge.token, OffsetDateTime::now_utc())
                 .await
                 .map_err(ChallengeError::Db)?;
             if attempts.is_some_and(|attempts| attempts >= MAX_ATTEMPTS) {
@@ -187,7 +187,7 @@ impl ChallengeService {
             .consume_if_matches(
                 challenge.token,
                 &challenge.code_hash,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
                 MAX_ATTEMPTS,
             )
             .await

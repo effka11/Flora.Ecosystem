@@ -6,8 +6,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -18,7 +18,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub struct RealtimeMessageSignal {
     pub conversation_uuid: Uuid,
     pub sender_user_uuid: Uuid,
-    pub sent_at: DateTime<Utc>,
+    /// Wire: RFC3339 UTC (`…Z`) — тот же формат, что отдавал `chrono` (ADR-24).
+    #[serde(with = "flora_shared::time_fmt::serde_rfc3339")]
+    pub sent_at: OffsetDateTime,
     /// Optional client hint: `"dm"` | `"groupChat"`. Absent on older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -48,7 +50,9 @@ pub struct RealtimeNotificationSignal {
     pub actor_user_uuid: Option<Uuid>,
     pub post_uuid: Option<Uuid>,
     pub comment_uuid: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
+    /// Wire: RFC3339 UTC (`…Z`) — тот же формат, что отдавал `chrono` (ADR-24).
+    #[serde(with = "flora_shared::time_fmt::serde_rfc3339")]
+    pub created_at: OffsetDateTime,
     /// Present for `app_update` broadcasts when the admin supplied a manifest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<AppUpdatePayload>,
@@ -105,7 +109,9 @@ pub struct RealtimeNotificationRemovedSignal {
 pub struct RealtimePresenceSignal {
     pub user_uuid: Uuid,
     pub is_online: bool,
-    pub last_seen_at: Option<DateTime<Utc>>,
+    /// Wire: RFC3339 UTC (`…Z`) или `null` — тот же формат, что отдавал `chrono` (ADR-24).
+    #[serde(with = "flora_shared::time_fmt::serde_rfc3339::option")]
+    pub last_seen_at: Option<OffsetDateTime>,
 }
 
 /// SSE `event: typing` — DM compose activity (no FCM).
@@ -196,5 +202,123 @@ impl UserNotificationDispatcher for NoopUserNotificationDispatcher {
 
     fn retract_social(&self, _command: SocialActivityCommand) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
+    }
+}
+
+/// Паритет wire-формата дат (ADR-24): SSE-сигналы сериализуются той же строкой,
+/// что отдавал `chrono::DateTime<Utc>` до миграции на `time`.
+#[cfg(test)]
+mod wire_timestamp_tests {
+    use super::*;
+    use serde::Serialize;
+    use time::UtcOffset;
+    use time::macros::datetime;
+
+    #[derive(Serialize)]
+    struct Rfc3339Probe {
+        #[serde(with = "flora_shared::time_fmt::serde_rfc3339")]
+        at: OffsetDateTime,
+    }
+
+    #[test]
+    fn rfc3339_annotation_matches_chrono_wire_bytes() {
+        // Ожидаемые строки сняты с `chrono 0.4.45` до миграции: дробная часть
+        // печатается группами 3/6/9 знаков, хвостовые нули сохраняются,
+        // нулевые наносекунды — без точки.
+        for (at, expected) in [
+            (datetime!(2026-07-14 11:20:00 UTC), "2026-07-14T11:20:00Z"),
+            (
+                datetime!(2026-07-14 11:20:00.123 UTC),
+                "2026-07-14T11:20:00.123Z",
+            ),
+            (
+                datetime!(2026-07-14 11:20:00.500 UTC),
+                "2026-07-14T11:20:00.500Z",
+            ),
+            (
+                datetime!(2026-07-14 11:20:00.120 UTC),
+                "2026-07-14T11:20:00.120Z",
+            ),
+            (
+                datetime!(2026-07-14 11:20:00.123456 UTC),
+                "2026-07-14T11:20:00.123456Z",
+            ),
+            (
+                datetime!(2026-07-14 11:20:00.123456789 UTC),
+                "2026-07-14T11:20:00.123456789Z",
+            ),
+            (
+                datetime!(2026-07-14 11:20:00.000000001 UTC),
+                "2026-07-14T11:20:00.000000001Z",
+            ),
+        ] {
+            let json = serde_json::to_string(&Rfc3339Probe { at }).expect("serialize probe");
+            assert_eq!(json, format!("{{\"at\":\"{expected}\"}}"));
+        }
+    }
+
+    #[test]
+    fn realtime_message_signal_sent_at_is_rfc3339_utc_z() {
+        let signal = RealtimeMessageSignal {
+            conversation_uuid: Uuid::nil(),
+            sender_user_uuid: Uuid::nil(),
+            sent_at: datetime!(2026-07-14 11:20:00.123 UTC),
+            kind: Some("dm".to_owned()),
+        };
+
+        let json = serde_json::to_value(&signal).expect("serialize");
+        assert_eq!(json["sentAt"], "2026-07-14T11:20:00.123Z");
+
+        let restored: RealtimeMessageSignal = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(restored.sent_at, signal.sent_at);
+        assert_eq!(restored.sent_at.offset(), UtcOffset::UTC);
+    }
+
+    #[test]
+    fn realtime_notification_signal_created_at_has_no_fraction_at_whole_second() {
+        let signal = RealtimeNotificationSignal {
+            notification_uuid: Uuid::nil(),
+            notification_type: "like".to_owned(),
+            category: "social".to_owned(),
+            text: "x".to_owned(),
+            actor_user_uuid: None,
+            post_uuid: None,
+            comment_uuid: None,
+            created_at: datetime!(2026-07-14 11:20:00 UTC),
+            update: None,
+        };
+
+        let json = serde_json::to_value(&signal).expect("serialize");
+        assert_eq!(json["createdAt"], "2026-07-14T11:20:00Z");
+
+        let restored: RealtimeNotificationSignal =
+            serde_json::from_value(json).expect("deserialize");
+        assert_eq!(restored.created_at, signal.created_at);
+        assert_eq!(restored.created_at.offset(), UtcOffset::UTC);
+    }
+
+    #[test]
+    fn realtime_presence_last_seen_at_is_nullable_rfc3339() {
+        let signal = RealtimePresenceSignal {
+            user_uuid: Uuid::nil(),
+            is_online: true,
+            last_seen_at: Some(datetime!(2026-07-14 11:20:00.500 UTC)),
+        };
+
+        let json = serde_json::to_value(&signal).expect("serialize");
+        assert_eq!(json["lastSeenAt"], "2026-07-14T11:20:00.500Z");
+
+        let restored: RealtimePresenceSignal = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(restored.last_seen_at, signal.last_seen_at);
+
+        let offline = RealtimePresenceSignal {
+            user_uuid: Uuid::nil(),
+            is_online: false,
+            last_seen_at: None,
+        };
+        let json = serde_json::to_value(&offline).expect("serialize");
+        assert!(json["lastSeenAt"].is_null());
+        let restored: RealtimePresenceSignal = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(restored.last_seen_at, None);
     }
 }

@@ -1,8 +1,8 @@
 //! `flora_core.user_avatars` + `user_profiles.avatar_uuid` (Users-owned).
 
-use chrono::Utc;
 use flora_users_contracts::{BoxFuture, UserAvatarMedia, UserAvatarMediaBlob};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub async fn insert_user_avatar(
@@ -12,7 +12,7 @@ pub async fn insert_user_avatar(
     content_type: &str,
     data: &[u8],
 ) -> Result<(), sqlx::Error> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     sqlx::query(
         r#"
         INSERT INTO flora_core.user_avatars (uuid, user_uuid, content_type, data, created_at)
@@ -34,7 +34,7 @@ pub async fn set_profile_avatar_uuid(
     user_uuid: Uuid,
     avatar_uuid: Uuid,
 ) -> Result<(), sqlx::Error> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let updated = sqlx::query(
         r#"
         UPDATE flora_core.user_profiles
@@ -64,7 +64,7 @@ pub async fn set_profile_avatar_uuid(
 }
 
 pub async fn clear_profile_avatar_uuid(pool: &PgPool, user_uuid: Uuid) -> Result<(), String> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     sqlx::query(
         r#"
         UPDATE flora_core.user_profiles

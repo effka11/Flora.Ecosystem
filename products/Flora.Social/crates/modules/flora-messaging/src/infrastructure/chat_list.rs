@@ -1,7 +1,7 @@
 //! sqlx: folders + per-peer archive/mute flags (chat list overlay).
 
-use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, FromRow)]
@@ -11,7 +11,7 @@ pub struct ChatFolderRow {
     pub label: String,
     pub icon: Option<String>,
     pub avatar_uri: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -81,7 +81,7 @@ impl ChatListRepo {
         icon: Option<&str>,
         avatar_uri: Option<&str>,
         member_peer_uuids: &[Uuid],
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         max_folder_icons: i64,
     ) -> Result<(), String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
@@ -202,7 +202,7 @@ impl ChatListRepo {
         owner: Uuid,
         folder_id: Uuid,
         other_user_uuid: Uuid,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<bool, String> {
         let owned: Option<i32> = sqlx::query_scalar(
             r#"
@@ -303,7 +303,7 @@ impl ChatListRepo {
         owner: Uuid,
         other: Uuid,
         archived: bool,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), String> {
         self.upsert_flag(owner, other, Some(archived), None, now)
             .await
@@ -315,7 +315,7 @@ impl ChatListRepo {
         owner: Uuid,
         other: Uuid,
         archived: bool,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         max_folder_icons: i64,
     ) -> Result<(), String> {
         if !archived {
@@ -437,7 +437,7 @@ impl ChatListRepo {
         owner: Uuid,
         other: Uuid,
         muted: bool,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), String> {
         self.upsert_flag(owner, other, None, Some(muted), now).await
     }
@@ -448,7 +448,7 @@ impl ChatListRepo {
         other: Uuid,
         archived: Option<bool>,
         muted: Option<bool>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), String> {
         if other == owner {
             return Err("Некорректный собеседник.".into());

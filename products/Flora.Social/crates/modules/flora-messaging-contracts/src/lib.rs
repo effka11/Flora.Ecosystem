@@ -7,8 +7,8 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -151,7 +151,7 @@ pub struct ConversationPeerRow {
     pub last_message_uuid: Uuid,
     pub last_encrypted_for_me: Option<String>,
     pub last_content: Option<String>,
-    pub last_message_at: DateTime<Utc>,
+    pub last_message_at: OffsetDateTime,
     pub last_is_from_me: bool,
     /// `user_messages.is_read` последнего сообщения — тот же флаг, что отдаёт
     /// тредированный GET messages; для исходящего значит «прочитано получателем».

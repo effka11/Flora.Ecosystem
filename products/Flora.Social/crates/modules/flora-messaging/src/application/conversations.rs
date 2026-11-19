@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use flora_auth_contracts::AccountDirectory;
 use flora_messaging_contracts::{
     ConversationListItemDto, DeleteConversationOutcome, DeleteMessageOutcome,
@@ -12,9 +11,11 @@ use flora_messaging_contracts::{
     PostConversationMessageRequest, PushPreviewTarget, PushPreviewTargetProvider,
     SendMessageResultDto,
 };
+use flora_shared::time_fmt::format_utc_millis;
 use flora_shared::uuid_v5::dm_conversation_uuid;
 use flora_users_contracts::{FeedAuthorProfiles, MessagesAccess, OnlineStatusAccess, UserPresence};
 use serde::Serialize;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::cursor::{decode_cursor, encode_cursor};
@@ -423,7 +424,7 @@ impl ConversationService {
                 sender_uuid,
                 receiver_uuid,
                 tag,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )),
             _ => None,
         };
@@ -822,15 +823,15 @@ fn resolve_other_user(
     }
 }
 
-fn format_utc(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::Millis, true)
+fn format_utc(dt: OffsetDateTime) -> String {
+    format_utc_millis(dt).unwrap_or_default()
 }
 
 /// Resolve online for viewer using Users hot-path flag + last_seen for text.
 fn resolve_online_for_viewer(
     can_see: bool,
     is_online: bool,
-    last_seen: Option<DateTime<Utc>>,
+    last_seen: Option<OffsetDateTime>,
 ) -> (bool, Option<String>) {
     if !can_see {
         return (false, None);

@@ -17,7 +17,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use time::OffsetDateTime;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -120,9 +120,14 @@ pub async fn run_cycle(
                 .map_err(|e| e.to_string())
         },
         |user_uuid, expected, replacement| async move {
-            repo.compare_and_swap_two_factor_secret(user_uuid, &expected, &replacement, Utc::now())
-                .await
-                .map_err(|e| e.to_string())
+            repo.compare_and_swap_two_factor_secret(
+                user_uuid,
+                &expected,
+                &replacement,
+                OffsetDateTime::now_utc(),
+            )
+            .await
+            .map_err(|e| e.to_string())
         },
         config,
     )
@@ -147,9 +152,14 @@ pub async fn run_cycle(
             }
         },
         |user_uuid, expected, replacement| async move {
-            repo.compare_and_swap_two_factor_secret(user_uuid, &expected, &replacement, Utc::now())
-                .await
-                .map_err(|e| e.to_string())
+            repo.compare_and_swap_two_factor_secret(
+                user_uuid,
+                &expected,
+                &replacement,
+                OffsetDateTime::now_utc(),
+            )
+            .await
+            .map_err(|e| e.to_string())
         },
         config,
     )

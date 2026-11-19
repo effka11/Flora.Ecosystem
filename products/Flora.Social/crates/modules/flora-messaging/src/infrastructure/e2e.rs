@@ -1,18 +1,18 @@
 //! E2E account state + password key backup — opaque ciphertext only (server never decrypts).
 //! Also: legacy `user_e2e_keys` public-key store (ImportedSocialController parity).
 
-use chrono::{DateTime, Utc};
 use flora_messaging_contracts::{
     KeyBackupPayloadDto, PutKeyBackupRequestDto, RecoveryBackupMetaDto, RecoveryBackupPayloadDto,
 };
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct E2eAccountStateRow {
     pub state: String,
     pub freeze: bool,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: OffsetDateTime,
 }
 
 pub async fn fetch_account_state(
@@ -34,7 +34,7 @@ pub async fn fetch_account_state(
 }
 
 pub async fn ensure_state_initialized(pool: &PgPool, user_uuid: Uuid) -> Result<(), String> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     sqlx::query(
         r#"
         INSERT INTO flora_core.user_e2e_account_states
@@ -107,7 +107,7 @@ pub async fn put_key_backup(
         return Err(PutKeyBackupRepoError::AccountLocked);
     }
 
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let existing: Option<(Uuid,)> = sqlx::query_as(
         "SELECT user_uuid FROM flora_core.user_e2e_key_backups WHERE user_uuid = $1",
     )
@@ -309,7 +309,7 @@ pub async fn put_recovery_backup(
     user_uuid: Uuid,
     payload: &RecoveryBackupPayloadDto,
 ) -> Result<(), String> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let existing: Option<(Uuid,)> = sqlx::query_as(
         "SELECT recovery_key_id FROM flora_core.user_e2e_recovery_backups WHERE user_uuid = $1 AND recovery_key_id = $2",
     )
@@ -398,7 +398,7 @@ pub struct UserE2eKeyRow {
     pub user_uuid: Uuid,
     pub public_key_base64: String,
     pub device_uuid: Option<Uuid>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: OffsetDateTime,
 }
 
 pub async fn fetch_user_e2e_key(
@@ -445,7 +445,7 @@ pub async fn insert_user_e2e_key(
     user_uuid: Uuid,
     public_key_base64: &str,
     device_uuid: Uuid,
-    updated_at: DateTime<Utc>,
+    updated_at: OffsetDateTime,
 ) -> Result<(), String> {
     sqlx::query(
         r#"
@@ -469,7 +469,7 @@ pub async fn update_user_e2e_key(
     user_uuid: Uuid,
     public_key_base64: &str,
     device_uuid: Option<Uuid>,
-    updated_at: DateTime<Utc>,
+    updated_at: OffsetDateTime,
 ) -> Result<(), String> {
     sqlx::query(
         r#"
@@ -503,7 +503,7 @@ pub async fn lock_account(pool: &PgPool, user_uuid: Uuid) -> Result<(), String> 
     if !should_set_locked_after_password_reset(&state.state) {
         return Ok(());
     }
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     sqlx::query(
         r#"
         UPDATE flora_core.user_e2e_account_states
@@ -593,9 +593,9 @@ struct RecoveryMetaDbRow {
     epoch_set_hash_base64url: String,
     wordlist_id: String,
     words_count: i32,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    used_at: Option<DateTime<Utc>>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+    used_at: Option<OffsetDateTime>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -645,9 +645,8 @@ impl From<KeyBackupDbRow> for KeyBackupPayloadDto {
     }
 }
 
-fn format_utc(dt: DateTime<Utc>) -> String {
-    use chrono::SecondsFormat;
-    dt.to_rfc3339_opts(SecondsFormat::Millis, true)
+fn format_utc(dt: OffsetDateTime) -> String {
+    flora_shared::time_fmt::format_utc_millis(dt).unwrap_or_default()
 }
 
 impl From<RecoveryMetaDbRow> for RecoveryBackupMetaDto {

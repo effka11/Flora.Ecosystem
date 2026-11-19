@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use chrono::Utc;
 use flora_music_contracts::{MusicArtistSummaryDto, UploadMusicTrackResultDto};
 use flora_shared::flora_uuid::new_uuid;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::audio_search::AudioSearchHost;
@@ -147,7 +147,7 @@ impl UploadService {
             duration_ms: duration,
             file_size_bytes: prepared.file_size_bytes,
             published_at: None,
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
         };
         self.repo.insert_track(&row).await?;
         if !prepared_credits.is_empty() {
@@ -243,8 +243,8 @@ impl UploadService {
             cover_content_type: cover_ct,
             duration_ms: duration,
             file_size_bytes: prepared.file_size_bytes,
-            published_at: Some(Utc::now()),
-            created_at: Utc::now(),
+            published_at: Some(OffsetDateTime::now_utc()),
+            created_at: OffsetDateTime::now_utc(),
         };
         self.repo.insert_track(&row).await?;
         self.attach_credits(&prepared_credits).await?;
@@ -313,7 +313,7 @@ impl UploadService {
                 actor,
                 cover_data.as_deref(),
                 cover_ct.as_deref(),
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .await?;
 
@@ -368,7 +368,16 @@ impl UploadService {
         }
         let id = new_uuid();
         self.repo
-            .insert_artist(id, &name, &normalized, None, owner, None, None, Utc::now())
+            .insert_artist(
+                id,
+                &name,
+                &normalized,
+                None,
+                owner,
+                None,
+                None,
+                OffsetDateTime::now_utc(),
+            )
             .await?;
         Ok(vec![CreditInput {
             artist_uuid: id,

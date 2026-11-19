@@ -1,14 +1,14 @@
 //! Persistence: opaque organizer blob.
 
-use chrono::{DateTime, Utc};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub struct StoredBlob {
     pub revision: i64,
     pub wire: String,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Clone)]
@@ -22,7 +22,7 @@ impl OrganizerRepo {
     }
 
     pub async fn get(&self, owner: Uuid) -> Result<Option<StoredBlob>, sqlx::Error> {
-        let row = sqlx::query_as::<_, (i64, String, DateTime<Utc>)>(
+        let row = sqlx::query_as::<_, (i64, String, OffsetDateTime)>(
             r#"
             SELECT revision, wire, updated_at
             FROM flora_core.user_chat_organizer_blobs
@@ -48,7 +48,7 @@ impl OrganizerRepo {
         owner: Uuid,
         revision: i64,
         wire: &str,
-        updated_at: DateTime<Utc>,
+        updated_at: OffsetDateTime,
     ) -> Result<bool, sqlx::Error> {
         if revision == 1 {
             let result = sqlx::query(

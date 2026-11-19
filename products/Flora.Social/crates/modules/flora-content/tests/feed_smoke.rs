@@ -9,12 +9,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::{Duration as ChronoDuration, Utc};
 use flora_auth::infrastructure::jwt::{AccessTokenClaims, JwtOptions, issue_access_token};
 use flora_shared::config::FloraConfig;
 use flora_shared::npgsql::NpgsqlConnectionString;
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;
+use time::{Duration as TimeDuration, OffsetDateTime};
 use uuid::Uuid;
 
 fn gateway_feed_url() -> String {
@@ -122,7 +122,7 @@ fn bearer(cfg: &FloraConfig, user_uuid: Uuid) -> String {
     {
         jwt.secret = s;
     }
-    let now = Utc::now().timestamp();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
     let token = issue_access_token(
         &jwt,
         &AccessTokenClaims {
@@ -162,7 +162,9 @@ async fn feed_has_new_and_create_post_smoke() {
     assert!(feed_json.get("items").is_some());
     assert!(feed_json.get("hasMore").is_some());
 
-    let since = (Utc::now() - ChronoDuration::days(30)).to_rfc3339();
+    let since =
+        flora_shared::time_fmt::format_utc_auto(OffsetDateTime::now_utc() - TimeDuration::days(30))
+            .expect("RFC3339 timestamp");
     let has_new = client
         .get(format!(
             "{}?since={}",

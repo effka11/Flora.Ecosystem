@@ -9,4 +9,5 @@ pub mod flora_uuid;
 pub mod latin_identifiers;
 pub mod npgsql;
 pub mod ordinal;
+pub mod time_fmt;
 pub mod uuid_v5;

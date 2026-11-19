@@ -20,6 +20,7 @@ use flora_users_contracts::{
     OnlineStatusAccess, UserPresence,
 };
 use sqlx::PgPool;
+use time::OffsetDateTime;
 
 use crate::application::{
     AssetService, ChatListService, ConversationService, E2eEpochService, E2eKeyBackupService,
@@ -178,7 +179,7 @@ pub fn compose(
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
             loop {
                 interval.tick().await;
-                let threshold = chrono::Utc::now() - chrono::Duration::hours(24);
+                let threshold = OffsetDateTime::now_utc() - time::Duration::hours(24);
                 match infrastructure::delete_stale_unbound_image_assets(&cleanup_pool, threshold)
                     .await
                 {

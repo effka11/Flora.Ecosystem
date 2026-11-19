@@ -12,7 +12,6 @@ workspace = true
 
 [dependencies]
 axum = { workspace = true }
-chrono = { workspace = true }
 flora-shared = { workspace = true }
 flora-verification-contracts = { workspace = true }
 getrandom = { workspace = true }
@@ -23,6 +22,7 @@ prost = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true }
 subtle = { workspace = true }
+time = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "net", "time"] }
 tonic = { workspace = true }
 tracing = { workspace = true }

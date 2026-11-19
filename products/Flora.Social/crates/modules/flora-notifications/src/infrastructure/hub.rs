@@ -195,9 +195,9 @@ impl Default for UserRealtimeHub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use futures_util::StreamExt;
     use std::sync::Arc;
+    use time::OffsetDateTime;
 
     #[tokio::test]
     async fn publish_reaches_subscriber() {
@@ -214,7 +214,7 @@ mod tests {
         let signal = RealtimeMessageSignal {
             conversation_uuid: Uuid::now_v7(),
             sender_user_uuid: Uuid::now_v7(),
-            sent_at: Utc::now(),
+            sent_at: OffsetDateTime::now_utc(),
             kind: Some("dm".into()),
         };
         hub.publish_message(user, &signal);
@@ -240,7 +240,7 @@ mod tests {
             actor_user_uuid: Some(Uuid::now_v7()),
             post_uuid: Some(Uuid::now_v7()),
             comment_uuid: None,
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
             update: None,
         };
         hub.publish_notification(user, &signal);
@@ -301,7 +301,7 @@ mod tests {
         let signal = RealtimePresenceSignal {
             user_uuid: Uuid::now_v7(),
             is_online: true,
-            last_seen_at: Some(Utc::now()),
+            last_seen_at: Some(OffsetDateTime::now_utc()),
         };
         hub.publish_presence_to_connection(user, a_conn, &signal);
 

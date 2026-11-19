@@ -10,8 +10,8 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::account::{AccountService, ChangePasswordError, DeleteAccountError};
@@ -887,14 +887,21 @@ pub struct EmailChangeBeginResponse {
     pub dev_verification_code: Option<String>,
 }
 
-pub fn format_utc(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::Millis, true)
+/// RFC3339 с миллисекундами UTC — wire-формат Auth (ADR-24).
+///
+/// `[year]-…` с миллисекундами и литеральным `Z` не может не отформатировать
+/// `time::OffsetDateTime` (без `large-dates` год всегда в пределах ±9999), поэтому
+/// сбой форматирования — нарушение инварианта, а не ожидаемая ошибка: паника
+/// громко ловит его вместо тихой порчи `expiresAt` на wire.
+pub fn format_utc(dt: OffsetDateTime) -> String {
+    flora_shared::time_fmt::format_utc_millis(dt)
+        .expect("RFC3339 millis formatting of a stored timestamp")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use time::format_description::well_known::Rfc3339;
 
     #[test]
     fn session_list_item_json_shape() {
@@ -914,7 +921,9 @@ mod tests {
         assert!(v["city"].is_null());
         assert_eq!(v["isCurrent"], true);
         assert_eq!(
-            format_utc(Utc.with_ymd_and_hms(2026, 7, 14, 12, 0, 0).unwrap()),
+            format_utc(
+                OffsetDateTime::parse("2026-07-14T12:00:00Z", &Rfc3339).expect("rfc3339 timestamp")
+            ),
             "2026-07-14T12:00:00.000Z"
         );
     }

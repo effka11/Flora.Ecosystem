@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{Duration, SecondsFormat, Utc};
 use flora_auth_contracts::AccountDirectory;
 use flora_messaging_contracts::{
     AccountBlockRequest, CreateFrankingReportRequest, ForwardFrankingReportRequest,
@@ -16,8 +15,11 @@ use flora_messaging_contracts::{
     FrankingVerificationStatus, FrankingWrapTargetsDto, PostFrankingWrapsRequest,
     ResolveFrankingReportRequest, ServerFrankReceiptDto,
 };
+use flora_shared::time_fmt::{format_utc_micros, format_utc_millis};
 use flora_shared::uuid_v5::dm_conversation_uuid;
 use flora_users_contracts::AccountSanctions;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::infrastructure::franking::{
@@ -321,7 +323,7 @@ pub fn status_after_claim(has_claimer_wrap: bool) -> FrankingReportStatus {
 /// Санкция, посчитанная до записи: срок (None — навсегда) и код резолюции.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AccountBlockPlan {
-    blocked_until: Option<chrono::DateTime<Utc>>,
+    blocked_until: Option<OffsetDateTime>,
     resolution_code: String,
 }
 
@@ -333,7 +335,7 @@ struct AccountBlockPlan {
 fn plan_account_block(
     decision: FrankingResolveDecision,
     request: Option<&AccountBlockRequest>,
-    now: chrono::DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<Option<AccountBlockPlan>, FrankingError> {
     if decision == FrankingResolveDecision::Rejected {
         return Ok(None);
@@ -440,7 +442,7 @@ impl FrankingService {
             ));
         }
 
-        let since = Utc::now() - Duration::hours(24);
+        let since = OffsetDateTime::now_utc() - Duration::hours(24);
         let recent = self
             .repo
             .reports_created_since(reporter, since)
@@ -490,7 +492,7 @@ impl FrankingService {
             .validate_submit_wraps(reporter, msg.sender_user_uuid, &roster, &body.wraps)
             .await?;
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let report_uuid = Uuid::now_v7();
         let row = ReportRow {
             report_uuid,
@@ -622,7 +624,7 @@ impl FrankingService {
         if row.status != status_token(FrankingReportStatus::Open) {
             return Err(FrankingError::Conflict("Заявка уже занята.".into()));
         }
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let ok = self
             .repo
             .claim_open(report_uuid, caller, row.reporter_user_uuid, now)
@@ -648,7 +650,12 @@ impl FrankingService {
         }
         let ok = self
             .repo
-            .release(report_uuid, caller, row.reporter_user_uuid, Utc::now())
+            .release(
+                report_uuid,
+                caller,
+                row.reporter_user_uuid,
+                OffsetDateTime::now_utc(),
+            )
             .await
             .map_err(FrankingError::Internal)?;
         if !ok {
@@ -712,7 +719,7 @@ impl FrankingService {
                 &prepared,
                 caller,
                 audit_token(FrankingAuditEvent::WrapCreated),
-                Utc::now(),
+                OffsetDateTime::now_utc(),
                 lock,
             )
             .await
@@ -732,7 +739,7 @@ impl FrankingService {
         }
         let fetched = self
             .repo
-            .fetch_disclosure(report_uuid, caller, Utc::now())
+            .fetch_disclosure(report_uuid, caller, OffsetDateTime::now_utc())
             .await
             .map_err(map_disclosure_err)?;
         let (server_frank_receipt, frank_tag_base64_url, verification_status) =
@@ -794,7 +801,7 @@ impl FrankingService {
                 &prepared,
                 caller,
                 audit_token(FrankingAuditEvent::Forwarded),
-                Utc::now(),
+                OffsetDateTime::now_utc(),
                 WrapLock::ForwardCap {
                     reporter: row.reporter_user_uuid,
                     claimer: caller,
@@ -843,7 +850,7 @@ impl FrankingService {
                 "resolution code: до 64 ascii [A-Za-z0-9_-].".into(),
             ));
         }
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let block = plan_account_block(body.decision, body.account_block.as_ref(), now)?;
         // Санкция — итог разбора, поэтому её код сильнее клиентского.
         let code = match &block {
@@ -1274,15 +1281,15 @@ fn decode_b64u_limited(s: &str, max: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn format_utc(dt: chrono::DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::Millis, true)
+fn format_utc(dt: OffsetDateTime) -> String {
+    format_utc_millis(dt).unwrap_or_default()
 }
 
-fn encode_queue_cursor(created_at: chrono::DateTime<Utc>, report_uuid: Uuid) -> String {
+fn encode_queue_cursor(created_at: OffsetDateTime, report_uuid: Uuid) -> String {
     URL_SAFE_NO_PAD.encode(
         format!(
             "{}|{report_uuid}",
-            created_at.to_rfc3339_opts(SecondsFormat::Micros, true)
+            format_utc_micros(created_at).unwrap_or_default()
         )
         .as_bytes(),
     )
@@ -1290,7 +1297,7 @@ fn encode_queue_cursor(created_at: chrono::DateTime<Utc>, report_uuid: Uuid) -> 
 
 fn decode_queue_cursor(
     cursor: Option<&str>,
-) -> Result<Option<(chrono::DateTime<Utc>, Uuid)>, FrankingError> {
+) -> Result<Option<(OffsetDateTime, Uuid)>, FrankingError> {
     let Some(raw) = cursor.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -1302,9 +1309,8 @@ fn decode_queue_cursor(
     let (ts, id) = text
         .rsplit_once('|')
         .ok_or_else(|| FrankingError::BadRequest("некорректный cursor.".into()))?;
-    let created_at = chrono::DateTime::parse_from_rfc3339(ts)
-        .map_err(|_| FrankingError::BadRequest("некорректный cursor.".into()))?
-        .with_timezone(&Utc);
+    let created_at = OffsetDateTime::parse(ts, &Rfc3339)
+        .map_err(|_| FrankingError::BadRequest("некорректный cursor.".into()))?;
     let report_uuid = Uuid::parse_str(id)
         .map_err(|_| FrankingError::BadRequest("некорректный cursor.".into()))?;
     Ok(Some((created_at, report_uuid)))
@@ -1319,7 +1325,7 @@ pub fn build_insert_receipt(
     sender_user_uuid: Uuid,
     receiver_user_uuid: Uuid,
     frank_tag: [u8; 32],
-    server_received_at: chrono::DateTime<Utc>,
+    server_received_at: OffsetDateTime,
 ) -> InsertFrankReceipt {
     let server_received_at_str = format_utc(server_received_at);
     let ctx = fscp_core::FrankReceiptContextV1 {
@@ -1455,18 +1461,14 @@ mod tests {
 
     #[test]
     fn queue_cursor_roundtrip_and_rejects_garbage() {
-        let at = chrono::DateTime::parse_from_rfc3339("2026-08-17T12:00:00.123456Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let at = OffsetDateTime::parse("2026-08-17T12:00:00.123456Z", &Rfc3339).expect("timestamp");
         let id = Uuid::from_u128(9);
         let enc = encode_queue_cursor(at, id);
         let (got_at, got_id) = decode_queue_cursor(Some(&enc)).unwrap().unwrap();
         assert_eq!(got_at, at);
         assert_eq!(got_id, id);
-        let millis = at.to_rfc3339_opts(SecondsFormat::Millis, true);
-        let truncated = chrono::DateTime::parse_from_rfc3339(&millis)
-            .unwrap()
-            .with_timezone(&Utc);
+        let millis = format_utc_millis(at).expect("format");
+        let truncated = OffsetDateTime::parse(&millis, &Rfc3339).expect("truncated timestamp");
         assert!(at > truncated);
         assert!(decode_queue_cursor(None).unwrap().is_none());
         assert!(decode_queue_cursor(Some("")).unwrap().is_none());
@@ -1661,7 +1663,7 @@ mod tests {
             receipt_payload: payload,
             signature: vec![0; 64],
             key_id: Uuid::nil(),
-            server_received_at: Utc::now(),
+            server_received_at: OffsetDateTime::now_utc(),
         };
         let (dto, _) = receipt_to_dto(&row);
         assert_eq!(dto.server_received_at, signed_at);
@@ -1679,9 +1681,7 @@ mod tests {
         decision: FrankingResolveDecision,
         request: Option<AccountBlockRequest>,
     ) -> Result<Option<AccountBlockPlan>, FrankingError> {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-08-18T12:00:00.000Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = OffsetDateTime::parse("2026-08-18T12:00:00.000Z", &Rfc3339).expect("timestamp");
         plan_account_block(decision, request.as_ref(), now)
     }
 
@@ -1727,9 +1727,7 @@ mod tests {
 
     #[test]
     fn days_within_range_set_deadline_and_code() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-08-18T12:00:00.000Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = OffsetDateTime::parse("2026-08-18T12:00:00.000Z", &Rfc3339).expect("timestamp");
         for days in [MIN_ACCOUNT_BLOCK_DAYS, 7, 365, MAX_ACCOUNT_BLOCK_DAYS] {
             let plan = plan_account_block(
                 FrankingResolveDecision::Resolved,
@@ -1773,9 +1771,8 @@ mod tests {
         let reporter = Uuid::from_u128(1);
         let accused = Uuid::from_u128(2);
         let reviewer = Uuid::from_u128(3);
-        let deadline = chrono::DateTime::parse_from_rfc3339("2026-08-25T12:00:00.000Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let deadline =
+            OffsetDateTime::parse("2026-08-25T12:00:00.000Z", &Rfc3339).expect("timestamp");
         let row = ReportRow {
             report_uuid: Uuid::from_u128(4),
             persisted_message_uuid: Uuid::from_u128(5),

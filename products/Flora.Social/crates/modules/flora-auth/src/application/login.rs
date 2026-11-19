@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
 use flora_users_contracts::UserProfileReadQueries;
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::http::{LoginResponse, TwoFactorChallengeResponse, format_utc};
@@ -73,7 +73,7 @@ impl LoginService {
             return Err(LoginError::BadRequest("Укажите email."));
         }
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let _ = self
             .repo
             .cleanup_expired_pending(now)
@@ -192,7 +192,7 @@ impl LoginService {
                 sub: user.user_uuid.to_string(),
                 email: token_identifier,
                 jti: jwt_id,
-                expires_at: access_expires.timestamp(),
+                expires_at: access_expires.unix_timestamp(),
             },
         );
 
@@ -231,7 +231,7 @@ impl LoginService {
     async fn register_failure(
         &self,
         user_uuid: Uuid,
-        now: chrono::DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), LoginError> {
         self.repo
             .record_login_failure(

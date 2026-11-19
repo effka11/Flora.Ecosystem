@@ -3,9 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{TimeDelta, Utc};
 use flora_shared::flora_uuid::new_uuid;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use tokio::task::JoinHandle;
 
 use crate::application::credits::resolve_role;
@@ -74,8 +74,17 @@ async fn run_backfill(repo: Arc<MusicRepo>) -> Result<(), sqlx::Error> {
                 id
             } else {
                 let id = new_uuid();
-                repo.insert_artist(id, name, &normalized, None, owner, None, None, Utc::now())
-                    .await?;
+                repo.insert_artist(
+                    id,
+                    name,
+                    &normalized,
+                    None,
+                    owner,
+                    None,
+                    None,
+                    OffsetDateTime::now_utc(),
+                )
+                .await?;
                 id
             };
 
@@ -102,7 +111,7 @@ async fn run_backfill(repo: Arc<MusicRepo>) -> Result<(), sqlx::Error> {
 }
 
 async fn run_orphan_cleanup(repo: Arc<MusicRepo>) -> Result<u64, sqlx::Error> {
-    let cutoff =
-        Utc::now() - TimeDelta::from_std(ORPHAN_TTL).unwrap_or_else(|_| TimeDelta::hours(1));
+    let cutoff = OffsetDateTime::now_utc()
+        - time::Duration::try_from(ORPHAN_TTL).unwrap_or_else(|_| time::Duration::hours(1));
     repo.delete_orphaned_artists(cutoff).await
 }

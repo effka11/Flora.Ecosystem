@@ -6,9 +6,9 @@
 //! Golden-вектор: `documents/test-vectors/fira/fira-p-scorer-v1.json` — снят **после**
 //! v1.1-гигиены (блоклист в кандидатном пуле), дефект через freeze не протянут (§17 FIRA.md).
 
-use chrono::{DateTime, Utc};
 use flora_shared::dotnet_time::{ticks_between, total_days};
 use flora_shared::ordinal::cmp_ordinal_ignore_case;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Порт `UserRecommendationOptions` (`Flora.Users.Contracts`, секция `UserRecommendation`).
@@ -47,7 +47,8 @@ pub struct PeopleCandidate {
     pub follower_count: i32,
     pub followed_by_following_count: i32,
     /// Недавняя активность профиля (не дата регистрации).
-    pub updated_at: DateTime<Utc>,
+    /// Скоринг берёт разницу инстантов, поэтому смещение значения не влияет.
+    pub updated_at: OffsetDateTime,
 }
 
 /// Score = followerScore + socialScore + recencyScore:
@@ -57,7 +58,7 @@ pub struct PeopleCandidate {
 pub fn score(
     candidate: &PeopleCandidate,
     options: &UserRecommendationOptions,
-    now_utc: DateTime<Utc>,
+    now_utc: OffsetDateTime,
 ) -> f64 {
     let follower_score =
         f64::from(candidate.follower_count.max(0) + 1).log10() * options.weight_followers;
@@ -78,7 +79,7 @@ pub fn score(
 pub fn rank(
     candidates: &[PeopleCandidate],
     options: &UserRecommendationOptions,
-    now_utc: DateTime<Utc>,
+    now_utc: OffsetDateTime,
 ) -> Vec<PeopleCandidate> {
     let mut scored: Vec<(f64, PeopleCandidate)> = candidates
         .iter()

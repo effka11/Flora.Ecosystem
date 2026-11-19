@@ -4,9 +4,9 @@
 //! One-shot legacy collapse in `migrations/0002_social_notification_groups.sql` /
 //! `0003_social_activity_group_keys.sql` must keep the same like strings (SQL cannot call this module).
 
-use chrono::{DateTime, Duration, Utc};
 use flora_notifications_contracts::SocialActivityKind;
 use serde::{Deserialize, Serialize};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 /// TikTok-style audible push cooldown on `(recipient_user_uuid, group_key)`.
@@ -17,7 +17,9 @@ pub const SOCIAL_PUSH_COOLDOWN: Duration = Duration::minutes(15);
 pub struct SocialActor {
     pub uuid: Uuid,
     pub label: String,
-    pub joined_at: DateTime<Utc>,
+    /// Wire (persisted `actors_json`): RFC3339 UTC с дробью chrono `%.f` (ADR-24).
+    #[serde(with = "flora_shared::time_fmt::serde_rfc3339")]
+    pub joined_at: OffsetDateTime,
     /// Unique posts this actor contributed for Like aggregation. Empty = legacy row.
     #[serde(default)]
     pub post_uuids: Vec<Uuid>,
@@ -151,7 +153,7 @@ pub fn apply_actor_membership(
     actors: &[SocialActor],
     actor_uuid: Uuid,
     label: &str,
-    joined_at: DateTime<Utc>,
+    joined_at: OffsetDateTime,
 ) -> Option<Vec<SocialActor>> {
     if actors.iter().any(|a| a.uuid == actor_uuid) {
         return None;
@@ -172,7 +174,7 @@ pub fn apply_like_membership(
     actors: &[SocialActor],
     actor_uuid: Uuid,
     label: &str,
-    joined_at: DateTime<Utc>,
+    joined_at: OffsetDateTime,
     post: Uuid,
 ) -> Option<Vec<SocialActor>> {
     if let Some(idx) = actors.iter().position(|a| a.uuid == actor_uuid) {
@@ -264,7 +266,7 @@ pub fn membership_contains_actor(actors: &[SocialActor], actor_uuid: Uuid) -> bo
 }
 
 /// Audible inbox push allowed when no prior push, or last audible ≥ 15m ago.
-pub fn audible_push_allowed(last_push_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+pub fn audible_push_allowed(last_push_at: Option<OffsetDateTime>, now: OffsetDateTime) -> bool {
     match last_push_at {
         None => true,
         Some(at) => now >= at + SOCIAL_PUSH_COOLDOWN,
@@ -334,7 +336,7 @@ mod tests {
         SocialActor {
             uuid: Uuid::now_v7(),
             label: label.into(),
-            joined_at: Utc::now() - Duration::minutes(minutes_ago),
+            joined_at: OffsetDateTime::now_utc() - Duration::minutes(minutes_ago),
             post_uuids: Vec::new(),
         }
     }
@@ -343,7 +345,7 @@ mod tests {
         SocialActor {
             uuid: Uuid::now_v7(),
             label: label.into(),
-            joined_at: Utc::now(),
+            joined_at: OffsetDateTime::now_utc(),
             post_uuids: posts.to_vec(),
         }
     }
@@ -485,7 +487,7 @@ mod tests {
     #[test]
     fn apply_same_actor_twice_is_noop_membership() {
         let uuid = Uuid::now_v7();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let once = apply_actor_membership(&[], uuid, "Алиса", now).unwrap();
         assert!(apply_actor_membership(&once, uuid, "Алиса", now).is_none());
     }
@@ -495,7 +497,7 @@ mod tests {
         let uuid = Uuid::now_v7();
         let p1 = Uuid::now_v7();
         let p2 = Uuid::now_v7();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let once = apply_like_membership(&[], uuid, "Алиса", now, p1).unwrap();
         assert_eq!(once[0].post_uuids, vec![p1]);
         let twice = apply_like_membership(&once, uuid, "Алиса", now, p2).unwrap();
@@ -510,7 +512,7 @@ mod tests {
         let actors = vec![SocialActor {
             uuid,
             label: "Алиса".into(),
-            joined_at: Utc::now(),
+            joined_at: OffsetDateTime::now_utc(),
             post_uuids: Vec::new(),
         }];
         assert_eq!(
@@ -532,7 +534,7 @@ mod tests {
         let actors = vec![SocialActor {
             uuid,
             label: "Алиса".into(),
-            joined_at: Utc::now(),
+            joined_at: OffsetDateTime::now_utc(),
             post_uuids: vec![p1, p2],
         }];
         assert_eq!(
@@ -549,7 +551,7 @@ mod tests {
         let actors = vec![SocialActor {
             uuid,
             label: "Алиса".into(),
-            joined_at: Utc::now(),
+            joined_at: OffsetDateTime::now_utc(),
             post_uuids: vec![p1, p2],
         }];
         let LikeRetractOutcome::Updated(next) = retract_like_membership(&actors, uuid, p1, true)
@@ -564,7 +566,7 @@ mod tests {
     fn retract_actor_membership_removes_actor_and_empties_after_last() {
         let a = Uuid::now_v7();
         let b = Uuid::now_v7();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut actors = apply_actor_membership(&[], a, "A", now).unwrap();
         actors = apply_actor_membership(&actors, b, "B", now).unwrap();
         actors = retract_actor_membership(&actors, a);
@@ -580,7 +582,7 @@ mod tests {
 
     #[test]
     fn audible_budget_within_window_skips_after_delete_recreate() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let last = now - Duration::minutes(5);
         assert!(!audible_push_allowed(Some(last), now));
         assert!(audible_push_allowed(Some(last), now + SOCIAL_PUSH_COOLDOWN));
@@ -588,7 +590,7 @@ mod tests {
 
     #[test]
     fn apply_in_window_is_sse_only_and_does_not_update_push_state() {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let allow = audible_push_allowed(Some(now - Duration::minutes(1)), now);
         let decision = apply_social_push_decision(allow);
         assert_eq!(decision, SocialApplyPushDecision::SseOnly);
@@ -613,19 +615,19 @@ mod tests {
         let a = SocialActor {
             uuid: Uuid::nil(),
             label: "Алиса".into(),
-            joined_at: Utc::now(),
+            joined_at: OffsetDateTime::now_utc(),
             post_uuids: Vec::new(),
         };
         let b = SocialActor {
             uuid: Uuid::now_v7(),
             label: "Боб".into(),
-            joined_at: Utc::now(),
+            joined_at: OffsetDateTime::now_utc(),
             post_uuids: Vec::new(),
         };
         let c = SocialActor {
             uuid: Uuid::now_v7(),
             label: "Кира".into(),
-            joined_at: Utc::now(),
+            joined_at: OffsetDateTime::now_utc(),
             post_uuids: Vec::new(),
         };
         assert_eq!(
@@ -685,7 +687,7 @@ mod tests {
         let a_uuid = Uuid::now_v7();
         let p1 = Uuid::now_v7();
         let p2 = Uuid::now_v7();
-        let t0 = Utc::now();
+        let t0 = OffsetDateTime::now_utc();
         let actors = apply_like_membership(&[], a_uuid, "Алиса", t0, p1).expect("join");
         assert_eq!(actors.len(), 1);
         assert_eq!(actors[0].post_uuids, vec![p1]);
@@ -710,7 +712,7 @@ mod tests {
         let kind = SocialActivityKind::Like {
             post_uuid: Uuid::now_v7(),
         };
-        let t0 = Utc::now();
+        let t0 = OffsetDateTime::now_utc();
         let a_uuid = Uuid::now_v7();
         let b_uuid = Uuid::now_v7();
 
@@ -750,7 +752,7 @@ mod tests {
 
     #[test]
     fn scenario_audible_claim_holds_budget_even_if_fcm_fails() {
-        let t0 = Utc::now();
+        let t0 = OffsetDateTime::now_utc();
         let d0 = apply_social_push_decision(audible_push_allowed(None, t0));
         assert!(updates_push_state(d0));
         let t1 = t0 + Duration::minutes(1);

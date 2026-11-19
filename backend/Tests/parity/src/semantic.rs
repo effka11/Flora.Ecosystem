@@ -1,10 +1,11 @@
 //! Семантическое сравнение JSON (§4.3): даты сравниваются как моменты времени
-//! (форматы долей секунды у .NET и chrono различаются), числа — с настраиваемым
+//! (форматы долей секунды у .NET и Rust (time) различаются), числа — с настраиваемым
 //! допуском (нужен для FIRA-скоринга), null и отсутствие поля — РАЗНЫЕ вещи
 //! (System.Text.Json сериализует null явно — это часть контракта).
 
-use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 #[derive(Debug, Clone, Copy)]
 pub struct CompareOptions {
@@ -118,11 +119,11 @@ fn walk(path: &str, left: &Value, right: &Value, options: CompareOptions, out: &
 
 /// Дата распознаётся консервативно: только полный ISO 8601 (RFC 3339) с датой и временем —
 /// чтобы обычные строки ("1.2.0", uuid) не считались датами.
-fn parse_datetime(raw: &str) -> Option<DateTime<FixedOffset>> {
+fn parse_datetime(raw: &str) -> Option<OffsetDateTime> {
     if raw.len() < 19 || !raw.as_bytes().get(4).is_some_and(|b| *b == b'-') {
         return None;
     }
-    DateTime::parse_from_rfc3339(raw).ok()
+    OffsetDateTime::parse(raw, &Rfc3339).ok()
 }
 
 #[cfg(test)]
@@ -148,8 +149,8 @@ mod tests {
     }
 
     #[test]
-    fn dotnet_and_chrono_datetime_formats_are_equal_semantically() {
-        // .NET: 7 знаков долей секунды; chrono по умолчанию — без хвостовых нулей.
+    fn dotnet_and_rust_datetime_formats_are_equal_semantically() {
+        // .NET: 7 знаков долей секунды; Rust (time) по умолчанию — без хвостовых нулей.
         assert_equal(
             json!({ "createdAt": "2026-06-12T10:00:00.0000000Z" }),
             json!({ "createdAt": "2026-06-12T10:00:00Z" }),

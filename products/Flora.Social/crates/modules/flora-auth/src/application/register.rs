@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
 use flora_shared::flora_uuid::new_uuid;
 use flora_shared::latin_identifiers::normalize_username;
 use flora_users_contracts::{UserProfileProvisioner, UserProfileReadQueries};
 use flora_verification_contracts::{
     ChallengeValidateStatus, KIND_EMAIL_REGISTRATION, VerificationChallengePort,
 };
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::application::login::SessionHints;
@@ -80,7 +80,7 @@ impl RegisterService {
             return Err(RegisterBeginError::BadRequest("Укажите корректный email."));
         }
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let _ = self
             .repo
             .cleanup_expired_pending(now)
@@ -157,7 +157,7 @@ impl RegisterService {
             return Err(RegisterVerifyError::BadRequest("Введите код из сообщения."));
         }
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let _ = self
             .repo
             .cleanup_expired_pending(now)
@@ -277,7 +277,7 @@ impl RegisterService {
                 sub: user_uuid.to_string(),
                 email: pending.email,
                 jti: jwt_id,
-                expires_at: access_expires.timestamp(),
+                expires_at: access_expires.unix_timestamp(),
             },
         );
 

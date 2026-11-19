@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use flora_users_contracts::UserProfileProvisioner;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::infrastructure::password::{MAX_PASSWORD_BYTES, hash_password, verify_password};
@@ -80,7 +81,7 @@ impl AccountService {
             .await
             .map_err(|e| ChangePasswordError::Internal(e.to_string()))?;
 
-        let now = chrono::Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .update_password_hash(user_uuid, &new_hash, now)
             .await

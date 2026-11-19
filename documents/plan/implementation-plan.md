@@ -797,3 +797,15 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - **Интеграция:** единственный внешний разрыв — `flora-messaging::is_fresh_at(Utc::now())`; точечно заменён на `time::OffsetDateTime::now_utc()` + `time` в deps (остальной модуль — chrono до волны 4). `cargo check --workspace --all-targets` — pass; `flora-messaging` тесты pass.
 - **Остаток:** 104 файла с chrono (Social-модули, FIRA, FEP, parity, shared, contracts); волны 2–4 по ADR-24. `cargo deny` остаётся красным до шага 6 (удаление chrono).
 - **Структурное ограничение:** `DateTime<Utc>` присутствует в публичных контрактах (`users-contracts`, `messaging-contracts`, `notifications-contracts`, `verification-contracts`) и в `flora-shared::dotnet_time`; поэтому волны 2–4 нельзя держать зелёными по отдельности — остаток миграции должен идти одним согласованным срезом (контракты + все потребители) с единым integration gate.
+
+### ADR-24 migration complete — 2026-11-17
+
+- **Wave 2:** контракты (`users/messaging/notifications/verification`) + `flora-shared` → `time`; chrono-совместимый serde-адаптор вынесен в `flora_shared::time_fmt` (RFC3339 0/3/6/9 знаков с хвостовыми нулями + serde; wire сохранён).
+- **Wave 3a:** `fira-core` + `flora-economy` → `time`; FIRA-векторы бит-в-бит (md5 9 файлов + реплей 7 проверок).
+- **Wave 3b:** `flora-auth`/`flora-verification`/`flora-users`, `flora-content`/`flora-music`, `flora-messaging`/`flora-chat-organizer`, `flora-notifications` → `time`; строковые timestamp-ы через `flora_shared::time_fmt`; serde-адаптер где нужно.
+- **Wave 3c:** `flora-social` + `backend/Tests/parity` → `time`; `cargo check --workspace --all-targets` — pass.
+- **Step 6:** `chrono` удалён из `[workspace.dependencies]` и `sqlx`-feature; `cargo tree -i chrono` — пуст; `cargo deny check` — **advisories ok** (попутно `lettre 0.11.22 → 0.11.24`, RUSTSEC-2026-0560/0561).
+- **Гейты:** fmt; clippy workspace; check workspace --all-targets; targeted `cargo test -p flora-users -p flora-parity` (после `cargo clean`: диск C: был 100%, `target` 110 GB); validator 61; purity 3/59/0; doc-lint 119/0; architecture-docs 29; `cargo deny` зелёный.
+- **Не завершено:** полный `cargo test --workspace` после чистой сборки был приостановлен пользователем (до этого падал на заполненном диске); запустить отдельно для финального P2/P3 гейта.
+- **P2 exit:** блокеры chrono и security-audit сняты; остаются FSCP transport (P3-1), perf-замеры, security sign-off.
+- **P2 exit re-run (post-ADR-24, 2026-11-17):** `cargo test --workspace` — pass (полный прогон на чистой сборке); `npm run ci` — pass; `cargo deny check` — advisories/bans/licenses/sources ok; fmt/clippy/validator/purity/doc-lint/architecture-docs — зелёные. Технические гейты P2, кроме FSCP transport/perf, закрыты.

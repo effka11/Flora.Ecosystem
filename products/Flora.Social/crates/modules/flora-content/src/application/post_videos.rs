@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{TimeDelta, Utc};
 use flora_shared::flora_uuid::new_uuid;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
@@ -226,8 +226,9 @@ async fn run_video_worker(mut worker: ContentVideoWorker) {
 }
 
 async fn fail_stale_processing(repo: &ContentRepo) {
-    let threshold = Utc::now()
-        - TimeDelta::from_std(STALE_PROCESSING_AGE).unwrap_or_else(|_| TimeDelta::minutes(5));
+    let threshold = OffsetDateTime::now_utc()
+        - time::Duration::try_from(STALE_PROCESSING_AGE)
+            .unwrap_or_else(|_| time::Duration::minutes(5));
     match repo.fail_stale_processing_videos(threshold).await {
         Ok(n) if n > 0 => {
             warn!(

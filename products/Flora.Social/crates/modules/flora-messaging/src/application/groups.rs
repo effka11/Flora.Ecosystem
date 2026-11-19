@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use flora_auth_contracts::AccountDirectory;
 use flora_messaging_contracts::{
     AddGroupMemberRequest, CreateGroupRequest, GroupListItemDto, GroupMemberDto,
@@ -11,12 +10,14 @@ use flora_messaging_contracts::{
     MessageSentContext, MessageSentNotifier, PatchGroupRequest, PostGroupMessageRequest,
     SendGroupMessageResultDto,
 };
+use flora_shared::time_fmt::format_utc_millis;
 use flora_users_contracts::{FeedAuthorProfiles, MessagesAccess};
 use fscp_core::{
     BOOTSTRAP_KEY_EPOCH_ID, GROUP_MAX_MEMBERS, REVOKED_SENDER_DEVICE_ERROR,
     try_validate_group_wire, verify_group_envelope_signature,
 };
 use serde::Serialize;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::SendMessageError;
@@ -131,7 +132,7 @@ impl GroupService {
         self.require_e2e_key(creator).await?;
 
         let conversation_uuid = Uuid::now_v7();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut tx = self
             .groups
             .begin()
@@ -376,7 +377,7 @@ impl GroupService {
         }
         self.require_e2e_key(new_user).await?;
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut tx = self
             .groups
             .begin()
@@ -422,7 +423,7 @@ impl GroupService {
         require_group_creator(actor, conv.created_by_user_uuid, "удалять участников")?;
         let removed = self
             .groups
-            .set_member_left(conversation_uuid, target, Utc::now())
+            .set_member_left(conversation_uuid, target, OffsetDateTime::now_utc())
             .await
             .map_err(SendMessageError::BadRequest)?;
         if !removed {
@@ -446,7 +447,7 @@ impl GroupService {
         }
         let left = self
             .groups
-            .set_member_left(conversation_uuid, user_uuid, Utc::now())
+            .set_member_left(conversation_uuid, user_uuid, OffsetDateTime::now_utc())
             .await
             .map_err(SendMessageError::BadRequest)?;
         if !left {
@@ -561,7 +562,7 @@ impl GroupService {
             ));
         }
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let outcome = GroupRepo::insert_message(
             &mut tx,
             summary.message_uuid,
@@ -669,7 +670,7 @@ impl GroupService {
             return Ok(None);
         }
         self.groups
-            .upsert_read(conversation_uuid, user_uuid, Utc::now())
+            .upsert_read(conversation_uuid, user_uuid, OffsetDateTime::now_utc())
             .await
             .map_err(SendMessageError::BadRequest)?;
         Ok(Some(()))
@@ -692,7 +693,7 @@ impl GroupService {
                 owner,
                 conversation_uuid,
                 archived,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
                 MAX_FOLDER_ICONS,
             )
             .await
@@ -734,8 +735,8 @@ pub enum GroupSendError {
     Conflict,
 }
 
-fn format_utc(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+fn format_utc(at: OffsetDateTime) -> String {
+    format_utc_millis(at).unwrap_or_default()
 }
 
 fn normalize_title_for_create(raw: Option<&str>) -> Result<String, SendMessageError> {

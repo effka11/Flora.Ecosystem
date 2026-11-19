@@ -9,12 +9,12 @@
 //! Внутри окна повтор R1 и повтор текущего R2 отдают ровно R2 (никакой R3).
 //! После окна текущий R2 может стать R3, а старый R1 считается reuse.
 
-use chrono::{DateTime, Duration, Utc};
+use time::{Duration, OffsetDateTime};
 
 /// Fixed grace window. Публичный контракт клиента (см. отчёт субагента).
 pub const REFRESH_GRACE_SECONDS: i64 = 60;
 
-/// Grace как `chrono::Duration`.
+/// Grace как `time::Duration`.
 pub fn refresh_grace() -> Duration {
     Duration::seconds(REFRESH_GRACE_SECONDS)
 }
@@ -23,7 +23,7 @@ pub fn refresh_grace() -> Duration {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionState {
     pub active: bool,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
     /// Текущий сохранённый refresh hash (`sha256:...` либо legacy raw).
     pub stored_hash: String,
     pub rotation_id: i64,
@@ -34,7 +34,7 @@ pub struct SessionState {
 pub struct ReplayRecord {
     pub spent_hash: String,
     pub replacement_hash: String,
-    pub valid_until: DateTime<Utc>,
+    pub valid_until: OffsetDateTime,
 }
 
 /// Чистое решение по одному refresh-запросу.
@@ -64,7 +64,7 @@ pub fn decide(
     presented_hash: &str,
     presented_is_current: bool,
     bound: bool,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> RefreshDecision {
     let Some(session) = session else {
         return RefreshDecision::Invalid;
@@ -149,7 +149,7 @@ mod tests {
     }
 
     impl FakeStore {
-        fn new(now: DateTime<Utc>) -> Self {
+        fn new(now: OffsetDateTime) -> Self {
             // Первый текущий токен — "r0" (stored_hash), rotation 0.
             Self {
                 session: Some(SessionState {
@@ -169,7 +169,7 @@ mod tests {
             &mut self,
             presented: &str,
             bound: bool,
-            now: DateTime<Utc>,
+            now: OffsetDateTime,
         ) -> (RefreshDecision, Option<String>) {
             let presented_is_current = self
                 .session
@@ -208,10 +208,12 @@ mod tests {
         }
     }
 
-    fn t0() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-07-24T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc)
+    fn t0() -> OffsetDateTime {
+        OffsetDateTime::parse(
+            "2026-07-24T12:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap()
     }
 
     #[test]

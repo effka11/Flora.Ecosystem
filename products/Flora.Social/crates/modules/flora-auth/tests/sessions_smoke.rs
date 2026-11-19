@@ -12,7 +12,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::{Duration as ChronoDuration, Utc};
 use flora_auth::infrastructure::jwt::{AccessTokenClaims, JwtOptions, issue_access_token};
 use flora_auth::infrastructure::tokens::hash_refresh_token;
 use flora_auth::infrastructure::totp::current_totp_code;
@@ -20,6 +19,7 @@ use flora_shared::config::FloraConfig;
 use flora_shared::npgsql::NpgsqlConnectionString;
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 fn gateway_sessions_url() -> String {
@@ -184,8 +184,8 @@ async fn insert_active_session(pool: &PgPool, user_uuid: Uuid) -> String {
     let session_id = Uuid::now_v7();
     let jwt_id = Uuid::now_v7().to_string();
     let refresh = format!("smoke-refresh-{session_id}");
-    let now = Utc::now();
-    let expires = now + ChronoDuration::days(7);
+    let now = OffsetDateTime::now_utc();
+    let expires = now + time::Duration::days(7);
     sqlx::query(
         r#"
         INSERT INTO flora_core.user_sessions (
@@ -236,7 +236,7 @@ async fn ensure_active_sessions(pool: &PgPool, user_uuid: Uuid, min: usize) -> S
 fn mint_bearer(secret: String, user: Uuid, jti: &str) -> String {
     let mut options = JwtOptions::from_config(&FloraConfig::default());
     options.secret = secret;
-    let now = chrono::Utc::now().timestamp();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
     issue_access_token(
         &options,
         &AccessTokenClaims {

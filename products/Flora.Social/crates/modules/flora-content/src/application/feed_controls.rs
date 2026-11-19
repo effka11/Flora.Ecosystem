@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use fira_core::{AuthorDiversity, ExplorationLevel, FeedFreshness, FeedPreferences, SeenPostsMode};
 use flora_auth_contracts::AccountDirectory;
 use flora_users_contracts::FeedAuthorProfiles;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::community_recommendation::CommunityRecommendationService;
@@ -118,7 +118,7 @@ impl FeedControlsService {
             }
         }
 
-        let updated_at = Utc::now();
+        let updated_at = OffsetDateTime::now_utc();
         self.repo
             .upsert_feed_settings(user_uuid, &row_from_preferences(&next, updated_at))
             .await
@@ -150,7 +150,7 @@ impl FeedControlsService {
             )));
         }
         self.repo
-            .insert_post_not_interested(user_uuid, post_uuid, author, Utc::now())
+            .insert_post_not_interested(user_uuid, post_uuid, author, OffsetDateTime::now_utc())
             .await
             .map_err(|e| e.to_string())?;
         self.feed.invalidate(user_uuid);
@@ -204,7 +204,7 @@ impl FeedControlsService {
             return Ok(Err(FeedControlsError::NotFound));
         }
         self.repo
-            .insert_hidden_author(user_uuid, author_uuid, Utc::now())
+            .insert_hidden_author(user_uuid, author_uuid, OffsetDateTime::now_utc())
             .await
             .map_err(|e| e.to_string())?;
         self.feed.invalidate(user_uuid);
@@ -277,7 +277,7 @@ impl FeedControlsService {
             return Ok(Err(FeedControlsError::NotFound));
         }
         self.repo
-            .insert_community_dismissal(user_uuid, community_id, Utc::now())
+            .insert_community_dismissal(user_uuid, community_id, OffsetDateTime::now_utc())
             .await
             .map_err(|e| e.to_string())?;
         self.recommendations.invalidate(user_uuid);
@@ -347,10 +347,7 @@ pub(crate) fn preferences_from_row(row: &FeedSettingsRow) -> FeedPreferences {
     }
 }
 
-fn row_from_preferences(
-    prefs: &FeedPreferences,
-    updated_at: chrono::DateTime<Utc>,
-) -> FeedSettingsRow {
+fn row_from_preferences(prefs: &FeedPreferences, updated_at: OffsetDateTime) -> FeedSettingsRow {
     FeedSettingsRow {
         freshness: prefs.freshness.as_str().to_string(),
         exploration: prefs.exploration.as_str().to_string(),
@@ -388,7 +385,7 @@ mod tests {
             seen_posts: SeenPostsMode::Hide,
             author_diversity: AuthorDiversity::Strict,
         };
-        let row = row_from_preferences(&prefs, Utc::now());
+        let row = row_from_preferences(&prefs, OffsetDateTime::now_utc());
         assert_eq!(preferences_from_row(&row), prefs);
     }
 
@@ -401,7 +398,7 @@ mod tests {
             community_posts: true,
             seen_posts: "".into(),
             author_diversity: "none".into(),
-            updated_at: Utc::now(),
+            updated_at: OffsetDateTime::now_utc(),
         };
         let prefs = preferences_from_row(&row);
         let d = FeedPreferences::default();

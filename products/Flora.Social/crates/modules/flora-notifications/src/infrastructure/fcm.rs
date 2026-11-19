@@ -9,6 +9,7 @@ use flora_shared::config::FloraConfig;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::PushTokenRepo;
@@ -407,7 +408,7 @@ impl FcmPushSender {
             }
         }
 
-        let now = chrono::Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let claims = GoogleJwtClaims {
             iss: &sa.client_email,
             scope: FCM_SCOPE,

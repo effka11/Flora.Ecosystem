@@ -4,12 +4,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use flora_notifications_contracts::{
     PresenceRealtimePublisher, RealtimePresenceSignal, SseConnectionHooks,
 };
 use flora_users_contracts::{BoxFuture, LastSeenRow, OnlineStatusAccess, UserPresence};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub const ONLINE_THRESHOLD: Duration = Duration::from_millis(2500);
@@ -21,7 +21,7 @@ pub const WATCH_TTL: Duration = Duration::from_secs(5 * 60);
 #[derive(Clone)]
 struct HotEntry {
     touched_at: Instant,
-    last_seen_at: DateTime<Utc>,
+    last_seen_at: OffsetDateTime,
     reported_online: bool,
 }
 
@@ -241,7 +241,7 @@ impl PresenceService {
         Ok(out)
     }
 
-    fn hot_status(&self, user: Uuid) -> (bool, Option<DateTime<Utc>>) {
+    fn hot_status(&self, user: Uuid) -> (bool, Option<OffsetDateTime>) {
         let hot = self.hot.lock().expect("presence hot lock");
         match hot.get(&user) {
             Some(e) => {
@@ -252,8 +252,8 @@ impl PresenceService {
         }
     }
 
-    async fn cold_last_seen(&self, user: Uuid) -> Result<Option<DateTime<Utc>>, String> {
-        let row: Option<(DateTime<Utc>,)> = sqlx::query_as(
+    async fn cold_last_seen(&self, user: Uuid) -> Result<Option<OffsetDateTime>, String> {
+        let row: Option<(OffsetDateTime,)> = sqlx::query_as(
             r#"
             SELECT last_seen_at_utc
             FROM flora_core.user_presence
@@ -267,7 +267,7 @@ impl PresenceService {
         Ok(row.map(|r| r.0))
     }
 
-    async fn maybe_persist(&self, user: Uuid, at: DateTime<Utc>, force: bool) {
+    async fn maybe_persist(&self, user: Uuid, at: OffsetDateTime, force: bool) {
         let should = {
             let mut map = self.last_persist.lock().expect("presence persist lock");
             let now = Instant::now();
@@ -306,7 +306,7 @@ impl PresenceService {
         &self,
         subject: Uuid,
         is_online: bool,
-        last_seen_at: DateTime<Utc>,
+        last_seen_at: OffsetDateTime,
     ) {
         let watchers = {
             let watch = self.watch.lock().expect("presence watch lock");
@@ -377,7 +377,7 @@ impl PresenceService {
             let mut watch = self.watch.lock().expect("presence watch lock");
             watch.expire_stale(Instant::now());
         }
-        let expired: Vec<(Uuid, DateTime<Utc>)> = {
+        let expired: Vec<(Uuid, OffsetDateTime)> = {
             let mut hot = self.hot.lock().expect("presence hot lock");
             let mut out = Vec::new();
             let mut prune = Vec::new();
@@ -416,20 +416,22 @@ impl PresenceService {
 pub struct PresenceSnapshot {
     pub user_uuid: Uuid,
     pub is_online: bool,
-    pub last_seen_at: Option<DateTime<Utc>>,
+    pub last_seen_at: Option<OffsetDateTime>,
 }
 
 impl PresenceSnapshot {
+    /// `lastSeenAt` для wire. Присутствие живёт в фоновых задачах (sweeper/fan-out),
+    /// поэтому невыразимый в wire-форме timestamp отдаём как «неизвестен», а не паникуем.
     pub fn last_seen_iso(&self) -> Option<String> {
         self.last_seen_at
-            .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+            .and_then(|dt| flora_shared::time_fmt::format_utc_millis(dt).ok())
     }
 }
 
 impl UserPresence for PresenceService {
     fn touch(&self, user_uuid: Uuid) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let now_dt = Utc::now();
+            let now_dt = OffsetDateTime::now_utc();
             let transition_online = {
                 let mut hot = self.hot.lock().expect("presence hot lock");
                 let entry = hot.entry(user_uuid).or_insert_with(|| HotEntry {
@@ -474,7 +476,7 @@ impl UserPresence for PresenceService {
                 }
             }
             if !missing.is_empty() {
-                let rows: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+                let rows: Vec<(Uuid, OffsetDateTime)> = sqlx::query_as(
                     r#"
                     SELECT user_uuid, last_seen_at_utc
                     FROM flora_core.user_presence

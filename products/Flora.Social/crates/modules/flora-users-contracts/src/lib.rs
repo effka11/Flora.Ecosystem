@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -12,7 +12,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type ProfileFieldsRow = (Uuid, Option<String>, Option<Uuid>);
 
 /// `(user_uuid, last_seen_utc)` — пакетное чтение presence.
-pub type LastSeenRow = (Uuid, DateTime<Utc>);
+pub type LastSeenRow = (Uuid, OffsetDateTime);
 
 /// Порт чтения профиля (C# `IUserProfileReadQueries` / god-controller profile checks).
 pub trait UserProfileReadQueries: Send + Sync {
@@ -161,7 +161,7 @@ pub trait UserPrivacySettings: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct BlockRecord {
     pub blocked_user_uuid: Uuid,
-    pub blocked_at_utc: DateTime<Utc>,
+    pub blocked_at_utc: OffsetDateTime,
 }
 
 pub trait UserBlocklist: Send + Sync {
@@ -276,7 +276,7 @@ pub trait AccountSanctions: Send + Sync {
     fn apply_block(
         &self,
         user_uuid: Uuid,
-        blocked_until: Option<DateTime<Utc>>,
+        blocked_until: Option<OffsetDateTime>,
         created_by: Uuid,
     ) -> BoxFuture<'_, Result<(), String>>;
 }

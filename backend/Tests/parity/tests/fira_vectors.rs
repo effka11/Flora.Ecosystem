@@ -5,9 +5,10 @@
 //! ожидаемый точный 0 обязан быть точным 0. Порядок ранжирования и позиционная
 //! постобработка сравниваются точно.
 
-use chrono::{DateTime, Utc};
 use flora_parity::{fira_vectors_dir, load_json};
 use serde_json::Value;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 use flora_content::application::fira_communities as fira_c;
@@ -21,10 +22,8 @@ fn vector(name: &str) -> Value {
     )
 }
 
-fn utc(v: &Value) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(v.as_str().expect("строка даты"))
-        .expect("ISO 8601 UTC")
-        .with_timezone(&Utc)
+fn utc(v: &Value) -> OffsetDateTime {
+    OffsetDateTime::parse(v.as_str().expect("строка даты"), &Rfc3339).expect("ISO 8601 UTC")
 }
 
 fn uid(v: &Value) -> Uuid {
@@ -189,7 +188,7 @@ fn fira_f_author_diversity_matches_csharp() {
             .map(|item| fira_f::FeedCandidate {
                 post_uuid: uid(&item["postUuid"]),
                 author_user_uuid: uid(&item["authorUserUuid"]),
-                created_at: DateTime::<Utc>::UNIX_EPOCH,
+                created_at: OffsetDateTime::UNIX_EPOCH,
                 likes_48h: 0,
                 comments_48h: 0,
                 reposts_48h: 0,

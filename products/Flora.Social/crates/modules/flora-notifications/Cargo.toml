@@ -13,7 +13,6 @@ workspace = true
 [dependencies]
 axum = { workspace = true }
 base64 = { workspace = true }
-chrono = { workspace = true }
 fsa-core = { workspace = true }
 flora-auth-contracts = { workspace = true }
 flora-messaging-contracts = { workspace = true }
@@ -27,12 +26,12 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["macros", "migrate"] }
 subtle = { workspace = true }
+time = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-chrono = { workspace = true }
 flora-auth = { workspace = true }
 flora-shared = { workspace = true }
 http-body-util = { workspace = true }

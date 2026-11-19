@@ -1,8 +1,8 @@
 //! Репозиторий inbox — паритет `NotificationInboxService` list/unread (C#).
 
-use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub struct InboxRepo {
@@ -20,7 +20,7 @@ pub struct NotificationRow {
 
     pub text: String,
 
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 
     pub is_read: bool,
 
@@ -41,7 +41,7 @@ pub struct NotificationIndexRow {
 
     pub actor_user_uuid: Option<Uuid>,
 
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 
     pub is_read: bool,
 }
@@ -62,7 +62,7 @@ pub struct SocialGroupRow {
 
     pub post_uuid: Option<Uuid>,
 
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 
     pub is_read: bool,
 
@@ -120,7 +120,7 @@ impl InboxRepo {
         group_key: &str,
         actor_count: i32,
         actors_json: &serde_json::Value,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
         existing: bool,
     ) -> Result<(), String> {
         if existing {
@@ -291,8 +291,8 @@ impl InboxRepo {
         tx: &mut Transaction<'_, Postgres>,
         recipient_user_uuid: Uuid,
         group_key: &str,
-    ) -> Result<Option<DateTime<Utc>>, String> {
-        sqlx::query_scalar::<_, DateTime<Utc>>(
+    ) -> Result<Option<OffsetDateTime>, String> {
+        sqlx::query_scalar::<_, OffsetDateTime>(
             r#"
             SELECT last_push_at
             FROM flora_core.social_notification_push_state
@@ -313,7 +313,7 @@ impl InboxRepo {
         tx: &mut Transaction<'_, Postgres>,
         recipient_user_uuid: Uuid,
         group_key: &str,
-        last_push_at: DateTime<Utc>,
+        last_push_at: OffsetDateTime,
     ) -> Result<(), String> {
         sqlx::query(
             r#"
@@ -345,7 +345,7 @@ impl InboxRepo {
         text: &str,
         post_uuid: Option<Uuid>,
         comment_uuid: Option<Uuid>,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), String> {
         self.insert_with_target(
             notification_uuid,
@@ -375,7 +375,7 @@ impl InboxRepo {
         post_uuid: Option<Uuid>,
         comment_uuid: Option<Uuid>,
         target_platform: Option<&str>,
-        created_at: DateTime<Utc>,
+        created_at: OffsetDateTime,
     ) -> Result<(), String> {
         sqlx::query(
             r#"

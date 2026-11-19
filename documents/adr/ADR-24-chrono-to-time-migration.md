@@ -1,6 +1,7 @@
 # ADR-24 — chrono unmaintained: migration to `time`
 
 - Статус: `accepted` (директива пользователя 2026-11-17; named architect/security confirmation — W0a-style sign-off pending)
+- Реализация: **выполнена 2026-11-17** — `chrono` удалён из workspace и `sqlx`-feature; `cargo deny check` advisories ok
 - Дата: 2026-11-17
 - Владелец: архитектор экосистемы совместно с владельцем безопасности
 - Related: `deny.toml` (`RUSTSEC-2026-0543`), [`ADR-21`](ADR-21-crypto-suite-pq-migration.md) (crypto maintenance precedent), [`p2-exit-checklist.md`](../plan/p2-exit-checklist.md)

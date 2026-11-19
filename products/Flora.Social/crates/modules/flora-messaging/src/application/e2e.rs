@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use flora_messaging_contracts::{
     E2eStateResponseDto, KeyBackupPayloadDto, PutKeyBackupRequestDto, RecoveryBackupMetaDto,
     RecoveryBackupPayloadDto, RecoveryBackupResponseDto, SetE2ePublicKeyRequestDto,
     SetE2ePublicKeyResponseDto, UserE2ePublicKeyDto,
 };
+use flora_shared::time_fmt::format_utc_millis;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::infrastructure::{
@@ -59,7 +60,7 @@ impl E2eKeyBackupService {
             None => Ok(E2eStateResponseDto {
                 state: "not_initialized".into(),
                 freeze: false,
-                updated_at: format_utc(Utc::now()),
+                updated_at: format_utc(OffsetDateTime::now_utc()),
             }),
         }
     }
@@ -174,7 +175,7 @@ impl E2eKeyBackupService {
         match fetch_user_e2e_key(&self.pool, user_uuid).await {
             Ok(None) => {
                 let device_uuid = requested_device.unwrap_or_else(Uuid::now_v7);
-                let now = Utc::now();
+                let now = OffsetDateTime::now_utc();
                 insert_user_e2e_key(&self.pool, user_uuid, &public_key_base64, device_uuid, now)
                     .await
                     .map_err(|detail| SetE2ePublicKeyError::Internal { detail })?;
@@ -191,7 +192,7 @@ impl E2eKeyBackupService {
                 } else {
                     existing.device_uuid
                 };
-                let now = Utc::now();
+                let now = OffsetDateTime::now_utc();
                 update_user_e2e_key(&self.pool, user_uuid, &public_key_base64, device_uuid, now)
                     .await
                     .map_err(|detail| SetE2ePublicKeyError::Internal { detail })?;
@@ -253,6 +254,6 @@ fn db_state_to_api(state: &str) -> String {
     }
 }
 
-fn format_utc(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::Millis, true)
+fn format_utc(dt: OffsetDateTime) -> String {
+    format_utc_millis(dt).unwrap_or_default()
 }

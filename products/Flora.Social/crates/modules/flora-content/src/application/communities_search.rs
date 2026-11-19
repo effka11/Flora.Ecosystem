@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use chrono::Utc;
 use fsa_core::communities::{CommunitiesQuery, CommunitiesSearch, CommunityDoc};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::infrastructure::repo::{CommunityRow, ContentRepo};
@@ -51,7 +51,7 @@ pub(crate) fn community_doc_from_row(row: &CommunityRow, member_count: i32) -> C
         topic_id: None,
         lang: None,
         is_private: row.is_private,
-        last_activity_at: row.created_at.timestamp(),
+        last_activity_at: row.created_at.unix_timestamp(),
         size_rank: size_rank(member_count),
     }
 }
@@ -201,7 +201,7 @@ impl CommunitiesSearchHost {
         let take = take.clamp(1, 50) as usize;
         let skip = skip.max(0) as usize;
         let need = skip + take;
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let mut visible: Vec<CommunityRow> = Vec::new();
         let mut fsa_offset = 0;
         loop {

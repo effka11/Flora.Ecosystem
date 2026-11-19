@@ -23,7 +23,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use chrono::Utc;
 use flora_auth::application::login::{LoginError, LoginService, SessionHints};
 use flora_auth::application::security::SecurityService;
 use flora_auth::application::totp_reseal::{ResealStats, TotpResealConfig, run_cycle};
@@ -41,6 +40,7 @@ use flora_verification_contracts::{
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 const KEY_LEN: usize = 32;
@@ -322,7 +322,7 @@ async fn cas_does_not_overwrite_changed_row() {
     let user_uuid = insert_account(&pool, Some("AAAA"), false).await;
 
     let stale = repo
-        .compare_and_swap_two_factor_secret(user_uuid, "BBBB", "CCCC", Utc::now())
+        .compare_and_swap_two_factor_secret(user_uuid, "BBBB", "CCCC", OffsetDateTime::now_utc())
         .await
         .expect("cas stale");
     assert!(!stale, "CAS по устаревшему значению не проходит");
@@ -332,7 +332,7 @@ async fn cas_does_not_overwrite_changed_row() {
     );
 
     let fresh = repo
-        .compare_and_swap_two_factor_secret(user_uuid, "AAAA", "CCCC", Utc::now())
+        .compare_and_swap_two_factor_secret(user_uuid, "AAAA", "CCCC", OffsetDateTime::now_utc())
         .await
         .expect("cas fresh");
     assert!(fresh, "CAS по актуальному значению проходит");

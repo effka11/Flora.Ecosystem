@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::Utc;
 use ed25519_dalek::{Signer, SigningKey};
 use flora_auth_contracts::{AccountDirectory, AccountPublicInfo, BoxFuture as AuthBoxFuture};
 use flora_messaging::application::{
@@ -36,6 +35,7 @@ use flora_users_contracts::{
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 fn enabled() -> bool {
@@ -116,7 +116,7 @@ async fn insert_message(pool: &PgPool, sender: Uuid, receiver: Uuid) -> Uuid {
     .bind(sender)
     .bind(receiver)
     .bind(format!("fscp1:test-{message_uuid}"))
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(pool)
     .await
     .expect("insert message");
@@ -138,7 +138,7 @@ async fn insert_device(pool: &PgPool, user: Uuid) -> Uuid {
     .bind(user)
     .bind(uuid::uuid!("00000000-0000-4000-8000-000000000001"))
     .bind(b64(&[9u8; 32]))
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(pool)
     .await
     .expect("insert device");
@@ -157,7 +157,7 @@ async fn insert_e2e_key(pool: &PgPool, user: Uuid) -> Uuid {
     .bind(user)
     .bind(b64(&[9u8; 32]))
     .bind(device_uuid)
-    .bind(Utc::now())
+    .bind(OffsetDateTime::now_utc())
     .execute(pool)
     .await
     .expect("insert e2e key");
@@ -211,7 +211,7 @@ fn franking(pool: &PgPool, seed: Option<[u8; 32]>) -> FrankingService {
 }
 
 /// Один `apply_block`: цель, срок (`None` — навсегда), автор.
-type BlockCall = (Uuid, Option<chrono::DateTime<Utc>>, Uuid);
+type BlockCall = (Uuid, Option<OffsetDateTime>, Uuid);
 
 /// Санкции ходят в таблицу Users, которой Messaging не владеет: на живом резолве
 /// порт подменяется журналом, а проверяется взаимодействие с ним.
@@ -230,7 +230,7 @@ impl AccountSanctions for RecordedBlocks {
     fn apply_block(
         &self,
         user_uuid: Uuid,
-        blocked_until: Option<chrono::DateTime<Utc>>,
+        blocked_until: Option<OffsetDateTime>,
         created_by: Uuid,
     ) -> UsersBoxFuture<'_, Result<(), String>> {
         self.calls
@@ -343,7 +343,7 @@ impl AccountSanctions for AllowAll {
     fn apply_block(
         &self,
         _: Uuid,
-        _: Option<chrono::DateTime<Utc>>,
+        _: Option<OffsetDateTime>,
         _: Uuid,
     ) -> UsersBoxFuture<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
@@ -695,18 +695,17 @@ async fn exclusive_claim_acl_viewer_count_release_reclaim() {
     assert!(released.claimed_by.is_none());
     assert!(released.claimed_at.is_none());
     assert_eq!(released.viewer_account_count, 0);
-    let (db_claimed_by, db_claimed_at): (Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>) =
-        sqlx::query_as(
-            r#"
+    let (db_claimed_by, db_claimed_at): (Option<Uuid>, Option<OffsetDateTime>) = sqlx::query_as(
+        r#"
             SELECT claimed_by, claimed_at
             FROM flora_core.franking_reports
             WHERE report_uuid = $1
             "#,
-        )
-        .bind(created.report_uuid)
-        .fetch_one(&pool)
-        .await
-        .expect("release columns");
+    )
+    .bind(created.report_uuid)
+    .fetch_one(&pool)
+    .await
+    .expect("release columns");
     assert!(db_claimed_by.is_none());
     assert!(db_claimed_at.is_none());
 
@@ -1115,7 +1114,7 @@ async fn resolve_applies_account_block_to_accused() {
         assert!(blocks.calls().is_empty());
     }
 
-    let before = Utc::now();
+    let before = OffsetDateTime::now_utc();
     let meta = svc
         .resolve(
             reviewer,
@@ -1139,8 +1138,8 @@ async fn resolve_applies_account_block_to_accused() {
     assert_eq!(target, accused, "банится accused, не жалобщик");
     assert_eq!(author, reviewer, "автор санкции — закрывающий ревьюер");
     let until = until.expect("срок задан");
-    assert!(until >= before + chrono::Duration::days(7));
-    assert!(until <= Utc::now() + chrono::Duration::days(7));
+    assert!(until >= before + time::Duration::days(7));
+    assert!(until <= OffsetDateTime::now_utc() + time::Duration::days(7));
 
     // Бессрочный бан.
     let (msg, forever) = claim_report(FrankingReportCategory::Threats).await;
@@ -1285,6 +1284,6 @@ fn insert_receipt_shape_is_64_and_32() {
         receipt_payload: payload,
         signature: sig,
         key_id: signer.key_id(),
-        server_received_at: Utc::now(),
+        server_received_at: OffsetDateTime::now_utc(),
     };
 }

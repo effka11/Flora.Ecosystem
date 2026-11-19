@@ -11,7 +11,6 @@ use axum::extract::{DefaultBodyLimit, Extension, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use chrono::{DateTime, SecondsFormat, Utc};
 use flora_auth_contracts::AccountDirectory;
 use flora_content_contracts::CommunityFollowStats;
 use flora_notifications_contracts::UserNotificationDispatcher;
@@ -24,6 +23,8 @@ use flora_users_contracts::{
     UserPresence, UserPrivacySettings, UserProfileQueries,
 };
 use serde::{Deserialize, Serialize};
+use time::macros::format_description;
+use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::application::avatar::{
@@ -811,10 +812,10 @@ async fn update_profile(
     if let Some(ref bd) = body.birth_date
         && !bd.trim().is_empty()
     {
-        let Ok(parsed) = chrono::NaiveDate::parse_from_str(bd.trim(), "%Y-%m-%d") else {
+        let Ok(parsed) = Date::parse(bd.trim(), format_description!("[year]-[month]-[day]")) else {
             return bad_request("Неверный формат даты рождения (ожидается ГГГГ-ММ-ДД).".into());
         };
-        let today = chrono::Utc::now().date_naive();
+        let today = OffsetDateTime::now_utc().date();
         if parsed > today {
             return bad_request("Дата рождения не может быть в будущем.".into());
         }
@@ -1298,8 +1299,6 @@ async fn get_user_by_username(
     .into_response()
 }
 
-use chrono::Datelike;
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateProfileRequest {
@@ -1324,8 +1323,15 @@ fn privacy_json(dto: &PrivacySettingsDto) -> serde_json::Value {
     })
 }
 
-fn format_utc(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::Millis, true)
+/// RFC3339 с миллисекундами UTC — wire-формат Users (ADR-24).
+///
+/// `[year]-…` с миллисекундами и литеральным `Z` не может не отформатировать
+/// `time::OffsetDateTime` (без `large-dates` год всегда в пределах ±9999), поэтому
+/// сбой форматирования — нарушение инварианта: паника громко ловит его вместо
+/// тихой порчи `expiresAt`/`lastSeenAt` на wire.
+fn format_utc(dt: OffsetDateTime) -> String {
+    flora_shared::time_fmt::format_utc_millis(dt)
+        .expect("RFC3339 millis formatting of a stored timestamp")
 }
 
 fn bad_request(msg: String) -> Response {
@@ -1476,9 +1482,11 @@ mod tests {
 
     #[test]
     fn me_reports_forever_block_as_null_deadline() {
-        let until = DateTime::parse_from_rfc3339("2026-08-18T10:00:00Z")
-            .expect("rfc3339")
-            .with_timezone(&Utc);
+        let until = OffsetDateTime::parse(
+            "2026-08-18T10:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .expect("rfc3339");
 
         assert_eq!(
             account_block_fields(AccountBlockState::Inactive),

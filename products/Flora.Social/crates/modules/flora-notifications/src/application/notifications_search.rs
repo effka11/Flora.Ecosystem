@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use fsa_core::notifications::{NotificationDoc, NotificationsQuery, NotificationsSearch};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 const IDLE_EVICT: Duration = Duration::from_secs(15 * 60);
@@ -53,7 +53,7 @@ impl NotificationSearchIndex {
             return None;
         }
         slot.last_used = Instant::now();
-        let mut q = NotificationsQuery::new(query, Utc::now().timestamp());
+        let mut q = NotificationsQuery::new(query, OffsetDateTime::now_utc().unix_timestamp());
         q.limit = usize::try_from(take).unwrap_or(0);
         q.offset = usize::try_from(skip).unwrap_or(0);
         Some(
@@ -170,7 +170,7 @@ pub fn notification_doc(
     actor_name: Option<String>,
     kind: impl Into<String>,
     read: bool,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 ) -> NotificationDoc {
     NotificationDoc {
         id: notification_uuid.to_string(),
@@ -179,7 +179,7 @@ pub fn notification_doc(
         actor_name,
         kind: Some(kind.into()),
         read,
-        created_at: created_at.timestamp(),
+        created_at: created_at.unix_timestamp(),
     }
 }
 
@@ -237,8 +237,8 @@ fn maybe_compact(search: &mut NotificationsSearch) {
 mod tests {
     use super::*;
 
-    fn at(secs: i64) -> DateTime<Utc> {
-        DateTime::<Utc>::from_timestamp(secs, 0).expect("timestamp")
+    fn at(secs: i64) -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(secs).expect("timestamp")
     }
 
     fn doc(id: Uuid, text: &str, created_at: i64) -> NotificationDoc {

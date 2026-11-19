@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use flora_auth_contracts::AccountDirectory;
 use flora_shared::flora_uuid::new_uuid;
 use flora_shared::latin_identifiers::{SLUG_FORMAT_MESSAGE, has_only_slug_chars, normalize_slug};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::communities_search::CommunitiesSearchHost;
@@ -301,7 +301,7 @@ impl CommunitiesService {
         }
 
         self.repo
-            .insert_membership(user_uuid, community_id, "Member", Utc::now())
+            .insert_membership(user_uuid, community_id, "Member", OffsetDateTime::now_utc())
             .await
             .map_err(|e| e.to_string())?;
         self.feed.invalidate(user_uuid);
@@ -444,7 +444,7 @@ impl CommunitiesService {
 
         let community_id = new_uuid();
         let is_private = is_private.unwrap_or(true);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .insert_community(community_id, name, &normalized_slug, is_private, now)
             .await
@@ -631,7 +631,7 @@ impl CommunitiesService {
             }
         };
         let avatar_uuid = new_uuid();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .insert_community_avatar(avatar_uuid, community_id, stored_content_type, &data, now)
             .await
@@ -670,7 +670,7 @@ impl CommunitiesService {
             .community_post_uuids(community_id)
             .await
             .map_err(|e| e.to_string())?;
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.repo
             .purge_community(community_id, now)
             .await

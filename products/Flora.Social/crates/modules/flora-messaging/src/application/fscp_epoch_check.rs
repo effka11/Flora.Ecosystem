@@ -1,9 +1,9 @@
 //! FSCP epoch check: wire DTO → `fscp-core` primitives → persisted watermark.
 
-use chrono::Utc;
 use flora_messaging_contracts::{FscpEpochCheckRequest, FscpEpochCheckResponse};
 use fscp_core::epoch_check::{EpochCheckDecision, EpochPrimitives, EpochWatermark, evaluate};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::infrastructure::{FscpEpochWatermarkError, advance_watermark_tx, load_watermark};
@@ -52,7 +52,8 @@ impl FscpEpochCheckService {
                     .await
                     .map_err(FscpEpochWatermarkError::from)?;
                 let persisted =
-                    advance_watermark_tx(&mut tx, user_uuid, watermark, Utc::now()).await?;
+                    advance_watermark_tx(&mut tx, user_uuid, watermark, OffsetDateTime::now_utc())
+                        .await?;
                 tx.commit().await.map_err(FscpEpochWatermarkError::from)?;
                 Ok(response(persisted, persisted != watermark))
             }

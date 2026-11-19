@@ -15,6 +15,7 @@ use flora_shared::config::FloraConfig;
 use flora_shared::npgsql::NpgsqlConnectionString;
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 fn gateway(path: &str) -> String {
@@ -83,7 +84,7 @@ async fn connect_pool(cfg: &FloraConfig) -> PgPool {
 fn mint_bearer(secret: String, user: Uuid) -> String {
     let mut options = JwtOptions::from_config(&FloraConfig::default());
     options.secret = secret;
-    let now = chrono::Utc::now().timestamp();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
     issue_access_token(
         &options,
         &AccessTokenClaims {

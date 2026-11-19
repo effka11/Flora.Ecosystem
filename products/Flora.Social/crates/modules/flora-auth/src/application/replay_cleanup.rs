@@ -11,7 +11,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use time::OffsetDateTime;
 use tokio::task::JoinHandle;
 
 use crate::infrastructure::repo::AuthRepo;
@@ -54,7 +54,7 @@ pub fn spawn_replay_cleanup(repo: Arc<AuthRepo>, config: ReplayCleanupConfig) ->
             ticker.tick().await;
             let removed = drain_batches(
                 || async {
-                    repo.cleanup_expired_replays(Utc::now(), config.batch_limit)
+                    repo.cleanup_expired_replays(OffsetDateTime::now_utc(), config.batch_limit)
                         .await
                         .map_err(|e| e.to_string())
                 },

@@ -5,8 +5,8 @@
 //! `auth_refresh_replays`. Содержит точную token pair и метаданные ответа,
 //! чтобы повтор в пределах grace вернул ровно тот же ответ, что и первая ротация.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::http::LoginResponse;
@@ -74,11 +74,11 @@ pub fn replay_aad(
     replacement_rotation_id: i64,
     spent_hash: &str,
     replacement_hash: &str,
-    refresh_expires_at: DateTime<Utc>,
+    refresh_expires_at: OffsetDateTime,
 ) -> Vec<u8> {
     format!(
         "{AAD_DOMAIN}|{session_id}|{replacement_rotation_id}|{spent_hash}|{replacement_hash}|{}",
-        refresh_expires_at.timestamp()
+        refresh_expires_at.unix_timestamp()
     )
     .into_bytes()
 }
@@ -130,8 +130,8 @@ mod tests {
     #[test]
     fn aad_changes_with_binding_fields() {
         let sid = Uuid::now_v7();
-        let base = replay_aad(sid, 1, "spent", "repl", Utc::now());
-        let other_rotation = replay_aad(sid, 2, "spent", "repl", Utc::now());
+        let base = replay_aad(sid, 1, "spent", "repl", OffsetDateTime::now_utc());
+        let other_rotation = replay_aad(sid, 2, "spent", "repl", OffsetDateTime::now_utc());
         assert_ne!(base, other_rotation);
     }
 }

@@ -4,9 +4,9 @@
 //! read-then-write в приложении: конкурентный epoch-check не откатывает watermark
 //! и не теряет апдейт.
 
-use chrono::{DateTime, Utc};
 use fscp_core::EpochWatermark;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Ошибки store: конверсия wire-`u64` ↔ `BIGINT` и sqlx.
@@ -53,7 +53,7 @@ pub async fn advance_watermark_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_uuid: Uuid,
     candidate: EpochWatermark,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<EpochWatermark, FscpEpochWatermarkError> {
     let epoch = to_i64("last_epoch", candidate.epoch)?;
     let sequence = to_i64("last_sequence", candidate.sequence)?;
