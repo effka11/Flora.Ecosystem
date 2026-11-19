@@ -1,0 +1,20 @@
+[package]
+name = "flora-client"
+description = "Flora.Client transport core: SSE stream state machine, backoff/reconnect, telemetry and I/O-free ports (functional product Flora.Client)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `next-architecture.md` §8.1: the core depends on the request builder and the state
+# contracts only. `flora-client-api-contracts` joins the edge when the generated SSE/REST
+# DTOs it owns are actually consumed here; the transport core needs none of them yet.
+flora-client-request = { path = "../flora-client-request" }
+flora-client-state = { path = "../flora-client-state" }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

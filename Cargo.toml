@@ -41,6 +41,8 @@ members = [
     "products/flora-client/crates/flora-client-request",
     "products/flora-client/crates/flora-client-state",
     "products/flora-client/crates/flora-client-fscp-state",
+    "products/flora-client/crates/flora-client-fscp",
+    "products/flora-client/crates/flora-client",
     "products/flora-client/crates/flora-client-web",
     # Functional: FIRA
     "products/FIRA/crates/fira-contracts",

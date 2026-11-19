@@ -1036,11 +1036,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "flora-client"
+version = "0.15.0-alpha"
+dependencies = [
+ "flora-client-request",
+ "flora-client-state",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "flora-client-api-contracts"
 version = "0.15.0-alpha"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "flora-client-fscp"
+version = "0.15.0-alpha"
+dependencies = [
+ "flora-client",
+ "flora-client-fscp-state",
+ "flora-client-state",
+ "fscp-client",
+ "fscp-crypto",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

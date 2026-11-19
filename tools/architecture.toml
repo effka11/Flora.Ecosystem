@@ -685,6 +685,24 @@ platform = "portable"
 status = "existing"
 
 [[crate]]
+name = "flora-client-fscp"
+path = "products/flora-client/crates/flora-client-fscp"
+category = "functional-client"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "portable"
+status = "existing"
+
+[[crate]]
+name = "flora-client"
+path = "products/flora-client/crates/flora-client"
+category = "functional-client"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "portable"
+status = "existing"
+
+[[crate]]
 name = "flora-client-web"
 path = "products/flora-client/crates/flora-client-web"
 category = "functional-client"
@@ -806,6 +824,7 @@ source = "tools/validate-architecture-rust.ps1#floraClientAdjacency"
 "flora-client-request" = ["flora-client-api-contracts"]
 "flora-client-state" = []
 "flora-client-fscp-state" = ["flora-client-state", "fscp-client"]
+"flora-client-fscp" = ["fscp-client", "fscp-crypto", "flora-client", "flora-client-state", "flora-client-fscp-state"]
 "flora-client" = [
   "flora-client-api-contracts",
   "flora-client-request",
