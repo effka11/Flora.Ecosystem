@@ -340,7 +340,7 @@ where
         // 1. Local material. The TS awaits this outside any `try`, so a load failure throws.
         let local = load_fscp_local_material(&*self.storage, self.owner_norm)
             .await
-            .map_err(FscpBootstrapError::Persist)?;
+            .map_err(FscpBootstrapError::Storage)?;
 
         // 2. Mobile login: always restore from the password backup.
         if let (Some(password), true) = (self.password, self.force_restore_from_backup_on_login) {
@@ -616,7 +616,7 @@ where
             let identity = self.create_identity()?;
             persist_fscp_local_material(&mut *self.storage, self.owner_norm, &identity)
                 .await
-                .map_err(FscpBootstrapError::Persist)?;
+                .map_err(FscpBootstrapError::Storage)?;
 
             let material = match publish_agreement_public_key(self.api, &identity).await {
                 FscpPublishOutcome::Failed(_) => {
@@ -637,7 +637,7 @@ where
             };
             persist_fscp_local_material(&mut *self.storage, self.owner_norm, &material)
                 .await
-                .map_err(FscpBootstrapError::Persist)?;
+                .map_err(FscpBootstrapError::Storage)?;
             return Ok(FscpResolveOutcome {
                 bootstrap: ready_result(material, None),
                 reads,
@@ -872,8 +872,9 @@ fn duplicate_material(material: &FscpLocalMaterial) -> FscpLocalMaterial {
 /// This is the crate's only entropy path. [`Rng`] is the single platform RNG source
 /// (`next-architecture.md` §8.1), so the kernel's `SecureRandom` façade is fed from it rather than
 /// from a second generator; `Rng::next_u64` cannot fail, while the kernel signature stays fallible
-/// because a platform host may.
-fn fill_from_rng<R: Rng>(rng: &mut R, dst: &mut [u8]) {
+/// because a platform host may. Shared with [`crate::sync`], whose UUID v4 and backup build draw
+/// from the same source.
+pub(crate) fn fill_from_rng<R: Rng>(rng: &mut R, dst: &mut [u8]) {
     for chunk in dst.chunks_mut(size_of::<u64>()) {
         let word = rng.next_u64().to_le_bytes();
         chunk.copy_from_slice(&word[..chunk.len()]);

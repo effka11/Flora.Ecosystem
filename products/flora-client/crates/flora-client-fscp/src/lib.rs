@@ -17,10 +17,12 @@
 //! ([`publish_agreement_public_key`] / [`sync_fscp_device_uuid`] /
 //! [`restore_from_password_backup`] / [`finalize_with_server_pubkey`] /
 //! [`finalize_restored_material`] / [`publish_local_key_confirmed`] /
-//! [`retry_pending_fscp_operation`] / [`restore_failure_result`]), and the device-side resolve
+//! [`retry_pending_fscp_operation`] / [`restore_failure_result`]), the device-side resolve
 //! ([`resolve_fscp_material_on_device`] with its ports, options, typed read views and
-//! [`OwnerSerializer`] gate). The rest (`syncFscpOnLogin`, `ensureKeyBackupOnServer`) arrives in
-//! later waves.
+//! [`OwnerSerializer`] gate), and the login-sync surface: the server backup
+//! ([`ensure_key_backup_on_server`] with its ports, options and skip vocabulary) and the orchestrator
+//! ([`sync_fscp_on_login`] with [`FscpSyncPorts`] / [`FscpSyncOnLoginOptions`] /
+//! [`FscpSyncOnLoginResult`]).
 //!
 //! # Boundaries
 //!
@@ -45,6 +47,7 @@ mod keys;
 mod port;
 mod resilience;
 mod resolve;
+mod sync;
 
 pub use bootstrap::{
     FscpBootstrapError, FscpPublishFailure, FscpPublishOutcome, FscpServerBundle, FscpSyncError,
@@ -72,6 +75,11 @@ pub use resilience::{
 pub use resolve::{
     FscpE2eState, FscpKnownBackup, FscpReadSnapshot, FscpResolveOptions, FscpResolveOutcome,
     FscpResolvePorts, resolve_fscp_material_on_device,
+};
+pub use sync::{
+    FscpBackupSkipReason, FscpEnsureError, FscpEnsureOptions, FscpEnsureOutcome, FscpEnsurePorts,
+    FscpSyncOnLoginOptions, FscpSyncOnLoginResult, FscpSyncPorts, ensure_key_backup_on_server,
+    sync_fscp_on_login,
 };
 
 // Reused unchanged from `flora-client` (`next-architecture.md` §8.1): the core defines these

@@ -30,8 +30,9 @@ use flora_client::{Rng, TransportError};
 use fscp_client::{
     AgreementPublicKeyError, FscpBackupError, FscpBackupErrorKind, FscpBootstrapResult,
     FscpBootstrapStatus, FscpLocalMaterial, FscpPendingOperation, FscpTransportFailureClass,
-    agreement_pubkeys_equal, agreement_public_key_base64_url, decode_agreement_public_key_bytes,
-    decrypt_key_backup, derive_agreement_public_key_bytes, parse_key_backup_payload,
+    KeyBackupBuildError, agreement_pubkeys_equal, agreement_public_key_base64_url,
+    decode_agreement_public_key_bytes, decrypt_key_backup, derive_agreement_public_key_bytes,
+    parse_key_backup_payload,
 };
 use fscp_crypto::CryptoError;
 use serde_json::Value;
@@ -107,9 +108,10 @@ impl std::error::Error for FscpPublishFailure {
 /// - [`FscpSyncError::Transport`] is the server-key *read* failing;
 /// - [`FscpSyncError::MalformedServerPublicKey`] is a server key that is not a 32-byte base64
 ///   agreement public key;
-/// - [`FscpSyncError::Persist`] is the write half's storage step failing (an empty owner or a store
+/// - [`FscpSyncError::Storage`] is the write half's storage step failing (an empty owner or a store
 ///   fault). The TS caught it into `{ ok: false }`; it is typed `Err` here so a store fault can
-///   never be mistaken for "the server declined", which a retry loop would keep re-driving.
+///   never be mistaken for "the server declined", which a retry loop would keep re-driving. The name
+///   matches [`FscpBootstrapError::Storage`], which carries the same `read+write` payload.
 ///
 /// The `PUT`'s own transport failure stays soft ([`FscpPublishFailure::Transport`]), matching the
 /// TS's caught write branch.
@@ -122,9 +124,10 @@ pub enum FscpSyncError<E> {
     /// The server-published key is not a valid 32-byte base64 agreement public key.
     #[error(transparent)]
     MalformedServerPublicKey(AgreementPublicKeyError),
-    /// Persisting the synced material failed: an empty owner (the store guard) or a store fault.
+    /// Reading or persisting the synced material failed: an empty owner (the store guard) or a store
+    /// fault. One variant covers both read and write, exactly as [`FscpBootstrapError::Storage`].
     #[error(transparent)]
-    Persist(FscpKeyMaterialError<E>),
+    Storage(FscpKeyMaterialError<E>),
 }
 
 /// `publishAgreementPublicKey`: derive the agreement public key and `POST` it to the server.
@@ -165,7 +168,7 @@ where
 ///   [`FscpSyncError::Transport`] — both are `Err`, because in the TS they throw outside the write
 ///   `try` block;
 /// - the write half (`PUT` + persist) collapses into a soft `Transport` failure, except that a
-///   store fault surfaces as [`FscpSyncError::Persist`].
+///   store fault surfaces as [`FscpSyncError::Storage`].
 ///
 /// On success the freshly assigned id is written into the persisted profile before returning, so
 /// the stored material carries the new `deviceUuidFromServer`.
@@ -233,7 +236,7 @@ where
     );
     persist_fscp_local_material(storage, &owner_norm, &updated)
         .await
-        .map_err(FscpSyncError::Persist)?;
+        .map_err(FscpSyncError::Storage)?;
 
     Ok(FscpPublishOutcome::Published { device_uuid })
 }
@@ -304,10 +307,21 @@ pub enum FscpBootstrapError<E> {
     /// (TS: `decodeAgreementPublicKeyBytes` throwing).
     #[error(transparent)]
     MalformedServerPublicKey(#[from] AgreementPublicKeyError),
-    /// Persisting (or reading) the material failed: an empty owner (the store guard) or a store
-    /// fault.
+    /// Reading or persisting the local material failed: an empty owner (the store guard) or a
+    /// store fault.
+    ///
+    /// One variant covers both directions — [`load_fscp_local_material`] reads the profile and
+    /// [`persist_fscp_local_material`] writes it — because [`FscpKeyMaterialError`] is the single
+    /// type for either.
     #[error(transparent)]
-    Persist(#[from] FscpKeyMaterialError<E>),
+    Storage(#[from] FscpKeyMaterialError<E>),
+    /// Building the new password backup failed (the kernel's `create_key_backup`).
+    ///
+    /// Covers a refused entropy source, out-of-contract KDF parameters, a failing AEAD and a
+    /// plaintext that will not serialize; none is evidence about the password or the server, so a
+    /// retry cannot help.
+    #[error(transparent)]
+    Build(#[from] KeyBackupBuildError),
     /// The injected [`Rng`] refused to produce bytes while a new identity was being created
     /// (TS: `createInitialFscpIdentity` rejecting).
     ///
@@ -328,9 +342,10 @@ impl<E> FscpBootstrapError<E> {
     pub fn failure_class(&self) -> FscpTransportFailureClass {
         match self {
             Self::Operation(error) => classify_transport_failure(error),
-            Self::MalformedServerPublicKey(_) | Self::Persist(_) | Self::RandomSource(_) => {
-                FscpTransportFailureClass::Permanent
-            }
+            Self::MalformedServerPublicKey(_)
+            | Self::Storage(_)
+            | Self::Build(_)
+            | Self::RandomSource(_) => FscpTransportFailureClass::Permanent,
         }
     }
 
@@ -353,7 +368,7 @@ impl<E> From<FscpSyncError<E>> for FscpBootstrapError<E> {
                 Self::Operation(FscpOperationError::Transport(error))
             }
             FscpSyncError::MalformedServerPublicKey(error) => Self::MalformedServerPublicKey(error),
-            FscpSyncError::Persist(error) => Self::Persist(error),
+            FscpSyncError::Storage(error) => Self::Storage(error),
         }
     }
 }
@@ -383,7 +398,7 @@ pub enum FscpServerBundle<'a> {
 /// # Errors
 ///
 /// [`FscpBootstrapError::MalformedServerPublicKey`] when the bundle's `publicKeyBase64` is not a
-/// 32-byte base64 value, [`FscpBootstrapError::Persist`] when a store write fails, and
+/// 32-byte base64 value, [`FscpBootstrapError::Storage`] when a store write fails, and
 /// [`FscpBootstrapError::Operation`] when the nested sync read fails — every path the TS throws.
 pub async fn finalize_with_server_pubkey<A, S>(
     api: &A,
@@ -415,7 +430,7 @@ where
     );
     persist_fscp_local_material(storage, &owner_norm, &final_material)
         .await
-        .map_err(FscpBootstrapError::Persist)?;
+        .map_err(FscpBootstrapError::Storage)?;
 
     if !has_device_id(final_material.device_uuid_from_server()) {
         match sync_fscp_device_uuid(api, storage, &owner_norm, &final_material, Some(server_key))
@@ -450,7 +465,7 @@ where
 ///
 /// # Errors
 ///
-/// [`FscpBootstrapError::Persist`] when the initial store write fails, and
+/// [`FscpBootstrapError::Storage`] when the initial store write fails, and
 /// [`FscpBootstrapError::Operation`] when the retried server read exhausts its budget or fails
 /// permanently; any error from the delegated finalize propagates unchanged.
 pub async fn finalize_restored_material<A, S, Sl, R, O>(
@@ -479,7 +494,7 @@ where
     let owner_norm = normalize_owner(owner_user_uuid);
     persist_fscp_local_material(storage, &owner_norm, &material)
         .await
-        .map_err(FscpBootstrapError::Persist)?;
+        .map_err(FscpBootstrapError::Storage)?;
 
     let read_bundle: Option<Value>;
     let bundle: Option<&Value> = match server {
@@ -515,7 +530,7 @@ where
 ///
 /// # Errors
 ///
-/// [`FscpBootstrapError::Persist`] when the store write fails and
+/// [`FscpBootstrapError::Storage`] when the store write fails and
 /// [`FscpBootstrapError::Operation`] when the post-publish read fails.
 pub async fn publish_local_key_confirmed<A, S>(
     api: &A,
@@ -617,7 +632,7 @@ pub fn restore_failure_result<E>(
 ///
 /// # Errors
 ///
-/// [`FscpBootstrapError::Persist`] when the store write fails and
+/// [`FscpBootstrapError::Storage`] when the store write fails and
 /// [`FscpBootstrapError::Operation`] when the post-publish read fails.
 async fn publish_local_key_core<A, S>(
     api: &A,
@@ -644,7 +659,7 @@ where
             );
             persist_fscp_local_material(storage, &owner_norm, &ready_material)
                 .await
-                .map_err(FscpBootstrapError::Persist)?;
+                .map_err(FscpBootstrapError::Storage)?;
             let server = read_server_bundle(api, &owner_norm).await?;
             Ok(ready_result(
                 ready_material,

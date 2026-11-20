@@ -1290,7 +1290,7 @@ fn a_failing_local_read_surfaces_as_an_error() {
     .expect_err("a store fault is a throw");
 
     assert!(
-        matches!(error, FscpBootstrapError::Persist(_)),
+        matches!(error, FscpBootstrapError::Storage(_)),
         "the load failure reuses the store-fault channel: {error:?}"
     );
     assert_eq!(

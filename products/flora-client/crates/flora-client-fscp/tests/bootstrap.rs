@@ -596,7 +596,7 @@ fn sync_surfaces_a_store_failure_as_a_typed_error() {
 
     assert!(matches!(
         outcome,
-        Err(FscpSyncError::Persist(FscpKeyMaterialError::Storage(_)))
+        Err(FscpSyncError::Storage(FscpKeyMaterialError::Storage(_)))
     ));
     // The `PUT` still ran; only the store failed.
     assert_eq!(api.put_pubkey_calls(), 1);
@@ -1238,7 +1238,7 @@ fn typed_bootstrap_errors_classify_without_string_matching() {
     );
     assert!(!malformed.is_aead_auth_failed());
 
-    let persist = FscpBootstrapError::<StorageError>::Persist(FscpKeyMaterialError::EmptyOwner);
+    let persist = FscpBootstrapError::<StorageError>::Storage(FscpKeyMaterialError::EmptyOwner);
     assert_eq!(
         persist.failure_class(),
         FscpTransportFailureClass::Permanent

@@ -30,23 +30,23 @@
 | 20 | `frankingBundle.test.ts` | `franking_bundle_tests.rs` | full |
 | 21 | `frankingDisclosure.test.ts` | `franking_disclosure_tests.rs` | full |
 | 22 | `frankingDisclosureBundleVector.test.ts` | `franking_disclosure_bundle_vector_tests.rs` | full |
-| 23 | `bootstrap.test.ts` | `bootstrap_policy.rs` (pure policy) | partial: orchestration/resilience — transport (P3) |
-| 24 | `syncOnLogin.test.ts` | — | transport-residual (P3) |
+| 23 | `bootstrap.test.ts` | `bootstrap_policy.rs` (pure policy) + `flora-client-fscp` (`resolve.rs`, `bootstrap.rs`) | full (transport-half ported in P3-2) |
+| 24 | `syncOnLogin.test.ts` | `flora-client-fscp` (`sync.rs`) | full (P3-2) |
 | 25 | `hybridKemVector.test.ts` | — | out of FCS-1 (FCS-2, ML-KEM) |
 
-**Итог:** 22/25 — kernel parity; 2 transport-residual; 1 FCS-2.
+**Итог:** 24/25 — kernel parity + transport (P3-2); 1 FCS-2.
 
 ## 2. Известные пробелы (residual registry)
 
 | Пробел | Owner | Когда закрывается |
 | --- | --- | --- |
-| `bootstrap.test.ts`: 8 orchestration/resilience-кейсов (`resolveFscpMaterialOnDevice`, API/storage/retry/deadline/mutex) | client lead | `flora-client` Stage 2A (P3) |
-| `syncOnLogin.test.ts`: `ensureKeyBackupOnServer`/`syncFscpOnLogin` (HTTP/storage/revision/anti-clobber) | client lead | `flora-client` Stage 2A (P3) |
+| ~~`bootstrap.test.ts`: 8 orchestration/resilience-кейсов~~ — **закрыто 2026-11-19** в `flora-client-fscp`: `resolve.rs` (18 тестов: resolve-дерево, owner-gate, identity) + `bootstrap.rs` (31: publish/sync/restore/finalize/retry) | client lead | closed (P3-2) |
+| ~~`syncOnLogin.test.ts`~~ — **закрыто 2026-11-19** в `flora-client-fscp`: `sync.rs` (21 тест: `ensure_key_backup_on_server`) + `tests/sync_on_login.rs` (16: `sync_fscp_on_login`) | client lead | closed (P3-2) |
 | `hybridKemVector.test.ts`: ML-KEM/ML-DSA | FSCP owner + security | FCS-2 program (вне rev 21.3) |
 | Perf-бюджеты FSCP (`budgets.md`): crypto ops/ratchet p95 ≤ TS × 1.10, ratchet ≤ 2 ms p95, group fan-out 128, key backup/restore, device recovery, organizer p95 | perf/CI + FSCP | load fixture + замер (P2-F2 exit / P3) |
 | `ReviewV1.tuple = None` при негодной длине ключа/тега/подписи | FSCP owner | решение API `fscp-crypto` (не в kernel) |
-| `FscpBackupState::Missing` заполняется HTTP-вызывающим, не `classify_key_backup` | client lead | `flora-client` (P3) |
-| `withFscpRetry` / `FscpDeadline` / `classifyTransportFailure` — транспорт | client lead | `flora-client` Stage 2A (P3) |
+| ~~`FscpBackupState::Missing` заполняется HTTP-вызывающим~~ — **закрыто 2026-11-19**: `resolve`/`ensure` ставят `Missing` по 404 | client lead | closed (P3-2) |
+| ~~`withFscpRetry` / `FscpDeadline` / `classifyTransportFailure` — транспорт~~ — **закрыто 2026-11-19**: `flora-client-fscp/src/resilience.rs` (9 тестов, parity с TS построчно) | client lead | closed (P3-2) |
 
 ## 3. Заморозка векторов (SHA-256)
 
@@ -101,4 +101,4 @@
 
 ## 7. Exit statement
 
-Kernel-parity F2 закрыт для 22/25 TS-тестов; 2 transport-residual (`bootstrap` orchestration, `syncOnLogin`) и 1 FCS-2 (`hybridKem`) не входят в kernel-DoD. P2-F2 **не объявляется полностью закрытым** до: (a) transport-тестов в `flora-client` (P3), (b) perf-замеров, (c) security sign-off (human). Открытых P1/P2 в kernel нет.
+Kernel-parity F2 закрыт для 24/25 TS-тестов: `bootstrap` orchestration и `syncOnLogin` портированы в `flora-client-fscp` (P3-2) вместе с `resilience`, keys и keyBackup-хелперами (`flora-client-fscp` — 110 тестов). 1 тест (`hybridKem`) — FCS-2, вне rev 21.3. P2-F2 **всё ещё не объявляется полностью закрытым** до: (a) perf-замеров (human/CI-only), (b) security sign-off (human). Transport-residual закрыт; открытых P1/P2 в kernel нет.
