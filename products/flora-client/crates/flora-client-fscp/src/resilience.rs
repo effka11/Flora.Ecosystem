@@ -168,6 +168,24 @@ impl FscpRetryOptions {
     }
 }
 
+/// The retry plumbing a bootstrap/restore orchestration passes down.
+///
+/// Bundles exactly what [`with_fscp_retry`] needs, so one value carries the whole retry surface
+/// and a single [`FscpDeadline`] can cover several idempotent reads within one resolve. Holding
+/// `rng` mutably keeps the jitter path deterministic under an injected port.
+pub struct FscpRetryContext<'a, 'clock, Sl, R, O> {
+    /// Timer for the backoff between attempts.
+    pub sleeper: &'a Sl,
+    /// Randomness for the jitter path.
+    pub rng: &'a mut R,
+    /// Optional shared wall-clock budget.
+    pub deadline: Option<&'a FscpDeadline<'clock>>,
+    /// Retry tuning (attempts, backoff, jitter).
+    pub options: &'a FscpRetryOptions,
+    /// Attempt observer (`()` is a no-op).
+    pub observer: &'a O,
+}
+
 /// Observability seam for retry attempts, parity with the TS `onAttemptStarted` /
 /// `onAttemptFailed`. The retry driver reports here; telemetry (`login_sync_outcome`) stays in the
 /// caller. `()` is a no-op observer.

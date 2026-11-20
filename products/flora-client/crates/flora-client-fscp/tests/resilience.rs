@@ -21,8 +21,8 @@ use fscp_client::{
 use serde_json::{Value, json};
 
 use flora_client_fscp::{
-    Argon2idParams, Clock, E2eApi, FscpDeadline, FscpOperationError, FscpRetryOptions, Kdf,
-    KeyStorage, RetryAttemptObserver, Rng, Sleeper, TransportError, classify_transport_failure,
+    Clock, E2eApi, FscpDeadline, FscpOperationError, FscpRetryOptions, KeyStorage,
+    RetryAttemptObserver, Rng, Sleeper, TransportError, classify_transport_failure,
     create_fscp_deadline, with_fscp_retry,
 };
 
@@ -167,25 +167,6 @@ impl E2eApi for FakeE2eApi {
     ) -> Result<Option<Value>, TransportError> {
         self.user_pubkey_calls.bump();
         Ok(Some(json!({ "publicKeyBase64": "AAAA" })))
-    }
-}
-
-#[derive(Default)]
-struct FakeKdf {
-    calls: Counter,
-    fail: Cell<bool>,
-}
-
-impl Kdf for FakeKdf {
-    async fn derive_argon2id(&self, params: &Argon2idParams) -> Result<Vec<u8>, FscpBackupError> {
-        self.calls.bump();
-        if self.fail.get() {
-            return Err(FscpBackupError::new(
-                FscpBackupErrorKind::KdfFailed,
-                "argon2id unavailable",
-            ));
-        }
-        Ok(vec![0xAB; params.output_length])
     }
 }
 
@@ -580,7 +561,6 @@ fn classify_maps_every_transport_failure_like_the_ts_sot() {
 fn every_port_is_consulted() {
     let api = FakeE2eApi::default();
     let mut storage = FakeKeyStorage::default();
-    let kdf = FakeKdf::default();
     let sleeper = FakeSleeper::default();
     let clock = FakeClock::default();
 
@@ -627,22 +607,6 @@ fn every_port_is_consulted() {
     assert_eq!(storage.reads.get(), 2);
     assert_eq!(storage.writes.get(), 3);
 
-    let params = Argon2idParams {
-        password_bytes: vec![1, 2, 3],
-        salt: vec![4, 5, 6],
-        memory_kib: 19_456,
-        iterations: 2,
-        parallelism: 1,
-        output_length: 32,
-    };
-    assert_eq!(
-        block_on(kdf.derive_argon2id(&params))
-            .expect("derive")
-            .len(),
-        32
-    );
-    assert_eq!(kdf.calls.get(), 1);
-
     block_on(sleeper.sleep(250));
     assert_eq!(sleeper.sleeps.borrow().as_slice(), &[250]);
 
@@ -652,18 +616,10 @@ fn every_port_is_consulted() {
 
 #[test]
 fn kdf_failure_is_a_permanent_backup_error() {
-    let kdf = FakeKdf::default();
-    kdf.fail.set(true);
-    let params = Argon2idParams {
-        password_bytes: vec![1],
-        salt: vec![2],
-        memory_kib: 19_456,
-        iterations: 2,
-        parallelism: 1,
-        output_length: 32,
-    };
+    // The kernel derives Argon2id internally, so a KDF refusal surfaces as a `kdf_failed` backup
+    // error. Build it directly: only the classification (KDF → permanent) is under test.
+    let error = FscpBackupError::new(FscpBackupErrorKind::KdfFailed, "argon2id unavailable");
 
-    let error = block_on(kdf.derive_argon2id(&params)).expect_err("kdf must fail");
     assert_eq!(error.kind(), FscpBackupErrorKind::KdfFailed);
     assert_eq!(
         classify_transport_failure(&FscpOperationError::Backup(error)),

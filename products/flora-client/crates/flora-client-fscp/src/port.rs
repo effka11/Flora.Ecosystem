@@ -11,8 +11,7 @@ use std::future::Future;
 use flora_client::TransportError;
 use flora_client_fscp_state::FscpStateKind;
 use flora_client_state::StateKind;
-use fscp_client::{FscpBackupError, FscpProfileRecord};
-use serde::{Deserialize, Serialize};
+use fscp_client::FscpProfileRecord;
 use serde_json::Value;
 
 /// The `flora-client-state` kind the FSCP profile is persisted under (`fscp.profile`).
@@ -125,43 +124,6 @@ pub trait KeyStorage {
     fn clear_all_profiles(&mut self) -> impl Future<Output = Result<(), Self::Error>>;
 }
 
-/// Argon2id derivation parameters (parity with the TS `Argon2idParams`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Argon2idParams {
-    /// Password material to stretch.
-    pub password_bytes: Vec<u8>,
-    /// Per-backup salt.
-    pub salt: Vec<u8>,
-    /// Memory cost in KiB.
-    pub memory_kib: u32,
-    /// Time cost (iterations).
-    pub iterations: u32,
-    /// Parallelism (lanes).
-    pub parallelism: u32,
-    /// Derived key length in bytes.
-    pub output_length: usize,
-}
-
-/// Argon2id derive seam.
-///
-/// The host owns the implementation (`fscp-crypto::pwhash`, a Web Worker or a native JSI module);
-/// this crate must not depend on `fscp-crypto`, so only the shape lives here.
-///
-/// A failure is a [`FscpBackupError`] with kind `kdf_failed` (TS: `FscpBackupError("kdf_failed",
-/// …)`), so it slots straight into the existing taxonomy and never blames the password.
-pub trait Kdf {
-    /// Derive `params.output_length` bytes with Argon2id.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`FscpBackupError`] of kind `kdf_failed` when derivation fails.
-    fn derive_argon2id(
-        &self,
-        params: &Argon2idParams,
-    ) -> impl Future<Output = Result<Vec<u8>, FscpBackupError>>;
-}
-
 /// Timer seam.
 ///
 /// The one awaitable side effect of the retry/deadline machinery, so a test injects a fake that
@@ -170,4 +132,36 @@ pub trait Kdf {
 pub trait Sleeper {
     /// Wait `duration_ms` milliseconds.
     fn sleep(&self, duration_ms: u64) -> impl Future<Output = ()>;
+}
+
+/// Owner-scoped serialization of the resolve critical section (`serializeResolveForOwner`).
+///
+/// The TS keeps a module-level `Map<string, Promise<void>>` of per-owner promise tails: every
+/// waiter re-runs the resolve after the previous call, so it observes the latest storage state.
+/// That is a process-wide global — and a global protects exactly one JS realm, leaving two browser
+/// tabs racing through shared `localStorage` anyway. This crate owns no globals, so the seam is a
+/// port instead: the *host* decides what "one owner at a time" means on its platform
+/// (`navigator.locks.request` in `flora-client-web`, a `tokio` mutex map or an OS lock in
+/// `flora-client-ffi`).
+///
+/// Contract:
+///
+/// - [`OwnerSerializer::run`] must run the bodies of all calls carrying the same `owner_norm`
+///   strictly one after another: a body starts only when no earlier body for that owner is still
+///   running, and bodies of different owners may overlap freely.
+/// - The crate never queues on its own and keeps no owner-keyed state: it calls `run` once per
+///   resolve and relies on the contract above.
+/// - The caller-side deadline therefore starts *inside* the body, so time spent waiting for the
+///   gate is not charged against the resolve's budget.
+///
+/// A `run` that merely executes the body is a legal implementation for a single-threaded platform
+/// or a test: it weakens cross-call exclusion, never the correctness of one call. `flora-client-fscp`
+/// stays free of ambient state because of that split (`next-architecture.md` §8.1).
+pub trait OwnerSerializer {
+    /// Run `body` while holding the gate for `owner_norm`.
+    fn run<'a, T, F, Fut>(&'a self, owner_norm: &'a str, body: F) -> impl Future<Output = T> + 'a
+    where
+        F: FnOnce() -> Fut + 'a,
+        Fut: Future<Output = T> + 'a,
+        T: 'a;
 }

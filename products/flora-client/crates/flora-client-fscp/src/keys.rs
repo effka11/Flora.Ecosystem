@@ -52,7 +52,10 @@ pub enum FscpKeyMaterialError<E> {
 }
 
 /// Owner normalisation: `ownerUserUuid.trim().toLowerCase()`.
-fn normalize_owner(owner_user_uuid: &str) -> String {
+///
+/// Shared with the bootstrap orchestration (`crate::bootstrap`) so every owner-keyed store call
+/// funnels through the same rule.
+pub(crate) fn normalize_owner(owner_user_uuid: &str) -> String {
     owner_user_uuid.trim().to_lowercase()
 }
 

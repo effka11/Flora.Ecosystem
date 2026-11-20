@@ -11,17 +11,23 @@
 //! (`with_fscp_retry`, `FscpDeadline`, `classify_transport_failure`), the ports the orchestration
 //! pulls its side effects through, local-material storage
 //! ([`load_fscp_local_material`] / [`persist_fscp_local_material`] /
-//! [`clear_fscp_material_for_user`]) and the key-backup bootstrap helpers
+//! [`clear_fscp_material_for_user`]), the key-backup bootstrap helpers
 //! ([`bootstrap_plaintext_from_local_material`] /
-//! [`restore_local_material_from_backup_plaintext`]). The remaining orchestration arrives in later
-//! waves.
+//! [`restore_local_material_from_backup_plaintext`]) and the bootstrap orchestration
+//! ([`publish_agreement_public_key`] / [`sync_fscp_device_uuid`] /
+//! [`restore_from_password_backup`] / [`finalize_with_server_pubkey`] /
+//! [`finalize_restored_material`] / [`publish_local_key_confirmed`] /
+//! [`retry_pending_fscp_operation`] / [`restore_failure_result`]), and the device-side resolve
+//! ([`resolve_fscp_material_on_device`] with its ports, options, typed read views and
+//! [`OwnerSerializer`] gate). The rest (`syncFscpOnLogin`, `ensureKeyBackupOnServer`) arrives in
+//! later waves.
 //!
 //! # Boundaries
 //!
 //! - **No I/O.** No network, no filesystem, no `std::time::now`, no ambient RNG, no globals and no
 //!   `cfg(target_arch)`. Every side effect is pulled through a port: time from `Clock`, randomness
-//!   from `Rng`, timers from [`Sleeper`], the server from [`E2eApi`], Argon2id from [`Kdf`],
-//!   profile storage from [`KeyStorage`] and reporting from `Telemetry`.
+//!   from `Rng`, timers from [`Sleeper`], the server from [`E2eApi`], profile storage from
+//!   [`KeyStorage`], exclusivity from [`OwnerSerializer`] and reporting from `Telemetry`.
 //! - **Async without a runtime.** Trait methods that await are declared `-> impl Future` (RPITIT),
 //!   the retry driver and the store functions are `async fn`, and there is no `tokio`/`futures`
 //!   dependency, so tests drive the code synchronously with a hand-written executor.
@@ -33,11 +39,19 @@
 //!   ([`FSCP_PROFILE_STATE_KIND`]); persistence stays with the host adapter behind [`KeyStorage`],
 //!   and the writer of `fscp.*` state remains `flora-client-fscp-state`.
 
+mod bootstrap;
 mod key_backup_bootstrap;
 mod keys;
 mod port;
 mod resilience;
+mod resolve;
 
+pub use bootstrap::{
+    FscpBootstrapError, FscpPublishFailure, FscpPublishOutcome, FscpServerBundle, FscpSyncError,
+    finalize_restored_material, finalize_with_server_pubkey, publish_agreement_public_key,
+    publish_local_key_confirmed, restore_failure_result, restore_from_password_backup,
+    retry_pending_fscp_operation, sync_fscp_device_uuid,
+};
 pub use key_backup_bootstrap::{
     ConversationKeyBackup, FscpKeyBackupBootstrapError, KeyBackupPlaintext, KeyEpochBackupEntry,
     KeyEpochStatus, bootstrap_plaintext_from_local_material,
@@ -49,13 +63,23 @@ pub use keys::{
     derive_agreement_public_key_bytes, load_fscp_local_material, local_material_self_check,
     persist_fscp_local_material,
 };
-pub use port::{Argon2idParams, E2eApi, FSCP_PROFILE_STATE_KIND, Kdf, KeyStorage, Sleeper};
+pub use port::{E2eApi, FSCP_PROFILE_STATE_KIND, KeyStorage, OwnerSerializer, Sleeper};
 pub use resilience::{
     FSCP_RESOLVE_DEADLINE_MS, FSCP_RETRY_ATTEMPTS, FSCP_RETRY_DELAYS_MS, FscpDeadline,
-    FscpOperationError, FscpRetryOptions, RetryAttemptObserver, classify_transport_failure,
-    create_fscp_deadline, with_fscp_retry,
+    FscpOperationError, FscpRetryContext, FscpRetryOptions, RetryAttemptObserver,
+    classify_transport_failure, create_fscp_deadline, with_fscp_retry,
+};
+pub use resolve::{
+    FscpE2eState, FscpKnownBackup, FscpReadSnapshot, FscpResolveOptions, FscpResolveOutcome,
+    FscpResolvePorts, resolve_fscp_material_on_device,
 };
 
 // Reused unchanged from `flora-client` (`next-architecture.md` §8.1): the core defines these
 // ports and this crate pulls its side effects through them, so it re-exports rather than redefines.
 pub use flora_client::{Clock, Rng, Telemetry, TransportError};
+
+// Reused unchanged from the kernel (`fscp-client::bootstrap_policy`): the bootstrap result
+// vocabulary is the kernel's, so the orchestration returns it rather than a parallel shape.
+pub use fscp_client::{
+    FscpBootstrapResult, FscpBootstrapStatus, FscpPendingOperation, FscpTransportFailureClass,
+};
