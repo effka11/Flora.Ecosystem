@@ -1,6 +1,6 @@
 //! `flora-client` — the portable Rust core of the functional product Flora.Client: the realtime
-//! signals stream, its reconnect/backoff policy, transport-failure classification and the
-//! I/O-free ports every adapter implements.
+//! signals stream, its reconnect/backoff policy, transport-failure classification, the token-free
+//! auth/session state machine and the I/O-free ports every adapter implements.
 //!
 //! Owner: `Flora.Client`. Crate rules: `architecture.md` §2.3; the crate's place in the family
 //! and its dependency rule: `next-architecture.md` §8.1.
@@ -24,6 +24,10 @@
 //! `session.meta` persistence: [`Storage`] is defined as a port but nothing binds to it, because
 //! `flora-client-state` gains `StateStore`/`ClientStateEnvelope` only in P3-4. Until then the
 //! core must not write state.
+//!
+//! Credentials: [`SessionState`] is token-free by construction and the native pair
+//! ([`SessionTokens`], `TokenStore`, `SessionTransport`) exists only with the `native-session`
+//! feature, which web never enables — `token-lifecycle.md` §1.
 //!
 //! ## Typical use
 //!
@@ -56,6 +60,7 @@ mod backoff;
 mod error;
 mod port;
 mod request;
+mod session;
 mod signal;
 mod sse;
 mod stream;
@@ -66,6 +71,11 @@ pub use port::{
     Clock, DisconnectReason, Rng, Storage, Telemetry, TelemetryEvent, Transport, TransportStream,
 };
 pub use request::{SIGNALS_STREAM_PATH, SSE_ACCEPT, SignalsRequest};
+#[cfg(feature = "native-session")]
+pub use session::{
+    BearerSessionTransport, SessionTokens, SessionTransport, TokenStore, TokenStoreError,
+};
+pub use session::{RefreshRefusal, RefreshResult, SessionController, SessionMeta, SessionState};
 pub use signal::{
     AppUpdatePayload, ConnectedSignal, MessageKind, MessageSignal, NotificationRemovedSignal,
     NotificationSignal, PresenceSignal, ReadSignal, RealtimeSignal, TypingSignal, parse_signal,

@@ -18,3 +18,11 @@ flora-client-request = { path = "../flora-client-request" }
 flora-client-state = { path = "../flora-client-state" }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+zeroize = { workspace = true, optional = true }
+
+[features]
+default = []
+# Native adapters only (`flora-client-ffi`, W9a): the token pair and its secure-store port.
+# Web must stay token-free (`documents/security/token-lifecycle.md` §1), so `flora-client-web`
+# never enables this and the wasm graphs cannot name a token type.
+native-session = ["dep:zeroize"]

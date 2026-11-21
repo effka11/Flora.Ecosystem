@@ -10,14 +10,17 @@ import { describe, test } from "node:test";
 import {
   BUILD_PROFILES,
   EXPECTED_FEATURES,
+  FORBIDDEN_CLIENT_FEATURES,
   FORBIDDEN_CORE_PREFIXES,
   PACKAGE_NAME,
   WASM_BLOCKED_PROFILES,
   WASM_PROFILES,
   WASM_TARGET,
+  clientFeaturesFromTree,
   collectWasmEntryPaths,
   checkFeatureMap,
   findWasmEntryPaths,
+  forbiddenClientFeatures,
   packageNamesFromTree,
   packagesWithPrefix,
   runSelfTest,
@@ -349,6 +352,40 @@ describe("packagesWithPrefix", () => {
       packagesWithPrefix(["flora-client-web"], FORBIDDEN_CORE_PREFIXES),
       [],
     );
+  });
+});
+
+describe("forbiddenClientFeatures", () => {
+  test("reads flora-client feature lines from the tree", () => {
+    const tree = [
+      "flora-client v0.15.0-alpha (path+file:///repo/x)",
+      '└── flora-client feature "default"',
+      '    └── flora-client feature "native-session"',
+      'fscp-client feature "default"',
+    ].join("\n");
+    assert.deepEqual(clientFeaturesFromTree(tree), [
+      "default",
+      "native-session",
+    ]);
+  });
+
+  test("reports the token feature when the graph enables it", () => {
+    assert.deepEqual(
+      forbiddenClientFeatures('flora-client feature "native-session"'),
+      ["native-session"],
+    );
+  });
+
+  test("stays quiet for a token-free graph", () => {
+    assert.deepEqual(
+      forbiddenClientFeatures('flora-client feature "default"'),
+      [],
+    );
+    assert.deepEqual(forbiddenClientFeatures(""), []);
+  });
+
+  test("names the token feature as forbidden", () => {
+    assert.deepEqual([...FORBIDDEN_CLIENT_FEATURES], ["native-session"]);
   });
 });
 

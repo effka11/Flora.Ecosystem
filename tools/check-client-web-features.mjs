@@ -15,8 +15,9 @@
 // Builds, in order, stopping at the first failure:
 //   * the three profiles on the host (`BUILD_PROFILES`) — `cargo build -p flora-client-web …`;
 //   * the `default`, `core` and `fscp` profiles for `wasm32-unknown-unknown` (`WASM_PROFILES`), then
-//     two dependency-graph assertions on those wasm feature sets: `default` pulls no crate at all
-//     and `core` pulls no `fscp*` crate.
+//     three dependency-graph assertions on those wasm feature sets: `default` pulls no crate at all,
+//     `core` pulls no `fscp*` crate and `core` enables no `flora-client/native-session` feature
+//     (`token-lifecycle.md` §1: web is token-free).
 //
 // No wasm profile is blocked today: `fscp-crypto` declares `getrandom` 0.2 with its `js` backend
 // for `wasm32`, which is what `rand_core`/`crypto-common` need there, and the crate's wasm target
@@ -83,6 +84,14 @@ export const WASM_TARGET = "wasm32-unknown-unknown";
 
 /** Crate-name prefixes that must not appear in the `core` wasm dependency graph. */
 export const FORBIDDEN_CORE_PREFIXES = Object.freeze(["fscp"]);
+
+/**
+ * `flora-client` features the `core` wasm graph must not enable.
+ *
+ * `native-session` carries `TokenStore`/`SessionTransport`; `token-lifecycle.md` §1 keeps web
+ * token-free, so the browser artifact must not even name those types.
+ */
+export const FORBIDDEN_CLIENT_FEATURES = Object.freeze(["native-session"]);
 
 /** Path segment that must not exist under the crate or under `apps/`. */
 export const WASM_ENTRY = "wasm-entry";
@@ -186,6 +195,25 @@ export function packagesWithPrefix(packages, prefixes) {
   return [...packages]
     .filter((name) => prefixes.some((prefix) => name.startsWith(prefix)))
     .sort();
+}
+
+/** Every `flora-client` feature named in the output of `cargo tree --edges features`. */
+export function clientFeaturesFromTree(treeText) {
+  const features = new Set();
+  for (const rawLine of String(treeText ?? "").split(/\r?\n/)) {
+    const match = /flora-client feature "([^"]+)"$/.exec(rawLine.trim());
+    if (match) features.add(match[1]);
+  }
+  return [...features].sort();
+}
+
+/** Features of `forbidden` that the tree enables. */
+export function forbiddenClientFeatures(
+  treeText,
+  forbidden = FORBIDDEN_CLIENT_FEATURES,
+) {
+  const enabled = new Set(clientFeaturesFromTree(treeText));
+  return [...forbidden].filter((feature) => enabled.has(feature)).sort();
 }
 
 /** The `flora-client-web` package of a `cargo metadata --no-deps` result. */
@@ -358,6 +386,29 @@ export function runSelfTest() {
   );
   passed.push("fscp prefix match");
 
+  assert.deepEqual(
+    clientFeaturesFromTree(
+      [
+        "flora-client v0.15.0-alpha (path+file:///repo/x)",
+        '└── flora-client feature "default"',
+        '    └── flora-client feature "native-session"',
+      ].join("\n"),
+    ),
+    ["default", "native-session"],
+    "self-test: feature lines are read from the tree",
+  );
+  assert.deepEqual(
+    forbiddenClientFeatures('flora-client feature "native-session"'),
+    ["native-session"],
+    "self-test: the native token feature is forbidden on web",
+  );
+  assert.deepEqual(
+    forbiddenClientFeatures('flora-client feature "default"'),
+    [],
+    "self-test: a clean graph reports no forbidden feature",
+  );
+  passed.push("forbidden client features");
+
   return { passed: passed.length };
 }
 
@@ -402,6 +453,31 @@ function dependencyPackages(repoRoot, profile, target) {
     },
   );
   return packageNamesFromTree(raw);
+}
+
+/** `cargo tree --edges features` output of the `flora-client-web` graph. */
+function dependencyFeatureTree(repoRoot, profile, target) {
+  return execFileSync(
+    "cargo",
+    [
+      "tree",
+      "-p",
+      PACKAGE_NAME,
+      ...profile.args,
+      "--target",
+      target,
+      "--edges",
+      "features",
+      "--prefix",
+      "none",
+    ],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
 }
 
 function runCli(argv) {
@@ -497,6 +573,20 @@ function runCli(argv) {
       return 1;
     }
 
+    // `core` must not enable `flora-client/native-session`: the web artifact has no token surface.
+    const coreFeatures = dependencyFeatureTree(
+      repoRoot,
+      WASM_PROFILES[1],
+      WASM_TARGET,
+    );
+    const forbiddenFeatures = forbiddenClientFeatures(coreFeatures);
+    if (forbiddenFeatures.length > 0) {
+      console.error(
+        `client-web-features: \`core\` must not enable flora-client feature(s) [${forbiddenFeatures.join(", ")}]`,
+      );
+      return 1;
+    }
+
     for (const blocked of WASM_BLOCKED_PROFILES) {
       console.log(
         `client-web-features: wasm ${blocked.label}: not built — ${blocked.reason}`,
@@ -506,7 +596,8 @@ function runCli(argv) {
     console.log(
       `client-web-features: feature map exact (default, core, fscp); no wasm-entry; ` +
         `${BUILD_PROFILES.length} profiles built (host); ` +
-        `${WASM_PROFILES.length} built for ${WASM_TARGET} with no FSCP crate in \`core\`.`,
+        `${WASM_PROFILES.length} built for ${WASM_TARGET} with no FSCP crate and no ` +
+        `[${FORBIDDEN_CLIENT_FEATURES.join(", ")}] feature in \`core\`.`,
     );
     return 0;
   } catch (error) {
