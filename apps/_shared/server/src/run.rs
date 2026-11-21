@@ -11,18 +11,22 @@ use ed25519_dalek::SigningKey;
 
 use crate::epoch_check::{ReqwestEpochUpstream, SessionStore, ShellState};
 use crate::policy::ShellPolicy;
+use crate::service_jwt::{
+    SERVICE_JWT_AUDIENCE, SERVICE_JWT_TTL_SECONDS, ServiceSubject, ServiceTokenProvider,
+};
 use crate::upstream_context::UpstreamKeyRing;
 
 /// Summary printed by `--check`.
 #[must_use]
 pub fn check_summary(policy: &ShellPolicy) -> String {
     format!(
-        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min",
+        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min service_aud={}",
         policy.app.as_str(),
         policy.public_origin,
         policy.upstream_api_base,
         policy.form_token_ttl_seconds,
-        policy.epoch_check_limit_per_minute
+        policy.epoch_check_limit_per_minute,
+        SERVICE_JWT_AUDIENCE
     )
 }
 
@@ -43,10 +47,13 @@ pub async fn serve(mut policy: ShellPolicy) -> anyhow::Result<()> {
     }
 
     let sessions = Arc::new(EnvSessions::from_env());
-    let upstream = Arc::new(ReqwestEpochUpstream::new(&policy.upstream_api_base)?);
+    let upstream = Arc::new(
+        ReqwestEpochUpstream::new(&policy.upstream_api_base)?
+            .with_service(Arc::new(service_provider(policy.app)?)),
+    );
     let keys = Arc::new(UpstreamKeyRing::new(
         std::env::var("SHELL_UPSTREAM_KID").unwrap_or_else(|_| "dev-kid".to_string()),
-        SigningKey::from_bytes(&signing_seed()?),
+        SigningKey::from_bytes(&seed_from_env("SHELL_UPSTREAM_SEED")?),
     )?);
     let state = ShellState::new(policy.clone(), sessions, upstream, keys);
 
@@ -117,12 +124,12 @@ const fn default_public_port(app: crate::policy::AppId) -> u16 {
     }
 }
 
-fn signing_seed() -> anyhow::Result<[u8; 32]> {
+fn seed_from_env(variable: &str) -> anyhow::Result<[u8; 32]> {
     let mut seed = [0_u8; 32];
-    match std::env::var("SHELL_UPSTREAM_SEED") {
+    match std::env::var(variable) {
         Ok(raw) if !raw.is_empty() => {
             if raw.len() != 64 || !raw.chars().all(|ch| ch.is_ascii_hexdigit()) {
-                anyhow::bail!("SHELL_UPSTREAM_SEED must be 64 hex characters");
+                anyhow::bail!("{variable} must be 64 hex characters");
             }
             for (index, byte) in seed.iter_mut().enumerate() {
                 *byte = u8::from_str_radix(&raw[index * 2..index * 2 + 2], 16)?;
@@ -131,6 +138,23 @@ fn signing_seed() -> anyhow::Result<[u8; 32]> {
         _ => getrandom::fill(&mut seed).map_err(|error| anyhow::anyhow!("getrandom: {error}"))?,
     }
     Ok(seed)
+}
+
+/// Shell service identity presented to `flora-api` internal routes.
+fn service_provider(app: crate::policy::AppId) -> anyhow::Result<ServiceTokenProvider> {
+    let ring = UpstreamKeyRing::new(
+        std::env::var("SHELL_SERVICE_KID").unwrap_or_else(|_| "dev-service-kid".to_string()),
+        SigningKey::from_bytes(&seed_from_env("SHELL_SERVICE_SEED")?),
+    )?;
+    let default_identity = format!("shell-{}", app.as_str());
+    let iss = std::env::var("SHELL_SERVICE_ISS").unwrap_or_else(|_| default_identity.clone());
+    let sub =
+        std::env::var("SHELL_SERVICE_SUB").unwrap_or_else(|_| format!("{default_identity}-local"));
+    Ok(ServiceTokenProvider::new(
+        Arc::new(ring),
+        ServiceSubject::new(iss, sub)?,
+        SERVICE_JWT_TTL_SECONDS,
+    )?)
 }
 
 struct EnvSessions {

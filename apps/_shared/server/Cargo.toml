@@ -19,10 +19,12 @@ ed25519-dalek = { workspace = true }
 flora-client-http = { path = "../../../products/flora-client/crates/flora-client-http" }
 getrandom = { workspace = true }
 http = { workspace = true }
+redis = { workspace = true }
 reqwest = { workspace = true }
 regress = "0.12"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }

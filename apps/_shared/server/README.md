@@ -6,7 +6,7 @@
 
 ## Статус
 
-P4-2a foundation: крейт и thin binaries есть; production cutover **не включён** — текущий front-door остаётся `apps/Web`/`apps/Gov`.
+P4-2a foundation + P4-2b agent-часть: крейт и thin binaries есть; production cutover **не включён** — текущий front-door остаётся `apps/Web`/`apps/Gov`.
 
 | Что | Пункт плана | Статус |
 | --- | --- | --- |
@@ -15,10 +15,32 @@ P4-2a foundation: крейт и thin binaries есть; production cutover **н�
 | listener/route partition (`public`/`_internal`), `UpstreamContext` key ring + rotation, `/_internal/keys/upstream` | P4-2a | сделан |
 | epoch-check re-home `/api/fscp/epoch-check` → `flora-api /_internal/fscp/epoch-check` (same-origin + CSRF + rate-limit + session Bearer) | P4-2a | сделан |
 | thin binaries `apps/social-web/server`, `apps/gov-web/server` (`--check` smoke) | P4-2a | сделан |
-| final `form_token`/`RenderContext` schema (P0-D10/P0-D11) | P4-2a | **отложен**: human-решения в конце плана; `RenderContext` с form token отклоняется |
-| full Next.js upstream proxy/rewriter, auth-edge cutover | P4-3 | не начат |
+| `token_ring` — один key ring для всех shell-токенов; `TokenSigner` — шов для KMS | P4-2b | сделан |
+| service JWT (`aud=flora-api-internal`, EdDSA, TTL ≤5 min, refresh 50%, overlap, ротация/отзыв, non-shell `403`/`404`; заголовок уходит на epoch-check hop) | P4-2b | сделан (in-process ключ; KMS — infra) |
+| `ReplayStore` port (`SET NX PX`-семантика, хэш ключа, TTL/sweep, `bridge:`/`form:`) + in-memory dev + Redis adapter, fail closed | P4-2b | сделан (Redis HA — infra) |
+| `form_token` (`aud=web-form`, 30/60 min, single-use, anonymous binding, idempotency 10 min, in-flight `409`, skew, `no-store`) | P4-2b | сделан (after-window — P0-D11) |
+| `bridge_ticket` (128-bit hex, TTL ≤60 s, origin/session/user binding, atomic consume, fail closed `401`) | P4-2b | сделан (bridge token/exchange — P6-2) |
+| `RenderContext` с `form_token` проверяется по подписи и wrapper-полям | P4-2b | сделан (form trust — P0-D10) |
+| final `form_token`/`RenderContext` contract fields | P0-D10/P0-D11 | **отложен**: human-решения в конце плана |
+| full Next.js upstream proxy/rewriter, kill switch, auth-edge cutover | P4-3 | не начат |
+| Redis HA provisioning, KMS key distribution, security review | human/infra | отложено; см. [`shell-degradation.md`](../../../documents/security/shell-degradation.md) |
 
 `flora-ui` и токены сюда не попадают: UI — [`../ui/README.md`](../ui/README.md), единственный token-крейт — `libs/flora-tokens` (P4-1a).
+
+## Модули
+
+| Модуль | Роль |
+| --- | --- |
+| `policy` | `ShellPolicy` social/gov: origin, cookie, CSRF, form-token TTL, rate limit |
+| `cookies`, `csrf`, `csp`, `headers` | `__Host-` cookies, double-submit CSRF, CSP baseline, strip клиентских `X-Flora-*`/`Authorization`/cookies |
+| `token_ring` | active/retiring `kid` ring, подпись/проверка, `public_ring` |
+| `upstream_context` | `UpstreamContext` (`aud=web-upstream`, TTL 30 s, read-only) |
+| `render_context` | `RenderContext` (`aud=web-render`, TTL 60 s) + встроенный `form_token` |
+| `service_jwt` | service identity shell → `flora-api`, `ServiceTokenProvider` (refresh 50%), guard и probe-контракт |
+| `replay_store` | atomic TTL registry: `InMemoryReplayStore` (dev), `RedisReplayStore` |
+| `form_token` | выпуск/проверка токена, `FormSubmissionGate` (single-use + идемпотентность) |
+| `bridge_ticket` | одноразовый ticket для messaging origin |
+| `epoch_check` | `/api/fscp/epoch-check` прокси с session Bearer + service identity |
 
 ## Локальный запуск (scaffold)
 
@@ -28,11 +50,14 @@ cargo run -p social-web-server                 # public 127.0.0.1:8081
 SHELL_INTERNAL_LISTEN=127.0.0.1:9081 cargo run -p social-web-server
 ```
 
-Env: `SHELL_PUBLIC_ORIGIN`, `FLORA_API_INTERNAL_BASE`, `SHELL_FORM_TOKEN_TTL_SECONDS`, `SHELL_EPOCH_CHECK_LIMIT`, `SHELL_LISTEN`, `SHELL_INTERNAL_LISTEN`, `SHELL_UPSTREAM_KID`, `SHELL_UPSTREAM_SEED` (hex; иначе генерируется in-process). Dev session store пуст без `SHELL_DEV_SESSION_ID` + `SHELL_DEV_ACCESS_TOKEN`; секреты не печатаются.
+Env: `SHELL_PUBLIC_ORIGIN`, `FLORA_API_INTERNAL_BASE`, `SHELL_FORM_TOKEN_TTL_SECONDS`, `SHELL_EPOCH_CHECK_LIMIT`, `SHELL_LISTEN`, `SHELL_INTERNAL_LISTEN`, `SHELL_UPSTREAM_KID`, `SHELL_UPSTREAM_SEED` (hex; иначе генерируется in-process), `SHELL_SERVICE_KID`, `SHELL_SERVICE_SEED` (hex; иначе генерируется in-process), `SHELL_SERVICE_ISS`, `SHELL_SERVICE_SUB`. Dev session store пуст без `SHELL_DEV_SESSION_ID` + `SHELL_DEV_ACCESS_TOKEN`; секреты и токены не печатаются.
+
+Redis-adapter проверяется только на живом dev-инстансе: `FLORA_REPLAY_REDIS_URL=redis://127.0.0.1:6379/0 cargo test -p flora-shell redis_adapter`. Без переменной тест пропускается — HA/multi-instance evidence остаётся infra/human residual.
 
 ## Ссылки
 
 - [`schema/README.md`](schema/README.md) — сгенерированные контракты shell/bff
 - [`../README.md`](../README.md) — split `apps/_shared`, не создаваемые пути
 - [`documents/security/web-upstream-trust.md`](../../../documents/security/web-upstream-trust.md) — контексты/форма/header hygiene
+- [`documents/security/shell-degradation.md`](../../../documents/security/shell-degradation.md) — матрица деградации и runbook
 - [`documents/security/csp.md`](../../../documents/security/csp.md) — CSP baseline

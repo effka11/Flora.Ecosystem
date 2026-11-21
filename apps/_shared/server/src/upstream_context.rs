@@ -1,23 +1,25 @@
 //! Signed read-only `UpstreamContext` for the Next.js upstream data plane.
 //!
 //! Tokens are `v1.<kid>.<base64url(payload)>.<base64url(signature)>` over the
-//! generated `shell-contract` payload. The ring supports active/retiring keys
-//! with overlap for rotation; unknown or revoked `kid` is rejected.
-
-use std::collections::{BTreeMap, BTreeSet};
+//! generated `shell-contract` payload. Signing and verification go through the
+//! shared [`crate::token_ring::KeyRing`], so rotation/revocation semantics are
+//! identical for every shell-signed token.
 
 use data_encoding::BASE64URL_NOPAD;
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use serde::Serialize;
 use thiserror::Error;
 
 use crate::shell_contract::{
     UpstreamContext, UpstreamContextAud, UpstreamContextIss, UpstreamContextKid,
     UpstreamContextMode, UpstreamContextRouteScope, UpstreamContextSessionId, UpstreamContextSub,
 };
+pub use crate::token_ring::PublicKeyEntry;
+use crate::token_ring::{KeyRing, RingError};
 
 /// Maximum context lifetime, seconds.
 pub const UPSTREAM_CONTEXT_TTL_SECONDS: i64 = 30;
+
+/// Shell key ring used for `UpstreamContext`, `RenderContext` and form tokens.
+pub type UpstreamKeyRing = KeyRing;
 
 /// Subject fields copied from the shell session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,29 +36,9 @@ pub struct UpstreamSubject {
     pub route_scope: String,
 }
 
-/// One entry of the public key ring served to the upstream.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PublicKeyEntry {
-    /// Key id.
-    pub kid: String,
-    /// Base64url (no padding) Ed25519 public key.
-    pub public_key: String,
-    /// `active` or `retiring`.
-    pub status: String,
-}
-
 /// Context signing/verification error.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ContextError {
-    /// Key id is empty.
-    #[error("kid must not be empty")]
-    EmptyKid,
-    /// Key id already exists.
-    #[error("kid {0:?} already exists")]
-    DuplicateKid(String),
-    /// The active key cannot be revoked while it still signs.
-    #[error("cannot revoke the active kid {0:?}")]
-    CannotRevokeActive(String),
     /// Payload encoding failed.
     #[error("context payload: {0}")]
     Payload(String),
@@ -72,9 +54,6 @@ pub enum ContextError {
     /// Unknown key id.
     #[error("unknown kid {0:?}")]
     UnknownKid(String),
-    /// Revoked key id.
-    #[error("revoked kid {0:?}")]
-    RevokedKid(String),
     /// Context has expired.
     #[error("context expired")]
     Expired,
@@ -84,78 +63,25 @@ pub enum ContextError {
     /// Payload is not a valid generated `UpstreamContext`.
     #[error("invalid context payload")]
     InvalidPayload,
-    /// Form tokens are not issued until P0-D10/P0-D11 close.
-    #[error("form tokens are not configured yet")]
-    FormTokenNotConfigured,
+    /// The payload carries a form token this build cannot validate.
+    #[error("form token rejected: {0}")]
+    FormToken(String),
 }
 
-/// Ed25519 key ring for `UpstreamContext`.
-#[derive(Debug)]
-pub struct UpstreamKeyRing {
-    active_kid: String,
-    signing: SigningKey,
-    verifying: BTreeMap<String, VerifyingKey>,
-    retiring: BTreeSet<String>,
+impl From<RingError> for ContextError {
+    fn from(error: RingError) -> Self {
+        match error {
+            RingError::EmptyKid | RingError::Signer(_) => Self::Payload(error.to_string()),
+            RingError::DuplicateKid(kid)
+            | RingError::CannotRevokeActive(kid)
+            | RingError::UnknownKid(kid) => Self::UnknownKid(kid),
+            RingError::MalformedSignature => Self::MalformedSignature,
+            RingError::InvalidSignature => Self::InvalidSignature,
+        }
+    }
 }
 
 impl UpstreamKeyRing {
-    /// Creates a ring with one active key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ContextError::EmptyKid`] for an empty id.
-    pub fn new(kid: impl Into<String>, signing: SigningKey) -> Result<Self, ContextError> {
-        let kid = kid.into();
-        if kid.is_empty() {
-            return Err(ContextError::EmptyKid);
-        }
-        let mut verifying = BTreeMap::new();
-        verifying.insert(kid.clone(), signing.verifying_key());
-        Ok(Self {
-            active_kid: kid,
-            signing,
-            verifying,
-            retiring: BTreeSet::new(),
-        })
-    }
-
-    /// Active key id.
-    #[must_use]
-    pub fn active_kid(&self) -> &str {
-        &self.active_kid
-    }
-
-    /// Signs an arbitrary shell payload with the active key.
-    #[must_use]
-    pub fn sign_payload(&self, payload: &[u8]) -> (String, Vec<u8>) {
-        (
-            self.active_kid.clone(),
-            self.signing.sign(payload).to_bytes().to_vec(),
-        )
-    }
-
-    /// Verifies a shell payload signature against any live key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ContextError`] for an unknown key or a bad signature.
-    pub fn verify_payload(
-        &self,
-        kid: &str,
-        payload: &[u8],
-        signature: &[u8],
-    ) -> Result<(), ContextError> {
-        let verifying = self
-            .verifying
-            .get(kid)
-            .ok_or_else(|| ContextError::UnknownKid(kid.to_string()))?;
-        let signature =
-            Signature::from_slice(signature).map_err(|_| ContextError::MalformedSignature)?;
-        verifying
-            .verify(payload, &signature)
-            .map_err(|_| ContextError::InvalidSignature)
-    }
-
     /// Issues a context valid for [`UPSTREAM_CONTEXT_TTL_SECONDS`].
     ///
     /// # Errors
@@ -170,7 +96,7 @@ impl UpstreamKeyRing {
             aud: newtype::<UpstreamContextAud>("web-upstream")?,
             exp: now + UPSTREAM_CONTEXT_TTL_SECONDS,
             iss: newtype::<UpstreamContextIss>(&subject.iss)?,
-            kid: newtype::<UpstreamContextKid>(&self.active_kid)?,
+            kid: newtype::<UpstreamContextKid>(self.active_kid())?,
             mode: newtype::<UpstreamContextMode>("read")?,
             roles: subject.roles.clone(),
             route_scope: newtype::<UpstreamContextRouteScope>(&subject.route_scope)?,
@@ -179,12 +105,11 @@ impl UpstreamKeyRing {
         };
         let payload = serde_json::to_vec(&context)
             .map_err(|error| ContextError::Payload(error.to_string()))?;
-        let signature = self.signing.sign(&payload);
+        let (kid, signature) = self.sign_payload(&payload)?;
         let token = format!(
-            "v1.{}.{}.{}",
-            self.active_kid,
+            "v1.{kid}.{}.{}",
             BASE64URL_NOPAD.encode(&payload),
-            BASE64URL_NOPAD.encode(&signature.to_bytes())
+            BASE64URL_NOPAD.encode(&signature)
         );
         Ok((token, context))
     }
@@ -206,21 +131,13 @@ impl UpstreamKeyRing {
             return Err(ContextError::MalformedToken);
         }
         let kid = parts[1];
-        let verifying = self
-            .verifying
-            .get(kid)
-            .ok_or_else(|| ContextError::UnknownKid(kid.to_string()))?;
         let payload = BASE64URL_NOPAD
             .decode(parts[2].as_bytes())
             .map_err(|_| ContextError::MalformedToken)?;
         let signature_bytes = BASE64URL_NOPAD
             .decode(parts[3].as_bytes())
             .map_err(|_| ContextError::MalformedToken)?;
-        let signature = Signature::from_slice(&signature_bytes)
-            .map_err(|_| ContextError::MalformedSignature)?;
-        verifying
-            .verify(&payload, &signature)
-            .map_err(|_| ContextError::InvalidSignature)?;
+        self.verify_payload(kid, &payload, &signature_bytes)?;
         let context: UpstreamContext =
             serde_json::from_slice(&payload).map_err(|_| ContextError::InvalidPayload)?;
         if context.exp <= now {
@@ -233,63 +150,6 @@ impl UpstreamKeyRing {
             return Err(ContextError::InvalidPayload);
         }
         Ok(context)
-    }
-
-    /// Rotates to a new active key; the previous active key stays verifying.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ContextError`] for an empty or duplicate key id.
-    pub fn rotate(
-        &mut self,
-        kid: impl Into<String>,
-        signing: SigningKey,
-    ) -> Result<(), ContextError> {
-        let kid = kid.into();
-        if kid.is_empty() {
-            return Err(ContextError::EmptyKid);
-        }
-        if self.verifying.contains_key(&kid) {
-            return Err(ContextError::DuplicateKid(kid));
-        }
-        let previous = std::mem::replace(&mut self.active_kid, kid.clone());
-        self.retiring.insert(previous);
-        self.verifying.insert(kid, signing.verifying_key());
-        self.signing = signing;
-        Ok(())
-    }
-
-    /// Revokes a non-active key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ContextError`] when the key is unknown or still active.
-    pub fn revoke(&mut self, kid: &str) -> Result<(), ContextError> {
-        if kid == self.active_kid {
-            return Err(ContextError::CannotRevokeActive(kid.to_string()));
-        }
-        if self.verifying.remove(kid).is_none() {
-            return Err(ContextError::UnknownKid(kid.to_string()));
-        }
-        self.retiring.remove(kid);
-        Ok(())
-    }
-
-    /// Public ring for `/_internal/keys/upstream` (no private material).
-    #[must_use]
-    pub fn public_ring(&self) -> Vec<PublicKeyEntry> {
-        self.verifying
-            .iter()
-            .map(|(kid, key)| PublicKeyEntry {
-                kid: kid.clone(),
-                public_key: BASE64URL_NOPAD.encode(key.as_bytes()),
-                status: if kid == &self.active_kid {
-                    "active".to_string()
-                } else {
-                    "retiring".to_string()
-                },
-            })
-            .collect()
     }
 }
 
@@ -304,6 +164,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::SigningKey;
 
     fn ring() -> UpstreamKeyRing {
         UpstreamKeyRing::new("kid-a", SigningKey::from_bytes(&[7_u8; 32])).expect("ring")
@@ -374,7 +235,7 @@ mod tests {
         assert!(ring.verify(&new_token, 1_010, "feed").is_ok());
         assert!(matches!(
             ring.revoke("kid-b"),
-            Err(ContextError::CannotRevokeActive(_))
+            Err(RingError::CannotRevokeActive(_))
         ));
         ring.revoke("kid-a").expect("revoke old");
         assert!(matches!(

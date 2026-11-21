@@ -9,11 +9,12 @@ use http::HeaderMap;
 use crate::policy::ShellPolicy;
 
 /// Headers stripped from any client request before it reaches an upstream.
-pub const STRIPPED_CLIENT_HEADERS: [&str; 12] = [
+pub const STRIPPED_CLIENT_HEADERS: [&str; 13] = [
     "authorization",
     "cookie",
     "x-flora-render-context",
     "x-flora-upstream-context",
+    "x-flora-service-token",
     "forwarded",
     "x-forwarded-for",
     "x-forwarded-host",
@@ -74,6 +75,7 @@ mod tests {
             header("cookie", "__Host-flora_refresh=x"),
             header("x-flora-upstream-context", "forged"),
             header("x-flora-render-context", "forged"),
+            header("x-flora-service-token", "forged"),
             header("x-forwarded-for", "1.2.3.4"),
             header("host", "evil.example"),
         ] {

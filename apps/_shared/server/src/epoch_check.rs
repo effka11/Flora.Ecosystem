@@ -17,13 +17,14 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use flora_client_http::{epoch_check_request, forwardable_response_header};
+use flora_client_http::{epoch_check_request_with_service, forwardable_response_header};
 use serde_json::json;
 
 use crate::cookies::read_cookie;
 use crate::csrf;
 use crate::headers::{is_same_origin_request, strip_client_identity};
 use crate::policy::ShellPolicy;
+use crate::service_jwt::{ServiceTokenProvider, unix_now};
 use crate::upstream_context::UpstreamKeyRing;
 
 /// Maximum accepted epoch-check body.
@@ -256,6 +257,7 @@ impl RateLimiter {
 pub struct ReqwestEpochUpstream {
     base_url: String,
     client: reqwest::Client,
+    service: Option<Arc<ServiceTokenProvider>>,
 }
 
 impl ReqwestEpochUpstream {
@@ -270,7 +272,15 @@ impl ReqwestEpochUpstream {
         Ok(Self {
             base_url,
             client: reqwest::Client::new(),
+            service: None,
         })
+    }
+
+    /// Attaches the shell service identity presented to `flora-api`.
+    #[must_use]
+    pub fn with_service(mut self, provider: Arc<ServiceTokenProvider>) -> Self {
+        self.service = Some(provider);
+        self
     }
 }
 
@@ -281,8 +291,21 @@ impl EpochCheckUpstream for ReqwestEpochUpstream {
         body: &'a [u8],
     ) -> BoxFuture<'a, Result<EpochCheckResponse, UpstreamError>> {
         Box::pin(async move {
-            let request = epoch_check_request(&self.base_url, access_token, body)
-                .map_err(|_| UpstreamError::Unavailable)?;
+            let service_token = match self.service.as_ref() {
+                Some(provider) => Some(
+                    provider
+                        .token(unix_now())
+                        .map_err(|_| UpstreamError::Unavailable)?,
+                ),
+                None => None,
+            };
+            let request = epoch_check_request_with_service(
+                &self.base_url,
+                access_token,
+                service_token.as_deref(),
+                body,
+            )
+            .map_err(|_| UpstreamError::Unavailable)?;
             let mut builder = self.client.request(reqwest::Method::POST, &request.url);
             for (name, value) in &request.headers {
                 builder = builder.header(name, value);

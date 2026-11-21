@@ -12,6 +12,9 @@ use thiserror::Error;
 /// Internal `flora-api` route proxied by the shell epoch-check handler.
 pub const EPOCH_CHECK_INTERNAL_PATH: &str = "/_internal/fscp/epoch-check";
 
+/// Header carrying the shell service JWT on internal `flora-api` calls.
+pub const SERVICE_TOKEN_HEADER: &str = "x-flora-service-token";
+
 /// Upstream response headers the shell may forward to the browser.
 pub const FORWARDABLE_RESPONSE_HEADERS: [&str; 5] = [
     "content-type",
@@ -143,6 +146,24 @@ pub fn json_content_type() -> Result<(HeaderName, HeaderValue), HttpError> {
     ))
 }
 
+/// Builds the `X-Flora-Service-Token` header.
+///
+/// # Errors
+///
+/// Returns [`HttpError::InvalidToken`] for an empty token or one containing
+/// control/whitespace characters.
+pub fn service_token_header(service_token: &str) -> Result<(HeaderName, HeaderValue), HttpError> {
+    if service_token.is_empty()
+        || service_token
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(HttpError::InvalidToken);
+    }
+    let value = HeaderValue::from_str(service_token).map_err(|_| HttpError::InvalidToken)?;
+    Ok((HeaderName::from_static(SERVICE_TOKEN_HEADER), value))
+}
+
 /// Builds the internal epoch-check request.
 ///
 /// # Errors
@@ -153,8 +174,25 @@ pub fn epoch_check_request(
     access_token: &str,
     body: &[u8],
 ) -> Result<UpstreamRequest, HttpError> {
+    epoch_check_request_with_service(base, access_token, None, body)
+}
+
+/// Builds the internal epoch-check request with the shell service identity.
+///
+/// # Errors
+///
+/// Returns [`HttpError`] for a malformed base URL or token.
+pub fn epoch_check_request_with_service(
+    base: &str,
+    access_token: &str,
+    service_token: Option<&str>,
+    body: &[u8],
+) -> Result<UpstreamRequest, HttpError> {
     let mut headers = vec![json_content_type()?];
     headers.push(bearer_header(access_token)?);
+    if let Some(service_token) = service_token {
+        headers.push(service_token_header(service_token)?);
+    }
     UpstreamRequest::new(
         Method::POST,
         join_url(base, EPOCH_CHECK_INTERNAL_PATH)?,
@@ -234,6 +272,36 @@ mod tests {
             Some("application/json")
         );
         assert_eq!(request.body, br#"{"epoch":1}"#);
+        assert!(request.header(SERVICE_TOKEN_HEADER).is_none());
+    }
+
+    #[test]
+    fn epoch_check_request_carries_the_shell_service_identity() {
+        let request = epoch_check_request_with_service(
+            "http://127.0.0.1:5290",
+            "token-1",
+            Some("service.jwt.value"),
+            b"{}",
+        )
+        .expect("req");
+        assert_eq!(
+            request
+                .header(SERVICE_TOKEN_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some("service.jwt.value")
+        );
+        assert_eq!(
+            request
+                .header("authorization")
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer token-1")
+        );
+        assert_eq!(service_token_header("a b"), Err(HttpError::InvalidToken));
+        assert_eq!(service_token_header(""), Err(HttpError::InvalidToken));
+        assert_eq!(
+            service_token_header("a\r\nX-Injected: 1"),
+            Err(HttpError::InvalidToken)
+        );
     }
 
     #[test]

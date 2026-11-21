@@ -3,6 +3,8 @@
 
 use thiserror::Error;
 
+use crate::form_token::{FORM_TOKEN_GOV_TTL_SECONDS, FORM_TOKEN_SOCIAL_TTL_SECONDS};
+
 /// Web app served by this shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppId {
@@ -77,7 +79,7 @@ impl ShellPolicy {
             session_cookie: "__Host-flora_refresh".to_string(),
             csrf_cookie: "__Host-flora_csrf".to_string(),
             csrf_header: "x-flora-csrf".to_string(),
-            form_token_ttl_seconds: 30 * 60,
+            form_token_ttl_seconds: FORM_TOKEN_SOCIAL_TTL_SECONDS,
             epoch_check_limit_per_minute: 60,
             csp_report_to: Some("flora-csp".to_string()),
         }
@@ -93,7 +95,7 @@ impl ShellPolicy {
             session_cookie: "__Host-flora_refresh".to_string(),
             csrf_cookie: "__Host-flora_csrf".to_string(),
             csrf_header: "x-flora-csrf".to_string(),
-            form_token_ttl_seconds: 60 * 60,
+            form_token_ttl_seconds: FORM_TOKEN_GOV_TTL_SECONDS,
             epoch_check_limit_per_minute: 60,
             csp_report_to: Some("flora-csp".to_string()),
         }

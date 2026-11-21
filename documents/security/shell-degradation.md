@@ -1,0 +1,97 @@
+# Shell degradation matrix и runbook — P4-2b
+
+**Статус:** draft, agent-part. Реализовано кодом P4-2b (`apps/_shared/server`): service JWT, `ReplayStore`, `form_token`, `bridge_ticket`. Redis HA provisioning, KMS key distribution, SLO/пороги, P0-D10/P0-D11 и security sign-off — human/infra residual в конце плана; числа здесь не выдумываются, бюджеты — только [`documents/perf/budgets.md`](../perf/budgets.md).
+
+**Назначение:** зафиксировать поведение контрольной плоскости shell при отказах и порядок действий дежурного. Общий принцип один: **fail closed** — если зависимость недоступна, мутация не выполняется, одноразовый токен не принимается, а пользователь получает явный отказ, а не тихий обход.
+
+## 1. Инварианты деградации
+
+1. `ReplayStore` недоступен → `form_token` не принимается (`503`), `bridge_ticket` не обменивается (`401`). Fallback в память процесса для production запрещён.
+2. Подпись/`aud`/`exp`/binding не сходятся → `403` для формы, `401` для bridge. Повторная попытка с тем же токеном не исполняет мутацию.
+3. In-flight дубль → `409` + `Retry-After`; результат не подменяется «пустым успехом».
+4. Service JWT от не-shell вызывающего → `403`; неизвестный/отозванный `kid` → `404`. `flora-api` не подтверждает наличие ключей.
+5. KMS/подпись недоступны → shell не выдаёт контексты и service-токены; исходящий hop завершается `502`, а не анонимным запросом.
+6. Upstream kill switch (P4-3) выключен per-route/глобально → `503`/maintenance; raw pass-through запрещён. До реализации kill switch поведение фиксирует P4-3, не этот документ.
+
+## 2. Матрица деградации
+
+| Компонент | Отказ | Поведение shell | Код / доказательство | Остаток |
+| --- | --- | --- | --- | --- |
+| Service JWT (issuer) | KMS/seed недоступен | Токен не выпускается; shell→`flora-api` hop не выполняется (`502` на epoch-check), в upstream не уходит анонимный запрос | `service_jwt::ServiceTokenProvider`, `error!` → `UpstreamError::Unavailable` | KMS-адаптер (KMS `kid` ring) — target; scaffold подписывает `Ed25519Signer` |
+| Service JWT (verifier) | Неизвестный/отозванный `kid` | `404` | `service_jwt::probe_status`, тест `non_shell_probe_is_forbidden_or_not_found` | Монтирование guard на `flora-api` internal routes — host/P4-3 |
+| Service JWT (verifier) | Просрочен, чужая `aud`/`iss`, битая подпись, нет заголовка | `403` | там же | — |
+| Service JWT (rotation) | Ротация ключа | Старый `kid` продолжает верифицировать (`overlap ≥ TTL + 60 s`), затем `revoke` | `SERVICE_JWT_OVERLAP_SECONDS`, тесты `provider_reissues_at_half_life_and_rotates_overlap` | Плановый `kid` ring — infra/security |
+| ReplayStore | Redis недоступен | Form: `503`, мутация не выполняется; bridge: `401`, ticket не принимается | `FormGateError::status`, `BridgeTicketError::status`, тест `gate_fails_closed_when_the_store_is_unavailable` | HA/SLO/eviction policy — infrastructure + security |
+| ReplayStore | Два shell-инстанса на in-memory адаптере | Single-use не гарантируется между инстансами; in-memory — только dev/single-node | тесты `separate_in_memory_stores_do_not_share_state`, `a_restart_drops_in_memory_markers` | Production multi-instance требует Redis adapter (infra) |
+| ReplayStore | Процесс перезапущен | In-memory теряет маркеры; Redis сохраняет TTL | те же тесты | — |
+| `form_token` | Истёк | `403`; страница перерендеривается с новым токеном | `FormTokenError::Expired`, `status()` | — |
+| `form_token` | Чужой `form_id`/`route_scope`/origin/session/account | `403` | `FormTokenError::Binding`, тест `rejects_binding_ttl_skew_and_tampering` | — |
+| `form_token` | Часы расходятся в пределах ~60 s | Токен принимается | `FORM_TOKEN_CLOCK_SKEW_SECONDS` | — |
+| `form_token` | Дубль во время выполнения | `409` + `Retry-After` (остаток in-flight окна) | `FormAdmission::InFlight`, `retry_after_seconds()` | Длина in-flight окна — operational default, не контракт |
+| `form_token` | Дубль после окна идемпотентности | `403` или `409` по `AfterWindowPolicy`; дефолт **provisional** до P0-D11 | `PROVISIONAL_AFTER_WINDOW_POLICY`, тест `after_window_default_is_provisional` | **P0-D11** |
+| `form_token` | Два параллельных submit | Ровно один `Proceed`; остальные — `409`/после окна | тест `parallel_submissions_execute_exactly_once` | — |
+| `form_token` | Страница с токеном | `Cache-Control: no-store`, `Vary: Cookie` | `apply_form_page_headers`, тест `form_pages_are_not_cacheable` | — |
+| `bridge_ticket` | Просрочен/использован/неизвестен/чужой origin | `401`; ticket не обменивается | `BridgeTicketError`, тесты `issues_and_consumes_exactly_once`, `wrong_binding_and_expiry_leave_the_ticket_unconsumed` | Bridge token (`aud=messaging`) и exchange endpoint — P6-2/W7b2a2 |
+| `bridge_ticket` | Store недоступен | `401` | `BridgeTicketError::Store` | — |
+| Upstream kill switch | Per-route/глобальный off | `503`/maintenance, без raw pass-through | — | Реализация — **P4-3** |
+| Upstream rewriter | Ошибка/неподдерживаемый HTML | Fail closed (`503`), raw pass-through запрещён | — | **P4-3** |
+| `flora-api` internal routes | Вызов не-shell | `403` (нет/битый credential), `404` (неизвестный `kid`) | `service_jwt::require_service_identity`, `probe_status` | Монтирование на `flora-api` — host/P4-3 |
+
+## 3. Runbook
+
+Порядок общий: **detect → contain → recover → verify**. Порогов, таймаутов и алертов здесь нет — они в [`budgets.md`](../perf/budgets.md) и в инфраструктурных playbook; этот документ не дублирует числа.
+
+### 3.1 ReplayStore/Redis недоступен
+
+1. **Detect:** `503` на формах или `401` на bridge exchange при живом остальном shell; ошибки `replay store unavailable` в логах (ключи в логах — только хэши, секретов там нет).
+2. **Contain:** не включать fallback на in-memory для production; не принимать токены повторно. Формы — maintenance/повторный рендер, bridge — re-auth messaging origin.
+3. **Recover:** поднять Redis-инстанс (infrastructure-owned), проверить доступность из shell; повторные запросы с теми же токенами после восстановления ведут себя как обычно: consumed-маркеры живы, результат — cached/after-window.
+4. **Verify:** `FLORA_REPLAY_REDIS_URL=… cargo test -p flora-shell replay_store` (адаптер на реальном Redis) + smoke формы и bridge exchange.
+
+### 3.2 Подмена/компрометация service identity
+
+1. **Detect:** `403`/`404` на internal routes от имени shell; всплеск `UnknownKid`.
+2. **Contain:** `revoke` скомпрометированного `kid` (мгновенно, без ожидания overlap); плановая ротация — старый `kid` отзывается не раньше `overlap_deadline(rotated_at)` (`SERVICE_JWT_OVERLAP_SECONDS` = TTL + 60 s); в target — KMS-операция, в scaffold — `KeyRing::revoke`/`rotate`.
+3. **Recover:** перезапуск shell с новым `kid`; старые service-токены не проходят (`404`), пользовательские сессии не затронуты.
+4. **Verify:** `cargo test -p flora-shell service_jwt` + probe non-shell.
+
+### 3.3 Form token: массовые отказы
+
+1. **Detect:** рост `403` на submit при валидных сессиях; проверить `aud`, часы, совпадение `route_scope`/`origin`.
+2. **Contain:** не ослаблять проверки; отдавать форму заново с новым токеном.
+3. **Recover:** устранить причину (часы, прокси, неверный origin, истёкший TTL) и перерендерить форму.
+4. **Verify:** тесты `form_token` (single-use/skew/binding) и `parallel_submissions_execute_exactly_once`.
+
+### 3.4 In-flight «завис»
+
+1. **Detect:** повторные `409` на один токен дольше in-flight окна.
+2. **Contain:** клиент повторяет после `Retry-After`; новый токен — только новым рендером.
+3. **Recover:** маркер истекает сам (TTL); после окна идемпотентности — `AfterWindowPolicy`.
+4. **Verify:** тесты `gate_consumes_once_and_replays_completed_results`, `gate_reports_after_window_for_both_policies`.
+
+### 3.5 Upstream kill switch (после P4-3)
+
+1. **Detect:** ошибки rewriter/upstream, подозрение на компрометацию Next.js.
+2. **Contain:** per-route/глобальный `upstream_enabled=false`; shell отдаёт `503`/maintenance.
+3. **Recover:** пересобрать/перезапустить upstream только через allowlist rewriter; ключи upstream ring — ротация/отзыв.
+4. **Verify:** fail-closed rewriter и compromised-upstream fixtures из P4-3.
+
+## 4. Остатки (human/infra)
+
+- **Redis HA provisioning** (infrastructure + security) — entry gate P4-2b, не выполнено; in-memory adapter остаётся dev/single-node.
+- **SLO/пороги/алерты** — только после записи владельцем; этот документ их не задаёт.
+- **KMS key distribution** и целевой `kid` ring — infrastructure/security; scaffold подписывает in-process ключом.
+- **P0-D10** (form trust model) и **P0-D11** (after-window status, anonymous rate-limit) — решения security + web; код содержит `AfterWindowPolicy` с provisional-дефолтом и не фиксирует выбор.
+- **Upstream kill switch и allowlist rewriter** — P4-3.
+- **Bridge token** (`aud=messaging`) и exchange endpoint (CORS/`postMessage`) — P6-2/W7b2a2; здесь только одноразовый ticket.
+- **Anonymous no-JS rate-limit** — P0-D11/security; механизм не выбран, лимиты не выдумывались.
+- **Security review** P4-2a/P4-2b — human в конце плана.
+
+## 5. Ссылки
+
+- [`web-upstream-trust.md`](web-upstream-trust.md) — формы, replay-окно, статусная матрица.
+- [`origin-bridge.md`](origin-bridge.md) — ticket/bridge token, fail closed.
+- [`form-token-contract-draft.md`](form-token-contract-draft.md) — детерминированный порядок и тест-план P0-D11.
+- [`token-lifecycle.md`](token-lifecycle.md) — один владелец refresh/access.
+- [`budgets.md`](../perf/budgets.md) — ReplayStore/hop/SSR бюджеты и профили.
+- [`../plan/implementation-plan.md`](../plan/implementation-plan.md) — P4-2b, P4-3, P6-2.

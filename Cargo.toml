@@ -171,6 +171,8 @@ clap = { version = "4.6.1", features = ["derive"] }
 time = { version = "0.3.53", features = ["std", "formatting", "parsing", "serde", "macros"] }
 hound = "3.5.1"
 reqwest = { version = "0.13.4", default-features = false, features = ["json"] }
+# Single-node dev ReplayStore adapter; HA provisioning stays infrastructure-owned (P4-2b).
+redis = { version = "0.32.7", default-features = false, features = ["tokio-comp", "connection-manager"] }
 jsonwebtoken = { version = "10.4.0", default-features = false, features = ["use_pem", "rust_crypto"] }
 # Default features off: `argon2/rand` → `password-hash/rand_core` → `rand_core/getrandom` and
 # `chacha20poly1305/getrandom` would add an ambient OS RNG that no consumer uses (every nonce and
