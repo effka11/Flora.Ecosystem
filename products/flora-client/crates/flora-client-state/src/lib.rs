@@ -7,25 +7,42 @@
 //!
 //! Deliberately absent in this slice (`client-state-envelope.md` §3):
 //!
-//! - `ClientStateKeyMeta`, the KEK→DEK keyring, the meta MAC and rotation — `P3-4` (`W2c2`).
-//!   The envelope format, its AAD and the revision rule are here, so `W2c1a` can write shadow
-//!   state without a production keyring.
-//! - The platform AEAD itself: [`AeadAdapter`] is the port (`WebCrypto` on web, RustCrypto on
-//!   native); the crate never sees key bytes. The metadata MAC port arrives with its consumer in
-//!   `P3-4`.
+//! - the platform key implementations themselves: [`AeadAdapter`], [`MacAdapter`] and
+//!   [`KekAdapter`] are ports (`WebCrypto` on web, RustCrypto on native); the crate never sees key
+//!   bytes. The WebCrypto KEK/HMAC adapters arrive with their first consumer (`P3-4b`).
+//! - `MigrationRegistry`: schema migrations run **after** a successful rotation (§6) and arrive
+//!   with the first schema change that needs them.
+//! - the persisted keyring adapter (`IndexedDB` meta store) and the dry-run production import —
+//!   `P3-4b`, together with the storage-budget row owned by perf/CI + client + security.
 
 use std::fmt;
 use std::str::FromStr;
 
 mod aead;
 mod envelope;
+mod key_meta;
+mod keyring;
+mod mac;
 mod store;
+mod wrap;
 
 pub use aead::{AeadAdapter, EnvelopeHeader, StateError, open, seal};
 pub use envelope::{
     Aead, CURRENT_ENVELOPE_VERSION, ClientStateEnvelope, EnvelopeError, UnknownAead, accept_write,
 };
+pub use key_meta::{
+    CURRENT_META_VERSION, ClientStateKeyMeta, KeyState, MetaError, UnknownKeyState,
+    UnknownWrapAead, WRAP_NONCE_BYTES, WrapAead, WritePolicy, write_policy,
+};
+pub use keyring::{
+    KeyMetaStore, Keyring, KeyringError, RotationContext, RotationError, RotationOutcome,
+    RotationPlan, WriteContext, WriteError, rotate_kind, seal_for_meta,
+};
+pub use mac::{MacAdapter, MetaMacError, sign_meta, verify_meta};
 pub use store::StateStore;
+pub use wrap::{
+    KekAdapter, WRAP_AAD_DOMAIN, WrapContext, WrapError, unwrap_dek, wrap_aad, wrap_dek,
+};
 
 /// Kind of persisted client state.
 ///
@@ -33,7 +50,7 @@ pub use store::StateStore;
 /// from variant to string is part of the contract and never changes within a major version.
 ///
 /// External consumers must include a wildcard arm in `match` because the enum is non-exhaustive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum StateKind {
     /// FSCP profile state — owned by `flora-client-fscp-state`.
@@ -113,6 +130,12 @@ impl fmt::Display for UnknownStateKind {
 }
 
 impl std::error::Error for UnknownStateKind {}
+
+impl fmt::Display for StateKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -408,3 +408,156 @@ fn a_foreign_stored_profile_aborts_the_run() {
     );
     assert_eq!(store.writes.get(), 0, "the run wrote nothing");
 }
+
+#[test]
+fn a_torn_run_is_completed_by_the_next_one() {
+    let plan = fixture("alice");
+    let record = profile_record("agreement-private");
+    let profile_only = plan_shadow_import(&ShadowImportInput {
+        account_id: "alice",
+        profile_id: "social.web.shadow.v1",
+        legacy_owner: None,
+        profile: Some(&record),
+        key_backup: None,
+    })
+    .expect("profile-only plan");
+
+    let mut store = MemoryStore::default();
+    let key = TestKey(vec![0x21]);
+    let mut nonces = 0_usize;
+
+    let first = block_on(apply_shadow_import(
+        &mut store,
+        &XorAead,
+        &key,
+        &profile_only,
+        &options("alice"),
+        |len| {
+            nonces += 1;
+            vec![nonces as u8; len]
+        },
+    ))
+    .expect("profile step");
+    assert_eq!(first.written, [StateKind::FscpProfile]);
+
+    // The run died between kinds (crash, tab close, quota); the next one completes it.
+    let second = block_on(apply_shadow_import(
+        &mut store,
+        &XorAead,
+        &key,
+        &plan,
+        &options("alice"),
+        |len| {
+            nonces += 1;
+            vec![nonces as u8; len]
+        },
+    ))
+    .expect("resumed run");
+
+    assert_eq!(second.already_imported, [StateKind::FscpProfile]);
+    assert_eq!(
+        second.written,
+        [StateKind::FscpKeyBackup, StateKind::FscpSession]
+    );
+    let profile = store
+        .slots
+        .borrow()
+        .get(&StateKind::FscpProfile)
+        .cloned()
+        .expect("profile");
+    assert_eq!(profile.revision, 1, "the completed kind keeps its revision");
+}
+
+#[test]
+fn without_a_decrypted_backup_only_the_profile_is_written() {
+    // `key-backup-kdf-failed` / `key-backup-malformed`: the driver passes no backup, so no
+    // `fscp.keyBackup` and no `fscp.session` (the session derives from the backup plaintext).
+    let record = profile_record("agreement-private");
+    let plan = plan_shadow_import(&ShadowImportInput {
+        account_id: "alice",
+        profile_id: "social.web.shadow.v1",
+        legacy_owner: None,
+        profile: Some(&record),
+        key_backup: None,
+    })
+    .expect("plan");
+
+    let mut store = MemoryStore::default();
+    block_on(apply_shadow_import(
+        &mut store,
+        &XorAead,
+        &TestKey(vec![0x21]),
+        &plan,
+        &options("alice"),
+        |len| vec![0x51; len],
+    ))
+    .expect("import");
+
+    assert_eq!(store.writes.get(), 1);
+    assert!(
+        store
+            .slots
+            .borrow()
+            .get(&StateKind::FscpKeyBackup)
+            .is_none()
+    );
+    assert!(store.slots.borrow().get(&StateKind::FscpSession).is_none());
+}
+
+#[test]
+fn an_unknown_newer_envelope_is_not_overwritten() {
+    let plan = fixture("alice");
+    let mut store = MemoryStore::default();
+    let key = TestKey(vec![0x21]);
+
+    let mut future = block_on(seal(
+        &XorAead,
+        &key,
+        &EnvelopeHeader {
+            kind: StateKind::FscpProfile,
+            revision: 1,
+            key_id: "shadow-dek",
+            aead: Aead::XChaCha20Poly1305,
+            nonce: &[0x77; 24],
+            account_id: "alice",
+            profile_id: "social.web.shadow.v1",
+        },
+        b"{\"written\":\"by a newer build\"}",
+    ))
+    .expect("seed envelope");
+    future.version = flora_client_state::CURRENT_ENVELOPE_VERSION + 1;
+    store
+        .slots
+        .borrow_mut()
+        .insert(StateKind::FscpProfile, future.clone());
+
+    let outcome = block_on(apply_shadow_import(
+        &mut store,
+        &XorAead,
+        &key,
+        &plan,
+        &options("alice"),
+        |len| vec![0x61; len],
+    ));
+
+    assert!(
+        matches!(
+            outcome,
+            Err(ShadowImportApplyError::State(
+                flora_client_state::StateError::Envelope(EnvelopeError::UnsupportedVersion { .. })
+            ))
+        ),
+        "a newer format must fail closed, not be reset"
+    );
+    assert_eq!(store.writes.get(), 0, "the newer record is untouched");
+    assert_eq!(
+        store
+            .slots
+            .borrow()
+            .get(&StateKind::FscpProfile)
+            .cloned()
+            .expect("kept")
+            .version,
+        flora_client_state::CURRENT_ENVELOPE_VERSION + 1
+    );
+}

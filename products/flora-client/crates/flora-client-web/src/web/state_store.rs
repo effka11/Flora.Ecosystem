@@ -342,6 +342,27 @@ impl IdbStateStore {
         Ok(key)
     }
 }
+/// Build the shadow import plan from the driver's JSON and return it as JSON.
+///
+/// Input is the same payload `applyShadowImport` takes; output is the planner's
+/// `{accountId, profileId, steps[]}` (`flora-client-fscp-state/src/import.rs`). The driver needs
+/// the ordered steps — kind and `migration_id` — before the write, so the non-secret import marker
+/// can record the primary id without inventing a second format. This export performs no I/O.
+///
+/// # Errors
+///
+/// Throws a message when the input is not JSON or the planner rejects the account/owner; never key
+/// material or plaintext.
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = planShadowImport)]
+pub fn plan_shadow_import_facade(input_json: &str) -> Result<String, wasm_bindgen::JsValue> {
+    let value: serde_json::Value = serde_json::from_str(input_json)
+        .map_err(|_| wasm_bindgen::JsValue::from_str("shadow import input is not JSON"))?;
+    let plan = flora_client_fscp_state::import::plan_shadow_import_json(&value)
+        .map_err(|error| wasm_bindgen::JsValue::from_str(&error.to_string()))?;
+    serde_json::to_string(&plan)
+        .map_err(|_| wasm_bindgen::JsValue::from_str("shadow plan is not serializable"))
+}
+
 /// Apply a shadow import from the driver's JSON and return what was written.
 ///
 /// Input is the driver payload accepted by `plan_from_json`; output is

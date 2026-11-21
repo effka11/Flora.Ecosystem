@@ -36,7 +36,8 @@ jobs:
   # Все джобы ниже запускают уже реализованные команды из tools/ без изменения их семантики.
   # Осознанно не подключено:
   #   * budget (absolute + baseline × 1.10) — нужны baseline-строки P0-B2, пороги не выдумываются;
-  #   * client-state / fscp-legacy-import — создаются в P3-4/P3-6.
+  #   * client-state / fscp-legacy-import — созданы в P3-4/P3-6 (ниже); client-state закрывает
+  #     I/O-free keyring/rotation, fscp-legacy-import — shadow import (Rust + TS-драйвер).
   architecture-docs:
     name: architecture-docs
     runs-on: ubuntu-latest
@@ -164,6 +165,53 @@ jobs:
       # Generated client copies (`FeedPageDto`, `FscpEpochCheck*`) против тех же checked-in фикстур.
       - name: Client contract tests
         run: cargo test -p flora-client-api-contracts --locked
+
+  # Гейт keyring/envelope клиентского состояния (P3-4): формат meta, MAC, wrap-policy,
+  # rotation-транзакция, crash recovery и 1M-writes границы — всё I/O-free, без браузера.
+  client-state:
+    name: client-state
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - name: Envelope + keyring gates
+        run: cargo test -p flora-client-api-contracts -p flora-client-state -p flora-client --locked
+
+  # Гейт legacy-import (P3-6): planner/apply shadow import (round-trip, rollback N-1, torn write)
+  # и TS-драйвер (флаг, lock, маркер, fail-closed источники).
+  fscp-legacy-import:
+    name: fscp-legacy-import
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - name: Shadow import planner and writer
+        run: cargo test -p flora-client-fscp-state --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/Web/package-lock.json
+      - name: Install workspaces
+        run: npm ci
+      - name: Install Web
+        working-directory: apps/Web
+        run: npm ci
+      - name: Driver fixtures (node)
+        working-directory: apps/Web
+        run: >-
+          node --import tsx --test lib/fscp/shadowImport.test.ts lib/fscp/storage.test.ts
+          lib/fscp/sealedVault.test.ts
 
   # Профили flora-client-web (P1-5): default/core/fscp; `wasm-entry` в W0b не существует.
   # Скрипт сам вызывает cargo, поэтому нужны оба тулчейна.

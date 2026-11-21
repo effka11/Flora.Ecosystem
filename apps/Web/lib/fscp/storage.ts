@@ -1,34 +1,32 @@
 import type { FscpKeyStorageAdapter, FscpProfileRecord } from "@flora/client-core/fscp";
 import {
+  FSCP_LS_AGREEMENT,
+  FSCP_LS_DEVICE,
+  FSCP_LS_OWNER,
+  FSCP_LS_PROFILE_PREFIX,
+  FSCP_LS_SIGNING,
+  fscpLsProfileKey,
+  parseLegacyProfileJson,
+  readLegacyFlatMaterial,
+} from "./legacySources";
+import {
   getDefaultFscpSealedVault,
   loadUnsealedProfile,
   sealAndStoreProfile,
   type FscpSealedVault,
 } from "./sealedVault";
 
-const PREFIX = "flora.fscp.profile.v1.";
-
-/** Устаревшие общие ключи (до профилей по пользователю). */
-const LS_AG = "flora.fscp.agreementPrivateB64";
-const LS_SG = "flora.fscp.signingPrivateB64";
-const LS_DEV = "flora.fscp.deviceUuidFromServer";
-const LS_OWNER = "flora.fscp.ownerUserUuid";
-
-function lsKey(ownerNorm: string): string {
-  return `${PREFIX}${ownerNorm}`;
-}
-
 function clearLegacyFlatKeys(): void {
   if (typeof localStorage === "undefined") return;
-  localStorage.removeItem(LS_AG);
-  localStorage.removeItem(LS_SG);
-  localStorage.removeItem(LS_DEV);
-  localStorage.removeItem(LS_OWNER);
+  localStorage.removeItem(FSCP_LS_AGREEMENT);
+  localStorage.removeItem(FSCP_LS_SIGNING);
+  localStorage.removeItem(FSCP_LS_DEVICE);
+  localStorage.removeItem(FSCP_LS_OWNER);
 }
 
 function wipeLocalStorageProfile(ownerNorm: string): void {
   if (typeof localStorage === "undefined") return;
-  localStorage.removeItem(lsKey(ownerNorm));
+  localStorage.removeItem(fscpLsProfileKey(ownerNorm));
 }
 
 function wipeAllLocalStorageProfiles(): void {
@@ -36,65 +34,34 @@ function wipeAllLocalStorageProfiles(): void {
   const toRemove: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (k?.startsWith(PREFIX)) toRemove.push(k);
+    if (k?.startsWith(FSCP_LS_PROFILE_PREFIX)) toRemove.push(k);
   }
   for (const k of toRemove) localStorage.removeItem(k);
   clearLegacyFlatKeys();
 }
 
-function parseLsProfileJson(raw: string): FscpProfileRecord | null {
-  try {
-    const o = JSON.parse(raw) as Record<string, unknown>;
-    const agreementPrivateB64 =
-      typeof o.agreementPrivateB64 === "string"
-        ? o.agreementPrivateB64
-        : typeof o.ag === "string"
-          ? o.ag
-          : "";
-    const signingPrivateB64 =
-      typeof o.signingPrivateB64 === "string"
-        ? o.signingPrivateB64
-        : typeof o.sg === "string"
-          ? o.sg
-          : "";
-    if (!agreementPrivateB64 || !signingPrivateB64) return null;
-    const devRaw = o.deviceUuidFromServer ?? o.dev;
-    const deviceUuidFromServer =
-      typeof devRaw === "string" && devRaw.trim().length > 0 ? devRaw.trim() : null;
-    return { agreementPrivateB64, signingPrivateB64, deviceUuidFromServer };
-  } catch {
-    return null;
-  }
-}
-
 function readLsProfile(ownerNorm: string): FscpProfileRecord | null {
   if (typeof localStorage === "undefined") return null;
-  const raw = localStorage.getItem(lsKey(ownerNorm));
-  if (!raw) return null;
-  return parseLsProfileJson(raw);
+  const raw = localStorage.getItem(fscpLsProfileKey(ownerNorm));
+  if (raw === null) return null;
+  return parseLegacyProfileJson(raw);
 }
 
 /** Legacy flat keys → in-memory profile (does not write plaintext profile JSON). */
 function readLegacyFlatProfile(currentOwnerNorm: string): FscpProfileRecord | null {
   if (typeof localStorage === "undefined") return null;
-  const agB64 = localStorage.getItem(LS_AG);
-  const sgB64 = localStorage.getItem(LS_SG);
-  const dev = localStorage.getItem(LS_DEV);
-  const storedOwner = localStorage.getItem(LS_OWNER);
-  if (!agB64 || !sgB64) return null;
+  const material = readLegacyFlatMaterial(localStorage);
+  if (!material) return null;
 
-  const devNorm = dev && dev.trim().length > 0 ? dev.trim() : null;
-
-  if (storedOwner != null) {
-    const tag = storedOwner.trim().toLowerCase();
-    if (tag !== currentOwnerNorm) {
+  if (material.ownerTag !== null) {
+    if (material.ownerTag !== currentOwnerNorm) {
       // Wrong owner for this resolve; leave flat keys for the matching owner migrate.
       return null;
     }
     return {
-      agreementPrivateB64: agB64,
-      signingPrivateB64: sgB64,
-      deviceUuidFromServer: devNorm,
+      agreementPrivateB64: material.agreementPrivateB64,
+      signingPrivateB64: material.signingPrivateB64,
+      deviceUuidFromServer: material.deviceUuidFromServer,
     };
   }
 
@@ -158,7 +125,7 @@ export function createWebFscpKeyStorage(vault: FscpSealedVault = getDefaultFscpS
       wipeLocalStorageProfile(ownerNorm);
       // Only drop legacy flat keys if they belong to this owner (or have no owner tag).
       if (typeof localStorage !== "undefined") {
-        const storedOwner = localStorage.getItem(LS_OWNER);
+        const storedOwner = localStorage.getItem(FSCP_LS_OWNER);
         if (storedOwner == null || storedOwner.trim().toLowerCase() === ownerNorm) {
           clearLegacyFlatKeys();
         }
