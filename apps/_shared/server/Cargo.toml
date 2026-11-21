@@ -12,6 +12,7 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+ammonia = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 data-encoding = { workspace = true }

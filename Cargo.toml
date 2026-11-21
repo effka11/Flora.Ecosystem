@@ -173,6 +173,9 @@ hound = "3.5.1"
 reqwest = { version = "0.13.4", default-features = false, features = ["json"] }
 # Single-node dev ReplayStore adapter; HA provisioning stays infrastructure-owned (P4-2b).
 redis = { version = "0.32.7", default-features = false, features = ["tokio-comp", "connection-manager"] }
+# Upstream HTML allowlist rewriter (P4-3): html5ever-based sanitizer. A hand-written
+# tokenizer cannot credibly pass the mXSS / SVG-MathML namespace corpus.
+ammonia = "4.2.5"
 jsonwebtoken = { version = "10.4.0", default-features = false, features = ["use_pem", "rust_crypto"] }
 # Default features off: `argon2/rand` → `password-hash/rand_core` → `rand_core/getrandom` and
 # `chacha20poly1305/getrandom` would add an ambient OS RNG that no consumer uses (every nonce and

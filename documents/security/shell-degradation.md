@@ -1,6 +1,6 @@
-# Shell degradation matrix и runbook — P4-2b
+# Shell degradation matrix и runbook — P4-2b/P4-3
 
-**Статус:** draft, agent-part. Реализовано кодом P4-2b (`apps/_shared/server`): service JWT, `ReplayStore`, `form_token`, `bridge_ticket`. Redis HA provisioning, KMS key distribution, SLO/пороги, P0-D10/P0-D11 и security sign-off — human/infra residual в конце плана; числа здесь не выдумываются, бюджеты — только [`documents/perf/budgets.md`](../perf/budgets.md).
+**Статус:** draft, agent-part. Реализовано кодом P4-2b (`apps/_shared/server`): service JWT, `ReplayStore`, `form_token`, `bridge_ticket`; P4-3 (`upstream_html`, `upstream_response`, `kill_switch`, `data_plane`, `no_js_form`). Redis HA provisioning, KMS key distribution, SLO/пороги, P0-D10/P0-D11 и security sign-off — human/infra residual в конце плана; числа здесь не выдумываются, бюджеты — только [`documents/perf/budgets.md`](../perf/budgets.md).
 
 **Назначение:** зафиксировать поведение контрольной плоскости shell при отказах и порядок действий дежурного. Общий принцип один: **fail closed** — если зависимость недоступна, мутация не выполняется, одноразовый токен не принимается, а пользователь получает явный отказ, а не тихий обход.
 
@@ -11,7 +11,7 @@
 3. In-flight дубль → `409` + `Retry-After`; результат не подменяется «пустым успехом».
 4. Service JWT от не-shell вызывающего → `403`; неизвестный/отозванный `kid` → `404`. `flora-api` не подтверждает наличие ключей.
 5. KMS/подпись недоступны → shell не выдаёт контексты и service-токены; исходящий hop завершается `502`, а не анонимным запросом.
-6. Upstream kill switch (P4-3) выключен per-route/глобально → `503`/maintenance; raw pass-through запрещён. До реализации kill switch поведение фиксирует P4-3, не этот документ.
+6. Upstream kill switch (P4-3) выключен per-route/глобально → `503`/maintenance; raw pass-through запрещён. Rewriter не отдаёт непроверенный фрагмент: ошибка/неподдерживаемый HTML → `503`.
 
 ## 2. Матрица деградации
 
@@ -33,8 +33,12 @@
 | `form_token` | Страница с токеном | `Cache-Control: no-store`, `Vary: Cookie` | `apply_form_page_headers`, тест `form_pages_are_not_cacheable` | — |
 | `bridge_ticket` | Просрочен/использован/неизвестен/чужой origin | `401`; ticket не обменивается | `BridgeTicketError`, тесты `issues_and_consumes_exactly_once`, `wrong_binding_and_expiry_leave_the_ticket_unconsumed` | Bridge token (`aud=messaging`) и exchange endpoint — P6-2/W7b2a2 |
 | `bridge_ticket` | Store недоступен | `401` | `BridgeTicketError::Store` | — |
-| Upstream kill switch | Per-route/глобальный off | `503`/maintenance, без raw pass-through | — | Реализация — **P4-3** |
-| Upstream rewriter | Ошибка/неподдерживаемый HTML | Fail closed (`503`), raw pass-through запрещён | — | **P4-3** |
+| Upstream kill switch | Per-route/глобальный off | `503`/maintenance, без raw pass-through; upstream не вызывается | `kill_switch::UpstreamGate`, `maintenance_response`; тесты `per_route_stop_does_not_touch_other_routes`, `stopped_upstream_is_never_called`, `maintenance_response_is_fail_closed_and_bounded` | Wiring в proxy — live/P4-3 cutover |
+| Upstream rewriter | Ошибка/неподдерживаемый HTML | Fail closed (`503`), raw pass-through запрещён | `upstream_html::rewrite_fragment`/`rewrite_body`, `verify_sanitized`; тесты `mxss_corpus_never_produces_executable_markup`, `verification_rejects_a_weakened_policy_output`, `rewriter_fails_closed_on_oversize_and_encoding` | Streaming с backpressure и p95 CPU — `server-ref`/live |
+| Upstream response | Upstream ставит cookie/CSP/редирект | `Set-Cookie`/CSP/cache strip; чужой `Location` — fail closed | `upstream_response::sanitize_upstream_response_headers`, `RedirectAllowlist`; тесты `strips_cookies_csp_cache_and_body_identity`, `disallowed_location_fails_closed` | — |
+| Data-plane cache | Смешение пользователей в кеше | `private, no-store` + `Vary: Cookie` | `data_plane::apply_data_plane_headers`; тест `data_plane_headers_are_private_and_cookie_bound` | CDN-проба — live |
+| `ClientCacheSnapshot` | Неизвестная версия/чужие данные | Snapshot отбрасывается, клиент фетчит | `data_plane::{parse_client_snapshot, snapshot_disposition}`; тесты `unsupported_version_is_discarded_before_decoding`, `every_fallback_renders_without_a_snapshot`, `schema_allowlist_rejects_extra_fields` | Сборка страницы — P4-1b |
+| No-JS форма | Upstream меняет форму/поля | Мутация отклоняется (`403`), страница не проходит inspection | `no_js_form::{verify_rendered_forms, verify_submission_request}`; тесты `compromised_upstream_mutations_are_rejected`, `submission_rejects_unknown_duplicate_missing_and_hidden_mutation` | Видимый рендер/контролы — P4-1b |
 | `flora-api` internal routes | Вызов не-shell | `403` (нет/битый credential), `404` (неизвестный `kid`) | `service_jwt::require_service_identity`, `probe_status` | Монтирование на `flora-api` — host/P4-3 |
 
 ## 3. Runbook
@@ -69,23 +73,23 @@
 3. **Recover:** маркер истекает сам (TTL); после окна идемпотентности — `AfterWindowPolicy`.
 4. **Verify:** тесты `gate_consumes_once_and_replays_completed_results`, `gate_reports_after_window_for_both_policies`.
 
-### 3.5 Upstream kill switch (после P4-3)
+### 3.5 Upstream kill switch (P4-3)
 
 1. **Detect:** ошибки rewriter/upstream, подозрение на компрометацию Next.js.
-2. **Contain:** per-route/глобальный `upstream_enabled=false`; shell отдаёт `503`/maintenance.
-3. **Recover:** пересобрать/перезапустить upstream только через allowlist rewriter; ключи upstream ring — ротация/отзыв.
-4. **Verify:** fail-closed rewriter и compromised-upstream fixtures из P4-3.
+2. **Contain:** `UpstreamGate::set_route_enabled(route, false)` для повреждённого маршрута или `disable_all()` глобально; shell отдаёт `503`/maintenance, upstream не вызывается.
+3. **Recover:** `rotate` нового `kid` и `revoke` скомпрометированного в `UpstreamKeyRing`, затем `set_route_enabled(route, true)`/`enable_all()`; upstream возвращается только через allowlist rewriter.
+4. **Verify:** `cargo test -p flora-shell kill_switch upstream_html upstream_response no_js_form` — fail-closed fixtures P4-3.
 
 ## 4. Остатки (human/infra)
 
 - **Redis HA provisioning** (infrastructure + security) — entry gate P4-2b, не выполнено; in-memory adapter остаётся dev/single-node.
 - **SLO/пороги/алерты** — только после записи владельцем; этот документ их не задаёт.
 - **KMS key distribution** и целевой `kid` ring — infrastructure/security; scaffold подписывает in-process ключом.
-- **P0-D10** (form trust model) и **P0-D11** (after-window status, anonymous rate-limit) — решения security + web; код содержит `AfterWindowPolicy` с provisional-дефолтом и не фиксирует выбор.
-- **Upstream kill switch и allowlist rewriter** — P4-3.
+- **P0-D10** (form trust model) и **P0-D11** (after-window status, anonymous rate-limit) — решения security + web; код содержит `AfterWindowPolicy` с provisional-дефолтом и `no_js_form` с mitigate-контрактом; выбор не фиксируется.
+- **Upstream proxy wiring и cutover** — live-stack: rewriter/kill switch/response hygiene — чистые модули с тестами, но `public_router` их не монтирует, пока нет реального upstream-клиента и Next.js front-door cutover (P4-3 live / P6-1). Stream-режим и p95 CPU — `server-ref` по [`budgets.md`](../perf/budgets.md).
 - **Bridge token** (`aud=messaging`) и exchange endpoint (CORS/`postMessage`) — P6-2/W7b2a2; здесь только одноразовый ticket.
 - **Anonymous no-JS rate-limit** — P0-D11/security; механизм не выбран, лимиты не выдумывались.
-- **Security review** P4-2a/P4-2b — human в конце плана.
+- **Security review** P4-2a/P4-2b/P4-3 — human в конце плана.
 
 ## 5. Ссылки
 

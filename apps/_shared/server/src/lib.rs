@@ -36,9 +36,12 @@ pub mod bridge_ticket;
 pub mod cookies;
 pub mod csp;
 pub mod csrf;
+pub mod data_plane;
 pub mod epoch_check;
 pub mod form_token;
 pub mod headers;
+pub mod kill_switch;
+pub mod no_js_form;
 pub mod policy;
 pub mod render_context;
 pub mod replay_store;
@@ -46,6 +49,8 @@ pub mod run;
 pub mod service_jwt;
 pub mod token_ring;
 pub mod upstream_context;
+pub mod upstream_html;
+pub mod upstream_response;
 
 pub use bridge_ticket::{
     BRIDGE_TICKET_TTL_SECONDS, BridgeTicketError, BridgeTicketRequest,
@@ -57,6 +62,11 @@ pub use cookies::{
 };
 pub use csp::{CspError, PERMISSIONS_POLICY, REFERRER_POLICY, content_security_policy};
 pub use csrf::{CsrfError, constant_time_eq};
+pub use data_plane::{
+    CLIENT_SNAPSHOT_VERSION, DATA_PLANE_CACHE_CONTROL, DATA_PLANE_VARY, FetchReason,
+    SNAPSHOT_ELEMENT_ID, SnapshotDisposition, SnapshotError, apply_data_plane_headers,
+    parse_client_snapshot, render_snapshot_block, snapshot_disposition,
+};
 pub use epoch_check::{
     EPOCH_CHECK_BODY_LIMIT, EpochCheckResponse, EpochCheckUpstream, ReqwestEpochUpstream,
     SessionStore, ShellState, UpstreamError, internal_router, is_internal_path, public_router,
@@ -69,6 +79,17 @@ pub use form_token::{
     issue_form_token, verify_form_token,
 };
 pub use headers::{is_same_origin_request, strip_client_identity};
+pub use kill_switch::{
+    GateError, MAINTENANCE_BODY, MAINTENANCE_CONTENT_TYPE, UpstreamDecision, UpstreamGate,
+    UpstreamStop, maintenance_response,
+};
+pub use no_js_form::{
+    FORM_CSRF_FIELD, FORM_ENCTYPE, FORM_ID_FIELD, FORM_METHOD_POST, FORM_TOKEN_FIELD,
+    FormFieldKind, FormFieldSpec, FormFlowError, FormInspectionError, FormRejection,
+    FormRenderError, FormSchema, FormSchemaError, POST_REDIRECT_STATUS, RenderedField,
+    RenderedForm, VerifiedSubmission, observe_forms, redirect_after_post, rejection_response,
+    render_form_prelude, rerender_form, verify_rendered_forms, verify_submission_request,
+};
 pub use policy::{AppId, PolicyError, ShellPolicy};
 pub use render_context::{
     RENDER_CONTEXT_TTL_SECONDS, RenderRequest, issue_render_context, verify_render_context,
@@ -85,4 +106,15 @@ pub use service_jwt::{
 pub use token_ring::{Ed25519Signer, KeyRing, PublicKeyEntry, RingError, TokenSigner};
 pub use upstream_context::{
     ContextError, UPSTREAM_CONTEXT_TTL_SECONDS, UpstreamKeyRing, UpstreamSubject,
+};
+pub use upstream_html::{
+    ALLOWED_CONTENT_TAGS, ALLOWED_URL_SCHEMES, CONTENT_ID_PREFIX, DANGEROUS_CONSTRUCTS,
+    DROPPED_CONTENT_TAGS, FORBIDDEN_ATTRIBUTES, RewriteError, RewriteLimits, RewriteReport,
+    RewrittenFragment, ScanError, UpstreamHtmlPolicy, is_rewritable_content_type, rewrite_body,
+    rewrite_fragment, verify_sanitized,
+};
+pub use upstream_response::{
+    PAGE_CACHE_CONTROL, PAGE_CONTENT_TYPE, PAGE_VARY, PROPAGATED_UPSTREAM_HEADERS,
+    RedirectAllowlist, ResponseHeaderError, STRIPPED_UPSTREAM_HEADERS,
+    apply_rewritten_page_headers, sanitize_upstream_response_headers,
 };

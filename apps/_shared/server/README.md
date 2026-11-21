@@ -6,7 +6,7 @@
 
 ## Статус
 
-P4-2a foundation + P4-2b agent-часть: крейт и thin binaries есть; production cutover **не включён** — текущий front-door остаётся `apps/Web`/`apps/Gov`.
+P4-2a foundation + P4-2b + P4-3 (agent-часть): крейт и thin binaries есть; production cutover **не включён** — текущий front-door остаётся `apps/Web`/`apps/Gov`.
 
 | Что | Пункт плана | Статус |
 | --- | --- | --- |
@@ -22,7 +22,12 @@ P4-2a foundation + P4-2b agent-часть: крейт и thin binaries есть;
 | `bridge_ticket` (128-bit hex, TTL ≤60 s, origin/session/user binding, atomic consume, fail closed `401`) | P4-2b | сделан (bridge token/exchange — P6-2) |
 | `RenderContext` с `form_token` проверяется по подписи и wrapper-полям | P4-2b | сделан (form trust — P0-D10) |
 | final `form_token`/`RenderContext` contract fields | P0-D10/P0-D11 | **отложен**: human-решения в конце плана |
-| full Next.js upstream proxy/rewriter, kill switch, auth-edge cutover | P4-3 | не начат |
+| upstream HTML allowlist rewriter (`upstream_html`: `ammonia`/html5ever, allowlisted tags/attrs/schemes, sanitized-subset reader, fail-closed post-condition) | P4-3 | сделан (agent-часть) |
+| upstream response hygiene (`upstream_response`: strip `Set-Cookie`/CSP/cache/body-identity, redirect allowlist, shell page headers after rewrite) | P4-3 | сделан |
+| upstream kill switch (`kill_switch`: per-route + global, `503`/maintenance, no raw pass-through) | P4-3 | сделан (state/policy; wiring — live) |
+| data-plane cache + `ClientCacheSnapshot` (`data_plane`: `private, no-store` + `Vary: Cookie`, version mismatch → fetch) | P4-3 | сделан (схема не расширялась) |
+| no-JS form contract (`no_js_form`: schema, hidden form token/CSRF, `303`/re-render, compromised-upstream `403`) | P4-3 | сделан (mitigate-контракт; выбор P0-D10 не фиксируется) |
+| Next.js upstream proxy wiring, SSR/page render, asset pipeline, auth-edge cutover | P4-3 live / P4-1b/P5-1 | не начат |
 | Redis HA provisioning, KMS key distribution, security review | human/infra | отложено; см. [`shell-degradation.md`](../../../documents/security/shell-degradation.md) |
 
 `flora-ui` и токены сюда не попадают: UI — [`../ui/README.md`](../ui/README.md), единственный token-крейт — `libs/flora-tokens` (P4-1a).
@@ -41,6 +46,11 @@ P4-2a foundation + P4-2b agent-часть: крейт и thin binaries есть;
 | `form_token` | выпуск/проверка токена, `FormSubmissionGate` (single-use + идемпотентность) |
 | `bridge_ticket` | одноразовый ticket для messaging origin |
 | `epoch_check` | `/api/fscp/epoch-check` прокси с session Bearer + service identity |
+| `upstream_html` | allowlist rewriter: разрешённые теги/атрибуты/схемы, drop subtree для executable/foreign content, `rel=noreferrer`, `id` prefix, строгий reader и fail-closed post-condition |
+| `upstream_response` | strip `Set-Cookie`/CSP/`Cache-Control`/`Location`-allowlist, shell CSP/COOP/nosniff после rewrite |
+| `kill_switch` | per-route/глобальный стоп upstream, `503`/maintenance с `no-store`, без `Retry-After` |
+| `data_plane` | `private, no-store` + `Vary: Cookie`, `ClientCacheSnapshot` parse/decision/embed |
+| `no_js_form` | `FormSchema`, hidden form token/CSRF, `303`/re-render, `403` на mutation |
 
 ## Локальный запуск (scaffold)
 
