@@ -10,18 +10,58 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# `cdylib` because the library is linked into the browser as wasm (`next-architecture.md` §8.1);
+# `rlib` so the host-side checks and, later, the Rust `wasm-entry` compose it as a library.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [features]
 # Profile per build (`next-architecture.md` §8.1): `fscp` includes `core`, `default` stays empty
-# so an unconfigured build links no domain crate. `chat` is W2d and must not appear here.
+# so an unconfigured build links no domain crate and no wasm runtime. `chat` is W2d and must not
+# appear here.
 default = []
-core = ["dep:flora-client-request", "dep:flora-client-state"]
-fscp = ["core", "dep:fscp-client", "dep:flora-client-fscp-state"]
+core = [
+  "dep:flora-client",
+  "dep:flora-client-request",
+  "dep:flora-client-state",
+  "dep:js-sys",
+  "dep:wasm-bindgen",
+  "dep:wasm-bindgen-futures",
+  "dep:web-sys",
+]
+fscp = ["core", "dep:fscp-client", "dep:flora-client-fscp-state", "dep:uuid"]
 
 [dependencies]
 # Optional domain crates selected by the profile. `flora-client-api-contracts` is not a direct
 # dependency: the `flora-client-web` adjacency in `tools/validate-architecture-rust.ps1` does not
-# allow it, and `next-architecture.md` §8.1 routes contracts through `flora-client` (P3-1).
+# allow it, and `next-architecture.md` §8.1 routes contracts through `flora-client`.
+flora-client = { path = "../flora-client", optional = true }
 flora-client-fscp-state = { path = "../flora-client-fscp-state", optional = true }
 flora-client-request = { path = "../flora-client-request", optional = true }
 flora-client-state = { path = "../flora-client-state", optional = true }
 fscp-client = { path = "../../../FSCP/crates/fscp-client", optional = true }
+
+# Web platform surface of the `core` profile adapters (`next-architecture.md` §8.1: `flora-client-web`
+# owns `web-sys`/`js-sys`). Optional so `default` links nothing.
+js-sys = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true, features = [
+  "console",
+  "Crypto",
+  "Headers",
+  "ReadableStream",
+  "ReadableStreamDefaultReader",
+  "ReadableStreamReadResult",
+  "Request",
+  "RequestInit",
+  "Response",
+  "Window",
+] }
+
+# `uuid` 1.x refuses `wasm32-unknown-unknown` without a randomness backend, whichever versions are
+# in use (`uuid-1.23.5/src/rng.rs` compiles a `compile_error!` there). The `fscp` profile pulls it
+# transitively through the FSCP crates with the workspace `v7` feature, so the wasm entry point
+# enables the `js` backend. Gated on `fscp` so the `core` profile stays free of `uuid`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { workspace = true, features = ["js"], optional = true }

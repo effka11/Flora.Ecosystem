@@ -282,6 +282,21 @@ function parseSseChunk(
   return rest;
 }
 
+/**
+ * Dispatch one SSE event with the parsers this module uses for its own stream.
+ *
+ * Exported for transport adapters that own the read loop but not the event model — the wasm
+ * transport (`flora-client-web`) delivers raw `(eventName, data)` pairs, so the browser keeps
+ * exactly one parser per event kind.
+ */
+export function dispatchSignalsSseEvent(
+  eventName: string,
+  data: string,
+  options: ConnectSignalsStreamOptions,
+): void {
+  dispatchSseEvent(eventName, data, options);
+}
+
 function isAbortError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   return (error as { name?: string }).name === "AbortError";

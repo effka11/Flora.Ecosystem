@@ -13,32 +13,36 @@
 //! | Feature | Composes | Symbols |
 //! | --- | --- | --- |
 //! | `default = []` | nothing | — |
-//! | `core` | `flora-client-request`, `flora-client-state` | `core_profile` |
+//! | `core` | `flora-client`, `flora-client-request`, `flora-client-state`, `wasm-bindgen`, `js-sys`, `web-sys`, `wasm-bindgen-futures` | `core_profile`, `web` |
 //! | `fscp` | `core`, `fscp-client`, `flora-client-fscp-state` | `fscp_profile` |
 //!
-//! # Deliberately absent in this scaffold
+//! `core` is the transport profile: it exposes the finished `flora_client` core through `web`,
+//! which implements the `flora_client` ports (`Clock`, `Rng`, `Telemetry`, `Transport`,
+//! `TransportStream`) over browser APIs. It is token-free — session material stays with the shell.
 //!
-//! `documents/plan/w0b-scaffold-plan.md` §3 item P1-5 fixes the profile map only:
+//! # Deliberately absent in this slice
 //!
-//! - no `wasm-bindgen` dependency, no exports and no generated TS: the bindings arrive with the
-//!   `flora-client` core crate in P3-1/P3-3, and the production entry then exposes only its
-//!   facade;
-//! - no `wasm-entry` and no second wasm artifact: the crate stays a library, and
-//!   `apps/<App>/wasm-entry` does not exist before Stage 2B;
+//! - no production entry facade and no second wasm artifact: `entry_abi_version`/`start`/
+//!   `hydrate`/`on_sw_message`/`on_browser_event`, the `apps/<App>/wasm-entry` cdylib and the
+//!   export allowlist are Stage 2B (P4); the crate stays a library that the entry calls;
 //! - no `chat` profile: `flora-client-chat` arrives in W2d;
 //! - no direct dependency on `flora-client-api-contracts`: the `flora-client-web` adjacency in
 //!   `tools/validate-architecture-rust.ps1` does not allow it, and `next-architecture.md` §8.1
-//!   routes contracts through the `flora-client` core crate, which is not in the tree until P3-1.
+//!   routes contracts through the `flora-client` core crate.
 //!
 //! # Checks
 //!
-//! `tools/check-client-web-features.mjs` asserts this exact feature map, scans for `wasm-entry`
-//! and builds all three profiles: `--no-default-features`, `--features core`, `--features fscp`.
+//! `tools/check-client-web-features.mjs` asserts this exact feature map, scans for `wasm-entry`,
+//! builds all three profiles on the host and for `wasm32-unknown-unknown`, and proves `core` pulls
+//! no FSCP crate while `default` pulls no domain crate.
 
 // The feature graph already implies `core` for `fscp`; this guard keeps a hand-edited manifest
 // from breaking the "one profile per build" contract.
 #[cfg(all(feature = "fscp", not(feature = "core")))]
 compile_error!("flora-client-web: feature `fscp` requires feature `core`");
+
+#[cfg(feature = "core")]
+pub mod web;
 
 /// Core web profile: the token-free part of the domain that every route family needs.
 ///

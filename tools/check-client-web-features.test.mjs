@@ -10,18 +10,32 @@ import { describe, test } from "node:test";
 import {
   BUILD_PROFILES,
   EXPECTED_FEATURES,
+  FORBIDDEN_CORE_PREFIXES,
   PACKAGE_NAME,
+  WASM_BLOCKED_PROFILES,
+  WASM_PROFILES,
+  WASM_TARGET,
   collectWasmEntryPaths,
   checkFeatureMap,
   findWasmEntryPaths,
+  packageNamesFromTree,
+  packagesWithPrefix,
   runSelfTest,
   selectPackage,
 } from "./check-client-web-features.mjs";
 
 const VALID = {
   default: [],
-  core: ["dep:flora-client-request", "dep:flora-client-state"],
-  fscp: ["core", "dep:fscp-client", "dep:flora-client-fscp-state"],
+  core: [
+    "dep:flora-client",
+    "dep:flora-client-request",
+    "dep:flora-client-state",
+    "dep:js-sys",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+  ],
+  fscp: ["core", "dep:fscp-client", "dep:flora-client-fscp-state", "dep:uuid"],
 };
 
 function withTemporaryTree(build, run) {
@@ -51,7 +65,7 @@ describe("EXPECTED_FEATURES", () => {
 });
 
 describe("checkFeatureMap", () => {
-  test("accepts the P1-5 map", () => {
+  test("accepts the profile map", () => {
     assert.deepEqual(checkFeatureMap(VALID), []);
   });
 
@@ -78,14 +92,16 @@ describe("checkFeatureMap", () => {
     });
     assert.ok(
       problems.some((problem) =>
-        problem.includes("`chat` is not part of the P1-5 profile set"),
+        problem.includes("`chat` is not part of the profile set"),
       ),
     );
   });
 
   test("rejects a non-empty default", () => {
     const problems = checkFeatureMap({ ...VALID, default: ["core"] });
-    assert.deepEqual(problems, ["feature `default` must stay empty; got [core]"]);
+    assert.deepEqual(problems, [
+      "feature `default` must stay empty; got [core]",
+    ]);
   });
 
   test("rejects a core feature missing a crate", () => {
@@ -111,7 +127,10 @@ describe("checkFeatureMap", () => {
   });
 
   test("rejects a non-array feature value without throwing", () => {
-    const problems = checkFeatureMap({ ...VALID, core: "dep:flora-client-request" });
+    const problems = checkFeatureMap({
+      ...VALID,
+      core: "dep:flora-client-request",
+    });
     assert.ok(
       problems.some((problem) => problem.startsWith("feature `core` must be")),
     );
@@ -121,7 +140,11 @@ describe("checkFeatureMap", () => {
 describe("selectPackage", () => {
   const metadata = {
     packages: [
-      { name: "flora-client-state", features: {}, manifest_path: "state/Cargo.toml" },
+      {
+        name: "flora-client-state",
+        features: {},
+        manifest_path: "state/Cargo.toml",
+      },
       {
         name: PACKAGE_NAME,
         features: VALID,
@@ -144,13 +167,18 @@ describe("selectPackage", () => {
 
 describe("collectWasmEntryPaths", () => {
   test("returns nothing when the root is missing", () => {
-    assert.deepEqual(collectWasmEntryPaths(path.join(tmpdir(), "flora-missing-root")), []);
+    assert.deepEqual(
+      collectWasmEntryPaths(path.join(tmpdir(), "flora-missing-root")),
+      [],
+    );
   });
 
   test("finds a wasm-entry directory", () => {
     withTemporaryTree(
       (root) => {
-        mkdirSync(path.join(root, "apps", "Web", "wasm-entry"), { recursive: true });
+        mkdirSync(path.join(root, "apps", "Web", "wasm-entry"), {
+          recursive: true,
+        });
       },
       (root) => {
         assert.deepEqual(collectWasmEntryPaths(root), [
@@ -177,9 +205,12 @@ describe("collectWasmEntryPaths", () => {
   test("skips generated directories", () => {
     withTemporaryTree(
       (root) => {
-        mkdirSync(path.join(root, "apps", "Web", "node_modules", "wasm-entry"), {
-          recursive: true,
-        });
+        mkdirSync(
+          path.join(root, "apps", "Web", "node_modules", "wasm-entry"),
+          {
+            recursive: true,
+          },
+        );
         mkdirSync(path.join(root, "apps", "Web", ".next", "wasm-entry"), {
           recursive: true,
         });
@@ -207,11 +238,16 @@ describe("findWasmEntryPaths", () => {
     withTemporaryTree(
       (root) => {
         mkdirSync(path.join(root, "crate", "src"), { recursive: true });
-        mkdirSync(path.join(root, "apps", "Web", "wasm-entry"), { recursive: true });
+        mkdirSync(path.join(root, "apps", "Web", "wasm-entry"), {
+          recursive: true,
+        });
       },
       (root) => {
         assert.deepEqual(
-          findWasmEntryPaths({ repoRoot: root, crateDir: path.join(root, "crate") }),
+          findWasmEntryPaths({
+            repoRoot: root,
+            crateDir: path.join(root, "crate"),
+          }),
           ["apps/Web/wasm-entry"],
         );
       },
@@ -225,7 +261,10 @@ describe("findWasmEntryPaths", () => {
       },
       (root) => {
         assert.deepEqual(
-          findWasmEntryPaths({ repoRoot: root, crateDir: path.join(root, "crate") }),
+          findWasmEntryPaths({
+            repoRoot: root,
+            crateDir: path.join(root, "crate"),
+          }),
           ["crate/wasm-entry"],
         );
       },
@@ -242,6 +281,74 @@ describe("BUILD_PROFILES", () => {
     assert.deepEqual(BUILD_PROFILES[0].args, ["--no-default-features"]);
     assert.deepEqual(BUILD_PROFILES[1].args, ["--features", "core"]);
     assert.deepEqual(BUILD_PROFILES[2].args, ["--features", "fscp"]);
+  });
+});
+
+describe("WASM_PROFILES", () => {
+  test("builds every profile for wasm in order", () => {
+    assert.deepEqual(
+      WASM_PROFILES.map((profile) => profile.label),
+      ["default", "core", "fscp"],
+    );
+    assert.deepEqual(WASM_PROFILES[0].args, ["--no-default-features"]);
+    assert.deepEqual(WASM_PROFILES[1].args, ["--features", "core"]);
+    assert.deepEqual(WASM_PROFILES[2].args, ["--features", "fscp"]);
+    assert.equal(WASM_TARGET, "wasm32-unknown-unknown");
+  });
+});
+
+describe("WASM_BLOCKED_PROFILES", () => {
+  test("records no blocker, since getrandom ships its js backend", () => {
+    assert.deepEqual(WASM_BLOCKED_PROFILES, []);
+  });
+});
+
+describe("packageNamesFromTree", () => {
+  test("reads one name per tree line", () => {
+    const tree = [
+      "flora-client-web v0.15.0-alpha (path+file:///repo/x)",
+      "flora-client v0.15.0-alpha (path+file:///repo/y)",
+      "fscp-client v0.15.0-alpha (path+file:///repo/z)",
+    ].join("\n");
+    assert.deepEqual(packageNamesFromTree(tree), [
+      "flora-client",
+      "flora-client-web",
+      "fscp-client",
+    ]);
+  });
+
+  test("ignores blank lines and deduplicates", () => {
+    const tree = [
+      "",
+      "  ",
+      "flora-client-web v0.15.0-alpha",
+      "flora-client-web v0.15.0-alpha (*)",
+    ].join("\n");
+    assert.deepEqual(packageNamesFromTree(tree), ["flora-client-web"]);
+  });
+
+  test("returns nothing for an empty tree", () => {
+    assert.deepEqual(packageNamesFromTree(""), []);
+    assert.deepEqual(packageNamesFromTree(undefined), []);
+  });
+});
+
+describe("packagesWithPrefix", () => {
+  test("keeps only the forbidden prefixes", () => {
+    assert.deepEqual(
+      packagesWithPrefix(
+        ["flora-client-web", "flora-client", "fscp-client", "fscp-core"],
+        FORBIDDEN_CORE_PREFIXES,
+      ),
+      ["fscp-client", "fscp-core"],
+    );
+  });
+
+  test("is empty when nothing matches", () => {
+    assert.deepEqual(
+      packagesWithPrefix(["flora-client-web"], FORBIDDEN_CORE_PREFIXES),
+      [],
+    );
   });
 });
 

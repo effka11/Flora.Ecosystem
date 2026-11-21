@@ -1,6 +1,6 @@
 "use client";
 
-import { connectSignalsStream } from "@flora/client-core/signals";
+import { type SignalsStreamHandle } from "@flora/client-core/signals";
 import {
   sharedPresenceStore,
   startPresenceHeartbeat,
@@ -18,6 +18,8 @@ import {
   notifyTypingChanged,
 } from "@/lib/realtimeEvents";
 import { refreshClosedThreadOnMessageSignal } from "@/lib/closedThreadRefresh";
+import { ensureFreshAccessToken, getAccessToken } from "@/lib/auth";
+import { connectSignalsStreamAuto } from "@/lib/realtimeWasm";
 import { resolveRealtimeStreamApiRoot } from "@/lib/realtimeApi";
 
 /** Дать Next скомпилировать /api/* до long-lived SSE (иначе abort/Failed to fetch на cold start). */
@@ -27,7 +29,7 @@ export function useDashboardRealtime(enabled: boolean, viewerUuid?: string | nul
   useEffect(() => {
     if (!enabled) return;
 
-    let stream: ReturnType<typeof connectSignalsStream> | null = null;
+    let stream: SignalsStreamHandle | null = null;
     let cancelled = false;
     const heartbeat = startPresenceHeartbeat({
       enabled: () => enabled && !cancelled,
@@ -47,57 +49,68 @@ export function useDashboardRealtime(enabled: boolean, viewerUuid?: string | nul
         }
         if (cancelled) return;
 
-        stream = connectSignalsStream({
-          enabled: () => enabled && !cancelled,
-          streamBaseUrl: resolveRealtimeStreamApiRoot() || undefined,
-          // Network blips / Strict Mode abort — reconnect loop; не шумим в overlay.
-          onError: () => undefined,
-          onConnected: (signal) => {
-            sharedPresenceStore.setConnectionId(signal.connectionId);
-            void sharedPresenceStore.resyncSnapshots().catch(() => {});
+        stream = connectSignalsStreamAuto(
+          {
+            enabled: () => enabled && !cancelled,
+            streamBaseUrl: resolveRealtimeStreamApiRoot() || undefined,
+            // Network blips / Strict Mode abort — reconnect loop; не шумим в overlay.
+            onError: () => undefined,
+            onConnected: (signal) => {
+              sharedPresenceStore.setConnectionId(signal.connectionId);
+              void sharedPresenceStore.resyncSnapshots().catch(() => {});
+            },
+            onPresence: (signal) => {
+              sharedPresenceStore.applySnapshot({
+                userUuid: signal.userUuid,
+                isOnline: signal.isOnline,
+                lastSeenAt: signal.lastSeenAt,
+              });
+            },
+            onTyping: (signal) => {
+              notifyTypingChanged(signal);
+            },
+            onRead: (signal) => {
+              notifyReadChanged(signal);
+            },
+            onMessage: (signal) => {
+              conversationsCache.invalidate();
+              refreshClosedThreadOnMessageSignal(signal, viewerUuid);
+              notifyMessagesUnreadChanged({
+                conversationUuid: signal.conversationUuid,
+                senderUserUuid: signal.senderUserUuid,
+                kind: signal.kind,
+              });
+            },
+            onOpen: () => {
+              conversationsCache.invalidate();
+              notifyMessagesUnreadChanged();
+              void sharedPresenceStore.resyncSnapshots().catch(() => {});
+            },
+            onNotification: (signal) => {
+              invalidateNotificationsCache();
+              notifyNotificationsChanged({
+                notificationUuid: signal.notificationUuid,
+                type: signal.type,
+                category: signal.category,
+              });
+            },
+            onNotificationRemoved: (signal) => {
+              invalidateNotificationsCache();
+              notifyNotificationsChanged({
+                notificationUuid: signal.notificationUuid,
+              });
+            },
           },
-          onPresence: (signal) => {
-            sharedPresenceStore.applySnapshot({
-              userUuid: signal.userUuid,
-              isOnline: signal.isOnline,
-              lastSeenAt: signal.lastSeenAt,
-            });
+          {
+            // Shell owns the credential: the wasm core is token-free and reads the header value
+            // before every attempt (P3-1b-2; the TS `authFetch` did this internally).
+            getAuthorization: async () => {
+              await ensureFreshAccessToken();
+              const token = getAccessToken();
+              return token ? `Bearer ${token}` : null;
+            },
           },
-          onTyping: (signal) => {
-            notifyTypingChanged(signal);
-          },
-          onRead: (signal) => {
-            notifyReadChanged(signal);
-          },
-          onMessage: (signal) => {
-            conversationsCache.invalidate();
-            refreshClosedThreadOnMessageSignal(signal, viewerUuid);
-            notifyMessagesUnreadChanged({
-              conversationUuid: signal.conversationUuid,
-              senderUserUuid: signal.senderUserUuid,
-              kind: signal.kind,
-            });
-          },
-          onOpen: () => {
-            conversationsCache.invalidate();
-            notifyMessagesUnreadChanged();
-            void sharedPresenceStore.resyncSnapshots().catch(() => {});
-          },
-          onNotification: (signal) => {
-            invalidateNotificationsCache();
-            notifyNotificationsChanged({
-              notificationUuid: signal.notificationUuid,
-              type: signal.type,
-              category: signal.category,
-            });
-          },
-          onNotificationRemoved: (signal) => {
-            invalidateNotificationsCache();
-            notifyNotificationsChanged({
-              notificationUuid: signal.notificationUuid,
-            });
-          },
-        });
+        );
       })();
     }, SSE_CONNECT_DELAY_MS);
 

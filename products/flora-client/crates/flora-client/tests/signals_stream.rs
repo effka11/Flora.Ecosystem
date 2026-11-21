@@ -17,8 +17,8 @@ use std::thread::{self, Thread};
 
 use flora_client::{
     AttemptOutcome, Backoff, Clock, DisconnectReason, Rng, SignalSink, SignalsRequest,
-    SignalsStream, Telemetry, TelemetryEvent, Transport, TransportError, TransportFailureClass,
-    TransportStream,
+    SignalsStream, SseEvent, SseEventSink, Telemetry, TelemetryEvent, Transport, TransportError,
+    TransportFailureClass, TransportStream,
 };
 
 // ---------------------------------------------------------------------------
@@ -159,6 +159,17 @@ struct RecordingSink {
 impl SignalSink for RecordingSink {
     fn on_signal(&mut self, signal: &flora_client::RealtimeSignal) {
         self.signals.push(signal.clone());
+    }
+}
+
+#[derive(Default)]
+struct RecordingEventSink {
+    events: Vec<(String, String)>,
+}
+
+impl SseEventSink for RecordingEventSink {
+    fn on_event(&mut self, event: &SseEvent) {
+        self.events.push((event.event.clone(), event.data.clone()));
     }
 }
 
@@ -487,6 +498,36 @@ fn signals_are_delivered_in_stream_order() {
 }
 
 #[test]
+fn raw_events_are_delivered_without_decoding() {
+    // A host that owns the event model (the web shell keeps the TS parsers) must see every event,
+    // including the ones this crate does not decode — otherwise a newer server event is silently
+    // dropped between the two layers.
+    let chunk = b"event: connected\ndata: {\"connectionId\":\"c1\"}\n\nevent: vendor_future\ndata: {\"any\":1}\n\n".to_vec();
+    let (transport, _opened) = scripted(vec![Step::Stream(vec![Ok(chunk)])]);
+    let mut stream = SignalsStream::new(
+        transport,
+        StepClock::new(5),
+        FixedRng(0),
+        SharedTelemetry::default(),
+    );
+    let mut sink = RecordingEventSink::default();
+
+    let (attempt, _after_ms, resync) =
+        expect_reconnect(block_on(stream.run_attempt_events(&mut sink)));
+    assert_eq!((attempt, resync), (2, true));
+    assert_eq!(
+        sink.events,
+        [
+            (
+                "connected".to_owned(),
+                "{\"connectionId\":\"c1\"}".to_owned()
+            ),
+            ("vendor_future".to_owned(), "{\"any\":1}".to_owned()),
+        ]
+    );
+}
+
+#[test]
 fn a_malformed_chunk_is_a_protocol_failure() {
     let telemetry = SharedTelemetry::default();
     let (transport, _opened) = scripted(vec![Step::Stream(vec![Ok(vec![0xff, 0xfe])])]);
@@ -496,4 +537,50 @@ fn a_malformed_chunk_is_a_protocol_failure() {
 
     let class = expect_fatal(block_on(stream.run_attempt(&mut sink)));
     assert_eq!(class, TransportFailureClass::Permanent);
+}
+
+#[test]
+fn a_multibyte_character_split_across_chunks_is_decoded() {
+    // `😀` is `F0 9F 98 80`; the chunk boundary lands inside it, as a `fetch` body may split a
+    // character across reads. The old per-chunk `str::from_utf8` failed the whole stream here.
+    let first = b"event: connected\ndata: {\"connectionId\":\"c1\"}\n\nevent: read\ndata: {\"conversationUuid\":\"conv\xF0\x9F".to_vec();
+    let second = b"\x98\x80\",\"readerUserUuid\":\"reader\"}\n\n".to_vec();
+
+    let telemetry = SharedTelemetry::default();
+    let (transport, _opened) = scripted(vec![Step::Stream(vec![Ok(first), Ok(second)])]);
+    let mut stream =
+        SignalsStream::new(transport, StepClock::new(5), FixedRng(0), telemetry.clone());
+    let mut sink = RecordingSink::default();
+
+    let (attempt, _after_ms, resync) = expect_reconnect(block_on(stream.run_attempt(&mut sink)));
+    assert_eq!((attempt, resync), (2, true));
+
+    assert_eq!(sink.signals.len(), 2, "both events are decoded");
+    let flora_client::RealtimeSignal::Read(read) = &sink.signals[1] else {
+        panic!("expected read second, got {:?}", sink.signals[1]);
+    };
+    assert_eq!(read.conversation_uuid, "conv😀");
+    assert_eq!(read.reader_user_uuid, "reader");
+}
+
+#[test]
+fn a_stream_ending_mid_character_reconnects_instead_of_failing() {
+    // A dropped connection can end the body between the lead and continuation bytes. That is a
+    // truncated stream, not a malformed one: `TextDecoder { stream: true }` holds the tail and the
+    // TS client reconnects without an error, so the buffered tail is dropped here as well.
+    let chunk = b"event: connected\ndata: {\"connectionId\":\"c1\"}\n\nevent: read\ndata: {\"conversationUuid\":\"c\xC3".to_vec();
+
+    let telemetry = SharedTelemetry::default();
+    let (transport, _opened) = scripted(vec![Step::Stream(vec![Ok(chunk)])]);
+    let mut stream =
+        SignalsStream::new(transport, StepClock::new(5), FixedRng(0), telemetry.clone());
+    let mut sink = RecordingSink::default();
+
+    let (attempt, _after_ms, resync) = expect_reconnect(block_on(stream.run_attempt(&mut sink)));
+    assert_eq!((attempt, resync), (2, true));
+    assert_eq!(
+        sink.signals.len(),
+        1,
+        "only the complete event is delivered"
+    );
 }

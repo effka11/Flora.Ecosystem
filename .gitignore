@@ -103,6 +103,7 @@ backend/Target/
 backend/target/
 **/Cargo.toml.orig
 apps/Web/public/frc/*.wasm
+apps/Web/public/flora-client/
 apps/Mobile/modules/flora-frc-i/android/src/main/jniLibs/
 apps/Mobile/modules/flora-frc-i/ios/lib/
 

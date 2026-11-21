@@ -2,6 +2,10 @@ import next from "eslint-config-next";
 import type { Linter } from "eslint";
 
 const config: Linter.Config[] = [
+  {
+    // Built by `scripts/build-flora-client-wasm.ts` from the Rust crate; generated, not edited.
+    ignores: ["public/flora-client/**"],
+  },
   ...next,
   {
     // eslint-config-next 16.4 enables the React Compiler rules from

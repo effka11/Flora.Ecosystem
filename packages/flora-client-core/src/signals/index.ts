@@ -6,6 +6,7 @@ import { asRecord } from "../contracts/parse.js";
 
 export {
   connectSignalsStream,
+  dispatchSignalsSseEvent,
   signalsStreamUrl,
   type ConnectSignalsStreamOptions,
   type MessageRealtimeSignal,

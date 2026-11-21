@@ -28,6 +28,16 @@
 | 7 | Next.js critical CVEs (security-audit) | Отдельная remediation: patch до 16.4.6 (`nextjs-remediation.md`), owner web + security (P0-D6 SLA) | web + security |
 | 8 | `chrono` unmaintained (RUSTSEC-2026-0543) | ADR-24: миграция на `time`; до завершения `cargo deny` красный | architect + security |
 
+## 2a. Erratum — ревизия доказательств 2026-11-19
+
+Построчная ревизия против кода: [`p2-security-review-record.md`](p2-security-review-record.md). Три позиции §2 при проверке оказались неверны и исправлены здесь (не молчаливо):
+
+- **#3 (epoch watermark) — исправлено:** «store — scaffold, production write выключен до P3-G» не соответствует коду. `fscp-core::epoch_check::evaluate` не имеет верхней границы: клиентское значение впереди серверного просто становится новым watermark (`products/FSCP/crates/fscp-core/src/epoch_check.rs:45-55`), а `FscpEpochCheckService::check` его коммитит (`products/Flora.Social/crates/modules/flora-messaging/src/application/fscp_epoch_check.rs:48-58`). Любое аутентифицированное устройство необратимо двигает baseline и форсит re-unlock остальным; отдельного гейта P3-G в коде нет — маршрут живёт при `Messaging:ServeNative=true`. Требование: серверно-авторитетный источник эпох или per-device watermark до production.
+- **#6 (transport residual) — закрыто:** `bootstrap`/`syncOnLogin` портированы в `flora-client-fscp` (P3-2, 110 тестов).
+- **#8 (chrono) — закрыто:** ADR-24 выполнен; `cargo tree -i chrono` пуст, `cargo deny check` — advisories ok.
+
+Ревизия также отметила **CSP baseline как PARTIAL**: `script-src`/`style-src` с `'unsafe-inline'`/`'unsafe-eval'`, `base-uri 'self'` вместо `'none'` (`apps/Web/next.config.ts:62-92`, `apps/Web/lib/csp.test.ts:42-43`) — расходится с `documents/security/csp.md` §2.
+
 ## 3. Подписи
 
 | Пункт | Security reviewer | FSCP owner | Web lead | Дата | Статус |

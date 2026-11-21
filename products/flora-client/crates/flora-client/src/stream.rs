@@ -21,7 +21,57 @@ use crate::port::{
 };
 use crate::request::SignalsRequest;
 use crate::signal::{RealtimeSignal, parse_signal};
-use crate::sse::SseParser;
+use crate::sse::{SseEvent, SseParser};
+
+/// Incremental UTF-8 decoder with `TextDecoder { stream: true }` semantics.
+///
+/// The transport owns the chunk boundaries, not this crate: a browser `fetch` body can split a
+/// multi-byte character across two chunks. Bytes that form an incomplete *trailing* sequence are
+/// therefore held back until the next chunk instead of failing the stream, while bytes that can
+/// never be valid UTF-8 still fail closed.
+///
+/// A stream that ends while a trailing sequence is still buffered is a dropped connection, not a
+/// malformed body: the tail is discarded, which matches `TextDecoder { stream: true }` never being
+/// flushed at `done` in `connectSignalsStream`. The attempt then closes cleanly and the caller
+/// reconnects with a resync.
+#[derive(Debug, Default)]
+struct Utf8Decoder {
+    /// Bytes of an incomplete trailing sequence, carried into the next chunk.
+    pending: Vec<u8>,
+}
+
+impl Utf8Decoder {
+    /// Decode the longest valid prefix of `bytes` (plus anything pending).
+    ///
+    /// `None` means genuinely invalid UTF-8 — not merely an incomplete tail.
+    fn push(&mut self, bytes: &[u8]) -> Option<String> {
+        self.pending.extend_from_slice(bytes);
+
+        let error = match std::str::from_utf8(&self.pending) {
+            Ok(text) => {
+                let text = text.to_owned();
+                self.pending.clear();
+                return Some(text);
+            }
+            Err(error) => error,
+        };
+
+        // An invalid byte inside the sequence is a real protocol error; only an incomplete
+        // trailing sequence is held back.
+        if error.error_len().is_some() {
+            return None;
+        }
+
+        let valid = error.valid_up_to();
+        // `valid_up_to()` is, by its contract, the length of a valid UTF-8 prefix.
+        let text = match std::str::from_utf8(&self.pending[..valid]) {
+            Ok(text) => text.to_owned(),
+            Err(_) => return None,
+        };
+        self.pending.drain(..valid);
+        Some(text)
+    }
+}
 
 /// Consumer of decoded realtime signals.
 ///
@@ -31,6 +81,17 @@ use crate::sse::SseParser;
 pub trait SignalSink {
     /// Handle one decoded signal.
     fn on_signal(&mut self, signal: &RealtimeSignal);
+}
+
+/// Consumer of the raw SSE events of one stream.
+///
+/// [`SignalSink`] receives only the events this crate knows how to decode; this sink receives
+/// every event, name and payload untouched. A host that already owns the parsing of the endpoint
+/// (the web shell keeps the TS parsers, `packages/flora-client-core/src/signals/stream.ts`) uses it
+/// so the two model layers cannot drift.
+pub trait SseEventSink {
+    /// Handle one SSE event as the server wrote it.
+    fn on_event(&mut self, event: &SseEvent);
 }
 
 /// What a driver should do after one [`SignalsStream::run_attempt`].
@@ -106,6 +167,26 @@ where
     /// The request is (re)built here for every attempt through
     /// [`SignalsRequest::signals_stream`], so the transport always receives the same shape.
     pub async fn run_attempt<K: SignalSink>(&mut self, sink: &mut K) -> AttemptOutcome {
+        self.run_attempt_with(|event| {
+            if let Some(signal) = parse_signal(event) {
+                sink.on_signal(&signal);
+            }
+        })
+        .await
+    }
+
+    /// The same attempt, delivering every SSE event instead of the decoded signals.
+    ///
+    /// Use this when the host owns the event model; [`Self::run_attempt`] stays the entry point
+    /// for hosts that consume [`RealtimeSignal`].
+    pub async fn run_attempt_events<K: SseEventSink>(&mut self, sink: &mut K) -> AttemptOutcome {
+        self.run_attempt_with(|event| sink.on_event(event)).await
+    }
+
+    async fn run_attempt_with<F>(&mut self, mut deliver: F) -> AttemptOutcome
+    where
+        F: FnMut(&SseEvent),
+    {
         let request = SignalsRequest::signals_stream();
         let attempt = self.attempt.max(1);
         self.telemetry
@@ -122,18 +203,19 @@ where
                 self.backoff.reset();
 
                 let mut parser = SseParser::new();
+                let mut utf8 = Utf8Decoder::default();
                 let failure = loop {
                     match stream.next_chunk().await {
                         Ok(Some(bytes)) => {
-                            let Ok(text) = std::str::from_utf8(&bytes) else {
+                            let Some(text) = utf8.push(&bytes) else {
                                 break Some(TransportError::Protocol);
                             };
-                            for event in parser.push(text) {
-                                if let Some(signal) = parse_signal(&event) {
-                                    sink.on_signal(&signal);
-                                }
+                            for event in parser.push(&text) {
+                                deliver(&event);
                             }
                         }
+                        // Any bytes still buffered belong to a frame that never completed; the
+                        // resync on reconnect covers them, as with the TS `TextDecoder` client.
                         Ok(None) => break None,
                         Err(error) => break Some(error),
                     }

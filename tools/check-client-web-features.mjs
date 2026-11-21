@@ -8,9 +8,20 @@
 //   node tools/check-client-web-features.mjs --self-test  # inline feature-map samples, no cargo
 //
 // The gate reads `cargo metadata --no-deps` and asserts the profile map of the crate:
-// `default` empty, `core` = request + state, `fscp` = `core` + the FSCP crates, `chat` absent.
-// It then asserts that no `wasm-entry` path exists under the crate or under `apps/`, and builds
-// the three profiles in order, stopping at the first failure.
+// `default` empty, `core` = the transport crates + the web platform crates, `fscp` = `core` + the
+// FSCP crates, `chat` absent. It then asserts that no `wasm-entry` path exists under the crate or
+// under `apps/`.
+//
+// Builds, in order, stopping at the first failure:
+//   * the three profiles on the host (`BUILD_PROFILES`) — `cargo build -p flora-client-web …`;
+//   * the `default`, `core` and `fscp` profiles for `wasm32-unknown-unknown` (`WASM_PROFILES`), then
+//     two dependency-graph assertions on those wasm feature sets: `default` pulls no crate at all
+//     and `core` pulls no `fscp*` crate.
+//
+// No wasm profile is blocked today: `fscp-crypto` declares `getrandom` 0.2 with its `js` backend
+// for `wasm32`, which is what `rand_core`/`crypto-common` need there, and the crate's wasm target
+// block enables `uuid`'s `js` backend through the `fscp` feature. `WASM_BLOCKED_PROFILES` stays as
+// the single switch for a future gap so a blocker is visible in CI output, not silent.
 //
 // The `apps/` scan skips generated directories (`node_modules`, `.next`, `dist`, …): build
 // output is not a deployment entry.
@@ -24,23 +35,54 @@ import { fileURLToPath } from "node:url";
 /** Crate under test. */
 export const PACKAGE_NAME = "flora-client-web";
 
-/** The only feature map the P1-5 profile contract allows (W2d adds no key here). */
+/** The only feature map the profile contract allows (W2d adds no key here). */
 export const EXPECTED_FEATURES = Object.freeze({
   default: Object.freeze([]),
-  core: Object.freeze(["dep:flora-client-request", "dep:flora-client-state"]),
+  core: Object.freeze([
+    "dep:flora-client",
+    "dep:flora-client-request",
+    "dep:flora-client-state",
+    "dep:js-sys",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+  ]),
   fscp: Object.freeze([
     "core",
     "dep:fscp-client",
     "dep:flora-client-fscp-state",
+    "dep:uuid",
   ]),
 });
 
-/** Profiles built by the gate, in order. */
+/** Profiles built by the gate on the host, in order. */
 export const BUILD_PROFILES = Object.freeze([
-  Object.freeze({ label: "no-default-features", args: ["--no-default-features"] }),
+  Object.freeze({
+    label: "no-default-features",
+    args: ["--no-default-features"],
+  }),
   Object.freeze({ label: "core", args: ["--features", "core"] }),
   Object.freeze({ label: "fscp", args: ["--features", "fscp"] }),
 ]);
+
+/** Profiles additionally built for `wasm32-unknown-unknown`, in order. */
+export const WASM_PROFILES = Object.freeze([
+  Object.freeze({ label: "default", args: ["--no-default-features"] }),
+  Object.freeze({ label: "core", args: ["--features", "core"] }),
+  Object.freeze({ label: "fscp", args: ["--features", "fscp"] }),
+]);
+
+/**
+ * Wasm profiles this slice cannot build, with the reason. Reported by the gate so the gap is
+ * visible in CI output rather than silent; each entry carries the `args` that would build it.
+ */
+export const WASM_BLOCKED_PROFILES = Object.freeze([]);
+
+/** Wasm target triple the gate builds for. */
+export const WASM_TARGET = "wasm32-unknown-unknown";
+
+/** Crate-name prefixes that must not appear in the `core` wasm dependency graph. */
+export const FORBIDDEN_CORE_PREFIXES = Object.freeze(["fscp"]);
 
 /** Path segment that must not exist under the crate or under `apps/`. */
 export const WASM_ENTRY = "wasm-entry";
@@ -70,7 +112,9 @@ function sameList(actual, expected) {
   if (!Array.isArray(actual)) return false;
   const left = [...actual].sort();
   const right = [...expected].sort();
-  return left.length === right.length && left.every((item, at) => item === right[at]);
+  return (
+    left.length === right.length && left.every((item, at) => item === right[at])
+  );
 }
 
 /**
@@ -92,7 +136,9 @@ export function checkFeatureMap(features, expected = EXPECTED_FEATURES) {
   }
 
   if (!sameList(actual.default, [])) {
-    problems.push(`feature \`default\` must stay empty; got [${list(actual.default)}]`);
+    problems.push(
+      `feature \`default\` must stay empty; got [${list(actual.default)}]`,
+    );
   }
 
   for (const name of ["core", "fscp"]) {
@@ -112,13 +158,34 @@ export function checkFeatureMap(features, expected = EXPECTED_FEATURES) {
     Object.values(actual).some(
       (values) =>
         Array.isArray(values) &&
-        values.some((value) => value === "chat" || value === "dep:flora-client-chat"),
+        values.some(
+          (value) => value === "chat" || value === "dep:flora-client-chat",
+        ),
     );
   if (chatEnabled) {
-    problems.push("feature `chat` is not part of the P1-5 profile set (it arrives in W2d)");
+    problems.push(
+      "feature `chat` is not part of the profile set (it arrives in W2d)",
+    );
   }
 
   return problems;
+}
+
+/** Every package name in the output of `cargo tree --prefix none`. */
+export function packageNamesFromTree(treeText) {
+  const names = new Set();
+  for (const rawLine of String(treeText ?? "").split(/\r?\n/)) {
+    const match = /^([A-Za-z0-9_.-]+) v[0-9]/.exec(rawLine.trim());
+    if (match) names.add(match[1]);
+  }
+  return [...names].sort();
+}
+
+/** Package names of `packages` starting with one of `prefixes`. */
+export function packagesWithPrefix(packages, prefixes) {
+  return [...packages]
+    .filter((name) => prefixes.some((prefix) => name.startsWith(prefix)))
+    .sort();
 }
 
 /** The `flora-client-web` package of a `cargo metadata --no-deps` result. */
@@ -159,8 +226,8 @@ export function collectWasmEntryPaths(
   if (!existsSync(root)) return found;
 
   const walk = (directory) => {
-    const entries = readdirSync(directory, { withFileTypes: true }).sort((left, right) =>
-      left.name.localeCompare(right.name),
+    const entries = readdirSync(directory, { withFileTypes: true }).sort(
+      (left, right) => left.name.localeCompare(right.name),
     );
     for (const entry of entries) {
       if (entry.name === WASM_ENTRY) {
@@ -169,7 +236,8 @@ export function collectWasmEntryPaths(
       }
       if (!entry.isDirectory()) continue;
       if (skipNames.has(entry.name)) continue;
-      if (skipDirectoryPrefixes.some((prefix) => entry.name.startsWith(prefix))) continue;
+      if (skipDirectoryPrefixes.some((prefix) => entry.name.startsWith(prefix)))
+        continue;
       walk(path.join(directory, entry.name));
     }
   };
@@ -205,8 +273,8 @@ export function checkFeatureMatrix({ repoRoot, metadata }) {
 function profileMap({
   withChat = false,
   defaultFeatures = [],
-  core = ["dep:flora-client-request", "dep:flora-client-state"],
-  fscp = ["core", "dep:fscp-client", "dep:flora-client-fscp-state"],
+  core = [...EXPECTED_FEATURES.core],
+  fscp = [...EXPECTED_FEATURES.fscp],
 } = {}) {
   const map = { default: defaultFeatures, core, fscp };
   if (withChat) map.chat = [];
@@ -220,7 +288,7 @@ export function runSelfTest() {
   assert.deepEqual(
     checkFeatureMap(profileMap()),
     [],
-    "self-test: the P1-5 map must pass",
+    "self-test: the profile map must pass",
   );
   passed.push("valid map");
 
@@ -232,15 +300,11 @@ export function runSelfTest() {
   passed.push("order-insensitive");
 
   const invalid = [
-    [
-      "chat feature",
-      profileMap({ withChat: true }),
-      /feature keys are .*chat/,
-    ],
+    ["chat feature", profileMap({ withChat: true }), /feature keys are .*chat/],
     [
       "chat value",
-      profileMap({ core: ["dep:flora-client-request", "dep:flora-client-state", "chat"] }),
-      /feature `chat` is not part of the P1-5 profile set/,
+      profileMap({ core: [...profileMap().core, "chat"] }),
+      /feature `chat` is not part of the profile set/,
     ],
     [
       "default enabled",
@@ -275,14 +339,69 @@ export function runSelfTest() {
   );
   passed.push("reject empty map");
 
+  assert.deepEqual(
+    packageNamesFromTree(
+      "flora-client-web v0.15.0-alpha (path+file:///repo/x)\n",
+    ),
+    ["flora-client-web"],
+    "self-test: a lone crate tree yields its name",
+  );
+  passed.push("tree names");
+
+  assert.deepEqual(
+    packagesWithPrefix(
+      ["flora-client-web", "fscp-client", "flora-client"],
+      FORBIDDEN_CORE_PREFIXES,
+    ),
+    ["fscp-client"],
+    "self-test: only the fscp prefix is forbidden",
+  );
+  passed.push("fscp prefix match");
+
   return { passed: passed.length };
 }
 
-function runBuildProfile(repoRoot, profile) {
-  execFileSync("cargo", ["build", "-p", PACKAGE_NAME, ...profile.args], {
+function runCargo(repoRoot, args) {
+  execFileSync("cargo", args, {
     cwd: repoRoot,
     stdio: ["ignore", "inherit", "inherit"],
   });
+}
+
+function buildProfile(repoRoot, profile, extraArgs = []) {
+  runCargo(repoRoot, [
+    "build",
+    "-p",
+    PACKAGE_NAME,
+    ...profile.args,
+    ...extraArgs,
+  ]);
+}
+
+/** Package names of the `flora-client-web` dependency graph for one profile and target. */
+function dependencyPackages(repoRoot, profile, target) {
+  const raw = execFileSync(
+    "cargo",
+    [
+      "tree",
+      "-p",
+      PACKAGE_NAME,
+      ...profile.args,
+      "--target",
+      target,
+      "--edges",
+      "normal",
+      "--prefix",
+      "none",
+    ],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  return packageNamesFromTree(raw);
 }
 
 function runCli(argv) {
@@ -333,13 +452,61 @@ function runCli(argv) {
     }
 
     for (const profile of BUILD_PROFILES) {
-      runBuildProfile(repoRoot, profile);
-      console.log(`client-web-features: build ${profile.label}: ok`);
+      buildProfile(repoRoot, profile);
+      console.log(`client-web-features: build ${profile.label} (host): ok`);
+    }
+
+    for (const profile of WASM_PROFILES) {
+      buildProfile(repoRoot, profile, ["--target", WASM_TARGET]);
+      const packages = dependencyPackages(repoRoot, profile, WASM_TARGET);
+      console.log(
+        `client-web-features: build ${profile.label} (${WASM_TARGET}): ok ` +
+          `(${packages.length} crate(s) linked)`,
+      );
+    }
+
+    // `default` links nothing but the crate itself: a default build must not drag a domain or
+    // platform crate into the wasm artifact.
+    const defaultPackages = dependencyPackages(
+      repoRoot,
+      WASM_PROFILES[0],
+      WASM_TARGET,
+    );
+    if (defaultPackages.length !== 1 || defaultPackages[0] !== PACKAGE_NAME) {
+      console.error(
+        `client-web-features: \`default\` must link only ${PACKAGE_NAME}; got [${defaultPackages.join(", ")}]`,
+      );
+      return 1;
+    }
+
+    // `core` links no FSCP crate (`next-architecture.md` §8.1: CI проверяет отсутствие
+    // FSCP-символов в `core`).
+    const corePackages = dependencyPackages(
+      repoRoot,
+      WASM_PROFILES[1],
+      WASM_TARGET,
+    );
+    const fscpPackages = packagesWithPrefix(
+      corePackages,
+      FORBIDDEN_CORE_PREFIXES,
+    );
+    if (fscpPackages.length > 0) {
+      console.error(
+        `client-web-features: \`core\` must link no FSCP crate; got [${fscpPackages.join(", ")}]`,
+      );
+      return 1;
+    }
+
+    for (const blocked of WASM_BLOCKED_PROFILES) {
+      console.log(
+        `client-web-features: wasm ${blocked.label}: not built — ${blocked.reason}`,
+      );
     }
 
     console.log(
       `client-web-features: feature map exact (default, core, fscp); no wasm-entry; ` +
-        `${BUILD_PROFILES.length} profiles built.`,
+        `${BUILD_PROFILES.length} profiles built (host); ` +
+        `${WASM_PROFILES.length} built for ${WASM_TARGET} with no FSCP crate in \`core\`.`,
     );
     return 0;
   } catch (error) {

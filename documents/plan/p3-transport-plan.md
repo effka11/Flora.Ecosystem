@@ -3,6 +3,14 @@
 **Статус:** рабочий план (не нормативный). Owner: client lead. Depends: P2-S2 (done), `fscp-client` kernel policies (done).
 **Назначение:** закрыть transport-residual P2-F2 (`bootstrap.test.ts` orchestration, `syncOnLogin.test.ts`) в `flora-client` (Stage 2A) и не протащить I/O в I/O-free kernel.
 
+> **Актуальное состояние (2026-11-21).** Разделы §1–§3 фиксируют исходный замысел; реализация разошлась с ним по трём пунктам, и это решение, а не долг:
+>
+> 1. FSCP-оркестрация живёт в отдельном крейте `flora-client-fscp`, а не в `flora-client`: нормативный §8.1 [`next-architecture.md`](../../next-architecture.md) запрещает FSCP-зависимость transport-ядра. `flora-client` остался I/O-free transport core (§1, строки про `bootstrap`/`syncOnLogin`/`keys` читать как «`flora-client-fscp`»).
+> 2. Порт `Kdf` (§2) удалён: kernel `fscp_client::decrypt_key_backup` выводит Argon2id сам, потребителя у порта не было. KDF-worker — отдельное решение при wasm-бюджете старта (owner web + security).
+> 3. `loadOrCreate` (§1, `keys.ts`) не портируется: в TS он `@deprecated`, замена — `resolve_fscp_material_on_device` (P3-2c-2b).
+>
+> Закрыто: `bootstrap`/`syncOnLogin`/`keys`/`keyBackup`/`resilience` — 110 тестов `flora-client-fscp`; transport core — 58 тестов `flora-client`; браузерный пайплайн и поверхность wasm-транспорта — `P3-1b-2a` (артефакт `apps/Web/scripts/build-flora-client-wasm.ts`, коннектор `apps/Web/lib/realtimeWasm.ts`, флаг `NEXT_PUBLIC_FLORA_REALTIME_WASM`, автофолбэк на legacy). Остаток P3-1 — `P3-1b-2b`: включение флага на живом стенде и browser-проверка реконнекта/resync (§4 rollback = снятие флага).
+
 ## 1. Что переносится из `products/FSCP/ts`
 
 | TS module | Что переносится | Куда |

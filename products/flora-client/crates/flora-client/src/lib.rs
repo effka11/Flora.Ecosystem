@@ -71,4 +71,4 @@ pub use signal::{
     NotificationSignal, PresenceSignal, ReadSignal, RealtimeSignal, TypingSignal, parse_signal,
 };
 pub use sse::{SseEvent, SseParser};
-pub use stream::{AttemptOutcome, SignalSink, SignalsStream};
+pub use stream::{AttemptOutcome, SignalSink, SignalsStream, SseEventSink};

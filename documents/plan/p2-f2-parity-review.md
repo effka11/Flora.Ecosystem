@@ -43,7 +43,7 @@
 | ~~`bootstrap.test.ts`: 8 orchestration/resilience-кейсов~~ — **закрыто 2026-11-19** в `flora-client-fscp`: `resolve.rs` (18 тестов: resolve-дерево, owner-gate, identity) + `bootstrap.rs` (31: publish/sync/restore/finalize/retry) | client lead | closed (P3-2) |
 | ~~`syncOnLogin.test.ts`~~ — **закрыто 2026-11-19** в `flora-client-fscp`: `sync.rs` (21 тест: `ensure_key_backup_on_server`) + `tests/sync_on_login.rs` (16: `sync_fscp_on_login`) | client lead | closed (P3-2) |
 | `hybridKemVector.test.ts`: ML-KEM/ML-DSA | FSCP owner + security | FCS-2 program (вне rev 21.3) |
-| Perf-бюджеты FSCP (`budgets.md`): crypto ops/ratchet p95 ≤ TS × 1.10, ratchet ≤ 2 ms p95, group fan-out 128, key backup/restore, device recovery, organizer p95 | perf/CI + FSCP | load fixture + замер (P2-F2 exit / P3) |
+| ~~Perf-бюджеты FSCP (`budgets.md`): crypto ops/ratchet p95 ≤ TS × 1.10, ratchet ≤ 2 ms p95, group fan-out 128, key backup/restore, device recovery, organizer p95~~ — **частично закрыто 2026-11-19:** локальный ref замер (`desktop-local`) — все бюджеты PASS, отчёт [`fscp-perf-report.md`](fscp-perf-report.md); device-lab профили | perf/CI + FSCP | open: профили `web-mobile-low-end`/`mobile-ref`/`server-ref` (human/CI) |
 | `ReviewV1.tuple = None` при негодной длине ключа/тега/подписи | FSCP owner | решение API `fscp-crypto` (не в kernel) |
 | ~~`FscpBackupState::Missing` заполняется HTTP-вызывающим~~ — **закрыто 2026-11-19**: `resolve`/`ensure` ставят `Missing` по 404 | client lead | closed (P3-2) |
 | ~~`withFscpRetry` / `FscpDeadline` / `classifyTransportFailure` — транспорт~~ — **закрыто 2026-11-19**: `flora-client-fscp/src/resilience.rs` (9 тестов, parity с TS построчно) | client lead | closed (P3-2) |
@@ -76,6 +76,8 @@
 - `python3 tools/architecture_docs.py --check` — 61+2/28 in sync.
 - Production-пути `fscp-client` без `unwrap()`/`expect()`; нет I/O, ambient clock/RNG, storage, network.
 - `fscp-core`/`fscp-crypto` в F2 не менялись (F1a — единственные изменения крипто-ядра).
+- **Perf (2026-11-19):** измерено локально — [`fscp-perf-report.md`](fscp-perf-report.md); harness `flora-client-fscp/benches/fscp_perf.rs`, TS-baseline `products/FSCP/ts/src/fscpPerf.bench.ts`. Все бюджеты PASS на `desktop-local` (ratchet p95 0.029 ms ≤ 2 ms; max Rust/TS = 0.80); `web-mobile-low-end`/`mobile-ref`/`server-ref` — human/CI.
+- **Transport (2026-11-19):** `bootstrap`/`syncOnLogin`/`ensureKeyBackupOnServer`/`resolve` портированы в `flora-client-fscp` (110 тестов).
 
 ## 5. Чек-лист независимого review
 
@@ -85,7 +87,7 @@
 - [ ] Нет `unwrap()`/`expect()` в production-путях; нет I/O/ambient RNG/clock.
 - [ ] Векторы не изменены (хеши §3); `documents/test-vectors/**` не редактировались.
 - [ ] Transport-residual-ы имеют owner/date и не выдаются за kernel-DoD.
-- [ ] Perf-бюджеты измерены или явно deferred с owner/date.
+- [x] Perf-бюджеты: локальный ref замер выполнен (2026-11-19), все бюджеты PASS; профильные — human/CI с owner/date.
 - [ ] Открытых P1/P2 в kernel нет; residual registry полон.
 
 ## 6. Вопросы к ревьюеру

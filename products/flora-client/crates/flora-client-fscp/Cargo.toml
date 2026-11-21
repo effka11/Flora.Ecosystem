@@ -24,3 +24,12 @@ flora-client-fscp-state = { path = "../flora-client-fscp-state" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# Benchmark fixtures need the kernel's UUID type (`fscp-client` group/organizer params).
+uuid = { workspace = true }
+
+[[bench]]
+name = "fscp_perf"
+path = "benches/fscp_perf.rs"
+harness = false
