@@ -11,6 +11,12 @@ members = [
     "backend/crates/flora-contracts-schema",
     "backend/crates/infrastructure/flora-grpc-bridge",
     "backend/Tests/parity",
+    # Host-neutral libraries (Stage 2B P4-1a)
+    "libs/flora-tokens",
+    "libs/render-contracts",
+    "libs/view-id",
+    # Host-side shared UI (Stage 2B P4-1a)
+    "apps/_shared/ui",
     # App: Flora.Social
     "products/Flora.Social/crates/flora-social",
     "products/Flora.Social/crates/modules/flora-auth",

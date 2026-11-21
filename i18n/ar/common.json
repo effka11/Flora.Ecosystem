@@ -1,0 +1,6 @@
+{
+  "common.save": "حفظ",
+  "common.cancel": "إلغاء",
+  "chat.folders.title": "المجلدات",
+  "chat.items.count": "{count, plural, zero {لا محادثات} one {محادثة واحدة} two {محادثتان} few {# محادثات} many {# محادثة} other {# محادثة}}"
+}

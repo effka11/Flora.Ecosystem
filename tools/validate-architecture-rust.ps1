@@ -209,19 +209,22 @@ function Get-WorkspacePackages {
         $manifestDir = Split-Path -Parent ([string]$package.manifest_path)
         $relativePath = ConvertTo-RegistryPath ([System.IO.Path]::GetRelativePath($RepoRoot, $manifestDir))
 
+        $allDependencies = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $dependencies = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($dependency in @($package.dependencies)) {
-            if (-not $internalNames.Contains([string]$dependency.name)) { continue }
             $kindProperty = $dependency.PSObject.Properties['kind']
             $kind = if ($kindProperty) { $kindProperty.Value } else { $null }
             if ($kind -and $kind -ne "normal") { continue }
+            [void]$allDependencies.Add([string]$dependency.name)
+            if (-not $internalNames.Contains([string]$dependency.name)) { continue }
             [void]$dependencies.Add([string]$dependency.name)
         }
 
         $packages.Add([pscustomobject]@{
-                Name         = [string]$package.name
-                Path         = $relativePath
-                Dependencies = @($dependencies | Sort-Object)
+                Name            = [string]$package.name
+                Path            = $relativePath
+                Dependencies    = @($dependencies | Sort-Object)
+                AllDependencies = @($allDependencies | Sort-Object)
             })
     }
     return $packages
@@ -315,6 +318,20 @@ function Test-PackageEdges {
                 }
             }
         }
+
+        # `[[edge_ban]].to_crates` also covers external dependencies (second UI
+        # framework crates are external). Internal dependencies were checked above.
+        if ($package.PSObject.Properties['AllDependencies']) {
+            foreach ($dependency in $package.AllDependencies) {
+                if ($Model.ByName.ContainsKey($dependency)) { continue }
+                foreach ($ban in $Model.Bans) {
+                    if ($ban.FromCategories -notcontains $category) { continue }
+                    if ($ban.ToCrates -contains $dependency) {
+                        $errors.Add("[$($package.Name)] ($category) запрещённая зависимость -> [$dependency] [edge_ban]: $($ban.Reason).")
+                    }
+                }
+            }
+        }
     }
 
     return $errors
@@ -351,12 +368,13 @@ function Assert-SelfTest {
 }
 
 function New-SelfTestPackage {
-    param([string]$Name, [string]$Path, [string[]]$Dependencies = @())
+    param([string]$Name, [string]$Path, [string[]]$Dependencies = @(), [string[]]$ExternalDependencies = @())
 
     return [pscustomobject]@{
-        Name         = $Name
-        Path         = ConvertTo-RegistryPath $Path
-        Dependencies = @($Dependencies)
+        Name            = $Name
+        Path            = ConvertTo-RegistryPath $Path
+        Dependencies    = @($Dependencies)
+        AllDependencies = @($Dependencies + $ExternalDependencies)
     }
 }
 
@@ -434,6 +452,19 @@ function Invoke-ValidatorSelfTest {
             (New-SelfTestPackage -Name "flora-client" -Path "products/flora-client/crates/flora-client" -Dependencies @("flora-client-request"))
         ))
     Assert-SelfTest "flora-client -> flora-client-request разрешён adjacency" ($errors.Count -eq 0) ($errors -join "; ")
+
+    Add-RegistryFixtureRow -Model $Model -Name "apps-shared-ui-dioxus" -Path "apps/_shared/ui-dioxus" -Category "apps-shared"
+
+    $errors = @(Test-PackageEdges -Model $Model -Packages @(
+            (New-SelfTestPackage -Name "apps-shared-ui-dioxus" -Path "apps/_shared/ui-dioxus" -Dependencies @("flora-ui") -ExternalDependencies @("dioxus"))
+        ))
+    $frameworkBanFired = @($errors | Where-Object { $_ -like "*edge_ban*" }).Count -gt 0
+    Assert-SelfTest "второй UI framework-крейт (dioxus) отклоняется [edge_ban]" ($frameworkBanFired) ($errors -join "; ")
+
+    $errors = @(Test-PackageEdges -Model $Model -Packages @(
+            (New-SelfTestPackage -Name "flora-ui" -Path "apps/_shared/ui" -Dependencies @("flora-tokens", "render-contracts", "view-id") -ExternalDependencies @("leptos"))
+        ))
+    Assert-SelfTest "leptos — единственный разрешённый UI substrate" ($errors.Count -eq 0) ($errors -join "; ")
 
     if ($script:selfTestFailures.Count -gt 0) {
         foreach ($failure in $script:selfTestFailures) { [Console]::Error.WriteLine($failure) }

@@ -1,0 +1,6 @@
+{
+  "common.save": "Сохранить",
+  "common.cancel": "Отмена",
+  "chat.folders.title": "Папки",
+  "chat.items.count": "{count, plural, =0 {Нет чатов} one {# чат} few {# чата} many {# чатов} other {# чата}}"
+}

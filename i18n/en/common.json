@@ -1,0 +1,6 @@
+{
+  "common.save": "Save",
+  "common.cancel": "Cancel",
+  "chat.folders.title": "Folders",
+  "chat.items.count": "{count, plural, =0 {No chats} one {# chat} other {# chats}}"
+}

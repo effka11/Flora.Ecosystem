@@ -1,0 +1,20 @@
+[package]
+name = "flora-tokens"
+description = "Flora design tokens: `design/*.json` SoT -> Rust/CSS; ICU MF1 i18n key/parity scaffold (host-neutral libs)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "flora-tokens-generate"
+path = "src/generate.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

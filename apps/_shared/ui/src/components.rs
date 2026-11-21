@@ -1,0 +1,351 @@
+//! Token-driven component scaffold: Button, Text, Card, Stack.
+//!
+//! Components return host-neutral [`render_contracts::Element`] trees with
+//! canonical `flora-ui-*` classes and validated attributes. The Leptos view
+//! layer (P4-1b) renders these specs; CSP-relevant dynamic values go through
+//! [`crate::StyleProps`], never inline `style`.
+
+use flora_tokens::{COLOR_SIGNAL, COLOR_TEXT_SECONDARY, COLOR_WHITE_TEMPLATE};
+use render_contracts::{Element, RenderError, RenderNode, Tag};
+use thiserror::Error;
+use view_id::NodeId;
+
+/// Component build error.
+#[derive(Debug, Error)]
+pub enum ComponentError {
+    /// The underlying element contract rejected a value.
+    #[error(transparent)]
+    Render(#[from] RenderError),
+}
+
+/// Button visual variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonVariant {
+    /// Accent-filled primary action.
+    Primary,
+    /// Bordered secondary action.
+    Secondary,
+    /// Text-only action.
+    Ghost,
+    /// Destructive action (`--flora-signal` family).
+    Danger,
+}
+
+impl ButtonVariant {
+    const fn modifier(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Secondary => "secondary",
+            Self::Ghost => "ghost",
+            Self::Danger => "danger",
+        }
+    }
+}
+
+/// Button props.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ButtonProps {
+    /// Visible label (catalog text; escaped by the renderer).
+    pub label: String,
+    /// Visual variant.
+    pub variant: ButtonVariant,
+    /// Disabled state (sets `disabled` and `aria-disabled`).
+    pub disabled: bool,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl ButtonProps {
+    /// Primary button with the given label.
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            variant: ButtonVariant::Primary,
+            disabled: false,
+            node_id: None,
+        }
+    }
+}
+
+/// Text tones mapped to generated design tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextTone {
+    /// Primary text (`Cold Silver`).
+    Primary,
+    /// Secondary text (`Silver 80%`).
+    Secondary,
+    /// Signal colour (errors, destructive hints).
+    Signal,
+}
+
+/// Heading level for [`TextProps`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heading {
+    /// `<h1>`
+    H1,
+    /// `<h2>`
+    H2,
+    /// `<h3>`
+    H3,
+}
+
+/// Text props.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextProps {
+    /// Text content (escaped by the renderer).
+    pub content: String,
+    /// Tone.
+    pub tone: TextTone,
+    /// Heading level; `None` renders a paragraph.
+    pub heading: Option<Heading>,
+}
+
+impl TextProps {
+    /// Paragraph with primary tone.
+    #[must_use]
+    pub fn new(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            tone: TextTone::Primary,
+            heading: None,
+        }
+    }
+}
+
+/// Card props.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardProps {
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+    /// Card content.
+    pub children: Vec<RenderNode>,
+}
+
+/// Stack direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackDirection {
+    /// Column layout.
+    Vertical,
+    /// Row layout.
+    Horizontal,
+}
+
+/// Stack gap taken from the grid quantum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackGap {
+    /// No gap.
+    None,
+    /// One fine cell (`5 * s`).
+    Fine,
+    /// One primary cell (`15 * s`).
+    Grid,
+}
+
+/// Stack props.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackProps {
+    /// Direction.
+    pub direction: StackDirection,
+    /// Gap.
+    pub gap: StackGap,
+    /// Children.
+    pub children: Vec<RenderNode>,
+}
+
+impl Default for StackProps {
+    fn default() -> Self {
+        Self {
+            direction: StackDirection::Vertical,
+            gap: StackGap::None,
+            children: Vec::new(),
+        }
+    }
+}
+
+/// Token colour for a text tone (hosts that need the raw value).
+#[must_use]
+pub const fn tone_token(tone: TextTone) -> &'static str {
+    match tone {
+        TextTone::Primary => COLOR_WHITE_TEMPLATE,
+        TextTone::Secondary => COLOR_TEXT_SECONDARY,
+        TextTone::Signal => COLOR_SIGNAL,
+    }
+}
+
+/// Builds a button.
+///
+/// # Errors
+///
+/// Returns [`ComponentError`] when the element contract rejects a class or
+/// attribute (static class names are valid by construction).
+pub fn button(props: &ButtonProps) -> Result<Element, ComponentError> {
+    let mut element = Element::new(Tag::Button)
+        .class("flora-ui-button")?
+        .class(format!("flora-ui-button--{}", props.variant.modifier()))?
+        .attr("type", "button")?;
+    if props.disabled {
+        element = element
+            .attr("disabled", "")?
+            .attr("aria-disabled", "true")?;
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element.text(props.label.clone()))
+}
+
+/// Builds text.
+///
+/// # Errors
+///
+/// Returns [`ComponentError`] when the element contract rejects a class.
+pub fn text(props: &TextProps) -> Result<Element, ComponentError> {
+    let tag = match props.heading {
+        None => Tag::Paragraph,
+        Some(Heading::H1) => Tag::Heading1,
+        Some(Heading::H2) => Tag::Heading2,
+        Some(Heading::H3) => Tag::Heading3,
+    };
+    let modifier = match props.tone {
+        TextTone::Primary => "primary",
+        TextTone::Secondary => "secondary",
+        TextTone::Signal => "signal",
+    };
+    Ok(Element::new(tag)
+        .class("flora-ui-text")?
+        .class(format!("flora-ui-text--{modifier}"))?
+        .text(props.content.clone()))
+}
+
+/// Builds a card.
+///
+/// # Errors
+///
+/// Returns [`ComponentError`] when the element contract rejects a class.
+pub fn card(props: &CardProps) -> Result<Element, ComponentError> {
+    let mut element = Element::new(Tag::Section).class("flora-ui-card")?;
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    for child in &props.children {
+        element = element.child(child.clone());
+    }
+    Ok(element)
+}
+
+/// Builds a stack.
+///
+/// # Errors
+///
+/// Returns [`ComponentError`] when the element contract rejects a class.
+pub fn stack(props: &StackProps) -> Result<Element, ComponentError> {
+    let mut element = Element::new(Tag::Div).class("flora-ui-stack")?;
+    if props.direction == StackDirection::Horizontal {
+        element = element.class("flora-ui-stack--horizontal")?;
+    }
+    match props.gap {
+        StackGap::None => {}
+        StackGap::Fine => element = element.class("flora-ui-stack--gap-fine")?,
+        StackGap::Grid => element = element.class("flora-ui-stack--gap-grid")?,
+    }
+    for child in &props.children {
+        element = element.child(child.clone());
+    }
+    Ok(element)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use render_contracts::RenderNode;
+    use view_id::NodeId;
+
+    #[test]
+    fn button_carries_variant_state_and_label() {
+        let mut props = ButtonProps::new("Сохранить");
+        props.variant = ButtonVariant::Danger;
+        props.disabled = true;
+        props.node_id = Some(NodeId::from_domain_key("button", "save", 0));
+        let element = button(&props).expect("button");
+        assert_eq!(element.tag(), Tag::Button);
+        assert_eq!(
+            element.classes(),
+            ["flora-ui-button", "flora-ui-button--danger"]
+        );
+        assert_eq!(
+            element.attrs(),
+            [
+                ("type".to_string(), "button".to_string()),
+                ("disabled".to_string(), String::new()),
+                ("aria-disabled".to_string(), "true".to_string()),
+            ]
+        );
+        assert!(element.node_id().is_some());
+        assert_eq!(
+            element.children(),
+            [RenderNode::Text("Сохранить".to_string())]
+        );
+    }
+
+    #[test]
+    fn text_maps_tone_and_heading_to_tokens() {
+        let mut props = TextProps::new("Ошибка");
+        props.tone = TextTone::Signal;
+        props.heading = Some(Heading::H2);
+        let element = text(&props).expect("text");
+        assert_eq!(element.tag(), Tag::Heading2);
+        assert_eq!(
+            element.classes(),
+            ["flora-ui-text", "flora-ui-text--signal"]
+        );
+        assert_eq!(tone_token(TextTone::Signal), COLOR_SIGNAL);
+        assert_eq!(tone_token(TextTone::Primary), COLOR_WHITE_TEMPLATE);
+        assert_eq!(tone_token(TextTone::Secondary), COLOR_TEXT_SECONDARY);
+    }
+
+    #[test]
+    fn stack_and_card_compose_children() {
+        let child = text(&TextProps::new("Папки")).expect("text");
+        let stack_element = stack(&StackProps {
+            direction: StackDirection::Horizontal,
+            gap: StackGap::Grid,
+            children: vec![child.clone().into()],
+        })
+        .expect("stack");
+        assert_eq!(
+            stack_element.classes(),
+            [
+                "flora-ui-stack",
+                "flora-ui-stack--horizontal",
+                "flora-ui-stack--gap-grid",
+            ]
+        );
+        assert_eq!(stack_element.children(), [RenderNode::Element(child)]);
+
+        let card_element = card(&CardProps {
+            node_id: Some(NodeId::from_domain_key("card", "folders", 0)),
+            children: vec![RenderNode::Element(stack_element)],
+        })
+        .expect("card");
+        assert_eq!(card_element.classes(), ["flora-ui-card"]);
+        assert!(card_element.node_id().is_some());
+    }
+
+    #[test]
+    fn every_component_class_is_namespaced() {
+        let props = ButtonProps::new("x");
+        let element = button(&props).expect("button");
+        for class in element.classes() {
+            assert!(class.starts_with("flora-ui-"), "{class}");
+        }
+        for tone in [TextTone::Primary, TextTone::Secondary, TextTone::Signal] {
+            let mut props = TextProps::new("x");
+            props.tone = tone;
+            let element = text(&props).expect("text");
+            for class in element.classes() {
+                assert!(class.starts_with("flora-ui-"), "{class}");
+            }
+        }
+    }
+}

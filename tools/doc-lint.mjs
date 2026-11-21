@@ -28,6 +28,8 @@ const roots = [
   "architecture.md",
   "AGENTS.md",
   "documents",
+  "design",
+  "i18n",
 ];
 
 const skipDirs = new Set([

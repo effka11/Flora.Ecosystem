@@ -70,8 +70,10 @@
 | Слой | Файл | Роль |
 |------|------|------|
 | Закон | этот документ | квант, семьи, камера, запреты |
-| Машинный SoT | `packages/flora-design` (`floraGridTemplates.ts`) | список шаблонов, `pickGridTemplate`, `placeGridCanvas`, `sPx` |
+| Design-SoT | `design/grid.json` | machine-readable источник кванта, шаблонов и `sPx`-лестницы (ADR-04, P4-1a) |
+| Генерация | `libs/flora-tokens` | Rust/CSS-константы из `design/grid.json`; parity/drift-тесты |
+| Runtime TS (переходный) | `packages/flora-design` (`floraGridTemplates.ts`) | `pickGridTemplate`, `placeGridCanvas`, `sPx`; список шаблонов читается из SoT при генерации |
 | Web/Gov | CSS vars `--flora-grid-step`, `--flora-sPx-N`, холст `128×step × 63×step` | применение |
 | Mobile | провайдер + хук шага | живой spacing |
 
-**Правило изменений:** править числа шаблонов и лестницу `sPx` только в `packages/flora-design` (+ тесты там же). Этот документ не дублирует таблицу `s`.
+**Правило изменений:** числа кванта/шаблонов/лестницы меняются в `design/grid.json` (+ parity-тесты `libs/flora-tokens`); переходный runtime TS обновляется из того же SoT. Этот документ не дублирует таблицу `s`.

@@ -1,0 +1,17 @@
+[package]
+name = "flora-ui"
+description = "Flora web design-system scaffold: CSP-safe style props and token-driven components (apps/_shared/ui)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flora-tokens = { path = "../../../libs/flora-tokens" }
+render-contracts = { path = "../../../libs/render-contracts" }
+thiserror = { workspace = true }
+view-id = { path = "../../../libs/view-id" }

@@ -62,11 +62,13 @@
 
 | Слой | Файл | Роль |
 |------|------|------|
-| Web CSS variables | `apps/Web/app/globals.css` (`:root`) | Источник базовых `--flora-*` и части производных hex |
+| Design-SoT | `design/colors.json` | machine-readable источник брендовых/служебных токенов и уровней серебра (ADR-04, P4-1a) |
+| Генерация | `libs/flora-tokens` | Rust-константы и CSS vars из `design/colors.json`; parity/drift-тесты |
+| Web CSS variables | `apps/Web/app/globals.css` (`:root`) | Применённый слой базовых `--flora-*`; значения сверяются с SoT |
 | Кросс-клиент | `packages/flora-client-core/src/display/floraThemeTokens.ts` | Канон hex для mobile/desktop; предвычисленные `color-mix` для React Native |
 | Mobile обёртка | `apps/Mobile/lib/theme.ts` | `floraColors`, spacing, доменные константы чата/ленты |
 
-**Правило изменений:** править базовые оттенки в `globals.css` → синхронизировать `FLORA_THEME_TOKENS` → при необходимости обновить предвычисленные mix и тест в `packages/flora-client-core/src/display/display.test.ts`.
+**Правило изменений:** базовые оттенки правятся в `design/colors.json` → `libs/flora-tokens` регенерирует Rust/CSS → `globals.css` и `FLORA_THEME_TOKENS` синхронизируются; предвычисленные mix и тест `display.test.ts` обновляются при необходимости.
 
 ---
 
