@@ -168,6 +168,10 @@ impl E2eApi for FakeE2eApi {
         self.user_pubkey_calls.bump();
         Ok(Some(json!({ "publicKeyBase64": "AAAA" })))
     }
+
+    async fn check_fscp_epoch(&self, _payload: &Value) -> Result<Value, TransportError> {
+        Err(TransportError::Protocol)
+    }
 }
 
 #[derive(Debug)]

@@ -29,6 +29,8 @@
 pub mod clock;
 pub mod facade;
 pub mod rng;
+#[cfg(feature = "fscp")]
+pub mod state;
 pub mod telemetry;
 pub mod transport;
 
@@ -37,5 +39,7 @@ mod outcome;
 pub use clock::WebClock;
 pub use facade::{CoreInitError, SignalsCore};
 pub use rng::WebRng;
+#[cfg(feature = "fscp")]
+pub use state::{WebCryptoAead, WebCryptoError, generate_aes_gcm_key, state_aead_self_check};
 pub use telemetry::ConsoleTelemetry;
 pub use transport::{FetchStream, FetchTransport};

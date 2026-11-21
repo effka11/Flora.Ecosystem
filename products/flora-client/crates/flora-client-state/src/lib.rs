@@ -5,12 +5,27 @@
 //! This is the contracts layer — no I/O, no secret storage and no dependency on other workspace
 //! crates, so it links into neither the shell nor SSR.
 //!
-//! Deliberately absent in this scaffold (`documents/plan/w0b-scaffold-plan.md` §3, item P1-2):
+//! Deliberately absent in this slice (`client-state-envelope.md` §3):
 //!
-//! - `ClientStateEnvelope`, `ClientStateKeyMeta` and the sealed-state format — P1-4.
+//! - `ClientStateKeyMeta`, the KEK→DEK keyring, the meta MAC and rotation — `P3-4` (`W2c2`).
+//!   The envelope format, its AAD and the revision rule are here, so `W2c1a` can write shadow
+//!   state without a production keyring.
+//! - The platform AEAD itself: [`AeadAdapter`] is the port (`WebCrypto` on web, RustCrypto on
+//!   native); the crate never sees key bytes. The metadata MAC port arrives with its consumer in
+//!   `P3-4`.
 
 use std::fmt;
 use std::str::FromStr;
+
+mod aead;
+mod envelope;
+mod store;
+
+pub use aead::{AeadAdapter, EnvelopeHeader, StateError, open, seal};
+pub use envelope::{
+    Aead, CURRENT_ENVELOPE_VERSION, ClientStateEnvelope, EnvelopeError, UnknownAead, accept_write,
+};
+pub use store::StateStore;
 
 /// Kind of persisted client state.
 ///

@@ -21,8 +21,8 @@
 //! ([`resolve_fscp_material_on_device`] with its ports, options, typed read views and
 //! [`OwnerSerializer`] gate), and the login-sync surface: the server backup
 //! ([`ensure_key_backup_on_server`] with its ports, options and skip vocabulary) and the orchestrator
-//! ([`sync_fscp_on_login`] with [`FscpSyncPorts`] / [`FscpSyncOnLoginOptions`] /
-//! [`FscpSyncOnLoginResult`]).
+//! [`sync_fscp_on_login`] with [`FscpSyncPorts`] / [`FscpSyncOnLoginOptions`] /
+//! [`FscpSyncOnLoginResult`]), and the epoch check ([`check_fscp_epoch`]).
 //!
 //! # Boundaries
 //!
@@ -42,6 +42,7 @@
 //!   and the writer of `fscp.*` state remains `flora-client-fscp-state`.
 
 mod bootstrap;
+mod epoch;
 mod key_backup_bootstrap;
 mod keys;
 mod port;
@@ -55,6 +56,7 @@ pub use bootstrap::{
     publish_local_key_confirmed, restore_failure_result, restore_from_password_backup,
     retry_pending_fscp_operation, sync_fscp_device_uuid,
 };
+pub use epoch::{FscpClientEpoch, FscpEpochError, FscpEpochOutcome, check_fscp_epoch};
 pub use key_backup_bootstrap::{
     ConversationKeyBackup, FscpKeyBackupBootstrapError, KeyBackupPlaintext, KeyEpochBackupEntry,
     KeyEpochStatus, bootstrap_plaintext_from_local_material,

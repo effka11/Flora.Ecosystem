@@ -21,6 +21,10 @@ fscp-crypto = { path = "../../../FSCP/crates/fscp-crypto" }
 flora-client = { path = "../flora-client" }
 flora-client-state = { path = "../flora-client-state" }
 flora-client-fscp-state = { path = "../flora-client-fscp-state" }
+# Generated `FscpEpochCheckRequest`/`FscpEpochCheckResponse` copy (owner `flora-messaging-contracts`):
+# the epoch check is the client half of `client-state-envelope.md` §6 and must not hand-mirror the
+# wire DTO (`next-architecture.md` §5).
+flora-client-api-contracts = { path = "../flora-client-api-contracts" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

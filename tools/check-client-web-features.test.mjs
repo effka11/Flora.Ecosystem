@@ -38,7 +38,13 @@ const VALID = {
     "dep:wasm-bindgen-futures",
     "dep:web-sys",
   ],
-  fscp: ["core", "dep:fscp-client", "dep:flora-client-fscp-state", "dep:uuid"],
+  fscp: [
+    "core",
+    "dep:fscp-client",
+    "dep:flora-client-fscp-state",
+    "dep:thiserror",
+    "dep:uuid",
+  ],
 };
 
 function withTemporaryTree(build, run) {

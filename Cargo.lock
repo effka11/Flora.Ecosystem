@@ -1058,6 +1058,7 @@ name = "flora-client-fscp"
 version = "0.15.0-alpha"
 dependencies = [
  "flora-client",
+ "flora-client-api-contracts",
  "flora-client-fscp-state",
  "flora-client-state",
  "fscp-client",
@@ -1076,6 +1077,8 @@ dependencies = [
  "fscp-client",
  "serde",
  "serde_json",
+ "thiserror 2.0.18",
+ "uuid",
 ]
 
 [[package]]
@@ -1085,6 +1088,11 @@ version = "0.15.0-alpha"
 [[package]]
 name = "flora-client-state"
 version = "0.15.0-alpha"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
 
 [[package]]
 name = "flora-client-web"
@@ -1096,6 +1104,7 @@ dependencies = [
  "flora-client-state",
  "fscp-client",
  "js-sys",
+ "thiserror 2.0.18",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",

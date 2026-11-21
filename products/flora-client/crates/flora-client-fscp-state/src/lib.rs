@@ -7,11 +7,18 @@
 //! Persistence contract only: `ClientStateEnvelope`, `StateStore` wiring and the `fscp.*`
 //! migrations arrive in P3-4. No I/O, no storage, no envelope AEAD here.
 //!
+//! [`import`] is the **shadow import planner** of `W2c1a` (`legacy-state-migration.md` §2): it maps
+//! the legacy sources to `fscp.profile`/`fscp.keyBackup`/`fscp.session` envelopes without touching
+//! storage.
+//!
 //! Round-trip fixtures: `fixtures/fscp_state.v1.green.json` (parsed and reserialized as is),
 //! `fixtures/fscp_state.v0.red.json` (reserved version) and
 //! `fixtures/fscp_state.v2.newer.red.json` (unknown newer version) — the red ones must be rejected.
 
 use flora_client_state::StateKind;
+
+pub mod import;
+pub mod shadow;
 
 /// Kind of FSCP state persisted by this crate.
 ///

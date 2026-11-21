@@ -89,6 +89,8 @@ len(account_id) || account_id ||
 len(profile_id) || profile_id
 ```
 
+- `len(x)` — `u32` big-endian число байт (implementation note, `P3-3a`: rev 20 не фиксировал ширину; одна ширина держит web/native фикстуры идентичными). `revision` — без префикса, фиксированные 8 байт; `version` — `u16` BE, т.е. `len(version) = 2`.
+
 - `account_id` и `profile_id` — аккаунт + Social/Gov/messaging namespace; **в envelope не хранятся**, передаются в decrypt из storage namespace; cross-account и cross-profile swap обязаны отклоняться. `profile_id` — per origin, не per implementation: `social.web.v1` для Stage 2A и Stage 2B same-origin; `social.shell.v1` — только отдельный shell origin.
 - `kind` — namespaced `StateKind`; namespace (`session`, `fscp`, `chat`) входит в AAD как строка; доменный allow-list — у потребителя, не у `flora-client-state`.
 - `aead` входит в AAD: смена `aead` без ключа/повторного шифрования отклоняется.

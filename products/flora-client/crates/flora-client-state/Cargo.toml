@@ -9,3 +9,12 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# External only (`next-architecture.md` §8.1: `flora-client-state` has no workspace deps). `serde`
+# lets the adapters persist the envelope in their own engine; `thiserror` types the rejections.
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

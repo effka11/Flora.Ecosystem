@@ -23,7 +23,8 @@ pub const FSCP_PROFILE_STATE_KIND: StateKind = FscpStateKind::Profile.state_kind
 /// The five server calls of the FSCP e2e surface.
 ///
 /// Port of the calls `bootstrap.ts` / `messaging.ts` make — `apiGetE2EState`, `apiGetKeyBackup`,
-/// `apiPutMyE2ePublicKey`, `apiPutKeyBackup` and `apiTryGetUserE2ePublicKey`. Payloads are
+/// `apiPutMyE2ePublicKey`, `apiPutKeyBackup` and `apiTryGetUserE2ePublicKey` — plus the epoch check
+/// of `client-state-envelope.md` §6. Payloads are
 /// [`Value`] because these routes have no generated DTO; the kernel's `key_backup` codecs parse
 /// `&Value` directly.
 ///
@@ -75,6 +76,21 @@ pub trait E2eApi {
         &self,
         owner_norm: &str,
     ) -> impl Future<Output = Result<Option<Value>, TransportError>>;
+
+    /// `POST` the FSCP epoch check (`client-state-envelope.md` §6).
+    ///
+    /// The host adapter calls the shell route `/api/fscp/epoch-check` (auth, CSRF, rate limit)
+    /// with the generated `FscpEpochCheckRequest` body; the route forwards to the `flora-api`
+    /// internal route, which the browser never reaches directly. The payload stays a [`Value`]
+    /// because the caller already builds it from the generated contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TransportError`] when the call fails.
+    fn check_fscp_epoch(
+        &self,
+        payload: &Value,
+    ) -> impl Future<Output = Result<Value, TransportError>>;
 }
 
 /// Profile-record persistence: the port behind `loadFscpLocalMaterial`,

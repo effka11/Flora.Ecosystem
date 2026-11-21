@@ -52,6 +52,7 @@ export const EXPECTED_FEATURES = Object.freeze({
     "core",
     "dep:fscp-client",
     "dep:flora-client-fscp-state",
+    "dep:thiserror",
     "dep:uuid",
   ]),
 });

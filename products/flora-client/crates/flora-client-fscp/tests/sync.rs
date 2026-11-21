@@ -165,6 +165,10 @@ impl E2eApi for FakeE2eApi {
             .pop_front()
             .unwrap_or(Ok(None))
     }
+
+    async fn check_fscp_epoch(&self, _payload: &Value) -> Result<Value, TransportError> {
+        Err(TransportError::Protocol)
+    }
 }
 
 // ---------------------------------------------------------------------------
