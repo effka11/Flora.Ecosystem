@@ -1054,6 +1054,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "flora-client-chat"
+version = "0.15.0-alpha"
+dependencies = [
+ "flora-client",
+ "flora-client-fscp-state",
+ "flora-client-state",
+ "fscp-client",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "time",
+]
+
+[[package]]
 name = "flora-client-fscp"
 version = "0.15.0-alpha"
 dependencies = [

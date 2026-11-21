@@ -94,7 +94,7 @@
 | P7-5 | P7 | W9d Expo cutover | mobile lead | client lead | no | no TS/Expo residual; import-scan: no `@flora/design`/`@flora/client-core`; mobile perf budgets (cold start ≤2.5 s / first interactive ≤3.0 s / INP p75 ≤200 ms / memory ≤200 MB / glue ≤500 строк / ≤30 KB); min-version/kill-switch evidence | yes — store review; staged rollout + crash-free gate (wait-state) |
 | P7-6 | P7 | W9e TS removal | client lead | architect + integrator | no | empty allowlist или split/deferred с supported-consumer record; `products/FSCP/ts` + `fscp-mobile-ffi` absent; Mobile per-route closure matrix vs `committed-routes.md` Mobile section; residual registry closed; CI no new hand-written TS | yes — W9e supported residual consumer named sign-off (security + web + product) |
 
-**P3-5 owner/date (требование §6.1 — named owners до старта P3-5):** исполнение — client lead (Flora.Client lead); FRC → media owner. Для FEP и FPP отдельных ролей в словаре §13 нет; они фиксируются здесь как named product owners («FEP owner», «FPP owner» — формулировки плана §6.1, не новые роли) с date на старте P3-5. Запись дополняется при старте P3-5, не в этом draft.
+**P3-5 owner/date — waived by user decision 2026-11-21.** Ранее §6.1 требовал named owners с date до старта P3-5; пользователь снял это требование: human-записи (owner/date, подписи, storage-budget, canary-пороги, RPO) не являются гейтом для P3-5/P3 exit. Роли-исполнители остаются прежними (client lead; FRC → media owner; FEP/FPP — named product owners), но date не требуется и не выдумывается. Waiver записан в журнал (`implementation-plan.md`, Wave P3-5).
 
 ## 2. Human-only checklist (§13; чек-лист, не утверждение о выполнении)
 

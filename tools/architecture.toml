@@ -3,7 +3,7 @@
 # Plan items: P0-E5 (schema + baseline), P1-7 (P1 registry + generator), P1-8 (validator reads this file).
 # Schema: tools/architecture.schema.md.
 #
-# Scope of this file today: schema + registry of CRATES THAT EXIST NOW (60 workspace
+# Scope of this file today: schema + registry of CRATES THAT EXIST NOW (64 workspace
 # packages) + 2 planned thin-binary rows + decision registry + state_kinds +
 # category-level allowed edges + Flora.Client per-crate adjacency.
 # Generated documents (P1-7, generator `tools/architecture_docs.py`):
@@ -642,8 +642,7 @@ note = "shared media sign DTO; no key material, no crypto, no I/O"
 
 # ---------------------------------------------------------------------------
 # Flora.Client — client product (rev 15). Crates that do not exist yet
-# (`flora-client`, `flora-client-chat`, `flora-client-bridge-contracts`,
-# `flora-client-http`, `flora-client-native`, `flora-client-host`,
+# (`flora-client-bridge-contracts`, `flora-client-http`, `flora-client-native`,
 # `flora-client-ffi`) are registered by the item that creates them; the full
 # adjacency table already lives in `[flora_client_adjacency.crates]` (P1-7).
 # ---------------------------------------------------------------------------
@@ -696,6 +695,15 @@ status = "existing"
 [[crate]]
 name = "flora-client"
 path = "products/flora-client/crates/flora-client"
+category = "functional-client"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "portable"
+status = "existing"
+
+[[crate]]
+name = "flora-client-chat"
+path = "products/flora-client/crates/flora-client-chat"
 category = "functional-client"
 product = "Flora.Client"
 owner = "Flora.Client lead"
