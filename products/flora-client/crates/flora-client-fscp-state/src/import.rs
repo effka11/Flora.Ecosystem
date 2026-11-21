@@ -688,9 +688,19 @@ struct ShadowKeyBackupJson {
 /// [`ShadowImportError::Serialization`] when the input is not this shape,
 /// [`ShadowImportError::InvalidAccount`]/[`ShadowImportError::ForeignOwner`] from the planner.
 pub fn plan_shadow_import_json(input: &Value) -> Result<Value, ShadowImportError> {
+    plan_to_json(&plan_from_json(input)?)
+}
+
+/// Build the typed plan from the driver's JSON (`W2c1a` wasm facade).
+///
+/// # Errors
+///
+/// [`ShadowImportError::Serialization`] when the input is not the driver shape, plus the planner's
+/// [`ShadowImportError::InvalidAccount`]/[`ShadowImportError::ForeignOwner`].
+pub fn plan_from_json(input: &Value) -> Result<ShadowImportPlan, ShadowImportError> {
     let parsed: ShadowImportInputJson =
         serde_json::from_value(input.clone()).map_err(|_| ShadowImportError::Serialization)?;
-    let plan = plan_shadow_import(&ShadowImportInput {
+    plan_shadow_import(&ShadowImportInput {
         account_id: &parsed.account_id,
         profile_id: &parsed.profile_id,
         legacy_owner: parsed.legacy_owner.as_deref(),
@@ -702,8 +712,7 @@ pub fn plan_shadow_import_json(input: &Value) -> Result<Value, ShadowImportError
                 payload: &backup.payload,
                 plaintext: &backup.plaintext,
             }),
-    })?;
-    plan_to_json(&plan)
+    })
 }
 
 /// Render a plan for the driver (`accountId`, `profileId`, ordered steps).

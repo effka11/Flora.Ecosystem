@@ -42,6 +42,7 @@ const VALID = {
     "core",
     "dep:fscp-client",
     "dep:flora-client-fscp-state",
+    "dep:serde_json",
     "dep:thiserror",
     "dep:uuid",
   ],

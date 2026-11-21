@@ -1104,6 +1104,7 @@ dependencies = [
  "flora-client-state",
  "fscp-client",
  "js-sys",
+ "serde_json",
  "thiserror 2.0.18",
  "uuid",
  "wasm-bindgen",
