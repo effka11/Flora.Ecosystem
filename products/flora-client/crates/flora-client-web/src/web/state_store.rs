@@ -15,23 +15,13 @@
 //! write is additionally guarded by [`flora_client_state::accept_write`] (strictly monotonic
 //! `revision`), so a stale writer cannot win.
 
-use std::cell::RefCell;
-use std::future::Future;
-use std::pin::Pin;
-use std::rc::Rc;
-use std::task::{Context, Poll, Waker};
-
 use flora_client_state::{ClientStateEnvelope, EnvelopeError, StateKind, StateStore, accept_write};
-use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbRequest, IdbTransactionMode};
+use web_sys::{IdbDatabase, IdbTransactionMode};
 
-/// Database the state store owns (one per origin, shared by namespaces).
-pub const STATE_DB_NAME: &str = "flora-client-state";
-/// Object store of sealed envelopes.
-pub const ENVELOPES_STORE: &str = "envelopes";
-/// Object store of non-extractable DEK handles.
-pub const KEYS_STORE: &str = "keys";
+use super::state_db::{StateDbError, open_state_db, wait};
+
+pub use super::state_db::{ENVELOPES_STORE, KEY_META_STORE, KEYS_STORE, STATE_DB_NAME};
 
 /// Why a state-store operation failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -45,6 +35,15 @@ pub enum StateStoreError {
     /// The platform request failed.
     #[error("IndexedDB operation failed")]
     Platform,
+}
+
+impl From<StateDbError> for StateStoreError {
+    fn from(error: StateDbError) -> Self {
+        match error {
+            StateDbError::Unavailable => Self::Unavailable,
+            StateDbError::Platform => Self::Platform,
+        }
+    }
 }
 
 /// IndexedDB-backed [`StateStore`] for one profile namespace.
@@ -61,32 +60,8 @@ impl IdbStateStore {
     /// [`StateStoreError::Unavailable`] without `indexedDB`,
     /// [`StateStoreError::Platform`] when opening fails.
     pub async fn open(profile_id: &str) -> Result<Self, StateStoreError> {
-        let factory = web_sys::window()
-            .and_then(|window| window.indexed_db().ok().flatten())
-            .ok_or(StateStoreError::Unavailable)?;
-
-        let request: IdbOpenDbRequest = factory
-            .open_with_u32(STATE_DB_NAME, 1)
-            .map_err(|_| StateStoreError::Platform)?;
-
-        let upgrade_request = request.clone();
-        let on_upgrade = Closure::<dyn FnMut()>::new(move || {
-            if let Ok(value) = upgrade_request.result()
-                && let Ok(db) = value.dyn_into::<IdbDatabase>()
-            {
-                let _ = db.create_object_store(ENVELOPES_STORE);
-                let _ = db.create_object_store(KEYS_STORE);
-            }
-        });
-        request.set_onupgradeneeded(Some(on_upgrade.as_ref().unchecked_ref()));
-
-        let value = wait(&request).await?;
-        drop(on_upgrade);
-
         Ok(Self {
-            db: value
-                .dyn_into::<IdbDatabase>()
-                .map_err(|_| StateStoreError::Platform)?,
+            db: open_state_db().await?,
             profile_id: profile_id.to_owned(),
         })
     }
@@ -138,7 +113,8 @@ impl StateStore for IdbStateStore {
                 &JsValue::from_str(&self.envelope_key(envelope.kind)),
             )
             .map_err(|_| StateStoreError::Platform)?;
-        wait(&request).await.map(|_| ())
+        wait(&request).await?;
+        Ok(())
     }
 
     async fn remove(&mut self, kind: StateKind) -> Result<(), Self::Error> {
@@ -152,65 +128,8 @@ impl StateStore for IdbStateStore {
         let request = store
             .delete(&JsValue::from_str(&self.envelope_key(kind)))
             .map_err(|_| StateStoreError::Platform)?;
-        wait(&request).await.map(|_| ())
-    }
-}
-
-#[derive(Default)]
-struct RequestState {
-    result: Option<Result<JsValue, ()>>,
-    waker: Option<Waker>,
-}
-
-/// Await one IndexedDB request (`onsuccess` / `onerror`).
-fn wait(request: &IdbRequest) -> impl Future<Output = Result<JsValue, StateStoreError>> {
-    let state = Rc::new(RefCell::new(RequestState::default()));
-
-    let success_state = Rc::clone(&state);
-    let success_request = request.clone();
-    let on_success = Closure::<dyn FnMut()>::new(move || {
-        let mut slot = success_state.borrow_mut();
-        slot.result = Some(success_request.result().map_err(|_| ()));
-        if let Some(waker) = slot.waker.take() {
-            waker.wake();
-        }
-    });
-
-    let error_state = Rc::clone(&state);
-    let on_error = Closure::<dyn FnMut()>::new(move || {
-        let mut slot = error_state.borrow_mut();
-        slot.result = Some(Err(()));
-        if let Some(waker) = slot.waker.take() {
-            waker.wake();
-        }
-    });
-
-    request.set_onsuccess(Some(on_success.as_ref().unchecked_ref()));
-    request.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-
-    RequestFuture {
-        state,
-        _on_success: on_success,
-        _on_error: on_error,
-    }
-}
-
-struct RequestFuture {
-    state: Rc<RefCell<RequestState>>,
-    _on_success: Closure<dyn FnMut()>,
-    _on_error: Closure<dyn FnMut()>,
-}
-
-impl Future for RequestFuture {
-    type Output = Result<JsValue, StateStoreError>;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut slot = self.state.borrow_mut();
-        if let Some(result) = slot.result.take() {
-            return Poll::Ready(result.map_err(|()| StateStoreError::Platform));
-        }
-        slot.waker = Some(context.waker().clone());
-        Poll::Pending
+        wait(&request).await?;
+        Ok(())
     }
 }
 

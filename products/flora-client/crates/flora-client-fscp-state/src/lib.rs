@@ -9,7 +9,9 @@
 //!
 //! [`import`] is the **shadow import planner** of `W2c1a` (`legacy-state-migration.md` §2): it maps
 //! the legacy sources to `fscp.profile`/`fscp.keyBackup`/`fscp.session` envelopes without touching
-//! storage.
+//! storage. [`shadow`] applies that plan, and [`dry_run`] rehearses the `W2c2` production import by
+//! reading the production namespace through the `StateStore` port — the store is borrowed, so a
+//! write is not reachable from the rehearsal.
 //!
 //! Round-trip fixtures: `fixtures/fscp_state.v1.green.json` (parsed and reserialized as is),
 //! `fixtures/fscp_state.v0.red.json` (reserved version) and
@@ -17,6 +19,7 @@
 
 use flora_client_state::StateKind;
 
+pub mod dry_run;
 pub mod import;
 pub mod shadow;
 

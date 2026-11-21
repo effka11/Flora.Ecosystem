@@ -14,8 +14,19 @@
 //! | [`flora_client::Transport`] | [`FetchTransport`] | `fetch` |
 //! | [`flora_client::TransportStream`] | [`FetchStream`] | `Response.body` `ReadableStream` reader |
 //!
-//! The adapters are Rust API for the later `wasm-entry` composition (Stage 2B, P4). Only
-//! [`SignalsCore`] is exported across the wasm boundary.
+//! The `fscp` profile adds the client-state surface (`client-state-envelope.md` §3/§4):
+//!
+//! | Port | Adapter | Platform source |
+//! | --- | --- | --- |
+//! | [`flora_client_state::AeadAdapter`] | [`WebCryptoAead`] | `crypto.subtle.encrypt`/`decrypt`, AES-256-GCM |
+//! | [`flora_client_state::KekAdapter`] | [`WebCryptoKek`] | `crypto.subtle.wrapKey`/`unwrapKey`, AES-256-GCM |
+//! | [`flora_client_state::MacAdapter`] | [`WebCryptoMac`] | `crypto.subtle.sign`/`verify`, HMAC-SHA-256 |
+//! | [`flora_client_state::StateStore`] | [`IdbStateStore`] | IndexedDB `envelopes`/`keys` |
+//! | [`flora_client_state::KeyMetaStore`] | [`IdbKeyMetaStore`] | IndexedDB `keyMeta` |
+//!
+//! The adapters are Rust API for the later `wasm-entry` composition (Stage 2B, P4). Only the
+//! facade functions are exported across the wasm boundary: [`SignalsCore`], the state self-checks,
+//! `planShadowImport`/`applyShadowImport` and `dryRunProductionImport`.
 //!
 //! # Deliberately absent
 //!
@@ -23,14 +34,20 @@
 //! `on_browser_event`), the `apps/<App>/wasm-entry` cdylib and the export-allowlist gate are
 //! Stage 2B (P4), not this slice: `next-architecture.md` §8.1 «Entry contract» fixes that surface
 //! for the route-group entry artifact, and `flora-client-web` stays a library that the entry calls.
-//! IndexedDB/`Storage` adapters, the session/token surfaces and the `chat` profile likewise belong
-//! to later slices.
+//! `localStorage`/`Storage` adapters, the session/token surfaces and the `chat` profile likewise
+//! belong to later slices.
 
 pub mod clock;
 pub mod facade;
+#[cfg(feature = "fscp")]
+pub mod production_import;
 pub mod rng;
 #[cfg(feature = "fscp")]
 pub mod state;
+#[cfg(feature = "fscp")]
+pub mod state_db;
+#[cfg(feature = "fscp")]
+pub mod state_keys;
 #[cfg(feature = "fscp")]
 pub mod state_store;
 pub mod telemetry;
@@ -40,9 +57,21 @@ mod outcome;
 
 pub use clock::WebClock;
 pub use facade::{CoreInitError, SignalsCore};
+#[cfg(feature = "fscp")]
+pub use production_import::dry_run_production_import_facade;
 pub use rng::WebRng;
 #[cfg(feature = "fscp")]
 pub use state::{WebCryptoAead, WebCryptoError, generate_aes_gcm_key, state_aead_self_check};
+#[cfg(feature = "fscp")]
+pub use state_db::{
+    ENVELOPES_STORE, KEY_META_STORE, KEYS_STORE, STATE_DB_NAME, STATE_DB_STORES, STATE_DB_VERSION,
+    StateDbError, open_state_db,
+};
+#[cfg(feature = "fscp")]
+pub use state_keys::{
+    IdbKeyMetaStore, KeyMetaStoreError, WebCryptoKek, WebCryptoMac, generate_kek,
+    state_keyring_self_check,
+};
 #[cfg(feature = "fscp")]
 pub use state_store::{IdbStateStore, StateStoreError, state_store_self_check};
 pub use telemetry::ConsoleTelemetry;

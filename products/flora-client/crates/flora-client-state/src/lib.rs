@@ -8,12 +8,11 @@
 //! Deliberately absent in this slice (`client-state-envelope.md` §3):
 //!
 //! - the platform key implementations themselves: [`AeadAdapter`], [`MacAdapter`] and
-//!   [`KekAdapter`] are ports (`WebCrypto` on web, RustCrypto on native); the crate never sees key
-//!   bytes. The WebCrypto KEK/HMAC adapters arrive with their first consumer (`P3-4b`).
+//!   [`KekAdapter`] are ports; the crate never sees key bytes. The WebCrypto KEK/HMAC adapters and
+//!   the persisted keyring (`IndexedDB` meta store) live in the `fscp` web profile, which exercises
+//!   them in the browser (`stateKeyringSelfCheck`).
 //! - `MigrationRegistry`: schema migrations run **after** a successful rotation (§6) and arrive
 //!   with the first schema change that needs them.
-//! - the persisted keyring adapter (`IndexedDB` meta store) and the dry-run production import —
-//!   `P3-4b`, together with the storage-budget row owned by perf/CI + client + security.
 
 use std::fmt;
 use std::str::FromStr;

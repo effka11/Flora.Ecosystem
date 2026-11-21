@@ -25,6 +25,9 @@ pub enum WebCryptoError {
     /// The platform rejected the call or the promise failed (authentication, parameters).
     #[error("WebCrypto operation failed")]
     Operation,
+    /// The key adapter cannot perform the requested wrap AEAD (`AES-KW` cannot bind the wrap AAD).
+    #[error("the WebCrypto key adapter cannot perform this wrap AEAD")]
+    WrapAeadUnsupported,
 }
 
 /// AES-256-GCM adapter over `crypto.subtle`.
@@ -92,13 +95,13 @@ pub async fn generate_aes_gcm_key() -> Result<CryptoKey, WebCryptoError> {
         .map_err(|_| WebCryptoError::Operation)
 }
 
-fn crypto() -> Result<Crypto, WebCryptoError> {
+pub(super) fn crypto() -> Result<Crypto, WebCryptoError> {
     web_sys::window()
         .and_then(|window| window.crypto().ok())
         .ok_or(WebCryptoError::Unavailable)
 }
 
-fn subtle() -> Result<web_sys::SubtleCrypto, WebCryptoError> {
+pub(super) fn subtle() -> Result<web_sys::SubtleCrypto, WebCryptoError> {
     crypto().map(|crypto| crypto.subtle())
 }
 
@@ -111,13 +114,13 @@ fn aes_gcm_params(nonce: &[u8], aad: &[u8]) -> Result<Object, WebCryptoError> {
     Ok(params)
 }
 
-fn set(target: &Object, key: &str, value: &JsValue) -> Result<(), WebCryptoError> {
+pub(super) fn set(target: &Object, key: &str, value: &JsValue) -> Result<(), WebCryptoError> {
     js_sys::Reflect::set(target, &JsValue::from_str(key), value)
         .map(|_| ())
         .map_err(|_| WebCryptoError::Operation)
 }
 
-fn data_from(value: Result<JsValue, JsValue>) -> Result<Vec<u8>, WebCryptoError> {
+pub(super) fn data_from(value: Result<JsValue, JsValue>) -> Result<Vec<u8>, WebCryptoError> {
     let value = value.map_err(|_| WebCryptoError::Operation)?;
     Ok(Uint8Array::new(&value).to_vec())
 }

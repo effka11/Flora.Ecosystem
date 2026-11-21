@@ -38,6 +38,22 @@ store: keys        key = `${profileId}\u0000${kind}\u0000${keyId}`  value = Cryp
 
 `web-sys` features (добавить к списку в `flora-client-web/Cargo.toml`): `IdbFactory`, `IdbDatabase`, `IdbTransaction`, `IdbTransactionMode`, `IdbObjectStore`, `IdbRequest`, `IdbOpenDbRequest`, `DomStringList`, `Event`, `EventTarget` (если ещё нет).
 
+**Addendum P3-4b (2026-11-21, реализовано).** Схема выросла до `version: 2` — **additive** store `keyMeta`
+(`key = ${profileId}\u0000${kind}`, value = JSON `ClientStateKeyMeta`). `onupgradeneeded` создаёт только
+отсутствующие store (`objectStoreNames.contains`), поэтому version-1 база сохраняет `envelopes`/`keys`.
+Общий IDB-слой — `flora-client-web/src/web/state_db.rs` (`STATE_DB_VERSION`, `STATE_DB_STORES`,
+`open_state_db`, `wait`); TS-зеркало в `apps/Web/lib/fscp/shadowImport.ts` открывает ту же версию.
+
+- `IdbKeyMetaStore` — `KeyMetaStore`: `read`/`write` по `${profileId}\0${kind}`, `remove` для probe/cleanup.
+- `WebCryptoKek` — `KekAdapter` с AES-256-GCM wrap (KEK non-extractable, usages `wrapKey`/`unwrapKey`).
+  `AES-KW` отклоняется: у него нет `additionalData`, т.е. wrap AAD (`wrap.rs`) нечем bind-ить.
+  `generate_dek` выдаёт **транзиентно** extractable DEK (требование `wrapKey`), активный handle
+  получается `unwrapKey(..., extractable = false)` и только он ходит в envelope-операции.
+- `WebCryptoMac` — `MacAdapter` на HMAC-SHA-256 (non-extractable, `sign`/`verify`).
+- Фасады: `stateKeyringSelfCheck` (meta round-trip, MAC, tamper, cross-account/profile, rotation,
+  two-tabs — всё в браузере, без выдачи ключей) и `dryRunProductionImport` (production namespace,
+  запись структурно недостижима: `dry_run_production_import` принимает `&S`).
+
 ## 3. wasm-фасад
 
 ```text

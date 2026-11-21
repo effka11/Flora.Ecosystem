@@ -381,11 +381,16 @@
     "apps/Web/lib/fscp/kdfWorker.ts",
     "apps/Web/lib/fscp/keyBackup.ts",
     "apps/Web/lib/fscp/keys.ts",
+    "apps/Web/lib/fscp/legacySources.ts",
+    "apps/Web/lib/fscp/productionImport.test.ts",
+    "apps/Web/lib/fscp/productionImport.ts",
     "apps/Web/lib/fscp/recoveryPhrase.ts",
     "apps/Web/lib/fscp/recoveryWordlistEnV1.ts",
     "apps/Web/lib/fscp/rke.ts",
     "apps/Web/lib/fscp/sealedVault.test.ts",
     "apps/Web/lib/fscp/sealedVault.ts",
+    "apps/Web/lib/fscp/shadowImport.test.ts",
+    "apps/Web/lib/fscp/shadowImport.ts",
     "apps/Web/lib/fscp/sodium.ts",
     "apps/Web/lib/fscp/storage.test.ts",
     "apps/Web/lib/fscp/storage.ts",
@@ -422,6 +427,8 @@
     "apps/Web/lib/realtimeApi.test.ts",
     "apps/Web/lib/realtimeApi.ts",
     "apps/Web/lib/realtimeEvents.ts",
+    "apps/Web/lib/realtimeWasm.test.ts",
+    "apps/Web/lib/realtimeWasm.ts",
     "apps/Web/lib/reservedUsernames.ts",
     "apps/Web/lib/resumeWebSession.test.ts",
     "apps/Web/lib/resumeWebSession.ts",
@@ -440,6 +447,7 @@
     "apps/Web/lib/voiceTranscode.ts",
     "apps/Web/middleware.ts",
     "apps/Web/next.config.ts",
+    "apps/Web/scripts/build-flora-client-wasm.ts",
     "apps/Web/scripts/build-frc-i-wasm.ts",
     "apps/Web/scripts/feed-compact-scroll-harness.tsx",
     "apps/Web/scripts/feed-compact-scroll-repro.ts",
@@ -502,7 +510,16 @@
     "apps/Web/lib/fscp/envelope.ts": [
       "@flora/client-core/fscp"
     ],
+    "apps/Web/lib/fscp/legacySources.ts": [
+      "@flora/client-core/fscp"
+    ],
     "apps/Web/lib/fscp/sealedVault.ts": [
+      "@flora/client-core/fscp"
+    ],
+    "apps/Web/lib/fscp/shadowImport.test.ts": [
+      "@flora/client-core/fscp"
+    ],
+    "apps/Web/lib/fscp/shadowImport.ts": [
       "@flora/client-core/fscp"
     ],
     "apps/Web/lib/fscp/storage.test.ts": [

@@ -53,15 +53,24 @@ export const FSCP_SHADOW_MARKER_PREFIX = "flora.fscp.legacyImport.v1.";
 export const FSCP_SHADOW_WASM_MODULE_PATH = "/flora-client/flora_client_web.js";
 /** IndexedDB database of `IdbStateStore` (`flora-client-web/src/web/state_store.rs`). */
 const STATE_DB_NAME = "flora-client-state";
-/** Object stores of that database: sealed envelopes and non-extractable DEK handles. */
-const STATE_DB_STORES = ["envelopes", "keys"] as const;
+/** Schema version of that database: `1` = envelopes + keys, `2` adds `keyMeta` (P3-4b). */
+const STATE_DB_VERSION = 2;
+/** Object stores of that database: envelopes, non-extractable key handles, keyring records. */
+const STATE_DB_STORES = ["envelopes", "keys", "keyMeta"] as const;
 
-/** The two wasm exports this driver calls. */
+/** The wasm exports this driver uses. */
 export type FscpShadowWasm = {
   /** Planner output for the driver input: `{ accountId, profileId, steps[] }`. */
   planShadowImport(inputJson: string): string;
   /** Apply the same input; resolves to `{ written, alreadyImported }`. */
   applyShadowImport(inputJson: string): Promise<string>;
+  /**
+   * Rehearse the production import: `{ accountId, profileId, wouldWrite, alreadyPresent }`.
+   *
+   * Optional because the artifact is served as a static file: a stale build without the export must
+   * be reported, not crash the dry run.
+   */
+  dryRunProductionImport?(inputJson: string): Promise<string>;
 };
 
 /** The decrypted server key backup, straight from the unlock path. */
@@ -216,13 +225,18 @@ function writeFscpShadowImportMarker(
   }
 }
 
-/** The input JSON of `planShadowImport`/`applyShadowImport`. */
+/** The input JSON of `planShadowImport`/`applyShadowImport`.
+ *
+ * `profileId` defaults to the shadow namespace; the production dry run passes `social.web.v1` so the
+ * same source collection can be rehearsed against the production namespace.
+ */
 export function buildFscpShadowImportInput(
   sources: FscpShadowSources,
+  profileId: string = FSCP_SHADOW_PROFILE_ID,
 ): FscpShadowImportInputJson {
   return {
     accountId: normalizeAccountId(sources.accountId),
-    profileId: FSCP_SHADOW_PROFILE_ID,
+    profileId,
     legacyOwner: sources.legacyOwner,
     profile: sources.profile,
     keyBackup: sources.keyBackup,
@@ -389,9 +403,12 @@ export async function loadFscpShadowWasm(): Promise<FscpShadowWasm | null> {
     const modulePath: string = FSCP_SHADOW_WASM_MODULE_PATH;
     const glue = (await import(/* webpackIgnore: true */ modulePath)) as FscpShadowWasmGlue;
     await glue.default();
+    const dryRun = glue.dryRunProductionImport;
     return {
       planShadowImport: (inputJson) => glue.planShadowImport(inputJson),
       applyShadowImport: (inputJson) => glue.applyShadowImport(inputJson),
+      dryRunProductionImport:
+        typeof dryRun === "function" ? (inputJson) => dryRun(inputJson) : undefined,
     };
   } catch {
     return null;
@@ -403,6 +420,7 @@ type FscpShadowWasmGlue = {
   default: (input?: string | URL) => Promise<unknown>;
   planShadowImport: (inputJson: string) => string;
   applyShadowImport: (inputJson: string) => Promise<string>;
+  dryRunProductionImport?: (inputJson: string) => Promise<string>;
 };
 
 /** Take the dedicated import Web Lock; without Web Locks the run continues unserialized. */
@@ -601,8 +619,8 @@ function writeMarker(
   });
 }
 
-/** The planner output, reduced to what the marker needs. */
-function parseFscpShadowPlan(raw: string): { kinds: string[]; migrationId: string } {
+/** The planner output, reduced to what the marker and the rehearsal need. */
+export function parseFscpShadowPlan(raw: string): { kinds: string[]; migrationId: string } {
   const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("shadow plan is not an object");
@@ -639,12 +657,13 @@ function parseFscpShadowApplied(raw: string): { written: string[]; alreadyImport
   }
   const record = parsed as Record<string, unknown>;
   return {
-    written: readKindList(record.written),
-    alreadyImported: readKindList(record.alreadyImported),
+    written: readFscpKindList(record.written),
+    alreadyImported: readFscpKindList(record.alreadyImported),
   };
 }
 
-function readKindList(value: unknown): string[] {
+/** Validate a kind list of a wasm result; throws on anything but strings. */
+export function readFscpKindList(value: unknown): string[] {
   if (!Array.isArray(value)) throw new Error("shadow import result list is not an array");
   const kinds = value.filter((kind): kind is string => typeof kind === "string");
   if (kinds.length !== value.length) throw new Error("shadow import result list is not strings");
@@ -653,6 +672,11 @@ function readKindList(value: unknown): string[] {
 
 function defaultLocalStorage(): FscpLegacyStorage | null {
   return typeof localStorage === "undefined" ? null : localStorage;
+}
+
+/** The browser `localStorage`, or `null` outside a browser (SSR, tests). */
+export function fscpDefaultLocalStorage(): FscpLegacyStorage | null {
+  return defaultLocalStorage();
 }
 
 /**
@@ -697,15 +721,15 @@ async function deleteIndexedDbKeysWithPrefix(storeName: string, prefix: string):
 }
 
 /**
- * Open the state database, creating both object stores on a fresh origin.
+ * Open the state database, creating the missing object stores on a fresh or older origin.
  *
- * The version/handler match `IdbStateStore::open` in `flora-client-web`; creating the stores here
- * keeps a discard-on-empty-origin from leaving a version-1 database without them.
+ * The version/handler match `open_state_db` in `flora-client-web`; the creation is additive, so a
+ * version-1 database keeps its envelopes and key handles when the schema reaches version 2.
  */
 function openStateDb(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
     try {
-      const request = indexedDB.open(STATE_DB_NAME, 1);
+      const request = indexedDB.open(STATE_DB_NAME, STATE_DB_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
         for (const storeName of STATE_DB_STORES) {
