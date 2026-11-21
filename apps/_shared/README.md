@@ -23,7 +23,7 @@ apps/_shared/
 
 ## Статус
 
-W0b, P1-9: README-only placeholders. Крейты, `Cargo.toml` и workspace members появляются в последующих пунктах плана.
+P4-1a/P4-2a: крейты существуют — `ui/` (`flora-ui`, scaffold components) и `server/` (`flora-shell`, shell substrate + thin binaries). Токены — `libs/flora-tokens`. Production cutover не включён: текущие front-door — `apps/Web`/`apps/Gov`.
 
 Физический `git mv` существующих путей выполняется только по записанному ADR-исключению с измеренным path churn (evidence/owner/date), блокирующим W0b; без исключения P1-9 создаёт только skeleton.
 

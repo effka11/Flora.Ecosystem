@@ -1096,6 +1096,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "flora-client-http"
+version = "0.15.0-alpha"
+dependencies = [
+ "http",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "flora-client-request"
 version = "0.15.0-alpha"
 
@@ -1433,6 +1441,28 @@ dependencies = [
  "thiserror 2.0.18",
  "time",
  "uuid",
+]
+
+[[package]]
+name = "flora-shell"
+version = "0.15.0-alpha"
+dependencies = [
+ "anyhow",
+ "axum",
+ "data-encoding",
+ "ed25519-dalek",
+ "flora-client-http",
+ "getrandom 0.3.4",
+ "http",
+ "http-body-util",
+ "regress",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -1927,6 +1957,15 @@ dependencies = [
  "r-efi 6.0.0",
  "rand_core 0.10.1",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "gov-web-server"
+version = "0.15.0-alpha"
+dependencies = [
+ "anyhow",
+ "flora-shell",
+ "tokio",
 ]
 
 [[package]]
@@ -3839,6 +3878,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "social-web-server"
+version = "0.15.0-alpha"
+dependencies = [
+ "anyhow",
+ "flora-shell",
+ "tokio",
 ]
 
 [[package]]

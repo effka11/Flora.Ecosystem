@@ -466,6 +466,12 @@ function Invoke-ValidatorSelfTest {
         ))
     Assert-SelfTest "leptos — единственный разрешённый UI substrate" ($errors.Count -eq 0) ($errors -join "; ")
 
+    $errors = @(Test-PackageEdges -Model $Model -Packages @(
+            (New-SelfTestPackage -Name "social-web-server" -Path "apps/social-web/server" -Dependencies @("flora-social"))
+        ))
+    $thinBinaryProduct = @($errors | Where-Object { $_ -like "*недопустимая зависимость*" }).Count -gt 0
+    Assert-SelfTest "thin binary -> product ловится allowed_edges" ($thinBinaryProduct) ($errors -join "; ")
+
     if ($script:selfTestFailures.Count -gt 0) {
         foreach ($failure in $script:selfTestFailures) { [Console]::Error.WriteLine($failure) }
         [Console]::Error.WriteLine("validator self-test: $($script:selfTestFailures.Count) of $($script:selfTestChecks) checks failed")

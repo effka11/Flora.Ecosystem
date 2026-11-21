@@ -1,0 +1,201 @@
+//! Per-app shell policy: cookie names, origins, upstream base, form-token TTL
+//! and the epoch-check rate limit.
+
+use thiserror::Error;
+
+/// Web app served by this shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppId {
+    /// `social.*`.
+    Social,
+    /// `gov.*`.
+    Gov,
+}
+
+impl AppId {
+    /// Stable lowercase id used in logs and health payloads.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Social => "social",
+            Self::Gov => "gov",
+        }
+    }
+}
+
+/// Shell configuration for one app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellPolicy {
+    /// App identity.
+    pub app: AppId,
+    /// Browser-facing origin, e.g. `https://social.flora-s.net`.
+    pub public_origin: String,
+    /// Internal `flora-api` base, e.g. `http://127.0.0.1:5290`.
+    pub upstream_api_base: String,
+    /// HttpOnly session cookie (`__Host-`).
+    pub session_cookie: String,
+    /// Session-bound double-submit CSRF cookie (browser-readable).
+    pub csrf_cookie: String,
+    /// CSRF request header.
+    pub csrf_header: String,
+    /// Form-token TTL: 30 min social, 60 min Gov long-form.
+    pub form_token_ttl_seconds: u32,
+    /// `/api/fscp/epoch-check` fixed-window limit per IP.
+    pub epoch_check_limit_per_minute: u32,
+    /// Optional CSP report group name.
+    pub csp_report_to: Option<String>,
+}
+
+/// Invalid shell policy.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum PolicyError {
+    /// Origin/base is not an absolute `http(s)` URL.
+    #[error("invalid origin or upstream base: {0}")]
+    InvalidUrl(String),
+    /// Cookie/header names must use the `__Host-` convention.
+    #[error("invalid cookie name {0:?}")]
+    InvalidCookie(String),
+    /// Header name must be lowercase ASCII.
+    #[error("invalid header name {0:?}")]
+    InvalidHeader(String),
+    /// Form-token TTL must be 30 or 60 minutes.
+    #[error("form token ttl must be 1800 or 3600 seconds, got {0}")]
+    InvalidFormTtl(u32),
+    /// Epoch-check limit must be positive.
+    #[error("epoch check limit must be positive")]
+    InvalidRateLimit,
+}
+
+impl ShellPolicy {
+    /// Social defaults (`social.*`).
+    #[must_use]
+    pub fn social() -> Self {
+        Self {
+            app: AppId::Social,
+            public_origin: "https://social.flora-s.net".to_string(),
+            upstream_api_base: "http://127.0.0.1:5290".to_string(),
+            session_cookie: "__Host-flora_refresh".to_string(),
+            csrf_cookie: "__Host-flora_csrf".to_string(),
+            csrf_header: "x-flora-csrf".to_string(),
+            form_token_ttl_seconds: 30 * 60,
+            epoch_check_limit_per_minute: 60,
+            csp_report_to: Some("flora-csp".to_string()),
+        }
+    }
+
+    /// Gov defaults (`gov.*`, 60-minute long-form tokens).
+    #[must_use]
+    pub fn gov() -> Self {
+        Self {
+            app: AppId::Gov,
+            public_origin: "https://gov.flora-s.net".to_string(),
+            upstream_api_base: "http://127.0.0.1:5290".to_string(),
+            session_cookie: "__Host-flora_refresh".to_string(),
+            csrf_cookie: "__Host-flora_csrf".to_string(),
+            csrf_header: "x-flora-csrf".to_string(),
+            form_token_ttl_seconds: 60 * 60,
+            epoch_check_limit_per_minute: 60,
+            csp_report_to: Some("flora-csp".to_string()),
+        }
+    }
+
+    /// Validates the policy before a listener starts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PolicyError`] for a malformed URL, cookie, header, TTL or rate
+    /// limit.
+    pub fn validate(&self) -> Result<(), PolicyError> {
+        validate_origin(&self.public_origin)?;
+        validate_origin(&self.upstream_api_base)?;
+        for cookie in [&self.session_cookie, &self.csrf_cookie] {
+            if !cookie.starts_with("__Host-")
+                || cookie.len() <= "__Host-".len()
+                || !cookie
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+            {
+                return Err(PolicyError::InvalidCookie(cookie.clone()));
+            }
+        }
+        if self.csrf_header.is_empty()
+            || !self
+                .csrf_header
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+        {
+            return Err(PolicyError::InvalidHeader(self.csrf_header.clone()));
+        }
+        if !matches!(self.form_token_ttl_seconds, 1800 | 3600) {
+            return Err(PolicyError::InvalidFormTtl(self.form_token_ttl_seconds));
+        }
+        if self.epoch_check_limit_per_minute == 0 {
+            return Err(PolicyError::InvalidRateLimit);
+        }
+        Ok(())
+    }
+
+    /// Whether an `Origin` header value matches the configured public origin.
+    #[must_use]
+    pub fn is_same_origin(&self, origin: &str) -> bool {
+        normalize_origin(origin) == normalize_origin(&self.public_origin)
+    }
+}
+
+fn validate_origin(value: &str) -> Result<(), PolicyError> {
+    let trimmed = value.trim_end_matches('/');
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        || trimmed.chars().any(char::is_control)
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+    {
+        return Err(PolicyError::InvalidUrl(value.to_string()));
+    }
+    Ok(())
+}
+
+fn normalize_origin(value: &str) -> String {
+    value.trim_end_matches('/').to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn social_and_gov_ttls_are_frozen() {
+        assert_eq!(ShellPolicy::social().form_token_ttl_seconds, 1800);
+        assert_eq!(ShellPolicy::gov().form_token_ttl_seconds, 3600);
+        ShellPolicy::social().validate().expect("social");
+        ShellPolicy::gov().validate().expect("gov");
+    }
+
+    #[test]
+    fn origin_matching_is_exact() {
+        let policy = ShellPolicy::social();
+        assert!(policy.is_same_origin("https://social.flora-s.net"));
+        assert!(policy.is_same_origin("https://social.flora-s.net/"));
+        assert!(!policy.is_same_origin("https://evil.example"));
+        assert!(!policy.is_same_origin("https://social.flora-s.net.evil.example"));
+    }
+
+    #[test]
+    fn policy_rejects_bad_cookie_and_ttl() {
+        let mut policy = ShellPolicy::social();
+        policy.csrf_cookie = "flora_csrf".to_string();
+        assert!(matches!(
+            policy.validate(),
+            Err(PolicyError::InvalidCookie(_))
+        ));
+        let mut policy = ShellPolicy::social();
+        policy.form_token_ttl_seconds = 60;
+        assert!(matches!(
+            policy.validate(),
+            Err(PolicyError::InvalidFormTtl(60))
+        ));
+        let mut policy = ShellPolicy::social();
+        policy.epoch_check_limit_per_minute = 0;
+        assert_eq!(policy.validate(), Err(PolicyError::InvalidRateLimit));
+    }
+}

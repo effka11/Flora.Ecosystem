@@ -1,0 +1,33 @@
+[package]
+name = "flora-shell"
+description = "Shared Rust shell substrate: ShellPolicy, cookies/CSRF/CSP, listener partition, epoch-check proxy, UpstreamContext keyring (Stage 2B P4-2a)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+data-encoding = { workspace = true }
+ed25519-dalek = { workspace = true }
+flora-client-http = { path = "../../../products/flora-client/crates/flora-client-http" }
+getrandom = { workspace = true }
+http = { workspace = true }
+reqwest = { workspace = true }
+regress = "0.12"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+
+[dev-dependencies]
+http-body-util = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tower = { workspace = true, features = ["util"] }

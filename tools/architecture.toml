@@ -3,8 +3,8 @@
 # Plan items: P0-E5 (schema + baseline), P1-7 (P1 registry + generator), P1-8 (validator reads this file).
 # Schema: tools/architecture.schema.md.
 #
-# Scope of this file today: schema + registry of CRATES THAT EXIST NOW (68 workspace
-# packages) + 2 planned thin-binary rows + decision registry + state_kinds +
+# Scope of this file today: schema + registry of CRATES THAT EXIST NOW (72 workspace
+# packages) + 0 planned thin-binary rows + decision registry + state_kinds +
 # category-level allowed edges + Flora.Client per-crate adjacency.
 # Generated documents (P1-7, generator `tools/architecture_docs.py`):
 #   - `next-architecture.md` §10.1.1 crate registry + mermaid edge list;
@@ -129,7 +129,7 @@ dirs = ["apps/Gov"]
 note = "current path apps/Gov; target apps/gov-web"
 
 # ---------------------------------------------------------------------------
-# Crates — every workspace member that exists today (60) + 2 planned rows
+# Crates — every workspace member that exists today (72) + 0 planned rows
 # ---------------------------------------------------------------------------
 
 [[crate]]
@@ -712,6 +712,16 @@ platform = "portable"
 status = "existing"
 
 [[crate]]
+name = "flora-client-http"
+path = "products/flora-client/crates/flora-client-http"
+category = "functional-client"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "portable"
+status = "existing"
+note = "pure upstream request helpers for the Rust shell; no I/O"
+
+[[crate]]
 name = "flora-client-web"
 path = "products/flora-client/crates/flora-client-web"
 category = "functional-client"
@@ -765,9 +775,18 @@ platform = "wasm"
 status = "existing"
 note = "sole web UI substrate: leptos (ADR-18/ADR-23); second framework crate banned"
 
+[[crate]]
+name = "flora-shell"
+path = "apps/_shared/server"
+category = "apps-shared"
+product = "host"
+owner = "shell owner"
+platform = "host"
+status = "existing"
+note = "shared Rust shell substrate: policy, cookies/CSRF/CSP, listeners, epoch-check, UpstreamContext ring"
+
 # ---------------------------------------------------------------------------
-# Apps — thin binaries. Planned rows: the crate name is fixed in P4-2a, so the
-# paths below are targets, not existing directories.
+# Apps — thin binaries. Both are scaffolded in P4-2a and registered here.
 # ---------------------------------------------------------------------------
 
 [[crate]]
@@ -777,9 +796,8 @@ category = "apps-host"
 product = "social-web"
 owner = "web lead"
 platform = "host"
-status = "planned"
-item = "P4-2a"
-note = "thin binary; current Next.js front-door apps/Web"
+status = "existing"
+note = "thin binary; current Next.js front-door apps/Web remains the production edge"
 
 [[crate]]
 name = "gov-web-server"
@@ -788,9 +806,8 @@ category = "apps-host"
 product = "gov-web"
 owner = "Gov lead"
 platform = "host"
-status = "planned"
-item = "P4-2a"
-note = "thin binary; current Next.js front-door apps/Gov"
+status = "existing"
+note = "thin binary; current Next.js front-door apps/Gov remains the production edge"
 
 # ---------------------------------------------------------------------------
 # Allowed dependency edges (category level) — mirrors

@@ -17,6 +17,11 @@ members = [
     "libs/view-id",
     # Host-side shared UI (Stage 2B P4-1a)
     "apps/_shared/ui",
+    # Host-side shared shell (Stage 2B P4-2a)
+    "apps/_shared/server",
+    # Thin Stage 2B shell binaries (P4-2a)
+    "apps/social-web/server",
+    "apps/gov-web/server",
     # App: Flora.Social
     "products/Flora.Social/crates/flora-social",
     "products/Flora.Social/crates/modules/flora-auth",
@@ -48,6 +53,7 @@ members = [
     "products/flora-client/crates/flora-client-state",
     "products/flora-client/crates/flora-client-fscp-state",
     "products/flora-client/crates/flora-client-fscp",
+    "products/flora-client/crates/flora-client-http",
     "products/flora-client/crates/flora-client",
     "products/flora-client/crates/flora-client-chat",
     "products/flora-client/crates/flora-client-web",
