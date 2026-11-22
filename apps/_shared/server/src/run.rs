@@ -6,10 +6,13 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ed25519_dalek::SigningKey;
 
 use crate::epoch_check::{ReqwestEpochUpstream, SessionStore, ShellState};
+use crate::front_door::{FrontDoor, FrontDoorConfig, ReqwestFrontDoorUpstream};
+use crate::kill_switch::UpstreamGate;
 use crate::policy::ShellPolicy;
 use crate::service_jwt::{
     SERVICE_JWT_AUDIENCE, SERVICE_JWT_TTL_SECONDS, ServiceSubject, ServiceTokenProvider,
@@ -40,6 +43,9 @@ pub fn check_summary(policy: &ShellPolicy) -> String {
 pub async fn serve(mut policy: ShellPolicy) -> anyhow::Result<()> {
     apply_env_overrides(&mut policy)?;
     policy.validate()?;
+    // Parsed before `--check` so a malformed front-door config fails the
+    // deployment preflight instead of the first browser request.
+    let front_door = build_front_door(&policy)?;
 
     if std::env::args().any(|arg| arg == "--check") {
         println!("{}", check_summary(&policy));
@@ -55,15 +61,20 @@ pub async fn serve(mut policy: ShellPolicy) -> anyhow::Result<()> {
         std::env::var("SHELL_UPSTREAM_KID").unwrap_or_else(|_| "dev-kid".to_string()),
         SigningKey::from_bytes(&seed_from_env("SHELL_UPSTREAM_SEED")?),
     )?);
-    let state = ShellState::new(policy.clone(), sessions, upstream, keys);
+    let front_door_enabled = front_door.is_some();
+    let mut state = ShellState::new(policy.clone(), sessions, upstream, keys);
+    if let Some(front_door) = front_door {
+        state = state.with_front_door(Arc::new(front_door));
+    }
 
     let public_addr = listen_addr("SHELL_LISTEN", default_public_port(policy.app))?;
     let public = crate::epoch_check::public_router(state.clone());
     let public_listener = tokio::net::TcpListener::bind(public_addr).await?;
     println!(
-        "{} shell: public http://{public_addr} upstream={}",
+        "{} shell: public http://{public_addr} upstream={} front_door={}",
         policy.app.as_str(),
-        policy.upstream_api_base
+        policy.upstream_api_base,
+        if front_door_enabled { "on" } else { "off" }
     );
 
     if let Ok(raw) = std::env::var("SHELL_INTERNAL_LISTEN") {
@@ -108,6 +119,23 @@ fn apply_env_overrides(policy: &mut ShellPolicy) -> anyhow::Result<()> {
         policy.epoch_check_limit_per_minute = value.parse()?;
     }
     Ok(())
+}
+
+/// Opt-in residual Next.js render path; `None` when no upstream base is set.
+fn build_front_door(policy: &ShellPolicy) -> anyhow::Result<Option<FrontDoor>> {
+    let Some(config) = FrontDoorConfig::from_env()? else {
+        return Ok(None);
+    };
+    let upstream = Arc::new(ReqwestFrontDoorUpstream::new(
+        Duration::from_secs(config.timeout_seconds()),
+        config.max_body_bytes(),
+    )?);
+    Ok(Some(FrontDoor::new(
+        policy,
+        config,
+        upstream,
+        Arc::new(UpstreamGate::new()),
+    )?))
 }
 
 fn listen_addr(variable: &str, default_port: u16) -> anyhow::Result<SocketAddr> {

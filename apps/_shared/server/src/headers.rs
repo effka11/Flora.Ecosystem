@@ -26,10 +26,25 @@ pub const STRIPPED_CLIENT_HEADERS: [&str; 13] = [
 ];
 
 /// Removes client-supplied identity/context headers in place.
+///
+/// Besides the fixed list, any `X-Flora-*` or `X-Forwarded-*` header is
+/// dropped: those namespaces belong to the shell and to the proxy in front of
+/// it, never to the browser.
 pub fn strip_client_identity(headers: &mut HeaderMap) {
-    for name in STRIPPED_CLIENT_HEADERS {
+    let removed: Vec<http::HeaderName> = headers
+        .keys()
+        .filter(|name| is_client_identity_header(name.as_str()))
+        .cloned()
+        .collect();
+    for name in removed {
         headers.remove(name);
     }
+}
+
+fn is_client_identity_header(name: &str) -> bool {
+    STRIPPED_CLIENT_HEADERS.contains(&name)
+        || name.starts_with("x-flora-")
+        || name.starts_with("x-forwarded-")
 }
 
 /// Same-origin check for a browser mutation.
@@ -76,8 +91,11 @@ mod tests {
             header("x-flora-upstream-context", "forged"),
             header("x-flora-render-context", "forged"),
             header("x-flora-service-token", "forged"),
+            header("x-flora-anything", "forged"),
             header("x-forwarded-for", "1.2.3.4"),
+            header("x-forwarded-server", "evil"),
             header("host", "evil.example"),
+            header("accept", "text/html"),
         ] {
             headers.insert(name, value);
         }
@@ -85,6 +103,20 @@ mod tests {
         for name in STRIPPED_CLIENT_HEADERS {
             assert!(headers.get(name).is_none(), "{name}");
         }
+        for name in [
+            "x-flora-upstream-context",
+            "x-flora-render-context",
+            "x-flora-service-token",
+            "x-flora-anything",
+            "x-forwarded-for",
+            "x-forwarded-server",
+        ] {
+            assert!(headers.get(name).is_none(), "{name}");
+        }
+        assert_eq!(
+            headers.get("accept").and_then(|value| value.to_str().ok()),
+            Some("text/html")
+        );
     }
 
     #[test]

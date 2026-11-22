@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -22,6 +22,7 @@ use serde_json::json;
 
 use crate::cookies::read_cookie;
 use crate::csrf;
+use crate::front_door::FrontDoor;
 use crate::headers::{is_same_origin_request, strip_client_identity};
 use crate::policy::ShellPolicy;
 use crate::service_jwt::{ServiceTokenProvider, unix_now};
@@ -82,6 +83,8 @@ pub struct ShellState {
     pub keys: Arc<UpstreamKeyRing>,
     /// Fixed-window rate limiter.
     pub rate: Arc<RateLimiter>,
+    /// Residual Next.js render path; `None` keeps the historical behaviour.
+    pub front_door: Option<Arc<FrontDoor>>,
 }
 
 impl ShellState {
@@ -100,17 +103,35 @@ impl ShellState {
             upstream,
             keys,
             rate,
+            front_door: None,
         }
+    }
+
+    /// Mounts the opt-in front-door render path.
+    #[must_use]
+    pub fn with_front_door(mut self, front_door: Arc<FrontDoor>) -> Self {
+        self.front_door = Some(front_door);
+        self
     }
 }
 
 /// Browser-facing router.
+///
+/// The front door, when configured, is the router fallback: unmatched paths are
+/// never proxied unless they are inside an allowlisted public prefix, and a
+/// stopped route is answered with maintenance before any upstream call.
 pub fn public_router(state: ShellState) -> Router {
-    Router::new()
+    let has_front_door = state.front_door.is_some();
+    let router = Router::new()
         .route("/health", get(health))
         .route("/api/fscp/epoch-check", post(epoch_check))
-        .layer(DefaultBodyLimit::max(EPOCH_CHECK_BODY_LIMIT))
-        .with_state(state)
+        .layer(DefaultBodyLimit::max(EPOCH_CHECK_BODY_LIMIT));
+    let router = if has_front_door {
+        router.fallback(front_door_render)
+    } else {
+        router
+    };
+    router.with_state(state)
 }
 
 /// Loopback/internal router (key distribution).
@@ -132,6 +153,13 @@ async fn health(State(state): State<ShellState>) -> impl IntoResponse {
         "app": state.policy.app.as_str(),
         "mode": "stage2b-shell-scaffold",
     }))
+}
+
+async fn front_door_render(State(state): State<ShellState>, request: Request) -> Response {
+    match &state.front_door {
+        Some(front_door) => front_door.render(request).await,
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn upstream_keys(State(state): State<ShellState>) -> impl IntoResponse {
@@ -415,6 +443,7 @@ mod tests {
                 upstream: upstream.clone(),
                 keys,
                 rate: Arc::new(RateLimiter::new(limit)),
+                front_door: None,
             },
             upstream,
         )

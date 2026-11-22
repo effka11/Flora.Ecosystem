@@ -6,7 +6,9 @@
 
 ## Статус
 
-P4-2a foundation + P4-2b + P4-3 + P4-4 (agent-часть): крейт и thin binaries есть; production cutover **не включён** — текущий front-door остаётся `apps/Web`/`apps/Gov`.
+P4-2a foundation + P4-2b + P4-3 + P4-3 live + P4-4 (agent-часть): крейт и thin binaries есть; production cutover **не включён** — текущий front-door остаётся `apps/Web`/`apps/Gov`.
+
+P4-3 live: `front_door` — opt-in render path для residual Next.js public pages. Монтируется как fallback `public_router` только при `SHELL_FRONT_DOOR_UPSTREAM` + `SHELL_FRONT_DOOR_ROUTES`; деплой без конфига ведёт себя как раньше, `/_internal/upstream/*` data plane и cutover не включались.
 
 P4-4 host: проверка service identity вынесена в host-neutral `libs/service-auth`, и `flora-api` монтирует guard на `/_internal/*` тем же кодом ([`libs/service-auth`](../../../libs/service-auth/README.md)). Публичный API этого крейта не изменился: константы, `ServiceClaims` и `ServiceTokenError` реэкспортируются, issuer/refresh/rotation остаются здесь.
 
@@ -29,7 +31,8 @@ P4-4 host: проверка service identity вынесена в host-neutral `l
 | upstream kill switch (`kill_switch`: per-route + global, `503`/maintenance, no raw pass-through) | P4-3 | сделан (state/policy; wiring — live) |
 | data-plane cache + `ClientCacheSnapshot` (`data_plane`: `private, no-store` + `Vary: Cookie`, version mismatch → fetch) | P4-3 | сделан (схема не расширялась) |
 | no-JS form contract (`no_js_form`: schema, hidden form token/CSRF, `303`/re-render, compromised-upstream `403`) | P4-3 | сделан (mitigate-контракт; выбор P0-D10 не фиксируется) |
-| Next.js upstream proxy wiring, SSR/page render, asset pipeline, auth-edge cutover | P4-3 live / P4-1b/P5-1 | не начат |
+| front-door render path (`front_door`: env-gated upstream base + allowlist path-префиксов, GET/HEAD, shell skeleton, CSP nonce, redirect allowlist, `UpstreamGate` до fetch, `502`/`503` без деталей, access-log без query/заголовков) | P4-3 live | сделан (agent-часть; монтируется fallback'ом `public_router` только при конфиге) |
+| Next.js cutover, `/_internal/upstream/*` data plane, SSR/page render, asset pipeline | P4-3 live / P4-1b/P5-1 | не начат |
 | SSE proxy substrate (`sse`: framing, per-user cursor/replay window, `resync`, connection caps, Redis bus for >1 instance; `SseEnvelope` final) | P4-4 | сделан (agent-часть; route/upstream transport — live) |
 | media signed-URL contract (`media-signing-contracts::url`: canonical string, TTL/scope/owner/kid, URL parse/format, response+batch validation) | P4-4 | сделан (agent-часть; keys/signer/registry — residual) |
 | per-module media signing/access, `/_internal/media/sign`, native `/media/sign`, media-byte route, media origin | P4-4 | **не начат**: media-id registry/kind resolution требует решения; listener split и provisioning — host/infra |
@@ -56,6 +59,7 @@ P4-4 host: проверка service identity вынесена в host-neutral `l
 | `kill_switch` | per-route/глобальный стоп upstream, `503`/maintenance с `no-store`, без `Retry-After` |
 | `data_plane` | `private, no-store` + `Vary: Cookie`, `ClientCacheSnapshot` parse/decision/embed |
 | `no_js_form` | `FormSchema`, hidden form token/CSRF, `303`/re-render, `403` на mutation |
+| `front_door` | opt-in residual Next.js render path: allowlist префиксов, GET/HEAD, `strip_client_identity`, rewriter + shell skeleton, response hygiene/redirect allowlist, kill switch до upstream, fail-closed `502`/`503`, access-log без query |
 | `sse` | `SseEnvelope` → SSE frame, per-user cursor/replay window (256/256 KB), `resync`, caps, `SseBus` + Redis adapter |
 
 ## Локальный запуск (scaffold)
@@ -64,9 +68,12 @@ P4-4 host: проверка service identity вынесена в host-neutral `l
 cargo run -p social-web-server -- --check      # policy summary, без listener
 cargo run -p social-web-server                 # public 127.0.0.1:8081
 SHELL_INTERNAL_LISTEN=127.0.0.1:9081 cargo run -p social-web-server
+SHELL_FRONT_DOOR_UPSTREAM=http://127.0.0.1:3000 \
+  SHELL_FRONT_DOOR_ROUTES=/blog,/news \
+  cargo run -p social-web-server               # front door на public listener
 ```
 
-Env: `SHELL_PUBLIC_ORIGIN`, `FLORA_API_INTERNAL_BASE`, `SHELL_FORM_TOKEN_TTL_SECONDS`, `SHELL_EPOCH_CHECK_LIMIT`, `SHELL_LISTEN`, `SHELL_INTERNAL_LISTEN`, `SHELL_UPSTREAM_KID`, `SHELL_UPSTREAM_SEED` (hex; иначе генерируется in-process), `SHELL_SERVICE_KID`, `SHELL_SERVICE_SEED` (hex; иначе генерируется in-process), `SHELL_SERVICE_ISS`, `SHELL_SERVICE_SUB`. Dev session store пуст без `SHELL_DEV_SESSION_ID` + `SHELL_DEV_ACCESS_TOKEN`; секреты и токены не печатаются.
+Env: `SHELL_PUBLIC_ORIGIN`, `FLORA_API_INTERNAL_BASE`, `SHELL_FORM_TOKEN_TTL_SECONDS`, `SHELL_EPOCH_CHECK_LIMIT`, `SHELL_LISTEN`, `SHELL_INTERNAL_LISTEN`, `SHELL_UPSTREAM_KID`, `SHELL_UPSTREAM_SEED` (hex; иначе генерируется in-process), `SHELL_SERVICE_KID`, `SHELL_SERVICE_SEED` (hex; иначе генерируется in-process), `SHELL_SERVICE_ISS`, `SHELL_SERVICE_SUB`. Front door: `SHELL_FRONT_DOOR_UPSTREAM` (без него путь выключен), `SHELL_FRONT_DOOR_ROUTES` (обязателен при включённом upstream), `SHELL_FRONT_DOOR_TIMEOUT_SECONDS`, `SHELL_FRONT_DOOR_MAX_BODY_BYTES`, `SHELL_FRONT_DOOR_TITLE`. Dev session store пуст без `SHELL_DEV_SESSION_ID` + `SHELL_DEV_ACCESS_TOKEN`; секреты и токены не печатаются. Front-door hop рассчитан на private/loopback `http`; TLS-backend в `flora-shell` не включён — терминация TLS остаётся на инфраструктуре.
 
 Redis-adapter проверяется только на живом dev-инстансе: `FLORA_REPLAY_REDIS_URL=redis://127.0.0.1:6379/0 cargo test -p flora-shell redis_adapter`. Без переменной тест пропускается — HA/multi-instance evidence остаётся infra/human residual.
 

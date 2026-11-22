@@ -27,6 +27,13 @@
 //! rate-limit) remain open human records; the provisions here do not pre-empt
 //! them. Redis HA provisioning and KMS key distribution are infrastructure
 //! work recorded in the degradation runbook, not simulated in code.
+//!
+//! P4-3 live mounts the already-tested upstream trust pieces on the public
+//! listener: [`front_door`] is the opt-in render path for residual Next.js
+//! public pages (allowlisted prefixes, shell-owned document skeleton, kill
+//! switch before the upstream call). Without `SHELL_FRONT_DOOR_*` configuration
+//! the router has no fallback and behaves as before; production cutover and the
+//! `/_internal/upstream/*` data plane stay residual.
 
 // Generated from `artifacts/contracts/{shell,bff}` by `flora-contracts-schema`.
 // The build script wraps the checked-in files so rustfmt never rewrites them.
@@ -39,6 +46,7 @@ pub mod csrf;
 pub mod data_plane;
 pub mod epoch_check;
 pub mod form_token;
+pub mod front_door;
 pub mod headers;
 pub mod kill_switch;
 pub mod no_js_form;
@@ -78,6 +86,14 @@ pub use form_token::{
     FormAdmission, FormGateError, FormSubmissionGate, FormTokenBinding, FormTokenError,
     FormTokenRequest, PROVISIONAL_AFTER_WINDOW_POLICY, VerifiedFormToken, apply_form_page_headers,
     issue_form_token, verify_form_token,
+};
+pub use front_door::{
+    CONTENT_ELEMENT_ID, DEFAULT_FRONT_DOOR_MAX_BODY_BYTES, DEFAULT_FRONT_DOOR_TIMEOUT_SECONDS,
+    DEFAULT_FRONT_DOOR_TITLE, ENV_FRONT_DOOR_MAX_BODY_BYTES, ENV_FRONT_DOOR_ROUTES,
+    ENV_FRONT_DOOR_TIMEOUT_SECONDS, ENV_FRONT_DOOR_TITLE, ENV_FRONT_DOOR_UPSTREAM,
+    FORWARDED_REQUEST_HEADERS, FrontDoor, FrontDoorConfig, FrontDoorConfigError, FrontDoorUpstream,
+    FrontDoorUpstreamError, FrontDoorUpstreamResponse, ReqwestFrontDoorUpstream, access_log_line,
+    document_skeleton,
 };
 pub use headers::{is_same_origin_request, strip_client_identity};
 pub use kill_switch::{
