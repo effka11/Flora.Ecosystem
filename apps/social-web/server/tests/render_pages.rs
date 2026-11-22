@@ -97,6 +97,11 @@ async fn feed_renders_server_side_without_javascript() {
     assert!(html.contains("href=\"/feed?page=2\""));
     assert!(html.contains("<link rel=\"canonical\" href=\"https://social.flora-s.net/feed\">"));
     assert!(html.contains("<meta property=\"og:title\""));
+    assert!(html.contains("data-flora-theme=\"dark\""));
+    assert!(html.contains("data-flora-payload=\""));
+    assert!(html.contains("data-flora-view=\""));
+    assert!(html.contains("data-flora-id=\""));
+    assert!(!html.contains("__flora_snapshot"));
     assert!(!html.contains("<script"));
     assert!(!html.contains(" style=\""));
     assert!(!html.contains(" onclick="));
@@ -165,12 +170,9 @@ async fn rules_are_static_and_canonical() {
     let response = request("GET", "/rules", &[]).await;
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
-    assert!(html.contains("<ol class=\"flora-rules__list\">"));
-    assert_eq!(
-        html.matches("<li>").count(),
-        7,
-        "two nav items + five rules"
-    );
+    assert!(html.contains("class=\"flora-ui-list flora-rules__list\""));
+    let list_items = html.matches("<li>").count() + html.matches("<li ").count();
+    assert_eq!(list_items, 7, "two nav items + five rules");
     assert!(html.contains("Treat people with respect."));
     assert!(html.contains("https://social.flora-s.net/rules"));
     assert!(html.contains("index,follow"));

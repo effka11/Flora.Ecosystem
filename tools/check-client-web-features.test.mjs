@@ -10,21 +10,28 @@ import { describe, test } from "node:test";
 import {
   BUILD_PROFILES,
   EXPECTED_FEATURES,
+  EXPECTED_WASM_ENTRIES,
   FORBIDDEN_CLIENT_FEATURES,
   FORBIDDEN_CORE_PREFIXES,
   PACKAGE_NAME,
   WASM_BLOCKED_PROFILES,
+  WASM_ENTRY_DEPENDENCIES,
+  WASM_ENTRY_FEATURES,
   WASM_PROFILES,
   WASM_TARGET,
+  appCdylibPackages,
+  checkFeatureMap,
+  checkWasmEntryPackage,
+  checkWasmEntryPaths,
   clientFeaturesFromTree,
   collectWasmEntryPaths,
-  checkFeatureMap,
   findWasmEntryPaths,
   forbiddenClientFeatures,
   packageNamesFromTree,
   packagesWithPrefix,
   runSelfTest,
   selectPackage,
+  wasmEntryPackages,
 } from "./check-client-web-features.mjs";
 
 const VALID = {
@@ -400,5 +407,150 @@ describe("runSelfTest", () => {
   test("inline self-test passes", () => {
     const { passed } = runSelfTest();
     assert.ok(passed >= 6);
+  });
+});
+
+describe("EXPECTED_WASM_ENTRIES", () => {
+  test("names the single P5-3 shell route-group entry", () => {
+    assert.deepEqual(
+      [...EXPECTED_WASM_ENTRIES],
+      ["apps/social-web/wasm-entry"],
+    );
+  });
+
+  test("requires the hydrate/core/default features and the domain crate", () => {
+    assert.deepEqual([...WASM_ENTRY_FEATURES], ["core", "default", "hydrate"]);
+    assert.deepEqual(
+      [...WASM_ENTRY_DEPENDENCIES],
+      ["flora-client-web", "social-web-view"],
+    );
+  });
+});
+
+describe("checkWasmEntryPaths", () => {
+  test("accepts exactly the expected entry", () => {
+    assert.deepEqual(
+      checkWasmEntryPaths({
+        actual: ["apps/social-web/wasm-entry"],
+        crateDir: "products/flora-client/crates/flora-client-web",
+      }),
+      [],
+    );
+  });
+
+  test("rejects a missing or extra entry", () => {
+    assert.ok(
+      checkWasmEntryPaths({ actual: [] }).some((problem) =>
+        problem.includes("expected exactly"),
+      ),
+    );
+    assert.ok(
+      checkWasmEntryPaths({
+        actual: ["apps/social-web/wasm-entry", "apps/Gov/wasm-entry"],
+      }).some((problem) => problem.includes("expected exactly")),
+    );
+  });
+
+  test("rejects an entry inside flora-client-web", () => {
+    const problems = checkWasmEntryPaths({
+      actual: [
+        "apps/social-web/wasm-entry",
+        "products/flora-client/crates/flora-client-web/wasm-entry",
+      ],
+      crateDir: "products/flora-client/crates/flora-client-web",
+    });
+    assert.ok(
+      problems.some((problem) => problem.includes("must stay a library")),
+    );
+  });
+});
+
+describe("checkWasmEntryPackage", () => {
+  const valid = {
+    name: "social-web-wasm-entry",
+    targets: [{ crate_types: ["cdylib", "rlib"] }],
+    features: { default: [], hydrate: [], core: [] },
+    dependencies: [
+      { name: "flora-client-web", kind: null },
+      { name: "social-web-view", kind: null },
+    ],
+  };
+
+  test("accepts the single-cdylib entry contract", () => {
+    assert.deepEqual(checkWasmEntryPackage(valid), []);
+  });
+
+  test("requires exactly one cdylib target", () => {
+    const problems = checkWasmEntryPackage({
+      ...valid,
+      targets: [{ crate_types: ["rlib"] }],
+    });
+    assert.ok(problems.some((problem) => problem.includes("cdylib target")));
+  });
+
+  test("requires hydrate/core/default and the composed crates", () => {
+    const problems = checkWasmEntryPackage({
+      ...valid,
+      features: { default: [], core: [] },
+      dependencies: [{ name: "social-web-view", kind: null }],
+    });
+    assert.ok(problems.some((problem) => problem.includes("`hydrate`")));
+    assert.ok(
+      problems.some((problem) => problem.includes("`flora-client-web`")),
+    );
+  });
+});
+
+describe("appCdylibPackages", () => {
+  const repoRoot = path.resolve(path.sep, "repo");
+  const packages = [
+    {
+      name: "social-web-wasm-entry",
+      manifest_path: path.join(
+        repoRoot,
+        "apps",
+        "social-web",
+        "wasm-entry",
+        "Cargo.toml",
+      ),
+      targets: [{ crate_types: ["cdylib", "rlib"] }],
+    },
+    {
+      name: "social-web-server",
+      manifest_path: path.join(
+        repoRoot,
+        "apps",
+        "social-web",
+        "server",
+        "Cargo.toml",
+      ),
+      targets: [{ crate_types: ["bin"] }],
+    },
+  ];
+
+  test("finds only the route-group cdylib", () => {
+    assert.deepEqual(appCdylibPackages(packages, repoRoot), [
+      "social-web-wasm-entry",
+    ]);
+  });
+});
+
+describe("wasmEntryPackages", () => {
+  const repoRoot = path.resolve(path.sep, "repo");
+  test("maps an expected entry to its metadata package", () => {
+    const manifest = path.join(
+      repoRoot,
+      "apps",
+      "social-web",
+      "wasm-entry",
+      "Cargo.toml",
+    );
+    const mapped = wasmEntryPackages({
+      packages: [{ name: "social-web-wasm-entry", manifest_path: manifest }],
+      repoRoot,
+      entries: ["apps/social-web/wasm-entry"],
+    });
+    assert.equal(mapped.length, 1);
+    assert.equal(mapped[0].pkg.name, "social-web-wasm-entry");
   });
 });

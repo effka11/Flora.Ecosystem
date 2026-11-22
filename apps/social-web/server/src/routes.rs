@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
 //! Public read-only pilot routes mounted on the shell listener.
+//!
+//! Route handlers only parse the request, pick a [`Route`], and hand the
+//! localized content to `view::page`; the shared content model and the
+//! hydration attributes come from `social-web-view`, the same crate the P5-3
+//! `wasm-entry` hydrates.
 
 use axum::Router;
 use axum::extract::{Path, RawQuery, State};
@@ -8,10 +13,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use flora_shell::epoch_check::ShellState;
 use flora_shell::render::{render_error_response, render_response};
+use social_web_view::content::{self, ErrorKind, PageData, Route, Theme};
+use social_web_view::hydration;
+use social_web_view::i18n::Locale;
+use social_web_view::pilot;
 
-use crate::i18n::Locale;
-use crate::pilot;
-use crate::view::{self, ErrorKind, FeedItem};
+use crate::view;
 
 /// P5-1 route set; no other public routes are added.
 pub fn app() -> Router<ShellState> {
@@ -32,37 +39,33 @@ async fn feed(
         Ok(None) => 1,
         Err(()) => {
             return respond(
-                view::error_page(locale, ErrorKind::InvalidPage),
+                data(
+                    &state,
+                    Route::Error {
+                        kind: ErrorKind::InvalidPage,
+                    },
+                    locale,
+                ),
                 &state,
                 StatusCode::BAD_REQUEST,
             );
         }
     };
-    let total = pilot::total_pages();
-    if page_number > total {
+    if page_number > pilot::total_pages() {
         return respond(
-            view::error_page(locale, ErrorKind::NotFound),
+            data(
+                &state,
+                Route::Error {
+                    kind: ErrorKind::NotFound,
+                },
+                locale,
+            ),
             &state,
             StatusCode::NOT_FOUND,
         );
     }
-    let items: Vec<FeedItem<'_>> = pilot::page(page_number)
-        .iter()
-        .map(|post| FeedItem {
-            title: post.title,
-            author: post.author,
-            author_name: post.author_name,
-            excerpt: post.excerpt,
-        })
-        .collect();
     respond(
-        view::feed(
-            locale,
-            &state.policy.public_origin,
-            page_number,
-            total,
-            &items,
-        ),
+        data(&state, Route::Feed { page: page_number }, locale),
         &state,
         StatusCode::OK,
     )
@@ -74,28 +77,41 @@ async fn profile(
     Path(username): Path<String>,
 ) -> Response {
     let locale = locale(&headers);
-    let Some(profile) = pilot::profile(&username) else {
+    if pilot::profile(&username).is_none() {
         return respond(
-            view::error_page(locale, ErrorKind::ProfileNotFound),
+            data(
+                &state,
+                Route::Error {
+                    kind: ErrorKind::ProfileNotFound,
+                },
+                locale,
+            ),
             &state,
             StatusCode::NOT_FOUND,
         );
-    };
-    let posts = pilot::posts_by(&username);
+    }
     respond(
-        view::profile(locale, &state.policy.public_origin, profile, &posts),
+        data(&state, Route::Profile { username }, locale),
         &state,
         StatusCode::OK,
     )
 }
 
 async fn rules(State(state): State<ShellState>, headers: HeaderMap) -> Response {
-    let locale = locale(&headers);
     respond(
-        view::rules(locale, &state.policy.public_origin),
+        data(&state, Route::Rules, locale(&headers)),
         &state,
         StatusCode::OK,
     )
+}
+
+fn data(state: &ShellState, route: Route, locale: Locale) -> PageData {
+    PageData {
+        route,
+        locale,
+        origin: state.policy.public_origin.clone(),
+        theme: Theme::Dark,
+    }
 }
 
 fn locale(headers: &HeaderMap) -> Locale {
@@ -125,12 +141,14 @@ fn page_parameter(query: Option<&str>) -> Result<Option<usize>, ()> {
     Ok(None)
 }
 
-fn respond(
-    page: Result<render_contracts::Page, view::ViewError>,
-    state: &ShellState,
-    status: StatusCode,
-) -> Response {
-    let Ok(page) = page else {
+fn respond(data: PageData, state: &ShellState, status: StatusCode) -> Response {
+    let Ok(content) = content::resolve(&data) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(hydration) = hydration::attributes(&data) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(page) = view::page(&content, &hydration) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let rendered = if status == StatusCode::OK {

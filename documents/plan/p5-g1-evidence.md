@@ -1,10 +1,10 @@
 # P5-2 — G1 agent-side evidence (SSR pilot)
 
-**Статус:** evidence record, agent part, 2026-11-22. **G1 закрыт 2026-11-22 как `closed (waiver-based)`.** Agent evidence — §1–§7; подпись G1 waived (user decision 2026-11-22, signatures not required); screen-reader smoke и dev-velocity sample waived, WebKit keyboard residual accepted — точные записи и residual registry в [`p5-g1-human-checklist.md`](p5-g1-human-checklist.md) §1.1/§1.3. Это закрытие не утверждает, что waived-прогоны были выполнены. G2/P5-3 не начаты; P4 exit не объявлен.
+**Статус:** evidence record, agent part, 2026-11-22. **G1 закрыт 2026-11-22 как `closed (waiver-based)`.** Agent evidence — §1–§7; подпись G1 waived (user decision 2026-11-22, signatures not required); screen-reader smoke и dev-velocity sample waived, WebKit keyboard residual accepted — точные записи и residual registry в [`p5-g1-human-checklist.md`](p5-g1-human-checklist.md) §1.1/§1.3. Это закрытие не утверждает, что waived-прогоны были выполнены. P5-3 first vertical slice started 2026-11-22 ([`p5-3-evidence.md`](p5-3-evidence.md)); G2 не объявлен; P4 exit не объявлен.
 
 **Commit:** `9e43ca5` (`P5-1`) поверх `2ae48f3` (`p4-4`). P4 exit не объявлен; production deployment и flag-on отсутствуют.
 
-**Scope:** только три read-only маршрута P5-1 — `/feed`, `/profile/{username}`, `/rules`. Данные — фиксированный fixture [`pilot.rs`](../../apps/social-web/server/src/pilot.rs); production data loading — P4-1b/P6-1 и в этой волне не начинался. P5-3 (wasm/hydration) и P4-1b не начинались.
+**Scope:** только три read-only маршрута P5-1 — `/feed`, `/profile/{username}`, `/rules`. Данные — фиксированный fixture [`pilot.rs`](../../apps/social-web/view/src/pilot.rs) (в P5-3 перенесён в общий view-крейт); production data loading — P4-1b/P6-1 и в этой волне не начинался. P4-1b на момент G1 не начинался; P5-3 first slice начат 2026-11-22 и не закрывает G2.
 
 ## 1. Матрица route × check
 

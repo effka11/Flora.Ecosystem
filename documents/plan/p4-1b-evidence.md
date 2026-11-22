@@ -10,7 +10,7 @@
 | AST | `MessagePart::Pound` вместо текстового `#`; парсер/parity-тесты обновлены | done (agent) |
 | Server adapter | `social-web-server::i18n` использует runtime `flora-ui`, кэширует каталоги | done (agent) |
 | Leptos view layer | `flora-ui::leptos_view` за feature-gate `leptos-ssr`/`leptos-hydrate`; Button/Text/Card/Stack/Link/List/ListItem, `data-flora-id` | done (agent, scaffold) |
-| Hydration markers | adopt DOM / mismatch telemetry / entry contract | not started |
+| Hydration markers | P5-3 first slice: `data-flora-id`/payload/signature contract, entry facade, snapshot reader; browser E2E — P5-4 | partial (P5-3) |
 | Full component set | остальные компоненты Tier 1 | not started |
 | Mobile codegen | Kotlin/Swift artifacts | not started |
 | i18n signed review | human-only | open |
@@ -65,7 +65,7 @@ cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings  # o
 ## 5. Residual / next
 
 - **P0-E3 framework spike** не закрыт: этот срез доказывает только SSR-компоненты и wasm-compile hydrate-feature; формы, router, hydration mismatch, a11y/IME, CSP/TT и perf gates spike — отдельно.
-- **Hydration contract** (`data-flora-id`, adopt DOM, mismatch fail/telemetry, entry facade) — P5-3.
+- **Hydration contract** (`data-flora-id`, adopt DOM, mismatch fail/telemetry, entry facade) — started in the P5-3 first slice ([`p5-3-evidence.md`](p5-3-evidence.md)); browser adoption E2E and G2 remain P5-4.
 - **Full component set** — остальные Tier 1 компоненты и их a11y matrix.
 - **Mobile artifacts** — Kotlin/Swift codegen из `design/*.json`/i18n; W9a consumer.
 - **i18n signed review** — human-only; не подписывался.
@@ -80,7 +80,7 @@ cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings  # o
 | `apps/_shared/ui/src/leptos_view.rs` | Leptos view layer + SSR tests |
 | `apps/_shared/ui/src/components.rs` | spec Link/List/ListItem + CSS |
 | `apps/_shared/ui/src/lib.rs` | public modules/exports |
-| `apps/social-web/server/src/i18n.rs` | server adapter on `flora-ui` |
+| `apps/social-web/view/src/i18n.rs` | server adapter on `flora-ui`; moved into `social-web-view` by P5-3 |
 | `i18n/README.md` | runtime contract |
 | `Cargo.toml` / `apps/_shared/ui/Cargo.toml` / `Cargo.lock` | Leptos dependency/features |
 | `documents/plan/implementation-plan.md` | P4-1b wave record |

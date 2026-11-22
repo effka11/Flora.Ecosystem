@@ -23,6 +23,9 @@ members = [
     # Thin Stage 2B shell binaries (P4-2a)
     "apps/social-web/server",
     "apps/gov-web/server",
+    # Stage 2B web route group (P5-3): shared view model + single cdylib entry
+    "apps/social-web/view",
+    "apps/social-web/wasm-entry",
     # App: Flora.Social
     "products/Flora.Social/crates/flora-social",
     "products/Flora.Social/crates/modules/flora-auth",

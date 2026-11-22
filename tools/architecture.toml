@@ -810,6 +810,26 @@ status = "existing"
 note = "thin binary; current Next.js front-door apps/Web remains the production edge"
 
 [[crate]]
+name = "social-web-view"
+path = "apps/social-web/view"
+category = "apps-shared"
+product = "social-web"
+owner = "web lead"
+platform = "portable"
+status = "existing"
+note = "shared social.* route content model + Leptos body (SSR/hydrate); one content source for both renderers (P5-3)"
+
+[[crate]]
+name = "social-web-wasm-entry"
+path = "apps/social-web/wasm-entry"
+category = "apps-host"
+product = "social-web"
+owner = "web lead"
+platform = "wasm"
+status = "existing"
+note = "single Stage 2B cdylib per shell route group; entry facade only, client domain linked as a library (P5-3)"
+
+[[crate]]
 name = "gov-web-server"
 path = "apps/gov-web/server"
 category = "apps-host"

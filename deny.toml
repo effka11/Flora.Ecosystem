@@ -14,6 +14,7 @@ yanked = "deny"
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "jsonwebtoken→rsa; no safe upgrade; FCM service-account JWT only" },
     { id = "RUSTSEC-2026-0387", reason = "jsonwebtoken→p256/p384→elliptic-curve 0.13→crypto-bigint 0.5; jsonwebtoken pins 0.13; APNs ES256 provider token only" },
+    { id = "RUSTSEC-2024-0436", reason = "leptos→either_of→paste; compile-time macro only, no runtime path; Leptos committed (ADR-18/23); revisit when either_of drops paste" },
 ]
 
 [licenses]
@@ -35,6 +36,8 @@ allow = [
     "CDLA-Permissive-2.0",
     "Unicode-3.0",
     "Unlicense",
+    # xxhash-rust via leptos→server_fn; BSL-1.0 is OSI/FSF approved and AGPL-compatible.
+    "BSL-1.0",
 ]
 confidence-threshold = 0.9
 

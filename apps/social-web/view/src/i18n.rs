@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
-//! Runtime i18n adapter for the P5-1 read-only pages.
+//! Runtime i18n adapter shared by the SSR view and the hydrated Leptos body.
 //!
 //! Catalogs are the checked-in `i18n/<locale>/*.json` files; parsing and
-//! MF1 rendering live in `flora-ui::i18n` (P4-1b). The server keeps only the
-//! once-per-process catalog cache.
+//! MF1 rendering live in `flora-ui::i18n` (P4-1b). The adapter keeps one
+//! once-per-process catalog cache per artifact.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -11,6 +11,17 @@ use std::sync::OnceLock;
 use flora_tokens::{I18N_AR_COMMON, I18N_EN_COMMON, I18N_RU_COMMON};
 use flora_ui::i18n::Catalog;
 pub use flora_ui::i18n::{I18nError, Locale};
+
+/// Parses a persisted BCP-47 primary tag (the hydration payload field).
+#[must_use]
+pub fn locale_from_code(code: &str) -> Option<Locale> {
+    match code {
+        "en" => Some(Locale::En),
+        "ru" => Some(Locale::Ru),
+        "ar" => Some(Locale::Ar),
+        _ => None,
+    }
+}
 
 fn catalogs() -> &'static Result<BTreeMap<Locale, Catalog>, String> {
     static CATALOGS: OnceLock<Result<BTreeMap<Locale, Catalog>, String>> = OnceLock::new();

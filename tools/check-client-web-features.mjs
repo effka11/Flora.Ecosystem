@@ -9,8 +9,12 @@
 //
 // The gate reads `cargo metadata --no-deps` and asserts the profile map of the crate:
 // `default` empty, `core` = the transport crates + the web platform crates, `fscp` = `core` + the
-// FSCP crates, `chat` absent. It then asserts that no `wasm-entry` path exists under the crate or
-// under `apps/`.
+// FSCP crates, `chat` absent. `flora-client-web` stays a library: it must never contain a
+// `wasm-entry` path.
+//
+// Stage 2B (P5-3) adds exactly one route-group entry, `apps/social-web/wasm-entry`. The gate
+// asserts the exact entry set, one `cdylib` per entry, the `core`/`hydrate`/`default` features and
+// the `flora-client-web` + `social-web-view` dependencies; a second `cdylib` under `apps/` fails.
 //
 // Builds, in order, stopping at the first failure:
 //   * the three profiles on the host (`BUILD_PROFILES`) — `cargo build -p flora-client-web …`;
@@ -95,8 +99,29 @@ export const FORBIDDEN_CORE_PREFIXES = Object.freeze(["fscp"]);
  */
 export const FORBIDDEN_CLIENT_FEATURES = Object.freeze(["native-session"]);
 
-/** Path segment that must not exist under the crate or under `apps/`. */
+/** Path segment that must not exist under `flora-client-web`. */
 export const WASM_ENTRY = "wasm-entry";
+
+/**
+ * The exact Stage 2B route-group entries (P5-3). A second entry needs a route-group decision
+ * and an update to this list; the gate fails on extra and missing paths both ways.
+ */
+export const EXPECTED_WASM_ENTRIES = Object.freeze([
+  "apps/social-web/wasm-entry",
+]);
+
+/** Features the entry manifest must declare. */
+export const WASM_ENTRY_FEATURES = Object.freeze([
+  "core",
+  "default",
+  "hydrate",
+]);
+
+/** Internal crates the entry must compose (UI + client domain in one artifact). */
+export const WASM_ENTRY_DEPENDENCIES = Object.freeze([
+  "flora-client-web",
+  "social-web-view",
+]);
 
 /** Generated directories the `apps/` scan does not descend into. */
 export const SKIPPED_DIRECTORY_NAMES = Object.freeze([
@@ -287,16 +312,145 @@ export function findWasmEntryPaths({ repoRoot, crateDir }) {
   );
 }
 
+/**
+ * Problems of the route-group entry set: exactly `expected`, none inside the library crate.
+ *
+ * Pure: paths are repo-relative posix strings.
+ */
+export function checkWasmEntryPaths({
+  actual,
+  expected = EXPECTED_WASM_ENTRIES,
+  crateDir,
+}) {
+  const problems = [];
+  const sortedActual = [...actual].sort();
+  const sortedExpected = [...expected].sort();
+  if (sortedActual.join("\u0000") !== sortedExpected.join("\u0000")) {
+    problems.push(
+      `wasm-entry paths are [${sortedActual.join(", ")}]; expected exactly [${sortedExpected.join(", ")}]`,
+    );
+  }
+  if (crateDir) {
+    const prefix = `${crateDir.replace(/\\/g, "/")}/`;
+    for (const entry of actual) {
+      if (entry.startsWith(prefix)) {
+        problems.push(
+          `${PACKAGE_NAME} must stay a library; found an entry at ${entry}`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/** Normalizes a `cargo metadata` manifest path to repo-relative posix. */
+export function metadataPath(manifestPath, repoRoot) {
+  const relative = path.relative(repoRoot, manifestPath);
+  return relative.split(path.sep).join("/");
+}
+
+/** Problems of one entry package against the P5-3 entry contract. */
+export function checkWasmEntryPackage(pkg) {
+  const problems = [];
+  const cdylibTargets = (pkg.targets ?? []).filter((target) =>
+    (target.crate_types ?? []).includes("cdylib"),
+  );
+  if (cdylibTargets.length !== 1) {
+    problems.push(
+      `${pkg.name}: expected exactly one cdylib target; got ${cdylibTargets.length}`,
+    );
+  }
+  const features = pkg.features ?? {};
+  for (const name of WASM_ENTRY_FEATURES) {
+    if (!Object.hasOwn(features, name)) {
+      problems.push(`${pkg.name}: missing feature \`${name}\``);
+    }
+  }
+  const dependencies = new Set(
+    (pkg.dependencies ?? [])
+      .filter((dependency) => !dependency.kind || dependency.kind === "normal")
+      .map((dependency) => dependency.name),
+  );
+  for (const name of WASM_ENTRY_DEPENDENCIES) {
+    if (!dependencies.has(name)) {
+      problems.push(`${pkg.name}: missing dependency \`${name}\``);
+    }
+  }
+  return problems;
+}
+
+/** Package names with a cdylib target under `apps/`; one per route group is the cap. */
+export function appCdylibPackages(packages, repoRoot) {
+  return [...packages]
+    .filter((pkg) => {
+      const relative = metadataPath(pkg.manifest_path, repoRoot);
+      return (
+        relative.startsWith("apps/") &&
+        (pkg.targets ?? []).some((target) =>
+          (target.crate_types ?? []).includes("cdylib"),
+        )
+      );
+    })
+    .map((pkg) => pkg.name)
+    .sort();
+}
+
+/** Entry packages of a `cargo metadata` result, keyed by repo-relative entry path. */
+export function wasmEntryPackages({ packages, repoRoot, entries }) {
+  const byManifest = new Map(
+    packages.map((pkg) => [metadataPath(pkg.manifest_path, repoRoot), pkg]),
+  );
+  return entries.map((entry) => ({
+    entry,
+    pkg: byManifest.get(`${entry}/Cargo.toml`),
+  }));
+}
+
 /** Run the non-build checks and return their findings; never exits. */
 export function checkFeatureMatrix({ repoRoot, metadata }) {
-  const packageJson = selectPackage(metadata ?? loadCargoMetadata(repoRoot));
+  const loaded = metadata ?? loadCargoMetadata(repoRoot);
+  const packageJson = selectPackage(loaded);
+  const wasmEntries = findWasmEntryPaths({
+    repoRoot,
+    crateDir: path.dirname(packageJson.manifest_path),
+  });
+  const crateDir = metadataPath(
+    path.dirname(packageJson.manifest_path),
+    repoRoot,
+  );
+  const entryProblems = checkWasmEntryPaths({
+    actual: wasmEntries,
+    crateDir,
+  });
+  const entries = wasmEntryPackages({
+    packages: loaded.packages ?? [],
+    repoRoot,
+    entries: EXPECTED_WASM_ENTRIES,
+  });
+  const appCdylibs = appCdylibPackages(loaded.packages ?? [], repoRoot);
+  const expectedPackageNames = entries
+    .map(({ pkg }) => pkg?.name)
+    .filter(Boolean);
+  if (
+    appCdylibs.join("\u0000") !==
+    [...expectedPackageNames].sort().join("\u0000")
+  ) {
+    entryProblems.push(
+      `cdylib packages under apps/ are [${appCdylibs.join(", ")}]; expected exactly [${[...expectedPackageNames].sort().join(", ")}]`,
+    );
+  }
+  for (const { entry, pkg } of entries) {
+    if (!pkg) {
+      entryProblems.push(`${entry}: no Cargo package at this path`);
+      continue;
+    }
+    entryProblems.push(...checkWasmEntryPackage(pkg));
+  }
   return {
     features: packageJson.features ?? {},
     problems: checkFeatureMap(packageJson.features),
-    wasmEntries: findWasmEntryPaths({
-      repoRoot,
-      crateDir: path.dirname(packageJson.manifest_path),
-    }),
+    wasmEntries,
+    entryProblems,
   };
 }
 
@@ -507,7 +661,9 @@ function runCli(argv) {
       return 0;
     }
 
-    const { problems, wasmEntries } = checkFeatureMatrix({ repoRoot });
+    const { problems, wasmEntries, entryProblems } = checkFeatureMatrix({
+      repoRoot,
+    });
 
     if (problems.length > 0) {
       for (const problem of problems) {
@@ -519,15 +675,19 @@ function runCli(argv) {
       return 1;
     }
 
-    if (wasmEntries.length > 0) {
-      for (const entry of wasmEntries) {
-        console.error(`client-web-features: wasm-entry path: ${entry}`);
+    if (entryProblems.length > 0) {
+      for (const problem of entryProblems) {
+        console.error(`client-web-features: wasm-entry: ${problem}`);
       }
       console.error(
-        `client-web-features: ${wasmEntries.length} wasm-entry path(s).`,
+        `client-web-features: ${entryProblems.length} wasm-entry problem(s).`,
       );
       return 1;
     }
+
+    console.log(
+      `client-web-features: wasm-entry paths: [${wasmEntries.join(", ")}]`,
+    );
 
     for (const profile of BUILD_PROFILES) {
       buildProfile(repoRoot, profile);
@@ -596,7 +756,8 @@ function runCli(argv) {
     }
 
     console.log(
-      `client-web-features: feature map exact (default, core, fscp); no wasm-entry; ` +
+      `client-web-features: feature map exact (default, core, fscp); ` +
+        `route-group entry [${wasmEntries.join(", ")}]; ` +
         `${BUILD_PROFILES.length} profiles built (host); ` +
         `${WASM_PROFILES.length} built for ${WASM_TARGET} with no FSCP crate and no ` +
         `[${FORBIDDEN_CLIENT_FEATURES.join(", ")}] feature in \`core\`.`,

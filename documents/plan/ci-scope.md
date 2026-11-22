@@ -42,7 +42,7 @@
 
 | Область | Состояние сегодня | Где | Закрывающий item | Gate / evidence | Примечание |
 | --- | --- | --- | --- | --- | --- |
-| feature-matrix CI (`core`/`fscp`/`chat`, без `wasm-entry` в W0b) | **есть job `feature-matrix`** | `tools/check-client-web-features.mjs` | P1-5 + P1-10 | 3 profile builds; exact feature map; no `wasm-entry` | `chat` — W7b2a2 |
+| feature-matrix CI (`core`/`fscp`/`chat`; с P5-3 — ровно один route-group `wasm-entry`) | **есть job `feature-matrix`** | `tools/check-client-web-features.mjs` | P1-5 + P1-10 + P5-3 | 3 profile builds; exact feature map; exact entry set (`apps/social-web/wasm-entry`), cdylib/features/deps contract | `chat` — W7b2a2 |
 | auth adversarial suite | **нет** | — | P2-S3 (gate W2b1) | cookies/CSRF; refresh rotation + reuse detection; `jti` idempotency; logout revoke + `Clear-Site-Data`; stolen-refresh → 401; lock на 401/renew failure | повторный прогон перед Stage 2B (status-matrix) |
 | Next.js maintenance owner/SLA | **owner назначен, значение SLA — нет** | [`next-architecture.md`](../../next-architecture.md) §9.2; item 39 | P0-D6 ратифицирует значение; P0-E4 фиксирует scope | запись owner/date + значение SLA | **значение SLA остаётся pending P0-D6**; `security-audit` показывает critical CVE до патча |
 | `doc-lint` numeric/cross-doc | **есть job `doc-lint`** | `tools/doc-lint.mjs`; fixtures/tests | P1-7 + P1-10 | `node tools/doc-lint.mjs`; `--self-test`; `node --test tools/doc-lint.test.mjs` | numeric TTL + `W2c1b`/path rules green на корпусе |

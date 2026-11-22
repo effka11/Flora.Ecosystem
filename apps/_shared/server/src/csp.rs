@@ -52,7 +52,7 @@ pub fn content_security_policy(nonce: &str, report_to: Option<&str>) -> Result<S
 
     let mut directives = vec![
         "default-src 'self'".to_string(),
-        format!("script-src 'self' 'nonce-{nonce}'"),
+        format!("script-src 'self' 'nonce-{nonce}' 'wasm-unsafe-eval'"),
         format!("style-src 'self' 'nonce-{nonce}'"),
         "style-src-attr 'none'".to_string(),
         "img-src 'self' blob:".to_string(),
@@ -93,8 +93,9 @@ mod tests {
         assert!(csp.contains("form-action 'self'"));
         assert!(csp.contains("frame-ancestors 'none'"));
         assert!(csp.contains("report-to flora-csp"));
+        assert!(csp.contains("'wasm-unsafe-eval'"));
         assert!(!csp.contains("unsafe-inline"));
-        assert!(!csp.contains("unsafe-eval"));
+        assert!(!csp.contains("'unsafe-eval'"));
     }
 
     #[test]

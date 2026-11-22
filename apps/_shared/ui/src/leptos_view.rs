@@ -26,19 +26,24 @@ pub fn Button(
     }
 }
 
-/// Token-driven text with an optional heading level.
+/// Token-driven text with an optional heading level and extra page class.
 #[component]
 pub fn Text(
     #[prop(into)] content: String,
     #[prop(default = TextTone::Primary)] tone: TextTone,
     #[prop(default = None)] heading: Option<Heading>,
+    #[prop(into, default = String::new())] class: String,
 ) -> impl IntoView {
-    let class = format!("flora-ui-text flora-ui-text--{}", tone.modifier());
+    let mut base = format!("flora-ui-text flora-ui-text--{}", tone.modifier());
+    if !class.is_empty() {
+        base.push(' ');
+        base.push_str(&class);
+    }
     match heading {
-        None => view! { <p class=class>{content}</p> }.into_any(),
-        Some(Heading::H1) => view! { <h1 class=class>{content}</h1> }.into_any(),
-        Some(Heading::H2) => view! { <h2 class=class>{content}</h2> }.into_any(),
-        Some(Heading::H3) => view! { <h3 class=class>{content}</h3> }.into_any(),
+        None => view! { <p class=base>{content}</p> }.into_any(),
+        Some(Heading::H1) => view! { <h1 class=base>{content}</h1> }.into_any(),
+        Some(Heading::H2) => view! { <h2 class=base>{content}</h2> }.into_any(),
+        Some(Heading::H3) => view! { <h3 class=base>{content}</h3> }.into_any(),
     }
 }
 
@@ -99,13 +104,18 @@ pub fn List(
     #[prop(default = ListKind::Unordered)] kind: ListKind,
     #[prop(default = None)] aria_label: Option<String>,
     #[prop(default = false)] plain: bool,
+    #[prop(into, default = String::new())] class: String,
     #[prop(default = None)] node_id: Option<NodeId>,
     children: Children,
 ) -> impl IntoView {
-    let mut class = String::from("flora-ui-list");
+    let mut classes = vec!["flora-ui-list"];
     if plain {
-        class.push_str(" flora-ui-list--plain");
+        classes.push("flora-ui-list--plain");
     }
+    if !class.is_empty() {
+        classes.push(&class);
+    }
+    let class = classes.join(" ");
     let data_id = node_id.map(NodeId::dom_attr);
     let children = children();
     match kind {
