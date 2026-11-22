@@ -1,6 +1,6 @@
 # Shell degradation matrix и runbook — P4-2b/P4-3
 
-**Статус:** draft, agent-part. Реализовано кодом P4-2b (`apps/_shared/server`): service JWT, `ReplayStore`, `form_token`, `bridge_ticket`; P4-3 (`upstream_html`, `upstream_response`, `kill_switch`, `data_plane`, `no_js_form`). Redis HA provisioning, KMS key distribution, SLO/пороги, P0-D10/P0-D11 и security sign-off — human/infra residual в конце плана; числа здесь не выдумываются, бюджеты — только [`documents/perf/budgets.md`](../perf/budgets.md).
+**Статус:** draft, agent-part. Реализовано кодом P4-2b (`apps/_shared/server`): service JWT, `ReplayStore`, `form_token`, `bridge_ticket`; P4-3 (`upstream_html`, `upstream_response`, `kill_switch`, `data_plane`, `no_js_form`); P4-4 host: [service identity rules](../../libs/service-auth/README.md) вынесены в `libs/service-auth`, guard смонтирован на `flora-api` internal routes, listener/route partition (`Api:NativeListen`). Redis HA provisioning, KMS key distribution, SLO/пороги, P0-D10/P0-D11 и security sign-off — human/infra residual в конце плана; числа здесь не выдумываются, бюджеты — только [`documents/perf/budgets.md`](../perf/budgets.md).
 
 **Назначение:** зафиксировать поведение контрольной плоскости shell при отказах и порядок действий дежурного. Общий принцип один: **fail closed** — если зависимость недоступна, мутация не выполняется, одноразовый токен не принимается, а пользователь получает явный отказ, а не тихий обход.
 
@@ -18,7 +18,7 @@
 | Компонент | Отказ | Поведение shell | Код / доказательство | Остаток |
 | --- | --- | --- | --- | --- |
 | Service JWT (issuer) | KMS/seed недоступен | Токен не выпускается; shell→`flora-api` hop не выполняется (`502` на epoch-check), в upstream не уходит анонимный запрос | `service_jwt::ServiceTokenProvider`, `error!` → `UpstreamError::Unavailable` | KMS-адаптер (KMS `kid` ring) — target; scaffold подписывает `Ed25519Signer` |
-| Service JWT (verifier) | Неизвестный/отозванный `kid` | `404` | `service_jwt::probe_status`, тест `non_shell_probe_is_forbidden_or_not_found` | Монтирование guard на `flora-api` internal routes — host/P4-3 |
+| Service JWT (verifier) | Неизвестный/отозванный `kid` | `404` | `service_jwt::probe_status`, тест `non_shell_probe_is_forbidden_or_not_found`; guard смонтирован в `flora-api` (`service_guard`, за `Api:Internal:Enabled`), тест `shell_internal_unknown_kid_is_not_found` | Guard включается конфигом; ключи доставляет deployment (KMS — infra) |
 | Service JWT (verifier) | Просрочен, чужая `aud`/`iss`, битая подпись, нет заголовка | `403` | там же | — |
 | Service JWT (rotation) | Ротация ключа | Старый `kid` продолжает верифицировать (`overlap ≥ TTL + 60 s`), затем `revoke` | `SERVICE_JWT_OVERLAP_SECONDS`, тесты `provider_reissues_at_half_life_and_rotates_overlap` | Плановый `kid` ring — infra/security |
 | ReplayStore | Redis недоступен | Form: `503`, мутация не выполняется; bridge: `401`, ticket не принимается | `FormGateError::status`, `BridgeTicketError::status`, тест `gate_fails_closed_when_the_store_is_unavailable` | HA/SLO/eviction policy — infrastructure + security |
@@ -41,7 +41,8 @@
 | No-JS форма | Upstream меняет форму/поля | Мутация отклоняется (`403`), страница не проходит inspection | `no_js_form::{verify_rendered_forms, verify_submission_request}`; тесты `compromised_upstream_mutations_are_rejected`, `submission_rejects_unknown_duplicate_missing_and_hidden_mutation` | Видимый рендер/контролы — P4-1b |
 | SSE cursor | Cursor вне окна/впереди/неизвестен | Один кадр `resync` (event id = текущий cursor), клиент перезапрашивает состояние | `sse::{SseHub::subscribe, ResyncReason}`; тесты `subscribe_reports_live_replay_and_resync`, `replay_window_evicts_by_events_and_bytes` | Окно/капы — [`budgets.md`](../perf/budgets.md); ≥1k concurrent — live |
 | SSE bus (Redis) | Redis недоступен | Локальный буфер работает; другие инстансы отдают `resync` (мутаций нет, fail-closed не применим) | `sse::SseBus`, `SseBusError`; тесты `the_bus_recovers_history_after_a_secondary_instance_starts`, `a_short_bus_window_forces_resync` | Redis HA — infrastructure |
-| `flora-api` internal routes | Вызов не-shell | `403` (нет/битый credential), `404` (неизвестный `kid`) | `service_jwt::require_service_identity`, `probe_status` | Монтирование на `flora-api` — host/P4-3 |
+| `flora-api` internal routes | Вызов не-shell | `403` (нет/битый credential/чужая `aud`/`iss`/TTL), `404` (неизвестный `kid`) | `flora-api::service_guard::require_service_identity`, `probe_status`; тест `shell_internal_requires_the_service_identity` | Пустой `iss` allowlist или битый ring при `Api:Internal:Enabled=true` — ошибка старта |
+| `flora-api` native listener | Запрос на `/_internal/*` | `404` даже с валидным service-токеном; CORS нет | `flora-api::listeners` (`forbid_internal_paths`), тесты `native_listener_has_no_internal_surface`, `internal_paths_never_reach_the_gateway` | — |
 
 ## 3. Runbook
 

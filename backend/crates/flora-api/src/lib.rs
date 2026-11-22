@@ -5,9 +5,11 @@ pub mod access_log;
 pub mod client_ip;
 pub mod client_version;
 pub mod host_config;
+pub mod listeners;
 pub mod proxy;
 pub mod rate_limit;
 pub mod routes;
+pub mod service_guard;
 pub mod versions;
 
 use std::net::SocketAddr;
@@ -15,11 +17,15 @@ use std::time::Duration;
 
 use axum::Router;
 use flora_shared::config::FloraConfig;
+use listeners::{ListenerKind, SurfaceInputs};
 use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
 
-/// Собирает хост: роутер + фоновые задачи (Music workers, Verification gRPC).
+/// Собирает хост: роутеры обоих listener-ов + фоновые задачи (Music workers, Verification gRPC).
 pub struct BuiltHost {
+    /// Shell-facing listener (`Api:Listen`) — основной, как до partition.
     pub router: Router,
+    /// Native public listener (`Api:NativeListen`); `None`, пока адрес не задан.
+    pub native_router: Option<Router>,
     pub worker_handles: Vec<flora_social::BackgroundHandle>,
 }
 
@@ -45,34 +51,35 @@ pub async fn build_host(
     let product = flora_social::compose_product(cfg, pool);
     let worker_handles = product.background;
 
-    let mut native = routes::host_router(versions).merge(product.router).layer(
-        axum::middleware::from_fn_with_state(
-            client_version::MinClientVersion::from_config(cfg),
-            client_version::enforce_min_client_version,
-        ),
-    );
-
-    if let Some(cors) = cors_layer(cfg) {
-        native = native.layer(cors);
+    let service_guard = service_guard::ServiceGuard::from_config(cfg)?;
+    if service_guard.is_none() {
+        let message =
+            "Api:Internal:Enabled не включён — /_internal/* не требуют shell service identity";
+        if cfg.is_development() {
+            tracing::info!("{message}");
+        } else {
+            tracing::warn!("{message}");
+        }
     }
 
-    let routed = match proxy::DotnetUpstream::from_config(cfg) {
-        Some(upstream) => native.fallback_service(proxy::proxy_service(upstream)),
-        None => native,
+    let inputs = SurfaceInputs {
+        versions,
+        modules: product.router,
+        client_version: client_version::MinClientVersion::from_config(cfg),
+        client_ip: client_ip::ClientIpResolver::from_config(cfg),
+        cors: cors_layer(cfg),
+        upstream: proxy::DotnetUpstream::from_config(cfg),
+        service_guard,
     };
-    let client_ip_resolver = client_ip::ClientIpResolver::from_config(cfg);
+
+    let router = inputs.build(ListenerKind::Shell);
+    // Native public listener — только при заданном `Api:NativeListen`: без него
+    // деплой ведёт себя как до partition (один listener).
+    let native_router = native_listen_addr(cfg)?.map(|_| inputs.build(ListenerKind::Native));
+
     Ok(BuiltHost {
-        router: routed
-            // Rate-limit читает `ClientIp`, который кладёт следующий (внешний) слой.
-            .layer(axum::middleware::from_fn_with_state(
-                rate_limit::EpochCheckRateLimit::default(),
-                rate_limit::epoch_check_fixed_window,
-            ))
-            .layer(axum::middleware::from_fn_with_state(
-                client_ip_resolver,
-                client_ip::normalize_client_ip,
-            ))
-            .layer(axum::middleware::from_fn(access_log::access_log)),
+        router,
+        native_router,
         worker_handles,
     })
 }
@@ -143,6 +150,29 @@ pub fn listen_addr(cfg: &FloraConfig) -> anyhow::Result<SocketAddr> {
         .unwrap_or("127.0.0.1:5290");
     raw.parse()
         .map_err(|e| anyhow::anyhow!("Gateway:Listen '{raw}' не является адресом host:port: {e}"))
+}
+
+/// Адрес native public listener-а (`Api:NativeListen`); не задан — listener выключен.
+pub fn native_listen_addr(cfg: &FloraConfig) -> anyhow::Result<Option<SocketAddr>> {
+    let Some(raw) = cfg.get_non_empty("Api:NativeListen") else {
+        return Ok(None);
+    };
+    let addr = raw.parse().map_err(|e| {
+        anyhow::anyhow!("Api:NativeListen '{raw}' не является адресом host:port: {e}")
+    })?;
+    Ok(Some(addr))
+}
+
+/// Оба адреса с проверкой, что listeners не делят порт.
+pub fn listener_addrs(cfg: &FloraConfig) -> anyhow::Result<(SocketAddr, Option<SocketAddr>)> {
+    let shell = listen_addr(cfg)?;
+    let native = native_listen_addr(cfg)?;
+    if native == Some(shell) {
+        anyhow::bail!(
+            "Api:NativeListen совпадает с Api:Listen ({shell}) — native listener требует отдельный адрес"
+        );
+    }
+    Ok((shell, native))
 }
 
 #[cfg(test)]

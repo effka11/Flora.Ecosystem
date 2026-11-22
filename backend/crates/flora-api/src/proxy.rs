@@ -68,6 +68,20 @@ struct ProxyState {
 /// не применял к нему экстракторы с лимитами тел — стриминг без ограничений размера,
 /// лимиты исполняет .NET (паритет).
 pub fn proxy_service(upstream: DotnetUpstream) -> axum::routing::MethodRouter {
+    fallback_service(upstream, false)
+}
+
+/// Fallback для shell-facing listener: неизвестный `/_internal/*` — локальный `404`,
+/// а не hop в .NET (§9 listener/route partition). Маршруты, которые flora-api
+/// обслуживает сам, сюда не доходят.
+pub fn shell_facing_service(upstream: DotnetUpstream) -> axum::routing::MethodRouter {
+    fallback_service(upstream, true)
+}
+
+fn fallback_service(
+    upstream: DotnetUpstream,
+    terminate_internal: bool,
+) -> axum::routing::MethodRouter {
     let mut connector = HttpConnector::new();
     connector.set_connect_timeout(Some(Duration::from_secs(5)));
     connector.set_nodelay(true);
@@ -86,7 +100,12 @@ pub fn proxy_service(upstream: DotnetUpstream) -> axum::routing::MethodRouter {
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0);
-        async move { forward(state, peer, request).await }
+        async move {
+            if terminate_internal && crate::service_guard::is_internal_path(request.uri().path()) {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            forward(state, peer, request).await
+        }
     })
 }
 

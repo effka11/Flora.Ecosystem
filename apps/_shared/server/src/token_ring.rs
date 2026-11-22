@@ -156,6 +156,14 @@ impl KeyRing {
         Ok((self.active.kid().to_string(), self.active.sign(payload)?))
     }
 
+    /// Verifying key for `kid`, if the ring still accepts it.
+    ///
+    /// `service_jwt::verify_service_jwt` hands this lookup to `service_auth` so the
+    /// verification rules have a single implementation and no per-call ring rebuild.
+    pub(crate) fn verifying_key(&self, kid: &str) -> Option<&VerifyingKey> {
+        self.verifying.get(kid)
+    }
+
     /// Verifies a payload signature against any live key.
     ///
     /// # Errors

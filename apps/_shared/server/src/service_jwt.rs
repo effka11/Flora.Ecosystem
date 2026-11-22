@@ -23,18 +23,19 @@ use axum::response::{IntoResponse, Response};
 use data_encoding::BASE64URL_NOPAD;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use service_auth::ServiceTokenError;
 use thiserror::Error;
 
 use crate::token_ring::{KeyRing, RingError};
 
 /// Audience of the shell → `flora-api` service identity.
-pub const SERVICE_JWT_AUDIENCE: &str = "flora-api-internal";
+pub use service_auth::SERVICE_JWT_AUDIENCE;
 
 /// Maximum service-token lifetime, seconds.
-pub const SERVICE_JWT_TTL_SECONDS: i64 = 5 * 60;
+pub use service_auth::SERVICE_JWT_TTL_SECONDS;
 
 /// Reissue point: 50% of [`SERVICE_JWT_TTL_SECONDS`].
-pub const SERVICE_JWT_REFRESH_AFTER_SECONDS: i64 = SERVICE_JWT_TTL_SECONDS / 2;
+pub use service_auth::SERVICE_JWT_REFRESH_AFTER_SECONDS;
 
 /// Minimum time a rotated key keeps verifying (`TTL + 60 s`).
 pub const SERVICE_JWT_OVERLAP_SECONDS: i64 = SERVICE_JWT_TTL_SECONDS + 60;
@@ -47,30 +48,10 @@ pub const fn overlap_deadline(rotated_at: i64) -> i64 {
 }
 
 /// Header carrying the service token on internal shell → `flora-api` calls.
-pub use flora_client_http::SERVICE_TOKEN_HEADER;
+pub use service_auth::SERVICE_TOKEN_HEADER;
 
-/// Service identity claims.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServiceClaims {
-    /// Audience; fixed to [`SERVICE_JWT_AUDIENCE`].
-    pub aud: String,
-    /// Expiry, unix seconds.
-    pub exp: i64,
-    /// Issued at, unix seconds.
-    pub iat: i64,
-    /// Issuer: shell deployment.
-    pub iss: String,
-    /// Subject: shell instance.
-    pub sub: String,
-}
-
-impl ServiceClaims {
-    /// Moment the shell should reissue the token (50% of its lifetime).
-    #[must_use]
-    pub const fn refresh_at(&self) -> i64 {
-        self.iat + SERVICE_JWT_REFRESH_AFTER_SECONDS
-    }
-}
+/// Service identity claims (shape and 50% refresh marker shared with the verifier).
+pub use service_auth::ServiceClaims;
 
 /// Identity the shell signs for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +131,23 @@ impl From<RingError> for ServiceJwtError {
             RingError::InvalidSignature | RingError::MalformedSignature => Self::InvalidSignature,
             RingError::Signer(message) => Self::Signer(message),
             other => Self::Signer(other.to_string()),
+        }
+    }
+}
+
+impl From<ServiceTokenError> for ServiceJwtError {
+    fn from(error: ServiceTokenError) -> Self {
+        match error {
+            ServiceTokenError::MalformedToken => Self::MalformedToken,
+            ServiceTokenError::InvalidHeader => Self::InvalidHeader,
+            ServiceTokenError::UnsupportedAlgorithm => Self::UnsupportedAlgorithm,
+            ServiceTokenError::UnknownKid(kid) => Self::UnknownKid(kid),
+            ServiceTokenError::InvalidSignature => Self::InvalidSignature,
+            ServiceTokenError::InvalidClaims => Self::InvalidClaims,
+            ServiceTokenError::WrongAudience => Self::WrongAudience,
+            ServiceTokenError::WrongIssuer => Self::WrongIssuer,
+            ServiceTokenError::Expired => Self::Expired,
+            ServiceTokenError::LifetimeTooLong => Self::LifetimeTooLong,
         }
     }
 }
@@ -238,6 +236,10 @@ impl KeyRing {
 
 /// Verifies a service JWT issued by `expected_issuer`.
 ///
+/// The rules live in `service_auth` so `flora-api` verifies with the same code; the
+/// shell keeps its key ring (rotation, revocation, KMS seam) and maps the shared
+/// error into [`ServiceJwtError`].
+///
 /// # Errors
 ///
 /// Returns [`ServiceJwtError`] for malformed tokens, unknown/revoked keys, a
@@ -248,50 +250,13 @@ pub fn verify_service_jwt(
     now: i64,
     expected_issuer: &str,
 ) -> Result<ServiceClaims, ServiceJwtError> {
-    let mut parts = token.split('.');
-    let (Some(header_segment), Some(payload_segment), Some(signature), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(ServiceJwtError::MalformedToken);
-    };
-    let header_bytes = BASE64URL_NOPAD
-        .decode(header_segment.as_bytes())
-        .map_err(|_| ServiceJwtError::MalformedToken)?;
-    let header: ServiceJwtHeader =
-        serde_json::from_slice(&header_bytes).map_err(|_| ServiceJwtError::InvalidHeader)?;
-    if header.alg != "EdDSA" || header.typ != "JWT" {
-        return Err(ServiceJwtError::UnsupportedAlgorithm);
-    }
-    let payload_bytes = BASE64URL_NOPAD
-        .decode(payload_segment.as_bytes())
-        .map_err(|_| ServiceJwtError::MalformedToken)?;
-    let signature_bytes = BASE64URL_NOPAD
-        .decode(signature.as_bytes())
-        .map_err(|_| ServiceJwtError::MalformedToken)?;
-    ring.verify_payload(
-        &header.kid,
-        format!("{header_segment}.{payload_segment}").as_bytes(),
-        &signature_bytes,
+    service_auth::verify_service_token_with(
+        |kid| ring.verifying_key(kid),
+        token,
+        now,
+        expected_issuer,
     )
-    .map_err(ServiceJwtError::from)?;
-    let claims: ServiceClaims =
-        serde_json::from_slice(&payload_bytes).map_err(|_| ServiceJwtError::InvalidClaims)?;
-    if claims.aud != SERVICE_JWT_AUDIENCE {
-        return Err(ServiceJwtError::WrongAudience);
-    }
-    if claims.iss != expected_issuer {
-        return Err(ServiceJwtError::WrongIssuer);
-    }
-    if claims.sub.is_empty() || claims.iat > claims.exp {
-        return Err(ServiceJwtError::InvalidClaims);
-    }
-    if claims.exp - claims.iat > SERVICE_JWT_TTL_SECONDS {
-        return Err(ServiceJwtError::LifetimeTooLong);
-    }
-    if claims.exp <= now {
-        return Err(ServiceJwtError::Expired);
-    }
-    Ok(claims)
+    .map_err(ServiceJwtError::from)
 }
 
 /// Cached service token with reissue at 50% of its lifetime.

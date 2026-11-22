@@ -3,7 +3,7 @@
 # Plan items: P0-E5 (schema + baseline), P1-7 (P1 registry + generator), P1-8 (validator reads this file).
 # Schema: tools/architecture.schema.md.
 #
-# Scope of this file today: schema + registry of CRATES THAT EXIST NOW (72 workspace
+# Scope of this file today: schema + registry of CRATES THAT EXIST NOW (73 workspace
 # packages) + 0 planned thin-binary rows + decision registry + state_kinds +
 # category-level allowed edges + Flora.Client per-crate adjacency.
 # Generated documents (P1-7, generator `tools/architecture_docs.py`):
@@ -766,6 +766,16 @@ status = "existing"
 note = "host-neutral ViewRenderer seam; Stage 2B web"
 
 [[crate]]
+name = "service-auth"
+path = "libs/service-auth"
+category = "libs"
+product = "host"
+owner = "shell owner"
+platform = "portable"
+status = "existing"
+note = "host-neutral service identity (aud=flora-api-internal) verification shared by shell and flora-api"
+
+[[crate]]
 name = "flora-ui"
 path = "apps/_shared/ui"
 category = "apps-shared"
@@ -816,7 +826,9 @@ note = "thin binary; current Next.js front-door apps/Gov remains the production 
 # ---------------------------------------------------------------------------
 
 [allowed_edges]
-api = ["product", "shared"]
+# `libs` — host-neutral service identity (`service-auth`): the shell and the API host
+# share one verification rule set; without it flora-api would duplicate the crypto.
+api = ["product", "shared", "libs"]
 product = [
   "module-root",
   "module-contracts",

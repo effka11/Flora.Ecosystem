@@ -14,6 +14,7 @@ members = [
     # Host-neutral libraries (Stage 2B P4-1a)
     "libs/flora-tokens",
     "libs/render-contracts",
+    "libs/service-auth",
     "libs/view-id",
     # Host-side shared UI (Stage 2B P4-1a)
     "apps/_shared/ui",
@@ -144,6 +145,7 @@ frc-a-core = { path = "products/FRC/crates/frc-a-core" }
 frc-v = { path = "products/FRC/crates/frc-v" }
 frc-i-wasm = { path = "products/FRC/crates/frc-i-wasm" }
 flora-grpc-bridge = { path = "backend/crates/infrastructure/flora-grpc-bridge" }
+service-auth = { path = "libs/service-auth" }
 
 axum = "0.8.9"
 tower = "0.5.3"

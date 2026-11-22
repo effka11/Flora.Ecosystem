@@ -8,6 +8,8 @@
 
 P4-2a foundation + P4-2b + P4-3 + P4-4 (agent-часть): крейт и thin binaries есть; production cutover **не включён** — текущий front-door остаётся `apps/Web`/`apps/Gov`.
 
+P4-4 host: проверка service identity вынесена в host-neutral `libs/service-auth`, и `flora-api` монтирует guard на `/_internal/*` тем же кодом ([`libs/service-auth`](../../../libs/service-auth/README.md)). Публичный API этого крейта не изменился: константы, `ServiceClaims` и `ServiceTokenError` реэкспортируются, issuer/refresh/rotation остаются здесь.
+
 | Что | Пункт плана | Статус |
 | --- | --- | --- |
 | generated `shell-contract`/`bff-contract` schema (`artifacts/contracts/{shell,bff}` → `schema/`) | P1-6 | сделан |
@@ -44,7 +46,7 @@ P4-2a foundation + P4-2b + P4-3 + P4-4 (agent-часть): крейт и thin bi
 | `token_ring` | active/retiring `kid` ring, подпись/проверка, `public_ring` |
 | `upstream_context` | `UpstreamContext` (`aud=web-upstream`, TTL 30 s, read-only) |
 | `render_context` | `RenderContext` (`aud=web-render`, TTL 60 s) + встроенный `form_token` |
-| `service_jwt` | service identity shell → `flora-api`, `ServiceTokenProvider` (refresh 50%), guard и probe-контракт |
+| `service_jwt` | service identity shell → `flora-api`, `ServiceTokenProvider` (refresh 50%), guard и probe-контракт; правила проверки — `libs/service-auth` (общий код с `flora-api`) |
 | `replay_store` | atomic TTL registry: `InMemoryReplayStore` (dev), `RedisReplayStore` |
 | `form_token` | выпуск/проверка токена, `FormSubmissionGate` (single-use + идемпотентность) |
 | `bridge_ticket` | одноразовый ticket для messaging origin |

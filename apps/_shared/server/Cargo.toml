@@ -25,6 +25,7 @@ reqwest = { workspace = true }
 regress = "0.12"
 serde = { workspace = true }
 serde_json = { workspace = true }
+service-auth = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
