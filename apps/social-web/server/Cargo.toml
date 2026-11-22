@@ -14,17 +14,13 @@ workspace = true
 anyhow = { workspace = true }
 axum = { workspace = true }
 flora-shell = { path = "../../_shared/server" }
-flora-tokens = { path = "../../../libs/flora-tokens" }
-flora-ui = { path = "../../_shared/ui" }
 render-contracts = { path = "../../../libs/render-contracts" }
-social-web-view = { path = "../view" }
+social-web-view = { path = "../view", features = ["leptos-ssr"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
-view-id = { path = "../../../libs/view-id" }
 
 [dev-dependencies]
 ed25519-dalek = { workspace = true }
 serde_json = { workspace = true }
-social-web-view = { path = "../view", features = ["leptos-ssr"] }
 social-web-wasm-entry = { path = "../wasm-entry" }
 tower = { workspace = true, features = ["util"] }

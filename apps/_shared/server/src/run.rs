@@ -63,6 +63,9 @@ pub async fn serve_with_pages(
     // Parsed before `--check` so a malformed front-door config fails the
     // deployment preflight instead of the first browser request.
     let front_door = build_front_door(&policy)?;
+    // Same for the opt-in route-group asset registry: a bad manifest or a
+    // hash mismatch must stop the deployment, not one wasm request.
+    let assets = build_assets()?;
 
     if std::env::args().any(|arg| arg == "--check") {
         println!("{}", check_summary(&policy));
@@ -83,15 +86,23 @@ pub async fn serve_with_pages(
     if let Some(front_door) = front_door {
         state = state.with_front_door(Arc::new(front_door));
     }
+    let assets_summary = assets.as_ref().map_or_else(
+        || "off".to_string(),
+        |assets| format!("on({})", assets.build()),
+    );
+    if let Some(assets) = assets {
+        state = state.with_assets(Arc::new(assets));
+    }
 
     let public_addr = listen_addr("SHELL_LISTEN", default_public_port(policy.app))?;
     let public = crate::epoch_check::public_router_with(state.clone(), pages);
     let public_listener = tokio::net::TcpListener::bind(public_addr).await?;
     println!(
-        "{} shell: public http://{public_addr} upstream={} front_door={}",
+        "{} shell: public http://{public_addr} upstream={} front_door={} assets={}",
         policy.app.as_str(),
         policy.upstream_api_base,
-        if front_door_enabled { "on" } else { "off" }
+        if front_door_enabled { "on" } else { "off" },
+        assets_summary
     );
 
     if let Ok(raw) = std::env::var("SHELL_INTERNAL_LISTEN") {
@@ -145,6 +156,17 @@ fn apply_env_overrides(policy: &mut ShellPolicy) -> anyhow::Result<()> {
         policy.form_min_fill_seconds = value.parse()?;
     }
     Ok(())
+}
+
+/// Opt-in route-group wasm assets; `None` when `SHELL_WASM_ASSETS_DIR` is unset.
+fn build_assets() -> anyhow::Result<Option<crate::assets::WasmAssets>> {
+    match std::env::var("SHELL_WASM_ASSETS_DIR") {
+        Ok(dir) if !dir.is_empty() => {
+            let assets = crate::assets::WasmAssets::from_dir(std::path::Path::new(&dir))?;
+            Ok(Some(assets))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Opt-in residual Next.js render path; `None` when no upstream base is set.

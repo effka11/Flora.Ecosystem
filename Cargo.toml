@@ -107,6 +107,7 @@ publish = false
 unsafe_code = "forbid"
 
 [workspace.dependencies]
+flate2 = "1.1.9"
 flora-shared = { path = "backend/crates/flora-shared" }
 flora-social = { path = "products/Flora.Social/crates/flora-social" }
 flora-auth = { path = "products/Flora.Social/crates/modules/flora-auth" }

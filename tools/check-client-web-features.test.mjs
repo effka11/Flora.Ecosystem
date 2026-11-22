@@ -13,6 +13,8 @@ import {
   EXPECTED_WASM_ENTRIES,
   FORBIDDEN_CLIENT_FEATURES,
   FORBIDDEN_CORE_PREFIXES,
+  LOADER_MAX_BYTES,
+  LOADER_MAX_LINES,
   PACKAGE_NAME,
   WASM_BLOCKED_PROFILES,
   WASM_ENTRY_DEPENDENCIES,
@@ -21,6 +23,7 @@ import {
   WASM_TARGET,
   appCdylibPackages,
   checkFeatureMap,
+  checkLoaderBudget,
   checkWasmEntryPackage,
   checkWasmEntryPaths,
   clientFeaturesFromTree,
@@ -552,5 +555,18 @@ describe("wasmEntryPackages", () => {
     });
     assert.equal(mapped.length, 1);
     assert.equal(mapped[0].pkg.name, "social-web-wasm-entry");
+  });
+});
+
+describe("checkLoaderBudget", () => {
+  test("accepts a loader inside the JS-glue budget", () => {
+    assert.deepEqual(checkLoaderBudget("(function () {\n})();\n"), []);
+  });
+
+  test("rejects a loader over the line or byte budget", () => {
+    const tooManyLines = `${"x\n".repeat(LOADER_MAX_LINES)}`;
+    assert.equal(checkLoaderBudget(tooManyLines).length, 1);
+    const tooManyBytes = "x".repeat(LOADER_MAX_BYTES + 1);
+    assert.equal(checkLoaderBudget(tooManyBytes).length, 1);
   });
 });

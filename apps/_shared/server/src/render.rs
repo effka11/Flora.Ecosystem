@@ -2,8 +2,9 @@
 //! Server-side HTML renderer for shell-owned SSR pages (P5-1 / W7b1-ssr).
 //!
 //! Views build a host-neutral [`Page`]; this module owns the document skeleton,
-//! escaping and response headers. The document contains no scripts: the pilot
-//! routes are read-only and must work without JavaScript.
+//! escaping and response headers. Pages are script-free unless a view adds the
+//! single external, SRI-pinned loader tag (P5-3 asset delivery); inline scripts
+//! and styles remain impossible.
 
 use axum::body::Body;
 use axum::http::header::{
@@ -47,6 +48,9 @@ pub enum RenderError {
     /// A stylesheet must not be able to close the `<style>` element.
     #[error("stylesheet contains forbidden markup")]
     UnsafeStylesheet,
+    /// The app-rendered body carries executable markup.
+    #[error("body contains forbidden markup")]
+    UnsafeBody,
 }
 
 /// Renders [`Page`] trees into a complete HTML document.
@@ -82,6 +86,22 @@ impl HtmlRenderer {
     pub fn nonce(&self) -> &str {
         &self.nonce
     }
+
+    /// Renders a document around an app-rendered `<body>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::UnsafeBody`] when the body contains executable
+    /// markup; the body is otherwise injected as the exact hydration target.
+    pub fn render_body(&self, page: &Page, body_html: &str) -> Result<String, RenderError> {
+        check_body(body_html)?;
+        Ok(render_document(
+            page,
+            body_html,
+            &self.nonce,
+            &self.stylesheet,
+        ))
+    }
 }
 
 impl ViewRenderer for HtmlRenderer {
@@ -89,8 +109,32 @@ impl ViewRenderer for HtmlRenderer {
     type Error = RenderError;
 
     fn render(&mut self, page: &Page) -> Result<Self::Output, Self::Error> {
-        Ok(render_document(page, &self.nonce, &self.stylesheet))
+        Ok(render_document(
+            page,
+            &render_body(page),
+            &self.nonce,
+            &self.stylesheet,
+        ))
     }
+}
+
+/// Renders a complete document whose body is already produced by the app view.
+///
+/// The hydration contract test uses this seam to compare the served body with
+/// the Leptos body; production goes through [`render_response_with_body`].
+///
+/// # Errors
+///
+/// Returns [`RenderError`] for a malformed nonce, an unsafe stylesheet or an
+/// unsafe body.
+pub fn render_document_with_body(
+    page: &Page,
+    body_html: &str,
+    nonce: &str,
+    stylesheet: &str,
+) -> Result<String, RenderError> {
+    let renderer = HtmlRenderer::new(nonce.to_string(), stylesheet.to_string())?;
+    renderer.render_body(page, body_html)
 }
 
 /// Renders a `200` pilot page with the public cache policy.
@@ -99,7 +143,8 @@ impl ViewRenderer for HtmlRenderer {
 ///
 /// Returns [`RenderError`] when the nonce or CSP cannot be built.
 pub fn render_response(page: &Page, policy: &ShellPolicy) -> Result<Response, RenderError> {
-    render_response_with(page, policy, StatusCode::OK, PILOT_CACHE_CONTROL)
+    let body = render_body(page);
+    render_response_with_body(page, &body, policy, StatusCode::OK)
 }
 
 /// Renders an error page with `no-store`.
@@ -112,18 +157,45 @@ pub fn render_error_response(
     policy: &ShellPolicy,
     status: StatusCode,
 ) -> Result<Response, RenderError> {
-    render_response_with(page, policy, status, ERROR_CACHE_CONTROL)
+    let body = render_body(page);
+    render_response_with_body(page, &body, policy, status)
+}
+
+/// Renders a page whose body was produced by the app's Leptos view.
+///
+/// This is the P5-3 hydrated path: the document skeleton, head and headers stay
+/// shell-owned, while the body is exactly the render the client entry adopts.
+/// A second body renderer would break the hydration cursor, so the body is
+/// injected verbatim and only executable markup is rejected.
+///
+/// # Errors
+///
+/// Returns [`RenderError`] when the nonce or CSP cannot be built or the body
+/// carries `<script>`/`<style>`/comment markup.
+pub fn render_response_with_body(
+    page: &Page,
+    body_html: &str,
+    policy: &ShellPolicy,
+    status: StatusCode,
+) -> Result<Response, RenderError> {
+    let cache_control = if status == StatusCode::OK {
+        PILOT_CACHE_CONTROL
+    } else {
+        ERROR_CACHE_CONTROL
+    };
+    render_response_with(page, body_html, policy, status, cache_control)
 }
 
 fn render_response_with(
     page: &Page,
+    body_html: &str,
     policy: &ShellPolicy,
     status: StatusCode,
     cache_control: &str,
 ) -> Result<Response, RenderError> {
     let nonce = csp::nonce().map_err(|_| RenderError::Nonce)?;
-    let mut renderer = HtmlRenderer::new(nonce.clone(), stylesheet())?;
-    let html = renderer.render(page)?;
+    let renderer = HtmlRenderer::new(nonce.clone(), stylesheet())?;
+    let html = renderer.render_body(page, body_html)?;
     let csp = csp::content_security_policy(&nonce, policy.csp_report_to.as_deref())?;
 
     let mut response = Response::new(Body::from(html));
@@ -155,8 +227,8 @@ fn insert(headers: &mut HeaderMap, name: HeaderName, value: &str) {
     }
 }
 
-fn render_document(page: &Page, nonce: &str, stylesheet: &str) -> String {
-    let mut html = String::with_capacity(1024 + stylesheet.len());
+fn render_document(page: &Page, body_html: &str, nonce: &str, stylesheet: &str) -> String {
+    let mut html = String::with_capacity(1024 + stylesheet.len() + body_html.len());
     html.push_str("<!DOCTYPE html>\n<html lang=\"");
     write_escaped(&mut html, page.lang());
     html.push_str("\" dir=\"");
@@ -173,12 +245,30 @@ fn render_document(page: &Page, nonce: &str, stylesheet: &str) -> String {
     write_escaped(&mut html, nonce);
     html.push_str("\">\n");
     html.push_str(stylesheet);
-    html.push_str("\n</style>\n</head>\n<body>\n");
-    for node in page.body() {
-        render_node(&mut html, node);
-    }
-    html.push_str("\n</body>\n</html>\n");
+    // No whitespace between `<body>` and the app body: the hydration cursor
+    // starts at the first body child and must find the first view element.
+    html.push_str("\n</style>\n</head>\n<body>");
+    html.push_str(body_html);
+    html.push_str("</body>\n</html>\n");
     html
+}
+
+/// App bodies come from the same Leptos view the client adopts; executable
+/// markup or comments there would bypass the renderer's guarantees.
+fn check_body(body_html: &str) -> Result<(), RenderError> {
+    let lowered = body_html.to_ascii_lowercase();
+    if lowered.contains("<script") || lowered.contains("<style") || lowered.contains("<!--") {
+        return Err(RenderError::UnsafeBody);
+    }
+    Ok(())
+}
+
+fn render_body(page: &Page) -> String {
+    let mut body = String::with_capacity(256);
+    for node in page.body() {
+        render_node(&mut body, node);
+    }
+    body
 }
 
 fn render_head_tag(html: &mut String, tag: HeadTagRef<'_>) {
@@ -213,6 +303,27 @@ fn render_head_tag(html: &mut String, tag: HeadTagRef<'_>) {
                 html.push('"');
             }
             html.push_str(">\n");
+        }
+        HeadTagRef::Script {
+            src,
+            integrity,
+            data,
+        } => {
+            // External, deferred and SRI-pinned: the document never carries an
+            // inline script, so `script-src 'self'` plus `integrity` is enough.
+            html.push_str("<script src=\"");
+            write_escaped(html, src);
+            html.push_str("\" integrity=\"");
+            write_escaped(html, integrity);
+            html.push('"');
+            for (name, value) in data {
+                html.push(' ');
+                html.push_str(name);
+                html.push_str("=\"");
+                write_escaped(html, value);
+                html.push('"');
+            }
+            html.push_str(" defer></script>\n");
         }
     }
 }
@@ -378,6 +489,50 @@ mod tests {
         assert!(html.contains("&lt;/style&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
         assert!(!html.contains("</style><script"));
         assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn script_head_tag_is_external_deferred_and_data_bearing() {
+        let mut page = Page::new("Feed", "en", Direction::Ltr).expect("page");
+        let script = HeadTag::script(
+            "/flora-assets/0123456789abcdef/flora-entry.js",
+            "sha384-abc",
+        )
+        .expect("script")
+        .with_data("data-flora-entry-abi", "1")
+        .expect("abi")
+        .with_data("data-flora-wasm-sha256", "deadbeef")
+        .expect("hash");
+        page.push_head(script);
+        let mut renderer = HtmlRenderer::new("0123456789abcdef", "body{}").expect("renderer");
+        let html = renderer.render(&page).expect("render");
+        assert!(html.contains(
+            "<script src=\"/flora-assets/0123456789abcdef/flora-entry.js\" integrity=\"sha384-abc\" data-flora-entry-abi=\"1\" data-flora-wasm-sha256=\"deadbeef\" defer></script>"
+        ));
+        assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn app_body_is_injected_verbatim_and_rejects_executable_markup() {
+        let page = Page::new("Feed", "en", Direction::Ltr).expect("page");
+        let renderer = HtmlRenderer::new("0123456789abcdef", "body{}").expect("renderer");
+        let html = renderer
+            .render_body(&page, "<a href=\"/feed\">Feed</a><!>")
+            .expect("html");
+        assert!(html.contains("<body><a href=\"/feed\">Feed</a><!></body>"));
+        for body in [
+            "<script>alert(1)</script>",
+            "<style>body{}</style>",
+            "<!-- hidden -->",
+        ] {
+            assert!(
+                matches!(
+                    renderer.render_body(&page, body),
+                    Err(RenderError::UnsafeBody)
+                ),
+                "{body}"
+            );
+        }
     }
 
     #[test]

@@ -1720,8 +1720,10 @@ dependencies = [
  "ammonia",
  "anyhow",
  "axum",
+ "bytes",
  "data-encoding",
  "ed25519-dalek",
+ "flate2",
  "flora-client-http",
  "flora-tokens",
  "flora-ui",
@@ -4791,8 +4793,6 @@ dependencies = [
  "axum",
  "ed25519-dalek",
  "flora-shell",
- "flora-tokens",
- "flora-ui",
  "render-contracts",
  "serde_json",
  "social-web-view",
@@ -4800,7 +4800,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tower",
- "view-id",
 ]
 
 [[package]]

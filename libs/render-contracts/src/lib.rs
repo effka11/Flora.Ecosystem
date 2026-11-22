@@ -211,7 +211,14 @@ pub struct HeadTag {
 enum HeadKind {
     MetaName(String),
     MetaProperty(String),
-    Link { rel: String, href: String },
+    Link {
+        rel: String,
+        href: String,
+    },
+    Script {
+        integrity: String,
+        data: Vec<(String, String)>,
+    },
 }
 
 /// Borrowed view of a [`HeadTag`] for renderers.
@@ -239,6 +246,15 @@ pub enum HeadTagRef<'a> {
         href: &'a str,
         /// Optional `hreflang`.
         hreflang: Option<&'a str>,
+    },
+    /// `<script src="..." integrity="..." defer></script>`
+    Script {
+        /// Same-origin script URL.
+        src: &'a str,
+        /// Subresource-integrity metadata.
+        integrity: &'a str,
+        /// Validated `data-*` attributes (hash pin, entry ABI).
+        data: &'a [(String, String)],
     },
 }
 
@@ -307,6 +323,70 @@ impl HeadTag {
         })
     }
 
+    /// Builds a deferred, same-origin classic script entry with SRI metadata.
+    ///
+    /// The shell emits no inline scripts: the loader is an external file pinned
+    /// by `integrity` and the document CSP allows it through `'self'`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::InvalidAttrValue`] for a target that is not a
+    /// same-origin absolute path or for malformed SRI metadata.
+    pub fn script(
+        src: impl Into<String>,
+        integrity: impl Into<String>,
+    ) -> Result<Self, RenderError> {
+        let src = src.into();
+        let integrity = integrity.into();
+        if !valid_script_src(&src) {
+            return Err(RenderError::InvalidAttrValue(src));
+        }
+        if !valid_integrity(&integrity) {
+            return Err(RenderError::InvalidAttrValue(integrity));
+        }
+        Ok(Self {
+            kind: HeadKind::Script {
+                integrity,
+                data: Vec::new(),
+            },
+            content: src,
+            hreflang: None,
+        })
+    }
+
+    /// Adds one `data-*` attribute to a script entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::InvalidAttrName`] for a name that is not
+    /// `data-…` lowercase, [`RenderError::InvalidAttrValue`] for control
+    /// characters or a duplicate name, and [`RenderError::InvalidAttrValue`]
+    /// when the entry is not a script.
+    pub fn with_data(
+        mut self,
+        name: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Result<Self, RenderError> {
+        let name = name.into();
+        let value = value.into();
+        if !valid_data_name(&name) {
+            return Err(RenderError::InvalidAttrName(name));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(RenderError::InvalidAttrValue(name));
+        }
+        match &mut self.kind {
+            HeadKind::Script { data, .. } => {
+                if data.iter().any(|(existing, _)| existing == &name) {
+                    return Err(RenderError::DuplicateAttr(name));
+                }
+                data.push((name, value));
+                Ok(self)
+            }
+            _ => Err(RenderError::InvalidAttrValue(name)),
+        }
+    }
+
     /// Adds `hreflang` to a link entry.
     ///
     /// # Errors
@@ -341,6 +421,11 @@ impl HeadTag {
                 rel,
                 href,
                 hreflang: self.hreflang.as_deref(),
+            },
+            HeadKind::Script { integrity, data } => HeadTagRef::Script {
+                src: &self.content,
+                integrity,
+                data,
             },
         }
     }
@@ -592,6 +677,39 @@ fn valid_href(href: &str) -> bool {
         || (href.starts_with('/') && !href.starts_with("//"))
 }
 
+/// Scripts are shell-owned assets only: same-origin absolute paths, never a
+/// protocol-relative or external URL.
+fn valid_script_src(src: &str) -> bool {
+    !src.is_empty()
+        && !src.chars().any(char::is_control)
+        && !src.chars().any(char::is_whitespace)
+        && src.starts_with('/')
+        && !src.starts_with("//")
+}
+
+fn valid_integrity(integrity: &str) -> bool {
+    let Some(digest) = integrity
+        .strip_prefix("sha256-")
+        .or_else(|| integrity.strip_prefix("sha384-"))
+        .or_else(|| integrity.strip_prefix("sha512-"))
+    else {
+        return false;
+    };
+    integrity.len() <= 200
+        && !digest.is_empty()
+        && digest
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/' | '='))
+}
+
+fn valid_data_name(name: &str) -> bool {
+    name.len() > 5
+        && name.starts_with("data-")
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+}
+
 fn is_reserved_attr(name: &str) -> bool {
     name == "style" || name == "data-flora-id" || name.starts_with("on")
 }
@@ -748,6 +866,73 @@ mod tests {
                 href: "/feed",
                 hreflang: Some("ru-RU")
             }
+        ));
+    }
+
+    #[test]
+    fn script_head_tag_is_same_origin_and_sri_pinned() {
+        let script = HeadTag::script("/flora-assets/abc/flora-entry.js", "sha384-abc123+/=")
+            .expect("script");
+        assert!(matches!(
+            script.tag(),
+            HeadTagRef::Script {
+                src: "/flora-assets/abc/flora-entry.js",
+                integrity: "sha384-abc123+/=",
+                data: _
+            }
+        ));
+
+        for src in [
+            "https://cdn.example/x.js",
+            "//evil.example/x.js",
+            "relative.js",
+            "/has space.js",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    HeadTag::script(src, "sha384-abc"),
+                    Err(RenderError::InvalidAttrValue(_))
+                ),
+                "{src}"
+            );
+        }
+        for integrity in ["", "sha1-abc", "sha384-", "sha384-ab c", "md5-abc"] {
+            assert!(
+                matches!(
+                    HeadTag::script("/flora-assets/x.js", integrity),
+                    Err(RenderError::InvalidAttrValue(_))
+                ),
+                "{integrity}"
+            );
+        }
+        let script = HeadTag::script("/x.js", "sha384-abc").expect("script");
+        assert!(matches!(
+            script.with_hreflang("en"),
+            Err(RenderError::InvalidAttrValue(_))
+        ));
+
+        let pinned = HeadTag::script("/x.js", "sha384-abc")
+            .expect("script")
+            .with_data("data-flora-wasm-sha256", "deadbeef")
+            .expect("data");
+        assert!(matches!(
+            pinned.clone().with_data("data-flora-wasm-sha256", "x"),
+            Err(RenderError::DuplicateAttr(_))
+        ));
+        for name in ["sha256", "data-", "data-Flora", "data-x y", "onclick"] {
+            assert!(
+                matches!(
+                    pinned.clone().with_data(name, "x"),
+                    Err(RenderError::InvalidAttrName(_))
+                ),
+                "{name}"
+            );
+        }
+        let meta = HeadTag::meta_name("description", "x").expect("meta");
+        assert!(matches!(
+            meta.with_data("data-x", "y"),
+            Err(RenderError::InvalidAttrValue(_))
         ));
     }
 

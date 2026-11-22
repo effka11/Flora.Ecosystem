@@ -45,6 +45,7 @@
 // The build script wraps the checked-in files so rustfmt never rewrites them.
 include!(concat!(env!("OUT_DIR"), "/schema_include.rs"));
 
+pub mod assets;
 pub mod bridge_ticket;
 pub mod cookies;
 pub mod csp;
@@ -70,6 +71,7 @@ pub mod upstream_context;
 pub mod upstream_html;
 pub mod upstream_response;
 
+pub use assets::{ASSET_PREFIX, AssetError, MANIFEST_FILE, WasmAssets};
 pub use bridge_ticket::{
     BRIDGE_TICKET_TTL_SECONDS, BridgeTicketError, BridgeTicketRequest,
     apply_bridge_exchange_headers, consume_bridge_ticket, issue_bridge_ticket,
@@ -124,8 +126,8 @@ pub use no_js_form::{
 };
 pub use policy::{AppId, PolicyError, ShellPolicy};
 pub use render::{
-    ERROR_CACHE_CONTROL, HtmlRenderer, PILOT_CACHE_CONTROL, RenderError, render_error_response,
-    render_response, stylesheet,
+    ERROR_CACHE_CONTROL, HtmlRenderer, PILOT_CACHE_CONTROL, RenderError, render_document_with_body,
+    render_error_response, render_response, render_response_with_body, stylesheet,
 };
 pub use render_context::{
     RENDER_CONTEXT_TTL_SECONDS, RenderRequest, issue_render_context, verify_render_context,

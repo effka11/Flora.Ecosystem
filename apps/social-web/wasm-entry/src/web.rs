@@ -12,6 +12,18 @@ use social_web_view::content::{self, PageData};
 use social_web_view::hydration::{self, MAIN_ELEMENT_ID, PAYLOAD_ATTR, SIGNATURE_ATTR};
 
 static HYDRATION_STARTED: AtomicBool = AtomicBool::new(false);
+static PANIC_HOOK: AtomicBool = AtomicBool::new(false);
+
+/// Routes a panic message to the console instead of trapping silently; the
+/// observability sink is P6-1, the message is the contract-testable part today.
+fn install_panic_hook() {
+    if PANIC_HOOK.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::panic::set_hook(Box::new(|info| {
+        web_sys::console::error_1(&JsValue::from_str(&format!("flora-entry panic: {info}")));
+    }));
+}
 
 /// Entry ABI version; the loader and the Service Worker compare it.
 #[wasm_bindgen]
@@ -48,6 +60,7 @@ pub fn on_browser_event(event: &str) -> Result<(), JsValue> {
 }
 
 fn hydrate_if_present() -> Result<(), JsValue> {
+    install_panic_hook();
     let window = web_sys::window().ok_or_else(|| JsValue::from_str("flora-entry: no window"))?;
     let document = window
         .document()
@@ -88,10 +101,12 @@ fn hydrate_if_present() -> Result<(), JsValue> {
         leptos::mount::mount_to_body(move || {
             social_web_view::leptos_view::body(content, attributes)
         });
+        mark(&document, "rendered");
     } else {
         leptos::mount::hydrate_body(move || {
             social_web_view::leptos_view::body(content, attributes)
         });
+        mark(&document, "adopted");
     }
     Ok(())
 }
@@ -107,6 +122,15 @@ fn clear_body(document: &web_sys::Document) {
         while let Some(child) = body.first_child() {
             let _ = body.remove_child(&child);
         }
+    }
+}
+
+/// Hydration outcome for tests/telemetry: `adopted` keeps the SSR nodes,
+/// `rendered` is the production mismatch fallback; the loader marks `error`
+/// when the entry never reaches this point.
+fn mark(document: &web_sys::Document, value: &str) {
+    if let Some(root) = document.document_element() {
+        let _ = root.set_attribute("data-flora-hydrated", value);
     }
 }
 

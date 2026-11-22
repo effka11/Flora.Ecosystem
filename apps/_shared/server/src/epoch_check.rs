@@ -85,6 +85,8 @@ pub struct ShellState {
     pub rate: Arc<RateLimiter>,
     /// Residual Next.js render path; `None` keeps the historical behaviour.
     pub front_door: Option<Arc<FrontDoor>>,
+    /// Opt-in route-group wasm assets; `None` mounts no `/flora-assets/*` route.
+    pub assets: Option<Arc<crate::assets::WasmAssets>>,
 }
 
 impl ShellState {
@@ -104,7 +106,15 @@ impl ShellState {
             keys,
             rate,
             front_door: None,
+            assets: None,
         }
+    }
+
+    /// Mounts the opt-in route-group wasm asset registry.
+    #[must_use]
+    pub fn with_assets(mut self, assets: Arc<crate::assets::WasmAssets>) -> Self {
+        self.assets = Some(assets);
+        self
     }
 
     /// Mounts the opt-in front-door render path.
@@ -128,11 +138,15 @@ pub fn public_router(state: ShellState) -> Router {
 /// optional front-door fallback.
 pub fn public_router_with(state: ShellState, pages: Router<ShellState>) -> Router {
     let has_front_door = state.front_door.is_some();
-    let router = Router::new()
+    let has_assets = state.assets.is_some();
+    let mut router = Router::new()
         .route("/health", get(health))
         .route("/api/fscp/epoch-check", post(epoch_check))
-        .merge(pages)
-        .layer(DefaultBodyLimit::max(EPOCH_CHECK_BODY_LIMIT));
+        .merge(pages);
+    if has_assets {
+        router = router.route("/flora-assets/{*path}", get(crate::assets::serve));
+    }
+    let router = router.layer(DefaultBodyLimit::max(EPOCH_CHECK_BODY_LIMIT));
     let router = if has_front_door {
         router.fallback(front_door_render)
     } else {
@@ -451,6 +465,7 @@ mod tests {
                 keys,
                 rate: Arc::new(RateLimiter::new(limit)),
                 front_door: None,
+                assets: None,
             },
             upstream,
         )

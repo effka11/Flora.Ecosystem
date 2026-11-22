@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use flora_shell::epoch_check::ShellState;
-use flora_shell::render::{render_error_response, render_response};
+use flora_shell::render::render_response_with_body;
 use social_web_view::content::{self, ErrorKind, PageData, Route, Theme};
 use social_web_view::hydration;
 use social_web_view::i18n::Locale;
@@ -148,14 +148,16 @@ fn respond(data: PageData, state: &ShellState, status: StatusCode) -> Response {
     let Ok(hydration) = hydration::attributes(&data) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let Ok(page) = view::page(&content, &hydration) else {
+    let Ok(mut page) = view::page(&content) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let rendered = if status == StatusCode::OK {
-        render_response(&page, &state.policy)
-    } else {
-        render_error_response(&page, &state.policy, status)
-    };
+    // The hydrated route group carries exactly one external, SRI-pinned loader
+    // tag; without the opt-in asset registry the pages stay script-free.
+    if let Some(assets) = &state.assets {
+        page.push_head(assets.head_tag().clone());
+    }
+    let body = view::body(&content, &hydration);
+    let rendered = render_response_with_body(&page, &body, &state.policy, status);
     match rendered {
         Ok(response) => {
             let mut response = response;

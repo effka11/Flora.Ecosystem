@@ -1,12 +1,12 @@
-//! Hydration contract: the SSR body and the Leptos hydration body are the same
-//! DOM tree, so `hydrate_body` can adopt the server-rendered nodes.
+//! Hydration contract: the served `<body>` is exactly the Leptos hydration
+//! body, so `hydrate_body` adopts the server-rendered nodes.
 //!
-//! This is the CI mismatch gate for P5-3. A browser E2E run (P5-4/G2) adds the
-//! real engine matrix; here the two renderers consume the same content model,
-//! and this test fails as soon as the token sequences diverge.
+//! This is the CI mismatch gate for P5-3. The Leptos hydration cursor needs the
+//! `<!>` anchors SSR emits for dynamic regions, so the body has one renderer;
+//! this test fails if the server ever re-introduces a second body renderer.
+//! A browser E2E run adds the real engine matrix.
 
-use flora_shell::render::{HtmlRenderer, stylesheet};
-use render_contracts::ViewRenderer;
+use flora_shell::render::{render_document_with_body, stylesheet};
 use social_web_view::content::{self, ErrorKind, PageData, Route, Theme};
 use social_web_view::hydration;
 use social_web_view::i18n::Locale;
@@ -23,16 +23,16 @@ fn data(route: Route, locale: Locale) -> PageData {
 fn ssr_document(data: &PageData) -> String {
     let content = content::resolve(data).expect("content");
     let hydration = hydration::attributes(data).expect("hydration");
-    let page = social_web_server::view::page(&content, &hydration).expect("page");
-    let mut renderer = HtmlRenderer::new("0123456789abcdef", stylesheet()).expect("renderer");
-    renderer.render(&page).expect("html")
+    let page = social_web_server::view::page(&content).expect("page");
+    let body = social_web_server::view::body(&content, &hydration);
+    render_document_with_body(&page, &body, "0123456789abcdef", &stylesheet()).expect("html")
 }
 
 fn ssr_body(data: &PageData) -> String {
     ssr_document(data)
-        .split("<body>\n")
+        .split("<body>")
         .nth(1)
-        .and_then(|rest| rest.split("\n</body>").next())
+        .and_then(|rest| rest.split("</body>").next())
         .expect("body")
         .to_string()
 }
@@ -43,129 +43,8 @@ fn hydration_body(data: &PageData) -> String {
     social_web_view::leptos_view::body_html(content, hydration)
 }
 
-fn unescape(value: &str) -> String {
-    value
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
-}
-
-fn normalize_tag(raw: &str) -> String {
-    let raw = raw.trim();
-    if let Some(name) = raw.strip_prefix('/') {
-        return format!("</{}>", name.trim().to_ascii_lowercase());
-    }
-    if raw.starts_with('!') {
-        return raw.to_string();
-    }
-    let bytes = raw.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() && !bytes[index].is_ascii_whitespace() {
-        index += 1;
-    }
-    let name = raw[..index].to_ascii_lowercase();
-    let mut attrs = Vec::new();
-    while index < bytes.len() {
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-        if index >= bytes.len() {
-            break;
-        }
-        let attr_start = index;
-        while index < bytes.len() && bytes[index] != b'=' && !bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-        let attr_name = raw[attr_start..index].to_ascii_lowercase();
-        if attr_name.is_empty() {
-            break;
-        }
-        if index >= bytes.len() || bytes[index] != b'=' {
-            attrs.push(attr_name);
-            continue;
-        }
-        index += 1;
-        let value = if index < bytes.len() && bytes[index] == b'"' {
-            index += 1;
-            let value_start = index;
-            while index < bytes.len() && bytes[index] != b'"' {
-                index += 1;
-            }
-            let value = unescape(&raw[value_start..index]);
-            if index < bytes.len() {
-                index += 1;
-            }
-            value
-        } else {
-            let value_start = index;
-            while index < bytes.len() && !bytes[index].is_ascii_whitespace() {
-                index += 1;
-            }
-            unescape(&raw[value_start..index])
-        };
-        attrs.push(format!("{attr_name}={value}"));
-    }
-    attrs.sort();
-    if attrs.is_empty() {
-        format!("<{name}>")
-    } else {
-        format!("<{} {}>", name, attrs.join(" "))
-    }
-}
-
-fn push_text(tokens: &mut Vec<String>, text: &str) {
-    let decoded = unescape(text);
-    let collapsed = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !collapsed.is_empty() {
-        tokens.push(format!("#{collapsed}"));
-    }
-}
-
-fn tokens(html: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut rest = html;
-    while let Some(start) = rest.find('<') {
-        push_text(&mut tokens, &rest[..start]);
-        let Some(offset) = rest[start..].find('>') else {
-            break;
-        };
-        let end = start + offset;
-        let tag = normalize_tag(&rest[start + 1..end]);
-        // Leptos emits `<!>` placeholders for fragment/list tails; the
-        // hydration cursor owns them, so the SSR contract ignores them.
-        if !tag.starts_with('!') {
-            tokens.push(tag);
-        }
-        rest = &rest[end + 1..];
-    }
-    push_text(&mut tokens, rest);
-    tokens
-}
-
-fn assert_same_body(data: &PageData, label: &str) {
-    let ssr = tokens(&ssr_body(data));
-    let hydration = tokens(&hydration_body(data));
-    if ssr == hydration {
-        return;
-    }
-    let at = ssr
-        .iter()
-        .zip(hydration.iter())
-        .position(|(left, right)| left != right)
-        .unwrap_or_else(|| ssr.len().min(hydration.len()));
-    panic!(
-        "{label}: hydration body diverged at token {at}\nssr: {:?}\nhydration: {:?}\nssr context: {:?}\nhydration context: {:?}",
-        ssr.get(at),
-        hydration.get(at),
-        ssr.get(at.saturating_sub(3)..(at + 3).min(ssr.len())),
-        hydration.get(at.saturating_sub(3)..(at + 3).min(hydration.len())),
-    );
-}
-
 #[test]
-fn ssr_and_hydration_bodies_match() {
+fn served_body_is_the_hydration_body() {
     let cases = [
         (data(Route::Feed { page: 1 }, Locale::En), "feed page 1 en"),
         (data(Route::Feed { page: 2 }, Locale::En), "feed page 2 en"),
@@ -190,8 +69,24 @@ fn ssr_and_hydration_bodies_match() {
         ),
     ];
     for (case, label) in cases {
-        assert_same_body(&case, label);
+        assert_eq!(ssr_body(&case), hydration_body(&case), "{label}");
     }
+}
+
+#[test]
+fn body_carries_leptos_hydration_anchors() {
+    // A hand-written body has no `<!>` anchors and traps the cursor in
+    // release; keeping the assertion here makes that regression loud in CI.
+    let feed = ssr_body(&data(Route::Feed { page: 1 }, Locale::En));
+    assert!(
+        feed.contains("<!>"),
+        "feed body must carry the Leptos dynamic-region anchors"
+    );
+    assert!(
+        feed.starts_with("<a"),
+        "the hydration cursor starts at the first element"
+    );
+    assert!(!feed.starts_with('\n'));
 }
 
 #[test]

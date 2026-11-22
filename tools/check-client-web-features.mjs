@@ -33,7 +33,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -122,6 +122,37 @@ export const WASM_ENTRY_DEPENDENCIES = Object.freeze([
   "flora-client-web",
   "social-web-view",
 ]);
+
+/**
+ * First-party loader of the route-group artifact (`budgets.md`: JS glue
+ * ≤ 500 lines / ≤ 30 KB; third-party transfer is a separate budget).
+ */
+export const LOADER_PATH = "apps/social-web/wasm-entry/loader/flora-entry.js";
+
+/** Line budget for the loader. */
+export const LOADER_MAX_LINES = 500;
+
+/** Byte budget for the loader. */
+export const LOADER_MAX_BYTES = 30 * 1024;
+
+/**
+ * Checks the loader against the JS-glue budget.
+ *
+ * @param {string} source loader source
+ * @returns {string[]} problems, empty when the budget holds
+ */
+export function checkLoaderBudget(source) {
+  const problems = [];
+  const lines = source.split("\n").length;
+  const bytes = Buffer.byteLength(source, "utf8");
+  if (lines > LOADER_MAX_LINES) {
+    problems.push(`loader has ${lines} lines; budget is ${LOADER_MAX_LINES}`);
+  }
+  if (bytes > LOADER_MAX_BYTES) {
+    problems.push(`loader has ${bytes} bytes; budget is ${LOADER_MAX_BYTES}`);
+  }
+  return problems;
+}
 
 /** Generated directories the `apps/` scan does not descend into. */
 export const SKIPPED_DIRECTORY_NAMES = Object.freeze([
@@ -687,6 +718,22 @@ function runCli(argv) {
 
     console.log(
       `client-web-features: wasm-entry paths: [${wasmEntries.join(", ")}]`,
+    );
+
+    const loaderFile = path.join(repoRoot, LOADER_PATH);
+    if (!existsSync(loaderFile)) {
+      console.error(`client-web-features: loader missing: ${LOADER_PATH}`);
+      return 1;
+    }
+    const loaderProblems = checkLoaderBudget(readFileSync(loaderFile, "utf8"));
+    if (loaderProblems.length > 0) {
+      for (const problem of loaderProblems) {
+        console.error(`client-web-features: loader: ${problem}`);
+      }
+      return 1;
+    }
+    console.log(
+      `client-web-features: loader ${LOADER_PATH}: budget ok (≤${LOADER_MAX_LINES} lines, ≤${LOADER_MAX_BYTES} B)`,
     );
 
     for (const profile of BUILD_PROFILES) {
