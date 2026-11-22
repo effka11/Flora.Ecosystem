@@ -48,7 +48,7 @@
 | Next.js front-door cutover и production-включение | deployment + web | P4-1b/P6-1 | red, решение — `<fill>` |
 | Shell media sign client (DTO placement) | architect + web | media UI/P5-1 | `<fill>`; options — §6 |
 | Live form route wiring (rate-limit/honeypot/min-fill до execute) | web | P4-1b | red |
-| Per-browser CSP/COEP matrix | web + security | P5-2/P5-4 | red |
+| Per-browser CSP/COEP matrix | web + security | P5-2/P5-4 | agent evidence green (P5-2: Chromium/Firefox/WebKit, TT enforced 3/3, `style-src-attr` blocked, COEP n/a pilot; WebKit keyboard residual accepted for G1 2026-11-22, residual G1-R3) — [`p5-g1-evidence.md`](p5-g1-evidence.md); security acceptance pending |
 
 ## 4. Подписи
 

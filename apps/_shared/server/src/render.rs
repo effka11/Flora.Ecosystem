@@ -351,7 +351,9 @@ mod tests {
     #[test]
     fn document_escapes_text_and_embeds_head_and_style() {
         let mut page = page();
-        page.push_head(HeadTag::meta_name("description", "\"quoted\" & <tag>").expect("meta"));
+        page.push_head(
+            HeadTag::meta_name("description", "\"quoted\" </style> & <tag>").expect("meta"),
+        );
         page.push_head(
             HeadTag::link("canonical", "https://social.flora-s.net/feed").expect("canonical"),
         );
@@ -359,7 +361,7 @@ mod tests {
             Element::new(Tag::Main)
                 .attr("id", "flora-main")
                 .expect("id")
-                .text("<script>alert('x')</script>"),
+                .text("</style><script>alert('x')</script>"),
         );
         let mut renderer =
             HtmlRenderer::new("0123456789abcdef", "body { color: red; }").expect("renderer");
@@ -369,11 +371,12 @@ mod tests {
         assert!(html.contains("<html lang=\"ru\" dir=\"rtl\">"));
         assert!(html.contains("<title>Feed &lt;x&gt;</title>"));
         assert!(html.contains(
-            "<meta name=\"description\" content=\"&quot;quoted&quot; &amp; &lt;tag&gt;\">"
+            "<meta name=\"description\" content=\"&quot;quoted&quot; &lt;/style&gt; &amp; &lt;tag&gt;\">"
         ));
         assert!(html.contains("<link rel=\"canonical\" href=\"https://social.flora-s.net/feed\">"));
         assert!(html.contains("<style nonce=\"0123456789abcdef\">"));
-        assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+        assert!(html.contains("&lt;/style&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+        assert!(!html.contains("</style><script"));
         assert!(!html.contains("<script>"));
     }
 

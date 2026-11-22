@@ -73,7 +73,7 @@
 | P4-4 | P4 | W7a3 media/SSE/proxy | media owner | security reviewer | yes | expiry/tamper/scope/access; `flora-content`/`flora-messaging` signing tests; foreign `media_id` → 403; batch sign p95/N+1 absence; SSE ≥1k concurrent + reconnect/resync; native media sign Bearer→DPoP transition | yes — media-origin provisioning (web + infrastructure, before P4-4) |
 | P5-0 | P5 | G1/G2 metrics | perf/CI owner | product owner | no | Evidence: `budgets.md` — G1/G2 метрика/порог + профиль + owner/date; G2 cache/navigation budget; значения до P5-1 (G1) / P5-3 (G2) | no (подписи perf/CI + product owner исполняются на G1/G2 gates P5-2/P5-4) |
 | P5-1 | P5 | W7b1-ssr | web lead | architect | no | TTFB/LCP/dev velocity; a11y/SEO/no-JS; parity; exact 2–3 route set recorded (owner web lead) | no |
-| P5-2 | P5 | G1 gate | web lead | architect | no | axe 0 critical/serious; keyboard; SEO/no-JS; dev velocity report по P5-0; per-browser CSP/TT/COEP + WebKit/Firefox; SSR encoding/XSS payloads | yes — G1 sign-off (product owner + architect); screen-reader smoke |
+| P5-2 | P5 | G1 gate | web lead | architect | no | axe 0 critical/serious; keyboard; SEO/no-JS; dev velocity report по P5-0 (waived for G1 2026-11-22, W7c); per-browser CSP/TT/COEP + WebKit/Firefox; SSR encoding/XSS payloads | yes — G1 sign-off waived; G1 closed waiver-based 2026-11-22; screen-reader smoke — G2 |
 | P5-3 | P5 | W7b1-hydrated | web lead | client lead | no | INP/TBT/startup; route-group ≤2.0 MB + UI ≤0.7 MB compressed; hydration mismatch tests; snapshot field allowlist/no secrets; navigation budget | no |
 | P5-4 | P5 | G2 gate | web lead | architect | no | a11y/IME/CSP/TT; per-browser matrix; goal metric/product-value threshold из P5-0; cache/navigation budget evidence | yes — G2 sign-off (product owner + architect); screen-reader smoke |
 | P5-5 | P5 | remediation loop | web lead | architect | no | ≤2 цикла на проваленный гейт (§0.6); fixed scope + verification budget; evidence возврата в P5-1 (G1) / P5-3 (G2) | no |
@@ -101,7 +101,7 @@
 Ни один пункт ниже не отмечен как выполненный; это обязательные human-only гейты программы:
 
 - [ ] Именные подписи W0a (architect + security + product owner)
-- [ ] Подписи G1/G2 (product owner + architect)
+- [ ] Подписи G1/G2 (product owner + architect) — **G1 signature waived by user decision 2026-11-22 (signatures not required); G1 closed waiver-based 2026-11-22**; G2 — по своему гейту; waiver/residual — [`p5-g1-human-checklist.md`](p5-g1-human-checklist.md)
 - [ ] P4 security sign-off P4-2a/P4-2b/P4-3/P4-4 (security reviewer; evidence и позиции — [`p4-security-signoff.md`](p4-security-signoff.md)) — **waived by user decision 2026-11-22 (signatures not required)**
 - [ ] `signed-urls.md` named sign-off (media owner + security owner; ADR-10 content accepted 2026-11-22) — **waived 2026-11-22**
 - [ ] P5-0 G1/G2 named sign-off (perf/CI + product owner; значения уже в [`budgets.md`](../perf/budgets.md)) — **waived 2026-11-22**
@@ -118,7 +118,7 @@
 - [ ] W2c1b-chat 30-day canary exit (wait-state, owner/date)
 - [ ] P3-G staged canary 1%→10%→50%→100% (wait-state, owner/date; FSCP + security)
 - [ ] P3-G restore drill (обязателен) + read-only export/downgrade или signed data-loss acceptance (только data-loss; owner FSCP + security; owner/date)
-- [ ] Screen-reader smoke G1/G2
+- [ ] Screen-reader smoke G1/G2 — **G1 waived 2026-11-22 (residual G1-R1); G2 open: checklist [`p5-g1-human-checklist.md`](p5-g1-human-checklist.md) §2**
 - [ ] Device a11y/IME M1/M2
 - [ ] Store review W9d
 - [ ] Redis HA provisioning (owner infrastructure + security; wait-state, owner/date; before P4-2b)

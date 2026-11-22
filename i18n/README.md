@@ -34,7 +34,8 @@
 - `libs/flora-tokens/generated/i18n_keys.rs` — typed key constants + `LOCALES`/`ALL_KEYS`; генерируется из каталогов.
 - Ручные правки generated-файлов запрещены: drift-тест сравнивает файл с регенерацией.
 - Регенерация: `cargo run -p flora-tokens --bin flora-tokens-generate`.
-- Runtime-форматтер — `flora-ui` (P4-1b); каталоги и ключи — host-neutral `libs/flora-tokens`.
+- Runtime-форматтер — `flora-ui::i18n` (P4-1b, 2026-11-22): plain text, `{name}`, `plural`, `selectordinal`, `offset`, `#`, fallback `ru -> en`; `#` — структурный `MessagePart::Pound`, а не текст. Каталоги и ключи остаются host-neutral `libs/flora-tokens`.
+- Runtime не исполняет пользовательские format strings: сообщения парсятся из checked-in каталогов; неподдерживаемая конструкция — ошибка сборки/парсинга.
 
 ## Владельцы
 

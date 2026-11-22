@@ -50,6 +50,13 @@ pub const COMPONENT_CSS: &str = r#"
 .flora-ui-button--ghost { border-color: transparent; }
 .flora-ui-button--danger { border-color: var(--flora-signal); color: var(--flora-signal); }
 .flora-ui-button:disabled, .flora-ui-button[disabled] { opacity: 0.6; cursor: not-allowed; }
+.flora-ui-link { color: var(--flora-accent); text-decoration: underline; text-underline-offset: var(--flora-sPx-3); }
+.flora-ui-link:hover { color: var(--flora-white-template); }
+.flora-ui-link--nav { display: inline-block; padding: var(--flora-grid-step-fine) var(--flora-sPx-8); }
+.flora-ui-link--brand { font-weight: 600; text-decoration: none; }
+.flora-ui-list { margin: 0; padding-inline-start: var(--flora-grid-step); }
+.flora-ui-list--plain { list-style: none; padding: 0; }
+.flora-ui-list-item + .flora-ui-list-item { margin-block-start: var(--flora-grid-step-fine); }
 "#;
 
 /// Component build error.
@@ -74,7 +81,7 @@ pub enum ButtonVariant {
 }
 
 impl ButtonVariant {
-    const fn modifier(self) -> &'static str {
+    pub(crate) const fn modifier(self) -> &'static str {
         match self {
             Self::Primary => "primary",
             Self::Secondary => "secondary",
@@ -119,6 +126,16 @@ pub enum TextTone {
     Secondary,
     /// Signal colour (errors, destructive hints).
     Signal,
+}
+
+impl TextTone {
+    pub(crate) const fn modifier(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Secondary => "secondary",
+            Self::Signal => "signal",
+        }
+    }
 }
 
 /// Heading level for [`TextProps`].
@@ -215,6 +232,155 @@ pub const fn tone_token(tone: TextTone) -> &'static str {
     }
 }
 
+/// Link visual variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkVariant {
+    /// Inline text link.
+    Inline,
+    /// Navigation link with the grid tap target.
+    Nav,
+    /// Brand link without underline.
+    Brand,
+}
+
+impl LinkVariant {
+    pub(crate) const fn modifier(self) -> &'static str {
+        match self {
+            Self::Inline => "inline",
+            Self::Nav => "nav",
+            Self::Brand => "brand",
+        }
+    }
+}
+
+/// Link props.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkProps {
+    /// Destination URL (validated by the element contract).
+    pub href: String,
+    /// Visible label (escaped by the renderer).
+    pub label: String,
+    /// Visual variant.
+    pub variant: LinkVariant,
+    /// Marks the current page with `aria-current="page"`.
+    pub current: bool,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl LinkProps {
+    /// Inline link with the given destination and label.
+    #[must_use]
+    pub fn new(href: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            href: href.into(),
+            label: label.into(),
+            variant: LinkVariant::Inline,
+            current: false,
+            node_id: None,
+        }
+    }
+}
+
+/// List kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    /// `<ul>`
+    Unordered,
+    /// `<ol>`
+    Ordered,
+}
+
+/// List props.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListProps {
+    /// Ordered or unordered.
+    pub kind: ListKind,
+    /// Optional accessible name.
+    pub aria_label: Option<String>,
+    /// Removes the default marker/padding (`list-style: none`).
+    pub plain: bool,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+    /// List items.
+    pub children: Vec<RenderNode>,
+}
+
+impl Default for ListProps {
+    fn default() -> Self {
+        Self {
+            kind: ListKind::Unordered,
+            aria_label: None,
+            plain: false,
+            node_id: None,
+            children: Vec::new(),
+        }
+    }
+}
+
+/// Builds a link.
+///
+/// # Errors
+///
+/// Returns [`ComponentError`] when the element contract rejects the href or a
+/// static class (static classes are valid by construction).
+pub fn link(props: &LinkProps) -> Result<Element, ComponentError> {
+    let mut element = Element::new(Tag::Anchor).class("flora-ui-link")?;
+    if props.variant != LinkVariant::Inline {
+        element = element.class(format!("flora-ui-link--{}", props.variant.modifier()))?;
+    }
+    element = element
+        .attr("href", props.href.as_str())?
+        .text(props.label.clone());
+    if props.current {
+        element = element.attr("aria-current", "page")?;
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Builds an ordered or unordered list.
+///
+/// # Errors
+///
+/// Returns [`ComponentError`] when the element contract rejects a class or the
+/// optional accessible name.
+pub fn list(props: &ListProps) -> Result<Element, ComponentError> {
+    let tag = match props.kind {
+        ListKind::Unordered => Tag::List,
+        ListKind::Ordered => Tag::OrderedList,
+    };
+    let mut element = Element::new(tag).class("flora-ui-list")?;
+    if props.plain {
+        element = element.class("flora-ui-list--plain")?;
+    }
+    if let Some(label) = &props.aria_label {
+        element = element.attr("aria-label", label.as_str())?;
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    for child in &props.children {
+        element = element.child(child.clone());
+    }
+    Ok(element)
+}
+
+/// Builds one list item.
+///
+/// # Errors
+///
+/// Returns [`ComponentError`] when the element contract rejects a class.
+pub fn list_item(children: Vec<RenderNode>) -> Result<Element, ComponentError> {
+    let mut element = Element::new(Tag::ListItem).class("flora-ui-list-item")?;
+    for child in children {
+        element = element.child(child);
+    }
+    Ok(element)
+}
+
 /// Builds a button.
 ///
 /// # Errors
@@ -249,11 +415,7 @@ pub fn text(props: &TextProps) -> Result<Element, ComponentError> {
         Some(Heading::H2) => Tag::Heading2,
         Some(Heading::H3) => Tag::Heading3,
     };
-    let modifier = match props.tone {
-        TextTone::Primary => "primary",
-        TextTone::Secondary => "secondary",
-        TextTone::Signal => "signal",
-    };
+    let modifier = props.tone.modifier();
     Ok(Element::new(tag)
         .class("flora-ui-text")?
         .class(format!("flora-ui-text--{modifier}"))?
@@ -389,6 +551,53 @@ mod tests {
                 assert!(class.starts_with("flora-ui-"), "{class}");
             }
         }
+    }
+
+    #[test]
+    fn link_sets_variant_current_and_hydration_id() {
+        let mut props = LinkProps::new("/rules", "Rules");
+        props.variant = LinkVariant::Nav;
+        props.current = true;
+        props.node_id = Some(NodeId::from_domain_key("nav", "rules", 0));
+        let element = link(&props).expect("link");
+        assert_eq!(element.tag(), Tag::Anchor);
+        assert_eq!(element.classes(), ["flora-ui-link", "flora-ui-link--nav"]);
+        assert!(
+            element
+                .attrs()
+                .contains(&("aria-current".to_string(), "page".to_string()))
+        );
+        assert!(
+            element
+                .attrs()
+                .contains(&("href".to_string(), "/rules".to_string()))
+        );
+        assert!(element.node_id().is_some());
+    }
+
+    #[test]
+    fn list_preserves_order_label_and_plain_marker() {
+        let item = list_item(vec![RenderNode::Text("one".to_string())]).expect("item");
+        let mut props = ListProps {
+            kind: ListKind::Ordered,
+            aria_label: Some("Rules".to_string()),
+            plain: true,
+            children: vec![item.clone().into()],
+            ..ListProps::default()
+        };
+        let element = list(&props).expect("list");
+        assert_eq!(element.tag(), Tag::OrderedList);
+        assert_eq!(element.classes(), ["flora-ui-list", "flora-ui-list--plain"]);
+        assert!(
+            element
+                .attrs()
+                .contains(&("aria-label".to_string(), "Rules".to_string()))
+        );
+        assert_eq!(element.children(), [RenderNode::Element(item)]);
+
+        props.kind = ListKind::Unordered;
+        let unordered = list(&props).expect("unordered");
+        assert_eq!(unordered.tag(), Tag::List);
     }
 
     #[test]

@@ -69,6 +69,8 @@ pub enum MessagePart {
         /// Selector -> case body.
         cases: BTreeMap<String, Vec<MessagePart>>,
     },
+    /// `#` inside a plural/selectordinal case body.
+    Pound,
 }
 
 /// Parses one message and returns its facts.
@@ -245,6 +247,7 @@ fn collect_facts(parts: &[MessagePart], facts: &mut MessageFacts) {
     for part in parts {
         match part {
             MessagePart::Text(_) => {}
+            MessagePart::Pound => {}
             MessagePart::Placeholder(name) => {
                 facts.placeholders.insert(name.clone());
             }
@@ -349,7 +352,8 @@ impl Parser {
                     if !in_plural {
                         return Err("'#' is only allowed inside plural cases".to_string());
                     }
-                    text.push('#');
+                    push_text(&mut parts, &mut text);
+                    parts.push(MessagePart::Pound);
                     self.bump();
                 }
                 Some(ch) => {
@@ -527,12 +531,24 @@ mod tests {
 
     #[test]
     fn parses_selectordinal_with_offset() {
-        let (_, facts) = parse_message(
+        let (parts, facts) = parse_message(
             "rank.place",
             "{place, selectordinal, offset:1 one {#st} two {#nd} few {#rd} other {#th}}",
         )
         .expect("selectordinal parses");
         assert!(facts.placeholders.contains("place"));
+        let plural = parts
+            .iter()
+            .find_map(|part| match part {
+                MessagePart::Plural { offset, cases, .. } => Some((*offset, cases)),
+                _ => None,
+            })
+            .expect("plural part");
+        assert_eq!(plural.0, 1);
+        assert!(
+            plural.1["one"].contains(&MessagePart::Pound),
+            "# is a structured node inside a case body"
+        );
     }
 
     #[test]

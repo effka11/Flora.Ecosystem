@@ -10,8 +10,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# P4-1b Leptos view layer. SSR is used by the shell; hydrate by the P5-3
+# wasm-entry. The framework-agnostic component specs stay available for the
+# P5-1 shell renderer.
+leptos-ssr = ["dep:leptos", "leptos/ssr"]
+leptos-hydrate = ["dep:leptos", "leptos/hydrate"]
+
 [dependencies]
 flora-tokens = { path = "../../../libs/flora-tokens" }
+leptos = { workspace = true, optional = true, default-features = false }
 render-contracts = { path = "../../../libs/render-contracts" }
 thiserror = { workspace = true }
 view-id = { path = "../../../libs/view-id" }
