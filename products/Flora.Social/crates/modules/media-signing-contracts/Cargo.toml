@@ -13,6 +13,7 @@ workspace = true
 # Правило §2.3: contracts-crate — только flora-shared и внешние crates.
 [dependencies]
 serde = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

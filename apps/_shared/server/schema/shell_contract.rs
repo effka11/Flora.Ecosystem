@@ -1024,7 +1024,7 @@ impl<'de> ::serde::Deserialize<'de> for RenderContextRouteScope {
             })
     }
 }
-///PROVISIONAL (superseded by P4-4). SSE frame envelope proxied by the shell (next-architecture.md 9.2). event_id is the Last-Event-ID cursor; resync is signalled as an event, not as a different envelope.
+///SSE frame envelope proxied by the shell (next-architecture.md 9.2). event_id is the Last-Event-ID cursor; resync is signalled as an event, not as a different envelope. Final since P4-4: the shell replay window is 256 events / 256 KB per user and a cursor outside it yields the resync event.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SseEnvelope {

@@ -1,6 +1,9 @@
-//! Контракты подписи media — общие DTO sign request/response (`documents/media/signed-urls.md` §3, §4, §4.1).
+//! Контракты подписи media — общие DTO sign request/response (`documents/media/signed-urls.md` §3, §4, §4.1)
+//! и URL/claims-слой (§2, §3, §7) в [`url`]: canonical string,
+//! TTL/scope/owner правила и разбор подписанного URL.
 //!
-//! Крейт задаёт только wire-форму: ни ключевого материала, ни криптографии, ни I/O.
+//! Крейт задаёт только wire-форму и политику claims: ни ключевого материала, ни алгоритма подписи, ни I/O.
+//! `sig` — opaque base64url-слот; подписывает и проверяет его владелец ключа.
 //! Подписывает media-owning модуль: `flora-content` — general media, `flora-messaging` —
 //! chat attachments. Каждый модуль владеет своим KMS key ring и `kid` namespace
 //! (`content:<id>` / `messaging:<id>`); cross-module signing delegation запрещена.
@@ -11,6 +14,14 @@
 
 use serde::de::{Deserializer, Error as DeError};
 use serde::{Deserialize, Serialize};
+
+pub mod url;
+
+pub use url::{
+    MEDIA_PUBLIC_URL_MAX_TTL_SECONDS, MEDIA_URL_CLOCK_SKEW_SECONDS, MEDIA_URL_PATH_PREFIX,
+    MEDIA_USER_URL_MAX_TTL_SECONDS, MediaUrl, MediaUrlClaims, MediaUrlError,
+    validate_media_sign_batch, validate_media_sign_response,
+};
 
 /// Контрактный максимум TTL signed URL (`signed-urls.md` §2): `scope=public` — до 3600 s.
 /// Для `scope=user` модуль-владелец дополнительно ограничивает issuance 300 s.

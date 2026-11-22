@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "media-signing-contracts",
-  "description": "Shared media sign DTO (documents/media/signed-urls.md 3, 4, 4.1). Shape only: no key material, no signature, no URL policy. flora-content signs general media, flora-messaging signs chat attachments; each module owns its KMS key ring and kid namespace. Declares $defs only: there is no command/event DTO here.",
+  "description": "Shared media sign DTO (documents/media/signed-urls.md 3, 4, 4.1). Shape plus the signed-URL claim policy (canonical string, TTL/scope/owner rules); no key material, no signature algorithm, no I/O. flora-content signs general media, flora-messaging signs chat attachments; each module owns its KMS key ring and kid namespace. Declares $defs only: there is no command/event DTO here.",
   "x-media-signing-version": 1,
   "$defs": {
     "MediaSignScope": {

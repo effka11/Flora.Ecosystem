@@ -233,11 +233,8 @@ const SHELL_DEFS: [&str; 7] = [
     "UpstreamContext",
 ];
 /// `$defs` that are provisional until their superseding item; the value is that item.
-const SHELL_PROVISIONAL_DEFS: [(&str, &str); 3] = [
-    ("FormToken", "P4-2a"),
-    ("RenderContext", "P4-2a"),
-    ("SseEnvelope", "P4-4"),
-];
+const SHELL_PROVISIONAL_DEFS: [(&str, &str); 2] =
+    [("FormToken", "P4-2a"), ("RenderContext", "P4-2a")];
 /// `ClientCacheSnapshot` field allowlist (`next-architecture.md` §8.3), sorted.
 const SHELL_CACHE_SNAPSHOT_FIELDS: [&str; 5] = [
     "entries",

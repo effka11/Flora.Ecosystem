@@ -36,4 +36,4 @@ generator is the only writer. `flora-contracts-schema` includes them with `inclu
   crate compiling this output needs the `regress` dependency.
 - `form_token`/`RenderContext` are provisional: `P4-2a` supersedes them after P0-D10/P0-D11, and
   `contract-schema` fails if the provisional markers disappear before that.
-- `SseEnvelope` is provisional until `P4-4`.
+- `SseEnvelope` is final since `P4-4`: the provisional marker is gone, the frame shape is unchanged, and the replay-window/cursor/resync semantics live in `flora-shell::sse` (256 events / 256 KB per user).

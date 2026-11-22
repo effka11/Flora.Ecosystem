@@ -6,7 +6,7 @@
 
 ## Статус
 
-P4-2a foundation + P4-2b + P4-3 (agent-часть): крейт и thin binaries есть; production cutover **не включён** — текущий front-door остаётся `apps/Web`/`apps/Gov`.
+P4-2a foundation + P4-2b + P4-3 + P4-4 (agent-часть): крейт и thin binaries есть; production cutover **не включён** — текущий front-door остаётся `apps/Web`/`apps/Gov`.
 
 | Что | Пункт плана | Статус |
 | --- | --- | --- |
@@ -28,6 +28,9 @@ P4-2a foundation + P4-2b + P4-3 (agent-часть): крейт и thin binaries 
 | data-plane cache + `ClientCacheSnapshot` (`data_plane`: `private, no-store` + `Vary: Cookie`, version mismatch → fetch) | P4-3 | сделан (схема не расширялась) |
 | no-JS form contract (`no_js_form`: schema, hidden form token/CSRF, `303`/re-render, compromised-upstream `403`) | P4-3 | сделан (mitigate-контракт; выбор P0-D10 не фиксируется) |
 | Next.js upstream proxy wiring, SSR/page render, asset pipeline, auth-edge cutover | P4-3 live / P4-1b/P5-1 | не начат |
+| SSE proxy substrate (`sse`: framing, per-user cursor/replay window, `resync`, connection caps, Redis bus for >1 instance; `SseEnvelope` final) | P4-4 | сделан (agent-часть; route/upstream transport — live) |
+| media signed-URL contract (`media-signing-contracts::url`: canonical string, TTL/scope/owner/kid, URL parse/format, response+batch validation) | P4-4 | сделан (agent-часть; keys/signer/registry — residual) |
+| per-module media signing/access, `/_internal/media/sign`, native `/media/sign`, media-byte route, media origin | P4-4 | **не начат**: media-id registry/kind resolution требует решения; listener split и provisioning — host/infra |
 | Redis HA provisioning, KMS key distribution, security review | human/infra | отложено; см. [`shell-degradation.md`](../../../documents/security/shell-degradation.md) |
 
 `flora-ui` и токены сюда не попадают: UI — [`../ui/README.md`](../ui/README.md), единственный token-крейт — `libs/flora-tokens` (P4-1a).
@@ -51,6 +54,7 @@ P4-2a foundation + P4-2b + P4-3 (agent-часть): крейт и thin binaries 
 | `kill_switch` | per-route/глобальный стоп upstream, `503`/maintenance с `no-store`, без `Retry-After` |
 | `data_plane` | `private, no-store` + `Vary: Cookie`, `ClientCacheSnapshot` parse/decision/embed |
 | `no_js_form` | `FormSchema`, hidden form token/CSRF, `303`/re-render, `403` на mutation |
+| `sse` | `SseEnvelope` → SSE frame, per-user cursor/replay window (256/256 KB), `resync`, caps, `SseBus` + Redis adapter |
 
 ## Локальный запуск (scaffold)
 

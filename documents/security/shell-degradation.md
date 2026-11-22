@@ -39,6 +39,8 @@
 | Data-plane cache | Смешение пользователей в кеше | `private, no-store` + `Vary: Cookie` | `data_plane::apply_data_plane_headers`; тест `data_plane_headers_are_private_and_cookie_bound` | CDN-проба — live |
 | `ClientCacheSnapshot` | Неизвестная версия/чужие данные | Snapshot отбрасывается, клиент фетчит | `data_plane::{parse_client_snapshot, snapshot_disposition}`; тесты `unsupported_version_is_discarded_before_decoding`, `every_fallback_renders_without_a_snapshot`, `schema_allowlist_rejects_extra_fields` | Сборка страницы — P4-1b |
 | No-JS форма | Upstream меняет форму/поля | Мутация отклоняется (`403`), страница не проходит inspection | `no_js_form::{verify_rendered_forms, verify_submission_request}`; тесты `compromised_upstream_mutations_are_rejected`, `submission_rejects_unknown_duplicate_missing_and_hidden_mutation` | Видимый рендер/контролы — P4-1b |
+| SSE cursor | Cursor вне окна/впереди/неизвестен | Один кадр `resync` (event id = текущий cursor), клиент перезапрашивает состояние | `sse::{SseHub::subscribe, ResyncReason}`; тесты `subscribe_reports_live_replay_and_resync`, `replay_window_evicts_by_events_and_bytes` | Окно/капы — [`budgets.md`](../perf/budgets.md); ≥1k concurrent — live |
+| SSE bus (Redis) | Redis недоступен | Локальный буфер работает; другие инстансы отдают `resync` (мутаций нет, fail-closed не применим) | `sse::SseBus`, `SseBusError`; тесты `the_bus_recovers_history_after_a_secondary_instance_starts`, `a_short_bus_window_forces_resync` | Redis HA — infrastructure |
 | `flora-api` internal routes | Вызов не-shell | `403` (нет/битый credential), `404` (неизвестный `kid`) | `service_jwt::require_service_identity`, `probe_status` | Монтирование на `flora-api` — host/P4-3 |
 
 ## 3. Runbook
@@ -87,6 +89,8 @@
 - **KMS key distribution** и целевой `kid` ring — infrastructure/security; scaffold подписывает in-process ключом.
 - **P0-D10** (form trust model) и **P0-D11** (after-window status, anonymous rate-limit) — решения security + web; код содержит `AfterWindowPolicy` с provisional-дефолтом и `no_js_form` с mitigate-контрактом; выбор не фиксируется.
 - **Upstream proxy wiring и cutover** — live-stack: rewriter/kill switch/response hygiene — чистые модули с тестами, но `public_router` их не монтирует, пока нет реального upstream-клиента и Next.js front-door cutover (P4-3 live / P6-1). Stream-режим и p95 CPU — `server-ref` по [`budgets.md`](../perf/budgets.md).
+- **SSE route/upstream transport** — `sse::SseHub` держит состояние и порты; браузерный маршрут, поток от `flora-api` и multi-instance trigger — live-stack. Капы и окно replay — [`budgets.md`](../perf/budgets.md); p95 reconnect и ≥1k concurrent не измерялись.
+- **Media signing/access (P4-4)** — контракт URL/claims реализован (`media-signing-contracts::url`), но per-module signer/keys, `/_internal/media/sign`, native `/media/sign`, media-byte route и media origin не начаты: нет media-id registry (kind resolution) и listener split; provisioning — human/infra entry gate.
 - **Bridge token** (`aud=messaging`) и exchange endpoint (CORS/`postMessage`) — P6-2/W7b2a2; здесь только одноразовый ticket.
 - **Anonymous no-JS rate-limit** — P0-D11/security; механизм не выбран, лимиты не выдумывались.
 - **Security review** P4-2a/P4-2b/P4-3 — human в конце плана.

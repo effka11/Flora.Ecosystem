@@ -47,6 +47,7 @@ pub mod render_context;
 pub mod replay_store;
 pub mod run;
 pub mod service_jwt;
+pub mod sse;
 pub mod token_ring;
 pub mod upstream_context;
 pub mod upstream_html;
@@ -102,6 +103,12 @@ pub use service_jwt::{
     SERVICE_JWT_TTL_SECONDS, SERVICE_TOKEN_HEADER, ServiceAuth, ServiceClaims, ServiceJwtError,
     ServiceSubject, ServiceTokenProvider, overlap_deadline, probe_status, require_service_identity,
     verify_service_jwt,
+};
+pub use sse::{
+    PublishReport, RedisSseBus, ResyncReason, SSE_MAX_CONNECTIONS_PER_IP,
+    SSE_MAX_CONNECTIONS_PER_USER, SSE_RESYNC_EVENT, SSE_RING_MAX_BYTES, SSE_RING_MAX_EVENTS,
+    SseBus, SseBusError, SseBusFuture, SseConnectionGuard, SseError, SseHub, SseLimits, SseReplay,
+    SseSubscription, encode_frame,
 };
 pub use token_ring::{Ed25519Signer, KeyRing, PublicKeyEntry, RingError, TokenSigner};
 pub use upstream_context::{

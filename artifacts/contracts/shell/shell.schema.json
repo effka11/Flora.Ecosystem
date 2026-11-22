@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "shell-contract",
-  "description": "Shell control-plane contract (shape-only, P1-6). UpstreamContext, RenderContext, form_token, bridge_ticket, the SSE envelope and ClientCacheSnapshot. RenderContext, FormToken and SseEnvelope are provisional until P4-2a / P4-4. No command/event DTOs live here.",
+  "description": "Shell control-plane contract (shape-only, P1-6). UpstreamContext, RenderContext, form_token, bridge_ticket, the SSE envelope and ClientCacheSnapshot. RenderContext and FormToken are provisional until P4-2a; SseEnvelope is final since P4-4. No command/event DTOs live here.",
   "x-shell-version": 1,
   "$defs": {
     "UpstreamContext": {
@@ -190,13 +190,9 @@
     },
     "SseEnvelope": {
       "title": "SseEnvelope",
-      "description": "PROVISIONAL (superseded by P4-4). SSE frame envelope proxied by the shell (next-architecture.md 9.2). event_id is the Last-Event-ID cursor; resync is signalled as an event, not as a different envelope.",
+      "description": "SSE frame envelope proxied by the shell (next-architecture.md 9.2). event_id is the Last-Event-ID cursor; resync is signalled as an event, not as a different envelope. Final since P4-4: the shell replay window is 256 events / 256 KB per user and a cursor outside it yields the resync event.",
       "type": "object",
       "additionalProperties": false,
-      "x-provisional": {
-        "superseded-by": "P4-4",
-        "reason": "Cursor and replay-window semantics are fixed with the SSE broker in P4-4; P1-6 publishes the frame shape only."
-      },
       "required": ["event_id", "event", "data"],
       "properties": {
         "event_id": {
