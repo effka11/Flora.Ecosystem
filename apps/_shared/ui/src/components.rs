@@ -10,6 +10,48 @@ use render_contracts::{Element, RenderError, RenderNode, Tag};
 use thiserror::Error;
 use view_id::NodeId;
 
+/// Baseline CSS for the scaffold components.
+///
+/// Values come from `flora-tokens` CSS variables only; the component set stays
+/// dependency-free so the P4-1b view layer can reuse it as-is.
+pub const COMPONENT_CSS: &str = r#"
+.flora-ui-text { margin: 0; color: var(--flora-white-template); }
+.flora-ui-text--secondary { color: var(--flora-text-secondary); }
+.flora-ui-text--signal { color: var(--flora-signal); }
+.flora-ui-card {
+  background: var(--flora-accent-dark);
+  border-radius: var(--flora-sPx-8);
+  padding: var(--flora-grid-step);
+}
+.flora-ui-stack { display: flex; flex-direction: column; }
+.flora-ui-stack--horizontal { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.flora-ui-stack--gap-fine { gap: var(--flora-grid-step-fine); }
+.flora-ui-stack--gap-grid { gap: var(--flora-grid-step); }
+.flora-ui-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--flora-grid-step-fine);
+  min-height: var(--flora-sPx-24);
+  padding: var(--flora-grid-step-fine) var(--flora-grid-step);
+  border: 1px solid var(--flora-text-secondary);
+  border-radius: var(--flora-sPx-8);
+  background: transparent;
+  color: var(--flora-white-template);
+  font: inherit;
+  cursor: pointer;
+}
+.flora-ui-button--primary {
+  background: var(--flora-accent);
+  border-color: var(--flora-accent);
+  color: var(--flora-on-accent);
+}
+.flora-ui-button--secondary { border-color: var(--flora-text-secondary); }
+.flora-ui-button--ghost { border-color: transparent; }
+.flora-ui-button--danger { border-color: var(--flora-signal); color: var(--flora-signal); }
+.flora-ui-button:disabled, .flora-ui-button[disabled] { opacity: 0.6; cursor: not-allowed; }
+"#;
+
 /// Component build error.
 #[derive(Debug, Error)]
 pub enum ComponentError {
@@ -347,5 +389,22 @@ mod tests {
                 assert!(class.starts_with("flora-ui-"), "{class}");
             }
         }
+    }
+
+    #[test]
+    fn component_css_uses_only_generated_tokens() {
+        let defined: std::collections::BTreeSet<&str> = flora_tokens::TOKENS_CSS
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("--"))
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, _)| name)
+            .collect();
+        let mut seen = 0;
+        for chunk in COMPONENT_CSS.split("var(--").skip(1) {
+            let name = chunk.split(')').next().expect("closing paren");
+            seen += 1;
+            assert!(defined.contains(name), "undefined token --{name}");
+        }
+        assert!(seen > 0, "component css must consume tokens");
     }
 }

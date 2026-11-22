@@ -30,7 +30,7 @@
 
 ## P5-1 pilot slice (2026-11-22)
 
-Read-only routes без wasm для G1; зафиксированы web lead 2026-11-22 (content; named sign-off — `<fill>`/`<fill>`):
+Read-only routes без wasm для G1; зафиксированы web lead 2026-11-22 (content; **named sign-off waived by user decision 2026-11-22 — signatures not required**):
 
 | Route | Роль в G1 |
 | --- | --- |
@@ -39,6 +39,8 @@ Read-only routes без wasm для G1; зафиксированы web lead 2026
 | `/rules` | static/no-JS, canonical |
 
 `/login` не входит: это форма, не read-only. Slice не расширяет Tier 1 и не меняет W7c DoD.
+
+**Реализация 2026-11-22 (agent, signatures waived by user):** три маршрута смонтированы в `apps/social-web/server` (`/profile/{username}`) поверх `flora-shell::render`; данные — фиксированный G1 fixture, production data loading — P4-1b/P6-1.
 
 ## Tier 2 — после G2 (Web)
 

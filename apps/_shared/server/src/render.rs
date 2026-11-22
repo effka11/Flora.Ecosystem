@@ -1,0 +1,476 @@
+#![forbid(unsafe_code)]
+//! Server-side HTML renderer for shell-owned SSR pages (P5-1 / W7b1-ssr).
+//!
+//! Views build a host-neutral [`Page`]; this module owns the document skeleton,
+//! escaping and response headers. The document contains no scripts: the pilot
+//! routes are read-only and must work without JavaScript.
+
+use axum::body::Body;
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_LANGUAGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY, VARY,
+    X_CONTENT_TYPE_OPTIONS,
+};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::response::Response;
+use render_contracts::{HeadTagRef, Page, RenderNode, Tag, ViewRenderer};
+use thiserror::Error;
+
+use crate::csp::{self, CspError, PERMISSIONS_POLICY};
+use crate::html::write_escaped;
+use crate::policy::ShellPolicy;
+
+/// Public pilot pages: short shared-cache lifetime, locale varies by header.
+pub const PILOT_CACHE_CONTROL: &str = "public, max-age=60";
+/// Error pages are not cacheable.
+pub const ERROR_CACHE_CONTROL: &str = "no-store";
+
+/// Stylesheet for shell-owned pages: generated tokens, component CSS, layout.
+#[must_use]
+pub fn stylesheet() -> String {
+    format!(
+        "{}\n{}\n{}",
+        flora_tokens::TOKENS_CSS,
+        flora_ui::COMPONENT_CSS,
+        PAGE_CSS
+    )
+}
+
+/// Renderer failure.
+#[derive(Debug, Error)]
+pub enum RenderError {
+    /// CSP nonce/report-group validation failed.
+    #[error(transparent)]
+    Csp(#[from] CspError),
+    /// The platform RNG failed to produce a nonce.
+    #[error("csp nonce generation failed")]
+    Nonce,
+    /// A stylesheet must not be able to close the `<style>` element.
+    #[error("stylesheet contains forbidden markup")]
+    UnsafeStylesheet,
+}
+
+/// Renders [`Page`] trees into a complete HTML document.
+pub struct HtmlRenderer {
+    nonce: String,
+    stylesheet: String,
+}
+
+impl HtmlRenderer {
+    /// Builds a renderer around a validated CSP nonce and a trusted stylesheet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::Csp`] for a malformed nonce and
+    /// [`RenderError::UnsafeStylesheet`] when the stylesheet can escape its
+    /// `<style>` element.
+    pub fn new(
+        nonce: impl Into<String>,
+        stylesheet: impl Into<String>,
+    ) -> Result<Self, RenderError> {
+        let nonce = nonce.into();
+        csp::content_security_policy(&nonce, None)?;
+        let stylesheet = stylesheet.into();
+        let lowered = stylesheet.to_ascii_lowercase();
+        if lowered.contains("</style") || lowered.contains("<!--") {
+            return Err(RenderError::UnsafeStylesheet);
+        }
+        Ok(Self { nonce, stylesheet })
+    }
+
+    /// Nonce embedded in the rendered `<style>` element.
+    #[must_use]
+    pub fn nonce(&self) -> &str {
+        &self.nonce
+    }
+}
+
+impl ViewRenderer for HtmlRenderer {
+    type Output = String;
+    type Error = RenderError;
+
+    fn render(&mut self, page: &Page) -> Result<Self::Output, Self::Error> {
+        Ok(render_document(page, &self.nonce, &self.stylesheet))
+    }
+}
+
+/// Renders a `200` pilot page with the public cache policy.
+///
+/// # Errors
+///
+/// Returns [`RenderError`] when the nonce or CSP cannot be built.
+pub fn render_response(page: &Page, policy: &ShellPolicy) -> Result<Response, RenderError> {
+    render_response_with(page, policy, StatusCode::OK, PILOT_CACHE_CONTROL)
+}
+
+/// Renders an error page with `no-store`.
+///
+/// # Errors
+///
+/// Returns [`RenderError`] when the nonce or CSP cannot be built.
+pub fn render_error_response(
+    page: &Page,
+    policy: &ShellPolicy,
+    status: StatusCode,
+) -> Result<Response, RenderError> {
+    render_response_with(page, policy, status, ERROR_CACHE_CONTROL)
+}
+
+fn render_response_with(
+    page: &Page,
+    policy: &ShellPolicy,
+    status: StatusCode,
+    cache_control: &str,
+) -> Result<Response, RenderError> {
+    let nonce = csp::nonce().map_err(|_| RenderError::Nonce)?;
+    let mut renderer = HtmlRenderer::new(nonce.clone(), stylesheet())?;
+    let html = renderer.render(page)?;
+    let csp = csp::content_security_policy(&nonce, policy.csp_report_to.as_deref())?;
+
+    let mut response = Response::new(Body::from(html));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    insert(headers, CONTENT_TYPE, "text/html; charset=utf-8");
+    insert(headers, CONTENT_SECURITY_POLICY, &csp);
+    insert(headers, CACHE_CONTROL, cache_control);
+    insert(headers, VARY, "Accept-Language");
+    insert(headers, CONTENT_LANGUAGE, page.lang());
+    insert(
+        headers,
+        HeaderName::from_static("permissions-policy"),
+        PERMISSIONS_POLICY,
+    );
+    insert(headers, REFERRER_POLICY, csp::REFERRER_POLICY);
+    insert(headers, X_CONTENT_TYPE_OPTIONS, "nosniff");
+    insert(
+        headers,
+        HeaderName::from_static("cross-origin-opener-policy"),
+        "same-origin",
+    );
+    Ok(response)
+}
+
+fn insert(headers: &mut HeaderMap, name: HeaderName, value: &str) {
+    if let Ok(value) = HeaderValue::from_str(value) {
+        headers.insert(name, value);
+    }
+}
+
+fn render_document(page: &Page, nonce: &str, stylesheet: &str) -> String {
+    let mut html = String::with_capacity(1024 + stylesheet.len());
+    html.push_str("<!DOCTYPE html>\n<html lang=\"");
+    write_escaped(&mut html, page.lang());
+    html.push_str("\" dir=\"");
+    html.push_str(page.dir().as_str());
+    html.push_str("\">\n<head>\n<meta charset=\"utf-8\">\n");
+    html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+    html.push_str("<title>");
+    write_escaped(&mut html, page.title());
+    html.push_str("</title>\n");
+    for tag in page.head() {
+        render_head_tag(&mut html, tag.tag());
+    }
+    html.push_str("<style nonce=\"");
+    write_escaped(&mut html, nonce);
+    html.push_str("\">\n");
+    html.push_str(stylesheet);
+    html.push_str("\n</style>\n</head>\n<body>\n");
+    for node in page.body() {
+        render_node(&mut html, node);
+    }
+    html.push_str("\n</body>\n</html>\n");
+    html
+}
+
+fn render_head_tag(html: &mut String, tag: HeadTagRef<'_>) {
+    match tag {
+        HeadTagRef::MetaName { name, content } => {
+            html.push_str("<meta name=\"");
+            write_escaped(html, name);
+            html.push_str("\" content=\"");
+            write_escaped(html, content);
+            html.push_str("\">\n");
+        }
+        HeadTagRef::MetaProperty { property, content } => {
+            html.push_str("<meta property=\"");
+            write_escaped(html, property);
+            html.push_str("\" content=\"");
+            write_escaped(html, content);
+            html.push_str("\">\n");
+        }
+        HeadTagRef::Link {
+            rel,
+            href,
+            hreflang,
+        } => {
+            html.push_str("<link rel=\"");
+            write_escaped(html, rel);
+            html.push_str("\" href=\"");
+            write_escaped(html, href);
+            html.push('"');
+            if let Some(hreflang) = hreflang {
+                html.push_str(" hreflang=\"");
+                write_escaped(html, hreflang);
+                html.push('"');
+            }
+            html.push_str(">\n");
+        }
+    }
+}
+
+fn render_node(html: &mut String, node: &RenderNode) {
+    match node {
+        RenderNode::Text(text) => write_escaped(html, text),
+        RenderNode::Element(element) => {
+            let tag = element.tag();
+            html.push('<');
+            html.push_str(tag.as_str());
+            if !element.classes().is_empty() {
+                html.push_str(" class=\"");
+                for (index, class) in element.classes().iter().enumerate() {
+                    if index > 0 {
+                        html.push(' ');
+                    }
+                    write_escaped(html, class);
+                }
+                html.push('"');
+            }
+            for (name, value) in element.attrs() {
+                html.push(' ');
+                html.push_str(name);
+                html.push_str("=\"");
+                write_escaped(html, value);
+                html.push('"');
+            }
+            if let Some(node_id) = element.node_id() {
+                html.push_str(" data-flora-id=\"");
+                write_escaped(html, &node_id.dom_attr());
+                html.push('"');
+            }
+            html.push('>');
+            if is_void(tag) {
+                return;
+            }
+            for child in element.children() {
+                render_node(html, child);
+            }
+            html.push_str("</");
+            html.push_str(tag.as_str());
+            html.push('>');
+        }
+    }
+}
+
+const fn is_void(tag: Tag) -> bool {
+    matches!(tag, Tag::Image | Tag::Input)
+}
+
+/// Layout CSS for shell-owned pages; consumes generated tokens only.
+pub const PAGE_CSS: &str = r#"
+:root { color-scheme: dark; }
+html { background: var(--flora-bg); }
+body {
+  margin: 0;
+  background: var(--flora-bg);
+  color: var(--flora-white-template);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.5;
+}
+a { color: var(--flora-accent); text-decoration: underline; text-underline-offset: var(--flora-sPx-3); }
+a:hover { color: var(--flora-white-template); }
+:focus-visible { outline: 2px solid var(--flora-white-template); outline-offset: 2px; }
+#flora-main:focus { outline: none; }
+.flora-skip-link {
+  position: absolute;
+  inset-inline-start: -9999px;
+  top: 0;
+  z-index: 10;
+  padding: var(--flora-grid-step-fine) var(--flora-grid-step);
+  background: var(--flora-bg);
+  color: var(--flora-white-template);
+}
+.flora-skip-link:focus { inset-inline-start: 0; }
+.flora-site-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  padding: var(--flora-grid-step);
+  border-block-end: 1px solid var(--flora-text-secondary);
+}
+.flora-brand { font-weight: 600; text-decoration: none; }
+.flora-nav-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--flora-grid-step-fine);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.flora-nav-link { display: inline-block; padding: var(--flora-grid-step-fine) var(--flora-sPx-8); }
+.flora-nav-link[aria-current="page"] { color: var(--flora-white-template); text-decoration-thickness: 2px; }
+.flora-page { max-width: calc(96 * var(--flora-grid-step)); margin-inline: auto; padding: var(--flora-grid-step); }
+.flora-page__title { font-size: 2rem; margin-block: 0 var(--flora-grid-step); }
+.flora-page__intro { margin-block: 0 var(--flora-grid-step); color: var(--flora-text-secondary); }
+.flora-feed__list, .flora-profile__posts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.flora-post__title { font-size: 1.25rem; margin-block: 0 var(--flora-grid-step-fine); }
+.flora-post__meta, .flora-post__excerpt { margin: 0; }
+.flora-post__meta { color: var(--flora-text-secondary); }
+.flora-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  margin-block-start: var(--flora-grid-step);
+}
+.flora-rules__list { margin: 0; padding-inline-start: var(--flora-grid-step); }
+.flora-rules__list li + li { margin-block-start: var(--flora-grid-step-fine); }
+.flora-site-footer {
+  padding: var(--flora-grid-step);
+  border-block-start: 1px solid var(--flora-text-secondary);
+  color: var(--flora-text-secondary);
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+    use render_contracts::{Direction, Element, HeadTag};
+
+    use super::*;
+
+    fn page() -> Page {
+        Page::new("Feed <x>", "ru", Direction::Rtl).expect("page")
+    }
+
+    #[test]
+    fn document_escapes_text_and_embeds_head_and_style() {
+        let mut page = page();
+        page.push_head(HeadTag::meta_name("description", "\"quoted\" & <tag>").expect("meta"));
+        page.push_head(
+            HeadTag::link("canonical", "https://social.flora-s.net/feed").expect("canonical"),
+        );
+        page.push(
+            Element::new(Tag::Main)
+                .attr("id", "flora-main")
+                .expect("id")
+                .text("<script>alert('x')</script>"),
+        );
+        let mut renderer =
+            HtmlRenderer::new("0123456789abcdef", "body { color: red; }").expect("renderer");
+        let html = renderer.render(&page).expect("render");
+
+        assert!(html.starts_with("<!DOCTYPE html>"));
+        assert!(html.contains("<html lang=\"ru\" dir=\"rtl\">"));
+        assert!(html.contains("<title>Feed &lt;x&gt;</title>"));
+        assert!(html.contains(
+            "<meta name=\"description\" content=\"&quot;quoted&quot; &amp; &lt;tag&gt;\">"
+        ));
+        assert!(html.contains("<link rel=\"canonical\" href=\"https://social.flora-s.net/feed\">"));
+        assert!(html.contains("<style nonce=\"0123456789abcdef\">"));
+        assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+        assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn renderer_rejects_unsafe_stylesheets_and_nonces() {
+        assert!(matches!(
+            HtmlRenderer::new("short", "body{}"),
+            Err(RenderError::Csp(_))
+        ));
+        assert!(matches!(
+            HtmlRenderer::new("0123456789abcdef", "body{} </style><script>"),
+            Err(RenderError::UnsafeStylesheet)
+        ));
+        assert!(matches!(
+            HtmlRenderer::new("0123456789abcdef", "body{} <!--"),
+            Err(RenderError::UnsafeStylesheet)
+        ));
+    }
+
+    #[tokio::test]
+    async fn page_response_carries_security_cache_and_language_headers() {
+        let policy = ShellPolicy::social();
+        let response = render_response(&page(), &policy).expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        let csp = headers
+            .get(CONTENT_SECURITY_POLICY)
+            .and_then(|value| value.to_str().ok())
+            .expect("csp")
+            .to_string();
+        assert!(csp.contains("'nonce-"));
+        assert!(!csp.contains("unsafe-inline"));
+        assert_eq!(
+            headers
+                .get(CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some(PILOT_CACHE_CONTROL)
+        );
+        assert_eq!(
+            headers.get(VARY).and_then(|value| value.to_str().ok()),
+            Some("Accept-Language")
+        );
+        assert_eq!(
+            headers
+                .get(CONTENT_LANGUAGE)
+                .and_then(|value| value.to_str().ok()),
+            Some("ru")
+        );
+        assert_eq!(
+            headers
+                .get(X_CONTENT_TYPE_OPTIONS)
+                .and_then(|value| value.to_str().ok()),
+            Some("nosniff")
+        );
+
+        let body = axum::body::to_bytes(response.into_body(), 1_000_000)
+            .await
+            .expect("body");
+        let html = String::from_utf8(body.to_vec()).expect("utf8");
+        let nonce = html
+            .split("<style nonce=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("nonce");
+        assert!(csp.contains(&format!("'nonce-{nonce}'")));
+    }
+
+    #[tokio::test]
+    async fn error_pages_are_not_cacheable() {
+        let response =
+            render_error_response(&page(), &ShellPolicy::social(), StatusCode::NOT_FOUND)
+                .expect("response");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some(ERROR_CACHE_CONTROL)
+        );
+    }
+
+    #[test]
+    fn stylesheet_uses_only_defined_tokens() {
+        let defined: std::collections::BTreeSet<&str> = flora_tokens::TOKENS_CSS
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("--"))
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, _)| name)
+            .collect();
+        let css = stylesheet();
+        let mut seen = 0;
+        for chunk in css.split("var(--").skip(1) {
+            let name = chunk.split(')').next().expect("closing paren");
+            seen += 1;
+            assert!(defined.contains(name), "undefined token --{name}");
+        }
+        assert!(seen > 0);
+    }
+}

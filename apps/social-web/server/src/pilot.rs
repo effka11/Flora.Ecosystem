@@ -1,0 +1,156 @@
+#![forbid(unsafe_code)]
+//! Deterministic read-only data for the G1 SSR pilot.
+//!
+//! P5-1 measures SSR/a11y/SEO/dev velocity on fixed content. Production data
+//! loading (`/_internal/upstream/*` / `flora-api`) is P4-1b/P6-1; this module is
+//! not a second data path and is not used for authenticated content.
+
+/// One pilot post.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Post {
+    /// Owner username.
+    pub author: &'static str,
+    /// Display name.
+    pub author_name: &'static str,
+    /// Post title.
+    pub title: &'static str,
+    /// Short excerpt.
+    pub excerpt: &'static str,
+}
+
+/// One pilot profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Profile {
+    /// URL username.
+    pub username: &'static str,
+    /// Display name.
+    pub name: &'static str,
+    /// Profile bio.
+    pub bio: &'static str,
+}
+
+/// Fixed pilot posts (fictional content).
+pub const POSTS: &[Post] = &[
+    Post {
+        author: "alice",
+        author_name: "Alice",
+        title: "Choosing a small stack",
+        excerpt: "Why fewer moving parts make the first release easier to reason about.",
+    },
+    Post {
+        author: "bob",
+        author_name: "Bob",
+        title: "Coffee and code",
+        excerpt: "A short note on pacing long debugging sessions.",
+    },
+    Post {
+        author: "carol",
+        author_name: "Carol",
+        title: "Type scales that survive translation",
+        excerpt: "Line height and wrapping for languages with longer words.",
+    },
+    Post {
+        author: "alice",
+        author_name: "Alice",
+        title: "Notes on local-first storage",
+        excerpt: "What changes when the device owns the first copy of the data.",
+    },
+    Post {
+        author: "bob",
+        author_name: "Bob",
+        title: "A quieter feed",
+        excerpt: "Designing a timeline that does not need constant refresh.",
+    },
+    Post {
+        author: "carol",
+        author_name: "Carol",
+        title: "Designing for right-to-left",
+        excerpt: "Logical properties, mirrored icons, and the details that break first.",
+    },
+    Post {
+        author: "alice",
+        author_name: "Alice",
+        title: "Weekly reading list",
+        excerpt: "Five short pieces on protocols, typography, and focus.",
+    },
+];
+
+/// Fixed pilot profiles (fictional content).
+pub const PROFILES: &[Profile] = &[
+    Profile {
+        username: "alice",
+        name: "Alice",
+        bio: "Building small tools and reading too much.",
+    },
+    Profile {
+        username: "bob",
+        name: "Bob",
+        bio: "Coffee, code, and long walks.",
+    },
+    Profile {
+        username: "carol",
+        name: "Carol",
+        bio: "Design systems and typography.",
+    },
+];
+
+/// Posts per pilot feed page.
+pub const PAGE_SIZE: usize = 5;
+
+/// Looks up a profile by its URL username.
+#[must_use]
+pub fn profile(username: &str) -> Option<&'static Profile> {
+    PROFILES.iter().find(|profile| profile.username == username)
+}
+
+/// All posts written by `username`.
+#[must_use]
+pub fn posts_by(username: &str) -> Vec<&'static Post> {
+    POSTS
+        .iter()
+        .filter(|post| post.author == username)
+        .collect()
+}
+
+/// Total number of feed pages (at least one).
+#[must_use]
+pub fn total_pages() -> usize {
+    POSTS.len().div_ceil(PAGE_SIZE).max(1)
+}
+
+/// One page of posts; out-of-range pages yield an empty slice.
+#[must_use]
+pub fn page(page: usize) -> &'static [Post] {
+    if page == 0 {
+        return &[];
+    }
+    let start = (page - 1).saturating_mul(PAGE_SIZE);
+    let end = start.saturating_add(PAGE_SIZE).min(POSTS.len());
+    if start >= POSTS.len() {
+        return &[];
+    }
+    &POSTS[start..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profiles_and_posts_resolve_by_username() {
+        let alice = profile("alice").expect("alice");
+        assert_eq!(alice.name, "Alice");
+        assert!(profile("nobody").is_none());
+        assert_eq!(posts_by("alice").len(), 3);
+        assert!(posts_by("nobody").is_empty());
+    }
+
+    #[test]
+    fn pages_are_bounded() {
+        assert_eq!(total_pages(), 2);
+        assert_eq!(page(1).len(), PAGE_SIZE);
+        assert_eq!(page(2).len(), 2);
+        assert!(page(3).is_empty());
+        assert!(page(0).is_empty());
+    }
+}

@@ -17,6 +17,17 @@ pub enum CspError {
     InvalidReportGroup,
 }
 
+/// Generates a 128-bit CSP nonce (base64url, no padding).
+///
+/// # Errors
+///
+/// Returns the platform RNG error.
+pub fn nonce() -> Result<String, getrandom::Error> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes)?;
+    Ok(data_encoding::BASE64URL_NOPAD.encode(&bytes))
+}
+
 /// Builds the `Content-Security-Policy` value.
 ///
 /// # Errors

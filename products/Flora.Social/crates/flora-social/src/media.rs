@@ -446,9 +446,18 @@ fn byte_response(
     };
 
     let total = byte.data.len() as u64;
-    let range = request_headers
-        .get(header::RANGE)
-        .and_then(|value| value.to_str().ok());
+    let etag = media_etag(url.claims().media_id(), total);
+
+    // `exp`/`sig` are validated by the caller before this point, so an expired
+    // capability is still `403` even when its ETag would match.
+    if if_none_match_matches(request_headers, &etag) {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        apply_byte_headers(response.headers_mut(), &content_type, None, &etag, url, now);
+        return response;
+    }
+
+    let range = if_range_gated_range(request_headers, &etag);
     let mut response = match flora_content::http::byte_range::parse_single_bytes_range(range, total)
     {
         Ok(None) => {
@@ -474,25 +483,96 @@ fn byte_response(
             if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
                 response.headers_mut().insert(header::CONTENT_RANGE, value);
             }
-            response
-                .headers_mut()
-                .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-            response
-                .headers_mut()
-                .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-            response.headers_mut().insert(
-                header::X_CONTENT_TYPE_OPTIONS,
-                HeaderValue::from_static("nosniff"),
-            );
+            apply_byte_headers(response.headers_mut(), "text/plain", None, &etag, url, now);
             return response;
         }
     };
 
-    let headers = response.headers_mut();
-    if let Ok(value) = HeaderValue::from_str(&content_type) {
+    apply_byte_headers(
+        response.headers_mut(),
+        &content_type,
+        Some(&disposition),
+        &etag,
+        url,
+        now,
+    );
+    response
+}
+
+/// Strong validator over the representation identity (`signed-urls.md` §5):
+/// `media_id` plus the byte length. `sig`/`uid`/`exp` are capability claims and
+/// stay out, so an ETag never exposes a signed URL.
+fn media_etag(media_id: &str, total: u64) -> String {
+    format!("\"{media_id}-{total}\"")
+}
+
+/// `If-None-Match` uses the weak comparison function (RFC 9110 §13.1.2).
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let Some(value) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let value = value.trim();
+    if value == "*" {
+        return true;
+    }
+    let mut in_quotes = false;
+    let mut start = 0;
+    for (index, byte) in value.bytes().enumerate() {
+        match byte {
+            b'"' => in_quotes = !in_quotes,
+            b',' if !in_quotes => {
+                if weak_etag_eq(&value[start..index], etag) {
+                    return true;
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    weak_etag_eq(&value[start..], etag)
+}
+
+fn weak_etag_eq(candidate: &str, etag: &str) -> bool {
+    let candidate = candidate.trim();
+    let candidate = candidate.strip_prefix("W/").unwrap_or(candidate);
+    !candidate.is_empty() && candidate == etag
+}
+
+/// `Range` is honoured only when `If-Range` strongly matches the current ETag;
+/// a weak tag or an HTTP-date falls back to a full `200`.
+fn if_range_gated_range<'a>(headers: &'a HeaderMap, etag: &str) -> Option<&'a str> {
+    let range = headers.get(header::RANGE)?.to_str().ok()?;
+    if let Some(if_range) = headers
+        .get(header::IF_RANGE)
+        .and_then(|value| value.to_str().ok())
+    {
+        let if_range = if_range.trim();
+        let strong_match = !if_range.starts_with("W/") && if_range == etag;
+        if !strong_match {
+            return None;
+        }
+    }
+    Some(range)
+}
+
+/// Representation metadata shared by `200`/`206`/`304`:
+/// content type, byte-serving security headers, ETag and the `exp`-capped cache.
+fn apply_byte_headers(
+    headers: &mut HeaderMap,
+    content_type: &str,
+    disposition: Option<&str>,
+    etag: &str,
+    url: &MediaUrl,
+    now: i64,
+) {
+    if let Ok(value) = HeaderValue::from_str(content_type) {
         headers.insert(header::CONTENT_TYPE, value);
     }
-    if let Ok(value) = HeaderValue::from_str(&disposition) {
+    if let Some(value) = disposition.and_then(|disposition| HeaderValue::from_str(disposition).ok())
+    {
         headers.insert(header::CONTENT_DISPOSITION, value);
     }
     headers.insert(
@@ -512,15 +592,23 @@ fn byte_response(
         HeaderValue::from_static("sandbox; frame-ancestors 'none'"),
     );
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    // `exp` caps shared caching even when the client sends nothing.
+    if let Ok(value) = HeaderValue::from_str(etag) {
+        headers.insert(header::ETAG, value);
+    }
+    apply_byte_cache_headers(headers, url, now);
+}
+
+/// `exp` caps shared caching even when the client sends nothing.
+fn apply_byte_cache_headers(headers: &mut HeaderMap, url: &MediaUrl, now: i64) {
     let remaining = url.exp().saturating_sub(now).max(0);
-    let cap = if url.claims().scope() == media_signing_contracts::MediaSignScope::Public {
+    let public = url.claims().scope() == media_signing_contracts::MediaSignScope::Public;
+    let cap = if public {
         MEDIA_PUBLIC_URL_MAX_TTL_SECONDS
     } else {
         media_signing_contracts::MEDIA_USER_URL_MAX_TTL_SECONDS
     };
     let max_age = remaining.min(cap);
-    let cache = if url.claims().scope() == media_signing_contracts::MediaSignScope::Public {
+    let cache = if public {
         format!("public, max-age={max_age}")
     } else {
         format!("private, max-age={max_age}")
@@ -528,7 +616,6 @@ fn byte_response(
     if let Ok(value) = HeaderValue::from_str(&cache) {
         headers.insert(header::CACHE_CONTROL, value);
     }
-    response
 }
 
 struct Window {

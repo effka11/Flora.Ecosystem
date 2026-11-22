@@ -2,9 +2,44 @@
 // Do not edit: `cargo test -p flora-tokens` fails on drift.
 
 pub const LOCALES: [&str; 3] = ["ar", "en", "ru"];
-pub const ALL_KEYS: [&str; 4] = ["chat.folders.title", "chat.items.count", "common.cancel", "common.save"];
+pub const ALL_KEYS: [&str; 39] = ["a11y.skip", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "nav.feed", "nav.primary", "nav.rules", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "site.name"];
 
+pub const A11Y_SKIP: &str = "a11y.skip";
 pub const CHAT_FOLDERS_TITLE: &str = "chat.folders.title";
 pub const CHAT_ITEMS_COUNT: &str = "chat.items.count";
 pub const COMMON_CANCEL: &str = "common.cancel";
 pub const COMMON_SAVE: &str = "common.save";
+pub const ERROR_BACK: &str = "error.back";
+pub const ERROR_HEADING: &str = "error.heading";
+pub const ERROR_INVALID_PAGE: &str = "error.invalid_page";
+pub const ERROR_INVALID_PAGE_TEXT: &str = "error.invalid_page_text";
+pub const ERROR_TITLE: &str = "error.title";
+pub const FEED_BY: &str = "feed.by";
+pub const FEED_DESCRIPTION: &str = "feed.description";
+pub const FEED_EMPTY: &str = "feed.empty";
+pub const FEED_NEXT: &str = "feed.next";
+pub const FEED_PAGE: &str = "feed.page";
+pub const FEED_PAGE_TITLE: &str = "feed.page_title";
+pub const FEED_PAGINATION: &str = "feed.pagination";
+pub const FEED_POSTS: &str = "feed.posts";
+pub const FEED_PREVIOUS: &str = "feed.previous";
+pub const FEED_TITLE: &str = "feed.title";
+pub const NAV_FEED: &str = "nav.feed";
+pub const NAV_PRIMARY: &str = "nav.primary";
+pub const NAV_RULES: &str = "nav.rules";
+pub const PROFILE_BACK: &str = "profile.back";
+pub const PROFILE_DESCRIPTION: &str = "profile.description";
+pub const PROFILE_EMPTY: &str = "profile.empty";
+pub const PROFILE_NOT_FOUND: &str = "profile.not_found";
+pub const PROFILE_POSTS: &str = "profile.posts";
+pub const PROFILE_TITLE: &str = "profile.title";
+pub const RULES_DESCRIPTION: &str = "rules.description";
+pub const RULES_HEADING: &str = "rules.heading";
+pub const RULES_INTRO: &str = "rules.intro";
+pub const RULES_RULE_1: &str = "rules.rule.1";
+pub const RULES_RULE_2: &str = "rules.rule.2";
+pub const RULES_RULE_3: &str = "rules.rule.3";
+pub const RULES_RULE_4: &str = "rules.rule.4";
+pub const RULES_RULE_5: &str = "rules.rule.5";
+pub const RULES_TITLE: &str = "rules.title";
+pub const SITE_NAME: &str = "site.name";

@@ -102,6 +102,13 @@
 
 - [ ] Именные подписи W0a (architect + security + product owner)
 - [ ] Подписи G1/G2 (product owner + architect)
+- [ ] P4 security sign-off P4-2a/P4-2b/P4-3/P4-4 (security reviewer; evidence и позиции — [`p4-security-signoff.md`](p4-security-signoff.md)) — **waived by user decision 2026-11-22 (signatures not required)**
+- [ ] `signed-urls.md` named sign-off (media owner + security owner; ADR-10 content accepted 2026-11-22) — **waived 2026-11-22**
+- [ ] P5-0 G1/G2 named sign-off (perf/CI + product owner; значения уже в [`budgets.md`](../perf/budgets.md)) — **waived 2026-11-22**
+- [ ] P5-1 route-set named sign-off (web lead + architect; set — [`committed-routes.md`](committed-routes.md) §P5-1) — **waived 2026-11-22**
+- [ ] ADR-04 accept/waive (design + web; статус — [`ADR-04`](../adr/ADR-04-design-sot.md)) — **waived 2026-11-22**
+- [ ] Shell media sign DTO placement (architect + web; варианты — [`p4-security-signoff.md`](p4-security-signoff.md) §6)
+- [ ] KMS-backed `kid` distribution/rotation (infrastructure + security; before P4-4 closure)
 - [ ] M1/M2 gate sign-off
 - [ ] Route-list sign-off: Web Tier 1; Gov W8; Mobile W9a
 - [ ] Residual-topology acceptance (security + web + product)

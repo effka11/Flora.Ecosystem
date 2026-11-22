@@ -121,10 +121,17 @@ impl ShellState {
 /// never proxied unless they are inside an allowlisted public prefix, and a
 /// stopped route is answered with maintenance before any upstream call.
 pub fn public_router(state: ShellState) -> Router {
+    public_router_with(state, Router::new())
+}
+
+/// Browser-facing router with app-specific SSR pages merged before the
+/// optional front-door fallback.
+pub fn public_router_with(state: ShellState, pages: Router<ShellState>) -> Router {
     let has_front_door = state.front_door.is_some();
     let router = Router::new()
         .route("/health", get(health))
         .route("/api/fscp/epoch-check", post(epoch_check))
+        .merge(pages)
         .layer(DefaultBodyLimit::max(EPOCH_CHECK_BODY_LIMIT));
     let router = if has_front_door {
         router.fallback(front_door_render)

@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use ed25519_dalek::SigningKey;
 
 use crate::epoch_check::{ReqwestEpochUpstream, SessionStore, ShellState};
@@ -43,7 +44,20 @@ pub fn check_summary(policy: &ShellPolicy) -> String {
 ///
 /// Returns an error for an invalid policy, malformed environment values or a
 /// listener/upstream failure.
-pub async fn serve(mut policy: ShellPolicy) -> anyhow::Result<()> {
+pub async fn serve(policy: ShellPolicy) -> anyhow::Result<()> {
+    serve_with_pages(policy, Router::new()).await
+}
+
+/// Runs the shell with app-specific SSR pages mounted on the public listener.
+///
+/// # Errors
+///
+/// Returns an error for an invalid policy, malformed environment values or a
+/// listener/upstream failure.
+pub async fn serve_with_pages(
+    mut policy: ShellPolicy,
+    pages: Router<ShellState>,
+) -> anyhow::Result<()> {
     apply_env_overrides(&mut policy)?;
     policy.validate()?;
     // Parsed before `--check` so a malformed front-door config fails the
@@ -71,7 +85,7 @@ pub async fn serve(mut policy: ShellPolicy) -> anyhow::Result<()> {
     }
 
     let public_addr = listen_addr("SHELL_LISTEN", default_public_port(policy.app))?;
-    let public = crate::epoch_check::public_router(state.clone());
+    let public = crate::epoch_check::public_router_with(state.clone(), pages);
     let public_listener = tokio::net::TcpListener::bind(public_addr).await?;
     println!(
         "{} shell: public http://{public_addr} upstream={} front_door={}",

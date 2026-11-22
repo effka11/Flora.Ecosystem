@@ -64,6 +64,8 @@ pub enum Tag {
     Heading3,
     /// `<ul>`
     List,
+    /// `<ol>`
+    OrderedList,
     /// `<li>`
     ListItem,
     /// `<button>`
@@ -98,6 +100,7 @@ impl Tag {
             Self::Heading2 => "h2",
             Self::Heading3 => "h3",
             Self::List => "ul",
+            Self::OrderedList => "ol",
             Self::ListItem => "li",
             Self::Button => "button",
             Self::Anchor => "a",
@@ -115,6 +118,7 @@ pub struct Page {
     title: String,
     lang: String,
     dir: Direction,
+    head: Vec<HeadTag>,
     body: Vec<RenderNode>,
 }
 
@@ -142,6 +146,7 @@ impl Page {
             title,
             lang,
             dir,
+            head: Vec::new(),
             body: Vec::new(),
         })
     }
@@ -170,9 +175,174 @@ impl Page {
         &self.body
     }
 
+    /// Additional `<head>` entries in insertion order.
+    #[must_use]
+    pub fn head(&self) -> &[HeadTag] {
+        &self.head
+    }
+
+    /// Appends a validated `<head>` entry.
+    pub fn push_head(&mut self, tag: HeadTag) {
+        self.head.push(tag);
+    }
+
+    /// Appends a validated `<head>` entry (builder form).
+    #[must_use]
+    pub fn with_head(mut self, tag: HeadTag) -> Self {
+        self.head.push(tag);
+        self
+    }
+
     /// Appends a body node.
     pub fn push(&mut self, node: impl Into<RenderNode>) {
         self.body.push(node.into());
+    }
+}
+
+/// One validated `<head>` entry owned by the view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadTag {
+    kind: HeadKind,
+    content: String,
+    hreflang: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HeadKind {
+    MetaName(String),
+    MetaProperty(String),
+    Link { rel: String, href: String },
+}
+
+/// Borrowed view of a [`HeadTag`] for renderers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadTagRef<'a> {
+    /// `<meta name="..." content="...">`
+    MetaName {
+        /// Meta name.
+        name: &'a str,
+        /// Meta content.
+        content: &'a str,
+    },
+    /// `<meta property="..." content="...">`
+    MetaProperty {
+        /// OpenGraph property.
+        property: &'a str,
+        /// Meta content.
+        content: &'a str,
+    },
+    /// `<link rel="..." href="...">`
+    Link {
+        /// Link relation.
+        rel: &'a str,
+        /// Link target.
+        href: &'a str,
+        /// Optional `hreflang`.
+        hreflang: Option<&'a str>,
+    },
+}
+
+impl HeadTag {
+    /// Builds a `<meta name=...>` entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError`] for a malformed name or control characters in
+    /// the content.
+    pub fn meta_name(
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Result<Self, RenderError> {
+        let name = name.into();
+        if !valid_head_name(&name) {
+            return Err(RenderError::InvalidAttrName(name));
+        }
+        Ok(Self {
+            kind: HeadKind::MetaName(name),
+            content: valid_head_content(content.into())?,
+            hreflang: None,
+        })
+    }
+
+    /// Builds a `<meta property=...>` entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError`] for a malformed property or control characters
+    /// in the content.
+    pub fn meta_property(
+        property: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Result<Self, RenderError> {
+        let property = property.into();
+        if !valid_head_property(&property) {
+            return Err(RenderError::InvalidAttrName(property));
+        }
+        Ok(Self {
+            kind: HeadKind::MetaProperty(property),
+            content: valid_head_content(content.into())?,
+            hreflang: None,
+        })
+    }
+
+    /// Builds a `<link rel=... href=...>` entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError`] for a malformed relation or a target that is not
+    /// an `http(s)` URL or a same-origin absolute path.
+    pub fn link(rel: impl Into<String>, href: impl Into<String>) -> Result<Self, RenderError> {
+        let rel = rel.into();
+        let href = href.into();
+        if !valid_head_name(&rel) {
+            return Err(RenderError::InvalidAttrName(rel));
+        }
+        if !valid_href(&href) {
+            return Err(RenderError::InvalidAttrValue(href));
+        }
+        Ok(Self {
+            kind: HeadKind::Link { rel, href },
+            content: String::new(),
+            hreflang: None,
+        })
+    }
+
+    /// Adds `hreflang` to a link entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::InvalidLang`] for a malformed language tag or
+    /// [`RenderError::InvalidAttrValue`] when the entry is not a link.
+    pub fn with_hreflang(mut self, lang: impl Into<String>) -> Result<Self, RenderError> {
+        let lang = lang.into();
+        if !valid_lang(&lang) {
+            return Err(RenderError::InvalidLang(lang));
+        }
+        if !matches!(self.kind, HeadKind::Link { .. }) {
+            return Err(RenderError::InvalidAttrValue("hreflang".to_string()));
+        }
+        self.hreflang = Some(lang);
+        Ok(self)
+    }
+
+    /// Borrowed representation for the host renderer.
+    #[must_use]
+    pub fn tag(&self) -> HeadTagRef<'_> {
+        match &self.kind {
+            HeadKind::MetaName(name) => HeadTagRef::MetaName {
+                name,
+                content: &self.content,
+            },
+            HeadKind::MetaProperty(property) => HeadTagRef::MetaProperty {
+                property,
+                content: &self.content,
+            },
+            HeadKind::Link { rel, href } => HeadTagRef::Link {
+                rel,
+                href,
+                hreflang: self.hreflang.as_deref(),
+            },
+        }
     }
 }
 
@@ -389,6 +559,39 @@ fn valid_attr_name(name: &str) -> bool {
         && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
 }
 
+fn valid_head_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+}
+
+fn valid_head_property(property: &str) -> bool {
+    !property.is_empty()
+        && property
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | ':'))
+}
+
+fn valid_head_content(content: String) -> Result<String, RenderError> {
+    if content.chars().any(char::is_control) {
+        return Err(RenderError::InvalidAttrValue(content));
+    }
+    Ok(content)
+}
+
+fn valid_href(href: &str) -> bool {
+    if href.is_empty()
+        || href.chars().any(char::is_control)
+        || href.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    href.starts_with("https://")
+        || href.starts_with("http://")
+        || (href.starts_with('/') && !href.starts_with("//"))
+}
+
 fn is_reserved_attr(name: &str) -> bool {
     name == "style" || name == "data-flora-id" || name.starts_with("on")
 }
@@ -504,5 +707,87 @@ mod tests {
         assert_eq!(Direction::Rtl.as_str(), "rtl");
         assert_eq!(Direction::Ltr.as_str(), "ltr");
         assert_eq!(Tag::Paragraph.as_str(), "p");
+    }
+
+    #[test]
+    fn head_tags_validate_and_keep_insertion_order() {
+        let description = HeadTag::meta_name("description", "Latest posts").expect("description");
+        let canonical =
+            HeadTag::link("canonical", "https://social.flora-s.net/feed").expect("canonical");
+        let og_title = HeadTag::meta_property("og:title", "Feed").expect("og");
+        let alternate = HeadTag::link("alternate", "/feed")
+            .expect("alternate")
+            .with_hreflang("ru-RU")
+            .expect("hreflang");
+
+        let mut page = Page::new("Feed", "en", Direction::Ltr).expect("page");
+        page.push_head(description);
+        page.push_head(canonical);
+        page.push_head(og_title);
+        page.push_head(alternate);
+        assert_eq!(page.head().len(), 4);
+        assert!(matches!(
+            page.head()[0].tag(),
+            HeadTagRef::MetaName {
+                name: "description",
+                content: "Latest posts"
+            }
+        ));
+        assert!(matches!(
+            page.head()[1].tag(),
+            HeadTagRef::Link {
+                rel: "canonical",
+                href: "https://social.flora-s.net/feed",
+                hreflang: None
+            }
+        ));
+        assert!(matches!(
+            page.head()[3].tag(),
+            HeadTagRef::Link {
+                rel: "alternate",
+                href: "/feed",
+                hreflang: Some("ru-RU")
+            }
+        ));
+    }
+
+    #[test]
+    fn head_tags_reject_malformed_input() {
+        assert!(matches!(
+            HeadTag::meta_name("bad name", "x"),
+            Err(RenderError::InvalidAttrName(_))
+        ));
+        assert!(matches!(
+            HeadTag::meta_property("OG:Title", "x"),
+            Err(RenderError::InvalidAttrName(_))
+        ));
+        assert!(matches!(
+            HeadTag::meta_name("description", "line\nbreak"),
+            Err(RenderError::InvalidAttrValue(_))
+        ));
+        for href in ["javascript:alert(1)", "//evil.example/x", "/has space", ""] {
+            assert!(
+                matches!(
+                    HeadTag::link("canonical", href),
+                    Err(RenderError::InvalidAttrValue(_))
+                ),
+                "{href}"
+            );
+        }
+        let meta = HeadTag::meta_name("description", "x").expect("meta");
+        assert!(matches!(
+            meta.with_hreflang("en"),
+            Err(RenderError::InvalidAttrValue(_))
+        ));
+        let link = HeadTag::link("alternate", "/feed").expect("link");
+        assert!(matches!(
+            link.with_hreflang("not a lang"),
+            Err(RenderError::InvalidLang(_))
+        ));
+    }
+
+    #[test]
+    fn ordered_lists_are_part_of_the_tag_set() {
+        assert_eq!(Tag::OrderedList.as_str(), "ol");
     }
 }

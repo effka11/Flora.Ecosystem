@@ -10,7 +10,7 @@ mod components;
 mod style_props;
 
 pub use components::{
-    ButtonProps, ButtonVariant, CardProps, ComponentError, Heading, StackDirection, StackGap,
-    StackProps, TextProps, TextTone, button, card, stack, text, tone_token,
+    ButtonProps, ButtonVariant, COMPONENT_CSS, CardProps, ComponentError, Heading, StackDirection,
+    StackGap, StackProps, TextProps, TextTone, button, card, stack, text, tone_token,
 };
 pub use style_props::{StylePropError, StyleProps};

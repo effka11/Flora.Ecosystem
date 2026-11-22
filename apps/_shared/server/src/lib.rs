@@ -55,9 +55,11 @@ pub mod form_rate_limit;
 pub mod form_token;
 pub mod front_door;
 pub mod headers;
+mod html;
 pub mod kill_switch;
 pub mod no_js_form;
 pub mod policy;
+pub mod render;
 pub mod render_context;
 pub mod replay_store;
 pub mod run;
@@ -121,6 +123,10 @@ pub use no_js_form::{
     verify_rendered_forms, verify_submission_request, verify_submission_timing,
 };
 pub use policy::{AppId, PolicyError, ShellPolicy};
+pub use render::{
+    ERROR_CACHE_CONTROL, HtmlRenderer, PILOT_CACHE_CONTROL, RenderError, render_error_response,
+    render_response, stylesheet,
+};
 pub use render_context::{
     RENDER_CONTEXT_TTL_SECONDS, RenderRequest, issue_render_context, verify_render_context,
 };

@@ -34,7 +34,6 @@ use axum::extract::Request;
 use axum::http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, LOCATION, VARY};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use data_encoding::BASE64URL_NOPAD;
 use http::header::ALLOW;
 use thiserror::Error;
 
@@ -490,7 +489,7 @@ impl FrontDoor {
         if !is_rewritable_content_type(&content_type) {
             return maintenance_response();
         }
-        let Ok(nonce) = csp_nonce() else {
+        let Ok(nonce) = crate::csp::nonce() else {
             return maintenance_response();
         };
         let body = if *method == Method::HEAD {
@@ -560,12 +559,6 @@ fn forward_request_headers(headers: &HeaderMap) -> HeaderMap {
     forwarded
 }
 
-fn csp_nonce() -> Result<String, getrandom::Error> {
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes)?;
-    Ok(BASE64URL_NOPAD.encode(&bytes))
-}
-
 /// Shell-owned document skeleton around a sanitized content fragment.
 ///
 /// Upstream `<head>`/`<title>`/`<meta>`/`<link>`/`<script>` are never copied:
@@ -585,23 +578,8 @@ pub fn document_skeleton(title: &str, fragment: &str) -> String {
          <main id=\"{CONTENT_ELEMENT_ID}\">{fragment}</main>\n\
          </body>\n\
          </html>\n",
-        escape_html_text(title)
+        crate::html::escape(title)
     )
-}
-
-fn escape_html_text(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#39;"),
-            _ => escaped.push(character),
-        }
-    }
-    escaped
 }
 
 /// Access-log line: method, path without query string and status.

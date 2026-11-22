@@ -100,7 +100,7 @@
 | --- | --- | --- | --- |
 | `legacy-state-migration.md` | FSCP owner + Flora.Client lead + security owner | W2c1a | unsigned |
 | `client-state-envelope.md` | architect + security owner | W0b / W2c2 | target-normative; item 20/23 pending |
-| `signed-urls.md` | media owner + security owner | W7a3 | ADR-10 accepted 2026-11-22 (content); named sign-off pending |
+| `signed-urls.md` | media owner + security owner | W7a3 | ADR-10 accepted 2026-11-22 (content); named sign-off waived by user decision 2026-11-22 (signatures not required) |
 | `budgets.md` / `baseline-capture.md` | perf/CI + architect + security | W0b | baseline pending |
 
 ## 6. Rev 21.3 errata (2026-11-15)

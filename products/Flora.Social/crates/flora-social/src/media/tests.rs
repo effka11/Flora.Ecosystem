@@ -193,6 +193,28 @@ fn byte_uri(url: &MediaUrl, absolute: &str) -> String {
     )
 }
 
+fn assert_byte_security_headers(headers: &axum::http::HeaderMap) {
+    assert_eq!(
+        headers
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .expect("nosniff"),
+        "nosniff"
+    );
+    assert_eq!(
+        headers.get(header::REFERRER_POLICY).expect("referrer"),
+        "no-referrer"
+    );
+    assert_eq!(
+        headers.get("cross-origin-resource-policy").expect("corp"),
+        "cross-origin"
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_SECURITY_POLICY).expect("csp"),
+        "sandbox; frame-ancestors 'none'"
+    );
+    assert!(headers.get(header::SET_COOKIE).is_none());
+}
+
 #[tokio::test]
 async fn internal_sign_dispatches_by_owner_prefix() {
     let (state, content, messaging) = page_state();
@@ -434,6 +456,280 @@ async fn byte_route_sets_the_response_policy_and_serves_ranges() {
             .expect("range"),
         "bytes 0-1/4"
     );
+}
+
+#[tokio::test]
+async fn byte_route_answers_conditional_requests_with_etag() {
+    let (state, _, _) = page_state();
+    let router = app(state);
+    let media = media_id("cnt", Uuid::from_u128(32));
+    let exp = now() + 120;
+    let url = signed_url(&media, "content:k1", MediaSignScope::Public, exp, "");
+    let absolute = format!(
+        "https://media.flora-s.net/m/{media}?exp={exp}&kid=content:k1&scope=public&uid=&sig=AAAA"
+    );
+    let uri = byte_uri(&url, &absolute);
+
+    let response = router
+        .clone()
+        .oneshot(bytes_request(&uri, &[]))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .expect("etag")
+        .to_str()
+        .expect("ascii")
+        .to_string();
+    assert_eq!(etag, format!("\"{media}-4\""));
+    assert!(
+        !etag.contains("sig") && !etag.contains("exp") && !etag.contains(&USER.to_string()),
+        "etag carries no capability claims"
+    );
+    let cache = response
+        .headers()
+        .get(header::CACHE_CONTROL)
+        .expect("cache")
+        .clone();
+
+    for value in [
+        etag.clone(),
+        format!("W/{etag}"),
+        format!("\"other\", {etag}"),
+        "*".to_string(),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(bytes_request(&uri, &[("if-none-match", value.as_str())]))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "value {value}");
+        let headers = response.headers();
+        assert_eq!(headers.get(header::ETAG).expect("etag"), etag.as_str());
+        assert_eq!(headers.get(header::CACHE_CONTROL).expect("cache"), &cache);
+        assert_byte_security_headers(headers);
+        let body = axum::body::to_bytes(response.into_body(), 16)
+            .await
+            .expect("body");
+        assert!(body.is_empty(), "304 has no body");
+    }
+
+    // `If-None-Match` is evaluated before `Range`.
+    let response = router
+        .clone()
+        .oneshot(bytes_request(
+            &uri,
+            &[("range", "bytes=0-1"), ("if-none-match", etag.as_str())],
+        ))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+    let response = router
+        .clone()
+        .oneshot(bytes_request(&uri, &[("if-none-match", "\"other\"")]))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The validator is over `media_id` + byte length only: a different `exp`
+    // (and therefore a different `sig`) keeps the same ETag.
+    let later = exp + 60;
+    let later_url = signed_url(&media, "content:k1", MediaSignScope::Public, later, "");
+    let later_absolute = format!(
+        "https://media.flora-s.net/m/{media}?exp={later}&kid=content:k1&scope=public&uid=&sig=BBBB"
+    );
+    let response = router
+        .oneshot(bytes_request(&byte_uri(&later_url, &later_absolute), &[]))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::ETAG).expect("etag"),
+        etag.as_str()
+    );
+}
+
+#[tokio::test]
+async fn if_range_selects_partial_only_for_a_matching_etag() {
+    let (state, _, _) = page_state();
+    let router = app(state);
+    let media = media_id("cnt", Uuid::from_u128(33));
+    let exp = now() + 120;
+    let url = signed_url(&media, "content:k1", MediaSignScope::Public, exp, "");
+    let absolute = format!(
+        "https://media.flora-s.net/m/{media}?exp={exp}&kid=content:k1&scope=public&uid=&sig=AAAA"
+    );
+    let uri = byte_uri(&url, &absolute);
+    let etag = format!("\"{media}-4\"");
+
+    for stale in [
+        "\"stale\"".to_string(),
+        format!("W/{etag}"),
+        "Sun, 06 Nov 1994 08:49:37 GMT".to_string(),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(bytes_request(
+                &uri,
+                &[("range", "bytes=0-1"), ("if-range", stale.as_str())],
+            ))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK, "if-range {stale}");
+        assert!(
+            response.headers().get(header::CONTENT_RANGE).is_none(),
+            "stale if-range ignores the range"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 64)
+            .await
+            .expect("body");
+        assert_eq!(body.len(), 4);
+    }
+
+    let response = router
+        .clone()
+        .oneshot(bytes_request(
+            &uri,
+            &[("range", "bytes=0-1"), ("if-range", etag.as_str())],
+        ))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .expect("range"),
+        "bytes 0-1/4"
+    );
+    assert_eq!(
+        response.headers().get(header::ETAG).expect("etag"),
+        etag.as_str()
+    );
+    assert_byte_security_headers(response.headers());
+
+    let response = router
+        .oneshot(bytes_request(&uri, &[("range", "bytes=99-")]))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        response.headers().get(header::ETAG).expect("etag"),
+        etag.as_str()
+    );
+}
+
+#[tokio::test]
+async fn private_media_keeps_private_cache_and_stable_etag() {
+    let state = media_state(
+        None,
+        Some(StubOwner::ok(MediaOwnerModule::Messaging, "image/jpeg")),
+    );
+    let router = app(state);
+    let media = media_id("msg", Uuid::from_u128(35));
+    let exp = now() + 120;
+    let url = signed_url(
+        &media,
+        "messaging:k1",
+        MediaSignScope::User,
+        exp,
+        &USER.to_string(),
+    );
+    let absolute = format!(
+        "https://media.flora-s.net/m/{media}?exp={exp}&kid=messaging:k1&scope=user&uid={USER}&sig=AAAA"
+    );
+    let uri = byte_uri(&url, &absolute);
+
+    let response = router
+        .clone()
+        .oneshot(bytes_request(&uri, &[]))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .expect("etag")
+        .to_str()
+        .expect("ascii")
+        .to_string();
+    let cache = response
+        .headers()
+        .get(header::CACHE_CONTROL)
+        .expect("cache")
+        .clone();
+    assert!(
+        cache
+            .to_str()
+            .expect("ascii")
+            .starts_with("private, max-age="),
+        "private scope must not become shared-cacheable"
+    );
+
+    let response = router
+        .clone()
+        .oneshot(bytes_request(&uri, &[("if-none-match", etag.as_str())]))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    let headers = response.headers();
+    assert_eq!(headers.get(header::CACHE_CONTROL).expect("cache"), &cache);
+    assert_eq!(headers.get(header::ETAG).expect("etag"), etag.as_str());
+    assert_byte_security_headers(headers);
+
+    // The validator does not depend on the `uid` claim either.
+    let other_uid = signed_url(
+        &media,
+        "messaging:k1",
+        MediaSignScope::User,
+        exp,
+        &OTHER.to_string(),
+    );
+    let other_absolute = format!(
+        "https://media.flora-s.net/m/{media}?exp={exp}&kid=messaging:k1&scope=user&uid={OTHER}&sig=BBBB"
+    );
+    let response = router
+        .oneshot(bytes_request(&byte_uri(&other_uid, &other_absolute), &[]))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::ETAG).expect("etag"),
+        etag.as_str()
+    );
+}
+
+#[tokio::test]
+async fn expired_url_is_rejected_before_the_etag_check() {
+    let (state, _, _) = page_state();
+    let router = app(state);
+    let media = media_id("cnt", Uuid::from_u128(34));
+    let expired = now() - 120;
+    let url = signed_url(&media, "content:k1", MediaSignScope::Public, expired, "");
+    let absolute = format!(
+        "https://media.flora-s.net/m/{media}?exp={expired}&kid=content:k1&scope=public&uid=&sig=AAAA"
+    );
+    let uri = byte_uri(&url, &absolute);
+    let etag = format!("\"{media}-4\"");
+
+    let response = router
+        .clone()
+        .oneshot(bytes_request(&uri, &[("if-none-match", etag.as_str())]))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = router
+        .oneshot(bytes_request(
+            &uri,
+            &[("range", "bytes=0-1"), ("if-range", etag.as_str())],
+        ))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

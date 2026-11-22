@@ -18,9 +18,12 @@ axum = { workspace = true }
 data-encoding = { workspace = true }
 ed25519-dalek = { workspace = true }
 flora-client-http = { path = "../../../products/flora-client/crates/flora-client-http" }
+flora-tokens = { path = "../../../libs/flora-tokens" }
+flora-ui = { path = "../ui" }
 getrandom = { workspace = true }
 http = { workspace = true }
 redis = { workspace = true }
+render-contracts = { path = "../../../libs/render-contracts" }
 reqwest = { workspace = true }
 regress = "0.12"
 serde = { workspace = true }
