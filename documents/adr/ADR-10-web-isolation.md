@@ -1,10 +1,16 @@
 # ADR-10 — Web isolation: messaging origin, media origin, wasm provenance
 
-- Статус: `proposed`
-- Дата: 2026-11-10
+- Статус: `accepted` (content approved 2026-11-22; named sign-off: владелец Web + владелец безопасности — `<fill>`)
+- Дата: 2026-11-10; принято: 2026-11-22
 - Владелец: владелец Web совместно с владельцем безопасности
 - Supersedes (частично): [`ADR-06`](ADR-06-web-shell-session.md) (`SameSite` access), [`ADR-07`](ADR-07-shell-errata.md) (deep-link errata)
 - Связанные разделы: [`next-architecture.md`](../../next-architecture.md) §7.2, §8.3, §9.2, W7a/W7b2b; [`ADR-06`](ADR-06-web-shell-session.md), [`ADR-07`](ADR-07-shell-errata.md)
+
+## Acceptance record
+
+- **Решение:** принято без изменения target (rev 21.2 + поправки [`ADR-15`](ADR-15-target-v13-closure.md)).
+- **Условия:** messaging origin и media origin — отдельные origin/trust boundaries; access `SameSite=Lax`, refresh `Strict`; media — signed URL без cookies; wasm provenance; waiver для production chat не допускается.
+- **Named sign-off:** владелец Web + владелец безопасности — `<fill>`; дата подписи — `<fill>`.
 
 ## Контекст
 

@@ -71,6 +71,8 @@ Canary: 1% → 10% → 50% → 100%; метрики — decrypt failures, unlock
 
 **Пересмотр:** привязка к получателю — только shell-прокси/fetch+`Authorization`, не расширение bearer-URL; one-time nonce для чувствительных медиа — отдельным ADR.
 
+**Kind resolution (2026-11-22, content):** owner-префикс `cnt_`/`msg_` выбирает модуль; kind резолвится внутри media-owning module по его таблицам (content — post image/video/poster/avatar; messaging — image/voice/video); registry и новый формат id не вводятся; unknown/ambiguous → 404/403. Media-origin topology — [`signed-urls.md`](../media/signed-urls.md) §1.1.
+
 ## 6. Generated tables: `tools/architecture.toml` — SoT
 
 **Решение:** `tools/architecture.toml` — единственный источник графа продуктов/крейтов, owners, allowed edges, ABI, conformance, platform, status. Генератор выдаёт §10.1 `next-architecture.md`, `status-matrix.md`, edge list для mermaid. `validate-architecture-rust.ps1` читает тот же TOML; CI job `architecture-docs` падает на diff. В Markdown — маркеры `<!-- BEGIN GENERATED:... -->`.
@@ -120,7 +122,7 @@ apps/_shared/
 10. **Feature-matrix CI + auth adversarial suite scope** (§8.3, `transition.md` W0a DoD): где живут, какой job, какой gate.
 11. **W0a record** — `documents/plan/w0a-decision-record.md`: item, decision, owner, evidence, date, signer (architect + security owner + product owner); **product owner signed 2026-11-12; architect/security named confirmation pending**; Web Tier 1 approved by product owner 2026-11-12 (architect/security named sign-off pending); Gov Tier 1 — W8 start gate; product decisions 2026-11-12 recorded; **W0b entry checklist:** все W0a items closed/waived with owner/date; ADR-16 rev 20 + errata accepted; `artifacts/contracts` scaffold; `apps/_shared` split; validator green; **baseline item 11 open until measured**.
 
-**Rev 21.2 additions к W0a:** ADR-10 и ADR-04 — accepted в W0a (AD-10 — до W7b2a2/W7a3; ADR-04 — для W6b/W9a tokens); canonical specs (`web-upstream-trust`, `origin-bridge`, `csp`, `ffi-abi`, `token-lifecycle`) входят в record; token lifecycle (web token-free); Next.js upstream read-only + form-scoped CSRF; FFI critical/droppable + snapshot/resync; backup cadence/RPO + stale/offline restore drill; `media-signing-contracts` в W2a1s; Web/Gov CI jobs; link-check/doc-lint; FGCE/`products/FRC/ts`/`apps/_shared/server` path reconciliation.
+**Rev 21.2 additions к W0a:** ADR-10 — accepted 2026-11-22 (content; до W7b2a2/W7a3); ADR-04 — proposed до W6b/W9a tokens; canonical specs (`web-upstream-trust`, `origin-bridge`, `csp`, `ffi-abi`, `token-lifecycle`) входят в record; token lifecycle (web token-free); Next.js upstream read-only + form-scoped CSRF; FFI critical/droppable + snapshot/resync; backup cadence/RPO + stale/offline restore drill; `media-signing-contracts` в W2a1s; Web/Gov CI jobs; link-check/doc-lint; FGCE/`products/FRC/ts`/`apps/_shared/server` path reconciliation.
 
 **Post-review additions (2026-11-12):**
 12. **Chat origin** — W2d/chat committed; Web `/messages` на messaging origin (Leptos UI); Mobile chat — native Kotlin/Swift UI + Rust core (W9c2); W9e all routes; `products/FSCP/ts` removed at `W2c1b-security` (non-chat; not gated on `W7b2a2`); isolation mandatory, waiver not allowed.

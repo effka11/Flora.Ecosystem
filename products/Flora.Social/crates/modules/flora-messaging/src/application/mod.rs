@@ -9,6 +9,7 @@ mod e2e_epochs;
 mod franking;
 mod fscp_epoch_check;
 mod groups;
+mod media_signing;
 #[cfg(test)]
 pub(crate) mod test_ports;
 
@@ -34,3 +35,4 @@ pub use franking::{
 };
 pub use fscp_epoch_check::{FscpEpochCheckError, FscpEpochCheckService};
 pub use groups::{GroupDetailWithBlocksDto, GroupMemberWithBlockDto, GroupSendError, GroupService};
+pub use media_signing::{MessagingMediaSigning, MessagingMediaSigningRepository};

@@ -23,12 +23,15 @@ use crate::upstream_context::UpstreamKeyRing;
 #[must_use]
 pub fn check_summary(policy: &ShellPolicy) -> String {
     format!(
-        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min service_aud={}",
+        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min form_rate={}/min,{}/day form_min_fill={}s service_aud={}",
         policy.app.as_str(),
         policy.public_origin,
         policy.upstream_api_base,
         policy.form_token_ttl_seconds,
         policy.epoch_check_limit_per_minute,
+        policy.form_rate_limit.per_minute,
+        policy.form_rate_limit.per_day,
+        policy.form_min_fill_seconds,
         SERVICE_JWT_AUDIENCE
     )
 }
@@ -117,6 +120,15 @@ fn apply_env_overrides(policy: &mut ShellPolicy) -> anyhow::Result<()> {
     }
     if let Ok(value) = std::env::var("SHELL_EPOCH_CHECK_LIMIT") {
         policy.epoch_check_limit_per_minute = value.parse()?;
+    }
+    if let Ok(value) = std::env::var("SHELL_FORM_RATE_LIMIT_PER_MINUTE") {
+        policy.form_rate_limit.per_minute = value.parse()?;
+    }
+    if let Ok(value) = std::env::var("SHELL_FORM_RATE_LIMIT_PER_DAY") {
+        policy.form_rate_limit.per_day = value.parse()?;
+    }
+    if let Ok(value) = std::env::var("SHELL_FORM_MIN_FILL_SECONDS") {
+        policy.form_min_fill_seconds = value.parse()?;
     }
     Ok(())
 }
@@ -217,6 +229,8 @@ mod tests {
         let social = check_summary(&ShellPolicy::social());
         assert!(social.starts_with("social ok:"));
         assert!(social.contains("form_token_ttl=1800s"));
+        assert!(social.contains("form_rate=10/min,100/day"));
+        assert!(social.contains("form_min_fill=3s"));
         let gov = check_summary(&ShellPolicy::gov());
         assert!(gov.starts_with("gov ok:"));
         assert!(gov.contains("form_token_ttl=3600s"));

@@ -322,4 +322,8 @@ pub trait UserAvatarMedia: Send + Sync {
         &self,
         avatar_uuid: Uuid,
     ) -> BoxFuture<'_, Result<Option<UserAvatarMediaBlob>, String>>;
+
+    /// Пакетный аналог `by_uuid` для list/feed без N+1: только существующие
+    /// непустые avatar-uuid, без загрузки байтов.
+    fn existing_uuids(&self, avatar_uuids: &[Uuid]) -> BoxFuture<'_, Result<Vec<Uuid>, String>>;
 }

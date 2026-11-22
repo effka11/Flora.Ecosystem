@@ -1,6 +1,6 @@
 # ADR-12 — Track B seam refinement: island session, adapter split, contracts feature-gating
 
-- Статус: `proposed`; частично superseded by [`ADR-13`](ADR-13-stage2-resequencing.md) и [`ADR-14`](ADR-14-web-single-substrate.md) (`proposed`)
+- Статус: `proposed`; частично superseded by [`ADR-13`](ADR-13-stage2-resequencing.md) (`proposed`) и [`ADR-14`](ADR-14-web-single-substrate.md) (`accepted` 2026-11-22)
 - Дата: 2026-11-10
 - Владелец: архитектор экосистемы совместно с владельцами Web и безопасности
 - Supersedes (частично): [`ADR-03`](ADR-03-engine-seam.md) (состав `ui-driver`), [`ADR-08`](ADR-08-stage2-scope.md) (скоуп W5a; оценки)
@@ -61,7 +61,7 @@
 
 ## Примечание ревизии 13
 
-Body приведён к [`ADR-14`](ADR-14-web-single-substrate.md)/[`ADR-15`](ADR-15-target-v13-closure.md) (`proposed`): features `canvas`/`text`, `ViewLayer` + `InteractionSource`, `dom-mirror` и web islands удалены, Track B — Desktop-only. Разделение `ui-driver`/`fgce-adapter`/`text-adapter` и правило «один писатель `InteractionMap`» сохраняются; frame transaction — ADR-15.
+Body приведён к [`ADR-14`](ADR-14-web-single-substrate.md) (`accepted` 2026-11-22)/[`ADR-15`](ADR-15-target-v13-closure.md) (`proposed`): features `canvas`/`text`, `ViewLayer` + `InteractionSource`, `dom-mirror` и web islands удалены, Track B — Desktop-only. Разделение `ui-driver`/`fgce-adapter`/`text-adapter` и правило «один писатель `InteractionMap`» сохраняются; frame transaction — ADR-15.
 
 ## Примечание ревизии 15
 

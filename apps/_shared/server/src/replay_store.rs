@@ -5,8 +5,9 @@
 //! Redis adapter cannot drift in behaviour. Keys are hashes of the secret the
 //! store guards: the raw `bridge_ticket` or `form_token` is never stored.
 //!
-//! Key kinds are `bridge:` (one-time messaging-origin ticket) and `form:`
-//! (consumed `form_token` marker and its idempotency record). The Redis
+//! Key kinds are `bridge:` (one-time messaging-origin ticket), `form:`
+//! (consumed `form_token` marker and its idempotency record) and `rate:`
+//! (anonymous no-JS form counters, P0-D11). The Redis
 //! instance is infrastructure-owned; HA provisioning, keyspace eviction
 //! policy and SLO evidence are recorded outside this crate. An unavailable
 //! store always means *fail closed* — callers must never fall back to
@@ -42,6 +43,8 @@ pub enum ReplayKeyRole {
     FormConsumed,
     /// `form_token` idempotency record (lives for the replay window).
     FormResult,
+    /// Anonymous form rate-limit counter (fixed window, P0-D11).
+    Rate,
 }
 
 impl ReplayKeyRole {
@@ -52,6 +55,7 @@ impl ReplayKeyRole {
             Self::Bridge => "bridge",
             Self::FormConsumed => "form",
             Self::FormResult => "form",
+            Self::Rate => "rate",
         }
     }
 
@@ -60,6 +64,7 @@ impl ReplayKeyRole {
             Self::Bridge => "",
             Self::FormConsumed => ":consumed",
             Self::FormResult => ":result",
+            Self::Rate => "",
         }
     }
 }
@@ -100,6 +105,16 @@ impl ReplayKey {
         }
     }
 
+    /// Anonymous form rate-limit counter for one IP, route and window.
+    ///
+    /// `window` is an opaque window identifier chosen by the limiter (for
+    /// example `minute:29300000`); it is hashed with the IP and the route, so
+    /// different windows, routes and clients never share a counter.
+    #[must_use]
+    pub fn rate(ip: &str, route: &str, window: &str) -> Self {
+        Self::hashed_parts(ReplayKeyRole::Rate, &[ip, route, window])
+    }
+
     /// Token role.
     #[must_use]
     pub const fn role(&self) -> ReplayKeyRole {
@@ -124,10 +139,16 @@ impl ReplayKey {
     }
 
     fn hashed(role: ReplayKeyRole, value: &str) -> Self {
+        Self::hashed_parts(role, &[value])
+    }
+
+    fn hashed_parts(role: ReplayKeyRole, parts: &[&str]) -> Self {
         let mut hasher = Sha256::new();
         hasher.update(role.as_str().as_bytes());
-        hasher.update([0_u8]);
-        hasher.update(value.as_bytes());
+        for part in parts {
+            hasher.update([0_u8]);
+            hasher.update(part.as_bytes());
+        }
         Self {
             role,
             digest: hasher.finalize().into(),
@@ -179,6 +200,16 @@ pub trait ReplayStore: Send + Sync {
 
     /// `DEL key`: `true` when this caller removed the value.
     fn remove<'a>(&'a self, key: &'a ReplayKey) -> StoreFuture<'a, Result<bool, ReplayStoreError>>;
+
+    /// `INCR key` + `PEXPIRE key ttl` on the first increment: the new counter
+    /// value. The TTL is never extended by later increments, so a fixed window
+    /// ends on schedule. Redis executes this atomically (Lua); the in-memory
+    /// adapter holds the same lock for the whole operation.
+    fn increment_with_ttl<'a>(
+        &'a self,
+        key: &'a ReplayKey,
+        ttl: Duration,
+    ) -> StoreFuture<'a, Result<u64, ReplayStoreError>>;
 }
 
 /// Clock used by the in-memory adapter.
@@ -355,6 +386,42 @@ impl<C: ReplayClock> ReplayStore for InMemoryReplayStore<C> {
             Ok(entries.remove(&key.storage_key()).is_some())
         })
     }
+
+    fn increment_with_ttl<'a>(
+        &'a self,
+        key: &'a ReplayKey,
+        ttl: Duration,
+    ) -> StoreFuture<'a, Result<u64, ReplayStoreError>> {
+        Box::pin(async move {
+            let now = self.clock.now_millis();
+            let mut entries = self.entries();
+            entries.retain(|_, entry| entry.expires_at_millis > now);
+            let storage_key = key.storage_key();
+            if let Some(entry) = entries.get_mut(&storage_key) {
+                let current = std::str::from_utf8(&entry.value)
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .ok_or_else(|| {
+                        ReplayStoreError::Unavailable(
+                            "rate counter holds a non-numeric value".to_string(),
+                        )
+                    })?;
+                let next = current.checked_add(1).ok_or_else(|| {
+                    ReplayStoreError::Unavailable("rate counter overflow".to_string())
+                })?;
+                entry.value = next.to_string().into_bytes();
+                return Ok(next);
+            }
+            entries.insert(
+                storage_key,
+                Entry {
+                    value: b"1".to_vec(),
+                    expires_at_millis: now.saturating_add(ttl_millis(ttl)),
+                },
+            );
+            Ok(1)
+        })
+    }
 }
 
 /// Single-node dev Redis adapter. The connection manager reconnects after a
@@ -458,7 +525,37 @@ impl ReplayStore for RedisReplayStore {
             Ok(removed > 0)
         })
     }
+
+    fn increment_with_ttl<'a>(
+        &'a self,
+        key: &'a ReplayKey,
+        ttl: Duration,
+    ) -> StoreFuture<'a, Result<u64, ReplayStoreError>> {
+        Box::pin(async move {
+            let mut connection = self.manager.clone();
+            let counter: i64 = redis::cmd("EVAL")
+                .arg(INCREMENT_WITH_TTL_SCRIPT)
+                .arg(1)
+                .arg(key.storage_key())
+                .arg(ttl_millis(ttl))
+                .query_async(&mut connection)
+                .await
+                .map_err(map_redis_error)?;
+            u64::try_from(counter).map_err(|_| {
+                ReplayStoreError::Unavailable("rate counter returned a negative value".to_string())
+            })
+        })
+    }
 }
+
+/// `INCR` and `PEXPIRE` on the first increment, atomically. Keeping the script
+/// server-side avoids a race where a crash between `INCR` and `PEXPIRE` would
+/// leave a counter without a window.
+const INCREMENT_WITH_TTL_SCRIPT: &str = concat!(
+    "local current = redis.call('INCR', KEYS[1]) ",
+    "if current == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end ",
+    "return current"
+);
 
 fn ttl_millis(ttl: Duration) -> u64 {
     u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).max(1)
@@ -494,6 +591,112 @@ mod tests {
 
         let debug = format!("{consumed:?}");
         assert!(!debug.contains("token-value"));
+
+        let minute = ReplayKey::rate("203.0.113.9", "gov/forms/statement", "minute:1");
+        assert_eq!(minute.role(), ReplayKeyRole::Rate);
+        assert!(minute.storage_key().starts_with("flora:replay:rate:"));
+        assert!(!minute.storage_key().contains("203.0.113.9"));
+        assert!(!minute.storage_key().contains("statement"));
+        assert_eq!(minute.digest_hex().len(), 64);
+        assert_ne!(
+            minute.digest_hex(),
+            ReplayKey::rate("203.0.113.10", "gov/forms/statement", "minute:1").digest_hex()
+        );
+        assert_ne!(
+            minute.digest_hex(),
+            ReplayKey::rate("203.0.113.9", "gov/forms/feedback", "minute:1").digest_hex()
+        );
+        assert_ne!(
+            minute.digest_hex(),
+            ReplayKey::rate("203.0.113.9", "gov/forms/statement", "minute:2").digest_hex()
+        );
+    }
+
+    #[tokio::test]
+    async fn increments_keep_the_first_ttl_and_reset_after_expiry() {
+        let store = InMemoryReplayStore::with_clock(ManualClock::new(1_000));
+        let key = ReplayKey::rate("203.0.113.9", "gov/forms/statement", "minute:1");
+        assert_eq!(
+            store
+                .increment_with_ttl(&key, Duration::from_secs(60))
+                .await
+                .expect("first"),
+            1
+        );
+        store.clock.advance(30_000);
+        assert_eq!(
+            store
+                .increment_with_ttl(&key, Duration::from_secs(60))
+                .await
+                .expect("second"),
+            2,
+            "the first increment owns the TTL and later increments must not extend it"
+        );
+        store.clock.advance(29_999);
+        assert_eq!(
+            store
+                .increment_with_ttl(&key, Duration::from_secs(60))
+                .await
+                .expect("third"),
+            3
+        );
+        store.clock.advance(1);
+        assert_eq!(
+            store
+                .increment_with_ttl(&key, Duration::from_secs(60))
+                .await
+                .expect("after expiry"),
+            1,
+            "the counter resets when the window TTL ends"
+        );
+    }
+
+    #[tokio::test]
+    async fn rate_counters_are_isolated_per_key_and_store() {
+        let first = InMemoryReplayStore::new();
+        let second = InMemoryReplayStore::new();
+        let minute = ReplayKey::rate("203.0.113.9", "gov/forms/statement", "minute:1");
+        let day = ReplayKey::rate("203.0.113.9", "gov/forms/statement", "day:1");
+        for expected in 1..=2 {
+            assert_eq!(
+                first
+                    .increment_with_ttl(&minute, Duration::from_secs(60))
+                    .await
+                    .expect("minute"),
+                expected
+            );
+        }
+        assert_eq!(
+            first
+                .increment_with_ttl(&day, Duration::from_secs(86_400))
+                .await
+                .expect("day"),
+            1,
+            "minute and day windows must not share a counter"
+        );
+        assert_eq!(
+            second
+                .increment_with_ttl(&minute, Duration::from_secs(60))
+                .await
+                .expect("second store"),
+            1,
+            "separate in-memory stores do not share rate counters"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_rate_counter_fails_closed() {
+        let store = InMemoryReplayStore::with_clock(ManualClock::new(0));
+        let key = ReplayKey::rate("203.0.113.9", "gov/forms/statement", "minute:1");
+        store
+            .replace(&key, b"not-a-counter", Duration::from_secs(60))
+            .await
+            .expect("replace");
+        let error = store
+            .increment_with_ttl(&key, Duration::from_secs(60))
+            .await
+            .expect_err("corrupt counter");
+        assert!(matches!(error, ReplayStoreError::Unavailable(_)));
     }
 
     #[tokio::test]
@@ -595,13 +798,11 @@ mod tests {
         };
         let first = RedisReplayStore::connect(&url).await.expect("first");
         let second = RedisReplayStore::connect(&url).await.expect("second");
-        let key = form_key(&format!(
-            "redis-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let key = form_key(&format!("redis-{nanos}"));
         assert!(
             first
                 .insert_if_absent(&key, b"1", Duration::from_secs(30))
@@ -617,5 +818,32 @@ mod tests {
         assert_eq!(second.get(&key).await.expect("get"), Some(b"1".to_vec()));
         assert!(second.remove(&key).await.expect("remove"));
         assert!(!first.remove(&key).await.expect("remove twice"));
+
+        let rate = ReplayKey::rate("203.0.113.9", &format!("redis-route-{nanos}"), "minute:1");
+        assert_eq!(
+            first
+                .increment_with_ttl(&rate, Duration::from_millis(200))
+                .await
+                .expect("first increment"),
+            1
+        );
+        assert_eq!(
+            second
+                .increment_with_ttl(&rate, Duration::from_millis(200))
+                .await
+                .expect("shared increment"),
+            2,
+            "both adapters must see the same Redis counter"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            first
+                .increment_with_ttl(&rate, Duration::from_millis(200))
+                .await
+                .expect("after expiry"),
+            1,
+            "the Redis TTL resets the fixed window"
+        );
+        assert!(first.remove(&rate).await.expect("cleanup"));
     }
 }

@@ -27,6 +27,8 @@ flora-verification-contracts = { workspace = true }
 flora-auth-contracts = { workspace = true }
 flora-users-contracts = { workspace = true }
 axum = { workspace = true }
+media-signing-contracts = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
 time = { workspace = true }

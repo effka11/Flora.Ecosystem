@@ -1,9 +1,9 @@
 # ADR-11 — Stage 2 pilot-then-commit
 
-- Статус: `proposed`; sequencing amended by [`ADR-13`](ADR-13-stage2-resequencing.md) (`proposed`)
-- Дата: 2026-11-10
+- Статус: `accepted` (content approved 2026-11-22; named sign-off: архитектор + владельцы Web/Mobile — `<fill>`); sequencing amended by [`ADR-13`](ADR-13-stage2-resequencing.md) (`proposed`); G1/G2 — quality gates per [`ADR-18`](ADR-18-rust-web-ui-committed.md)
+- Дата: 2026-11-10; принято: 2026-11-22
 - Владелец: архитектор экосистемы совместно с владельцами Web и Mobile
-- Вступает в силу после `accepted` в W0a; до этого действует [ADR-08](ADR-08-stage2-scope.md).
+- Вступил в силу 2026-11-22 (content); до этого действовал [ADR-08](ADR-08-stage2-scope.md).
 - Supersedes (частично): [`ADR-08`](ADR-08-stage2-scope.md) (commitment boundary Stage 2)
 - Связанные разделы: [`next-architecture.md`](../../next-architecture.md) §0, §7.2, §11, §13; [`ADR-00`](ADR-00-program-premise.md), [`ADR-09`](ADR-09-stage1-scope.md)
 

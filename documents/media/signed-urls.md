@@ -1,6 +1,6 @@
 # Media origin — short-lived signed URLs
 
-**Статус:** target-normative (rev 21.2); [`ADR-10`](../adr/ADR-10-web-isolation.md) accepted в W0a — hard gate для W7b2a2/W7a3. До acceptance — target; после — current. Нормативная спецификация для user content на отдельном media origin; закрепляется [`ADR-10`](../adr/ADR-10-web-isolation.md) + [`ADR-16`](../adr/ADR-16-target-v14-stage1-product.md) rev 20 в W0a. **Product decision 2026-11-12:** signing key per media-owning module; media origin — combined public ring. **Rev 20.6:** native media sign route (`§4.1`); W0a sign-off media + security. **Rev 21.2:** `media-signing-contracts` создаётся W2a1s; batch sign для list/feed; expiry refresh-on-403. Карта — [`next-architecture.md`](../../next-architecture.md) §7.2, §9.2, §9.2.1.
+**Статус:** target-normative (rev 21.2); [`ADR-10`](../adr/ADR-10-web-isolation.md) accepted 2026-11-22 (content; named sign-off pending) — hard gate для W7b2a2/W7a3 satisfied in content; current — после named sign-off media + security. Нормативная спецификация для user content на отдельном media origin; закрепляется [`ADR-10`](../adr/ADR-10-web-isolation.md) + [`ADR-16`](../adr/ADR-16-target-v14-stage1-product.md) rev 20. **Product decision 2026-11-12:** signing key per media-owning module; media origin — combined public ring. **Rev 20.6:** native media sign route (`§4.1`); W0a sign-off media + security. **Rev 21.2:** `media-signing-contracts` создаётся W2a1s; batch sign для list/feed; expiry refresh-on-403. Карта — [`next-architecture.md`](../../next-architecture.md) §7.2, §9.2, §9.2.1.
 
 **Назначение:** закрыть противоречие «same-origin media с `Content-Disposition: attachment`» vs «inline media на отдельном origin без auth». Решение: **отдельный media origin + short-lived signed URL**; media-cookie не выпускается, shell не проксирует произвольные URL.
 
@@ -16,11 +16,19 @@ media.<domain> ── verify sig ──> stream from object storage / flora-api 
 
 - `media.<domain>` — отдельный origin, отдельный TLS/host, без cookies и без `Set-Cookie`. **Deployable/owner — `infrastructure/media-origin` (edge service + object storage); он владеет TLS/host, ring endpoint и byte route; media-owning modules владеют только signing keys/`kid` ring и access check.**
 - **Media-byte route:** байты отдаёт object storage с приватным доступом или internal route `flora-api`, доступный только media-origin/shell; на native public listener этого route нет (404/403). Signed URL проверяется до отдачи байтов; `media_id` без валидной подписи не отдаёт контент.
-- **Media ownership resolution:** `media_id` несёт owner namespace (`cnt_` — `flora-content`, `msg_` — `flora-messaging`) или разрешается через registry; `flora-api` маршрутизирует sign-запрос по owner и не угадывает модуль. Unknown/ambiguous owner, prefix mismatch или чужой `media_id` → 404/403; fallback «в `flora-content` по умолчанию» запрещён.
+- **Media ownership resolution:** `media_id` несёт owner namespace (`cnt_` — `flora-content`, `msg_` — `flora-messaging`); owner выбирается префиксом, registry не вводится. Kind резолвится **внутри модуля-владельца** по его таблицам: `flora-content` — post image / post video / poster / avatar (user/community); `flora-messaging` — image / voice / video. Unknown/ambiguous kind, prefix mismatch или чужой `media_id` → 404/403; fallback «в `flora-content` по умолчанию» запрещён.
 - Shell запрашивает signed URL через internal route `flora-api` после auth (`__Host-flora_access` → Bearer), но URL не содержит токенов. **Signing key живёт в KMS media-owning module (`flora-content`/`flora-messaging`); `flora-api` только маршрутизирует internal endpoint; shell ключ не хранит.** Internal endpoint требует auth shell и rate-limit; извне не маршрутизируется.
 - **Native media (Mobile/Desktop):** клиент вызывает `POST /media/sign` на **native public listener** `flora-api` с Bearer; тот же `media-signing-contracts`; media-owning module проверяет requester→media_id access и подписывает URL; media origin остаётся cookie-free; media-byte route на native listener не публикуется; browser CORS отсутствует.
 - Media origin не читает `__Host-` cookie и не имеет CORS-поверхности для API; только media-байты.
 - **URL — bearer-capability:** кто получил URL, может использовать его до `exp`; media origin не аутентифицирует получателя. `uid` — claim о владельце media, не привязка к запросу. **Query string не попадает в access logs/analytics; `uid`/`sig`/`exp` redacted.**
+
+### 1.1. Media-origin topology (2026-11-22, content; provisioning pending)
+
+- **Один origin `media.flora-s.net`** для Social и Gov; TLS/host — `infrastructure`; origin cookie-free, без `Set-Cookie`.
+- **Combined public ring:** `GET /internal/media/keys` (loopback/mTLS), owner — `infrastructure/media-origin`; `kid` namespaced (`content:<id>`/`messaging:<id>`); cache ≤ 60 s; unknown `kid` → refetch один раз, затем 403; revoked → reject. Private key не покидает KMS модуля.
+- **Bytes v1:** internal `flora-api` media-byte route (без object storage), доступ только media-origin/shell; Range/206 — требование к route; на native/browser listener route отсутствует (404/403). Object storage — target, если egress/Range бюджеты не сойдутся.
+- **Browser policy:** `CORP: cross-origin`; CORS allowlist — `https://social.flora-s.net` + `https://gov.flora-s.net`, без credentials; `Referrer-Policy: no-referrer`; `X-Content-Type-Options: nosniff`; CSP `sandbox`; `frame-ancestors 'none'`.
+- **Entry evidence:** DNS/TLS, origin allowlist, ring snapshot, byte route 404 на native/browser, отсутствие `Set-Cookie`. Owner: web + infrastructure — `<fill>`; date — `<fill>`.
 
 ## 2. URL format
 
@@ -47,6 +55,7 @@ media_id || "\n" || scope || "\n" || exp || "\n" || user_id
 - **Routing:** sign-запрос несёт `(media_id, requester_id, scope, ttl)`; `flora-api` маршрутизирует по владельцу media в `flora-content` или `flora-messaging`; response содержит `kid` и `owner_module`; media origin проверяет, что `kid` принадлежит тому же `owner_module`. Смешанный ring позволяет ротацию/вывод модуля без смены URL-формата.
 - **Ring distribution:** media origin (`infrastructure/media-origin`) получает public keys каждого модуля через внутренний endpoint (`/internal/media/keys`, loopback/mTLS) или KMS; endpoint owner — `infrastructure/media-origin`; media-owning modules публикуют только public keys; cache ≤ 60 s; unknown `kid` → refetch один раз, затем 403; revoked `kid` → reject; снапшот ring версионирован, provisioning двух модулей не блокирует старт media origin (missing module → только его `kid` не валиден). Private key не покидает KMS модуля.
 - Keys: `kid` + key material + algorithm; active/retiring/retired.
+- **Kind resolution:** kind не входит в canonical string/URL и media origin его не знает. Модуль-владелец резолвит kind по своим таблицам до access check; unknown/ambiguous → 403/404; cross-module delegation запрещена.
 - Rotation: новый `kid` активен, старый — verify-only до max TTL (3600 s) + browser cache + 60 s skew; для `scope=public` — дополнительно CDN cache. Private `scope=user` URL не кэшируется shared CDN; overlap для private — TTL + browser cache + skew.
 - Verify: `kid` неизвестен/retired → 401/403; `exp` истёк → 403; подпись не совпала → 403; clock skew ≤ 60 s.
 - Rate limit issuance per user/route; signing key не логируется.
@@ -89,6 +98,8 @@ media_id || "\n" || scope || "\n" || exp || "\n" || user_id
 - COEP: credentialless iframe требует `COEP: credentialless` на shell; если shell включает `require-corp`, media origin обязан отдавать `CORP: cross-origin` или CORS.
 
 ## 7. Тесты
+
+- **Kind/owner:** unknown/ambiguous `media_id` → 404/403; `media_id` prefix mismatch → 403; cross-module sign request → 403; fallback «content по умолчанию» отсутствует.
 
 - Expired URL → 403; tampered `sig` → 403; wrong `kid` → 403; wrong `scope`/`user_id` claim → 403; **URL claim mismatch (валидная подпись, чужой `uid` в canonical) → 403**; missing `uid` for `scope=user` → 403; `uid` для `scope=public` — пустой/отклонён. **Тест не утверждает, что чужой получатель не может использовать утёкшую ссылку:** URL — bearer-capability до `exp`. **Batch sign:** page-level p95 + N+1 отсутствует; refresh-on-403 явный; no-JS поведение проверено.
 - Foreign `media_id` → 403 at sign time; **owner namespace mismatch/unknown owner → 404/403; cross-module sign request → 403**; native public listener media-byte route → 404/403; **native `POST /media/sign` valid Bearer → signed URL; foreign media_id → 403; rate-limit; no browser CORS; browser path не использует native sign**.

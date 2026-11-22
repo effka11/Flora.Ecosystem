@@ -1073,16 +1073,17 @@ source = "documents/adr/ADR-09-stage1-scope.md"
 
 [[decision]]
 id = "ADR-10"
-status = "proposed"
+status = "accepted"
 owner = "security owner"
 source = "documents/adr/ADR-10-web-isolation.md"
-note = "accept only for production chat; waiver not allowed (w0a item 30/31)"
+note = "accepted 2026-11-22 (content; named sign-off pending); waiver for production chat not allowed (w0a item 30/31)"
 
 [[decision]]
 id = "ADR-11"
-status = "proposed"
+status = "accepted"
 owner = "architect"
 source = "documents/adr/ADR-11-stage2-pilot.md"
+note = "accepted 2026-11-22 (content; named sign-off pending); G1/G2 — quality gates per ADR-18"
 
 [[decision]]
 id = "ADR-12"
@@ -1098,9 +1099,10 @@ source = "documents/adr/ADR-13-stage2-resequencing.md"
 
 [[decision]]
 id = "ADR-14"
-status = "proposed"
+status = "accepted"
 owner = "architect"
 source = "documents/adr/ADR-14-web-single-substrate.md"
+note = "accepted 2026-11-22 (content; named sign-off pending); amended by ADR-15/16"
 
 [[decision]]
 id = "ADR-15"

@@ -1,7 +1,7 @@
 # ADR-14 — Web target: single DOM substrate and evidence-first pilot
 
-- Статус: `proposed`
-- Дата: 2026-11-10
+- Статус: `accepted` (content approved 2026-11-22; named sign-off: архитектор + владельцы Web/безопасности — `<fill>`); amended by [`ADR-15`](ADR-15-target-v13-closure.md)/[`ADR-16`](ADR-16-target-v14-stage1-product.md)
+- Дата: 2026-11-10; принято: 2026-11-22
 - Владелец: архитектор экосистемы совместно с владельцами Web и безопасности
 - Supersedes (частично): [`ADR-08`](ADR-08-stage2-scope.md) (web islands, W5a/W5b1), [`ADR-13`](ADR-13-stage2-resequencing.md) (sequencing, web island scope)
 - Связанные разделы: [`next-architecture.md`](../../next-architecture.md) §0, §1, §3–§7, §8.3, §9.2, §10–§13

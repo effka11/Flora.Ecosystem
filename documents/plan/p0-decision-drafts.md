@@ -8,17 +8,17 @@
 
 ## 1. ADR accept/waive brief — P0-D1, P0-D2, P0-D3
 
-Ниже — только факты: что ADR регулирует, какие волны от него зависят и что меняется при accept/waive. Выбор не сделан.
+Ниже — только факты: что ADR регулирует, какие волны от него зависят и что меняется при accept/waive. **ADR-10/11/14 приняты 2026-11-22 (content; named sign-off pending); остальные — без выбора.**
 
 | ADR | О чём | Статус | Зависимая волна / гейт | Если accept | Если waive | Владелец | Решение |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| [ADR-10](../adr/ADR-10-web-isolation.md) | Web isolation: messaging/media origin, cookie `Lax`, media isolation | proposed | `W7b2a2` / `W7a3`; `W7c ← W2c1b-chat ← W7b2a2` | изоляция становится `current`; production chat разблокирован после остальных гейтов | **запрещён**: production chat не стартует; допускается только superseding ADR с эквивалентной изоляцией (item 30/31) | security + web | ☐ accept |
+| [ADR-10](../adr/ADR-10-web-isolation.md) | Web isolation: messaging/media origin, cookie `Lax`, media isolation | **accepted 2026-11-22 (content)** | `W7b2a2` / `W7a3`; `W7c ← W2c1b-chat ← W7b2a2` | изоляция становится `current`; production chat разблокирован после остальных гейтов | **запрещён**: production chat не стартует; допускается только superseding ADR с эквивалентной изоляцией (item 30/31) | security + web | ☑ accept |
 | [ADR-04](../adr/ADR-04-design-sot.md) | Design-SoT | proposed | `W6b` (P4-1a) | design-SoT становится `current`, `W6b` исполним | `W6b` не стартует; design-SoT re-plan (item 32) | design + web | ☐ accept ☐ waive |
 | [ADR-09](../adr/ADR-09-stage1-scope.md) | Stage 1 scope | proposed | Stage 1 (`W2a1s/W2a1/W2b1`) | scope фиксируется как `current` | остаётся target-input; Stage 1 не становится `current` | architect | ☐ accept ☐ waive |
-| [ADR-11](../adr/ADR-11-stage2-pilot.md) | Stage 2 pilot | proposed | G1/G2 (`P5`) | pilot-гейты становятся `current` | G1/G2 опираются только на ADR-08/18 | architect | ☐ accept ☐ waive |
+| [ADR-11](../adr/ADR-11-stage2-pilot.md) | Stage 2 pilot | **accepted 2026-11-22 (content)** | G1/G2 (`P5`) | pilot-гейты становятся `current` | G1/G2 опираются только на ADR-08/18 | architect | ☑ accept |
 | [ADR-12](../adr/ADR-12-track-b-seam.md) | Track B seam | proposed | Desktop (reserved; future ADR) | шов зафиксирован для future Desktop | остаётся target-input; Desktop не разрабатывается | architect | ☐ accept ☐ waive |
 | [ADR-13](../adr/ADR-13-stage2-resequencing.md) | Stage 2 resequencing | proposed | legacy cookie window; Stage 2 порядок | порядок волн фиксируется | порядок берётся из ADR-16/18/20 | architect | ☐ accept ☐ waive |
-| [ADR-14](../adr/ADR-14-web-single-substrate.md) | Web single substrate | proposed | G1/G2; один UI-субстрат | один substrate — `current` | правило остаётся в ADR-18/22/23 | architect | ☐ accept ☐ waive |
+| [ADR-14](../adr/ADR-14-web-single-substrate.md) | Web single substrate | **accepted 2026-11-22 (content)** | G1/G2; один UI-субстрат | один substrate — `current` | правило остаётся в ADR-18/22/23 | architect | ☑ accept |
 | [ADR-15](../adr/ADR-15-target-v13-closure.md) | Target v13 closure | proposed | target-input | историческая карта закрытия — `current` | остаётся target-input | architect | ☐ accept ☐ waive |
 
 **Правило записи:** каждое решение фиксируется в W0a record через record-owner (architect) с owner/date; `status-matrix.md` правится только после этого (§0 rule 7).

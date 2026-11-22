@@ -8,6 +8,10 @@ pub struct ByteRange {
 }
 
 /// `Ok(None)` — отдать весь файл; `Ok(Some)` — 206; `Err(())` — 416.
+///
+/// The unit error is the ASCII HTTP outcome: every caller maps it to `416`
+/// with `Content-Range: bytes */len`, so a custom error type would add no information.
+#[allow(clippy::result_unit_err)]
 pub fn parse_single_bytes_range(
     header: Option<&str>,
     total_len: u64,

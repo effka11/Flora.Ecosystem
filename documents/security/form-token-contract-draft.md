@@ -1,6 +1,6 @@
-# Form-token contract — draft для P0-D10/P0-D11
+# Form-token contract — P0-D10/P0-D11 (accepted content 2026-11-22)
 
-**Статус:** **draft, unsigned.** Готовится security + web; после подписи переносится в нормативный [`web-upstream-trust.md`](web-upstream-trust.md) (§`RenderContext`, §`окончание`-блок). Здесь — то, чего в нормативном документе ещё нет: детерминированный порядок обработки, точная матрица статусов, cache-политика, anonymous rate-limit и тест-план.
+**Статус:** **accepted (content 2026-11-22; named sign-off security + web — `<fill>`/`<fill>`).** Нормативная запись перенесена в [`web-upstream-trust.md`](web-upstream-trust.md) §7; здесь остаются детальный порядок обработки, матрица статусов, cache-политика, anonymous rate-limit и тест-план. **Реализация (agent, 2026-11-22):** after-window `403`, `rate:`-счётчики в `ReplayStore`, `FormRateLimiter`, honeypot/min-fill-time; live form-route wiring — residual.
 
 **Контекст:** Next.js остаётся upstream-renderer за Rust shell; shell — единственный auth edge и единственный владелец `form_token`. Компрометация Next.js не должна давать обход form-token.
 
@@ -26,7 +26,7 @@
 | `form_id` / `route_scope` / origin / session / account не совпадают | `403` |
 | токен уже израсходован, запрос в процессе (in-flight) | `409` + `Retry-After` |
 | токен израсходован, результат есть, ≤ 10 min | cached result / `303` |
-| токен израсходован, результат есть, > 10 min | **решение P0-D11: `403` или `409`** — см. §3 |
+| токен израсходован, результат есть, > 10 min | `403` (решение 2026-11-22) — см. §3 |
 | upstream меняет набор/имена полей формы | мутация отклоняется (`403`) — см. §5 |
 
 `403` = «нужен новый рендер формы»; `409` = «повторите позже / запрос уже выполняется». Смешивать нельзя: клиент по-разному реагирует.
@@ -40,7 +40,9 @@
 | `403` | клиент обязан запросить новый `form_token` (новый рендер страницы); повторная мутация с тем же токеном невозможна никогда |
 | `409` | допускает явный retry-путь, но требует, чтобы сервер хранил признак «результат потерян» после TTL |
 
-**Заполнить:** выбранный статус; rationale; owner security + web; date.
+**Решение 2026-11-22:** `403` (`AfterWindowPolicy::Forbidden`). Rationale: результат хранится только в окне идемпотентности, consumed-marker — до истечения токена; `409` после окна не даёт retry-пути и требовал бы tombstone сверх TTL. `409` остаётся только для in-flight. Owner: security + web — `<fill>`; date — `<fill>`.
+
+**Реализация (agent, 2026-11-22):** `DEFAULT_AFTER_WINDOW_POLICY = AfterWindowPolicy::Forbidden`; `FormSubmissionGate::new` применяет его по умолчанию, `Conflict` — только явно через `with_after_window_policy`. Тесты — `after_window_default_is_forbidden`, `default_gate_forbids_after_the_idempotency_window`, `gate_reports_after_window_for_both_policies`; cached/in-flight пути остались на прежних тестах.
 
 ## 4. Cache-политика
 
@@ -59,7 +61,7 @@
 
 **Тест (обязателен при любой модели, если не подписан residual):** upstream пытается добавить/переименовать поле, подменить `action`, вставить `meta-refresh`, скрытый input — shell отклоняет мутацию (`403`), а не исполняет её.
 
-**Заполнить:** выбранная модель; owner security + web; date.
+**Решение 2026-11-22:** **mitigate.** Shell-owned `FormSchema`, hidden `form_token`/CSRF, field allowlist; compromised upstream → `403`. Accept residual не выбран. Owner: security + web — `<fill>`; date — `<fill>`.
 
 ## 6. Anonymous no-JS rate-limit / bot mitigation
 
@@ -72,7 +74,9 @@
 
 Ограничение не должно блокировать legitimate no-JS сценарий (Gov long-form, TTL 60 min).
 
-**Заполнить:** выбранный механизм; лимиты; owner security; date.
+**Решение 2026-11-22:** per-IP + per-route fixed window в `ReplayStore` (fail closed) + honeypot/min-fill-time; стартовое предложение — 10/min и 100/day на IP+route; лимиты операционные. Owner: security — `<fill>`; date — `<fill>`.
+
+**Реализация (agent, 2026-11-22):** `form_rate_limit::FormRateLimiter` поверх `ReplayStore::increment_with_ttl` (ключи `rate:`, окна minute/day, `Allow` / `Limited { retry_after_seconds }` / `Unavailable`); `no_js_form::FORM_HONEYPOT_FIELD` и `verify_submission_timing` (min-fill 3 s из `iat`); лимиты и min-fill — поля `ShellPolicy` с операционными дефолтами и env-override. Page render и live form-route wiring — residual P4-1b/route-mount.
 
 ## 7. Тест-план (P0-D11)
 

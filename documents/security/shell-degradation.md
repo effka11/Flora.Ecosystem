@@ -1,6 +1,6 @@
 # Shell degradation matrix и runbook — P4-2b/P4-3/P4-4
 
-**Статус:** draft, agent-part. Реализовано кодом P4-2b (`apps/_shared/server`): service JWT, `ReplayStore`, `form_token`, `bridge_ticket`; P4-3 (`upstream_html`, `upstream_response`, `kill_switch`, `data_plane`, `no_js_form`); P4-3 live: `front_door` монтирует rewriter/kill switch/response hygiene в `public_router` fallback за env-конфигом (`SHELL_FRONT_DOOR_*`, по умолчанию выключено); P4-4 host: [service identity rules](../../libs/service-auth/README.md) вынесены в `libs/service-auth`, guard смонтирован на `flora-api` internal routes, listener/route partition (`Api:NativeListen`). Redis HA provisioning, KMS key distribution, SLO/пороги, P0-D10/P0-D11 и security sign-off — human/infra residual в конце плана; числа здесь не выдумываются, бюджеты — только [`documents/perf/budgets.md`](../perf/budgets.md).
+**Статус:** draft, agent-part. Реализовано кодом P4-2b (`apps/_shared/server`): service JWT, `ReplayStore`, `form_token`, `bridge_ticket`; P4-3 (`upstream_html`, `upstream_response`, `kill_switch`, `data_plane`, `no_js_form`); P4-3 live: `front_door` монтирует rewriter/kill switch/response hygiene в `public_router` fallback за env-конфигом (`SHELL_FRONT_DOOR_*`, по умолчанию выключено); P4-4 host: [service identity rules](../../libs/service-auth/README.md) вынесены в `libs/service-auth`, guard смонтирован на `flora-api` internal routes, listener/route partition (`Api:NativeListen`); **P0-D11 (2026-11-22):** after-window `403`, `rate:`-счётчики, `FormRateLimiter`, honeypot/min-fill-time. Redis HA provisioning, KMS key distribution, SLO/пороги и security sign-off — human/infra residual в конце плана; числа здесь не выдумываются, бюджеты — только [`documents/perf/budgets.md`](../perf/budgets.md).
 
 **Назначение:** зафиксировать поведение контрольной плоскости shell при отказах и порядок действий дежурного. Общий принцип один: **fail closed** — если зависимость недоступна, мутация не выполняется, одноразовый токен не принимается, а пользователь получает явный отказ, а не тихий обход.
 
@@ -12,6 +12,7 @@
 4. Service JWT от не-shell вызывающего → `403`; неизвестный/отозванный `kid` → `404`. `flora-api` не подтверждает наличие ключей.
 5. KMS/подпись недоступны → shell не выдаёт контексты и service-токены; исходящий hop завершается `502`, а не анонимным запросом.
 6. Upstream kill switch (P4-3) выключен per-route/глобально → `503`/maintenance; raw pass-through запрещён. Rewriter не отдаёт непроверенный фрагмент: ошибка/неподдерживаемый HTML → `503`.
+7. Anonymous form rate-limit store недоступен → `503`, мутация не выполняется; превышение окна → `429` + `Retry-After`; honeypot/min-fill-time → `403`. Лимитер не пропускает запрос «на всякий случай».
 
 ## 2. Матрица деградации
 
@@ -28,9 +29,13 @@
 | `form_token` | Чужой `form_id`/`route_scope`/origin/session/account | `403` | `FormTokenError::Binding`, тест `rejects_binding_ttl_skew_and_tampering` | — |
 | `form_token` | Часы расходятся в пределах ~60 s | Токен принимается | `FORM_TOKEN_CLOCK_SKEW_SECONDS` | — |
 | `form_token` | Дубль во время выполнения | `409` + `Retry-After` (остаток in-flight окна) | `FormAdmission::InFlight`, `retry_after_seconds()` | Длина in-flight окна — operational default, не контракт |
-| `form_token` | Дубль после окна идемпотентности | `403` или `409` по `AfterWindowPolicy`; дефолт **provisional** до P0-D11 | `PROVISIONAL_AFTER_WINDOW_POLICY`, тест `after_window_default_is_provisional` | **P0-D11** |
+| `form_token` | Дубль после окна идемпотентности | **`403` (P0-D11, 2026-11-22)**: `DEFAULT_AFTER_WINDOW_POLICY = Forbidden`; `409` — только in-flight | `AfterWindowPolicy`, тесты `after_window_default_is_forbidden`, `default_gate_forbids_after_the_idempotency_window`, `gate_reports_after_window_for_both_policies` | — |
 | `form_token` | Два параллельных submit | Ровно один `Proceed`; остальные — `409`/после окна | тест `parallel_submissions_execute_exactly_once` | — |
 | `form_token` | Страница с токеном | `Cache-Control: no-store`, `Vary: Cookie` | `apply_form_page_headers`, тест `form_pages_are_not_cacheable` | — |
+| Anonymous rate-limit | `ReplayStore` (`rate:`) недоступен | `503`, мутация не выполняется (`FormRateDecision::Unavailable`) | `form_rate_limit::FormRateLimiter::check`, тест `store_failure_is_unavailable_and_never_allow` | Redis HA — infrastructure |
+| Anonymous rate-limit | Превышено окно minute/day | `429` + `Retry-After` (секунды до границы окна), мутация не выполняется | `FormRateDecision::Limited`, `retry_after_seconds()`; тесты `minute_limit_rejects_the_eleventh_attempt`, `day_limit_rejects_the_101st_attempt`, `retry_after_follows_the_window_boundary`, `ips_routes_and_windows_are_isolated` | Лимиты 10/min и 100/day — операционные |
+| Anonymous rate-limit | Счётчик истёк/новое окно | Счёт начинается с 1; ключи `rate:` хешируют IP+route+window | `ReplayStore::increment_with_ttl` (`INCR`+`PEXPIRE`), тесты `increments_keep_the_first_ttl_and_reset_after_expiry`, `rate_counters_are_isolated_per_key_and_store`, `redis_adapter_is_shared_and_atomic_when_configured` | Redis adapter — dev Redis или infra |
+| Anonymous rate-limit | Honeypot заполнен / submit быстрее min-fill-time | `403`, мутация не выполняется | `no_js_form::{FORM_HONEYPOT_FIELD, verify_submission_timing}`; тесты `honeypot_and_min_fill_time_reject_bots`, `submission_happy_path_returns_declared_values` | Live form-route wiring — residual; min-fill — операционный |
 | `bridge_ticket` | Просрочен/использован/неизвестен/чужой origin | `401`; ticket не обменивается | `BridgeTicketError`, тесты `issues_and_consumes_exactly_once`, `wrong_binding_and_expiry_leave_the_ticket_unconsumed` | Bridge token (`aud=messaging`) и exchange endpoint — P6-2/W7b2a2 |
 | `bridge_ticket` | Store недоступен | `401` | `BridgeTicketError::Store` | — |
 | Upstream kill switch | Per-route/глобальный off | `503`/maintenance, без raw pass-through; upstream не вызывается | `kill_switch::UpstreamGate`, `maintenance_response`; тесты `per_route_stop_does_not_touch_other_routes`, `stopped_upstream_is_never_called`, `maintenance_response_is_fail_closed_and_bounded`; wiring — `front_door`, тесты `kill_switch_stops_one_route_without_calling_the_upstream`, `global_kill_switch_stops_every_route` | Wiring живёт за `SHELL_FRONT_DOOR_*`; cutover — deployment decision |
@@ -76,9 +81,16 @@
 1. **Detect:** повторные `409` на один токен дольше in-flight окна.
 2. **Contain:** клиент повторяет после `Retry-After`; новый токен — только новым рендером.
 3. **Recover:** маркер истекает сам (TTL); после окна идемпотентности — `AfterWindowPolicy`.
-4. **Verify:** тесты `gate_consumes_once_and_replays_completed_results`, `gate_reports_after_window_for_both_policies`.
+4. **Verify:** тесты `gate_consumes_once_and_replays_completed_results`, `gate_reports_after_window_for_both_policies`, `default_gate_forbids_after_the_idempotency_window`.
 
-### 3.5 Upstream kill switch (P4-3)
+### 3.5 Anonymous form rate-limit/honeypot
+
+1. **Detect:** всплеск `429`/`503` на anonymous no-JS submit; ошибки `replay store unavailable` в логах (в логах только хеши ключей).
+2. **Contain:** не поднимать лимиты и не отключать honeypot/min-fill-time без решения security; `503` означает недоступность счётчика, а не «пропустить».
+3. **Recover:** восстановить `ReplayStore`/Redis; окно сбросится по TTL `rate:`-ключа; проверить, что легитимный no-JS long-form (TTL токена 60 min) не упирается в minute-окно.
+4. **Verify:** `cargo test -p flora-shell form_rate_limit`, `cargo test -p flora-shell no_js_form`, `cargo test -p flora-shell replay_store` (по одному фильтру) и `FLORA_REPLAY_REDIS_URL=… cargo test -p flora-shell redis_adapter`.
+
+### 3.6 Upstream kill switch (P4-3)
 
 1. **Detect:** ошибки rewriter/upstream, подозрение на компрометацию Next.js.
 2. **Contain:** `UpstreamGate::set_route_enabled(route, false)` для повреждённого маршрута или `disable_all()` глобально; shell отдаёт `503`/maintenance, upstream не вызывается. В `front_door` гейт стоит до fetch; route id — allowlist-префикс без ведущего `/` (`blog` для `/blog`, `public` для `/`).
@@ -87,15 +99,15 @@
 
 ## 4. Остатки (human/infra)
 
-- **Redis HA provisioning** (infrastructure + security) — entry gate P4-2b, не выполнено; in-memory adapter остаётся dev/single-node.
+- **Redis HA provisioning** (infrastructure + security) — entry gate P4-2b, не выполнено; in-memory adapter остаётся dev/single-node. **Целевая топология (2026-11-22, content):** managed Redis 7 с HA (Sentinel/Cluster), TLS + auth, `maxmemory-policy noeviction` (fail closed вместо эвикции replay-маркеров), keyspace map `bridge:`/`form:`/`rate:`; owner infrastructure + security — `<fill>`/`<fill>`.
 - **SLO/пороги/алерты** — только после записи владельцем; этот документ их не задаёт.
-- **KMS key distribution** и целевой `kid` ring — infrastructure/security; scaffold подписывает in-process ключом.
-- **P0-D10** (form trust model) и **P0-D11** (after-window status, anonymous rate-limit) — решения security + web; код содержит `AfterWindowPolicy` с provisional-дефолтом и `no_js_form` с mitigate-контрактом; выбор не фиксируется.
+- **KMS key distribution** и целевой `kid` ring — infrastructure/security; scaffold подписывает in-process ключом. **Целевая топология (2026-11-22, content):** KMS-backed Ed25519, active/retiring `kid`, overlap ≥ TTL + 60 s, private key не покидает KMS; shell и media-модули используют `TokenSigner`-шов; owner infrastructure + security — `<fill>`/`<fill>`.
+- **P0-D10** (form trust model) и **P0-D11** (after-window status, anonymous rate-limit) — **решения 2026-11-22 (content; named sign-off pending), реализованы (agent):** P0-D10 — mitigate (shell-owned `FormSchema`, field allowlist, compromised-upstream `403`); P0-D11 — `DEFAULT_AFTER_WINDOW_POLICY = Forbidden` (`409` только in-flight), `FormRateLimiter` + `rate:`-счётчики + honeypot/min-fill-time. Детали — [`web-upstream-trust.md`](web-upstream-trust.md) §7.
 - **Upstream cutover и data plane** — rewriter/kill switch/response hygiene смонтированы в `public_router` fallback через `front_door` за `SHELL_FRONT_DOOR_*`; сам Next.js front-door cutover и `/_internal/upstream/*` data plane (Bearer/session для Next.js) не включались — deployment decision / P4-1b/P6-1. Stream-режим и p95 CPU — `server-ref` по [`budgets.md`](../perf/budgets.md).
 - **SSE route/upstream transport** — `sse::SseHub` держит состояние и порты; браузерный маршрут, поток от `flora-api` и multi-instance trigger — live-stack. Капы и окно replay — [`budgets.md`](../perf/budgets.md); p95 reconnect и ≥1k concurrent не измерялись.
-- **Media signing/access (P4-4)** — контракт URL/claims реализован (`media-signing-contracts::url`), но per-module signer/keys, `/_internal/media/sign`, native `/media/sign`, media-byte route и media origin не начаты: нет media-id registry (kind resolution) и listener split; provisioning — human/infra entry gate.
+- **Media signing/access (P4-4)** — контракт URL/claims реализован (`media-signing-contracts::url`); **решение 2026-11-22:** owner-префикс `cnt_`/`msg_` + kind-резолвер внутри media-owning module, registry/новый формат id не вводятся; media origin — один `media.flora-s.net` (topology — [`signed-urls.md`](../media/signed-urls.md) §1/§1.1). **Реализовано (agent part, 2026-11-22):** kind-резолвер в `flora-content` (post image/video/poster, user/community avatar; user avatars — через Users-порт, без чужой БД) и `flora-messaging` (image/voice/video, peer+group); per-module signer/access (`scope=user` ≤ 300 s, `scope=public` ≤ 3600 s, private→public `403`, `uid` из metadata), batch sign без N+1 и без пустых URL; `POST /_internal/media/sign`(+batch) и media-byte route — только shell surface за `require_service_identity`, native `POST /media/sign` — только native surface (Bearer + rate-limit); byte route проверяет `kid`/`sig`/`exp` до отдачи, отдаёт allowlist inline / остальное attachment, `nosniff`/`no-referrer`/`CORP`/CSP sandbox, без cookies и `Set-Cookie`, single-range 206/416. **Остаётся (не начато):** media-origin provisioning (DNS/TLS/origin allowlist, `/internal/media/keys`, combined ring) — human/infra; KMS adapter и `kid` distribution/rotation; `ETag`/`If-Range`/`If-None-Match`; ready-video poster через prefix-only id; native batch; batch p95/live N+1; media UI/SSR wiring и refresh-on-403.
 - **Bridge token** (`aud=messaging`) и exchange endpoint (CORS/`postMessage`) — P6-2/W7b2a2; здесь только одноразовый ticket.
-- **Anonymous no-JS rate-limit** — P0-D11/security; механизм не выбран, лимиты не выдумывались.
+- **Anonymous no-JS rate-limit** — решение 2026-11-22: per-IP + per-route fixed window в `ReplayStore` (fail closed) + honeypot/min-fill-time; стартовые лимиты 10/min и 100/day на IP+route (операционные). **Реализовано:** `form_rate_limit`, `ReplayStore::increment_with_ttl`, `FORM_HONEYPOT_FIELD`, `verify_submission_timing`; live form route не смонтирован — wiring residual (P4-1b/route-mount); Redis HA и observability — infra.
 - **Security review** P4-2a/P4-2b/P4-3 — human в конце плана.
 
 ## 5. Ссылки

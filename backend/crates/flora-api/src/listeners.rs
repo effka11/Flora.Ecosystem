@@ -42,8 +42,12 @@ pub enum ListenerKind {
 pub struct SurfaceInputs {
     /// `/version` payload.
     pub versions: FloraVersionResponse,
-    /// Product/module router (already composed by `flora-social`).
+    /// Public product/module router, shared by both listeners.
     pub modules: Router,
+    /// Shell-only module surface (`/_internal/media/*`); never merged into native.
+    pub internal_modules: Router,
+    /// Native-only module surface (`/media/sign`); never merged into shell.
+    pub native_modules: Router,
     /// `FloraMobile:MinClientVersion` gate.
     pub client_version: MinClientVersion,
     /// `Gateway:TrustedProxies` resolver.
@@ -59,12 +63,15 @@ pub struct SurfaceInputs {
 impl SurfaceInputs {
     /// Builds the router for one listener.
     pub fn build(&self, kind: ListenerKind) -> Router {
-        let mut router = routes::host_router(self.versions.clone())
-            .merge(self.modules.clone())
-            .layer(from_fn_with_state(
-                self.client_version.clone(),
-                enforce_min_client_version,
-            ));
+        let mut router = routes::host_router(self.versions.clone()).merge(self.modules.clone());
+        router = match kind {
+            ListenerKind::Shell => router.merge(self.internal_modules.clone()),
+            ListenerKind::Native => router.merge(self.native_modules.clone()),
+        };
+        let mut router = router.layer(from_fn_with_state(
+            self.client_version.clone(),
+            enforce_min_client_version,
+        ));
 
         if kind == ListenerKind::Shell
             && let Some(cors) = &self.cors

@@ -7,9 +7,9 @@
 //!   internal-пути требуют shell service identity (`403`, неизвестный `kid` — `404`);
 //! - native public listener (`Api:NativeListen`) обслуживает тот же public API,
 //!   но `/_internal/*` на нём отсутствует (`404` даже с валидным токеном), CORS нет;
-//! - `404` остаётся ровно для не проведённых media-маршрутов (`/media/sign`,
-//!   `/_internal/media/sign`, `/_internal/media/bytes/*`) — их подключение меняет
-//!   этот файл в том же коммите, поэтому зелёным по инерции тест не остаётся.
+//! - `404` остаётся для путей вне обеих поверхностей; media sign/byte
+//!   проведены по своим listener-ам (`/_internal/media/*` — shell,
+//!   `/media/sign` — native), поэтому тест меняется вместе с wiring.
 //!
 //! Модульный роутер здесь — заглушка без БД/сервисов: она повторяет только проводку
 //! P2-S1b (оба epoch-check пути), потому что partition проверяется по пути и listener-у,
@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
-use axum::routing::post;
+use axum::routing::{get, post};
 use data_encoding::BASE64URL_NOPAD;
 use ed25519_dalek::{Signer, SigningKey};
 use flora_api::client_ip::ClientIpResolver;
@@ -44,6 +44,7 @@ const NATIVE_PUBLIC_SCAFFOLD: &[&str] = &["/", "/health", "/version"];
 const SHELL_FACING_INTERNAL: &[&str] = &[
     "/_internal/fscp/epoch-check",
     "/_internal/media/sign",
+    "/_internal/media/sign/batch",
     "/_internal/media/bytes/cnt_fixture",
 ];
 
@@ -56,14 +57,18 @@ const SHELL_OWNED_ABSENT: &[&str] = &["/_internal/upstream/feed", "/_internal/ke
 const INTERNAL_BARE: &str = "/_internal";
 
 /// Native public: `/fscp/epoch-check` — публичный маршрут поэтапной проверки (§9.3).
-const NATIVE_PUBLIC_WIRED: &[&str] = &["/fscp/epoch-check"];
+/// `/media/sign` — native media sign (`signed-urls.md` §4.1).
+const NATIVE_PUBLIC_WIRED: &[&str] = &["/fscp/epoch-check", "/media/sign"];
 
-/// Ещё не проведённые media-маршруты: 404 на обеих поверхностях.
-const UNWIRED_MEDIA: &[&str] = &[
-    "/media/sign",
+/// Media sign/byte surface: wired on the shell listener, absent on native.
+const SHELL_ONLY_MEDIA: &[&str] = &[
     "/_internal/media/sign",
+    "/_internal/media/sign/batch",
     "/_internal/media/bytes/cnt_fixture",
 ];
+
+/// Native media sign: absent on the shell listener.
+const NATIVE_ONLY_MEDIA: &[&str] = &["/media/sign"];
 
 fn signing_key() -> SigningKey {
     SigningKey::from_bytes(&SEED)
@@ -103,6 +108,25 @@ fn module_router() -> Router {
         .route("/fscp/epoch-check", post(|| async { StatusCode::OK }))
 }
 
+/// Shell-only media surface stub (`flora-social` owns the real dispatcher).
+fn internal_module_router() -> Router {
+    Router::new()
+        .route("/_internal/media/sign", post(|| async { StatusCode::OK }))
+        .route(
+            "/_internal/media/sign/batch",
+            post(|| async { StatusCode::OK }),
+        )
+        .route(
+            "/_internal/media/bytes/{media_id}",
+            get(|| async { StatusCode::OK }),
+        )
+}
+
+/// Native-only media surface stub.
+fn native_module_router() -> Router {
+    Router::new().route("/media/sign", post(|| async { StatusCode::OK }))
+}
+
 fn inputs(
     guard: Option<ServiceGuard>,
     cors: Option<CorsLayer>,
@@ -111,6 +135,8 @@ fn inputs(
     SurfaceInputs {
         versions: FloraVersionResponse::build(None, None),
         modules: module_router(),
+        internal_modules: internal_module_router(),
+        native_modules: native_module_router(),
         client_version,
         client_ip: ClientIpResolver::from_config(&FloraConfig::default()),
         cors,
@@ -198,7 +224,8 @@ fn families_are_disjoint_and_declare_paths() {
         SHELL_FACING_INTERNAL,
         SHELL_OWNED_ABSENT,
         NATIVE_PUBLIC_WIRED,
-        UNWIRED_MEDIA,
+        SHELL_ONLY_MEDIA,
+        NATIVE_ONLY_MEDIA,
     ] {
         assert!(!family.is_empty());
     }
@@ -208,8 +235,11 @@ fn families_are_disjoint_and_declare_paths() {
             "{path} не может быть и public, и internal"
         );
     }
-    for path in UNWIRED_MEDIA {
-        assert!(!NATIVE_PUBLIC_WIRED.contains(path), "{path} уже проведён");
+    for path in SHELL_ONLY_MEDIA {
+        assert!(
+            path.starts_with("/_internal/"),
+            "{path} обязан жить под /_internal/"
+        );
     }
     for path in SHELL_FACING_INTERNAL {
         assert!(
@@ -217,14 +247,26 @@ fn families_are_disjoint_and_declare_paths() {
             "internal-путь {path} обязан жить под /_internal/"
         );
     }
-    for path in NATIVE_PUBLIC_WIRED {
+    for path in NATIVE_PUBLIC_WIRED.iter().chain(NATIVE_ONLY_MEDIA) {
         assert!(
             !path.starts_with("/_internal/"),
             "native public {path} не может жить под /_internal/"
         );
     }
-    assert!(!NATIVE_PUBLIC_WIRED.contains(&"/media/sign"));
-    assert!(!UNWIRED_MEDIA.contains(&"/fscp/epoch-check"));
+    for path in SHELL_ONLY_MEDIA {
+        assert!(
+            !NATIVE_PUBLIC_WIRED.contains(path),
+            "{path} уже проведён на native"
+        );
+    }
+    for path in NATIVE_ONLY_MEDIA {
+        assert!(
+            !SHELL_FACING_INTERNAL.contains(path),
+            "{path} уже проведён на shell"
+        );
+    }
+    assert!(NATIVE_PUBLIC_WIRED.contains(&"/media/sign"));
+    assert!(!SHELL_FACING_INTERNAL.contains(&"/fscp/epoch-check"));
 }
 
 #[tokio::test]
@@ -363,6 +405,24 @@ async fn shell_internal_valid_token_reaches_the_route() {
         StatusCode::OK,
         "валидный service-токен доходит до проведённого probe-роута"
     );
+    for path in ["/_internal/media/sign", "/_internal/media/sign/batch"] {
+        assert_eq!(
+            status_with_token(&shell, Method::POST, path, Some(valid_token())).await,
+            StatusCode::OK,
+            "POST {path}: media sign проведён на shell"
+        );
+    }
+    assert_eq!(
+        status_with_token(
+            &shell,
+            Method::GET,
+            "/_internal/media/bytes/cnt_fixture?exp=1&kid=content:k&scope=public&uid=&sig=AAAA",
+            Some(valid_token()),
+        )
+        .await,
+        StatusCode::OK,
+        "media-byte route проведён на shell"
+    );
 }
 
 #[tokio::test]
@@ -391,16 +451,39 @@ async fn service_token_is_ignored_on_public_paths() {
 }
 
 #[tokio::test]
-async fn unwired_media_routes_stay_404() {
-    for kind in [ListenerKind::Shell, ListenerKind::Native] {
-        let router = surface(kind);
-        for path in UNWIRED_MEDIA {
-            assert_eq!(
-                status_with_token(&router, Method::POST, path, Some(valid_token())).await,
-                StatusCode::NOT_FOUND,
-                "{kind:?} POST {path}: media-маршрут ещё не проведён"
-            );
-        }
+async fn media_routes_are_partitioned_by_listener() {
+    let shell = surface(ListenerKind::Shell);
+    let native = surface(ListenerKind::Native);
+
+    for path in SHELL_ONLY_MEDIA {
+        let method = if path.contains("/bytes/") {
+            Method::GET
+        } else {
+            Method::POST
+        };
+        assert_eq!(
+            status_with_token(&shell, method.clone(), path, Some(valid_token())).await,
+            StatusCode::OK,
+            "shell {method} {path}: media-маршрут проведён под guard-ом"
+        );
+        assert_eq!(
+            status_with_token(&native, method.clone(), path, Some(valid_token())).await,
+            StatusCode::NOT_FOUND,
+            "native {method} {path}: internal media отсутствует даже с токеном"
+        );
+    }
+
+    for path in NATIVE_ONLY_MEDIA {
+        assert_eq!(
+            status_with_token(&native, Method::POST, path, None).await,
+            StatusCode::OK,
+            "native POST {path}: native media sign проведён"
+        );
+        assert_eq!(
+            status_with_token(&shell, Method::POST, path, Some(valid_token())).await,
+            StatusCode::NOT_FOUND,
+            "shell POST {path}: native-маршрут не публикуется на shell listener"
+        );
     }
 }
 
@@ -420,8 +503,8 @@ async fn internal_paths_never_reach_the_gateway() {
     assert_eq!(
         status_with_token(
             &shell,
-            Method::POST,
-            "/_internal/media/bytes/cnt_fixture",
+            Method::GET,
+            "/_internal/media/unknown",
             Some(valid_token())
         )
         .await,
@@ -490,8 +573,8 @@ async fn disabled_guard_keeps_the_pre_partition_shell_behavior() {
     );
     assert_eq!(
         status(&router, Method::POST, "/_internal/media/sign", &[]).await,
-        StatusCode::NOT_FOUND,
-        "media-маршрут всё ещё не проведён"
+        StatusCode::OK,
+        "без guard-а media-маршрут отвечает как раньше"
     );
 
     // Termination внутренних путей не зависит от guard-а: fallback не проксирует /_internal.
@@ -503,13 +586,7 @@ async fn disabled_guard_keeps_the_pre_partition_shell_behavior() {
     }
     .build(ListenerKind::Shell);
     assert_eq!(
-        status(
-            &router,
-            Method::POST,
-            "/_internal/media/bytes/cnt_fixture",
-            &[]
-        )
-        .await,
+        status(&router, Method::GET, "/_internal/media/unknown", &[]).await,
         StatusCode::NOT_FOUND,
         "без guard-а неизвестный internal-путь не уходит в upstream"
     );

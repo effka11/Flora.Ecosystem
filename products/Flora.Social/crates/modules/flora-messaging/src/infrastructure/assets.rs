@@ -469,3 +469,180 @@ impl From<GroupVoiceAssetDbRow> for GroupVoiceAssetRow {
         }
     }
 }
+
+// ── media signing: batch kind resolution and access (`signed-urls.md` §1) ────
+
+/// Message asset kind as addressable through a `msg_<uuid>` media id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MessagingAssetKind {
+    Image,
+    Voice,
+    Video,
+    GroupImage,
+    GroupVoice,
+}
+
+impl MessagingAssetKind {
+    pub(crate) fn is_group(self) -> bool {
+        matches!(self, Self::GroupImage | Self::GroupVoice)
+    }
+}
+
+/// One message-owned media row resolved for signing.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct MessagingAssetRow {
+    pub uuid: Uuid,
+    /// Raw kind literal from SQL (`image` / `voice` / `video` / `group_image` /
+    /// `group_voice`); an unknown literal fails closed in the signer.
+    pub kind: String,
+    /// Sender or group uploader: the media owner used as the URL `uid` claim.
+    pub owner_user_uuid: Uuid,
+    pub receiver_user_uuid: Option<Uuid>,
+    pub message_uuid: Option<Uuid>,
+    pub conversation_uuid: Option<Uuid>,
+}
+
+impl MessagingAssetRow {
+    #[must_use]
+    pub fn parsed_kind(&self) -> Option<MessagingAssetKind> {
+        match self.kind.as_str() {
+            "image" => Some(MessagingAssetKind::Image),
+            "voice" => Some(MessagingAssetKind::Voice),
+            "video" => Some(MessagingAssetKind::Video),
+            "group_image" => Some(MessagingAssetKind::GroupImage),
+            "group_voice" => Some(MessagingAssetKind::GroupVoice),
+            _ => None,
+        }
+    }
+}
+
+/// Batch kind resolution across all five asset tables, one query.
+pub async fn fetch_asset_kinds(
+    pool: &PgPool,
+    asset_uuids: &[Uuid],
+) -> Result<Vec<MessagingAssetRow>, String> {
+    if asset_uuids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        r#"
+        SELECT image_asset_uuid AS uuid, 'image' AS kind, sender_user_uuid AS owner_user_uuid,
+               receiver_user_uuid, message_uuid, NULL::uuid AS conversation_uuid
+        FROM flora_core.user_message_image_assets
+        WHERE image_asset_uuid = ANY($1) AND encrypted_bytes <> ''::bytea
+        UNION ALL
+        SELECT voice_asset_uuid, 'voice', sender_user_uuid,
+               receiver_user_uuid, message_uuid, NULL::uuid
+        FROM flora_core.user_message_voice_assets
+        WHERE voice_asset_uuid = ANY($1) AND encrypted_bytes <> ''::bytea
+        UNION ALL
+        SELECT video_asset_uuid, 'video', sender_user_uuid,
+               receiver_user_uuid, message_uuid, NULL::uuid
+        FROM flora_core.user_message_video_assets
+        WHERE video_asset_uuid = ANY($1) AND encrypted_bytes <> ''::bytea
+        UNION ALL
+        SELECT image_asset_uuid, 'group_image', uploader_user_uuid,
+               NULL::uuid, message_uuid, conversation_uuid
+        FROM flora_core.group_message_image_assets
+        WHERE image_asset_uuid = ANY($1) AND encrypted_bytes <> ''::bytea
+        UNION ALL
+        SELECT voice_asset_uuid, 'group_voice', uploader_user_uuid,
+               NULL::uuid, message_uuid, conversation_uuid
+        FROM flora_core.group_message_voice_assets
+        WHERE voice_asset_uuid = ANY($1) AND encrypted_bytes <> ''::bytea
+        "#,
+    )
+    .bind(asset_uuids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Messages among `message_uuids` the user participates in (sender or receiver).
+pub async fn participant_message_ids(
+    pool: &PgPool,
+    message_uuids: &[Uuid],
+    user_uuid: Uuid,
+) -> Result<Vec<Uuid>, String> {
+    if message_uuids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        r#"
+        SELECT DISTINCT message_uuid
+        FROM flora_core.user_messages
+        WHERE message_uuid = ANY($1)
+          AND (sender_user_uuid = $2 OR receiver_user_uuid = $2)
+        "#,
+    )
+    .bind(message_uuids)
+    .bind(user_uuid)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Groups among `conversation_uuids` where the user is an active member.
+pub async fn active_group_ids(
+    pool: &PgPool,
+    conversation_uuids: &[Uuid],
+    user_uuid: Uuid,
+) -> Result<Vec<Uuid>, String> {
+    if conversation_uuids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        r#"
+        SELECT DISTINCT conversation_uuid
+        FROM flora_core.group_members
+        WHERE conversation_uuid = ANY($1)
+          AND user_uuid = $2
+          AND left_at IS NULL
+        "#,
+    )
+    .bind(conversation_uuids)
+    .bind(user_uuid)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub struct MessagingAssetRepo {
+    pool: PgPool,
+}
+
+impl MessagingAssetRepo {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// Bytes of one asset kind; `None` when the row is gone or empty.
+    pub async fn asset_bytes(
+        &self,
+        asset_uuid: Uuid,
+        kind: MessagingAssetKind,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let bytes = match kind {
+            MessagingAssetKind::Image => fetch_image_asset(&self.pool, asset_uuid)
+                .await?
+                .map(|row| row.encrypted_bytes),
+            MessagingAssetKind::Voice => fetch_voice_asset(&self.pool, asset_uuid)
+                .await?
+                .map(|row| row.encrypted_bytes),
+            MessagingAssetKind::Video => fetch_video_asset(&self.pool, asset_uuid)
+                .await?
+                .map(|row| row.encrypted_bytes),
+            MessagingAssetKind::GroupImage => fetch_group_image_asset(&self.pool, asset_uuid)
+                .await?
+                .map(|row| row.encrypted_bytes),
+            MessagingAssetKind::GroupVoice => fetch_group_voice_asset(&self.pool, asset_uuid)
+                .await?
+                .map(|row| row.encrypted_bytes),
+        };
+        Ok(bytes.filter(|bytes| !bytes.is_empty()))
+    }
+}

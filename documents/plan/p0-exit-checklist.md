@@ -46,7 +46,7 @@
 | # | Шаг | Кто | Что сделать физически | Evidence закрытия |
 | --- | --- | --- | --- | --- |
 | 1 | Именные подписи W0a §4 | architect + security | вписать имя/дату в `w0a-decision-record.md` §4 | §4 без «pending» |
-| 2 | Item 30: ADR-09/10/11–15 | architect + security | по [`p0-decision-drafts.md`](p0-decision-drafts.md) §1: ADR-10 — только accept; остальные accept/waive; запись через record-owner | запись с owner/date + `status-matrix.md` без дрейфа |
+| 2 | Item 30: ADR-09/10/11–15 | architect + security | по [`p0-decision-drafts.md`](p0-decision-drafts.md) §1: ADR-10/11/14 — accepted 2026-11-22 (content); ADR-09/12/13/15 — accept/waive; запись через record-owner | запись с owner/date + `status-matrix.md` без дрейфа |
 | 3 | ADR-04 | design + web | accept/waive до `W6b` | запись с owner/date |
 | 4 | P0-D13: fallback window + дата `W2c1b-security` | FSCP + security | заполнить поля в `p0-decision-drafts.md` §4 | запись в W0a record; ссылки из `P3-G`/`P6-3a` |
 | 5 | P0-D6: ratify items 35–39 + Next.js SLA | architect + security + web | заполнить таблицу `p0-decision-drafts.md` §2 (SLA-значение — решение) | owner/date по каждому item |

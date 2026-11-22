@@ -1,8 +1,9 @@
-//! Per-app shell policy: cookie names, origins, upstream base, form-token TTL
-//! and the epoch-check rate limit.
+//! Per-app shell policy: cookie names, origins, upstream base, form-token TTL,
+//! the epoch-check rate limit and the anonymous form rate limit (P0-D11).
 
 use thiserror::Error;
 
+use crate::form_rate_limit::{FormRateLimitConfig, FormRateLimitConfigError};
 use crate::form_token::{FORM_TOKEN_GOV_TTL_SECONDS, FORM_TOKEN_SOCIAL_TTL_SECONDS};
 
 /// Web app served by this shell.
@@ -44,6 +45,11 @@ pub struct ShellPolicy {
     pub form_token_ttl_seconds: u32,
     /// `/api/fscp/epoch-check` fixed-window limit per IP.
     pub epoch_check_limit_per_minute: u32,
+    /// Anonymous no-JS form rate limit per IP+route (P0-D11).
+    pub form_rate_limit: FormRateLimitConfig,
+    /// Minimum time between `form_token.iat` and submission, seconds; `0`
+    /// disables the check (P0-D11).
+    pub form_min_fill_seconds: i64,
     /// Optional CSP report group name.
     pub csp_report_to: Option<String>,
 }
@@ -66,6 +72,12 @@ pub enum PolicyError {
     /// Epoch-check limit must be positive.
     #[error("epoch check limit must be positive")]
     InvalidRateLimit,
+    /// Anonymous form rate limits must be positive.
+    #[error(transparent)]
+    InvalidFormRateLimit(#[from] FormRateLimitConfigError),
+    /// Minimum fill time must not be negative.
+    #[error("form min fill seconds must be >= 0, got {0}")]
+    InvalidFormMinFill(i64),
 }
 
 impl ShellPolicy {
@@ -81,6 +93,8 @@ impl ShellPolicy {
             csrf_header: "x-flora-csrf".to_string(),
             form_token_ttl_seconds: FORM_TOKEN_SOCIAL_TTL_SECONDS,
             epoch_check_limit_per_minute: 60,
+            form_rate_limit: FormRateLimitConfig::default(),
+            form_min_fill_seconds: crate::no_js_form::DEFAULT_FORM_MIN_FILL_SECONDS,
             csp_report_to: Some("flora-csp".to_string()),
         }
     }
@@ -97,6 +111,8 @@ impl ShellPolicy {
             csrf_header: "x-flora-csrf".to_string(),
             form_token_ttl_seconds: FORM_TOKEN_GOV_TTL_SECONDS,
             epoch_check_limit_per_minute: 60,
+            form_rate_limit: FormRateLimitConfig::default(),
+            form_min_fill_seconds: crate::no_js_form::DEFAULT_FORM_MIN_FILL_SECONDS,
             csp_report_to: Some("flora-csp".to_string()),
         }
     }
@@ -133,6 +149,10 @@ impl ShellPolicy {
         }
         if self.epoch_check_limit_per_minute == 0 {
             return Err(PolicyError::InvalidRateLimit);
+        }
+        self.form_rate_limit.validate()?;
+        if self.form_min_fill_seconds < 0 {
+            return Err(PolicyError::InvalidFormMinFill(self.form_min_fill_seconds));
         }
         Ok(())
     }
@@ -199,5 +219,30 @@ mod tests {
         let mut policy = ShellPolicy::social();
         policy.epoch_check_limit_per_minute = 0;
         assert_eq!(policy.validate(), Err(PolicyError::InvalidRateLimit));
+        let mut policy = ShellPolicy::social();
+        policy.form_rate_limit.per_minute = 0;
+        assert_eq!(
+            policy.validate(),
+            Err(PolicyError::InvalidFormRateLimit(
+                FormRateLimitConfigError::ZeroPerMinute
+            ))
+        );
+        let mut policy = ShellPolicy::social();
+        policy.form_min_fill_seconds = -1;
+        assert_eq!(policy.validate(), Err(PolicyError::InvalidFormMinFill(-1)));
+    }
+
+    #[test]
+    fn anonymous_form_defaults_are_operational() {
+        for policy in [ShellPolicy::social(), ShellPolicy::gov()] {
+            assert_eq!(
+                policy.form_rate_limit,
+                FormRateLimitConfig {
+                    per_minute: 10,
+                    per_day: 100
+                }
+            );
+            assert_eq!(policy.form_min_fill_seconds, 3);
+        }
     }
 }

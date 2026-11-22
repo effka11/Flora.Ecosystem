@@ -18,15 +18,21 @@
 //!   an in-memory dev adapter and a Redis adapter; unavailable means fail
 //!   closed;
 //! - [`form_token`] — standalone `aud=web-form` token, single use and the
-//!   10-minute idempotency window; the after-window status stays behind
-//!   [`form_token::AfterWindowPolicy`] until P0-D11;
+//!   10-minute idempotency window; after it, [`form_token::AfterWindowPolicy`]
+//!   answers `403` (`409` is in-flight only);
+//! - [`form_rate_limit`] — anonymous per-IP+route fixed window over the replay
+//!   store, fail closed (P0-D11);
 //! - [`bridge_ticket`] — one-time messaging-origin ticket with origin/audience
 //!   binding.
 //!
-//! P0-D10 (form trust model) and P0-D11 (after-window status, anonymous
-//! rate-limit) remain open human records; the provisions here do not pre-empt
-//! them. Redis HA provisioning and KMS key distribution are infrastructure
-//! work recorded in the degradation runbook, not simulated in code.
+//! P0-D11 (2026-11-22, content) is implemented for the after-window status and
+//! the anonymous no-JS form guards: [`form_token::DEFAULT_AFTER_WINDOW_POLICY`]
+//! is `403`, [`form_rate_limit`] is the per-IP+route fixed window over
+//! [`replay_store`], and [`no_js_form`] carries the honeypot and the minimum
+//! fill time. The live form route is not mounted yet, so the guards are
+//! exported for wiring and recorded as residual. Redis HA provisioning and KMS
+//! key distribution remain infrastructure work recorded in the degradation
+//! runbook, not simulated in code.
 //!
 //! P4-3 live mounts the already-tested upstream trust pieces on the public
 //! listener: [`front_door`] is the opt-in render path for residual Next.js
@@ -45,6 +51,7 @@ pub mod csp;
 pub mod csrf;
 pub mod data_plane;
 pub mod epoch_check;
+pub mod form_rate_limit;
 pub mod form_token;
 pub mod front_door;
 pub mod headers;
@@ -80,11 +87,16 @@ pub use epoch_check::{
     EPOCH_CHECK_BODY_LIMIT, EpochCheckResponse, EpochCheckUpstream, ReqwestEpochUpstream,
     SessionStore, ShellState, UpstreamError, internal_router, is_internal_path, public_router,
 };
+pub use form_rate_limit::{
+    FORM_RATE_DAY_WINDOW_SECONDS, FORM_RATE_LIMIT_PER_DAY, FORM_RATE_LIMIT_PER_MINUTE,
+    FORM_RATE_MINUTE_WINDOW_SECONDS, FormRateDecision, FormRateLimitConfig,
+    FormRateLimitConfigError, FormRateLimiter,
+};
 pub use form_token::{
-    AfterWindowPolicy, CompletedSubmission, FORM_IDEMPOTENCY_WINDOW_SECONDS,
-    FORM_TOKEN_CLOCK_SKEW_SECONDS, FORM_TOKEN_GOV_TTL_SECONDS, FORM_TOKEN_SOCIAL_TTL_SECONDS,
-    FormAdmission, FormGateError, FormSubmissionGate, FormTokenBinding, FormTokenError,
-    FormTokenRequest, PROVISIONAL_AFTER_WINDOW_POLICY, VerifiedFormToken, apply_form_page_headers,
+    AfterWindowPolicy, CompletedSubmission, DEFAULT_AFTER_WINDOW_POLICY,
+    FORM_IDEMPOTENCY_WINDOW_SECONDS, FORM_TOKEN_CLOCK_SKEW_SECONDS, FORM_TOKEN_GOV_TTL_SECONDS,
+    FORM_TOKEN_SOCIAL_TTL_SECONDS, FormAdmission, FormGateError, FormSubmissionGate,
+    FormTokenBinding, FormTokenError, FormTokenRequest, VerifiedFormToken, apply_form_page_headers,
     issue_form_token, verify_form_token,
 };
 pub use front_door::{
@@ -101,11 +113,12 @@ pub use kill_switch::{
     UpstreamStop, maintenance_response,
 };
 pub use no_js_form::{
-    FORM_CSRF_FIELD, FORM_ENCTYPE, FORM_ID_FIELD, FORM_METHOD_POST, FORM_TOKEN_FIELD,
-    FormFieldKind, FormFieldSpec, FormFlowError, FormInspectionError, FormRejection,
-    FormRenderError, FormSchema, FormSchemaError, POST_REDIRECT_STATUS, RenderedField,
-    RenderedForm, VerifiedSubmission, observe_forms, redirect_after_post, rejection_response,
-    render_form_prelude, rerender_form, verify_rendered_forms, verify_submission_request,
+    DEFAULT_FORM_MIN_FILL_SECONDS, FORM_CSRF_FIELD, FORM_ENCTYPE, FORM_HONEYPOT_FIELD,
+    FORM_ID_FIELD, FORM_METHOD_POST, FORM_TOKEN_FIELD, FormFieldKind, FormFieldSpec, FormFlowError,
+    FormInspectionError, FormRejection, FormRenderError, FormSchema, FormSchemaError,
+    POST_REDIRECT_STATUS, RenderedField, RenderedForm, VerifiedSubmission, observe_forms,
+    redirect_after_post, rejection_response, render_form_prelude, rerender_form,
+    verify_rendered_forms, verify_submission_request, verify_submission_timing,
 };
 pub use policy::{AppId, PolicyError, ShellPolicy};
 pub use render_context::{

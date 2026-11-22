@@ -25,8 +25,8 @@
 | P0-D7 | P0 | W0a, decisions | architect (record-owner) | web lead + FSCP owner | yes | `node tools/doc-lint.mjs` green + contradiction check: ни один нормативный документ не содержит single `W2c1b` после `W7b2a2`; diff + sign-off web + FSCP + architect | no |
 | P0-D8 | P0 | W0a, decisions | architect (record-owner) | mobile lead | yes | Evidence: записи items 12/22 с owner/date в `w0a-decision-record.md`; OTA policy подтверждена mobile lead | no |
 | P0-D9 | P0 | W0a, decisions (post-P0 tracking, §2.1) | web lead | security reviewer | yes | human-only: item 4 closed/waived evidence до P6-1; residual registry без открытого item 4 | yes — Web Tier 1 named sign-off closure/waiver (web + security) |
-| P0-D10 | P0 | W0a, decisions (full closure) | web lead | security reviewer | yes | Evidence: запись решения accept/mitigate с owner/date; тест «compromised upstream меняет поля → mutation rejected» или signed residual acceptance | no |
-| P0-D11 | P0 | W0a, decisions (full closure) | web lead | security reviewer | yes | Evidence: запись в `web-upstream-trust.md`; contract tests double-submit/retry/cached result/expiry; security sign-off (§13 шаг 4) | no |
+| P0-D10 | P0 | W0a, decisions (full closure) | web lead | security reviewer | yes | Evidence: content 2026-11-22 — **mitigate** (`web-upstream-trust.md` §7); тест `compromised_upstream_mutations_are_rejected`; named sign-off pending | no |
+| P0-D11 | P0 | W0a, decisions (full closure) | web lead | security reviewer | yes | Evidence: content 2026-11-22 — **`403` после окна**; запись в `web-upstream-trust.md` §7; contract tests double-submit/retry/cached result/expiry; named sign-off pending | no |
 | P0-D13 | P0 | W0a, decisions | architect (record-owner) | FSCP owner + security reviewer | yes | Evidence: запись fallback window/date в `w0a-decision-record.md`; ссылки из P3-G/P6-3a; security sign-off (§13 шаг 4) | no |
 | P0-D12 | P0 | W0a | — | — | — | tombstone / not used (ID зарезервирован, plan §3.1) | — |
 | P0-B1 | P0 | W0a, baseline | perf/CI owner | architect | no | Evidence: шапка `baseline-capture.md` (commit hash, runner class, browser/OS, toolchain, CPU throttling) | no |

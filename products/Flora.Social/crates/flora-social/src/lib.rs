@@ -4,11 +4,13 @@
 //! Вместо DI-контейнера — явная композиция (architecture.md §2.4).
 
 mod jwt_layer;
+mod media;
 
 use std::sync::Arc;
 
 use flora_auth::infrastructure::jwt::JwtOptions;
 use flora_shared::config::FloraConfig;
+use flora_shared::media_signing::MediaSigningHost;
 use flora_shared::npgsql::NpgsqlConnectionString;
 use flora_verification_contracts::VerificationChallengePort;
 use sqlx::PgPool;
@@ -17,7 +19,12 @@ type SessionValidator = Arc<dyn flora_auth_contracts::AccessSessionValidator>;
 
 /// Результат композиции продукта: HTTP + фоновые хэндлы (Music workers, Verification gRPC).
 pub struct ProductComposition {
+    /// Public API shared by both listeners.
     pub router: axum::Router,
+    /// Shell-only `/_internal/*` surface (media sign/bytes).
+    pub internal_router: axum::Router,
+    /// Native-only public surface (`/media/sign`).
+    pub native_router: axum::Router,
     pub background: Vec<BackgroundHandle>,
 }
 
@@ -32,6 +39,7 @@ pub fn product_router(cfg: &FloraConfig, pool: Option<PgPool>) -> axum::Router {
 /// Композиция роутера и фоновых задач без двойного ChallengeService.
 pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductComposition {
     let mut background = Vec::new();
+    let media_signing = media::MediaSigningConfig::from_config(cfg);
     let sessions = pool
         .as_ref()
         .map(|pool| flora_auth::access_session_validator(pool.clone()));
@@ -98,12 +106,13 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
         hub.set_connection_hooks(presence.as_sse_hooks());
     }
 
-    let (content_routes, content_workers) = content_router(
+    let (content_routes, content_workers, content_media_signing) = content_router(
         cfg,
         pool.clone(),
         Arc::clone(&notification_dispatcher),
         sessions.clone(),
         account_sanction_status.clone(),
+        media_signing.content.clone(),
     );
     background.extend(content_workers);
     let (users_routes, users_workers) = users_router(
@@ -116,7 +125,7 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
         people_bundle.as_ref().map(|p| p.people_search.clone()),
     );
     background.extend(users_workers);
-    let (messaging_routes, messaging_workers) = messaging_router(
+    let (messaging_routes, messaging_workers, messaging_media_signing) = messaging_router(
         cfg,
         pool.clone(),
         account_directory,
@@ -128,6 +137,7 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
         sessions.clone(),
         account_sanctions.clone(),
         account_sanction_status.clone(),
+        media_signing.messaging.clone(),
     );
     background.extend(messaging_workers);
 
@@ -147,10 +157,36 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
             sessions.clone(),
             account_sanction_status.clone(),
         ))
-        .merge(music_router(cfg, pool, sessions, account_sanction_status))
+        .merge(music_router(
+            cfg,
+            pool,
+            sessions.clone(),
+            account_sanction_status,
+        ))
         .merge(economy_routes);
 
-    ProductComposition { router, background }
+    let (internal_router, native_router) =
+        match media::MediaState::new(content_media_signing, messaging_media_signing) {
+            Some(state) => {
+                let internal = axum::Router::new()
+                    .merge(with_optional_jwt(
+                        cfg,
+                        sessions.clone(),
+                        media::internal_sign_router(state.clone()),
+                    ))
+                    .merge(media::internal_byte_router(state.clone()));
+                let native = with_jwt(cfg, sessions, media::native_router(state));
+                (internal, native)
+            }
+            None => (axum::Router::new(), axum::Router::new()),
+        };
+
+    ProductComposition {
+        router,
+        internal_router,
+        native_router,
+        background,
+    }
 }
 
 fn auth_router_with_directory(
@@ -445,19 +481,24 @@ fn messaging_router(
     sessions: Option<SessionValidator>,
     account_sanctions: Option<Arc<dyn flora_users_contracts::AccountSanctions>>,
     account_sanction_status: Option<Arc<dyn flora_users_contracts::AccountSanctionStatus>>,
-) -> (axum::Router, Vec<BackgroundHandle>) {
+    media_signing: Option<MediaSigningHost>,
+) -> (
+    axum::Router,
+    Vec<BackgroundHandle>,
+    Option<Arc<flora_messaging::MessagingMediaSigner>>,
+) {
     if cfg.get_bool("Messaging:ServeNative") != Some(true) {
-        return (flora_messaging::router(), Vec::new());
+        return (flora_messaging::router(), Vec::new(), None);
     }
     let Some(pool) = pool else {
         eprintln!(
             "flora-messaging: Messaging:ServeNative=true, но PgPool недоступен — модуль офлайн"
         );
-        return (flora_messaging::router(), Vec::new());
+        return (flora_messaging::router(), Vec::new(), None);
     };
     let Some(accounts) = accounts else {
         eprintln!("flora-messaging: нет AccountDirectory — модуль офлайн");
-        return (flora_messaging::router(), Vec::new());
+        return (flora_messaging::router(), Vec::new(), None);
     };
     let presence = presence.unwrap_or_else(|| {
         flora_users::build_presence_service(
@@ -498,10 +539,13 @@ fn messaging_router(
                 .map(|s| s.to_string()),
             reviewer_user_uuids,
         },
+        media_signing,
     );
+    let media_signing = module.media_signing.clone();
     (
         with_jwt(cfg, sessions, module.router),
         vec![module.asset_cleanup],
+        media_signing,
     )
 }
 
@@ -511,13 +555,18 @@ fn content_router(
     notifications: Arc<dyn flora_notifications_contracts::UserNotificationDispatcher>,
     sessions: Option<SessionValidator>,
     account_sanction_status: Option<Arc<dyn flora_users_contracts::AccountSanctionStatus>>,
-) -> (axum::Router, Vec<BackgroundHandle>) {
+    media_signing: Option<MediaSigningHost>,
+) -> (
+    axum::Router,
+    Vec<BackgroundHandle>,
+    Option<Arc<flora_content::ContentMediaSigning>>,
+) {
     if cfg.get_bool("Content:ServeNative") != Some(true) {
-        return (flora_content::router(), Vec::new());
+        return (flora_content::router(), Vec::new(), None);
     }
     let Some(pool) = pool else {
         eprintln!("flora-content: Content:ServeNative=true, но PgPool недоступен — модуль офлайн");
-        return (flora_content::router(), Vec::new());
+        return (flora_content::router(), Vec::new(), None);
     };
     let accounts = flora_auth::account_directory(pool.clone());
     let (follow, blocklist, profiles) = flora_users::content_ports(pool.clone());
@@ -542,7 +591,9 @@ fn content_router(
         user_avatars,
         media,
         notifications,
+        media_signing,
     );
+    let media_signing = module.media_signing.clone();
     // Dual-writer запрещён: при ServeNative воркер post_videos крутит Rust.
     let mut workers = Vec::new();
     if let Some(h) = flora_content::take_and_spawn_video_worker(&mut module) {
@@ -554,7 +605,7 @@ fn content_router(
     let router = axum::Router::new()
         .merge(with_jwt(cfg, sessions.clone(), module.protected_router))
         .merge(with_optional_jwt(cfg, sessions, module.public_router));
-    (router, workers)
+    (router, workers, media_signing)
 }
 
 fn with_optional_jwt(

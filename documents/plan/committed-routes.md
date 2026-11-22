@@ -28,6 +28,18 @@
 
 **Tier 1 = 9 экранов + root redirect.** Этого достаточно, чтобы проверить все швы Stage 2B: SSR, hydration, формы, динамические маршруты, список, SSE, a11y/IME/SEO/no-JS.
 
+## P5-1 pilot slice (2026-11-22)
+
+Read-only routes без wasm для G1; зафиксированы web lead 2026-11-22 (content; named sign-off — `<fill>`/`<fill>`):
+
+| Route | Роль в G1 |
+| --- | --- |
+| `/feed` | SSR list, pagination/refresh |
+| `/profile/[username]` | dynamic route, SEO, back/forward |
+| `/rules` | static/no-JS, canonical |
+
+`/login` не входит: это форма, не read-only. Slice не расширяет Tier 1 и не меняет W7c DoD.
+
 ## Tier 2 — после G2 (Web)
 
 | Route | Тип | Условие |

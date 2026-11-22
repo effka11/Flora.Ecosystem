@@ -112,4 +112,25 @@ impl UserAvatarMedia for SqlUserAvatarMedia {
                 .map(|(data, content_type)| UserAvatarMediaBlob { data, content_type }))
         })
     }
+
+    fn existing_uuids(&self, avatar_uuids: &[Uuid]) -> BoxFuture<'_, Result<Vec<Uuid>, String>> {
+        let avatar_uuids = avatar_uuids.to_vec();
+        Box::pin(async move {
+            if avatar_uuids.is_empty() {
+                return Ok(Vec::new());
+            }
+            sqlx::query_scalar(
+                r#"
+                SELECT uuid
+                FROM flora_core.user_avatars
+                WHERE uuid = ANY($1)
+                  AND data <> ''::bytea
+                "#,
+            )
+            .bind(&avatar_uuids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| error.to_string())
+        })
+    }
 }

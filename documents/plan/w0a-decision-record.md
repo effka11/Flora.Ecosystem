@@ -39,7 +39,7 @@
 | 27 | Execution capacity | AI-implemented; speed not priority; agent waves/review/verification/context budget fixed; verification not cut | architect | ADR-20 §1; transition W0a | 2026-11-12 |
 | 28 | Chat wasm budget | `chat` ≤1.3 MB compressed / startup ≤300 ms target; **UI sub-budget ≤0.7 MB compressed inside 2.0 MB route group**; W0a spike must measure full `chat+UI` route group; fallback — lazy crypto worker/module, route-group split or ADR; no silent increase | Flora.Client owner + perf owner | `budgets.md` feasibility note | 2026-11-12 |
 | 29 | Execution errata (B) | `W2c1` split: `W2c1a` Stage 2A; `W2c1b` Stage 2B after `W7b2a2`; `W7c` depends on `W2c1b`; estimates re-scope pending; no product scope change | architect + FSCP owner + product owner | this record; transition | 2026-11-12 |
-| 30 | ADR-09/10/11/12/13/14/15 status | **accept or waive before dependent wave** (`ADR-10` — messaging/media/Lax; **waiver not allowed for production chat — accept/superseding only**; `ADR-13` — legacy cookie window; `ADR-11/14` — G1/G2; `ADR-09/12/15` — target inputs). Until resolved, dependent wave is not executable; target row остаётся target | architect + security owner | ADR README + status-matrix | pending |
+| 30 | ADR-09/10/11/12/13/14/15 status | **ADR-10/11/14 accepted 2026-11-22 (content; named sign-off pending)**; ADR-10 — messaging/media/Lax, waiver for production chat not allowed; ADR-11/14 — G1/G2 quality gates; ADR-09/12/15 remain proposed target inputs. Dependent waves P4-4/P5-1 unblocked in content; named sign-off still gates P4 exit/production | architect + security owner | ADR README + status-matrix | 2026-11-22 (content) |
 
 ## 1.1. Rev 20.6 review closure gates (2026-11-12)
 
@@ -47,10 +47,10 @@
 
 | # | Item | Decision | Owner | Evidence | Date |
 | --- | --- | --- | --- | --- | --- |
-| 31 | ADR-10 / chat | **Hard gate:** ADR-10 accepted (не waive) до `W7b2a2`/`W7a3`; замена — только superseding ADR с эквивалентной изоляцией | security + web | ADR-10 + §0.7 | pending |
+| 31 | ADR-10 / chat | **Hard gate:** ADR-10 accepted 2026-11-22 (content; named sign-off pending), не waive; до `W7b2a2`/`W7a3`; замена — только superseding ADR с эквивалентной изоляцией | security + web | ADR-10 + §0.7 | 2026-11-22 (content; sign-off pending) |
 | 32 | ADR-04 / W6b | ADR-04 accepted/waived до `W6b`; ADR-03 — только Desktop | design + web | ADR-04 + `transition.md` §11 | pending |
 | 33 | Baseline rows 1–29 | Web/Mobile baseline filled and signed (измерено или `N/A (new artifact)` по `baseline-capture.md` §1.8); Desktop rows 30–32 — не W0b blocker | perf/CI | `baseline-capture.md` | pending |
-| 34 | Normative doc sign-off | `legacy-state-migration.md` (FSCP + client + security), `client-state-envelope.md` (item 20/23), `signed-urls.md` (media + security after ADR-10) | FSCP + client + security + media | sign-off tables | pending |
+| 34 | Normative doc sign-off | `legacy-state-migration.md` (FSCP + client + security), `client-state-envelope.md` (item 20/23), `signed-urls.md` (media + security; ADR-10 accepted 2026-11-22 content) | FSCP + client + security + media | sign-off tables | ADR-10 content 2026-11-22; sign-offs pending |
 | 35 | Native media sign | `flora-api` native public `POST /media/sign` (Bearer/rate-limit/access); media origin cookie-free; media-byte internal | media + security | `signed-urls.md` §4.1 | W0a target |
 | 36 | Residual topology | После `W7c` Rust shell — единственная browser auth edge; Next.js — upstream renderer за shell; Tier 2 non-chat/Tier 3 вне 0-TS DoD; `W7b2a1` — Tier 1 only | web + product | `committed-routes.md` | W0a target |
 | 37 | StateKind registry | `tools/architecture.toml` `state_kinds` + CI uniqueness/owner | architect | item 24 extension | W0a target |
@@ -61,7 +61,7 @@
 
 **Граница:** чек-лист смешивает entry criteria и первые W0b-коммиты. Decision/baseline/signature-пункты закрывает W0a (P0); scaffold-пункты (`artifacts/contracts`, `apps/_shared`, `architecture.toml`, CI scopes, validator) — первые коммиты W0b (P1). Разграничение — [`implementation-plan.md`](implementation-plan.md) §3–§4.
 
-- [ ] Все W0a items closed или waived с owner/date; **ADR-09/10/11/12/13/14/15 acceptance/waiver recorded (item 30)**; **items 31–39 гейтят зависимые волны: ADR-10 accepted before chat; ADR-04 accepted before W6b; native media/residual/state-kind/profile/Next.js SLA — before their waves.**
+- [ ] Все W0a items closed или waived с owner/date; **ADR-10/11/14 accepted 2026-11-22 (content; named sign-off pending); ADR-09/12/13/15 acceptance/waiver recorded (item 30)**; **items 31–39 гейтят зависимые волны: ADR-10 accepted before chat; ADR-04 accepted before W6b; native media/residual/state-kind/profile/Next.js SLA — before their waves.**
 - [ ] Stage 2A full + W2d/chat committed записаны; **W2d — domain-only, production chat W7b2a2**; W9e removal — committed route list (Tier 1 + chat), residual отсутствует.
 - [ ] FSCP cutover consumer/rollback decision signed; legacy migration spec + fixtures (`fscp.profile`/`fscp.session`/`fscp.keyBackup`).
 - [ ] Media signing per media-owning module + requester access + media-byte route internal; logout refresh revocation.
@@ -100,7 +100,7 @@
 | --- | --- | --- | --- |
 | `legacy-state-migration.md` | FSCP owner + Flora.Client lead + security owner | W2c1a | unsigned |
 | `client-state-envelope.md` | architect + security owner | W0b / W2c2 | target-normative; item 20/23 pending |
-| `signed-urls.md` | media owner + security owner | W7a3 | `proposed` until ADR-10 accepted |
+| `signed-urls.md` | media owner + security owner | W7a3 | ADR-10 accepted 2026-11-22 (content); named sign-off pending |
 | `budgets.md` / `baseline-capture.md` | perf/CI + architect + security | W0b | baseline pending |
 
 ## 6. Rev 21.3 errata (2026-11-15)
@@ -135,3 +135,23 @@ Append-only: item 14 не переписывается; фиксируется �
 | 14 | `apps/_shared` — logical split web-only: `apps/_shared/server` (канон, без `/web/`) + `apps/_shared/ui`; `apps/_shared/web` и `apps/_shared/desktop` не создаются (Desktop — reserved); `libs/flora-tokens` — единственный token-крейт (P4-1a), без `apps/_shared/tokens`. | [`pre-execution-decisions.md`](pre-execution-decisions.md) §7; [`implementation-plan.md`](implementation-plan.md) §4 P1-9; [`w0b-scaffold-plan.md`](w0b-scaffold-plan.md) §2 |
 
 Item 29 split (`W2c1b-security`/`W2c1b-chat`, `W7c` зависит от обеих фаз) уже зафиксирован в §6; здесь не дублируется.
+
+## 9. Choices 2026-11-22 (content; named sign-off pending)
+
+Записи фиксируют решения D1–D10 из сессии P4-3 live; продукты/волны не переписываются. Нормативные детали — в указанных документах; имена и даты подписей остаются за владельцами.
+
+| # | Item | Decision | Owner | Evidence | Date |
+| --- | --- | --- | --- | --- | --- |
+| 44 | ADR-10/11/14 | **accepted 2026-11-22 (content)**; ADR-10 — web isolation без waiver для production chat; ADR-11 — pilot-then-commit, G1/G2 quality gates; ADR-14 — single DOM substrate | architect + security + web | [`ADR-10`](../adr/ADR-10-web-isolation.md), [`ADR-11`](../adr/ADR-11-stage2-pilot.md), [`ADR-14`](../adr/ADR-14-web-single-substrate.md) | 2026-11-22 (content) |
+| 45 | P0-D10 form trust | **mitigate:** shell-owned `FormSchema`, hidden token/CSRF, field allowlist; compromised upstream → `403`; accept residual не выбран | security + web | [`web-upstream-trust.md`](../security/web-upstream-trust.md) §7; `no_js_form` tests | 2026-11-22 (content) |
+| 46 | P0-D11 after-window | **`403` (`Forbidden`)** после окна идемпотентности; `409` — только in-flight; страницы с токеном — `no-store` + `Vary: Cookie`. **Implementation (agent, 2026-11-22):** `DEFAULT_AFTER_WINDOW_POLICY = Forbidden`; `Conflict` — только явный `with_after_window_policy`; тесты `after_window_default_is_forbidden`, `default_gate_forbids_after_the_idempotency_window`. Residual: live form-route wiring. | security + web | [`web-upstream-trust.md`](../security/web-upstream-trust.md) §7 | 2026-11-22 (content) |
+| 47 | Anonymous no-JS rate-limit | per-IP + per-route fixed window в `ReplayStore` (fail closed) + honeypot/min-fill-time; стартовое предложение — 10/min и 100/day на IP+route; лимиты — операционные. **Implementation (agent, 2026-11-22):** `form_rate_limit::FormRateLimiter` + `ReplayStore::increment_with_ttl` (`rate:`), `FORM_HONEYPOT_FIELD`, `verify_submission_timing`; тесты `minute_limit_rejects_the_eleventh_attempt`, `day_limit_rejects_the_101st_attempt`, `store_failure_is_unavailable_and_never_allow`, `honeypot_and_min_fill_time_reject_bots`. Residual: live form-route wiring, observability. | security + web | [`web-upstream-trust.md`](../security/web-upstream-trust.md) §7 | 2026-11-22 (content) |
+| 48 | Media-id / kind resolution | owner prefix `cnt_`/`msg_`; kind резолвится внутри media-owning module по его таблицам; registry/новый формат id не вводятся; unknown/ambiguous/foreign → 404/403 | content + messaging + web | [`signed-urls.md`](../media/signed-urls.md) §1 | 2026-11-22 (content) |
+| 49 | Media-origin topology | один `media.flora-s.net`; cookie-free; combined public ring через `GET /internal/media/keys` (loopback/mTLS); bytes — internal `flora-api` route v1; CORP `cross-origin`, CORS allowlist shell origins | web + infrastructure | [`signed-urls.md`](../media/signed-urls.md) §1.1 | 2026-11-22 (content) |
+| 50 | P5-0 G1 dev-velocity | `time-to-change` = flag-on − first commit; median+p95; ≤ 2× React baseline (spike), W7c ≤ baseline × 1.10 | perf/CI + architect | [`budgets.md`](../perf/budgets.md) G1 row; [`baseline-protocol.md`](../perf/baseline-protocol.md) §5 | 2026-11-22 (content) |
+| 51 | P5-0 G2 product-value + cache/navigation | task success ≥ 90% (n≥8, 3 journeys), 0 critical errors; error-free session ≥ 99%; snapshot default authenticated, свежесть 30 s, mutation invalidation; warm back-nav ≤ 200 ms p75; no second cache | product owner + perf/CI | [`budgets.md`](../perf/budgets.md) G2 rows | 2026-11-22 (content) |
+| 52 | P5-1 route set | `/feed`, `/profile/[username]`, `/rules` — 3 read-only routes без wasm; `/login` не входит | web lead + architect | [`committed-routes.md`](committed-routes.md) §P5-1 | 2026-11-22 (content) |
+| 53 | Data-plane service identity (P4-1b/P6-1) | `aud=shell-upstream`, `iss=nextjs:<app>`, EdDSA, ring shell, TTL — тот же кап, что service JWT; loopback/mTLS; cookies/`Origin`/path вне scope отклоняются; `aud=flora-api-internal` не переиспользуется | security + web | [`web-upstream-trust.md`](../security/web-upstream-trust.md) §8 | 2026-11-22 (content; implementation — P4-1b/P6-1) |
+| 54 | Redis HA / KMS target | managed Redis 7 HA, TLS/auth, `noeviction`; KMS-backed Ed25519, active/retiring `kid`, private key не покидает KMS; infra + security | infrastructure + security | [`shell-degradation.md`](../security/shell-degradation.md) §4 | 2026-11-22 (content; provisioning pending) |
+
+Named sign-off, exact limits/spend and provisioning dates for rows 44–54 are still `<fill>`; content acceptance does not replace them.

@@ -65,6 +65,8 @@ pub async fn build_host(
     let inputs = SurfaceInputs {
         versions,
         modules: product.router,
+        internal_modules: product.internal_router,
+        native_modules: product.native_router,
         client_version: client_version::MinClientVersion::from_config(cfg),
         client_ip: client_ip::ClientIpResolver::from_config(cfg),
         cors: cors_layer(cfg),

@@ -24,11 +24,15 @@ use time::OffsetDateTime;
 
 use crate::application::{
     AssetService, ChatListService, ConversationService, E2eEpochService, E2eKeyBackupService,
-    FrankingService, FrankingSigner, FscpEpochCheckService, GroupService, parse_franking_seed,
-    parse_reviewer_uuids,
+    FrankingService, FrankingSigner, FscpEpochCheckService, GroupService, MessagingMediaSigning,
+    parse_franking_seed, parse_reviewer_uuids,
 };
 use crate::http::MessagingState;
-use crate::infrastructure::{ChatListRepo, E2eProofTokens, FrankingRepo, GroupRepo, MessagingRepo};
+use crate::infrastructure::{
+    ChatListRepo, E2eProofTokens, FrankingRepo, GroupRepo, MessagingAssetRepo, MessagingRepo,
+};
+
+pub use crate::application::MessagingMediaSigning as MessagingMediaSigner;
 
 /// Re-export FSCP validator for callers that historically used `flora_messaging::fscp`.
 pub use fscp_core as fscp;
@@ -61,6 +65,8 @@ pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 pub struct MessagingModule {
     pub router: axum::Router,
     pub asset_cleanup: tokio::task::JoinHandle<()>,
+    /// Per-module media signer (`signed-urls.md` §3); `None` when not configured.
+    pub media_signing: Option<Arc<MessagingMediaSigning>>,
 }
 
 /// Пустой роутер (ServeNative=false / нет пула) — gateway-fallback отдаёт в .NET.
@@ -87,6 +93,7 @@ pub fn compose(
     preview_targets: Arc<dyn PushPreviewTargetProvider>,
     e2e_token_secret: Option<Vec<u8>>,
     franking_host: FrankingHostConfig,
+    media_signing: Option<flora_shared::media_signing::MediaSigningHost>,
 ) -> MessagingModule {
     let cleanup_pool = pool.clone();
     let repo = Arc::new(MessagingRepo::new(pool.clone()));
@@ -149,6 +156,12 @@ pub fn compose(
         accounts.clone(),
         messages_access.clone(),
     ));
+    let media_signing = media_signing.map(|host| {
+        Arc::new(MessagingMediaSigning::new(
+            Arc::new(MessagingAssetRepo::new(pool.clone())),
+            host,
+        ))
+    });
     let e2e = Arc::new(E2eKeyBackupService::new(pool.clone(), proof_tokens.clone()));
     let epochs = Arc::new(E2eEpochService::new(pool.clone(), proof_tokens));
     let epoch_check = Arc::new(FscpEpochCheckService::new(pool));
@@ -193,6 +206,7 @@ pub fn compose(
                 }
             }
         }),
+        media_signing,
     }
 }
 

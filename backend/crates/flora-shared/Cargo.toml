@@ -17,3 +17,6 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true }
+data-encoding = { workspace = true }
+ed25519-dalek = { workspace = true }
+getrandom = { workspace = true }

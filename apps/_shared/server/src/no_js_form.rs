@@ -8,14 +8,21 @@
 //! submission require those values to match exactly — a compromised upstream
 //! cannot retarget a mutation by editing a hidden input.
 //!
-//! On `POST` the shell validates origin, session CSRF, the token binding and the
-//! exact field set before `flora-api` sees anything, then answers `303` or
-//! re-renders with a fresh token. A compromised upstream that adds or renames a
-//! field, swaps `action`, changes the method or injects a hidden input is
-//! rejected with `403` at render inspection ([`verify_rendered_forms`]) and again
-//! at submission ([`verify_submission_request`]). `meta[http-equiv=refresh]`,
-//! `script` and inline handlers never reach the browser because the rewriter
-//! drops them ([`crate::upstream_html`]).
+//! On `POST` the shell validates origin, session CSRF, the token binding, the
+//! exact field set and the shell honeypot before `flora-api` sees anything, then
+//! answers `303` or re-renders with a fresh token. A compromised upstream that
+//! adds or renames a field, swaps `action`, changes the method or injects a
+//! hidden input is rejected with `403` at render inspection
+//! ([`verify_rendered_forms`]) and again at submission
+//! ([`verify_submission_request`]). `meta[http-equiv=refresh]`, `script` and
+//! inline handlers never reach the browser because the rewriter drops them
+//! ([`crate::upstream_html`]).
+//!
+//! P0-D11 adds the anonymous bot checks: the empty [`FORM_HONEYPOT_FIELD`] and
+//! [`verify_submission_timing`], which rejects a submission faster than
+//! [`DEFAULT_FORM_MIN_FILL_SECONDS`] after the token's `iat`. Both are
+//! operational, not contract fields: `FormToken`, `RenderContext` and
+//! `ClientCacheSnapshot` are unchanged.
 //!
 //! Page rendering, visible controls and asset wiring stay in P4-1b; this module
 //! owns the contract, the statuses and the response shapes.
@@ -42,6 +49,12 @@ pub const FORM_ID_FIELD: &str = "__flora_form_id";
 
 /// Hidden field carrying the session CSRF value (no-JS transport).
 pub const FORM_CSRF_FIELD: &str = "__flora_csrf";
+
+/// Shell-owned honeypot field; it must be submitted empty (P0-D11).
+pub const FORM_HONEYPOT_FIELD: &str = "__flora_website";
+
+/// Default minimum time between `form_token.iat` and submission (P0-D11).
+pub const DEFAULT_FORM_MIN_FILL_SECONDS: i64 = 3;
 
 /// Only `POST` is a valid mutation method.
 pub const FORM_METHOD_POST: &str = "post";
@@ -248,8 +261,10 @@ fn is_rooted_action(action: &str) -> bool {
 }
 
 fn is_reserved_field(name: &str) -> bool {
-    matches!(name, FORM_TOKEN_FIELD | FORM_ID_FIELD | FORM_CSRF_FIELD)
-        || name.starts_with("__flora_")
+    matches!(
+        name,
+        FORM_TOKEN_FIELD | FORM_ID_FIELD | FORM_CSRF_FIELD | FORM_HONEYPOT_FIELD
+    ) || name.starts_with("__flora_")
 }
 
 /// Invalid shell form declaration. A schema bug is a server error, never a
@@ -303,7 +318,8 @@ impl FormRenderError {
     }
 }
 
-/// Renders the `<form>` open tag and the three hidden security fields.
+/// Renders the `<form>` open tag, the three hidden security fields and the
+/// empty honeypot field.
 ///
 /// The visible controls are the shell renderer's job; this prelude is what the
 /// submission contract checks.
@@ -337,6 +353,9 @@ pub fn render_form_prelude(
             escape_attribute(value)
         ));
     }
+    html.push_str(&format!(
+        "<input type=\"hidden\" name=\"{FORM_HONEYPOT_FIELD}\" value=\"\">"
+    ));
     for field in &schema.fields {
         if let (FormFieldKind::Hidden, Some(value)) = (field.kind, field.value.as_deref()) {
             html.push_str(&format!(
@@ -408,6 +427,12 @@ pub enum FormRejection {
     /// A security hidden field is missing from the rendered form.
     #[error("security field {0} is missing")]
     MissingSecurityField(&'static str),
+    /// The honeypot field was filled in.
+    #[error("form honeypot was filled")]
+    Honeypot,
+    /// The form was submitted faster than the minimum fill time.
+    #[error("form was submitted too quickly")]
+    TooFast,
     /// The rendered form does not carry a form id.
     #[error("rendered form for action {0:?} carries no form id")]
     MissingFormId(String),
@@ -492,12 +517,23 @@ pub fn verify_submission_request(
     let mut submitted_csrf = None;
     let mut submitted_form_id = None;
     let mut submitted_token = false;
+    let mut submitted_honeypot = false;
     let mut declared = Vec::new();
     for (name, value) in pairs {
         match name.as_str() {
             FORM_CSRF_FIELD => {
                 if submitted_csrf.replace(value).is_some() {
                     return Err(FormRejection::DuplicateField(FORM_CSRF_FIELD.to_string()));
+                }
+            }
+            FORM_HONEYPOT_FIELD => {
+                if std::mem::replace(&mut submitted_honeypot, true) {
+                    return Err(FormRejection::DuplicateField(
+                        FORM_HONEYPOT_FIELD.to_string(),
+                    ));
+                }
+                if !value.is_empty() {
+                    return Err(FormRejection::Honeypot);
                 }
             }
             FORM_ID_FIELD => {
@@ -548,6 +584,30 @@ fn verify_field_set(
         }
     }
     Ok(fields)
+}
+
+/// Enforces the minimum fill time from the signed `form_token.iat` (P0-D11).
+///
+/// A non-positive `min_fill_seconds` disables the check. A token issued in the
+/// future within the accepted clock skew is still treated as too fast because
+/// the elapsed time is negative.
+///
+/// # Errors
+///
+/// Returns [`FormRejection::TooFast`] (`403`) when the submission arrives too
+/// soon after issue.
+pub fn verify_submission_timing(
+    token: &VerifiedFormToken,
+    now: i64,
+    min_fill_seconds: i64,
+) -> Result<(), FormRejection> {
+    if min_fill_seconds <= 0 {
+        return Ok(());
+    }
+    if now.saturating_sub(token.iat) < min_fill_seconds {
+        return Err(FormRejection::TooFast);
+    }
+    Ok(())
 }
 
 /// Strict `application/x-www-form-urlencoded` parser.
@@ -1002,6 +1062,7 @@ mod tests {
              <input type=\"hidden\" name=\"{FORM_ID_FIELD}\" value=\"statement-request\">\
              <input type=\"hidden\" name=\"{FORM_TOKEN_FIELD}\" value=\"f1.kid.payload.sig\">\
              <input type=\"hidden\" name=\"{FORM_CSRF_FIELD}\" value=\"csrf-value\">\
+             <input type=\"hidden\" name=\"{FORM_HONEYPOT_FIELD}\" value=\"\">\
              <label for=\"f-name\">Name</label>\
              <input type=\"text\" name=\"name\" id=\"f-name\" required=\"\">\
              <select name=\"kind\"><option value=\"a\">A</option></select>\
@@ -1095,6 +1156,12 @@ mod tests {
             "<input type=\"hidden\" name=\"{FORM_CSRF_FIELD}\" value=\"csrf-value\">"
         )));
         assert!(
+            html.contains(&format!(
+                "<input type=\"hidden\" name=\"{FORM_HONEYPOT_FIELD}\" value=\"\">"
+            )),
+            "the prelude must render the empty honeypot: {html}"
+        );
+        assert!(
             html.contains("<input type=\"hidden\" name=\"scope\" value=\"public\">"),
             "declared hidden fields must be rendered by the prelude: {html}"
         );
@@ -1115,7 +1182,7 @@ mod tests {
     fn submission_happy_path_returns_declared_values() {
         let token = verified_token(1_000);
         let body = b"name=Ada&kind=a&body=Hello+world&scope=public\
-            &__flora_form_id=statement-request&__flora_csrf=csrf-value";
+            &__flora_form_id=statement-request&__flora_csrf=csrf-value&__flora_website=";
         let submission = verify_submission_request(&policy(), &schema(), &token, &headers(), body)
             .expect("submission");
         assert_eq!(
@@ -1128,6 +1195,42 @@ mod tests {
         );
         assert!(!submission.fields.contains_key(FORM_CSRF_FIELD));
         assert!(!submission.fields.contains_key(FORM_ID_FIELD));
+    }
+
+    #[test]
+    fn honeypot_and_min_fill_time_reject_bots() {
+        let token = verified_token(1_000);
+        let bot = b"name=Ada&kind=a&scope=public&__flora_csrf=csrf-value&__flora_website=https://spam.example";
+        let rejection = verify_submission_request(&policy(), &schema(), &token, &headers(), bot)
+            .expect_err("bot");
+        assert_eq!(rejection, FormRejection::Honeypot);
+        assert_eq!(rejection.status(), StatusCode::FORBIDDEN);
+        let duplicate = b"name=Ada&kind=a&scope=public&__flora_csrf=csrf-value&__flora_website=&__flora_website=";
+        assert_eq!(
+            verify_submission_request(&policy(), &schema(), &token, &headers(), duplicate)
+                .expect_err("duplicate"),
+            FormRejection::DuplicateField(FORM_HONEYPOT_FIELD.to_string())
+        );
+
+        assert_eq!(
+            verify_submission_timing(&token, 1_000, DEFAULT_FORM_MIN_FILL_SECONDS),
+            Err(FormRejection::TooFast)
+        );
+        assert_eq!(
+            verify_submission_timing(&token, 1_002, DEFAULT_FORM_MIN_FILL_SECONDS),
+            Err(FormRejection::TooFast)
+        );
+        assert_eq!(
+            verify_submission_timing(&token, 1_003, DEFAULT_FORM_MIN_FILL_SECONDS),
+            Ok(())
+        );
+        assert_eq!(
+            verify_submission_timing(&token, 900, DEFAULT_FORM_MIN_FILL_SECONDS),
+            Err(FormRejection::TooFast),
+            "a token issued in the future within the clock skew is still too fast"
+        );
+        assert_eq!(verify_submission_timing(&token, 1_000, 0), Ok(()));
+        assert_eq!(FormRejection::TooFast.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]
@@ -1247,6 +1350,7 @@ mod tests {
                 (FORM_ID_FIELD, FormFieldKind::Hidden),
                 (FORM_TOKEN_FIELD, FormFieldKind::Hidden),
                 (FORM_CSRF_FIELD, FormFieldKind::Hidden),
+                (FORM_HONEYPOT_FIELD, FormFieldKind::Hidden),
                 ("name", FormFieldKind::Text),
                 ("kind", FormFieldKind::Select),
                 ("body", FormFieldKind::TextArea),

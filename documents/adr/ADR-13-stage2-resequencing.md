@@ -1,6 +1,6 @@
 # ADR-13 — Stage 2 sequencing and web Track B simplification
 
-- Статус: `proposed`; частично superseded by [`ADR-14`](ADR-14-web-single-substrate.md) (`proposed`)
+- Статус: `proposed`; частично superseded by [`ADR-14`](ADR-14-web-single-substrate.md) (`accepted` 2026-11-22)
 - Дата: 2026-11-10
 - Владелец: архитектор экосистемы совместно с владельцами Web и безопасности
 - Supersedes (частично): [`ADR-08`](ADR-08-stage2-scope.md) (порядок W3/W5a-min/W5b1/W6b и скоуп web-островов), [`ADR-11`](ADR-11-stage2-pilot.md) (commitment boundary пилота), [`ADR-12`](ADR-12-track-b-seam.md) (размещение сессии и скоуп web-острова)
@@ -19,7 +19,7 @@
 5. Контрактный codegen допускает «`typify`/`progenitor` или schema-diff»; режим генерации (build.rs vs checked-in) не выбран. Это влияет на воспроизводимость и ревью.
 6. `flora-api` переходит в Bearer-only, а публичный HTTP объявлен замороженным. Для внешнего потребителя принятие cookie — часть контракта; нужен versioned deprecation window.
 7. Origin bridge выдаёт messaging origin access token ≤ 5 min, но audience/scope не специфицированы. Без ограничения token даёт полный API, а не только messaging.
-8. Messaging origin isolation (ADR-10) остаётся `proposed`; для E2E plaintext и ключей same-origin XSS — доминирующая угроза.
+8. Messaging origin isolation (ADR-10) — **accepted 2026-11-22 (content)**; для E2E plaintext и ключей same-origin XSS — доминирующая угроза.
 
 ## Варианты
 

@@ -21,16 +21,17 @@ P4-4 host: проверка service identity вынесена в host-neutral `l
 | thin binaries `apps/social-web/server`, `apps/gov-web/server` (`--check` smoke) | P4-2a | сделан |
 | `token_ring` — один key ring для всех shell-токенов; `TokenSigner` — шов для KMS | P4-2b | сделан |
 | service JWT (`aud=flora-api-internal`, EdDSA, TTL ≤5 min, refresh 50%, overlap, ротация/отзыв, non-shell `403`/`404`; заголовок уходит на epoch-check hop) | P4-2b | сделан (in-process ключ; KMS — infra) |
-| `ReplayStore` port (`SET NX PX`-семантика, хэш ключа, TTL/sweep, `bridge:`/`form:`) + in-memory dev + Redis adapter, fail closed | P4-2b | сделан (Redis HA — infra) |
-| `form_token` (`aud=web-form`, 30/60 min, single-use, anonymous binding, idempotency 10 min, in-flight `409`, skew, `no-store`) | P4-2b | сделан (after-window — P0-D11) |
+| `ReplayStore` port (`SET NX PX`-семантика, хэш ключа, TTL/sweep, `bridge:`/`form:`/`rate:`) + in-memory dev + Redis adapter, fail closed | P4-2b / P0-D11 | сделан (Redis HA — infra) |
+| `form_token` (`aud=web-form`, 30/60 min, single-use, anonymous binding, idempotency 10 min, in-flight `409`, after-window `403`, skew, `no-store`) | P4-2b / P0-D11 | сделан (after-window `DEFAULT_AFTER_WINDOW_POLICY = Forbidden`; P0-D11 implemented 2026-11-22) |
+| `form_rate_limit` (per-IP+route fixed window minute/day над `ReplayStore::increment_with_ttl`; `Allow`/`Limited`/`Unavailable`, fail closed; 10/min и 100/day — операционные) | P0-D11 | сделан (live form-route wiring — residual) |
 | `bridge_ticket` (128-bit hex, TTL ≤60 s, origin/session/user binding, atomic consume, fail closed `401`) | P4-2b | сделан (bridge token/exchange — P6-2) |
 | `RenderContext` с `form_token` проверяется по подписи и wrapper-полям | P4-2b | сделан (form trust — P0-D10) |
-| final `form_token`/`RenderContext` contract fields | P0-D10/P0-D11 | **отложен**: human-решения в конце плана |
+| final `form_token`/`RenderContext` contract fields | P0-D10/P0-D11 | content 2026-11-22 (mitigate + `403`); named sign-off pending; схема не менялась |
 | upstream HTML allowlist rewriter (`upstream_html`: `ammonia`/html5ever, allowlisted tags/attrs/schemes, sanitized-subset reader, fail-closed post-condition) | P4-3 | сделан (agent-часть) |
 | upstream response hygiene (`upstream_response`: strip `Set-Cookie`/CSP/cache/body-identity, redirect allowlist, shell page headers after rewrite) | P4-3 | сделан |
 | upstream kill switch (`kill_switch`: per-route + global, `503`/maintenance, no raw pass-through) | P4-3 | сделан (state/policy; wiring — live) |
 | data-plane cache + `ClientCacheSnapshot` (`data_plane`: `private, no-store` + `Vary: Cookie`, version mismatch → fetch) | P4-3 | сделан (схема не расширялась) |
-| no-JS form contract (`no_js_form`: schema, hidden form token/CSRF, `303`/re-render, compromised-upstream `403`) | P4-3 | сделан (mitigate-контракт; выбор P0-D10 не фиксируется) |
+| no-JS form contract (`no_js_form`: schema, hidden form token/CSRF, honeypot, min-fill-time, `303`/re-render, compromised-upstream `403`) | P4-3 / P0-D11 | сделан (mitigate-контракт; live form-route wiring — residual) |
 | front-door render path (`front_door`: env-gated upstream base + allowlist path-префиксов, GET/HEAD, shell skeleton, CSP nonce, redirect allowlist, `UpstreamGate` до fetch, `502`/`503` без деталей, access-log без query/заголовков) | P4-3 live | сделан (agent-часть; монтируется fallback'ом `public_router` только при конфиге) |
 | Next.js cutover, `/_internal/upstream/*` data plane, SSR/page render, asset pipeline | P4-3 live / P4-1b/P5-1 | не начат |
 | SSE proxy substrate (`sse`: framing, per-user cursor/replay window, `resync`, connection caps, Redis bus for >1 instance; `SseEnvelope` final) | P4-4 | сделан (agent-часть; route/upstream transport — live) |
@@ -50,15 +51,16 @@ P4-4 host: проверка service identity вынесена в host-neutral `l
 | `upstream_context` | `UpstreamContext` (`aud=web-upstream`, TTL 30 s, read-only) |
 | `render_context` | `RenderContext` (`aud=web-render`, TTL 60 s) + встроенный `form_token` |
 | `service_jwt` | service identity shell → `flora-api`, `ServiceTokenProvider` (refresh 50%), guard и probe-контракт; правила проверки — `libs/service-auth` (общий код с `flora-api`) |
-| `replay_store` | atomic TTL registry: `InMemoryReplayStore` (dev), `RedisReplayStore` |
-| `form_token` | выпуск/проверка токена, `FormSubmissionGate` (single-use + идемпотентность) |
+| `replay_store` | atomic TTL registry: `InMemoryReplayStore` (dev), `RedisReplayStore`, `increment_with_ttl` для `rate:` окон |
+| `form_token` | выпуск/проверка токена, `FormSubmissionGate` (single-use + идемпотентность, after-window `403`) |
+| `form_rate_limit` | anonymous no-JS лимитер per IP+route (minute/day) поверх `ReplayStore`, fail closed |
 | `bridge_ticket` | одноразовый ticket для messaging origin |
 | `epoch_check` | `/api/fscp/epoch-check` прокси с session Bearer + service identity |
 | `upstream_html` | allowlist rewriter: разрешённые теги/атрибуты/схемы, drop subtree для executable/foreign content, `rel=noreferrer`, `id` prefix, строгий reader и fail-closed post-condition |
 | `upstream_response` | strip `Set-Cookie`/CSP/`Cache-Control`/`Location`-allowlist, shell CSP/COOP/nosniff после rewrite |
 | `kill_switch` | per-route/глобальный стоп upstream, `503`/maintenance с `no-store`, без `Retry-After` |
 | `data_plane` | `private, no-store` + `Vary: Cookie`, `ClientCacheSnapshot` parse/decision/embed |
-| `no_js_form` | `FormSchema`, hidden form token/CSRF, `303`/re-render, `403` на mutation |
+| `no_js_form` | `FormSchema`, hidden form token/CSRF, honeypot/min-fill-time, `303`/re-render, `403` на mutation |
 | `front_door` | opt-in residual Next.js render path: allowlist префиксов, GET/HEAD, `strip_client_identity`, rewriter + shell skeleton, response hygiene/redirect allowlist, kill switch до upstream, fail-closed `502`/`503`, access-log без query |
 | `sse` | `SseEnvelope` → SSE frame, per-user cursor/replay window (256/256 KB), `resync`, caps, `SseBus` + Redis adapter |
 
@@ -73,7 +75,7 @@ SHELL_FRONT_DOOR_UPSTREAM=http://127.0.0.1:3000 \
   cargo run -p social-web-server               # front door на public listener
 ```
 
-Env: `SHELL_PUBLIC_ORIGIN`, `FLORA_API_INTERNAL_BASE`, `SHELL_FORM_TOKEN_TTL_SECONDS`, `SHELL_EPOCH_CHECK_LIMIT`, `SHELL_LISTEN`, `SHELL_INTERNAL_LISTEN`, `SHELL_UPSTREAM_KID`, `SHELL_UPSTREAM_SEED` (hex; иначе генерируется in-process), `SHELL_SERVICE_KID`, `SHELL_SERVICE_SEED` (hex; иначе генерируется in-process), `SHELL_SERVICE_ISS`, `SHELL_SERVICE_SUB`. Front door: `SHELL_FRONT_DOOR_UPSTREAM` (без него путь выключен), `SHELL_FRONT_DOOR_ROUTES` (обязателен при включённом upstream), `SHELL_FRONT_DOOR_TIMEOUT_SECONDS`, `SHELL_FRONT_DOOR_MAX_BODY_BYTES`, `SHELL_FRONT_DOOR_TITLE`. Dev session store пуст без `SHELL_DEV_SESSION_ID` + `SHELL_DEV_ACCESS_TOKEN`; секреты и токены не печатаются. Front-door hop рассчитан на private/loopback `http`; TLS-backend в `flora-shell` не включён — терминация TLS остаётся на инфраструктуре.
+Env: `SHELL_PUBLIC_ORIGIN`, `FLORA_API_INTERNAL_BASE`, `SHELL_FORM_TOKEN_TTL_SECONDS`, `SHELL_EPOCH_CHECK_LIMIT`, `SHELL_FORM_RATE_LIMIT_PER_MINUTE`, `SHELL_FORM_RATE_LIMIT_PER_DAY`, `SHELL_FORM_MIN_FILL_SECONDS`, `SHELL_LISTEN`, `SHELL_INTERNAL_LISTEN`, `SHELL_UPSTREAM_KID`, `SHELL_UPSTREAM_SEED` (hex; иначе генерируется in-process), `SHELL_SERVICE_KID`, `SHELL_SERVICE_SEED` (hex; иначе генерируется in-process), `SHELL_SERVICE_ISS`, `SHELL_SERVICE_SUB`. Front door: `SHELL_FRONT_DOOR_UPSTREAM` (без него путь выключен), `SHELL_FRONT_DOOR_ROUTES` (обязателен при включённом upstream), `SHELL_FRONT_DOOR_TIMEOUT_SECONDS`, `SHELL_FRONT_DOOR_MAX_BODY_BYTES`, `SHELL_FRONT_DOOR_TITLE`. Dev session store пуст без `SHELL_DEV_SESSION_ID` + `SHELL_DEV_ACCESS_TOKEN`; секреты и токены не печатаются. Front-door hop рассчитан на private/loopback `http`; TLS-backend в `flora-shell` не включён — терминация TLS остаётся на инфраструктуре.
 
 Redis-adapter проверяется только на живом dev-инстансе: `FLORA_REPLAY_REDIS_URL=redis://127.0.0.1:6379/0 cargo test -p flora-shell redis_adapter`. Без переменной тест пропускается — HA/multi-instance evidence остаётся infra/human residual.
 

@@ -7,6 +7,7 @@ pub mod config;
 pub mod dotnet_time;
 pub mod flora_uuid;
 pub mod latin_identifiers;
+pub mod media_signing;
 pub mod npgsql;
 pub mod ordinal;
 pub mod time_fmt;

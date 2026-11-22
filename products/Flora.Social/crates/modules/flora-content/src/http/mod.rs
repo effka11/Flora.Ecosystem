@@ -1,6 +1,6 @@
 //! HTTP Content — ServeNative (protected + anonymous comments).
 
-mod byte_range;
+pub mod byte_range;
 mod media;
 mod rate_limit;
 mod uploads;

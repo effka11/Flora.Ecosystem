@@ -11,9 +11,9 @@
 //! token cannot be replayed once the shorter idempotency window ends; the
 //! result record holds only the status and a response digest, never the body.
 //!
-//! The status after the idempotency window is **not** fixed here: P0-D11 owns
-//! that choice, so [`AfterWindowPolicy`] carries both contract-compatible
-//! values and [`PROVISIONAL_AFTER_WINDOW_POLICY`] is the provisional default.
+//! The status after the idempotency window is fixed by P0-D11 (2026-11-22:
+//! `403`/`Forbidden`); [`DEFAULT_AFTER_WINDOW_POLICY`] applies it, and
+//! [`AfterWindowPolicy::Conflict`] stays available for an explicit override.
 
 use std::fmt;
 use std::sync::Arc;
@@ -424,8 +424,9 @@ fn normalize_origin(value: &str) -> String {
     value.trim_end_matches('/').to_ascii_lowercase()
 }
 
-/// Status choice after the idempotency window. P0-D11 picks one; both values
-/// are contract-compatible (`form-token-contract-draft.md` §3).
+/// Status choice after the idempotency window. P0-D11 recorded `Forbidden`
+/// (`403`) on 2026-11-22; both values remain contract-compatible
+/// (`form-token-contract-draft.md` §3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterWindowPolicy {
     /// `409`: explicit retry path, requires the server to remember that the
@@ -446,8 +447,12 @@ impl AfterWindowPolicy {
     }
 }
 
-/// Provisional default until P0-D11 records the decision.
-pub const PROVISIONAL_AFTER_WINDOW_POLICY: AfterWindowPolicy = AfterWindowPolicy::Conflict;
+/// Default after-window status: `403` (P0-D11, 2026-11-22).
+///
+/// `409` is reserved for an in-flight duplicate; an explicit
+/// [`AfterWindowPolicy::Conflict`] is still available through
+/// [`FormSubmissionGate::with_after_window_policy`].
+pub const DEFAULT_AFTER_WINDOW_POLICY: AfterWindowPolicy = AfterWindowPolicy::Forbidden;
 
 /// Stored idempotency record: status and digest only, never the body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -570,11 +575,12 @@ pub struct FormSubmissionGate<S: ReplayStore> {
 }
 
 impl<S: ReplayStore> FormSubmissionGate<S> {
-    /// Gate with the provisional after-window policy and the contract windows.
+    /// Gate with the P0-D11 after-window policy (`403`) and the contract
+    /// windows.
     pub fn new(store: Arc<S>) -> Self {
         Self {
             store,
-            after_window: PROVISIONAL_AFTER_WINDOW_POLICY,
+            after_window: DEFAULT_AFTER_WINDOW_POLICY,
         }
     }
 
@@ -901,6 +907,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cached_redirect_status_is_replayed_inside_the_window() {
+        let ring = ring(7);
+        let store = store();
+        let gate = FormSubmissionGate::new(Arc::clone(&store));
+        let (value, _) =
+            issue_form_token(&ring, &request(FORM_TOKEN_SOCIAL_TTL_SECONDS), 0).expect("issue");
+        let verified = verify_form_token(&ring, &value, 0, &binding()).expect("verify");
+        let FormAdmission::Proceed(handle) = gate.begin(&verified, 0).await.expect("begin") else {
+            panic!("first submission must proceed");
+        };
+        gate.complete(&handle, 303, "sha256:see-other", 1)
+            .await
+            .expect("complete");
+        let cached = gate.begin(&verified, 2).await.expect("cached");
+        assert!(matches!(cached, FormAdmission::Cached(_)));
+        assert_eq!(cached.status(), Some(StatusCode::SEE_OTHER));
+    }
+
+    #[tokio::test]
     async fn gate_reports_after_window_for_both_policies() {
         let ring = ring(7);
         for (policy, expected) in [
@@ -966,6 +991,14 @@ mod tests {
         ) -> crate::replay_store::StoreFuture<'a, Result<bool, ReplayStoreError>> {
             Box::pin(async { Err(ReplayStoreError::Unavailable("down".to_string())) })
         }
+
+        fn increment_with_ttl<'a>(
+            &'a self,
+            _key: &'a ReplayKey,
+            _ttl: Duration,
+        ) -> crate::replay_store::StoreFuture<'a, Result<u64, ReplayStoreError>> {
+            Box::pin(async { Err(ReplayStoreError::Unavailable("down".to_string())) })
+        }
     }
 
     #[tokio::test]
@@ -985,10 +1018,41 @@ mod tests {
     }
 
     #[test]
-    fn after_window_default_is_provisional() {
-        assert_eq!(PROVISIONAL_AFTER_WINDOW_POLICY, AfterWindowPolicy::Conflict);
+    fn after_window_default_is_forbidden() {
+        assert_eq!(DEFAULT_AFTER_WINDOW_POLICY, AfterWindowPolicy::Forbidden);
+        assert_eq!(DEFAULT_AFTER_WINDOW_POLICY.status(), StatusCode::FORBIDDEN);
         assert_eq!(AfterWindowPolicy::Conflict.status(), StatusCode::CONFLICT);
         assert_eq!(AfterWindowPolicy::Forbidden.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn default_gate_forbids_after_the_idempotency_window() {
+        let ring = ring(7);
+        let store = store();
+        let gate = FormSubmissionGate::new(Arc::clone(&store));
+        let (value, _) =
+            issue_form_token(&ring, &request(FORM_TOKEN_SOCIAL_TTL_SECONDS), 0).expect("issue");
+        let verified = verify_form_token(&ring, &value, 0, &binding()).expect("verify");
+        let FormAdmission::Proceed(handle) = gate.begin(&verified, 0).await.expect("begin") else {
+            panic!("first submission must proceed");
+        };
+        gate.complete(&handle, 204, "sha256:def", 0)
+            .await
+            .expect("complete");
+        store
+            .clock()
+            .advance(u64::try_from(FORM_IDEMPOTENCY_WINDOW_SECONDS + 1).expect("window") * 1_000);
+        let after = gate
+            .begin(&verified, FORM_IDEMPOTENCY_WINDOW_SECONDS + 1)
+            .await
+            .expect("after window");
+        assert_eq!(
+            after,
+            FormAdmission::AfterWindow {
+                policy: AfterWindowPolicy::Forbidden
+            }
+        );
+        assert_eq!(after.status(), Some(StatusCode::FORBIDDEN));
     }
 
     #[tokio::test]

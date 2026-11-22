@@ -42,6 +42,7 @@ use crate::http::{ContentState, default_upload_limiter, default_write_limiter};
 use crate::infrastructure::ffmpeg_video::{FfmpegVideoTranscoder, MediaOptions};
 use crate::infrastructure::repo::ContentRepo;
 
+pub use crate::application::media_signing::ContentMediaSigning;
 pub use crate::infrastructure::ffmpeg_video::MediaOptions as ContentMediaOptions;
 
 /// Rust-миграции модуля Content (регистрируются в flora-migrate, §11.1).
@@ -57,6 +58,8 @@ pub struct ContentModule {
     /// Take once → [`spawn_video_worker`] при `Content:ServeNative`.
     pub video_worker: Option<ContentVideoWorker>,
     pub image_backfill: Option<WorkerHandle>,
+    /// Per-module media signer (`signed-urls.md` §3); `None` when not configured.
+    pub media_signing: Option<Arc<ContentMediaSigning>>,
 }
 
 /// Пустой роутер (ServeNative=false / нет пула) — gateway-fallback на .NET.
@@ -83,6 +86,7 @@ pub fn compose(
     user_avatars: Arc<dyn UserAvatarMedia>,
     media: MediaOptions,
     notifications: Arc<dyn UserNotificationDispatcher>,
+    media_signing: Option<flora_shared::media_signing::MediaSigningHost>,
 ) -> ContentModule {
     let frc_i_backfill_enabled = media.frc_i_backfill_enabled;
     let backfill_pool = pool.clone();
@@ -151,6 +155,14 @@ pub fn compose(
         access.clone(),
         notifications,
     ));
+    let media_signing = media_signing.map(|host| {
+        Arc::new(ContentMediaSigning::new(
+            repo.clone(),
+            user_avatars.clone(),
+            access.clone(),
+            host,
+        ))
+    });
     let media_svc = Arc::new(MediaService::new(repo.clone(), user_avatars, access));
     let drafts = Arc::new(DraftsService::new(repo.clone()));
     let post_images = Arc::new(PostImagesService::new(repo.clone()));
@@ -200,6 +212,7 @@ pub fn compose(
         video_worker,
         image_backfill: frc_i_backfill_enabled
             .then(|| tokio::spawn(infrastructure::image_backfill::run(backfill_pool))),
+        media_signing,
     }
 }
 

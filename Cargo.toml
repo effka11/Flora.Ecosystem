@@ -114,6 +114,7 @@ flora-content = { path = "products/Flora.Social/crates/modules/flora-content" }
 flora-content-contracts = { path = "products/Flora.Social/crates/modules/flora-content-contracts" }
 flora-messaging = { path = "products/Flora.Social/crates/modules/flora-messaging" }
 flora-messaging-contracts = { path = "products/Flora.Social/crates/modules/flora-messaging-contracts" }
+media-signing-contracts = { path = "products/Flora.Social/crates/modules/media-signing-contracts" }
 flora-chat-organizer = { path = "products/Flora.Social/crates/modules/flora-chat-organizer" }
 flora-chat-organizer-contracts = { path = "products/Flora.Social/crates/modules/flora-chat-organizer-contracts" }
 flora-music = { path = "products/Flora.Social/crates/modules/flora-music" }

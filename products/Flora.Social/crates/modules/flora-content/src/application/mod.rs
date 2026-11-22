@@ -9,6 +9,7 @@ pub mod feed;
 pub mod feed_controls;
 pub mod feed_search;
 pub mod media;
+pub mod media_signing;
 pub mod post_access;
 pub mod post_image_processor;
 pub mod post_images;

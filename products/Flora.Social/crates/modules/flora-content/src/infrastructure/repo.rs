@@ -184,6 +184,30 @@ struct VideoRow {
     status: i32,
 }
 
+/// One content-owned media kind row (`content_media_kinds`).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ContentMediaKindRow {
+    pub uuid: Uuid,
+    /// `post_image` / `post_video` / `poster` / `community_avatar`.
+    pub kind: String,
+    pub post_uuid: Option<Uuid>,
+}
+
+/// Access target of a live post (`post_media_access_targets`).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct PostMediaAccessTargetRow {
+    pub post_uuid: Uuid,
+    pub author_user_uuid: Uuid,
+    pub community_id: Option<Uuid>,
+}
+
+/// Privacy flag of a community (`community_privacy`).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct CommunityPrivacyRow {
+    pub community_id: Uuid,
+    pub is_private: bool,
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct CountRow {
     post_uuid: Uuid,
@@ -2371,6 +2395,108 @@ impl ContentRepo {
                     content_type: r.poster_content_type,
                 },
             }))
+    }
+
+    /// Batch media-kind resolution for list/feed signing (`signed-urls.md` §1):
+    /// one query over all content-owned bytea tables, no registry.
+    ///
+    /// `post_videos` rows keep the media-id semantics of the existing byte routes:
+    /// a ready video (`status = 1` and bytes present) is `post_video`; otherwise the
+    /// row is addressable only as its poster. Rows with neither are not media.
+    pub async fn content_media_kinds(
+        &self,
+        uuids: &[Uuid],
+    ) -> Result<Vec<ContentMediaKindRow>, sqlx::Error> {
+        if uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query_as(
+            r#"
+            SELECT uuid, 'post_image' AS kind, post_uuid
+            FROM flora_core.post_images
+            WHERE uuid = ANY($1) AND data <> ''::bytea
+            UNION ALL
+            SELECT uuid,
+                   CASE
+                       WHEN status = 1 AND data <> ''::bytea THEN 'post_video'
+                       ELSE 'poster'
+                   END AS kind,
+                   post_uuid
+            FROM flora_core.post_videos
+            WHERE uuid = ANY($1)
+              AND ((status = 1 AND data <> ''::bytea) OR poster_data <> ''::bytea)
+            UNION ALL
+            SELECT uuid, 'community_avatar' AS kind, NULL::uuid AS post_uuid
+            FROM flora_core.community_avatars
+            WHERE uuid = ANY($1) AND data <> ''::bytea
+            "#,
+        )
+        .bind(uuids)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Batch access targets for post media: author + community of live posts.
+    pub async fn post_media_access_targets(
+        &self,
+        post_uuids: &[Uuid],
+    ) -> Result<Vec<PostMediaAccessTargetRow>, sqlx::Error> {
+        if post_uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query_as(
+            r#"
+            SELECT post_uuid, author_user_uuid, community_id
+            FROM flora_core.user_posts
+            WHERE post_uuid = ANY($1)
+              AND is_deleted = false
+            "#,
+        )
+        .bind(post_uuids)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Batch privacy flags; a missing row is treated as private by the caller.
+    pub async fn community_privacy(
+        &self,
+        community_ids: &[Uuid],
+    ) -> Result<Vec<CommunityPrivacyRow>, sqlx::Error> {
+        if community_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query_as(
+            r#"
+            SELECT community_id, is_private
+            FROM flora_core.communities
+            WHERE community_id = ANY($1)
+            "#,
+        )
+        .bind(community_ids)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Communities of `community_ids` the viewer is a member of.
+    pub async fn member_community_ids(
+        &self,
+        viewer_user_uuid: Uuid,
+        community_ids: &[Uuid],
+    ) -> Result<Vec<Uuid>, sqlx::Error> {
+        if community_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query_scalar(
+            r#"
+            SELECT community_id
+            FROM flora_core.user_communities
+            WHERE user_uuid = $1 AND community_id = ANY($2)
+            "#,
+        )
+        .bind(viewer_user_uuid)
+        .bind(community_ids)
+        .fetch_all(&self.pool)
+        .await
     }
 
     pub async fn list_public_communities(&self) -> Result<Vec<CommunityRow>, sqlx::Error> {

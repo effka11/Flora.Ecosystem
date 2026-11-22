@@ -24,6 +24,7 @@ flora-messaging-contracts = { workspace = true }
 flora-shared = { workspace = true }
 flora-users-contracts = { workspace = true }
 fscp-core = { workspace = true }
+media-signing-contracts = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # macros — для sqlx::migrate! (Rust-миграции модуля, architecture.md §11.1).

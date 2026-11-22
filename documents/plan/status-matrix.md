@@ -2,7 +2,7 @@
 
 **Назначение:** единственный источник статусов решений `next-architecture.md`; с W0b генерируется из `tools/architecture.toml` (SoT графа/owner/edges/ABI/status), до W0b этот файл нормативен. Краткая committed-карта — [`target-summary.md`](target-summary.md). Две колонки разделяют **текущий** статус (только accepted ADR) и **целевой** (proposed ADR). `committed` в колонке `current` допускается только для accepted ADR; в колонке `target` — только после принятия соответствующего ADR. Расхождение строки с ADR — блокер W0a.
 
-**Статус 2026-11-15 (rev 21.3).** accepted ADR-00/01/05/06/07/08/16/18/20/21/22/23 действуют (ADR-23 — errata to ADR-22, 2026-11-15); rev 21.2 (2026-11-14) — предыдущая ревизия. **ADR-22 — Web Leptos, Mobile native UI + Rust core, Desktop shell reserved; ADR-19 — `superseded by ADR-22`; ADR-17 — `deferred/reserved by ADR-22`; ADR-02 — `superseded by ADR-19 → ADR-22` (UI substrate, FFI model retained).** ADR-03/04/09/10/11/12/13/14/15 — `proposed`; их target-статус не является текущим. **ADR-21 — accepted: `FCS-1` v1 wire frozen; `FCS-2` — целевой v2 suite.** Canonical specs: `web-upstream-trust`, `origin-bridge`, `csp`, `ffi-abi`, `token-lifecycle`; `client-state-envelope`, `signed-urls`. При конфликте побеждает accepted ADR/canonical spec. **Две категории:** `committed-now` — accepted product ADR (Stage 2B — ADR-18; Mobile native — ADR-22; FCS-2 direction — ADR-21) + product decisions 2026-11-12/2026-11-14 (Stage 2A full, W2d/chat, Web Leptos, Mobile native, Desktop reserved); ADR-16 rev 20 + ADR-20 accepted; ADR-09–15 remain proposed target inputs. Scope записан как product decision; W0b не стартует, пока W0a entry checklist не закрыт (baseline item 11 open); W0a record product-owner signed; architect/security named confirmation pending; ADR-09/10/11/12/13/14/15 remain proposed and require acceptance/waiver (W0a item 30). **Target rev 21.2: Web — Leptos; Mobile — native Kotlin/Swift + Rust core; Desktop shell — not developed/reserved; core — Rust everywhere; Next.js upstream — read-only; token lifecycle — один владелец; FFI — snapshot/resync.**
+**Статус 2026-11-22 (rev 21.3 + choices 2026-11-22).** accepted ADR-00/01/05/06/07/08/16/18/20/21/22/23 действуют (ADR-23 — errata to ADR-22, 2026-11-15); rev 21.2 (2026-11-14) — предыдущая ревизия. **ADR-22 — Web Leptos, Mobile native UI + Rust core, Desktop shell reserved; ADR-19 — `superseded by ADR-22`; ADR-17 — `deferred/reserved by ADR-22`; ADR-02 — `superseded by ADR-19 → ADR-22` (UI substrate, FFI model retained).** ADR-03/04/09/12/13/15 — `proposed`; **ADR-10/11/14 — `accepted` 2026-11-22 (content; named sign-off pending)**; их target-статус не является текущим. **ADR-21 — accepted: `FCS-1` v1 wire frozen; `FCS-2` — целевой v2 suite.** Canonical specs: `web-upstream-trust`, `origin-bridge`, `csp`, `ffi-abi`, `token-lifecycle`; `client-state-envelope`, `signed-urls`. При конфликте побеждает accepted ADR/canonical spec. **Две категории:** `committed-now` — accepted product ADR (Stage 2B — ADR-18; Mobile native — ADR-22; FCS-2 direction — ADR-21) + product decisions 2026-11-12/2026-11-14 (Stage 2A full, W2d/chat, Web Leptos, Mobile native, Desktop reserved); ADR-16 rev 20 + ADR-20 accepted; **ADR-10/11/14 accepted 2026-11-22 (content); ADR-09/12/13/15 remain proposed target inputs.** Scope записан как product decision; W0b не стартует, пока W0a entry checklist не закрыт (baseline item 11 open); W0a record product-owner signed; architect/security named confirmation pending. **Target rev 21.2: Web — Leptos; Mobile — native Kotlin/Swift + Rust core; Desktop shell — not developed/reserved; core — Rust everywhere; Next.js upstream — read-only; token lifecycle — один владелец; FFI — snapshot/resync.**
 
 **Rev 21.3 (2026-11-15, docs-only):** execution + choices closure — ReplayStore, `form_token` 30/60 min, `fscp_fallback_disabled` + split `W2c1b-security`/`W2c1b-chat`, snapshot-only cache, ADR-23 (`accepted` 2026-11-15), upstream kill switch; product scope не меняется. Детали — §Execution closure rev 21.3, §Choices closure rev 21.3.
 
@@ -48,8 +48,8 @@
 | Stage 2 stop/go | committed (ADR-08) | Stage 2A/2B — committed; G1/G2 — quality gates; провал — capped remediation, не возврат TS UI; stop — только superseding ADR | [ADR-08](../adr/ADR-08-stage2-scope.md), [ADR-11](../adr/ADR-11-stage2-pilot.md), [ADR-14](../adr/ADR-14-web-single-substrate.md), [ADR-16](../adr/ADR-16-target-v14-stage1-product.md), [ADR-18](../adr/ADR-18-rust-web-ui-committed.md) | G1 / G2 |
 | Goal (a): 0 production hand-written TS в Web/Gov | **committed-now (ADR-18) для committed route list** | **committed Stage 2B:** committed route list; chat — committed W2d; TS — только glue/generated/tooling | [ADR-11](../adr/ADR-11-stage2-pilot.md), [ADR-16](../adr/ADR-16-target-v14-stage1-product.md), [ADR-18](../adr/ADR-18-rust-web-ui-committed.md) | W7c / W8 |
 | Goal (b): 0 hand-written TS, включая Mobile | **committed-now (ADR-22)** | **committed by ADR-22:** 0 TS/Expo в Mobile после W9d/W9e; Kotlin/Swift UI — target, не residual | [ADR-18](../adr/ADR-18-rust-web-ui-committed.md), [ADR-22](../adr/ADR-22-platform-ui-substrates.md) | W9d / W9e |
-| Messaging origin: изоляция + независимый unlock | не committed | committed target; **production surface — W7b2a2; isolation mandatory; hard gate для production chat; ADR-10 acceptance required; messaging origin — отдельный route group/`wasm-entry` с `chat` profile и бюджетом; first-use approve/key-backup fallback** | [ADR-10](../adr/ADR-10-web-isolation.md), [ADR-14](../adr/ADR-14-web-single-substrate.md), [ADR-16](../adr/ADR-16-target-v14-stage1-product.md) | Stage 2A chat / W7b2a2 |
-| Media origin / media hardening | не committed | committed target: **W7b2a2 / Stage 2B**; отдельный media origin + signed URL; media-cookie не выпускается; per media-owning module signing; **ADR-10 acceptance required** | [ADR-10](../adr/ADR-10-web-isolation.md), [ADR-16](../adr/ADR-16-target-v14-stage1-product.md) | Stage 2A chat / Stage 2B |
+| Messaging origin: изоляция + независимый unlock | не committed | committed target; **production surface — W7b2a2; isolation mandatory; hard gate для production chat; ADR-10 accepted 2026-11-22 (content); messaging origin — отдельный route group/`wasm-entry` с `chat` profile и бюджетом; first-use approve/key-backup fallback** | [ADR-10](../adr/ADR-10-web-isolation.md), [ADR-14](../adr/ADR-14-web-single-substrate.md), [ADR-16](../adr/ADR-16-target-v14-stage1-product.md) | Stage 2A chat / W7b2a2 |
+| Media origin / media hardening | не committed | committed target: **W7b2a2 / Stage 2B**; отдельный media origin + signed URL; media-cookie не выпускается; per media-owning module signing; **ADR-10 accepted 2026-11-22 (content); topology — [`signed-urls.md`](../media/signed-urls.md) §1.1** | [ADR-10](../adr/ADR-10-web-isolation.md), [ADR-16](../adr/ADR-16-target-v14-stage1-product.md) | Stage 2A chat / Stage 2B |
 | Bridge token: `aud=messaging`, shell proxy only | не committed | committed после ADR-14/16 | [ADR-13](../adr/ADR-13-stage2-resequencing.md), [ADR-14](../adr/ADR-14-web-single-substrate.md), [ADR-16](../adr/ADR-16-target-v14-stage1-product.md) | Stage 2A chat |
 | Dual-run Next.js ↔ Rust shell: per-route sunset | не committed | committed после ADR-13/18; Stage 2B committed; per-route cutover до `W7c`/`W8` | [ADR-13](../adr/ADR-13-stage2-resequencing.md), [ADR-16](../adr/ADR-16-target-v14-stage1-product.md), [ADR-18](../adr/ADR-18-rust-web-ui-committed.md) | Stage 2B |
 | Mobile: native UI + Rust core | **committed-now (ADR-22)** | **Committed (ADR-22):** Kotlin/Compose + Swift/SwiftUI UI + native Rust core `flora-client-ffi`; one FFI/bridge contract; Kotlin/Swift host glue; W9a–W9e; M1/M2; no WebView/Tauri | [ADR-22](../adr/ADR-22-platform-ui-substrates.md) | W9c1 / M1 / M2 |
@@ -101,7 +101,7 @@
 
 ### Accepted → target security deltas (review closure 2026-11-12)
 
-До W0a действуют accepted ADR-06/07. Строки ниже — target-изменения; **Stage 2A full и W2d/chat committed product decision 2026-11-12**; cookie/media/hop изменения становятся `current` после accepted ADR-10/16/20; молчаливое смешение запрещено.
+До W0a действуют accepted ADR-06/07. Строки ниже — target-изменения; **Stage 2A full и W2d/chat committed product decision 2026-11-12**; cookie/media/hop изменения становятся `current` после accepted ADR-10/16/20 (все accepted; ADR-10 — 2026-11-22); молчаливое смешение запрещено.
 
 | Параметр | Current (accepted) | Target (proposed) | ADR | Гейт |
 | --- | --- | --- | --- | --- |
@@ -131,7 +131,7 @@
 | FSCP edge | `fscp-client → fscp-crypto`; FSM I/O-free; crypto pure с RNG input; `fscp`-профиль получает crypto транзитивно | W1b/W2c1a |
 | Gates | TS/JS allowlist + import-level + LOC ratchet; Kotlin/Swift UI — target Mobile; canary exit/abort thresholds; hydration mismatch abort/full render; listener probe | W0b/`W2c1b-chat`/G2/W9e |
 | Chat committed | Chat is FSCP consumer; Web `/messages` — Leptos UI on messaging origin; Mobile chat — native UI W9c2; W9e all routes; `products/FSCP/ts` removed at `W2c1b-security`; isolation mandatory, waiver not allowed | W2d/W7c/W9e |
-| Media sign access | Per media-owning module: `flora-content` general media, `flora-messaging` chat attachments; each owns `kid` ring/KMS/access check; shared `media-signing-contracts`; media origin — `infrastructure/media-origin`; `uid` claim only; media-byte route internal/media-origin only; foreign `media_id` → 403 | W0a/W7a/W8 |
+| Media sign access | Per media-owning module: `flora-content` general media, `flora-messaging` chat attachments; each owns `kid` ring/KMS/access check; shared `media-signing-contracts`; media origin — `infrastructure/media-origin`; `uid` claim only; media-byte route internal/media-origin only; foreign `media_id` → 403; **kind resolution 2026-11-22:** owner prefix + module-internal resolver, без registry | W0a/W7a/W8 |
 | Logout/refresh | Shell/logout revokes refresh token family server-side; bridge token bound to session/epoch, revoked on logout; lock/logout ack + retry; stolen refresh after logout → 401 | W2b1/W7a |
 | Legacy migration | `documents/security/legacy-state-migration.md` exact mapping/fixtures before W2c1a; no flag-rollback after first envelope write | W2c1a |
 | Crate budget | W0a fixes `Flora.Client` crate/feature/ABI count; no crate without independent consumer | W0a/W0b |
@@ -142,7 +142,7 @@
 
 | Решение | Target rev 20.6 | Гейт / owner |
 | --- | --- | --- |
-| ADR-10 / chat | **Hard gate:** ADR-10 accepted (не waive) до `W7b2a2`/`W7a3`; замена — только superseding ADR с эквивалентной изоляцией | W0a item 31 / security + web |
+| ADR-10 / chat | **Hard gate:** ADR-10 accepted (не waive) до `W7b2a2`/`W7a3`; **accepted 2026-11-22 (content)**; замена — только superseding ADR с эквивалентной изоляцией | W0a item 31 / security + web |
 | `W2c1a` semantics | Code SoT cutover + shadow import `<origin>.shadow.v1`; production envelope write/legacy wipe — только `W2c2` после keyring/meta MAC + `FscpEpochCheck` | W2c1a/W2c2 / FSCP + security |
 | `profile_id` | Per origin: `social.web.v1` для Stage 2A/2B same-origin; `social.shell.v1` — только отдельный shell origin; same-origin cutover без migration | W0b/W2c2 / client lead |
 | Key meta | `ClientStateKeyMeta` canonical MAC включает `account_id`/`profile_id`; cross-account meta swap — fail closed | W2c2 / security |
@@ -153,7 +153,7 @@
 | Access token logout | Refresh family + bridge lock + `Clear-Site-Data`; access token до `exp` (≤15 min) — accepted residual; high-risk — re-auth/revocation check | W2b1/W7a / security |
 | FFI/bridge | `flora-client-ffi` uses `flora-client-bridge-contracts` for bridge command/event DTO; FFI envelope owner — `flora-client-ffi`; UI path for native Mobile; no hand-written bridge DTO | W9a / Mobile |
 | Hop budget | Callback selected; shell-prefetch not selected; W0a records comparison evidence/TTFB; no re-selection | W0a/W7a / shell + perf |
-| Baseline / sign-off / ADR | W0b blocked until baseline rows 1–29 (measured or `N/A (new artifact)` per `baseline-capture.md` §1.8), named architect/security signatures, `legacy-state-migration.md` sign-off; ADR-10 — до `W7b2a2`/`W7a3`; ADR-04 — до `W6b` | W0a/W0b / architect + security + perf |
+| Baseline / sign-off / ADR | W0b blocked until baseline rows 1–29 (measured or `N/A (new artifact)` per `baseline-capture.md` §1.8), named architect/security signatures, `legacy-state-migration.md` sign-off; ADR-10 — accepted 2026-11-22 (content; до `W7b2a2`/`W7a3`); ADR-04 — до `W6b` | W0a/W0b / architect + security + perf |
 
 ### Review closure rev 21.2 (2026-11-14)
 
@@ -172,7 +172,7 @@
 | Messaging origin artifact | Отдельный route group/`wasm-entry` `chat` + бюджет; first-use approve/key-backup fallback; no shell-origin chat keys | W7b2a2; mobile/web + security |
 | Web/Gov CI | Явные CI-jobs typecheck/lint/test/audit; root `npm run ci` их не покрывает | W0b/W7c; platform |
 | Doc integrity | FGCE existing; `products/FRC/ts` W9e; `apps/_shared/server`; ADR-02/16/01 fixed; link-check/doc-lint W0a | W0a/W0b; architect |
-| ADR-10/ADR-04 timing | ADR-10 — accepted в W0a (не just-in-time); ADR-04 — accepted W0a для W6b и W9a tokens | W0a; architect + security |
+| ADR-10/ADR-04 timing | ADR-10 — accepted 2026-11-22 (content; не just-in-time); ADR-04 — proposed, accept/waive для W6b и W9a tokens | W0a; architect + security |
 
 ### Execution closure rev 21.3 (2026-11-15)
 
@@ -218,11 +218,11 @@ Generated by `python tools/architecture_docs.py --write` from [`tools/architectu
 | `ADR-07` | accepted | security owner | [`documents/adr/ADR-07-shell-errata.md`](../adr/ADR-07-shell-errata.md) | — |
 | `ADR-08` | accepted | architect | [`documents/adr/ADR-08-stage2-scope.md`](../adr/ADR-08-stage2-scope.md) | — |
 | `ADR-09` | proposed | architect | [`documents/adr/ADR-09-stage1-scope.md`](../adr/ADR-09-stage1-scope.md) | — |
-| `ADR-10` | proposed | security owner | [`documents/adr/ADR-10-web-isolation.md`](../adr/ADR-10-web-isolation.md) | accept only for production chat; waiver not allowed (w0a item 30/31) |
-| `ADR-11` | proposed | architect | [`documents/adr/ADR-11-stage2-pilot.md`](../adr/ADR-11-stage2-pilot.md) | — |
+| `ADR-10` | accepted | security owner | [`documents/adr/ADR-10-web-isolation.md`](../adr/ADR-10-web-isolation.md) | accepted 2026-11-22 (content; named sign-off pending); waiver for production chat not allowed (w0a item 30/31) |
+| `ADR-11` | accepted | architect | [`documents/adr/ADR-11-stage2-pilot.md`](../adr/ADR-11-stage2-pilot.md) | accepted 2026-11-22 (content; named sign-off pending); G1/G2 — quality gates per ADR-18 |
 | `ADR-12` | proposed | architect | [`documents/adr/ADR-12-track-b-seam.md`](../adr/ADR-12-track-b-seam.md) | — |
 | `ADR-13` | proposed | architect | [`documents/adr/ADR-13-stage2-resequencing.md`](../adr/ADR-13-stage2-resequencing.md) | — |
-| `ADR-14` | proposed | architect | [`documents/adr/ADR-14-web-single-substrate.md`](../adr/ADR-14-web-single-substrate.md) | — |
+| `ADR-14` | accepted | architect | [`documents/adr/ADR-14-web-single-substrate.md`](../adr/ADR-14-web-single-substrate.md) | accepted 2026-11-22 (content; named sign-off pending); amended by ADR-15/16 |
 | `ADR-15` | proposed | architect | [`documents/adr/ADR-15-target-v13-closure.md`](../adr/ADR-15-target-v13-closure.md) | — |
 | `ADR-16` | accepted | architect | [`documents/adr/ADR-16-target-v14-stage1-product.md`](../adr/ADR-16-target-v14-stage1-product.md) | — |
 | `ADR-17` | deferred | architect | [`documents/adr/ADR-17-desktop-product-start.md`](../adr/ADR-17-desktop-product-start.md) | deferred/reserved by ADR-22 |
