@@ -10,7 +10,7 @@ use axum::Router;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use flora_shell::epoch_check::ShellState;
 use flora_shell::render::render_response_with_body;
 use social_web_view::content::{self, ErrorKind, PageData, Route, Theme};
@@ -65,7 +65,10 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
     let mut router = Router::new()
         .route("/feed", get(feed))
         .route("/profile/{username}", get(profile))
-        .route("/rules", get(rules));
+        .route("/rules", get(rules))
+        // Logout is an action, not a page: it stays mounted so a stale
+        // session can always be torn down through the shell.
+        .route("/logout", post(crate::logout::submit));
     if flags.login {
         router = router.route("/login", get(crate::login::show).post(crate::login::submit));
     }

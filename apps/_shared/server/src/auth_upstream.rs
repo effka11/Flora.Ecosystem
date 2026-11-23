@@ -12,12 +12,21 @@
 
 use std::time::Duration;
 
-use flora_client_api_contracts::{LoginRequest, LoginResponse, TwoFactorChallengeResponse};
+use flora_client_api_contracts::{
+    LoginRequest, LoginResponse, RefreshRequest, TwoFactorChallengeResponse,
+};
 
 use crate::epoch_check::BoxFuture;
 
 /// Login path on `flora-api` (anonymous public route).
 pub const AUTH_LOGIN_PATH: &str = "/api/auth/login";
+
+/// Refresh path on `flora-api` (anonymous public route; the refresh token is
+/// the credential and never leaves the shell).
+pub const AUTH_REFRESH_PATH: &str = "/api/auth/refresh";
+
+/// Logout path on `flora-api` (Bearer access token revokes the session).
+pub const AUTH_LOGOUT_PATH: &str = "/api/auth/logout";
 
 /// Upstream request timeout.
 pub const AUTH_UPSTREAM_TIMEOUT_SECONDS: u64 = 5;
@@ -35,6 +44,18 @@ pub enum LoginOutcome {
     /// Credentials rejected (400/401/403).
     Rejected,
     /// The upstream is unhealthy or broke the contract; retry later.
+    Unavailable,
+}
+
+/// Outcome of one refresh attempt.
+#[derive(Debug, Clone)]
+pub enum RefreshOutcome {
+    /// A rotated access/refresh pair.
+    Success(LoginResponse),
+    /// The refresh token is expired, revoked or already rotated.
+    Rejected,
+    /// The upstream is unhealthy or broke the contract; keep the session and
+    /// retry later.
     Unavailable,
 }
 
@@ -56,6 +77,18 @@ pub trait AuthUpstream: Send + Sync {
         &'a self,
         request: &'a LoginRequest,
     ) -> BoxFuture<'a, Result<LoginOutcome, AuthUpstreamError>>;
+
+    /// Rotates the token pair with the refresh token held server-side.
+    fn refresh<'a>(
+        &'a self,
+        request: &'a RefreshRequest,
+    ) -> BoxFuture<'a, Result<RefreshOutcome, AuthUpstreamError>>;
+
+    /// Revokes the upstream session behind an access token (logout).
+    ///
+    /// The shell drops its local session even when this call fails: a browser
+    /// logout must not be blocked by an unavailable upstream.
+    fn logout<'a>(&'a self, access_token: &'a str) -> BoxFuture<'a, Result<(), AuthUpstreamError>>;
 }
 
 /// `reqwest` auth transport.
@@ -63,6 +96,8 @@ pub trait AuthUpstream: Send + Sync {
 pub struct ReqwestAuthUpstream {
     client: reqwest::Client,
     login_url: String,
+    refresh_url: String,
+    logout_url: String,
     max_body_bytes: usize,
 }
 
@@ -77,6 +112,10 @@ impl ReqwestAuthUpstream {
     pub fn new(base: &str) -> Result<Self, AuthUpstreamError> {
         let login_url = flora_client_http::join_url(base, AUTH_LOGIN_PATH)
             .map_err(|_| AuthUpstreamError::InvalidUrl)?;
+        let refresh_url = flora_client_http::join_url(base, AUTH_REFRESH_PATH)
+            .map_err(|_| AuthUpstreamError::InvalidUrl)?;
+        let logout_url = flora_client_http::join_url(base, AUTH_LOGOUT_PATH)
+            .map_err(|_| AuthUpstreamError::InvalidUrl)?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(AUTH_UPSTREAM_TIMEOUT_SECONDS))
             .redirect(reqwest::redirect::Policy::none())
@@ -85,6 +124,8 @@ impl ReqwestAuthUpstream {
         Ok(Self {
             client,
             login_url,
+            refresh_url,
+            logout_url,
             max_body_bytes: AUTH_UPSTREAM_MAX_BODY_BYTES,
         })
     }
@@ -118,6 +159,45 @@ impl AuthUpstream for ReqwestAuthUpstream {
             Ok(classify(status.as_u16(), &body))
         })
     }
+
+    fn refresh<'a>(
+        &'a self,
+        request: &'a RefreshRequest,
+    ) -> BoxFuture<'a, Result<RefreshOutcome, AuthUpstreamError>> {
+        Box::pin(async move {
+            let response = self
+                .client
+                .post(&self.refresh_url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .json(request)
+                .send()
+                .await
+                .map_err(|_| AuthUpstreamError::Client)?;
+            let status = response.status();
+            let body = read_capped(response, self.max_body_bytes)
+                .await
+                .ok_or(AuthUpstreamError::Client)?;
+            Ok(classify_refresh(status.as_u16(), &body))
+        })
+    }
+
+    fn logout<'a>(&'a self, access_token: &'a str) -> BoxFuture<'a, Result<(), AuthUpstreamError>> {
+        Box::pin(async move {
+            let response = self
+                .client
+                .post(&self.logout_url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| AuthUpstreamError::Client)?;
+            match response.status().as_u16() {
+                // Already gone upstream: nothing left to revoke.
+                200..=204 | 401 | 403 => Ok(()),
+                _ => Err(AuthUpstreamError::Client),
+            }
+        })
+    }
 }
 
 fn classify(status: u16, body: &[u8]) -> LoginOutcome {
@@ -140,6 +220,19 @@ fn classify(status: u16, body: &[u8]) -> LoginOutcome {
         // own anonymous limit and reports this as a temporary outage.
         429 => LoginOutcome::Unavailable,
         _ => LoginOutcome::Unavailable,
+    }
+}
+
+fn classify_refresh(status: u16, body: &[u8]) -> RefreshOutcome {
+    match status {
+        200 => serde_json::from_slice::<LoginResponse>(body).map_or(
+            // A 200 that breaks the closed pair contract is an upstream defect;
+            // the session survives so a later attempt can succeed.
+            RefreshOutcome::Unavailable,
+            RefreshOutcome::Success,
+        ),
+        400 | 401 | 403 => RefreshOutcome::Rejected,
+        _ => RefreshOutcome::Unavailable,
     }
 }
 
@@ -269,6 +362,136 @@ mod tests {
                 .login(&request())
                 .await
                 .expect_err("unreachable"),
+            AuthUpstreamError::Client
+        );
+    }
+
+    #[test]
+    fn refresh_verdicts_are_not_confused_with_upstream_faults() {
+        let pair = br#"{"accessToken":"a2","refreshToken":"r2","expiresAt":"2026-11-23T10:00:00Z","tokenType":"Bearer","requiresProfileCompletion":false}"#;
+        match classify_refresh(200, pair) {
+            RefreshOutcome::Success(response) => {
+                assert_eq!(response.access_token, "a2");
+                assert_eq!(response.refresh_token, "r2");
+            }
+            other => panic!("expected rotation, got {other:?}"),
+        }
+        for status in [400, 401, 403] {
+            assert!(matches!(
+                classify_refresh(status, b"{\"error\":\"no\"}"),
+                RefreshOutcome::Rejected
+            ));
+        }
+        for status in [429, 500, 502, 503] {
+            assert!(matches!(
+                classify_refresh(status, b""),
+                RefreshOutcome::Unavailable
+            ));
+        }
+        // A 200 that breaks the closed pair contract is an upstream defect.
+        assert!(matches!(
+            classify_refresh(200, b"{}"),
+            RefreshOutcome::Unavailable
+        ));
+        assert!(matches!(
+            classify_refresh(200, b"not json"),
+            RefreshOutcome::Unavailable
+        ));
+        assert!(matches!(
+            classify_refresh(200, br#"{"requiresTwoFactor":true,"error":null}"#),
+            RefreshOutcome::Unavailable
+        ));
+    }
+
+    #[tokio::test]
+    async fn refresh_posts_the_server_side_token_and_logout_sends_the_bearer() {
+        use axum::routing::post;
+        use axum::{Json, Router};
+
+        let app = Router::new()
+            .route(
+                AUTH_REFRESH_PATH,
+                post(|Json(body): Json<RefreshRequest>| async move {
+                    assert_eq!(body.refresh_token.as_deref(), Some("r1"));
+                    Json(serde_json::json!({
+                        "accessToken": "a2",
+                        "refreshToken": "r2",
+                        "expiresAt": "2026-11-23T10:00:00Z",
+                        "tokenType": "Bearer",
+                        "requiresProfileCompletion": false,
+                    }))
+                }),
+            )
+            .route(
+                AUTH_LOGOUT_PATH,
+                post(|headers: axum::http::HeaderMap| async move {
+                    assert_eq!(
+                        headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok()),
+                        Some("Bearer access-2")
+                    );
+                    axum::http::StatusCode::OK
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+
+        let upstream = ReqwestAuthUpstream::new(&format!("http://{address}")).expect("transport");
+        let refresh = upstream
+            .refresh(&RefreshRequest {
+                refresh_token: Some("r1".to_string()),
+            })
+            .await
+            .expect("refresh");
+        match refresh {
+            RefreshOutcome::Success(response) => assert_eq!(response.refresh_token, "r2"),
+            other => panic!("expected rotation, got {other:?}"),
+        }
+        upstream.logout("access-2").await.expect("logout");
+    }
+
+    #[tokio::test]
+    async fn logout_treats_an_already_dead_upstream_session_as_done() {
+        use axum::Router;
+        use axum::http::StatusCode;
+        use axum::routing::post;
+
+        let app = Router::new().route(
+            AUTH_LOGOUT_PATH,
+            post(|| async { (StatusCode::UNAUTHORIZED, "unauthorized") }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+
+        let upstream = ReqwestAuthUpstream::new(&format!("http://{address}")).expect("transport");
+        upstream.logout("expired").await.expect("already gone");
+
+        // A real upstream fault is reported, not silently treated as revoked.
+        let failing = Router::new().route(
+            AUTH_LOGOUT_PATH,
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, failing).await.expect("serve") });
+        let failing = ReqwestAuthUpstream::new(&format!("http://{address}")).expect("transport");
+        assert_eq!(
+            failing.logout("access").await.expect_err("upstream fault"),
+            AuthUpstreamError::Client
+        );
+
+        let unreachable = ReqwestAuthUpstream::new("http://192.0.2.1:9").expect("transport");
+        assert_eq!(
+            unreachable.logout("access").await.expect_err("unreachable"),
             AuthUpstreamError::Client
         );
     }

@@ -157,12 +157,41 @@ impl Default for MemorySessions {
 }
 
 impl crate::epoch_check::SessionStore for MemorySessions {
-    fn access_token(&self, session_id: &str) -> Option<String> {
-        self.tokens(session_id).map(|tokens| tokens.access_token)
+    fn tokens(&self, session_id: &str) -> Option<SessionTokens> {
+        MemorySessions::tokens(self, session_id)
     }
 
     fn create_session(&self, tokens: SessionTokens) -> Option<String> {
         Some(self.insert_new(tokens))
+    }
+
+    fn rotate_if_current(
+        &self,
+        session_id: &str,
+        current_refresh: &str,
+        tokens: SessionTokens,
+    ) -> bool {
+        if current_refresh.is_empty() {
+            return false;
+        }
+        let now = unix_now();
+        let mut inner = self.inner.lock().expect("session registry lock");
+        purge(&mut inner, now);
+        let Some(record) = inner.records.get_mut(session_id) else {
+            return false;
+        };
+        if record.tokens.refresh_token != current_refresh {
+            return false;
+        }
+        record.tokens = tokens;
+        true
+    }
+
+    fn remove_session(&self, session_id: &str) -> bool {
+        let mut inner = self.inner.lock().expect("session registry lock");
+        let existed = inner.records.remove(session_id).is_some();
+        inner.order.retain(|existing| existing != session_id);
+        existed
     }
 }
 
@@ -258,5 +287,56 @@ mod tests {
         let tokens = tokens("secret-access");
         let rendered = format!("{tokens:?}");
         assert!(!rendered.contains("secret-access"));
+    }
+
+    #[test]
+    fn rotation_replaces_the_pair_only_for_the_current_refresh_token() {
+        use crate::epoch_check::SessionStore;
+
+        let sessions = MemorySessions::new();
+        let id = sessions.insert_new(tokens("a"));
+
+        assert!(!sessions.rotate_if_current(&id, "stale-refresh", tokens("b")));
+        assert_eq!(
+            sessions.tokens(&id).map(|tokens| tokens.access_token),
+            Some("a".to_string())
+        );
+
+        assert!(sessions.rotate_if_current(&id, "refresh-a", tokens("b")));
+        assert_eq!(
+            sessions.tokens(&id).map(|tokens| tokens.access_token),
+            Some("b".to_string())
+        );
+
+        // The rotated family admits exactly one winner: the old token is gone.
+        assert!(!sessions.rotate_if_current(&id, "refresh-a", tokens("c")));
+        assert!(sessions.rotate_if_current(&id, "refresh-b", tokens("c")));
+        assert!(!sessions.rotate_if_current("missing", "refresh-c", tokens("d")));
+        assert!(!sessions.rotate_if_current(&id, "", tokens("d")));
+    }
+
+    #[test]
+    fn session_removal_reports_what_it_removed() {
+        use crate::epoch_check::SessionStore;
+
+        let sessions = MemorySessions::new();
+        let id = sessions.insert_new(tokens("a"));
+        assert!(sessions.remove_session(&id));
+        assert!(!sessions.remove_session(&id));
+        assert!(sessions.tokens(&id).is_none());
+
+        let id = sessions.insert_new(tokens("b"));
+        assert!(sessions.remove_session(&id));
+        assert!(sessions.tokens(&id).is_none());
+    }
+
+    #[test]
+    fn an_expired_session_cannot_be_rotated_back_to_life() {
+        use crate::epoch_check::SessionStore;
+
+        let sessions = MemorySessions::with_limits(Duration::ZERO, 8);
+        let id = sessions.insert_new(tokens("a"));
+        assert!(!sessions.rotate_if_current(&id, "refresh-a", tokens("b")));
+        assert!(sessions.tokens(&id).is_none());
     }
 }

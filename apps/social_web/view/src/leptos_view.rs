@@ -127,8 +127,11 @@ fn main_element(
     children: Vec<AnyView>,
 ) -> AnyView {
     let id = hydration::main_node(route_key).dom_attr();
-    let payload = hydration.payload.clone();
-    let signature = hydration.signature.clone();
+    // An SSR-only route carries no payload/signature: the router then treats a
+    // click as a native navigation instead of adopting a root it cannot hydrate.
+    let hydratable = hydration.hydratable();
+    let payload = hydratable.then(|| hydration.payload.clone());
+    let signature = hydratable.then(|| hydration.signature.clone());
     view! {
         <main
             class="flora-page"
@@ -585,7 +588,7 @@ mod tests {
         });
         let html = body(
             resolve(&data).expect("login"),
-            hydration::attributes(&data).expect("hydration"),
+            HydrationAttributes::ssr_only(),
         )
         .into_view()
         .to_html();
@@ -602,5 +605,9 @@ mod tests {
         assert!(html.contains("role=\"alert\""));
         assert!(!html.contains("name=\"two_factor_code\""));
         assert!(!html.contains("<script"));
+        assert!(
+            !html.contains("data-flora-payload") && !html.contains("data-flora-view"),
+            "an SSR-only route must not carry a hydration payload"
+        );
     }
 }

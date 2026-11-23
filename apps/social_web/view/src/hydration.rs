@@ -45,6 +45,27 @@ pub struct HydrationAttributes {
     pub signature: String,
 }
 
+impl HydrationAttributes {
+    /// Attributes of an SSR-only route: no payload, no signature, no loader.
+    ///
+    /// Such a page is stateful at render time (single-use form tokens), so the
+    /// client router must not adopt its `<main>`: the empty payload is the
+    /// signal that the navigation stays native.
+    #[must_use]
+    pub fn ssr_only() -> Self {
+        Self {
+            payload: String::new(),
+            signature: String::new(),
+        }
+    }
+
+    /// Whether the root invites hydration (payload and signature present).
+    #[must_use]
+    pub fn hydratable(&self) -> bool {
+        !self.payload.is_empty() && !self.signature.is_empty()
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PagePayload {
@@ -277,6 +298,24 @@ mod tests {
         assert_eq!(parse_payload("{}"), Err(PayloadError::Invalid));
         let with_extra = json.replace("\"theme\":\"dark\"", "\"theme\":\"dark\",\"tokens\":[]");
         assert_eq!(parse_payload(&with_extra), Err(PayloadError::Invalid));
+    }
+
+    #[test]
+    fn ssr_only_attributes_invite_no_hydration() {
+        let ssr_only = HydrationAttributes::ssr_only();
+        assert!(!ssr_only.hydratable());
+        assert_eq!(
+            ssr_only,
+            HydrationAttributes {
+                payload: String::new(),
+                signature: String::new()
+            }
+        );
+
+        let data = feed();
+        let attributes = attributes(&data).expect("attributes");
+        assert!(attributes.hydratable());
+        assert!(!attributes.payload.is_empty() && !attributes.signature.is_empty());
     }
 
     #[test]

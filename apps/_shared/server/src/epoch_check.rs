@@ -68,9 +68,22 @@ pub trait EpochCheckUpstream: Send + Sync {
 }
 
 /// Shell session store port (real store lands with the auth-edge cutover).
+///
+/// The browser carries only an opaque id; token material stays here. Stores
+/// that only resolve an access token keep the read-only defaults, so guarded
+/// routes fail closed instead of inventing a refresh path.
 pub trait SessionStore: Send + Sync {
     /// Access token for a session id.
-    fn access_token(&self, session_id: &str) -> Option<String>;
+    fn access_token(&self, session_id: &str) -> Option<String> {
+        self.tokens(session_id)
+            .map(|tokens| tokens.access_token)
+            .filter(|token| !token.is_empty())
+    }
+
+    /// Live token pair for a session id (access, refresh, access expiry).
+    fn tokens(&self, _session_id: &str) -> Option<SessionTokens> {
+        None
+    }
 
     /// Creates a server-side session and returns its opaque id.
     ///
@@ -78,6 +91,26 @@ pub trait SessionStore: Send + Sync {
     /// `503` instead of issuing a cookie it cannot resolve.
     fn create_session(&self, _tokens: SessionTokens) -> Option<String> {
         None
+    }
+
+    /// Replaces the token pair only when the stored refresh token still equals
+    /// `current_refresh`, and reports whether the rotation happened.
+    ///
+    /// The compare-and-swap keeps two concurrent refreshes from installing the
+    /// same rotated family twice; the loser reads the winning pair instead.
+    fn rotate_if_current(
+        &self,
+        _session_id: &str,
+        _current_refresh: &str,
+        _tokens: SessionTokens,
+    ) -> bool {
+        false
+    }
+
+    /// Removes a session (logout or a rejected refresh); reports whether it
+    /// existed.
+    fn remove_session(&self, _session_id: &str) -> bool {
+        false
     }
 }
 

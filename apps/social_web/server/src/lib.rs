@@ -14,6 +14,7 @@
 pub use social_web_view::{i18n, pilot};
 
 pub mod login;
+pub mod logout;
 pub mod routes;
 pub mod view;
 

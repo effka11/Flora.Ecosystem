@@ -4,9 +4,10 @@
  * `flora-api` auth endpoint.
  *
  * Covers the primary path (credentials -> shell cookies -> `/feed`), the
- * already-signed-in redirect, rejected credentials (error alert, no session)
- * and the RTL locale. The shell binary and the stub are started by this script;
- * no external service is required.
+ * already-signed-in redirect, rejected credentials (error alert, no session),
+ * the RTL locale and the logout action (`POST /logout` clears both cookies and
+ * revokes the upstream session). The shell binary and the stub are started by
+ * this script; no external service is required.
  *
  * Usage:
  *   cargo build -p social-web-server
@@ -79,8 +80,18 @@ async function waitFor(url, timeoutMs = 15_000) {
 async function main() {
   mkdirSync(outDir, { recursive: true });
   let loginAttempts = 0;
+  let logoutAttempts = 0;
 
   const auth = createServer(async (request, response) => {
+    if (request.method === "POST" && request.url === "/api/auth/logout") {
+      logoutAttempts += 1;
+      if (request.headers.authorization !== "Bearer p6-1-access") {
+        response.writeHead(401).end();
+        return;
+      }
+      response.writeHead(200).end();
+      return;
+    }
     if (request.method !== "POST" || request.url !== "/api/auth/login") {
       response.writeHead(404).end();
       return;
@@ -97,7 +108,9 @@ async function main() {
       JSON.stringify({
         accessToken: "p6-1-access",
         refreshToken: "p6-1-refresh",
-        expiresAt: "2026-11-23T12:00:00.000Z",
+        // Far future: the access token must not expire mid-run, so the logout
+        // step exercises revocation, not a refresh.
+        expiresAt: "2099-01-01T00:00:00.000Z",
         tokenType: "Bearer",
         requiresProfileCompletion: false,
       }),
@@ -142,21 +155,47 @@ async function main() {
     });
 
     await page.goto(`${origin}/login`, { waitUntil: "networkidle" });
-    check(page.url() === `${origin}/login`, `unexpected login url ${page.url()}`);
-    check((await page.locator('form[action="/login"]').count()) === 1, "missing login form");
-    check((await page.locator('input[name="identifier"]').count()) === 1, "missing identifier");
-    check((await page.locator('input[name="password"]').count()) === 1, "missing password");
-    check((await page.locator('input[name="__flora_website"]').count()) === 1, "missing honeypot");
-    check((await page.locator("script").count()) === 0, "login page must stay script-free");
-    await page.screenshot({ path: path.join(outDir, "login-en.png"), fullPage: true });
+    check(
+      page.url() === `${origin}/login`,
+      `unexpected login url ${page.url()}`,
+    );
+    check(
+      (await page.locator('form[action="/login"]').count()) === 1,
+      "missing login form",
+    );
+    check(
+      (await page.locator('input[name="identifier"]').count()) === 1,
+      "missing identifier",
+    );
+    check(
+      (await page.locator('input[name="password"]').count()) === 1,
+      "missing password",
+    );
+    check(
+      (await page.locator('input[name="__flora_website"]').count()) === 1,
+      "missing honeypot",
+    );
+    check(
+      (await page.locator("script").count()) === 0,
+      "login page must stay script-free",
+    );
+    await page.screenshot({
+      path: path.join(outDir, "login-en.png"),
+      fullPage: true,
+    });
 
     await page.fill('input[name="identifier"]', "alice@example.com");
     await page.fill('input[name="password"]', "correct horse");
     await page.click('button[type="submit"]');
     await page.waitForURL(`${origin}/feed`, { timeout: 10_000 });
-    check((await page.locator("main#flora-main").count()) === 1, "feed did not render");
+    check(
+      (await page.locator("main#flora-main").count()) === 1,
+      "feed did not render",
+    );
     const cookies = await context.cookies();
-    const session = cookies.find((cookie) => cookie.name === "__Host-flora_refresh");
+    const session = cookies.find(
+      (cookie) => cookie.name === "__Host-flora_refresh",
+    );
     const csrf = cookies.find((cookie) => cookie.name === "__Host-flora_csrf");
     check(session?.httpOnly === true, "session cookie is not HttpOnly");
     check(session?.secure === true, "session cookie is not Secure");
@@ -164,7 +203,45 @@ async function main() {
 
     // A signed-in browser is redirected away from the form.
     await page.goto(`${origin}/login`, { waitUntil: "networkidle" });
-    check(page.url() === `${origin}/feed`, `signed-in login did not redirect: ${page.url()}`);
+    check(
+      page.url() === `${origin}/feed`,
+      `signed-in login did not redirect: ${page.url()}`,
+    );
+
+    // Logout: the hydrated CSRF header path revokes upstream and clears both
+    // `__Host-` cookies; the redirect lands on the form.
+    const csrfValue = (await context.cookies()).find(
+      (cookie) => cookie.name === "__Host-flora_csrf",
+    )?.value;
+    check(Boolean(csrfValue), "csrf cookie missing before logout");
+    const logout = await page.evaluate(async (token) => {
+      const response = await fetch("/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "x-flora-csrf": token },
+      });
+      return { status: response.status, url: response.url };
+    }, csrfValue);
+    check(logout.status === 200, `logout answered ${logout.status}`);
+    check(logout.url === `${origin}/login`, `logout landed on ${logout.url}`);
+    const afterLogout = await context.cookies();
+    check(
+      !afterLogout.some((cookie) => cookie.name === "__Host-flora_refresh"),
+      "logout kept the session cookie",
+    );
+    check(
+      logoutAttempts === 1,
+      `expected one upstream revoke, got ${logoutAttempts}`,
+    );
+    check(
+      logoutAttempts === 1,
+      `expected one upstream revoke, got ${logoutAttempts}`,
+    );
+    await page.goto(`${origin}/login`, { waitUntil: "networkidle" });
+    check(
+      page.url() === `${origin}/login`,
+      `logout did not sign out: ${page.url()}`,
+    );
 
     // Rejected credentials render the alert and issue no session.
     const rejected = await browser.newContext();
@@ -174,7 +251,10 @@ async function main() {
     await rejectedPage.fill('input[name="password"]', "wrong");
     await rejectedPage.click('button[type="submit"]');
     await rejectedPage.waitForLoadState("networkidle");
-    check((await rejectedPage.locator('[role="alert"]').count()) === 1, "missing error alert");
+    check(
+      (await rejectedPage.locator('[role="alert"]').count()) === 1,
+      "missing error alert",
+    );
     await rejectedPage.screenshot({
       path: path.join(outDir, "login-rejected.png"),
       fullPage: true,
@@ -193,10 +273,19 @@ async function main() {
       (await rtlPage.locator("html").getAttribute("dir")) === "rtl",
       "ar login is not RTL",
     );
-    await rtlPage.screenshot({ path: path.join(outDir, "login-ar.png"), fullPage: true });
+    await rtlPage.screenshot({
+      path: path.join(outDir, "login-ar.png"),
+      fullPage: true,
+    });
 
-    check(consoleErrors.length === 0, `console errors: ${consoleErrors.join(" | ")}`);
-    check(loginAttempts >= 2, `expected at least two auth attempts, got ${loginAttempts}`);
+    check(
+      consoleErrors.length === 0,
+      `console errors: ${consoleErrors.join(" | ")}`,
+    );
+    check(
+      loginAttempts >= 2,
+      `expected at least two auth attempts, got ${loginAttempts}`,
+    );
     await browser.close();
   } finally {
     shell.kill();
@@ -206,16 +295,22 @@ async function main() {
   const report = {
     origin,
     loginAttempts,
+    logoutAttempts,
     failures,
     shellLog: shellLog.join(""),
   };
-  writeFileSync(path.join(outDir, "login-smoke.json"), `${JSON.stringify(report, null, 2)}\n`);
+  writeFileSync(
+    path.join(outDir, "login-smoke.json"),
+    `${JSON.stringify(report, null, 2)}\n`,
+  );
   if (failures.length > 0) {
     console.error(failures.join("\n"));
     process.exitCode = 1;
     return;
   }
-  console.log(`p6-1 login smoke: ok (${loginAttempts} auth attempts)`);
+  console.log(
+    `p6-1 login smoke: ok (${loginAttempts} auth attempts, ${logoutAttempts} revokes)`,
+  );
 }
 
 await main();

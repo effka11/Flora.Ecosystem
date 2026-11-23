@@ -1,9 +1,11 @@
-# P6-1 — Tier 1 `/login` (agent slice) — evidence
+# P6-1 — Tier 1 auth slices — evidence
 
-- **Дата:** 2026-11-23. **Пункт плана:** P6-1 (W7b2a1 non-chat Tier 1), первый вертикальный срез.
+- **Дата:** 2026-11-23. **Пункт плана:** P6-1 (W7b2a1 non-chat Tier 1).
 - **Статус:** реализовано в рабочем дереве; P6-1 **не закрыт** (остальные Tier 1 routes, per-route G1/G2, production cutover — следующие срезы).
 - **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
-- **Вход:** HEAD `a14daf2` (`snake_case`, P6-0 закоммичен пользователем); рабочее дерево чистое. Production cutover, `apps/web`/`apps/gov`, route table, nginx и FSCP не трогались.
+- **Вход:** HEAD `a14daf2` (`snake_case`, P6-0 закоммичен пользователем) для `/login`; `58d1292` (`p6-1`) для slice P6-1b. Production cutover, `apps/web`/`apps/gov`, route table, nginx и FSCP не трогались.
+
+## Slice P6-1 — `/login` (2026-11-23)
 
 ## Что сделано
 
@@ -50,9 +52,58 @@
 ## Residual
 
 - Остальные Tier 1 non-chat routes (`/feed/compose`, `/profile` own, `/settings`, `/people`, `/notifications`) и real data loading — следующие срезы P6-1.
-- Hydration формы (`/login` в route group) и `ClientCacheSnapshot` для authenticated routes. `/login` намеренно не гидрируется; client-router попадание на этот SSR-only route сейчас даёт читаемую форму + reported hydration error (ссылок на `/login` из гидрированных страниц пока нет) — следующий срез либо исключает SSR-only routes из router, либо переносит token-состояние в hydratable payload.
-- Refresh/rotation/logout, shared Redis session store, KMS-backed form/session keys — auth-edge cutover/infra.
-- `requiresProfileCompletion` пока ведёт на `/feed`; profile-setup redirect — отдельный срез.
+- Hydration формы (`/login` в route group) и `ClientCacheSnapshot` для authenticated routes. `/login` намеренно не гидрируется; клиент-роутер больше не пытается его адоптировать (SSR-only payload, P6-1b) — попадание на этот маршрут — native navigation с читаемой формой. Перенос token-состояния в hydratable payload не планируется.
+- Refresh/rotation/logout — закрыты в P6-1b (ниже). Остаётся shared Redis session store и KMS-backed form/session keys — auth-edge cutover/infra.
+- `requiresProfileCompletion` пока ведёт на `/feed`; profile-setup redirect — отдельный срез (нужен `/profile` own).
 - Per-route G1/G2 (INP/TBT/startup, axe/IME), dual-run Next.js ↔ Rust evidence на каждом route; production rollout — после G2 + P0-D9.
 - Rate limit/ConnectInfo за доверенным прокси (client IP) — deployment decision.
+
+## Slice P6-1b — session lifecycle + SSR-only `/login` (2026-11-23)
+
+- **Вход:** HEAD `58d1292`; рабочее дерево чистое. `/feed` SSR-фикстура, login route и view не переписывались; production cutover/G2 не трогались.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| `SessionStore` | Новые порты `tokens`/`rotate_if_current`/`remove_session`. Ротация — compare-and-swap по текущему refresh-токену: два параллельных refresh не устанавливают одну семью дважды. Read-only stores (дефолты) остаются валидны и падают closed. |
+| `AuthUpstream` | `refresh` → `POST /api/auth/refresh` (`RefreshOutcome`: Success/Rejected/Unavailable; `200` не по контракту — Upstream-дефект); `logout` → `POST /api/auth/logout` с Bearer (`401/403` = upstream-сессия уже мертва, это успех). Body cap/timeout/redirect-off — как у login. |
+| `session_guard` | Единственный refresh-путь: живой access (зазор 30 s) — без upstream; истёкший/пустой access — rotate; `400/401/403` — сессия удаляется (`Unauthenticated`); недоступность/контракт — сессия сохраняется (`Unavailable`); `expiresAt` парсится как RFC 3339. Проигранная гонка ротации использует пару победителя; stale-отказ не убивает уже ротированную сессию. |
+| `/login` | Session record хранит `expiresAt`; signed-in проверяется по живой сессии, а не по access-токену (истёкший, но refreshable вход не сбрасывает на форму). |
+| `/logout` | Same-origin + CSRF (hydrated-заголовок или no-JS hidden field), upstream-revoke best effort с текущим (при необходимости обновлённым) access-токеном; локальная сессия удаляется **всегда**, обе `__Host-` cookies стираются, `Clear-Site-Data: "cookies", "storage"`, `303 /login`, `no-store`. Без сессии идемпотентен; без upstream — тоже. |
+| SSR-only `/login` | `HydrationAttributes::ssr_only()`; пустые payload/signature не рендерятся (`data-flora-payload`/`data-flora-view` отсутствуют). Клиент-роутер уже имеет fallback «нет payload → native navigation», поэтому hydration error на SSR-only маршруте исчезает без переноса single-use token-состояния в payload. |
+
+### Архитектурное решение
+
+- **Один auth edge, один refresh.** Браузер не обновляет токены: cookie — opaque id, refresh-токен не покидает shell, в native hot path второго store нет. CAS-ротация не требует per-session lock и корректна на нескольких инстансах при shared store.
+- **Fail closed без потери сессии.** Недоступный upstream и нарушение контракта не разлогинивают пользователя и не отдают данные: маршрут обязан ответить `503`. Разлогинивает только явный отказ refresh-эндпоинта или logout.
+- **Logout не блокируется upstream.** Локальный teardown и стирание cookie выполняются всегда; revoke — best effort (upstream-сессия истечёт сама). Это соответствует «logout должен работать всегда».
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test -p flora-shell` | 199 passed (новые: `session_guard` 11, `auth_upstream` refresh/logout 4, `sessions` rotation/removal 4) |
+| `cargo test -p social-web-server` | 18 lib (logout 5, login 6, routes 2, view 3, main 0) + 26 integration |
+| `cargo test -p social-web-view` | 23 passed |
+| `cargo test --workspace` | green (0 failed) |
+| `cargo run -p flora-contracts-schema -- generate --check` | ok, 15 артефактов |
+| `node tools/check_path_names.mjs` | ok, 2818 paths, baseline 0 |
+| `node tools/check_client_web_features.mjs` | ok (3 host + 3 wasm; loader/router contract) |
+| `python tools/architecture_docs.py --check` | ok (75 crates / 29 decisions) |
+| `pwsh ./tools/validate_architecture_rust.ps1` | ok (75 crates) |
+| `node tools/doc_lint.mjs` | ok (133 файла, 0 broken/cross-doc) |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `node tools/p5_3/hydration_e2e.mjs --out artifacts/p5-3` | Chromium/Firefox/WebKit pass; cold low-end startup 1773 ms — известный environment-residual |
+| `node tools/p6_1/login_smoke.mjs` | ok (2 auth attempts, 1 revoke; logout clears session, redirect `/login`, форма снова доступна) |
+
+### Residual
+
+- Shared Redis `SessionStore`, KMS-backed signing keys — auth-edge/multi-instance cutover; CAS-контракт уже готов к shared store.
+- Logout UI (кнопка в header) — появится вместе с authenticated Tier 1 routes; сейчас `/logout` доступен как action.
+- `requiresProfileCompletion` redirect — нужен `/profile` own (вернёт setup); флаг пока не сохраняется.
+- Real data loading (`/api/auth/feed`) и остальные Tier 1 routes — следующие срезы; `session_guard` — их предусловие.
 - **P6-1 не закрыт; коммитов нет.**

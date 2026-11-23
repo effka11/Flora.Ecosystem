@@ -30,7 +30,7 @@ use flora_shell::{
     issue_form_token, verify_form_token,
 };
 use social_web_view::content::{LoginErrorKind, LoginRender, PageData, Route, Theme, resolve};
-use social_web_view::hydration;
+use social_web_view::hydration::HydrationAttributes;
 use social_web_view::i18n::Locale;
 
 use crate::view;
@@ -54,10 +54,7 @@ const LOGIN_UNAVAILABLE_DIGEST: &str = "login:unavailable";
 /// GET `/login`.
 pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Response {
     let locale = locale(&headers);
-    if session_id(&state, &headers)
-        .and_then(|id| state.sessions.access_token(&id))
-        .is_some()
-    {
+    if signed_in(&state, &headers) {
         return redirect_to_feed(StatusCode::SEE_OTHER);
     }
     render(&state, &headers, locale, None, false, StatusCode::OK, None)
@@ -71,10 +68,7 @@ pub async fn submit(
     body: Bytes,
 ) -> Response {
     let locale = locale(&headers);
-    if session_id(&state, &headers)
-        .and_then(|id| state.sessions.access_token(&id))
-        .is_some()
-    {
+    if signed_in(&state, &headers) {
         return redirect_to_feed(StatusCode::SEE_OTHER);
     }
     let (Some(auth), Some(forms)) = (state.auth.clone(), state.forms.clone()) else {
@@ -288,7 +282,7 @@ pub async fn submit(
             let Some(session_id) = state.sessions.create_session(SessionTokens {
                 access_token: tokens.access_token,
                 refresh_token: tokens.refresh_token,
-                expires_at: 0,
+                expires_at: flora_shell::parse_expires_at(&tokens.expires_at).unwrap_or(0),
             }) else {
                 return render(
                     &state,
@@ -530,9 +524,10 @@ fn render(
     let Ok(content) = resolve(&data) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let Ok(hydration) = hydration::attributes(&data) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
+    // `/login` is SSR-only: the single-use token is render state, so the page
+    // carries no hydration payload and the client router falls back to a native
+    // navigation instead of adopting a root it cannot hydrate.
+    let hydration = HydrationAttributes::ssr_only();
     let Ok(page) = view::page(&content) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -573,6 +568,10 @@ fn redirect_to_feed(status: StatusCode) -> Response {
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+fn signed_in(state: &ShellState, headers: &HeaderMap) -> bool {
+    session_id(state, headers).is_some_and(|id| flora_shell::session_is_live(state, &id))
 }
 
 fn session_id(state: &ShellState, headers: &HeaderMap) -> Option<String> {
@@ -621,6 +620,21 @@ mod tests {
         ) -> flora_shell::FormFuture<'a, Result<LoginOutcome, AuthUpstreamError>> {
             let outcome = self.outcome.clone();
             Box::pin(async move { Ok(outcome) })
+        }
+
+        fn refresh<'a>(
+            &'a self,
+            _request: &'a flora_client_api_contracts::RefreshRequest,
+        ) -> flora_shell::FormFuture<'a, Result<flora_shell::RefreshOutcome, AuthUpstreamError>>
+        {
+            Box::pin(async { Ok(flora_shell::RefreshOutcome::Rejected) })
+        }
+
+        fn logout<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> flora_shell::FormFuture<'a, Result<(), AuthUpstreamError>> {
+            Box::pin(async { Ok(()) })
         }
     }
 
@@ -808,6 +822,11 @@ mod tests {
         let tokens = sessions.tokens(&session).expect("server-side session");
         assert_eq!(tokens.access_token, "access-token");
         assert_eq!(tokens.refresh_token, "refresh-token");
+        assert_eq!(tokens.expires_at, 1_795_428_000, "expiresAt parsed");
+        assert!(
+            !body.contains("data-flora-payload"),
+            "an SSR-only form must not invite the client router to hydrate it"
+        );
 
         // Replaying the same token within the window is a cached 303, not a second session.
         let replay = app

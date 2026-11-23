@@ -67,6 +67,7 @@ pub mod render_context;
 pub mod replay_store;
 pub mod run;
 pub mod service_jwt;
+pub mod session_guard;
 pub mod sessions;
 pub mod sse;
 pub mod token_ring;
@@ -76,8 +77,9 @@ pub mod upstream_response;
 
 pub use assets::{ASSET_PREFIX, AssetError, MANIFEST_FILE, WasmAssets};
 pub use auth_upstream::{
-    AUTH_LOGIN_PATH, AUTH_UPSTREAM_MAX_BODY_BYTES, AUTH_UPSTREAM_TIMEOUT_SECONDS, AuthUpstream,
-    AuthUpstreamError, LoginOutcome, ReqwestAuthUpstream,
+    AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_REFRESH_PATH, AUTH_UPSTREAM_MAX_BODY_BYTES,
+    AUTH_UPSTREAM_TIMEOUT_SECONDS, AuthUpstream, AuthUpstreamError, LoginOutcome, RefreshOutcome,
+    ReqwestAuthUpstream,
 };
 pub use bridge_ticket::{
     BRIDGE_TICKET_TTL_SECONDS, BridgeTicketError, BridgeTicketRequest,
@@ -151,6 +153,10 @@ pub use service_jwt::{
     SERVICE_JWT_TTL_SECONDS, SERVICE_TOKEN_HEADER, ServiceAuth, ServiceClaims, ServiceJwtError,
     ServiceSubject, ServiceTokenProvider, overlap_deadline, probe_status, require_service_identity,
     verify_service_jwt,
+};
+pub use session_guard::{
+    ACCESS_TOKEN_REFRESH_SKEW_SECONDS, AccessTokenOutcome, access_token, parse_expires_at,
+    session_is_live,
 };
 pub use sessions::{MAX_SESSIONS, MemorySessions, SESSION_TTL_SECONDS, SessionTokens};
 pub use sse::{

@@ -247,8 +247,8 @@ fn service_provider(app: crate::policy::AppId) -> anyhow::Result<ServiceTokenPro
 }
 
 /// Session registry; a dev session from `SHELL_DEV_*` is seeded when both
-/// values are set. Logout/rotation and a shared Redis store are auth-edge
-/// cutover residuals.
+/// values are set. A shared Redis store remains the auth-edge cutover residual;
+/// rotation and logout are shell-owned.
 fn build_sessions() -> MemorySessions {
     let sessions = MemorySessions::new();
     if let (Ok(session_id), Ok(access_token)) = (
@@ -262,7 +262,9 @@ fn build_sessions() -> MemorySessions {
             SessionTokens {
                 access_token,
                 refresh_token: String::new(),
-                expires_at: 0,
+                // A seeded dev token has no upstream expiry to read; treat it as
+                // live for one session lifetime so guarded routes can use it.
+                expires_at: crate::service_jwt::unix_now() + crate::sessions::SESSION_TTL_SECONDS,
             },
         );
     }
