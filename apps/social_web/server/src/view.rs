@@ -72,6 +72,7 @@ mod tests {
             theme: Theme::Dark,
             login: None,
             account: None,
+            settings: None,
         }
     }
 

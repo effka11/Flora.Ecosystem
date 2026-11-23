@@ -10,10 +10,13 @@
 //! Only the credentials travel upstream; cookies and CSRF values stay in the
 //! shell. Bodies are capped and never logged.
 
+use std::fmt;
 use std::time::Duration;
 
 use flora_client_api_contracts::{
-    LoginRequest, LoginResponse, RefreshRequest, TwoFactorChallengeResponse,
+    DisableTwoFactorRequest, LoginRequest, LoginResponse, RefreshRequest,
+    TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
+    TwoFactorSetupResponse,
 };
 
 use crate::epoch_check::BoxFuture;
@@ -27,6 +30,15 @@ pub const AUTH_REFRESH_PATH: &str = "/api/auth/refresh";
 
 /// Logout path on `flora-api` (Bearer access token revokes the session).
 pub const AUTH_LOGOUT_PATH: &str = "/api/auth/logout";
+
+/// Two-factor enrolment setup path on `flora-api` (Bearer access token).
+pub const AUTH_TWO_FACTOR_SETUP_PATH: &str = "/api/auth/me/2fa/setup";
+
+/// Two-factor enrolment confirmation path on `flora-api` (Bearer access token).
+pub const AUTH_TWO_FACTOR_ENABLE_PATH: &str = "/api/auth/me/2fa/enable";
+
+/// Two-factor management path on `flora-api` (Bearer access token).
+pub const AUTH_TWO_FACTOR_PATH: &str = "/api/auth/me/2fa";
 
 /// Upstream request timeout.
 pub const AUTH_UPSTREAM_TIMEOUT_SECONDS: u64 = 5;
@@ -59,6 +71,43 @@ pub enum RefreshOutcome {
     Unavailable,
 }
 
+/// Outcome of an authenticated account mutation (2FA enable/disable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountOutcome {
+    /// The mutation was applied.
+    Done,
+    /// The caller's confirmation was rejected (wrong password/code, conflict).
+    Rejected,
+    /// The access token is no longer valid: drop the shell session.
+    Unauthenticated,
+    /// The upstream is unhealthy or broke the contract; keep the session.
+    Unavailable,
+}
+
+/// Outcome of a two-factor enrolment setup request.
+#[derive(Clone)]
+pub enum SetupOutcome {
+    /// A fresh secret and otpauth URI were issued.
+    Setup(TwoFactorSetupResponse),
+    /// The caller's password was rejected, or enrolment already exists.
+    Rejected,
+    /// The access token is no longer valid: drop the shell session.
+    Unauthenticated,
+    /// The upstream is unhealthy or broke the contract; keep the session.
+    Unavailable,
+}
+
+impl fmt::Debug for SetupOutcome {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Setup(_) => formatter.write_str("Setup(<redacted>)"),
+            Self::Rejected => formatter.write_str("Rejected"),
+            Self::Unauthenticated => formatter.write_str("Unauthenticated"),
+            Self::Unavailable => formatter.write_str("Unavailable"),
+        }
+    }
+}
+
 /// Auth transport failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AuthUpstreamError {
@@ -89,6 +138,37 @@ pub trait AuthUpstream: Send + Sync {
     /// The shell drops its local session even when this call fails: a browser
     /// logout must not be blocked by an unavailable upstream.
     fn logout<'a>(&'a self, access_token: &'a str) -> BoxFuture<'a, Result<(), AuthUpstreamError>>;
+
+    /// Starts two-factor enrolment and returns the secret and otpauth URI.
+    ///
+    /// A transport that does not implement account management keeps the
+    /// fail-closed default: the settings page reports an outage instead of
+    /// inventing an enrolment.
+    fn begin_two_factor_setup<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _request: &'a TwoFactorPasswordRequest,
+    ) -> BoxFuture<'a, Result<SetupOutcome, AuthUpstreamError>> {
+        Box::pin(async { Ok(SetupOutcome::Unavailable) })
+    }
+
+    /// Confirms two-factor enrolment with a TOTP code.
+    fn enable_two_factor<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _request: &'a TwoFactorCodeRequest,
+    ) -> BoxFuture<'a, Result<AccountOutcome, AuthUpstreamError>> {
+        Box::pin(async { Ok(AccountOutcome::Unavailable) })
+    }
+
+    /// Disables two-factor authentication with a password or a TOTP code.
+    fn disable_two_factor<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _request: &'a DisableTwoFactorRequest,
+    ) -> BoxFuture<'a, Result<AccountOutcome, AuthUpstreamError>> {
+        Box::pin(async { Ok(AccountOutcome::Unavailable) })
+    }
 }
 
 /// `reqwest` auth transport.
@@ -98,6 +178,9 @@ pub struct ReqwestAuthUpstream {
     login_url: String,
     refresh_url: String,
     logout_url: String,
+    two_factor_setup_url: String,
+    two_factor_enable_url: String,
+    two_factor_url: String,
     max_body_bytes: usize,
 }
 
@@ -116,6 +199,12 @@ impl ReqwestAuthUpstream {
             .map_err(|_| AuthUpstreamError::InvalidUrl)?;
         let logout_url = flora_client_http::join_url(base, AUTH_LOGOUT_PATH)
             .map_err(|_| AuthUpstreamError::InvalidUrl)?;
+        let two_factor_setup_url = flora_client_http::join_url(base, AUTH_TWO_FACTOR_SETUP_PATH)
+            .map_err(|_| AuthUpstreamError::InvalidUrl)?;
+        let two_factor_enable_url = flora_client_http::join_url(base, AUTH_TWO_FACTOR_ENABLE_PATH)
+            .map_err(|_| AuthUpstreamError::InvalidUrl)?;
+        let two_factor_url = flora_client_http::join_url(base, AUTH_TWO_FACTOR_PATH)
+            .map_err(|_| AuthUpstreamError::InvalidUrl)?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(AUTH_UPSTREAM_TIMEOUT_SECONDS))
             .redirect(reqwest::redirect::Policy::none())
@@ -126,6 +215,9 @@ impl ReqwestAuthUpstream {
             login_url,
             refresh_url,
             logout_url,
+            two_factor_setup_url,
+            two_factor_enable_url,
+            two_factor_url,
             max_body_bytes: AUTH_UPSTREAM_MAX_BODY_BYTES,
         })
     }
@@ -198,6 +290,77 @@ impl AuthUpstream for ReqwestAuthUpstream {
             }
         })
     }
+
+    fn begin_two_factor_setup<'a>(
+        &'a self,
+        access_token: &'a str,
+        request: &'a TwoFactorPasswordRequest,
+    ) -> BoxFuture<'a, Result<SetupOutcome, AuthUpstreamError>> {
+        Box::pin(async move {
+            let response = self
+                .client
+                .post(&self.two_factor_setup_url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token)
+                .json(request)
+                .send()
+                .await
+                .map_err(|_| AuthUpstreamError::Client)?;
+            let status = response.status();
+            let body = read_capped(response, self.max_body_bytes)
+                .await
+                .ok_or(AuthUpstreamError::Client)?;
+            Ok(classify_setup(status.as_u16(), &body))
+        })
+    }
+
+    fn enable_two_factor<'a>(
+        &'a self,
+        access_token: &'a str,
+        request: &'a TwoFactorCodeRequest,
+    ) -> BoxFuture<'a, Result<AccountOutcome, AuthUpstreamError>> {
+        Box::pin(async move {
+            let response = self
+                .client
+                .post(&self.two_factor_enable_url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token)
+                .json(request)
+                .send()
+                .await
+                .map_err(|_| AuthUpstreamError::Client)?;
+            let status = response.status();
+            // The body is capped even though it carries no data: an upstream
+            // that answers with a stream must not stall the shell.
+            let _ = read_capped(response, self.max_body_bytes)
+                .await
+                .ok_or(AuthUpstreamError::Client)?;
+            Ok(classify_account(status.as_u16()))
+        })
+    }
+
+    fn disable_two_factor<'a>(
+        &'a self,
+        access_token: &'a str,
+        request: &'a DisableTwoFactorRequest,
+    ) -> BoxFuture<'a, Result<AccountOutcome, AuthUpstreamError>> {
+        Box::pin(async move {
+            let response = self
+                .client
+                .delete(&self.two_factor_url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token)
+                .json(request)
+                .send()
+                .await
+                .map_err(|_| AuthUpstreamError::Client)?;
+            let status = response.status();
+            let _ = read_capped(response, self.max_body_bytes)
+                .await
+                .ok_or(AuthUpstreamError::Client)?;
+            Ok(classify_account(status.as_u16()))
+        })
+    }
 }
 
 fn classify(status: u16, body: &[u8]) -> LoginOutcome {
@@ -234,6 +397,41 @@ fn classify_refresh(status: u16, body: &[u8]) -> RefreshOutcome {
         400 | 401 | 403 => RefreshOutcome::Rejected,
         _ => RefreshOutcome::Unavailable,
     }
+}
+
+fn classify_setup(status: u16, body: &[u8]) -> SetupOutcome {
+    match status {
+        200 => match serde_json::from_slice::<TwoFactorSetupResponse>(body) {
+            Ok(setup) if valid_enrollment(&setup) => SetupOutcome::Setup(setup),
+            // A 200 that breaks the closed contract or carries an unusable
+            // secret is an upstream defect, not an enrolment.
+            _ => SetupOutcome::Unavailable,
+        },
+        401 => SetupOutcome::Unauthenticated,
+        400 | 403 | 409 | 422 => SetupOutcome::Rejected,
+        _ => SetupOutcome::Unavailable,
+    }
+}
+
+fn classify_account(status: u16) -> AccountOutcome {
+    match status {
+        200..=204 => AccountOutcome::Done,
+        401 => AccountOutcome::Unauthenticated,
+        400 | 403 | 409 | 422 => AccountOutcome::Rejected,
+        _ => AccountOutcome::Unavailable,
+    }
+}
+
+/// Whether an issued enrolment is safe to render: a bounded ASCII secret and a
+/// bounded `otpauth://` URI without control characters.
+fn valid_enrollment(setup: &TwoFactorSetupResponse) -> bool {
+    let secret_ok = !setup.secret.is_empty()
+        && setup.secret.len() <= 256
+        && setup.secret.bytes().all(|byte| byte.is_ascii_graphic());
+    let uri_ok = setup.otp_auth_uri.starts_with("otpauth://")
+        && setup.otp_auth_uri.len() <= 2048
+        && !setup.otp_auth_uri.chars().any(char::is_control);
+    secret_ok && uri_ok
 }
 
 async fn read_capped(mut response: reqwest::Response, max_body_bytes: usize) -> Option<Vec<u8>> {
@@ -452,6 +650,181 @@ mod tests {
             other => panic!("expected rotation, got {other:?}"),
         }
         upstream.logout("access-2").await.expect("logout");
+    }
+
+    #[test]
+    fn enrolment_outcomes_redact_the_secret_in_debug() {
+        let setup = SetupOutcome::Setup(TwoFactorSetupResponse {
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            otp_auth_uri: "otpauth://totp/Flora:alice?secret=JBSWY3DPEHPK3PXP".to_string(),
+        });
+        let debug = format!("{setup:?}");
+        assert!(debug.contains("Setup"));
+        assert!(!debug.contains("JBSWY3DPEHPK3PXP"));
+        assert!(!debug.contains("otpauth"));
+    }
+
+    #[test]
+    fn enrolment_contract_violations_are_not_rendered() {
+        let valid = br#"{"secret":"JBSWY3DPEHPK3PXP","otpAuthUri":"otpauth://totp/Flora:alice?secret=JBSWY3DPEHPK3PXP"}"#;
+        match classify_setup(200, valid) {
+            SetupOutcome::Setup(setup) => {
+                assert_eq!(setup.secret, "JBSWY3DPEHPK3PXP");
+                assert!(setup.otp_auth_uri.starts_with("otpauth://"));
+            }
+            other => panic!("expected setup, got {other:?}"),
+        }
+        for (body, label) in [
+            (&b"{}"[..], "missing fields"),
+            (b"not json", "not json"),
+            (
+                br#"{"secret":"JBSWY3DPEHPK3PXP","otpAuthUri":"https://example.com"}"#,
+                "wrong scheme",
+            ),
+            (
+                br#"{"secret":"JBSW Y3DP","otpAuthUri":"otpauth://totp/x"}"#,
+                "secret with a space",
+            ),
+            (
+                br#"{"secret":"JBSWY3DP","otpAuthUri":"otpauth://totp/x\u0007"}"#,
+                "control character",
+            ),
+            (
+                br#"{"secret":"","otpAuthUri":"otpauth://totp/x"}"#,
+                "empty secret",
+            ),
+        ] {
+            assert!(
+                matches!(classify_setup(200, body), SetupOutcome::Unavailable),
+                "{label} must be a contract violation"
+            );
+        }
+        assert!(matches!(
+            classify_setup(401, b""),
+            SetupOutcome::Unauthenticated
+        ));
+        for status in [400, 403, 409, 422] {
+            assert!(matches!(
+                classify_setup(status, b"{}"),
+                SetupOutcome::Rejected
+            ));
+        }
+        for status in [429, 500, 502, 503] {
+            assert!(matches!(
+                classify_setup(status, b""),
+                SetupOutcome::Unavailable
+            ));
+        }
+    }
+
+    #[test]
+    fn account_mutation_statuses_are_three_way() {
+        for status in [200, 201, 202, 204] {
+            assert_eq!(classify_account(status), AccountOutcome::Done);
+        }
+        assert_eq!(classify_account(401), AccountOutcome::Unauthenticated);
+        for status in [400, 403, 409, 422] {
+            assert_eq!(classify_account(status), AccountOutcome::Rejected);
+        }
+        for status in [404, 429, 500, 502, 503] {
+            assert_eq!(classify_account(status), AccountOutcome::Unavailable);
+        }
+    }
+
+    #[tokio::test]
+    async fn two_factor_transport_sends_bearer_json_and_the_delete_verb() {
+        use axum::routing::{delete, post};
+        use axum::{Json, Router};
+
+        let app = Router::new()
+            .route(
+                AUTH_TWO_FACTOR_SETUP_PATH,
+                post(|headers: axum::http::HeaderMap, Json(body): Json<TwoFactorPasswordRequest>| async move {
+                    assert_eq!(
+                        headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok()),
+                        Some("Bearer access-2")
+                    );
+                    assert_eq!(body.password.as_deref(), Some("secret"));
+                    Json(serde_json::json!({
+                        "secret": "JBSWY3DPEHPK3PXP",
+                        "otpAuthUri": "otpauth://totp/Flora:alice?secret=JBSWY3DPEHPK3PXP",
+                    }))
+                }),
+            )
+            .route(
+                AUTH_TWO_FACTOR_ENABLE_PATH,
+                post(|headers: axum::http::HeaderMap, Json(body): Json<TwoFactorCodeRequest>| async move {
+                    assert_eq!(
+                        headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok()),
+                        Some("Bearer access-2")
+                    );
+                    assert_eq!(body.code.as_deref(), Some("123456"));
+                    axum::http::StatusCode::NO_CONTENT
+                }),
+            )
+            .route(
+                AUTH_TWO_FACTOR_PATH,
+                delete(|headers: axum::http::HeaderMap, Json(body): Json<DisableTwoFactorRequest>| async move {
+                    assert_eq!(
+                        headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok()),
+                        Some("Bearer access-2")
+                    );
+                    assert_eq!(body.password.as_deref(), Some("secret"));
+                    assert_eq!(body.code.as_deref(), Some("123456"));
+                    axum::http::StatusCode::NO_CONTENT
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+
+        let upstream = ReqwestAuthUpstream::new(&format!("http://{address}")).expect("transport");
+        match upstream
+            .begin_two_factor_setup(
+                "access-2",
+                &TwoFactorPasswordRequest {
+                    password: Some("secret".to_string()),
+                },
+            )
+            .await
+            .expect("setup")
+        {
+            SetupOutcome::Setup(setup) => assert_eq!(setup.secret, "JBSWY3DPEHPK3PXP"),
+            other => panic!("expected setup, got {other:?}"),
+        }
+        assert_eq!(
+            upstream
+                .enable_two_factor(
+                    "access-2",
+                    &TwoFactorCodeRequest {
+                        code: Some("123456".to_string()),
+                    },
+                )
+                .await
+                .expect("enable"),
+            AccountOutcome::Done
+        );
+        assert_eq!(
+            upstream
+                .disable_two_factor(
+                    "access-2",
+                    &DisableTwoFactorRequest {
+                        password: Some("secret".to_string()),
+                        code: Some("123456".to_string()),
+                    },
+                )
+                .await
+                .expect("disable"),
+            AccountOutcome::Done
+        );
     }
 
     #[tokio::test]

@@ -624,6 +624,17 @@ async function profileOwnScenario(browser, baseUrl) {
     });
     await route.fulfill({ response });
   });
+  // The client router must treat the SSR-only settings page as a native
+  // navigation (no hydration payload), not swap a root it cannot hydrate.
+  await page.route("**/settings", async (route) => {
+    const response = await route.fetch({
+      headers: {
+        ...route.request().headers(),
+        cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
+      },
+    });
+    await route.fulfill({ response });
+  });
   await instrument(page);
   const adopted = await adoptScenario(page, `${baseUrl}/profile`, { h1: 1 });
   const rows = await page.locator("main#flora-main li").count();
@@ -645,6 +656,22 @@ async function profileOwnScenario(browser, baseUrl) {
   const currentNavAfterSwap = await page
     .locator('header a[href="/profile"][aria-current="page"]')
     .count();
+
+  // Settings is SSR-only: the router must fall back to a full document, and
+  // the served page must carry forms but no hydration payload or script.
+  await page.click('a[href="/settings"]');
+  await page.waitForURL("**/settings");
+  await page.waitForLoadState("domcontentloaded");
+  const settings = await page.evaluate(() => {
+    const main = document.getElementById("flora-main");
+    return {
+      url: window.location.pathname,
+      payload: main ? main.hasAttribute("data-flora-payload") : null,
+      scripts: document.scripts.length,
+      forms: document.querySelectorAll('form[action="/settings"]').length,
+      hydrated: document.documentElement.hasAttribute("data-flora-hydrated"),
+    };
+  });
   await context.close();
 
   const rtlContext = await browser.newContext({
@@ -672,6 +699,12 @@ async function profileOwnScenario(browser, baseUrl) {
     routerRoundTrip:
       swapped.hydrated === "adopted" && swapped.mains === 1 && swapped.h1 === 1,
     currentNavAfterSwap: currentNavAfterSwap === 1,
+    settingsNativeNavigation:
+      settings.url === "/settings" &&
+      settings.payload === false &&
+      settings.scripts === 0 &&
+      settings.forms === 2 &&
+      settings.hydrated === false,
     rtl: rtl.passed && rtlDir === "rtl" && rtlHeading.includes("Alice"),
   };
   return {
@@ -680,6 +713,7 @@ async function profileOwnScenario(browser, baseUrl) {
     currentNav,
     swapped,
     currentNavAfterSwap,
+    settings,
     rtl: { dir: rtlDir, heading: rtlHeading, passed: rtl.passed },
     checks,
     passed: Object.values(checks).every(Boolean),

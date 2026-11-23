@@ -47,6 +47,8 @@ pub struct RouteFlags {
     pub people: bool,
     /// Mount the signed-in `/profile` page on this shell.
     pub profile: bool,
+    /// Mount the signed-in `/settings` pages on this shell.
+    pub settings: bool,
     /// Mount `/notifications` on this shell.
     pub notifications: bool,
 }
@@ -59,6 +61,7 @@ impl RouteFlags {
             login: !disabled("SHELL_ROUTE_LOGIN"),
             people: !disabled("SHELL_ROUTE_PEOPLE"),
             profile: !disabled("SHELL_ROUTE_PROFILE"),
+            settings: !disabled("SHELL_ROUTE_SETTINGS"),
             notifications: !disabled("SHELL_ROUTE_NOTIFICATIONS"),
         }
     }
@@ -70,6 +73,7 @@ impl RouteFlags {
             login: true,
             people: true,
             profile: true,
+            settings: true,
             notifications: true,
         }
     }
@@ -102,6 +106,12 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
     }
     if flags.profile {
         router = router.route("/profile", get(profile_own));
+    }
+    if flags.settings {
+        router = router.route(
+            "/settings",
+            get(crate::settings::show).post(crate::settings::submit),
+        );
     }
     if flags.notifications {
         router = router.route("/notifications", get(notifications));
@@ -311,7 +321,7 @@ async fn notifications(State(state): State<ShellState>, headers: HeaderMap) -> R
 }
 
 /// Redirects an anonymous browser to the auth form without caching the verdict.
-fn redirect_to_login() -> Response {
+pub(crate) fn redirect_to_login() -> Response {
     let mut response = StatusCode::SEE_OTHER.into_response();
     let headers = response.headers_mut();
     headers.insert(header::LOCATION, HeaderValue::from_static(LOGIN_HREF));
@@ -327,10 +337,10 @@ fn valid_people_query(query: &str) -> bool {
 }
 
 /// Render-only signed-in chrome resolved from the session cookie.
-struct PageSession {
-    account: Option<AccountRender>,
-    csrf_cookie: Option<String>,
-    signed_in: bool,
+pub(crate) struct PageSession {
+    pub(crate) account: Option<AccountRender>,
+    pub(crate) csrf_cookie: Option<String>,
+    pub(crate) signed_in: bool,
 }
 
 /// Reads the session cookie into the header chrome state.
@@ -338,7 +348,7 @@ struct PageSession {
 /// A live session always gets a CSRF value for the logout form: the existing
 /// cookie when present, a freshly minted one (returned as `Set-Cookie`)
 /// otherwise. Tokens never enter the hydration payload.
-fn page_session(state: &ShellState, headers: &HeaderMap) -> Result<PageSession, ()> {
+pub(crate) fn page_session(state: &ShellState, headers: &HeaderMap) -> Result<PageSession, ()> {
     let Some(session_id) = session_cookie(state, headers) else {
         return Ok(PageSession {
             account: None,
@@ -374,7 +384,7 @@ fn page_session(state: &ShellState, headers: &HeaderMap) -> Result<PageSession, 
     })
 }
 
-fn session_cookie(state: &ShellState, headers: &HeaderMap) -> Option<String> {
+pub(crate) fn session_cookie(state: &ShellState, headers: &HeaderMap) -> Option<String> {
     let cookie_header = headers
         .get(header::COOKIE)
         .and_then(|value| value.to_str().ok())?;
@@ -392,7 +402,7 @@ fn data(session: &PageSession, state: &ShellState, route: Route, locale: Locale)
     data
 }
 
-fn locale(headers: &HeaderMap) -> Locale {
+pub(crate) fn locale(headers: &HeaderMap) -> Locale {
     Locale::negotiate(
         headers
             .get(header::ACCEPT_LANGUAGE)
@@ -542,6 +552,7 @@ mod tests {
             login: false,
             people: true,
             profile: true,
+            settings: true,
             notifications: true,
         })
         .with_state(state());
@@ -574,6 +585,7 @@ mod tests {
             login: true,
             people: false,
             profile: true,
+            settings: true,
             notifications: true,
         })
         .with_state(state());
@@ -605,6 +617,7 @@ mod tests {
         assert!(RouteFlags::all().login);
         assert!(RouteFlags::all().people);
         assert!(RouteFlags::all().profile);
+        assert!(RouteFlags::all().settings);
         assert!(RouteFlags::all().notifications);
     }
 
@@ -662,6 +675,7 @@ mod tests {
             login: true,
             people: true,
             profile: false,
+            settings: true,
             notifications: true,
         })
         .with_state(state_with_session());
@@ -679,6 +693,32 @@ mod tests {
         assert_eq!(public.status(), StatusCode::OK);
         let people = app.oneshot(get("/people", None)).await.expect("people");
         assert_eq!(people.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_settings_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags {
+            login: true,
+            people: true,
+            profile: true,
+            settings: false,
+            notifications: true,
+        })
+        .with_state(state_with_session());
+        let settings = app
+            .clone()
+            .oneshot(get("/settings", Some("__Host-flora_refresh=session-1")))
+            .await
+            .expect("settings");
+        assert_eq!(settings.status(), StatusCode::NOT_FOUND);
+        let profile = app
+            .clone()
+            .oneshot(get("/profile", Some("__Host-flora_refresh=session-1")))
+            .await
+            .expect("profile");
+        assert_eq!(profile.status(), StatusCode::OK);
+        let rules = app.oneshot(get("/rules", None)).await.expect("rules");
+        assert_eq!(rules.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -752,6 +792,7 @@ mod tests {
             login: true,
             people: true,
             profile: true,
+            settings: true,
             notifications: false,
         })
         .with_state(state_with_session());

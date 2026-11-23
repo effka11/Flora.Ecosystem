@@ -17,8 +17,10 @@ use crate::content::{
     AccountChrome, Active, Body, Chrome, ErrorContent, FEED_HREF, FeedContent, LOGIN_HREF,
     LOGOUT_ACTION, LoginContent, NOTIFICATIONS_HREF, NotificationsContent, PEOPLE_HREF,
     PROFILE_HREF, PageContent, Pagination, PeopleContent, PersonCard, PostCard, ProfileContent,
-    ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent,
+    ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent, SETTINGS_HREF,
 };
+#[cfg(feature = "leptos-ssr")]
+use crate::content::{SettingsContent, SettingsField, SettingsFieldKind, SettingsForm};
 use crate::hydration::{self, HydrationAttributes, MAIN_ELEMENT_ID};
 
 /// Renders the hydrated `<body>` content: skip link, header, main and footer.
@@ -60,6 +62,12 @@ pub fn main_body(content: PageContent) -> Vec<AnyView> {
         Body::Feed(feed) => feed_children(&route_key, feed),
         Body::Profile(profile) => profile_children(&route_key, profile),
         Body::ProfileOwn(profile) => profile_own_children(&route_key, profile),
+        // `/settings` is SSR-only and never carries a hydration payload, so the
+        // settings view is not linked into the wasm route-group artifact.
+        #[cfg(feature = "leptos-ssr")]
+        Body::Settings(settings) => settings_children(*settings),
+        #[cfg(not(feature = "leptos-ssr"))]
+        Body::Settings(_) => Vec::new(),
         Body::People(people) => people_children(&route_key, people),
         Body::Notifications(notifications) => notifications_children(&route_key, notifications),
         Body::Rules(rules) => rules_children(&route_key, rules),
@@ -347,6 +355,7 @@ fn profile_own_children(route_key: &str, profile: ProfileOwnContent) -> Vec<AnyV
         public_label,
         public_href,
         people_label,
+        settings_label,
         back_label,
     } = profile;
     let mut children = vec![
@@ -363,12 +372,15 @@ fn profile_own_children(route_key: &str, profile: ProfileOwnContent) -> Vec<AnyV
     }
     let public_id = hydration::link_node("profile-own-public", &public_href).dom_attr();
     let people_id = hydration::link_node("profile-own-people", PEOPLE_HREF).dom_attr();
+    let settings_id = hydration::link_node("profile-own-settings", SETTINGS_HREF).dom_attr();
     children.push(
         view! {
             <p class="flora-profile__links">
                 <a href=public_href data-flora-id=public_id>{public_label}</a>
                 " "
                 <a href=PEOPLE_HREF data-flora-id=people_id>{people_label}</a>
+                " "
+                <a href=SETTINGS_HREF data-flora-id=settings_id>{settings_label}</a>
             </p>
         }
         .into_any(),
@@ -409,6 +421,131 @@ fn profile_posts_list(
         }
         .into_any(),
     )
+}
+
+#[cfg(feature = "leptos-ssr")]
+fn settings_children(settings: SettingsContent) -> Vec<AnyView> {
+    let SettingsContent {
+        heading: heading_text,
+        intro: intro_text,
+        security_heading,
+        security_intro,
+        error,
+        notice,
+        action,
+        csrf_token,
+        setup,
+        enrollment,
+        disable,
+        back_label,
+    } = settings;
+    let mut children = vec![heading(heading_text), intro(intro_text)];
+    if let Some(error) = error {
+        children.push(view! { <p class="flora-form__error" role="alert">{error}</p> }.into_any());
+    }
+    if let Some(notice) = notice {
+        children
+            .push(view! { <p class="flora-form__notice" role="status">{notice}</p> }.into_any());
+    }
+    children.push(view! { <Text content=security_heading heading=Some(Heading::H2)/> }.into_any());
+    children.push(intro(security_intro));
+    children.push(settings_form_view("setup", setup, &csrf_token, &action));
+    if let Some(enrollment) = enrollment {
+        let intro_text = enrollment.intro.clone();
+        let secret_label = enrollment.secret_label.clone();
+        let secret = enrollment.secret.clone();
+        let uri_label = enrollment.uri_label.clone();
+        let uri = enrollment.uri.clone();
+        let enable = enrollment.enable;
+        children.push(intro(intro_text));
+        children.push(
+            view! {
+                <p class="flora-post__meta">{secret_label}</p>
+                <p><code class="flora-settings__secret">{secret}</code></p>
+                <p class="flora-post__meta">{uri_label}</p>
+                <p><code class="flora-settings__secret">{uri}</code></p>
+            }
+            .into_any(),
+        );
+        children.push(settings_form_view("enable", enable, &csrf_token, &action));
+    }
+    children.push(settings_form_view("disable", disable, &csrf_token, &action));
+    let back_id = hydration::link_node("settings-back", PROFILE_HREF).dom_attr();
+    children.push(
+        view! {
+            <p class="flora-profile__back">
+                <a class="flora-nav-link" href=PROFILE_HREF data-flora-id=back_id>{back_label}</a>
+            </p>
+        }
+        .into_any(),
+    );
+    children
+}
+
+#[cfg(feature = "leptos-ssr")]
+fn settings_form_view(key: &str, form: SettingsForm, csrf_token: &str, action: &str) -> AnyView {
+    let SettingsForm {
+        legend,
+        form_id,
+        form_token,
+        fields,
+        submit_label,
+    } = form;
+    let mut form_children: Vec<AnyView> = vec![
+        view! { <HiddenInput name="__flora_form_id" value=form_id.clone()/> }.into_any(),
+        view! { <HiddenInput name="__flora_form_token" value=form_token/> }.into_any(),
+        view! { <HiddenInput name="__flora_csrf" value=csrf_token.to_string()/> }.into_any(),
+        // Must stay empty; the shell rejects a filled honeypot (P0-D11).
+        view! { <HiddenInput name="__flora_website" value=""/> }.into_any(),
+    ];
+    for field in fields {
+        let SettingsField {
+            name,
+            label,
+            kind,
+            hint,
+            autocomplete,
+        } = field;
+        let id = format!("{form_id}-{name}");
+        let input = match kind {
+            SettingsFieldKind::Password => view! {
+                <Field
+                    id=id
+                    name=name
+                    label=label
+                    kind=InputType::Password
+                    hint=hint
+                    required=true
+                    autocomplete=autocomplete
+                />
+            }
+            .into_any(),
+            SettingsFieldKind::Text => view! {
+                <Field
+                    id=id
+                    name=name
+                    label=label
+                    hint=hint
+                    required=true
+                    autocomplete=autocomplete
+                />
+            }
+            .into_any(),
+        };
+        form_children.push(input);
+    }
+    form_children
+        .push(view! { <Button label=submit_label button_type=ButtonType::Submit/> }.into_any());
+    let section_id = hydration::item_node("settings-form", key).dom_attr();
+    view! {
+        <section class="flora-settings__section" data-flora-id=section_id>
+            <Text content=legend.clone() heading=Some(Heading::H3)/>
+            <Form action=action.to_string() method=FormMethod::Post aria_label=Some(legend)>
+                {form_children}
+            </Form>
+        </section>
+    }
+    .into_any()
 }
 
 fn people_children(route_key: &str, people: PeopleContent) -> Vec<AnyView> {
@@ -707,7 +844,8 @@ fn pagination_view(pagination: Pagination) -> AnyView {
 mod tests {
     use super::*;
     use crate::content::{
-        AccountRender, ErrorKind, LoginErrorKind, LoginRender, PageData, Route, Theme, resolve,
+        AccountRender, EnrollmentRender, ErrorKind, LoginErrorKind, LoginRender, PageData, Route,
+        SettingsErrorKind, SettingsFormRender, SettingsRender, Theme, resolve,
     };
     use crate::i18n::Locale;
 
@@ -719,6 +857,7 @@ mod tests {
             theme: Theme::Dark,
             login: None,
             account: None,
+            settings: None,
         }
     }
 
@@ -758,6 +897,7 @@ mod tests {
                 theme: Theme::Dark,
                 login: None,
                 account: None,
+                settings: None,
             },
             PageData {
                 route: Route::Rules,
@@ -766,6 +906,7 @@ mod tests {
                 theme: Theme::Dark,
                 login: None,
                 account: None,
+                settings: None,
             },
             PageData {
                 route: Route::ProfileOwn,
@@ -776,6 +917,7 @@ mod tests {
                 account: Some(AccountRender {
                     csrf_token: "csrf-value".to_string(),
                 }),
+                settings: None,
             },
         ] {
             let content = resolve(&data).expect("content");
@@ -810,6 +952,7 @@ mod tests {
             theme: Theme::Dark,
             login: None,
             account: None,
+            settings: None,
         };
         let profile_html = body(
             resolve(&profile_data).expect("profile"),
@@ -831,6 +974,7 @@ mod tests {
             theme: Theme::Dark,
             login: None,
             account: None,
+            settings: None,
         };
         let rules_html = body(
             resolve(&rules_data).expect("rules"),
@@ -855,6 +999,7 @@ mod tests {
             theme: Theme::Dark,
             login: None,
             account: None,
+            settings: None,
         };
         let error_html = body(
             resolve(&error_data).expect("error"),
@@ -937,6 +1082,7 @@ mod tests {
         );
         assert_eq!(html.matches("href=\"/profile/alice\"").count(), 1);
         assert!(html.contains("href=\"/profile\""));
+        assert!(html.contains("href=\"/settings\""));
         assert!(html.contains("aria-current=\"page\""));
         assert!(html.contains("form action=\"/logout\""));
         assert!(!html.contains("<script"));
@@ -957,6 +1103,74 @@ mod tests {
             !signed_out.contains("href=\"/profile\""),
             "signed-out chrome must not advertise the authenticated route"
         );
+    }
+
+    #[test]
+    fn the_settings_body_renders_three_forms_and_the_one_time_enrolment() {
+        let mut data = PageData::new(
+            Route::Settings,
+            Locale::En,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        data.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        data.settings = Some(SettingsRender {
+            action: "/settings".to_string(),
+            csrf_token: "csrf-value".to_string(),
+            error: Some(SettingsErrorKind::InvalidConfirmation),
+            notice: None,
+            enrollment: Some(EnrollmentRender {
+                secret: "JBSWY3DPEHPK3PXP".to_string(),
+                otpauth_uri: "otpauth://totp/Flora:alice?secret=JBSWY3DPEHPK3PXP".to_string(),
+            }),
+            setup: SettingsFormRender {
+                form_id: "settings-2fa-setup".to_string(),
+                form_token: "setup.token".to_string(),
+            },
+            enable: Some(SettingsFormRender {
+                form_id: "settings-2fa-enable".to_string(),
+                form_token: "enable.token".to_string(),
+            }),
+            disable: SettingsFormRender {
+                form_id: "settings-2fa-disable".to_string(),
+                form_token: "disable.token".to_string(),
+            },
+        });
+        let html = body(
+            resolve(&data).expect("settings"),
+            HydrationAttributes::ssr_only(),
+        )
+        .into_view()
+        .to_html();
+        assert_eq!(
+            html.matches("action=\"/settings\"").count(),
+            3,
+            "setup + enable + disable"
+        );
+        assert!(html.contains("form action=\"/logout\""));
+        assert!(html.contains("action=\"/settings\""));
+        assert!(html.contains("settings-2fa-setup-password"));
+        assert!(html.contains("settings-2fa-enable-code"));
+        assert!(html.contains("settings-2fa-disable-code"));
+        assert_eq!(html.matches("type=\"password\"").count(), 2);
+        assert!(html.contains("role=\"alert\""));
+        assert!(html.contains("JBSWY3DPEHPK3PXP"));
+        assert!(html.contains("otpauth://totp/Flora:alice"));
+        assert!(
+            !html.contains("href=\"otpauth://"),
+            "the setup link is rendered as text, not as navigation"
+        );
+        assert!(
+            !html.contains("href=\"/settings\""),
+            "settings is not in the primary navigation"
+        );
+        assert!(
+            !html.contains("data-flora-payload") && !html.contains("data-flora-view"),
+            "settings carries single-use tokens and must not invite hydration"
+        );
+        assert!(!html.contains("<script"));
     }
 
     #[test]

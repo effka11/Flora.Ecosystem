@@ -147,6 +147,7 @@ pub fn parse_payload(json: &str) -> Result<PageData, PayloadError> {
         theme: payload.theme,
         login: None,
         account: None,
+        settings: None,
     })
 }
 
@@ -233,6 +234,7 @@ mod tests {
             theme: Theme::Dark,
             login: None,
             account: None,
+            settings: None,
         }
     }
 
@@ -244,6 +246,7 @@ mod tests {
                 username: "alice".to_string(),
             },
             Route::ProfileOwn,
+            Route::Settings,
             Route::People { query: None },
             Route::People {
                 query: Some("ali".to_string()),
@@ -264,6 +267,7 @@ mod tests {
                     theme: Theme::Dark,
                     login: None,
                     account: None,
+                    settings: None,
                 };
                 let json = payload_json(&data).expect("payload");
                 assert!(!json.contains(char::is_control));

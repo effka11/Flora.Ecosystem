@@ -77,9 +77,10 @@ pub mod upstream_response;
 
 pub use assets::{ASSET_PREFIX, AssetError, MANIFEST_FILE, WasmAssets};
 pub use auth_upstream::{
-    AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_REFRESH_PATH, AUTH_UPSTREAM_MAX_BODY_BYTES,
-    AUTH_UPSTREAM_TIMEOUT_SECONDS, AuthUpstream, AuthUpstreamError, LoginOutcome, RefreshOutcome,
-    ReqwestAuthUpstream,
+    AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_REFRESH_PATH, AUTH_TWO_FACTOR_ENABLE_PATH,
+    AUTH_TWO_FACTOR_PATH, AUTH_TWO_FACTOR_SETUP_PATH, AUTH_UPSTREAM_MAX_BODY_BYTES,
+    AUTH_UPSTREAM_TIMEOUT_SECONDS, AccountOutcome, AuthUpstream, AuthUpstreamError, LoginOutcome,
+    RefreshOutcome, ReqwestAuthUpstream, SetupOutcome,
 };
 pub use bridge_ticket::{
     BRIDGE_TICKET_TTL_SECONDS, BridgeTicketError, BridgeTicketRequest,

@@ -453,6 +453,10 @@ a:hover { color: var(--flora-white-template); }
 .flora-page__intro { margin-block: 0 var(--flora-grid-step); color: var(--flora-text-secondary); }
 .flora-ui-form { max-width: calc(48 * var(--flora-grid-step)); }
 .flora-form__error { margin: 0 0 var(--flora-grid-step); color: var(--flora-signal); }
+.flora-form__notice { margin: 0 0 var(--flora-grid-step); color: var(--flora-white-template); }
+.flora-settings__section { margin-block-end: calc(2 * var(--flora-grid-step)); }
+.flora-settings__section > h3 { margin-block: 0 var(--flora-grid-step-fine); }
+.flora-settings__secret { overflow-wrap: anywhere; }
 .flora-feed__list, .flora-profile__posts, .flora-people__list {
   display: flex;
   flex-direction: column;

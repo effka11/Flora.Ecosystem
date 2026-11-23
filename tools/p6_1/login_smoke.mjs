@@ -81,8 +81,63 @@ async function main() {
   mkdirSync(outDir, { recursive: true });
   let loginAttempts = 0;
   let logoutAttempts = 0;
+  let twoFactorSetupAttempts = 0;
+  let twoFactorEnableAttempts = 0;
+  let twoFactorDisableAttempts = 0;
 
   const auth = createServer(async (request, response) => {
+    if (request.method === "POST" && request.url === "/api/auth/me/2fa/setup") {
+      twoFactorSetupAttempts += 1;
+      if (request.headers.authorization !== "Bearer p6-1-access") {
+        response.writeHead(401).end();
+        return;
+      }
+      const body = JSON.parse((await readBody(request)) || "{}");
+      if (body.password !== "correct horse") {
+        response.writeHead(400).end();
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          secret: "JBSWY3DPEHPK3PXP",
+          otpAuthUri:
+            "otpauth://totp/Flora:alice?secret=JBSWY3DPEHPK3PXP&issuer=Flora",
+        }),
+      );
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      request.url === "/api/auth/me/2fa/enable"
+    ) {
+      twoFactorEnableAttempts += 1;
+      if (request.headers.authorization !== "Bearer p6-1-access") {
+        response.writeHead(401).end();
+        return;
+      }
+      const body = JSON.parse((await readBody(request)) || "{}");
+      if (body.code !== "123456") {
+        response.writeHead(400).end();
+        return;
+      }
+      response.writeHead(204).end();
+      return;
+    }
+    if (request.method === "DELETE" && request.url === "/api/auth/me/2fa") {
+      twoFactorDisableAttempts += 1;
+      if (request.headers.authorization !== "Bearer p6-1-access") {
+        response.writeHead(401).end();
+        return;
+      }
+      const body = JSON.parse((await readBody(request)) || "{}");
+      if (body.password !== "correct horse" || body.code !== "654321") {
+        response.writeHead(400).end();
+        return;
+      }
+      response.writeHead(204).end();
+      return;
+    }
     if (request.method === "POST" && request.url === "/api/auth/logout") {
       logoutAttempts += 1;
       if (request.headers.authorization !== "Bearer p6-1-access") {
@@ -201,6 +256,11 @@ async function main() {
     check(
       page.url() === `${origin}/login`,
       `anonymous profile did not redirect: ${page.url()}`,
+    );
+    await page.goto(`${origin}/settings`, { waitUntil: "networkidle" });
+    check(
+      page.url() === `${origin}/login`,
+      `anonymous settings did not redirect: ${page.url()}`,
     );
 
     await page.fill('input[name="identifier"]', "alice@example.com");
@@ -326,6 +386,82 @@ async function main() {
       fullPage: true,
     });
 
+    // `/settings` is SSR-only: the browser submits real single-use forms and the
+    // shell calls the stub upstream with the server-side access token.
+    const settings = await page.goto(`${origin}/settings`, {
+      waitUntil: "networkidle",
+    });
+    check(
+      settings.headers()["cache-control"] === "private, no-store",
+      `signed-in settings cache-control: ${settings.headers()["cache-control"]}`,
+    );
+    check(
+      (await page.locator('form[action="/settings"]').count()) === 2,
+      "settings did not render the setup and disable forms",
+    );
+    check(
+      (await page.locator("script").count()) === 0,
+      "settings page must stay script-free",
+    );
+    const payload = await page
+      .locator("main#flora-main")
+      .getAttribute("data-flora-payload");
+    check(payload === null, "settings must not carry a hydration payload");
+    await page.screenshot({
+      path: path.join(outDir, "settings-signed-in.png"),
+      fullPage: true,
+    });
+
+    const setupForm = page.locator(
+      'form:has(input[name="__flora_form_id"][value="settings-2fa-setup"])',
+    );
+    await setupForm.locator('input[name="password"]').fill("correct horse");
+    await setupForm.locator('button[type="submit"]').click();
+    await page.waitForLoadState("networkidle");
+    check(
+      ((await page.locator("main#flora-main").textContent()) ?? "").includes(
+        "JBSWY3DPEHPK3PXP",
+      ),
+      "setup did not show the one-time secret",
+    );
+    check(
+      (await page.locator('form[action="/settings"]').count()) === 3,
+      "setup did not render the confirmation form",
+    );
+    await page.screenshot({
+      path: path.join(outDir, "settings-enrolment.png"),
+      fullPage: true,
+    });
+
+    const enableForm = page.locator(
+      'form:has(input[name="__flora_form_id"][value="settings-2fa-enable"])',
+    );
+    await enableForm.locator('input[name="code"]').fill("123456");
+    await enableForm.locator('button[type="submit"]').click();
+    await page.waitForURL(`${origin}/settings?status=enabled`, {
+      timeout: 10_000,
+    });
+    check(
+      (await page.locator('[role="status"]').textContent()).includes("enabled"),
+      "enable did not render the success notice",
+    );
+
+    const disableForm = page.locator(
+      'form:has(input[name="__flora_form_id"][value="settings-2fa-disable"])',
+    );
+    await disableForm.locator('input[name="password"]').fill("correct horse");
+    await disableForm.locator('input[name="code"]').fill("654321");
+    await disableForm.locator('button[type="submit"]').click();
+    await page.waitForURL(`${origin}/settings?status=disabled`, {
+      timeout: 10_000,
+    });
+    check(
+      ((await page.locator('[role="status"]').textContent()) ?? "").includes(
+        "disabled",
+      ),
+      "disable did not render the success notice",
+    );
+
     // A signed-in browser is redirected away from the form.
     await page.goto(`${origin}/login`, { waitUntil: "networkidle" });
     check(
@@ -404,6 +540,12 @@ async function main() {
       loginAttempts >= 2,
       `expected at least two auth attempts, got ${loginAttempts}`,
     );
+    check(
+      twoFactorSetupAttempts === 1 &&
+        twoFactorEnableAttempts === 1 &&
+        twoFactorDisableAttempts === 1,
+      `unexpected 2FA calls: setup=${twoFactorSetupAttempts} enable=${twoFactorEnableAttempts} disable=${twoFactorDisableAttempts}`,
+    );
     await browser.close();
 
     // An account that still needs its profile lands on `/profile`, not `/feed`.
@@ -442,6 +584,9 @@ async function main() {
     origin,
     loginAttempts,
     logoutAttempts,
+    twoFactorSetupAttempts,
+    twoFactorEnableAttempts,
+    twoFactorDisableAttempts,
     failures,
     shellLog: shellLog.join(""),
   };
@@ -455,7 +600,7 @@ async function main() {
     return;
   }
   console.log(
-    `p6-1 login smoke: ok (${loginAttempts} auth attempts, ${logoutAttempts} revokes)`,
+    `p6-1 login smoke: ok (${loginAttempts} auth attempts, ${logoutAttempts} revokes, 2FA ${twoFactorSetupAttempts}/${twoFactorEnableAttempts}/${twoFactorDisableAttempts})`,
   );
 }
 

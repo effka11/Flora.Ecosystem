@@ -286,3 +286,68 @@
 - Signed-in G1/ax-прогон и per-route G1/G2, dual-run Next.js ↔ Rust — отдельные harness/гейт-срезы.
 - `requiresProfileCompletion` применяется только на login; refresh/rotation флаг не переоценивает (redirect-решение принимается один раз при входе).
 - **P6-1 не закрыт; коммитов нет.**
+
+## Slice P6-1f — `/settings` 2FA forms (2026-11-23)
+
+- **Вход:** HEAD `3452683` (`p6-1-3`); срез P6-1e находился в рабочем дереве (не закоммичен) и не перезаписывался. `/login`, `/logout`, `/feed`, `/people`, `/profile`, `/notifications`, `session_guard` не переписывались; production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP не менялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-1f | Tier 1 /settings (2FA) | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; 2FA status contract и остальные settings tabs — residual) | гейты ниже | flora-shell AuthUpstream setup/enable/disable + SetupOutcome/AccountOutcome; social_web_server::settings (SSR-only forms, session-bound tokens, access-token hop); Route::Settings/SettingsRender/SettingsContent; profile→settings link; SHELL_ROUTE_SETTINGS`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| `/settings` | Authenticated Tier 1 page: security section, setup form (password), disable form (password + code), post-redirect notices (`?status=enabled|disabled`), error alerts, back-to-profile. |
+| Upstream | `AuthUpstream` получил `begin_two_factor_setup`/`enable_two_factor`/`disable_two_factor` поверх закрытых DTO (`TwoFactorPasswordRequest`, `TwoFactorCodeRequest`, `DisableTwoFactorRequest`, `TwoFactorSetupResponse`); `ReqwestAuthUpstream` ходит на `/api/auth/me/2fa/setup`, `/enable`, `DELETE /api/auth/me/2fa` с Bearer из server-side session. Default methods — fail-closed `Unavailable`. |
+| Disclosure | Setup secret и otpauth URI живут только в render-состоянии: не входят в hydration payload, не кэшируются (`private, no-store`), не логируются, `Debug` рендер-структур редактирует секрет и single-use токены. Страница SSR-only (как `/login`). |
+| Enrolment replay | Idempotency-запись хранит только status/digest, не тело: повтор того же setup-токена отдаёт 200 с «формой истекла» и не повторяет секрет; upstream повторно не вызывается. |
+| Session | Формы привязаны к сессии (`FormTokenBinding.session_id`), проверяются origin/CSRF/honeypot/min-fill/rate-limit/idempotency. `401` от upstream удаляет shell-сессию и уводит на `/login`; недоступность сохраняет сессию и даёт 503. |
+| Artifact | `/settings` никогда не гидрируется, поэтому его view и resolver собраны только под `leptos-ssr`; hydrate-артефакт route group не содержит settings-кода (иначе +89 KB raw / +14 KB gzip). |
+| Rollback | `RouteFlags.settings` + `SHELL_ROUTE_SETTINGS` (`0`/`off`): `/settings` не монтируется, остальные routes не зависят. |
+| Навигация | Settings не добавлен в primary nav (не изобретается продуктовый nav): ссылка «Settings» рендерится на собственном профиле. |
+| i18n | 27 ключей (`settings.*`, `profile.own_settings`) — en/ru/ar; `i18n_keys.rs` перегенерирован (111 keys); parity-тест обновлён без ослабления. |
+| Tooling | `login_smoke` — anonymous `/settings` redirect, signed-in page/SSR-only, setup → secret → enable → notice → disable → notice против stub `flora-api` (2FA 1/1/1); `hydration_e2e` — `profileOwn.settingsNativeNavigation`: router уходит в native navigation на SSR-only страницу, payload/script/hydration markers отсутствуют. |
+
+### Архитектурное решение
+
+- **Закрытые DTO — единственный вход.** Все три мутации используют generated `flora-client-api-contracts`; ручное зеркало отсутствует. Upstream-ответ setup валидируется (ASCII secret ≤256, `otpauth://` URI ≤2048 без control characters); нарушение контракта — `Unavailable`, а не рендер.
+- **Секрет не хранится.** Setup-ответ показывает секрет один раз в том же 200-ответе; idempotency record не содержит тела, поэтому replay не может вернуть секрет. Это исключает второй store и утечку через кэш/ответ.
+- **Нет status-контракта — нет ложного состояния.** `GET /api/auth/me/security` не описан в `artifacts/contracts`; страница не утверждает, включён ли 2FA, а показывает результат конкретного действия и post-redirect notice.
+- **SSR-only без дрейфа.** Hydrated-маршруты по-прежнему имеют один Leptos view для SSR и hydration. `/settings` — форма с single-use токенами и секретом, поэтому hydration не допускается; его view/resolver исключены из wasm через `cfg(feature = "leptos-ssr")`, а не продублированы.
+- **Один auth edge.** Cookie несёт opaque session id; access token и refresh не покидают shell. `401`/rejected refresh — выход; недоступность upstream — fail closed с сохранением сессии.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test -p flora-shell` | 203 passed (+4 transport/classify/redaction) |
+| `cargo test -p social-web-view --features leptos-ssr` | 38 passed (+4) |
+| `cargo test -p social-web-server` | 37 lib (+11) + 6 assets + 1 check + 7 hydration + 16 pages + 4 snapshot |
+| `cargo test --workspace --quiet` | **2557 passed, 0 failed, 7 ignored** (baseline P6-1e 2538; +19) |
+| `node tools/wasm_assets.mjs` (release / release-ui / strict) | ok; release `1a4f5f2fee56c12c` 1 021 140 B / 231 687 B gzip, UI `809c977f242ef05d` 1 021 158 B / 231 684 B, strict `c8c8cf8773621764` 4 661 219 B / 625 268 B; route group ≤2.0 MB и UI ≤0.7 MB compressed — в бюджете; +1.3 KB gzip к P6-1e после исключения settings из hydrate-артефакта |
+| `cargo check -p social-web-wasm-entry --features hydrate,core --target wasm32-unknown-unknown` | ok |
+| `cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown` | ok |
+| `cargo run -p flora-contracts-schema -- generate --check` | ok, 15 артефактов |
+| `node tools/check_path_names.mjs` | ok, 2819 paths, baseline 0 |
+| `node tools/check_client_web_features.mjs` | ok (3 host + 3 wasm; feature map exact) |
+| `pwsh ./tools/validate_architecture_rust.ps1` | ok (75 crates) |
+| `python tools/architecture_docs.py --check` | ok (75 crates / 29 decisions) |
+| `node tools/doc_lint.mjs` | ok (133 файла, 0 broken/cross-doc) |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` / `npm run lint` | ok (lint: 30 warnings, 0 errors; mobile RN-entry test residual — P6-0 environment) |
+| `node tools/p6_1/login_smoke.mjs` | ok (3 auth attempts, 1 revoke, 2FA setup/enable/disable 1/1/1; anonymous `/settings` → `/login`; setup → secret → enable → notice → disable → notice) |
+| `node tools/p5_3/hydration_e2e.mjs --out artifacts/p6-1f-final` | Chromium/Firefox/WebKit: все сценарии pass, включая `profileOwn.settingsNativeNavigation` (payload=false, scripts=0, forms=2, hydrated=false); low-end cold 1 952 ms и warm 300 ms (Chromium-only) / 314–316 ms (полный прогон) — известный environment-residual (диапазон 274–318, тонкая маржа); webCi startup 26 ms |
+| `node tools/a11y/ax_smoke.mjs` | Chromium/Firefox/WebKit: AX structure 12/12, unnamedLinks=0 |
+
+Браузер (Chromium, живой сервер): signed-in `/settings` — две формы, `private, no-store`, ноль `<script>`, нет `data-flora-payload`; setup показывает ключ `JBSWY3DPEHPK3PXP` и otpauth URI, появляется третья форма; enable → `/settings?status=enabled` с notice; disable → `/settings?status=disabled` с notice. Скриншоты — `artifacts/p6-1/settings-signed-in.png`, `settings-enrolment.png`.
+
+### Residual
+
+- Нет закрытого 2FA status contract (`GET /api/auth/me/security`): страница не показывает текущее состояние и не блокирует повторный setup на клиенте; конфликт возвращается upstream.
+- Остальные settings tabs (account/privacy/feed/customization/notifications) — вне среза; их контракты не закрыты.
+- Shared Redis `SessionStore` + KMS, signed-in G1/ax, per-route G1/G2, dual-run Next.js ↔ Rust — остаются residual P6-1.
+- Low-end warm startup ходит по границе 300 ms (274–318) — environment-residual; production-замер и бюджетный gate — на rollout-срезе.
+- **P6-1 не закрыт; коммитов нет.**

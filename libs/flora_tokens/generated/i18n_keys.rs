@@ -2,7 +2,7 @@
 // Do not edit: `cargo test -p flora-tokens` fails on drift.
 
 pub const LOCALES: [&str; 3] = ["ar", "en", "ru"];
-pub const ALL_KEYS: [&str; 84] = ["a11y.skip", "account.sign_in", "account.sign_out", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.invalid_query", "error.invalid_query_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "login.description", "login.error.form", "login.error.invalid", "login.error.rate_limit", "login.error.two_factor", "login.error.unavailable", "login.heading", "login.identifier", "login.identifier_hint", "login.intro", "login.password", "login.submit", "login.two_factor", "login.two_factor_hint", "nav.feed", "nav.notifications", "nav.people", "nav.primary", "nav.profile", "nav.rules", "notifications.description", "notifications.follow", "notifications.heading", "notifications.intro", "notifications.like", "notifications.list", "notifications.mention", "notifications.open", "people.clear", "people.description", "people.empty", "people.found", "people.heading", "people.intro", "people.results", "people.search", "people.search_hint", "people.submit", "people.title", "people.view_profile", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.own_description", "profile.own_posts", "profile.own_public", "profile.own_title", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "site.name"];
+pub const ALL_KEYS: [&str; 111] = ["a11y.skip", "account.sign_in", "account.sign_out", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.invalid_query", "error.invalid_query_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "login.description", "login.error.form", "login.error.invalid", "login.error.rate_limit", "login.error.two_factor", "login.error.unavailable", "login.heading", "login.identifier", "login.identifier_hint", "login.intro", "login.password", "login.submit", "login.two_factor", "login.two_factor_hint", "nav.feed", "nav.notifications", "nav.people", "nav.primary", "nav.profile", "nav.rules", "notifications.description", "notifications.follow", "notifications.heading", "notifications.intro", "notifications.like", "notifications.list", "notifications.mention", "notifications.open", "people.clear", "people.description", "people.empty", "people.found", "people.heading", "people.intro", "people.results", "people.search", "people.search_hint", "people.submit", "people.title", "people.view_profile", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.own_description", "profile.own_posts", "profile.own_public", "profile.own_settings", "profile.own_title", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "settings.back", "settings.code", "settings.code_hint", "settings.description", "settings.disable_intro", "settings.disable_legend", "settings.disable_password", "settings.disable_submit", "settings.enable_legend", "settings.enable_submit", "settings.enrollment_intro", "settings.error.expired", "settings.error.invalid", "settings.error.rate_limit", "settings.error.unavailable", "settings.intro", "settings.notice.disabled", "settings.notice.enabled", "settings.secret", "settings.security", "settings.security_intro", "settings.setup_legend", "settings.setup_password", "settings.setup_submit", "settings.title", "settings.uri", "site.name"];
 
 pub const A11Y_SKIP: &str = "a11y.skip";
 pub const ACCOUNT_SIGN_IN: &str = "account.sign_in";
@@ -75,6 +75,7 @@ pub const PROFILE_NOT_FOUND: &str = "profile.not_found";
 pub const PROFILE_OWN_DESCRIPTION: &str = "profile.own_description";
 pub const PROFILE_OWN_POSTS: &str = "profile.own_posts";
 pub const PROFILE_OWN_PUBLIC: &str = "profile.own_public";
+pub const PROFILE_OWN_SETTINGS: &str = "profile.own_settings";
 pub const PROFILE_OWN_TITLE: &str = "profile.own_title";
 pub const PROFILE_POSTS: &str = "profile.posts";
 pub const PROFILE_TITLE: &str = "profile.title";
@@ -87,4 +88,30 @@ pub const RULES_RULE_3: &str = "rules.rule.3";
 pub const RULES_RULE_4: &str = "rules.rule.4";
 pub const RULES_RULE_5: &str = "rules.rule.5";
 pub const RULES_TITLE: &str = "rules.title";
+pub const SETTINGS_BACK: &str = "settings.back";
+pub const SETTINGS_CODE: &str = "settings.code";
+pub const SETTINGS_CODE_HINT: &str = "settings.code_hint";
+pub const SETTINGS_DESCRIPTION: &str = "settings.description";
+pub const SETTINGS_DISABLE_INTRO: &str = "settings.disable_intro";
+pub const SETTINGS_DISABLE_LEGEND: &str = "settings.disable_legend";
+pub const SETTINGS_DISABLE_PASSWORD: &str = "settings.disable_password";
+pub const SETTINGS_DISABLE_SUBMIT: &str = "settings.disable_submit";
+pub const SETTINGS_ENABLE_LEGEND: &str = "settings.enable_legend";
+pub const SETTINGS_ENABLE_SUBMIT: &str = "settings.enable_submit";
+pub const SETTINGS_ENROLLMENT_INTRO: &str = "settings.enrollment_intro";
+pub const SETTINGS_ERROR_EXPIRED: &str = "settings.error.expired";
+pub const SETTINGS_ERROR_INVALID: &str = "settings.error.invalid";
+pub const SETTINGS_ERROR_RATE_LIMIT: &str = "settings.error.rate_limit";
+pub const SETTINGS_ERROR_UNAVAILABLE: &str = "settings.error.unavailable";
+pub const SETTINGS_INTRO: &str = "settings.intro";
+pub const SETTINGS_NOTICE_DISABLED: &str = "settings.notice.disabled";
+pub const SETTINGS_NOTICE_ENABLED: &str = "settings.notice.enabled";
+pub const SETTINGS_SECRET: &str = "settings.secret";
+pub const SETTINGS_SECURITY: &str = "settings.security";
+pub const SETTINGS_SECURITY_INTRO: &str = "settings.security_intro";
+pub const SETTINGS_SETUP_LEGEND: &str = "settings.setup_legend";
+pub const SETTINGS_SETUP_PASSWORD: &str = "settings.setup_password";
+pub const SETTINGS_SETUP_SUBMIT: &str = "settings.setup_submit";
+pub const SETTINGS_TITLE: &str = "settings.title";
+pub const SETTINGS_URI: &str = "settings.uri";
 pub const SITE_NAME: &str = "site.name";

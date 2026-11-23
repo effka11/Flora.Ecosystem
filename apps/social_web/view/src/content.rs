@@ -7,6 +7,8 @@
 //! re-localizes or re-resolves the pilot data. That is what keeps the hydrated
 //! DOM structurally identical to the server-rendered one.
 
+use std::fmt;
+
 use render_contracts::Direction;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -75,6 +77,8 @@ pub enum Route {
     },
     /// `/profile` — the signed-in viewer's own profile page.
     ProfileOwn,
+    /// `/settings` (authenticated account and security forms).
+    Settings,
     /// `/people` or `/people?q=…`.
     People {
         /// Search text; absent when the list is unfiltered.
@@ -102,6 +106,7 @@ impl Route {
             Self::Feed { page } => format!("feed:{page}"),
             Self::Profile { username } => format!("profile:{username}"),
             Self::ProfileOwn => "profile-own".to_string(),
+            Self::Settings => "settings".to_string(),
             Self::People { query } => match query {
                 Some(query) => format!("people:{query}"),
                 None => "people".to_string(),
@@ -165,6 +170,11 @@ pub struct PageData {
     /// not adopted by the client entry, so a session value never travels in
     /// `data-flora-payload`.
     pub account: Option<AccountRender>,
+    /// Render-only settings form state (tokens, action, enrolment).
+    ///
+    /// Never part of the hydration payload: `/settings` carries single-use
+    /// tokens and a one-time TOTP secret, so the route is SSR-only.
+    pub settings: Option<SettingsRender>,
 }
 
 impl PageData {
@@ -178,6 +188,7 @@ impl PageData {
             theme,
             login: None,
             account: None,
+            settings: None,
         }
     }
 }
@@ -206,6 +217,130 @@ pub struct LoginRender {
     pub two_factor: bool,
 }
 
+/// Render-only settings state supplied by the shell route.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SettingsRender {
+    /// Same-origin form action.
+    pub action: String,
+    /// Session CSRF value (`__flora_csrf`).
+    pub csrf_token: String,
+    /// Failure to show above the forms.
+    pub error: Option<SettingsErrorKind>,
+    /// Success notice after a redirect.
+    pub notice: Option<SettingsNotice>,
+    /// Fresh enrolment shown exactly once; `None` on every other render.
+    pub enrollment: Option<EnrollmentRender>,
+    /// Password form that starts enrolment.
+    pub setup: SettingsFormRender,
+    /// Code form that confirms enrolment; present together with `enrollment`.
+    pub enable: Option<SettingsFormRender>,
+    /// Password + code form that disables two-factor authentication.
+    pub disable: SettingsFormRender,
+}
+
+impl fmt::Debug for SettingsRender {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SettingsRender")
+            .field("action", &self.action)
+            .field("error", &self.error)
+            .field("notice", &self.notice)
+            .field("enrollment", &self.enrollment)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One rendered settings form: schema id plus its single-use token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SettingsFormRender {
+    /// Shell schema form id (`__flora_form_id`).
+    pub form_id: String,
+    /// Single-use signed form token (`__flora_form_token`).
+    pub form_token: String,
+}
+
+impl fmt::Debug for SettingsFormRender {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SettingsFormRender")
+            .field("form_id", &self.form_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Fresh TOTP enrolment rendered exactly once after a successful setup.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EnrollmentRender {
+    /// Base32 secret.
+    pub secret: String,
+    /// `otpauth://` URI for the authenticator application.
+    pub otpauth_uri: String,
+}
+
+impl fmt::Debug for EnrollmentRender {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EnrollmentRender")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Localized settings failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsErrorKind {
+    /// Wrong password/code, or the operation conflicts with the account state.
+    InvalidConfirmation,
+    /// The single-use form expired or was already used.
+    FormExpired,
+    /// The anonymous/per-account form limit was hit.
+    RateLimited,
+    /// The upstream is unavailable.
+    Unavailable,
+}
+
+impl SettingsErrorKind {
+    /// Catalog key of the localized message.
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::InvalidConfirmation => "settings.error.invalid",
+            Self::FormExpired => "settings.error.expired",
+            Self::RateLimited => "settings.error.rate_limit",
+            Self::Unavailable => "settings.error.unavailable",
+        }
+    }
+}
+
+/// Success notice shown after a redirect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsNotice {
+    /// Two-factor authentication was enabled.
+    Enabled,
+    /// Two-factor authentication was disabled.
+    Disabled,
+}
+
+impl SettingsNotice {
+    /// Catalog key of the localized notice.
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::Enabled => "settings.notice.enabled",
+            Self::Disabled => "settings.notice.disabled",
+        }
+    }
+
+    /// Notice selected by a `?status=` value.
+    #[must_use]
+    pub fn from_status(status: &str) -> Option<Self> {
+        match status {
+            "enabled" => Some(Self::Enabled),
+            "disabled" => Some(Self::Disabled),
+            _ => None,
+        }
+    }
+}
+
 /// Primary navigation href for `/feed`.
 pub const FEED_HREF: &str = "/feed";
 
@@ -220,6 +355,9 @@ pub const NOTIFICATIONS_HREF: &str = "/notifications";
 
 /// Primary navigation href for `/rules`.
 pub const RULES_HREF: &str = "/rules";
+
+/// Signed-in account settings page.
+pub const SETTINGS_HREF: &str = "/settings";
 
 /// Sign-in entry used by the signed-out header.
 pub const LOGIN_HREF: &str = "/login";
@@ -245,6 +383,8 @@ pub enum Active {
     Profile,
     /// `/profile` (own profile, signed-in entry)
     ProfileOwn,
+    /// `/settings` (no primary-navigation entry)
+    Settings,
     /// `/people`
     People,
     /// `/notifications`
@@ -268,7 +408,7 @@ impl Active {
             Self::People => Some(PEOPLE_HREF),
             Self::ProfileOwn => Some(PROFILE_HREF),
             Self::Notifications => Some(NOTIFICATIONS_HREF),
-            Self::Profile | Self::None => None,
+            Self::Profile | Self::None | Self::Settings => None,
             Self::Rules => Some(RULES_HREF),
         }
     }
@@ -430,7 +570,115 @@ pub struct ProfileOwnContent {
     pub public_href: String,
     /// Link to the people directory.
     pub people_label: String,
+    /// Link to account settings.
+    pub settings_label: String,
     /// Back-to-feed label.
+    pub back_label: String,
+}
+
+/// Input kind of one settings field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsFieldKind {
+    /// `input[type=password]`.
+    Password,
+    /// `input[type=text]`.
+    Text,
+}
+
+/// One rendered settings form field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsField {
+    /// Submitted name.
+    pub name: String,
+    /// Field label.
+    pub label: String,
+    /// Input kind.
+    pub kind: SettingsFieldKind,
+    /// Optional hint text.
+    pub hint: Option<String>,
+    /// Optional `autocomplete` token.
+    pub autocomplete: Option<String>,
+}
+
+/// One rendered settings form.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SettingsForm {
+    /// Form legend.
+    pub legend: String,
+    /// Shell schema form id.
+    pub form_id: String,
+    /// Single-use form token.
+    pub form_token: String,
+    /// Fields in render order.
+    pub fields: Vec<SettingsField>,
+    /// Submit button label.
+    pub submit_label: String,
+}
+
+impl fmt::Debug for SettingsForm {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SettingsForm")
+            .field("legend", &self.legend)
+            .field("form_id", &self.form_id)
+            .field("fields", &self.fields)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Fresh enrolment section shown exactly once.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EnrollmentContent {
+    /// Instructions (scan or enter the key).
+    pub intro: String,
+    /// Secret label.
+    pub secret_label: String,
+    /// Base32 secret.
+    pub secret: String,
+    /// Setup-link label.
+    pub uri_label: String,
+    /// `otpauth://` URI.
+    pub uri: String,
+    /// Code form that confirms enrolment.
+    pub enable: SettingsForm,
+}
+
+impl fmt::Debug for EnrollmentContent {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EnrollmentContent")
+            .field("intro", &self.intro)
+            .field("enable", &self.enable)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `/settings` body: authenticated account and security forms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsContent {
+    /// H1.
+    pub heading: String,
+    /// Intro paragraph.
+    pub intro: String,
+    /// Security section heading.
+    pub security_heading: String,
+    /// Security section intro.
+    pub security_intro: String,
+    /// Localized failure alert.
+    pub error: Option<String>,
+    /// Localized success notice.
+    pub notice: Option<String>,
+    /// Same-origin form action.
+    pub action: String,
+    /// Session CSRF value.
+    pub csrf_token: String,
+    /// Form that starts enrolment.
+    pub setup: SettingsForm,
+    /// Fresh enrolment plus its confirmation form.
+    pub enrollment: Option<EnrollmentContent>,
+    /// Form that disables two-factor authentication.
+    pub disable: SettingsForm,
+    /// Back-to-profile label.
     pub back_label: String,
 }
 
@@ -564,6 +812,8 @@ pub enum Body {
     Profile(ProfileContent),
     /// `/profile`
     ProfileOwn(ProfileOwnContent),
+    /// `/settings`
+    Settings(Box<SettingsContent>),
     /// `/people`
     People(PeopleContent),
     /// `/notifications`
@@ -617,6 +867,9 @@ pub enum ContentError {
     /// A login request reached the view without render-only form state.
     #[error("login route requires form state")]
     MissingLoginForm,
+    /// A settings request reached the view without render-only form state.
+    #[error("settings route requires form state")]
+    MissingSettingsForm,
 }
 
 /// Resolves a request into localized content.
@@ -813,10 +1066,99 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                     public_label: t(locale, "profile.own_public")?,
                     public_href: format!("/profile/{}", viewer.username),
                     people_label: t(locale, "nav.people")?,
+                    settings_label: t(locale, "profile.own_settings")?,
                     back_label: t(locale, "profile.back")?,
                 }),
             })
         }
+        #[cfg(feature = "leptos-ssr")]
+        Route::Settings => {
+            let render = data
+                .settings
+                .clone()
+                .ok_or(ContentError::MissingSettingsForm)?;
+            let heading = t(locale, "settings.title")?;
+            let error = render
+                .error
+                .map(|kind| t(locale, kind.message_key()))
+                .transpose()?;
+            let notice = render
+                .notice
+                .map(|kind| t(locale, kind.message_key()))
+                .transpose()?;
+            let setup = SettingsForm {
+                legend: t(locale, "settings.setup_legend")?,
+                form_id: render.setup.form_id.clone(),
+                form_token: render.setup.form_token.clone(),
+                fields: vec![password_field(locale, "settings.setup_password")?],
+                submit_label: t(locale, "settings.setup_submit")?,
+            };
+            let disable = SettingsForm {
+                legend: t(locale, "settings.disable_legend")?,
+                form_id: render.disable.form_id.clone(),
+                form_token: render.disable.form_token.clone(),
+                fields: vec![
+                    password_field(locale, "settings.disable_password")?,
+                    code_field(locale, "settings.code")?,
+                ],
+                submit_label: t(locale, "settings.disable_submit")?,
+            };
+            let enrollment = match &render.enrollment {
+                Some(enrollment) => {
+                    let enable = render
+                        .enable
+                        .clone()
+                        .ok_or(ContentError::MissingSettingsForm)?;
+                    Some(EnrollmentContent {
+                        intro: t(locale, "settings.enrollment_intro")?,
+                        secret_label: t(locale, "settings.secret")?,
+                        secret: enrollment.secret.clone(),
+                        uri_label: t(locale, "settings.uri")?,
+                        uri: enrollment.otpauth_uri.clone(),
+                        enable: SettingsForm {
+                            legend: t(locale, "settings.enable_legend")?,
+                            form_id: enable.form_id.clone(),
+                            form_token: enable.form_token.clone(),
+                            fields: vec![code_field(locale, "settings.code")?],
+                            submit_label: t(locale, "settings.enable_submit")?,
+                        },
+                    })
+                }
+                None => None,
+            };
+            Ok(PageContent {
+                route_key: data.route.key(),
+                locale,
+                dir: locale.dir(),
+                active: Active::Settings,
+                chrome,
+                title: format!("{heading} – {site_name}"),
+                description: t(locale, "settings.description")?,
+                // Per-account page: never indexed and no canonical URL.
+                canonical: None,
+                robots: Robots::NoIndexNoFollow,
+                theme: data.theme,
+                account,
+                body: Body::Settings(Box::new(SettingsContent {
+                    heading,
+                    intro: t(locale, "settings.intro")?,
+                    security_heading: t(locale, "settings.security")?,
+                    security_intro: t(locale, "settings.security_intro")?,
+                    error,
+                    notice,
+                    action: render.action.clone(),
+                    csrf_token: render.csrf_token.clone(),
+                    setup,
+                    enrollment,
+                    disable,
+                    back_label: t(locale, "settings.back")?,
+                })),
+            })
+        }
+        // `/settings` is SSR-only and never appears in a hydration payload; the
+        // hydrate build refuses it instead of linking the settings resolver.
+        #[cfg(not(feature = "leptos-ssr"))]
+        Route::Settings => Err(ContentError::MissingSettingsForm),
         Route::People { query } => {
             let base = data.origin.trim_end_matches('/');
             let people: Vec<PersonCard> = pilot::search_profiles(query.as_deref())
@@ -1028,6 +1370,28 @@ fn profile_posts(username: &str) -> Vec<ProfilePost> {
         .collect()
 }
 
+#[cfg(feature = "leptos-ssr")]
+fn password_field(locale: Locale, label_key: &str) -> Result<SettingsField, I18nError> {
+    Ok(SettingsField {
+        name: "password".to_string(),
+        label: t(locale, label_key)?,
+        kind: SettingsFieldKind::Password,
+        hint: None,
+        autocomplete: Some("current-password".to_string()),
+    })
+}
+
+#[cfg(feature = "leptos-ssr")]
+fn code_field(locale: Locale, label_key: &str) -> Result<SettingsField, I18nError> {
+    Ok(SettingsField {
+        name: "code".to_string(),
+        label: t(locale, label_key)?,
+        kind: SettingsFieldKind::Text,
+        hint: Some(t(locale, "settings.code_hint")?),
+        autocomplete: Some("one-time-code".to_string()),
+    })
+}
+
 fn error_heading(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::NotFound => "error.heading",
@@ -1053,6 +1417,7 @@ mod tests {
             theme: Theme::Dark,
             login: None,
             account: None,
+            settings: None,
         }
     }
 
@@ -1110,6 +1475,7 @@ mod tests {
             theme: Theme::Dark,
             login: None,
             account: None,
+            settings: None,
         })
         .expect("rules");
         let Body::Rules(body) = &rules.body else {
@@ -1399,6 +1765,127 @@ mod tests {
         };
         assert!(body.two_factor);
         assert!(body.error.is_some());
+    }
+
+    #[test]
+    fn settings_resolve_security_forms_and_redact_secrets() {
+        let mut request = data(Route::Settings);
+        request.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        request.settings = Some(SettingsRender {
+            action: SETTINGS_HREF.to_string(),
+            csrf_token: "csrf-value".to_string(),
+            error: Some(SettingsErrorKind::InvalidConfirmation),
+            notice: None,
+            enrollment: Some(EnrollmentRender {
+                secret: "JBSWY3DPEHPK3PXP".to_string(),
+                otpauth_uri: "otpauth://totp/Flora:alice?secret=JBSWY3DPEHPK3PXP".to_string(),
+            }),
+            setup: SettingsFormRender {
+                form_id: "settings-2fa-setup".to_string(),
+                form_token: "setup.token".to_string(),
+            },
+            enable: Some(SettingsFormRender {
+                form_id: "settings-2fa-enable".to_string(),
+                form_token: "enable.token".to_string(),
+            }),
+            disable: SettingsFormRender {
+                form_id: "settings-2fa-disable".to_string(),
+                form_token: "disable.token".to_string(),
+            },
+        });
+        let settings = resolve(&request).expect("settings");
+        assert_eq!(settings.route_key, "settings");
+        assert_eq!(settings.active, Active::Settings);
+        assert_eq!(settings.active.nav_href(), None);
+        assert_eq!(settings.robots, Robots::NoIndexNoFollow);
+        assert_eq!(settings.canonical, None);
+        assert_eq!(settings.title, "Settings – Flora");
+        let Body::Settings(body) = &settings.body else {
+            panic!("settings body");
+        };
+        assert_eq!(body.action, "/settings");
+        assert_eq!(body.setup.form_id, "settings-2fa-setup");
+        assert_eq!(body.setup.fields.len(), 1);
+        assert_eq!(body.setup.fields[0].name, "password");
+        assert_eq!(body.setup.fields[0].kind, SettingsFieldKind::Password);
+        let enrollment = body.enrollment.as_ref().expect("enrolment");
+        assert_eq!(enrollment.secret, "JBSWY3DPEHPK3PXP");
+        assert!(enrollment.uri.starts_with("otpauth://"));
+        assert_eq!(enrollment.enable.form_id, "settings-2fa-enable");
+        assert_eq!(body.disable.fields.len(), 2);
+        assert_eq!(body.disable.fields[1].name, "code");
+        assert!(
+            body.error
+                .as_deref()
+                .is_some_and(|text| text.contains("rejected"))
+        );
+
+        // Render-only state is excluded from Debug so a failing assertion never
+        // prints the one-time secret or a single-use token.
+        let debug = format!("{:?}", request.settings.as_ref().expect("render"));
+        assert!(!debug.contains("JBSWY3DPEHPK3PXP"));
+        assert!(!debug.contains("setup.token"));
+        let debug = format!("{:?}", settings);
+        assert!(!debug.contains("JBSWY3DPEHPK3PXP"));
+        assert!(!debug.contains("setup.token"));
+
+        let mut rtl = request;
+        rtl.locale = Locale::Ar;
+        let rtl = resolve(&rtl).expect("settings ar");
+        assert_eq!(rtl.dir, Direction::Rtl);
+        let Body::Settings(body) = &rtl.body else {
+            panic!("settings ar body");
+        };
+        assert!(!body.security_heading.is_empty());
+        assert_eq!(body.notice, None);
+    }
+
+    #[test]
+    fn a_settings_view_without_form_state_is_rejected() {
+        let error = resolve(&data(Route::Settings)).expect_err("missing render state");
+        assert!(matches!(error, ContentError::MissingSettingsForm));
+    }
+
+    #[test]
+    fn post_redirect_status_selects_a_localized_notice() {
+        assert_eq!(
+            SettingsNotice::from_status("enabled"),
+            Some(SettingsNotice::Enabled)
+        );
+        assert_eq!(
+            SettingsNotice::from_status("disabled"),
+            Some(SettingsNotice::Disabled)
+        );
+        assert_eq!(SettingsNotice::from_status("other"), None);
+        let mut request = data(Route::Settings);
+        request.settings = Some(SettingsRender {
+            action: SETTINGS_HREF.to_string(),
+            csrf_token: "csrf-value".to_string(),
+            error: None,
+            notice: Some(SettingsNotice::Enabled),
+            enrollment: None,
+            setup: SettingsFormRender {
+                form_id: "settings-2fa-setup".to_string(),
+                form_token: "setup.token".to_string(),
+            },
+            enable: None,
+            disable: SettingsFormRender {
+                form_id: "settings-2fa-disable".to_string(),
+                form_token: "disable.token".to_string(),
+            },
+        });
+        let settings = resolve(&request).expect("settings notice");
+        let Body::Settings(body) = &settings.body else {
+            panic!("settings body");
+        };
+        assert!(
+            body.notice
+                .as_deref()
+                .is_some_and(|text| text.contains("enabled"))
+        );
+        assert!(body.enrollment.is_none());
     }
 
     #[test]

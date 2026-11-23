@@ -19,6 +19,7 @@ fn data(route: Route, locale: Locale) -> PageData {
         theme: Theme::Dark,
         login: None,
         account: None,
+        settings: None,
     }
 }
 
