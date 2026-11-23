@@ -146,6 +146,7 @@ pub fn parse_payload(json: &str) -> Result<PageData, PayloadError> {
         origin: payload.origin,
         theme: payload.theme,
         login: None,
+        account: None,
     })
 }
 
@@ -231,6 +232,7 @@ mod tests {
             origin: "https://social.flora-s.net".to_string(),
             theme: Theme::Dark,
             login: None,
+            account: None,
         }
     }
 
@@ -240,6 +242,10 @@ mod tests {
             Route::Feed { page: 2 },
             Route::Profile {
                 username: "alice".to_string(),
+            },
+            Route::People { query: None },
+            Route::People {
+                query: Some("ali".to_string()),
             },
             Route::Rules,
             Route::Login,
@@ -255,6 +261,7 @@ mod tests {
                     origin: "https://social.flora-s.net".to_string(),
                     theme: Theme::Dark,
                     login: None,
+                    account: None,
                 };
                 let json = payload_json(&data).expect("payload");
                 assert!(!json.contains(char::is_control));

@@ -18,4 +18,4 @@ pub mod logout;
 pub mod routes;
 pub mod view;
 
-pub use routes::{RouteFlags, app, app_with};
+pub use routes::{PEOPLE_QUERY_MAX_CHARS, RouteFlags, app, app_with};

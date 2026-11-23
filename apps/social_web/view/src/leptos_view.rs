@@ -8,12 +8,15 @@
 //! signature cannot drift between server and client.
 
 use flora_ui::leptos_view::{Button, Card, Field, Form, HiddenInput, List, Stack, Text};
-use flora_ui::{ButtonType, FormMethod, Heading, InputType, ListKind, StackGap, TextTone};
+use flora_ui::{
+    ButtonType, ButtonVariant, FormMethod, Heading, InputType, ListKind, StackGap, TextTone,
+};
 use leptos::prelude::*;
 
 use crate::content::{
-    Active, Body, Chrome, ErrorContent, FEED_HREF, FeedContent, LoginContent, PageContent,
-    Pagination, PostCard, ProfileContent, RULES_HREF, RulesContent,
+    AccountChrome, Active, Body, Chrome, ErrorContent, FEED_HREF, FeedContent, LOGIN_HREF,
+    LOGOUT_ACTION, LoginContent, PEOPLE_HREF, PageContent, Pagination, PeopleContent, PersonCard,
+    PostCard, ProfileContent, RULES_HREF, RulesContent,
 };
 use crate::hydration::{self, HydrationAttributes, MAIN_ELEMENT_ID};
 
@@ -26,11 +29,12 @@ use crate::hydration::{self, HydrationAttributes, MAIN_ELEMENT_ID};
 pub fn body(content: PageContent, hydration: HydrationAttributes) -> AnyView {
     let chrome = content.chrome.clone();
     let active = content.active;
+    let account = content.account.clone();
     let route_key = content.route_key.clone();
     let theme = content.theme;
     let main = main_element(&route_key, theme.as_str(), &hydration, main_body(content));
     let skip = skip_link(&chrome);
-    let header = site_header(&chrome, active);
+    let header = site_header(&chrome, active, account.as_ref());
     let footer = site_footer(&chrome);
     view! {
         {skip}
@@ -54,6 +58,7 @@ pub fn main_body(content: PageContent) -> Vec<AnyView> {
     match body {
         Body::Feed(feed) => feed_children(&route_key, feed),
         Body::Profile(profile) => profile_children(&route_key, profile),
+        Body::People(people) => people_children(&route_key, people),
         Body::Rules(rules) => rules_children(&route_key, rules),
         Body::Login(login) => login_children(login),
         Body::Error(error) => error_children(error),
@@ -83,16 +88,20 @@ fn skip_link(chrome: &Chrome) -> AnyView {
     .into_any()
 }
 
-fn site_header(chrome: &Chrome, active: Active) -> AnyView {
+fn site_header(chrome: &Chrome, active: Active, account: Option<&AccountChrome>) -> AnyView {
     let brand_id = hydration::link_node("brand", FEED_HREF).dom_attr();
     let feed_id = hydration::link_node("nav", FEED_HREF).dom_attr();
+    let people_id = hydration::link_node("nav", PEOPLE_HREF).dom_attr();
     let rules_id = hydration::link_node("nav", RULES_HREF).dom_attr();
     let site = chrome.site_name.clone();
     let feed = chrome.feed_label.clone();
+    let people = chrome.people_label.clone();
     let rules = chrome.rules_label.clone();
     let nav_aria = chrome.nav_aria.clone();
     let feed_current = (active == Active::Feed).then_some("page");
+    let people_current = (active == Active::People).then_some("page");
     let rules_current = (active == Active::Rules).then_some("page");
+    let account = account_area(chrome, account);
     view! {
         <header class="flora-site-header">
             <a class="flora-brand" href=FEED_HREF data-flora-id=brand_id>{site}</a>
@@ -104,15 +113,58 @@ fn site_header(chrome: &Chrome, active: Active) -> AnyView {
                         </a>
                     </li>
                     <li>
+                        <a class="flora-nav-link" href=PEOPLE_HREF aria-current=people_current data-flora-id=people_id>
+                            {people}
+                        </a>
+                    </li>
+                    <li>
                         <a class="flora-nav-link" href=RULES_HREF aria-current=rules_current data-flora-id=rules_id>
                             {rules}
                         </a>
                     </li>
                 </List>
             </nav>
+            {account}
         </header>
     }
     .into_any()
+}
+
+/// Signed-in logout form or the signed-out sign-in link.
+///
+/// The header is server markup and is not hydrated, so the CSRF value stays in
+/// the rendered DOM and never enters the hydration payload.
+fn account_area(chrome: &Chrome, account: Option<&AccountChrome>) -> AnyView {
+    match account {
+        Some(state) => {
+            let csrf = state.csrf_token.clone();
+            let label = chrome.logout_label.clone();
+            let aria = chrome.logout_label.clone();
+            view! {
+                <div class="flora-account">
+                    <Form action=LOGOUT_ACTION method=FormMethod::Post aria_label=Some(aria)>
+                        <HiddenInput name="__flora_csrf" value=csrf/>
+                        <Button
+                            label=label
+                            variant=ButtonVariant::Secondary
+                            button_type=ButtonType::Submit
+                        />
+                    </Form>
+                </div>
+            }
+            .into_any()
+        }
+        None => {
+            let label = chrome.sign_in_label.clone();
+            let id = hydration::link_node("account", LOGIN_HREF).dom_attr();
+            view! {
+                <div class="flora-account">
+                    <a class="flora-nav-link" href=LOGIN_HREF data-flora-id=id>{label}</a>
+                </div>
+            }
+            .into_any()
+        }
+    }
 }
 
 fn site_footer(chrome: &Chrome) -> AnyView {
@@ -270,6 +322,97 @@ fn profile_children(route_key: &str, profile: ProfileContent) -> Vec<AnyView> {
     }
     children.push(back_link(back_label));
     children
+}
+
+fn people_children(route_key: &str, people: PeopleContent) -> Vec<AnyView> {
+    let PeopleContent {
+        heading: heading_text,
+        intro: intro_text,
+        search_label,
+        search_hint,
+        submit_label,
+        clear_label,
+        query,
+        found,
+        results_label,
+        empty,
+        people,
+    } = people;
+    let field_node = hydration::item_node("people-search", route_key);
+    let has_query = query.is_some();
+    let search = view! {
+        <Field
+            id="people-q"
+            name="q"
+            label=search_label
+            kind=InputType::Search
+            value=query
+            hint=Some(search_hint)
+            node_id=Some(field_node)
+        />
+    }
+    .into_any();
+    let submit = view! { <Button label=submit_label button_type=ButtonType::Submit/> }.into_any();
+    let mut children = vec![
+        heading(heading_text),
+        intro(intro_text),
+        view! {
+            <Form action=PEOPLE_HREF method=FormMethod::Get>
+                {search}
+                {submit}
+            </Form>
+        }
+        .into_any(),
+    ];
+    if has_query {
+        let clear_id = hydration::link_node("people-clear", PEOPLE_HREF).dom_attr();
+        children.push(
+            view! {
+                <p class="flora-people__clear">
+                    <a class="flora-nav-link" href=PEOPLE_HREF data-flora-id=clear_id>{clear_label}</a>
+                </p>
+            }
+            .into_any(),
+        );
+    }
+    children.push(view! { <p class="flora-page__intro">{found}</p> }.into_any());
+    if let Some(empty) = empty {
+        children.push(view! { <p class="flora-page__intro">{empty}</p> }.into_any());
+    }
+    if !people.is_empty() {
+        let items: Vec<AnyView> = people.into_iter().map(person_card).collect();
+        let list_id = hydration::list_node(route_key, "people");
+        children.push(
+            view! {
+                <List class="flora-people__list" aria_label=Some(results_label) node_id=Some(list_id)>
+                    {items}
+                </List>
+            }
+            .into_any(),
+        );
+    }
+    children
+}
+
+fn person_card(person: PersonCard) -> AnyView {
+    let handle = person.handle.clone();
+    let item_id = hydration::item_node("person", &handle).dom_attr();
+    let link_id = hydration::link_node_scoped("person-profile", &person.href, &handle).dom_attr();
+    view! {
+        <li data-flora-id=item_id>
+            <Card>
+                <Stack gap=StackGap::Fine>
+                    <h2 class="flora-post__title">{person.name}</h2>
+                    <p class="flora-post__meta">{handle}</p>
+                    <p class="flora-post__excerpt">{person.bio}</p>
+                    <p>
+                        <a href=person.href data-flora-id=link_id>{person.open_label}</a>
+                    </p>
+                </Stack>
+            </Card>
+        </li>
+    }
+    .into_any()
 }
 
 fn rules_children(route_key: &str, rules: RulesContent) -> Vec<AnyView> {
@@ -442,6 +585,7 @@ mod tests {
             origin: "https://social.flora-s.net".to_string(),
             theme: Theme::Dark,
             login: None,
+            account: None,
         }
     }
 
@@ -480,6 +624,7 @@ mod tests {
                 origin: "https://social.flora-s.net".to_string(),
                 theme: Theme::Dark,
                 login: None,
+                account: None,
             },
             PageData {
                 route: Route::Rules,
@@ -487,6 +632,7 @@ mod tests {
                 origin: "https://social.flora-s.net".to_string(),
                 theme: Theme::Dark,
                 login: None,
+                account: None,
             },
         ] {
             let content = resolve(&data).expect("content");
@@ -520,6 +666,7 @@ mod tests {
             origin: "https://social.flora-s.net".to_string(),
             theme: Theme::Dark,
             login: None,
+            account: None,
         };
         let profile_html = body(
             resolve(&profile_data).expect("profile"),
@@ -540,6 +687,7 @@ mod tests {
             origin: "https://social.flora-s.net".to_string(),
             theme: Theme::Dark,
             login: None,
+            account: None,
         };
         let rules_html = body(
             resolve(&rules_data).expect("rules"),
@@ -549,7 +697,11 @@ mod tests {
         .to_html();
         assert!(rules_html.contains("<ol"));
         assert!(rules_html.contains("class=\"flora-ui-list flora-rules__list\""));
-        assert_eq!(rules_html.matches("<li").count(), 7);
+        assert_eq!(
+            rules_html.matches("<li").count(),
+            8,
+            "three nav items + five rules"
+        );
 
         let error_data = PageData {
             route: Route::Error {
@@ -559,6 +711,7 @@ mod tests {
             origin: "https://social.flora-s.net".to_string(),
             theme: Theme::Dark,
             login: None,
+            account: None,
         };
         let error_html = body(
             resolve(&error_data).expect("error"),

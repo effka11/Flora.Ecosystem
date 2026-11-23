@@ -18,6 +18,7 @@ fn data(route: Route, locale: Locale) -> PageData {
         origin: "https://social.flora-s.net".to_string(),
         theme: Theme::Dark,
         login: None,
+        account: None,
     }
 }
 
@@ -71,6 +72,15 @@ fn served_body_is_the_hydration_body() {
             ),
             "profile alice en",
         ),
+        (
+            data(
+                Route::People {
+                    query: Some("ali".to_string()),
+                },
+                Locale::En,
+            ),
+            "people query en",
+        ),
         (data(Route::Rules, Locale::Ar), "rules ar"),
         (
             data(
@@ -104,6 +114,7 @@ fn served_main_is_the_router_hydration_root() {
             ),
             "profile alice en",
         ),
+        (data(Route::People { query: None }, Locale::Ru), "people ru"),
         (data(Route::Rules, Locale::Ar), "rules ar"),
         (
             data(
@@ -152,6 +163,7 @@ fn ssr_ids_are_unique_per_page() {
             ),
             "profile",
         ),
+        (data(Route::People { query: None }, Locale::Ru), "people"),
         (data(Route::Rules, Locale::Ar), "rules"),
     ] {
         let html = ssr_body(&case);

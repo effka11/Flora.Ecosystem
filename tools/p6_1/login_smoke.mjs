@@ -201,6 +201,48 @@ async function main() {
     check(session?.secure === true, "session cookie is not Secure");
     check(Boolean(csrf), "csrf cookie missing");
 
+    // The signed-in header offers the logout form and the page is per-user.
+    const feed = await page.goto(`${origin}/feed`, {
+      waitUntil: "networkidle",
+    });
+    check(
+      feed.headers()["cache-control"] === "private, no-store",
+      `signed-in feed cache-control: ${feed.headers()["cache-control"]}`,
+    );
+    check(
+      feed.headers().vary === "Cookie, Accept-Language",
+      `signed-in feed vary: ${feed.headers().vary}`,
+    );
+    check(
+      (await page.locator('form[action="/logout"]').count()) === 1,
+      "missing logout form in the header",
+    );
+    check(
+      (await page.locator('a[href="/login"]').count()) === 0,
+      "signed-in header still offers the sign-in link",
+    );
+
+    // `/people` renders the same session chrome and the filtered list.
+    const people = await page.goto(`${origin}/people?q=ali`, {
+      waitUntil: "networkidle",
+    });
+    check(
+      people.headers()["cache-control"] === "private, no-store",
+      `signed-in people cache-control: ${people.headers()["cache-control"]}`,
+    );
+    check(
+      (await page.locator("main#flora-main li").count()) === 1,
+      "people did not render exactly the matching card",
+    );
+    check(
+      (await page.locator('form[action="/logout"]').count()) === 1,
+      "people lost the logout form",
+    );
+    await page.screenshot({
+      path: path.join(outDir, "people-signed-in.png"),
+      fullPage: true,
+    });
+
     // A signed-in browser is redirected away from the form.
     await page.goto(`${origin}/login`, { waitUntil: "networkidle" });
     check(
@@ -208,30 +250,23 @@ async function main() {
       `signed-in login did not redirect: ${page.url()}`,
     );
 
-    // Logout: the hydrated CSRF header path revokes upstream and clears both
-    // `__Host-` cookies; the redirect lands on the form.
-    const csrfValue = (await context.cookies()).find(
-      (cookie) => cookie.name === "__Host-flora_csrf",
-    )?.value;
-    check(Boolean(csrfValue), "csrf cookie missing before logout");
-    const logout = await page.evaluate(async (token) => {
-      const response = await fetch("/logout", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "x-flora-csrf": token },
-      });
-      return { status: response.status, url: response.url };
-    }, csrfValue);
-    check(logout.status === 200, `logout answered ${logout.status}`);
-    check(logout.url === `${origin}/login`, `logout landed on ${logout.url}`);
+    // Logout through the header form: the hidden CSRF field is the no-JS path,
+    // the upstream session is revoked and both `__Host-` cookies are cleared.
+    await page.goto(`${origin}/feed`, { waitUntil: "networkidle" });
+    await page.click('form[action="/logout"] button[type="submit"]');
+    await page.waitForURL(`${origin}/login`, { timeout: 10_000 });
+    check(
+      (await page.locator('a[href="/login"]').count()) >= 1,
+      "signed-out header lost the sign-in link",
+    );
+    check(
+      (await page.locator('form[action="/logout"]').count()) === 0,
+      "signed-out header still offers the logout form",
+    );
     const afterLogout = await context.cookies();
     check(
       !afterLogout.some((cookie) => cookie.name === "__Host-flora_refresh"),
       "logout kept the session cookie",
-    );
-    check(
-      logoutAttempts === 1,
-      `expected one upstream revoke, got ${logoutAttempts}`,
     );
     check(
       logoutAttempts === 1,

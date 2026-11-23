@@ -24,6 +24,9 @@ pub enum ErrorKind {
     ProfileNotFound,
     /// `?page=` is not a positive integer.
     InvalidPage,
+    /// `?q=` is longer than the search input limit or carries control
+    /// characters that cannot round-trip through the hydration payload.
+    InvalidQuery,
 }
 
 /// Login failure shown on the re-rendered form.
@@ -70,6 +73,12 @@ pub enum Route {
         /// URL username.
         username: String,
     },
+    /// `/people` or `/people?q=…`.
+    People {
+        /// Search text; absent when the list is unfiltered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
     /// `/rules`.
     Rules,
     /// `/login` (SSR-only no-JS auth form; not part of the hydrated group).
@@ -88,6 +97,10 @@ impl Route {
         match self {
             Self::Feed { page } => format!("feed:{page}"),
             Self::Profile { username } => format!("profile:{username}"),
+            Self::People { query } => match query {
+                Some(query) => format!("people:{query}"),
+                None => "people".to_string(),
+            },
             Self::Rules => "rules".to_string(),
             Self::Login => "login".to_string(),
             Self::Error { kind } => format!("error:{}", error_key(*kind)),
@@ -100,6 +113,7 @@ const fn error_key(kind: ErrorKind) -> &'static str {
         ErrorKind::NotFound => "not-found",
         ErrorKind::ProfileNotFound => "profile-not-found",
         ErrorKind::InvalidPage => "invalid-page",
+        ErrorKind::InvalidQuery => "invalid-query",
     }
 }
 
@@ -139,6 +153,12 @@ pub struct PageData {
     /// Never part of the hydration payload: `/login` is SSR-only and the form
     /// carries single-use tokens that the route vocabulary does not own.
     pub login: Option<LoginRender>,
+    /// Render-only signed-in chrome state (logout form CSRF value).
+    ///
+    /// Never part of the hydration payload: the header is server markup and is
+    /// not adopted by the client entry, so a session value never travels in
+    /// `data-flora-payload`.
+    pub account: Option<AccountRender>,
 }
 
 impl PageData {
@@ -151,8 +171,16 @@ impl PageData {
             origin,
             theme,
             login: None,
+            account: None,
         }
     }
+}
+
+/// Render-only signed-in chrome state supplied by the shell route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRender {
+    /// Session CSRF value for the logout form.
+    pub csrf_token: String,
 }
 
 /// Render-only login form state supplied by the shell route.
@@ -175,8 +203,20 @@ pub struct LoginRender {
 /// Primary navigation href for `/feed`.
 pub const FEED_HREF: &str = "/feed";
 
+/// Primary navigation href for `/people`.
+pub const PEOPLE_HREF: &str = "/people";
+
 /// Primary navigation href for `/rules`.
 pub const RULES_HREF: &str = "/rules";
+
+/// Sign-in entry used by the signed-out header.
+pub const LOGIN_HREF: &str = "/login";
+
+/// Same-origin logout action rendered as a POST form in the header.
+pub const LOGOUT_ACTION: &str = "/logout";
+
+/// Primary-navigation hrefs in render order.
+pub const NAV_HREFS: [&str; 3] = [FEED_HREF, PEOPLE_HREF, RULES_HREF];
 
 /// Active primary navigation entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +225,8 @@ pub enum Active {
     Feed,
     /// `/profile/{username}`
     Profile,
+    /// `/people`
+    People,
     /// `/rules`
     Rules,
     /// No primary navigation entry (login and errors).
@@ -201,6 +243,7 @@ impl Active {
     pub const fn nav_href(self) -> Option<&'static str> {
         match self {
             Self::Feed => Some(FEED_HREF),
+            Self::People => Some(PEOPLE_HREF),
             Self::Profile | Self::None => None,
             Self::Rules => Some(RULES_HREF),
         }
@@ -218,8 +261,21 @@ pub struct Chrome {
     pub nav_aria: String,
     /// Feed navigation label.
     pub feed_label: String,
+    /// People navigation label.
+    pub people_label: String,
     /// Rules navigation label.
     pub rules_label: String,
+    /// Signed-out header link label.
+    pub sign_in_label: String,
+    /// Signed-in header logout button label.
+    pub logout_label: String,
+}
+
+/// Signed-in header state of one render.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountChrome {
+    /// Session CSRF value posted by the logout form.
+    pub csrf_token: String,
 }
 
 /// Robots directive for the page.
@@ -325,6 +381,48 @@ pub struct ProfileContent {
     pub back_label: String,
 }
 
+/// One person card on `/people`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonCard {
+    /// Display name.
+    pub name: String,
+    /// `@username` line.
+    pub handle: String,
+    /// Profile bio.
+    pub bio: String,
+    /// `/profile/{username}`.
+    pub href: String,
+    /// Accessible link label.
+    pub open_label: String,
+}
+
+/// People page body: search form plus the filtered list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeopleContent {
+    /// H1.
+    pub heading: String,
+    /// Intro paragraph.
+    pub intro: String,
+    /// Search field label.
+    pub search_label: String,
+    /// Search field hint.
+    pub search_hint: String,
+    /// Submit button label.
+    pub submit_label: String,
+    /// Clear-search link label (rendered only when a query is active).
+    pub clear_label: String,
+    /// Active search text echoed into the field.
+    pub query: Option<String>,
+    /// Localized result count.
+    pub found: String,
+    /// Accessible name of the result list.
+    pub results_label: String,
+    /// Empty-state text when the filter matches nobody.
+    pub empty: Option<String>,
+    /// Matching people.
+    pub people: Vec<PersonCard>,
+}
+
 /// Rules page body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RulesContent {
@@ -387,6 +485,8 @@ pub enum Body {
     Feed(FeedContent),
     /// `/profile/{username}`
     Profile(ProfileContent),
+    /// `/people`
+    People(PeopleContent),
     /// `/rules`
     Rules(RulesContent),
     /// `/login`
@@ -418,6 +518,8 @@ pub struct PageContent {
     pub robots: Robots,
     /// Token theme carried through hydration.
     pub theme: Theme,
+    /// Signed-in chrome state; `None` renders the sign-in link.
+    pub account: Option<AccountChrome>,
     /// Page body.
     pub body: Body,
 }
@@ -450,8 +552,14 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
         skip_label: t(locale, "a11y.skip")?,
         nav_aria: t(locale, "nav.primary")?,
         feed_label: t(locale, "nav.feed")?,
+        people_label: t(locale, "nav.people")?,
         rules_label: t(locale, "nav.rules")?,
+        sign_in_label: t(locale, "account.sign_in")?,
+        logout_label: t(locale, "account.sign_out")?,
     };
+    let account = data.account.as_ref().map(|state| AccountChrome {
+        csrf_token: state.csrf_token.clone(),
+    });
 
     match &data.route {
         Route::Feed { page } => {
@@ -536,6 +644,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 canonical: Some(canonical),
                 robots,
                 theme: data.theme,
+                account,
                 body: Body::Feed(FeedContent {
                     heading,
                     intro: description,
@@ -580,6 +689,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 )),
                 robots: Robots::IndexFollow,
                 theme: data.theme,
+                account,
                 body: Body::Profile(ProfileContent {
                     name: profile.name.to_string(),
                     handle: format!("@{}", profile.username),
@@ -588,6 +698,68 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                     empty,
                     posts,
                     back_label: t(locale, "profile.back")?,
+                }),
+            })
+        }
+        Route::People { query } => {
+            let base = data.origin.trim_end_matches('/');
+            let people: Vec<PersonCard> = pilot::search_profiles(query.as_deref())
+                .into_iter()
+                .map(|person| {
+                    Ok(PersonCard {
+                        name: person.name.to_string(),
+                        handle: format!("@{}", person.username),
+                        bio: person.bio.to_string(),
+                        href: format!("/profile/{}", person.username),
+                        open_label: i18n::message(
+                            locale,
+                            "people.view_profile",
+                            &[("name", person.name)],
+                        )?,
+                    })
+                })
+                .collect::<Result<_, I18nError>>()?;
+            let heading = t(locale, "people.heading")?;
+            let empty = if people.is_empty() {
+                Some(t(locale, "people.empty")?)
+            } else {
+                None
+            };
+            Ok(PageContent {
+                route_key: data.route.key(),
+                locale,
+                dir: locale.dir(),
+                active: Active::People,
+                chrome,
+                title: format!("{} – {site_name}", t(locale, "people.title")?),
+                description: t(locale, "people.description")?,
+                // Search variants are not indexed; they canonicalize to the
+                // unfiltered list instead of exposing the query in a URL that
+                // crawlers would otherwise treat as a separate page.
+                canonical: Some(format!("{base}/people")),
+                robots: if query.is_some() {
+                    Robots::NoIndexFollow
+                } else {
+                    Robots::IndexFollow
+                },
+                theme: data.theme,
+                account,
+                body: Body::People(PeopleContent {
+                    heading,
+                    intro: t(locale, "people.intro")?,
+                    search_label: t(locale, "people.search")?,
+                    search_hint: t(locale, "people.search_hint")?,
+                    submit_label: t(locale, "people.submit")?,
+                    clear_label: t(locale, "people.clear")?,
+                    query: query.clone(),
+                    found: i18n::message(
+                        locale,
+                        "people.found",
+                        &[("count", &people.len().to_string())],
+                    )?,
+                    results_label: t(locale, "people.results")?,
+                    empty,
+                    people,
                 }),
             })
         }
@@ -606,6 +778,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 canonical: Some(format!("{}/rules", data.origin.trim_end_matches('/'))),
                 robots: Robots::IndexFollow,
                 theme: data.theme,
+                account,
                 body: Body::Rules(RulesContent {
                     heading: t(locale, "rules.heading")?,
                     intro: t(locale, "rules.intro")?,
@@ -631,6 +804,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 canonical: None,
                 robots: Robots::NoIndexNoFollow,
                 theme: data.theme,
+                account,
                 body: Body::Login(LoginContent {
                     heading,
                     intro: t(locale, "login.intro")?,
@@ -651,22 +825,28 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
         }
         Route::Error { kind } => {
             let heading = t(locale, error_heading(*kind))?;
-            let body = if *kind == ErrorKind::InvalidPage {
-                Some(t(locale, "error.invalid_page_text")?)
-            } else {
-                None
+            let body = match kind {
+                ErrorKind::InvalidPage => Some(t(locale, "error.invalid_page_text")?),
+                ErrorKind::InvalidQuery => Some(t(locale, "error.invalid_query_text")?),
+                ErrorKind::NotFound | ErrorKind::ProfileNotFound => None,
             };
             Ok(PageContent {
                 route_key: data.route.key(),
                 locale,
                 dir: locale.dir(),
-                active: Active::Feed,
+                active: match kind {
+                    ErrorKind::InvalidQuery => Active::People,
+                    ErrorKind::NotFound | ErrorKind::ProfileNotFound | ErrorKind::InvalidPage => {
+                        Active::Feed
+                    }
+                },
                 chrome,
                 title: format!("{heading} – {site_name}"),
                 description: heading.clone(),
                 canonical: None,
                 robots: Robots::NoIndexNoFollow,
                 theme: data.theme,
+                account,
                 body: Body::Error(ErrorContent {
                     heading,
                     body,
@@ -682,6 +862,7 @@ fn error_heading(kind: ErrorKind) -> &'static str {
         ErrorKind::NotFound => "error.heading",
         ErrorKind::ProfileNotFound => "profile.not_found",
         ErrorKind::InvalidPage => "error.invalid_page",
+        ErrorKind::InvalidQuery => "error.invalid_query",
     }
 }
 
@@ -700,6 +881,7 @@ mod tests {
             origin: "https://social.flora-s.net/".to_string(),
             theme: Theme::Dark,
             login: None,
+            account: None,
         }
     }
 
@@ -756,6 +938,7 @@ mod tests {
             origin: "https://social.flora-s.net".to_string(),
             theme: Theme::Dark,
             login: None,
+            account: None,
         })
         .expect("rules");
         let Body::Rules(body) = &rules.body else {
@@ -768,6 +951,7 @@ mod tests {
     #[test]
     fn active_nav_href_marks_only_primary_entries() {
         assert_eq!(Active::Feed.nav_href(), Some(FEED_HREF));
+        assert_eq!(Active::People.nav_href(), Some(PEOPLE_HREF));
         assert_eq!(Active::Rules.nav_href(), Some(RULES_HREF));
         assert_eq!(Active::Profile.nav_href(), None);
         assert_eq!(
@@ -786,6 +970,93 @@ mod tests {
             .nav_href(),
             None
         );
+    }
+
+    #[test]
+    fn people_lists_filters_and_keeps_search_out_of_the_index() {
+        let all = resolve(&data(Route::People { query: None })).expect("people");
+        assert_eq!(all.title, "People – Flora");
+        assert_eq!(all.active, Active::People);
+        assert_eq!(all.robots, Robots::IndexFollow);
+        assert_eq!(
+            all.canonical.as_deref(),
+            Some("https://social.flora-s.net/people")
+        );
+        let Body::People(body) = &all.body else {
+            panic!("people body");
+        };
+        assert_eq!(body.people.len(), pilot::PROFILES.len());
+        assert_eq!(body.query, None);
+        assert!(body.empty.is_none());
+        assert_eq!(body.found, "Found: 3");
+        assert_eq!(body.people[0].href, "/profile/alice");
+
+        let filtered = resolve(&data(Route::People {
+            query: Some("typography".to_string()),
+        }))
+        .expect("people filter");
+        assert_eq!(filtered.robots, Robots::NoIndexFollow);
+        let Body::People(body) = &filtered.body else {
+            panic!("people body");
+        };
+        assert_eq!(body.people.len(), 1);
+        assert_eq!(body.people[0].handle, "@carol");
+        assert_eq!(body.query.as_deref(), Some("typography"));
+
+        let empty = resolve(&data(Route::People {
+            query: Some("nobody".to_string()),
+        }))
+        .expect("people empty");
+        let Body::People(body) = &empty.body else {
+            panic!("people body");
+        };
+        assert!(body.people.is_empty());
+        assert_eq!(body.found, "Found: 0");
+        assert!(body.empty.is_some());
+    }
+
+    #[test]
+    fn people_localizes_and_marks_the_nav_entry() {
+        let mut request = data(Route::People { query: None });
+        request.locale = Locale::Ar;
+        let people = resolve(&request).expect("people ar");
+        assert_eq!(people.dir, Direction::Rtl);
+        let Body::People(body) = &people.body else {
+            panic!("people body");
+        };
+        assert_eq!(body.heading, "الأشخاص");
+        assert!(body.people[0].open_label.contains("Alice"));
+        assert_eq!(people.active, Active::People);
+    }
+
+    #[test]
+    fn a_signed_in_request_carries_the_logout_chrome() {
+        let mut request = data(Route::Rules);
+        request.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        let content = resolve(&request).expect("rules");
+        let account = content.account.expect("account chrome");
+        assert_eq!(account.csrf_token, "csrf-value");
+        assert_eq!(content.chrome.logout_label, "Log out");
+        assert_eq!(content.chrome.sign_in_label, "Log in");
+
+        let signed_out = resolve(&data(Route::Rules)).expect("rules");
+        assert!(signed_out.account.is_none());
+    }
+
+    #[test]
+    fn invalid_query_is_a_people_error() {
+        let error = resolve(&data(Route::Error {
+            kind: ErrorKind::InvalidQuery,
+        }))
+        .expect("error");
+        assert_eq!(error.active, Active::People);
+        let Body::Error(body) = &error.body else {
+            panic!("error body");
+        };
+        assert!(body.body.is_some());
+        assert_eq!(error.route_key, "error:invalid-query");
     }
 
     #[test]

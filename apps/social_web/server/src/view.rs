@@ -71,6 +71,7 @@ mod tests {
             origin: "https://social.flora-s.net/".to_string(),
             theme: Theme::Dark,
             login: None,
+            account: None,
         }
     }
 
@@ -114,7 +115,11 @@ mod tests {
         assert_eq!(rules.dir().as_str(), "rtl");
         let body = body(&content, &hydration);
         assert!(body.contains("<ol"));
-        assert_eq!(body.matches("<li").count(), 7);
+        assert_eq!(
+            body.matches("<li").count(),
+            8,
+            "three nav items + five rules"
+        );
     }
 
     #[test]

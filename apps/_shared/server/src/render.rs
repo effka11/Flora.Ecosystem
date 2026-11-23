@@ -22,8 +22,15 @@ use crate::policy::ShellPolicy;
 
 /// Public pilot pages: short shared-cache lifetime, locale varies by header.
 pub const PILOT_CACHE_CONTROL: &str = "public, max-age=60";
+/// Signed-in pages: the body or chrome depends on the session cookie, so no
+/// shared cache may store the response.
+pub const PRIVATE_CACHE_CONTROL: &str = "private, no-store";
 /// Error pages are not cacheable.
 pub const ERROR_CACHE_CONTROL: &str = "no-store";
+/// Public `Vary` for pages that only localize.
+pub const LOCALE_VARY: &str = "Accept-Language";
+/// `Vary` for pages whose chrome changes with the session cookie.
+pub const COOKIE_VARY: &str = "Cookie, Accept-Language";
 
 /// Stylesheet for shell-owned pages: generated tokens, component CSS, layout.
 #[must_use]
@@ -183,7 +190,28 @@ pub fn render_response_with_body(
     } else {
         ERROR_CACHE_CONTROL
     };
-    render_response_with(page, body_html, policy, status, cache_control)
+    render_response_with(page, body_html, policy, status, cache_control, LOCALE_VARY)
+}
+
+/// Renders a page with an explicit cache policy and `Vary` list.
+///
+/// Session-aware pages use [`PRIVATE_CACHE_CONTROL`] and [`COOKIE_VARY`]: the
+/// chrome (and the body on a data route) differs per signed-in user, so a
+/// shared cache must not reuse the document.
+///
+/// # Errors
+///
+/// Returns [`RenderError`] when the nonce or CSP cannot be built or the body
+/// carries `<script>`/`<style>`/comment markup.
+pub fn render_response_with_body_and_cache(
+    page: &Page,
+    body_html: &str,
+    policy: &ShellPolicy,
+    status: StatusCode,
+    cache_control: &str,
+    vary: &str,
+) -> Result<Response, RenderError> {
+    render_response_with(page, body_html, policy, status, cache_control, vary)
 }
 
 fn render_response_with(
@@ -192,6 +220,7 @@ fn render_response_with(
     policy: &ShellPolicy,
     status: StatusCode,
     cache_control: &str,
+    vary: &str,
 ) -> Result<Response, RenderError> {
     let nonce = csp::nonce().map_err(|_| RenderError::Nonce)?;
     let renderer = HtmlRenderer::new(nonce.clone(), stylesheet())?;
@@ -204,7 +233,7 @@ fn render_response_with(
     insert(headers, CONTENT_TYPE, "text/html; charset=utf-8");
     insert(headers, CONTENT_SECURITY_POLICY, &csp);
     insert(headers, CACHE_CONTROL, cache_control);
-    insert(headers, VARY, "Accept-Language");
+    insert(headers, VARY, vary);
     insert(headers, CONTENT_LANGUAGE, page.lang());
     insert(
         headers,
@@ -424,7 +453,7 @@ a:hover { color: var(--flora-white-template); }
 .flora-page__intro { margin-block: 0 var(--flora-grid-step); color: var(--flora-text-secondary); }
 .flora-ui-form { max-width: calc(48 * var(--flora-grid-step)); }
 .flora-form__error { margin: 0 0 var(--flora-grid-step); color: var(--flora-signal); }
-.flora-feed__list, .flora-profile__posts {
+.flora-feed__list, .flora-profile__posts, .flora-people__list {
   display: flex;
   flex-direction: column;
   gap: var(--flora-grid-step);
@@ -432,6 +461,9 @@ a:hover { color: var(--flora-white-template); }
   padding: 0;
   list-style: none;
 }
+.flora-people__clear { margin: 0 0 var(--flora-grid-step); }
+.flora-account { margin-inline-start: auto; }
+.flora-account .flora-ui-form { max-width: none; margin: 0; }
 .flora-post__title { font-size: 1.25rem; margin-block: 0 var(--flora-grid-step-fine); }
 .flora-post__meta, .flora-post__excerpt { margin: 0; }
 .flora-post__meta { color: var(--flora-text-secondary); }

@@ -492,6 +492,15 @@ async function navigationScenario(page, baseUrl) {
   });
   steps.push({ step: "back", ...(await hydrateState(page)) });
 
+  // The primary navigation gained `/people`; a click must go through the same
+  // router path (fetch, parse, swap main, hydrate the new root).
+  await page.click('header a[href="/people"]');
+  await page.waitForURL("**/people");
+  await page.waitForSelector('html[data-flora-route="people"]', {
+    timeout: 10000,
+  });
+  steps.push({ step: "people", ...(await hydrateState(page)) });
+
   const checks = {
     allAdopted: steps.every((step) => step.hydrated === "adopted"),
     singleMain: steps.every((step) => step.mains === 1),
@@ -880,7 +889,7 @@ async function g2Axe(browser, baseUrl, axe) {
     };
   }
   const pages = [];
-  for (const route of ["/feed", "/profile/alice", "/rules"]) {
+  for (const route of ["/feed", "/profile/alice", "/people", "/rules"]) {
     pages.push(
       await withPage(browser, {}, async (page) => {
         await page.goto(`${baseUrl}${route}`, {
@@ -929,6 +938,11 @@ const G2_XSS_VECTORS = [
     id: "query-img",
     path: "/feed?page=%3Cimg%20src%3Dx%20onerror%3Dwindow.__floraXss%3D1%3E",
     expectedStatus: 400,
+  },
+  {
+    id: "people-query-img",
+    path: "/people?q=%3Cimg%20src%3Dx%20onerror%3Dwindow.__floraXss%3D1%3E",
+    expectedStatus: 200,
   },
   {
     id: "header-locale",
@@ -1048,6 +1062,9 @@ async function runBrowser(name, baseUrl, strictUrl, context) {
       { h1: 1 },
     );
     result.scenarios.rules = await adoptScenario(page, `${baseUrl}/rules`, {
+      h1: 1,
+    });
+    result.scenarios.people = await adoptScenario(page, `${baseUrl}/people`, {
       h1: 1,
     });
     result.scenarios.noJs = await noJsScenario(browser, baseUrl, {

@@ -542,7 +542,7 @@ fn render(
     headers_mut.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers_mut.insert(
         header::VARY,
-        HeaderValue::from_static("Accept-Language, Cookie"),
+        HeaderValue::from_static(flora_shell::render::COOKIE_VARY),
     );
     if let Some(retry_after) = retry_after_seconds
         && let Ok(value) = HeaderValue::from_str(&retry_after.to_string())

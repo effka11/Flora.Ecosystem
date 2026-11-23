@@ -38,13 +38,32 @@ mkdirSync(screenshotDir, { recursive: true });
 
 const BROWSERS = ["chromium", "firefox", "webkit"];
 const LOCALES = [
-  { id: "en", header: "en", feedHeading: "Feed", rulesHeading: "Rules" },
-  { id: "ru", header: "ru", feedHeading: "Лента", rulesHeading: "Правила" },
-  { id: "ar", header: "ar", feedHeading: "الخلاصة", rulesHeading: "القواعد" },
+  {
+    id: "en",
+    header: "en",
+    feedHeading: "Feed",
+    peopleHeading: "People",
+    rulesHeading: "Rules",
+  },
+  {
+    id: "ru",
+    header: "ru",
+    feedHeading: "Лента",
+    peopleHeading: "Люди",
+    rulesHeading: "Правила",
+  },
+  {
+    id: "ar",
+    header: "ar",
+    feedHeading: "الخلاصة",
+    peopleHeading: "الأشخاص",
+    rulesHeading: "القواعد",
+  },
 ];
 const ROUTES = [
   { path: "/feed", slug: "feed" },
   { path: "/profile/alice", slug: "profile-alice" },
+  { path: "/people", slug: "people" },
   { path: "/rules", slug: "rules" },
 ];
 
@@ -425,7 +444,11 @@ async function noJsRun(browser) {
       const title = await page.title();
       const bodyText = await page.locator("body").innerText();
       const heading =
-        route.path === "/rules" ? locale.rulesHeading : locale.feedHeading;
+        route.path === "/rules"
+          ? locale.rulesHeading
+          : route.path === "/people"
+            ? locale.peopleHeading
+            : locale.feedHeading;
       const checks = {
         statusOk: status === 200,
         heading:
@@ -457,6 +480,7 @@ async function noJsRun(browser) {
     { path: "/profile/nobody", status: 404, needle: "Profile not found" },
     { path: "/feed?page=0", status: 400, needle: "Invalid page" },
     { path: "/feed?page=abc", status: 400, needle: "Invalid page" },
+    { path: "/people?q=%00x", status: 400, needle: "Invalid search" },
   ]) {
     const page = await context.newPage();
     await page.setExtraHTTPHeaders({ "Accept-Language": "en" });

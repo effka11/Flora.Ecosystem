@@ -139,8 +139,9 @@ pub use no_js_form::{
 };
 pub use policy::{AppId, PolicyError, ShellPolicy};
 pub use render::{
-    ERROR_CACHE_CONTROL, HtmlRenderer, PILOT_CACHE_CONTROL, RenderError, render_document_with_body,
-    render_error_response, render_response, render_response_with_body, stylesheet,
+    COOKIE_VARY, ERROR_CACHE_CONTROL, HtmlRenderer, LOCALE_VARY, PILOT_CACHE_CONTROL,
+    PRIVATE_CACHE_CONTROL, RenderError, render_document_with_body, render_error_response,
+    render_response, render_response_with_body, render_response_with_body_and_cache, stylesheet,
 };
 pub use render_context::{
     RENDER_CONTEXT_TTL_SECONDS, RenderRequest, issue_render_context, verify_render_context,

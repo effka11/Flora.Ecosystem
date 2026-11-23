@@ -185,7 +185,7 @@ fn clear_children(root: &web_sys::Element) {
 /// the entry repaints the one reactive-looking bit from the content model.
 fn sync_nav(document: &web_sys::Document, active: content::Active) -> Result<(), JsValue> {
     let current = active.nav_href();
-    for href in [content::FEED_HREF, content::RULES_HREF] {
+    for href in content::NAV_HREFS {
         let id = hydration::link_node("nav", href).dom_attr();
         let selector = format!("header [data-flora-id=\"{id}\"]");
         let Some(link) = document.query_selector(&selector)? else {

@@ -2,9 +2,11 @@
 // Do not edit: `cargo test -p flora-tokens` fails on drift.
 
 pub const LOCALES: [&str; 3] = ["ar", "en", "ru"];
-pub const ALL_KEYS: [&str; 53] = ["a11y.skip", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "login.description", "login.error.form", "login.error.invalid", "login.error.rate_limit", "login.error.two_factor", "login.error.unavailable", "login.heading", "login.identifier", "login.identifier_hint", "login.intro", "login.password", "login.submit", "login.two_factor", "login.two_factor_hint", "nav.feed", "nav.primary", "nav.rules", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "site.name"];
+pub const ALL_KEYS: [&str; 70] = ["a11y.skip", "account.sign_in", "account.sign_out", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.invalid_query", "error.invalid_query_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "login.description", "login.error.form", "login.error.invalid", "login.error.rate_limit", "login.error.two_factor", "login.error.unavailable", "login.heading", "login.identifier", "login.identifier_hint", "login.intro", "login.password", "login.submit", "login.two_factor", "login.two_factor_hint", "nav.feed", "nav.people", "nav.primary", "nav.rules", "people.clear", "people.description", "people.empty", "people.found", "people.heading", "people.intro", "people.results", "people.search", "people.search_hint", "people.submit", "people.title", "people.view_profile", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "site.name"];
 
 pub const A11Y_SKIP: &str = "a11y.skip";
+pub const ACCOUNT_SIGN_IN: &str = "account.sign_in";
+pub const ACCOUNT_SIGN_OUT: &str = "account.sign_out";
 pub const CHAT_FOLDERS_TITLE: &str = "chat.folders.title";
 pub const CHAT_ITEMS_COUNT: &str = "chat.items.count";
 pub const COMMON_CANCEL: &str = "common.cancel";
@@ -13,6 +15,8 @@ pub const ERROR_BACK: &str = "error.back";
 pub const ERROR_HEADING: &str = "error.heading";
 pub const ERROR_INVALID_PAGE: &str = "error.invalid_page";
 pub const ERROR_INVALID_PAGE_TEXT: &str = "error.invalid_page_text";
+pub const ERROR_INVALID_QUERY: &str = "error.invalid_query";
+pub const ERROR_INVALID_QUERY_TEXT: &str = "error.invalid_query_text";
 pub const ERROR_TITLE: &str = "error.title";
 pub const FEED_BY: &str = "feed.by";
 pub const FEED_DESCRIPTION: &str = "feed.description";
@@ -39,8 +43,21 @@ pub const LOGIN_SUBMIT: &str = "login.submit";
 pub const LOGIN_TWO_FACTOR: &str = "login.two_factor";
 pub const LOGIN_TWO_FACTOR_HINT: &str = "login.two_factor_hint";
 pub const NAV_FEED: &str = "nav.feed";
+pub const NAV_PEOPLE: &str = "nav.people";
 pub const NAV_PRIMARY: &str = "nav.primary";
 pub const NAV_RULES: &str = "nav.rules";
+pub const PEOPLE_CLEAR: &str = "people.clear";
+pub const PEOPLE_DESCRIPTION: &str = "people.description";
+pub const PEOPLE_EMPTY: &str = "people.empty";
+pub const PEOPLE_FOUND: &str = "people.found";
+pub const PEOPLE_HEADING: &str = "people.heading";
+pub const PEOPLE_INTRO: &str = "people.intro";
+pub const PEOPLE_RESULTS: &str = "people.results";
+pub const PEOPLE_SEARCH: &str = "people.search";
+pub const PEOPLE_SEARCH_HINT: &str = "people.search_hint";
+pub const PEOPLE_SUBMIT: &str = "people.submit";
+pub const PEOPLE_TITLE: &str = "people.title";
+pub const PEOPLE_VIEW_PROFILE: &str = "people.view_profile";
 pub const PROFILE_BACK: &str = "profile.back";
 pub const PROFILE_DESCRIPTION: &str = "profile.description";
 pub const PROFILE_EMPTY: &str = "profile.empty";

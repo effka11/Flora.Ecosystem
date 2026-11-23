@@ -112,6 +112,24 @@ pub fn posts_by(username: &str) -> Vec<&'static Post> {
         .collect()
 }
 
+/// Profiles matching `query` on username, display name or bio.
+///
+/// An absent or blank query returns the whole directory; matching is ASCII
+/// case-insensitive on the lowercase forms of both sides.
+#[must_use]
+pub fn search_profiles(query: Option<&str>) -> Vec<&'static Profile> {
+    let needle = query.map(str::trim).unwrap_or("").to_lowercase();
+    PROFILES
+        .iter()
+        .filter(|profile| {
+            needle.is_empty()
+                || [profile.username, profile.name, profile.bio]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&needle))
+        })
+        .collect()
+}
+
 /// Total number of feed pages (at least one).
 #[must_use]
 pub fn total_pages() -> usize {
@@ -143,6 +161,23 @@ mod tests {
         assert!(profile("nobody").is_none());
         assert_eq!(posts_by("alice").len(), 3);
         assert!(posts_by("nobody").is_empty());
+    }
+
+    #[test]
+    fn profile_search_matches_name_username_and_bio() {
+        assert_eq!(search_profiles(None).len(), PROFILES.len());
+        assert_eq!(search_profiles(Some("   ")).len(), PROFILES.len());
+
+        let alice = search_profiles(Some("ALI"));
+        assert_eq!(alice.len(), 1);
+        assert_eq!(alice[0].username, "alice");
+
+        // Bio text is searchable and matching stays case-insensitive.
+        let typography = search_profiles(Some("Typography"));
+        assert_eq!(typography.len(), 1);
+        assert_eq!(typography[0].username, "carol");
+
+        assert!(search_profiles(Some("nobody")).is_empty());
     }
 
     #[test]

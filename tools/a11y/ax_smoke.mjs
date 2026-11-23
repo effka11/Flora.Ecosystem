@@ -48,7 +48,7 @@ const LOCALES = [
   { id: "ru", header: "ru" },
   { id: "ar", header: "ar" },
 ];
-const ROUTES = ["/feed", "/profile/alice", "/rules"];
+const ROUTES = ["/feed", "/profile/alice", "/people", "/rules"];
 
 function valueOf(flag) {
   const index = process.argv.indexOf(flag);

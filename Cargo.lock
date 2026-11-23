@@ -4798,6 +4798,7 @@ dependencies = [
  "flora-client-api-contracts",
  "flora-shell",
  "render-contracts",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "social-web-view",
