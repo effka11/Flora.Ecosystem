@@ -3,7 +3,7 @@
 - **Дата:** 2026-11-23. **Пункт плана:** P6-1 (W7b2a1 non-chat Tier 1).
 - **Статус:** реализовано в рабочем дереве; P6-1 **не закрыт** (остальные Tier 1 routes, per-route G1/G2, production cutover — следующие срезы).
 - **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
-- **Вход:** HEAD `a14daf2` (`snake_case`, P6-0 закоммичен пользователем) для `/login`; `58d1292` (`p6-1`) для slice P6-1b. Production cutover, `apps/web`/`apps/gov`, route table, nginx и FSCP не трогались.
+- **Вход:** HEAD `a14daf2` (`snake_case`, P6-0 закоммичен пользователем) для `/login`; `58d1292` (`p6-1`) для slice P6-1b; `624e5da` (`p6-1-2`) для P6-1c; `d78929e` (`p6-1c`) для P6-1d. Production cutover, `apps/web`/`apps/gov`, route table, nginx и FSCP не трогались.
 
 ## Slice P6-1 — `/login` (2026-11-23)
 
@@ -163,7 +163,64 @@
 ### Residual
 
 - Real data loading `/people`/`/profile`/`/feed` — нужны закрытые wire-контракты (владелец модуля) и `ClientCacheSnapshot` для authenticated data routes; `/people` пока на pilot-фикстуре.
-- Остальные Tier 1 routes: `/feed/compose`, `/profile` own, `/settings`, `/notifications`; `requiresProfileCompletion` redirect — вместе с `/profile` own.
+- Остальные Tier 1 routes: `/feed/compose`, `/profile` own, `/settings`; `requiresProfileCompletion` redirect — вместе с `/profile` own. `/notifications` — закрыт в P6-1d ниже (данные — фикстура).
 - Shared Redis `SessionStore` + KMS; per-route G1/G2 (INP/TBT/startup) и dual-run Next.js ↔ Rust на каждом route; production rollout после G2 + P0-D9.
 - Bidi-мелочь: `@handle` и латинский bio внутри RTL-абзаца рендерятся по правилам Unicode bidi (как на `/profile/*`); отдельный `dir="ltr"`-контейнер — косметический срез.
+- **P6-1 не закрыт; коммитов нет.**
+
+## Slice P6-1d — `/notifications` + authenticated route gate (2026-11-23)
+
+- **Вход:** HEAD `d78929e` (`p6-1c`), дерево чистое. `/login`, `/logout`, `/feed`, `/people`, `/profile/{username}`, `session_guard` не переписывались; production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP не менялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-1d | Tier 1 `/notifications` + authenticated route gate | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; real data/SSE/empty-error states и per-route G1/G2 — residual) | гейты ниже | `social_web_view::content` (`Route::Notifications`, `NotificationsContent`, `NotificationCard`, `Active::Notifications`, `nav.notifications`); `social_web_view::pilot` (`NotificationKind`, `Notification`, `NOTIFICATIONS`); `social_web_view::leptos_view` (`notifications_children`, signed-in-only nav entry); `social_web_server::routes` (`/notifications`, session gate, `redirect_to_login`); `SHELL_ROUTE_NOTIFICATIONS` rollback; i18n `nav.notifications`/`notifications.*``
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| `/notifications` | Authenticated Tier 1 route: SSR-список из трёх пилотных уведомлений (лайк/подписка/упоминание), ссылка на публичный профиль автора; heading/intro/list label локализованы en/ru/ar. |
+| Session gate | Живая shell-сессия обязательна: анонимный браузер получает `303 /login` с `Cache-Control: no-store` и `Vary: Cookie`; stale/отсутствующий session cookie тоже уходит на форму, не в 401-страницу (повторяет hard-redirect TS dashboard guard). Валидная сессия — `private, no-store`, `Vary: Cookie, Accept-Language`; CSRF для logout-формы минтится, если cookie нет. |
+| SEO | Per-account страница — `noindex,nofollow`, без canonical/og:url (URL аккаунта не утекает в shared metadata). |
+| Nav | `nav.notifications` рендерится только для живой сессии (signed-out публичные страницы не получают мёртвую ссылку); `aria-current="page"` ставит SSR, клиентский `sync_nav` повторяет маппинг после swap `<main>`. |
+| Fixture boundary | `pilot::NOTIFICATIONS` — детерминированная non-production фикстура, ссылается только на `pilot::PROFILES`; это не второй data path (записано в module doc и residual). Обработчик **не** вызывает upstream, поэтому недоступный `flora-api` не может дать fail-open. |
+| Rollback | `RouteFlags.notifications` + `SHELL_ROUTE_NOTIFICATIONS` (`0`/`off`): `/notifications` не монтируется, путь остаётся за front door; остальные routes не зависят. |
+| i18n | `nav.notifications` + `notifications.{description,heading,intro,list,like,follow,mention,open}` — en/ru/ar; `i18n_keys.rs` перегенерирован (79 ключей); parity-тест обновлён без ослабления. |
+| Tooling | `login_smoke` — анонимный redirect, signed-in list/private cache/`aria-current`/logout, screenshot; `hydration_e2e` — сценарий `notifications` (adoption + router round trip `/notifications` → `/people` → `/notifications`) во всех трёх движках; dev-сессия сеется в server env, cookie инжектится через `route.fetch`, потому что WebKit отклоняет Secure `__Host-` cookie на http test-origin. |
+
+### Архитектурное решение
+
+- **Gate по live session, не по access-token.** `/notifications` не грузит upstream-данные: страница читает фикстуру, поэтому ей достаточно существования session record; refresh-путь (`session_guard`) остаётся обязательным для будущих data routes, а не для статического shell-рендера. Недоступный `flora-api` не влияет на страницу и не даёт 503.
+- **Аноним — redirect, а не страница.** Hard `303 /login` совпадает с TS behaviour и не рендерит приватный shell; `no-store` + `Vary: Cookie` не позволяют кэшу зафиксировать решение.
+- **Приватность на уровне заголовков и метаданных.** `private, no-store` защищает logout-CSRF/список от shared cache; `noindex,nofollow` и отсутствие canonical не публикуют per-account URL.
+- **Условная навигация без дрейфа.** Signed-in-only entry — server markup; `NAV_HREFS` включает `/notifications`, `Active::Notifications::nav_href` даёт SSR `aria-current`, а `sync_nav` пропускает отсутствующую ссылку у signed-out браузера. Никакого session state в hydration payload не появилось.
+- **Фикстура как явно записанный non-production срез.** Контракта уведомлений в `artifacts/contracts` нет; ручное зеркало DTO запрещено, поэтому данные остаются детерминированной фикстурой до контрактного среза (тот же приём, что `/people`), а не вторым источником данных.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test -p flora-tokens -p social-web-view -p social-web-server` | ok (5 + parity 6 / 31 / 23 lib + 6 assets + 1 check + 7 hydration + 16 pages + 4 snapshot) |
+| `cargo test --workspace --quiet` | **2532 passed, 0 failed, 7 ignored** |
+| `node tools/wasm_assets.mjs` (release / release-ui / strict) | ok; release `1d111c050adb435f` 970 461 B / 225 233 B gzip, UI `584081941612d485` 970 479 B, strict `bc8c928adb14398a` 4 473 250 B / 611 657 B; +28 312 B raw / +4 360 B gzip к P6-1c |
+| `cargo run -p flora-contracts-schema -- generate --check` | ok, 15 артефактов |
+| `node tools/check_path_names.mjs` | ok, 2818 paths, baseline 0 |
+| `node tools/check_client_web_features.mjs` | ok (3 host + 3 wasm; feature map exact) |
+| `pwsh ./tools/validate_architecture_rust.ps1` | ok (75 crates) |
+| `python tools/architecture_docs.py --check` | ok (75 crates / 29 decisions) |
+| `node tools/doc_lint.mjs` | ok (133 файла, 0 broken/cross-doc) |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `node tools/p6_1/login_smoke.mjs` | ok (2 auth attempts, 1 revoke; anonymous `/notifications` → `/login`; signed-in list 3, private cache, `aria-current`, logout) |
+| `node tools/p5_3/hydration_e2e.mjs --out artifacts/p6-1d` | Chromium/Firefox/WebKit: все сценарии pass, включая `notifications` (adopt, router round trip, RTL); cold low-end 1 912 ms — известный environment-residual, warm 299 ms на последнем прогоне (диапазон 274–318 ms, тонкая маржа) |
+
+Браузер (Chromium, живой сервер): анонимный `/notifications` → `/login` с формой; после входа — три строки уведомлений, ссылки на `/profile/*`, current nav entry, logout-форма, `private, no-store`; скриншот `artifacts/p6-1/notifications-signed-in.png`. Hydration adoption, router round trip и RTL — Chromium/Firefox/WebKit.
+
+### Residual
+
+- Real notification data + SSE lifetime/reconnect — нужен закрытый wire-контракт владельца модуля и `ClientCacheSnapshot`; страница пока на детерминированной фикстуре (non-production).
+- Empty/error states уведомлений появятся вместе с data contract (сейчас фикстура непустая; dead empty-branch не вводился).
+- `/notifications` не входит в анонимную G1/ax-матрицу (route требует сессии); signed-in G1/ax-прогон — отдельный harness-срез. Per-route G1/G2 и dual-run Next.js ↔ Rust остаются residual P6-1.
+- Shared Redis `SessionStore` + KMS; `requiresProfileCompletion` redirect ждёт `/profile` own; остальные Tier 1 routes (`/feed/compose`, `/profile` own, `/settings`) — следующие срезы.
 - **P6-1 не закрыт; коммитов нет.**

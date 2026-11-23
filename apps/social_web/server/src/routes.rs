@@ -9,7 +9,7 @@
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use flora_shell::cookies::{csrf_cookie, read_cookie};
@@ -21,7 +21,9 @@ use flora_shell::render::{
 };
 use flora_shell::session_is_live;
 use serde::Deserialize;
-use social_web_view::content::{self, AccountRender, ErrorKind, PageData, Route, Theme};
+use social_web_view::content::{
+    self, AccountRender, ErrorKind, LOGIN_HREF, PageData, Route, Theme,
+};
 use social_web_view::hydration;
 use social_web_view::i18n::Locale;
 use social_web_view::pilot;
@@ -43,6 +45,8 @@ pub struct RouteFlags {
     pub login: bool,
     /// Mount `/people` on this shell.
     pub people: bool,
+    /// Mount `/notifications` on this shell.
+    pub notifications: bool,
 }
 
 impl RouteFlags {
@@ -52,6 +56,7 @@ impl RouteFlags {
         Self {
             login: !disabled("SHELL_ROUTE_LOGIN"),
             people: !disabled("SHELL_ROUTE_PEOPLE"),
+            notifications: !disabled("SHELL_ROUTE_NOTIFICATIONS"),
         }
     }
 
@@ -61,6 +66,7 @@ impl RouteFlags {
         Self {
             login: true,
             people: true,
+            notifications: true,
         }
     }
 }
@@ -89,6 +95,9 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
         .route("/logout", post(crate::logout::submit));
     if flags.people {
         router = router.route("/people", get(people));
+    }
+    if flags.notifications {
+        router = router.route("/notifications", get(notifications));
     }
     if flags.login {
         router = router.route("/login", get(crate::login::show).post(crate::login::submit));
@@ -256,6 +265,36 @@ async fn people(
     )
 }
 
+/// `/notifications` requires a live shell session; anonymous navigation is a
+/// hard redirect to the form, matching the TypeScript dashboard route guard.
+/// Notifications data is a deterministic pilot fixture until the closed wire
+/// contract lands (P6-1 residual), so the handler never calls the upstream and
+/// cannot fail open on an unavailable API.
+async fn notifications(State(state): State<ShellState>, headers: HeaderMap) -> Response {
+    let Ok(session) = page_session(&state, &headers) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if !session.signed_in {
+        return redirect_to_login();
+    }
+    respond(
+        data(&session, &state, Route::Notifications, locale(&headers)),
+        &session,
+        &state,
+        StatusCode::OK,
+    )
+}
+
+/// Redirects an anonymous browser to the auth form without caching the verdict.
+fn redirect_to_login() -> Response {
+    let mut response = StatusCode::SEE_OTHER.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::LOCATION, HeaderValue::from_static(LOGIN_HREF));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    response
+}
+
 /// A search text must be bounded and free of control characters: it is echoed
 /// into the field and carried in the hydration payload.
 fn valid_people_query(query: &str) -> bool {
@@ -417,7 +456,10 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use ed25519_dalek::SigningKey;
-    use flora_shell::{MemorySessions, ReqwestEpochUpstream, ShellPolicy, UpstreamKeyRing};
+    use flora_shell::{
+        MemorySessions, ReqwestEpochUpstream, SessionTokens, ShellPolicy, UpstreamKeyRing,
+        service_jwt::unix_now,
+    };
     use tower::ServiceExt;
 
     use super::*;
@@ -433,11 +475,48 @@ mod tests {
         )
     }
 
+    /// Shell with one live session under `session-1`.
+    fn state_with_session() -> ShellState {
+        let sessions = Arc::new(MemorySessions::new());
+        sessions.insert_with_id(
+            "session-1",
+            SessionTokens {
+                access_token: "access-1".to_string(),
+                refresh_token: "refresh-1".to_string(),
+                expires_at: unix_now() + 600,
+            },
+        );
+        ShellState::new(
+            ShellPolicy::social(),
+            sessions,
+            Arc::new(ReqwestEpochUpstream::new("http://127.0.0.1:9").expect("base")),
+            Arc::new(
+                UpstreamKeyRing::new("kid", SigningKey::from_bytes(&[7_u8; 32])).expect("ring"),
+            ),
+        )
+    }
+
+    fn get(uri: &str, cookie: Option<&str>) -> Request<Body> {
+        let mut builder = Request::builder().uri(uri);
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        builder.body(Body::empty()).expect("request")
+    }
+
+    fn header_value(response: &Response, name: header::HeaderName) -> Option<&str> {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    }
+
     #[tokio::test]
     async fn the_login_rollback_flag_unmounts_only_that_route() {
         let app = app_with(RouteFlags {
             login: false,
             people: true,
+            notifications: true,
         })
         .with_state(state());
         let login = app
@@ -468,6 +547,7 @@ mod tests {
         let app = app_with(RouteFlags {
             login: true,
             people: false,
+            notifications: true,
         })
         .with_state(state());
         let people = app
@@ -497,5 +577,92 @@ mod tests {
     fn route_flags_default_to_every_tier_one_route() {
         assert!(RouteFlags::all().login);
         assert!(RouteFlags::all().people);
+        assert!(RouteFlags::all().notifications);
+    }
+
+    #[tokio::test]
+    async fn notifications_redirect_anonymous_browsers_to_the_form() {
+        let app = app_with(RouteFlags::all()).with_state(state());
+        let response = app
+            .oneshot(get("/notifications", None))
+            .await
+            .expect("anonymous notifications");
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(header_value(&response, header::LOCATION), Some("/login"));
+        assert_eq!(
+            header_value(&response, header::CACHE_CONTROL),
+            Some("no-store")
+        );
+        assert_eq!(header_value(&response, header::VARY), Some("Cookie"));
+    }
+
+    #[tokio::test]
+    async fn a_stale_session_cookie_is_not_enough_to_render_notifications() {
+        let app = app_with(RouteFlags::all()).with_state(state());
+        let response = app
+            .oneshot(get("/notifications", Some("__Host-flora_refresh=gone")))
+            .await
+            .expect("stale notifications");
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(header_value(&response, header::LOCATION), Some("/login"));
+    }
+
+    #[tokio::test]
+    async fn notifications_render_privately_for_a_live_session() {
+        let app = app_with(RouteFlags::all()).with_state(state_with_session());
+        let response = app
+            .oneshot(get(
+                "/notifications",
+                Some("__Host-flora_refresh=session-1"),
+            ))
+            .await
+            .expect("notifications");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            header_value(&response, header::CACHE_CONTROL),
+            Some(PRIVATE_CACHE_CONTROL)
+        );
+        assert_eq!(header_value(&response, header::VARY), Some(COOKIE_VARY));
+        assert!(
+            response
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .any(|value| value
+                    .to_str()
+                    .is_ok_and(|cookie| cookie.starts_with("__Host-flora_csrf="))),
+            "a missing CSRF cookie is minted for the logout form"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .expect("body");
+        let html = String::from_utf8(body.to_vec()).expect("utf8");
+        assert!(html.contains("Notifications"));
+        assert!(html.contains("Alice liked your post"));
+        assert!(html.contains("href=\"/profile/alice\""));
+        assert!(html.contains("form action=\"/logout\""));
+        assert!(html.contains("data-flora-payload="));
+        assert!(html.contains("notifications"));
+    }
+
+    #[tokio::test]
+    async fn the_notifications_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags {
+            login: true,
+            people: true,
+            notifications: false,
+        })
+        .with_state(state_with_session());
+        let notifications = app
+            .clone()
+            .oneshot(get(
+                "/notifications",
+                Some("__Host-flora_refresh=session-1"),
+            ))
+            .await
+            .expect("notifications");
+        assert_eq!(notifications.status(), StatusCode::NOT_FOUND);
+        let people = app.oneshot(get("/people", None)).await.expect("people");
+        assert_eq!(people.status(), StatusCode::OK);
     }
 }

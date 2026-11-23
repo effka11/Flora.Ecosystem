@@ -184,6 +184,17 @@ async function main() {
       fullPage: true,
     });
 
+    // The authenticated Tier 1 route redirects an anonymous browser to the form.
+    await page.goto(`${origin}/notifications`, { waitUntil: "networkidle" });
+    check(
+      page.url() === `${origin}/login`,
+      `anonymous notifications did not redirect: ${page.url()}`,
+    );
+    check(
+      (await page.locator('form[action="/login"]').count()) === 1,
+      "the notifications redirect lost the login form",
+    );
+
     await page.fill('input[name="identifier"]', "alice@example.com");
     await page.fill('input[name="password"]', "correct horse");
     await page.click('button[type="submit"]');
@@ -240,6 +251,38 @@ async function main() {
     );
     await page.screenshot({
       path: path.join(outDir, "people-signed-in.png"),
+      fullPage: true,
+    });
+
+    // `/notifications` is the authenticated list route: private caching, the
+    // pilot rows and a current primary-navigation entry.
+    const notifications = await page.goto(`${origin}/notifications`, {
+      waitUntil: "networkidle",
+    });
+    check(
+      notifications.headers()["cache-control"] === "private, no-store",
+      `signed-in notifications cache-control: ${notifications.headers()["cache-control"]}`,
+    );
+    check(
+      notifications.headers().vary === "Cookie, Accept-Language",
+      `signed-in notifications vary: ${notifications.headers().vary}`,
+    );
+    check(
+      (await page.locator("main#flora-main li").count()) === 3,
+      "notifications did not render the three pilot rows",
+    );
+    check(
+      (await page
+        .locator('a[href="/notifications"][aria-current="page"]')
+        .count()) === 1,
+      "the notifications navigation entry is not current",
+    );
+    check(
+      (await page.locator('form[action="/logout"]').count()) === 1,
+      "notifications lost the logout form",
+    );
+    await page.screenshot({
+      path: path.join(outDir, "notifications-signed-in.png"),
       fullPage: true,
     });
 

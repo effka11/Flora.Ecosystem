@@ -15,8 +15,9 @@ use leptos::prelude::*;
 
 use crate::content::{
     AccountChrome, Active, Body, Chrome, ErrorContent, FEED_HREF, FeedContent, LOGIN_HREF,
-    LOGOUT_ACTION, LoginContent, PEOPLE_HREF, PageContent, Pagination, PeopleContent, PersonCard,
-    PostCard, ProfileContent, RULES_HREF, RulesContent,
+    LOGOUT_ACTION, LoginContent, NOTIFICATIONS_HREF, NotificationsContent, PEOPLE_HREF,
+    PageContent, Pagination, PeopleContent, PersonCard, PostCard, ProfileContent, RULES_HREF,
+    RulesContent,
 };
 use crate::hydration::{self, HydrationAttributes, MAIN_ELEMENT_ID};
 
@@ -59,6 +60,7 @@ pub fn main_body(content: PageContent) -> Vec<AnyView> {
         Body::Feed(feed) => feed_children(&route_key, feed),
         Body::Profile(profile) => profile_children(&route_key, profile),
         Body::People(people) => people_children(&route_key, people),
+        Body::Notifications(notifications) => notifications_children(&route_key, notifications),
         Body::Rules(rules) => rules_children(&route_key, rules),
         Body::Login(login) => login_children(login),
         Body::Error(error) => error_children(error),
@@ -92,15 +94,30 @@ fn site_header(chrome: &Chrome, active: Active, account: Option<&AccountChrome>)
     let brand_id = hydration::link_node("brand", FEED_HREF).dom_attr();
     let feed_id = hydration::link_node("nav", FEED_HREF).dom_attr();
     let people_id = hydration::link_node("nav", PEOPLE_HREF).dom_attr();
+    let notifications_id = hydration::link_node("nav", NOTIFICATIONS_HREF).dom_attr();
     let rules_id = hydration::link_node("nav", RULES_HREF).dom_attr();
     let site = chrome.site_name.clone();
     let feed = chrome.feed_label.clone();
     let people = chrome.people_label.clone();
+    let notifications = chrome.notifications_label.clone();
     let rules = chrome.rules_label.clone();
     let nav_aria = chrome.nav_aria.clone();
     let feed_current = (active == Active::Feed).then_some("page");
     let people_current = (active == Active::People).then_some("page");
+    let notifications_current = (active == Active::Notifications).then_some("page");
     let rules_current = (active == Active::Rules).then_some("page");
+    // Notifications is an authenticated Tier 1 route: a signed-out browser gets
+    // no dead primary-navigation entry.
+    let notifications_link = account.is_some().then(|| {
+        view! {
+            <li>
+                <a class="flora-nav-link" href=NOTIFICATIONS_HREF aria-current=notifications_current data-flora-id=notifications_id>
+                    {notifications}
+                </a>
+            </li>
+        }
+        .into_any()
+    });
     let account = account_area(chrome, account);
     view! {
         <header class="flora-site-header">
@@ -117,6 +134,7 @@ fn site_header(chrome: &Chrome, active: Active, account: Option<&AccountChrome>)
                             {people}
                         </a>
                     </li>
+                    {notifications_link}
                     <li>
                         <a class="flora-nav-link" href=RULES_HREF aria-current=rules_current data-flora-id=rules_id>
                             {rules}
@@ -415,6 +433,50 @@ fn person_card(person: PersonCard) -> AnyView {
     .into_any()
 }
 
+fn notifications_children(route_key: &str, notifications: NotificationsContent) -> Vec<AnyView> {
+    let NotificationsContent {
+        heading: heading_text,
+        intro: intro_text,
+        list_label,
+        items,
+    } = notifications;
+    let mut children = vec![heading(heading_text), intro(intro_text)];
+    let rows: Vec<AnyView> = items
+        .into_iter()
+        .map(|item| {
+            let key = item.href.clone();
+            let item_id = hydration::item_node("notification", &key).dom_attr();
+            let link_id =
+                hydration::link_node_scoped("notification-profile", &item.href, &key).dom_attr();
+            view! {
+                <li data-flora-id=item_id>
+                    <Card>
+                        <Stack gap=StackGap::Fine>
+                            <p class="flora-post__title">{item.text}</p>
+                            <p>
+                                <a href=item.href data-flora-id=link_id>
+                                    {item.open_label}
+                                </a>
+                            </p>
+                        </Stack>
+                    </Card>
+                </li>
+            }
+            .into_any()
+        })
+        .collect();
+    let list_id = hydration::list_node(route_key, "notifications");
+    children.push(
+        view! {
+            <List class="flora-notifications__list" aria_label=Some(list_label) node_id=Some(list_id)>
+                {rows}
+            </List>
+        }
+        .into_any(),
+    );
+    children
+}
+
 fn rules_children(route_key: &str, rules: RulesContent) -> Vec<AnyView> {
     let RulesContent {
         heading: heading_text,
@@ -575,7 +637,9 @@ fn pagination_view(pagination: Pagination) -> AnyView {
 #[cfg(all(test, feature = "leptos-ssr"))]
 mod tests {
     use super::*;
-    use crate::content::{ErrorKind, LoginErrorKind, LoginRender, PageData, Route, Theme, resolve};
+    use crate::content::{
+        AccountRender, ErrorKind, LoginErrorKind, LoginRender, PageData, Route, Theme, resolve,
+    };
     use crate::i18n::Locale;
 
     fn feed_request(page: usize) -> PageData {
@@ -721,6 +785,49 @@ mod tests {
         .to_html();
         assert!(error_html.contains("Page not found"));
         assert!(error_html.contains("data-flora-theme=\"dark\""));
+    }
+
+    #[test]
+    fn notifications_render_the_authenticated_list_and_nav_entry() {
+        let origin = "https://social.flora-s.net".to_string();
+        let mut data = PageData::new(
+            Route::Notifications,
+            Locale::En,
+            origin.clone(),
+            Theme::Dark,
+        );
+        data.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        let hydration = hydration::attributes(&data).expect("hydration");
+        let html = body(resolve(&data).expect("notifications"), hydration)
+            .into_view()
+            .to_html();
+        assert!(html.contains("href=\"/notifications\""));
+        assert!(html.contains("aria-current=\"page\""));
+        assert!(html.contains("class=\"flora-ui-list flora-notifications__list\""));
+        assert_eq!(html.matches("href=\"/profile/alice\"").count(), 1);
+        assert!(html.contains("Alice liked your post"));
+        assert!(html.contains("Open profile of Alice"));
+        assert!(html.contains("form action=\"/logout\""));
+        assert!(!html.contains("<script"));
+
+        let signed_out = body(
+            resolve(&PageData::new(
+                Route::Notifications,
+                Locale::En,
+                origin,
+                Theme::Dark,
+            ))
+            .expect("signed-out notifications"),
+            HydrationAttributes::ssr_only(),
+        )
+        .into_view()
+        .to_html();
+        assert!(
+            !signed_out.contains("href=\"/notifications\""),
+            "signed-out chrome must not advertise the authenticated route"
+        );
     }
 
     #[test]

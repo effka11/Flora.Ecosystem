@@ -2,7 +2,7 @@
 // Do not edit: `cargo test -p flora-tokens` fails on drift.
 
 pub const LOCALES: [&str; 3] = ["ar", "en", "ru"];
-pub const ALL_KEYS: [&str; 70] = ["a11y.skip", "account.sign_in", "account.sign_out", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.invalid_query", "error.invalid_query_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "login.description", "login.error.form", "login.error.invalid", "login.error.rate_limit", "login.error.two_factor", "login.error.unavailable", "login.heading", "login.identifier", "login.identifier_hint", "login.intro", "login.password", "login.submit", "login.two_factor", "login.two_factor_hint", "nav.feed", "nav.people", "nav.primary", "nav.rules", "people.clear", "people.description", "people.empty", "people.found", "people.heading", "people.intro", "people.results", "people.search", "people.search_hint", "people.submit", "people.title", "people.view_profile", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "site.name"];
+pub const ALL_KEYS: [&str; 79] = ["a11y.skip", "account.sign_in", "account.sign_out", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.invalid_query", "error.invalid_query_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "login.description", "login.error.form", "login.error.invalid", "login.error.rate_limit", "login.error.two_factor", "login.error.unavailable", "login.heading", "login.identifier", "login.identifier_hint", "login.intro", "login.password", "login.submit", "login.two_factor", "login.two_factor_hint", "nav.feed", "nav.notifications", "nav.people", "nav.primary", "nav.rules", "notifications.description", "notifications.follow", "notifications.heading", "notifications.intro", "notifications.like", "notifications.list", "notifications.mention", "notifications.open", "people.clear", "people.description", "people.empty", "people.found", "people.heading", "people.intro", "people.results", "people.search", "people.search_hint", "people.submit", "people.title", "people.view_profile", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "site.name"];
 
 pub const A11Y_SKIP: &str = "a11y.skip";
 pub const ACCOUNT_SIGN_IN: &str = "account.sign_in";
@@ -43,9 +43,18 @@ pub const LOGIN_SUBMIT: &str = "login.submit";
 pub const LOGIN_TWO_FACTOR: &str = "login.two_factor";
 pub const LOGIN_TWO_FACTOR_HINT: &str = "login.two_factor_hint";
 pub const NAV_FEED: &str = "nav.feed";
+pub const NAV_NOTIFICATIONS: &str = "nav.notifications";
 pub const NAV_PEOPLE: &str = "nav.people";
 pub const NAV_PRIMARY: &str = "nav.primary";
 pub const NAV_RULES: &str = "nav.rules";
+pub const NOTIFICATIONS_DESCRIPTION: &str = "notifications.description";
+pub const NOTIFICATIONS_FOLLOW: &str = "notifications.follow";
+pub const NOTIFICATIONS_HEADING: &str = "notifications.heading";
+pub const NOTIFICATIONS_INTRO: &str = "notifications.intro";
+pub const NOTIFICATIONS_LIKE: &str = "notifications.like";
+pub const NOTIFICATIONS_LIST: &str = "notifications.list";
+pub const NOTIFICATIONS_MENTION: &str = "notifications.mention";
+pub const NOTIFICATIONS_OPEN: &str = "notifications.open";
 pub const PEOPLE_CLEAR: &str = "people.clear";
 pub const PEOPLE_DESCRIPTION: &str = "people.description";
 pub const PEOPLE_EMPTY: &str = "people.empty";

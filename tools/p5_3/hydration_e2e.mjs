@@ -48,6 +48,9 @@ const requireFromVitals = createRequire(
 const playwright = requireFromVitals("playwright");
 
 const budgets = { startupMs: 300, inpMs: 200, tbtMs: 300 };
+// Seeded dev session for the authenticated `/notifications` adoption case.
+const DEV_SESSION_ID = "p6-1d-session";
+const DEV_ACCESS_TOKEN = "p6-1d-access";
 
 function valueOf(flag) {
   const index = process.argv.indexOf(flag);
@@ -150,6 +153,9 @@ async function startServer({ port, assetsDir, label }) {
       SHELL_LISTEN: `127.0.0.1:${port}`,
       SHELL_WASM_ASSETS_DIR: assetsDir,
       SHELL_PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
+      // Seeded session for the authenticated `/notifications` adoption case.
+      SHELL_DEV_SESSION_ID: DEV_SESSION_ID,
+      SHELL_DEV_ACCESS_TOKEN: DEV_ACCESS_TOKEN,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -506,6 +512,98 @@ async function navigationScenario(page, baseUrl) {
     singleMain: steps.every((step) => step.mains === 1),
   };
   return { steps, checks, passed: Object.values(checks).every(Boolean) };
+}
+
+async function notificationsScenario(browser, baseUrl) {
+  // `/notifications` is the authenticated Tier 1 route. WebKit refuses a
+  // secure host-only cookie on an http test origin, so the seeded dev session
+  // is injected into the `/notifications` requests (document and router fetch)
+  // through Playwright request interception; the cookie never exists in the
+  // browser jar for this evidence case.
+  const context = await browser.newContext({
+    extraHTTPHeaders: { "Accept-Language": "en" },
+  });
+  const page = await context.newPage();
+  await page.route("**/notifications", async (route) => {
+    // `route.continue` cannot override the browser-managed Cookie header; an
+    // explicit API request can, and the fulfilled response keeps the shell's
+    // CSP/cache headers intact.
+    const response = await route.fetch({
+      headers: {
+        ...route.request().headers(),
+        cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
+      },
+    });
+    await route.fulfill({ response });
+  });
+  await instrument(page);
+  const adopted = await adoptScenario(page, `${baseUrl}/notifications`, {
+    h1: 1,
+  });
+  const rows = await page.locator("main#flora-main li").count();
+  const currentNav = await page
+    .locator('header a[href="/notifications"][aria-current="page"]')
+    .count();
+
+  // The signed-in nav entry is only rendered with the session, so the router
+  // round trip also proves that a swapped `<main>` re-marks it current.
+  await page.click('header a[href="/people"]');
+  await page.waitForURL("**/people");
+  await page.waitForSelector('html[data-flora-route="people"]', {
+    timeout: 10000,
+  });
+  await page.click('header a[href="/notifications"]');
+  await page.waitForURL("**/notifications");
+  await page.waitForSelector('html[data-flora-route="notifications"]', {
+    timeout: 10000,
+  });
+  const swapped = await hydrateState(page);
+  const currentNavAfterSwap = await page
+    .locator('header a[href="/notifications"][aria-current="page"]')
+    .count();
+  await context.close();
+
+  // The same authenticated list in RTL: direction, localized heading and the
+  // mirrored chrome must survive SSR + hydration.
+  const rtlContext = await browser.newContext({
+    extraHTTPHeaders: { "Accept-Language": "ar" },
+  });
+  const rtlPage = await rtlContext.newPage();
+  await rtlPage.route("**/notifications", async (route) => {
+    const response = await route.fetch({
+      headers: {
+        ...route.request().headers(),
+        cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
+      },
+    });
+    await route.fulfill({ response });
+  });
+  await instrument(rtlPage);
+  const rtl = await adoptScenario(rtlPage, `${baseUrl}/notifications`, {
+    h1: 1,
+  });
+  const rtlDir = await rtlPage.locator("html").getAttribute("dir");
+  const rtlHeading = (await rtlPage.locator("h1").first().textContent()) ?? "";
+  await rtlContext.close();
+  const checks = {
+    ...adopted.checks,
+    threeRows: rows === 3,
+    currentNav: currentNav === 1,
+    routerRoundTrip:
+      swapped.hydrated === "adopted" && swapped.mains === 1 && swapped.h1 === 1,
+    currentNavAfterSwap: currentNavAfterSwap === 1,
+    rtl: rtl.passed && rtlDir === "rtl" && rtlHeading.includes("الإشعارات"),
+  };
+  return {
+    ...adopted,
+    rows,
+    currentNav,
+    swapped,
+    currentNavAfterSwap,
+    rtl: { dir: rtlDir, heading: rtlHeading, passed: rtl.passed },
+    checks,
+    passed: Object.values(checks).every(Boolean),
+  };
 }
 
 async function trustedTypesPolicyScenario(browser, baseUrl) {
@@ -1067,6 +1165,10 @@ async function runBrowser(name, baseUrl, strictUrl, context) {
     result.scenarios.people = await adoptScenario(page, `${baseUrl}/people`, {
       h1: 1,
     });
+    result.scenarios.notifications = await notificationsScenario(
+      browser,
+      baseUrl,
+    );
     result.scenarios.noJs = await noJsScenario(browser, baseUrl, {
       "Accept-Language": "en",
     });

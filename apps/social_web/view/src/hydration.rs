@@ -247,6 +247,7 @@ mod tests {
             Route::People {
                 query: Some("ali".to_string()),
             },
+            Route::Notifications,
             Route::Rules,
             Route::Login,
             Route::Error {

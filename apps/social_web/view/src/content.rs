@@ -79,6 +79,8 @@ pub enum Route {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         query: Option<String>,
     },
+    /// `/notifications` (authenticated Tier 1 shell).
+    Notifications,
     /// `/rules`.
     Rules,
     /// `/login` (SSR-only no-JS auth form; not part of the hydrated group).
@@ -101,6 +103,7 @@ impl Route {
                 Some(query) => format!("people:{query}"),
                 None => "people".to_string(),
             },
+            Self::Notifications => "notifications".to_string(),
             Self::Rules => "rules".to_string(),
             Self::Login => "login".to_string(),
             Self::Error { kind } => format!("error:{}", error_key(*kind)),
@@ -206,6 +209,9 @@ pub const FEED_HREF: &str = "/feed";
 /// Primary navigation href for `/people`.
 pub const PEOPLE_HREF: &str = "/people";
 
+/// Primary navigation href for `/notifications` (signed-in entry).
+pub const NOTIFICATIONS_HREF: &str = "/notifications";
+
 /// Primary navigation href for `/rules`.
 pub const RULES_HREF: &str = "/rules";
 
@@ -216,7 +222,7 @@ pub const LOGIN_HREF: &str = "/login";
 pub const LOGOUT_ACTION: &str = "/logout";
 
 /// Primary-navigation hrefs in render order.
-pub const NAV_HREFS: [&str; 3] = [FEED_HREF, PEOPLE_HREF, RULES_HREF];
+pub const NAV_HREFS: [&str; 4] = [FEED_HREF, PEOPLE_HREF, NOTIFICATIONS_HREF, RULES_HREF];
 
 /// Active primary navigation entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +233,8 @@ pub enum Active {
     Profile,
     /// `/people`
     People,
+    /// `/notifications`
+    Notifications,
     /// `/rules`
     Rules,
     /// No primary navigation entry (login and errors).
@@ -244,6 +252,7 @@ impl Active {
         match self {
             Self::Feed => Some(FEED_HREF),
             Self::People => Some(PEOPLE_HREF),
+            Self::Notifications => Some(NOTIFICATIONS_HREF),
             Self::Profile | Self::None => None,
             Self::Rules => Some(RULES_HREF),
         }
@@ -263,6 +272,8 @@ pub struct Chrome {
     pub feed_label: String,
     /// People navigation label.
     pub people_label: String,
+    /// Notifications navigation label (signed-in header only).
+    pub notifications_label: String,
     /// Rules navigation label.
     pub rules_label: String,
     /// Signed-out header link label.
@@ -396,6 +407,30 @@ pub struct PersonCard {
     pub open_label: String,
 }
 
+/// One notification row on `/notifications`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationCard {
+    /// Localized sentence naming the actor.
+    pub text: String,
+    /// `/profile/{actor}`.
+    pub href: String,
+    /// Accessible link label.
+    pub open_label: String,
+}
+
+/// Notifications page body: authenticated list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationsContent {
+    /// H1.
+    pub heading: String,
+    /// Intro paragraph.
+    pub intro: String,
+    /// Accessible name of the list.
+    pub list_label: String,
+    /// Notification rows.
+    pub items: Vec<NotificationCard>,
+}
+
 /// People page body: search form plus the filtered list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeopleContent {
@@ -487,6 +522,8 @@ pub enum Body {
     Profile(ProfileContent),
     /// `/people`
     People(PeopleContent),
+    /// `/notifications`
+    Notifications(NotificationsContent),
     /// `/rules`
     Rules(RulesContent),
     /// `/login`
@@ -553,6 +590,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
         nav_aria: t(locale, "nav.primary")?,
         feed_label: t(locale, "nav.feed")?,
         people_label: t(locale, "nav.people")?,
+        notifications_label: t(locale, "nav.notifications")?,
         rules_label: t(locale, "nav.rules")?,
         sign_in_label: t(locale, "account.sign_in")?,
         logout_label: t(locale, "account.sign_out")?,
@@ -763,6 +801,50 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 }),
             })
         }
+        Route::Notifications => {
+            let items: Vec<NotificationCard> = pilot::notifications()
+                .iter()
+                .map(|notification| {
+                    let actor = notification.actor;
+                    let key = match notification.kind {
+                        pilot::NotificationKind::Like => "notifications.like",
+                        pilot::NotificationKind::Follow => "notifications.follow",
+                        pilot::NotificationKind::Mention => "notifications.mention",
+                    };
+                    Ok(NotificationCard {
+                        text: i18n::message(locale, key, &[("name", actor.name)])?,
+                        href: format!("/profile/{}", actor.username),
+                        open_label: i18n::message(
+                            locale,
+                            "notifications.open",
+                            &[("name", actor.name)],
+                        )?,
+                    })
+                })
+                .collect::<Result<_, I18nError>>()?;
+            let heading = t(locale, "notifications.heading")?;
+            Ok(PageContent {
+                route_key: data.route.key(),
+                locale,
+                dir: locale.dir(),
+                active: Active::Notifications,
+                chrome,
+                title: format!("{heading} – {site_name}"),
+                description: t(locale, "notifications.description")?,
+                // A per-account page is not indexable and carries no canonical
+                // URL that could leak into shared metadata.
+                canonical: None,
+                robots: Robots::NoIndexNoFollow,
+                theme: data.theme,
+                account,
+                body: Body::Notifications(NotificationsContent {
+                    heading,
+                    intro: t(locale, "notifications.intro")?,
+                    list_label: t(locale, "notifications.list")?,
+                    items,
+                }),
+            })
+        }
         Route::Rules => {
             let rules = (1..=5)
                 .map(|index| t(locale, &format!("rules.rule.{index}")))
@@ -952,6 +1034,7 @@ mod tests {
     fn active_nav_href_marks_only_primary_entries() {
         assert_eq!(Active::Feed.nav_href(), Some(FEED_HREF));
         assert_eq!(Active::People.nav_href(), Some(PEOPLE_HREF));
+        assert_eq!(Active::Notifications.nav_href(), Some(NOTIFICATIONS_HREF));
         assert_eq!(Active::Rules.nav_href(), Some(RULES_HREF));
         assert_eq!(Active::Profile.nav_href(), None);
         assert_eq!(
@@ -1027,6 +1110,45 @@ mod tests {
         assert_eq!(body.heading, "الأشخاص");
         assert!(body.people[0].open_label.contains("Alice"));
         assert_eq!(people.active, Active::People);
+    }
+
+    #[test]
+    fn notifications_render_authenticated_rows_without_indexing() {
+        let mut request = data(Route::Notifications);
+        request.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        let notifications = resolve(&request).expect("notifications");
+        assert_eq!(notifications.active, Active::Notifications);
+        assert_eq!(
+            notifications.active.nav_href(),
+            Some("/notifications"),
+            "the header must mark the notifications entry"
+        );
+        assert_eq!(notifications.robots, Robots::NoIndexNoFollow);
+        assert_eq!(notifications.canonical, None);
+        assert_eq!(notifications.route_key, "notifications");
+        assert!(notifications.account.is_some());
+        assert_eq!(notifications.chrome.notifications_label, "Notifications");
+        let Body::Notifications(body) = &notifications.body else {
+            panic!("notifications body");
+        };
+        assert_eq!(body.items.len(), pilot::notifications().len());
+        assert_eq!(body.items[0].text, "Alice liked your post");
+        assert_eq!(body.items[0].href, "/profile/alice");
+        assert_eq!(body.items[0].open_label, "Open profile of Alice");
+        assert!(body.items[1].text.contains("Bob"));
+        assert!(body.items[2].text.contains("Carol"));
+
+        let mut rtl = request;
+        rtl.locale = Locale::Ar;
+        let rtl = resolve(&rtl).expect("notifications ar");
+        assert_eq!(rtl.dir, Direction::Rtl);
+        let Body::Notifications(body) = &rtl.body else {
+            panic!("notifications ar body");
+        };
+        assert!(body.items[0].text.contains("Alice"));
+        assert_eq!(body.list_label, "الإشعارات");
     }
 
     #[test]
