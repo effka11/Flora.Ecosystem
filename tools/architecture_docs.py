@@ -2,11 +2,11 @@
 """Generate and verify the architecture documentation blocks.
 
 Source of truth: `tools/architecture.toml`. Generated blocks:
-  * `next-architecture.md` §10.1.1 crate registry + mermaid edge list;
-  * `documents/plan/status-matrix.md` decision registry.
+  * `next_architecture.md` §10.1.1 crate registry + mermaid edge list;
+  * `documents/plan/status_matrix.md` decision registry.
 
 Generated blocks use `<!-- BEGIN GENERATED:<id> -->` … `<!-- END GENERATED:<id> -->`
-markers (`documents/plan/pre-execution-decisions.md` §6). The pre-P1-7 marker format is
+markers (`documents/plan/pre_execution_decisions.md` §6). The pre-P1-7 marker format is
 still read and is migrated by `--write`.
 
 Usage:
@@ -46,8 +46,8 @@ LEGACY_BEGIN_DECISIONS = "<!-- architecture-decisions:begin -->"
 LEGACY_END_DECISIONS = "<!-- architecture-decisions:end -->"
 
 REGISTRY_TOML = Path("tools/architecture.toml")
-NEXT_ARCHITECTURE = Path("next-architecture.md")
-STATUS_MATRIX = Path("documents/plan/status-matrix.md")
+NEXT_ARCHITECTURE = Path("next_architecture.md")
+STATUS_MATRIX = Path("documents/plan/status_matrix.md")
 REGISTRY_ANCHOR = "## 11."
 
 OWN_CRYPTO = "own-crypto"
@@ -558,7 +558,7 @@ dirs = ["backend/crates"]
 id = "social-web"
 kind = "app"
 owner = "web lead"
-dirs = ["apps/Web"]
+dirs = ["apps/web"]
 
 [[crate]]
 name = "alpha"
@@ -571,7 +571,7 @@ status = "existing"
 
 [[crate]]
 name = "web-server"
-path = "apps/social-web/server"
+path = "apps/social_web/server"
 category = "apps-host"
 product = "social-web"
 owner = "web lead"

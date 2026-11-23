@@ -6,13 +6,13 @@
 
 | Область | Строк TS/TSX без тестов | Всего |
 | --- | ---: | ---: |
-| `apps/Mobile` | 77 899 | 92 928 (+694 JS) |
-| `apps/Web` | 71 221 | 74 490 |
-| `apps/Gov` | 4 947 | 6 109 |
-| `apps/Web/lib` | 15 511 | 17 719 |
-| `packages/flora-client-core` | — | 18 650 |
-| `products/FSCP/ts` | — | 14 222 |
-| `apps/Web/lib/fscp` | — | 2 866 |
+| `apps/mobile` | 77 899 | 92 928 (+694 JS) |
+| `apps/web` | 71 221 | 74 490 |
+| `apps/gov` | 4 947 | 6 109 |
+| `apps/web/lib` | 15 511 | 17 719 |
+| `packages/flora_client_core` | — | 18 650 |
+| `products/fscp/ts` | — | 14 222 |
+| `apps/web/lib/fscp` | — | 2 866 |
 
 ## Import metric
 
@@ -40,4 +40,4 @@ grep -rl '@flora/fscp' apps --include='*.ts' --include='*.tsx' \
   --exclude-dir=node_modules --exclude-dir=vendor --exclude-dir=.expo
 ```
 
-`tools/metrics` (W0a) генерирует эту таблицу; `next-architecture.md` §0 и `transition.md` §12 на неё ссылаются и не дублируют числа.
+`tools/metrics` (W0a) генерирует эту таблицу; `next_architecture.md` §0 и `transition.md` §12 на неё ссылаются и не дублируют числа.

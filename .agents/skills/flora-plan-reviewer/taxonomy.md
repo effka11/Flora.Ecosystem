@@ -28,7 +28,7 @@ Findings with severity `unknown` go only under `### Unknowns` in the report (nev
 | `flora_boundary` | M | blocker | violates AGENTS dependency/ownership rules |
 | `flora_frozen` | M | blocker | touches a frozen surface without an explicit user decision |
 | `flora_gate_missing` | M | major | risky change with no named gate command |
-| `flora_skill_gap` | M | major | touches Web/Mobile/FSCP/migration zone without naming required skill/AGENTS |
+| `flora_skill_gap` | M | major | touches Web/mobile/fscp/migration zone without naming required skill/AGENTS |
 | `risk_unaddressed` | M | major | auth/crypto/payments/PII change without risk/review step (blocker if frozen/auth contract change) |
 | `rollback_missing` | M | major | migration/data change without rollback/verify |
 | `test_strategy_missing` | M | major | non-trivial logic with no test/gate step |

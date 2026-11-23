@@ -1,5 +1,5 @@
-//! Residual Next.js render path behind the Rust shell (`next-architecture.md`
-//! §9.2, `web-upstream-trust.md` §1–§3).
+//! Residual Next.js render path behind the Rust shell (`next_architecture.md`
+//! §9.2, `web_upstream_trust.md` §1–§3).
 //!
 //! The shell is the front-door: it owns the document skeleton, CSP, cookies and
 //! cache policy, while Next.js renders allowlisted public pages as a read-only

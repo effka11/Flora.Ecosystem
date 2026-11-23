@@ -1,6 +1,6 @@
 # next-architecture — оценки (единственный источник)
 
-**Назначение:** единственный источник чисел оценок `next-architecture.md` §0/§11. Оценки — порядка величины, ±2×, для планирования, не обещание; уточняются в W0a.
+**Назначение:** единственный источник чисел оценок `next_architecture.md` §0/§11. Оценки — порядка величины, ±2×, для планирования, не обещание; уточняются в W0a.
 
 **Rev 21 (product decision 2026-11-14):** Web — Leptos (ADR-18); Mobile — native Kotlin/Compose + Swift/SwiftUI + Rust core (ADR-22; ADR-19 superseded); Desktop — not developed/reserved (ADR-17 deferred). Числа Mobile — конверт; native ×2 UI требует rebaseline в W0a. Новых чисел нет.
 

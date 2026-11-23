@@ -5,7 +5,7 @@
 //! listener. The crate owns `ShellPolicy`, cookie/CSRF/CSP helpers,
 //! listener/route partition, the epoch-check proxy and the shell key ring.
 //! Production cutover is not part of this crate: the thin
-//! `apps/social-web/server` and `apps/gov-web/server` binaries are scaffolded
+//! `apps/social_web/server` and `apps/gov_web/server` binaries are scaffolded
 //! and can run behind the current Next.js front-door without changing it.
 //!
 //! P4-2b adds the shell control plane that does not depend on the human

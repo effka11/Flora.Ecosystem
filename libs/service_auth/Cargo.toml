@@ -1,0 +1,18 @@
+[package]
+name = "service-auth"
+description = "Host-neutral shell service identity (aud=flora-api-internal) verification for flora-api internal routes (libs/service_auth)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+data-encoding = { workspace = true }
+ed25519-dalek = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

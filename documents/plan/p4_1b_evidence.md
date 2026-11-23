@@ -1,0 +1,234 @@
+# P4-1b — W6b full: agent-side evidence (first slices)
+
+**Статус:** partial evidence, 2026-11-22. P4-1b **не закрыт**: Leptos hydration/forms/router, full component set, mobile Kotlin/Swift codegen и i18n signed review остаются. P5-3/G2 не начаты; P4 exit не объявлен.
+
+## 1. Scope
+
+| Срез | Что сделано | Статус |
+| --- | --- | --- |
+| Runtime i18n | `flora-ui::i18n`: `Locale`/`negotiate`, MF1 `plural`/`selectordinal`/`offset`/`#`, fallback `ru -> en`, CLDR-категории en/ru/ar | done (agent) |
+| AST | `MessagePart::Pound` вместо текстового `#`; парсер/parity-тесты обновлены | done (agent) |
+| Server adapter | `social-web-server::i18n` использует runtime `flora-ui`, кэширует каталоги | done (agent) |
+| Leptos view layer | `flora-ui::leptos_view` за feature-gate `leptos-ssr`/`leptos-hydrate`; Button/Text/Card/Stack/Link/List/ListItem, `data-flora-id` | done (agent, scaffold) |
+| Forms foundation | `Field`/`Form`/`HiddenInput` + `ButtonType` в spec и Leptos; label/for, `aria-describedby`, `aria-invalid`, `role=alert` | done (agent, component-only; route/endpoint — P6-1) |
+| Hydration markers | P5-3 first slice: `data-flora-id`/payload/signature contract, entry facade, snapshot reader; browser E2E — P5-4 | partial (P5-3) |
+| Full component set | остальные компоненты Tier 1 | partial (forms primitives; textarea/select/checkbox pending) |
+| Mobile codegen | Kotlin/Swift artifacts | not started |
+| i18n signed review | human-only | waived 2026-11-22 (signatures not required) |
+
+## 2. Runtime i18n
+
+- `flora-tokens` parser: `#` внутри `plural`/`selectordinal` — `MessagePart::Pound`; вне plural — ошибка парсинга (как раньше).
+- `flora-ui::i18n`:
+  - `Locale::negotiate` (q-сортировка, fallback en), `lang`/`dir`/`og_locale`;
+  - `render`/`render_with_fallback`; `ru -> en` рендерится с английскими plural-правилами;
+  - `plural_category` для en/ru/ar, включая ru `one/few/many/other` и ar `zero/one/two/few/many/other`;
+  - `selectordinal` en (`1st/2nd/3rd/4th/11th/21st`), ru/ar — `other`;
+  - `format_number` для `#`, exact `=N` cases, `offset`.
+- `social-web-server::i18n::message` — тонкий адаптер; `chat.items.count` теперь рендерится во всех трёх локалях.
+
+## 3. Leptos view layer
+
+```toml
+# apps/_shared/ui/Cargo.toml
+leptos-ssr = ["dep:leptos", "leptos/ssr"]
+leptos-hydrate = ["dep:leptos", "leptos/hydrate"]
+```
+
+- Leptos `0.8.23` (workspace dep, `default-features = false`); `Cargo.lock` обновлён.
+- Компоненты: `Button`, `Text`, `Card`, `Stack`, `Link`, `List`, `ListItem`.
+- `node_id` → `data-flora-id` для hydration roots; `Link` — `aria-current="page"`; `List` — `<ul>/<ol>`, `aria-label`, `plain`.
+- Framework-agnostic spec-компоненты (`button`, `text`, `card`, `stack`, `link`, `list`, `list_item`) остаются для P5-1 shell renderer; P5-3 migration — отдельный срез.
+- SSR использует `IntoView::into_view().to_html()` (Leptos 0.8 API).
+
+## 4. Команды и результаты
+
+```sh
+cargo test -p flora-ui
+# 17 passed; 0 failed (spec + i18n; Leptos module не компилируется без feature)
+
+cargo test -p flora-ui --features leptos-ssr
+# 22 passed; 0 failed
+
+cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown
+# Finished `dev` profile
+
+cargo test --workspace
+# 2403 passed; 0 failed; 7 ignored (220 suites)
+
+cargo fmt --all --check                  # ok
+cargo clippy --workspace --all-targets -- -D warnings   # ok
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings  # ok
+```
+
+Остальные гейты: `flora-contracts-schema check` / `generate --check` — 8 / 14; `validate_architecture_rust.ps1` — 73 crates, self-test 14; `architecture_docs.py --check` — 73+0/29; `doc_lint.mjs` — 128 files, 0 broken, 0 TTL/cross-doc; `check_fscp_purity.mjs` — 3/59/0; `cargo deny check` — advisories/bans/licenses/sources ok; `check-client-web-features` — 33/33.
+
+## 5. Residual / next
+
+- **P0-E3 framework spike** не закрыт: этот срез доказывает только SSR-компоненты и wasm-compile hydrate-feature; формы, router, hydration mismatch, a11y/IME, CSP/TT и perf gates spike — отдельно.
+- **Hydration contract** (`data-flora-id`, adopt DOM, mismatch fail/telemetry, entry facade) — started in the P5-3 first slice ([`p5_3_evidence.md`](p5_3_evidence.md)); browser adoption E2E and G2 remain P5-4.
+- **Full component set** — остальные Tier 1 компоненты и их a11y matrix.
+- **Mobile artifacts** — Kotlin/Swift codegen из `design/*.json`/i18n; W9a consumer.
+- **i18n signed review** — human-only; **waived by user decision 2026-11-22 (signatures not required)**; runtime MF1 parity evidence (§2) стоит; human-подпись не выдумывается.
+- **P5-3/G2** не начаты; P4 exit не объявлен.
+
+## 6. Files
+
+| Файл | Зачем |
+| --- | --- |
+| `libs/flora_tokens/src/i18n.rs` | `MessagePart::Pound`, parser tests |
+| `apps/_shared/ui/src/i18n.rs` | runtime MF1 formatter + tests |
+| `apps/_shared/ui/src/leptos_view.rs` | Leptos view layer + SSR tests |
+| `apps/_shared/ui/src/components.rs` | spec Link/List/ListItem + CSS |
+| `apps/_shared/ui/src/lib.rs` | public modules/exports |
+| `apps/social_web/view/src/i18n.rs` | server adapter on `flora-ui`; moved into `social-web-view` by P5-3 |
+| `i18n/README.md` | runtime contract |
+| `Cargo.toml` / `apps/_shared/ui/Cargo.toml` / `Cargo.lock` | Leptos dependency/features |
+| `documents/plan/implementation_plan.md` | P4-1b wave record |
+
+## 7. Forms foundation (2026-11-22)
+
+Scope: **component primitives only.** No new routes, no form endpoint, no router — route/endpoint wiring is P6-1; the router needs a multi-root hydration design (the entry currently hydrates the whole body once, `HYDRATION_STARTED` is one-shot).
+
+| Слой | Что добавлено |
+| --- | --- |
+| Spec (`flora_ui::components`) | `FieldProps`/`field` — label `for`, input `id`/`name`/`type`, `value`, `required`, `autocomplete`, `aria-describedby` (hint/error ids), `aria-invalid`, `role="alert"`, signal-border class; `id`/`name` валидируются как HTML-идентификаторы (`ComponentError::InvalidFieldIdentifier`) |
+| Spec | `FormProps`/`form` — `action`, `method` (get/post), `aria-label`, children; `HiddenInputProps`/`hidden_input` — CSRF/form token; `ButtonType` (`button`/`submit`/`reset`) |
+| Leptos (`leptos-ssr`/`leptos-hydrate`) | `Field`, `Form`, `HiddenInput`; `Button` получил `button_type` |
+| CSS | `.flora-ui-form`, `.flora-ui-field*`, `.flora-ui-input*` — только generated tokens (существующий token-тест это проверяет) |
+
+Проверки:
+
+```sh
+cargo test -p flora-ui                                  # 22 passed (было 17)
+cargo test -p flora-ui --features leptos-ssr            # 29 passed (было 22)
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings  # ok
+cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown  # ok
+cargo test -p social-web-view --features leptos-ssr     # 17 passed
+cargo test -p social-web-server                         # 3+6+1+6+8+4 — ok
+cargo test --workspace --target-dir D:/flora-p5-3-target --config build.incremental=false
+# 227 suites, 2458 passed, 0 failed, 7 ignored
+```
+
+Artifact после изменений (wasm-bindgen output): release build `36c757963cbad8a1` — 774 291 B (+36 B к §8.4), UI `d39ec2438f308036` — 774 309 B, strict `3954de002b46e787` — 3 587 743 B (без изменений); ровно один `.wasm` на build, export allowlist прежний. Формы почти полностью DCE-вырезаны, потому что ни одна страница их пока не использует.
+
+Chromium smoke на пересобранном артефакте (`--chromium-only`, два прогона): все сценарии — pass; `web-ci` 71/71 ms cold, 22/33 ms warm; `web-mobile-low-end` cold 1 739/1 774 ms (информационная transfer-метрика по `budgets.md`), warm **266 ms и 308 ms** — тонкая маржа вокруг 300 ms. Это не регрессия форм, но аргумент для P5-5 (`wasm-opt`/brotli) до G2; бюджет не менялся.
+
+Ограничение: ни одна страница ещё не использует форму, поэтому SSR↔Leptos identity для формы будет пройдена первым form-route в P6-1 через существующий hydration contract. Текстарея/select/checkbox и i18n parity tooling — следующие срезы; P0-E3 остаётся open.
+
+## 8. Router slice — A2 named TT policy, transport green (2026-11-22)
+
+**Статус: green (agent part).** Решение A2 (именованная TT-политика `flora-router` + `trusted-types flora-router` в CSP) принято пользователем 2026-11-22; отдельная подпись security owner не запрашивалась. G2 не объявлен, P5-3 не закрыт, P4 exit не объявлен, production cutover заблокирован. Коммитов нет.
+
+### 8.1. Entry + view seam
+
+Цель «гидратировать конкретный `#flora-main` per navigation» реализована без второго view и без новых зависимостей:
+
+| Слой | Изменение |
+| --- | --- |
+| `social_web_view::leptos_view` | `main_body(content) -> Vec<AnyView>` — единственный источник детей `<main>`; `body()` строит `<main>` только через него; `main_body_html` для контракта. SSR identity «served `<main>` ≡ router hydration root» закреплена тестами `body_wraps_the_router_hydration_root` и `served_main_is_the_router_hydration_root` (feed/profile/rules/error, en/ru/ar). |
+| `social_web_view::content` | `FEED_HREF`/`RULES_HREF` и `Active::nav_href()` — единый маппинг «активный раздел → ссылка `aria-current`». |
+| `social-web-wasm-entry::web` | `HYDRATION_STARTED: AtomicBool` заменён per-root состоянием: `thread_local` root element + `UnmountHandle<RootState>`; `start`/`hydrate` вызывают `leptos::mount::hydrate_from(#flora-main, main_body)`; предыдущий handle берётся из слота и **dropped** (его узлы — дети уже заменённого root, chrome не затрагивается); повторный вызов на том же узле — no-op (bfcache); `data-flora-hydrated` (`adopted`/`rendered`/`error`), `data-flora-route` и сброс stale `data-flora-hydration` обновляются на каждый root; `data-flora-theme` нормализуется; production mismatch fallback перерисовывает только `<main>` и пересчитывает `payload`/`view`/`id` из validated payload; `aria-current` в non-hydrated header синхронизируется из `Active`. |
+| `social-web-wasm-entry::lib` | module-doc обновлён: `hydrate_from` на корне, а не `hydrate_body`. |
+
+Проверка re-hydration (browser capability probe, клоны корня + `pageshow`; Playwright 1.65.1, Chromium 1255 / Firefox 1572 / WebKit 2388, headless):
+
+| Прогон | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- |
+| release: два последовательных swap → оба `adopted`, root = новый узел, старый detached, mismatch нет | pass | pass | pass |
+| release: третий swap с tampered `data-flora-view` → `rendered` + `mismatch`, view пересчитан из payload, root id восстановлен, узлы те же | pass | pass | pass |
+| strict (debug): tampered signature на swapped root → `error`, console «hydration contract mismatch; refusing to adopt the DOM», DOM untouched (tampered view сохранён) | pass | pass | pass |
+
+### 8.2. Router transport и решение A2
+
+Запланированный транспорт блокировался Trusted Types: все три движка отклоняют `DOMParser.parseFromString(html, "text/html")` под `require-trusted-types-for 'script'` (Chromium: `requires 'TrustedHTML' assignment`; Firefox: `Sink type mismatch violation blocked by CSP`; WebKit: `requires a TrustedHTML`). Без политики loader уходил в full-navigation fallback (5 document requests, sentinel терялся).
+
+**A2 (принято 2026-11-22):** CSP получает ровно одну именованную политику, loader создаёт её и парсит только через неё. Проверено на реальном заголовке `require-trusted-types-for 'script'; trusted-types flora-router` во всех трёх движках:
+
+| Проверка | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- |
+| `createPolicy("flora-router")` | ok | ok | ok |
+| `createPolicy("some-other")` — чужое имя | blocked | blocked | blocked |
+| `DOMParser.parseFromString(plain string)` | blocked | blocked | blocked |
+| `DOMParser(policy.createHTML(html))` | 1 `<main>` | 1 `<main>` | 1 `<main>` |
+
+Поза усилена: до A2 директива `trusted-types` отсутствовала, и любое имя политики было разрешено; теперь разрешён только `flora-router`. Роутер (loader):
+
+- перехват только plain left click по same-origin `http(s)` GET без `target`/`download`/`rel=external`/модификаторов; hash-only и same-path/search — native;
+- `fetch` (`credentials: same-origin`, `Accept: text/html`), redirect-origin check, `AbortController` + sequence (новая навигация отменяет старую);
+- парсинг только через `flora-router` policy с guard (`<!DOCTYPE html>` + `#flora-main`); при недоступной политике router не устанавливается и ссылки остаются server-навигациями;
+- `importNode` + `replaceWith` для `<main>`; title/lang/dir/canonical/description/robots/og:* синхронизируются import/replace (без строковых sink'ов);
+- `history.pushState` (со scroll в state), `popstate` → fetch без push; scroll restore для back/forward, scroll top для forward; focus `#flora-main` с `preventScroll`;
+- после swap — `glue.hydrate()` (per-root); mismatch в strict не reload'ит страницу, а помечает `error`; fetch/parse-ошибки — `location.assign` (progressive enhancement).
+
+### 8.3. Browser E2E и гейты
+
+Playwright 1.65.1, 14 сценариев × 3 движка — **pass** (включая новые `trustedTypesPolicy` и `clientNavigation`):
+
+| Сценарий | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- |
+| adopt `/feed`, `/profile/alice`, `/rules` (17/17 узлов, no mismatch) | pass | pass | pass |
+| no-JS, third-party (0), 0 CSP violations, `style-src-attr` | pass | pass | pass |
+| `navigation` list→detail→back (route-маркер) | pass | pass | pass |
+| `trustedTypesPolicy`: foreign policy blocked | pass | pass | pass |
+| `clientNavigation`: sentinel, **1 document request**, adopted every swap, focus `#flora-main`, back/forward, scroll restore, title/canonical/og/robots, `aria-current`, 400-swap, strict fail-closed | pass | pass | pass |
+| prod signature/id mismatch fallback | pass | pass | pass |
+| locales ar/ru, strict mismatch | pass | pass | pass |
+
+Метрики этого прогона: `web-ci` `/feed` 57 ms cold, `/rules` 18 ms warm; `web-mobile-low-end` cold 1 659 ms (red, informational transfer-метрика по `budgets.md`), warm 263 ms pass. INP 16 ms, TBT 0 ms.
+
+```sh
+cargo fmt --all --check                                   # ok
+cargo clippy --workspace --all-targets -- -D warnings     # ok
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings  # ok
+cargo test -p social-web-view --features leptos-ssr       # 19 passed
+cargo test -p flora-ui --features leptos-ssr              # 29 passed
+cargo test -p social-web-server -p social-web-wasm-entry -p flora-shell -p render-contracts -p flora-ui
+# server 3+6+1+7+4, wasm-entry 7, shell 170, render-contracts 7, flora-ui 22 — all ok
+cargo test --workspace --target-dir D:/flora-p5-3-target --config build.incremental=false  # exit 0
+cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown          # ok
+cargo check -p social-web-wasm-entry --features hydrate,core --target wasm32-unknown-unknown  # ok
+node tools/check_client_web_features.mjs                  # 3 host + 3 wasm; loader budget + router contract ok
+node --test tools/check_client_web_features.test.mjs      # 48 passed
+node tools/doc_lint.mjs                                   # 130 files, 0 broken
+node tools/a11y/ax_smoke.mjs --base-url http://127.0.0.1:8081 --out artifacts/p5_3/ax-smoke
+# AX 9/9 × 3 engines, 0 unnamed links; skip/link Enter ok; WebKit Tab residual (G1-R3)
+pwsh ./tools/validate_architecture_rust.ps1               # 75 crates
+python tools/architecture_docs.py --check                 # 75 + 0 / 29
+node tools/p5_3/hydration_e2e.mjs --out artifacts/p5-3    # 14 scenarios × 3 engines pass
+```
+
+Артефакты (wasm-bindgen output):
+
+| Конфигурация | Build | Raw | gzip (tool) | Served gzip (resource timing) |
+| --- | --- | --- | --- | --- |
+| Release `hydrate,core` | `54f5602a798127ba` | 669 473 B | 176 553 B | 176 957 B |
+| UI `hydrate` | `2d20d61c82d9f153` | 669 491 B | 176 549 B | — |
+| Strict (debug, `hydrate,core`) | `360a199249843f38` | 3 078 221 B | 480 675 B | — |
+
+Raw артефакта уменьшился на ~105 KB относительно §7 (774 291 B): `hydrate_body`-путь больше не линкуется, в wasm остаётся только `main_body`; router живёт в loader'е, не в wasm. Budgets (route-group ≤2.0 MB, UI ≤0.7 MB compressed) не менялись и не приближены. Ровно один `.wasm` на build; loader 410 строк / 14 129 B (≤500 / ≤30 KB); экспорты — те же пять facade-имён.
+
+### 8.4. Residual / осознанно не сделано
+
+- Security owner отдельно не подписывал A2 (user decision 2026-11-22); независимый security review остаётся опциональным residual, не gate этого среза.
+- Router — enhancement: при недоступной policy или CSP без `trusted-types` он не устанавливается, ссылки остаются server-навигациями (не тестировалось отдельным сценарием — проверено кодом и fail-safe ветками).
+- Нет prefetch/second cache: back/forward делает fetch; cache/navigation budget — P6-1.
+- G2/P5-4, P5-3 closure, P4 exit, product-value, design correction — не начинались; G2 route-transition focus реализован технически, но **не объявлен**.
+- Warm low-end margin (253–295 ms при 300 ms) и cold transfer остаются как в §9.4/§11.
+
+### 8.5. Files (этот срез)
+
+| Файл | Зачем |
+| --- | --- |
+| `apps/social_web/view/src/leptos_view.rs` | `main_body` как единственный router hydration unit; `main_body_html`; identity-тест |
+| `apps/social_web/view/src/content.rs` | `FEED_HREF`/`RULES_HREF`, `Active::nav_href` + тест |
+| `apps/social_web/wasm_entry/src/web.rs` | per-root `hydrate_from`, dispose предыдущего handle, маркеры/route, `aria-current` sync |
+| `apps/social_web/wasm_entry/src/lib.rs` | module-doc: `hydrate_from` на `<main>` |
+| `apps/social_web/wasm_entry/loader/flora_entry.js` | router: click/fetch/policy-parse/swap/head/history/focus; fail-safe без policy |
+| `apps/_shared/server/src/csp.rs` | `trusted-types flora-router` + тест |
+| `apps/social_web/server/tests/hydration_contract.rs` | served `<main>` ≡ router hydration root для всех маршрутов/локалей |
+| `tools/check_client_web_features.mjs` (+ test) | loader budget + router contract (required primitives, forbidden sinks) |
+| `tools/p5_3/hydration_e2e.mjs` | `trustedTypesPolicy`, `clientNavigation`, route-маркер в `navigation` |
+| `documents/security/csp.md` | директива `trusted-types`, per-engine allowlist |
+| `documents/plan/p4_1b_evidence.md` | этот раздел |
+| `documents/plan/implementation_plan.md` | строка P4-1b + wave record |

@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "note": "ADR-25 ratchet: legacy violations allowed until P6-0. The wave must end with an empty list; new entries need an architect + web lead review.",
+  "paths": []
+}

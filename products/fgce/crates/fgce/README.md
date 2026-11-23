@@ -63,4 +63,4 @@ repository; this crate carries the public contract and its tests.
 
 ## License
 
-AGPL-3.0-only; see [`LICENSE`](LICENSE) and [`NOTICE.md`](NOTICE.md).
+AGPL-3.0-only; see [`LICENSE`](LICENSE) and [`notice.md`](notice.md).

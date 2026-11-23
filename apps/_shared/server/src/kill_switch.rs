@@ -1,4 +1,4 @@
-//! Upstream kill switch (`web-upstream-trust.md` §3, `stage2b-rust-ui.md` §3.9).
+//! Upstream kill switch (`web_upstream_trust.md` §3, `stage2b_rust_ui.md` §3.9).
 //!
 //! The switch is shell state, not an environment flag: a global stop plus
 //! per-route stops. The proxy consults [`UpstreamGate::decide`] before it builds

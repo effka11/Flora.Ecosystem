@@ -13,13 +13,13 @@ FGCE рисует по одному кадру: хост отправляет з
 | Документ | Содержание |
 |----------|------------|
 | [`docs/fgce.md`](docs/fgce.md) | нормативный закон композиции: sPx, решётка, дерево боксов, эталоны, растр, вектор, клип, кадр |
-| [`docs/wasm-abi.md`](docs/wasm-abi.md) | C ABI wasm-адаптера и его бинарный wire-протокол |
+| [`docs/wasm_abi.md`](docs/wasm_abi.md) | C ABI wasm-адаптера и его бинарный wire-протокол |
 | [`docs/questions.md`](docs/questions.md) | решения по спорным местам спецификации |
-| [`CHANGELOG.md`](CHANGELOG.md) | история версий и ограничения `0.2.1` |
-| [`docs/migration-0.2.0.md`](docs/migration-0.2.0.md) | переход с `0.1.0-alpha`: палитра, `Center`, `Peak`, дробная ширина, подписи, иконки |
-| [`RELEASE.md`](RELEASE.md) | чек-лист выпуска, ворота и запись проверки |
+| [`changelog.md`](changelog.md) | история версий и ограничения `0.2.1` |
+| [`docs/migration_0.2.0.md`](docs/migration_0.2.0.md) | переход с `0.1.0-alpha`: палитра, `Center`, `Peak`, дробная ширина, подписи, иконки |
+| [`release.md`](release.md) | чек-лист выпуска, ворота и запись проверки |
 | [`LICENSE`](LICENSE) | GNU AGPL v3 only (AGPL-3.0-only) |
-| [`NOTICE.md`](NOTICE.md) | copyright, условия AGPLv3 §7 и товарные знаки |
+| [`notice.md`](notice.md) | copyright, условия AGPLv3 §7 и товарные знаки |
 
 ## Состав
 
@@ -49,12 +49,12 @@ FGCE рисует по одному кадру: хост отправляет з
 
 | Путь | Содержание |
 |------|------------|
-| `crates/fgce-wasm/src/lib.rs` | C ABI: хэндл движка, alloc/free, submit, ответ |
-| `crates/fgce-wasm/src/wire.rs` | кодек запросов и ответов на границе wasm |
+| `crates/fgce_wasm/src/lib.rs` | C ABI: хэндл движка, alloc/free, submit, ответ |
+| `crates/fgce_wasm/src/wire.rs` | кодек запросов и ответов на границе wasm |
 | `bindings/ts/src/protocol.ts` | TypeScript-зеркало wire-протокола |
 | `bindings/ts/src/engine.ts` | `FgceEngine` — фасад над экспортами wasm |
 | `bindings/ts/test` | векторы ABI, эталонные байты протокола и опциональный wasm-smoke |
-| `tests/abi-vectors` | языконезависимые байты запросов и ответов для любого клиента |
+| `tests/abi_vectors` | языконезависимые байты запросов и ответов для любого клиента |
 | `tests/conformance` | `fgce-conformance`: карта §12, fuzz, benchmark, фикстуры |
 
 Клиент — тонкий слой над C ABI; правила добавления нового языка — в
@@ -73,8 +73,8 @@ npm install
 npm run typecheck                               # TS reference binding
 npm test                                        # ABI vectors + protocol goldens; engine smoke needs FGCE_WASM_PATH
 
-pwsh ./scripts/check-standalone.ps1             # host + wasm32 outside the product workspace
-pwsh ./scripts/check-release.ps1                # version + license + full release gates
+pwsh ./scripts/check_standalone.ps1             # host + wasm32 outside the product workspace
+pwsh ./scripts/check_release.ps1                # version + license + full release gates
 ```
 
 Smoke-тест wasm читает путь к артефакту из `FGCE_WASM_PATH`:
@@ -85,10 +85,10 @@ FGCE_WASM_PATH=target/wasm32-unknown-unknown/release/fgce_wasm.wasm npm test
 
 ## Релиз 0.2.1
 
-Текущая версия — `0.2.1`; она записана в `crates/fgce`, `crates/fgce-wasm`,
+Текущая версия — `0.2.1`; она записана в `crates/fgce`, `crates/fgce_wasm`,
 `tests/conformance` и `package.json`. Тег выпуска — `fgce/v0.2.1`. Крейты не
 публикуются на crates.io (`publish = false`): поставка идёт копированием каталога.
-Полный чек-лист, ворота и запись проверки — в [`RELEASE.md`](RELEASE.md).
+Полный чек-лист, ворота и запись проверки — в [`release.md`](release.md).
 
 ## Поставка
 
@@ -101,9 +101,9 @@ FGCE_WASM_PATH=target/wasm32-unknown-unknown/release/fgce_wasm.wasm npm test
 fgce = { path = "third_party/fgce", version = "=0.2.1" }
 ```
 
-Адаптер (`crates/fgce-wasm`), TS-клиент (`bindings/ts`) и набор conformance
+Адаптер (`crates/fgce_wasm`), TS-клиент (`bindings/ts`) и набор conformance
 (`tests/conformance`) — части этого workspace. Геометрия страниц, измерение
 текста, ввод и презентация принадлежат хосту и здесь не поставляются.
 
-`LICENSE` и `NOTICE.md` лежат в каталоге крейта и едут вместе с ним: копия
+`LICENSE` и `notice.md` лежат в каталоге крейта и едут вместе с ним: копия
 `crates/fgce` остаётся лицензионно полной без корня репозитория.

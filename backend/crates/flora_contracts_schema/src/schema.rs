@@ -1,0 +1,1953 @@
+//! Contract-schema producer: schema well-formedness, deterministic codegen, fixture gates.
+//!
+//! Two entry points, one per CI job (`documents/plan/w0b_scaffold_plan.md` §1.4):
+//!
+//! - [`check`] — `contract-schema`: every `artifacts/contracts/**/*.schema.json` is a
+//!   well-formed JSON Schema 2020-12 document, the `bridge_abi_version` fixtures hold, and the
+//!   shell/bff contracts publish their declared `$defs`, provisional markers and closed field
+//!   allowlists with green fixtures accepted and red fixtures rejected.
+//! - [`generate`] — `generate` rewrites the checked-in artifacts; `generate --check` is
+//!   `schema-diff` and fails when the checked-in bytes differ from generator output.
+//!
+//! Nothing here runs at build time: there is no `build.rs`, no network access, and the
+//! generated Rust and TypeScript are committed (`next_architecture.md` §5).
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+
+use crate::generated::auth_contract::{
+    DisableTwoFactorRequest, LoginRequest, LoginResponse, RefreshRequest,
+    TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
+    TwoFactorSetupResponse,
+};
+use crate::generated::bff_policy::BffPolicy;
+use crate::generated::bridge_abi_version::BridgeAbiVersion;
+use crate::generated::epoch_check::{FscpEpochCheckRequest, FscpEpochCheckResponse};
+use crate::generated::feed::{FeedPageDto, FeedPostDto, FollowedReposterDto, PostVideoDto};
+use crate::generated::shell_contract::{
+    BridgeTicket, ClientCacheSnapshot, FormToken, RenderContext, SseEnvelope, UpstreamContext,
+};
+use crate::{instance, typescript};
+
+/// Contract artifacts, relative to the repository root.
+pub const CONTRACTS_DIR: &str = "artifacts/contracts";
+
+/// Hand-authored bridge ABI envelope schema (source for the generated Rust DTO).
+pub const BRIDGE_ABI_VERSION_SCHEMA: &str =
+    "artifacts/contracts/bridge/bridge_abi_version.schema.json";
+/// Valid `bridge_abi_version` envelope.
+pub const BRIDGE_ABI_VERSION_GREEN_FIXTURE: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_abi_version.green.json";
+/// Invalid `bridge_abi_version` envelope (version below minimum, blank `ui_build_id`).
+pub const BRIDGE_ABI_VERSION_RED_FIXTURE: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_abi_version.red.json";
+/// Generated `FscpContractsManifest` schema.
+pub const FSCP_CONTRACTS_SCHEMA: &str = "artifacts/contracts/fscp-contracts.schema.json";
+
+/// Hand-authored shell control-plane schema (`$defs` only).
+pub const SHELL_SCHEMA: &str = "artifacts/contracts/shell/shell.schema.json";
+/// Hand-authored BFF behavior/policy schema.
+pub const BFF_SCHEMA: &str = "artifacts/contracts/bff/bff.schema.json";
+/// Hand-authored auth wire DTO schema (`$defs` only).
+pub const AUTH_SCHEMA: &str = "artifacts/contracts/auth/auth.schema.json";
+/// Hand-authored FSCP epoch-check schema (`$defs` only).
+pub const EPOCH_CHECK_SCHEMA: &str = "artifacts/contracts/messaging/epoch_check.schema.json";
+/// Hand-authored media sign DTO schema (`$defs` only).
+pub const MEDIA_SIGNING_SCHEMA: &str =
+    "artifacts/contracts/media-signing/media_signing.schema.json";
+/// Hand-authored feed wire DTO schema (`$defs` only).
+pub const FEED_SCHEMA: &str = "artifacts/contracts/feed/feed.schema.json";
+
+/// Valid `UpstreamContext`.
+pub const SHELL_UPSTREAM_CONTEXT_GREEN: &str =
+    "artifacts/contracts/shell/fixtures/upstream_context.green.json";
+/// Valid `RenderContext` carrying a `form_token`.
+pub const SHELL_RENDER_CONTEXT_GREEN: &str =
+    "artifacts/contracts/shell/fixtures/render_context.green.json";
+/// Valid standalone `FormToken`.
+pub const SHELL_FORM_TOKEN_GREEN: &str = "artifacts/contracts/shell/fixtures/form_token.green.json";
+/// Valid `BridgeTicket`.
+pub const SHELL_BRIDGE_TICKET_GREEN: &str =
+    "artifacts/contracts/shell/fixtures/bridge_ticket.green.json";
+/// Valid `SseEnvelope`.
+pub const SHELL_SSE_ENVELOPE_GREEN: &str =
+    "artifacts/contracts/shell/fixtures/sse_envelope.green.json";
+/// Valid `ClientCacheSnapshot` (`snapshot_version` 1).
+pub const SHELL_CACHE_SNAPSHOT_GREEN: &str =
+    "artifacts/contracts/shell/fixtures/client_cache_snapshot.v1.green.json";
+/// Snapshot with an unknown `snapshot_version`; must be rejected.
+pub const SHELL_CACHE_SNAPSHOT_UNKNOWN_VERSION: &str =
+    "artifacts/contracts/shell/fixtures/client_cache_snapshot.v2.unknown.json";
+/// Valid `BffPolicy`.
+pub const BFF_POLICY_GREEN: &str = "artifacts/contracts/bff/fixtures/bff_policy.green.json";
+/// `BffPolicy` with an upstream write mode; must be rejected.
+pub const BFF_POLICY_RED: &str = "artifacts/contracts/bff/fixtures/bff_policy.red.json";
+
+/// Valid `LoginRequest`.
+pub const AUTH_LOGIN_REQUEST_GREEN: &str =
+    "artifacts/contracts/auth/fixtures/login_request.green.json";
+/// `LoginRequest` with an undeclared field; must be rejected.
+pub const AUTH_LOGIN_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/auth/fixtures/login_request.red.unknown_field.json";
+/// `LoginRequest` with a numeric password; must be rejected.
+pub const AUTH_LOGIN_REQUEST_NON_STRING_PASSWORD: &str =
+    "artifacts/contracts/auth/fixtures/login_request.red.non_string_password.json";
+/// Valid `LoginResponse`.
+pub const AUTH_LOGIN_RESPONSE_GREEN: &str =
+    "artifacts/contracts/auth/fixtures/login_response.green.json";
+/// `LoginResponse` without `tokenType`; must be rejected.
+pub const AUTH_LOGIN_RESPONSE_MISSING_TOKEN_TYPE: &str =
+    "artifacts/contracts/auth/fixtures/login_response.red.missing_token_type.json";
+/// Valid `RefreshRequest`.
+pub const AUTH_REFRESH_REQUEST_GREEN: &str =
+    "artifacts/contracts/auth/fixtures/refresh_request.green.json";
+/// Valid `TwoFactorChallengeResponse` carrying an error.
+pub const AUTH_TWO_FACTOR_CHALLENGE_GREEN: &str =
+    "artifacts/contracts/auth/fixtures/two_factor_challenge_response.green.json";
+/// `TwoFactorChallengeResponse` with a non-boolean `requiresTwoFactor`; must be rejected.
+pub const AUTH_TWO_FACTOR_CHALLENGE_NON_BOOLEAN: &str =
+    "artifacts/contracts/auth/fixtures/two_factor_challenge_response.red.non_boolean_requires.json";
+/// Valid `TwoFactorPasswordRequest`.
+pub const AUTH_TWO_FACTOR_PASSWORD_REQUEST_GREEN: &str =
+    "artifacts/contracts/auth/fixtures/two_factor_password_request.green.json";
+/// Valid `TwoFactorCodeRequest`.
+pub const AUTH_TWO_FACTOR_CODE_REQUEST_GREEN: &str =
+    "artifacts/contracts/auth/fixtures/two_factor_code_request.green.json";
+/// Valid `DisableTwoFactorRequest` carrying both password and code.
+pub const AUTH_DISABLE_TWO_FACTOR_REQUEST_GREEN: &str =
+    "artifacts/contracts/auth/fixtures/disable_two_factor_request.green.json";
+/// Valid `TwoFactorSetupResponse`.
+pub const AUTH_TWO_FACTOR_SETUP_RESPONSE_GREEN: &str =
+    "artifacts/contracts/auth/fixtures/two_factor_setup_response.green.json";
+/// `TwoFactorSetupResponse` without `otpAuthUri`; must be rejected.
+pub const AUTH_TWO_FACTOR_SETUP_MISSING_URI: &str =
+    "artifacts/contracts/auth/fixtures/two_factor_setup_response.red.missing_otp_auth_uri.json";
+
+/// Valid `FscpEpochCheckRequest`.
+pub const EPOCH_CHECK_REQUEST_GREEN: &str =
+    "artifacts/contracts/messaging/fixtures/fscp_epoch_check_request.green.json";
+/// `FscpEpochCheckRequest` with an undeclared field; must be rejected.
+pub const EPOCH_CHECK_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/messaging/fixtures/fscp_epoch_check_request.red.unknown_field.json";
+/// `FscpEpochCheckRequest` with a negative epoch; must be rejected.
+pub const EPOCH_CHECK_REQUEST_NEGATIVE_EPOCH: &str =
+    "artifacts/contracts/messaging/fixtures/fscp_epoch_check_request.red.negative_epoch.json";
+/// `FscpEpochCheckRequest` above the JS safe-integer range; must be rejected.
+pub const EPOCH_CHECK_REQUEST_UNSAFE_INTEGER: &str =
+    "artifacts/contracts/messaging/fixtures/fscp_epoch_check_request.red.unsafe_integer.json";
+/// Valid `FscpEpochCheckResponse`.
+pub const EPOCH_CHECK_RESPONSE_GREEN: &str =
+    "artifacts/contracts/messaging/fixtures/fscp_epoch_check_response.green.json";
+/// `FscpEpochCheckResponse` without `reUnlockRequired`; must be rejected.
+pub const EPOCH_CHECK_RESPONSE_MISSING_RE_UNLOCK: &str = "artifacts/contracts/messaging/fixtures/fscp_epoch_check_response.red.missing_re_unlock_required.json";
+/// `FscpEpochCheckResponse` with a fractional sequence; must be rejected.
+pub const EPOCH_CHECK_RESPONSE_NON_INTEGER: &str = "artifacts/contracts/messaging/fixtures/fscp_epoch_check_response.red.non_integer_sequence.json";
+
+/// Accepted `MediaSignRequest`.
+pub const MEDIA_SIGN_REQUEST_GREEN: &str =
+    "artifacts/contracts/media-signing/fixtures/media_sign_request.green.json";
+/// Accepted `MediaSignResponse`.
+pub const MEDIA_SIGN_RESPONSE_GREEN: &str =
+    "artifacts/contracts/media-signing/fixtures/media_sign_response.green.json";
+/// Accepted `MediaSignBatchRequest`.
+pub const MEDIA_SIGN_BATCH_REQUEST_GREEN: &str =
+    "artifacts/contracts/media-signing/fixtures/media_sign_batch_request.green.json";
+/// Accepted `MediaSignBatchResponse`.
+pub const MEDIA_SIGN_BATCH_RESPONSE_GREEN: &str =
+    "artifacts/contracts/media-signing/fixtures/media_sign_batch_response.green.json";
+/// `MediaSignRequest` with `ttlSeconds: 0`; must be rejected.
+pub const MEDIA_SIGN_REQUEST_ZERO_TTL: &str =
+    "artifacts/contracts/media-signing/fixtures/media_sign_request.red.zero_ttl.json";
+/// `MediaSignRequest` with an undeclared field; must be rejected.
+pub const MEDIA_SIGN_REQUEST_EXTRA_FIELD: &str =
+    "artifacts/contracts/media-signing/fixtures/media_sign_request.red.extra_field.json";
+/// `MediaSignResponse` with an empty `kid`; must be rejected.
+pub const MEDIA_SIGN_RESPONSE_EMPTY_KID: &str =
+    "artifacts/contracts/media-signing/fixtures/media_sign_response.red.empty_kid.json";
+/// `MediaSignResponse` with an unknown owner module; must be rejected.
+pub const MEDIA_SIGN_RESPONSE_UNKNOWN_OWNER: &str =
+    "artifacts/contracts/media-signing/fixtures/media_sign_response.red.unknown_owner.json";
+
+/// Valid `FeedPageDto` carrying a video and followed reposts.
+pub const FEED_PAGE_GREEN: &str = "artifacts/contracts/feed/fixtures/feed_page.green.json";
+/// Valid last `FeedPageDto`: empty `items` and an explicit null `nextCursor`.
+pub const FEED_PAGE_LAST_GREEN: &str =
+    "artifacts/contracts/feed/fixtures/feed_page.last_page.green.json";
+/// `FeedPageDto` with an undeclared field; must be rejected.
+pub const FEED_PAGE_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/feed/fixtures/feed_page.red.unknown_field.json";
+/// `FeedPostDto` without `hasCommented`; must be rejected.
+pub const FEED_POST_MISSING_HAS_COMMENTED: &str =
+    "artifacts/contracts/feed/fixtures/feed_post.red.missing_has_commented.json";
+/// `FeedPostDto` with a negative `likesCount`; must be rejected.
+pub const FEED_POST_NEGATIVE_LIKES: &str =
+    "artifacts/contracts/feed/fixtures/feed_post.red.negative_likes_count.json";
+/// `PostVideoDto` with a status outside `PostVideoStatus`; must be rejected.
+pub const POST_VIDEO_UNKNOWN_STATUS: &str =
+    "artifacts/contracts/feed/fixtures/post_video.red.unknown_status.json";
+/// `FollowedReposterDto` without `userUuid`; must be rejected.
+pub const FOLLOWED_REPOSTER_MISSING_USER: &str =
+    "artifacts/contracts/feed/fixtures/followed_reposter.red.missing_user_uuid.json";
+
+/// Checked-in `typify` output for the bridge ABI envelope.
+const BRIDGE_ABI_VERSION_RUST: &str =
+    "backend/crates/flora_contracts_schema/generated/bridge_abi_version.rs";
+/// Checked-in `typify` output for the FSCP contract manifest.
+const FSCP_CONTRACTS_MANIFEST_RUST: &str =
+    "backend/crates/flora_contracts_schema/generated/fscp_contracts_manifest.rs";
+/// Checked-in `typify` output for the shell `$defs`; consumed by `apps/_shared/server` in P4-2a.
+const SHELL_CONTRACT_RUST: &str = "apps/_shared/server/schema/shell_contract.rs";
+/// Checked-in `typify` output for `BffPolicy`.
+const BFF_POLICY_RUST: &str = "apps/_shared/server/schema/bff_policy.rs";
+/// Generated module file that exposes the shared-shell schema modules.
+const SHARED_SERVER_SCHEMA_MOD: &str = "apps/_shared/server/schema/mod.rs";
+/// Checked-in `typify` output for the auth `$defs`; exercised by the fixture tests.
+const AUTH_CONTRACT_RUST: &str = "backend/crates/flora_contracts_schema/generated/auth_contract.rs";
+/// Checked-in `typify` output for the epoch check, owned by the client contract crate.
+const EPOCH_CHECK_CLIENT_RUST: &str =
+    "products/flora_client/crates/flora_client_api_contracts/src/generated/epoch_check.rs";
+/// Checked-in `typify` output for the feed wire DTOs, owned by the client contract crate.
+const FEED_CLIENT_RUST: &str =
+    "products/flora_client/crates/flora_client_api_contracts/src/generated/feed.rs";
+/// Generated TypeScript aliases consumed by `@flora/client-core`.
+const TS_GENERATED_AUTH: &str = "packages/flora_client_core/src/contracts/generated/auth.ts";
+const TS_GENERATED_EPOCH_CHECK: &str =
+    "packages/flora_client_core/src/contracts/generated/epoch_check.ts";
+const TS_GENERATED_MEDIA_SIGNING: &str =
+    "packages/flora_client_core/src/contracts/generated/media_signing.ts";
+const TS_GENERATED_FEED: &str = "packages/flora_client_core/src/contracts/generated/feed.ts";
+const TS_GENERATED_INDEX: &str = "packages/flora_client_core/src/contracts/generated/index.ts";
+
+/// The `$defs` the shell contract must publish (`implementation_plan.md` §4 P1-6).
+const SHELL_DEFS: [&str; 7] = [
+    "BridgeTicket",
+    "CacheEntry",
+    "ClientCacheSnapshot",
+    "FormToken",
+    "RenderContext",
+    "SseEnvelope",
+    "UpstreamContext",
+];
+/// `$defs` that are provisional until their superseding item; the value is that item.
+const SHELL_PROVISIONAL_DEFS: [(&str, &str); 2] =
+    [("FormToken", "P4-2a"), ("RenderContext", "P4-2a")];
+/// `ClientCacheSnapshot` field allowlist (`next_architecture.md` §8.3), sorted.
+const SHELL_CACHE_SNAPSHOT_FIELDS: [&str; 5] = [
+    "entries",
+    "generated_at",
+    "route",
+    "snapshot_version",
+    "ttl_seconds",
+];
+/// `CacheEntry` field allowlist (`next_architecture.md` §8.3), sorted.
+const SHELL_CACHE_ENTRY_FIELDS: [&str; 5] = ["count", "display_name", "id", "kind", "updated_at"];
+/// `BffPolicy` field set (`next_architecture.md` §9.2, INV-24), sorted.
+const BFF_POLICY_FIELDS: [&str; 6] = [
+    "auth_edge",
+    "bff_version",
+    "mutation_owner",
+    "session_csrf_owner",
+    "upstream_cache",
+    "upstream_mode",
+];
+/// Single-valued `BffPolicy` fields and the only value they may hold.
+const BFF_POLICY_CONSTANTS: [(&str, &str); 4] = [
+    ("mutation_owner", "shell"),
+    ("session_csrf_owner", "shell"),
+    ("upstream_cache", "private,no-store"),
+    ("upstream_mode", "read-only"),
+];
+
+/// One auth wire DTO: exported field allowlist and required field set, both sorted.
+struct AuthDefinition {
+    name: &'static str,
+    fields: &'static [&'static str],
+    required: &'static [&'static str],
+}
+
+/// The auth `$defs` inventory (`W2a1s`): a DTO is never dropped or added silently.
+const AUTH_DEFINITIONS: [AuthDefinition; 8] = [
+    AuthDefinition {
+        name: "DisableTwoFactorRequest",
+        fields: &["code", "password"],
+        required: &[],
+    },
+    AuthDefinition {
+        name: "LoginRequest",
+        fields: &["email", "password", "phone", "twoFactorCode"],
+        required: &[],
+    },
+    AuthDefinition {
+        name: "LoginResponse",
+        fields: &[
+            "accessToken",
+            "expiresAt",
+            "refreshToken",
+            "requiresProfileCompletion",
+            "tokenType",
+        ],
+        required: &[
+            "accessToken",
+            "expiresAt",
+            "refreshToken",
+            "requiresProfileCompletion",
+            "tokenType",
+        ],
+    },
+    AuthDefinition {
+        name: "RefreshRequest",
+        fields: &["refreshToken"],
+        required: &[],
+    },
+    AuthDefinition {
+        name: "TwoFactorChallengeResponse",
+        fields: &["error", "requiresTwoFactor"],
+        required: &["requiresTwoFactor"],
+    },
+    AuthDefinition {
+        name: "TwoFactorCodeRequest",
+        fields: &["code"],
+        required: &[],
+    },
+    AuthDefinition {
+        name: "TwoFactorPasswordRequest",
+        fields: &["password"],
+        required: &[],
+    },
+    AuthDefinition {
+        name: "TwoFactorSetupResponse",
+        fields: &["otpAuthUri", "secret"],
+        required: &["otpAuthUri", "secret"],
+    },
+];
+
+/// The epoch-check `$defs` inventory, sorted; both objects are fully required.
+const EPOCH_CHECK_FIELDS: [(&str, &[&str]); 2] = [
+    ("FscpEpochCheckRequest", &["lastEpoch", "lastSequence"]),
+    (
+        "FscpEpochCheckResponse",
+        &["currentEpoch", "currentSequence", "reUnlockRequired"],
+    ),
+];
+/// Counter fields: non-negative integers in the JS safe-integer range.
+const EPOCH_CHECK_COUNTERS: [(&str, &str); 4] = [
+    ("FscpEpochCheckRequest", "lastEpoch"),
+    ("FscpEpochCheckRequest", "lastSequence"),
+    ("FscpEpochCheckResponse", "currentEpoch"),
+    ("FscpEpochCheckResponse", "currentSequence"),
+];
+/// `Number.MAX_SAFE_INTEGER`: the same counters travel to the TypeScript client.
+const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+/// The media sign `$defs` inventory and the field allowlist of its objects, sorted.
+const MEDIA_SIGNING_OBJECT_FIELDS: [(&str, &[&str]); 4] = [
+    ("MediaSignBatchRequest", &["items"]),
+    ("MediaSignBatchResponse", &["items"]),
+    ("MediaSignRequest", &["mediaId", "scope", "ttlSeconds"]),
+    ("MediaSignResponse", &["exp", "kid", "ownerModule", "url"]),
+];
+/// The two media sign enums and their only values.
+const MEDIA_SIGNING_ENUMS: [(&str, &[&str]); 2] = [
+    ("MediaOwnerModule", &["content", "messaging"]),
+    ("MediaSignScope", &["public", "user"]),
+];
+/// Non-empty id/URL fields the red media fixtures rely on.
+const MEDIA_SIGNING_NON_EMPTY: [(&str, &str); 3] = [
+    ("MediaSignRequest", "mediaId"),
+    ("MediaSignResponse", "kid"),
+    ("MediaSignResponse", "url"),
+];
+
+/// The feed `$defs` objects and their field allowlists, sorted; every field is required.
+const FEED_OBJECT_FIELDS: [(&str, &[&str]); 4] = [
+    (
+        "FeedPageDto",
+        &["expiresAt", "generatedAt", "hasMore", "items", "nextCursor"],
+    ),
+    (
+        "FeedPostDto",
+        &[
+            "authorAccountBlocked",
+            "authorAvatarUuid",
+            "authorDisplayName",
+            "authorUserUuid",
+            "authorUsername",
+            "commentsCount",
+            "communityAvatarUuid",
+            "communityId",
+            "communityName",
+            "communitySlug",
+            "content",
+            "createdAt",
+            "followedReposts",
+            "hasCommented",
+            "imageUuids",
+            "liked",
+            "likesCount",
+            "postUuid",
+            "reposted",
+            "repostsCount",
+            "video",
+            "viewsCount",
+        ],
+    ),
+    (
+        "FollowedReposterDto",
+        &[
+            "accountBlocked",
+            "avatarUuid",
+            "displayName",
+            "userUuid",
+            "username",
+        ],
+    ),
+    (
+        "PostVideoDto",
+        &["durationMs", "height", "status", "videoUuid", "width"],
+    ),
+];
+/// The feed enum and its only values.
+const FEED_ENUMS: [(&str, &[&str]); 1] = [("PostVideoStatus", &["processing", "ready", "failed"])];
+/// Non-negative integer counters, the same fields travel to the TypeScript client.
+const FEED_COUNTERS: [(&str, &str); 7] = [
+    ("FeedPostDto", "commentsCount"),
+    ("FeedPostDto", "likesCount"),
+    ("FeedPostDto", "repostsCount"),
+    ("FeedPostDto", "viewsCount"),
+    ("PostVideoDto", "width"),
+    ("PostVideoDto", "height"),
+    ("PostVideoDto", "durationMs"),
+];
+/// Fields that carry an explicit `null` on the wire (`architecture.md` §4.3).
+const FEED_NULLABLE: [(&str, &str); 9] = [
+    ("FeedPageDto", "nextCursor"),
+    ("FeedPostDto", "authorAvatarUuid"),
+    ("FeedPostDto", "communityId"),
+    ("FeedPostDto", "communityName"),
+    ("FeedPostDto", "communitySlug"),
+    ("FeedPostDto", "communityAvatarUuid"),
+    ("FeedPostDto", "video"),
+    ("FeedPostDto", "followedReposts"),
+    ("FollowedReposterDto", "avatarUuid"),
+];
+
+/// The only dialect the contract artifacts are written in.
+const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
+
+/// Instance types of JSON Schema 2020-12 §4.2.1.
+const INSTANCE_TYPES: [&str; 7] = [
+    "null", "boolean", "object", "array", "number", "string", "integer",
+];
+
+/// One file owned by the generator.
+pub struct GeneratedFile {
+    /// Path relative to the repository root.
+    pub path: &'static str,
+    /// Exact contents written to `path`.
+    pub contents: String,
+}
+
+/// Repository root, derived from this crate's location (`backend/crates/<crate>`).
+pub fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+/// Read a repository-relative JSON document.
+pub fn read_json(relative_path: &str) -> Result<Value> {
+    let text = fs::read_to_string(repo_root().join(relative_path))
+        .with_context(|| format!("{relative_path}: cannot be read"))?;
+    serde_json::from_str(&text).with_context(|| format!("{relative_path}: not valid JSON"))
+}
+
+/// Parse and validate a `bridge_abi_version` envelope.
+///
+/// The generated type enforces the schema: both fields are required, unknown fields are
+/// rejected, `bridge_abi_version` cannot be `0` (`NonZeroU32`) and `ui_build_id` cannot be
+/// empty (newtype carrying `minLength`). The check here covers what a generated `serde` impl
+/// cannot state on its own: the envelope round-trips without losing a field.
+pub fn bridge_abi_version(value: &Value) -> Result<BridgeAbiVersion> {
+    let envelope: BridgeAbiVersion = serde_json::from_value(value.clone())
+        .context("bridge_abi_version: envelope rejected by the generated type")?;
+    let round_trip = serde_json::to_value(&envelope)
+        .context("bridge_abi_version: envelope is not serializable")?;
+    if round_trip != *value {
+        bail!("bridge_abi_version: envelope does not round-trip through the generated type");
+    }
+    Ok(envelope)
+}
+
+/// `contract-schema` job.
+pub fn check() -> Result<()> {
+    let root = repo_root();
+    let mut schema_files = Vec::new();
+    collect_schemas(&root.join(CONTRACTS_DIR), &mut schema_files)?;
+    let mut bridge_schema = None;
+    let mut shell_schema = None;
+    let mut bff_schema = None;
+    let mut auth_schema = None;
+    let mut epoch_check_schema = None;
+    let mut media_signing_schema = None;
+    let mut feed_schema = None;
+
+    let checked_in = [
+        BRIDGE_ABI_VERSION_SCHEMA,
+        FSCP_CONTRACTS_SCHEMA,
+        SHELL_SCHEMA,
+        BFF_SCHEMA,
+        AUTH_SCHEMA,
+        EPOCH_CHECK_SCHEMA,
+        MEDIA_SIGNING_SCHEMA,
+        FEED_SCHEMA,
+    ];
+    let relative = schema_files
+        .iter()
+        .map(|path| {
+            path.strip_prefix(&root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect::<Vec<_>>();
+    for expected in checked_in {
+        if !relative.iter().any(|found| found == expected) {
+            bail!("{expected}: contract artifact is missing");
+        }
+    }
+    for (path, name) in schema_files.iter().zip(&relative) {
+        let text = fs::read_to_string(path).with_context(|| format!("{name}: cannot be read"))?;
+        let schema: Value =
+            serde_json::from_str(&text).with_context(|| format!("{name}: not valid JSON"))?;
+        validate_schema_document(name, &schema)?;
+        if name == BRIDGE_ABI_VERSION_SCHEMA {
+            bridge_schema = Some(schema);
+        } else if name == SHELL_SCHEMA {
+            shell_schema = Some(schema);
+        } else if name == BFF_SCHEMA {
+            bff_schema = Some(schema);
+        } else if name == AUTH_SCHEMA {
+            auth_schema = Some(schema);
+        } else if name == EPOCH_CHECK_SCHEMA {
+            epoch_check_schema = Some(schema);
+        } else if name == MEDIA_SIGNING_SCHEMA {
+            media_signing_schema = Some(schema);
+        } else if name == FEED_SCHEMA {
+            feed_schema = Some(schema);
+        }
+    }
+    let bridge_schema =
+        bridge_schema.with_context(|| format!("{BRIDGE_ABI_VERSION_SCHEMA}: not validated"))?;
+    assert_bridge_envelope_invariants(&bridge_schema)?;
+    let shell_schema = shell_schema.with_context(|| format!("{SHELL_SCHEMA}: not validated"))?;
+    assert_shell_contract(&shell_schema)?;
+    let bff_schema = bff_schema.with_context(|| format!("{BFF_SCHEMA}: not validated"))?;
+    assert_bff_policy(&bff_schema)?;
+    let auth_schema = auth_schema.with_context(|| format!("{AUTH_SCHEMA}: not validated"))?;
+    assert_auth_contract(&auth_schema)?;
+    let epoch_check_schema =
+        epoch_check_schema.with_context(|| format!("{EPOCH_CHECK_SCHEMA}: not validated"))?;
+    assert_epoch_check(&epoch_check_schema)?;
+    let media_signing_schema =
+        media_signing_schema.with_context(|| format!("{MEDIA_SIGNING_SCHEMA}: not validated"))?;
+    assert_media_signing(&media_signing_schema)?;
+    let feed_schema = feed_schema.with_context(|| format!("{FEED_SCHEMA}: not validated"))?;
+    assert_feed_contract(&feed_schema)?;
+    println!(
+        "contract-schema: {} schema document(s) are well-formed 2020-12",
+        schema_files.len()
+    );
+
+    let green = read_json(BRIDGE_ABI_VERSION_GREEN_FIXTURE)?;
+    bridge_abi_version(&green).with_context(|| {
+        format!("{BRIDGE_ABI_VERSION_GREEN_FIXTURE}: green fixture must be accepted")
+    })?;
+    if field_names(&green)? != required_fields(&bridge_schema)? {
+        bail!(
+            "{BRIDGE_ABI_VERSION_GREEN_FIXTURE}: envelope fields do not match the schema's required fields"
+        );
+    }
+
+    let red = read_json(BRIDGE_ABI_VERSION_RED_FIXTURE)?;
+    if bridge_abi_version(&red).is_ok() {
+        bail!(
+            "{BRIDGE_ABI_VERSION_RED_FIXTURE}: red fixture was accepted — a below-minimum version or a blank ui_build_id must be rejected"
+        );
+    }
+    println!("contract-schema: bridge_abi_version green fixture accepted, red fixture rejected");
+
+    check_shell_fixtures()?;
+    check_bff_fixtures()?;
+    check_auth_fixtures(&auth_schema)?;
+    check_epoch_check_fixtures(&epoch_check_schema)?;
+    check_media_signing_fixtures(&media_signing_schema)?;
+    check_feed_fixtures(&feed_schema)?;
+    Ok(())
+}
+
+/// The ABI invariants the generated DTO relies on must stay declared by the schema itself:
+/// dropping one of them here would leave the codegen enforcing a contract nobody published.
+fn assert_bridge_envelope_invariants(schema: &Value) -> Result<()> {
+    let object = schema
+        .as_object()
+        .with_context(|| format!("{BRIDGE_ABI_VERSION_SCHEMA}: root must be an object"))?;
+    if object.get("additionalProperties") != Some(&Value::Bool(false)) {
+        bail!("{BRIDGE_ABI_VERSION_SCHEMA}: additionalProperties must be false");
+    }
+    let properties = object
+        .get("properties")
+        .and_then(Value::as_object)
+        .with_context(|| format!("{BRIDGE_ABI_VERSION_SCHEMA}: properties must be an object"))?;
+    let version = properties.get("bridge_abi_version").with_context(|| {
+        format!("{BRIDGE_ABI_VERSION_SCHEMA}: bridge_abi_version is not declared")
+    })?;
+    if version.get("format").and_then(Value::as_str) != Some("uint32") {
+        bail!("{BRIDGE_ABI_VERSION_SCHEMA}: bridge_abi_version must declare format uint32");
+    }
+    if version.get("minimum").and_then(Value::as_u64) != Some(1) {
+        bail!("{BRIDGE_ABI_VERSION_SCHEMA}: bridge_abi_version must declare minimum 1");
+    }
+    let ui_build_id = properties
+        .get("ui_build_id")
+        .with_context(|| format!("{BRIDGE_ABI_VERSION_SCHEMA}: ui_build_id is not declared"))?;
+    if ui_build_id.get("minLength").and_then(Value::as_u64) != Some(1) {
+        bail!("{BRIDGE_ABI_VERSION_SCHEMA}: ui_build_id must declare minLength 1");
+    }
+    Ok(())
+}
+
+fn field_names(value: &Value) -> Result<Vec<String>> {
+    let mut names = value
+        .as_object()
+        .context("envelope must be an object")?
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    names.sort();
+    Ok(names)
+}
+
+fn required_fields(schema: &Value) -> Result<Vec<String>> {
+    let mut names = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .context("schema must declare required fields")?
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .map(str::to_owned)
+                .context("required entries must be strings")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    names.sort();
+    Ok(names)
+}
+
+/// One `$defs` entry of a contract schema.
+fn schema_def<'a>(
+    source: &str,
+    defs: &'a serde_json::Map<String, Value>,
+    name: &str,
+) -> Result<&'a Value> {
+    defs.get(name)
+        .with_context(|| format!("{source}: $defs.{name} is missing"))
+}
+
+fn sorted_object_keys(object: &serde_json::Map<String, Value>) -> Vec<String> {
+    let mut names = object.keys().cloned().collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<String, Value>> {
+    schema
+        .get("$defs")
+        .and_then(Value::as_object)
+        .with_context(|| format!("{source}: $defs must be an object"))
+}
+
+/// The shell contract publishes the exact `$defs` inventory, keeps provisional parts marked
+/// and owns a closed snapshot field allowlist (`implementation_plan.md` §4 P1-6).
+fn assert_shell_contract(schema: &Value) -> Result<()> {
+    if schema.get("x-shell-version").and_then(Value::as_u64) != Some(1) {
+        bail!("{SHELL_SCHEMA}: x-shell-version must be 1");
+    }
+    let defs = defs_of(SHELL_SCHEMA, schema)?;
+    for name in SHELL_DEFS {
+        let definition = schema_def(SHELL_SCHEMA, defs, name)?;
+        if definition.get("additionalProperties") != Some(&Value::Bool(false)) {
+            bail!("{SHELL_SCHEMA}: $defs.{name} must be closed (additionalProperties: false)");
+        }
+    }
+    for (name, superseded_by) in SHELL_PROVISIONAL_DEFS {
+        let definition = schema_def(SHELL_SCHEMA, defs, name)?;
+        let marker = definition.get("x-provisional").with_context(|| {
+            format!("{SHELL_SCHEMA}: $defs.{name} must carry x-provisional until {superseded_by}")
+        })?;
+        if marker.get("superseded-by").and_then(Value::as_str) != Some(superseded_by) {
+            bail!(
+                "{SHELL_SCHEMA}: $defs.{name} x-provisional.superseded-by must be {superseded_by}"
+            );
+        }
+    }
+    for name in SHELL_DEFS {
+        let definition = schema_def(SHELL_SCHEMA, defs, name)?;
+        let is_provisional = SHELL_PROVISIONAL_DEFS
+            .iter()
+            .any(|(provisional, _)| *provisional == name);
+        if !is_provisional && definition.get("x-provisional").is_some() {
+            bail!("{SHELL_SCHEMA}: $defs.{name} is final for P1-6 and must not be provisional");
+        }
+    }
+    assert_closed_properties(
+        SHELL_SCHEMA,
+        defs,
+        "ClientCacheSnapshot",
+        &SHELL_CACHE_SNAPSHOT_FIELDS,
+    )?;
+    assert_closed_properties(SHELL_SCHEMA, defs, "CacheEntry", &SHELL_CACHE_ENTRY_FIELDS)?;
+    if defs.len() != SHELL_DEFS.len() {
+        bail!(
+            "{SHELL_SCHEMA}: $defs publishes {} entries, expected {} — shell-contract is a closed inventory",
+            defs.len(),
+            SHELL_DEFS.len()
+        );
+    }
+    Ok(())
+}
+
+fn assert_closed_properties(
+    source: &str,
+    defs: &serde_json::Map<String, Value>,
+    name: &str,
+    allowlist: &[&str],
+) -> Result<()> {
+    let definition = schema_def(source, defs, name)?;
+    let properties = definition
+        .get("properties")
+        .and_then(Value::as_object)
+        .with_context(|| format!("{source}: $defs.{name}.properties must be an object"))?;
+    let declared = sorted_object_keys(properties);
+    let expected = allowlist
+        .iter()
+        .map(|field| (*field).to_owned())
+        .collect::<Vec<_>>();
+    if declared != expected {
+        bail!(
+            "{source}: $defs.{name} allowlist drifted: expected {expected:?}, found {declared:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `BffPolicy` is policy only: a closed field set, no upstream writes, one auth edge.
+fn assert_bff_policy(schema: &Value) -> Result<()> {
+    if schema.get("x-bff-version").and_then(Value::as_u64) != Some(1) {
+        bail!("{BFF_SCHEMA}: x-bff-version must be 1");
+    }
+    let defs = defs_of(BFF_SCHEMA, schema)?;
+    let policy = schema_def(BFF_SCHEMA, defs, "BffPolicy")?;
+    if policy.get("additionalProperties") != Some(&Value::Bool(false)) {
+        bail!("{BFF_SCHEMA}: $defs.BffPolicy must be closed (additionalProperties: false)");
+    }
+    assert_closed_properties(BFF_SCHEMA, defs, "BffPolicy", &BFF_POLICY_FIELDS)?;
+    let required = required_fields(policy).with_context(|| format!("{BFF_SCHEMA}: BffPolicy"))?;
+    let expected = BFF_POLICY_FIELDS.map(str::to_owned).to_vec();
+    if required != expected {
+        bail!("{BFF_SCHEMA}: BffPolicy required fields must be {expected:?}, found {required:?}");
+    }
+    let properties = policy
+        .get("properties")
+        .and_then(Value::as_object)
+        .with_context(|| format!("{BFF_SCHEMA}: $defs.BffPolicy.properties must be an object"))?;
+    let auth_edge = properties
+        .get("auth_edge")
+        .with_context(|| format!("{BFF_SCHEMA}: auth_edge is not declared"))?;
+    let edges = auth_edge
+        .get("enum")
+        .and_then(Value::as_array)
+        .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if edges != ["nextjs", "rust-shell"] {
+        bail!("{BFF_SCHEMA}: auth_edge must enumerate nextjs and rust-shell");
+    }
+    for (field, value) in BFF_POLICY_CONSTANTS {
+        let property = properties
+            .get(field)
+            .with_context(|| format!("{BFF_SCHEMA}: {field} is not declared"))?;
+        if property.get("const").and_then(Value::as_str) != Some(value) {
+            bail!("{BFF_SCHEMA}: {field} must be const {value}");
+        }
+    }
+    Ok(())
+}
+
+/// `$defs` inventory of a contract: no definition is added or dropped silently.
+fn assert_defs_inventory(
+    source: &str,
+    defs: &serde_json::Map<String, Value>,
+    expected: &[&str],
+) -> Result<()> {
+    let declared = sorted_object_keys(defs);
+    let expected = expected
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
+    if declared != expected {
+        bail!("{source}: $defs drifted: expected {expected:?}, found {declared:?}");
+    }
+    Ok(())
+}
+
+fn assert_object_definition(
+    source: &str,
+    defs: &serde_json::Map<String, Value>,
+    name: &str,
+) -> Result<()> {
+    let definition = schema_def(source, defs, name)?;
+    if definition.get("type").and_then(Value::as_str) != Some("object") {
+        bail!("{source}: $defs.{name} must be an object");
+    }
+    if definition.get("additionalProperties") != Some(&Value::Bool(false)) {
+        bail!("{source}: $defs.{name} must be closed (additionalProperties: false)");
+    }
+    Ok(())
+}
+
+/// Required field names of a definition, sorted; absent `required` means none.
+fn declared_required(definition: &Value) -> Vec<String> {
+    let mut names = definition
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn assert_required_set(
+    source: &str,
+    defs: &serde_json::Map<String, Value>,
+    name: &str,
+    expected: &[&str],
+) -> Result<()> {
+    let definition = schema_def(source, defs, name)?;
+    let declared = declared_required(definition);
+    let expected = expected
+        .iter()
+        .map(|field| (*field).to_owned())
+        .collect::<Vec<_>>();
+    if declared != expected {
+        bail!("{source}: $defs.{name} required fields must be {expected:?}, found {declared:?}");
+    }
+    Ok(())
+}
+
+fn property_of<'a>(
+    source: &str,
+    defs: &'a serde_json::Map<String, Value>,
+    name: &str,
+    field: &str,
+) -> Result<&'a Value> {
+    let definition = schema_def(source, defs, name)?;
+    definition
+        .get("properties")
+        .and_then(Value::as_object)
+        .and_then(|properties| properties.get(field))
+        .with_context(|| format!("{source}: $defs.{name}.properties.{field} is missing"))
+}
+
+fn assert_camel_case(source: &str, name: &str, field: &str) -> Result<()> {
+    let mut characters = field.chars();
+    let valid = characters
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase())
+        && characters.all(|character| character.is_ascii_alphanumeric());
+    if !valid {
+        bail!("{source}: $defs.{name}.properties.{field} is not camelCase");
+    }
+    Ok(())
+}
+
+/// The property accepts `null` explicitly, either through `type: ["null", …]` or `anyOf`.
+fn declares_null(property: &Value) -> bool {
+    match property.get("type") {
+        Some(Value::String(name)) => name == "null",
+        Some(Value::Array(names)) => names.iter().any(|name| name.as_str() == Some("null")),
+        _ => property
+            .get("anyOf")
+            .and_then(Value::as_array)
+            .is_some_and(|branches| {
+                branches
+                    .iter()
+                    .any(|branch| branch.get("type").and_then(Value::as_str) == Some("null"))
+            }),
+    }
+}
+
+/// Auth is a closed `$defs` inventory with camelCase fields, explicit nullability and fixed
+/// required sets (`architecture.md` §4.3; `W2a1s`).
+fn assert_auth_contract(schema: &Value) -> Result<()> {
+    if schema.get("x-auth-version").and_then(Value::as_u64) != Some(1) {
+        bail!("{AUTH_SCHEMA}: x-auth-version must be 1");
+    }
+    let defs = defs_of(AUTH_SCHEMA, schema)?;
+    let inventory = AUTH_DEFINITIONS
+        .iter()
+        .map(|definition| definition.name)
+        .collect::<Vec<_>>();
+    assert_defs_inventory(AUTH_SCHEMA, defs, &inventory)?;
+
+    for definition in AUTH_DEFINITIONS {
+        assert_object_definition(AUTH_SCHEMA, defs, definition.name)?;
+        assert_closed_properties(AUTH_SCHEMA, defs, definition.name, definition.fields)?;
+        assert_required_set(AUTH_SCHEMA, defs, definition.name, definition.required)?;
+        let declared = schema_def(AUTH_SCHEMA, defs, definition.name)?;
+        let properties = declared
+            .get("properties")
+            .and_then(Value::as_object)
+            .with_context(|| {
+                format!(
+                    "{AUTH_SCHEMA}: $defs.{}.properties must be an object",
+                    definition.name
+                )
+            })?;
+        for (field, property) in properties {
+            assert_camel_case(AUTH_SCHEMA, definition.name, field)?;
+            let nullable = declares_null(property);
+            let required = definition.required.contains(&field.as_str());
+            match (required, nullable) {
+                (true, true) => bail!(
+                    "{AUTH_SCHEMA}: $defs.{}.{field} is required and therefore must not be nullable",
+                    definition.name
+                ),
+                (false, false) => bail!(
+                    "{AUTH_SCHEMA}: $defs.{}.{field} is optional and therefore must declare null explicitly",
+                    definition.name
+                ),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Epoch check counters are non-negative JS safe integers, so the TS client never loses
+/// precision; both objects are closed and fully required (`W2a1s`).
+fn assert_epoch_check(schema: &Value) -> Result<()> {
+    if schema.get("x-epoch-check-version").and_then(Value::as_u64) != Some(1) {
+        bail!("{EPOCH_CHECK_SCHEMA}: x-epoch-check-version must be 1");
+    }
+    let defs = defs_of(EPOCH_CHECK_SCHEMA, schema)?;
+    let inventory = EPOCH_CHECK_FIELDS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>();
+    assert_defs_inventory(EPOCH_CHECK_SCHEMA, defs, &inventory)?;
+
+    for (name, fields) in EPOCH_CHECK_FIELDS {
+        assert_object_definition(EPOCH_CHECK_SCHEMA, defs, name)?;
+        assert_closed_properties(EPOCH_CHECK_SCHEMA, defs, name, fields)?;
+        assert_required_set(EPOCH_CHECK_SCHEMA, defs, name, fields)?;
+        for field in fields {
+            assert_camel_case(EPOCH_CHECK_SCHEMA, name, field)?;
+        }
+    }
+    for (name, field) in EPOCH_CHECK_COUNTERS {
+        let counter = property_of(EPOCH_CHECK_SCHEMA, defs, name, field)?;
+        if counter.get("type").and_then(Value::as_str) != Some("integer") {
+            bail!("{EPOCH_CHECK_SCHEMA}: $defs.{name}.{field} must be an integer");
+        }
+        // `format: uint64` is what makes `typify` emit `u64` instead of `i64`; without it the
+        // generated client copy would accept a negative counter.
+        if counter.get("format").and_then(Value::as_str) != Some("uint64") {
+            bail!("{EPOCH_CHECK_SCHEMA}: $defs.{name}.{field} must declare format uint64");
+        }
+        if counter.get("minimum").and_then(Value::as_u64) != Some(0) {
+            bail!("{EPOCH_CHECK_SCHEMA}: $defs.{name}.{field} must declare minimum 0");
+        }
+        if counter.get("maximum").and_then(Value::as_u64) != Some(JS_SAFE_INTEGER) {
+            bail!(
+                "{EPOCH_CHECK_SCHEMA}: $defs.{name}.{field} must declare maximum {JS_SAFE_INTEGER}"
+            );
+        }
+    }
+    let re_unlock = property_of(
+        EPOCH_CHECK_SCHEMA,
+        defs,
+        "FscpEpochCheckResponse",
+        "reUnlockRequired",
+    )?;
+    if re_unlock.get("type").and_then(Value::as_str) != Some("boolean") {
+        bail!(
+            "{EPOCH_CHECK_SCHEMA}: $defs.FscpEpochCheckResponse.reUnlockRequired must be boolean"
+        );
+    }
+    Ok(())
+}
+
+/// Media sign objects stay closed, the two enums stay closed and the TTL/id bounds back the red
+/// fixtures (`signed_urls.md` §3, §4).
+fn assert_media_signing(schema: &Value) -> Result<()> {
+    if schema
+        .get("x-media-signing-version")
+        .and_then(Value::as_u64)
+        != Some(1)
+    {
+        bail!("{MEDIA_SIGNING_SCHEMA}: x-media-signing-version must be 1");
+    }
+    let defs = defs_of(MEDIA_SIGNING_SCHEMA, schema)?;
+    let mut inventory = MEDIA_SIGNING_OBJECT_FIELDS
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(MEDIA_SIGNING_ENUMS.iter().map(|(name, _)| *name))
+        .collect::<Vec<_>>();
+    inventory.sort_unstable();
+    assert_defs_inventory(MEDIA_SIGNING_SCHEMA, defs, &inventory)?;
+
+    for (name, fields) in MEDIA_SIGNING_OBJECT_FIELDS {
+        assert_object_definition(MEDIA_SIGNING_SCHEMA, defs, name)?;
+        assert_closed_properties(MEDIA_SIGNING_SCHEMA, defs, name, fields)?;
+    }
+    for (name, values) in MEDIA_SIGNING_ENUMS {
+        let definition = schema_def(MEDIA_SIGNING_SCHEMA, defs, name)?;
+        if definition.get("type").and_then(Value::as_str) != Some("string") {
+            bail!("{MEDIA_SIGNING_SCHEMA}: $defs.{name} must be a string enum");
+        }
+        let declared = definition
+            .get("enum")
+            .and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if declared != values {
+            bail!(
+                "{MEDIA_SIGNING_SCHEMA}: $defs.{name} must enumerate {values:?}, found {declared:?}"
+            );
+        }
+    }
+    let ttl = property_of(MEDIA_SIGNING_SCHEMA, defs, "MediaSignRequest", "ttlSeconds")?;
+    if ttl.get("minimum").and_then(Value::as_u64) != Some(1)
+        || ttl.get("maximum").and_then(Value::as_u64) != Some(3600)
+    {
+        bail!("{MEDIA_SIGNING_SCHEMA}: MediaSignRequest.ttlSeconds must stay within 1..=3600");
+    }
+    for (name, field) in MEDIA_SIGNING_NON_EMPTY {
+        let property = property_of(MEDIA_SIGNING_SCHEMA, defs, name, field)?;
+        if property.get("minLength").and_then(Value::as_u64) != Some(1) {
+            bail!("{MEDIA_SIGNING_SCHEMA}: $defs.{name}.{field} must declare minLength 1");
+        }
+    }
+    Ok(())
+}
+
+/// Feed is a closed `$defs` inventory: every object fully required and closed, camelCase fields,
+/// explicit nullability, non-negative counters and a closed video status enum
+/// (`architecture.md` §4.3; `FeedSerializer` is the wire SoT).
+fn assert_feed_contract(schema: &Value) -> Result<()> {
+    if schema.get("x-feed-version").and_then(Value::as_u64) != Some(1) {
+        bail!("{FEED_SCHEMA}: x-feed-version must be 1");
+    }
+    let defs = defs_of(FEED_SCHEMA, schema)?;
+    let mut inventory = FEED_OBJECT_FIELDS
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(FEED_ENUMS.iter().map(|(name, _)| *name))
+        .collect::<Vec<_>>();
+    inventory.sort_unstable();
+    assert_defs_inventory(FEED_SCHEMA, defs, &inventory)?;
+
+    for (name, fields) in FEED_OBJECT_FIELDS {
+        assert_object_definition(FEED_SCHEMA, defs, name)?;
+        assert_closed_properties(FEED_SCHEMA, defs, name, fields)?;
+        assert_required_set(FEED_SCHEMA, defs, name, fields)?;
+        for field in fields {
+            assert_camel_case(FEED_SCHEMA, name, field)?;
+            let property = property_of(FEED_SCHEMA, defs, name, field)?;
+            let nullable = FEED_NULLABLE
+                .iter()
+                .any(|(owner, candidate)| *owner == name && candidate == field);
+            if declares_null(property) != nullable {
+                bail!(
+                    "{FEED_SCHEMA}: $defs.{name}.{field} must {}declare null",
+                    if nullable { "" } else { "not " }
+                );
+            }
+        }
+    }
+
+    for (name, values) in FEED_ENUMS {
+        let definition = schema_def(FEED_SCHEMA, defs, name)?;
+        if definition.get("type").and_then(Value::as_str) != Some("string") {
+            bail!("{FEED_SCHEMA}: $defs.{name} must be a string enum");
+        }
+        let declared = definition
+            .get("enum")
+            .and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if declared != values {
+            bail!("{FEED_SCHEMA}: $defs.{name} must enumerate {values:?}, found {declared:?}");
+        }
+    }
+
+    for (name, field) in FEED_COUNTERS {
+        let counter = property_of(FEED_SCHEMA, defs, name, field)?;
+        if counter.get("type").and_then(Value::as_str) != Some("integer") {
+            bail!("{FEED_SCHEMA}: $defs.{name}.{field} must be an integer");
+        }
+        // `format: uint64` is what makes `typify` emit `u64` instead of `i64`; without it the
+        // generated client copy would accept a negative counter.
+        if counter.get("format").and_then(Value::as_str) != Some("uint64") {
+            bail!("{FEED_SCHEMA}: $defs.{name}.{field} must declare format uint64");
+        }
+        if counter.get("minimum").and_then(Value::as_u64) != Some(0) {
+            bail!("{FEED_SCHEMA}: $defs.{name}.{field} must declare minimum 0");
+        }
+    }
+
+    // Nested references are part of the wire shape: renaming a nested DTO or dropping its null
+    // branch would leave a page no consumer can parse.
+    assert_array_ref(
+        FEED_SCHEMA,
+        "FeedPageDto.items",
+        property_of(FEED_SCHEMA, defs, "FeedPageDto", "items")?,
+        "#/$defs/FeedPostDto",
+    )?;
+    let image_uuids = property_of(FEED_SCHEMA, defs, "FeedPostDto", "imageUuids")?;
+    if image_uuids
+        .get("items")
+        .and_then(|items| items.get("type"))
+        .and_then(Value::as_str)
+        != Some("string")
+    {
+        bail!("{FEED_SCHEMA}: $defs.FeedPostDto.imageUuids items must be strings");
+    }
+    assert_nullable_ref(
+        FEED_SCHEMA,
+        "FeedPostDto.video",
+        property_of(FEED_SCHEMA, defs, "FeedPostDto", "video")?,
+        "#/$defs/PostVideoDto",
+    )?;
+    assert_nullable_array_ref(
+        FEED_SCHEMA,
+        "FeedPostDto.followedReposts",
+        property_of(FEED_SCHEMA, defs, "FeedPostDto", "followedReposts")?,
+        "#/$defs/FollowedReposterDto",
+    )?;
+    let status = property_of(FEED_SCHEMA, defs, "PostVideoDto", "status")?;
+    if status.get("$ref").and_then(Value::as_str) != Some("#/$defs/PostVideoStatus") {
+        bail!("{FEED_SCHEMA}: $defs.PostVideoDto.status must reference #/$defs/PostVideoStatus");
+    }
+    Ok(())
+}
+
+/// An array property whose items reference one `$defs` entry.
+fn assert_array_ref(source: &str, at: &str, property: &Value, expected: &str) -> Result<()> {
+    let reference = property
+        .get("items")
+        .and_then(|items| items.get("$ref"))
+        .and_then(Value::as_str);
+    if reference != Some(expected) {
+        bail!("{source}: $defs.{at} items must reference {expected}");
+    }
+    Ok(())
+}
+
+/// A two-branch `anyOf` of a `$ref` and `null`.
+fn assert_nullable_ref(source: &str, at: &str, property: &Value, expected: &str) -> Result<()> {
+    let branches = nullable_branches(source, at, property)?;
+    if !branches
+        .iter()
+        .any(|branch| branch.get("$ref").and_then(Value::as_str) == Some(expected))
+    {
+        bail!("{source}: $defs.{at} must reference {expected} alongside its null branch");
+    }
+    Ok(())
+}
+
+/// A two-branch `anyOf` of an array of `$ref` and `null`.
+fn assert_nullable_array_ref(
+    source: &str,
+    at: &str,
+    property: &Value,
+    expected: &str,
+) -> Result<()> {
+    let branches = nullable_branches(source, at, property)?;
+    let matches = branches.iter().any(|branch| {
+        branch.get("type").and_then(Value::as_str) == Some("array")
+            && branch
+                .get("items")
+                .and_then(|items| items.get("$ref"))
+                .and_then(Value::as_str)
+                == Some(expected)
+    });
+    if !matches {
+        bail!("{source}: $defs.{at} must be an array of {expected} alongside its null branch");
+    }
+    Ok(())
+}
+
+/// The branches of a nullable property: exactly one schema plus `null`.
+fn nullable_branches<'a>(source: &str, at: &str, property: &'a Value) -> Result<&'a [Value]> {
+    let branches = property
+        .get("anyOf")
+        .and_then(Value::as_array)
+        .with_context(|| format!("{source}: $defs.{at} must pair a schema with null in anyOf"))?;
+    if branches.len() != 2
+        || !branches
+            .iter()
+            .any(|branch| branch.get("type").and_then(Value::as_str) == Some("null"))
+    {
+        bail!("{source}: $defs.{at} must pair exactly one schema with null");
+    }
+    Ok(branches)
+}
+
+/// Validate a green fixture against one `$defs` entry of its schema.
+fn accept_instance(source: &str, schema: &Value, definition: &str, fixture: &str) -> Result<()> {
+    let defs = defs_of(source, schema)?;
+    let definition_schema = schema_def(source, defs, definition)?;
+    let value = read_json(fixture)?;
+    instance::validate_instance(
+        &format!("{source}#/$defs/{definition}"),
+        schema,
+        definition_schema,
+        &value,
+    )
+    .with_context(|| format!("{fixture}: green fixture must be accepted by the schema"))
+}
+
+/// A red fixture must be rejected by the same schema entry.
+fn reject_instance(
+    source: &str,
+    schema: &Value,
+    definition: &str,
+    fixture: &str,
+    why: &str,
+) -> Result<()> {
+    let defs = defs_of(source, schema)?;
+    let definition_schema = schema_def(source, defs, definition)?;
+    let value = read_json(fixture)?;
+    if instance::validate_instance(
+        &format!("{source}#/$defs/{definition}"),
+        schema,
+        definition_schema,
+        &value,
+    )
+    .is_ok()
+    {
+        bail!("{fixture}: red fixture was accepted — {why}");
+    }
+    Ok(())
+}
+
+fn check_auth_fixtures(schema: &Value) -> Result<()> {
+    for (definition, fixture) in [
+        ("LoginRequest", AUTH_LOGIN_REQUEST_GREEN),
+        ("LoginResponse", AUTH_LOGIN_RESPONSE_GREEN),
+        ("RefreshRequest", AUTH_REFRESH_REQUEST_GREEN),
+        (
+            "TwoFactorChallengeResponse",
+            AUTH_TWO_FACTOR_CHALLENGE_GREEN,
+        ),
+        (
+            "TwoFactorPasswordRequest",
+            AUTH_TWO_FACTOR_PASSWORD_REQUEST_GREEN,
+        ),
+        ("TwoFactorCodeRequest", AUTH_TWO_FACTOR_CODE_REQUEST_GREEN),
+        (
+            "DisableTwoFactorRequest",
+            AUTH_DISABLE_TWO_FACTOR_REQUEST_GREEN,
+        ),
+        (
+            "TwoFactorSetupResponse",
+            AUTH_TWO_FACTOR_SETUP_RESPONSE_GREEN,
+        ),
+    ] {
+        accept_instance(AUTH_SCHEMA, schema, definition, fixture)?;
+    }
+
+    accept_fixture::<LoginRequest>(AUTH_LOGIN_REQUEST_GREEN)?;
+    accept_fixture::<LoginResponse>(AUTH_LOGIN_RESPONSE_GREEN)?;
+    accept_fixture::<RefreshRequest>(AUTH_REFRESH_REQUEST_GREEN)?;
+    accept_fixture::<TwoFactorChallengeResponse>(AUTH_TWO_FACTOR_CHALLENGE_GREEN)?;
+    accept_fixture::<TwoFactorPasswordRequest>(AUTH_TWO_FACTOR_PASSWORD_REQUEST_GREEN)?;
+    accept_fixture::<TwoFactorCodeRequest>(AUTH_TWO_FACTOR_CODE_REQUEST_GREEN)?;
+    accept_fixture::<DisableTwoFactorRequest>(AUTH_DISABLE_TWO_FACTOR_REQUEST_GREEN)?;
+    accept_fixture::<TwoFactorSetupResponse>(AUTH_TWO_FACTOR_SETUP_RESPONSE_GREEN)?;
+
+    for (definition, fixture, why) in [
+        (
+            "LoginRequest",
+            AUTH_LOGIN_REQUEST_UNKNOWN_FIELD,
+            "an undeclared field is not part of the login request",
+        ),
+        (
+            "LoginRequest",
+            AUTH_LOGIN_REQUEST_NON_STRING_PASSWORD,
+            "password is a nullable string",
+        ),
+        (
+            "LoginResponse",
+            AUTH_LOGIN_RESPONSE_MISSING_TOKEN_TYPE,
+            "tokenType is required",
+        ),
+        (
+            "TwoFactorChallengeResponse",
+            AUTH_TWO_FACTOR_CHALLENGE_NON_BOOLEAN,
+            "requiresTwoFactor is a boolean",
+        ),
+        (
+            "TwoFactorSetupResponse",
+            AUTH_TWO_FACTOR_SETUP_MISSING_URI,
+            "otpAuthUri is required",
+        ),
+    ] {
+        reject_instance(AUTH_SCHEMA, schema, definition, fixture, why)?;
+    }
+
+    reject_fixture::<LoginRequest>(
+        AUTH_LOGIN_REQUEST_UNKNOWN_FIELD,
+        "an undeclared field is not part of the login request",
+    )?;
+    reject_fixture::<LoginRequest>(
+        AUTH_LOGIN_REQUEST_NON_STRING_PASSWORD,
+        "password is a nullable string",
+    )?;
+    reject_fixture::<LoginResponse>(
+        AUTH_LOGIN_RESPONSE_MISSING_TOKEN_TYPE,
+        "tokenType is required",
+    )?;
+    reject_fixture::<TwoFactorChallengeResponse>(
+        AUTH_TWO_FACTOR_CHALLENGE_NON_BOOLEAN,
+        "requiresTwoFactor is a boolean",
+    )?;
+    reject_fixture::<TwoFactorSetupResponse>(
+        AUTH_TWO_FACTOR_SETUP_MISSING_URI,
+        "otpAuthUri is required",
+    )?;
+    println!("contract-schema: auth green fixtures accepted, red fixtures rejected");
+    Ok(())
+}
+
+fn check_epoch_check_fixtures(schema: &Value) -> Result<()> {
+    accept_instance(
+        EPOCH_CHECK_SCHEMA,
+        schema,
+        "FscpEpochCheckRequest",
+        EPOCH_CHECK_REQUEST_GREEN,
+    )?;
+    accept_instance(
+        EPOCH_CHECK_SCHEMA,
+        schema,
+        "FscpEpochCheckResponse",
+        EPOCH_CHECK_RESPONSE_GREEN,
+    )?;
+
+    accept_fixture::<FscpEpochCheckRequest>(EPOCH_CHECK_REQUEST_GREEN)?;
+    accept_fixture::<FscpEpochCheckResponse>(EPOCH_CHECK_RESPONSE_GREEN)?;
+
+    for (definition, fixture, why) in [
+        (
+            "FscpEpochCheckRequest",
+            EPOCH_CHECK_REQUEST_UNKNOWN_FIELD,
+            "an undeclared field is not part of the epoch check request",
+        ),
+        (
+            "FscpEpochCheckRequest",
+            EPOCH_CHECK_REQUEST_NEGATIVE_EPOCH,
+            "epochs are non-negative",
+        ),
+        (
+            "FscpEpochCheckRequest",
+            EPOCH_CHECK_REQUEST_UNSAFE_INTEGER,
+            "counters must stay inside the JS safe-integer range",
+        ),
+        (
+            "FscpEpochCheckResponse",
+            EPOCH_CHECK_RESPONSE_MISSING_RE_UNLOCK,
+            "reUnlockRequired is required",
+        ),
+        (
+            "FscpEpochCheckResponse",
+            EPOCH_CHECK_RESPONSE_NON_INTEGER,
+            "counters are integers",
+        ),
+    ] {
+        reject_instance(EPOCH_CHECK_SCHEMA, schema, definition, fixture, why)?;
+    }
+
+    reject_fixture::<FscpEpochCheckRequest>(
+        EPOCH_CHECK_REQUEST_UNKNOWN_FIELD,
+        "an undeclared field is not part of the epoch check request",
+    )?;
+    reject_fixture::<FscpEpochCheckRequest>(
+        EPOCH_CHECK_REQUEST_NEGATIVE_EPOCH,
+        "epochs are non-negative",
+    )?;
+    reject_fixture::<FscpEpochCheckResponse>(
+        EPOCH_CHECK_RESPONSE_MISSING_RE_UNLOCK,
+        "reUnlockRequired is required",
+    )?;
+    reject_fixture::<FscpEpochCheckResponse>(
+        EPOCH_CHECK_RESPONSE_NON_INTEGER,
+        "counters are integers",
+    )?;
+    // `fscp_epoch_check_request.red.unsafe_integer.json` is rejected by the schema only: typify
+    // 0.10 emits `u64` and cannot express a range narrower than the Rust type it picks, so the
+    // generated copy accepts values above `Number.MAX_SAFE_INTEGER`.
+    println!("contract-schema: epoch-check green fixtures accepted, red fixtures rejected");
+    Ok(())
+}
+
+fn check_media_signing_fixtures(schema: &Value) -> Result<()> {
+    for (definition, fixture) in [
+        ("MediaSignRequest", MEDIA_SIGN_REQUEST_GREEN),
+        ("MediaSignResponse", MEDIA_SIGN_RESPONSE_GREEN),
+        ("MediaSignBatchRequest", MEDIA_SIGN_BATCH_REQUEST_GREEN),
+        ("MediaSignBatchResponse", MEDIA_SIGN_BATCH_RESPONSE_GREEN),
+    ] {
+        accept_instance(MEDIA_SIGNING_SCHEMA, schema, definition, fixture)?;
+    }
+    for (definition, fixture, why) in [
+        (
+            "MediaSignRequest",
+            MEDIA_SIGN_REQUEST_ZERO_TTL,
+            "ttlSeconds starts at 1",
+        ),
+        (
+            "MediaSignRequest",
+            MEDIA_SIGN_REQUEST_EXTRA_FIELD,
+            "the sign request is closed",
+        ),
+        (
+            "MediaSignResponse",
+            MEDIA_SIGN_RESPONSE_EMPTY_KID,
+            "kid must not be empty",
+        ),
+        (
+            "MediaSignResponse",
+            MEDIA_SIGN_RESPONSE_UNKNOWN_OWNER,
+            "ownerModule is a closed enum",
+        ),
+    ] {
+        reject_instance(MEDIA_SIGNING_SCHEMA, schema, definition, fixture, why)?;
+    }
+    println!("contract-schema: media-signing green fixtures accepted, red fixtures rejected");
+    Ok(())
+}
+
+fn check_feed_fixtures(schema: &Value) -> Result<()> {
+    accept_instance(FEED_SCHEMA, schema, "FeedPageDto", FEED_PAGE_GREEN)?;
+    accept_instance(FEED_SCHEMA, schema, "FeedPageDto", FEED_PAGE_LAST_GREEN)?;
+
+    accept_fixture::<FeedPageDto>(FEED_PAGE_GREEN)?;
+    accept_fixture::<FeedPageDto>(FEED_PAGE_LAST_GREEN)?;
+
+    for (definition, fixture, why) in [
+        (
+            "FeedPageDto",
+            FEED_PAGE_UNKNOWN_FIELD,
+            "the feed page is closed",
+        ),
+        (
+            "FeedPostDto",
+            FEED_POST_MISSING_HAS_COMMENTED,
+            "hasCommented is required",
+        ),
+        (
+            "FeedPostDto",
+            FEED_POST_NEGATIVE_LIKES,
+            "counters are non-negative",
+        ),
+        (
+            "PostVideoDto",
+            POST_VIDEO_UNKNOWN_STATUS,
+            "status is a closed enum",
+        ),
+        (
+            "FollowedReposterDto",
+            FOLLOWED_REPOSTER_MISSING_USER,
+            "userUuid is required",
+        ),
+    ] {
+        reject_instance(FEED_SCHEMA, schema, definition, fixture, why)?;
+    }
+
+    reject_fixture::<FeedPageDto>(FEED_PAGE_UNKNOWN_FIELD, "the feed page is closed")?;
+    reject_fixture::<FeedPostDto>(FEED_POST_MISSING_HAS_COMMENTED, "hasCommented is required")?;
+    reject_fixture::<FeedPostDto>(FEED_POST_NEGATIVE_LIKES, "counters are non-negative")?;
+    reject_fixture::<PostVideoDto>(POST_VIDEO_UNKNOWN_STATUS, "status is a closed enum")?;
+    reject_fixture::<FollowedReposterDto>(FOLLOWED_REPOSTER_MISSING_USER, "userUuid is required")?;
+    println!("contract-schema: feed green fixtures accepted, red fixtures rejected");
+    Ok(())
+}
+
+/// Deserialize a fixture through the generated type and require a lossless round-trip.
+fn accept_fixture<T>(fixture: &str) -> Result<()>
+where
+    T: serde::de::DeserializeOwned + serde::Serialize,
+{
+    let value = read_json(fixture)?;
+    let typed: T = serde_json::from_value(value.clone()).with_context(|| {
+        format!("{fixture}: green fixture must be accepted by the generated type")
+    })?;
+    let round_trip = serde_json::to_value(&typed)
+        .with_context(|| format!("{fixture}: fixture is not serializable"))?;
+    if round_trip != value {
+        bail!("{fixture}: fixture does not round-trip through the generated type");
+    }
+    Ok(())
+}
+
+/// A red fixture must fail to deserialize into the generated type.
+fn reject_fixture<T>(fixture: &str, why: &str) -> Result<()>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let value = read_json(fixture)?;
+    if serde_json::from_value::<T>(value).is_ok() {
+        bail!("{fixture}: red fixture was accepted — {why}");
+    }
+    Ok(())
+}
+
+fn check_shell_fixtures() -> Result<()> {
+    accept_fixture::<UpstreamContext>(SHELL_UPSTREAM_CONTEXT_GREEN)?;
+    accept_fixture::<RenderContext>(SHELL_RENDER_CONTEXT_GREEN)?;
+    accept_fixture::<FormToken>(SHELL_FORM_TOKEN_GREEN)?;
+    accept_fixture::<BridgeTicket>(SHELL_BRIDGE_TICKET_GREEN)?;
+    accept_fixture::<SseEnvelope>(SHELL_SSE_ENVELOPE_GREEN)?;
+    accept_fixture::<ClientCacheSnapshot>(SHELL_CACHE_SNAPSHOT_GREEN)?;
+    reject_fixture::<ClientCacheSnapshot>(
+        SHELL_CACHE_SNAPSHOT_UNKNOWN_VERSION,
+        "an unknown snapshot_version must be discarded, not parsed",
+    )?;
+    println!("contract-schema: shell green fixtures accepted, snapshot v2 rejected");
+    Ok(())
+}
+
+fn check_bff_fixtures() -> Result<()> {
+    accept_fixture::<BffPolicy>(BFF_POLICY_GREEN)?;
+    reject_fixture::<BffPolicy>(
+        BFF_POLICY_RED,
+        "upstream_mode read-write is not a representable policy",
+    )?;
+    println!("contract-schema: bff policy green fixture accepted, red fixture rejected");
+    Ok(())
+}
+
+/// `generate` job; `check_only` is `schema-diff` (`generate --check`).
+pub fn generate(check_only: bool) -> Result<()> {
+    let root = repo_root();
+    let outputs = render_outputs()?;
+
+    if !check_only {
+        for file in &outputs {
+            let path = root.join(file.path);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("{}: cannot create directory", file.path))?;
+            }
+            fs::write(&path, &file.contents)
+                .with_context(|| format!("{}: cannot be written", file.path))?;
+            println!("wrote {}", file.path);
+        }
+        return Ok(());
+    }
+
+    let mut drift = Vec::new();
+    for file in &outputs {
+        let path = root.join(file.path);
+        match fs::read_to_string(&path) {
+            // Line endings are checkout-local (`core.autocrlf`); content drift is not.
+            Ok(actual) if normalize_newlines(&actual) == normalize_newlines(&file.contents) => {}
+            Ok(_) => drift.push(format!("{}: differs from generator output", file.path)),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                drift.push(format!("{}: missing", file.path));
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("{}: cannot be read", file.path));
+            }
+        }
+    }
+    if !drift.is_empty() {
+        for entry in &drift {
+            eprintln!("drift: {entry}");
+        }
+        bail!(
+            "schema-diff: {} checked-in contract artifact(s) drifted; run `cargo run -p flora-contracts-schema -- generate`",
+            drift.len()
+        );
+    }
+    println!(
+        "schema-diff: {} checked-in contract artifact(s) match the generator",
+        outputs.len()
+    );
+    Ok(())
+}
+
+/// Everything `generate` writes, in a stable order.
+pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
+    let fscp_schema = fscp_contracts_schema()?;
+    validate_schema_document(FSCP_CONTRACTS_SCHEMA, &fscp_schema)?;
+    let bridge_schema = read_json(BRIDGE_ABI_VERSION_SCHEMA)?;
+    validate_schema_document(BRIDGE_ABI_VERSION_SCHEMA, &bridge_schema)?;
+    let shell_schema = read_json(SHELL_SCHEMA)?;
+    validate_schema_document(SHELL_SCHEMA, &shell_schema)?;
+    assert_shell_contract(&shell_schema)?;
+    let bff_schema = read_json(BFF_SCHEMA)?;
+    validate_schema_document(BFF_SCHEMA, &bff_schema)?;
+    assert_bff_policy(&bff_schema)?;
+    let auth_schema = read_json(AUTH_SCHEMA)?;
+    validate_schema_document(AUTH_SCHEMA, &auth_schema)?;
+    assert_auth_contract(&auth_schema)?;
+    let epoch_check_schema = read_json(EPOCH_CHECK_SCHEMA)?;
+    validate_schema_document(EPOCH_CHECK_SCHEMA, &epoch_check_schema)?;
+    assert_epoch_check(&epoch_check_schema)?;
+    let media_signing_schema = read_json(MEDIA_SIGNING_SCHEMA)?;
+    validate_schema_document(MEDIA_SIGNING_SCHEMA, &media_signing_schema)?;
+    assert_media_signing(&media_signing_schema)?;
+    let feed_schema = read_json(FEED_SCHEMA)?;
+    validate_schema_document(FEED_SCHEMA, &feed_schema)?;
+    assert_feed_contract(&feed_schema)?;
+
+    Ok(vec![
+        GeneratedFile {
+            path: FSCP_CONTRACTS_SCHEMA,
+            contents: to_pretty_json(&fscp_schema)?,
+        },
+        GeneratedFile {
+            path: BRIDGE_ABI_VERSION_RUST,
+            contents: rust_from_schema(BRIDGE_ABI_VERSION_SCHEMA, &bridge_schema)?,
+        },
+        GeneratedFile {
+            path: FSCP_CONTRACTS_MANIFEST_RUST,
+            contents: rust_from_schema(FSCP_CONTRACTS_SCHEMA, &fscp_schema)?,
+        },
+        GeneratedFile {
+            path: SHELL_CONTRACT_RUST,
+            contents: rust_from_defs(SHELL_SCHEMA, &shell_schema)?,
+        },
+        GeneratedFile {
+            path: BFF_POLICY_RUST,
+            contents: rust_from_defs(BFF_SCHEMA, &bff_schema)?,
+        },
+        GeneratedFile {
+            path: SHARED_SERVER_SCHEMA_MOD,
+            contents: shared_schema_mod(),
+        },
+        GeneratedFile {
+            path: AUTH_CONTRACT_RUST,
+            contents: rust_from_defs(AUTH_SCHEMA, &auth_schema)?,
+        },
+        GeneratedFile {
+            path: EPOCH_CHECK_CLIENT_RUST,
+            contents: rust_from_defs(EPOCH_CHECK_SCHEMA, &epoch_check_schema)?,
+        },
+        GeneratedFile {
+            path: FEED_CLIENT_RUST,
+            contents: rust_from_defs(FEED_SCHEMA, &feed_schema)?,
+        },
+        GeneratedFile {
+            path: TS_GENERATED_AUTH,
+            contents: typescript::render_module(AUTH_SCHEMA, &auth_schema)?,
+        },
+        GeneratedFile {
+            path: TS_GENERATED_EPOCH_CHECK,
+            contents: typescript::render_module(EPOCH_CHECK_SCHEMA, &epoch_check_schema)?,
+        },
+        GeneratedFile {
+            path: TS_GENERATED_MEDIA_SIGNING,
+            contents: typescript::render_module(MEDIA_SIGNING_SCHEMA, &media_signing_schema)?,
+        },
+        GeneratedFile {
+            path: TS_GENERATED_FEED,
+            contents: typescript::render_module(FEED_SCHEMA, &feed_schema)?,
+        },
+        GeneratedFile {
+            path: TS_GENERATED_INDEX,
+            contents: typescript_index(),
+        },
+    ])
+}
+
+/// Schema of [`fscp_contracts::FscpContractsManifest`], derived from the Rust type.
+pub fn fscp_contracts_schema() -> Result<Value> {
+    let root =
+        draft_2020_12_generator().into_root_schema_for::<fscp_contracts::FscpContractsManifest>();
+    serde_json::to_value(&root).context("fscp-contracts.schema.json: schema is not serializable")
+}
+
+/// `schemars` 0.8 only ships draft-07/2019-09/OpenAPI presets, and its output shape for the
+/// keywords the contract manifests use is valid 2020-12; the dialect is fixed explicitly so
+/// `contract-schema` and consumers read one version.
+fn draft_2020_12_generator() -> schemars::r#gen::SchemaGenerator {
+    schemars::r#gen::SchemaSettings::draft07()
+        .with(|settings| settings.meta_schema = Some(DRAFT_2020_12.to_owned()))
+        .into_generator()
+}
+
+/// Render one schema into a formatted Rust module with `typify`.
+fn rust_from_schema(source: &str, schema: &Value) -> Result<String> {
+    let mut type_space = typify::TypeSpace::new(&typify::TypeSpaceSettings::default());
+    // `add_root_schema` fixes the schema type: typify speaks `schemars` 0.8 `RootSchema`.
+    type_space
+        .add_root_schema(
+            serde_json::from_value(schema.clone())
+                .with_context(|| format!("{source}: unsupported schema shape"))?,
+        )
+        .with_context(|| format!("{source}: typify rejected the schema"))?;
+
+    render_types(type_space, source)
+}
+
+/// Render a `$defs`-only schema into a formatted Rust module: every definition becomes a named
+/// type, which is what a contract without a root DTO needs.
+fn rust_from_defs(source: &str, schema: &Value) -> Result<String> {
+    let defs = defs_of(source, schema)?;
+    let definitions = defs
+        .iter()
+        .map(|(name, definition)| {
+            let definition = serde_json::from_value::<schemars::schema::Schema>(definition.clone())
+                .with_context(|| {
+                    format!("{source}: $defs.{name} is not a supported schema shape")
+                })?;
+            Ok((name.clone(), definition))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut type_space = typify::TypeSpace::new(&typify::TypeSpaceSettings::default());
+    type_space
+        .add_ref_types(definitions)
+        .with_context(|| format!("{source}: typify rejected the schema"))?;
+
+    render_types(type_space, source)
+}
+
+fn render_types(type_space: typify::TypeSpace, source: &str) -> Result<String> {
+    let tokens = type_space
+        .to_stream()
+        .with_context(|| format!("{source}: generated types cannot be rendered"))?;
+    let file: syn::File = syn::parse2(tokens)
+        .with_context(|| format!("{source}: generated types are not valid Rust"))?;
+
+    let mut contents = format!(
+        "// @generated by `cargo run -p flora-contracts-schema -- generate` from {source}.\n\
+         // Do not edit: `cargo run -p flora-contracts-schema -- generate --check` fails on drift.\n\n"
+    );
+    contents.push_str(&prettyplease::unparse(&file));
+    if !contents.ends_with('\n') {
+        contents.push('\n');
+    }
+    Ok(contents)
+}
+
+/// Module file for `apps/_shared/server/schema`: the P4-2a crate declares these modules, while
+/// `flora-contracts-schema` includes the two files directly.
+fn shared_schema_mod() -> String {
+    let allow = "#[allow(\n    dead_code,\n    unused_qualifications,\n    non_camel_case_types,\n    rustdoc::broken_intra_doc_links,\n    clippy::all\n)]";
+    format!(
+        "// @generated by `cargo run -p flora-contracts-schema -- generate` from {SHELL_SCHEMA} and {BFF_SCHEMA}.\n\
+         // Do not edit: `cargo run -p flora-contracts-schema -- generate --check` fails on drift.\n\n\
+         //! Generated contract types for the shared shell (consumed by `apps/_shared/server` in P4-2a).\n\
+         //!\n\
+         //! Sources:\n\
+         //! - `{SHELL_SCHEMA}`\n\
+         //! - `{BFF_SCHEMA}`\n\
+         //!\n\
+         //! Hand-written DTOs that mirror these types are forbidden (`next_architecture.md` §5).\n\n\
+         {allow}\npub mod bff_policy;\n\n\
+         {allow}\npub mod shell_contract;\n"
+    )
+}
+
+/// Index of the generated TypeScript modules. `auth.ts` is re-exported as a namespace until the
+/// `/login` consumer rewires `contracts/auth.ts` (P2-S3): a flat re-export would collide with the
+/// hand-written `LoginResponse` that item replaces.
+fn typescript_index() -> String {
+    format!(
+        "// @generated by `cargo run -p flora-contracts-schema -- generate` from {AUTH_SCHEMA}, {EPOCH_CHECK_SCHEMA} and {MEDIA_SIGNING_SCHEMA}.\n\
+         // Do not edit: `cargo run -p flora-contracts-schema -- generate --check` fails on drift.\n\n\
+         export * from \"./epoch_check.js\";\nexport * from \"./media_signing.js\";\nexport * as generatedAuth from \"./auth.js\";\n"
+    )
+}
+
+fn to_pretty_json(value: &Value) -> Result<String> {
+    let mut contents = serde_json::to_string_pretty(value)
+        .context("contract schema is not serializable as JSON")?;
+    contents.push('\n');
+    Ok(contents)
+}
+
+fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+fn collect_schemas(directory: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let mut entries = fs::read_dir(directory)
+        .with_context(|| format!("{}: cannot be read", directory.display()))?
+        .map(|entry| entry.map(|entry| entry.path()).map_err(anyhow::Error::from))
+        .collect::<Result<Vec<_>>>()?;
+    entries.sort();
+    for entry in entries {
+        if entry.is_dir() {
+            collect_schemas(&entry, out)?;
+        } else if entry
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".schema.json"))
+        {
+            out.push(entry);
+        }
+    }
+    Ok(())
+}
+
+/// Structural check of a JSON Schema 2020-12 document.
+///
+/// This is a well-formedness gate, not a validator of instances: it rejects malformed
+/// keyword shapes, unknown instance types, `required` entries that no `properties` object
+/// declares, and a missing or foreign `$schema` dialect. Unknown keywords are allowed —
+/// JSON Schema explicitly permits them.
+pub fn validate_schema_document(name: &str, schema: &Value) -> Result<()> {
+    let object = schema
+        .as_object()
+        .with_context(|| format!("{name}: schema root must be a JSON object"))?;
+    match object.get("$schema").and_then(Value::as_str) {
+        Some(DRAFT_2020_12) => {}
+        Some(other) => bail!("{name}: unsupported $schema {other}; expected {DRAFT_2020_12}"),
+        None => bail!("{name}: missing $schema; expected {DRAFT_2020_12}"),
+    }
+    validate_subschema(name, schema)
+}
+
+fn validate_subschema(name: &str, schema: &Value) -> Result<()> {
+    let object = schema
+        .as_object()
+        .with_context(|| format!("{name}: subschema must be a JSON object"))?;
+
+    for keyword in ["$id", "title", "description", "format", "pattern"] {
+        if let Some(value) = object.get(keyword) {
+            require_string(name, keyword, value)?;
+        }
+    }
+
+    if let Some(instance_type) = object.get("type") {
+        validate_instance_type(name, instance_type)?;
+    }
+
+    for keyword in ["properties", "$defs"] {
+        if let Some(definitions) = object.get(keyword) {
+            let definitions = definitions
+                .as_object()
+                .with_context(|| format!("{name}: {keyword} must be an object"))?;
+            for (field, subschema) in definitions {
+                validate_subschema(&format!("{name}.{keyword}.{field}"), subschema)?;
+            }
+        }
+    }
+
+    if let Some(required) = object.get("required") {
+        let required = required
+            .as_array()
+            .with_context(|| format!("{name}: required must be an array"))?;
+        if required.is_empty() {
+            bail!("{name}: required must not be empty");
+        }
+        let properties = object.get("properties").and_then(Value::as_object);
+        for entry in required {
+            let entry = entry
+                .as_str()
+                .with_context(|| format!("{name}: required entries must be strings"))?;
+            if let Some(properties) = properties
+                && !properties.contains_key(entry)
+            {
+                bail!("{name}: required field {entry} is not declared in properties");
+            }
+        }
+    }
+
+    if let Some(additional) = object.get("additionalProperties") {
+        if additional.is_object() {
+            validate_subschema(&format!("{name}.additionalProperties"), additional)?;
+        } else if !additional.is_boolean() {
+            bail!("{name}: additionalProperties must be a boolean or a schema");
+        }
+    }
+
+    if let Some(items) = object.get("items") {
+        if !items.is_object() {
+            bail!("{name}: items must be a single schema object");
+        }
+        validate_subschema(&format!("{name}.items"), items)?;
+    }
+
+    for keyword in ["oneOf", "anyOf", "allOf"] {
+        if let Some(branches) = object.get(keyword) {
+            let branches = branches
+                .as_array()
+                .with_context(|| format!("{name}: {keyword} must be an array"))?;
+            if branches.is_empty() {
+                bail!("{name}: {keyword} must not be empty");
+            }
+            for (index, branch) in branches.iter().enumerate() {
+                validate_subschema(&format!("{name}.{keyword}[{index}]"), branch)?;
+            }
+        }
+    }
+
+    for keyword in ["minimum", "maximum"] {
+        if let Some(bound) = object.get(keyword)
+            && !bound.is_number()
+        {
+            bail!("{name}: {keyword} must be a number");
+        }
+    }
+    for keyword in ["minLength", "maxLength"] {
+        if let Some(bound) = object.get(keyword)
+            && bound.as_u64().is_none()
+        {
+            bail!("{name}: {keyword} must be a non-negative integer");
+        }
+    }
+
+    if let Some(values) = object.get("enum")
+        && values.as_array().is_none_or(|values| values.is_empty())
+    {
+        bail!("{name}: enum must be a non-empty array");
+    }
+    Ok(())
+}
+
+fn validate_instance_type(name: &str, instance_type: &Value) -> Result<()> {
+    let is_type = |value: &Value| -> bool {
+        value
+            .as_str()
+            .is_some_and(|value| INSTANCE_TYPES.contains(&value))
+    };
+    let valid = match instance_type {
+        Value::Array(types) => !types.is_empty() && types.iter().all(is_type),
+        other => is_type(other),
+    };
+    if !valid {
+        bail!("{name}: type must be one of {INSTANCE_TYPES:?}, or a non-empty array of them");
+    }
+    Ok(())
+}
+
+fn require_string(name: &str, keyword: &str, value: &Value) -> Result<()> {
+    if value.as_str().is_none() {
+        bail!("{name}: {keyword} must be a string");
+    }
+    Ok(())
+}

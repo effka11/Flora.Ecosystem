@@ -1,6 +1,6 @@
 //! Authenticated data-plane cache policy and `ClientCacheSnapshot` handling
-//! (`web-upstream-trust.md` §2, `form-token-contract-draft.md` §4,
-//! `stage2b-rust-ui.md` §3.13).
+//! (`web_upstream_trust.md` §2, `form_token_contract_draft.md` §4,
+//! `stage2b_rust_ui.md` §3.13).
 //!
 //! Data-plane responses are per-user: `Cache-Control: private, no-store` plus
 //! `Vary: Cookie`, so neither a shared cache nor a CDN can serve one user's

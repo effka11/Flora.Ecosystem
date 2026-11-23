@@ -5,7 +5,7 @@
 //! session-bound — session and account. TTL follows the app policy:
 //! [`FORM_TOKEN_SOCIAL_TTL_SECONDS`] or [`FORM_TOKEN_GOV_TTL_SECONDS`].
 //!
-//! Submission order is fixed (`form-token-contract-draft.md` §1): verify →
+//! Submission order is fixed (`form_token_contract_draft.md` §1): verify →
 //! idempotency lookup → atomic consume + in-flight marker → execute → store
 //! result. The consumed marker lives for the token's remaining lifetime, so a
 //! token cannot be replayed once the shorter idempotency window ends; the
@@ -42,7 +42,7 @@ pub const FORM_TOKEN_GOV_TTL_SECONDS: u32 = 60 * 60;
 /// Accepted clock skew around `exp`/`iat`, seconds.
 pub const FORM_TOKEN_CLOCK_SKEW_SECONDS: i64 = 60;
 
-/// Replay window for a completed submission (`form-token-contract-draft.md` §1).
+/// Replay window for a completed submission (`form_token_contract_draft.md` §1).
 pub const FORM_IDEMPOTENCY_WINDOW_SECONDS: i64 = 10 * 60;
 
 /// In-flight marker lifetime. Provisional operational value, not a contract
@@ -426,7 +426,7 @@ fn normalize_origin(value: &str) -> String {
 
 /// Status choice after the idempotency window. P0-D11 recorded `Forbidden`
 /// (`403`) on 2026-11-22; both values remain contract-compatible
-/// (`form-token-contract-draft.md` §3).
+/// (`form_token_contract_draft.md` §3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterWindowPolicy {
     /// `409`: explicit retry path, requires the server to remember that the
@@ -706,7 +706,7 @@ fn retry_after(claimed_at: i64, now: i64) -> u32 {
 }
 
 /// Applies `Cache-Control: no-store` and `Vary: Cookie` to a page that carries
-/// a form token (`form-token-contract-draft.md` §4).
+/// a form token (`form_token_contract_draft.md` §4).
 pub fn apply_form_page_headers(headers: &mut HeaderMap) {
     headers.insert(
         http::header::CACHE_CONTROL,

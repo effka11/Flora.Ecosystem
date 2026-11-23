@@ -79,4 +79,4 @@ The parent writes the user's answer from the brief. The gatherer's message is no
 
 Delegate: "which modules call the session port, and what do they pass?" — several files, one `explore` brief.
 
-Keep: the brief named `flora-auth/src/lib.rs:40-80` and you are about to change those lines — read that span, then edit.
+Keep: the brief named `flora_auth/src/lib.rs:40-80` and you are about to change those lines — read that span, then edit.

@@ -19,13 +19,13 @@ bytes = { workspace = true }
 data-encoding = { workspace = true }
 ed25519-dalek = { workspace = true }
 flate2 = { workspace = true }
-flora-client-http = { path = "../../../products/flora-client/crates/flora-client-http" }
-flora-tokens = { path = "../../../libs/flora-tokens" }
+flora-client-http = { path = "../../../products/flora_client/crates/flora_client_http" }
+flora-tokens = { path = "../../../libs/flora_tokens" }
 flora-ui = { path = "../ui" }
 getrandom = { workspace = true }
 http = { workspace = true }
 redis = { workspace = true }
-render-contracts = { path = "../../../libs/render-contracts" }
+render-contracts = { path = "../../../libs/render_contracts" }
 reqwest = { workspace = true }
 regress = "0.12"
 serde = { workspace = true }

@@ -25,12 +25,12 @@ import {
   type Verb,
 } from "../src/protocol";
 import { FGCE_ABI_VERSION } from "../src/engine";
-import { fromHex, toHex, type DecodingVector, type EncodingVector } from "./abiVectors";
+import { fromHex, toHex, type DecodingVector, type EncodingVector } from "./abi_vectors";
 
 const loadJson = async <T>(file: string): Promise<T> =>
   JSON.parse(
     await readFile(
-      new URL(`../../../tests/abi-vectors/${file}`, import.meta.url),
+      new URL(`../../../tests/abi_vectors/${file}`, import.meta.url),
       "utf8",
     ),
   ) as T;

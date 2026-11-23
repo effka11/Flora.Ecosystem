@@ -4,26 +4,27 @@
   "license": "AGPL-3.0-only OR LicenseRef-Flora-Ecosystem-Commercial",
   "author": "Egor Ozerskikh <e.ozerskikh@gmail.com>",
   "workspaces": [
-    "apps/Mobile",
+    "apps/mobile",
     "packages/*",
-    "products/FSCP",
-    "products/FRC"
+    "products/fscp",
+    "products/frc"
   ],
   "scripts": {
     "mobile": "npm run dev --workspace=@flora/mobile",
-    "mobile:android": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/mobile-android.ps1",
-    "mobile:android:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/mobile-install-debug-android.ps1",
+    "mobile:android": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/mobile_android.ps1",
+    "mobile:android:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/mobile_install_debug_android.ps1",
     "mobile:android:usb": "npm run android:usb --workspace=@flora/mobile",
-    "debug:android:usb": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/mobile-debug-android.ps1",
+    "debug:android:usb": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/mobile_debug_android.ps1",
     "debug:mobile:usb": "npm run debug:android:usb",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
-    "ci": "npm run doc:lint && npm run typecheck && npm run lint && npm run test",
+    "ci": "npm run doc:lint && npm run check:paths && npm run typecheck && npm run lint && npm run test",
+    "check:paths": "node tools/check_path_names.mjs",
     "test:slopsquat": "node --test tools/slopsquat/provenance.test.mjs tools/slopsquat/names.test.mjs tools/slopsquat/check.test.mjs && node tools/slopsquat/check.mjs",
-    "doc:lint": "node tools/doc-lint.mjs",
-    "version:sync": "node scripts/sync-version.mjs",
-    "postinstall": "node scripts/patch-rn-foojay.mjs && node scripts/patch-react-native-libsodium.mjs && node scripts/patch-ffmpeg-kit.mjs"
+    "doc:lint": "node tools/doc_lint.mjs",
+    "version:sync": "node scripts/sync_version.mjs",
+    "postinstall": "node scripts/patch_rn_foojay.mjs && node scripts/patch_react_native_libsodium.mjs && node scripts/patch_ffmpeg_kit.mjs"
   },
   "engines": {
     "node": ">=20.19"

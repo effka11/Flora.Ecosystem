@@ -4791,10 +4791,13 @@ version = "0.15.0-alpha"
 dependencies = [
  "anyhow",
  "axum",
+ "data-encoding",
  "ed25519-dalek",
+ "flate2",
  "flora-shell",
  "render-contracts",
  "serde_json",
+ "sha2 0.10.9",
  "social-web-view",
  "social-web-wasm-entry",
  "thiserror 2.0.18",

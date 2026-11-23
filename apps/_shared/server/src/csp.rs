@@ -67,6 +67,9 @@ pub fn content_security_policy(nonce: &str, report_to: Option<&str>) -> Result<S
         "base-uri 'none'".to_string(),
         "object-src 'none'".to_string(),
         "require-trusted-types-for 'script'".to_string(),
+        // One named policy for inert navigation parsing in the first-party
+        // loader; every other policy name and every string sink stays blocked.
+        "trusted-types flora-router".to_string(),
     ];
     if let Some(group) = report_to {
         directives.push(format!("report-to {group}"));
@@ -89,6 +92,7 @@ mod tests {
         let csp = content_security_policy("0123456789abcdef", Some("flora-csp")).expect("csp");
         assert!(csp.contains("style-src-attr 'none'"));
         assert!(csp.contains("require-trusted-types-for 'script'"));
+        assert!(csp.contains("trusted-types flora-router"));
         assert!(csp.contains("'nonce-0123456789abcdef'"));
         assert!(csp.contains("form-action 'self'"));
         assert!(csp.contains("frame-ancestors 'none'"));

@@ -6,6 +6,6 @@
 resolver = "3"
 members = [
     "crates/fgce",
-    "crates/fgce-wasm",
+    "crates/fgce_wasm",
     "tests/conformance",
 ]

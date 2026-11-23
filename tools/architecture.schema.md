@@ -1,22 +1,22 @@
 # `tools/architecture.toml` — schema and ownership
 
-**Статус:** schema + registry; файл читают оба потребителя — генератор [`architecture_docs.py`](architecture_docs.py) (P1-7) и валидатор [`validate-architecture-rust.ps1`](validate-architecture-rust.ps1) (P1-8). Plan item **P0-E5** (`documents/plan/implementation-plan.md` §3.3), W0a item 24.
+**Статус:** schema + registry; файл читают оба потребителя — генератор [`architecture_docs.py`](architecture_docs.py) (P1-7) и валидатор [`validate_architecture_rust.ps1`](validate_architecture_rust.ps1) (P1-8). Plan item **P0-E5** (`documents/plan/implementation_plan.md` §3.3), W0a item 24.
 
 **Владелец данных:** `architect`. **Владелец генератора:** `architect` (поле `[generator].owner`).
 
-**Нормативная база:** [`pre-execution-decisions.md`](../documents/plan/pre-execution-decisions.md) §6 (TOML — единственный источник графа/owner/edges/ABI/status), [`status-matrix.md`](../documents/plan/status-matrix.md) (статусы решений, SoT до W0b), [`architecture.md`](../architecture.md) §2.3 (границы), [`next-architecture.md`](../next-architecture.md) §10.1 (генерируемая таблица), [`legacy-state-migration.md`](../documents/security/legacy-state-migration.md) §2 (`state_kind` names).
+**Нормативная база:** [`pre_execution_decisions.md`](../documents/plan/pre_execution_decisions.md) §6 (TOML — единственный источник графа/owner/edges/ABI/status), [`status_matrix.md`](../documents/plan/status_matrix.md) (статусы решений, SoT до W0b), [`architecture.md`](../architecture.md) §2.3 (границы), [`next_architecture.md`](../next_architecture.md) §10.1 (генерируемая таблица), [`legacy_state_migration.md`](../documents/security/legacy_state_migration.md) §2 (`state_kind` names).
 
 ## Граница ответственности
 
 | Что | Кто и когда |
 | --- | --- |
 | Схема + baseline registry + registry решений + `state_kinds` | **P0-E5** (этот файл, сейчас) |
-| Генерация §10.1 `next-architecture.md`, `status-matrix.md`, mermaid edge list | **P1-7**, `owner = architect` |
-| Чтение файла валидатором (`validate-architecture-rust.ps1`) + red/green fixtures | **P1-8** |
+| Генерация §10.1 `next_architecture.md`, `status_matrix.md`, mermaid edge list | **P1-7**, `owner = architect` |
+| Чтение файла валидатором (`validate_architecture_rust.ps1`) + red/green fixtures | **P1-8** |
 | Drift CI job `architecture-docs` | **P1-7** (job), **P1-10** (wiring) |
 | Регистрация крейтов Flora.Client / `libs/*` / `apps/_shared/*` | item, который создаёт крейт (plan §0 rule 12) |
 
-TOML — единственный источник для обоих потребителей. [`architecture_docs.py`](architecture_docs.py) (P1-7) генерирует §10.1.1 `next-architecture.md` (реестр крейтов + mermaid-список рёбер) и реестр решений `status-matrix.md`; [`validate-architecture-rust.ps1`](validate-architecture-rust.ps1) (P1-8) берёт из файла `[[crate]]`, `[allowed_edges]` и `[flora_client_adjacency]`. Drift ловит CI job `architecture-docs`.
+TOML — единственный источник для обоих потребителей. [`architecture_docs.py`](architecture_docs.py) (P1-7) генерирует §10.1.1 `next_architecture.md` (реестр крейтов + mermaid-список рёбер) и реестр решений `status_matrix.md`; [`validate_architecture_rust.ps1`](validate_architecture_rust.ps1) (P1-8) берёт из файла `[[crate]]`, `[allowed_edges]` и `[flora_client_adjacency]`. Drift ловит CI job `architecture-docs`.
 
 ## Верхний уровень
 
@@ -80,7 +80,7 @@ TOML — единственный источник для обоих потре�
 
 **`category` enum:** `api`, `shared`, `migrate`, `backend-tooling`, `parity`, `infrastructure`, `product`, `module-root`, `module-contracts`, `functional-kernel`, `functional-contracts`, `functional-runtime`, `functional-client`, `libs`, `apps-shared`, `apps-host`.
 
-Категории совпадали с `Get-CrateCategory` в [`validate-architecture-rust.ps1`](validate-architecture-rust.ps1) на дату P0-E5: P1-8 перенёс данные в TOML без переклассификации — теперь категории читаются отсюда.
+Категории совпадали с `Get-CrateCategory` в [`validate_architecture_rust.ps1`](validate_architecture_rust.ps1) на дату P0-E5: P1-8 перенёс данные в TOML без переклассификации — теперь категории читаются отсюда.
 
 ## `[allowed_edges]`
 
@@ -104,7 +104,7 @@ TOML — единственный источник для обоих потре�
 
 ## `[flora_client_adjacency]`
 
-Per-crate adjacency семейства Flora.Client (`next-architecture.md` §8.1). С P1-7 — `status = "active"`: значения перенесены в `[flora_client_adjacency.crates]` из реализации валидатора, `source` указывает на неё; P1-8 читает таблицу из этого файла.
+Per-crate adjacency семейства Flora.Client (`next_architecture.md` §8.1). С P1-7 — `status = "active"`: значения перенесены в `[flora_client_adjacency.crates]` из реализации валидатора, `source` указывает на неё; P1-8 читает таблицу из этого файла.
 
 | Поле | Тип | Обязательно | Смысл |
 | --- | --- | --- | --- |
@@ -127,7 +127,7 @@ Per-crate adjacency семейства Flora.Client (`next-architecture.md` §8.
 
 | Поле | Тип | Обязательно | Смысл |
 | --- | --- | --- | --- |
-| `kind` | string | да | значение envelope `kind`; имена — из `legacy-state-migration.md` §2 |
+| `kind` | string | да | значение envelope `kind`; имена — из `legacy_state_migration.md` §2 |
 | `owner` | string (роль) | да | доменный владелец kind |
 | `strategy` | enum `import \| discard \| rebuild` | да | стратегия миграции |
 | `item` | string | да | волна/задача, которая вводит поведение |
@@ -145,7 +145,7 @@ Per-crate adjacency семейства Flora.Client (`next-architecture.md` §8.
 | `source` | string | да | канонический путь (+ `#section`) |
 | `note` | string | нет | ограничения (например, «waiver not allowed») |
 
-Статусы не «решаются» в этом файле: они зеркалят `status-matrix.md` и front matter ADR. Расхождение — drift, его ловит `architecture-docs` (P1-7).
+Статусы не «решаются» в этом файле: они зеркалят `status_matrix.md` и front matter ADR. Расхождение — drift, его ловит `architecture-docs` (P1-7).
 
 ## `[[forbidden_crates]]`
 
@@ -174,7 +174,7 @@ Per-crate adjacency семейства Flora.Client (`next-architecture.md` §8.
 ## Правила изменения
 
 1. Новый крейт регистрируется **в том же item**, который его создаёт (plan §0 rule 12): `[[crate]]` + `[[product]]` (если новый продукт) + adjacency + перегенерация таблиц + drift/red fixture.
-2. Смена статуса решения — только через `status-matrix.md`/ADR; этот файл догоняется генератором.
+2. Смена статуса решения — только через `status_matrix.md`/ADR; этот файл догоняется генератором.
 3. Генерируемые markdown-таблицы руками не правятся: они между маркерами `<!-- BEGIN GENERATED:... -->`.
 4. Desktop-пути не добавляются: они перечислены в `[[forbidden_crates]]` и снимаются только новым ADR после `W7c`/`W9e`.
 

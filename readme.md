@@ -20,15 +20,15 @@
 
 Открытые спецификации с работающим кодом в альфе / репозитории:
 
-* **[FSCP](documents/security/fscp.md)**  –  сквозное шифрование переписки (сервер хранит шифртекст); также [криптографические жалобы](documents/security/franking.md), [обзор шифрования](documents/security/e2e-security.md)
-* **[FIRA](documents/fira/FIRA.md)**  –  читаемый алгоритм рекомендаций: [F](documents/fira/FIRA-F.md) лента · [M](documents/fira/FIRA-M.md) музыка · [P](documents/fira/FIRA-P.md) люди · [C](documents/fira/FIRA-C.md) сообщества
-* **[FSA](documents/fsa/FSA.md)**  –  полнотекстовый поиск (ядро + поверхности F/A/M/P/C/N/D), реализация в [`products/FSA`](products/FSA)
-* **[FRC-I](documents/codecs/frc-i.md)**  –  свой фото-кодек на Rust (формат заморожен; в проде пишется вместе с запасным WebP)
+* **[FSCP](documents/security/fscp.md)**  –  сквозное шифрование переписки (сервер хранит шифртекст); также [криптографические жалобы](documents/security/franking.md), [обзор шифрования](documents/security/e2e_security.md)
+* **[FIRA](documents/fira/fira.md)**  –  читаемый алгоритм рекомендаций: [F](documents/fira/fira_f.md) лента · [M](documents/fira/fira_m.md) музыка · [P](documents/fira/fira_p.md) люди · [C](documents/fira/fira_c.md) сообщества
+* **[FSA](documents/fsa/fsa.md)**  –  полнотекстовый поиск (ядро + поверхности F/A/M/P/C/N/D), реализация в [`products/fsa`](products/fsa)
+* **[FRC-I](documents/codecs/frc_i.md)**  –  свой фото-кодек на Rust (формат заморожен; в проде пишется вместе с запасным WebP)
 * **[CODECS](documents/codecs/codecs.md)**  –  политика медиа (фото / аудио / видео), в том числе для зашифрованных сообщений
 
-Семейство FRC также включает **[FRC-A](documents/codecs/frc-a.md)** (аудио) и **[FRC-V](documents/codecs/frc-v.md)** (видео)  –  ядра в [`products/FRC`](products/FRC); в пользовательском контуре флагман  –  FRC-I.
+Семейство FRC также включает **[FRC-A](documents/codecs/frc_a.md)** (аудио) и **[FRC-V](documents/codecs/frc_v.md)** (видео)  –  ядра в [`products/frc`](products/frc); в пользовательском контуре флагман  –  FRC-I.
 
-Черновики следующих слоёв (спека + ядра, не выдаём за прод): [FGP](documents/fgp/FGP.md) (управление общим), [FPP](documents/fpp/FPP.md) (подтверждение личности), [FEP](documents/fep/FEP.md) / [LIV](documents/fep/LIV.md) (экономика).
+Черновики следующих слоёв (спека + ядра, не выдаём за прод): [FGP](documents/fgp/fgp.md) (управление общим), [FPP](documents/fpp/fpp.md) (подтверждение личности), [FEP](documents/fep/fep.md) / [LIV](documents/fep/liv.md) (экономика).
 
 ### Лицензия
 
@@ -36,7 +36,7 @@
 
 Коммерческая лицензия  –  на **тот же код Flora Ecosystem**, у того же правообладателя (закрытая встройка, OEM, SLA). Это не отмена AGPL для пользовательской сети и не «закрытие» соцсети для сообщества.
 
-Подробности: [`legal.md`](legal.md), [`license`](license), [`license-commercial.md`](license-commercial.md), [`notice.md`](notice.md). Некодовые материалы  –  **CC BY-SA 4.0** или коммерческая лицензия на контент ([`license-content.md`](license-content.md)).
+Подробности: [`legal.md`](legal.md), [`license`](license), [`license_commercial.md`](license_commercial.md), [`notice.md`](notice.md). Некодовые материалы  –  **CC BY-SA 4.0** или коммерческая лицензия на контент ([`license_content.md`](license_content.md)).
 
 ### Разработка
 
@@ -49,14 +49,14 @@ HTTP API  –  пакет Rust `flora-api` на порту **:5290**.
 npm install
 
 # 2. PostgreSQL + миграции (Windows PowerShell)
-./scripts/setup-local-postgres.ps1
+./scripts/setup_local_postgres.ps1
 
 # 3. Локальный стек: DB → flora-api :5290 → Web :3000
-./scripts/zed-dev-api-web.ps1
+./scripts/zed_dev_api_web.ps1
 # Web → http://localhost:3000 → proxy http://127.0.0.1:5290
 ```
 
-**Android (USB):** VS Code / Cursor task **Flora Android: debug (USB)**  –  PostgreSQL, Rust `flora-api`, установка Flora Dev, Metro. CLI: `./scripts/mobile-debug-android.ps1`.
+**Android (USB):** VS Code / Cursor task **Flora Android: debug (USB)**  –  PostgreSQL, Rust `flora-api`, установка Flora Dev, Metro. CLI: `./scripts/mobile_debug_android.ps1`.
 
 На Windows удобнее задачи из [`.vscode/tasks.json`](.vscode/tasks.json): **Flora: API + Web dev localhost**, **Flora Android: debug (USB)**.
 
@@ -76,7 +76,7 @@ npm install
 
 ### Переписка, которую не читает даже сервер
 
-**FSCP**  –  сквозное шифрование по умолчанию: на сервере остаётся шифртекст. Ключ привязан к учётным данным и переносится между устройствами без отдельной «магии». На жалобы о вреде в зашифрованной переписке рассчитан механизм [криптографических жалоб](documents/security/franking.md): можно сообщить о нарушении, не открывая серверу чтение всего чата и не встраивая тайный доступ. Обзор: [`e2e-security.md`](documents/security/e2e-security.md).
+**FSCP**  –  сквозное шифрование по умолчанию: на сервере остаётся шифртекст. Ключ привязан к учётным данным и переносится между устройствами без отдельной «магии». На жалобы о вреде в зашифрованной переписке рассчитан механизм [криптографических жалоб](documents/security/franking.md): можно сообщить о нарушении, не открывая серверу чтение всего чата и не встраивая тайный доступ. Обзор: [`e2e_security.md`](documents/security/e2e_security.md).
 
 ### Алгоритмы, которые можно прочитать и настроить
 

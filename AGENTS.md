@@ -8,17 +8,17 @@
 
 Модульный монолит + **пиры продуктов** под `products/` (App vs Functional — [`architecture.md`](architecture.md) §1.1).
 
-- **Rust `flora-api`** (`backend/crates/flora-api`) — точка входа (маршрутизация, middleware). Бизнес-логика запрещена.
+- **Rust `flora-api`** (`backend/crates/flora_api`) — точка входа (маршрутизация, middleware). Бизнес-логика запрещена.
 - **`flora-shared`** — низкоуровневые утилиты. Бизнес-логика запрещена.
-- **products/Flora.Social** (App) — Rust-композиция (`crates/flora-social` + `crates/modules/*`); доменные модули (Auth, Users, Content, Messaging, Music, Notifications, Verification) — **внутренности Social**.
+- **products/flora_social** (App) — Rust-композиция (`crates/flora_social` + `crates/modules/*`); доменные модули (Auth, Users, Content, Messaging, Music, Notifications, Verification) — **внутренности Social**.
 - **products/{FIRA,FSA,FSCP,FRC,FGP,FEP,FPP,FGCE}** (Functional) — headless/embeddable; не зависят от Social. **FSA** — поиск (ядро + модули FSA-F/A/M/P/C/N/D); мост FIRA→FSA только данными (`AffinitySnapshot`). **FGCE Trellis** — композиция 2D, спека [`documents/fgce/fgce.md`](documents/fgce/fgce.md); крейта в дереве ещё нет.
-- **Apps** — shells: `apps/Web` (`social.*`), `apps/Www` (apex `flora-s.net`), `apps/Gov` (`gov.*`), `apps/Mobile` (не внутри Products).
-- **Packages** — `@flora/client-core` (транспорт + реэкспорт functional TS; SoT FSCP — `@flora/fscp` / `products/FSCP`).
+- **Apps** — shells: `apps/web` (`social.*`), `apps/www` (apex `flora-s.net`), `apps/gov` (`gov.*`), `apps/mobile` (не внутри Products).
+- **Packages** — `@flora/client-core` (транспорт + реэкспорт functional TS; SoT FSCP — `@flora/fscp` / `products/fscp`).
 - **backend/** — host crates (`flora-api`, …); **workspace root** — repo [`Cargo.toml`](Cargo.toml) (members включают `products/*`).
 
 Стек: **Rust**, PostgreSQL (`flora_core`), Next.js 16 / TypeScript, Expo / React Native.
 
-Спеки: `documents/` (FSCP, FIRA, FSA, FGP, FPP, FEP, FGCE, codecs). Поиск (FSA) — `documents/fsa/FSA.md` + 7 модульных (FSA-F/A/M/P/C/N/D). Economy (FEP) — Rust-native в `products/FEP`; валюта **LIV** — `documents/fep/LIV.md` (канонический формат сумм, витнесс-косайнинг, верификация клиентом).
+Спеки: `documents/` (FSCP, FIRA, FSA, FGP, FPP, FEP, FGCE, codecs). Поиск (FSA) — `documents/fsa/fsa.md` + 7 модульных (FSA-F/A/M/P/C/N/D). Economy (FEP) — Rust-native в `products/fep`; валюта **LIV** — `documents/fep/liv.md` (канонический формат сумм, витнесс-косайнинг, верификация клиентом).
 
 ## Направления зависимостей
 
@@ -43,11 +43,19 @@
 - «quick hacks» без архитектурного объяснения
 - god services; складывание всего в flora-shared; дублирование логики между продуктами
 
+## Именование путей (ADR-25, 2026-11-22)
+
+- **Все файлы и каталоги — `snake_case`**, включая `products/` и `apps/`: `products/flora_social`, `products/flora_client`, `products/fscp`, `apps/web`, `apps/gov`, `apps/mobile`, `apps/www`, `apps/social_web`, `apps/gov_web`, `infrastructure/flora_grpc`, `packages/flora_client_core` (имя пакета `@flora/client-core` не меняется). `Qwer.Qwer`/аббревиатуры остаются только в тексте как отображаемые имена (`Flora.Social`, `FSCP`), не в путях.
+- Исключения — только объективные: обязательный формат (`Cargo.toml`, `package.json`, Next.js reserved files, `AndroidManifest.xml`, `Info.plist`, `README.md`, `AGENTS.md`, `SKILL.md`), generated/frozen (`target/`, `node_modules/`, `artifacts/`, `documents/test-vectors`, contract fixtures), идентификаторы (HTTP routes, wire/contract IDs, package/crate names, env/DB/i18n/CSS), замороженные публичные URL/static assets. Точный список — `tools/path_names.allowlist.json` (создаётся в `W6c`).
+- Новые пути — `snake_case` **сейчас**; не создавать новые kebab/camel/Pascal/пути с точками. Существующие нарушения не переименовывать точечно — они нормализуются волной **`W6c` / `P6-0`**; mid-wave rename вне неё запрещён.
+- Корневую папку `Flora.Ecosystem` переименовывает пользователь; в правило/gate она не входит.
+- Проверка: `node tools/check_path_names.mjs` (baseline пуст; гейт `check:paths` в `npm run ci`). Детали — [`ADR-25`](documents/adr/adr_25_naming_snake_case.md), [`architecture.md`](architecture.md) §2.8.
+
 ## Коммуникация между частями (порядок предпочтения)
 
 1. Вызовы в процессе (тот же модуль)
 2. Контракты (DTO) — все контракты в отдельном слое **Contracts**, без бизнес-логики
-3. gRPC (межмодульно / будущие микросервисы). Protos — [`infrastructure/Flora.gRPC/Protos/`](infrastructure/Flora.gRPC/Protos/)
+3. gRPC (межмодульно / будущие микросервисы). Protos — [`infrastructure/flora_grpc/protos/`](infrastructure/flora_grpc/protos/)
 4. События (асинхронно)
 
 ## Процесс мышления (перед кодом)
@@ -84,25 +92,25 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
-pwsh ./tools/validate-architecture-rust.ps1
+pwsh ./tools/validate_architecture_rust.ps1
 ```
 
 Прогоняй релевантную проверку после изменений: `cargo test -p <crate>` (+ clippy) для Rust; `npm run typecheck` (+ lint/test нужного workspace) для TS.
 
-## Правила apps/Web
+## Правила apps/web
 
 - **Только TypeScript**: `*.ts`, `*.tsx`, `*.d.ts`. Новые `*.js`/`*.jsx` запрещены. Legacy JS — сначала миграция в TS, потом функциональные изменения.
-- **Брендовые цвета:** эталон — [`documents/design/color-reference.md`](documents/design/color-reference.md); живые токены — `apps/Web/app/globals.css` (`--flora-bg`, `--flora-white-template`, `--flora-accent`, `--flora-accent-dark`; исторические алиасы `--flora-green-light` / `--flora-green-dark`). Палитра — Neutral Black `#0A0A0A` + Cold Silver `#DDE2E8` (два цвета; остальные слоты — уровни серебра на чёрном); вторичный `#B3B7BC`; хроматический акцент только служебный (`--flora-signal` `#FF9688` для ошибок/деструктива/бейджей и лайков, `--flora-signal-solid` `#E8382C` для диагонали блокировки и точек статуса). В UI и ассетах использовать токены, hex в компонентах не хардкодить.
+- **Брендовые цвета:** эталон — [`documents/design/color_reference.md`](documents/design/color_reference.md); живые токены — `apps/web/app/globals.css` (`--flora-bg`, `--flora-white-template`, `--flora-accent`, `--flora-accent-dark`; исторические алиасы `--flora-green-light` / `--flora-green-dark`). Палитра — Neutral Black `#0A0A0A` + Cold Silver `#DDE2E8` (два цвета; остальные слоты — уровни серебра на чёрном); вторичный `#B3B7BC`; хроматический акцент только служебный (`--flora-signal` `#FF9688` для ошибок/деструктива/бейджей и лайков, `--flora-signal-solid` `#E8382C` для диагонали блокировки и точек статуса). В UI и ассетах использовать токены, hex в компонентах не хардкодить.
 - **Знак:** канон и публичные адреса — [`documents/design/assets.md`](documents/design/assets.md).
-- **Сетка UI обязательна.** Координаты вида `A.B - C.D` — это диапазон ячеек (колонка.строка), не пиксели. Квант: первичная клетка **15px при `s = 1`**, вторичная **5px** (`primary = 3 × fine`). Живой шаг — `--flora-grid-step` / шаблон из `@flora/client-core/display` (`documents/design/flora-grid.md`). Если сетка не указана — уточнить.
-- Полный контракт позиционирования по сетке: вызови skill **`/apps-web-grid-placement`** перед любыми правками `top`/`margin`/позиционирования в `apps/Web`.
+- **Сетка UI обязательна.** Координаты вида `A.B - C.D` — это диапазон ячеек (колонка.строка), не пиксели. Квант: первичная клетка **15px при `s = 1`**, вторичная **5px** (`primary = 3 × fine`). Живой шаг — `--flora-grid-step` / шаблон из `@flora/client-core/display` (`documents/design/flora_grid.md`). Если сетка не указана — уточнить.
+- Полный контракт позиционирования по сетке: вызови skill **`/apps-web-grid-placement`** перед любыми правками `top`/`margin`/позиционирования в `apps/web`.
 - Чат Messages (compose, стикеры, голосовые, плеер): вызови skill **`/apps-web-messages-chat`** перед правками чата.
 - Диагностика «обрезки» под шапкой: сначала проверить перекрытие слоями (DOM-порядок, `z-index`, непрозрачный фон), а не только `overflow`. Для flex+scroll: `flex: 1 1 0%` + `min-height: 0` на пути к скролл-контейнеру.
-- **Разделитель «тире» в UI-тексте:** не длинное `—` (U+2014). Формат вкладок — `FLORA_TITLE_SEPARATOR` (`"\u00A0\u00A0–\u00A0\u00A0"`) из `apps/Web/lib/floraDocumentTitle.ts`. Обычные пробелы HTML схлопывает, поэтому только NBSP: `` `…${FLORA_TITLE_SEPARATOR}…` ``. Заголовки вкладок — `formatFloraDocumentTitle` / `floraPageMetadata`. Тот же текст: `.cursor/rules/flora-ui-dash-separator.mdc`.
+- **Разделитель «тире» в UI-тексте:** не длинное `—` (U+2014). Формат вкладок — `FLORA_TITLE_SEPARATOR` (`"\u00A0\u00A0–\u00A0\u00A0"`) из `apps/web/lib/flora_document_title.ts`. Обычные пробелы HTML схлопывает, поэтому только NBSP: `` `…${FLORA_TITLE_SEPARATOR}…` ``. Заголовки вкладок — `formatFloraDocumentTitle` / `floraPageMetadata`. Тот же текст: `.cursor/rules/flora_ui_dash_separator.mdc`.
 
-## Правила apps/Mobile
+## Правила apps/mobile
 
-См. `apps/Mobile/AGENTS.md` перед любыми изменениями в мобильном приложении.
+См. `apps/mobile/AGENTS.md` перед любыми изменениями в мобильном приложении.
 
 ## FSCP и E2E
 
@@ -112,21 +120,21 @@ pwsh ./tools/validate-architecture-rust.ps1
 
 - Каждый модуль владеет своими данными; меняет их только модуль-владелец.
 - Публичный HTTP-контракт и схема БД заморожены. Формулы (FIRA и пр.) не менять без отдельного решения.
-- Эволюция схемы — через `flora-migrate` (`backend/crates/flora-migrate`).
+- Эволюция схемы — через `flora-migrate` (`backend/crates/flora_migrate`).
 - `documents/test-vectors/**` и `artifacts/contract-fixtures/**` руками не редактировать — только регенерация из эталонной реализации.
 
 ## Эволюция
 
 Каждое решение должно позволять: вынести модуль в отдельный сервис; заменить транспорт (REST ↔ gRPC); сменить реализацию без изменения контрактов.
 
-## Медиакодеки (products/FRC)
+## Медиакодеки (products/frc)
 
-Семейство **FRC** — functional-продукт [`products/FRC`](products/FRC) (members общего workspace). Спеки — `documents/codecs/`.
+Семейство **FRC** — functional-продукт [`products/frc`](products/frc) (members общего workspace). Спеки — `documents/codecs/`.
 
-- FRC-A: `products/FRC/crates/frc-a-core` — `documents/codecs/frc-a.md`; wasm32 обязателен для ядра.
-- FRC-I: `products/FRC/crates/frc-i` — `documents/codecs/frc-i.md`; wasm: `--no-default-features`.
-  Bump wire-версии: `documents/codecs/frc-i-version-bump.md` (согласовать TS gate с wasm).
-- FRC-V: `products/FRC/crates/frc-v` — `documents/codecs/frc-v.md`.
+- FRC-A: `products/frc/crates/frc_a_core` — `documents/codecs/frc_a.md`; wasm32 обязателен для ядра.
+- FRC-I: `products/frc/crates/frc_i` — `documents/codecs/frc_i.md`; wasm: `--no-default-features`.
+  Bump wire-версии: `documents/codecs/frc_i_version_bump.md` (согласовать TS gate с wasm).
+- FRC-V: `products/frc/crates/frc_v` — `documents/codecs/frc_v.md`.
 - CLI: `flora-codec-tools`, `frc-a-cli`, `frc-v-cli`.
 
 Реестр сигнатур — `documents/codecs/codecs.md`.
@@ -139,6 +147,6 @@ pwsh ./tools/validate-architecture-rust.ps1
 
 ## Zed (редактор)
 
-См. **`documents/ZED.md`** — tasks, skills, debugger, ACP. Глобально: `%APPDATA%\Zed\docs\ZED-GLOBAL.md`.
+См. **`documents/zed.md`** — tasks, skills, debugger, ACP. Глобально: `%APPDATA%\Zed\docs\ZED-GLOBAL.md`.
 
 Skills: `/apps-web-grid-placement`, `/apps-web-messages-chat`, `/flora-fscp-e2e`, `/flora-plan-reviewer`, `/flora-plan-reviser`, `/flora-plan-router`, `/flora-plan-orchestrator`, `/flora-smart-agent-economy`, `/flora-code-reviewer`, `/flora-code-reviser`, `/flora-replicate-assets`.

@@ -5,8 +5,8 @@
 этого документа** — в первую очередь с CLA (раздел 1) и требованием GPG-подписи коммитов (раздел 2).
 
 Перед началом ознакомьтесь с моделью лицензирования: [`license`](license) (AGPLv3, только версия 3,
-для кода), [`license-commercial.md`](license-commercial.md) (коммерческая лицензия),
-[`license-content.md`](license-content.md) (CC BY-SA 4.0 для некодовых материалов),
+для кода), [`license_commercial.md`](license_commercial.md) (коммерческая лицензия),
+[`license_content.md`](license_content.md) (CC BY-SA 4.0 для некодовых материалов),
 [`notice.md`](notice.md) (карта лицензий) и [`legal.md`](legal.md).
 
 ---
@@ -126,7 +126,7 @@ Flora Ecosystem имеет строгие границы модулей. Вкл�
 - **Запрещено:** прямой импорт внутренних типов одного модуля в другом, доступ к чужой БД,
   межмодульное смешивание логики, прямые зависимости между `Products`.
 - Взаимодействие между модулями — только через **контракты (DTO)**, **gRPC** или **события**.
-- Для `apps/Web` используется **только TypeScript** (`*.ts`, `*.tsx`, `*.d.ts`); новые `*.js`/`*.jsx`
+- Для `apps/web` используется **только TypeScript** (`*.ts`, `*.tsx`, `*.d.ts`); новые `*.js`/`*.jsx`
   не добавляются.
 
 Подробности — в правилах репозитория (`.cursor/rules/`).
@@ -139,8 +139,8 @@ Flora Ecosystem имеет строгие границы модулей. Вкл�
 
 - **Backend (.NET):** `dotnet build Flora.Ecosystem.slnx`; `dotnet test tests/Flora.ContractFixtures`.
 - **JS (корень):** `npm run ci` (typecheck + lint + test во всех workspaces); при правках зависимостей/lockfile/`tools/slopsquat` — ещё `npm run test:slopsquat` (CI job `supply-chain`).
-- **Web (`apps/Web`):** сборка/`lint`/`typecheck` без ошибок; TypeScript-типы строгие.
-- **Mobile (`apps/Mobile`):** `typecheck`/`lint` без ошибок.
+- **Web (`apps/web`):** сборка/`lint`/`typecheck` без ошибок; TypeScript-типы строгие.
+- **Mobile (`apps/mobile`):** `typecheck`/`lint` без ошибок.
 
 Не добавляйте в PR секреты, ключи, `.env`, пароли, IP-адреса серверов и прочие
 чувствительные данные. Конфигурация — только через example-шаблоны и переменные окружения.
@@ -163,4 +163,4 @@ Flora Ecosystem имеет строгие границы модулей. Вкл�
 
 Спасибо за ваш вклад в развитие открытой экосистемы Flora!
 Коммерческие лицензии на Flora Ecosystem и партнёрство: **Egor Ozerskikh — e.ozerskikh@gmail.com**
-(см. [`license-commercial.md`](license-commercial.md)).
+(см. [`license_commercial.md`](license_commercial.md)).

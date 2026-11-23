@@ -3,13 +3,13 @@
   "hooks": {
     "beforeShellExecution": [
       {
-        "command": "node .cursor/hooks/gate-shell.mjs",
+        "command": "node .cursor/hooks/gate_shell.mjs",
         "failClosed": true
       }
     ],
     "beforeMCPExecution": [
       {
-        "command": "node .cursor/hooks/gate-mcp.mjs",
+        "command": "node .cursor/hooks/gate_mcp.mjs",
         "failClosed": true
       }
     ]

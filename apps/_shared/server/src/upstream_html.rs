@@ -1,4 +1,4 @@
-//! Pure allowlist rewriter for upstream HTML (`web-upstream-trust.md` §3, W7a2).
+//! Pure allowlist rewriter for upstream HTML (`web_upstream_trust.md` §3, W7a2).
 //!
 //! The shell trusts Next.js for *content markup* and never for executable
 //! content. This module turns an upstream document into a sanitized **content

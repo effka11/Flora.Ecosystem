@@ -1,6 +1,6 @@
 # CI Flora.Ecosystem — обязательные ворота перед merge в main.
 # Имена джобов используются как required status checks в защите ветки — см.
-# scripts/setup-github-protection.ps1 (required_status_checks.contexts). Не переименовывать
+# scripts/setup_github_protection.ps1 (required_status_checks.contexts). Не переименовывать
 # без синхронизации: architecture, architecture-docs, doc-lint, ts, ts-allowlist, js-allowlist,
 # native-bridge-allowlist, ts-import-boundary, web, rust, contract-schema, shell-contract,
 # contract-parity, feature-matrix, fscp-purity, supply-chain.
@@ -26,11 +26,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate Rust crate boundaries
         shell: pwsh
-        run: ./tools/validate-architecture-rust.ps1
+        run: ./tools/validate_architecture_rust.ps1
       # Red/green fixtures of the validator rules (per-crate adjacency, forbidden crates).
       - name: Validator self-test
         shell: pwsh
-        run: ./tools/validate-architecture-rust.ps1 -SelfTest
+        run: ./tools/validate_architecture_rust.ps1 -SelfTest
 
   # --- P1 scaffold gates (P1-10 wiring) --------------------------------------
   # Все джобы ниже запускают уже реализованные команды из tools/ без изменения их семантики.
@@ -47,8 +47,8 @@ jobs:
         with:
           # tomllib: Python >= 3.11; ubuntu-latest поставляет python3.
           python-version: "3.12"
-      # SoT — tools/architecture.toml; generated-блоки в next-architecture.md §10.1
-      # и documents/plan/status-matrix.md. Любой дрейф = красный.
+      # SoT — tools/architecture.toml; generated-блоки в next_architecture.md §10.1
+      # и documents/plan/status_matrix.md. Любой дрейф = красный.
       - name: Generated architecture blocks are in sync
         run: python3 tools/architecture_docs.py --check
       - name: Generator self-test
@@ -64,13 +64,13 @@ jobs:
           node-version-file: .nvmrc
       # Ссылки + numeric TTL + cross-doc правила.
       - name: Docs gate
-        run: node tools/doc-lint.mjs
+        run: node tools/doc_lint.mjs
       - name: Green/red fixture self-test
-        run: node tools/doc-lint.mjs --self-test
+        run: node tools/doc_lint.mjs --self-test
       - name: Unit tests
-        run: node --test tools/doc-lint.test.mjs
+        run: node --test tools/doc_lint.test.mjs
 
-  # Hand-written TS inventory (next-architecture.md §7.5). Baseline-файлы — ratchet:
+  # Hand-written TS inventory (next_architecture.md §7.5). Baseline-файлы — ratchet:
   # дерево может только сокращаться. `--check` прогнал бы все пять job-ов одной командой;
   # здесь они раздельные, чтобы каждый был самостоятельным required check.
   ts-allowlist:
@@ -82,7 +82,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Hand-written TS allowlist
-        run: node tools/ts-allowlist.mjs --job ts-allowlist
+        run: node tools/ts_allowlist.mjs --job ts-allowlist
 
   js-allowlist:
     name: js-allowlist
@@ -93,7 +93,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: JS glue allowlist
-        run: node tools/ts-allowlist.mjs --job js-allowlist
+        run: node tools/ts_allowlist.mjs --job js-allowlist
 
   native-bridge-allowlist:
     name: native-bridge-allowlist
@@ -104,7 +104,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Native host glue allowlist
-        run: node tools/ts-allowlist.mjs --job native-bridge-allowlist
+        run: node tools/ts_allowlist.mjs --job native-bridge-allowlist
 
   ts-import-boundary:
     name: ts-import-boundary
@@ -115,11 +115,11 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Import boundary for allowlisted UI files
-        run: node tools/ts-allowlist.mjs --job ts-import-boundary
+        run: node tools/ts_allowlist.mjs --job ts-import-boundary
       - name: Per-file LOC ratchet
-        run: node tools/ts-allowlist.mjs --job loc-ratchet
+        run: node tools/ts_allowlist.mjs --job loc-ratchet
 
-  # artifacts/contracts — checked-in SoT + checked-in codegen (w0b-scaffold-plan.md §1).
+  # artifacts/contracts — checked-in SoT + checked-in codegen (w0b_scaffold_plan.md §1).
   # `check` — well-formedness схем и fixtures; `generate --check` — schema-diff
   # закоммиченного codegen (shell/bff/bridge) против детерминированного генератора.
   contract-schema:
@@ -201,17 +201,17 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
-            apps/Web/package-lock.json
+            apps/web/package-lock.json
       - name: Install workspaces
         run: npm ci
       - name: Install Web
-        working-directory: apps/Web
+        working-directory: apps/web
         run: npm ci
       - name: Driver fixtures (node)
-        working-directory: apps/Web
+        working-directory: apps/web
         run: >-
-          node --import tsx --test lib/fscp/shadowImport.test.ts lib/fscp/productionImport.test.ts
-          lib/fscp/storage.test.ts lib/fscp/sealedVault.test.ts
+          node --import tsx --test lib/fscp/shadow_import.test.ts lib/fscp/production_import.test.ts
+          lib/fscp/storage.test.ts lib/fscp/sealed_vault.test.ts
 
   # Профили flora-client-web (P1-5): default/core/fscp; `wasm-entry` в W0b не существует.
   # Скрипт сам вызывает cargo, поэтому нужны оба тулчейна.
@@ -229,7 +229,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Feature map + profile builds
-        run: node tools/check-client-web-features.mjs
+        run: node tools/check_client_web_features.mjs
 
   # Клиентская поверхность FSCP остаётся I/O-free (INV-25): banned deps и banned tokens.
   fscp-purity:
@@ -244,9 +244,9 @@ jobs:
           node-version-file: .nvmrc
       # Гейт читает `cargo metadata --no-deps` и сканирует production-исходники.
       - name: Purity gate
-        run: node tools/check-fscp-purity.mjs
+        run: node tools/check_fscp_purity.mjs
       - name: Detector self-test
-        run: node tools/check-fscp-purity.mjs --self-test
+        run: node tools/check_fscp_purity.mjs --self-test
 
   ts:
     name: ts
@@ -257,7 +257,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      # Workspaces: apps/Mobile + packages/* (client-core). Тесты client-core читают
+      # Workspaces: apps/mobile + packages/* (client-core). Тесты client-core читают
       # artifacts/contract-fixtures — кросс-языковой контракт с бэкендом.
       - name: Install
         run: npm ci
@@ -292,22 +292,22 @@ jobs:
           # source, so workspace deps (uuid, @noble/*) must be installed at the root.
           cache-dependency-path: |
             package-lock.json
-            apps/Web/package-lock.json
+            apps/web/package-lock.json
       - name: Install workspaces
         run: npm ci
       - name: Install Web
-        working-directory: apps/Web
+        working-directory: apps/web
         run: npm ci
       - name: Typecheck
-        working-directory: apps/Web
+        working-directory: apps/web
         run: npm run typecheck
-      # apps/Web is not a root npm workspace, so root `npm run ci` never runs it.
+      # apps/web is not a root npm workspace, so root `npm run ci` never runs it.
       - name: Test Web
-        run: npm --prefix apps/Web test
-      # TODO: включить после погашения eslint-долга в apps/Web (~121 ошибок
+        run: npm --prefix apps/web test
+      # TODO: включить после погашения eslint-долга в apps/web (~121 ошибок
       # react-hooks/* после Next 16.4 / React 19.3 — чинить отдельной задачей, не в рамках настройки CI):
       # - name: Lint
-      #   working-directory: apps/Web
+      #   working-directory: apps/web
       #   run: npm run lint
 
   gov:
@@ -323,23 +323,23 @@ jobs:
           # source, so workspace deps (uuid, @noble/*) must be installed at the root.
           cache-dependency-path: |
             package-lock.json
-            apps/Gov/package-lock.json
+            apps/gov/package-lock.json
       - name: Install workspaces
         run: npm ci
       - name: Install Gov
-        working-directory: apps/Gov
+        working-directory: apps/gov
         run: npm ci
       - name: Typecheck
-        working-directory: apps/Gov
+        working-directory: apps/gov
         run: npm run typecheck
-      # apps/Gov is lint-clean (0 errors). Lint is enabled on purpose: unlike apps/Web,
+      # apps/gov is lint-clean (0 errors). Lint is enabled on purpose: unlike apps/web,
       # there is no pre-existing react-hooks/* debt to wait on.
       - name: Lint
-        working-directory: apps/Gov
+        working-directory: apps/gov
         run: npm run lint
-      # apps/Gov is not a root npm workspace, so root `npm run ci` never runs it.
+      # apps/gov is not a root npm workspace, so root `npm run ci` never runs it.
       - name: Test Gov
-        run: npm --prefix apps/Gov test
+        run: npm --prefix apps/gov test
 
   # Rust pipeline (repo-root Cargo.toml: Backend + Products).
   # Toolchain: rust-toolchain.toml at repo root.
@@ -372,7 +372,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      # flora-verification (prost/tonic) — gRPC stubs from infrastructure/Flora.gRPC/Protos
+      # flora-verification (prost/tonic) — gRPC stubs from infrastructure/flora_grpc/protos
       - name: Install protoc and PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler postgresql-client
       - uses: Swatinem/rust-cache@v2
@@ -385,7 +385,7 @@ jobs:
       - name: Prepare disposable cutover schema
         run: >-
           psql --set=ON_ERROR_STOP=1
-          --file=scripts/sql/ci-auth-refresh-legacy-schema.sql
+          --file=scripts/sql/ci_auth_refresh_legacy_schema.sql
       - name: Apply real module migrations
         run: |
           cargo run -p flora-migrate --locked -- --dry-run
@@ -393,7 +393,7 @@ jobs:
       - name: Verify migration and old API compatibility
         run: >-
           psql --set=ON_ERROR_STOP=1
-          --file=scripts/sql/ci-auth-refresh-verify.sql
+          --file=scripts/sql/ci_auth_refresh_verify.sql
       - name: Test Auth replay against PostgreSQL
         env:
           FLORA_AUTH_REPLAY_PG: "1"
@@ -458,14 +458,14 @@ jobs:
         run: npm run typecheck && npm test
       - name: Standalone and release gates
         shell: pwsh
-        run: ./scripts/check-standalone.ps1
+        run: ./scripts/check_standalone.ps1
       - name: Validate repository architecture
         working-directory: .
         shell: pwsh
-        run: ./tools/validate-architecture-rust.ps1
+        run: ./tools/validate_architecture_rust.ps1
 
-  # FEP wasm32 (products/FEP): ядро и C-ABI шим клиентской верификации LIV
-  # (FEP.md §10 — обязательная проверка; потребитель — @flora/client-core/economy).
+  # FEP wasm32 (products/fep): ядро и C-ABI шим клиентской верификации LIV
+  # (fep.md §10 — обязательная проверка; потребитель — @flora/client-core/economy).
   fep-wasm:
     name: fep-wasm
     runs-on: ubuntu-latest
@@ -483,8 +483,8 @@ jobs:
       - name: Check FEP WASM shim on wasm32
         run: cargo check -p flora-economy-wasm --target wasm32-unknown-unknown --locked
 
-  # FGP wasm32 (products/FGP): крипто-ядро governance обязано собираться под
-  # wasm32 — клиентская верификация журнала/жеребьёвок (FGP-CRYPTO.md §2, §10).
+  # FGP wasm32 (products/fgp): крипто-ядро governance обязано собираться под
+  # wasm32 — клиентская верификация журнала/жеребьёвок (fgp_crypto.md §2, §10).
   fgp-wasm:
     name: fgp-wasm
     runs-on: ubuntu-latest
@@ -500,7 +500,7 @@ jobs:
       - name: Check FGP crypto core on wasm32
         run: cargo check -p flora-governance-crypto --target wasm32-unknown-unknown --locked
 
-  # FRC cores wasm32 (products/FRC, same workspace).
+  # FRC cores wasm32 (products/frc, same workspace).
   codecs-frc:
     name: codecs-frc
     runs-on: ubuntu-latest

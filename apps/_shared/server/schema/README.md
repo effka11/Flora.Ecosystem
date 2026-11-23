@@ -2,7 +2,7 @@
 
 **Generated code. Do not edit.** Every file here is written byte-for-byte by
 `flora-contracts-schema` and `cargo run -p flora-contracts-schema -- generate --check` fails on
-drift (`documents/plan/w0b-scaffold-plan.md` §1.2).
+drift (`documents/plan/w0b_scaffold_plan.md` §1.2).
 
 ## Files
 
@@ -14,7 +14,7 @@ drift (`documents/plan/w0b-scaffold-plan.md` §1.2).
 
 Rust is produced from the schemas by `typify`; the schemas stay hand-authored. There is no
 hand-written mirror of these types anywhere, and there must not be one
-(`next-architecture.md` §5).
+(`next_architecture.md` §5).
 
 ## Regenerating
 

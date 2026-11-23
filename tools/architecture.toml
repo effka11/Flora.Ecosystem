@@ -7,15 +7,15 @@
 # packages) + 0 planned thin-binary rows + decision registry + state_kinds +
 # category-level allowed edges + Flora.Client per-crate adjacency.
 # Generated documents (P1-7, generator `tools/architecture_docs.py`):
-#   - `next-architecture.md` §10.1.1 crate registry + mermaid edge list;
-#   - `documents/plan/status-matrix.md` decision registry.
+#   - `next_architecture.md` §10.1.1 crate registry + mermaid edge list;
+#   - `documents/plan/status_matrix.md` decision registry.
 # NOT in this file yet:
 #   - crates that do not exist yet (libs/*, apps/_shared/*) — added by the item that
 #     creates them (plan §0 rule 12).
 #
-# Consumers: `tools/validate-architecture-rust.ps1` (P1-8) and `tools/architecture_docs.py`
+# Consumers: `tools/validate_architecture_rust.ps1` (P1-8) and `tools/architecture_docs.py`
 # (P1-7) read this file; categories, allowed edges, adjacency and forbidden paths are data.
-# Frozen top-level keys — w0b-scaffold-plan.md §3.
+# Frozen top-level keys — w0b_scaffold_plan.md §3.
 
 [meta]
 schema_version = 1
@@ -25,10 +25,10 @@ owner = "architect"
 status = "complete"
 normative_sources = [
   "architecture.md#2.3",
-  "next-architecture.md#10.1",
-  "documents/plan/pre-execution-decisions.md#6",
-  "documents/plan/status-matrix.md",
-  "documents/plan/implementation-plan.md#3.3",
+  "next_architecture.md#10.1",
+  "documents/plan/pre_execution_decisions.md#6",
+  "documents/plan/status_matrix.md",
+  "documents/plan/implementation_plan.md#3.3",
 ]
 
 [generator]
@@ -37,8 +37,8 @@ status = "implemented"
 implementation_item = "P1-7"
 drift_ci_job = "architecture-docs"
 targets = [
-  "next-architecture.md#10.1",
-  "documents/plan/status-matrix.md",
+  "next_architecture.md#10.1",
+  "documents/plan/status_matrix.md",
   "edge-list-mermaid",
 ]
 
@@ -50,56 +50,56 @@ targets = [
 id = "host"
 kind = "host"
 owner = "host owner"
-dirs = ["backend/crates", "backend/Tests/parity", "libs", "apps/_shared"]
+dirs = ["backend/crates", "backend/tests/parity", "libs", "apps/_shared"]
 note = "host + host-neutral libs and apps/_shared host-side UI (P4-1a)"
 
 [[product]]
 id = "Flora.Social"
 kind = "app"
 owner = "Social lead"
-dirs = ["products/Flora.Social"]
+dirs = ["products/flora_social"]
 
 [[product]]
 id = "FSCP"
 kind = "functional"
 owner = "FSCP owner"
-dirs = ["products/FSCP"]
+dirs = ["products/fscp"]
 
 [[product]]
 id = "FIRA"
 kind = "functional"
 owner = "FIRA owner"
-dirs = ["products/FIRA"]
+dirs = ["products/fira"]
 
 [[product]]
 id = "FSA"
 kind = "functional"
 owner = "FSA owner"
-dirs = ["products/FSA"]
+dirs = ["products/fsa"]
 
 [[product]]
 id = "FEP"
 kind = "functional"
 owner = "FEP owner"
-dirs = ["products/FEP"]
+dirs = ["products/fep"]
 
 [[product]]
 id = "FGP"
 kind = "functional"
 owner = "FGP owner"
-dirs = ["products/FGP"]
+dirs = ["products/fgp"]
 
 [[product]]
 id = "FPP"
 kind = "functional"
 owner = "FPP owner"
-dirs = ["products/FPP"]
+dirs = ["products/fpp"]
 
 [[product]]
 id = "FRC"
 kind = "functional"
 owner = "FRC owner"
-dirs = ["products/FRC/crates"]
+dirs = ["products/frc/crates"]
 
 [[product]]
 id = "fgce"
@@ -112,21 +112,21 @@ note = "generated bindings only; no Rust crate in the Cargo workspace"
 id = "Flora.Client"
 kind = "functional"
 owner = "Flora.Client lead"
-dirs = ["products/flora-client"]
+dirs = ["products/flora_client"]
 
 [[product]]
 id = "social-web"
 kind = "app"
 owner = "web lead"
-dirs = ["apps/Web"]
-note = "current path apps/Web; target apps/social-web"
+dirs = ["apps/web"]
+note = "current path apps/web; target apps/social_web"
 
 [[product]]
 id = "gov-web"
 kind = "app"
 owner = "Gov lead"
-dirs = ["apps/Gov"]
-note = "current path apps/Gov; target apps/gov-web"
+dirs = ["apps/gov"]
+note = "current path apps/gov; target apps/gov_web"
 
 # ---------------------------------------------------------------------------
 # Crates — every workspace member that exists today (72) + 0 planned rows
@@ -134,7 +134,7 @@ note = "current path apps/Gov; target apps/gov-web"
 
 [[crate]]
 name = "fira-contracts"
-path = "products/FIRA/crates/fira-contracts"
+path = "products/fira/crates/fira_contracts"
 category = "functional-contracts"
 product = "FIRA"
 owner = "FIRA owner"
@@ -143,7 +143,7 @@ status = "existing"
 
 [[crate]]
 name = "fira-core"
-path = "products/FIRA/crates/fira-core"
+path = "products/fira/crates/fira_core"
 category = "functional-kernel"
 product = "FIRA"
 owner = "FIRA owner"
@@ -152,7 +152,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-api"
-path = "backend/crates/flora-api"
+path = "backend/crates/flora_api"
 category = "api"
 product = "host"
 owner = "host owner"
@@ -161,7 +161,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-auth"
-path = "products/Flora.Social/crates/modules/flora-auth"
+path = "products/flora_social/crates/modules/flora_auth"
 category = "module-root"
 product = "Flora.Social"
 owner = "Social lead"
@@ -170,7 +170,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-auth-contracts"
-path = "products/Flora.Social/crates/modules/flora-auth-contracts"
+path = "products/flora_social/crates/modules/flora_auth_contracts"
 category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
@@ -179,7 +179,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-chat-organizer"
-path = "products/Flora.Social/crates/modules/flora-chat-organizer"
+path = "products/flora_social/crates/modules/flora_chat_organizer"
 category = "module-root"
 product = "Flora.Social"
 owner = "Social lead"
@@ -188,7 +188,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-chat-organizer-contracts"
-path = "products/Flora.Social/crates/modules/flora-chat-organizer-contracts"
+path = "products/flora_social/crates/modules/flora_chat_organizer_contracts"
 category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
@@ -197,7 +197,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-codec-tools"
-path = "products/FRC/crates/flora-codec-tools"
+path = "products/frc/crates/flora_codec_tools"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -206,7 +206,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-content"
-path = "products/Flora.Social/crates/modules/flora-content"
+path = "products/flora_social/crates/modules/flora_content"
 category = "module-root"
 product = "Flora.Social"
 owner = "Social lead"
@@ -215,7 +215,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-content-contracts"
-path = "products/Flora.Social/crates/modules/flora-content-contracts"
+path = "products/flora_social/crates/modules/flora_content_contracts"
 category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
@@ -224,7 +224,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-economy"
-path = "products/FEP/crates/flora-economy"
+path = "products/fep/crates/flora_economy"
 category = "functional-runtime"
 product = "FEP"
 owner = "FEP owner"
@@ -233,7 +233,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-economy-contracts"
-path = "products/FEP/crates/flora-economy-contracts"
+path = "products/fep/crates/flora_economy_contracts"
 category = "functional-contracts"
 product = "FEP"
 owner = "FEP owner"
@@ -242,7 +242,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-economy-crypto"
-path = "products/FEP/crates/flora-economy-crypto"
+path = "products/fep/crates/flora_economy_crypto"
 category = "functional-kernel"
 product = "FEP"
 owner = "FEP owner"
@@ -251,7 +251,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-economy-wasm"
-path = "products/FEP/crates/flora-economy-wasm"
+path = "products/fep/crates/flora_economy_wasm"
 category = "functional-kernel"
 product = "FEP"
 owner = "FEP owner"
@@ -260,7 +260,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-economy-witness"
-path = "products/FEP/crates/flora-economy-witness"
+path = "products/fep/crates/flora_economy_witness"
 category = "functional-kernel"
 product = "FEP"
 owner = "FEP owner"
@@ -269,7 +269,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-governance-contracts"
-path = "products/FGP/crates/flora-governance-contracts"
+path = "products/fgp/crates/flora_governance_contracts"
 category = "functional-contracts"
 product = "FGP"
 owner = "FGP owner"
@@ -278,7 +278,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-governance-crypto"
-path = "products/FGP/crates/flora-governance-crypto"
+path = "products/fgp/crates/flora_governance_crypto"
 category = "functional-kernel"
 product = "FGP"
 owner = "FGP owner"
@@ -287,7 +287,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-grpc-bridge"
-path = "backend/crates/infrastructure/flora-grpc-bridge"
+path = "backend/crates/infrastructure/flora_grpc_bridge"
 category = "infrastructure"
 product = "host"
 owner = "host owner"
@@ -296,7 +296,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-messaging"
-path = "products/Flora.Social/crates/modules/flora-messaging"
+path = "products/flora_social/crates/modules/flora_messaging"
 category = "module-root"
 product = "Flora.Social"
 owner = "Social lead"
@@ -305,7 +305,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-messaging-contracts"
-path = "products/Flora.Social/crates/modules/flora-messaging-contracts"
+path = "products/flora_social/crates/modules/flora_messaging_contracts"
 category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
@@ -314,7 +314,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-contracts-schema"
-path = "backend/crates/flora-contracts-schema"
+path = "backend/crates/flora_contracts_schema"
 category = "backend-tooling"
 product = "host"
 owner = "host owner"
@@ -323,7 +323,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-migrate"
-path = "backend/crates/flora-migrate"
+path = "backend/crates/flora_migrate"
 category = "migrate"
 product = "host"
 owner = "host owner"
@@ -332,7 +332,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-music"
-path = "products/Flora.Social/crates/modules/flora-music"
+path = "products/flora_social/crates/modules/flora_music"
 category = "module-root"
 product = "Flora.Social"
 owner = "Social lead"
@@ -341,7 +341,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-music-contracts"
-path = "products/Flora.Social/crates/modules/flora-music-contracts"
+path = "products/flora_social/crates/modules/flora_music_contracts"
 category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
@@ -350,7 +350,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-notifications"
-path = "products/Flora.Social/crates/modules/flora-notifications"
+path = "products/flora_social/crates/modules/flora_notifications"
 category = "module-root"
 product = "Flora.Social"
 owner = "Social lead"
@@ -359,7 +359,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-notifications-contracts"
-path = "products/Flora.Social/crates/modules/flora-notifications-contracts"
+path = "products/flora_social/crates/modules/flora_notifications_contracts"
 category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
@@ -368,7 +368,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-parity"
-path = "backend/Tests/parity"
+path = "backend/tests/parity"
 category = "parity"
 product = "host"
 owner = "architect"
@@ -377,7 +377,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-shared"
-path = "backend/crates/flora-shared"
+path = "backend/crates/flora_shared"
 category = "shared"
 product = "host"
 owner = "architect"
@@ -386,7 +386,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-social"
-path = "products/Flora.Social/crates/flora-social"
+path = "products/flora_social/crates/flora_social"
 category = "product"
 product = "Flora.Social"
 owner = "Social lead"
@@ -395,7 +395,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-users"
-path = "products/Flora.Social/crates/modules/flora-users"
+path = "products/flora_social/crates/modules/flora_users"
 category = "module-root"
 product = "Flora.Social"
 owner = "Social lead"
@@ -404,7 +404,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-users-contracts"
-path = "products/Flora.Social/crates/modules/flora-users-contracts"
+path = "products/flora_social/crates/modules/flora_users_contracts"
 category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
@@ -413,7 +413,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-verification"
-path = "products/Flora.Social/crates/modules/flora-verification"
+path = "products/flora_social/crates/modules/flora_verification"
 category = "module-root"
 product = "Flora.Social"
 owner = "Social lead"
@@ -422,7 +422,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-verification-contracts"
-path = "products/Flora.Social/crates/modules/flora-verification-contracts"
+path = "products/flora_social/crates/modules/flora_verification_contracts"
 category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
@@ -431,7 +431,7 @@ status = "existing"
 
 [[crate]]
 name = "fpp-contracts"
-path = "products/FPP/crates/fpp-contracts"
+path = "products/fpp/crates/fpp_contracts"
 category = "functional-contracts"
 product = "FPP"
 owner = "FPP owner"
@@ -440,7 +440,7 @@ status = "existing"
 
 [[crate]]
 name = "fpp-core"
-path = "products/FPP/crates/fpp-core"
+path = "products/fpp/crates/fpp_core"
 category = "functional-kernel"
 product = "FPP"
 owner = "FPP owner"
@@ -449,7 +449,7 @@ status = "existing"
 
 [[crate]]
 name = "fpp-crypto"
-path = "products/FPP/crates/fpp-crypto"
+path = "products/fpp/crates/fpp_crypto"
 category = "functional-kernel"
 product = "FPP"
 owner = "FPP owner"
@@ -458,7 +458,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-a-cli"
-path = "products/FRC/crates/frc-a-cli"
+path = "products/frc/crates/frc_a_cli"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -467,7 +467,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-a-core"
-path = "products/FRC/crates/frc-a-core"
+path = "products/frc/crates/frc_a_core"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -476,7 +476,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-a-polygon"
-path = "products/FRC/crates/frc-a-polygon"
+path = "products/frc/crates/frc_a_polygon"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -485,7 +485,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-i"
-path = "products/FRC/crates/frc-i"
+path = "products/frc/crates/frc_i"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -494,7 +494,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-i-integration"
-path = "products/FRC/crates/frc-i-integration"
+path = "products/frc/crates/frc_i_integration"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -503,7 +503,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-i-mobile-ffi"
-path = "products/FRC/crates/frc-i-mobile-ffi"
+path = "products/frc/crates/frc_i_mobile_ffi"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -512,7 +512,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-i-polygon"
-path = "products/FRC/crates/frc-i-polygon"
+path = "products/frc/crates/frc_i_polygon"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -521,7 +521,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-i-wasm"
-path = "products/FRC/crates/frc-i-wasm"
+path = "products/frc/crates/frc_i_wasm"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -530,7 +530,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-v"
-path = "products/FRC/crates/frc-v"
+path = "products/frc/crates/frc_v"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -539,7 +539,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-v-cli"
-path = "products/FRC/crates/frc-v-cli"
+path = "products/frc/crates/frc_v_cli"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -548,7 +548,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-v-polygon"
-path = "products/FRC/crates/frc-v-polygon"
+path = "products/frc/crates/frc_v_polygon"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -557,7 +557,7 @@ status = "existing"
 
 [[crate]]
 name = "frc-v-wasm"
-path = "products/FRC/crates/frc-v-wasm"
+path = "products/frc/crates/frc_v_wasm"
 category = "functional-kernel"
 product = "FRC"
 owner = "FRC owner"
@@ -566,7 +566,7 @@ status = "existing"
 
 [[crate]]
 name = "fsa-contracts"
-path = "products/FSA/crates/fsa-contracts"
+path = "products/fsa/crates/fsa_contracts"
 category = "functional-contracts"
 product = "FSA"
 owner = "FSA owner"
@@ -575,7 +575,7 @@ status = "existing"
 
 [[crate]]
 name = "fsa-core"
-path = "products/FSA/crates/fsa-core"
+path = "products/fsa/crates/fsa_core"
 category = "functional-kernel"
 product = "FSA"
 owner = "FSA owner"
@@ -584,7 +584,7 @@ status = "existing"
 
 [[crate]]
 name = "fscp-client"
-path = "products/FSCP/crates/fscp-client"
+path = "products/fscp/crates/fscp_client"
 category = "functional-kernel"
 product = "FSCP"
 owner = "FSCP owner"
@@ -593,7 +593,7 @@ status = "existing"
 
 [[crate]]
 name = "fscp-contracts"
-path = "products/FSCP/crates/fscp-contracts"
+path = "products/fscp/crates/fscp_contracts"
 category = "functional-contracts"
 product = "FSCP"
 owner = "FSCP owner"
@@ -602,7 +602,7 @@ status = "existing"
 
 [[crate]]
 name = "fscp-core"
-path = "products/FSCP/crates/fscp-core"
+path = "products/fscp/crates/fscp_core"
 category = "functional-kernel"
 product = "FSCP"
 owner = "FSCP owner"
@@ -611,7 +611,7 @@ status = "existing"
 
 [[crate]]
 name = "fscp-crypto"
-path = "products/FSCP/crates/fscp-crypto"
+path = "products/fscp/crates/fscp_crypto"
 category = "functional-kernel"
 product = "FSCP"
 owner = "FSCP owner"
@@ -620,7 +620,7 @@ status = "existing"
 
 [[crate]]
 name = "fscp-mobile-ffi"
-path = "products/FSCP/crates/fscp-mobile-ffi"
+path = "products/fscp/crates/fscp_mobile_ffi"
 category = "functional-kernel"
 product = "FSCP"
 owner = "FSCP owner"
@@ -630,10 +630,10 @@ note = "preview-only; retirement target W9e (plan P7-1)"
 
 # Shared media sign DTO (W2a1s). Category `module-contracts` limits its outgoing edges to
 # `shared`; the only consumers are `flora-content` (general media) and `flora-messaging`
-# (chat attachments) via `module-root -> module-contracts` (`signed-urls.md` §3/§4.1).
+# (chat attachments) via `module-root -> module-contracts` (`signed_urls.md` §3/§4.1).
 [[crate]]
 name = "media-signing-contracts"
-path = "products/Flora.Social/crates/modules/media-signing-contracts"
+path = "products/flora_social/crates/modules/media_signing_contracts"
 category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
@@ -650,7 +650,7 @@ note = "shared media sign DTO; no key material, no crypto, no I/O"
 
 [[crate]]
 name = "flora-client-api-contracts"
-path = "products/flora-client/crates/flora-client-api-contracts"
+path = "products/flora_client/crates/flora_client_api_contracts"
 category = "functional-contracts"
 product = "Flora.Client"
 owner = "Flora.Client lead"
@@ -659,7 +659,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-client-request"
-path = "products/flora-client/crates/flora-client-request"
+path = "products/flora_client/crates/flora_client_request"
 category = "functional-client"
 product = "Flora.Client"
 owner = "Flora.Client lead"
@@ -668,7 +668,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-client-state"
-path = "products/flora-client/crates/flora-client-state"
+path = "products/flora_client/crates/flora_client_state"
 category = "functional-client"
 product = "Flora.Client"
 owner = "Flora.Client lead"
@@ -677,7 +677,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-client-fscp-state"
-path = "products/flora-client/crates/flora-client-fscp-state"
+path = "products/flora_client/crates/flora_client_fscp_state"
 category = "functional-client"
 product = "Flora.Client"
 owner = "Flora.Client lead"
@@ -686,7 +686,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-client-fscp"
-path = "products/flora-client/crates/flora-client-fscp"
+path = "products/flora_client/crates/flora_client_fscp"
 category = "functional-client"
 product = "Flora.Client"
 owner = "Flora.Client lead"
@@ -695,7 +695,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-client"
-path = "products/flora-client/crates/flora-client"
+path = "products/flora_client/crates/flora_client"
 category = "functional-client"
 product = "Flora.Client"
 owner = "Flora.Client lead"
@@ -704,7 +704,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-client-chat"
-path = "products/flora-client/crates/flora-client-chat"
+path = "products/flora_client/crates/flora_client_chat"
 category = "functional-client"
 product = "Flora.Client"
 owner = "Flora.Client lead"
@@ -713,7 +713,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-client-http"
-path = "products/flora-client/crates/flora-client-http"
+path = "products/flora_client/crates/flora_client_http"
 category = "functional-client"
 product = "Flora.Client"
 owner = "Flora.Client lead"
@@ -723,7 +723,7 @@ note = "pure upstream request helpers for the Rust shell; no I/O"
 
 [[crate]]
 name = "flora-client-web"
-path = "products/flora-client/crates/flora-client-web"
+path = "products/flora_client/crates/flora_client_web"
 category = "functional-client"
 product = "Flora.Client"
 owner = "Flora.Client lead"
@@ -737,7 +737,7 @@ status = "existing"
 
 [[crate]]
 name = "flora-tokens"
-path = "libs/flora-tokens"
+path = "libs/flora_tokens"
 category = "libs"
 product = "host"
 owner = "web lead + design"
@@ -747,7 +747,7 @@ note = "sole token/i18n codegen crate; design/*.json SoT; Kotlin/Swift codegen W
 
 [[crate]]
 name = "view-id"
-path = "libs/view-id"
+path = "libs/view_id"
 category = "libs"
 product = "host"
 owner = "web lead"
@@ -757,7 +757,7 @@ note = "stable NodeId; hydration and future Desktop reuse"
 
 [[crate]]
 name = "render-contracts"
-path = "libs/render-contracts"
+path = "libs/render_contracts"
 category = "libs"
 product = "host"
 owner = "web lead"
@@ -767,7 +767,7 @@ note = "host-neutral ViewRenderer seam; Stage 2B web"
 
 [[crate]]
 name = "service-auth"
-path = "libs/service-auth"
+path = "libs/service_auth"
 category = "libs"
 product = "host"
 owner = "shell owner"
@@ -801,17 +801,17 @@ note = "shared Rust shell substrate: policy, cookies/CSRF/CSP, listeners, epoch-
 
 [[crate]]
 name = "social-web-server"
-path = "apps/social-web/server"
+path = "apps/social_web/server"
 category = "apps-host"
 product = "social-web"
 owner = "web lead"
 platform = "host"
 status = "existing"
-note = "thin binary; current Next.js front-door apps/Web remains the production edge"
+note = "thin binary; current Next.js front-door apps/web remains the production edge"
 
 [[crate]]
 name = "social-web-view"
-path = "apps/social-web/view"
+path = "apps/social_web/view"
 category = "apps-shared"
 product = "social-web"
 owner = "web lead"
@@ -821,7 +821,7 @@ note = "shared social.* route content model + Leptos body (SSR/hydrate); one con
 
 [[crate]]
 name = "social-web-wasm-entry"
-path = "apps/social-web/wasm-entry"
+path = "apps/social_web/wasm_entry"
 category = "apps-host"
 product = "social-web"
 owner = "web lead"
@@ -831,17 +831,17 @@ note = "single Stage 2B cdylib per shell route group; entry facade only, client 
 
 [[crate]]
 name = "gov-web-server"
-path = "apps/gov-web/server"
+path = "apps/gov_web/server"
 category = "apps-host"
 product = "gov-web"
 owner = "Gov lead"
 platform = "host"
 status = "existing"
-note = "thin binary; current Next.js front-door apps/Gov remains the production edge"
+note = "thin binary; current Next.js front-door apps/gov remains the production edge"
 
 # ---------------------------------------------------------------------------
 # Allowed dependency edges (category level) — mirrors
-# tools/validate-architecture-rust.ps1 today; becomes the only rule source in P1-8.
+# tools/validate_architecture_rust.ps1 today; becomes the only rule source in P1-8.
 # `own-crypto` = "<crate>-crypto" of the same module.
 # ---------------------------------------------------------------------------
 
@@ -904,7 +904,7 @@ reason = "Products never depend on Apps or the API host"
 from_categories = ["functional-kernel", "functional-contracts"]
 to_crates = ["sqlx", "axum"]
 reason = "Functional kernels stay portable: no DB driver, no HTTP server"
-note = "validator allows `flora-shared` for FIRA parity primitives only — exception, keep in sync with tools/validate-architecture-rust.ps1"
+note = "validator allows `flora-shared` for FIRA parity primitives only — exception, keep in sync with tools/validate_architecture_rust.ps1"
 
 [[edge_ban]]
 from_categories = ["shared"]
@@ -916,15 +916,15 @@ from_categories = ["apps-shared", "libs"]
 to_crates = ["dioxus", "dioxus-web", "yew", "sycamore", "sauron", "sauron-core"]
 reason = "Single web UI substrate: Leptos (ADR-18/ADR-23); a second framework crate requires a recorded framework-spike decision"
 
-# Per-crate adjacency for the Flora.Client family (`next-architecture.md` §8.1).
+# Per-crate adjacency for the Flora.Client family (`next_architecture.md` §8.1).
 # Active from P1-7: values are moved verbatim from
-# `tools/validate-architecture-rust.ps1#$floraClientAdjacency`; P1-8 reads them.
+# `tools/validate_architecture_rust.ps1#$floraClientAdjacency`; P1-8 reads them.
 # Future crates are listed here before they exist — the crate that creates them
 # adds its `[[crate]]` row.
 [flora_client_adjacency]
 status = "active"
 implementation_item = "P1-7"
-source = "tools/validate-architecture-rust.ps1#floraClientAdjacency"
+source = "tools/validate_architecture_rust.ps1#floraClientAdjacency"
 
 [flora_client_adjacency.crates]
 "flora-client-api-contracts" = []
@@ -986,7 +986,7 @@ note = "ABI envelope only; full bridge contract lands with P7-1a"
 # ---------------------------------------------------------------------------
 # Client state kinds (`state_kinds`) — W0a item 37
 # `strategy`: import | discard | rebuild. Names are the envelope `kind` values
-# from documents/security/legacy-state-migration.md §2.
+# from documents/security/legacy_state_migration.md §2.
 # ---------------------------------------------------------------------------
 
 [[state_kind]]
@@ -1026,7 +1026,7 @@ status = "existing-legacy"
 
 # ---------------------------------------------------------------------------
 # Decision registry — ID → status → canonical source.
-# Statuses are owned by documents/plan/status-matrix.md (SoT until W0b) and the
+# Statuses are owned by documents/plan/status_matrix.md (SoT until W0b) and the
 # ADR front matter; this table mirrors them for generation and drift CI.
 # ---------------------------------------------------------------------------
 
@@ -1034,152 +1034,152 @@ status = "existing-legacy"
 id = "ADR-00"
 status = "accepted"
 owner = "architect"
-source = "documents/adr/ADR-00-program-premise.md"
+source = "documents/adr/adr_00_program_premise.md"
 
 [[decision]]
 id = "ADR-01"
 status = "accepted"
 owner = "architect"
-source = "documents/adr/ADR-01-web-substrate.md"
+source = "documents/adr/adr_01_web_substrate.md"
 
 [[decision]]
 id = "ADR-02"
 status = "superseded"
 superseded_by = "ADR-19 → ADR-22"
 owner = "architect"
-source = "documents/adr/ADR-02-mobile-ui.md"
+source = "documents/adr/adr_02_mobile_ui.md"
 
 [[decision]]
 id = "ADR-03"
 status = "proposed"
 owner = "architect"
-source = "documents/adr/ADR-03-engine-seam.md"
+source = "documents/adr/adr_03_engine_seam.md"
 
 [[decision]]
 id = "ADR-04"
 status = "proposed"
 owner = "design"
-source = "documents/adr/ADR-04-design-sot.md"
+source = "documents/adr/adr_04_design_sot.md"
 
 [[decision]]
 id = "ADR-05"
 status = "accepted"
 owner = "FSCP owner"
-source = "documents/adr/ADR-05-fscp-sot.md"
+source = "documents/adr/adr_05_fscp_sot.md"
 
 [[decision]]
 id = "ADR-06"
 status = "accepted"
 owner = "security owner"
-source = "documents/adr/ADR-06-web-shell-session.md"
+source = "documents/adr/adr_06_web_shell_session.md"
 
 [[decision]]
 id = "ADR-07"
 status = "accepted"
 owner = "security owner"
-source = "documents/adr/ADR-07-shell-errata.md"
+source = "documents/adr/adr_07_shell_errata.md"
 
 [[decision]]
 id = "ADR-08"
 status = "accepted"
 owner = "architect"
-source = "documents/adr/ADR-08-stage2-scope.md"
+source = "documents/adr/adr_08_stage2_scope.md"
 
 [[decision]]
 id = "ADR-09"
 status = "proposed"
 owner = "architect"
-source = "documents/adr/ADR-09-stage1-scope.md"
+source = "documents/adr/adr_09_stage1_scope.md"
 
 [[decision]]
 id = "ADR-10"
 status = "accepted"
 owner = "security owner"
-source = "documents/adr/ADR-10-web-isolation.md"
+source = "documents/adr/adr_10_web_isolation.md"
 note = "accepted 2026-11-22 (content; named sign-off pending); waiver for production chat not allowed (w0a item 30/31)"
 
 [[decision]]
 id = "ADR-11"
 status = "accepted"
 owner = "architect"
-source = "documents/adr/ADR-11-stage2-pilot.md"
+source = "documents/adr/adr_11_stage2_pilot.md"
 note = "accepted 2026-11-22 (content; named sign-off pending); G1/G2 — quality gates per ADR-18"
 
 [[decision]]
 id = "ADR-12"
 status = "proposed"
 owner = "architect"
-source = "documents/adr/ADR-12-track-b-seam.md"
+source = "documents/adr/adr_12_track_b_seam.md"
 
 [[decision]]
 id = "ADR-13"
 status = "proposed"
 owner = "architect"
-source = "documents/adr/ADR-13-stage2-resequencing.md"
+source = "documents/adr/adr_13_stage2_resequencing.md"
 
 [[decision]]
 id = "ADR-14"
 status = "accepted"
 owner = "architect"
-source = "documents/adr/ADR-14-web-single-substrate.md"
+source = "documents/adr/adr_14_web_single_substrate.md"
 note = "accepted 2026-11-22 (content; named sign-off pending); amended by ADR-15/16"
 
 [[decision]]
 id = "ADR-15"
 status = "proposed"
 owner = "architect"
-source = "documents/adr/ADR-15-target-v13-closure.md"
+source = "documents/adr/adr_15_target_v13_closure.md"
 
 [[decision]]
 id = "ADR-16"
 status = "accepted"
 owner = "architect"
-source = "documents/adr/ADR-16-target-v14-stage1-product.md"
+source = "documents/adr/adr_16_target_v14_stage1_product.md"
 
 [[decision]]
 id = "ADR-17"
 status = "deferred"
 owner = "architect"
-source = "documents/adr/ADR-17-desktop-product-start.md"
+source = "documents/adr/adr_17_desktop_product_start.md"
 note = "deferred/reserved by ADR-22"
 
 [[decision]]
 id = "ADR-18"
 status = "accepted"
 owner = "architect"
-source = "documents/adr/ADR-18-rust-web-ui-committed.md"
+source = "documents/adr/adr_18_rust_web_ui_committed.md"
 
 [[decision]]
 id = "ADR-19"
 status = "superseded"
 superseded_by = "ADR-22"
 owner = "architect"
-source = "documents/adr/ADR-19-rust-mobile-ui.md"
+source = "documents/adr/adr_19_rust_mobile_ui.md"
 
 [[decision]]
 id = "ADR-20"
 status = "accepted"
 owner = "architect"
-source = "documents/adr/ADR-20-pre-execution-closure.md"
+source = "documents/adr/adr_20_pre_execution_closure.md"
 
 [[decision]]
 id = "ADR-21"
 status = "accepted"
 owner = "security owner"
-source = "documents/adr/ADR-21-crypto-suite-pq-migration.md"
+source = "documents/adr/adr_21_crypto_suite_pq_migration.md"
 
 [[decision]]
 id = "ADR-22"
 status = "accepted"
 owner = "architect"
-source = "documents/adr/ADR-22-platform-ui-substrates.md"
+source = "documents/adr/adr_22_platform_ui_substrates.md"
 
 [[decision]]
 id = "ADR-23"
 status = "accepted"
 recorded = "2026-11-15"
 owner = "architect"
-source = "documents/adr/ADR-23-framework-contingency.md"
+source = "documents/adr/adr_23_framework_contingency.md"
 note = "errata to ADR-22: Leptos primary; Dioxus contingency only by recorded framework-spike decision"
 
 [[decision]]
@@ -1187,7 +1187,7 @@ id = "ADR-24"
 status = "accepted"
 recorded = "2026-11-17"
 owner = "architect"
-source = "documents/adr/ADR-24-chrono-to-time-migration.md"
+source = "documents/adr/adr_24_chrono_to_time_migration.md"
 note = "chrono unmaintained (RUSTSEC-2026-0543): migrate to time; sqlx feature time; wire/DB unchanged"
 
 [[decision]]
@@ -1195,7 +1195,7 @@ id = "choice-40"
 status = "accepted"
 recorded = "2026-11-15"
 owner = "security owner"
-source = "documents/plan/w0a-decision-record.md#7"
+source = "documents/plan/w0a_decision_record.md#7"
 note = "native token binding: DPoP (RFC 9449), ES256"
 
 [[decision]]
@@ -1203,7 +1203,7 @@ id = "choice-41"
 status = "accepted"
 recorded = "2026-11-15"
 owner = "architect"
-source = "documents/plan/w0a-decision-record.md#7"
+source = "documents/plan/w0a_decision_record.md#7"
 note = "shell→flora-api service identity: short-lived service JWT (EdDSA)"
 
 [[decision]]
@@ -1211,7 +1211,7 @@ id = "choice-42"
 status = "accepted"
 recorded = "2026-11-15"
 owner = "web lead"
-source = "documents/plan/w0a-decision-record.md#7"
+source = "documents/plan/w0a_decision_record.md#7"
 note = "i18n SoT: ICU MessageFormat 1 subset"
 
 [[decision]]
@@ -1219,7 +1219,7 @@ id = "choice-43"
 status = "accepted"
 recorded = "2026-11-15"
 owner = "architect"
-source = "documents/plan/w0a-decision-record.md#7"
+source = "documents/plan/w0a_decision_record.md#7"
 note = "ADR-23 framework contingency"
 
 # ---------------------------------------------------------------------------
@@ -1233,12 +1233,12 @@ reason = "Desktop reserved (ADR-22)"
 decision = "ADR-22"
 
 [[forbidden_crates]]
-path = "apps/social-desktop"
+path = "apps/social_desktop"
 reason = "Desktop reserved (ADR-22); README-only"
 decision = "ADR-22"
 
 [[forbidden_crates]]
-path = "apps/gov-desktop"
+path = "apps/gov_desktop"
 reason = "Desktop reserved (ADR-22); README-only"
 decision = "ADR-22"
 

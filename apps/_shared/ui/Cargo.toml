@@ -18,8 +18,8 @@ leptos-ssr = ["dep:leptos", "leptos/ssr"]
 leptos-hydrate = ["dep:leptos", "leptos/hydrate"]
 
 [dependencies]
-flora-tokens = { path = "../../../libs/flora-tokens" }
+flora-tokens = { path = "../../../libs/flora_tokens" }
 leptos = { workspace = true, optional = true, default-features = false }
-render-contracts = { path = "../../../libs/render-contracts" }
+render-contracts = { path = "../../../libs/render_contracts" }
 thiserror = { workspace = true }
-view-id = { path = "../../../libs/view-id" }
+view-id = { path = "../../../libs/view_id" }

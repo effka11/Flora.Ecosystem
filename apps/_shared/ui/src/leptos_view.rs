@@ -9,20 +9,24 @@
 use leptos::prelude::*;
 use view_id::NodeId;
 
-use crate::{ButtonVariant, Heading, LinkVariant, ListKind, StackDirection, StackGap, TextTone};
+use crate::{
+    ButtonType, ButtonVariant, FormMethod, Heading, InputType, LinkVariant, ListKind,
+    StackDirection, StackGap, TextTone,
+};
 
 /// Accent-filled or secondary button.
 #[component]
 pub fn Button(
     #[prop(into)] label: String,
     #[prop(default = ButtonVariant::Primary)] variant: ButtonVariant,
+    #[prop(default = ButtonType::Button)] button_type: ButtonType,
     #[prop(default = false)] disabled: bool,
     #[prop(default = None)] node_id: Option<NodeId>,
 ) -> impl IntoView {
     let class = format!("flora-ui-button flora-ui-button--{}", variant.modifier());
     let data_id = node_id.map(NodeId::dom_attr);
     view! {
-        <button class=class type="button" disabled=disabled data-flora-id=data_id>{label}</button>
+        <button class=class type=button_type.as_str() disabled=disabled data-flora-id=data_id>{label}</button>
     }
 }
 
@@ -136,6 +140,102 @@ pub fn ListItem(children: Children) -> impl IntoView {
     view! { <li class="flora-ui-list-item">{children()}</li> }
 }
 
+/// One form field: label, input, optional hint and error.
+#[component]
+#[allow(clippy::too_many_arguments)]
+pub fn Field(
+    #[prop(into)] id: String,
+    #[prop(into)] name: String,
+    #[prop(into)] label: String,
+    #[prop(default = InputType::Text)] kind: InputType,
+    #[prop(default = None)] value: Option<String>,
+    #[prop(default = false)] required: bool,
+    #[prop(default = None)] autocomplete: Option<String>,
+    #[prop(default = None)] hint: Option<String>,
+    #[prop(default = None)] error: Option<String>,
+    #[prop(default = false)] disabled: bool,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(
+        crate::valid_field_identifier(&id),
+        "field id must be a safe HTML identifier"
+    );
+    debug_assert!(
+        crate::valid_field_identifier(&name),
+        "field name must be a safe HTML identifier"
+    );
+    let label_for = id.clone();
+    let input_id = id.clone();
+    let input_class = if error.is_some() {
+        "flora-ui-input flora-ui-input--invalid"
+    } else {
+        "flora-ui-input"
+    };
+    let hint_id = hint.as_ref().map(|_| format!("{id}-hint"));
+    let error_id = error.as_ref().map(|_| format!("{id}-error"));
+    let described_by = [hint_id.clone(), error_id.clone()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let described_by = (!described_by.is_empty()).then_some(described_by);
+    let aria_invalid = error.is_some().then_some("true");
+    let data_id = node_id.map(NodeId::dom_attr);
+    let hint_view = hint.zip(hint_id).map(|(text, hint_id)| {
+        view! { <p class="flora-ui-field__hint" id=hint_id>{text}</p> }
+    });
+    let error_view = error.zip(error_id).map(|(text, error_id)| {
+        view! { <p class="flora-ui-field__error" id=error_id role="alert">{text}</p> }
+    });
+    view! {
+        <div class="flora-ui-field" data-flora-id=data_id>
+            <label class="flora-ui-field__label" for=label_for>{label}</label>
+            <input
+                class=input_class
+                id=input_id
+                name=name
+                type=kind.as_str()
+                value=value
+                required=required
+                disabled=disabled
+                autocomplete=autocomplete
+                aria-invalid=aria_invalid
+                aria-describedby=described_by
+            />
+            {hint_view}
+            {error_view}
+        </div>
+    }
+}
+
+/// Form wrapper; the shell owns submission and CSRF handling.
+#[component]
+pub fn Form(
+    #[prop(into)] action: String,
+    #[prop(default = FormMethod::Get)] method: FormMethod,
+    #[prop(default = None)] aria_label: Option<String>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+    children: Children,
+) -> impl IntoView {
+    let data_id = node_id.map(NodeId::dom_attr);
+    let children = children();
+    view! {
+        <form
+            class="flora-ui-form"
+            action=action
+            method=method.as_str()
+            aria-label=aria_label
+            data-flora-id=data_id
+        >{children}</form>
+    }
+}
+
+/// Hidden input for CSRF/form tokens.
+#[component]
+pub fn HiddenInput(#[prop(into)] name: String, #[prop(into)] value: String) -> impl IntoView {
+    view! { <input type="hidden" name=name value=value/> }
+}
+
 #[cfg(all(test, feature = "leptos-ssr"))]
 mod tests {
     use super::*;
@@ -201,5 +301,59 @@ mod tests {
         assert!(html.contains("class=\"flora-ui-list flora-ui-list--plain\""));
         assert!(html.contains("aria-label=\"Rules\""));
         assert!(html.contains("class=\"flora-ui-list-item\""));
+    }
+
+    #[test]
+    fn field_renders_the_label_input_and_error_contract() {
+        let html = render(view! {
+            <Field
+                id="settings-email"
+                name="email"
+                label="Email"
+                kind=InputType::Email
+                required=true
+                autocomplete=Some("email".to_string())
+                hint=Some("We never share it.".to_string())
+                error=Some("Enter a valid email.".to_string())
+            />
+        });
+        assert!(html.contains("class=\"flora-ui-field\""));
+        assert!(html.contains("<label"));
+        assert!(html.contains("for=\"settings-email\""));
+        assert!(html.contains("id=\"settings-email\""));
+        assert!(html.contains("name=\"email\""));
+        assert!(html.contains("type=\"email\""));
+        assert!(html.contains("autocomplete=\"email\""));
+        assert!(
+            html.contains("aria-describedby=\"settings-email-hint settings-email-error\""),
+            "{html}"
+        );
+        assert!(html.contains("aria-invalid=\"true\""));
+        assert!(html.contains("id=\"settings-email-hint\""));
+        assert!(html.contains("id=\"settings-email-error\""));
+        assert!(html.contains("role=\"alert\""));
+        assert!(html.contains("flora-ui-input--invalid"));
+        assert!(html.contains("required"));
+    }
+
+    #[test]
+    fn form_renders_method_action_and_children() {
+        let html = render(view! {
+            <Form action="/settings" method=FormMethod::Post aria_label=Some("Settings".to_string())>
+                <HiddenInput name="csrf_token" value="token-value"/>
+                <Field id="display_name" name="display_name" label="Display name"/>
+                <Button label="Save" button_type=ButtonType::Submit/>
+            </Form>
+        });
+        assert!(html.contains("<form"));
+        assert!(html.contains("class=\"flora-ui-form\""));
+        assert!(html.contains("action=\"/settings\""));
+        assert!(html.contains("method=\"post\""));
+        assert!(html.contains("aria-label=\"Settings\""));
+        assert!(html.contains("type=\"hidden\""));
+        assert!(html.contains("name=\"csrf_token\""));
+        assert!(html.contains("value=\"token-value\""));
+        assert!(html.contains("id=\"display_name\""));
+        assert!(html.contains("type=\"submit\""));
     }
 }

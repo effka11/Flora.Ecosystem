@@ -1,0 +1,35 @@
+{
+  "name": "flora-gov",
+  "version": "0.1.0-alpha",
+  "private": true,
+  "license": "AGPL-3.0-only OR LicenseRef-Flora-Ecosystem-Commercial",
+  "scripts": {
+    "dev": "next dev --webpack --port 3001",
+    "build": "next build --webpack",
+    "prepare:standalone": "node --import tsx ./scripts/prepare_standalone.ts",
+    "start": "next start --port 3001",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "node --import tsx --test lib/flora_api_proxy.test.ts lib/flora_document_title.test.ts lib/gov_session_store.test.ts lib/gov_auth_gate.test.ts lib/fscp/storage.test.ts \"app/(civic)/moderation/moderation_queue.test.ts\" \"app/(civic)/moderation/moderation_format.test.ts\" \"app/(civic)/moderation/moderation_sanctions.test.ts\" \"app/(civic)/moderation/moderation_disclosure.test.ts\" \"app/(civic)/moderation/moderation_labels.test.ts\""
+  },
+  "dependencies": {
+    "@flora/client-core": "file:../../packages/flora_client_core",
+    "@flora/design": "file:../../packages/flora_design",
+    "@fontsource-variable/manrope": "^5.2.8",
+    "flora-ecosystem-js": "file:../..",
+    "libsodium-wrappers-sumo": "^0.8.4",
+    "next": "16.4.6",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.0",
+    "jiti": "^2.7.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.8.2"
+  }
+}

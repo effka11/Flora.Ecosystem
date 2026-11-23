@@ -169,8 +169,8 @@ cargo test -p fgce-conformance -- --ignored --nocapture   # regen fixtures
 | 155 | conformance | `tree.rs::row_155_second_transition_in_a_frame_is_busy` |
 | 156 | conformance | `tree.rs::row_156_missing_reference_does_not_spend_the_transition` |
 | 157 | conformance | `state_frame.rs::row_157_error_keeps_state_and_bytes` |
-| 158 | conformance | `meta_spx_lattice.rs::row_158_crate_has_no_dependencies`; сборка хоста и wasm32 — CI job `fgce` (`cargo check --target wasm32-unknown-unknown`, `scripts/check-standalone.ps1`) |
-| 159 | conformance | `meta_spx_lattice.rs::row_159_portable_copy_has_no_workspace_inheritance`; standalone-сборка — `scripts/check-standalone.ps1` в CI job `fgce` |
+| 158 | conformance | `meta_spx_lattice.rs::row_158_crate_has_no_dependencies`; сборка хоста и wasm32 — CI job `fgce` (`cargo check --target wasm32-unknown-unknown`, `scripts/check_standalone.ps1`) |
+| 159 | conformance | `meta_spx_lattice.rs::row_159_portable_copy_has_no_workspace_inheritance`; standalone-сборка — `scripts/check_standalone.ps1` в CI job `fgce` |
 
 | 160 | conformance | `color.rs::row_w1_linear_oracle_table_ab_over_0e` |
 | 161 | conformance | `vector_stroke.rs::row_g7_center_ink_and_symmetry` |

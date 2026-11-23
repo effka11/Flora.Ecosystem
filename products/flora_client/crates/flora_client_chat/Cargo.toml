@@ -1,0 +1,23 @@
+[package]
+name = "flora-client-chat"
+description = "Flora.Client chat domain mirrors: chat-list folders/overlay, FSCP-ORG organizer session, mute and group preview (functional product Flora.Client)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `next_architecture.md` §8.1: `flora-client-chat` owns the chat-list/organizer cache on top of the
+# core ports and the FSCP kernel. No network, filesystem, ambient clock/RNG or storage here.
+fscp-client = { path = "../../../fscp/crates/fscp_client" }
+flora-client = { path = "../flora_client" }
+flora-client-state = { path = "../flora_client_state" }
+flora-client-fscp-state = { path = "../flora_client_fscp_state" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }

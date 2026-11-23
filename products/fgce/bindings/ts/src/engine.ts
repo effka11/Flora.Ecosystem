@@ -69,7 +69,7 @@ import {
   type Verb,
 } from "./protocol";
 
-/** ABI version this client speaks; `tests/abi-vectors` pin the same number. */
+/** ABI version this client speaks; `tests/abi_vectors` pin the same number. */
 export const FGCE_ABI_VERSION = 3;
 
 const instances = new Map<string, Promise<WebAssembly.Instance>>();

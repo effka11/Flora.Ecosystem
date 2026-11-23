@@ -1,8 +1,8 @@
 # FSCP-FRANK — Message franking для FSCP (RFC, draft)
 
-**Статус:** Draft RFC v0.2 (2026-07-14) — **исполняемый**: эталонная реализация [`franking.ts`](../../products/FSCP/ts/src/franking.ts) (`@flora/fscp`, реэкспорт `@flora/client-core/fscp`), golden-вектор [`franking-v1.json`](../test-vectors/franking-v1.json) с потребителями TS и Rust (§5). Удовлетворяет gate FGP v2 «franking-RFC в FSCP принят хотя бы как draft» ([`../fgp/FGP.md`](../fgp/FGP.md) §8.3).
+**Статус:** Draft RFC v0.2 (2026-07-14) — **исполняемый**: эталонная реализация [`franking.ts`](../../products/fscp/ts/src/franking.ts) (`@flora/fscp`, реэкспорт `@flora/client-core/fscp`), golden-вектор [`franking-v1.json`](../test-vectors/franking-v1.json) с потребителями TS и Rust (§5). Удовлетворяет gate FGP v2 «franking-RFC в FSCP принят хотя бы как draft» ([`../fgp/fgp.md`](../fgp/fgp.md) §8.3).
 **Активация:** wire-дельта v1.1 **реализована в коде**, эмиссия тега **выключена по умолчанию**; в бою не включена. Боевое включение эмиссии — **после** снятия заморозки wire ([`../../architecture.md`](../../architecture.md) §1.2), см. ступень 3 §Активация ниже. Порядок rollout — три ступени. Без `emitFrankTag` байты FSCP v1 этот документ **не меняет**.
-**Нормативные связи:** [`fscp.md`](./fscp.md) §Целевой алгоритм → Message franking (обзор), [`e2e-security.md`](./e2e-security.md) §Модерация, [`../fgp/FGP.md`](../fgp/FGP.md) §1.2 п. 7 и §6.5.
+**Нормативные связи:** [`fscp.md`](./fscp.md) §Целевой алгоритм → Message franking (обзор), [`e2e_security.md`](./e2e_security.md) §Модерация, [`../fgp/fgp.md`](../fgp/fgp.md) §1.2 п. 7 и §6.5.
 
 ---
 
@@ -10,11 +10,11 @@
 
 ### Статус реализации (код)
 
-Wire-дельта v1.1 реализована в SoT `products/FSCP/ts` и в форке `apps/Web/lib/fscp`. Эмиссия тега — явный параметр `emitFrankTag` у `buildFscpWireEnvelope`, проброшен через `buildBlocksMessageWire` / `buildTextMessageWire`; **по умолчанию выключен**. Пока выключен, байты конверта и plaintext совпадают с v1.
+Wire-дельта v1.1 реализована в SoT `products/fscp/ts` и в форке `apps/web/lib/fscp`. Эмиссия тега — явный параметр `emitFrankTag` у `buildFscpWireEnvelope`, проброшен через `buildBlocksMessageWire` / `buildTextMessageWire`; **по умолчанию выключен**. Пока выключен, байты конверта и plaintext совпадают с v1.
 
 При включённом `emitFrankTag`: `frankingKey` (32 байта) в plaintext рядом с `blocks`, `frankTag` на конверте, AAD тела `flora.messaging.message.v1_1` с тегом в суффиксе; тег покрыт подписью Ed25519 отправителя. Decrypt на обеих сторонах разбирает v1 (без тега) и v1.1 (с тегом).
 
-Путь раскрытия у ревьюера — `@flora/fscp` (`frankingDisclosure.ts`): разбор кортежа, разбор plaintext в блоки, фасад verify с различимыми причинами, включая «неверифицируемая» для untagged-сообщений. Типизированная поверхность для потребителя — `@flora/client-core` (`api/franking.ts` + contracts): один вызов отдаёт блоки и вердикт.
+Путь раскрытия у ревьюера — `@flora/fscp` (`franking_disclosure.ts`): разбор кортежа, разбор plaintext в блоки, фасад verify с различимыми причинами, включая «неверифицируемая» для untagged-сообщений. Типизированная поверхность для потребителя — `@flora/client-core` (`api/franking.ts` + contracts): один вызов отдаёт блоки и вердикт.
 
 Bundle из нескольких сообщений: контейнер `FrankingComplaintBundleV2` из N независимых кортежей под одним seal, кап `FSCP_FRANKING_BUNDLE_MAX_MESSAGES = 20`, wrap в контексте `flora.fscp.franking-wrap.v2` со скоупом клиентского `bundleUuid`; проверка по каждому сообщению отдельно.
 
@@ -176,9 +176,9 @@ FSM: `open` → claim с wrap claimerа → `claimed`; без wrap → `claimed_
 - позитив: `commitInput`, `frankTag`, `receiptPayload`, подпись сервера, полный verify-путь жюри;
 - негативы с точной причиной отказа: `plaintext_tampered` и `franking_key_wrong` (commit-mismatch), `receipt_signature_tampered` и `receipt_time_mismatch` (receipt-signature-invalid), `message_uuid_mismatch` — демонстрирует, что metadata-binding срабатывает уже на HMAC-шаге (uuid входит в commitInput).
 
-Потребители: TS [`frankingVector.test.ts`](../../products/FSCP/ts/src/frankingVector.test.ts) (эталон `franking.ts` в `@flora/fscp`), Rust [`fscp_franking_vectors.rs`](../../backend/Tests/parity/tests/fscp_franking_vectors.rs) (детерминированное воспроизведение серверной подписи из seed — Rust как серверный подписант).
+Потребители: TS [`franking_vector.test.ts`](../../products/fscp/ts/src/franking_vector.test.ts) (эталон `franking.ts` в `@flora/fscp`), Rust [`fscp_franking_vectors.rs`](../../backend/tests/parity/tests/fscp_franking_vectors.rs) (детерминированное воспроизведение серверной подписи из seed — Rust как серверный подписант).
 
-Wire-дельта v1.1 и bundle v2 закреплены отдельными golden (регенерация из `@flora/fscp`, руками JSON не править): [`fscp-franking-wire-v1_1.json`](../test-vectors/fscp-franking-wire-v1_1.json) (Algorithm A + recorded tagged `fscp1:` + подмена `frankTag`) и [`fscp-franking-disclosure-bundle-v2.json`](../test-vectors/fscp-franking-disclosure-bundle-v2.json) (канонические байты кортежа, bundle, wrap v2). Потребители: TS `frankingWireVectorV1_1.test.ts` / `frankingDisclosureBundleVector.test.ts`; Rust [`fscp_franking_wire_v1_1.rs`](../../backend/Tests/parity/tests/fscp_franking_wire_v1_1.rs) (ingest `try_validate_wire` + `verify_envelope_signature` + HMAC/AAD). Замороженный [`franking-v1.json`](../test-vectors/franking-v1.json) этими векторами **не** заменяется.
+Wire-дельта v1.1 и bundle v2 закреплены отдельными golden (регенерация из `@flora/fscp`, руками JSON не править): [`fscp-franking-wire-v1_1.json`](../test-vectors/fscp-franking-wire-v1_1.json) (Algorithm A + recorded tagged `fscp1:` + подмена `frankTag`) и [`fscp-franking-disclosure-bundle-v2.json`](../test-vectors/fscp-franking-disclosure-bundle-v2.json) (канонические байты кортежа, bundle, wrap v2). Потребители: TS `franking_wire_vector_v1_1.test.ts` / `franking_disclosure_bundle_vector.test.ts`; Rust [`fscp_franking_wire_v1_1.rs`](../../backend/tests/parity/tests/fscp_franking_wire_v1_1.rs) (ingest `try_validate_wire` + `verify_envelope_signature` + HMAC/AAD). Замороженный [`franking-v1.json`](../test-vectors/franking-v1.json) этими векторами **не** заменяется.
 
 ## 6. Открытые вопросы
 
@@ -189,4 +189,4 @@ Wire-дельта v1.1 и bundle v2 закреплены отдельными go
 
 ---
 
-*Обзорная схема — [`fscp.md`](./fscp.md) §Целевой алгоритм → Message franking. Конституционные рамки — [`../fgp/FGP.md`](../fgp/FGP.md) §1.2, §6.5, §8.3.*
+*Обзорная схема — [`fscp.md`](./fscp.md) §Целевой алгоритм → Message franking. Конституционные рамки — [`../fgp/fgp.md`](../fgp/fgp.md) §1.2, §6.5, §8.3.*

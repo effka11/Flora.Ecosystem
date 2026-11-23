@@ -5,7 +5,7 @@
 //! The shell registers the binding in the replay store and the exchange removes
 //! it atomically: a replay, an unknown value or an expired ticket is `401`, and
 //! an unavailable store is `401` as well — the ticket is never accepted on a
-//! store failure (`origin-bridge.md` §2, `budgets.md`).
+//! store failure (`origin_bridge.md` §2, `budgets.md`).
 
 use data_encoding::HEXLOWER;
 use http::{HeaderMap, HeaderValue, StatusCode};

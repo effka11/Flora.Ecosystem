@@ -1,5 +1,5 @@
 /**
- * Binary wire protocol of the FGCE host adapter (`docs/wasm-abi.md`, v3).
+ * Binary wire protocol of the FGCE host adapter (`docs/wasm_abi.md`, v3).
  *
  * Little-endian. Variable payloads (`verbs`, `children`, `Upload` bytes) are
  * appended to the request and addressed by offsets relative to its start.

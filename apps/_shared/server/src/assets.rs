@@ -2,7 +2,7 @@
 //! Shell-owned delivery of the Stage 2B route-group wasm artifact (P5-3).
 //!
 //! The shell serves exactly the files named by the `manifest.json` produced by
-//! `tools/wasm-assets.mjs`: the first-party loader, the wasm-bindgen glue and
+//! `tools/wasm_assets.mjs`: the first-party loader, the wasm-bindgen glue and
 //! the single `.wasm` of the route group. File names are fixed inside a
 //! per-build hashed directory, so their URLs are immutable; every file is
 //! verified against its SHA-256 at startup, and the loader carries the
@@ -42,7 +42,7 @@ pub const MANIFEST_SCHEMA: u32 = 1;
 
 /// Loader file name inside the hashed build directory; the loader imports the
 /// glue and pins the wasm relative to its own URL, so all three names are fixed.
-pub const LOADER_FILE: &str = "flora-entry.js";
+pub const LOADER_FILE: &str = "flora_entry.js";
 
 /// wasm-bindgen glue file name.
 pub const GLUE_FILE: &str = "social_web_wasm_entry.js";
@@ -588,14 +588,14 @@ mod tests {
         assert_eq!(assets.entry_abi(), 1);
         assert_eq!(
             assets.loader_url(),
-            "/flora-assets/0123456789abcdef/flora-entry.js"
+            "/flora-assets/0123456789abcdef/flora_entry.js"
         );
         assert!(assets.loader_integrity().starts_with("sha384-"));
         let tag = assets.head_tag().tag();
         assert!(matches!(
             tag,
             render_contracts::HeadTagRef::Script {
-                src: "/flora-assets/0123456789abcdef/flora-entry.js",
+                src: "/flora-assets/0123456789abcdef/flora_entry.js",
                 integrity: _,
                 data,
             } if data.len() == 2

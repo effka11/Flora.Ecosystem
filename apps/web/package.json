@@ -1,0 +1,59 @@
+{
+  "name": "flora-web",
+  "version": "0.15.0-alpha",
+  "private": true,
+  "license": "AGPL-3.0-only OR LicenseRef-Flora-Ecosystem-Commercial",
+  "scripts": {
+    "predev": "tsx ./scripts/build_frc_i_wasm.ts",
+    "dev": "next dev --webpack",
+    "prebuild": "tsx ./scripts/build_frc_i_wasm.ts",
+    "build": "next build --webpack",
+    "prepare:standalone": "node --import tsx ./scripts/prepare_standalone.ts",
+    "publish:build": "npm run build && npm run prepare:standalone",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "node --import tsx --test lib/sanitize_compose_href.test.ts lib/session_store.test.ts lib/resume_web_session.test.ts lib/flora_api_proxy.test.ts lib/api_client.test.ts lib/social_api.test.ts lib/realtime_api.test.ts lib/realtime_wasm.test.ts lib/login_redirect.test.ts lib/cached_resource.test.ts lib/apk_channel.test.ts lib/frc_canvas_paint.test.ts lib/auth_adversarial.test.ts lib/fscp_epoch_check.test.ts lib/csp.test.ts lib/fscp/sealed_vault.test.ts lib/fscp/storage.test.ts lib/fscp/shadow_import.test.ts lib/fscp/production_import.test.ts \"app/(dashboard)/messages/thread_message_groups.test.ts\" \"app/(dashboard)/messages/group_conversation_types.test.ts\" \"app/(dashboard)/messages/chat_list_insert_lift.test.ts\" \"app/(dashboard)/messages/optimistic_decrypt.test.ts\" \"app/(dashboard)/messages/message_report.test.ts\" \"app/(dashboard)/messages/instant_thread_open.test.ts\" \"app/(dashboard)/feed/use_feed_compact_header.test.ts\"",
+    "feed:compact-scroll-repro": "tsx ./scripts/feed_compact_scroll_repro.ts",
+    "generate:emoji-categories": "tsx ./scripts/generate_message_emoji_categories.ts",
+    "postinstall": "node ./scripts/copy_ffmpeg_core.mjs"
+  },
+  "dependencies": {
+    "@ffmpeg/core": "^0.12.6",
+    "@ffmpeg/ffmpeg": "^0.12.10",
+    "@ffmpeg/util": "^0.12.2",
+    "@flora/client-core": "file:../../packages/flora_client_core",
+    "@flora/design": "file:../../packages/flora_design",
+    "@flora/frc-i": "file:../../products/frc",
+    "@flora/fscp": "file:../../products/fscp",
+    "@fontsource-variable/cormorant": "^5.2.8",
+    "@fontsource-variable/manrope": "^5.2.8",
+    "@fontsource-variable/unbounded": "^5.2.8",
+    "@noble/hashes": "^2.2.0",
+    "flora-ecosystem-js": "file:../..",
+    "libsodium-wrappers": "^0.8.4",
+    "libsodium-wrappers-sumo": "^0.8.4",
+    "next": "^16.4.6",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "tweetnacl": "^1.0.3",
+    "unicode-emoji-json": "^0.8.0",
+    "uuid": "^14.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
+    "esbuild-css-modules-plugin": "^3.1.5",
+    "eslint": "^9",
+    "eslint-config-next": "^16.4.0",
+    "jiti": "^2.6.1",
+    "playwright": "^1.62.1",
+    "tsx": "^4.21.0",
+    "typescript": "^5.8.2"
+  },
+  "overrides": {
+    "postcss": "^8.5.10"
+  }
+}

@@ -2,15 +2,15 @@
 
 Канонический путь shell — `apps/_shared/server`. Промежуточного `web/` нет: `apps/_shared/web/server` не создаётся.
 
-Крейт `flora-shell` — host-side библиотека: `apps/* → apps/_shared/server` разрешено, обратное — нет; бизнес-логики здесь нет ([`next-architecture.md`](../../../next-architecture.md) §10.1).
+Крейт `flora-shell` — host-side библиотека: `apps/* → apps/_shared/server` разрешено, обратное — нет; бизнес-логики здесь нет ([`next_architecture.md`](../../../next_architecture.md) §10.1).
 
 ## Статус
 
-P4-2a foundation + P4-2b + P4-3 + P4-3 live + P4-4 (agent-часть): крейт и thin binaries есть; production cutover **не включён** — текущий front-door остаётся `apps/Web`/`apps/Gov`.
+P4-2a foundation + P4-2b + P4-3 + P4-3 live + P4-4 (agent-часть): крейт и thin binaries есть; production cutover **не включён** — текущий front-door остаётся `apps/web`/`apps/gov`.
 
 P4-3 live: `front_door` — opt-in render path для residual Next.js public pages. Монтируется как fallback `public_router` только при `SHELL_FRONT_DOOR_UPSTREAM` + `SHELL_FRONT_DOOR_ROUTES`; деплой без конфига ведёт себя как раньше, `/_internal/upstream/*` data plane и cutover не включались.
 
-P4-4 host: проверка service identity вынесена в host-neutral `libs/service-auth`, и `flora-api` монтирует guard на `/_internal/*` тем же кодом ([`libs/service-auth`](../../../libs/service-auth/README.md)). Публичный API этого крейта не изменился: константы, `ServiceClaims` и `ServiceTokenError` реэкспортируются, issuer/refresh/rotation остаются здесь.
+P4-4 host: проверка service identity вынесена в host-neutral `libs/service_auth`, и `flora-api` монтирует guard на `/_internal/*` тем же кодом ([`libs/service_auth`](../../../libs/service_auth/README.md)). Публичный API этого крейта не изменился: константы, `ServiceClaims` и `ServiceTokenError` реэкспортируются, issuer/refresh/rotation остаются здесь.
 
 | Что | Пункт плана | Статус |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ P4-4 host: проверка service identity вынесена в host-neutral `l
 | `ShellPolicy`, cookies/CSRF/CSP baseline, header hygiene | P4-2a | сделан |
 | listener/route partition (`public`/`_internal`), `UpstreamContext` key ring + rotation, `/_internal/keys/upstream` | P4-2a | сделан |
 | epoch-check re-home `/api/fscp/epoch-check` → `flora-api /_internal/fscp/epoch-check` (same-origin + CSRF + rate-limit + session Bearer) | P4-2a | сделан |
-| thin binaries `apps/social-web/server`, `apps/gov-web/server` (`--check` smoke) | P4-2a | сделан |
+| thin binaries `apps/social_web/server`, `apps/gov_web/server` (`--check` smoke) | P4-2a | сделан |
 | `token_ring` — один key ring для всех shell-токенов; `TokenSigner` — шов для KMS | P4-2b | сделан |
 | service JWT (`aud=flora-api-internal`, EdDSA, TTL ≤5 min, refresh 50%, overlap, ротация/отзыв, non-shell `403`/`404`; заголовок уходит на epoch-check hop) | P4-2b | сделан (in-process ключ; KMS — infra) |
 | `ReplayStore` port (`SET NX PX`-семантика, хэш ключа, TTL/sweep, `bridge:`/`form:`/`rate:`) + in-memory dev + Redis adapter, fail closed | P4-2b / P0-D11 | сделан (Redis HA — infra) |
@@ -37,9 +37,9 @@ P4-4 host: проверка service identity вынесена в host-neutral `l
 | SSE proxy substrate (`sse`: framing, per-user cursor/replay window, `resync`, connection caps, Redis bus for >1 instance; `SseEnvelope` final) | P4-4 | сделан (agent-часть; route/upstream transport — live) |
 | media signed-URL contract (`media-signing-contracts::url`: canonical string, TTL/scope/owner/kid, URL parse/format, response+batch validation) | P4-4 | сделан (agent-часть; keys/signer/registry — residual) |
 | per-module media signing/access, `/_internal/media/sign`, native `/media/sign`, media-byte route, media origin | P4-4 | **не начат**: media-id registry/kind resolution требует решения; listener split и provisioning — host/infra |
-| Redis HA provisioning, KMS key distribution, security review | human/infra | отложено; см. [`shell-degradation.md`](../../../documents/security/shell-degradation.md) |
+| Redis HA provisioning, KMS key distribution, security review | human/infra | отложено; см. [`shell_degradation.md`](../../../documents/security/shell_degradation.md) |
 
-`flora-ui` и токены сюда не попадают: UI — [`../ui/README.md`](../ui/README.md), единственный token-крейт — `libs/flora-tokens` (P4-1a).
+`flora-ui` и токены сюда не попадают: UI — [`../ui/README.md`](../ui/README.md), единственный token-крейт — `libs/flora_tokens` (P4-1a).
 
 ## Модули
 
@@ -50,7 +50,7 @@ P4-4 host: проверка service identity вынесена в host-neutral `l
 | `token_ring` | active/retiring `kid` ring, подпись/проверка, `public_ring` |
 | `upstream_context` | `UpstreamContext` (`aud=web-upstream`, TTL 30 s, read-only) |
 | `render_context` | `RenderContext` (`aud=web-render`, TTL 60 s) + встроенный `form_token` |
-| `service_jwt` | service identity shell → `flora-api`, `ServiceTokenProvider` (refresh 50%), guard и probe-контракт; правила проверки — `libs/service-auth` (общий код с `flora-api`) |
+| `service_jwt` | service identity shell → `flora-api`, `ServiceTokenProvider` (refresh 50%), guard и probe-контракт; правила проверки — `libs/service_auth` (общий код с `flora-api`) |
 | `replay_store` | atomic TTL registry: `InMemoryReplayStore` (dev), `RedisReplayStore`, `increment_with_ttl` для `rate:` окон |
 | `form_token` | выпуск/проверка токена, `FormSubmissionGate` (single-use + идемпотентность, after-window `403`) |
 | `form_rate_limit` | anonymous no-JS лимитер per IP+route (minute/day) поверх `ReplayStore`, fail closed |
@@ -83,6 +83,6 @@ Redis-adapter проверяется только на живом dev-инста
 
 - [`schema/README.md`](schema/README.md) — сгенерированные контракты shell/bff
 - [`../README.md`](../README.md) — split `apps/_shared`, не создаваемые пути
-- [`documents/security/web-upstream-trust.md`](../../../documents/security/web-upstream-trust.md) — контексты/форма/header hygiene
-- [`documents/security/shell-degradation.md`](../../../documents/security/shell-degradation.md) — матрица деградации и runbook
+- [`documents/security/web_upstream_trust.md`](../../../documents/security/web_upstream_trust.md) — контексты/форма/header hygiene
+- [`documents/security/shell_degradation.md`](../../../documents/security/shell_degradation.md) — матрица деградации и runbook
 - [`documents/security/csp.md`](../../../documents/security/csp.md) — CSP baseline

@@ -1,8 +1,8 @@
 # `tools/baseline/vitals` — Lighthouse → vitals adapter
 
-Opt-in adapter for [`tools/baseline`](../README.md). It converts a standard **Lighthouse JSON report** into the vitals contract consumed by `run-baseline.mjs --vitals`.
+Opt-in adapter for [`tools/baseline`](../README.md). It converts a standard **Lighthouse JSON report** into the vitals contract consumed by `run_baseline.mjs --vitals`.
 
-Not an npm workspace: this directory is outside `"workspaces"` (root: `apps/Mobile`, `packages/*`, `products/FSCP`, `products/FRC`), so **root `package.json` and `package-lock.json` are untouched** and no dependency version is invented here.
+Not an npm workspace: this directory is outside `"workspaces"` (root: `apps/mobile`, `packages/*`, `products/fscp`, `products/frc`), so **root `package.json` and `package-lock.json` are untouched** and no dependency version is invented here.
 
 ## Why an adapter
 
@@ -12,7 +12,7 @@ Lighthouse is Chromium-only and its version drifts. Pinning it in this repo woul
 
 ```sh
 # 1. Which flags does the profile need? (form factor, throttling, CPU multiplier)
-node tools/baseline/vitals/collect-vitals.mjs --print-flags --profile web-ci
+node tools/baseline/vitals/collect_vitals.mjs --print-flags --profile web-ci
 
 # 2. Produce the Lighthouse report with the printed flags
 npx lighthouse http://127.0.0.1:3000/ --only-categories=performance \
@@ -21,19 +21,19 @@ npx lighthouse http://127.0.0.1:3000/ --only-categories=performance \
   --throttling.cpuSlowdownMultiplier=1 --output=json --output-path=stdout > lighthouse-web-ci.json
 
 # 3. Convert to the vitals contract
-node tools/baseline/vitals/collect-vitals.mjs --from-lighthouse lighthouse-web-ci.json \
+node tools/baseline/vitals/collect_vitals.mjs --from-lighthouse lighthouse-web-ci.json \
   --profile web-ci --scenario feed --commit "$(git rev-parse HEAD)" --out vitals-web-ci-feed.json
 
 # 4. Feed it into the main runner
-node tools/baseline/run-baseline.mjs --profile web-ci --url http://127.0.0.1:3000/ \
+node tools/baseline/run_baseline.mjs --profile web-ci --url http://127.0.0.1:3000/ \
   --vitals vitals-web-ci-feed.json
 ```
 
 Checks that run without a browser:
 
 ```sh
-node tools/baseline/vitals/collect-vitals.mjs --self-test   # transform fixtures
-node tools/baseline/vitals/collect-vitals.mjs --dry-run --profile web-ci --scenario feed
+node tools/baseline/vitals/collect_vitals.mjs --self-test   # transform fixtures
+node tools/baseline/vitals/collect_vitals.mjs --dry-run --profile web-ci --scenario feed
 ```
 
 ## Profiles covered
@@ -60,13 +60,13 @@ Missing audits map to `null` and are reported in `warnings` — a missing metric
 
 ## INP via interaction trace
 
-Lab Lighthouse usually has no INP. `collect-inp.mjs` drives Chromium through Playwright, performs a scripted interaction (click → scroll → Tab), and reads `PerformanceEventTiming` / `longtask` / LCP / layout-shift entries.
+Lab Lighthouse usually has no INP. `collect_inp.mjs` drives Chromium through Playwright, performs a scripted interaction (click → scroll → Tab), and reads `PerformanceEventTiming` / `longtask` / LCP / layout-shift entries.
 
 ```sh
 npm --prefix tools/baseline/vitals install --no-save --no-package-lock playwright
 (cd tools/baseline/vitals && npx playwright install --with-deps chromium)
 
-node tools/baseline/vitals/collect-inp.mjs --url http://127.0.0.1:3000/ \
+node tools/baseline/vitals/collect_inp.mjs --url http://127.0.0.1:3000/ \
   --profile web-ci --scenario feed --runs 3 --commit "$(git rev-parse HEAD)" \
   --out vitals-inp-feed.json
 ```
@@ -74,7 +74,7 @@ node tools/baseline/vitals/collect-inp.mjs --url http://127.0.0.1:3000/ \
 Both files can be merged in one measurement — later non-null metrics win:
 
 ```sh
-node tools/baseline/run-baseline.mjs --profile web-ci --url http://127.0.0.1:3000/ \
+node tools/baseline/run_baseline.mjs --profile web-ci --url http://127.0.0.1:3000/ \
   --vitals vitals-web-ci-feed.json --vitals vitals-inp-feed.json
 ```
 
@@ -86,4 +86,4 @@ Covers without a browser: `--self-test` (INP grouping, TBT sum, median, contract
 
 - **INP** is usually absent from a lab Lighthouse run; it needs a real interaction trace (Chrome UX / Playwright). Then `inp_ms` stays `null` and row 1–3 INP remains pending.
 - Cold-cache runs: run Lighthouse against a fresh browser profile per measurement; repeated runs warm caches and must go to a separate output.
-- `--dry-run` is synthetic (`"synthetic": true`). It proves the plumbing and must never be copied into `documents/perf/baseline-capture.md`.
+- `--dry-run` is synthetic (`"synthetic": true`). It proves the plumbing and must never be copied into `documents/perf/baseline_capture.md`.

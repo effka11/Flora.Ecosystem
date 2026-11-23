@@ -7,7 +7,7 @@
 //! - `artifacts/contracts/shell/shell.schema.json`
 //! - `artifacts/contracts/bff/bff.schema.json`
 //!
-//! Hand-written DTOs that mirror these types are forbidden (`next-architecture.md` §5).
+//! Hand-written DTOs that mirror these types are forbidden (`next_architecture.md` §5).
 
 #[allow(
     dead_code,

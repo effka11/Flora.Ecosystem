@@ -1,5 +1,5 @@
 //! Upstream response-header hygiene for rewritten pages
-//! (`web-upstream-trust.md` §2–§3).
+//! (`web_upstream_trust.md` §2–§3).
 //!
 //! Next.js never sets browser-facing cookies, CSP, CSRF or cache policy: the
 //! shell owns all of them. An upstream response is therefore reduced to a small

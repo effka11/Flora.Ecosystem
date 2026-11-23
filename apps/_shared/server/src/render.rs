@@ -495,7 +495,7 @@ mod tests {
     fn script_head_tag_is_external_deferred_and_data_bearing() {
         let mut page = Page::new("Feed", "en", Direction::Ltr).expect("page");
         let script = HeadTag::script(
-            "/flora-assets/0123456789abcdef/flora-entry.js",
+            "/flora-assets/0123456789abcdef/flora_entry.js",
             "sha384-abc",
         )
         .expect("script")
@@ -507,7 +507,7 @@ mod tests {
         let mut renderer = HtmlRenderer::new("0123456789abcdef", "body{}").expect("renderer");
         let html = renderer.render(&page).expect("render");
         assert!(html.contains(
-            "<script src=\"/flora-assets/0123456789abcdef/flora-entry.js\" integrity=\"sha384-abc\" data-flora-entry-abi=\"1\" data-flora-wasm-sha256=\"deadbeef\" defer></script>"
+            "<script src=\"/flora-assets/0123456789abcdef/flora_entry.js\" integrity=\"sha384-abc\" data-flora-entry-abi=\"1\" data-flora-wasm-sha256=\"deadbeef\" defer></script>"
         ));
         assert!(!html.contains("<script>"));
     }

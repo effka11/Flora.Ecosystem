@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "note": "Red fixture: one file outside the allowlist and one allowlisted file missing from the tree.",
+  "roots": [
+    "apps/gov",
+    "apps/web"
+  ],
+  "generated": [
+    "apps/gov/next-env.d.ts",
+    "apps/web/next-env.d.ts"
+  ],
+  "files": [
+    "apps/gov/app/removed.tsx",
+    "apps/web/app/page.tsx",
+    "apps/web/app/staleLoc.ts",
+    "apps/web/lib/clean.ts"
+  ],
+  "importBoundaryAccepted": {
+    "apps/web/lib/clean.ts": [
+      "@flora/fscp"
+    ]
+  }
+}

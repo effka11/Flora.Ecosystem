@@ -33,7 +33,7 @@ Cross-module work must be cut: **contracts/DTO → per-module implementation →
 Flag `flora_frozen` unless the plan explicitly records a user decision to change:
 
 - public HTTP contract
-- DB schema (evolution only via `flora-migrate` / `backend/crates/flora-migrate`)
+- DB schema (evolution only via `flora-migrate` / `backend/crates/flora_migrate`)
 - FIRA formulas (and similar frozen formulas)
 - hand-edits to `documents/test-vectors/**`
 - hand-edits to `artifacts/contract-fixtures/**`
@@ -46,10 +46,10 @@ If the plan touches a zone but does not name the required skill/doc → `flora_s
 
 | Zone | Required before implementation |
 |------|--------------------------------|
-| `apps/Web` positioning (`top` / margin / absolute / fixed) | `/apps-web-grid-placement` |
-| `apps/Web` messages chat | `/apps-web-messages-chat` |
+| `apps/web` positioning (`top` / margin / absolute / fixed) | `/apps-web-grid-placement` |
+| `apps/web` messages chat | `/apps-web-messages-chat` |
 | Messaging / FSCP E2E | `/flora-fscp-e2e` |
-| `apps/Mobile` | `apps/Mobile/AGENTS.md` (+ Expo v56 docs) |
+| `apps/mobile` | `apps/mobile/AGENTS.md` (+ Expo v56 docs) |
 | `backend/` host cutover context | `AGENTS.md` + `architecture.md` §2.3, §6.0 |
 
 ## 5) Gates by stack
@@ -59,7 +59,7 @@ Risky or non-trivial steps should name a gate; else `flora_gate_missing` / `test
 | Stack | Typical gates |
 |-------|----------------|
 | Rust crate | `cargo fmt --all --check`; `cargo clippy -p <crate> --all-targets -- -D warnings`; `cargo test -p <crate>` |
-| Rust workspace / boundaries | `cargo test --workspace`; `cargo deny check`; `pwsh ./tools/validate-architecture-rust.ps1` |
+| Rust workspace / boundaries | `cargo test --workspace`; `cargo deny check`; `pwsh ./tools/validate_architecture_rust.ps1` |
 | JS/TS | `npm run typecheck`; workspace `lint` / `test`; `npm run ci` when broad |
 
 ## 6) Risk surfaces

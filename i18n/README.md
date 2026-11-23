@@ -1,6 +1,6 @@
 # i18n — ICU MessageFormat 1 subset
 
-**Статус:** scaffold P4-1a (W6b). SoT выбран решением `choice-42` в [`w0a-decision-record.md`](../documents/plan/w0a-decision-record.md) (2026-11-15): ICU MessageFormat 1 subset; числа/даты/валюты — platform formatters; fallback `ru → en`; missing key — build failure.
+**Статус:** scaffold P4-1a (W6b). SoT выбран решением `choice-42` в [`w0a_decision_record.md`](../documents/plan/w0a_decision_record.md) (2026-11-15): ICU MessageFormat 1 subset; числа/даты/валюты — platform formatters; fallback `ru → en`; missing key — build failure.
 
 ## Закрытый список конструкций MF1 (P4-1a freeze)
 
@@ -31,10 +31,10 @@
 
 ## Codegen
 
-- `libs/flora-tokens/generated/i18n_keys.rs` — typed key constants + `LOCALES`/`ALL_KEYS`; генерируется из каталогов.
+- `libs/flora_tokens/generated/i18n_keys.rs` — typed key constants + `LOCALES`/`ALL_KEYS`; генерируется из каталогов.
 - Ручные правки generated-файлов запрещены: drift-тест сравнивает файл с регенерацией.
 - Регенерация: `cargo run -p flora-tokens --bin flora-tokens-generate`.
-- Runtime-форматтер — `flora-ui::i18n` (P4-1b, 2026-11-22): plain text, `{name}`, `plural`, `selectordinal`, `offset`, `#`, fallback `ru -> en`; `#` — структурный `MessagePart::Pound`, а не текст. Каталоги и ключи остаются host-neutral `libs/flora-tokens`.
+- Runtime-форматтер — `flora-ui::i18n` (P4-1b, 2026-11-22): plain text, `{name}`, `plural`, `selectordinal`, `offset`, `#`, fallback `ru -> en`; `#` — структурный `MessagePart::Pound`, а не текст. Каталоги и ключи остаются host-neutral `libs/flora_tokens`.
 - Runtime не исполняет пользовательские format strings: сообщения парсятся из checked-in каталогов; неподдерживаемая конструкция — ошибка сборки/парсинга.
 
 ## Владельцы

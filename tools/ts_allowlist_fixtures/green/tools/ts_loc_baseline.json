@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "note": "Non-empty line count per ts-allowlist entry (next_architecture.md §7.5 gate 5). Growth is red; shrink is allowed and recorded by --update.",
+  "loc": {
+    "apps/gov/app/page.tsx": 3,
+    "apps/web/app/page.tsx": 4,
+    "apps/web/lib/deep/module.test.ts": 3,
+    "apps/web/lib/util.ts": 2
+  }
+}

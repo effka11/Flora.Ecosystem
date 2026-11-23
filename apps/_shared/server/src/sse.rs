@@ -1,5 +1,5 @@
 //! Shell SSE proxy substrate: framing, per-user replay window, cursor/resync and
-//! connection caps (W7a3, `budgets.md` SSE row, `next-architecture.md` §9.2).
+//! connection caps (W7a3, `budgets.md` SSE row, `next_architecture.md` §9.2).
 //!
 //! The shell is the only browser-facing SSE edge. Upstream frames arrive as the
 //! generated [`SseEnvelope`]: `event_id` is the `Last-Event-ID` cursor, the event

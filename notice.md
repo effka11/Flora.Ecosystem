@@ -20,10 +20,10 @@ and build/configuration files — is licensed, at your option, under either:
 1. the **GNU Affero General Public License, version 3 only (AGPL-3.0-only)** — see
    [`license`](license); or
 2. a **commercial license for Flora Ecosystem** granted by a separate written agreement with the
-   copyright holder — see [`license-commercial.md`](license-commercial.md).
+   copyright holder — see [`license_commercial.md`](license_commercial.md).
 
 SPDX expression: `AGPL-3.0-only OR LicenseRef-Flora-Ecosystem-Commercial`, where
-`LicenseRef-Flora-Ecosystem-Commercial` refers to [`license-commercial.md`](license-commercial.md)
+`LicenseRef-Flora-Ecosystem-Commercial` refers to [`license_commercial.md`](license_commercial.md)
 and names the work (Flora Ecosystem).
 
 The AGPL grant is made for **version 3 of the license only**; the "or any later version" option
@@ -35,7 +35,7 @@ later license versions.
 Documentation, specifications (FSCP, FIRA, FGP, CODECS and other documents under `documents/`),
 explanatory texts, design materials, UI/UX concepts, illustrations, brand graphics, and media assets
 are licensed under **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)** or a
-commercial content license for the same materials — see [`license-content.md`](license-content.md).
+commercial content license for the same materials — see [`license_content.md`](license_content.md).
 Code fragments, schemas, and configuration samples inside documentation remain under the source-code
 licensing of section 1.
 
@@ -45,7 +45,7 @@ For the AGPL-licensed distribution of Flora Ecosystem, the following additional 
 accordance with AGPLv3 §7:
 
 1. **Preservation of legal notices — §7(b).** All copyright notices, this `notice.md` file, the
-   `license`, `license-commercial.md`, `license-content.md`, and `legal.md` files, and in-file
+   `license`, `license_commercial.md`, `license_content.md`, and `legal.md` files, and in-file
    copyright/license headers are protected author attributions and legal notices. They must be
    preserved intact in all copies and derivative works.
 2. **No trademark grant — §7(e).** No rights are granted to use the trade names, trademarks,
@@ -62,7 +62,7 @@ by a Flora Ecosystem commercial license. Notable items:
   v3.0**;
 - **@ffmpeg/core (ffmpeg.wasm)** builds used by the web app may include GPL-licensed codecs;
 - the mobile app was originally bootstrapped from the **Expo template** (MIT) — see the attribution
-  in [`apps/Mobile/LICENSE`](apps/Mobile/LICENSE).
+  in [`apps/mobile/LICENSE`](apps/mobile/LICENSE).
 
 ## 5. Trademarks and names
 

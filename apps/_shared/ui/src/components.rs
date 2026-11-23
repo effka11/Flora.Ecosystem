@@ -57,6 +57,22 @@ pub const COMPONENT_CSS: &str = r#"
 .flora-ui-list { margin: 0; padding-inline-start: var(--flora-grid-step); }
 .flora-ui-list--plain { list-style: none; padding: 0; }
 .flora-ui-list-item + .flora-ui-list-item { margin-block-start: var(--flora-grid-step-fine); }
+.flora-ui-form { display: flex; flex-direction: column; gap: var(--flora-grid-step); }
+.flora-ui-field { display: flex; flex-direction: column; gap: var(--flora-grid-step-fine); }
+.flora-ui-field__label { color: var(--flora-white-template); font-weight: 600; }
+.flora-ui-input {
+  min-height: var(--flora-sPx-24);
+  padding: var(--flora-grid-step-fine) var(--flora-sPx-8);
+  border: 1px solid var(--flora-text-secondary);
+  border-radius: var(--flora-sPx-8);
+  background: var(--flora-bg);
+  color: var(--flora-white-template);
+  font: inherit;
+}
+.flora-ui-input--invalid { border-color: var(--flora-signal); }
+.flora-ui-field__hint { margin: 0; color: var(--flora-text-secondary); }
+.flora-ui-field__error { margin: 0; color: var(--flora-signal); }
+.flora-ui-form__actions { display: flex; flex-wrap: wrap; gap: var(--flora-grid-step-fine); }
 "#;
 
 /// Component build error.
@@ -65,6 +81,9 @@ pub enum ComponentError {
     /// The underlying element contract rejected a value.
     #[error(transparent)]
     Render(#[from] RenderError),
+    /// A form field id/name is not a safe HTML identifier.
+    #[error("invalid form field identifier {0:?}")]
+    InvalidFieldIdentifier(String),
 }
 
 /// Button visual variants.
@@ -91,6 +110,27 @@ impl ButtonVariant {
     }
 }
 
+/// Native button type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonType {
+    /// Non-submitting action (`type="button"`).
+    Button,
+    /// Form submit (`type="submit"`).
+    Submit,
+    /// Form reset (`type="reset"`).
+    Reset,
+}
+
+impl ButtonType {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Button => "button",
+            Self::Submit => "submit",
+            Self::Reset => "reset",
+        }
+    }
+}
+
 /// Button props.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ButtonProps {
@@ -98,6 +138,8 @@ pub struct ButtonProps {
     pub label: String,
     /// Visual variant.
     pub variant: ButtonVariant,
+    /// Native type; forms need `Submit`.
+    pub button_type: ButtonType,
     /// Disabled state (sets `disabled` and `aria-disabled`).
     pub disabled: bool,
     /// Optional hydration root id.
@@ -111,6 +153,7 @@ impl ButtonProps {
         Self {
             label: label.into(),
             variant: ButtonVariant::Primary,
+            button_type: ButtonType::Button,
             disabled: false,
             node_id: None,
         }
@@ -318,6 +361,145 @@ impl Default for ListProps {
     }
 }
 
+/// Input control type for [`FieldProps`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputType {
+    /// Free text.
+    Text,
+    /// Email address.
+    Email,
+    /// Password (never echoed in markup beyond the value attribute).
+    Password,
+    /// Search field.
+    Search,
+}
+
+impl InputType {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Email => "email",
+            Self::Password => "password",
+            Self::Search => "search",
+        }
+    }
+}
+
+/// Form submission method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormMethod {
+    /// `method="get"` (query parameters).
+    Get,
+    /// `method="post"` (shell form handling).
+    Post,
+}
+
+impl FormMethod {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Post => "post",
+        }
+    }
+}
+
+/// Form field props: one label, one input, optional hint and error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldProps {
+    /// DOM id of the input; also used for `<label for>` and error/hint ids.
+    pub id: String,
+    /// Form field name submitted by the browser.
+    pub name: String,
+    /// Visible label (escaped by the renderer).
+    pub label: String,
+    /// Input type.
+    pub kind: InputType,
+    /// Current value; `None` leaves the attribute off.
+    pub value: Option<String>,
+    /// Required field (native validation + `required` attribute).
+    pub required: bool,
+    /// `autocomplete` token (e.g. `email`, `current-password`).
+    pub autocomplete: Option<String>,
+    /// Helper text under the control (`aria-describedby`).
+    pub hint: Option<String>,
+    /// Validation error (`aria-invalid`, `role="alert"`, signal border).
+    pub error: Option<String>,
+    /// Disabled control.
+    pub disabled: bool,
+    /// Optional hydration root id on the field wrapper.
+    pub node_id: Option<NodeId>,
+}
+
+impl FieldProps {
+    /// Text field with the given id/name/label.
+    #[must_use]
+    pub fn new(id: impl Into<String>, name: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            label: label.into(),
+            kind: InputType::Text,
+            value: None,
+            required: false,
+            autocomplete: None,
+            hint: None,
+            error: None,
+            disabled: false,
+            node_id: None,
+        }
+    }
+}
+
+/// Form props.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormProps {
+    /// Submission URL.
+    pub action: String,
+    /// Submission method.
+    pub method: FormMethod,
+    /// Optional accessible name.
+    pub aria_label: Option<String>,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+    /// Form content.
+    pub children: Vec<RenderNode>,
+}
+
+impl FormProps {
+    /// Form with the given action, GET by default.
+    #[must_use]
+    pub fn new(action: impl Into<String>) -> Self {
+        Self {
+            action: action.into(),
+            method: FormMethod::Get,
+            aria_label: None,
+            node_id: None,
+            children: Vec::new(),
+        }
+    }
+}
+
+/// Hidden input props (CSRF/form tokens, route payloads).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenInputProps {
+    /// Submitted name.
+    pub name: String,
+    /// Submitted value.
+    pub value: String,
+}
+
+/// Field ids become `<label for>` targets and `aria-describedby` references,
+/// so they must stay a single HTML-safe identifier.
+#[must_use]
+pub fn valid_field_identifier(value: &str) -> bool {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+}
+
 /// Builds a link.
 ///
 /// # Errors
@@ -391,7 +573,7 @@ pub fn button(props: &ButtonProps) -> Result<Element, ComponentError> {
     let mut element = Element::new(Tag::Button)
         .class("flora-ui-button")?
         .class(format!("flora-ui-button--{}", props.variant.modifier()))?
-        .attr("type", "button")?;
+        .attr("type", props.button_type.as_str())?;
     if props.disabled {
         element = element
             .attr("disabled", "")?
@@ -457,6 +639,122 @@ pub fn stack(props: &StackProps) -> Result<Element, ComponentError> {
         element = element.child(child.clone());
     }
     Ok(element)
+}
+
+/// Builds one form field: label, input, optional hint and error.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidFieldIdentifier`] when `id`/`name` is not a
+/// safe HTML identifier, or [`ComponentError::Render`] when an attribute is
+/// rejected by the element contract.
+pub fn field(props: &FieldProps) -> Result<Element, ComponentError> {
+    for value in [&props.id, &props.name] {
+        if !valid_field_identifier(value) {
+            return Err(ComponentError::InvalidFieldIdentifier(value.clone()));
+        }
+    }
+    let mut described_by = Vec::new();
+    if props.hint.is_some() {
+        described_by.push(format!("{}-hint", props.id));
+    }
+    if props.error.is_some() {
+        described_by.push(format!("{}-error", props.id));
+    }
+
+    let label = Element::new(Tag::Label)
+        .class("flora-ui-field__label")?
+        .attr("for", props.id.as_str())?
+        .text(props.label.clone());
+
+    let mut input = Element::new(Tag::Input)
+        .class("flora-ui-input")?
+        .attr("id", props.id.as_str())?
+        .attr("name", props.name.as_str())?
+        .attr("type", props.kind.as_str())?;
+    if props.error.is_some() {
+        input = input.class("flora-ui-input--invalid")?;
+        input = input.attr("aria-invalid", "true")?;
+    }
+    if !described_by.is_empty() {
+        input = input.attr("aria-describedby", described_by.join(" "))?;
+    }
+    if let Some(value) = &props.value {
+        input = input.attr("value", value.as_str())?;
+    }
+    if let Some(autocomplete) = &props.autocomplete {
+        input = input.attr("autocomplete", autocomplete.as_str())?;
+    }
+    if props.required {
+        input = input.attr("required", "")?;
+    }
+    if props.disabled {
+        input = input.attr("disabled", "")?;
+    }
+
+    let mut wrapper = Element::new(Tag::Div)
+        .class("flora-ui-field")?
+        .child(label)
+        .child(input);
+    if let Some(hint) = &props.hint {
+        wrapper = wrapper.child(
+            Element::new(Tag::Paragraph)
+                .class("flora-ui-field__hint")?
+                .attr("id", format!("{}-hint", props.id))?
+                .text(hint.clone()),
+        );
+    }
+    if let Some(error) = &props.error {
+        wrapper = wrapper.child(
+            Element::new(Tag::Paragraph)
+                .class("flora-ui-field__error")?
+                .attr("id", format!("{}-error", props.id))?
+                .attr("role", "alert")?
+                .text(error.clone()),
+        );
+    }
+    if let Some(node_id) = props.node_id {
+        wrapper = wrapper.hydration_root(node_id);
+    }
+    Ok(wrapper)
+}
+
+/// Builds a form.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::Render`] when the action or a class is rejected by
+/// the element contract.
+pub fn form(props: &FormProps) -> Result<Element, ComponentError> {
+    let mut element = Element::new(Tag::Form)
+        .class("flora-ui-form")?
+        .attr("action", props.action.as_str())?
+        .attr("method", props.method.as_str())?;
+    if let Some(label) = &props.aria_label {
+        element = element.attr("aria-label", label.as_str())?;
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    for child in &props.children {
+        element = element.child(child.clone());
+    }
+    Ok(element)
+}
+
+/// Builds a hidden input (CSRF/form token).
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidFieldIdentifier`] for a malformed name.
+pub fn hidden_input(props: &HiddenInputProps) -> Result<Element, ComponentError> {
+    if !valid_field_identifier(&props.name) {
+        return Err(ComponentError::InvalidFieldIdentifier(props.name.clone()));
+    }
+    Ok(Element::new(Tag::Input)
+        .attr("type", "hidden")?
+        .attr("name", props.name.as_str())?
+        .attr("value", props.value.as_str())?)
 }
 
 #[cfg(test)]
@@ -615,5 +913,177 @@ mod tests {
             assert!(defined.contains(name), "undefined token --{name}");
         }
         assert!(seen > 0, "component css must consume tokens");
+    }
+
+    #[test]
+    fn field_wires_label_input_hint_and_error() {
+        let mut props = FieldProps::new("settings-email", "email", "Email");
+        props.kind = InputType::Email;
+        props.value = Some("a@example.com".to_string());
+        props.required = true;
+        props.autocomplete = Some("email".to_string());
+        props.hint = Some("We never share it.".to_string());
+        props.error = Some("Enter a valid email.".to_string());
+        props.node_id = Some(NodeId::from_domain_key("field", "email", 0));
+        let element = field(&props).expect("field");
+        assert_eq!(element.tag(), Tag::Div);
+        assert_eq!(element.classes(), ["flora-ui-field"]);
+        assert!(element.node_id().is_some());
+
+        let children = element.children();
+        let RenderNode::Element(label) = &children[0] else {
+            panic!("label first")
+        };
+        assert_eq!(label.tag(), Tag::Label);
+        assert_eq!(label.classes(), ["flora-ui-field__label"]);
+        assert!(
+            label
+                .attrs()
+                .contains(&("for".to_string(), "settings-email".to_string()))
+        );
+
+        let RenderNode::Element(input) = &children[1] else {
+            panic!("input second")
+        };
+        assert_eq!(input.tag(), Tag::Input);
+        assert_eq!(
+            input.classes(),
+            ["flora-ui-input", "flora-ui-input--invalid"]
+        );
+        for expected in [
+            ("id", "settings-email"),
+            ("name", "email"),
+            ("type", "email"),
+            ("value", "a@example.com"),
+            ("required", ""),
+            ("autocomplete", "email"),
+            ("aria-invalid", "true"),
+            (
+                "aria-describedby",
+                "settings-email-hint settings-email-error",
+            ),
+        ] {
+            assert!(
+                input
+                    .attrs()
+                    .contains(&(expected.0.to_string(), expected.1.to_string())),
+                "{expected:?}"
+            );
+        }
+
+        let RenderNode::Element(hint) = &children[2] else {
+            panic!("hint third")
+        };
+        assert_eq!(hint.tag(), Tag::Paragraph);
+        assert!(
+            hint.attrs()
+                .contains(&("id".to_string(), "settings-email-hint".to_string()))
+        );
+
+        let RenderNode::Element(error) = &children[3] else {
+            panic!("error fourth")
+        };
+        assert_eq!(error.classes(), ["flora-ui-field__error"]);
+        assert!(
+            error
+                .attrs()
+                .contains(&("role".to_string(), "alert".to_string()))
+        );
+    }
+
+    #[test]
+    fn field_without_optional_parts_stays_minimal() {
+        let element = field(&FieldProps::new("search", "q", "Search")).expect("field");
+        let children = element.children();
+        assert_eq!(children.len(), 2, "label + input only");
+        let RenderNode::Element(input) = &children[1] else {
+            panic!("input")
+        };
+        assert_eq!(input.classes(), ["flora-ui-input"]);
+        assert!(
+            !input
+                .attrs()
+                .iter()
+                .any(|(name, _)| name == "aria-describedby" || name == "aria-invalid")
+        );
+    }
+
+    #[test]
+    fn field_rejects_unsafe_identifiers() {
+        for (id, name) in [
+            ("bad id", "q"),
+            ("q\"", "q"),
+            ("ok", "a<b"),
+            ("", "q"),
+            ("1st", "q"),
+        ] {
+            let props = FieldProps::new(id, name, "Label");
+            assert!(
+                matches!(
+                    field(&props),
+                    Err(ComponentError::InvalidFieldIdentifier(_))
+                ),
+                "{id:?}/{name:?}"
+            );
+        }
+        assert!(valid_field_identifier("settings-email"));
+        assert!(valid_field_identifier("display_name"));
+    }
+
+    #[test]
+    fn form_and_hidden_input_expose_the_submission_contract() {
+        let hidden = hidden_input(&HiddenInputProps {
+            name: "csrf_token".to_string(),
+            value: "token-value".to_string(),
+        })
+        .expect("hidden");
+        assert_eq!(hidden.tag(), Tag::Input);
+        assert!(hidden.classes().is_empty());
+        assert_eq!(
+            hidden.attrs(),
+            [
+                ("type".to_string(), "hidden".to_string()),
+                ("name".to_string(), "csrf_token".to_string()),
+                ("value".to_string(), "token-value".to_string()),
+            ]
+        );
+
+        let field_element = field(&FieldProps::new("email", "email", "Email")).expect("field");
+        let mut props = FormProps::new("/settings");
+        props.method = FormMethod::Post;
+        props.aria_label = Some("Settings".to_string());
+        props.children.push(RenderNode::Element(hidden));
+        props.children.push(RenderNode::Element(field_element));
+        let element = form(&props).expect("form");
+        assert_eq!(element.tag(), Tag::Form);
+        assert_eq!(element.classes(), ["flora-ui-form"]);
+        assert!(
+            element
+                .attrs()
+                .contains(&("action".to_string(), "/settings".to_string()))
+        );
+        assert!(
+            element
+                .attrs()
+                .contains(&("method".to_string(), "post".to_string()))
+        );
+        assert!(
+            element
+                .attrs()
+                .contains(&("aria-label".to_string(), "Settings".to_string()))
+        );
+        assert_eq!(element.children().len(), 2);
+    }
+
+    #[test]
+    fn submit_button_sets_the_native_type() {
+        let mut props = ButtonProps::new("Save");
+        props.button_type = ButtonType::Submit;
+        let element = button(&props).expect("button");
+        assert!(
+            element
+                .attrs()
+                .contains(&("type".to_string(), "submit".to_string()))
+        );
     }
 }

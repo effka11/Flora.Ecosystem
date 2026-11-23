@@ -41,7 +41,7 @@ Before the first wave, for each part determine five things:
 1. **File zone** — concrete files/directories the part is allowed to change. This is the most important item: local subagents share one working directory, so overlapping zones in one wave = lost edits. If the zone is unclear — gather it with `/flora-smart-agent-economy` (`.agents/skills/flora-smart-agent-economy/SKILL.md`) **before** the waves. The lead keeps the brief, not the file bodies; implementation parts then start from ready context.
 2. **Acceptance gate** — concrete commands from “Commands” in `AGENTS.md`, narrowed to the affected crate/workspace.
 3. **Result contract** — what the subagent must return in its final message (see §4).
-4. **Required context** — which specs and skills the subagent must read: `apps/Web` edits → `/apps-web-grid-placement` (and `/apps-web-messages-chat` for chat), messaging/E2E → `/flora-fscp-e2e`, `backend/` host edits → `AGENTS.md` + `architecture.md` §2.3, §6.0, `apps/Mobile` → `apps/Mobile/AGENTS.md`.
+4. **Required context** — which specs and skills the subagent must read: `apps/web` edits → `/apps-web-grid-placement` (and `/apps-web-messages-chat` for chat), messaging/E2E → `/flora-fscp-e2e`, `backend/` host edits → `AGENTS.md` + `architecture.md` §2.3, §6.0, `apps/mobile` → `apps/mobile/AGENTS.md`.
 5. **DoD verifiability.** What exactly proves the part is done: a gate command — or a human with a device. Second-kind items (perf measurements, “no flicker”, “no junk”, threshold tuning, visual acceptance) are not closed by a gate: they must not be a `done` condition for a part. Collect them into one “needs a human” list, tell the user about it **before** the first wave, and repeat it in the final report.
 
 Then rebuild waves — by file zones **and** by code dependencies:
@@ -116,8 +116,8 @@ Plan part 3 «Implementation in module flora-auth»
 Task: implement ports from flora-auth-contracts in module flora-auth: handlers, repository,
 error mapping. The contract is already fixed in part 1 — do not change it.
 
-Files in your zone (change only these): products/Flora.Social/crates/modules/flora-auth/**
-Do not touch: flora-auth-contracts (part 1, frozen), packages/flora-client-core (part 4, running in parallel),
+Files in your zone (change only these): products/flora_social/crates/modules/flora_auth/**
+Do not touch: flora-auth-contracts (part 1, frozen), packages/flora_client_core (part 4, running in parallel),
 migrations (part 2), flora-api and flora-social.
 
 Read before starting: AGENTS.md; architecture.md §2.3 (dependency rules), §6.0 (ownership status)
@@ -150,11 +150,11 @@ Do not trust the subagent report. After each wave, in order:
 3. **Test diffs must be additive only.** Deleted cases, weakened asserts, expectations fitted to whatever the implementation produced — part failure, even when the run is green. Checked by reading the test-file diff, not by test count.
 4. `ReadLints` on changed files; read key diffs (contracts, migrations, auth, public surfaces) with your own eyes.
 5. **The mechanism must execute, not only compile.** For a new surface find a live consumer and confirm its entry condition is reachable at runtime: a prefetch bar deeper than the list ever mounts rows; a branch no call ever hits; a parameter nobody passes — “implemented and covered by tests but never called” is not done. Checked by searching call sites and reading the path from the consumer, not by the subagent report.
-6. Boundaries: `pwsh ./tools/validate-architecture-rust.ps1`; no imports of other modules’ internal types; business logic did not migrate into `flora-shared`/`flora-api`/Products composition. Also check import cycles: a cycle that “works because references are read from function bodies” is hidden debt, not a solution.
+6. Boundaries: `pwsh ./tools/validate_architecture_rust.ps1`; no imports of other modules’ internal types; business logic did not migrate into `flora-shared`/`flora-api`/Products composition. Also check import cycles: a cycle that “works because references are read from function bodies” is hidden debt, not a solution.
 7. Stubs, `unimplemented!()`, `TODO` instead of code, disabled or implementation-fitted tests, hand-editing `documents/test-vectors/**` — that is part **failure**, not “done”.
 8. **Record new invariants in the log as a frozen contract** before starting a dependent wave: what must not be displaced, when commits are forbidden, who owns the formula, which signature is frozen. An invariant that lives only in your head will be broken by the next part — and that is your error, not theirs.
 
-Final verification of the whole plan: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `pwsh ./tools/validate-architecture-rust.ps1`, `npm run ci` — whichever are relevant to the touched stacks. Plus: any build step the gate does not run (native libs, codegen, migrations) goes in the report as a separate line of required user action — otherwise the new code physically never reaches the app.
+Final verification of the whole plan: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `pwsh ./tools/validate_architecture_rust.ps1`, `npm run ci` — whichever are relevant to the touched stacks. Plus: any build step the gate does not run (native libs, codegen, migrations) goes in the report as a separate line of required user action — otherwise the new code physically never reaches the app.
 
 §6 is not `/flora-code-reviewer`. Do **not** invoke the code loop yourself after a wave. If the user asks to review/revise the implementation, run `/flora-code-reviewer` then `/flora-code-reviser` on that diff. Code-loop `ready` does not skip §6; a red §6 gate is not closed by a code-review report.
 

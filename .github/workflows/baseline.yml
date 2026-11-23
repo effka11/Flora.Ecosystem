@@ -1,8 +1,8 @@
 # Baseline measurement — manual dispatch only (P0-B2).
 #
 # Not a required status check: this workflow never runs on push/PR and does not gate merges.
-# It captures one baseline report artifact for documents/perf/baseline-capture.md.
-# Protocol: documents/perf/baseline-protocol.md. Thresholds: documents/perf/budgets.md.
+# It captures one baseline report artifact for documents/perf/baseline_capture.md.
+# Protocol: documents/perf/baseline_protocol.md. Thresholds: documents/perf/budgets.md.
 
 name: baseline
 
@@ -67,9 +67,9 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Self-test the runner
-        run: node tools/baseline/run-baseline.mjs --self-test
+        run: node tools/baseline/run_baseline.mjs --self-test
       - name: Self-test the vitals adapter
-        run: node tools/baseline/vitals/collect-vitals.mjs --self-test
+        run: node tools/baseline/vitals/collect_vitals.mjs --self-test
       - name: Convert Lighthouse report to vitals
         if: inputs.lighthouse_json != ''
         env:
@@ -78,7 +78,7 @@ jobs:
           LH_JSON: ${{ inputs.lighthouse_json }}
         run: |
           set -eu
-          node tools/baseline/vitals/collect-vitals.mjs --from-lighthouse "$LH_JSON" \
+          node tools/baseline/vitals/collect_vitals.mjs --from-lighthouse "$LH_JSON" \
             --profile "$PROFILE" --scenario "$SCENARIO" --commit "$GITHUB_SHA" \
             --out artifacts/baseline/vitals.json
       - name: Install Playwright (INP trace)
@@ -95,7 +95,7 @@ jobs:
           SCENARIO: ${{ inputs.scenario }}
         run: |
           set -eu
-          node tools/baseline/vitals/collect-inp.mjs --url "$TARGET_URL" --profile "$PROFILE" \
+          node tools/baseline/vitals/collect_inp.mjs --url "$TARGET_URL" --profile "$PROFILE" \
             --scenario "$SCENARIO" --runs 3 --commit "$GITHUB_SHA" \
             --out artifacts/baseline/inp.json
       - name: Measure
@@ -112,7 +112,7 @@ jobs:
           if [ -n "${VITALS_PATH:-}" ]; then args="$args --vitals $VITALS_PATH"; fi
           if [ -f artifacts/baseline/vitals.json ]; then args="$args --vitals artifacts/baseline/vitals.json"; fi
           if [ -f artifacts/baseline/inp.json ]; then args="$args --vitals artifacts/baseline/inp.json"; fi
-          node tools/baseline/run-baseline.mjs $args
+          node tools/baseline/run_baseline.mjs $args
       - name: Upload baseline artifact
         uses: actions/upload-artifact@v4
         with:

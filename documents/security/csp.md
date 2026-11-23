@@ -1,6 +1,6 @@
 # CSP и origin-матрица (web)
 
-**Статус:** target-normative (rev 21.2). Зависит от accepted [`ADR-18`](../adr/ADR-18-rust-web-ui-committed.md); isolation — [`ADR-10`](../adr/ADR-10-web-isolation.md); upstream trust — [`web-upstream-trust.md`](web-upstream-trust.md).
+**Статус:** target-normative (rev 21.2). Зависит от accepted [`ADR-18`](../adr/adr_18_rust_web_ui_committed.md); isolation — [`ADR-10`](../adr/adr_10_web_isolation.md); upstream trust — [`web_upstream_trust.md`](web_upstream_trust.md).
 
 **Назначение:** единая CSP/COOP/COEP/Trusted Types матрица для shell, messaging и media origin, включая browser-parity.
 
@@ -22,7 +22,7 @@
 - Inline `style` attributes, direct property assignment (`style.color = …`) и `setAttribute('style')` запрещены; dynamic values — только `flora-ui::style_props` (`style.setProperty('--flora-*', …)`).
 - `'unsafe-inline'` запрещён; `'unsafe-eval'` запрещён; `'wasm-unsafe-eval'` — только для wasm.
 - `img-src 'self' blob:`; `media-src 'self'`; `worker-src 'self'`; `form-action 'self'`; `base-uri 'none'`; `object-src 'none'`; `manifest-src 'self'`; `frame-src 'none'`.
-- `require-trusted-types-for 'script'`; `report-to flora-csp`; CSP-report endpoint rate-limited/no-store.
+- `require-trusted-types-for 'script'`; `trusted-types flora-router` — единственная разрешённая политика: её использует first-party loader для инертного парсинга same-origin навигационного HTML (`DOMParser`); остальные имена политик и строковые sink'и заблокированы. `report-to flora-csp`; CSP-report endpoint rate-limited/no-store.
 - `data:` в `img-src` для user content запрещён; MIME allow-list — SSR/renderer.
 - CSSOM caveat: `style-src-attr 'none'` не блокирует `element.style.setProperty`; запрет direct property assignment — code convention + DOM-sink lint в CI; CSP не гарантирует защиту от CSSOM; G1/G2 — CSSOM/XSS-тест.
 
@@ -39,19 +39,22 @@
 
 CSP-директивы и COEP имеют разную поддержку в браузерах. Матрица проверяется в Chromium/Firefox/WebKit (desktop + mobile) и Safari smoke.
 
+`trusted-types flora-router` (2026-11-22): allowlist применяется — Chromium 1255, Firefox 1572, WebKit 2388 блокируют `createPolicy` с чужим именем и разрешают только `flora-router`; `require-trusted-types-for 'script'` остаётся enforced. Запись — [`p4_1b_evidence.md`](../plan/p4_1b_evidence.md) §8.
+
 Для каждого браузера фиксируется:
 
-- какие директивы реально применяются (`require-trusted-types-for`, `style-src-attr`, `COEP: credentialless`);
+- какие директивы реально применяются (`require-trusted-types-for`, `trusted-types`, `style-src-attr`, `COEP: credentialless`);
 - какой fallback действует, если директива игнорируется (`require-corp` + `CORP`, DOM-sink lint, sanitizer);
 - статус: `enforced` / `fallback` / `residual`.
 
-Если браузер игнорирует директиву, гейт не считается пройденным; residual acceptance подписывается security owner. Бюджеты и тесты — [`budgets.md`](../perf/budgets.md), [`stage2b-rust-ui.md`](../plan/stage2b-rust-ui.md) §1.1.
+Если браузер игнорирует директиву, гейт не считается пройденным; residual acceptance подписывается security owner. Бюджеты и тесты — [`budgets.md`](../perf/budgets.md), [`stage2b_rust_ui.md`](../plan/stage2b_rust_ui.md) §1.1.
 
 ## 5. Тесты
 
 - CSP lint: `unsafe-inline`/`unsafe-eval` вне `'wasm-unsafe-eval'` → fail.
 - Inline style attribute/direct CSSOM assignment → fail (G1/G2); DOM-sink lint обязателен в CI.
 - Trusted Types: JSON block, hydration, user content; DOM sink lint.
+- Trusted Types allowlist (2026-11-22, A2): `flora-router` создаётся, чужие имена политик блокируются во всех трёх движках; строковый `DOMParser.parseFromString` заблокирован, policy-created `TrustedHTML` парсится; `innerHTML`/`script.src` остаются заблокированы. Проверка — `tools/p5_3/hydration_e2e.mjs` (`trustedTypesPolicy`, `clientNavigation`).
 - COEP/CORP/CORS на каждой топологии; media inline allowlist; SVG/HTML denied.
 - CSP report endpoint rate-limited/no-store.
 - Compromised-upstream HTML: shell rewriter + CSP удаляют executable content.

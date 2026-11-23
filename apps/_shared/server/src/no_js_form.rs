@@ -1,5 +1,5 @@
-//! No-JS form flow — the shell-side contract (`web-upstream-trust.md` §1,
-//! `form-token-contract-draft.md` §5, `stage2b-rust-ui.md` §3.12).
+//! No-JS form flow — the shell-side contract (`web_upstream_trust.md` §1,
+//! `form_token_contract_draft.md` §5, `stage2b_rust_ui.md` §3.12).
 //!
 //! Policy: **mitigate**. The shell declares every state-changing form as a
 //! [`FormSchema`] and renders it with three hidden security fields: the form id,

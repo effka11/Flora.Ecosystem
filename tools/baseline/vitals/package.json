@@ -2,10 +2,10 @@
   "name": "flora-baseline-vitals",
   "private": true,
   "type": "module",
-  "description": "Opt-in vitals adapter for tools/baseline: converts a Lighthouse (or synthetic) report into the vitals JSON contract consumed by run-baseline.mjs --vitals. Not an npm workspace; root package.json/lockfile are untouched.",
+  "description": "Opt-in vitals adapter for tools/baseline: converts a Lighthouse (or synthetic) report into the vitals JSON contract consumed by run_baseline.mjs --vitals. Not an npm workspace; root package.json/lockfile are untouched.",
   "scripts": {
-    "self-test": "node collect-vitals.mjs --self-test",
-    "dry-run": "node collect-vitals.mjs --dry-run --profile web-ci --scenario feed"
+    "self-test": "node collect_vitals.mjs --self-test",
+    "dry-run": "node collect_vitals.mjs --dry-run --profile web-ci --scenario feed"
   },
   "comment": "No dependency versions are pinned on purpose: Lighthouse runs through npx (see README), so there is no lockfile churn and no invented version range."
 }
