@@ -16,8 +16,8 @@ use leptos::prelude::*;
 use crate::content::{
     AccountChrome, Active, Body, Chrome, ErrorContent, FEED_HREF, FeedContent, LOGIN_HREF,
     LOGOUT_ACTION, LoginContent, NOTIFICATIONS_HREF, NotificationsContent, PEOPLE_HREF,
-    PageContent, Pagination, PeopleContent, PersonCard, PostCard, ProfileContent, RULES_HREF,
-    RulesContent,
+    PROFILE_HREF, PageContent, Pagination, PeopleContent, PersonCard, PostCard, ProfileContent,
+    ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent,
 };
 use crate::hydration::{self, HydrationAttributes, MAIN_ELEMENT_ID};
 
@@ -59,6 +59,7 @@ pub fn main_body(content: PageContent) -> Vec<AnyView> {
     match body {
         Body::Feed(feed) => feed_children(&route_key, feed),
         Body::Profile(profile) => profile_children(&route_key, profile),
+        Body::ProfileOwn(profile) => profile_own_children(&route_key, profile),
         Body::People(people) => people_children(&route_key, people),
         Body::Notifications(notifications) => notifications_children(&route_key, notifications),
         Body::Rules(rules) => rules_children(&route_key, rules),
@@ -94,20 +95,33 @@ fn site_header(chrome: &Chrome, active: Active, account: Option<&AccountChrome>)
     let brand_id = hydration::link_node("brand", FEED_HREF).dom_attr();
     let feed_id = hydration::link_node("nav", FEED_HREF).dom_attr();
     let people_id = hydration::link_node("nav", PEOPLE_HREF).dom_attr();
+    let profile_id = hydration::link_node("nav", PROFILE_HREF).dom_attr();
     let notifications_id = hydration::link_node("nav", NOTIFICATIONS_HREF).dom_attr();
     let rules_id = hydration::link_node("nav", RULES_HREF).dom_attr();
     let site = chrome.site_name.clone();
     let feed = chrome.feed_label.clone();
     let people = chrome.people_label.clone();
+    let profile = chrome.profile_label.clone();
     let notifications = chrome.notifications_label.clone();
     let rules = chrome.rules_label.clone();
     let nav_aria = chrome.nav_aria.clone();
     let feed_current = (active == Active::Feed).then_some("page");
     let people_current = (active == Active::People).then_some("page");
+    let profile_current = (active == Active::ProfileOwn).then_some("page");
     let notifications_current = (active == Active::Notifications).then_some("page");
     let rules_current = (active == Active::Rules).then_some("page");
-    // Notifications is an authenticated Tier 1 route: a signed-out browser gets
-    // no dead primary-navigation entry.
+    // Own profile and notifications are authenticated Tier 1 routes: a
+    // signed-out browser gets no dead primary-navigation entry.
+    let profile_link = account.is_some().then(|| {
+        view! {
+            <li>
+                <a class="flora-nav-link" href=PROFILE_HREF aria-current=profile_current data-flora-id=profile_id>
+                    {profile}
+                </a>
+            </li>
+        }
+        .into_any()
+    });
     let notifications_link = account.is_some().then(|| {
         view! {
             <li>
@@ -134,6 +148,7 @@ fn site_header(chrome: &Chrome, active: Active, account: Option<&AccountChrome>)
                             {people}
                         </a>
                     </li>
+                    {profile_link}
                     {notifications_link}
                     <li>
                         <a class="flora-nav-link" href=RULES_HREF aria-current=rules_current data-flora-id=rules_id>
@@ -314,32 +329,86 @@ fn profile_children(route_key: &str, profile: ProfileContent) -> Vec<AnyView> {
     if let Some(empty) = empty {
         children.push(view! { <p class="flora-page__intro">{empty}</p> }.into_any());
     }
-    if !posts.is_empty() {
-        let items: Vec<AnyView> = posts
-            .into_iter()
-            .map(|post| {
-                let item_id = hydration::item_node("profile-post", &post.title).dom_attr();
-                view! {
-                    <li class="flora-ui-card" data-flora-id=item_id>
-                        <h2 class="flora-post__title">{post.title}</h2>
-                        <p class="flora-post__excerpt">{post.excerpt}</p>
-                    </li>
-                }
-                .into_any()
-            })
-            .collect();
-        let list_id = hydration::list_node(route_key, "profile");
-        children.push(
-            view! {
-                <List class="flora-profile__posts" aria_label=Some(posts_label) node_id=Some(list_id)>
-                    {items}
-                </List>
-            }
-            .into_any(),
-        );
+    if let Some(list) = profile_posts_list(route_key, "profile", posts_label, posts) {
+        children.push(list);
     }
     children.push(back_link(back_label));
     children
+}
+
+fn profile_own_children(route_key: &str, profile: ProfileOwnContent) -> Vec<AnyView> {
+    let ProfileOwnContent {
+        name,
+        handle,
+        bio,
+        posts_label,
+        empty,
+        posts,
+        public_label,
+        public_href,
+        people_label,
+        back_label,
+    } = profile;
+    let mut children = vec![
+        heading(name),
+        view! { <p class="flora-page__intro">{handle}</p> }.into_any(),
+        view! { <p class="flora-profile__bio">{bio}</p> }.into_any(),
+        view! { <Text content=posts_label.clone() heading=Some(Heading::H2)/> }.into_any(),
+    ];
+    if let Some(empty) = empty {
+        children.push(view! { <p class="flora-page__intro">{empty}</p> }.into_any());
+    }
+    if let Some(list) = profile_posts_list(route_key, "profile-own", posts_label, posts) {
+        children.push(list);
+    }
+    let public_id = hydration::link_node("profile-own-public", &public_href).dom_attr();
+    let people_id = hydration::link_node("profile-own-people", PEOPLE_HREF).dom_attr();
+    children.push(
+        view! {
+            <p class="flora-profile__links">
+                <a href=public_href data-flora-id=public_id>{public_label}</a>
+                " "
+                <a href=PEOPLE_HREF data-flora-id=people_id>{people_label}</a>
+            </p>
+        }
+        .into_any(),
+    );
+    children.push(back_link(back_label));
+    children
+}
+
+/// Profile post list; `None` when the profile has no posts.
+fn profile_posts_list(
+    route_key: &str,
+    kind: &str,
+    label: String,
+    posts: Vec<ProfilePost>,
+) -> Option<AnyView> {
+    if posts.is_empty() {
+        return None;
+    }
+    let items: Vec<AnyView> = posts
+        .into_iter()
+        .map(|post| {
+            let item_id = hydration::item_node("profile-post", &post.title).dom_attr();
+            view! {
+                <li class="flora-ui-card" data-flora-id=item_id>
+                    <h2 class="flora-post__title">{post.title}</h2>
+                    <p class="flora-post__excerpt">{post.excerpt}</p>
+                </li>
+            }
+            .into_any()
+        })
+        .collect();
+    let list_id = hydration::list_node(route_key, kind);
+    Some(
+        view! {
+            <List class="flora-profile__posts" aria_label=Some(label) node_id=Some(list_id)>
+                {items}
+            </List>
+        }
+        .into_any(),
+    )
 }
 
 fn people_children(route_key: &str, people: PeopleContent) -> Vec<AnyView> {
@@ -698,6 +767,16 @@ mod tests {
                 login: None,
                 account: None,
             },
+            PageData {
+                route: Route::ProfileOwn,
+                locale: Locale::En,
+                origin: "https://social.flora-s.net".to_string(),
+                theme: Theme::Dark,
+                login: None,
+                account: Some(AccountRender {
+                    csrf_token: "csrf-value".to_string(),
+                }),
+            },
         ] {
             let content = resolve(&data).expect("content");
             let hydration = hydration::attributes(&data).expect("hydration");
@@ -826,6 +905,56 @@ mod tests {
         .to_html();
         assert!(
             !signed_out.contains("href=\"/notifications\""),
+            "signed-out chrome must not advertise the authenticated route"
+        );
+    }
+
+    #[test]
+    fn the_own_profile_renders_viewer_posts_and_linked_chrome() {
+        let mut data = PageData::new(
+            Route::ProfileOwn,
+            Locale::En,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        data.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        let html = body(
+            resolve(&data).expect("own profile"),
+            hydration::attributes(&data).expect("hydration"),
+        )
+        .into_view()
+        .to_html();
+        assert!(html.contains("Alice"));
+        assert!(html.contains("@alice"));
+        assert!(html.contains("Your posts"));
+        assert!(html.contains("class=\"flora-ui-list flora-profile__posts\""));
+        assert_eq!(
+            html.matches("class=\"flora-ui-card\"").count(),
+            3,
+            "the viewer fixture has three posts"
+        );
+        assert_eq!(html.matches("href=\"/profile/alice\"").count(), 1);
+        assert!(html.contains("href=\"/profile\""));
+        assert!(html.contains("aria-current=\"page\""));
+        assert!(html.contains("form action=\"/logout\""));
+        assert!(!html.contains("<script"));
+
+        let signed_out = body(
+            resolve(&PageData::new(
+                Route::ProfileOwn,
+                Locale::En,
+                "https://social.flora-s.net".to_string(),
+                Theme::Dark,
+            ))
+            .expect("signed-out own profile"),
+            HydrationAttributes::ssr_only(),
+        )
+        .into_view()
+        .to_html();
+        assert!(
+            !signed_out.contains("href=\"/profile\""),
             "signed-out chrome must not advertise the authenticated route"
         );
     }

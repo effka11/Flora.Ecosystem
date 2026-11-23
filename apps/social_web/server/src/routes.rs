@@ -45,6 +45,8 @@ pub struct RouteFlags {
     pub login: bool,
     /// Mount `/people` on this shell.
     pub people: bool,
+    /// Mount the signed-in `/profile` page on this shell.
+    pub profile: bool,
     /// Mount `/notifications` on this shell.
     pub notifications: bool,
 }
@@ -56,6 +58,7 @@ impl RouteFlags {
         Self {
             login: !disabled("SHELL_ROUTE_LOGIN"),
             people: !disabled("SHELL_ROUTE_PEOPLE"),
+            profile: !disabled("SHELL_ROUTE_PROFILE"),
             notifications: !disabled("SHELL_ROUTE_NOTIFICATIONS"),
         }
     }
@@ -66,6 +69,7 @@ impl RouteFlags {
         Self {
             login: true,
             people: true,
+            profile: true,
             notifications: true,
         }
     }
@@ -95,6 +99,9 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
         .route("/logout", post(crate::logout::submit));
     if flags.people {
         router = router.route("/people", get(people));
+    }
+    if flags.profile {
+        router = router.route("/profile", get(profile_own));
     }
     if flags.notifications {
         router = router.route("/notifications", get(notifications));
@@ -259,6 +266,24 @@ async fn people(
     }
     respond(
         data(&session, &state, Route::People { query }, locale),
+        &session,
+        &state,
+        StatusCode::OK,
+    )
+}
+
+/// `/profile` requires a live shell session, like `/notifications`. The viewer
+/// and profile contract (`/api/auth/me`) is not closed yet, so the page renders
+/// the recorded pilot viewer fixture until that contract lands (P6-1 residual).
+async fn profile_own(State(state): State<ShellState>, headers: HeaderMap) -> Response {
+    let Ok(session) = page_session(&state, &headers) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if !session.signed_in {
+        return redirect_to_login();
+    }
+    respond(
+        data(&session, &state, Route::ProfileOwn, locale(&headers)),
         &session,
         &state,
         StatusCode::OK,
@@ -516,6 +541,7 @@ mod tests {
         let app = app_with(RouteFlags {
             login: false,
             people: true,
+            profile: true,
             notifications: true,
         })
         .with_state(state());
@@ -547,6 +573,7 @@ mod tests {
         let app = app_with(RouteFlags {
             login: true,
             people: false,
+            profile: true,
             notifications: true,
         })
         .with_state(state());
@@ -577,7 +604,81 @@ mod tests {
     fn route_flags_default_to_every_tier_one_route() {
         assert!(RouteFlags::all().login);
         assert!(RouteFlags::all().people);
+        assert!(RouteFlags::all().profile);
         assert!(RouteFlags::all().notifications);
+    }
+
+    #[tokio::test]
+    async fn profile_own_requires_a_live_session_and_renders_privately() {
+        let app = app_with(RouteFlags::all()).with_state(state());
+        let anonymous = app
+            .clone()
+            .oneshot(get("/profile", None))
+            .await
+            .expect("anonymous profile");
+        assert_eq!(anonymous.status(), StatusCode::SEE_OTHER);
+        assert_eq!(header_value(&anonymous, header::LOCATION), Some("/login"));
+        assert_eq!(
+            header_value(&anonymous, header::CACHE_CONTROL),
+            Some("no-store")
+        );
+
+        let stale = app
+            .clone()
+            .oneshot(get("/profile", Some("__Host-flora_refresh=gone")))
+            .await
+            .expect("stale profile");
+        assert_eq!(stale.status(), StatusCode::SEE_OTHER);
+        assert_eq!(header_value(&stale, header::LOCATION), Some("/login"));
+
+        let app = app_with(RouteFlags::all()).with_state(state_with_session());
+        let response = app
+            .oneshot(get("/profile", Some("__Host-flora_refresh=session-1")))
+            .await
+            .expect("profile");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            header_value(&response, header::CACHE_CONTROL),
+            Some(PRIVATE_CACHE_CONTROL)
+        );
+        assert_eq!(header_value(&response, header::VARY), Some(COOKIE_VARY));
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .expect("body");
+        let html = String::from_utf8(body.to_vec()).expect("utf8");
+        assert!(html.contains("Your profile"));
+        assert!(html.contains("@alice"));
+        assert!(html.contains("href=\"/profile/alice\""));
+        assert!(html.contains("href=\"/profile\""));
+        assert!(html.contains("aria-current=\"page\""));
+        assert!(html.contains("form action=\"/logout\""));
+        assert!(html.contains("data-flora-payload="));
+        assert!(html.contains("profile_own"));
+    }
+
+    #[tokio::test]
+    async fn the_profile_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags {
+            login: true,
+            people: true,
+            profile: false,
+            notifications: true,
+        })
+        .with_state(state_with_session());
+        let profile = app
+            .clone()
+            .oneshot(get("/profile", Some("__Host-flora_refresh=session-1")))
+            .await
+            .expect("profile");
+        assert_eq!(profile.status(), StatusCode::NOT_FOUND);
+        let public = app
+            .clone()
+            .oneshot(get("/profile/alice", None))
+            .await
+            .expect("public profile");
+        assert_eq!(public.status(), StatusCode::OK);
+        let people = app.oneshot(get("/people", None)).await.expect("people");
+        assert_eq!(people.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -650,6 +751,7 @@ mod tests {
         let app = app_with(RouteFlags {
             login: true,
             people: true,
+            profile: true,
             notifications: false,
         })
         .with_state(state_with_session());

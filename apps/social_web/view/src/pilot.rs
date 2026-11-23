@@ -116,6 +116,15 @@ pub struct Notification {
     pub kind: NotificationKind,
 }
 
+/// Deterministic viewer of the authenticated shell slices.
+///
+/// The viewer/profile contract (`/api/auth/me`) is not part of
+/// `artifacts/contracts` yet, so the own-profile route renders this fixed pilot
+/// profile until that contract lands (P6-1 residual, recorded in
+/// `documents/plan/p6_1_evidence.md`). It is a recorded non-production fixture,
+/// not a second data path.
+pub const VIEWER: &Profile = &PROFILES[0];
+
 /// Fixed pilot notifications (fictional content, newest first).
 pub const NOTIFICATIONS: &[Notification] = &[
     Notification {
@@ -136,6 +145,12 @@ pub const NOTIFICATIONS: &[Notification] = &[
 #[must_use]
 pub fn notifications() -> &'static [Notification] {
     NOTIFICATIONS
+}
+
+/// The signed-in viewer of the shell slices.
+#[must_use]
+pub fn viewer() -> &'static Profile {
+    VIEWER
 }
 
 /// Posts per pilot feed page.
@@ -222,6 +237,13 @@ mod tests {
         assert_eq!(typography[0].username, "carol");
 
         assert!(search_profiles(Some("nobody")).is_empty());
+    }
+
+    #[test]
+    fn the_viewer_is_a_pilot_profile_with_posts() {
+        assert_eq!(viewer().username, "alice");
+        assert!(profile(viewer().username).is_some());
+        assert_eq!(posts_by(viewer().username).len(), 3);
     }
 
     #[test]

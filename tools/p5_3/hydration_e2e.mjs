@@ -606,6 +606,86 @@ async function notificationsScenario(browser, baseUrl) {
   };
 }
 
+async function profileOwnScenario(browser, baseUrl) {
+  // `/profile` is the signed-in own-profile route. The seeded session is
+  // injected per request (document and router fetch) because WebKit refuses a
+  // Secure host-only cookie on an http test origin, as in the notifications
+  // case.
+  const context = await browser.newContext({
+    extraHTTPHeaders: { "Accept-Language": "en" },
+  });
+  const page = await context.newPage();
+  await page.route("**/profile", async (route) => {
+    const response = await route.fetch({
+      headers: {
+        ...route.request().headers(),
+        cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
+      },
+    });
+    await route.fulfill({ response });
+  });
+  await instrument(page);
+  const adopted = await adoptScenario(page, `${baseUrl}/profile`, { h1: 1 });
+  const rows = await page.locator("main#flora-main li").count();
+  const currentNav = await page
+    .locator('header a[href="/profile"][aria-current="page"]')
+    .count();
+
+  await page.click('header a[href="/people"]');
+  await page.waitForURL("**/people");
+  await page.waitForSelector('html[data-flora-route="people"]', {
+    timeout: 10000,
+  });
+  await page.click('header a[href="/profile"]');
+  await page.waitForURL("**/profile");
+  await page.waitForSelector('html[data-flora-route="profile-own"]', {
+    timeout: 10000,
+  });
+  const swapped = await hydrateState(page);
+  const currentNavAfterSwap = await page
+    .locator('header a[href="/profile"][aria-current="page"]')
+    .count();
+  await context.close();
+
+  const rtlContext = await browser.newContext({
+    extraHTTPHeaders: { "Accept-Language": "ar" },
+  });
+  const rtlPage = await rtlContext.newPage();
+  await rtlPage.route("**/profile", async (route) => {
+    const response = await route.fetch({
+      headers: {
+        ...route.request().headers(),
+        cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
+      },
+    });
+    await route.fulfill({ response });
+  });
+  await instrument(rtlPage);
+  const rtl = await adoptScenario(rtlPage, `${baseUrl}/profile`, { h1: 1 });
+  const rtlDir = await rtlPage.locator("html").getAttribute("dir");
+  const rtlHeading = (await rtlPage.locator("h1").first().textContent()) ?? "";
+  await rtlContext.close();
+  const checks = {
+    ...adopted.checks,
+    threeRows: rows === 3,
+    currentNav: currentNav === 1,
+    routerRoundTrip:
+      swapped.hydrated === "adopted" && swapped.mains === 1 && swapped.h1 === 1,
+    currentNavAfterSwap: currentNavAfterSwap === 1,
+    rtl: rtl.passed && rtlDir === "rtl" && rtlHeading.includes("Alice"),
+  };
+  return {
+    ...adopted,
+    rows,
+    currentNav,
+    swapped,
+    currentNavAfterSwap,
+    rtl: { dir: rtlDir, heading: rtlHeading, passed: rtl.passed },
+    checks,
+    passed: Object.values(checks).every(Boolean),
+  };
+}
+
 async function trustedTypesPolicyScenario(browser, baseUrl) {
   // The policy allowlist is checked in its own context: a blocked foreign
   // policy is a deliberate TT violation probe, so it must not pollute the
@@ -1169,6 +1249,7 @@ async function runBrowser(name, baseUrl, strictUrl, context) {
       browser,
       baseUrl,
     );
+    result.scenarios.profileOwn = await profileOwnScenario(browser, baseUrl);
     result.scenarios.noJs = await noJsScenario(browser, baseUrl, {
       "Accept-Language": "en",
     });

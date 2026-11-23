@@ -2,7 +2,7 @@
 // Do not edit: `cargo test -p flora-tokens` fails on drift.
 
 pub const LOCALES: [&str; 3] = ["ar", "en", "ru"];
-pub const ALL_KEYS: [&str; 79] = ["a11y.skip", "account.sign_in", "account.sign_out", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.invalid_query", "error.invalid_query_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "login.description", "login.error.form", "login.error.invalid", "login.error.rate_limit", "login.error.two_factor", "login.error.unavailable", "login.heading", "login.identifier", "login.identifier_hint", "login.intro", "login.password", "login.submit", "login.two_factor", "login.two_factor_hint", "nav.feed", "nav.notifications", "nav.people", "nav.primary", "nav.rules", "notifications.description", "notifications.follow", "notifications.heading", "notifications.intro", "notifications.like", "notifications.list", "notifications.mention", "notifications.open", "people.clear", "people.description", "people.empty", "people.found", "people.heading", "people.intro", "people.results", "people.search", "people.search_hint", "people.submit", "people.title", "people.view_profile", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "site.name"];
+pub const ALL_KEYS: [&str; 84] = ["a11y.skip", "account.sign_in", "account.sign_out", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.invalid_query", "error.invalid_query_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "login.description", "login.error.form", "login.error.invalid", "login.error.rate_limit", "login.error.two_factor", "login.error.unavailable", "login.heading", "login.identifier", "login.identifier_hint", "login.intro", "login.password", "login.submit", "login.two_factor", "login.two_factor_hint", "nav.feed", "nav.notifications", "nav.people", "nav.primary", "nav.profile", "nav.rules", "notifications.description", "notifications.follow", "notifications.heading", "notifications.intro", "notifications.like", "notifications.list", "notifications.mention", "notifications.open", "people.clear", "people.description", "people.empty", "people.found", "people.heading", "people.intro", "people.results", "people.search", "people.search_hint", "people.submit", "people.title", "people.view_profile", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.own_description", "profile.own_posts", "profile.own_public", "profile.own_title", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "site.name"];
 
 pub const A11Y_SKIP: &str = "a11y.skip";
 pub const ACCOUNT_SIGN_IN: &str = "account.sign_in";
@@ -46,6 +46,7 @@ pub const NAV_FEED: &str = "nav.feed";
 pub const NAV_NOTIFICATIONS: &str = "nav.notifications";
 pub const NAV_PEOPLE: &str = "nav.people";
 pub const NAV_PRIMARY: &str = "nav.primary";
+pub const NAV_PROFILE: &str = "nav.profile";
 pub const NAV_RULES: &str = "nav.rules";
 pub const NOTIFICATIONS_DESCRIPTION: &str = "notifications.description";
 pub const NOTIFICATIONS_FOLLOW: &str = "notifications.follow";
@@ -71,6 +72,10 @@ pub const PROFILE_BACK: &str = "profile.back";
 pub const PROFILE_DESCRIPTION: &str = "profile.description";
 pub const PROFILE_EMPTY: &str = "profile.empty";
 pub const PROFILE_NOT_FOUND: &str = "profile.not_found";
+pub const PROFILE_OWN_DESCRIPTION: &str = "profile.own_description";
+pub const PROFILE_OWN_POSTS: &str = "profile.own_posts";
+pub const PROFILE_OWN_PUBLIC: &str = "profile.own_public";
+pub const PROFILE_OWN_TITLE: &str = "profile.own_title";
 pub const PROFILE_POSTS: &str = "profile.posts";
 pub const PROFILE_TITLE: &str = "profile.title";
 pub const RULES_DESCRIPTION: &str = "rules.description";

@@ -98,7 +98,10 @@ async function main() {
     }
     loginAttempts += 1;
     const body = JSON.parse((await readBody(request)) || "{}");
-    if (body.password !== "correct horse") {
+    if (
+      body.password !== "correct horse" &&
+      body.password !== "complete profile"
+    ) {
       response.writeHead(401, { "content-type": "application/json" });
       response.end('{"error":"invalid"}');
       return;
@@ -112,7 +115,7 @@ async function main() {
         // step exercises revocation, not a refresh.
         expiresAt: "2099-01-01T00:00:00.000Z",
         tokenType: "Bearer",
-        requiresProfileCompletion: false,
+        requiresProfileCompletion: body.password === "complete profile",
       }),
     );
   });
@@ -184,7 +187,7 @@ async function main() {
       fullPage: true,
     });
 
-    // The authenticated Tier 1 route redirects an anonymous browser to the form.
+    // The authenticated Tier 1 routes redirect an anonymous browser to the form.
     await page.goto(`${origin}/notifications`, { waitUntil: "networkidle" });
     check(
       page.url() === `${origin}/login`,
@@ -193,6 +196,11 @@ async function main() {
     check(
       (await page.locator('form[action="/login"]').count()) === 1,
       "the notifications redirect lost the login form",
+    );
+    await page.goto(`${origin}/profile`, { waitUntil: "networkidle" });
+    check(
+      page.url() === `${origin}/login`,
+      `anonymous profile did not redirect: ${page.url()}`,
     );
 
     await page.fill('input[name="identifier"]', "alice@example.com");
@@ -286,6 +294,38 @@ async function main() {
       fullPage: true,
     });
 
+    // `/profile` is the signed-in own-profile route: private caching, the viewer
+    // fixture posts and the current primary-navigation entry.
+    const profile = await page.goto(`${origin}/profile`, {
+      waitUntil: "networkidle",
+    });
+    check(
+      profile.headers()["cache-control"] === "private, no-store",
+      `signed-in profile cache-control: ${profile.headers()["cache-control"]}`,
+    );
+    check(
+      (await page.locator("main#flora-main h1").textContent()) === "Alice",
+      "own profile lost the viewer heading",
+    );
+    check(
+      (await page.locator("main#flora-main li").count()) === 3,
+      "own profile did not render the three viewer posts",
+    );
+    check(
+      (await page
+        .locator('a[href="/profile"][aria-current="page"]')
+        .count()) === 1,
+      "the profile navigation entry is not current",
+    );
+    check(
+      (await page.locator('a[href="/profile/alice"]').count()) === 1,
+      "own profile lost the public-profile link",
+    );
+    await page.screenshot({
+      path: path.join(outDir, "profile-signed-in.png"),
+      fullPage: true,
+    });
+
     // A signed-in browser is redirected away from the form.
     await page.goto(`${origin}/login`, { waitUntil: "networkidle" });
     check(
@@ -365,6 +405,34 @@ async function main() {
       `expected at least two auth attempts, got ${loginAttempts}`,
     );
     await browser.close();
+
+    // An account that still needs its profile lands on `/profile`, not `/feed`.
+    const completion = await playwright.chromium.launch();
+    try {
+      const completionContext = await completion.newContext();
+      const completionPage = await completionContext.newPage();
+      await completionPage.goto(`${origin}/login`);
+      await completionPage.fill(
+        'input[name="identifier"]',
+        "alice@example.com",
+      );
+      await completionPage.fill('input[name="password"]', "complete profile");
+      await completionPage.click('button[type="submit"]');
+      await completionPage.waitForURL(`${origin}/profile`, {
+        timeout: 10_000,
+      });
+      check(
+        (await completionPage.locator("main#flora-main h1").textContent()) ===
+          "Alice",
+        "profile completion redirect lost the own-profile page",
+      );
+      await completionPage.screenshot({
+        path: path.join(outDir, "profile-completion.png"),
+        fullPage: true,
+      });
+    } finally {
+      await completion.close();
+    }
   } finally {
     shell.kill();
     auth.close();

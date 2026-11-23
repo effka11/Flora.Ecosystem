@@ -45,8 +45,12 @@ pub const LOGIN_TWO_FACTOR_FORM_ID: &str = "login-two-factor";
 pub const LOGIN_ACTION: &str = "/login";
 /// Where a successful sign-in lands.
 pub const LOGIN_SUCCESS_LOCATION: &str = "/feed";
+/// Where a successful sign-in lands when the account still needs its profile
+/// (upstream `requiresProfileCompletion`).
+pub const PROFILE_COMPLETION_LOCATION: &str = "/profile";
 
-const LOGIN_OK_DIGEST: &str = "login:redirect:/feed";
+const LOGIN_OK_FEED_DIGEST: &str = "login:redirect:/feed";
+const LOGIN_OK_PROFILE_DIGEST: &str = "login:redirect:/profile";
 const LOGIN_TWO_FACTOR_DIGEST: &str = "login:two-factor";
 const LOGIN_REJECTED_DIGEST: &str = "login:invalid";
 const LOGIN_UNAVAILABLE_DIGEST: &str = "login:unavailable";
@@ -194,7 +198,7 @@ pub async fn submit(
     let handle = match admission {
         FormAdmission::Proceed(handle) => handle,
         FormAdmission::Cached(record) => {
-            return cached_response(&state, &headers, locale, record.status);
+            return cached_response(&state, &headers, locale, record.status, &record.digest);
         }
         FormAdmission::InFlight {
             retry_after_seconds,
@@ -259,13 +263,16 @@ pub async fn submit(
 
     match auth.login(&request).await {
         Ok(LoginOutcome::Success(tokens)) => {
+            // The upstream decides whether the account still needs its profile;
+            // the idempotency digest carries that choice, so a replay lands on
+            // the same page as the original attempt.
+            let (location, digest) = if tokens.requires_profile_completion {
+                (PROFILE_COMPLETION_LOCATION, LOGIN_OK_PROFILE_DIGEST)
+            } else {
+                (LOGIN_SUCCESS_LOCATION, LOGIN_OK_FEED_DIGEST)
+            };
             if forms
-                .complete(
-                    &handle,
-                    StatusCode::SEE_OTHER.as_u16(),
-                    LOGIN_OK_DIGEST,
-                    now,
-                )
+                .complete(&handle, StatusCode::SEE_OTHER.as_u16(), digest, now)
                 .await
                 .is_err()
             {
@@ -305,7 +312,7 @@ pub async fn submit(
             let Ok(csrf_value) = csrf_cookie(&state.policy, &csrf) else {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             };
-            let mut response = redirect_to_feed(StatusCode::SEE_OTHER);
+            let mut response = redirect(location, StatusCode::SEE_OTHER);
             let headers_mut = response.headers_mut();
             headers_mut.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             if let Ok(value) = HeaderValue::from_str(&session_cookie) {
@@ -448,10 +455,18 @@ fn cached_response(
     headers: &HeaderMap,
     locale: Locale,
     status: u16,
+    digest: &str,
 ) -> Response {
     let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     match status_code {
-        StatusCode::SEE_OTHER => redirect_to_feed(StatusCode::SEE_OTHER),
+        StatusCode::SEE_OTHER => {
+            let location = if digest == LOGIN_OK_PROFILE_DIGEST {
+                PROFILE_COMPLETION_LOCATION
+            } else {
+                LOGIN_SUCCESS_LOCATION
+            };
+            redirect(location, StatusCode::SEE_OTHER)
+        }
         StatusCode::OK => render(state, headers, locale, None, true, StatusCode::OK, None),
         StatusCode::UNAUTHORIZED => render(
             state,
@@ -559,11 +574,14 @@ fn render(
 }
 
 fn redirect_to_feed(status: StatusCode) -> Response {
+    redirect(LOGIN_SUCCESS_LOCATION, status)
+}
+
+fn redirect(location: &'static str, status: StatusCode) -> Response {
     let mut response = status.into_response();
-    response.headers_mut().insert(
-        header::LOCATION,
-        HeaderValue::from_static(LOGIN_SUCCESS_LOCATION),
-    );
+    response
+        .headers_mut()
+        .insert(header::LOCATION, HeaderValue::from_static(location));
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -652,6 +670,14 @@ mod tests {
             token_type: "Bearer".to_string(),
             requires_profile_completion: false,
         })
+    }
+
+    fn tokens_requiring_profile_completion() -> LoginOutcome {
+        let LoginOutcome::Success(mut response) = tokens() else {
+            unreachable!("tokens");
+        };
+        response.requires_profile_completion = true;
+        LoginOutcome::Success(response)
     }
 
     fn state(outcome: LoginOutcome) -> (ShellState, Arc<MemorySessions>) {
@@ -841,7 +867,61 @@ mod tests {
             .await
             .expect("replay");
         assert_eq!(replay.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            replay
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some(LOGIN_SUCCESS_LOCATION),
+            "a cached success replays the same landing page"
+        );
         assert!(cookie_value(replay.headers(), "__Host-flora_refresh").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_profile_lands_on_the_own_profile_page() {
+        let (state, _) = state(tokens_requiring_profile_completion());
+        let app = app(state);
+        let (body, csrf) = get_login(&app).await;
+        let form = form_body(
+            &body,
+            &[("identifier", "alice@example.com"), ("password", "secret")],
+        );
+        let response = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                form.clone(),
+                Some(&format!("__Host-flora_csrf={csrf}")),
+            ))
+            .await
+            .expect("post");
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some(PROFILE_COMPLETION_LOCATION)
+        );
+
+        // The idempotency record knows which landing page the attempt chose.
+        let replay = app
+            .oneshot(request(
+                "POST",
+                form,
+                Some(&format!("__Host-flora_csrf={csrf}")),
+            ))
+            .await
+            .expect("replay");
+        assert_eq!(replay.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            replay
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some(PROFILE_COMPLETION_LOCATION)
+        );
     }
 
     #[tokio::test]

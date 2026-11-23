@@ -73,6 +73,8 @@ pub enum Route {
         /// URL username.
         username: String,
     },
+    /// `/profile` — the signed-in viewer's own profile page.
+    ProfileOwn,
     /// `/people` or `/people?q=…`.
     People {
         /// Search text; absent when the list is unfiltered.
@@ -99,6 +101,7 @@ impl Route {
         match self {
             Self::Feed { page } => format!("feed:{page}"),
             Self::Profile { username } => format!("profile:{username}"),
+            Self::ProfileOwn => "profile-own".to_string(),
             Self::People { query } => match query {
                 Some(query) => format!("people:{query}"),
                 None => "people".to_string(),
@@ -209,6 +212,9 @@ pub const FEED_HREF: &str = "/feed";
 /// Primary navigation href for `/people`.
 pub const PEOPLE_HREF: &str = "/people";
 
+/// Primary navigation href for the signed-in `/profile` page.
+pub const PROFILE_HREF: &str = "/profile";
+
 /// Primary navigation href for `/notifications` (signed-in entry).
 pub const NOTIFICATIONS_HREF: &str = "/notifications";
 
@@ -222,7 +228,13 @@ pub const LOGIN_HREF: &str = "/login";
 pub const LOGOUT_ACTION: &str = "/logout";
 
 /// Primary-navigation hrefs in render order.
-pub const NAV_HREFS: [&str; 4] = [FEED_HREF, PEOPLE_HREF, NOTIFICATIONS_HREF, RULES_HREF];
+pub const NAV_HREFS: [&str; 5] = [
+    FEED_HREF,
+    PEOPLE_HREF,
+    PROFILE_HREF,
+    NOTIFICATIONS_HREF,
+    RULES_HREF,
+];
 
 /// Active primary navigation entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +243,8 @@ pub enum Active {
     Feed,
     /// `/profile/{username}`
     Profile,
+    /// `/profile` (own profile, signed-in entry)
+    ProfileOwn,
     /// `/people`
     People,
     /// `/notifications`
@@ -244,14 +258,15 @@ pub enum Active {
 impl Active {
     /// Href of the primary-navigation link this entry marks with `aria-current`.
     ///
-    /// `Profile`/`None` are not in the primary navigation, so they mark no link.
-    /// The client router uses the same mapping when it patches the
+    /// A public profile page is not in the primary navigation; the signed-in own
+    /// profile is. The client router uses the same mapping when it patches the
     /// non-hydrated header after a `<main>` swap.
     #[must_use]
     pub const fn nav_href(self) -> Option<&'static str> {
         match self {
             Self::Feed => Some(FEED_HREF),
             Self::People => Some(PEOPLE_HREF),
+            Self::ProfileOwn => Some(PROFILE_HREF),
             Self::Notifications => Some(NOTIFICATIONS_HREF),
             Self::Profile | Self::None => None,
             Self::Rules => Some(RULES_HREF),
@@ -272,6 +287,8 @@ pub struct Chrome {
     pub feed_label: String,
     /// People navigation label.
     pub people_label: String,
+    /// Own-profile navigation label (signed-in header only).
+    pub profile_label: String,
     /// Notifications navigation label (signed-in header only).
     pub notifications_label: String,
     /// Rules navigation label.
@@ -388,6 +405,31 @@ pub struct ProfileContent {
     pub empty: Option<String>,
     /// Profile posts.
     pub posts: Vec<ProfilePost>,
+    /// Back-to-feed label.
+    pub back_label: String,
+}
+
+/// Own-profile page body (signed-in `/profile`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileOwnContent {
+    /// Display name (H1).
+    pub name: String,
+    /// `@username` line.
+    pub handle: String,
+    /// Bio paragraph.
+    pub bio: String,
+    /// Own posts section heading.
+    pub posts_label: String,
+    /// Empty-state text.
+    pub empty: Option<String>,
+    /// Own posts.
+    pub posts: Vec<ProfilePost>,
+    /// Link to the public profile page.
+    pub public_label: String,
+    /// Href of the public profile page.
+    pub public_href: String,
+    /// Link to the people directory.
+    pub people_label: String,
     /// Back-to-feed label.
     pub back_label: String,
 }
@@ -520,6 +562,8 @@ pub enum Body {
     Feed(FeedContent),
     /// `/profile/{username}`
     Profile(ProfileContent),
+    /// `/profile`
+    ProfileOwn(ProfileOwnContent),
     /// `/people`
     People(PeopleContent),
     /// `/notifications`
@@ -590,6 +634,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
         nav_aria: t(locale, "nav.primary")?,
         feed_label: t(locale, "nav.feed")?,
         people_label: t(locale, "nav.people")?,
+        profile_label: t(locale, "nav.profile")?,
         notifications_label: t(locale, "nav.notifications")?,
         rules_label: t(locale, "nav.rules")?,
         sign_in_label: t(locale, "account.sign_in")?,
@@ -696,13 +741,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
         Route::Profile { username } => {
             let profile = pilot::profile(username)
                 .ok_or_else(|| ContentError::UnknownProfile(username.clone()))?;
-            let posts: Vec<ProfilePost> = pilot::posts_by(username)
-                .iter()
-                .map(|post| ProfilePost {
-                    title: post.title.to_string(),
-                    excerpt: post.excerpt.to_string(),
-                })
-                .collect();
+            let posts = profile_posts(username);
             let empty = if posts.is_empty() {
                 Some(t(locale, "profile.empty")?)
             } else {
@@ -735,6 +774,45 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                     posts_label: t(locale, "profile.posts")?,
                     empty,
                     posts,
+                    back_label: t(locale, "profile.back")?,
+                }),
+            })
+        }
+        Route::ProfileOwn => {
+            // The viewer/profile contract (`/api/auth/me`) is not closed yet, so
+            // the signed-in page renders the recorded pilot viewer fixture.
+            let viewer = pilot::viewer();
+            let posts = profile_posts(viewer.username);
+            let empty = if posts.is_empty() {
+                Some(t(locale, "profile.empty")?)
+            } else {
+                None
+            };
+            let own_heading = t(locale, "profile.own_title")?;
+            Ok(PageContent {
+                route_key: data.route.key(),
+                locale,
+                dir: locale.dir(),
+                active: Active::ProfileOwn,
+                chrome,
+                title: format!("{own_heading} – {site_name}"),
+                description: t(locale, "profile.own_description")?,
+                // A per-account page is not indexable and carries no canonical
+                // URL that could leak into shared metadata.
+                canonical: None,
+                robots: Robots::NoIndexNoFollow,
+                theme: data.theme,
+                account,
+                body: Body::ProfileOwn(ProfileOwnContent {
+                    name: viewer.name.to_string(),
+                    handle: format!("@{}", viewer.username),
+                    bio: viewer.bio.to_string(),
+                    posts_label: t(locale, "profile.own_posts")?,
+                    empty,
+                    posts,
+                    public_label: t(locale, "profile.own_public")?,
+                    public_href: format!("/profile/{}", viewer.username),
+                    people_label: t(locale, "nav.people")?,
                     back_label: t(locale, "profile.back")?,
                 }),
             })
@@ -939,6 +1017,17 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
     }
 }
 
+/// Profile posts of one author as view cards (empty when the author has none).
+fn profile_posts(username: &str) -> Vec<ProfilePost> {
+    pilot::posts_by(username)
+        .iter()
+        .map(|post| ProfilePost {
+            title: post.title.to_string(),
+            excerpt: post.excerpt.to_string(),
+        })
+        .collect()
+}
+
 fn error_heading(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::NotFound => "error.heading",
@@ -1034,6 +1123,7 @@ mod tests {
     fn active_nav_href_marks_only_primary_entries() {
         assert_eq!(Active::Feed.nav_href(), Some(FEED_HREF));
         assert_eq!(Active::People.nav_href(), Some(PEOPLE_HREF));
+        assert_eq!(Active::ProfileOwn.nav_href(), Some(PROFILE_HREF));
         assert_eq!(Active::Notifications.nav_href(), Some(NOTIFICATIONS_HREF));
         assert_eq!(Active::Rules.nav_href(), Some(RULES_HREF));
         assert_eq!(Active::Profile.nav_href(), None);
@@ -1110,6 +1200,41 @@ mod tests {
         assert_eq!(body.heading, "الأشخاص");
         assert!(body.people[0].open_label.contains("Alice"));
         assert_eq!(people.active, Active::People);
+    }
+
+    #[test]
+    fn the_own_profile_renders_the_viewer_without_indexing() {
+        let mut request = data(Route::ProfileOwn);
+        request.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        let own = resolve(&request).expect("own profile");
+        assert_eq!(own.route_key, "profile-own");
+        assert_eq!(own.active, Active::ProfileOwn);
+        assert_eq!(own.active.nav_href(), Some(PROFILE_HREF));
+        assert_eq!(own.robots, Robots::NoIndexNoFollow);
+        assert_eq!(own.canonical, None);
+        assert_eq!(own.title, "Your profile – Flora");
+        assert!(own.account.is_some());
+        let Body::ProfileOwn(body) = &own.body else {
+            panic!("own profile body");
+        };
+        assert_eq!(body.name, "Alice");
+        assert_eq!(body.handle, "@alice");
+        assert_eq!(body.public_href, "/profile/alice");
+        assert_eq!(body.posts_label, "Your posts");
+        assert_eq!(body.posts.len(), 3);
+        assert!(body.empty.is_none());
+
+        let mut rtl = request;
+        rtl.locale = Locale::Ar;
+        let rtl = resolve(&rtl).expect("own profile ar");
+        assert_eq!(rtl.dir, Direction::Rtl);
+        let Body::ProfileOwn(body) = &rtl.body else {
+            panic!("own profile ar body");
+        };
+        assert_eq!(body.handle, "@alice");
+        assert!(!body.posts_label.is_empty());
     }
 
     #[test]

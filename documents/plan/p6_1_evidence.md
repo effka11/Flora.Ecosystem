@@ -224,3 +224,65 @@
 - `/notifications` не входит в анонимную G1/ax-матрицу (route требует сессии); signed-in G1/ax-прогон — отдельный harness-срез. Per-route G1/G2 и dual-run Next.js ↔ Rust остаются residual P6-1.
 - Shared Redis `SessionStore` + KMS; `requiresProfileCompletion` redirect ждёт `/profile` own; остальные Tier 1 routes (`/feed/compose`, `/profile` own, `/settings`) — следующие срезы.
 - **P6-1 не закрыт; коммитов нет.**
+
+## Slice P6-1e — `/profile` own + `requiresProfileCompletion` (2026-11-23)
+
+- **Вход:** HEAD `3452683` (`p6-1-3`), дерево чистое. `/login`, `/logout`, `/feed`, `/people`, `/profile/{username}`, `/notifications`, `session_guard` не переписывались; production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP не менялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-1e | Tier 1 `/profile` own + profile-completion redirect | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; viewer/profile contract, settings и compose — residual) | гейты ниже | `social_web_view::content` (`Route::ProfileOwn`, `ProfileOwnContent`, `Active::ProfileOwn`, `Chrome.profile_label`, `NAV_HREFS` 5, `PROFILE_HREF`); `social_web_view::pilot` (`VIEWER`/`viewer()`); `social_web_view::leptos_view` (`profile_own_children`, `profile_posts_list`, signed-in-only nav entry); `social_web_server::routes` (`/profile`, session gate, `SHELL_ROUTE_PROFILE`); `social_web_server::login` (`PROFILE_COMPLETION_LOCATION`, digest-selected redirect)`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| `/profile` | Authenticated Tier 1 route: H1/viewer name, handle, bio, три собственных поста из пилотной фикстуры, ссылка на публичный профиль и на `/people`, back-to-feed. |
+| Session gate | Анонимный и stale-браузер получает `303 /login` с `no-store` и `Vary: Cookie`; живая сессия — `private, no-store`, `Vary: Cookie, Accept-Language`, CSRF для logout-формы минтится при отсутствии cookie. |
+| SEO | Per-account страница — `noindex,nofollow`, без canonical/og:url. |
+| Nav | `nav.profile` рендерится только для живой сессии; `Active::ProfileOwn` даёт SSR `aria-current="page"`, клиентский `sync_nav` повторяет маппинг после swap `<main>`. Публичный `/profile/{username}` (`Active::Profile`) по-прежнему не маркирует nav. |
+| Profile completion | `LoginResponse.requiresProfileCompletion=true` теперь ведёт на `/profile`, а не на `/feed`; digest идемпотентности (`login:redirect:/profile`) выбирает тот же landing при replay, поэтому повторная отправка не меняет цель. |
+| Rollback | `RouteFlags.profile` + `SHELL_ROUTE_PROFILE` (`0`/`off`): `/profile` не монтируется, публичный `/profile/{username}` и остальные routes не зависят. |
+| i18n | `nav.profile`, `profile.own_{title,description,posts,public}` — en/ru/ar; `i18n_keys.rs` перегенерирован (84 keys); parity-тест обновлён без ослабления. |
+| Tooling | `login_smoke` — анонимный `/profile` redirect, signed-in viewer/posts/current nav, отдельный вход с `requiresProfileCompletion=true` → `/profile`; `hydration_e2e` — сценарий `profileOwn` (adoption + router round trip `/profile` → `/people` → `/profile`) во всех трёх движках. |
+
+### Архитектурное решение
+
+- **Landing выбирает upstream, а не shell.** `requiresProfileCompletion` приходит в закрытом `LoginResponse`; shell не выводит его из локального состояния. Idempotency-запись хранит digest с выбранной целью, поэтому 303-replay воспроизводит исходное решение, а не дефолт.
+- **Viewer identity — записанная фикстура.** Контракта `/api/auth/me` в `artifacts/contracts` нет; ручное зеркало DTO запрещено. Страница рендерит `pilot::VIEWER` (alice), как `/notifications` рендерит пилотные уведомления; это non-production slice, не второй data path.
+- **Приватность на уровне заголовков и метаданных.** `private, no-store` защищает logout-CSRF/посты от shared cache; `noindex,nofollow` и отсутствие canonical не публикуют per-account URL.
+- **Один список постов на два экрана.** `profile_posts_list` — общий рендер для публичного и собственного профиля, поэтому разметка/identity списка не расходятся; различается только ключ списка (`profile` / `profile-own`).
+- **Условная навигация без второго вида.** Оба authenticated entries (profile, notifications) — server markup; hydration payload не получил session state, а `sync_nav` пропускает отсутствующие ссылки у signed-out браузера.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test -p flora-tokens -p social-web-view -p social-web-server` | ok (5 + parity 6 / 34 with `leptos-ssr` / 26 lib + 6 assets + 1 check + 7 hydration + 16 pages + 4 snapshot) |
+| `cargo test --workspace --quiet` | **2538 passed, 0 failed, 7 ignored** (baseline P6-1d 2532; +6) |
+| `node tools/wasm_assets.mjs` (release / release-ui / strict) | ok; release `c718ec7ccd381845` 1 002 060 B / 230 399 B gzip, UI `214ef2655f2fa802` 1 002 078 B / 230 401 B, strict `916e1356f9d7b8b8` 4 605 155 B / 624 374 B; route group ≤2.0 MB и UI ≤0.7 MB compressed — в бюджете |
+| `cargo check -p social-web-wasm-entry --features hydrate,core --target wasm32-unknown-unknown` | ok |
+| `cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown` | ok |
+| `cargo run -p flora-contracts-schema -- generate --check` | ok, 15 артефактов |
+| `node tools/check_path_names.mjs` | ok, 2818 paths, baseline 0 |
+| `node tools/check_client_web_features.mjs` | ok (3 host + 3 wasm; feature map exact) |
+| `pwsh ./tools/validate_architecture_rust.ps1` | ok (75 crates) |
+| `python tools/architecture_docs.py --check` | ok (75 crates / 29 decisions) |
+| `node tools/doc_lint.mjs` | ok (133 файла, 0 broken/cross-doc) |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` / `npm run lint` | ok (lint: 30 warnings, 0 errors) |
+| `npm test` | mobile 3 test files fail (RN `import typeof` Flow entry, environment residual P6-0); остальные workspaces green, 1083/1084 mobile tests pass |
+| `node tools/p6_1/login_smoke.mjs` | ok (3 auth attempts, 1 revoke; anonymous `/profile` → `/login`; signed-in own profile; completion login → `/profile`) |
+| `node tools/p5_3/hydration_e2e.mjs --out artifacts/p6-1e` | Chromium/Firefox/WebKit: все сценарии pass, включая `profileOwn` (adopt, router round trip, RTL); cold low-end 1 941 ms и warm 296 ms — известный environment-residual (диапазон 274–318 ms) |
+| `node tools/a11y/ax_smoke.mjs` | Chromium/Firefox/WebKit: AX structure 12/12, unnamedLinks=0; skip-link Enter → `#flora-main`; content link Enter → `/profile/alice` |
+
+Браузер (Chromium, живой сервер): анонимный `/profile` → `/login`; после входа — viewer «Alice», три поста, ссылка на публичный профиль, current nav entry, logout-форма, `private, no-store`; вход с `requiresProfileCompletion=true` завершается на `/profile`. Скриншоты — `artifacts/p6-1/profile-signed-in.png`, `profile-completion.png`.
+
+### Residual
+
+- Viewer/profile contract (`GET /api/auth/me`, `/api/auth/me/security`) отсутствует в `artifacts/contracts`; страница на пилотной фикстуре, форма завершения профиля не реализована.
+- `/settings` и `/feed/compose` — оставшиеся Tier 1 routes; real data loading (`/api/auth/feed`, `/profile`, `/people`), `ClientCacheSnapshot` для authenticated data routes и shared Redis `SessionStore`/KMS остаются residual P6-1.
+- Signed-in G1/ax-прогон и per-route G1/G2, dual-run Next.js ↔ Rust — отдельные harness/гейт-срезы.
+- `requiresProfileCompletion` применяется только на login; refresh/rotation флаг не переоценивает (redirect-решение принимается один раз при входе).
+- **P6-1 не закрыт; коммитов нет.**

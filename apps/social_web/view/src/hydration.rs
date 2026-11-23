@@ -243,6 +243,7 @@ mod tests {
             Route::Profile {
                 username: "alice".to_string(),
             },
+            Route::ProfileOwn,
             Route::People { query: None },
             Route::People {
                 query: Some("ali".to_string()),
