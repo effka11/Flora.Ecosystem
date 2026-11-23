@@ -73,6 +73,18 @@ pub fn verify_form_field(
     }
 }
 
+/// Generates a 256-bit CSRF token (base64url, no padding).
+///
+/// # Panics
+///
+/// Panics if the OS RNG fails; the shell has no safe fallback for a token.
+#[must_use]
+pub fn new_csrf_token() -> String {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).expect("os rng");
+    data_encoding::BASE64URL_NOPAD.encode(&bytes)
+}
+
 /// Compares two byte slices without an early exit on the first mismatch.
 #[must_use]
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {

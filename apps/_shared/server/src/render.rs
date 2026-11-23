@@ -422,6 +422,8 @@ a:hover { color: var(--flora-white-template); }
 .flora-page { max-width: calc(96 * var(--flora-grid-step)); margin-inline: auto; padding: var(--flora-grid-step); }
 .flora-page__title { font-size: 2rem; margin-block: 0 var(--flora-grid-step); }
 .flora-page__intro { margin-block: 0 var(--flora-grid-step); color: var(--flora-text-secondary); }
+.flora-ui-form { max-width: calc(48 * var(--flora-grid-step)); }
+.flora-form__error { margin: 0 0 var(--flora-grid-step); color: var(--flora-signal); }
 .flora-feed__list, .flora-profile__posts {
   display: flex;
   flex-direction: column;

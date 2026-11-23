@@ -20,9 +20,9 @@ pub mod leptos_view;
 pub mod pilot;
 
 pub use content::{
-    Active, Body, Chrome, ContentError, ErrorContent, ErrorKind, FeedContent, NavLink, PageContent,
-    PageData, Pagination, PostCard, ProfileContent, ProfilePost, Robots, Route, RulesContent,
-    Theme, resolve,
+    Active, Body, Chrome, ContentError, ErrorContent, ErrorKind, FeedContent, LoginContent,
+    LoginErrorKind, LoginRender, NavLink, PageContent, PageData, Pagination, PostCard,
+    ProfileContent, ProfilePost, Robots, Route, RulesContent, Theme, resolve,
 };
 pub use hydration::{
     HydrationAttributes, HydrationDecision, MAIN_ELEMENT_ID, PAYLOAD_ATTR, PayloadError,

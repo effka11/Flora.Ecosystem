@@ -91,6 +91,10 @@ struct FormTokenClaims {
     exp: i64,
     form_id: String,
     iat: i64,
+    /// Per-issuance random value: the same binding+second must not reproduce
+    /// the same single-use token after a re-render.
+    #[serde(default)]
+    nonce: String,
     origin: String,
     route_scope: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -267,6 +271,7 @@ pub fn issue_form_token(
         exp: now + i64::from(request.ttl_seconds),
         form_id: binding.form_id.clone(),
         iat: now,
+        nonce: new_nonce(),
         origin: origin.clone(),
         route_scope: binding.route_scope.clone(),
         session_id: binding.session_id.clone(),
@@ -422,6 +427,12 @@ fn compare_binding(
 
 fn normalize_origin(value: &str) -> String {
     value.trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn new_nonce() -> String {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).expect("os rng");
+    data_encoding::BASE64URL_NOPAD.encode(&bytes)
 }
 
 /// Status choice after the idempotency window. P0-D11 recorded `Forbidden`
@@ -772,6 +783,21 @@ mod tests {
         assert_eq!(verified.remaining_ttl_seconds(1_010), 3_650);
         let debug = format!("{verified:?}");
         assert!(!debug.contains(&value));
+    }
+
+    #[test]
+    fn re_issuing_the_same_binding_and_second_yields_a_distinct_single_use_token() {
+        let ring = ring(7);
+        let (first, _) =
+            issue_form_token(&ring, &request(FORM_TOKEN_GOV_TTL_SECONDS), 1_000).expect("first");
+        let (second, _) =
+            issue_form_token(&ring, &request(FORM_TOKEN_GOV_TTL_SECONDS), 1_000).expect("second");
+        assert_ne!(
+            first, second,
+            "a re-render must not replay an already consumed token"
+        );
+        verify_form_token(&ring, &first, 1_010, &binding()).expect("first verifies");
+        verify_form_token(&ring, &second, 1_010, &binding()).expect("second verifies");
     }
 
     #[test]

@@ -19,6 +19,7 @@ bytes = { workspace = true }
 data-encoding = { workspace = true }
 ed25519-dalek = { workspace = true }
 flate2 = { workspace = true }
+flora-client-api-contracts = { path = "../../../products/flora_client/crates/flora_client_api_contracts" }
 flora-client-http = { path = "../../../products/flora_client/crates/flora_client_http" }
 flora-tokens = { path = "../../../libs/flora_tokens" }
 flora-ui = { path = "../ui" }
@@ -38,5 +39,5 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "time", "net"] }
 tower = { workspace = true, features = ["util"] }

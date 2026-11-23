@@ -1,6 +1,6 @@
 # P6-0 / W6c — path naming evidence
 
-- **Статус:** реализовано в рабочем дереве 2026-11-23; не закоммичено. `P6-0` closure — после независимого review и коммита (owner architect + web lead).
+- **Статус:** реализовано 2026-11-23, закоммичено пользователем как `a14daf2` (`snake_case`). `P6-0` closure — за независимым review (owner architect + web lead); agent-часть и post-rename verification закрыты.
 - **Правило:** [`ADR-25`](../adr/adr_25_naming_snake_case.md); `architecture.md` §2.8/§4.9; план — `implementation_plan.md` §9/§11.1; волна — `transition.md` §11.
 - **Guard:** `tools/check_path_names.mjs` + `tools/path_names.allowlist.json` + `tools/path_names.baseline.json` (пустой). Гейт подключён к `npm run ci` (`check:paths`).
 
@@ -36,10 +36,12 @@
 
 Contract artifacts перегенерированы штатным генератором (`cargo run -p flora-contracts-schema -- generate`) — 13 файлов; schema-diff зелёный.
 
+Post-rename verification (2026-11-23, HEAD `a14daf2`): wasm-артефакты пересобраны из renamed tree (`tools/wasm_assets.mjs`, release `09e9371c097343df` / strict `4a885110833b73b0`); `tools/p5_3/hydration_e2e.mjs` — Chromium/Firefox/WebKit pass (adopt, navigation, locales, no-JS, CSP/TT, mismatch fallback), cold low-end — известный residual; `cargo build -p social-web-server` ok.
+
 ## Residual
 
 - `@flora/mobile` Vitest: 3 файла (`frc_image`, `flora_client_init`, `use_messages_list_preview_decrypt`) падают на Flow-синтаксисе `node_modules/react-native/index.js` после чистого `npm ci`; к переименованию путей не относится (RN 0.85.3 entry без Metro; среда/свежая установка). Остальные 1083 теста mobile зелёные.
 - `artifacts/contracts/**/README.md` содержит старые path-ссылки: artifacts — frozen/regenerate-only, руками не правились.
 - Комментарии в `apps/mobile/modules/*/android/**` (native, frozen) могут упоминать старые пути.
-- Hydration E2E и пересборка wasm-артефактов не запускались в этой волне: путь-инварианты покрыты `cargo check`/`check_client_web_features`; E2E — отдельный прогон после пересборки артефактов.
-- Коммитов нет.
+- Hydration E2E и пересборка wasm-артефактов — выполнены post-rename 2026-11-23 (см. выше); cold low-end под эмуляцией остаётся residual `P5-3`.
+- Коммит: `a14daf2`; tree на момент записи чистый.

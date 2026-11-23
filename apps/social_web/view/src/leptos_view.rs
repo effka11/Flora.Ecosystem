@@ -7,13 +7,13 @@
 //! [`HydrationAttributes`], so localization, list identity and the hydration
 //! signature cannot drift between server and client.
 
-use flora_ui::leptos_view::{Card, List, Stack, Text};
-use flora_ui::{Heading, ListKind, StackGap, TextTone};
+use flora_ui::leptos_view::{Button, Card, Field, Form, HiddenInput, List, Stack, Text};
+use flora_ui::{ButtonType, FormMethod, Heading, InputType, ListKind, StackGap, TextTone};
 use leptos::prelude::*;
 
 use crate::content::{
-    Active, Body, Chrome, ErrorContent, FEED_HREF, FeedContent, PageContent, Pagination, PostCard,
-    ProfileContent, RULES_HREF, RulesContent,
+    Active, Body, Chrome, ErrorContent, FEED_HREF, FeedContent, LoginContent, PageContent,
+    Pagination, PostCard, ProfileContent, RULES_HREF, RulesContent,
 };
 use crate::hydration::{self, HydrationAttributes, MAIN_ELEMENT_ID};
 
@@ -55,6 +55,7 @@ pub fn main_body(content: PageContent) -> Vec<AnyView> {
         Body::Feed(feed) => feed_children(&route_key, feed),
         Body::Profile(profile) => profile_children(&route_key, profile),
         Body::Rules(rules) => rules_children(&route_key, rules),
+        Body::Login(login) => login_children(login),
         Body::Error(error) => error_children(error),
     }
 }
@@ -296,6 +297,84 @@ fn rules_children(route_key: &str, rules: RulesContent) -> Vec<AnyView> {
     children
 }
 
+fn login_children(login: LoginContent) -> Vec<AnyView> {
+    let LoginContent {
+        heading: heading_text,
+        intro: intro_text,
+        identifier_label,
+        identifier_hint,
+        password_label,
+        two_factor_label,
+        two_factor_hint,
+        submit_label,
+        error,
+        action,
+        form_id,
+        form_token,
+        csrf_token,
+        two_factor,
+    } = login;
+    let mut children = vec![heading(heading_text), intro(intro_text)];
+    if let Some(error) = error {
+        children.push(view! { <p class="flora-form__error" role="alert">{error}</p> }.into_any());
+    }
+    let mut form_children: Vec<AnyView> = vec![
+        view! { <HiddenInput name="__flora_form_id" value=form_id/> }.into_any(),
+        view! { <HiddenInput name="__flora_form_token" value=form_token/> }.into_any(),
+        view! { <HiddenInput name="__flora_csrf" value=csrf_token/> }.into_any(),
+        // Must stay empty; the shell rejects a filled honeypot (P0-D11).
+        view! { <HiddenInput name="__flora_website" value=""/> }.into_any(),
+        view! {
+            <Field
+                id="login-identifier"
+                name="identifier"
+                label=identifier_label
+                hint=Some(identifier_hint)
+                required=true
+                autocomplete=Some("username".to_string())
+            />
+        }
+        .into_any(),
+        view! {
+            <Field
+                id="login-password"
+                name="password"
+                label=password_label
+                kind=InputType::Password
+                required=true
+                autocomplete=Some("current-password".to_string())
+            />
+        }
+        .into_any(),
+    ];
+    if two_factor {
+        form_children.push(
+            view! {
+                <Field
+                    id="login-two-factor"
+                    name="two_factor_code"
+                    label=two_factor_label
+                    hint=Some(two_factor_hint)
+                    required=true
+                    autocomplete=Some("one-time-code".to_string())
+                />
+            }
+            .into_any(),
+        );
+    }
+    form_children
+        .push(view! { <Button label=submit_label button_type=ButtonType::Submit/> }.into_any());
+    children.push(
+        view! {
+            <Form action=action method=FormMethod::Post aria_label=Some("Login".to_string())>
+                {form_children}
+            </Form>
+        }
+        .into_any(),
+    );
+    children
+}
+
 fn error_children(error: ErrorContent) -> Vec<AnyView> {
     let ErrorContent {
         heading: heading_text,
@@ -350,7 +429,7 @@ fn pagination_view(pagination: Pagination) -> AnyView {
 #[cfg(all(test, feature = "leptos-ssr"))]
 mod tests {
     use super::*;
-    use crate::content::{ErrorKind, PageData, Route, Theme, resolve};
+    use crate::content::{ErrorKind, LoginErrorKind, LoginRender, PageData, Route, Theme, resolve};
     use crate::i18n::Locale;
 
     fn feed_request(page: usize) -> PageData {
@@ -359,6 +438,7 @@ mod tests {
             locale: Locale::En,
             origin: "https://social.flora-s.net".to_string(),
             theme: Theme::Dark,
+            login: None,
         }
     }
 
@@ -396,12 +476,14 @@ mod tests {
                 locale: Locale::En,
                 origin: "https://social.flora-s.net".to_string(),
                 theme: Theme::Dark,
+                login: None,
             },
             PageData {
                 route: Route::Rules,
                 locale: Locale::Ar,
                 origin: "https://social.flora-s.net".to_string(),
                 theme: Theme::Dark,
+                login: None,
             },
         ] {
             let content = resolve(&data).expect("content");
@@ -434,6 +516,7 @@ mod tests {
             locale: Locale::Ar,
             origin: "https://social.flora-s.net".to_string(),
             theme: Theme::Dark,
+            login: None,
         };
         let profile_html = body(
             resolve(&profile_data).expect("profile"),
@@ -453,6 +536,7 @@ mod tests {
             locale: Locale::Ru,
             origin: "https://social.flora-s.net".to_string(),
             theme: Theme::Dark,
+            login: None,
         };
         let rules_html = body(
             resolve(&rules_data).expect("rules"),
@@ -471,6 +555,7 @@ mod tests {
             locale: Locale::En,
             origin: "https://social.flora-s.net".to_string(),
             theme: Theme::Dark,
+            login: None,
         };
         let error_html = body(
             resolve(&error_data).expect("error"),
@@ -480,5 +565,42 @@ mod tests {
         .to_html();
         assert!(error_html.contains("Page not found"));
         assert!(error_html.contains("data-flora-theme=\"dark\""));
+    }
+
+    #[test]
+    fn the_login_body_renders_the_shell_form_without_script() {
+        let mut data = PageData::new(
+            Route::Login,
+            Locale::En,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        data.login = Some(LoginRender {
+            action: "/login".to_string(),
+            form_id: "login".to_string(),
+            form_token: "f1.token".to_string(),
+            csrf_token: "csrf-token".to_string(),
+            error: Some(LoginErrorKind::InvalidCredentials),
+            two_factor: false,
+        });
+        let html = body(
+            resolve(&data).expect("login"),
+            hydration::attributes(&data).expect("hydration"),
+        )
+        .into_view()
+        .to_html();
+        assert!(html.contains("<form"));
+        assert!(html.contains("action=\"/login\""));
+        assert!(html.contains("method=\"post\""));
+        assert!(html.contains("name=\"__flora_form_id\""));
+        assert!(html.contains("name=\"__flora_form_token\""));
+        assert!(html.contains("name=\"__flora_csrf\""));
+        assert!(html.contains("name=\"__flora_website\""));
+        assert!(html.contains("name=\"identifier\""));
+        assert!(html.contains("name=\"password\""));
+        assert!(html.contains("type=\"password\""));
+        assert!(html.contains("role=\"alert\""));
+        assert!(!html.contains("name=\"two_factor_code\""));
+        assert!(!html.contains("<script"));
     }
 }

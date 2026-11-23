@@ -46,6 +46,7 @@
 include!(concat!(env!("OUT_DIR"), "/schema_include.rs"));
 
 pub mod assets;
+pub mod auth_upstream;
 pub mod bridge_ticket;
 pub mod cookies;
 pub mod csp;
@@ -53,6 +54,7 @@ pub mod csrf;
 pub mod data_plane;
 pub mod epoch_check;
 pub mod form_rate_limit;
+pub mod form_runtime;
 pub mod form_token;
 pub mod front_door;
 pub mod headers;
@@ -65,6 +67,7 @@ pub mod render_context;
 pub mod replay_store;
 pub mod run;
 pub mod service_jwt;
+pub mod sessions;
 pub mod sse;
 pub mod token_ring;
 pub mod upstream_context;
@@ -72,6 +75,10 @@ pub mod upstream_html;
 pub mod upstream_response;
 
 pub use assets::{ASSET_PREFIX, AssetError, MANIFEST_FILE, WasmAssets};
+pub use auth_upstream::{
+    AUTH_LOGIN_PATH, AUTH_UPSTREAM_MAX_BODY_BYTES, AUTH_UPSTREAM_TIMEOUT_SECONDS, AuthUpstream,
+    AuthUpstreamError, LoginOutcome, ReqwestAuthUpstream,
+};
 pub use bridge_ticket::{
     BRIDGE_TICKET_TTL_SECONDS, BridgeTicketError, BridgeTicketRequest,
     apply_bridge_exchange_headers, consume_bridge_ticket, issue_bridge_ticket,
@@ -81,7 +88,7 @@ pub use cookies::{
     read_cookie, refresh_cookie,
 };
 pub use csp::{CspError, PERMISSIONS_POLICY, REFERRER_POLICY, content_security_policy};
-pub use csrf::{CsrfError, constant_time_eq};
+pub use csrf::{CsrfError, constant_time_eq, new_csrf_token};
 pub use data_plane::{
     CLIENT_SNAPSHOT_VERSION, DATA_PLANE_CACHE_CONTROL, DATA_PLANE_VARY, FetchReason,
     SNAPSHOT_ELEMENT_ID, SnapshotDisposition, SnapshotError, apply_data_plane_headers,
@@ -95,6 +102,10 @@ pub use form_rate_limit::{
     FORM_RATE_DAY_WINDOW_SECONDS, FORM_RATE_LIMIT_PER_DAY, FORM_RATE_LIMIT_PER_MINUTE,
     FORM_RATE_MINUTE_WINDOW_SECONDS, FormRateDecision, FormRateLimitConfig,
     FormRateLimitConfigError, FormRateLimiter,
+};
+pub use form_runtime::{
+    FormFlowPort, FormFuture, FormRuntime, RedisFormRuntimeError, memory_form_runtime,
+    redis_form_runtime,
 };
 pub use form_token::{
     AfterWindowPolicy, CompletedSubmission, DEFAULT_AFTER_WINDOW_POLICY,
@@ -121,7 +132,7 @@ pub use no_js_form::{
     FORM_ID_FIELD, FORM_METHOD_POST, FORM_TOKEN_FIELD, FormFieldKind, FormFieldSpec, FormFlowError,
     FormInspectionError, FormRejection, FormRenderError, FormSchema, FormSchemaError,
     POST_REDIRECT_STATUS, RenderedField, RenderedForm, VerifiedSubmission, observe_forms,
-    redirect_after_post, rejection_response, render_form_prelude, rerender_form,
+    redirect_after_post, rejection_response, render_form_prelude, rerender_form, submitted_field,
     verify_rendered_forms, verify_submission_request, verify_submission_timing,
 };
 pub use policy::{AppId, PolicyError, ShellPolicy};
@@ -141,6 +152,7 @@ pub use service_jwt::{
     ServiceSubject, ServiceTokenProvider, overlap_deadline, probe_status, require_service_identity,
     verify_service_jwt,
 };
+pub use sessions::{MAX_SESSIONS, MemorySessions, SESSION_TTL_SECONDS, SessionTokens};
 pub use sse::{
     PublishReport, RedisSseBus, ResyncReason, SSE_MAX_CONNECTIONS_PER_IP,
     SSE_MAX_CONNECTIONS_PER_USER, SSE_RESYNC_EVENT, SSE_RING_MAX_BYTES, SSE_RING_MAX_EVENTS,

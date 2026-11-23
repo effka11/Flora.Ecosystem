@@ -42,6 +42,8 @@ Read-only routes без wasm для G1; зафиксированы web lead 2026
 
 **Реализация 2026-11-22 (agent, signatures waived by user):** три маршрута смонтированы в `apps/social_web/server` (`/profile/{username}`) поверх `flora-shell::render`; данные — фиксированный G1 fixture, production data loading — P4-1b/P6-1.
 
+**P6-1 срез 2026-11-23 (agent):** `/login` — shell-owned SSR-only no-JS форма (generated auth DTO copy, form-token/CSRF/honeypot/rate-limit, `__Host-` session+CSRF cookies, 2FA challenge, RTL); rollback — `SHELL_ROUTE_LOGIN=off` (route уходит в front door). Hydration формы и остальные Tier 1 routes — следующие срезы; evidence — [`p6_1_evidence.md`](p6_1_evidence.md).
+
 ## Tier 2 — после G2 (Web)
 
 | Route | Тип | Условие |

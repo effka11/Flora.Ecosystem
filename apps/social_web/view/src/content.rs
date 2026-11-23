@@ -26,6 +26,36 @@ pub enum ErrorKind {
     InvalidPage,
 }
 
+/// Login failure shown on the re-rendered form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginErrorKind {
+    /// Identifier/password rejected.
+    InvalidCredentials,
+    /// The TOTP code was rejected (the challenge form stays open).
+    InvalidTwoFactor,
+    /// The form token expired or does not match the rendered form.
+    FormExpired,
+    /// The auth upstream or the form store is unavailable.
+    Unavailable,
+    /// The anonymous submission limit was exceeded.
+    RateLimited,
+}
+
+impl LoginErrorKind {
+    /// Catalog key of the localized message.
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::InvalidCredentials => "login.error.invalid",
+            Self::InvalidTwoFactor => "login.error.two_factor",
+            Self::FormExpired => "login.error.form",
+            Self::Unavailable => "login.error.unavailable",
+            Self::RateLimited => "login.error.rate_limit",
+        }
+    }
+}
+
 /// Requested route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -42,6 +72,8 @@ pub enum Route {
     },
     /// `/rules`.
     Rules,
+    /// `/login` (SSR-only no-JS auth form; not part of the hydrated group).
+    Login,
     /// Localized error page.
     Error {
         /// Error kind.
@@ -57,6 +89,7 @@ impl Route {
             Self::Feed { page } => format!("feed:{page}"),
             Self::Profile { username } => format!("profile:{username}"),
             Self::Rules => "rules".to_string(),
+            Self::Login => "login".to_string(),
             Self::Error { kind } => format!("error:{}", error_key(*kind)),
         }
     }
@@ -101,6 +134,42 @@ pub struct PageData {
     pub origin: String,
     /// Token theme.
     pub theme: Theme,
+    /// Render-only login form state (tokens, action, error).
+    ///
+    /// Never part of the hydration payload: `/login` is SSR-only and the form
+    /// carries single-use tokens that the route vocabulary does not own.
+    pub login: Option<LoginRender>,
+}
+
+impl PageData {
+    /// Request without render-only form state.
+    #[must_use]
+    pub fn new(route: Route, locale: Locale, origin: String, theme: Theme) -> Self {
+        Self {
+            route,
+            locale,
+            origin,
+            theme,
+            login: None,
+        }
+    }
+}
+
+/// Render-only login form state supplied by the shell route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginRender {
+    /// Same-origin form action.
+    pub action: String,
+    /// Shell schema form id (`__flora_form_id`).
+    pub form_id: String,
+    /// Single-use signed form token (`__flora_form_token`).
+    pub form_token: String,
+    /// Session CSRF value (`__flora_csrf`).
+    pub csrf_token: String,
+    /// Failure to show above the fields.
+    pub error: Option<LoginErrorKind>,
+    /// The account needs the TOTP code; render that field.
+    pub two_factor: bool,
 }
 
 /// Primary navigation href for `/feed`.
@@ -118,19 +187,21 @@ pub enum Active {
     Profile,
     /// `/rules`
     Rules,
+    /// No primary navigation entry (login and errors).
+    None,
 }
 
 impl Active {
     /// Href of the primary-navigation link this entry marks with `aria-current`.
     ///
-    /// `Profile` is not in the primary navigation, so it marks no link. The
-    /// client router uses the same mapping when it patches the non-hydrated
-    /// header after a `<main>` swap.
+    /// `Profile`/`None` are not in the primary navigation, so they mark no link.
+    /// The client router uses the same mapping when it patches the
+    /// non-hydrated header after a `<main>` swap.
     #[must_use]
     pub const fn nav_href(self) -> Option<&'static str> {
         match self {
             Self::Feed => Some(FEED_HREF),
-            Self::Profile => None,
+            Self::Profile | Self::None => None,
             Self::Rules => Some(RULES_HREF),
         }
     }
@@ -276,6 +347,39 @@ pub struct ErrorContent {
     pub back_label: String,
 }
 
+/// Login page body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginContent {
+    /// H1.
+    pub heading: String,
+    /// Intro paragraph.
+    pub intro: String,
+    /// Identifier field label.
+    pub identifier_label: String,
+    /// Identifier field hint.
+    pub identifier_hint: String,
+    /// Password field label.
+    pub password_label: String,
+    /// TOTP field label (only when [`Self::two_factor`]).
+    pub two_factor_label: String,
+    /// TOTP field hint (only when [`Self::two_factor`]).
+    pub two_factor_hint: String,
+    /// Submit button label.
+    pub submit_label: String,
+    /// Localized failure message above the fields.
+    pub error: Option<String>,
+    /// Same-origin form action.
+    pub action: String,
+    /// Shell schema form id.
+    pub form_id: String,
+    /// Single-use form token.
+    pub form_token: String,
+    /// Session CSRF value.
+    pub csrf_token: String,
+    /// Render the TOTP field.
+    pub two_factor: bool,
+}
+
 /// Route body variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
@@ -285,6 +389,8 @@ pub enum Body {
     Profile(ProfileContent),
     /// `/rules`
     Rules(RulesContent),
+    /// `/login`
+    Login(LoginContent),
     /// Localized error page.
     Error(ErrorContent),
 }
@@ -325,6 +431,9 @@ pub enum ContentError {
     /// A profile route names a username outside the pilot fixture.
     #[error("unknown profile {0:?}")]
     UnknownProfile(String),
+    /// A login request reached the view without render-only form state.
+    #[error("login route requires form state")]
+    MissingLoginForm,
 }
 
 /// Resolves a request into localized content.
@@ -504,6 +613,42 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 }),
             })
         }
+        Route::Login => {
+            let form = data.login.clone().ok_or(ContentError::MissingLoginForm)?;
+            let heading = t(locale, "login.heading")?;
+            let error = form
+                .error
+                .map(|kind| t(locale, kind.message_key()))
+                .transpose()?;
+            Ok(PageContent {
+                route_key: data.route.key(),
+                locale,
+                dir: locale.dir(),
+                active: Active::None,
+                chrome,
+                title: format!("{heading} – {site_name}"),
+                description: t(locale, "login.description")?,
+                canonical: None,
+                robots: Robots::NoIndexNoFollow,
+                theme: data.theme,
+                body: Body::Login(LoginContent {
+                    heading,
+                    intro: t(locale, "login.intro")?,
+                    identifier_label: t(locale, "login.identifier")?,
+                    identifier_hint: t(locale, "login.identifier_hint")?,
+                    password_label: t(locale, "login.password")?,
+                    two_factor_label: t(locale, "login.two_factor")?,
+                    two_factor_hint: t(locale, "login.two_factor_hint")?,
+                    submit_label: t(locale, "login.submit")?,
+                    error,
+                    action: form.action,
+                    form_id: form.form_id,
+                    form_token: form.form_token,
+                    csrf_token: form.csrf_token,
+                    two_factor: form.two_factor,
+                }),
+            })
+        }
         Route::Error { kind } => {
             let heading = t(locale, error_heading(*kind))?;
             let body = if *kind == ErrorKind::InvalidPage {
@@ -554,6 +699,7 @@ mod tests {
             locale: Locale::En,
             origin: "https://social.flora-s.net/".to_string(),
             theme: Theme::Dark,
+            login: None,
         }
     }
 
@@ -609,6 +755,7 @@ mod tests {
             locale: Locale::Ru,
             origin: "https://social.flora-s.net".to_string(),
             theme: Theme::Dark,
+            login: None,
         })
         .expect("rules");
         let Body::Rules(body) = &rules.body else {
@@ -660,5 +807,88 @@ mod tests {
             panic!("error body");
         };
         assert!(body.body.is_some());
+    }
+
+    fn login_data(locale: Locale, error: Option<LoginErrorKind>, two_factor: bool) -> PageData {
+        let mut data = PageData::new(
+            Route::Login,
+            locale,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        data.login = Some(LoginRender {
+            action: "/login".to_string(),
+            form_id: if two_factor {
+                "login-two-factor"
+            } else {
+                "login"
+            }
+            .to_string(),
+            form_token: "f1.token".to_string(),
+            csrf_token: "csrf".to_string(),
+            error,
+            two_factor,
+        });
+        data
+    }
+
+    #[test]
+    fn login_resolves_security_fields_and_localized_errors() {
+        let login = resolve(&login_data(Locale::En, None, false)).expect("login");
+        assert_eq!(login.route_key, "login");
+        assert_eq!(login.robots, Robots::NoIndexNoFollow);
+        assert!(login.canonical.is_none());
+        assert_eq!(login.active, Active::None);
+        let Body::Login(body) = &login.body else {
+            panic!("login body");
+        };
+        assert_eq!(body.action, "/login");
+        assert_eq!(body.form_id, "login");
+        assert_eq!(body.form_token, "f1.token");
+        assert_eq!(body.csrf_token, "csrf");
+        assert!(!body.two_factor);
+        assert!(body.error.is_none());
+
+        for (locale, expected) in [
+            (Locale::En, "Wrong email"),
+            (Locale::Ru, "Неверная почта"),
+            (Locale::Ar, "غير صحيحة"),
+        ] {
+            let rejected = resolve(&login_data(
+                locale,
+                Some(LoginErrorKind::InvalidCredentials),
+                false,
+            ))
+            .expect("rejected");
+            let Body::Login(body) = &rejected.body else {
+                panic!("login body");
+            };
+            assert!(
+                body.error
+                    .as_deref()
+                    .is_some_and(|text| text.contains(expected))
+            );
+        }
+
+        let challenge = resolve(&login_data(
+            Locale::En,
+            Some(LoginErrorKind::InvalidTwoFactor),
+            true,
+        ))
+        .expect("challenge");
+        let Body::Login(body) = &challenge.body else {
+            panic!("login body");
+        };
+        assert!(body.two_factor);
+        assert!(body.error.is_some());
+    }
+
+    #[test]
+    fn a_login_view_without_form_state_is_rejected() {
+        let data = data(Route::Login);
+        assert!(matches!(
+            resolve(&data),
+            Err(ContentError::MissingLoginForm)
+        ));
     }
 }

@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+/**
+ * P6-1 `/login` browser smoke: the shell-owned no-JS auth form against a stub
+ * `flora-api` auth endpoint.
+ *
+ * Covers the primary path (credentials -> shell cookies -> `/feed`), the
+ * already-signed-in redirect, rejected credentials (error alert, no session)
+ * and the RTL locale. The shell binary and the stub are started by this script;
+ * no external service is required.
+ *
+ * Usage:
+ *   cargo build -p social-web-server
+ *   node tools/p6_1/login_smoke.mjs
+ */
+
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, "..", "..");
+const requireFromVitals = createRequire(
+  path.join(repoRoot, "tools", "baseline", "vitals", "package.json"),
+);
+const playwright = requireFromVitals("playwright");
+
+const outDir = path.join(repoRoot, "artifacts", "p6-1");
+const binary = path.join(
+  repoRoot,
+  "target",
+  "debug",
+  process.platform === "win32" ? "social-web-server.exe" : "social-web-server",
+);
+
+function listen(server) {
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve(server.address().port));
+  });
+}
+
+async function freePort() {
+  const server = createServer();
+  const port = await listen(server);
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+function readBody(request) {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => resolve(body));
+    request.on("error", reject);
+  });
+}
+
+async function waitFor(url, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) {
+        return;
+      }
+    } catch {
+      // not up yet
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`${url} did not become ready`);
+}
+
+async function main() {
+  mkdirSync(outDir, { recursive: true });
+  let loginAttempts = 0;
+
+  const auth = createServer(async (request, response) => {
+    if (request.method !== "POST" || request.url !== "/api/auth/login") {
+      response.writeHead(404).end();
+      return;
+    }
+    loginAttempts += 1;
+    const body = JSON.parse((await readBody(request)) || "{}");
+    if (body.password !== "correct horse") {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end('{"error":"invalid"}');
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        accessToken: "p6-1-access",
+        refreshToken: "p6-1-refresh",
+        expiresAt: "2026-11-23T12:00:00.000Z",
+        tokenType: "Bearer",
+        requiresProfileCompletion: false,
+      }),
+    );
+  });
+  const authPort = await listen(auth);
+  const shellPort = await freePort();
+
+  const shell = spawn(binary, [], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      SHELL_LISTEN: `127.0.0.1:${shellPort}`,
+      SHELL_PUBLIC_ORIGIN: `http://127.0.0.1:${shellPort}`,
+      FLORA_API_INTERNAL_BASE: `http://127.0.0.1:${authPort}`,
+      SHELL_FORM_MIN_FILL_SECONDS: "0",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const shellLog = [];
+  shell.stdout.on("data", (chunk) => shellLog.push(chunk.toString()));
+  shell.stderr.on("data", (chunk) => shellLog.push(chunk.toString()));
+  const origin = `http://127.0.0.1:${shellPort}`;
+
+  const failures = [];
+  const check = (condition, message) => {
+    if (!condition) {
+      failures.push(message);
+    }
+  };
+
+  try {
+    await waitFor(`${origin}/login`);
+    const browser = await playwright.chromium.launch();
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const consoleErrors = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") {
+        consoleErrors.push(message.text());
+      }
+    });
+
+    await page.goto(`${origin}/login`, { waitUntil: "networkidle" });
+    check(page.url() === `${origin}/login`, `unexpected login url ${page.url()}`);
+    check((await page.locator('form[action="/login"]').count()) === 1, "missing login form");
+    check((await page.locator('input[name="identifier"]').count()) === 1, "missing identifier");
+    check((await page.locator('input[name="password"]').count()) === 1, "missing password");
+    check((await page.locator('input[name="__flora_website"]').count()) === 1, "missing honeypot");
+    check((await page.locator("script").count()) === 0, "login page must stay script-free");
+    await page.screenshot({ path: path.join(outDir, "login-en.png"), fullPage: true });
+
+    await page.fill('input[name="identifier"]', "alice@example.com");
+    await page.fill('input[name="password"]', "correct horse");
+    await page.click('button[type="submit"]');
+    await page.waitForURL(`${origin}/feed`, { timeout: 10_000 });
+    check((await page.locator("main#flora-main").count()) === 1, "feed did not render");
+    const cookies = await context.cookies();
+    const session = cookies.find((cookie) => cookie.name === "__Host-flora_refresh");
+    const csrf = cookies.find((cookie) => cookie.name === "__Host-flora_csrf");
+    check(session?.httpOnly === true, "session cookie is not HttpOnly");
+    check(session?.secure === true, "session cookie is not Secure");
+    check(Boolean(csrf), "csrf cookie missing");
+
+    // A signed-in browser is redirected away from the form.
+    await page.goto(`${origin}/login`, { waitUntil: "networkidle" });
+    check(page.url() === `${origin}/feed`, `signed-in login did not redirect: ${page.url()}`);
+
+    // Rejected credentials render the alert and issue no session.
+    const rejected = await browser.newContext();
+    const rejectedPage = await rejected.newPage();
+    await rejectedPage.goto(`${origin}/login`);
+    await rejectedPage.fill('input[name="identifier"]', "alice@example.com");
+    await rejectedPage.fill('input[name="password"]', "wrong");
+    await rejectedPage.click('button[type="submit"]');
+    await rejectedPage.waitForLoadState("networkidle");
+    check((await rejectedPage.locator('[role="alert"]').count()) === 1, "missing error alert");
+    await rejectedPage.screenshot({
+      path: path.join(outDir, "login-rejected.png"),
+      fullPage: true,
+    });
+    const rejectedCookies = await rejected.cookies();
+    check(
+      !rejectedCookies.some((cookie) => cookie.name === "__Host-flora_refresh"),
+      "rejected login issued a session",
+    );
+
+    // RTL locale keeps the form and its direction.
+    const rtl = await browser.newContext({ locale: "ar" });
+    const rtlPage = await rtl.newPage();
+    await rtlPage.goto(`${origin}/login`);
+    check(
+      (await rtlPage.locator("html").getAttribute("dir")) === "rtl",
+      "ar login is not RTL",
+    );
+    await rtlPage.screenshot({ path: path.join(outDir, "login-ar.png"), fullPage: true });
+
+    check(consoleErrors.length === 0, `console errors: ${consoleErrors.join(" | ")}`);
+    check(loginAttempts >= 2, `expected at least two auth attempts, got ${loginAttempts}`);
+    await browser.close();
+  } finally {
+    shell.kill();
+    auth.close();
+  }
+
+  const report = {
+    origin,
+    loginAttempts,
+    failures,
+    shellLog: shellLog.join(""),
+  };
+  writeFileSync(path.join(outDir, "login-smoke.json"), `${JSON.stringify(report, null, 2)}\n`);
+  if (failures.length > 0) {
+    console.error(failures.join("\n"));
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`p6-1 login smoke: ok (${loginAttempts} auth attempts)`);
+}
+
+await main();

@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true }
+flora-client-api-contracts = { path = "../../../products/flora_client/crates/flora_client_api_contracts" }
 flora-shell = { path = "../../_shared/server" }
 render-contracts = { path = "../../../libs/render_contracts" }
 social-web-view = { path = "../view", features = ["leptos-ssr"] }

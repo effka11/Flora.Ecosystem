@@ -20,12 +20,15 @@ use axum::{Json, Router};
 use flora_client_http::{epoch_check_request_with_service, forwardable_response_header};
 use serde_json::json;
 
+use crate::auth_upstream::AuthUpstream;
 use crate::cookies::read_cookie;
 use crate::csrf;
+use crate::form_runtime::FormFlowPort;
 use crate::front_door::FrontDoor;
 use crate::headers::{is_same_origin_request, strip_client_identity};
 use crate::policy::ShellPolicy;
 use crate::service_jwt::{ServiceTokenProvider, unix_now};
+use crate::sessions::SessionTokens;
 use crate::upstream_context::UpstreamKeyRing;
 
 /// Maximum accepted epoch-check body.
@@ -68,6 +71,14 @@ pub trait EpochCheckUpstream: Send + Sync {
 pub trait SessionStore: Send + Sync {
     /// Access token for a session id.
     fn access_token(&self, session_id: &str) -> Option<String>;
+
+    /// Creates a server-side session and returns its opaque id.
+    ///
+    /// Read-only stores return `None`; the login route then fails closed with
+    /// `503` instead of issuing a cookie it cannot resolve.
+    fn create_session(&self, _tokens: SessionTokens) -> Option<String> {
+        None
+    }
 }
 
 /// Shared shell state.
@@ -87,6 +98,10 @@ pub struct ShellState {
     pub front_door: Option<Arc<FrontDoor>>,
     /// Opt-in route-group wasm assets; `None` mounts no `/flora-assets/*` route.
     pub assets: Option<Arc<crate::assets::WasmAssets>>,
+    /// Auth upstream; `None` keeps auth routes unmounted/disabled.
+    pub auth: Option<Arc<dyn AuthUpstream>>,
+    /// Form token/idempotency/rate-limit runtime; `None` disables shell forms.
+    pub forms: Option<Arc<dyn FormFlowPort>>,
 }
 
 impl ShellState {
@@ -107,6 +122,8 @@ impl ShellState {
             rate,
             front_door: None,
             assets: None,
+            auth: None,
+            forms: None,
         }
     }
 
@@ -121,6 +138,20 @@ impl ShellState {
     #[must_use]
     pub fn with_front_door(mut self, front_door: Arc<FrontDoor>) -> Self {
         self.front_door = Some(front_door);
+        self
+    }
+
+    /// Mounts the auth upstream used by shell-owned auth routes.
+    #[must_use]
+    pub fn with_auth(mut self, auth: Arc<dyn AuthUpstream>) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+
+    /// Mounts the shell form flow (tokens, idempotency, anonymous limit).
+    #[must_use]
+    pub fn with_forms(mut self, forms: Arc<dyn FormFlowPort>) -> Self {
+        self.forms = Some(forms);
         self
     }
 }
@@ -466,6 +497,8 @@ mod tests {
                 rate: Arc::new(RateLimiter::new(limit)),
                 front_door: None,
                 assets: None,
+                auth: None,
+                forms: None,
             },
             upstream,
         )

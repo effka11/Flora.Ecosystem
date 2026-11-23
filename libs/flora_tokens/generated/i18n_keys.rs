@@ -2,7 +2,7 @@
 // Do not edit: `cargo test -p flora-tokens` fails on drift.
 
 pub const LOCALES: [&str; 3] = ["ar", "en", "ru"];
-pub const ALL_KEYS: [&str; 39] = ["a11y.skip", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "nav.feed", "nav.primary", "nav.rules", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "site.name"];
+pub const ALL_KEYS: [&str; 53] = ["a11y.skip", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "login.description", "login.error.form", "login.error.invalid", "login.error.rate_limit", "login.error.two_factor", "login.error.unavailable", "login.heading", "login.identifier", "login.identifier_hint", "login.intro", "login.password", "login.submit", "login.two_factor", "login.two_factor_hint", "nav.feed", "nav.primary", "nav.rules", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "site.name"];
 
 pub const A11Y_SKIP: &str = "a11y.skip";
 pub const CHAT_FOLDERS_TITLE: &str = "chat.folders.title";
@@ -24,6 +24,20 @@ pub const FEED_PAGINATION: &str = "feed.pagination";
 pub const FEED_POSTS: &str = "feed.posts";
 pub const FEED_PREVIOUS: &str = "feed.previous";
 pub const FEED_TITLE: &str = "feed.title";
+pub const LOGIN_DESCRIPTION: &str = "login.description";
+pub const LOGIN_ERROR_FORM: &str = "login.error.form";
+pub const LOGIN_ERROR_INVALID: &str = "login.error.invalid";
+pub const LOGIN_ERROR_RATE_LIMIT: &str = "login.error.rate_limit";
+pub const LOGIN_ERROR_TWO_FACTOR: &str = "login.error.two_factor";
+pub const LOGIN_ERROR_UNAVAILABLE: &str = "login.error.unavailable";
+pub const LOGIN_HEADING: &str = "login.heading";
+pub const LOGIN_IDENTIFIER: &str = "login.identifier";
+pub const LOGIN_IDENTIFIER_HINT: &str = "login.identifier_hint";
+pub const LOGIN_INTRO: &str = "login.intro";
+pub const LOGIN_PASSWORD: &str = "login.password";
+pub const LOGIN_SUBMIT: &str = "login.submit";
+pub const LOGIN_TWO_FACTOR: &str = "login.two_factor";
+pub const LOGIN_TWO_FACTOR_HINT: &str = "login.two_factor_hint";
 pub const NAV_FEED: &str = "nav.feed";
 pub const NAV_PRIMARY: &str = "nav.primary";
 pub const NAV_RULES: &str = "nav.rules";

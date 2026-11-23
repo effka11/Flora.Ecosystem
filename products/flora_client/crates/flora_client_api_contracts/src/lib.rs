@@ -14,7 +14,12 @@
 //! - [`generated::feed`] — generated copy of the `/feed` wire DTOs
 //!   (`FeedPageDto`/`FeedPostDto`/`PostVideoDto`/`FollowedReposterDto`); owner `flora-content`
 //!   (`FeedSerializer`), generated from `artifacts/contracts/feed/feed.schema.json`. The
-//!   TypeScript consumer is `apps/web/lib/social_api.ts`.
+//!   TypeScript consumer is `apps/web/lib/social_api.ts`;
+//! - [`generated::auth`] — generated copy of the auth wire DTOs
+//!   (`LoginRequest`/`LoginResponse`/`TwoFactorChallengeResponse`/…); owner
+//!   `flora-auth-contracts`, generated from `artifacts/contracts/auth/auth.schema.json`.
+//!   The Rust shell consumes `/api/auth/*` and cannot import the module-contract crate, so this
+//!   generated copy is its client surface (P6-1).
 //!
 //! Deliberately absent in this scaffold (`documents/plan/w0b_scaffold_plan.md` §3, item P1-2):
 //!
@@ -27,13 +32,16 @@
 
 /// Generated contract copy; never edit — regenerate and commit instead.
 pub mod generated {
+    include!("generated/auth.rs");
     include!("generated/epoch_check.rs");
     include!("generated/feed.rs");
 }
 
 pub use generated::{
-    FeedPageDto, FeedPostDto, FollowedReposterDto, FscpEpochCheckRequest, FscpEpochCheckResponse,
-    PostVideoDto, PostVideoStatus,
+    DisableTwoFactorRequest, FeedPageDto, FeedPostDto, FollowedReposterDto, FscpEpochCheckRequest,
+    FscpEpochCheckResponse, LoginRequest, LoginResponse, PostVideoDto, PostVideoStatus,
+    RefreshRequest, TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
+    TwoFactorSetupResponse,
 };
 
 /// Schema-version marker of the client API contract surface.
@@ -101,6 +109,79 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    fn auth_fixture(name: &str) -> String {
+        let path = format!(
+            "{}/../../../../artifacts/contracts/auth/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    fn auth_fixture_value(name: &str) -> serde_json::Value {
+        serde_json::from_str(&auth_fixture(name)).expect("auth fixture is JSON")
+    }
+
+    #[test]
+    fn auth_fixtures_round_trip_through_the_generated_copy() {
+        let request_value = auth_fixture_value("login_request.green.json");
+        let request: LoginRequest =
+            serde_json::from_value(request_value.clone()).expect("login request parses");
+        assert_eq!(request.email.as_deref(), Some("flora_user@example.com"));
+        assert_eq!(
+            serde_json::to_value(&request).expect("login request serializes"),
+            request_value
+        );
+
+        let response_value = auth_fixture_value("login_response.green.json");
+        let response: LoginResponse =
+            serde_json::from_value(response_value.clone()).expect("login response parses");
+        assert_eq!(response.token_type, "Bearer");
+        assert!(!response.requires_profile_completion);
+        assert_eq!(
+            serde_json::to_value(&response).expect("login response serializes"),
+            response_value
+        );
+
+        let challenge: TwoFactorChallengeResponse = serde_json::from_value(auth_fixture_value(
+            "two_factor_challenge_response.green.json",
+        ))
+        .expect("challenge parses");
+        assert!(challenge.requires_two_factor);
+        assert_eq!(challenge.error.as_deref(), Some("invalid code"));
+    }
+
+    #[test]
+    fn auth_red_fixtures_are_rejected_by_the_generated_copy() {
+        assert!(
+            serde_json::from_value::<LoginRequest>(auth_fixture_value(
+                "login_request.red.unknown_field.json",
+            ))
+            .is_err(),
+            "the login request is closed"
+        );
+        assert!(
+            serde_json::from_value::<LoginRequest>(auth_fixture_value(
+                "login_request.red.non_string_password.json",
+            ))
+            .is_err(),
+            "password is a string"
+        );
+        assert!(
+            serde_json::from_value::<LoginResponse>(auth_fixture_value(
+                "login_response.red.missing_token_type.json",
+            ))
+            .is_err(),
+            "tokenType is required"
+        );
+        assert!(
+            serde_json::from_value::<TwoFactorChallengeResponse>(auth_fixture_value(
+                "two_factor_challenge_response.red.non_boolean_requires.json",
+            ))
+            .is_err(),
+            "requiresTwoFactor is a boolean"
+        );
     }
 
     fn feed_fixture_value(name: &str) -> serde_json::Value {

@@ -20,12 +20,56 @@ use social_web_view::pilot;
 
 use crate::view;
 
-/// P5-1 route set; no other public routes are added.
+/// Per-route rollback flags for the non-production Tier 1 dual-run.
+///
+/// The shell is not the production edge yet; a disabled route simply is not
+/// mounted, so the front-door fallback (Next.js) keeps owning it. This is the
+/// P6-1 rollback mechanism, not a second route table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteFlags {
+    /// Mount `/login` on this shell.
+    pub login: bool,
+}
+
+impl RouteFlags {
+    /// Flags from the deployment environment; routes are enabled by default.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            login: !disabled("SHELL_ROUTE_LOGIN"),
+        }
+    }
+
+    /// All Tier 1 Rust routes mounted (tests/default).
+    #[must_use]
+    pub const fn all() -> Self {
+        Self { login: true }
+    }
+}
+
+fn disabled(variable: &str) -> bool {
+    std::env::var(variable).is_ok_and(|value| {
+        let value = value.trim().to_ascii_lowercase();
+        matches!(value.as_str(), "0" | "off" | "false" | "disabled")
+    })
+}
+
+/// P5-1 pilot routes plus the P6-1 `/login` auth form; no other public
+/// routes are added.
 pub fn app() -> Router<ShellState> {
-    Router::new()
+    app_with(RouteFlags::from_env())
+}
+
+/// Same routes with explicit rollback flags (tests/deployments).
+pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
+    let mut router = Router::new()
         .route("/feed", get(feed))
         .route("/profile/{username}", get(profile))
-        .route("/rules", get(rules))
+        .route("/rules", get(rules));
+    if flags.login {
+        router = router.route("/login", get(crate::login::show).post(crate::login::submit));
+    }
+    router
 }
 
 async fn feed(
@@ -111,6 +155,7 @@ fn data(state: &ShellState, route: Route, locale: Locale) -> PageData {
         locale,
         origin: state.policy.public_origin.clone(),
         theme: Theme::Dark,
+        login: None,
     }
 }
 
@@ -165,5 +210,60 @@ fn respond(data: PageData, state: &ShellState, status: StatusCode) -> Response {
             response
         }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use ed25519_dalek::SigningKey;
+    use flora_shell::{MemorySessions, ReqwestEpochUpstream, ShellPolicy, UpstreamKeyRing};
+    use tower::ServiceExt;
+
+    use super::*;
+
+    fn state() -> ShellState {
+        ShellState::new(
+            ShellPolicy::social(),
+            Arc::new(MemorySessions::new()),
+            Arc::new(ReqwestEpochUpstream::new("http://127.0.0.1:9").expect("base")),
+            Arc::new(
+                UpstreamKeyRing::new("kid", SigningKey::from_bytes(&[7_u8; 32])).expect("ring"),
+            ),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_login_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags { login: false }).with_state(state());
+        let login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/login")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("login");
+        assert_eq!(login.status(), StatusCode::NOT_FOUND);
+        let feed = app
+            .oneshot(
+                Request::builder()
+                    .uri("/feed")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("feed");
+        assert_eq!(feed.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn route_flags_default_to_every_tier_one_route() {
+        assert!(RouteFlags::all().login);
     }
 }

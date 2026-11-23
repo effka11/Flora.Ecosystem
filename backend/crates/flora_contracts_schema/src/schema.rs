@@ -213,6 +213,13 @@ const EPOCH_CHECK_CLIENT_RUST: &str =
 /// Checked-in `typify` output for the feed wire DTOs, owned by the client contract crate.
 const FEED_CLIENT_RUST: &str =
     "products/flora_client/crates/flora_client_api_contracts/src/generated/feed.rs";
+/// Checked-in `typify` output for the auth wire DTOs, owned by the client contract crate.
+///
+/// The Rust shell is a client of `/api/auth/*` and cannot import
+/// `flora-auth-contracts` (`module-contracts`); this generated copy is the
+/// sanctioned consumer surface (`next_architecture.md` §5).
+const AUTH_CLIENT_RUST: &str =
+    "products/flora_client/crates/flora_client_api_contracts/src/generated/auth.rs";
 /// Generated TypeScript aliases consumed by `@flora/client-core`.
 const TS_GENERATED_AUTH: &str = "packages/flora_client_core/src/contracts/generated/auth.ts";
 const TS_GENERATED_EPOCH_CHECK: &str =
@@ -1657,6 +1664,10 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
         GeneratedFile {
             path: FEED_CLIENT_RUST,
             contents: rust_from_defs(FEED_SCHEMA, &feed_schema)?,
+        },
+        GeneratedFile {
+            path: AUTH_CLIENT_RUST,
+            contents: rust_from_defs(AUTH_SCHEMA, &auth_schema)?,
         },
         GeneratedFile {
             path: TS_GENERATED_AUTH,

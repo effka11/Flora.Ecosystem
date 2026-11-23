@@ -610,6 +610,23 @@ pub fn verify_submission_timing(
     Ok(())
 }
 
+/// Reads one submitted field without verifying the form contract.
+///
+/// Used to locate the single-use token before the schema is known (the token
+/// binding selects it). Duplicates are left to [`verify_submission_request`],
+/// which is the authority on the field set.
+///
+/// # Errors
+///
+/// Returns [`FormRejection::MalformedBody`] for a body that is not valid
+/// urlencoded data.
+pub fn submitted_field(body: &[u8], name: &str) -> Result<Option<String>, FormRejection> {
+    let pairs = parse_urlencoded(body)?;
+    Ok(pairs
+        .into_iter()
+        .find_map(|(field, value)| (field == name).then_some(value)))
+}
+
 /// Strict `application/x-www-form-urlencoded` parser.
 fn parse_urlencoded(body: &[u8]) -> Result<Vec<(String, String)>, FormRejection> {
     let body = std::str::from_utf8(body).map_err(|_| FormRejection::MalformedBody)?;

@@ -11,13 +11,16 @@ use std::time::Duration;
 use axum::Router;
 use ed25519_dalek::SigningKey;
 
-use crate::epoch_check::{ReqwestEpochUpstream, SessionStore, ShellState};
+use crate::auth_upstream::ReqwestAuthUpstream;
+use crate::epoch_check::{ReqwestEpochUpstream, ShellState};
+use crate::form_runtime::{FormFlowPort, memory_form_runtime, redis_form_runtime};
 use crate::front_door::{FrontDoor, FrontDoorConfig, ReqwestFrontDoorUpstream};
 use crate::kill_switch::UpstreamGate;
 use crate::policy::ShellPolicy;
 use crate::service_jwt::{
     SERVICE_JWT_AUDIENCE, SERVICE_JWT_TTL_SECONDS, ServiceSubject, ServiceTokenProvider,
 };
+use crate::sessions::{MemorySessions, SessionTokens};
 use crate::upstream_context::UpstreamKeyRing;
 
 /// Summary printed by `--check`.
@@ -72,7 +75,9 @@ pub async fn serve_with_pages(
         return Ok(());
     }
 
-    let sessions = Arc::new(EnvSessions::from_env());
+    let sessions = Arc::new(build_sessions());
+    let auth = Arc::new(ReqwestAuthUpstream::new(&policy.upstream_api_base)?);
+    let forms = build_forms(&policy).await?;
     let upstream = Arc::new(
         ReqwestEpochUpstream::new(&policy.upstream_api_base)?
             .with_service(Arc::new(service_provider(policy.app)?)),
@@ -82,7 +87,9 @@ pub async fn serve_with_pages(
         SigningKey::from_bytes(&seed_from_env("SHELL_UPSTREAM_SEED")?),
     )?);
     let front_door_enabled = front_door.is_some();
-    let mut state = ShellState::new(policy.clone(), sessions, upstream, keys);
+    let mut state = ShellState::new(policy.clone(), sessions, upstream, keys)
+        .with_auth(auth)
+        .with_forms(forms);
     if let Some(front_door) = front_door {
         state = state.with_front_door(Arc::new(front_door));
     }
@@ -90,6 +97,12 @@ pub async fn serve_with_pages(
         || "off".to_string(),
         |assets| format!("on({})", assets.build()),
     );
+    let forms_summary =
+        if std::env::var("FLORA_REPLAY_REDIS_URL").is_ok_and(|value| !value.is_empty()) {
+            "redis"
+        } else {
+            "memory"
+        };
     if let Some(assets) = assets {
         state = state.with_assets(Arc::new(assets));
     }
@@ -98,7 +111,7 @@ pub async fn serve_with_pages(
     let public = crate::epoch_check::public_router_with(state.clone(), pages);
     let public_listener = tokio::net::TcpListener::bind(public_addr).await?;
     println!(
-        "{} shell: public http://{public_addr} upstream={} front_door={} assets={}",
+        "{} shell: public http://{public_addr} upstream={} front_door={} assets={} auth=on forms={forms_summary}",
         policy.app.as_str(),
         policy.upstream_api_base,
         if front_door_enabled { "on" } else { "off" },
@@ -233,26 +246,35 @@ fn service_provider(app: crate::policy::AppId) -> anyhow::Result<ServiceTokenPro
     )?)
 }
 
-struct EnvSessions {
-    session_id: Option<String>,
-    access_token: Option<String>,
-}
-
-impl EnvSessions {
-    fn from_env() -> Self {
-        Self {
-            session_id: std::env::var("SHELL_DEV_SESSION_ID").ok(),
-            access_token: std::env::var("SHELL_DEV_ACCESS_TOKEN").ok(),
-        }
+/// Session registry; a dev session from `SHELL_DEV_*` is seeded when both
+/// values are set. Logout/rotation and a shared Redis store are auth-edge
+/// cutover residuals.
+fn build_sessions() -> MemorySessions {
+    let sessions = MemorySessions::new();
+    if let (Ok(session_id), Ok(access_token)) = (
+        std::env::var("SHELL_DEV_SESSION_ID"),
+        std::env::var("SHELL_DEV_ACCESS_TOKEN"),
+    ) && !session_id.is_empty()
+        && !access_token.is_empty()
+    {
+        sessions.insert_with_id(
+            &session_id,
+            SessionTokens {
+                access_token,
+                refresh_token: String::new(),
+                expires_at: 0,
+            },
+        );
     }
+    sessions
 }
 
-impl SessionStore for EnvSessions {
-    fn access_token(&self, session_id: &str) -> Option<String> {
-        match (&self.session_id, &self.access_token) {
-            (Some(expected), Some(token)) if expected == session_id => Some(token.clone()),
-            _ => None,
-        }
+/// Shared form flow when `FLORA_REPLAY_REDIS_URL` is set; the in-memory store
+/// is single-node/dev (Redis HA is the deployment prerequisite).
+async fn build_forms(policy: &ShellPolicy) -> anyhow::Result<Arc<dyn FormFlowPort>> {
+    match std::env::var("FLORA_REPLAY_REDIS_URL") {
+        Ok(url) if !url.is_empty() => Ok(redis_form_runtime(&url, policy.form_rate_limit).await?),
+        _ => Ok(memory_form_runtime(policy.form_rate_limit)?),
     }
 }
 

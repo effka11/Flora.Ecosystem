@@ -17,6 +17,7 @@ fn data(route: Route, locale: Locale) -> PageData {
         locale,
         origin: "https://social.flora-s.net".to_string(),
         theme: Theme::Dark,
+        login: None,
     }
 }
 

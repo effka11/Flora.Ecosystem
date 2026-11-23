@@ -70,6 +70,7 @@ mod tests {
             locale: Locale::En,
             origin: "https://social.flora-s.net/".to_string(),
             theme: Theme::Dark,
+            login: None,
         }
     }
 
