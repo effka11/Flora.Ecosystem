@@ -714,6 +714,7 @@ fn rules_children(route_key: &str, rules: RulesContent) -> Vec<AnyView> {
 fn login_children(login: LoginContent) -> Vec<AnyView> {
     let LoginContent {
         heading: heading_text,
+        form_label,
         intro: intro_text,
         identifier_label,
         identifier_hint,
@@ -780,7 +781,7 @@ fn login_children(login: LoginContent) -> Vec<AnyView> {
         .push(view! { <Button label=submit_label button_type=ButtonType::Submit/> }.into_any());
     children.push(
         view! {
-            <Form action=action method=FormMethod::Post aria_label=Some("Login".to_string())>
+            <Form action=action method=FormMethod::Post aria_label=Some(form_label)>
                 {form_children}
             </Form>
         }
@@ -1197,6 +1198,7 @@ mod tests {
         .to_html();
         assert!(html.contains("<form"));
         assert!(html.contains("action=\"/login\""));
+        assert!(html.contains("aria-label=\"Log in\""));
         assert!(html.contains("method=\"post\""));
         assert!(html.contains("name=\"__flora_form_id\""));
         assert!(html.contains("name=\"__flora_form_token\""));

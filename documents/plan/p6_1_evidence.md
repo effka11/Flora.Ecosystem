@@ -390,3 +390,44 @@
 
 - Per-route G1/G2 evidence для `/people`, `/notifications`, `/profile`, `/settings`; real data loading (`/api/auth/feed`, `/profile`, `/people`) и `/feed/compose` — нужны закрытые контракты владельцев модулей; 2FA status contract; shared Redis `SessionStore` + KMS; dual-run Next.js ↔ Rust (front door уже поддержан, evidence — ops-срез).
 - **P6-1 не закрыт; коммитов нет.**
+
+## Slice P6-1h — per-route Tier 1 a11y gate (2026-11-23)
+
+- **Вход:** HEAD `472d92f` (`p6-1g`), дерево чистое. `/login`/`/logout`, `/feed`, `/people`, `/profile`, `/profile/{username}`, `/notifications`, `/settings`, `session_guard` и rollback-флаги не переписывались; production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP не менялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-1h | Tier 1 per-route a11y gate | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; G2-метрики/IME/SEO auth-страниц, real data и dual-run — residual) | гейты ниже | tools/a11y/ax_smoke.mjs: --spawn-shell/--session/--axe, +`/login`, +`/profile`/`/notifications`/`/settings`; LoginContent.form_label (localized aria-label)`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Harness | `ax_smoke` получил opt-in `--spawn-shell` (сам поднимает shell и dev-сессию), `--session` (`/profile`, `/notifications`, `/settings` с cookie), `--axe` (WCAG 2.0/2.1 A+AA на каждом route/locale/engine) и `--session-cookie` для внешнего shell. Гейт проверяет `status=200`, фактический path и структуру каждого маршрута. |
+| Routes | Публичный набор дополнен `/login`; аутентифицированный — тремя Tier 1 страницами, включая две SSR-only (`/login`, `/settings`). 3 locale × 8 routes = 24 комбинации на браузер. |
+| Login label | Accessible name формы был захардкожен `"Login"`; теперь `LoginContent.form_label` = локализованный H1 (`Log in` / `Вход` / `تسجيل الدخول`) и рендерится в `aria-label`; тесты проверяют все три locale. |
+| WebKit | `Secure` cookie не отправляется engine-ом по http; harness ставит тестовую cookie `secure=false` только для WebKit (shell читает тот же header, production-cookie остаётся `Secure`), поэтому auth-страницы покрыты всеми тремя движками. |
+
+### Архитектурное решение
+
+- **Один substrate — один гейт.** `ax_smoke` продолжает проверять тот же SSR/Leptos вывод; auth-страницы не требуют upstream на GET (`/notifications`/`/profile` — фикстуры, `/settings` status не запрашивает), поэтому гейт детерминирован и не зависит от сети.
+- **Axe без ослабления CSP.** Код axe вводится через `page.evaluate`, а не inline `<script>`; гейт — только critical/serious, moderate/minor записываются для следующих срезов.
+- **WebKit — честный engine-результат, не подмена.** Cookie-fallback меняет только тестовый атрибут `Secure`; страница, shell и session lookup — те же. Tab-to-links в WebKit остаётся известным `G1-R3`; skip-link focus+Enter доказывает app-side во всех движках.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe --out artifacts/p6-1/per-route` | Chromium/Firefox/WebKit: AX structure **24/24**, unnamedLinks=0; axe 0 violation(s), critical/serious=0; Chromium CDP AX tree ok; keyboard skipFocus/skipEnter ok во всех трёх движках (WebKit `tab=BODY` — известный `G1-R3`) |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test -p social-web-view --features leptos-ssr` | 38 passed |
+| `cargo test --workspace --quiet` | green (0 failed) |
+| `node tools/p6_1/login_smoke.mjs` | ok (3 auth attempts, 1 revoke, 2FA 1/1/1) |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `node tools/doc_lint.mjs` | 133 файла, 0 broken/cross-doc |
+| `node tools/check_path_names.mjs` | 2819 paths, baseline 0 |
+
+### Residual
+
+- Per-route G2-метрики (INP/TBT/startup), IME/text-editing и signed-in keyboard matrix — следующие срезы; auth-страницы — `noindex`, SEO-матрица к ним не применяется.
+- Real data loading (`/api/auth/feed`, `/profile`, `/people`) и `/feed/compose` — нужны закрытые контракты владельцев модулей; 2FA status contract; shared Redis `SessionStore` + KMS; dual-run Next.js ↔ Rust.
+- **P6-1 не закрыт; коммитов нет.**

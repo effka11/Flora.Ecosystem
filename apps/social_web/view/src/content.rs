@@ -775,6 +775,8 @@ pub struct ErrorContent {
 pub struct LoginContent {
     /// H1.
     pub heading: String,
+    /// Accessible name of the credential form (same as the H1).
+    pub form_label: String,
     /// Intro paragraph.
     pub intro: String,
     /// Identifier field label.
@@ -1308,6 +1310,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 theme: data.theme,
                 account,
                 body: Body::Login(LoginContent {
+                    form_label: heading.clone(),
                     heading,
                     intro: t(locale, "login.intro")?,
                     identifier_label: t(locale, "login.identifier")?,
@@ -1732,6 +1735,22 @@ mod tests {
         assert_eq!(body.csrf_token, "csrf");
         assert!(!body.two_factor);
         assert!(body.error.is_none());
+        assert_eq!(body.form_label, "Log in");
+
+        // The credential form is named by the localized heading, not a fixed
+        // English string: ru/ar pages must expose their own accessible name.
+        for (locale, label) in [
+            (Locale::En, "Log in"),
+            (Locale::Ru, "Вход"),
+            (Locale::Ar, "تسجيل الدخول"),
+        ] {
+            let login = resolve(&login_data(locale, None, false)).expect("login");
+            let Body::Login(body) = &login.body else {
+                panic!("login body");
+            };
+            assert_eq!(body.form_label, label);
+            assert_eq!(body.heading, label);
+        }
 
         for (locale, expected) in [
             (Locale::En, "Wrong email"),

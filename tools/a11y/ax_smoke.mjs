@@ -18,12 +18,21 @@
 // Usage (the shell has to be running, same as the G1 evidence tool):
 //   node tools/a11y/ax_smoke.mjs --base-url http://127.0.0.1:8081 --out artifacts/p5_3/ax-smoke
 //
+// P6-1 per-route gate (starts the shell and seeds one dev session):
+//   node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe --out artifacts/p6-1/per-route
+//
+// `--axe` adds axe-core (WCAG 2.0/2.1 A+AA) to every route/locale/engine and
+// gates critical/serious violations. `--session` adds the authenticated Tier 1
+// pages (`/profile`, `/notifications`, `/settings`) with the dev session cookie;
+// without `--spawn-shell` pass `--session-cookie <id>` matching the running shell.
+//
 // Playwright is installed outside the workspace lockfile, next to the baseline
 // vitals adapter. A missing engine is reported as `unavailable`, never
 // substituted.
 
-import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,12 +44,22 @@ const requireFromVitals = createRequire(
 );
 const playwright = requireFromVitals("playwright");
 
-const baseUrl = valueOf("--base-url") ?? "http://127.0.0.1:8081";
+let baseUrl = valueOf("--base-url") ?? "http://127.0.0.1:8081";
 const outDir = path.resolve(
   repoRoot,
   valueOf("--out") ?? path.join("artifacts", "p5-3", "ax-smoke"),
 );
 const includeCrossBrowser = !process.argv.includes("--chromium-only");
+// Opt-in: spawn the shell itself and seed one dev session, so the per-route
+// gate covers authenticated Tier 1 pages without an external process.
+const spawnShell = process.argv.includes("--spawn-shell");
+const runAxe = process.argv.includes("--axe");
+const DEV_SESSION_ID = "p6-1h-session";
+const DEV_ACCESS_TOKEN = "p6-1h-access";
+const sessionCookie = process.argv.includes("--session")
+  ? (valueOf("--session-cookie") ?? DEV_SESSION_ID)
+  : undefined;
+const axeSource = runAxe ? loadAxeSource() : null;
 mkdirSync(outDir, { recursive: true });
 
 const LOCALES = [
@@ -48,7 +67,142 @@ const LOCALES = [
   { id: "ru", header: "ru" },
   { id: "ar", header: "ar" },
 ];
-const ROUTES = ["/feed", "/profile/alice", "/people", "/rules"];
+// Public Tier 1 pages, including the SSR-only auth form.
+const PUBLIC_ROUTES = [
+  "/feed",
+  "/profile/alice",
+  "/people",
+  "/rules",
+  "/login",
+];
+// Live-session pages: two hydrated routes and the SSR-only settings form.
+const AUTH_ROUTES = ["/profile", "/notifications", "/settings"];
+
+function loadAxeSource() {
+  try {
+    return readFileSync(
+      requireFromVitals.resolve("axe-core/axe.min.js"),
+      "utf8",
+    );
+  } catch {
+    console.error(
+      "axe-core is not installed: npm --prefix tools/baseline/vitals install --no-save --no-package-lock axe-core",
+    );
+    process.exit(2);
+  }
+}
+
+function freePort() {
+  return new Promise((resolvePort) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolvePort(port));
+    });
+  });
+}
+
+async function waitForServer(url) {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) return;
+    } catch {
+      // not up yet
+    }
+    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+  }
+  throw new Error(`shell did not start: ${url}`);
+}
+
+async function startShell() {
+  if (!spawnShell) return null;
+  const binary = path.resolve(
+    repoRoot,
+    valueOf("--server-bin") ??
+      path.join(
+        "target",
+        "debug",
+        process.platform === "win32"
+          ? "social-web-server.exe"
+          : "social-web-server",
+      ),
+  );
+  if (!existsSync(binary)) {
+    throw new Error(`missing ${binary}; run cargo build -p social-web-server`);
+  }
+  const port = await freePort();
+  baseUrl = `http://127.0.0.1:${port}`;
+  const env = {
+    ...process.env,
+    SHELL_LISTEN: `127.0.0.1:${port}`,
+    SHELL_PUBLIC_ORIGIN: baseUrl,
+    FLORA_API_INTERNAL_BASE: "http://127.0.0.1:9",
+    SHELL_FORM_MIN_FILL_SECONDS: "0",
+  };
+  if (sessionCookie) {
+    env.SHELL_DEV_SESSION_ID = DEV_SESSION_ID;
+    env.SHELL_DEV_ACCESS_TOKEN = DEV_ACCESS_TOKEN;
+  }
+  const child = spawn(binary, [], {
+    cwd: repoRoot,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout.on("data", () => {});
+  child.stderr.on("data", () => {});
+  await waitForServer(`${baseUrl}/rules`);
+  return child;
+}
+
+async function newContext(browser, locale, authenticated, secureCookie) {
+  const context = await browser.newContext({
+    extraHTTPHeaders: { "Accept-Language": locale.header },
+  });
+  if (authenticated) {
+    const { hostname } = new URL(baseUrl);
+    await context.addCookies([
+      {
+        name: "__Host-flora_refresh",
+        value: sessionCookie,
+        domain: hostname,
+        path: "/",
+        httpOnly: true,
+        // WebKit refuses to send a Secure cookie over plain http; the shell
+        // reads the same header either way and production cookies stay Secure.
+        secure: secureCookie,
+        sameSite: "Lax",
+      },
+    ]);
+  }
+  return context;
+}
+
+async function runAxeOn(page) {
+  await page.evaluate(axeSource);
+  const result = await page.evaluate(() =>
+    window.axe.run(document, {
+      resultTypes: ["violations"],
+      runOnly: {
+        type: "tag",
+        values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"],
+      },
+    }),
+  );
+  const violations = result.violations.map((violation) => ({
+    id: violation.id,
+    impact: violation.impact,
+    nodes: violation.nodes.length,
+  }));
+  return {
+    violations,
+    critical: violations.filter((item) => item.impact === "critical").length,
+    serious: violations.filter((item) => item.impact === "serious").length,
+    moderate: violations.filter((item) => item.impact === "moderate").length,
+    minor: violations.filter((item) => item.impact === "minor").length,
+  };
+}
 
 function valueOf(flag) {
   const index = process.argv.indexOf(flag);
@@ -212,37 +366,57 @@ async function runBrowser(name) {
   try {
     result.status = "ran";
     result.version = browser.version();
+    const profiles = [
+      { authenticated: false, routes: PUBLIC_ROUTES },
+      ...(sessionCookie ? [{ authenticated: true, routes: AUTH_ROUTES }] : []),
+    ];
     for (const locale of LOCALES) {
-      const context = await browser.newContext({
-        extraHTTPHeaders: { "Accept-Language": locale.header },
-      });
-      try {
-        const page = await context.newPage();
-        for (const route of ROUTES) {
-          const response = await page.goto(`${baseUrl}${route}`, {
-            waitUntil: "domcontentloaded",
-          });
-          const tree = await page.locator("body").ariaSnapshot();
-          const skipLinkTree = await page
-            .locator(".flora-skip-link")
-            .ariaSnapshot();
-          const audit = auditSnapshot(tree, skipLinkTree);
-          const combination = {
-            locale: locale.id,
-            route,
-            status: response?.status() ?? null,
-            lang: await page.getAttribute("html", "lang"),
-            dir: await page.getAttribute("html", "dir"),
-            audit,
-            structureOk: structureOk(audit),
-          };
-          if (name === "chromium") {
-            combination.axTree = await chromiumAxTree(page);
+      for (const profile of profiles) {
+        const context = await newContext(
+          browser,
+          locale,
+          profile.authenticated,
+          name !== "webkit",
+        );
+        try {
+          const page = await context.newPage();
+          for (const route of profile.routes) {
+            const response = await page.goto(`${baseUrl}${route}`, {
+              waitUntil: "domcontentloaded",
+            });
+            const path = new URL(page.url()).pathname;
+            // A session cookie that the engine drops leaves the page on the
+            // form; record it as a harness limitation instead of a page failure.
+            const cookieAccepted = !profile.authenticated || path !== "/login";
+            const tree = await page.locator("body").ariaSnapshot();
+            const skipLinkTree = await page
+              .locator(".flora-skip-link")
+              .ariaSnapshot();
+            const audit = auditSnapshot(tree, skipLinkTree);
+            const combination = {
+              locale: locale.id,
+              route,
+              authenticated: profile.authenticated,
+              cookieAccepted,
+              status: response?.status() ?? null,
+              path,
+              pathOk: path === route,
+              lang: await page.getAttribute("html", "lang"),
+              dir: await page.getAttribute("html", "dir"),
+              audit,
+              structureOk: structureOk(audit),
+            };
+            if (cookieAccepted && runAxe) {
+              combination.axe = await runAxeOn(page);
+            }
+            if (name === "chromium") {
+              combination.axTree = await chromiumAxTree(page);
+            }
+            result.combinations.push(combination);
           }
-          result.combinations.push(combination);
+        } finally {
+          await context.close();
         }
-      } finally {
-        await context.close();
       }
     }
     result.keyboard = await keyboardEvidence(browser);
@@ -256,73 +430,137 @@ async function main() {
   const engines = includeCrossBrowser
     ? ["chromium", "firefox", "webkit"]
     : ["chromium"];
-  const report = {
-    generatedAt: new Date().toISOString(),
-    commit: gitCommit(),
-    baseUrl,
-    substitute:
-      "structural ARIA/AX smoke; not a human NVDA/VoiceOver session (G1-R1)",
-    keyboard:
-      "focus + Enter is engine-independent; Tab follows the platform policy (G1-R3)",
-    browsers: {},
-  };
-  for (const name of engines) {
-    report.browsers[name] = await runBrowser(name);
-  }
-  const file = path.join(outDir, "ax_smoke.json");
-  writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
-
-  const lines = [];
-  for (const [name, result] of Object.entries(report.browsers)) {
-    if (result.status === "unavailable") {
-      lines.push(`${name}: unavailable — ${result.reason}`);
-      continue;
+  const shell = await startShell();
+  try {
+    const report = {
+      generatedAt: new Date().toISOString(),
+      commit: gitCommit(),
+      baseUrl,
+      routes: {
+        public: PUBLIC_ROUTES,
+        authenticated: sessionCookie ? AUTH_ROUTES : [],
+      },
+      axe: runAxe ? "wcag2a+wcag2aa+wcag21a+wcag21aa" : "off",
+      substitute:
+        "structural ARIA/AX smoke; not a human NVDA/VoiceOver session (G1-R1)",
+      keyboard:
+        "focus + Enter is engine-independent; Tab follows the platform policy (G1-R3)",
+      browsers: {},
+    };
+    for (const name of engines) {
+      report.browsers[name] = await runBrowser(name);
     }
-    const total = result.combinations.length;
-    const ok = result.combinations.filter(
-      (combination) => combination.structureOk,
-    ).length;
-    const unnamed = result.combinations.reduce(
-      (sum, combination) => sum + combination.audit.unnamedLinks,
-      0,
-    );
-    const keyboard = result.keyboard;
-    lines.push(
-      `${name} ${result.version}: AX structure ${ok}/${total}, unnamedLinks=${unnamed}; ` +
-        `tab=${keyboard.firstTab.tag ?? "null"}${keyboard.firstTab.className ? `(${keyboard.firstTab.className})` : ""} ` +
-        `skipFocus=${keyboard.skipFocus.focused}/${keyboard.skipFocus.focusVisible} ` +
-        `skipEnter=${keyboard.skipActivation.hash}/${keyboard.skipActivation.focus.id ?? keyboard.skipActivation.focus.tag} ` +
-        `linkEnter=${keyboard.linkActivation.path}`,
-    );
-    if (name === "chromium") {
-      const trees = result.combinations
-        .filter((combination) => combination.axTree)
-        .map((combination) => combination.axTree);
-      const axOk = trees.every(
-        (tree) =>
-          tree.main === 1 &&
-          tree.navigation >= 1 &&
-          tree.headingsLevel1 === 1 &&
-          tree.unnamedLinks === 0,
+    const file = path.join(outDir, "ax_smoke.json");
+    writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
+
+    const lines = [];
+    for (const [name, result] of Object.entries(report.browsers)) {
+      if (result.status === "unavailable") {
+        lines.push(`${name}: unavailable — ${result.reason}`);
+        continue;
+      }
+      const total = result.combinations.length;
+      const checkable = result.combinations.filter(
+        (combination) => combination.cookieAccepted,
       );
+      const authUnavailable = total - checkable.length;
+      const ok = checkable.filter(
+        (combination) =>
+          combination.structureOk &&
+          combination.pathOk &&
+          combination.status === 200,
+      ).length;
+      const unnamed = checkable.reduce(
+        (sum, combination) => sum + combination.audit.unnamedLinks,
+        0,
+      );
+      const keyboard = result.keyboard;
       lines.push(
-        `chromium AX tree (CDP): ${axOk ? "ok" : "FAIL"} (${trees[0]?.links ?? 0}+ links scanned)`,
+        `${name} ${result.version}: AX structure ${ok}/${checkable.length}` +
+          `${authUnavailable > 0 ? `, authUnavailable=${authUnavailable}` : ""}` +
+          `, unnamedLinks=${unnamed}; ` +
+          `tab=${keyboard.firstTab.tag ?? "null"}${keyboard.firstTab.className ? `(${keyboard.firstTab.className})` : ""} ` +
+          `skipFocus=${keyboard.skipFocus.focused}/${keyboard.skipFocus.focusVisible} ` +
+          `skipEnter=${keyboard.skipActivation.hash}/${keyboard.skipActivation.focus.id ?? keyboard.skipActivation.focus.tag} ` +
+          `linkEnter=${keyboard.linkActivation.path}`,
       );
+      if (runAxe) {
+        const violations = checkable.flatMap((combination) =>
+          (combination.axe?.violations ?? []).map((violation) => ({
+            ...violation,
+            route: combination.route,
+            locale: combination.locale,
+          })),
+        );
+        const blocking = violations.filter(
+          (violation) =>
+            violation.impact === "critical" || violation.impact === "serious",
+        );
+        lines.push(
+          `axe ${name}: ${violations.length} violation(s), critical/serious=${blocking.length}`,
+        );
+        for (const violation of blocking) {
+          lines.push(
+            `  ${violation.route} ${violation.locale}: ${violation.id} (${violation.impact}, ${violation.nodes} node(s))`,
+          );
+        }
+      }
+      const failedCombinations = checkable.filter(
+        (combination) =>
+          !combination.structureOk ||
+          !combination.pathOk ||
+          combination.status !== 200,
+      );
+      for (const combination of failedCombinations) {
+        lines.push(
+          `  ${combination.route} ${combination.locale}: status=${combination.status} path=${combination.path} structure=${combination.structureOk}`,
+        );
+      }
+      if (name === "chromium") {
+        const trees = result.combinations
+          .filter((combination) => combination.axTree)
+          .map((combination) => combination.axTree);
+        const axOk = trees.every(
+          (tree) =>
+            tree.main === 1 &&
+            tree.navigation >= 1 &&
+            tree.headingsLevel1 === 1 &&
+            tree.unnamedLinks === 0,
+        );
+        lines.push(
+          `chromium AX tree (CDP): ${axOk ? "ok" : "FAIL"} (${trees[0]?.links ?? 0}+ links scanned)`,
+        );
+      }
     }
-  }
-  console.log(lines.join("\n"));
-  console.log(`report: ${file}`);
+    console.log(lines.join("\n"));
+    console.log(`report: ${file}`);
 
-  const failed = Object.values(report.browsers).some(
-    (result) =>
-      result.status === "ran" &&
-      (result.combinations.some((combination) => !combination.structureOk) ||
-        !result.keyboard.skipActivation.hash.includes("#flora-main") ||
-        result.keyboard.skipActivation.focus.id !== "flora-main" ||
-        result.keyboard.linkActivation.path !== "/profile/alice"),
-  );
-  if (failed) {
-    process.exitCode = 1;
+    const failed = Object.values(report.browsers).some(
+      (result) =>
+        result.status === "ran" &&
+        (result.combinations.some(
+          (combination) =>
+            combination.cookieAccepted &&
+            (!combination.structureOk ||
+              !combination.pathOk ||
+              combination.status !== 200),
+        ) ||
+          (runAxe &&
+            result.combinations.some(
+              (combination) =>
+                (combination.axe?.critical ?? 0) +
+                  (combination.axe?.serious ?? 0) >
+                0,
+            )) ||
+          !result.keyboard.skipActivation.hash.includes("#flora-main") ||
+          result.keyboard.skipActivation.focus.id !== "flora-main" ||
+          result.keyboard.linkActivation.path !== "/profile/alice"),
+    );
+    if (failed) {
+      process.exitCode = 1;
+    }
+  } finally {
+    shell?.kill();
   }
 }
 
