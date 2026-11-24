@@ -26,6 +26,7 @@
 
 use flora_client_api_contracts::{
     ConversationListItemDto, ConversationsPageDto, MessageItemDto, MessagesPageDto,
+    PostConversationMessageRequest, SendMessageResultDto,
 };
 
 use crate::bridge;
@@ -104,6 +105,20 @@ pub fn read_url(shell_origin: &str, conversation_uuid: &str) -> Result<String, C
     ))
 }
 
+/// `POST /api/messaging/conversations/{uuid}/messages` on the shell origin.
+///
+/// # Errors
+///
+/// [`ChatError::InvalidOrigin`] for a malformed shell origin and
+/// [`ChatError::InvalidConversation`] for a non-UUID conversation id.
+pub fn send_message_url(shell_origin: &str, conversation_uuid: &str) -> Result<String, ChatError> {
+    let uuid = uuid_segment(conversation_uuid)?;
+    Ok(format!(
+        "{}{CONVERSATIONS_PATH}/{uuid}/messages",
+        base(shell_origin)?
+    ))
+}
+
 /// Parses one conversation page.
 ///
 /// # Errors
@@ -135,15 +150,25 @@ pub fn parse_messages(status: u16, body: &str) -> Result<MessagesPageDto, ChatEr
 pub struct ConversationRow {
     /// Conversation id used as the path segment of the next request.
     pub conversation_uuid: String,
+    /// Peer user id, the target of a composed message.
+    pub peer_uuid: String,
     /// Display name, falling back to the username when the name is blank.
     pub name: String,
-    /// Last-message preview: plaintext when the wire carries it, the locked
-    /// label for an FSCP envelope, empty when the conversation has neither.
+    /// Last-message preview: plaintext when the wire carries it, the decrypted
+    /// text when the viewer's keys are unlocked, the locked label for an FSCP
+    /// envelope, empty when the conversation has neither.
     pub preview: String,
     /// Last-message time as sent by the server (`<time datetime>` value).
     pub at: String,
     /// Unread messages in this conversation.
     pub unread: u32,
+}
+
+/// Decrypts one `fscp1:` envelope into its text, or `None` when the viewer's
+/// keys cannot open it.
+pub trait MessageDecryptor {
+    /// Returns the text blocks of `wire`.
+    fn decrypt_text(&self, wire: &str) -> Option<String>;
 }
 
 /// One rendered thread row.
@@ -164,13 +189,15 @@ pub struct MessageRow {
 pub fn conversation_rows(
     page: &ConversationsPageDto,
     locked_preview: &str,
+    decryptor: Option<&dyn MessageDecryptor>,
 ) -> Vec<ConversationRow> {
     page.items
         .iter()
         .map(|item| ConversationRow {
             conversation_uuid: item.conversation_uuid.clone(),
+            peer_uuid: item.other_user_uuid.clone(),
             name: display_name(item).to_string(),
-            preview: conversation_preview(item, locked_preview),
+            preview: conversation_preview(item, locked_preview, decryptor),
             at: item.last_message_at.clone(),
             unread: item.unread_count,
         })
@@ -186,17 +213,47 @@ pub fn message_rows(
     page: &MessagesPageDto,
     locked_preview: &str,
     attachment_label: &str,
+    decryptor: Option<&dyn MessageDecryptor>,
 ) -> Vec<MessageRow> {
     page.items
         .iter()
         .rev()
         .map(|item| MessageRow {
             message_uuid: item.message_uuid.clone(),
-            text: message_text(item, locked_preview, attachment_label),
+            text: message_text(item, locked_preview, attachment_label, decryptor),
             at: item.created_at.clone(),
             from_me: item.is_from_me,
         })
         .collect()
+}
+
+/// Body of `POST /api/messaging/conversations/{uuid}/messages` for one v1 wire.
+///
+/// FSCP v1 carries one recipient row per participant, so both ciphertext fields
+/// are the same string (`try_validate_dual_wire`). The web client sends no media
+/// arrays and no push previews.
+#[must_use]
+pub fn send_message_request(wire: &str) -> PostConversationMessageRequest {
+    PostConversationMessageRequest {
+        encrypted_for_receiver: wire.to_string(),
+        encrypted_for_sender: wire.to_string(),
+        image_asset_uuids: Vec::new(),
+        video_asset_uuids: Vec::new(),
+        voice_asset_uuids: Vec::new(),
+    }
+}
+
+/// Parses the send response.
+///
+/// # Errors
+///
+/// [`ChatError`] carries the status failure or [`ChatError::BadResponse`] when
+/// the body is not the closed `SendMessageResultDto`.
+pub fn parse_send_result(status: u16, body: &str) -> Result<SendMessageResultDto, ChatError> {
+    if status != 200 {
+        return Err(status_error(status));
+    }
+    serde_json::from_str(body).map_err(|_| ChatError::BadResponse)
 }
 
 /// Canonical UUID shape (`8-4-4-4-12` hex) accepted as a path segment.
@@ -249,19 +306,36 @@ fn display_name(item: &ConversationListItemDto) -> &str {
     }
 }
 
-fn conversation_preview(item: &ConversationListItemDto, locked_preview: &str) -> String {
+fn conversation_preview(
+    item: &ConversationListItemDto,
+    locked_preview: &str,
+    decryptor: Option<&dyn MessageDecryptor>,
+) -> String {
     if let Some(text) = plaintext(&item.last_message_content) {
         return text.to_string();
     }
-    if item.last_message_encrypted_for_me.is_some() {
+    if let Some(wire) = item.last_message_encrypted_for_me.as_deref() {
+        if let Some(text) = decryptor.and_then(|decryptor| decryptor.decrypt_text(wire)) {
+            return text;
+        }
         return locked_preview.to_string();
     }
     String::new()
 }
 
-fn message_text(item: &MessageItemDto, locked_preview: &str, attachment_label: &str) -> String {
+fn message_text(
+    item: &MessageItemDto,
+    locked_preview: &str,
+    attachment_label: &str,
+    decryptor: Option<&dyn MessageDecryptor>,
+) -> String {
     if let Some(text) = plaintext(&item.content) {
         return text.to_string();
+    }
+    if let Some(wire) = item.encrypted_for_me.as_deref()
+        && let Some(text) = decryptor.and_then(|decryptor| decryptor.decrypt_text(wire))
+    {
+        return text;
     }
     if !item.voice_asset_uuids.is_empty()
         || !item.image_asset_uuids.is_empty()
@@ -358,6 +432,12 @@ mod tests {
             read_url(SHELL, CONVERSATION).expect("read"),
             format!("https://social.flora-s.net/api/messaging/conversations/{CONVERSATION}/read")
         );
+        assert_eq!(
+            send_message_url(SHELL, CONVERSATION).expect("send"),
+            format!(
+                "https://social.flora-s.net/api/messaging/conversations/{CONVERSATION}/messages"
+            )
+        );
         for bad in [
             "social.flora-s.net",
             "https://social.flora-s.net/api",
@@ -396,6 +476,80 @@ mod tests {
         ] {
             assert!(!is_uuid(value), "{value}");
         }
+    }
+
+    #[test]
+    fn decrypted_wires_replace_the_locked_label() {
+        struct Fake;
+        impl MessageDecryptor for Fake {
+            fn decrypt_text(&self, wire: &str) -> Option<String> {
+                (wire == "cipher").then(|| "Decrypted text".to_string())
+            }
+        }
+        let conversations = ConversationsPageDto {
+            has_more: false,
+            items: vec![conversation("Bob", "bob", None, Some("cipher"), 1)],
+            next_cursor: None,
+        };
+        let rows = conversation_rows(&conversations, "Encrypted message", Some(&Fake));
+        assert_eq!(rows[0].preview, "Decrypted text");
+
+        let thread = MessagesPageDto {
+            has_more: false,
+            items: vec![message(MESSAGE, None, Some("cipher"), false, false)],
+            next_cursor: None,
+        };
+        let rows = message_rows(&thread, "Encrypted message", "Attachment", Some(&Fake));
+        assert_eq!(rows[0].text, "Decrypted text");
+
+        let unknown = MessagesPageDto {
+            has_more: false,
+            items: vec![message(MESSAGE, None, Some("other"), false, false)],
+            next_cursor: None,
+        };
+        let rows = message_rows(&unknown, "Encrypted message", "Attachment", Some(&Fake));
+        assert_eq!(rows[0].text, "Encrypted message");
+    }
+
+    #[test]
+    fn send_request_uses_one_wire_for_both_ciphertexts() {
+        let wire = "fscp1:example";
+        let request = send_message_request(wire);
+        assert_eq!(request.encrypted_for_receiver, wire);
+        assert_eq!(request.encrypted_for_sender, wire);
+        assert!(request.image_asset_uuids.is_empty());
+        assert!(request.video_asset_uuids.is_empty());
+        assert!(request.voice_asset_uuids.is_empty());
+        assert_eq!(
+            serde_json::to_value(&request).expect("json"),
+            serde_json::json!({
+                "encryptedForReceiver": wire,
+                "encryptedForSender": wire,
+                "voiceAssetUuids": [],
+                "imageAssetUuids": [],
+                "videoAssetUuids": [],
+            })
+        );
+    }
+
+    #[test]
+    fn send_result_is_closed() {
+        let body = serde_json::json!({
+            "messageUuid": MESSAGE,
+            "createdAt": "2026-11-24T10:00:00Z",
+            "encryptedForMe": "fscp1:example",
+        })
+        .to_string();
+        let result = parse_send_result(200, &body).expect("result");
+        assert_eq!(result.message_uuid, MESSAGE);
+        assert!(matches!(
+            parse_send_result(401, &body),
+            Err(ChatError::Unauthorized)
+        ));
+        assert!(matches!(
+            parse_send_result(200, "{}"),
+            Err(ChatError::BadResponse)
+        ));
     }
 
     #[test]
@@ -446,10 +600,11 @@ mod tests {
             ],
             next_cursor: None,
         };
-        let rows = conversation_rows(&page, "Encrypted message");
+        let rows = conversation_rows(&page, "Encrypted message", None);
         assert_eq!(rows[0].name, "bob");
         assert_eq!(rows[0].preview, "Encrypted message");
         assert_eq!(rows[0].unread, 3);
+        assert_eq!(rows[0].peer_uuid, PEER);
         assert_eq!(rows[1].name, "Carol");
         assert_eq!(rows[1].preview, "See you soon");
         assert_eq!(rows[1].unread, 0);
@@ -479,7 +634,7 @@ mod tests {
             ],
             next_cursor: None,
         };
-        let rows = message_rows(&page, "Encrypted message", "Attachment");
+        let rows = message_rows(&page, "Encrypted message", "Attachment", None);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].text, "Hello Bob");
         assert!(rows[0].from_me);

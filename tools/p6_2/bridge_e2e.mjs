@@ -47,9 +47,19 @@ import { execFileSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
-import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import {
+  ALICE,
+  BOB,
+  BOB_CONVERSATION,
+  BOB_MESSAGE,
+  CAROL_CONVERSATION,
+  MY_MESSAGE,
+  SENT_TEXT,
+  startStub,
+} from "./bridge_e2e_stub.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..", "..");
@@ -102,11 +112,6 @@ const CSRF = "p6-2d-csrf";
 const COOKIE = `__Host-flora_refresh=${SESSION_ID}; __Host-flora_csrf=${CSRF}`;
 const UNREAD = 3;
 const EXPIRY_SECONDS = 3;
-const BOB_CONVERSATION = "11111111-1111-4111-8111-111111111111";
-const CAROL_CONVERSATION = "33333333-3333-4333-8333-333333333333";
-const BOB_MESSAGE = "77777777-7777-4777-8777-777777777777";
-const MY_MESSAGE = "99999999-9999-4999-8999-999999999999";
-const BOB = "22222222-2222-4222-8222-222222222222";
 
 function valueOf(flag) {
   const index = process.argv.indexOf(flag);
@@ -174,6 +179,15 @@ async function waitForUnread(frame) {
   });
 }
 
+/**
+ * Console noise the FSCP resolve legitimately produces: the browser logs a 404
+ * for `GET key-backup` and for an unpublished own key. Those probes are part of
+ * the state machine, not failures.
+ */
+function unexpectedConsole(messages) {
+  return messages.filter((text) => !/404 \(Not Found\)/.test(text));
+}
+
 async function waitFor(predicate, timeoutMs, label) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
@@ -192,139 +206,6 @@ function capture(child, label) {
     const text = String(chunk).trim();
     if (text) console.error(`[${label}] ${text}`);
   });
-}
-
-function startStub() {
-  const requests = [];
-  const reads = new Set();
-  const json = (response, status, value) => {
-    response.writeHead(status, { "content-type": "application/json" });
-    response.end(JSON.stringify(value));
-  };
-  const conversations = {
-    items: [
-      {
-        conversationUuid: BOB_CONVERSATION,
-        otherUserUuid: BOB,
-        otherUsername: "bob",
-        otherDisplayName: "Bob",
-        otherAvatarUuid: null,
-        lastMessageEncryptedForMe: "ZmxjcC13aXJl",
-        lastMessageContent: null,
-        lastMessageAt: "2026-11-24T10:00:00Z",
-        lastMessageIsFromMe: false,
-        lastMessageIsRead: false,
-        unreadCount: UNREAD,
-        otherUserIsOnline: true,
-        otherUserLastSeenAt: "2026-11-24T09:59:00Z",
-      },
-      {
-        conversationUuid: CAROL_CONVERSATION,
-        otherUserUuid: "44444444-4444-4444-8444-444444444444",
-        otherUsername: "carol",
-        otherDisplayName: "Carol",
-        otherAvatarUuid: null,
-        lastMessageEncryptedForMe: null,
-        lastMessageContent: "See you soon",
-        lastMessageAt: "2026-11-23T18:30:00Z",
-        lastMessageIsFromMe: true,
-        lastMessageIsRead: true,
-        unreadCount: 0,
-        otherUserIsOnline: false,
-        otherUserLastSeenAt: null,
-      },
-    ],
-    nextCursor: null,
-    hasMore: false,
-  };
-  const bobThread = {
-    items: [
-      {
-        messageUuid: BOB_MESSAGE,
-        senderUserUuid: BOB,
-        encryptedForMe: "ZmxjcC13aXJl",
-        content: null,
-        createdAt: "2026-11-24T10:00:00Z",
-        isRead: false,
-        isFromMe: false,
-        voiceAssetUuids: [],
-        imageAssetUuids: [],
-        videoAssetUuids: [],
-        serverFrankReceipt: null,
-        frankTagBase64Url: null,
-      },
-      {
-        messageUuid: MY_MESSAGE,
-        senderUserUuid: "99999999-9999-4999-8999-999999999999",
-        encryptedForMe: null,
-        content: "Hello Bob",
-        createdAt: "2026-11-24T09:58:00Z",
-        isRead: true,
-        isFromMe: true,
-        voiceAssetUuids: [],
-        imageAssetUuids: [],
-        videoAssetUuids: [],
-        serverFrankReceipt: null,
-        frankTagBase64Url: null,
-      },
-    ],
-    nextCursor: null,
-    hasMore: false,
-  };
-  const server = http.createServer((request, response) => {
-    const pathname = new URL(request.url, "http://stub").pathname;
-    requests.push({
-      method: request.method,
-      url: request.url,
-      authorization: request.headers.authorization ?? "",
-      origin: request.headers.origin ?? "",
-    });
-    const authorized =
-      request.headers.authorization === `Bearer ${ACCESS_TOKEN}`;
-    if (!authorized) {
-      json(response, 401, { error: "stub" });
-      return;
-    }
-    if (pathname === "/api/auth/me") {
-      json(response, 200, {
-        userUuid: "7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d",
-        username: "alice",
-        displayName: "Alice",
-        status: "",
-        phone: "",
-        email: "alice@example.org",
-        followersCount: 1,
-        followingCount: 2,
-        accountBlocked: false,
-      });
-      return;
-    }
-    if (pathname === "/api/messaging/unread-count") {
-      json(response, 200, { unreadCount: reads.size > 0 ? 0 : UNREAD });
-      return;
-    }
-    if (pathname === "/api/messaging/conversations") {
-      json(response, 200, conversations);
-      return;
-    }
-    if (
-      pathname === `/api/messaging/conversations/${BOB_CONVERSATION}/messages`
-    ) {
-      json(response, 200, bobThread);
-      return;
-    }
-    if (
-      request.method === "POST" &&
-      pathname === `/api/messaging/conversations/${BOB_CONVERSATION}/read`
-    ) {
-      reads.add(BOB_CONVERSATION);
-      response.writeHead(204);
-      response.end();
-      return;
-    }
-    json(response, 404, { error: "stub" });
-  });
-  return { server, requests, reset: () => reads.clear() };
 }
 
 function harnessHtml(messagingOrigin) {
@@ -564,16 +445,75 @@ async function runOpenerBrowser(
     checks.dataRequestsAuthorized = stub.requests
       .filter(
         (entry) =>
-          entry.url.startsWith("/api/messaging/") &&
+          (entry.url.startsWith("/api/messaging/") ||
+            entry.url.includes("/e2e-public-key")) &&
           !entry.url.startsWith("/api/messaging/unread-count"),
       )
       .every((entry) => entry.authorization === `Bearer ${ACCESS_TOKEN}`);
-    checks.composerLocked = await chat
-      .locator(".flora-chat__locked")
+
+    // P6-2g: the chat resolves the FSCP material through the bridge. A fresh
+    // account creates and publishes its agreement key; the composer opens only
+    // after that resolve said `ready`.
+    await chat.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    checks.unlockReady = true;
+    checks.ownKeyPublished = stub.requests.some(
+      (entry) =>
+        entry.url === "/api/auth/me/e2e-public-key" &&
+        entry.publicKeyBytes === 32,
+    );
+    checks.composerVisible = await chat
+      .locator("#flora-chat-composer")
       .isVisible();
-    checks.composerLockedTitle = await chat
-      .locator("#flora-chat-locked-title")
+    checks.lockedPanelHidden = !(await chat
+      .locator(".flora-chat__locked")
+      .isVisible());
+    checks.unlockStatus = await chat
+      .locator("#flora-chat-unlock-status")
       .textContent();
+
+    // Compose one message: the wire is built in wasm, validated structurally by
+    // the stub and then decrypted back by the same entry for the thread.
+    await chat.fill(`#flora-chat-composer-text`, SENT_TEXT);
+    await chat.click(`#flora-chat-composer-send`);
+    await waitFor(
+      () => stub.state.wires.length === 1,
+      30000,
+      "one accepted FSCP wire",
+    );
+    const sentRequest = stub.requests.find(
+      (entry) => entry.method === "POST" && entry.wireProblem !== undefined,
+    );
+    checks.wireAccepted = sentRequest?.wireProblem === "none";
+    checks.wireBytes = stub.state.wires[0]?.bytes ?? 0;
+    await chat.waitForFunction(
+      (text) => {
+        const items = document.querySelectorAll(
+          "#flora-chat-thread li .flora-chat__message-text",
+        );
+        return items.length > 0 && items[items.length - 1].textContent === text;
+      },
+      SENT_TEXT,
+      { timeout: 20000 },
+    );
+    checks.sentThreadText = await chat
+      .locator("#flora-chat-thread li:last-child .flora-chat__message-text")
+      .textContent();
+    await chat.waitForFunction(
+      ({ uuid, text }) => {
+        const node = document.querySelector(
+          `#flora-chat-conversations button[data-conversation="${uuid}"] .flora-chat__conversation-preview`,
+        );
+        return Boolean(node && node.textContent === text);
+      },
+      { uuid: BOB_CONVERSATION, text: SENT_TEXT },
+      { timeout: 20000 },
+    );
+    checks.sentPreviewDecrypted = true;
+    checks.composerCleared =
+      (await chat.locator("#flora-chat-composer-text").inputValue()) === "";
+
     checks.bodyBackground = await chat.evaluate(
       () => getComputedStyle(document.body).backgroundColor,
     );
@@ -609,6 +549,14 @@ async function runOpenerBrowser(
     checks.unreadHiddenAfterLock = !(await chat
       .locator("#flora-bridge-unread")
       .isVisible());
+    checks.unlockResetOnLock =
+      (await chat.getAttribute("html", "data-flora-unlock")) === "waiting";
+    checks.composerHiddenOnLock = !(await chat
+      .locator("#flora-chat-composer")
+      .isVisible());
+    checks.lockedPanelVisibleOnLock = await chat
+      .locator(".flora-chat__locked")
+      .isVisible();
     await context.close();
 
     // Anonymous navigation is a hard redirect to the auth form.
@@ -623,8 +571,9 @@ async function runOpenerBrowser(
   } finally {
     await browser.close();
   }
-  checks.noConsoleErrors = openerConsole.length === 0;
+  checks.noConsoleErrors = unexpectedConsole(openerConsole).length === 0;
   checks.consoleErrors = openerConsole;
+  checks.unexpectedConsoleErrors = unexpectedConsole(openerConsole);
   const passed =
     checks.openerConnected &&
     checks.statusLabel === "Chat is open." &&
@@ -663,8 +612,16 @@ async function runOpenerBrowser(
     checks.readMarked &&
     checks.unreadHiddenAfterRead &&
     checks.dataRequestsAuthorized &&
-    checks.composerLocked &&
-    checks.composerLockedTitle === "End-to-end chat is locked" &&
+    checks.unlockReady &&
+    checks.ownKeyPublished &&
+    checks.composerVisible &&
+    checks.lockedPanelHidden &&
+    checks.unlockStatus === "Encryption is unlocked." &&
+    checks.wireAccepted &&
+    checks.wireBytes > 0 &&
+    checks.sentThreadText === SENT_TEXT &&
+    checks.sentPreviewDecrypted &&
+    checks.composerCleared &&
     checks.bodyBackground === "rgb(10, 10, 10)" &&
     checks.chatAxe.available &&
     checks.chatAxe.critical === 0 &&
@@ -674,6 +631,9 @@ async function runOpenerBrowser(
     checks.ticketInUrlAbsent &&
     checks.locked &&
     checks.unreadHiddenAfterLock &&
+    checks.unlockResetOnLock &&
+    checks.composerHiddenOnLock &&
+    checks.lockedPanelVisibleOnLock &&
     checks.anonymousRedirectsToLogin &&
     checks.noConsoleErrors;
   return {
@@ -754,6 +714,19 @@ async function runHarnessBrowser(
     );
     checks.iframeUrlClean = !(await chat.url()).includes("ticket");
 
+    // The harness ticket carries no account hint, so the chat refuses to guess
+    // a key namespace and keeps the composer locked.
+    await chat.waitForSelector('html[data-flora-unlock="unavailable"]', {
+      timeout: 10000,
+    });
+    checks.unlockUnavailable = true;
+    checks.composerHidden = !(await chat
+      .locator("#flora-chat-composer")
+      .isVisible());
+    checks.lockedPanelVisible = await chat
+      .locator(".flora-chat__locked")
+      .isVisible();
+
     // A message posted by the document itself is not from the shell window.
     await page.evaluate(() => window.__selfLock());
     await chat.waitForTimeout(150);
@@ -785,7 +758,7 @@ async function runHarnessBrowser(
   } finally {
     await browser.close();
   }
-  checks.noConsoleErrors = consoleErrors.length === 0;
+  checks.noConsoleErrors = unexpectedConsole(consoleErrors).length === 0;
   checks.consoleErrors = consoleErrors;
   const passed =
     checks.connected &&
@@ -793,6 +766,9 @@ async function runHarnessBrowser(
     checks.ticketGranted &&
     checks.ticketInUrlAbsent &&
     checks.iframeUrlClean &&
+    checks.unlockUnavailable &&
+    checks.composerHidden &&
+    checks.lockedPanelVisible &&
     checks.selfLockIgnored &&
     checks.locked &&
     checks.unreadHiddenAfterLock &&
@@ -1117,7 +1093,9 @@ async function runPopupBrowser(
   }
   // The deliberate ticket 503 is the only expected console noise.
   const unexpectedErrors = consoleErrors.filter(
-    (text) => !/503 \(Service Unavailable\)/.test(text),
+    (text) =>
+      !/503 \(Service Unavailable\)/.test(text) &&
+      !/404 \(Not Found\)/.test(text),
   );
   checks.noConsoleErrors = unexpectedErrors.length === 0;
   checks.consoleErrors = consoleErrors;
@@ -1146,6 +1124,110 @@ async function runPopupBrowser(
   return {
     browser: browserName,
     scenario: "popup",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
+/// An initialized account with no local keys: the chat must ask for the account
+/// password and report the missing backup instead of creating a second identity.
+async function runRestoreBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset("backup");
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "restore", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await page.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      await route.fulfill({ response });
+    });
+    await page.goto(`${shellOrigin}/messages`);
+    const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+    const chat = await frameHandle.contentFrame();
+    if (!chat) throw new Error("messaging iframe did not load");
+    chat.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await chat.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 20000,
+    });
+    await chat.waitForSelector('html[data-flora-unlock="needs-password"]', {
+      timeout: 30000,
+    });
+    checks.needsPassword = true;
+    checks.formVisible = await chat
+      .locator("#flora-chat-unlock-form")
+      .isVisible();
+    checks.composerHidden = !(await chat
+      .locator("#flora-chat-composer")
+      .isVisible());
+    checks.noOwnKeyPublished = !stub.requests.some(
+      (entry) => entry.url === "/api/auth/me/e2e-public-key",
+    );
+
+    await chat.fill("#flora-chat-unlock-password", "correct horse battery");
+    await chat.click("#flora-chat-unlock-submit");
+    await chat.waitForSelector('html[data-flora-unlock="no-backup"]', {
+      timeout: 30000,
+    });
+    checks.noBackup = true;
+    checks.formHiddenAfterSubmit = !(await chat
+      .locator("#flora-chat-unlock-form")
+      .isVisible());
+    checks.noBackupLabel = await chat
+      .locator("#flora-chat-unlock-status")
+      .textContent();
+    checks.backupRequested = stub.requests.some(
+      (entry) =>
+        entry.method === "GET" && entry.url === "/api/messaging/e2e/key-backup",
+    );
+    checks.noConsoleErrors = unexpectedConsole(consoleErrors).length === 0;
+    checks.consoleErrors = consoleErrors;
+    checks.passwordCleared =
+      (await chat.locator("#flora-chat-unlock-password").inputValue()) === "";
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+  const passed =
+    checks.needsPassword &&
+    checks.formVisible &&
+    checks.composerHidden &&
+    checks.noOwnKeyPublished &&
+    checks.noBackup &&
+    checks.formHiddenAfterSubmit &&
+    Boolean(checks.noBackupLabel && checks.noBackupLabel.length > 0) &&
+    checks.backupRequested &&
+    checks.passwordCleared &&
+    checks.noConsoleErrors;
+  return {
+    browser: browserName,
+    scenario: "restore",
     status: "ran",
     passed,
     checks,
@@ -1259,6 +1341,14 @@ async function main() {
         await runOpenerBrowser(browserName, shellOrigin, messagingOrigin, stub),
       );
       results.push(
+        await runRestoreBrowser(
+          browserName,
+          shellOrigin,
+          messagingOrigin,
+          stub,
+        ),
+      );
+      results.push(
         await runHarnessBrowser(
           browserName,
           shellOrigin,
@@ -1274,7 +1364,7 @@ async function main() {
       );
     }
     const report = {
-      slice: "P6-2f-chat-data",
+      slice: "P6-2g-fscp-unlock",
       shellOrigin,
       messagingOrigin,
       server,

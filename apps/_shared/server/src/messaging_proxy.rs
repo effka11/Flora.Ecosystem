@@ -83,7 +83,9 @@ pub const MESSAGING_PROXY_RESPONSE_HEADERS: &[&str] = &[
 /// rejected before any token or upstream work happens.
 #[must_use]
 pub fn is_forwardable_path(path: &str) -> bool {
-    if !path.starts_with(BRIDGE_MESSAGING_PREFIX) || !bridge_scope_allows(path) {
+    let in_scope = path.starts_with(BRIDGE_MESSAGING_PREFIX)
+        || crate::bridge_token::bridge_e2e_public_key_path(path);
+    if !in_scope || !bridge_scope_allows(path) {
         return false;
     }
     if path.chars().any(|ch| ch.is_control() || ch == '\\') {

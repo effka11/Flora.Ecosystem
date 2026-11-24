@@ -22,6 +22,9 @@ pub const SHELL_ORIGIN_ATTR: &str = "data-flora-shell-origin";
 /// Document attribute carrying the bridge phase for tests/telemetry.
 pub const BRIDGE_STATE_ATTR: &str = "data-flora-bridge";
 
+/// Document attribute carrying the FSCP unlock phase for tests/telemetry.
+pub const UNLOCK_STATE_ATTR: &str = "data-flora-unlock";
+
 /// Node whose text is the localized connection state.
 pub const BRIDGE_STATUS_ID: &str = "flora-bridge-status";
 
@@ -36,6 +39,25 @@ pub const BRIDGE_CONNECTED: &str = "connected";
 pub const BRIDGE_LOCKED: &str = "locked";
 /// Handshake or proxy failed; the user reopens chat from Flora.
 pub const BRIDGE_ERROR: &str = "error";
+
+/// No unlock attempt has finished yet.
+pub const UNLOCK_WAITING: &str = "waiting";
+/// A resolve or password restore is running.
+pub const UNLOCK_WORKING: &str = "working";
+/// Keys are open: reading and writing are available.
+pub const UNLOCK_READY: &str = "ready";
+/// Keys are open, but the server is unreachable: reading only.
+pub const UNLOCK_DEGRADED: &str = "degraded";
+/// The account has E2E state and this device needs the password.
+pub const UNLOCK_NEEDS_PASSWORD: &str = "needs-password";
+/// The password did not open the key backup.
+pub const UNLOCK_WRONG_PASSWORD: &str = "wrong-password";
+/// The account has E2E state but no password backup to restore.
+pub const UNLOCK_NO_BACKUP: &str = "no-backup";
+/// The shell did not name the account, so keys cannot be namespaced.
+pub const UNLOCK_UNAVAILABLE: &str = "unavailable";
+/// Unlock failed; a retry may help.
+pub const UNLOCK_ERROR: &str = "error";
 
 /// Localized labels the entry repaints the status node with.
 pub const LABEL_CONNECTED_ATTR: &str = "data-flora-label-connected";
@@ -53,6 +75,36 @@ pub const LABEL_SENDER_ME_ATTR: &str = "data-flora-label-sender-me";
 pub const LABEL_SENDER_THEM_ATTR: &str = "data-flora-label-sender-them";
 /// Accessible name of one unread badge in the conversation list.
 pub const LABEL_UNREAD_ATTR: &str = "data-flora-label-unread";
+/// Unlock panel status while the resolve runs.
+pub const LABEL_UNLOCK_WAITING_ATTR: &str = "data-flora-label-unlock-waiting";
+/// Unlock panel status while a resolve/password restore runs.
+pub const LABEL_UNLOCKING_ATTR: &str = "data-flora-label-unlocking";
+/// Unlock panel status once keys are open.
+pub const LABEL_UNLOCK_READY_ATTR: &str = "data-flora-label-unlock-ready";
+/// Unlock panel status when only reading is available.
+pub const LABEL_UNLOCK_DEGRADED_ATTR: &str = "data-flora-label-unlock-degraded";
+/// Unlock panel status when the password is required.
+pub const LABEL_UNLOCK_NEEDS_ATTR: &str = "data-flora-label-unlock-needs";
+/// Unlock panel error when the password did not open the backup.
+pub const LABEL_UNLOCK_WRONG_ATTR: &str = "data-flora-label-unlock-wrong";
+/// Unlock panel status when no backup exists to restore.
+pub const LABEL_UNLOCK_NO_BACKUP_ATTR: &str = "data-flora-label-unlock-no-backup";
+/// Unlock panel status when the shell named no account.
+pub const LABEL_UNLOCK_UNAVAILABLE_ATTR: &str = "data-flora-label-unlock-unavailable";
+/// Unlock panel status for a terminal failure.
+pub const LABEL_UNLOCK_ERROR_ATTR: &str = "data-flora-label-unlock-error";
+/// Password field label.
+pub const LABEL_PASSWORD_ATTR: &str = "data-flora-label-password";
+/// Unlock submit button label.
+pub const LABEL_UNLOCK_SUBMIT_ATTR: &str = "data-flora-label-unlock-submit";
+/// Composer field label.
+pub const LABEL_COMPOSER_LABEL_ATTR: &str = "data-flora-label-composer";
+/// Composer send button label.
+pub const LABEL_COMPOSER_SEND_ATTR: &str = "data-flora-label-composer-send";
+/// Empty-message error.
+pub const LABEL_COMPOSER_EMPTY_ATTR: &str = "data-flora-label-composer-empty";
+/// Send failure error.
+pub const LABEL_COMPOSER_ERROR_ATTR: &str = "data-flora-label-composer-error";
 
 /// Conversation list container.
 pub const CONVERSATIONS_ID: &str = "flora-chat-conversations";
@@ -68,6 +120,33 @@ pub const PEER_NAME_ID: &str = "flora-chat-peer-name";
 pub const CHAT_ERROR_ID: &str = "flora-chat-error";
 /// Retry button revealed with the failure line.
 pub const CHAT_RETRY_ID: &str = "flora-chat-retry";
+/// Unlock panel container.
+pub const UNLOCK_ID: &str = "flora-chat-unlock";
+/// Unlock panel status line.
+pub const UNLOCK_STATUS_ID: &str = "flora-chat-unlock-status";
+/// Password form inside the unlock panel.
+pub const UNLOCK_FORM_ID: &str = "flora-chat-unlock-form";
+/// Password input.
+pub const UNLOCK_PASSWORD_ID: &str = "flora-chat-unlock-password";
+/// Unlock submit button.
+pub const UNLOCK_SUBMIT_ID: &str = "flora-chat-unlock-submit";
+/// Unlock error line.
+pub const UNLOCK_ERROR_ID: &str = "flora-chat-unlock-error";
+/// Locked-composer panel (replaced by the composer when keys open).
+pub const LOCKED_ID: &str = "flora-chat-locked";
+/// Composer form.
+pub const COMPOSER_ID: &str = "flora-chat-composer";
+/// Composer textarea.
+pub const COMPOSER_TEXT_ID: &str = "flora-chat-composer-text";
+/// Composer send button.
+pub const COMPOSER_SEND_ID: &str = "flora-chat-composer-send";
+/// Composer error line.
+pub const COMPOSER_ERROR_ID: &str = "flora-chat-composer-error";
+/// Hidden node carrying the unlock/composer labels.
+///
+/// Leptos/tachys caps one element at 26 attributes, so the chat labels are
+/// split between `<main>` (chrome/bridge) and this node.
+pub const LABELS_ID: &str = "flora-chat-labels";
 
 /// Everything the SSR page needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +181,40 @@ pub struct MessagingContent {
     pub locked_title: String,
     /// Locked composer explanation.
     pub locked_body: String,
+    /// Unlock panel heading.
+    pub unlock_title: String,
+    /// Unlock panel explanation.
+    pub unlock_body: String,
+    /// Password field label.
+    pub password_label: String,
+    /// Unlock submit label.
+    pub unlock_submit: String,
+    /// Initial unlock status.
+    pub unlock_waiting: String,
+    /// Unlock status while a resolve runs.
+    pub unlocking: String,
+    /// Unlock status once keys are open.
+    pub unlock_ready: String,
+    /// Unlock status when only reading is available.
+    pub unlock_degraded: String,
+    /// Unlock status when the password is required.
+    pub unlock_needs: String,
+    /// Unlock error when the password did not open the backup.
+    pub unlock_wrong: String,
+    /// Unlock status when no backup exists to restore.
+    pub unlock_no_backup: String,
+    /// Unlock status when the shell named no account.
+    pub unlock_unavailable: String,
+    /// Unlock status for a terminal failure.
+    pub unlock_error: String,
+    /// Composer field label.
+    pub composer_label: String,
+    /// Composer send label.
+    pub composer_send: String,
+    /// Empty-message error.
+    pub composer_empty: String,
+    /// Send failure error.
+    pub composer_error: String,
     /// Preview text of an undecrypted FSCP message.
     pub locked_preview: String,
     /// Data-loading failure line.
@@ -144,6 +257,23 @@ impl MessagingContent {
             select_conversation: message("messaging.chat.select")?,
             locked_title: message("messaging.chat.locked_title")?,
             locked_body: message("messaging.chat.locked_body")?,
+            unlock_title: message("messaging.chat.unlock.title")?,
+            unlock_body: message("messaging.chat.unlock.body")?,
+            password_label: message("messaging.chat.unlock.password")?,
+            unlock_submit: message("messaging.chat.unlock.submit")?,
+            unlock_waiting: message("messaging.chat.unlock.waiting")?,
+            unlocking: message("messaging.chat.unlock.unlocking")?,
+            unlock_ready: message("messaging.chat.unlock.ready")?,
+            unlock_degraded: message("messaging.chat.unlock.degraded")?,
+            unlock_needs: message("messaging.chat.unlock.needs_password")?,
+            unlock_wrong: message("messaging.chat.unlock.wrong_password")?,
+            unlock_no_backup: message("messaging.chat.unlock.no_backup")?,
+            unlock_unavailable: message("messaging.chat.unlock.unavailable")?,
+            unlock_error: message("messaging.chat.unlock.error")?,
+            composer_label: message("messaging.chat.composer.label")?,
+            composer_send: message("messaging.chat.composer.send")?,
+            composer_empty: message("messaging.chat.composer.empty")?,
+            composer_error: message("messaging.chat.composer.error")?,
             locked_preview: message("messaging.chat.locked_preview")?,
             load_error: message("messaging.chat.load_error")?,
             retry: message("messaging.chat.retry")?,
@@ -179,6 +309,23 @@ pub fn body_html(content: MessagingContent) -> String {
     let select_conversation = content.select_conversation.clone();
     let locked_title = content.locked_title.clone();
     let locked_body = content.locked_body.clone();
+    let unlock_title = content.unlock_title.clone();
+    let unlock_body = content.unlock_body.clone();
+    let password_label = content.password_label.clone();
+    let unlock_submit = content.unlock_submit.clone();
+    let unlock_waiting = content.unlock_waiting.clone();
+    let unlocking = content.unlocking.clone();
+    let unlock_ready = content.unlock_ready.clone();
+    let unlock_degraded = content.unlock_degraded.clone();
+    let unlock_needs = content.unlock_needs.clone();
+    let unlock_wrong = content.unlock_wrong.clone();
+    let unlock_no_backup = content.unlock_no_backup.clone();
+    let unlock_unavailable = content.unlock_unavailable.clone();
+    let unlock_error = content.unlock_error.clone();
+    let composer_label = content.composer_label.clone();
+    let composer_send = content.composer_send.clone();
+    let composer_empty = content.composer_empty.clone();
+    let composer_error = content.composer_error.clone();
     let load_error = content.load_error.clone();
     let retry = content.retry.clone();
     let noscript = content.noscript.clone();
@@ -204,6 +351,7 @@ pub fn body_html(content: MessagingContent) -> String {
             data-flora-route=MESSAGING_ROUTE_KEY
             data-flora-shell-origin=shell_origin
             data-flora-bridge=BRIDGE_WAITING
+            data-flora-unlock=UNLOCK_WAITING
             data-flora-label-connected=connected_label
             data-flora-label-locked=locked_label
             data-flora-label-error=error_label
@@ -213,10 +361,51 @@ pub fn body_html(content: MessagingContent) -> String {
             data-flora-label-sender-them=sender_them
             data-flora-label-unread=unread_label_attr
         >
+            <div id=LABELS_ID hidden=true
+                data-flora-label-unlock-waiting=unlock_waiting.clone()
+                data-flora-label-unlocking=unlocking
+                data-flora-label-unlock-ready=unlock_ready
+                data-flora-label-unlock-degraded=unlock_degraded
+                data-flora-label-unlock-needs=unlock_needs
+                data-flora-label-unlock-wrong=unlock_wrong
+                data-flora-label-unlock-no-backup=unlock_no_backup
+                data-flora-label-unlock-unavailable=unlock_unavailable
+                data-flora-label-unlock-error=unlock_error
+                data-flora-label-password=password_label.clone()
+                data-flora-label-unlock-submit=unlock_submit.clone()
+                data-flora-label-composer=composer_label.clone()
+                data-flora-label-composer-send=composer_send.clone()
+                data-flora-label-composer-empty=composer_empty
+                data-flora-label-composer-error=composer_error
+            ></div>
             <h1 class="flora-page__title">{title}</h1>
             <p class="flora-page__intro">{description}</p>
             <p id=BRIDGE_STATUS_ID role="status" aria-live="polite">{waiting_label}</p>
             <p id=BRIDGE_UNREAD_ID aria-label=unread_label hidden=true></p>
+            <section
+                id=UNLOCK_ID
+                class="flora-chat__unlock"
+                aria-labelledby="flora-chat-unlock-title"
+            >
+                <h2 id="flora-chat-unlock-title" class="flora-chat__heading">
+                    {unlock_title}
+                </h2>
+                <p>{unlock_body}</p>
+                <p id=UNLOCK_STATUS_ID role="status" aria-live="polite">
+                    {unlock_waiting}
+                </p>
+                <form id=UNLOCK_FORM_ID hidden=true>
+                    <label for=UNLOCK_PASSWORD_ID>{password_label}</label>
+                    <input
+                        id=UNLOCK_PASSWORD_ID
+                        type="password"
+                        autocomplete="current-password"
+                        required=true
+                    />
+                    <button id=UNLOCK_SUBMIT_ID type="submit">{unlock_submit}</button>
+                </form>
+                <p id=UNLOCK_ERROR_ID role="alert" hidden=true></p>
+            </section>
             <div class="flora-chat">
                 <section class="flora-chat__panel" aria-labelledby="flora-chat-list-title">
                     <h2 id="flora-chat-list-title" class="flora-chat__heading">{list_title}</h2>
@@ -234,12 +423,25 @@ pub fn body_html(content: MessagingContent) -> String {
                     <button id=CHAT_RETRY_ID type="button" class="flora-chat__retry" hidden=true>
                         {retry}
                     </button>
-                    <section class="flora-chat__locked" aria-labelledby="flora-chat-locked-title">
+                    <section class="flora-chat__locked" id=LOCKED_ID aria-labelledby="flora-chat-locked-title">
                         <h3 id="flora-chat-locked-title" class="flora-chat__heading">
                             {locked_title}
                         </h3>
                         <p>{locked_body}</p>
                     </section>
+                    <form id=COMPOSER_ID class="flora-chat__composer" hidden=true>
+                        <label for=COMPOSER_TEXT_ID>{composer_label}</label>
+                        <textarea
+                            id=COMPOSER_TEXT_ID
+                            rows="2"
+                            maxlength="4000"
+                            required=true
+                        ></textarea>
+                        <button id=COMPOSER_SEND_ID type="submit">
+                            {composer_send}
+                        </button>
+                        <p id=COMPOSER_ERROR_ID class="flora-chat__error" role="alert" hidden=true></p>
+                    </form>
                 </section>
             </div>
             <noscript>
@@ -284,6 +486,7 @@ mod tests {
         assert!(body.contains("data-flora-route=\"messages\""));
         assert!(body.contains("data-flora-shell-origin=\"https://social.flora-s.net\""));
         assert!(body.contains("data-flora-bridge=\"waiting\""));
+        assert!(body.contains("data-flora-unlock=\"waiting\""));
         assert!(body.contains("id=\"flora-bridge-status\""));
         assert!(body.contains("role=\"status\""));
         assert!(body.contains("id=\"flora-bridge-unread\""));
@@ -296,6 +499,18 @@ mod tests {
         assert!(body.contains("id=\"flora-chat-peer-name\""));
         assert!(body.contains("id=\"flora-chat-error\""));
         assert!(body.contains("id=\"flora-chat-retry\""));
+        assert!(body.contains("id=\"flora-chat-labels\""));
+        assert!(body.contains("data-flora-label-unlock-needs="));
+        assert!(body.contains("data-flora-label-composer="));
+        assert!(body.contains("id=\"flora-chat-unlock\""));
+        assert!(body.contains("id=\"flora-chat-unlock-status\""));
+        assert!(body.contains("id=\"flora-chat-unlock-form\""));
+        assert!(body.contains("id=\"flora-chat-unlock-password\""));
+        assert!(body.contains("autocomplete=\"current-password\""));
+        assert!(body.contains("id=\"flora-chat-locked\""));
+        assert!(body.contains("id=\"flora-chat-composer\""));
+        assert!(body.contains("id=\"flora-chat-composer-text\""));
+        assert!(body.contains("type=\"password\""));
         assert!(body.contains("<noscript>"));
         assert!(!body.contains("data-flora-payload"));
         assert!(!body.contains("<script"));

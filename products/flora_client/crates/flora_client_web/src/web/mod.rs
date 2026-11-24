@@ -38,8 +38,11 @@
 //! belong to later slices.
 
 pub mod clock;
+#[cfg(feature = "bindings")]
 pub mod facade;
 #[cfg(feature = "fscp")]
+pub mod fscp;
+#[cfg(all(feature = "bindings", feature = "fscp"))]
 pub mod production_import;
 pub mod rng;
 #[cfg(feature = "fscp")]
@@ -53,11 +56,18 @@ pub mod state_store;
 pub mod telemetry;
 pub mod transport;
 
+#[cfg(feature = "bindings")]
 mod outcome;
 
 pub use clock::WebClock;
+#[cfg(feature = "bindings")]
 pub use facade::{CoreInitError, SignalsCore};
 #[cfg(feature = "fscp")]
+pub use fscp::{
+    FSCP_PROFILE_DEK_ID, FSCP_PROFILE_KIND, SerialExecutor, WebFscpKeyStorage, WebFscpStorageError,
+    WebSecureRandom, WebSleeper, profile_dek_slot,
+};
+#[cfg(all(feature = "bindings", feature = "fscp"))]
 pub use production_import::dry_run_production_import_facade;
 pub use rng::WebRng;
 #[cfg(feature = "fscp")]

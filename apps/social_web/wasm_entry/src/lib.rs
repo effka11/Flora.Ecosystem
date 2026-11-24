@@ -21,6 +21,10 @@
 pub mod bridge;
 #[cfg(feature = "chat")]
 pub mod chat;
+#[cfg(feature = "chat")]
+pub mod chat_api;
+#[cfg(feature = "chat")]
+pub mod chat_crypto;
 pub mod entry;
 pub mod snapshot;
 

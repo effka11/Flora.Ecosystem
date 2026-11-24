@@ -31,7 +31,7 @@ const build = spawnSync(
     "wasm32-unknown-unknown",
     "--release",
     "--features",
-    profile,
+    `${profile},bindings`,
   ],
   { cwd: repoRoot, encoding: "utf8", stdio: "inherit", shell: process.platform === "win32" },
 );

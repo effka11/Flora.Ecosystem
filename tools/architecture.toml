@@ -959,6 +959,7 @@ source = "tools/validate_architecture_rust.ps1#floraClientAdjacency"
   "flora-client-request",
   "fscp-client",
   "fscp-crypto",
+  "flora-client-fscp",
   "flora-client-state",
   "flora-client-fscp-state",
   "flora-client-chat",

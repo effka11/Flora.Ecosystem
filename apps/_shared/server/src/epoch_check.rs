@@ -273,10 +273,22 @@ pub fn public_router_with(state: ShellState, pages: Router<ShellState>) -> Route
             );
     }
     if messaging {
-        router = router.route(
-            "/api/messaging/{*path}",
-            any(crate::messaging_proxy::forward),
-        );
+        router = router
+            .route(
+                "/api/messaging/{*path}",
+                any(crate::messaging_proxy::forward),
+            )
+            // Messaging-owned E2E public key routes keep their upstream legacy
+            // paths; the proxy matches them by exact shape and rejects anything
+            // else under `/api/auth/` (`bridge_token.rs`).
+            .route(
+                crate::bridge_token::BRIDGE_E2E_MY_PUBLIC_KEY_PATH,
+                any(crate::messaging_proxy::forward),
+            )
+            .route(
+                "/api/auth/users/{user_uuid}/e2e-public-key",
+                any(crate::messaging_proxy::forward),
+            );
     }
     if has_assets {
         router = router.route("/flora-assets/{*path}", get(crate::assets::serve));

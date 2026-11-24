@@ -39,7 +39,6 @@ use flora_client_state::{
     verify_meta, wrap_dek, write_policy,
 };
 use js_sys::{Array, Object, Uint8Array};
-use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Crypto, CryptoKey, IdbDatabase, IdbTransactionMode};
@@ -356,8 +355,11 @@ fn now_seconds() -> u64 {
 /// # Errors
 ///
 /// Throws a message when WebCrypto/IndexedDB is unavailable or a step fails.
-#[wasm_bindgen(js_name = stateKeyringSelfCheck)]
-pub async fn state_keyring_self_check() -> Result<String, JsValue> {
+#[cfg_attr(
+    feature = "bindings",
+    wasm_bindgen::prelude::wasm_bindgen(js_name = stateKeyringSelfCheck)
+)]
+pub async fn state_keyring_self_check() -> Result<String, wasm_bindgen::JsValue> {
     const ACCOUNT: &str = "keyring-probe";
     const PROFILE: &str = "social.web.shadow.v1";
     const KIND: StateKind = StateKind::FscpProfile;

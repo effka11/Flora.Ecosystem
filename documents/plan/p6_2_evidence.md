@@ -345,3 +345,71 @@
 - **FSCP/unlock и compose**: device keys/approve/key-backup, `flora-client-web/fscp` в chat-артефакте, расшифровка `encryptedForMe`, отправка `PostConversationMessageRequest`, медиа/стикеры/голос. Список/тред показывают plaintext legacy-сообщений и localized locked-label для FSCP-envelope.
 - **SSE/real-time**, cross-tab и logout ack, пагинация (курсоры в контракте есть, UI берёт первую страницу).
 - **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2g — FSCP unlock + compose/send (2026-11-24)
+
+- **Вход:** HEAD `79a5b5a` (`p6-2f`); срез P6-2g находился в рабочем дереве (не закоммичен) и не перезаписывался. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; SSE/real-time, key-backup upload и bootstrap/approve/wipe не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2g | FSCP unlock + compose/send | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; SSE/cross-tab, key-backup upload, media/voice, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | flora-client-web fscp+bindings; sealed WebFscpKeyStorage; chat_api/chat_crypto; web_chat resolve/composer/send; bridge scope +2 e2e routes; i18n 178; E2E 15/15`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Client profile | `flora-client-web` feature `fscp` подключает orchestration-слой (`flora-client-fscp`: `resolve_fscp_material_on_device`, `E2eApi`, `KeyStorage`, `FscpResolvePorts`/`FscpResolveOptions`, `FscpRetryOptions`), `fscp-client` (`build_fscp_wire_envelope`, `decrypt_fscp_wire_envelope`, `create_initial_fscp_identity`, `derive_agreement_public_key_bytes`, `decode_agreement_public_key_bytes`) и `fscp-crypto::{CryptoError, random::SecureRandom}`. Новый feature `bindings = ["core"]` держит wasm-bindgen JS-экспорты (`facade`, `production_import`, `state*SelfCheck`, `planShadowImport`, `applyShadowImport`) вне rlib-линковки route-group entry. |
+| Sealed storage | `web/fscp.rs`: `WebFscpKeyStorage` — `ClientStateEnvelope` kind `fscp.profile`; AAD — нормализованный owner (`account_id`) + origin namespace (`profile_id`); DEK — non-extractable AES-GCM `CryptoKey` в IndexedDB store `keys` по слоту `profile_dek_slot`; `SerialExecutor` (OwnerSerializer, один JS realm), `WebSleeper` (`setTimeout`), `WebSecureRandom` (`WebRng`). Чужой/несовпавший профиль — fail closed без wipe; `clear_all_profiles` — только на `bridge:logout`. |
+| E2E transport | `chat_api.rs`: `BridgeE2eApi` над `JsonHttp` — `/api/messaging/e2e/state`, `/api/messaging/e2e/key-backup` (GET/PUT), `/api/auth/me/e2e-public-key` (PUT), `/api/auth/users/{uuid}/e2e-public-key` (GET), `/api/fscp/epoch-check` (POST). Non-2xx → `TransportError::status` (404 не превращается в retry); только peer-key 404 → `Ok(None)`; non-UUID peer отклоняется до запроса; payloads — `serde_json::Value` (своих DTO у messaging-маршрутов нет). |
+| Message crypto | `chat_crypto.rs`: `build_text_wire` — frozen v1 envelope (bootstrap epoch, 2 recipients, detached Ed25519 signature, `emit_frank_tag=false`); один и тот же wire уходит в `encryptedForReceiver` и `encryptedForSender` (dual-wire equality); `open_text` — `allow_unsigned_legacy=false`; `peer_key_from_value` — 32-byte base64url agreement key. |
+| Data layer | `chat.rs`: `ConversationRow.peer_uuid`, трейт `MessageDecryptor`, `conversation_rows`/`message_rows(..., decryptor)`, `send_message_request`, `parse_send_result`, `send_message_url`. |
+| Runtime | `web_chat.rs`: после exchange — resolve (`ready`/`degraded`/`needs password`/`wrong password`/`no backup`/`unavailable`/`error`), повторная отрисовка preview и открытого треда с decryptor; composer-форма видима только на `ready`, отправка резолвит peer key, строит wire, POST в тред, чистит поле; `401` — lock; lock сбрасывает unlock/composer/FSCP-материал; `bridge:logout` стирает sealed-профиль. |
+| Bridge | `bridge_token.rs`: `BRIDGE_E2E_MY_PUBLIC_KEY_PATH`, `BRIDGE_E2E_USER_PUBLIC_KEY_PREFIX/SUFFIX`, `bridge_e2e_public_key_path`, `is_canonical_uuid`; scope расширен ровно на две legacy-ручки, совпадение по точной форме (канонический lowercase UUID, без query). `epoch_check::public_router_with` монтирует их через `messaging_proxy::forward` только при messaging origin + store + proxy; `is_forwardable_path` их принимает. `opener::viewer_user_uuid` (session_guard → `AuthUpstream::me`) отдаёт `data-flora-user`; `messages_opener.js` кладёт `userUuid` в ticket; `bridge.rs` принимает тикет только с canonical UUID (иначе сообщение отклоняется). |
+| View/i18n | `view/messaging.rs` — панель unlock (статус, форма пароля, ошибка) и форма composer (textarea + send), `data-flora-unlock`; 17 новых ключей `messaging.chat.unlock.*` / `messaging.chat.composer.*` (178 на локаль), `locked_body` переписан; метки unlock/composer вынесены в hidden `LABELS_ID` (tachys лимит 26 атрибутов); `PAGE_CSS` — стили панелей и явные `[hidden] { display: none }`. |
+| Tooling | `check_client_web_features.mjs` — `bindings` в expected map, `fscp` с `dep:fscp-crypto`/`dep:flora-client-fscp`; `architecture.toml` adjacency `flora-client-web` → `flora-client-fscp`; `build_flora_client_wasm.ts` собирает `--features ${profile},bindings`; `bridge_e2e_stub.mjs` валидирует структуру v1 wire (prefix/version/sender/conversation/2 recipients/signing fields/franking off/`recipientKeyEnvelope`) без расшифровки; `bridge_e2e.mjs` — сценарий `restore` и проверки unlock/composer/send/decrypt. |
+
+### Архитектурное решение
+
+- **Sealed profile, не plaintext-ключи.** `ClientStateEnvelope` связывает AAD с нормализованным owner'ом и origin namespace, DEK non-extractable, поэтому дамп IndexedDB не даёт открыть материал, а профиль другого аккаунта не читается и не перезаписывается; wipe — только явный logout. Один `OwnerSerializer` в JS realm исключает гонку двух resolve в одной вкладке.
+- **Бридж-скоуп — ровно две legacy-ручки.** `/api/auth/*` не становится доступным целиком: path allow-list принимает только точную форму `/api/auth/me/e2e-public-key` и `/api/auth/users/{canonical-uuid}/e2e-public-key`; query/лишние сегменты/неканонический UUID отвергаются до прокси. Иначе публичные ключи пришлось бы дублировать новым messaging-маршрутом и менять серверный контракт.
+- **`data-flora-user` — namespace hint, не capability.** Shell передаёт UUID только как имя локального key-профиля; любой запрос всё равно требует bridge token и живую сессию, чужой профиль fail closed. Тикет без hint оставляет чат в `unavailable`, а не подставляет догадку.
+- **Resolve-статусы — видимые фазы.** `ready` открывает composer, `degraded` оставляет чтение, `needs/wrong password`, `no backup`, `unavailable`, `error` показывают локализованную причину и не рисуют нерабочих контролов.
+- **Wire не менялся.** v1 envelope, bootstrap epoch, два recipients, detached signature, franking off; один конверт на оба dual-wire поля; unsigned legacy отклоняется; сервер хранит и возвращает только ciphertext, расшифровка — на клиенте.
+- **`bindings` отделяет фасад от route-group.** Stage 2A wasm-bindgen экспорты не должны протекать в `social_web_wasm_entry`: без feature `bindings` route-group rlib линкует только Rust API, а `wasm_assets` allowlist остаётся закрытым.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` — только adjacency `flora-client-web` → `flora-client-fscp`; validator 76/14. Generated: i18n 178 keys / 3 locales; контрактные схемы, fixtures и TS-артефакты не менялись.
+- Схема БД, публичные HTTP-контракты, FSCP wire/эпохи/backup/franking/группы и `documents/test-vectors/**` не менялись; `products/fscp/ts` и `apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| clippy `social-web-wasm-entry --features chat`, `social-web-view --features messaging,leptos-ssr`, `flora-client-web --features fscp,bindings` | ok |
+| `cargo test --workspace` | **2635 passed, 0 failed, 7 ignored** |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 44 |
+| `cargo test -p social-web-wasm-entry --features chat` | 30 (+ wasm32 check) |
+| `cargo test -p flora-tokens` | 6 (178 keys × 3 locales, parity) |
+| `node tools/check_client_web_features.mjs` | map exact (default, bindings, core, fscp); 3 host + 3 wasm профиля; `core` без FSCP; `fscp` wasm 89 crates |
+| `node tools/check_path_names.mjs` | 2 871 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 файла, 0 broken |
+| `cargo run -p flora-contracts-schema -- check` / `generate --check` | 9 schemas / 17 артефактов без drift |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 existing + 0 planned / 29 decisions |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX structure **30/30** × 3 engine, axe 0 critical/serious |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke` | все сценарии pass × 3 engine, 9 routes, axe 0 |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+| `npm test` | 1 083 / 1 084 — известный mobile RN-entry residual (`import typeof` в react-native) |
+| Chat artifact | build `246fc08f64aaf230`: **1 430 521 B raw / 477 690 B gzip** (`chat` ≤1.3 MB, budget ok) |
+| `node tools/p6_2/bridge_e2e.mjs` | **passed 15/15** (3 движка × opener/restore/harness/expiry/popup) + server contract: unlock `ready`, own key published, composer, wire accepted 2 247 B, отправленное расшифровано в треде и preview, restore без backup, lock сбрасывает unlock/composer; axe 0; console — только ожидаемые 404 |
+
+### Residual (P6-2 не закрыт)
+
+- **Real-time и multi-tab**: SSE/real-time, cross-tab Web Locks serializer, logout/renewal ack между вкладками.
+- **Key lifecycle**: key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup.
+- **Chat UI**: медиа/стикеры/голос, пагинация (курсоры в контракте есть, UI берёт первую страницу).
+- **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` остаётся pilot-фикстурой. **Коммитов нет; production chat cut не объявлен.**

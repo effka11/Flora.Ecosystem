@@ -27,6 +27,10 @@ pub const CSRF_HEADER_ATTR: &str = "data-flora-csrf-header";
 pub const CSRF_ATTR: &str = "data-flora-csrf";
 /// `<main>` attribute carrying the opener phase for tests/telemetry.
 pub const OPENER_STATE_ATTR: &str = "data-flora-opener";
+/// `<main>` attribute with the signed-in account id. It is not a token and not
+/// a capability: the messaging origin uses it only as the local E2E key
+/// namespace hint, and every request stays authorized by the bridge token.
+pub const USER_ATTR: &str = "data-flora-user";
 
 /// Node whose text is the localized opener state.
 pub const OPENER_STATUS_ID: &str = "flora-opener-status";
@@ -98,6 +102,10 @@ pub struct OpenerContent {
     pub ticket_path: String,
     /// CSRF request header name.
     pub csrf_header: String,
+    /// Signed-in account id, when the auth upstream answered. Along with the
+    /// ticket it tells the messaging origin which local E2E key profile the
+    /// bridge belongs to.
+    pub user_uuid: Option<String>,
 }
 
 impl OpenerContent {
@@ -112,6 +120,7 @@ impl OpenerContent {
         csrf_token: &str,
         ticket_path: &str,
         csrf_header: &str,
+        user_uuid: Option<&str>,
     ) -> Result<Self, I18nError> {
         let message = |key: &str| i18n::message(locale, key, &[]);
         let origin = messaging_origin.trim_end_matches('/').to_string();
@@ -140,6 +149,7 @@ impl OpenerContent {
             csrf_token: csrf_token.to_string(),
             ticket_path: ticket_path.to_string(),
             csrf_header: csrf_header.to_string(),
+            user_uuid: user_uuid.map(str::to_string),
         })
     }
 }
@@ -172,6 +182,7 @@ pub fn body_html(content: OpenerContent) -> String {
     let csrf_token = content.csrf_token.clone();
     let ticket_path = content.ticket_path.clone();
     let csrf_header = content.csrf_header.clone();
+    let user_uuid = content.user_uuid.clone();
 
     view! {
         <a class="flora-skip-link" href="#flora-main">{skip_label}</a>
@@ -199,6 +210,7 @@ pub fn body_html(content: OpenerContent) -> String {
             data-flora-csrf-header=csrf_header
             data-flora-csrf=csrf_token
             data-flora-opener=OPENER_WAITING
+            data-flora-user=user_uuid
             data-flora-label-connected=connected_label
             data-flora-label-error=error_label
         >
@@ -262,6 +274,7 @@ mod tests {
             "csrf-token-1",
             "/api/bridge/ticket",
             "x-flora-csrf",
+            Some("7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d"),
         )
         .expect("content")
     }
@@ -299,6 +312,7 @@ mod tests {
         assert!(body.contains("data-flora-csrf-header=\"x-flora-csrf\""));
         assert!(body.contains("data-flora-csrf=\"csrf-token-1\""));
         assert!(body.contains("data-flora-opener=\"waiting\""));
+        assert!(body.contains("data-flora-user=\"7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d\""));
         assert!(body.contains("id=\"flora-opener-status\""));
         assert!(body.contains("role=\"status\""));
         assert!(body.contains("id=\"flora-messaging-popup\""));
@@ -332,11 +346,13 @@ mod tests {
             "\"><script>",
             "/api/bridge/ticket",
             "x-flora-csrf",
+            None,
         )
         .expect("content");
         let body = body_html(content);
         assert!(!body.contains("\"onload=\""));
         assert!(!body.contains("<script"));
+        assert!(!body.contains("data-flora-user"));
         assert!(body.contains("&quot;onload=&quot;"));
     }
 }

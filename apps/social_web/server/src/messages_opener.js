@@ -26,6 +26,8 @@
 
   const MAX_MESSAGE_BYTES = 512;
   const TICKET_PATTERN = /^[0-9a-f]{32}$/;
+  const USER_PATTERN =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const TICKET_MAX_AHEAD_SECONDS = 300;
   const SAME_ORIGIN_PATH = /^\/[A-Za-z0-9/_-]{1,128}$/;
   const HEADER_NAME = /^[a-z0-9-]{1,64}$/;
@@ -51,6 +53,10 @@
   const ticketPath = main.getAttribute("data-flora-ticket-path") || "";
   const csrfHeader = main.getAttribute("data-flora-csrf-header") || "";
   const csrfToken = main.getAttribute("data-flora-csrf") || "";
+  // Signed-in account id: a local E2E key-namespace hint for the chat, never a
+  // capability. The ticket is omitted when the shell cannot name the account.
+  const userUuid = (main.getAttribute("data-flora-user") || "").toLowerCase();
+  const hasUser = USER_PATTERN.test(userUuid);
   const connectedLabel = main.getAttribute("data-flora-label-connected") || "";
   const errorLabel = main.getAttribute("data-flora-label-error") || "";
   const popupLabel =
@@ -172,7 +178,11 @@
     }
     post(
       target,
-      JSON.stringify({ type: TICKET, ticket: grant.ticket, exp: grant.exp }),
+      JSON.stringify(
+        hasUser
+          ? { type: TICKET, ticket: grant.ticket, exp: grant.exp, userUuid }
+          : { type: TICKET, ticket: grant.ticket, exp: grant.exp },
+      ),
     );
   }
 

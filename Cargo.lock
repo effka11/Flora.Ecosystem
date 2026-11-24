@@ -1387,10 +1387,12 @@ name = "flora-client-web"
 version = "0.15.0-alpha"
 dependencies = [
  "flora-client",
+ "flora-client-fscp",
  "flora-client-fscp-state",
  "flora-client-request",
  "flora-client-state",
  "fscp-client",
+ "fscp-crypto",
  "js-sys",
  "serde_json",
  "thiserror 2.0.18",
@@ -4856,6 +4858,7 @@ dependencies = [
  "serde_json",
  "social-web-view",
  "thiserror 2.0.18",
+ "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

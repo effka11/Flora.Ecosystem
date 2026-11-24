@@ -42,6 +42,7 @@ import {
 
 const VALID = {
   default: [],
+  bindings: ["core"],
   core: [
     "dep:flora-client",
     "dep:flora-client-request",
@@ -54,6 +55,8 @@ const VALID = {
   fscp: [
     "core",
     "dep:fscp-client",
+    "dep:fscp-crypto",
+    "dep:flora-client-fscp",
     "dep:flora-client-fscp-state",
     "dep:serde_json",
     "dep:thiserror",
@@ -72,16 +75,18 @@ function withTemporaryTree(build, run) {
 }
 
 describe("EXPECTED_FEATURES", () => {
-  test("names exactly the three P1-5 profiles", () => {
+  test("names exactly the opt-in bindings feature and the three P1-5 profiles", () => {
     assert.deepEqual(Object.keys(EXPECTED_FEATURES).sort(), [
+      "bindings",
       "core",
       "default",
       "fscp",
     ]);
   });
 
-  test("keeps default empty and fscp including core", () => {
+  test("keeps default empty, bindings behind core and fscp including core", () => {
     assert.deepEqual(EXPECTED_FEATURES.default, []);
+    assert.deepEqual(EXPECTED_FEATURES.bindings, ["core"]);
     assert.ok(EXPECTED_FEATURES.fscp.includes("core"));
     assert.ok(!Object.hasOwn(EXPECTED_FEATURES, "chat"));
   });
@@ -97,6 +102,7 @@ describe("checkFeatureMap", () => {
       checkFeatureMap({
         fscp: [...VALID.fscp].reverse(),
         core: [...VALID.core].reverse(),
+        bindings: [...VALID.bindings].reverse(),
         default: [],
       }),
       [],

@@ -1,0 +1,356 @@
+/**
+ * `flora-api` stub for the P6-2 chat evidence (`bridge_e2e.mjs`).
+ *
+ * Serves the closed messaging contracts the chat consumes through the shell
+ * bridge: unread, conversations, threads, the E2E state/key-backup/public-key
+ * routes and the send endpoint. The send endpoint validates the frozen FSCP v1
+ * dual-wire shape (prefix, version, sender, conversation, two recipients,
+ * signing fields, franking off) without opening the ciphertext.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import http from "node:http";
+
+export const ALICE = "7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d";
+export const BOB = "22222222-2222-4222-8222-222222222222";
+export const BOB_MESSAGE = "77777777-7777-4777-8777-777777777777";
+export const MY_MESSAGE = "99999999-9999-4999-8999-999999999999";
+export const SENT_TEXT = "Hello from the shell bridge";
+const FLORA_NAMESPACE_DNS_SCOPE = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+const ACCESS_TOKEN = "p6-2d-access";
+const UNREAD = 3;
+
+export function uuidV5(name, namespace = FLORA_NAMESPACE_DNS_SCOPE) {
+  const ns = Buffer.from(namespace.replace(/-/g, ""), "hex");
+  const hash = createHash("sha1")
+    .update(ns)
+    .update(Buffer.from(name, "utf8"))
+    .digest();
+  const bytes = Buffer.from(hash.subarray(0, 16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function dmConversationUuid(a, b) {
+  const [low, high] = [a, b].sort();
+  return uuidV5(`${low}|${high}|fscp-dm-v1`);
+}
+
+export const BOB_CONVERSATION = dmConversationUuid(ALICE, BOB);
+export const CAROL_CONVERSATION = "33333333-3333-4333-8333-333333333333";
+
+function decodeWire(wire) {
+  if (typeof wire !== "string" || !wire.startsWith("fscp1:")) return null;
+  try {
+    return JSON.parse(
+      Buffer.from(wire.slice("fscp1:".length), "base64url").toString("utf8"),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** Why a submitted wire is not the frozen v1 dual envelope, or null. */
+function wireProblem(body) {
+  if (!body || typeof body !== "object") return "body";
+  if (
+    typeof body.encryptedForReceiver !== "string" ||
+    body.encryptedForReceiver !== body.encryptedForSender
+  ) {
+    return "dual-wire";
+  }
+  const envelope = decodeWire(body.encryptedForReceiver);
+  if (!envelope) return "wire-prefix";
+  if (envelope.version !== 1) return "version";
+  if (envelope.senderUserUuid !== ALICE) return "sender";
+  if (envelope.conversationUuid !== BOB_CONVERSATION) return "conversation";
+  if (!Array.isArray(envelope.recipients) || envelope.recipients.length !== 2) {
+    return "recipients";
+  }
+  if (envelope.frankTagBase64Url != null) return "frank-tag";
+  if (!envelope.senderSigningPublicKeyBase64Url) return "signing-key";
+  if (!envelope.senderSignatureBase64Url) return "signature";
+  if (!envelope.recipients.every((row) => row.recipientKeyEnvelope)) {
+    return "recipient-key-envelope";
+  }
+  return null;
+}
+
+function readBody(request) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    request.on("data", (chunk) => chunks.push(chunk));
+    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    request.on("error", () => resolve(""));
+  });
+}
+
+export function startStub() {
+  const requests = [];
+  const reads = new Set();
+  const state = {
+    mode: "fresh",
+    e2e: "not_initialized",
+    ownKey: null,
+    sent: [],
+    wires: [],
+  };
+  const json = (response, status, value) => {
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(JSON.stringify(value));
+  };
+  const baseThread = () => [
+    {
+      messageUuid: BOB_MESSAGE,
+      senderUserUuid: BOB,
+      encryptedForMe: "ZmxjcC13aXJl",
+      content: null,
+      createdAt: "2026-11-24T10:00:00Z",
+      isRead: false,
+      isFromMe: false,
+      voiceAssetUuids: [],
+      imageAssetUuids: [],
+      videoAssetUuids: [],
+      serverFrankReceipt: null,
+      frankTagBase64Url: null,
+    },
+    {
+      messageUuid: MY_MESSAGE,
+      senderUserUuid: ALICE,
+      encryptedForMe: null,
+      content: "Hello Bob",
+      createdAt: "2026-11-24T09:58:00Z",
+      isRead: true,
+      isFromMe: true,
+      voiceAssetUuids: [],
+      imageAssetUuids: [],
+      videoAssetUuids: [],
+      serverFrankReceipt: null,
+      frankTagBase64Url: null,
+    },
+  ];
+  const thread = () => ({
+    items: [
+      ...state.sent
+        .slice()
+        .reverse()
+        .map((message) => message.item),
+      ...baseThread(),
+    ],
+    nextCursor: null,
+    hasMore: false,
+  });
+  const conversations = () => {
+    const last = state.sent.at(-1);
+    return {
+      items: [
+        {
+          conversationUuid: BOB_CONVERSATION,
+          otherUserUuid: BOB,
+          otherUsername: "bob",
+          otherDisplayName: "Bob",
+          otherAvatarUuid: null,
+          lastMessageEncryptedForMe: last
+            ? last.item.encryptedForMe
+            : "ZmxjcC13aXJl",
+          lastMessageContent: null,
+          lastMessageAt: last ? last.item.createdAt : "2026-11-24T10:00:00Z",
+          lastMessageIsFromMe: Boolean(last),
+          lastMessageIsRead: Boolean(last),
+          unreadCount: reads.size > 0 || last ? 0 : UNREAD,
+          otherUserIsOnline: true,
+          otherUserLastSeenAt: "2026-11-24T09:59:00Z",
+        },
+        {
+          conversationUuid: CAROL_CONVERSATION,
+          otherUserUuid: "44444444-4444-4444-8444-444444444444",
+          otherUsername: "carol",
+          otherDisplayName: "Carol",
+          otherAvatarUuid: null,
+          lastMessageEncryptedForMe: null,
+          lastMessageContent: "See you soon",
+          lastMessageAt: "2026-11-23T18:30:00Z",
+          lastMessageIsFromMe: true,
+          lastMessageIsRead: true,
+          unreadCount: 0,
+          otherUserIsOnline: false,
+          otherUserLastSeenAt: null,
+        },
+      ],
+      nextCursor: null,
+      hasMore: false,
+    };
+  };
+  const server = http.createServer(async (request, response) => {
+    const pathname = new URL(request.url, "http://stub").pathname;
+    const entry = {
+      method: request.method,
+      url: request.url,
+      authorization: request.headers.authorization ?? "",
+      origin: request.headers.origin ?? "",
+    };
+    requests.push(entry);
+    if (request.headers.authorization !== `Bearer ${ACCESS_TOKEN}`) {
+      json(response, 401, { error: "stub" });
+      return;
+    }
+    const body = await readBody(request);
+    if (pathname === "/api/auth/me") {
+      json(response, 200, {
+        userUuid: ALICE,
+        username: "alice",
+        displayName: "Alice",
+        status: "",
+        phone: "",
+        email: "alice@example.org",
+        followersCount: 1,
+        followingCount: 2,
+        accountBlocked: false,
+      });
+      return;
+    }
+    if (pathname === "/api/messaging/e2e/state") {
+      json(response, 200, {
+        state: state.e2e,
+        freeze: false,
+        updatedAt: "2026-11-24T10:00:00Z",
+      });
+      return;
+    }
+    if (pathname === "/api/messaging/e2e/key-backup") {
+      if (request.method === "GET") {
+        // No password backup in this evidence: the restore UI is exercised, the
+        // Argon2id open itself is covered by the FSCP kernel fixtures.
+        json(response, 404, { error: "Key backup not found." });
+      } else {
+        response.writeHead(204);
+        response.end();
+      }
+      return;
+    }
+    if (
+      (request.method === "PUT" || request.method === "POST") &&
+      pathname === "/api/auth/me/e2e-public-key"
+    ) {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        parsed = null;
+      }
+      if (!parsed || typeof parsed.publicKeyBase64 !== "string") {
+        json(response, 400, { error: "bad public key" });
+        return;
+      }
+      entry.publicKeyBytes = Buffer.from(
+        parsed.publicKeyBase64,
+        "base64url",
+      ).length;
+      state.ownKey = parsed.publicKeyBase64;
+      state.e2e = "active";
+      json(response, 200, { message: "saved", deviceUuid: randomUUID() });
+      return;
+    }
+    const peerKey =
+      /^\/api\/auth\/users\/([0-9a-f-]{36})\/e2e-public-key$/.exec(pathname);
+    if (peerKey) {
+      if (!state.ownKey) {
+        json(response, 404, { error: "no key" });
+        return;
+      }
+      // Any valid 32-byte X25519 key works for the structural evidence; the
+      // two-identity envelope round-trip lives in the Rust kernel tests.
+      json(response, 200, {
+        publicKeyBase64: state.ownKey,
+        deviceUuid: randomUUID(),
+      });
+      return;
+    }
+    if (pathname === "/api/messaging/unread-count") {
+      json(response, 200, {
+        unreadCount: reads.size > 0 || state.sent.length > 0 ? 0 : UNREAD,
+      });
+      return;
+    }
+    if (pathname === "/api/messaging/conversations") {
+      json(response, 200, conversations());
+      return;
+    }
+    if (
+      pathname === `/api/messaging/conversations/${BOB_CONVERSATION}/messages`
+    ) {
+      if (request.method === "POST") {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(body);
+        } catch {
+          parsed = null;
+        }
+        const problem = wireProblem(parsed);
+        entry.wireProblem = problem ?? "none";
+        if (problem) {
+          json(response, 400, { error: problem });
+          return;
+        }
+        const createdAt = new Date().toISOString();
+        const messageUuid = randomUUID();
+        const item = {
+          messageUuid,
+          senderUserUuid: ALICE,
+          encryptedForMe: parsed.encryptedForSender,
+          content: null,
+          createdAt,
+          isRead: true,
+          isFromMe: true,
+          voiceAssetUuids: [],
+          imageAssetUuids: [],
+          videoAssetUuids: [],
+          serverFrankReceipt: null,
+          frankTagBase64Url: null,
+        };
+        state.sent.push({ item, wire: parsed.encryptedForReceiver });
+        state.wires.push({
+          messageUuid,
+          bytes: Buffer.from(
+            parsed.encryptedForReceiver.slice("fscp1:".length),
+            "base64url",
+          ).length,
+        });
+        json(response, 200, {
+          messageUuid,
+          createdAt,
+          encryptedForMe: parsed.encryptedForSender,
+        });
+        return;
+      }
+      json(response, 200, thread());
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      pathname === `/api/messaging/conversations/${BOB_CONVERSATION}/read`
+    ) {
+      reads.add(BOB_CONVERSATION);
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    json(response, 404, { error: "stub" });
+  });
+  return {
+    server,
+    requests,
+    state,
+    reset: (mode = "fresh") => {
+      reads.clear();
+      requests.length = 0;
+      state.mode = mode;
+      state.e2e = mode === "backup" ? "active" : "not_initialized";
+      state.ownKey =
+        mode === "backup" ? Buffer.alloc(32, 7).toString("base64url") : null;
+      state.sent.length = 0;
+      state.wires.length = 0;
+    },
+  };
+}

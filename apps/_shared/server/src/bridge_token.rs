@@ -30,13 +30,62 @@ pub const BRIDGE_EPOCH_CHECK_PATH: &str = "/api/fscp/epoch-check";
 /// Shell proxy prefix allowed under the bridge token scope.
 pub const BRIDGE_MESSAGING_PREFIX: &str = "/api/messaging/";
 
+/// Legacy auth-prefixed own E2E public key route (messaging-owned handler).
+pub const BRIDGE_E2E_MY_PUBLIC_KEY_PATH: &str = "/api/auth/me/e2e-public-key";
+
+/// Prefix of the legacy auth-prefixed peer E2E public key route.
+pub const BRIDGE_E2E_USER_PUBLIC_KEY_PREFIX: &str = "/api/auth/users/";
+
+/// Suffix of the legacy auth-prefixed peer E2E public key route.
+pub const BRIDGE_E2E_USER_PUBLIC_KEY_SUFFIX: &str = "/e2e-public-key";
+
+/// Whether `path` is one of the two messaging-owned E2E public key routes.
+///
+/// `bridge_scope_allows` is a path allow-list, so these legacy auth-prefixed
+/// routes are matched by exact shape: one canonical UUID segment, no query, no
+/// dot segments. Everything else under `/api/auth/` stays outside the scope.
+#[must_use]
+pub fn bridge_e2e_public_key_path(path: &str) -> bool {
+    if path == BRIDGE_E2E_MY_PUBLIC_KEY_PATH {
+        return true;
+    }
+    let Some(rest) = path.strip_prefix(BRIDGE_E2E_USER_PUBLIC_KEY_PREFIX) else {
+        return false;
+    };
+    let Some(user) = rest.strip_suffix(BRIDGE_E2E_USER_PUBLIC_KEY_SUFFIX) else {
+        return false;
+    };
+    is_canonical_uuid(user)
+}
+
+/// Canonical UUID shape (`8-4-4-4-12` lowercase hex).
+pub(crate) fn is_canonical_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            if *byte != b'-' {
+                return false;
+            }
+        } else if !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase() {
+            return false;
+        }
+    }
+    true
+}
+
 /// Whether the bridge token scope reaches `path`.
 ///
-/// The scope is an allow-list: the messaging API proxy and the FSCP epoch check,
-/// nothing else (`origin_bridge.md` §2 item 4).
+/// The scope is an allow-list: the messaging API proxy, the FSCP epoch check
+/// and the two messaging-owned E2E public key routes, nothing else
+/// (`origin_bridge.md` §2 item 4).
 #[must_use]
 pub fn bridge_scope_allows(path: &str) -> bool {
-    path == BRIDGE_EPOCH_CHECK_PATH || path.starts_with(BRIDGE_MESSAGING_PREFIX)
+    path == BRIDGE_EPOCH_CHECK_PATH
+        || path.starts_with(BRIDGE_MESSAGING_PREFIX)
+        || bridge_e2e_public_key_path(path)
 }
 
 /// Binding requested at issuance.
@@ -363,7 +412,20 @@ mod tests {
     fn scope_is_an_allow_list() {
         assert!(bridge_scope_allows("/api/fscp/epoch-check"));
         assert!(bridge_scope_allows("/api/messaging/threads"));
+        assert!(bridge_scope_allows("/api/auth/me/e2e-public-key"));
+        assert!(bridge_scope_allows(
+            "/api/auth/users/7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d/e2e-public-key"
+        ));
         assert!(!bridge_scope_allows("/api/auth/me"));
+        assert!(!bridge_scope_allows(
+            "/api/auth/users/7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d"
+        ));
+        assert!(!bridge_scope_allows(
+            "/api/auth/users/7B0C1A2D-3E4F-4A5B-8C9D-0E1F2A3B4C5D/e2e-public-key"
+        ));
+        assert!(!bridge_scope_allows(
+            "/api/auth/users/../../me/e2e-public-key"
+        ));
         assert!(!bridge_scope_allows("/api/fscp/epoch-check/extra"));
         assert!(!bridge_scope_allows("/api/messaging"));
         assert!(!bridge_scope_allows("//api/messaging/threads"));

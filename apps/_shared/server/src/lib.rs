@@ -102,9 +102,11 @@ pub use bridge_ticket::{
     issue_bridge_ticket,
 };
 pub use bridge_token::{
-    BRIDGE_EPOCH_CHECK_PATH, BRIDGE_MESSAGING_PREFIX, BRIDGE_TOKEN_AUDIENCE,
-    BRIDGE_TOKEN_TTL_SECONDS, BridgeTokenBinding, BridgeTokenError, BridgeTokenRequest,
-    bridge_scope_allows, issue_bridge_token, verify_bridge_token,
+    BRIDGE_E2E_MY_PUBLIC_KEY_PATH, BRIDGE_E2E_USER_PUBLIC_KEY_PREFIX,
+    BRIDGE_E2E_USER_PUBLIC_KEY_SUFFIX, BRIDGE_EPOCH_CHECK_PATH, BRIDGE_MESSAGING_PREFIX,
+    BRIDGE_TOKEN_AUDIENCE, BRIDGE_TOKEN_TTL_SECONDS, BridgeTokenBinding, BridgeTokenError,
+    BridgeTokenRequest, bridge_e2e_public_key_path, bridge_scope_allows, issue_bridge_token,
+    verify_bridge_token,
 };
 pub use content_upstream::{
     CONTENT_CREATE_POST_PATH, CONTENT_UPSTREAM_MAX_BODY_BYTES, CONTENT_UPSTREAM_TIMEOUT_SECONDS,

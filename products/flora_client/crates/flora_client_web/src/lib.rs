@@ -13,8 +13,13 @@
 //! | Feature | Composes | Symbols |
 //! | --- | --- | --- |
 //! | `default = []` | nothing | — |
+//! | `bindings` | `core` | the wasm-bindgen JS exports of the Stage 2A artifact |
 //! | `core` | `flora-client`, `flora-client-request`, `flora-client-state`, `wasm-bindgen`, `js-sys`, `web-sys`, `wasm-bindgen-futures` | `core_profile`, `web` |
-//! | `fscp` | `core`, `fscp-client`, `flora-client-fscp-state` | `fscp_profile` |
+//! | `fscp` | `core`, `fscp-client`, `fscp-crypto`, `flora-client-fscp`, `flora-client-fscp-state` | `fscp_profile` |
+//!
+//! `bindings` is opt-in: a Stage 2B route-group entry links this crate as an
+//! rlib inside its own `cdylib`, and the route-group export gate rejects any
+//! wasm-bindgen symbol outside the entry facade.
 //!
 //! `core` is the transport profile: it exposes the finished `flora_client` core through `web`,
 //! which implements the `flora_client` ports (`Clock`, `Rng`, `Telemetry`, `Transport`,
@@ -54,14 +59,36 @@ pub mod core_profile {
     pub use flora_client_state::StateKind;
 }
 
-/// FSCP web profile: the pure FSCP surface plus the `fscp.*` state-kind mapping.
+/// FSCP web profile: the pure FSCP surface, the client orchestration and the `fscp.*`
+/// state-kind mapping.
 ///
 /// Superset of `core_profile`: enabling `fscp` enables `core`, and the crate fails to compile if
-/// that edge is ever broken by hand.
+/// that edge is ever broken by hand. The orchestration re-exports are the same crate surface the
+/// native FFI and the shell consume — nothing is re-typed here.
 #[cfg(feature = "fscp")]
 pub mod fscp_profile {
+    pub use flora_client_fscp::{
+        Clock, E2eApi, FSCP_PROFILE_STATE_KIND, FscpBootstrapError, FscpBootstrapResult,
+        FscpBootstrapStatus, FscpE2eState, FscpKeyMaterialError, FscpKnownBackup,
+        FscpLocalMaterial, FscpLocalMaterialError, FscpPendingOperation, FscpProfileRecord,
+        FscpReadSnapshot, FscpResolveOptions, FscpResolveOutcome, FscpResolvePorts,
+        FscpRetryOptions, FscpTransportFailureClass, KeyStorage, OwnerSerializer, Rng, Sleeper,
+        TransportError, agreement_public_key_base64_url, clear_fscp_material_for_user,
+        load_fscp_local_material, local_material_self_check, persist_fscp_local_material,
+        resolve_fscp_material_on_device,
+    };
     pub use flora_client_fscp_state::{FSCP_STATE_KINDS, FscpStateKind};
-    pub use fscp_client::{FSCP_CLIENT_SCHEMA_VERSION, FscpState};
+    pub use fscp_client::{
+        AgreementPublicKeyError, BuildFscpWireEnvelopeParams, DecryptFscpWireEnvelopeParams,
+        EnvelopeBuildError, FSCP_CLIENT_SCHEMA_VERSION, FscpDecryptError,
+        FscpDecryptFailureCategory, FscpDecryptedWire, FscpEnvelopeWire, FscpMessageBlock,
+        FscpMessagePlaintext, FscpState, FscpWireClock, build_fscp_wire_envelope,
+        create_initial_fscp_identity, decode_agreement_public_key_bytes,
+        decrypt_fscp_wire_envelope, decrypt_fscp_wire_envelope_detailed,
+        derive_agreement_public_key_bytes, extract_text_from_plaintext, is_fscp_wire_payload,
+        plaintext_to_preview,
+    };
+    pub use fscp_crypto::{CryptoError, random::SecureRandom};
 }
 
 #[cfg(all(test, feature = "core"))]

@@ -23,7 +23,7 @@ Messaging origin — отдельный route group/deployment entry. Он уч�
    - separate window: shell ставит `COOP: same-origin-allow-popups`, сохраняет window reference; messaging проверяет `event.origin === shellOrigin` и `event.source === opener`; собственный COOP messaging-страницы — `unsafe-none`.
    - Ticket не попадает в URL.
 3. Messaging обменивает ticket на bridge token (≤5 min) через HTTPS endpoint shell: `POST`, JSON, ticket в body. Shell проверяет `Origin`, отвечает CORS allow-list для messaging origin, credentials omitted; `Cache-Control: no-store`, `Referrer-Policy: no-referrer`.
-4. Bridge token: `aud=messaging`, route allow-list (`/api/messaging/*` + `/api/fscp/epoch-check`), не даёт доступа к `flora-api` напрямую. Shell проверяет token и проксирует с `flora_access` → Bearer.
+4. Bridge token: `aud=messaging`, route allow-list (`/api/messaging/*`, `/api/fscp/epoch-check` и две messaging-owned E2E-ручки `/api/auth/me/e2e-public-key` + `/api/auth/users/{uuid}/e2e-public-key`), не даёт доступа к `flora-api` напрямую. E2E-ручки совпадают по точной форме: один канонический lowercase UUID-сегмент, без query; остальной `/api/auth/*` вне scope. Shell проверяет token и проксирует с `flora_access` → Bearer.
 5. Ticket потребляется атомарно через shell `ReplayStore` (Redis `SET NX PX`; in-memory — dev/single-node only); повтор/истечение → 401 + security event; store unavailable → 503/401 fail closed, ticket not accepted. Endpoint rate-limited per user/origin.
 
 ## 3. Продление и lease

@@ -64,6 +64,8 @@ pub enum RemoteMessage {
         request: BridgeExchangeRequest,
         /// Grant expiry, unix seconds.
         exp: i64,
+        /// Signed-in account id from the shell page, when it named one.
+        user_uuid: Option<String>,
     },
     /// Request a new ticket from the shell.
     Renew,
@@ -112,7 +114,11 @@ pub fn accept_message(
     }
     let raw: RawMessage = serde_json::from_str(data).ok()?;
     match raw {
-        RawMessage::Ticket { ticket, exp } => {
+        RawMessage::Ticket {
+            ticket,
+            exp,
+            user_uuid,
+        } => {
             // The ticket is a wire DTO, not a free-form string: the generated
             // contract enforces the 128-bit lowercase hex shape.
             let request: BridgeExchangeRequest =
@@ -120,7 +126,16 @@ pub fn accept_message(
             if exp <= now || exp > now.saturating_add(300) {
                 return None;
             }
-            Some(RemoteMessage::Ticket { request, exp })
+            let user_uuid = match user_uuid {
+                Some(value) if is_canonical_uuid(&value) => Some(value),
+                Some(_) => return None,
+                None => None,
+            };
+            Some(RemoteMessage::Ticket {
+                request,
+                exp,
+                user_uuid,
+            })
         }
         RawMessage::Renew => Some(RemoteMessage::Renew),
         RawMessage::Lock => Some(RemoteMessage::Lock),
@@ -132,7 +147,12 @@ pub fn accept_message(
 #[serde(tag = "type", deny_unknown_fields)]
 enum RawMessage {
     #[serde(rename = "bridge:ticket")]
-    Ticket { ticket: String, exp: i64 },
+    Ticket {
+        ticket: String,
+        exp: i64,
+        #[serde(default, rename = "userUuid")]
+        user_uuid: Option<String>,
+    },
     #[serde(rename = "bridge:renew")]
     Renew,
     #[serde(rename = "bridge:lock")]
@@ -215,6 +235,24 @@ fn normalize(value: &str) -> String {
     value.trim().trim_end_matches('/').to_ascii_lowercase()
 }
 
+/// Canonical UUID shape the shell renders into the opener page.
+fn is_canonical_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            if *byte != b'-' {
+                return false;
+            }
+        } else if !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase() {
+            return false;
+        }
+    }
+    true
+}
+
 /// An absolute `http(s)` origin with no path, query, fragment, userinfo or
 /// backslash; the only accepted trailing slash is stripped.
 pub(crate) fn origin_only(value: &str) -> Option<String> {
@@ -254,11 +292,51 @@ mod tests {
         let message =
             accept_message(SHELL, true, SHELL, &ticket_message(1_100), 1_000).expect("ticket");
         match message {
-            RemoteMessage::Ticket { request, exp } => {
+            RemoteMessage::Ticket {
+                request,
+                exp,
+                user_uuid,
+            } => {
                 assert_eq!(request.ticket.as_str(), TICKET);
                 assert_eq!(exp, 1_100);
+                assert!(user_uuid.is_none());
             }
             other => panic!("expected ticket, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ticket_carries_the_optional_account_hint() {
+        let user = "7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d";
+        let data = serde_json::json!({
+            "type": MESSAGE_TICKET,
+            "ticket": TICKET,
+            "exp": 1_100,
+            "userUuid": user,
+        })
+        .to_string();
+        match accept_message(SHELL, true, SHELL, &data, 1_000).expect("ticket with user") {
+            RemoteMessage::Ticket { user_uuid, .. } => {
+                assert_eq!(user_uuid.as_deref(), Some(user));
+            }
+            other => panic!("expected ticket, got {other:?}"),
+        }
+        for bad in [
+            user.to_ascii_uppercase(),
+            "not-a-uuid".to_string(),
+            "../../me".to_string(),
+        ] {
+            let data = serde_json::json!({
+                "type": MESSAGE_TICKET,
+                "ticket": TICKET,
+                "exp": 1_100,
+                "userUuid": bad,
+            })
+            .to_string();
+            assert!(
+                accept_message(SHELL, true, SHELL, &data, 1_000).is_none(),
+                "{bad}"
+            );
         }
     }
 

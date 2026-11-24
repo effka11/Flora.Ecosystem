@@ -141,7 +141,10 @@ impl StateStore for IdbStateStore {
 /// # Errors
 ///
 /// Throws a message when IndexedDB/WebCrypto is unavailable or a step fails.
-#[wasm_bindgen::prelude::wasm_bindgen(js_name = stateStoreSelfCheck)]
+#[cfg_attr(
+    feature = "bindings",
+    wasm_bindgen::prelude::wasm_bindgen(js_name = stateStoreSelfCheck)
+)]
 pub async fn state_store_self_check() -> Result<String, wasm_bindgen::JsValue> {
     use flora_client_state::{Aead, EnvelopeHeader, open, seal};
 
@@ -272,7 +275,10 @@ impl IdbStateStore {
 ///
 /// Throws a message when the input is not JSON or the planner rejects the account/owner; never key
 /// material or plaintext.
-#[wasm_bindgen::prelude::wasm_bindgen(js_name = planShadowImport)]
+#[cfg_attr(
+    feature = "bindings",
+    wasm_bindgen::prelude::wasm_bindgen(js_name = planShadowImport)
+)]
 pub fn plan_shadow_import_facade(input_json: &str) -> Result<String, wasm_bindgen::JsValue> {
     let value: serde_json::Value = serde_json::from_str(input_json)
         .map_err(|_| wasm_bindgen::JsValue::from_str("shadow import input is not JSON"))?;
@@ -291,7 +297,10 @@ pub fn plan_shadow_import_facade(input_json: &str) -> Result<String, wasm_bindge
 /// # Errors
 ///
 /// Throws the error message (planner, store or AEAD) — never key material or plaintext.
-#[wasm_bindgen::prelude::wasm_bindgen(js_name = applyShadowImport)]
+#[cfg_attr(
+    feature = "bindings",
+    wasm_bindgen::prelude::wasm_bindgen(js_name = applyShadowImport)
+)]
 pub async fn apply_shadow_import(input_json: String) -> Result<String, wasm_bindgen::JsValue> {
     use flora_client_fscp_state::import::plan_from_json;
     use flora_client_fscp_state::shadow::{ShadowWriteOptions, apply_shadow_import as apply};

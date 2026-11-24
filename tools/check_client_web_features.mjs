@@ -43,6 +43,7 @@ export const PACKAGE_NAME = "flora-client-web";
 /** The only feature map the profile contract allows (W2d adds no key here). */
 export const EXPECTED_FEATURES = Object.freeze({
   default: Object.freeze([]),
+  bindings: Object.freeze(["core"]),
   core: Object.freeze([
     "dep:flora-client",
     "dep:flora-client-request",
@@ -55,6 +56,8 @@ export const EXPECTED_FEATURES = Object.freeze({
   fscp: Object.freeze([
     "core",
     "dep:fscp-client",
+    "dep:fscp-crypto",
+    "dep:flora-client-fscp",
     "dep:flora-client-fscp-state",
     "dep:serde_json",
     "dep:thiserror",
@@ -260,7 +263,7 @@ export function checkFeatureMap(features, expected = EXPECTED_FEATURES) {
     );
   }
 
-  for (const name of ["core", "fscp"]) {
+  for (const name of ["bindings", "core", "fscp"]) {
     if (!sameList(actual[name], expected[name])) {
       problems.push(
         `feature \`${name}\` must be [${list(expected[name])}]; got [${list(actual[name])}]`,
@@ -540,10 +543,11 @@ export function checkFeatureMatrix({ repoRoot, metadata }) {
 function profileMap({
   withChat = false,
   defaultFeatures = [],
+  bindings = [...EXPECTED_FEATURES.bindings],
   core = [...EXPECTED_FEATURES.core],
   fscp = [...EXPECTED_FEATURES.fscp],
 } = {}) {
-  const map = { default: defaultFeatures, core, fscp };
+  const map = { default: defaultFeatures, bindings, core, fscp };
   if (withChat) map.chat = [];
   return map;
 }
@@ -572,6 +576,11 @@ export function runSelfTest() {
       "chat value",
       profileMap({ core: [...profileMap().core, "chat"] }),
       /feature `chat` is not part of the profile set/,
+    ],
+    [
+      "bindings value",
+      profileMap({ bindings: ["core", "dep:flora-client"] }),
+      /feature `bindings` must be/,
     ],
     [
       "default enabled",
@@ -864,7 +873,7 @@ function runCli(argv) {
     }
 
     console.log(
-      `client-web-features: feature map exact (default, core, fscp); ` +
+      `client-web-features: feature map exact (default, bindings, core, fscp); ` +
         `route-group entry [${wasmEntries.join(", ")}]; ` +
         `${BUILD_PROFILES.length} profiles built (host); ` +
         `${WASM_PROFILES.length} built for ${WASM_TARGET} with no FSCP crate and no ` +

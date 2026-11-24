@@ -11,7 +11,6 @@
 
 use flora_client_state::AeadAdapter;
 use js_sys::{Array, Object, Uint8Array};
-use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Crypto, CryptoKey};
@@ -133,8 +132,11 @@ pub(super) fn data_from(value: Result<JsValue, JsValue>) -> Result<Vec<u8>, WebC
 /// # Errors
 ///
 /// Throws a message when WebCrypto is unavailable or the round-trip fails.
-#[wasm_bindgen(js_name = stateAeadSelfCheck)]
-pub async fn state_aead_self_check() -> Result<String, JsValue> {
+#[cfg_attr(
+    feature = "bindings",
+    wasm_bindgen::prelude::wasm_bindgen(js_name = stateAeadSelfCheck)
+)]
+pub async fn state_aead_self_check() -> Result<String, wasm_bindgen::JsValue> {
     let run = async {
         let crypto = crypto()?;
         let key = generate_aes_gcm_key().await?;

@@ -20,6 +20,9 @@ crate-type = ["cdylib", "rlib"]
 # so an unconfigured build links no domain crate and no wasm runtime. `chat` is W2d and must not
 # appear here.
 default = []
+# `bindings` adds the wasm-bindgen JS exports of the Stage 2A artifact. A Stage 2B
+# route-group entry links the library as an rlib and must not re-export them.
+bindings = ["core"]
 core = [
   "dep:flora-client",
   "dep:flora-client-request",
@@ -29,17 +32,28 @@ core = [
   "dep:wasm-bindgen-futures",
   "dep:web-sys",
 ]
-fscp = ["core", "dep:fscp-client", "dep:flora-client-fscp-state", "dep:serde_json", "dep:uuid", "dep:thiserror"]
+fscp = [
+  "core",
+  "dep:fscp-client",
+  "dep:fscp-crypto",
+  "dep:flora-client-fscp",
+  "dep:flora-client-fscp-state",
+  "dep:serde_json",
+  "dep:uuid",
+  "dep:thiserror",
+]
 
 [dependencies]
 # Optional domain crates selected by the profile. `flora-client-api-contracts` is not a direct
 # dependency: the `flora-client-web` adjacency in `tools/validate_architecture_rust.ps1` does not
 # allow it, and `next_architecture.md` §8.1 routes contracts through `flora-client`.
 flora-client = { path = "../flora_client", optional = true }
+flora-client-fscp = { path = "../flora_client_fscp", optional = true }
 flora-client-fscp-state = { path = "../flora_client_fscp_state", optional = true }
 flora-client-request = { path = "../flora_client_request", optional = true }
 flora-client-state = { path = "../flora_client_state", optional = true }
 fscp-client = { path = "../../../fscp/crates/fscp_client", optional = true }
+fscp-crypto = { path = "../../../fscp/crates/fscp_crypto", optional = true }
 
 # Web platform surface of the `core` profile adapters (`next_architecture.md` §8.1: `flora-client-web`
 # owns `web-sys`/`js-sys`). Optional so `default` links nothing.

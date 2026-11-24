@@ -24,6 +24,8 @@ use flora_shell::render::{
     COOKIE_VARY, FramePolicy, OpenerPolicy, PRIVATE_CACHE_CONTROL,
     render_response_with_body_cache_and_frames,
 };
+use flora_shell::session_guard::{self, AccessTokenOutcome};
+use flora_shell::{ViewerOutcome, read_cookie};
 use render_contracts::{HeadTag, Page, RenderError};
 use sha2::{Digest, Sha256, Sha384};
 use social_web_view::opener::{self as view, OpenerContent};
@@ -85,6 +87,7 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
         &account.csrf_token,
         BRIDGE_TICKET_PATH,
         &state.policy.csrf_header,
+        viewer_user_uuid(&state, &headers).await.as_deref(),
     ) {
         Ok(content) => content,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -177,6 +180,29 @@ fn not_found() -> Response {
     let mut response = StatusCode::NOT_FOUND.into_response();
     insert(&mut response, header::CACHE_CONTROL, "no-store");
     response
+}
+
+/// Signed-in account id for the opener page, or `None` when the auth upstream
+/// cannot answer.
+///
+/// The id is a local key-namespace hint for the messaging origin, never a
+/// capability: the bridge exchange still authorizes every request, and the
+/// opener stays usable without it (the chat then reports unlock-unavailable
+/// instead of guessing an identity).
+async fn viewer_user_uuid(state: &ShellState, headers: &HeaderMap) -> Option<String> {
+    let cookie_header = headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok());
+    let session_id = read_cookie(cookie_header, &state.policy.session_cookie)?;
+    let access_token = match session_guard::access_token(state, session_id).await {
+        AccessTokenOutcome::Token(token) => token,
+        AccessTokenOutcome::Unauthenticated | AccessTokenOutcome::Unavailable => return None,
+    };
+    let auth = state.auth.as_ref()?;
+    match auth.me(&access_token).await {
+        Ok(ViewerOutcome::Viewer(viewer)) => Some(viewer.user_uuid),
+        Ok(ViewerOutcome::Unauthenticated | ViewerOutcome::Unavailable) | Err(_) => None,
+    }
 }
 
 fn insert(response: &mut Response, name: header::HeaderName, value: &str) {

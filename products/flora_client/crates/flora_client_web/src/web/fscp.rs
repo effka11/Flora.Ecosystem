@@ -1,0 +1,334 @@
+#![forbid(unsafe_code)]
+//! Sealed FSCP profile storage and orchestration adapters for the `fscp` profile (`P6-2g`).
+//!
+//! The chat route group runs on the messaging origin, which has no shell cookie and no
+//! plaintext key store. This module provides the platform halves the FSCP bootstrap
+//! orchestration pulls through its ports:
+//!
+//! | Port | Adapter | Platform source |
+//! | --- | --- | --- |
+//! | `flora_client_fscp::KeyStorage` | [`WebFscpKeyStorage`] | `ClientStateEnvelope` under `fscp.profile` + non-extractable AES-256-GCM DEK in IndexedDB |
+//! | `flora_client_fscp::OwnerSerializer` | [`SerialExecutor`] | one JS realm, bodies run in order inside it |
+//! | `flora_client_fscp::Sleeper` | [`WebSleeper`] | `window.setTimeout` |
+//! | `fscp_crypto::random::SecureRandom` | [`WebSecureRandom`] | `crypto.getRandomValues` via [`WebRng`] |
+//!
+//! # Storage rules
+//!
+//! - The profile is sealed as a `ClientStateEnvelope` (`client_state_envelope.md` §2/§4):
+//!   `account_id` is the normalised owner, `profile_id` is the origin namespace, and both are
+//!   AAD — a cross-account or cross-origin swap cannot authenticate.
+//! - The DEK never leaves WebCrypto: it is a non-extractable `CryptoKey` stored in the same
+//!   IndexedDB database, so no key bytes exist in Rust or JavaScript.
+//! - The state slot is per origin and kind, exactly as the envelope design defines it. A
+//!   stored profile that does not authenticate for the current owner is a foreign profile:
+//!   the adapter fails closed instead of wiping or overwriting it. Signing out clears it
+//!   through `KeyStorage::clear_all_profiles`.
+//!
+//! # Cross-tab note
+//!
+//! [`SerialExecutor`] executes the body immediately: one JS realm cannot interleave the
+//! synchronous parts of a resolve, and the IndexedDB envelope revision rejects a stale
+//! writer. Two tabs can still race through the read/decide/write window; a Web Locks-backed
+//! serializer is a later slice (`origin_bridge.md` §3, residual).
+
+use std::future::Future;
+
+use flora_client::Rng;
+use flora_client_fscp::{FscpProfileRecord, KeyStorage, OwnerSerializer, Sleeper};
+use flora_client_state::{Aead, EnvelopeHeader, StateKind, StateStore, open, seal};
+use fscp_crypto::CryptoError;
+use fscp_crypto::random::SecureRandom;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{CryptoKey, IdbTransactionMode};
+
+use super::rng::WebRng;
+use super::state::{WebCryptoAead, WebCryptoError, generate_aes_gcm_key};
+use super::state_db::{KEYS_STORE, StateDbError, open_state_db, wait};
+use super::state_store::{IdbStateStore, StateStoreError};
+
+/// State kind the FSCP profile is sealed under (`fscp.profile`).
+pub const FSCP_PROFILE_KIND: StateKind = StateKind::FscpProfile;
+
+/// Stable `key_id` of the profile DEK. Rotation is a later slice.
+pub const FSCP_PROFILE_DEK_ID: &str = "fscp-profile-dek-v1";
+
+/// IndexedDB key of the profile DEK handle: `${profileId}\0${kind}\0${keyId}`.
+#[must_use]
+pub fn profile_dek_slot(profile_id: &str) -> String {
+    format!(
+        "{profile_id}\u{0}{}\u{0}{FSCP_PROFILE_DEK_ID}",
+        FSCP_PROFILE_KIND.as_str()
+    )
+}
+
+/// Why a sealed-profile operation failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WebFscpStorageError {
+    /// The state store rejected the operation (envelope format or revision).
+    #[error(transparent)]
+    State(#[from] StateStoreError),
+    /// IndexedDB is unavailable or a platform call failed.
+    #[error(transparent)]
+    Platform(#[from] StateDbError),
+    /// WebCrypto is unavailable or refused the operation.
+    #[error(transparent)]
+    Crypto(#[from] WebCryptoError),
+    /// A stored envelope exists but does not authenticate for this owner: a foreign
+    /// profile, a lost DEK or tampering. Fail closed, never overwrite.
+    #[error("the stored FSCP profile does not authenticate for this account")]
+    Unreadable,
+    /// The stored envelope authenticated but is not a profile record.
+    #[error("the stored FSCP profile is not decodable")]
+    Corrupt,
+}
+
+/// Sealed `fscp.profile` storage for one origin namespace.
+pub struct WebFscpKeyStorage {
+    profile_id: String,
+    store: IdbStateStore,
+}
+
+impl std::fmt::Debug for WebFscpKeyStorage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WebFscpKeyStorage")
+            .field("profile_id", &self.profile_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WebFscpKeyStorage {
+    /// Opens the state database for `profile_id` (`messaging.<host>.v1`).
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpStorageError::Platform`] when IndexedDB is unavailable.
+    pub async fn open(profile_id: &str) -> Result<Self, WebFscpStorageError> {
+        Ok(Self {
+            profile_id: profile_id.to_owned(),
+            store: IdbStateStore::open(profile_id).await?,
+        })
+    }
+
+    /// The origin namespace this adapter reads and writes.
+    #[must_use]
+    pub fn profile_id(&self) -> &str {
+        &self.profile_id
+    }
+
+    /// Reads the DEK handle; `None` when this origin never sealed a profile.
+    async fn read_dek(&self) -> Result<Option<CryptoKey>, WebFscpStorageError> {
+        let db = open_state_db().await?;
+        let transaction = db
+            .transaction_with_str_and_mode(KEYS_STORE, IdbTransactionMode::Readonly)
+            .map_err(|_| WebFscpStorageError::Platform(StateDbError::Platform))?;
+        let store = transaction
+            .object_store(KEYS_STORE)
+            .map_err(|_| WebFscpStorageError::Platform(StateDbError::Platform))?;
+        let request = store
+            .get(&JsValue::from_str(&profile_dek_slot(&self.profile_id)))
+            .map_err(|_| WebFscpStorageError::Platform(StateDbError::Platform))?;
+        let value = wait(&request).await?;
+        if value.is_undefined() || value.is_null() {
+            return Ok(None);
+        }
+        value
+            .dyn_into::<CryptoKey>()
+            .map(Some)
+            .map_err(|_| WebFscpStorageError::Unreadable)
+    }
+
+    /// Reads the DEK, creating and storing one when `create` is set and none exists.
+    async fn dek(&self, create: bool) -> Result<Option<CryptoKey>, WebFscpStorageError> {
+        if let Some(key) = self.read_dek().await? {
+            return Ok(Some(key));
+        }
+        if !create {
+            return Ok(None);
+        }
+        let key = generate_aes_gcm_key().await?;
+        let db = open_state_db().await?;
+        let transaction = db
+            .transaction_with_str_and_mode(KEYS_STORE, IdbTransactionMode::Readwrite)
+            .map_err(|_| WebFscpStorageError::Platform(StateDbError::Platform))?;
+        let store = transaction
+            .object_store(KEYS_STORE)
+            .map_err(|_| WebFscpStorageError::Platform(StateDbError::Platform))?;
+        let key_value: &JsValue = key.as_ref();
+        let request = store
+            .put_with_key(
+                key_value,
+                &JsValue::from_str(&profile_dek_slot(&self.profile_id)),
+            )
+            .map_err(|_| WebFscpStorageError::Platform(StateDbError::Platform))?;
+        wait(&request).await?;
+        Ok(Some(key))
+    }
+
+    async fn read_record(
+        &self,
+        owner_norm: &str,
+    ) -> Result<Option<FscpProfileRecord>, WebFscpStorageError> {
+        let Some(envelope) = self.store.read(FSCP_PROFILE_KIND).await? else {
+            return Ok(None);
+        };
+        let Some(key) = self.dek(false).await? else {
+            return Err(WebFscpStorageError::Unreadable);
+        };
+        let plaintext = open(
+            &WebCryptoAead,
+            &key,
+            FSCP_PROFILE_KIND,
+            &envelope,
+            owner_norm,
+            &self.profile_id,
+        )
+        .await
+        .map_err(|_| WebFscpStorageError::Unreadable)?;
+        serde_json::from_slice(&plaintext)
+            .map(Some)
+            .map_err(|_| WebFscpStorageError::Corrupt)
+    }
+}
+
+impl KeyStorage for WebFscpKeyStorage {
+    type Error = WebFscpStorageError;
+
+    async fn get_profile(
+        &self,
+        owner_norm: &str,
+    ) -> Result<Option<FscpProfileRecord>, Self::Error> {
+        self.read_record(owner_norm).await
+    }
+
+    async fn set_profile(
+        &mut self,
+        owner_norm: &str,
+        record: &FscpProfileRecord,
+    ) -> Result<(), Self::Error> {
+        let revision = self
+            .store
+            .read(FSCP_PROFILE_KIND)
+            .await?
+            .map_or(1, |envelope| envelope.revision.saturating_add(1));
+        let key = self
+            .dek(true)
+            .await?
+            .ok_or(WebFscpStorageError::Unreadable)?;
+        let plaintext = serde_json::to_vec(record).map_err(|_| WebFscpStorageError::Corrupt)?;
+        let nonce = fresh_nonce();
+        let header = EnvelopeHeader {
+            kind: FSCP_PROFILE_KIND,
+            revision,
+            key_id: FSCP_PROFILE_DEK_ID,
+            aead: Aead::Aes256Gcm,
+            nonce: &nonce,
+            account_id: owner_norm,
+            profile_id: &self.profile_id,
+        };
+        let envelope = seal(&WebCryptoAead, &key, &header, &plaintext)
+            .await
+            .map_err(|_| WebFscpStorageError::Unreadable)?;
+        self.store.write(envelope).await?;
+        Ok(())
+    }
+
+    async fn clear_profile(&mut self, owner_norm: &str) -> Result<(), Self::Error> {
+        // Only a profile that authenticates for this owner may be removed; a foreign or
+        // unreadable envelope stays untouched (fail closed).
+        if self.read_record(owner_norm).await?.is_some() {
+            self.store.remove(FSCP_PROFILE_KIND).await?;
+        }
+        Ok(())
+    }
+
+    async fn clear_all_profiles(&mut self) -> Result<(), Self::Error> {
+        self.store.remove(FSCP_PROFILE_KIND).await?;
+        Ok(())
+    }
+}
+
+/// 12-byte AES-GCM nonce from the platform CSPRNG.
+fn fresh_nonce() -> [u8; 12] {
+    let mut rng = WebRng;
+    let first = rng.next_u64().to_le_bytes();
+    let second = rng.next_u64().to_le_bytes();
+    let mut nonce = [0_u8; 12];
+    nonce[..8].copy_from_slice(&first);
+    nonce[8..].copy_from_slice(&second[..4]);
+    nonce
+}
+
+/// `OwnerSerializer` for one JS realm.
+///
+/// Bodies run immediately and in call order; the host cannot interleave them inside one
+/// task. Cross-tab exclusion is not claimed (see the module note).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SerialExecutor;
+
+impl OwnerSerializer for SerialExecutor {
+    fn run<'a, T, F, Fut>(&'a self, _owner_norm: &'a str, body: F) -> impl Future<Output = T> + 'a
+    where
+        F: FnOnce() -> Fut + 'a,
+        Fut: Future<Output = T> + 'a,
+        T: 'a,
+    {
+        body()
+    }
+}
+
+/// Timer port over `window.setTimeout`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WebSleeper;
+
+impl Sleeper for WebSleeper {
+    async fn sleep(&self, duration_ms: u64) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                &resolve,
+                i32::try_from(duration_ms).unwrap_or(i32::MAX),
+            );
+        });
+        let _ = JsFuture::from(promise).await;
+    }
+}
+
+/// `SecureRandom` fed by the platform CSPRNG.
+///
+/// The kernel signature is fallible; [`WebRng`] is not, so the adapter never fails and no
+/// second entropy source is introduced (`next_architecture.md` §8.1).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WebSecureRandom;
+
+impl SecureRandom for WebSecureRandom {
+    fn fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), CryptoError> {
+        let mut rng = WebRng;
+        for chunk in dst.chunks_mut(8) {
+            let word = rng.next_u64().to_le_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nonce_is_twelve_bytes() {
+        assert_eq!(fresh_nonce().len(), Aead::Aes256Gcm.nonce_len());
+    }
+
+    #[test]
+    fn dek_slot_is_namespaced_by_profile_and_kind() {
+        assert_eq!(
+            profile_dek_slot("messaging.chat.flora-s.net.v1"),
+            "messaging.chat.flora-s.net.v1\u{0}fscp.profile\u{0}fscp-profile-dek-v1"
+        );
+    }
+}
