@@ -17,6 +17,8 @@ pub mod hydration;
 pub mod i18n;
 #[cfg(any(feature = "leptos-ssr", feature = "leptos-hydrate"))]
 pub mod leptos_view;
+#[cfg(feature = "messaging")]
+pub mod messaging;
 pub mod pilot;
 
 pub use content::{
@@ -28,4 +30,10 @@ pub use hydration::{
     HydrationAttributes, HydrationDecision, MAIN_ELEMENT_ID, PAYLOAD_ATTR, PayloadError,
     SIGNATURE_ATTR, VIEW_CONTRACT_VERSION, attributes, decide, link_node, link_node_scoped,
     list_node, main_node, parse_payload, payload_json, signature,
+};
+#[cfg(feature = "messaging")]
+pub use messaging::{
+    BRIDGE_CONNECTED, BRIDGE_ERROR, BRIDGE_LOCKED, BRIDGE_STATE_ATTR, BRIDGE_STATUS_ID,
+    BRIDGE_UNREAD_ID, BRIDGE_WAITING, LABEL_CONNECTED_ATTR, LABEL_ERROR_ATTR, LABEL_LOCKED_ATTR,
+    MESSAGING_ROUTE_KEY, MessagingContent, SHELL_ORIGIN_ATTR,
 };

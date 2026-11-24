@@ -1314,6 +1314,7 @@ dependencies = [
 name = "flora-client-api-contracts"
 version = "0.15.0-alpha"
 dependencies = [
+ "regress",
  "serde",
  "serde_json",
 ]
@@ -4791,6 +4792,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "social-messaging-server"
+version = "0.15.0-alpha"
+dependencies = [
+ "anyhow",
+ "axum",
+ "flora-shell",
+ "http",
+ "http-body-util",
+ "render-contracts",
+ "serde_json",
+ "social-web-view",
+ "thiserror 2.0.18",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "social-web-server"
 version = "0.15.0-alpha"
 dependencies = [
@@ -4830,13 +4848,16 @@ dependencies = [
 name = "social-web-wasm-entry"
 version = "0.15.0-alpha"
 dependencies = [
+ "flora-client-api-contracts",
  "flora-client-web",
+ "js-sys",
  "leptos",
  "serde",
  "serde_json",
  "social-web-view",
  "thiserror 2.0.18",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

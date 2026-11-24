@@ -125,5 +125,15 @@
   "compose.error.expired": "The form has expired. Try again.",
   "compose.error.rate_limit": "Too many attempts. Wait a minute and try again.",
   "compose.error.unavailable": "Publishing is temporarily unavailable. Try again later.",
-  "compose.error.rejected": "The post was rejected. Check the text."
+  "compose.error.rejected": "The post was rejected. Check the text.",
+  "messaging.title": "Messages",
+  "messaging.description": "Private messages on Flora",
+  "messaging.skip": "Skip to messages",
+  "messaging.status.waiting": "Connecting to Flora…",
+  "messaging.status.connected": "Connected",
+  "messaging.status.locked": "Chat is locked. Reopen it from Flora.",
+  "messaging.status.error": "Could not connect. Reopen chat from Flora.",
+  "messaging.unread.label": "Unread messages",
+  "messaging.empty.title": "No conversations yet",
+  "messaging.empty.body": "Conversations appear here once chat is unlocked."
 }

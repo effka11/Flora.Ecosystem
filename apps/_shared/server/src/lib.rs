@@ -79,7 +79,10 @@ pub mod upstream_context;
 pub mod upstream_html;
 pub mod upstream_response;
 
-pub use assets::{ASSET_PREFIX, AssetError, MANIFEST_FILE, WasmAssets};
+pub use assets::{
+    ASSET_PREFIX, AssetError, MANIFEST_FILE, MESSAGING_ROUTE_GROUP, SOCIAL_ROUTE_GROUP, WasmAssets,
+    serve_from,
+};
 pub use auth_upstream::{
     AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_ME_PATH, AUTH_REFRESH_PATH,
     AUTH_TWO_FACTOR_ENABLE_PATH, AUTH_TWO_FACTOR_PATH, AUTH_TWO_FACTOR_SETUP_PATH,

@@ -40,6 +40,12 @@ pub const MANIFEST_FILE: &str = "manifest.json";
 /// Supported manifest schema.
 pub const MANIFEST_SCHEMA: u32 = 1;
 
+/// Shell (non-chat) route group served by `social-web-server`.
+pub const SOCIAL_ROUTE_GROUP: &str = "social";
+
+/// Messaging-origin route group served by `social-messaging-server`.
+pub const MESSAGING_ROUTE_GROUP: &str = "messaging";
+
 /// Loader file name inside the hashed build directory; the loader imports the
 /// glue and pins the wasm relative to its own URL, so all three names are fixed.
 pub const LOADER_FILE: &str = "flora_entry.js";
@@ -199,6 +205,27 @@ impl WasmAssets {
     /// manifest shape, a path outside the build directory, a content type
     /// outside the closed set, a size mismatch or a hash mismatch.
     pub fn from_dir(dir: &Path) -> Result<Self, AssetError> {
+        Self::from_dir_with_route_group(dir, SOCIAL_ROUTE_GROUP)
+    }
+
+    /// Same verification for a named route group.
+    ///
+    /// One artifact per route group: the shell binary accepts only `social`,
+    /// the messaging-origin binary only `messaging`, so a misconfigured asset
+    /// directory fails the deployment preflight instead of serving the wrong
+    /// entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AssetError`] for an invalid route-group name or any condition
+    /// listed on [`WasmAssets::from_dir`].
+    pub fn from_dir_with_route_group(dir: &Path, route_group: &str) -> Result<Self, AssetError> {
+        if !valid_route_group(route_group) {
+            return Err(AssetError::InvalidField {
+                field: "route_group",
+                value: route_group.to_string(),
+            });
+        }
         let manifest_bytes = std::fs::read(dir.join(MANIFEST_FILE))?;
         let raw: RawManifest =
             serde_json::from_slice(&manifest_bytes).map_err(|_| AssetError::Manifest)?;
@@ -211,7 +238,7 @@ impl WasmAssets {
                 value: raw.build,
             });
         }
-        if raw.route_group != "social" {
+        if raw.route_group != route_group {
             return Err(AssetError::InvalidField {
                 field: "route_group",
                 value: raw.route_group,
@@ -360,6 +387,13 @@ pub async fn serve(
     let Some(assets) = &state.assets else {
         return not_found();
     };
+    serve_from(assets, &path, &headers)
+}
+
+/// Serves one asset from an already verified registry (shell and messaging
+/// origin share the hash/gzip/ETag logic).
+#[must_use]
+pub fn serve_from(assets: &WasmAssets, path: &str, headers: &HeaderMap) -> Response {
     if path == MANIFEST_FILE {
         return response(
             Body::from(assets.manifest_bytes.clone()),
@@ -369,10 +403,10 @@ pub async fn serve(
             false,
         );
     }
-    let Some(file) = assets.files.get(&path) else {
+    let Some(file) = assets.files.get(path) else {
         return not_found();
     };
-    let gzip = accepts_gzip(&headers);
+    let gzip = accepts_gzip(headers);
     let body = if gzip {
         Body::from(file.gzip.clone())
     } else {
@@ -474,6 +508,18 @@ fn valid_build(build: &str) -> bool {
             .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch) || matches!(ch, '-' | '_'))
 }
 
+fn valid_route_group(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_lowercase())
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Read;
@@ -540,6 +586,14 @@ mod tests {
     }
 
     fn write_asset_set(label: &str, sha_override: Option<&str>) -> std::path::PathBuf {
+        write_asset_set_for(label, sha_override, SOCIAL_ROUTE_GROUP)
+    }
+
+    fn write_asset_set_for(
+        label: &str,
+        sha_override: Option<&str>,
+        route_group: &str,
+    ) -> std::path::PathBuf {
         let dir = temp_dir(label);
         let build = "0123456789abcdef";
         let files = [
@@ -557,7 +611,7 @@ mod tests {
         ];
         let mut manifest = Vec::new();
         manifest.push(format!(
-            r#"{{"schema":1,"route_group":"social","entry_abi":1,"build":"{build}","files":["#
+            r#"{{"schema":1,"route_group":"{route_group}","entry_abi":1,"build":"{build}","files":["#
         ));
         for (index, (role, bytes, content_type)) in files.iter().enumerate() {
             let path = format!("{build}/{}", role.file_name());
@@ -601,6 +655,39 @@ mod tests {
             } if data.len() == 2
         ));
         assert!(!assets.manifest_bytes().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_route_group_contract_is_exact() {
+        let dir = write_asset_set_for("messaging", None, MESSAGING_ROUTE_GROUP);
+        let assets = WasmAssets::from_dir_with_route_group(&dir, MESSAGING_ROUTE_GROUP)
+            .expect("messaging assets");
+        assert_eq!(assets.route_group(), MESSAGING_ROUTE_GROUP);
+        assert!(matches!(
+            WasmAssets::from_dir(&dir),
+            Err(AssetError::InvalidField {
+                field: "route_group",
+                ..
+            })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = write_asset_set("social-contract", None);
+        assert!(matches!(
+            WasmAssets::from_dir_with_route_group(&dir, MESSAGING_ROUTE_GROUP),
+            Err(AssetError::InvalidField {
+                field: "route_group",
+                ..
+            })
+        ));
+        assert!(matches!(
+            WasmAssets::from_dir_with_route_group(&dir, "Messaging"),
+            Err(AssetError::InvalidField {
+                field: "route_group",
+                ..
+            })
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

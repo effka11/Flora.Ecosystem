@@ -22,6 +22,10 @@
 //!   `flora-auth-contracts`, generated from `artifacts/contracts/auth/auth.schema.json`.
 //!   The Rust shell consumes `/api/auth/*` and cannot import the module-contract crate, so this
 //!   generated copy is its client surface (P6-1).
+//! - [`generated::bridge`] — generated copy of the origin-bridge exchange
+//!   (`BridgeExchangeRequest`/`BridgeToken`) from `artifacts/contracts/shell/shell.schema.json`.
+//!   The messaging-origin wasm entry consumes it (P6-2); the shell schema stays the source of
+//!   truth.
 //!
 //! Deliberately absent in this scaffold (`documents/plan/w0b_scaffold_plan.md` §3, item P1-2):
 //!
@@ -37,8 +41,18 @@ pub mod generated {
     include!("generated/auth.rs");
     include!("generated/epoch_check.rs");
     include!("generated/feed.rs");
+
+    /// Origin-bridge exchange DTOs; a nested module keeps its generated
+    /// `error::ConversionError` from colliding with the feed copy.
+    pub mod bridge {
+        include!("generated/bridge.rs");
+    }
 }
 
+pub use generated::bridge::{
+    BridgeExchangeRequest, BridgeExchangeRequestTicket, BridgeToken, BridgeTokenAud,
+    BridgeTokenToken,
+};
 pub use generated::{
     CreatePostRequest, CreatePostResponse, DisableTwoFactorRequest, FeedPageDto, FeedPostDto,
     FollowedReposterDto, FscpEpochCheckRequest, FscpEpochCheckResponse, LoginRequest,
@@ -120,6 +134,58 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    fn shell_fixture(name: &str) -> String {
+        let path = format!(
+            "{}/../../../../artifacts/contracts/shell/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    #[test]
+    fn bridge_fixtures_round_trip_through_the_generated_copy() {
+        let request_value: serde_json::Value =
+            serde_json::from_str(&shell_fixture("bridge_exchange_request.green.json"))
+                .expect("request fixture is JSON");
+        let request: BridgeExchangeRequest =
+            serde_json::from_value(request_value.clone()).expect("exchange request parses");
+        assert_eq!(request.ticket.as_str().len(), 32);
+        assert_eq!(
+            serde_json::to_value(&request).expect("request serializes"),
+            request_value
+        );
+
+        let token_value: serde_json::Value =
+            serde_json::from_str(&shell_fixture("bridge_token.green.json"))
+                .expect("token fixture is JSON");
+        let token: BridgeToken =
+            serde_json::from_value(token_value.clone()).expect("bridge token parses");
+        assert_eq!(token.aud.as_str(), "messaging");
+        assert_eq!(token.token.as_str().len(), 64);
+        assert_eq!(
+            serde_json::to_value(&token).expect("token serializes"),
+            token_value
+        );
+    }
+
+    #[test]
+    fn bridge_red_fixtures_are_rejected_by_the_generated_copy() {
+        assert!(
+            serde_json::from_str::<BridgeExchangeRequest>(&shell_fixture(
+                "bridge_exchange_request.red.unknown_field.json",
+            ))
+            .is_err(),
+            "the exchange request is closed"
+        );
+        assert!(
+            serde_json::from_str::<BridgeToken>(&shell_fixture(
+                "bridge_token.red.wrong_audience.json",
+            ))
+            .is_err(),
+            "only aud=messaging is representable"
+        );
     }
 
     fn auth_fixture_value(name: &str) -> serde_json::Value {

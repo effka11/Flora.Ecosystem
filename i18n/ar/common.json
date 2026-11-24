@@ -125,5 +125,15 @@
   "compose.error.expired": "انتهت صلاحية النموذج. حاول مرة أخرى.",
   "compose.error.rate_limit": "محاولات كثيرة. انتظر دقيقة وحاول مرة أخرى.",
   "compose.error.unavailable": "النشر غير متاح مؤقتًا. حاول لاحقًا.",
-  "compose.error.rejected": "تم رفض المنشور. تحقق من النص."
+  "compose.error.rejected": "تم رفض المنشور. تحقق من النص.",
+  "messaging.title": "الرسائل",
+  "messaging.description": "الرسائل الخاصة على Flora",
+  "messaging.skip": "انتقل إلى الرسائل",
+  "messaging.status.waiting": "جارٍ الاتصال بـ Flora…",
+  "messaging.status.connected": "متصل",
+  "messaging.status.locked": "المحادثة مقفلة. أعد فتحها من Flora.",
+  "messaging.status.error": "تعذر الاتصال. أعد فتح المحادثة من Flora.",
+  "messaging.unread.label": "رسائل غير مقروءة",
+  "messaging.empty.title": "لا محادثات بعد",
+  "messaging.empty.body": "ستظهر المحادثات هنا بعد فتح قفل الدردشة."
 }

@@ -68,6 +68,7 @@ P4-4 host: проверка service identity вынесена в host-neutral `l
 | `bridge_gate`, `bridge_token` | ticket issue/exchange + opaque bridge token (`aud=messaging`, TTL 300 s), CORS/preflight allow-list |
 | `messaging_proxy` | `/api/messaging/*` → `flora-api` с session Bearer: allow-list заголовков, streaming тела/ответа, path-escape guard, отдельный rate limit |
 | `epoch_check` | `/api/fscp/epoch-check` прокси с session Bearer + service identity |
+| `assets` | route-group registry (`social`/`messaging`): verified manifest, hash-pinned loader/wasm, gzip/ETag, `CORP`; `from_dir_with_route_group` + `serve_from` (P6-2c) |
 | `upstream_html` | allowlist rewriter: разрешённые теги/атрибуты/схемы, drop subtree для executable/foreign content, `rel=noreferrer`, `id` prefix, строгий reader и fail-closed post-condition |
 | `upstream_response` | strip `Set-Cookie`/CSP/`Cache-Control`/`Location`-allowlist, shell CSP/COOP/nosniff после rewrite |
 | `kill_switch` | per-route/глобальный стоп upstream, `503`/maintenance с `no-store`, без `Retry-After` |

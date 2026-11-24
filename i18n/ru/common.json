@@ -125,5 +125,15 @@
   "compose.error.expired": "Форма истекла. Попробуйте снова.",
   "compose.error.rate_limit": "Слишком много попыток. Подождите минуту.",
   "compose.error.unavailable": "Публикация временно недоступна. Попробуйте позже.",
-  "compose.error.rejected": "Пост отклонён. Проверьте текст."
+  "compose.error.rejected": "Пост отклонён. Проверьте текст.",
+  "messaging.title": "Сообщения",
+  "messaging.description": "Личные сообщения Flora",
+  "messaging.skip": "Перейти к сообщениям",
+  "messaging.status.waiting": "Подключение к Flora…",
+  "messaging.status.connected": "Подключено",
+  "messaging.status.locked": "Чат заблокирован. Откройте его снова из Flora.",
+  "messaging.status.error": "Не удалось подключиться. Откройте чат снова из Flora.",
+  "messaging.unread.label": "Непрочитанные сообщения",
+  "messaging.empty.title": "Пока нет переписок",
+  "messaging.empty.body": "Переписки появятся здесь после разблокировки чата."
 }

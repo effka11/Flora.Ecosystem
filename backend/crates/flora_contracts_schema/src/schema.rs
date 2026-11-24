@@ -271,6 +271,16 @@ const FEED_CLIENT_RUST: &str =
 /// sanctioned consumer surface (`next_architecture.md` §5).
 const AUTH_CLIENT_RUST: &str =
     "products/flora_client/crates/flora_client_api_contracts/src/generated/auth.rs";
+/// Checked-in `typify` output for the origin-bridge ticket exchange, owned by
+/// the client contract crate.
+///
+/// The messaging-origin wasm entry exchanges a ticket and parses the token; a
+/// hand-written mirror is forbidden, so the two shell `$defs` are generated
+/// into the client surface.
+const BRIDGE_CLIENT_RUST: &str =
+    "products/flora_client/crates/flora_client_api_contracts/src/generated/bridge.rs";
+/// Shell `$defs` the messaging-origin client consumes.
+const BRIDGE_CLIENT_DEFS: [&str; 2] = ["BridgeExchangeRequest", "BridgeToken"];
 /// Generated TypeScript aliases consumed by `@flora/client-core`.
 const TS_GENERATED_AUTH: &str = "packages/flora_client_core/src/contracts/generated/auth.ts";
 const TS_GENERATED_EPOCH_CHECK: &str =
@@ -1860,6 +1870,10 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
             contents: rust_from_defs(AUTH_SCHEMA, &auth_schema)?,
         },
         GeneratedFile {
+            path: BRIDGE_CLIENT_RUST,
+            contents: rust_from_defs_subset(SHELL_SCHEMA, &shell_schema, &BRIDGE_CLIENT_DEFS)?,
+        },
+        GeneratedFile {
             path: TS_GENERATED_AUTH,
             contents: typescript::render_module(AUTH_SCHEMA, &auth_schema)?,
         },
@@ -1916,14 +1930,33 @@ fn rust_from_schema(source: &str, schema: &Value) -> Result<String> {
 /// type, which is what a contract without a root DTO needs.
 fn rust_from_defs(source: &str, schema: &Value) -> Result<String> {
     let defs = defs_of(source, schema)?;
-    let definitions = defs
+    let names: Vec<&str> = defs.keys().map(String::as_str).collect();
+    rust_from_named_defs(source, defs, &names)
+}
+
+/// Render the named `$defs` of a schema: a portable client copy consumes a
+/// subset of a larger contract without duplicating the source of truth.
+fn rust_from_defs_subset(source: &str, schema: &Value, names: &[&str]) -> Result<String> {
+    let defs = defs_of(source, schema)?;
+    rust_from_named_defs(source, defs, names)
+}
+
+fn rust_from_named_defs(
+    source: &str,
+    defs: &serde_json::Map<String, Value>,
+    names: &[&str],
+) -> Result<String> {
+    let definitions = names
         .iter()
-        .map(|(name, definition)| {
+        .map(|name| {
+            let definition = defs
+                .get(*name)
+                .with_context(|| format!("{source}: $defs.{name} is missing"))?;
             let definition = serde_json::from_value::<schemars::schema::Schema>(definition.clone())
                 .with_context(|| {
                     format!("{source}: $defs.{name} is not a supported schema shape")
                 })?;
-            Ok((name.clone(), definition))
+            Ok(((*name).to_string(), definition))
         })
         .collect::<Result<Vec<_>>>()?;
 

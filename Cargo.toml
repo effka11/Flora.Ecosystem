@@ -22,6 +22,7 @@ members = [
     "apps/_shared/server",
     # Thin Stage 2B shell binaries (P4-2a)
     "apps/social_web/server",
+    "apps/social_web/messaging_server",
     "apps/gov_web/server",
     # Stage 2B web route group (P5-3): shared view model + single cdylib entry
     "apps/social_web/view",

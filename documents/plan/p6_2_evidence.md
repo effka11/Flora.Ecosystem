@@ -108,3 +108,59 @@
 - **Bootstrap**: device keys, approve активным устройством, key-backup restore, wipe shell-origin chat keys, organizer-cache cleanup, shadow chat-kinds discard; canary consumer.
 - **Human/infra**: messaging-origin provisioning (DNS/TLS/cookie domain/origin allow-list), Redis HA, security sign-off, 30-day canary, G2.
 - `MeResponse` пока не используется страницами; real-data loading, viewer UI и 2FA status — отдельные срезы. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2c — messaging origin + chat route-group bridge (2026-11-24)
+
+- **Вход:** HEAD `66fb6b6` (`p6-2`); рабочее дерево уже содержало срезы P6-2b (не перезаписывались). Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; `postMessage` реализован, но shell-opener страница и bootstrap/FSCP unlock — residual.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2c | messaging origin + /messages + bridge handshake | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; hydration/FSCP unlock/real data/separate-window/provisioning — residual) | гейты ниже | social-messaging-server; social-web-view/messaging; wasm_entry chat feature; bridge.rs; web_chat.rs; MessagingProxy; assets route-group contract; wasm_assets --route-group; tools/p6_2/bridge_e2e.mjs`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Messaging origin | Новый thin binary `apps/social_web/messaging_server` (`social-messaging-server`, 76-й крейт): `/messages` SSR, `/flora-assets/*`, `/health`; никаких cookie-сессий, CSRF, `/api/bridge/*` issuance, `/api/messaging/*` proxy и auth-маршрутов (тест — все `404`). |
+| Изоляция | CSP с `connect-src 'self' <shell> [<media>]`, `frame-ancestors <shell>`, `wasm-unsafe-eval`, TT; `Referrer-Policy: no-referrer`, `COOP: same-origin-allow-popups`, `CORP: same-origin`, `no-store`, `Vary: Accept-Language`. Origins валидируются как absolute origin без path/query/userinfo/backslash. |
+| Страница | `social_web_view::messaging` (feature `messaging`): SSR-only `/messages`, en/ru/ar, RTL, `data-flora-shell-origin`, `data-flora-bridge=waiting`, статус/счётчик-узлы, empty state; без `data-flora-payload`, без inline script/style. |
+| Chat profile | `social-web-wasm-entry` feature `chat` (взаимоисключающ с `hydrate`): тот же facade, без Leptos; `bridge.rs` — закрытый message set (`bridge:ready`/`ticket`/`renew`/`lock`/`logout`), проверка origin+source+shape+ticket pattern+exp окна, exchange URL/body, `BridgeToken` parse, renewal deadline, unread probe; `web_chat.rs` — message listener, CORS exchange, probe `/api/messaging/unread-count`, renewal timer, lock/error-статусы, очистка token/unread. |
+| Контракт | Bridge client DTO — generated copy из shell schema в `flora-client-api-contracts` (`BridgeExchangeRequest`, `BridgeToken`); ручной mirror нет. `generate` — 16 артефактов. |
+| Assets | `WasmAssets::from_dir_with_route_group` + `serve_from`: shell принимает только `social`, messaging — только `messaging`; имена loader/glue/wasm общие (один crate, два артефакта). `tools/wasm_assets.mjs --route-group` и `--features chat`. |
+| Browser harness | `tools/p6_2/bridge_e2e.mjs`: stub flora-api, реальные shell/messaging binaries, shell-origin harness через Playwright interception, iframe `postMessage`; проверки connect→unread=3→lock, wrong-source, ticket-in-URL absence, top-level без shell, no console errors |
+
+### Архитектурное решение
+
+- **Messaging origin — отдельный origin, но не второй auth edge.** Cookie, CSRF, ticket issuance и `/api/messaging/*` proxy остаются на shell; messaging origin знает только shell origin (CSP/render attribute) и не получает ни одного shell-cookie. Validation: `cargo tree`/тесты — на messaging origin нет auth/proxy/bridge-маршрутов.
+- **Chat-артефакт без hydration на этом срезе.** Страница SSR-only, поэтому в wasm не входит Leptos и UI повторно не рендерится; entry — тонкий DOM/fetch адаптер вокруг host-тестируемого `bridge.rs`. FSCP/unlock и настоящий chat UI — следующий срез, `chat`-профиль пока не линкует `flora-client-web/fscp` (в бюджете 247 KB gzip).
+- **Сообщения — только JSON text + точный source.** Принимается строка от `window.parent`/`window.opener`, чей `origin` равен shell origin из SSR-атрибута; source сравнивается по identity (`Object.is`) без `instanceof Window`, поэтому cross-origin WindowProxy не отбрасывается ошибочно. Ticket валидируется generated DTO (128-bit lowercase hex) и окном `exp`.
+- **Renewal — chat → shell.** За 60 s до `exp` chat постит `bridge:renew`; shell отвечает новым `bridge:ticket` тем же каналом. Lock/logout очищают token, таймер и unread; любой отказ exchange/probe — явный `error`-статус, не тихая потеря сессии.
+- **Один wasm crate — два route group artifact.** Feature `chat` и `hydrate` взаимоисключающие; manifest route group проверяется на загрузке, поэтому shell не может случайно отдать chat-артефакт и наоборот.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo test --workspace` | **2621 passed, 0 failed, 7 ignored** (+18) |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 41 passed (3 messaging) |
+| `cargo test -p social-web-wasm-entry --features chat` | 14 passed (11 bridge) |
+| `cargo test -p social-messaging-server` | 5 passed |
+| `cargo test -p flora-client-api-contracts` | 10 passed (2 bridge copy) |
+| `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `generate --check` | **16** артефактов |
+| `node tools/check_path_names.mjs` | 2 851 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 файла, 0 broken, 0 numeric TTL, 0 cross-doc |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `node tools/check_client_web_features.mjs` | 3 host + 3 wasm профиля, feature map exact |
+| `pwsh validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76+0 crates / 29 decisions |
+| `cargo deny check` | ok |
+| `wasm_assets --features chat --route-group messaging` | build `39c48c66789fd87a`: loader 14 129 B, glue 21 294 B, wasm 774 573 B raw / **247 205 B gzip** (UI/chat budget ok) |
+| `wasm_assets` shell `hydrate,core` (regression) | build `f7e6c5672c78b720`: loader 14 129 B, glue 30 835 B, wasm 1 045 467 B raw / **236 873 B gzip** — route-group/UI budget не вырос |
+| `node tools/p6_2/bridge_e2e.mjs` | **Chromium/Firefox/WebKit pass**: connected, status/aria, unread=3, ticket grant + URL absence, self-lock ignored, lock clears unread, top-level `error`, 0 console errors |
+
+### Residual (P6-2 не закрыт)
+
+- **FSCP/unlock и реальный chat UI**: conversations/thread/composer/stickers/voice, device keys/approve/key-backup, `flora-client-web/fscp` в `chat`-артефакте; сейчас `/messages` — SSR-скелет без данных.
+- **Shell-opener страница/продуктовый вход в чат**: снаряд harness проверяет iframe-топологию; separate-window (`window.open` + `COOP`) и продуктовый `/messages` redirect/entry — residual.
+- **Renewal в браузере** (ждёт 240 s до `exp-60`), auto-lock по истечении token, SSE/real-time, cross-tab и logout ack — unit/следующий E2E.
+- **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2; perf/G2-метрики chat-страницы.
+- **Бюджет**: chat-артефакт пока линкует контент shell-view (247 KB gzip), FSCP-профиль и UI-бюджеты — следующий срез. **Коммитов нет; production chat cut не объявлен.**

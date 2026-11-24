@@ -830,6 +830,16 @@ status = "existing"
 note = "single Stage 2B cdylib per shell route group; entry facade only, client domain linked as a library (P5-3)"
 
 [[crate]]
+name = "social-messaging-server"
+path = "apps/social_web/messaging_server"
+category = "apps-host"
+product = "social-web"
+owner = "web lead"
+platform = "host"
+status = "existing"
+note = "messaging-origin thin binary: /messages SSR page, chat route-group assets, health; no auth edge, no bridge issuance, no proxy (P6-2)"
+
+[[crate]]
 name = "gov-web-server"
 path = "apps/gov_web/server"
 category = "apps-host"

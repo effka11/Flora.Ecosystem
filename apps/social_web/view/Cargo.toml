@@ -17,6 +17,10 @@ workspace = true
 default = []
 leptos-ssr = ["dep:leptos", "flora-ui/leptos-ssr"]
 leptos-hydrate = ["dep:leptos", "flora-ui/leptos-hydrate"]
+# Messaging-origin `/messages` content/model. The SSR module renders the page;
+# the `chat` wasm entry consumes the attribute/status constants only, so the
+# shell route group never links it.
+messaging = []
 
 [dependencies]
 flora-tokens = { path = "../../../libs/flora_tokens" }

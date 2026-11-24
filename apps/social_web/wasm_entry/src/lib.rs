@@ -18,14 +18,29 @@
 //! routes carry no snapshot; the reader here is the authenticated-route path
 //! (wired in P6-1) and never performs client-side read-through.
 
+pub mod bridge;
 pub mod entry;
 pub mod snapshot;
+
+#[cfg(all(target_arch = "wasm32", any(feature = "hydrate", feature = "chat")))]
+mod web_common;
 
 #[cfg(all(target_arch = "wasm32", feature = "hydrate"))]
 mod web;
 
+#[cfg(all(target_arch = "wasm32", feature = "chat"))]
+mod web_chat;
+
 #[cfg(all(target_arch = "wasm32", feature = "hydrate"))]
 pub use web::{entry_abi_version, hydrate, on_browser_event, on_sw_message, start};
+
+#[cfg(all(target_arch = "wasm32", feature = "chat"))]
+pub use web_chat::{entry_abi_version, hydrate, on_browser_event, on_sw_message, start};
+
+#[cfg(all(feature = "hydrate", feature = "chat"))]
+compile_error!(
+    "the shell (`hydrate`) and chat (`chat`) route groups are separate artifacts; enable one"
+);
 
 /// Constant ABI value, available on the host too (tests and tooling).
 pub const ENTRY_ABI_VERSION: u32 = entry::ENTRY_ABI_VERSION;

@@ -13,6 +13,8 @@
  *   node tools/wasm_assets.mjs --profile release --features hydrate \
  *     --out artifacts/p5-3-assets/release-ui
  *   node tools/wasm_assets.mjs --profile strict --out artifacts/p5-3-assets/strict
+ *   node tools/wasm_assets.mjs --profile release --features chat \
+ *     --route-group messaging --out artifacts/p6-2/chat-assets
  *
  * The output layout the shell serves and the loader resolves:
  *
@@ -78,9 +80,15 @@ if (!(profile in PROFILE_ARGUMENTS)) {
   throw new Error(`unknown --profile ${profile}; expected release or strict`);
 }
 const features = valueOf("--features") ?? "hydrate,core";
-if (!["hydrate", "hydrate,core"].includes(features)) {
+if (!["hydrate", "hydrate,core", "chat"].includes(features)) {
   throw new Error(
-    `unknown --features ${features}; expected hydrate or hydrate,core`,
+    `unknown --features ${features}; expected hydrate, hydrate,core or chat`,
+  );
+}
+const routeGroup = valueOf("--route-group") ?? "social";
+if (!/^[a-z][a-z0-9-]{0,31}$/.test(routeGroup)) {
+  throw new Error(
+    `invalid --route-group ${routeGroup}; expected a lowercase slug`,
   );
 }
 const outDir = path.resolve(
@@ -270,7 +278,7 @@ function main() {
   });
   const manifest = {
     schema: MANIFEST_SCHEMA,
-    route_group: "social",
+    route_group: routeGroup,
     entry_abi: ENTRY_ABI,
     build,
     files,
@@ -285,6 +293,7 @@ function main() {
   const summary = {
     profile,
     features,
+    route_group: routeGroup,
     build,
     out: outDir,
     manifest: path.join(outDir, "manifest.json"),

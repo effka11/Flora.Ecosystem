@@ -5,7 +5,6 @@
 //! `flora-client-web` is re-exported through the facade.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use leptos::prelude::{AnyView, Render, UnmountHandle};
 use wasm_bindgen::JsCast;
@@ -13,8 +12,6 @@ use wasm_bindgen::prelude::*;
 
 use social_web_view::content::{self, PageData};
 use social_web_view::hydration::{self, MAIN_ELEMENT_ID, PAYLOAD_ATTR, SIGNATURE_ATTR, THEME_ATTR};
-
-static PANIC_HOOK: AtomicBool = AtomicBool::new(false);
 
 type RootView = Vec<AnyView>;
 type RootState = <RootView as Render>::State;
@@ -34,12 +31,7 @@ thread_local! {
 /// Routes a panic message to the console instead of trapping silently; the
 /// observability sink is P6-1, the message is the contract-testable part today.
 fn install_panic_hook() {
-    if PANIC_HOOK.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    std::panic::set_hook(Box::new(|info| {
-        web_sys::console::error_1(&JsValue::from_str(&format!("flora-entry panic: {info}")));
-    }));
+    crate::web_common::install_panic_hook();
 }
 
 /// Entry ABI version; the loader and the Service Worker compare it.
