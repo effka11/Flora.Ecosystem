@@ -56,7 +56,10 @@ pub struct RouteFlags {
     /// Mount the signed-in `/profile` page on this shell.
     pub profile: bool,
     /// Mount the signed-in `/settings` pages on this shell.
+    /// Mount `/settings` pages on this shell.
     pub settings: bool,
+    /// Mount the `/feed/compose` composer on this shell.
+    pub compose: bool,
     /// Mount `/notifications` on this shell.
     pub notifications: bool,
 }
@@ -74,6 +77,7 @@ impl RouteFlags {
             people: !disabled("SHELL_ROUTE_PEOPLE"),
             profile: !disabled("SHELL_ROUTE_PROFILE"),
             settings: !disabled("SHELL_ROUTE_SETTINGS"),
+            compose: !disabled("SHELL_ROUTE_COMPOSE"),
             notifications: !disabled("SHELL_ROUTE_NOTIFICATIONS"),
         }
     }
@@ -90,6 +94,7 @@ impl RouteFlags {
             people: true,
             profile: true,
             settings: true,
+            compose: true,
             notifications: true,
         }
     }
@@ -136,6 +141,12 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
         router = router.route(
             "/settings",
             get(crate::settings::show).post(crate::settings::submit),
+        );
+    }
+    if flags.compose {
+        router = router.route(
+            "/feed/compose",
+            get(crate::compose::show).post(crate::compose::submit),
         );
     }
     if flags.notifications {
@@ -649,6 +660,7 @@ mod tests {
         assert!(all.people);
         assert!(all.profile);
         assert!(all.settings);
+        assert!(all.compose);
         assert!(all.notifications);
     }
 
@@ -822,6 +834,23 @@ mod tests {
         assert_eq!(profile.status(), StatusCode::OK);
         let rules = app.oneshot(get("/rules", None)).await.expect("rules");
         assert_eq!(rules.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_compose_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags {
+            compose: false,
+            ..RouteFlags::all()
+        })
+        .with_state(state_with_session());
+        let compose = app
+            .clone()
+            .oneshot(get("/feed/compose", None))
+            .await
+            .expect("compose");
+        assert_eq!(compose.status(), StatusCode::NOT_FOUND);
+        let feed = app.oneshot(get("/feed", None)).await.expect("feed");
+        assert_eq!(feed.status(), StatusCode::OK);
     }
 
     #[tokio::test]

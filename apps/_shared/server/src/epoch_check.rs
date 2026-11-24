@@ -133,6 +133,8 @@ pub struct ShellState {
     pub assets: Option<Arc<crate::assets::WasmAssets>>,
     /// Auth upstream; `None` keeps auth routes unmounted/disabled.
     pub auth: Option<Arc<dyn AuthUpstream>>,
+    /// Content write upstream; `None` keeps the composer disabled (fail closed).
+    pub content: Option<Arc<dyn crate::content_upstream::ContentUpstream>>,
     /// Form token/idempotency/rate-limit runtime; `None` disables shell forms.
     pub forms: Option<Arc<dyn FormFlowPort>>,
 }
@@ -156,6 +158,7 @@ impl ShellState {
             front_door: None,
             assets: None,
             auth: None,
+            content: None,
             forms: None,
         }
     }
@@ -178,6 +181,16 @@ impl ShellState {
     #[must_use]
     pub fn with_auth(mut self, auth: Arc<dyn AuthUpstream>) -> Self {
         self.auth = Some(auth);
+        self
+    }
+
+    /// Mounts the content write upstream used by the no-JS composer.
+    #[must_use]
+    pub fn with_content(
+        mut self,
+        content: Arc<dyn crate::content_upstream::ContentUpstream>,
+    ) -> Self {
+        self.content = Some(content);
         self
     }
 
@@ -531,6 +544,7 @@ mod tests {
                 front_door: None,
                 assets: None,
                 auth: None,
+                content: None,
                 forms: None,
             },
             upstream,

@@ -20,7 +20,9 @@ use crate::content::{
     ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent, SETTINGS_HREF,
 };
 #[cfg(feature = "leptos-ssr")]
-use crate::content::{SettingsContent, SettingsField, SettingsFieldKind, SettingsForm};
+use crate::content::{
+    ComposeContent, SettingsContent, SettingsField, SettingsFieldKind, SettingsForm,
+};
 use crate::hydration::{self, HydrationAttributes, MAIN_ELEMENT_ID};
 
 /// Renders the hydrated `<body>` content: skip link, header, main and footer.
@@ -68,6 +70,10 @@ pub fn main_body(content: PageContent) -> Vec<AnyView> {
         Body::Settings(settings) => settings_children(*settings),
         #[cfg(not(feature = "leptos-ssr"))]
         Body::Settings(_) => Vec::new(),
+        #[cfg(feature = "leptos-ssr")]
+        Body::Compose(compose) => compose_children(compose),
+        #[cfg(not(feature = "leptos-ssr"))]
+        Body::Compose(_) => Vec::new(),
         Body::People(people) => people_children(&route_key, people),
         Body::Notifications(notifications) => notifications_children(&route_key, notifications),
         Body::Rules(rules) => rules_children(&route_key, rules),
@@ -263,8 +269,20 @@ fn feed_children(route_key: &str, feed: FeedContent) -> Vec<AnyView> {
         empty,
         posts,
         pagination,
+        compose,
     } = feed;
     let mut children = vec![heading(heading_text), intro(intro_text)];
+    if let Some(compose) = compose {
+        let compose_id = hydration::link_node("feed-compose", &compose.href).dom_attr();
+        children.push(
+            view! {
+                <p class="flora-profile__links">
+                    <a href=compose.href data-flora-id=compose_id>{compose.label}</a>
+                </p>
+            }
+            .into_any(),
+        );
+    }
     if let Some(empty) = empty {
         children.push(view! { <p class="flora-page__intro">{empty}</p> }.into_any());
     }
@@ -711,6 +729,76 @@ fn rules_children(route_key: &str, rules: RulesContent) -> Vec<AnyView> {
     children
 }
 
+#[cfg(feature = "leptos-ssr")]
+fn compose_children(compose: ComposeContent) -> Vec<AnyView> {
+    let ComposeContent {
+        heading: heading_text,
+        intro,
+        label,
+        hint,
+        submit_label,
+        cancel_label,
+        max_length,
+        value,
+        error,
+        action,
+        form_id,
+        form_token,
+        csrf_token,
+    } = compose;
+    let hint_id = "compose-content-hint";
+    let error_id = "compose-content-error";
+    let aria_invalid = error.as_ref().map(|_| "true");
+    let described_by = if error.is_some() {
+        format!("{hint_id} {error_id}")
+    } else {
+        hint_id.to_string()
+    };
+    let error_view = error.map(|text| {
+        view! { <p class="flora-ui-field__error" id=error_id role="alert">{text}</p> }
+    });
+    let form_label = label.clone();
+    vec![
+        heading(heading_text),
+        view! { <p class="flora-page__intro">{intro}</p> }.into_any(),
+        view! {
+            <Form action=action method=FormMethod::Post aria_label=Some(form_label)>
+                <HiddenInput name="__flora_form_id" value=form_id/>
+                <HiddenInput name="__flora_form_token" value=form_token/>
+                <HiddenInput name="__flora_csrf" value=csrf_token/>
+                <HiddenInput name="__flora_website" value=""/>
+                <div class="flora-ui-field">
+                    <label class="flora-ui-field__label" for="compose-content">{label}</label>
+                    <textarea
+                        class="flora-ui-input flora-ui-textarea"
+                        id="compose-content"
+                        name="content"
+                        rows="8"
+                        maxlength=max_length.to_string()
+                        required
+                        aria-invalid=aria_invalid
+                        aria-describedby=described_by
+                    >
+                        {value}
+                    </textarea>
+                    <p class="flora-ui-field__hint" id=hint_id>{hint}</p>
+                    {error_view}
+                </div>
+                <div class="flora-ui-form__actions">
+                    <Button label=submit_label button_type=ButtonType::Submit/>
+                </div>
+            </Form>
+        }
+        .into_any(),
+        view! {
+            <p class="flora-profile__links">
+                <a href=FEED_HREF>{cancel_label}</a>
+            </p>
+        }
+        .into_any(),
+    ]
+}
+
 fn login_children(login: LoginContent) -> Vec<AnyView> {
     let LoginContent {
         heading: heading_text,
@@ -859,6 +947,7 @@ mod tests {
             login: None,
             account: None,
             settings: None,
+            compose: None,
         }
     }
 
@@ -899,6 +988,7 @@ mod tests {
                 login: None,
                 account: None,
                 settings: None,
+                compose: None,
             },
             PageData {
                 route: Route::Rules,
@@ -908,6 +998,7 @@ mod tests {
                 login: None,
                 account: None,
                 settings: None,
+                compose: None,
             },
             PageData {
                 route: Route::ProfileOwn,
@@ -919,6 +1010,7 @@ mod tests {
                     csrf_token: "csrf-value".to_string(),
                 }),
                 settings: None,
+                compose: None,
             },
         ] {
             let content = resolve(&data).expect("content");
@@ -954,6 +1046,7 @@ mod tests {
             login: None,
             account: None,
             settings: None,
+            compose: None,
         };
         let profile_html = body(
             resolve(&profile_data).expect("profile"),
@@ -976,6 +1069,7 @@ mod tests {
             login: None,
             account: None,
             settings: None,
+            compose: None,
         };
         let rules_html = body(
             resolve(&rules_data).expect("rules"),
@@ -1001,6 +1095,7 @@ mod tests {
             login: None,
             account: None,
             settings: None,
+            compose: None,
         };
         let error_html = body(
             resolve(&error_data).expect("error"),

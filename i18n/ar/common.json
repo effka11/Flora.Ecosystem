@@ -109,5 +109,21 @@
   "error.invalid_page_text": "رقم الصفحة غير صالح.",
   "error.invalid_query": "بحث غير صالح",
   "error.invalid_query_text": "نص البحث طويل جداً أو يحتوي على محارف غير مدعومة.",
-  "error.back": "العودة إلى الخلاصة"
+  "error.back": "العودة إلى الخلاصة",
+  "feed.compose": "كتابة منشور",
+  "compose.title": "منشور جديد",
+  "compose.description": "اكتب منشورًا على Flora",
+  "compose.heading": "منشور جديد",
+  "compose.intro": "اكتب منشورك وسيظهر في الخلاصة.",
+  "compose.label": "نص المنشور",
+  "compose.hint": "حتى {max} حرفًا.",
+  "compose.submit": "نشر",
+  "compose.cancel": "العودة إلى الخلاصة",
+  "compose.error.empty": "اكتب شيئًا قبل النشر.",
+  "compose.error.too_long": "المنشور طويل جدًا.",
+  "compose.error.forbidden": "لا يمكنك النشر هنا.",
+  "compose.error.expired": "انتهت صلاحية النموذج. حاول مرة أخرى.",
+  "compose.error.rate_limit": "محاولات كثيرة. انتظر دقيقة وحاول مرة أخرى.",
+  "compose.error.unavailable": "النشر غير متاح مؤقتًا. حاول لاحقًا.",
+  "compose.error.rejected": "تم رفض المنشور. تحقق من النص."
 }

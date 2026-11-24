@@ -20,6 +20,7 @@ fn data(route: Route, locale: Locale) -> PageData {
         login: None,
         account: None,
         settings: None,
+        compose: None,
     }
 }
 

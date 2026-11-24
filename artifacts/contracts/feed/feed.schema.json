@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "feed-contracts",
-  "description": "Feed wire DTOs emitted by flora-content (FeedSerializer::serialize_page and serialize_feed_post_dtos; architecture.md 4.3). Declares $defs only: there is no route definition here. Every object is closed, every field is required and every nullable field carries an explicit null.",
-  "x-feed-version": 1,
+  "description": "Feed wire DTOs emitted by flora-content (FeedSerializer::serialize_page and serialize_feed_post_dtos) plus the post command DTOs. Declares $defs only: there is no route definition here. Response objects are closed, every field is required and every nullable field carries an explicit null; request fields are closed and optional (absent = null).",
+  "x-feed-version": 2,
   "$defs": {
     "PostVideoStatus": {
       "title": "PostVideoStatus",
@@ -219,6 +219,45 @@
               "type": "null"
             }
           ]
+        }
+      }
+    },
+    "CreatePostRequest": {
+      "title": "CreatePostRequest",
+      "description": "Body of POST /api/auth/posts. Fields are optional; absent is the same as null on this wire. communityId is a UUID string when the post belongs to a community the caller owns.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "description": "Post text, at most 5000 characters; flora-content trims it before storing.",
+          "type": ["string", "null"],
+          "maxLength": 5000
+        },
+        "communityId": {
+          "description": "Community UUID for a community post; null/absent for a personal post.",
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "CreatePostResponse": {
+      "title": "CreatePostResponse",
+      "description": "Body of a successful POST /api/auth/posts: the new post identity and the stored text.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["postUuid", "content", "createdAt"],
+      "properties": {
+        "postUuid": {
+          "description": "UUID of the created post.",
+          "type": "string"
+        },
+        "content": {
+          "description": "Stored post text after trimming.",
+          "type": "string",
+          "maxLength": 5000
+        },
+        "createdAt": {
+          "description": "ISO 8601 UTC creation timestamp.",
+          "type": "string"
         }
       }
     },

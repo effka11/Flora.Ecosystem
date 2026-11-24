@@ -12,6 +12,7 @@ use axum::Router;
 use ed25519_dalek::SigningKey;
 
 use crate::auth_upstream::ReqwestAuthUpstream;
+use crate::content_upstream::ReqwestContentUpstream;
 use crate::epoch_check::{ReqwestEpochUpstream, ShellState};
 use crate::form_runtime::{FormFlowPort, memory_form_runtime, redis_form_runtime};
 use crate::front_door::{FrontDoor, FrontDoorConfig, ReqwestFrontDoorUpstream};
@@ -77,6 +78,7 @@ pub async fn serve_with_pages(
 
     let sessions = Arc::new(build_sessions());
     let auth = Arc::new(ReqwestAuthUpstream::new(&policy.upstream_api_base)?);
+    let content = Arc::new(ReqwestContentUpstream::new(&policy.upstream_api_base)?);
     let forms = build_forms(&policy).await?;
     let upstream = Arc::new(
         ReqwestEpochUpstream::new(&policy.upstream_api_base)?
@@ -89,6 +91,7 @@ pub async fn serve_with_pages(
     let front_door_enabled = front_door.is_some();
     let mut state = ShellState::new(policy.clone(), sessions, upstream, keys)
         .with_auth(auth)
+        .with_content(content)
         .with_forms(forms);
     if let Some(front_door) = front_door {
         state = state.with_front_door(Arc::new(front_door));

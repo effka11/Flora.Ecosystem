@@ -4,11 +4,11 @@
 [`FeedSerializer`](../../../products/Flora.Social/crates/modules/flora-content/src/application/serialize.rs)
 (`serialize_page` + `serialize_feed_post_dtos`).
 
-`feed.schema.json` is hand-authored JSON Schema 2020-12 for the `GET /api/auth/feed` response and
-its cards. It declares `$defs` only: there is no route definition and no command/event DTO here.
+`feed.schema.json` is hand-authored JSON Schema 2020-12 for the `GET /api/auth/feed` response, its
+cards and the `POST /api/auth/posts` command. It declares `$defs` only: there is no route definition.
 The TypeScript consumer is [`apps/Web/lib/socialApi.ts`](../../../apps/Web/lib/socialApi.ts).
 
-## `$defs` inventory (version `x-feed-version: 1`)
+## `$defs` inventory (version `x-feed-version: 2`)
 
 | `$defs` entry | Fields |
 | --- | --- |
@@ -16,14 +16,23 @@ The TypeScript consumer is [`apps/Web/lib/socialApi.ts`](../../../apps/Web/lib/s
 | `FeedPostDto` | `postUuid`, `content`, `createdAt`, `authorUserUuid`, `authorUsername`, `authorDisplayName`, `authorAvatarUuid` (nullable), `authorAccountBlocked`, `communityId` / `communityName` / `communitySlug` / `communityAvatarUuid` (nullable), `imageUuids` (`string[]`), `video` (`PostVideoDto` \| null), `commentsCount`, `likesCount`, `repostsCount`, `viewsCount`, `liked`, `reposted`, `hasCommented`, `followedReposts` (`FollowedReposterDto[]` \| null) |
 | `PostVideoDto` | `videoUuid`, `status` (`PostVideoStatus`), `width`, `height`, `durationMs` |
 | `FollowedReposterDto` | `username`, `displayName`, `avatarUuid` (nullable), `userUuid`, `accountBlocked` |
+| `CreatePostRequest` | `content` (nullable string, max 5000 characters), `communityId` (nullable UUID string) |
+| `CreatePostResponse` | `postUuid`, `content`, `createdAt` |
 
-Every object is `additionalProperties: false` and every field is required
-([`architecture.md`](../../../architecture.md) §4.3). Nullable fields carry an explicit `null`:
-the server serializes them, the client never sees an absent key. `nextCursor` is an opaque cursor
-fixed by fixtures. Counters are `type: integer`, `format: uint64`, `minimum: 0` — `format: uint64`
+Response objects are `additionalProperties: false` and every field is required
+([`architecture.md`](../../../architecture.md) §4.3); nullable response fields carry an explicit
+`null`. `CreatePostRequest` is closed but has no required field: absent and explicit null are the
+same request on this wire. `nextCursor` is an opaque cursor fixed by fixtures. Counters are `type: integer`, `format: uint64`, `minimum: 0` — `format: uint64`
 is what makes `typify` emit `u64`; without it the generated client copy would accept a negative
 counter. `PostVideoStatus` is a closed enum (`processing` / `ready` / `failed`); flora-content maps
 the stored `1` to `ready`, `2` to `failed` and anything else to `processing`.
+
+## Endpoints
+
+| DTO | Route |
+| --- | --- |
+| `FeedPageDto` | `GET /api/auth/feed` |
+| `CreatePostRequest` → `CreatePostResponse` | `POST /api/auth/posts` |
 
 ## Fixtures
 
@@ -36,6 +45,13 @@ the stored `1` to `ready`, `2` to `failed` and anything else to `processing`.
 | `fixtures/feed_post.red.negative_likes_count.json` | **rejected** — `likesCount: -1` |
 | `fixtures/post_video.red.unknown_status.json` | **rejected** — `status: "queued"` |
 | `fixtures/followed_reposter.red.missing_user_uuid.json` | **rejected** — `userUuid` is required |
+| `fixtures/create_post_request.green.json` | accepted, round-trips (personal post; `communityId` absent) |
+| `fixtures/create_post_response.green.json` | accepted, round-trips |
+| `fixtures/create_post_request.red.unknown_field.json` | **rejected** — `pinned` |
+| `fixtures/create_post_request.red.non_string_content.json` | **rejected** — numeric `content` |
+| `fixtures/create_post_request.red.too_long_content.json` | **rejected** — 5001 characters |
+| `fixtures/create_post_response.red.missing_post_uuid.json` | **rejected** — `postUuid` is required |
+| `fixtures/create_post_response.red.unknown_field.json` | **rejected** — `pinned` |
 
 ## Generated artifacts
 

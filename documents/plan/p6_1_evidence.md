@@ -1,9 +1,9 @@
 # P6-1 — Tier 1 auth slices — evidence
 
 - **Дата:** 2026-11-23. **Пункт плана:** P6-1 (W7b2a1 non-chat Tier 1).
-- **Статус:** реализовано в рабочем дереве; P6-1 **не закрыт** (остальные Tier 1 routes, per-route G1/G2, production cutover — следующие срезы).
+- **Статус:** **P6-1 закрыт в agent scope 2026-11-23** — все Tier 1 non-chat routes смонтированы, per-route technical evidence записан; production rollout (G2 declaration/P0-D9, real data contracts, shared Redis/KMS, dual-run) остаётся открытыми гейтами вне agent scope.
 - **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
-- **Вход:** HEAD `a14daf2` (`snake_case`, P6-0 закоммичен пользователем) для `/login`; `58d1292` (`p6-1`) для slice P6-1b; `624e5da` (`p6-1-2`) для P6-1c; `d78929e` (`p6-1c`) для P6-1d. Production cutover, `apps/web`/`apps/gov`, route table, nginx и FSCP не трогались.
+- **Вход:** HEAD `a14daf2` (`snake_case`, P6-0 закоммичен пользователем) для `/login`; `58d1292` (`p6-1`) для slice P6-1b; `624e5da` (`p6-1-2`) для P6-1c; `d78929e` (`p6-1c`) для P6-1d; `472d92f` (`p6-1g`) для P6-1h; `aeef625` (`p6-1h`) для P6-1i/P6-1j. Production cutover, `apps/web`/`apps/gov`, route table, nginx и FSCP не трогались.
 
 ## Slice P6-1 — `/login` (2026-11-23)
 
@@ -431,3 +431,92 @@
 - Per-route G2-метрики (INP/TBT/startup), IME/text-editing и signed-in keyboard matrix — следующие срезы; auth-страницы — `noindex`, SEO-матрица к ним не применяется.
 - Real data loading (`/api/auth/feed`, `/profile`, `/people`) и `/feed/compose` — нужны закрытые контракты владельцев модулей; 2FA status contract; shared Redis `SessionStore` + KMS; dual-run Next.js ↔ Rust.
 - **P6-1 не закрыт; коммитов нет.**
+
+## Slice P6-1i — G2 pre-flight per Tier 1 route (2026-11-23)
+
+- **Вход:** HEAD `aeef625` (`p6-1h`), дерево чистое. `/login`, `/logout`, `/feed`, `/people`, `/profile`, `/profile/{username}`, `/notifications`, `/settings`, `session_guard` и rollback-флаги не переписывались; production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP не менялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-1i | G2 pre-flight per Tier 1 route | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; G2 declaration, IME, cache/navigation и product value — residual) | гейты ниже | hydration_e2e `--g2-smoke`: G2_ROUTES (8 routes, auth cookie injection), reflow/reduced-motion/axe per route`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Route set | G2 pre-flight расширен с трёх публичных маршрутов до всех Tier 1: `/feed`, `/profile/alice`, `/people`, `/rules`, `/login`, `/profile`, `/notifications`, `/settings`. Auth-страницы получают dev-сессию инъекцией `Cookie` на document-навигации (тот же механизм, что в adoption-сценариях). |
+| Reflow | 640/320 CSS px на каждом маршруте (16 замеров на engine); `horizontalOverflow=false` на всех в Chromium/Firefox/WebKit. |
+| Reduced motion | `prefers-reduced-motion: reduce` на каждом маршруте: `animated=0`, `transitioned=0` во всех трёх движках. |
+| Axe | axe-core (WCAG 2.0/2.1 A+AA) на каждом маршруте, включая SSR-only `/login`/`/settings`: **0 critical / 0 serious** × 8 routes × 3 engine. |
+| Report | Сводка печатает число routes и перечень переполненных; `notApplicable` обновлён: IME/editing теперь применимы (есть формы), но не измеряются в evidence-only прогоне. |
+
+### Архитектурное решение
+
+- **Та же сессия, что у adoption-тестов.** Отдельный auth-механизм не вводится: document-запрос несёт `__Host-flora_refresh` dev-сессии, сервер решает сессию как в обычном запросе; Secure-cookie policy браузера не влияет на результат.
+- **SSR-only страницы не ждут hydration.** У `/login` и `/settings` нет hydration payload; `g2RoutePage` ждёт гидрацию только для маршрутов с payload, поэтому axe/reflow проверяют фактический DOM, а не timeout.
+- **Evidence-only остаётся evidence-only.** `evidenceOnly=true, signOff=false, budgetGate=false`; G2 не объявляется, product-value и cache/navigation budget остаются отдельными гейтами.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke --out artifacts/p6-1/g2-smoke` | все adoption/No-JS/TT/navigation/mismatch сценарии — pass во всех трёх движках; рефлоу 8 routes × 640/320 — overflow=false; reduced-motion 0/0; axe 0/0 на всех 8 маршрутах в Chromium/Firefox/WebKit; hydration-XSS — flagged=none |
+| Low-end startup | chromium cold 1 950 ms / warm 302 ms — известный environment-residual P5-3 (transfer-bound, вне бюджета 300 ms); web-ci 69 ms / 23 ms — pass |
+| `node --check tools/p5_3/hydration_e2e.mjs` | ok |
+| `cargo test --workspace --quiet` | green (0 failed) |
+| `node tools/doc_lint.mjs` | 133 файла, 0 broken/cross-doc |
+
+### Residual
+
+- G2 declaration, goal/product-value study, cache/navigation budget и IME/text-editing — отдельные гейты/человеческие срезы; WebKit `focus.skipLink=false` — известный `G1-R3` (Tab policy), app-side подтверждён `ax_smoke`.
+- Real data loading, `/feed/compose`, 2FA status, shared Redis `SessionStore` + KMS, dual-run Next.js ↔ Rust — без изменений.
+- **P6-1 не закрыт; коммитов нет.**
+
+## Slice P6-1j — `/feed/compose` + P6-1 closure (2026-11-23)
+
+- **Вход:** HEAD `aeef625` (`p6-1h`); срез P6-1i находился в рабочем дереве и не перезаписывался. `/login`, `/logout`, `/feed`, `/people`, `/profile`, `/profile/{username}`, `/notifications`, `/settings`, `session_guard` не переписывались; production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP не менялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-1j | Tier 1 /feed/compose + P6-1 closure | opencode/go/deepseek-v4.1-flash (in-thread) | done | гейты ниже | feed contract v2 (`CreatePostRequest`/`CreatePostResponse`); flora-shell `content_upstream`; `compose.rs` SSR-only form; `SHELL_ROUTE_COMPOSE`; i18n; login_smoke/ax_smoke/G2 route matrix`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Контракт | `artifacts/contracts/feed` → `x-feed-version: 2`: добавлены `CreatePostRequest` (closed, без required, nullable `content` ≤5000 / `communityId`) и `CreatePostResponse` (`postUuid`/`content`/`createdAt`); 7 fixtures; generated Rust/TS копии перегенерированы; README обновлён. Wire `POST /api/auth/posts` не менялся — это экспорт существующего endpoint. |
+| Shell port | `flora-shell::content_upstream`: `ContentUpstream`/`ReqwestContentUpstream`, `/api/auth/posts`, Bearer из server-side session, timeout 5 s/body cap 64 KB, `200/201` parsed через generated DTO, `400/403/409/422` → `Rejected { status }`, `401` → `Unauthenticated`, остальное — `Unavailable`; `Debug` не печатает текст. `ShellState.content` + `with_content`; thin binary подключает port в `run.rs`. |
+| `/feed/compose` | Authenticated SSR-only GET/POST форма: same-origin → rate limit → form token → request/timing → idempotency → upstream → store result; session-bound single-use token, CSRF/honeypot/min-fill; пустой/длинный текст отклоняется до upstream с сохранением черновика; `403` → Forbidden, `400/422` → Rejected; `401` удаляет shell-сессию и уводит на `/login`; успех — `303 /feed`; `SHELL_ROUTE_COMPOSE` rollback. |
+| View/i18n | `Route::Compose`, `ComposeContent`/`ComposeRender`/`ComposeErrorKind`, SSR-only view с textarea (label/hint/error/aria), signed-in ссылка «Compose» на `/feed`; 17 ключей en/ru/ar (127 всего); `flora-ui-textarea` в component CSS. |
+| Tooling | `login_smoke` — stub `POST /api/auth/posts` + compose flow (форма → ввод → redirect `/feed`, 1 upstream call); `ax_smoke` и G2 matrix включают `/feed/compose` (9 routes). |
+
+### Закрытие P6-1
+
+**P6-1 закрыт в agent scope 2026-11-23.** Все committed Tier 1 non-chat маршруты (`/`, `/login`, `/feed`, `/feed/compose`, `/profile`, `/profile/{username}`, `/settings`, `/people`, `/notifications`, `/rules`) смонтированы в одном route group, имеют per-route rollback-флаг и per-route technical evidence (AX/axe/reflow/reduced-motion/hydration; G1 public — закрыт ранее). Production rollout **не объявлен**: G2 declaration и P0-D9 остаются человеческими гейтами (architecture-first decision 2026-11-22), production cutover запрещён до них.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo run -p flora-contracts-schema -- generate --check` | 15 артефактов совпадают |
+| `cargo run -p flora-contracts-schema -- check` | 8 схем well-formed; feed green accepted, red rejected |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test -p social-web-server` | 49 lib (+7) + 6 assets + 1 check + 7 hydration + 16 pages + 4 snapshot |
+| `cargo test --workspace --quiet` | green (0 failed) |
+| `node tools/wasm_assets.mjs` (release / release-ui / strict) | release `bd3cda5ec6032c76` 1 043 375 B / 237 806 B gzip; UI `b11c0f33b1fcf5cf` 1 043 393 B / 237 812 B; strict `fd88dc8cbe113ae1` 4 713 125 B / 640 751 B; route group ≤2.0 MB и UI ≤0.7 MB compressed — в бюджете |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | Chromium/Firefox/WebKit: AX structure **27/27** (9 routes × 3 locale), unnamedLinks=0, axe 0 critical/serious; Chromium CDP AX tree ok |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke` | 16 сценариев × 3 engine — pass; рефлоу 9 routes × 640/320 — overflow=false; reduced-motion 0/0; axe 0/0 на 9 routes × 3 engine; hydration-XSS none; low-end cold/warm — известный environment-residual P5-3; WebKit focus — `G1-R3` |
+| `node tools/p6_1/login_smoke.mjs` | ok (3 auth, 1 revoke, 2FA 1/1/1, posts 1; anonymous compose → `/login`, signed-in compose → `/feed`) |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `node tools/doc_lint.mjs` | 133 файла, 0 broken/cross-doc |
+| `node tools/check_path_names.mjs` | 2 828 paths, baseline 0 |
+| `node tools/check_client_web_features.mjs` | 3 host + 3 wasm profiles, feature map exact |
+| `pwsh ./tools/validate_architecture_rust.ps1` / `python tools/architecture_docs.py --check` | 75 crates / 29 decisions |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` / `npm run lint` | ok (0 errors; 30 mobile warnings) |
+| `npm run test` | 1 083/1 084 tests; 3 mobile RN-entry files / 1 test — известный P6-0 environment-residual (Flow entry после чистого `npm ci`), не связан с P6-1 |
+
+### Остаточные гейты P6-1 (не блокируют agent closure)
+
+- G2 declaration/product-value study/cache-navigation budget и P0-D9 — human/product gates; production cutover не объявлен.
+- Real data loading `/api/auth/feed`, `/profile`, `/people` — нужны закрытые контракты владельцев модулей; 2FA status contract; `/settings` остальные tabs.
+- Shared Redis `SessionStore` + KMS (multi-instance), dual-run Next.js ↔ Rust production evidence.
+- WebKit Tab-to-links (`G1-R3`) и low-end startup (environment) — записанные residuals.
+- **Коммитов нет.**

@@ -12,9 +12,11 @@
 //!   `artifacts/contracts/messaging/epoch_check.schema.json` with
 //!   `cargo run -p flora-contracts-schema -- generate` and checked in;
 //! - [`generated::feed`] — generated copy of the `/feed` wire DTOs
-//!   (`FeedPageDto`/`FeedPostDto`/`PostVideoDto`/`FollowedReposterDto`); owner `flora-content`
-//!   (`FeedSerializer`), generated from `artifacts/contracts/feed/feed.schema.json`. The
-//!   TypeScript consumer is `apps/web/lib/social_api.ts`;
+//!   (`FeedPageDto`/`FeedPostDto`/`PostVideoDto`/`FollowedReposterDto`) and the
+//!   create-post command (`CreatePostRequest`/`CreatePostResponse`); owner
+//!   `flora-content` (`FeedSerializer`/`PostService`), generated from
+//!   `artifacts/contracts/feed/feed.schema.json`. The TypeScript consumer is
+//!   `apps/web/lib/social_api.ts`;
 //! - [`generated::auth`] — generated copy of the auth wire DTOs
 //!   (`LoginRequest`/`LoginResponse`/`TwoFactorChallengeResponse`/…); owner
 //!   `flora-auth-contracts`, generated from `artifacts/contracts/auth/auth.schema.json`.
@@ -38,10 +40,10 @@ pub mod generated {
 }
 
 pub use generated::{
-    DisableTwoFactorRequest, FeedPageDto, FeedPostDto, FollowedReposterDto, FscpEpochCheckRequest,
-    FscpEpochCheckResponse, LoginRequest, LoginResponse, PostVideoDto, PostVideoStatus,
-    RefreshRequest, TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
-    TwoFactorSetupResponse,
+    CreatePostRequest, CreatePostResponse, DisableTwoFactorRequest, FeedPageDto, FeedPostDto,
+    FollowedReposterDto, FscpEpochCheckRequest, FscpEpochCheckResponse, LoginRequest,
+    LoginResponse, PostVideoDto, PostVideoStatus, RefreshRequest, TwoFactorChallengeResponse,
+    TwoFactorCodeRequest, TwoFactorPasswordRequest, TwoFactorSetupResponse,
 };
 
 /// Schema-version marker of the client API contract surface.

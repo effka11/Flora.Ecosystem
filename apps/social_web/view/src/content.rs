@@ -79,6 +79,8 @@ pub enum Route {
     ProfileOwn,
     /// `/settings` (authenticated account and security forms).
     Settings,
+    /// `/feed/compose` (authenticated no-JS composer; SSR-only).
+    Compose,
     /// `/people` or `/people?q=…`.
     People {
         /// Search text; absent when the list is unfiltered.
@@ -107,6 +109,7 @@ impl Route {
             Self::Profile { username } => format!("profile:{username}"),
             Self::ProfileOwn => "profile-own".to_string(),
             Self::Settings => "settings".to_string(),
+            Self::Compose => "compose".to_string(),
             Self::People { query } => match query {
                 Some(query) => format!("people:{query}"),
                 None => "people".to_string(),
@@ -175,6 +178,11 @@ pub struct PageData {
     /// Never part of the hydration payload: `/settings` carries single-use
     /// tokens and a one-time TOTP secret, so the route is SSR-only.
     pub settings: Option<SettingsRender>,
+    /// Render-only composer state (tokens, action, draft, error).
+    ///
+    /// Never part of the hydration payload: `/feed/compose` carries single-use
+    /// form tokens and is SSR-only, like `/login` and `/settings`.
+    pub compose: Option<ComposeRender>,
 }
 
 impl PageData {
@@ -189,6 +197,7 @@ impl PageData {
             login: None,
             account: None,
             settings: None,
+            compose: None,
         }
     }
 }
@@ -236,6 +245,68 @@ pub struct SettingsRender {
     pub enable: Option<SettingsFormRender>,
     /// Password + code form that disables two-factor authentication.
     pub disable: SettingsFormRender,
+}
+
+/// Render-only composer state supplied by the shell route.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ComposeRender {
+    /// Same-origin form action.
+    pub action: String,
+    /// Shell schema form id (`__flora_form_id`).
+    pub form_id: String,
+    /// Single-use signed form token (`__flora_form_token`).
+    pub form_token: String,
+    /// Session CSRF value (`__flora_csrf`).
+    pub csrf_token: String,
+    /// Failure to show above the field.
+    pub error: Option<ComposeErrorKind>,
+    /// Draft text returned to the browser after a rejected submit.
+    pub value: String,
+}
+
+impl fmt::Debug for ComposeRender {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ComposeRender")
+            .field("action", &self.action)
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Composer failure shown above the textarea.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposeErrorKind {
+    /// The submitted text was empty after trimming.
+    Empty,
+    /// The submitted text exceeded the post bound.
+    TooLong,
+    /// The upstream rejected the text (validation or conflict).
+    Rejected,
+    /// The upstream rejected the write (community permission).
+    Forbidden,
+    /// The single-use form expired or was already used.
+    FormExpired,
+    /// The form limit was hit.
+    RateLimited,
+    /// The upstream is unavailable.
+    Unavailable,
+}
+
+impl ComposeErrorKind {
+    /// Catalog key of the localized message.
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::Empty => "compose.error.empty",
+            Self::TooLong => "compose.error.too_long",
+            Self::Rejected => "compose.error.rejected",
+            Self::Forbidden => "compose.error.forbidden",
+            Self::FormExpired => "compose.error.expired",
+            Self::RateLimited => "compose.error.rate_limit",
+            Self::Unavailable => "compose.error.unavailable",
+        }
+    }
 }
 
 impl fmt::Debug for SettingsRender {
@@ -358,6 +429,12 @@ pub const RULES_HREF: &str = "/rules";
 
 /// Signed-in account settings page.
 pub const SETTINGS_HREF: &str = "/settings";
+
+/// Signed-in no-JS composer page.
+pub const COMPOSE_HREF: &str = "/feed/compose";
+
+/// Maximum post text accepted by the composer and by the create-post contract.
+pub const COMPOSE_MAX_CHARS: usize = 5000;
 
 /// Sign-in entry used by the signed-out header.
 pub const LOGIN_HREF: &str = "/login";
@@ -528,6 +605,8 @@ pub struct FeedContent {
     pub posts: Vec<PostCard>,
     /// Pagination, omitted for a single page.
     pub pagination: Option<Pagination>,
+    /// Signed-in composer link; absent for an anonymous browser.
+    pub compose: Option<NavLink>,
 }
 
 /// Profile page body.
@@ -805,6 +884,37 @@ pub struct LoginContent {
     pub two_factor: bool,
 }
 
+/// Composer page body (`/feed/compose`, SSR-only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeContent {
+    /// H1.
+    pub heading: String,
+    /// Intro paragraph.
+    pub intro: String,
+    /// Textarea label.
+    pub label: String,
+    /// Textarea hint (character bound).
+    pub hint: String,
+    /// Submit button label.
+    pub submit_label: String,
+    /// Cancel link label.
+    pub cancel_label: String,
+    /// Character bound shown in the hint and enforced by `maxlength`.
+    pub max_length: usize,
+    /// Draft text after a rejected submit; empty on the first render.
+    pub value: String,
+    /// Localized failure message above the field.
+    pub error: Option<String>,
+    /// Same-origin form action.
+    pub action: String,
+    /// Shell schema form id.
+    pub form_id: String,
+    /// Single-use form token.
+    pub form_token: String,
+    /// Session CSRF value.
+    pub csrf_token: String,
+}
+
 /// Route body variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
@@ -816,6 +926,8 @@ pub enum Body {
     ProfileOwn(ProfileOwnContent),
     /// `/settings`
     Settings(Box<SettingsContent>),
+    /// `/feed/compose` (SSR-only)
+    Compose(ComposeContent),
     /// `/people`
     People(PeopleContent),
     /// `/notifications`
@@ -872,6 +984,9 @@ pub enum ContentError {
     /// A settings request reached the view without render-only form state.
     #[error("settings route requires form state")]
     MissingSettingsForm,
+    /// A composer request reached the view without render-only form state.
+    #[error("compose route requires form state")]
+    MissingComposeForm,
 }
 
 /// Resolves a request into localized content.
@@ -971,6 +1086,15 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 })
             };
 
+            let compose = if account.is_some() {
+                Some(NavLink {
+                    href: COMPOSE_HREF.to_string(),
+                    label: t(locale, "feed.compose")?,
+                })
+            } else {
+                None
+            };
+
             Ok(PageContent {
                 route_key: data.route.key(),
                 locale,
@@ -990,6 +1114,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                     empty,
                     posts,
                     pagination,
+                    compose,
                 }),
             })
         }
@@ -1161,6 +1286,53 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
         // hydrate build refuses it instead of linking the settings resolver.
         #[cfg(not(feature = "leptos-ssr"))]
         Route::Settings => Err(ContentError::MissingSettingsForm),
+        #[cfg(feature = "leptos-ssr")]
+        Route::Compose => {
+            let render = data
+                .compose
+                .clone()
+                .ok_or(ContentError::MissingComposeForm)?;
+            let heading = t(locale, "compose.heading")?;
+            let error = render
+                .error
+                .map(|kind| t(locale, kind.message_key()))
+                .transpose()?;
+            Ok(PageContent {
+                route_key: data.route.key(),
+                locale,
+                dir: locale.dir(),
+                active: Active::Feed,
+                chrome,
+                title: format!("{heading} – {site_name}"),
+                description: t(locale, "compose.description")?,
+                // Per-account SSR-only page: never indexed, no canonical URL.
+                canonical: None,
+                robots: Robots::NoIndexNoFollow,
+                theme: data.theme,
+                account,
+                body: Body::Compose(ComposeContent {
+                    heading,
+                    intro: t(locale, "compose.intro")?,
+                    label: t(locale, "compose.label")?,
+                    hint: i18n::message(
+                        locale,
+                        "compose.hint",
+                        &[("max", &COMPOSE_MAX_CHARS.to_string())],
+                    )?,
+                    submit_label: t(locale, "compose.submit")?,
+                    cancel_label: t(locale, "compose.cancel")?,
+                    max_length: COMPOSE_MAX_CHARS,
+                    value: render.value.clone(),
+                    error,
+                    action: render.action.clone(),
+                    form_id: render.form_id.clone(),
+                    form_token: render.form_token.clone(),
+                    csrf_token: render.csrf_token.clone(),
+                }),
+            })
+        }
+        #[cfg(not(feature = "leptos-ssr"))]
+        Route::Compose => Err(ContentError::MissingComposeForm),
         Route::People { query } => {
             let base = data.origin.trim_end_matches('/');
             let people: Vec<PersonCard> = pilot::search_profiles(query.as_deref())
@@ -1421,6 +1593,7 @@ mod tests {
             login: None,
             account: None,
             settings: None,
+            compose: None,
         }
     }
 
@@ -1479,6 +1652,7 @@ mod tests {
             login: None,
             account: None,
             settings: None,
+            compose: None,
         })
         .expect("rules");
         let Body::Rules(body) = &rules.body else {

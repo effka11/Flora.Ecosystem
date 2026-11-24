@@ -70,6 +70,7 @@ pub const COMPONENT_CSS: &str = r#"
   font: inherit;
 }
 .flora-ui-input--invalid { border-color: var(--flora-signal); }
+.flora-ui-textarea { min-height: calc(var(--flora-grid-step) * 6); resize: vertical; }
 .flora-ui-field__hint { margin: 0; color: var(--flora-text-secondary); }
 .flora-ui-field__error { margin: 0; color: var(--flora-signal); }
 .flora-ui-form__actions { display: flex; flex-wrap: wrap; gap: var(--flora-grid-step-fine); }

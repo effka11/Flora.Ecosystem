@@ -109,5 +109,21 @@
   "error.invalid_page_text": "The page number is not valid.",
   "error.invalid_query": "Invalid search",
   "error.invalid_query_text": "The search text is too long or contains unsupported characters.",
-  "error.back": "Back to feed"
+  "error.back": "Back to feed",
+  "feed.compose": "Compose",
+  "compose.title": "Compose",
+  "compose.description": "Write a post on Flora",
+  "compose.heading": "Compose",
+  "compose.intro": "Write your post. It will appear in the feed.",
+  "compose.label": "Post text",
+  "compose.hint": "Up to {max} characters.",
+  "compose.submit": "Publish",
+  "compose.cancel": "Back to feed",
+  "compose.error.empty": "Write something before publishing.",
+  "compose.error.too_long": "The post is too long.",
+  "compose.error.forbidden": "You cannot post here.",
+  "compose.error.expired": "The form has expired. Try again.",
+  "compose.error.rate_limit": "Too many attempts. Wait a minute and try again.",
+  "compose.error.unavailable": "Publishing is temporarily unavailable. Try again later.",
+  "compose.error.rejected": "The post was rejected. Check the text."
 }

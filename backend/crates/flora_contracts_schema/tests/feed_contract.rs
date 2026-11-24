@@ -6,7 +6,8 @@
 //! cannot pass.
 
 use flora_contracts_schema::generated::feed::{
-    FeedPageDto, FeedPostDto, FollowedReposterDto, PostVideoDto,
+    CreatePostRequest, CreatePostResponse, FeedPageDto, FeedPostDto, FollowedReposterDto,
+    PostVideoDto,
 };
 use flora_contracts_schema::schema;
 
@@ -25,6 +26,8 @@ where
 fn feed_green_fixtures_round_trip() {
     round_trip::<FeedPageDto>(schema::FEED_PAGE_GREEN);
     round_trip::<FeedPageDto>(schema::FEED_PAGE_LAST_GREEN);
+    round_trip::<CreatePostRequest>(schema::FEED_CREATE_POST_REQUEST_GREEN);
+    round_trip::<CreatePostResponse>(schema::FEED_CREATE_POST_RESPONSE_GREEN);
 }
 
 #[test]
@@ -63,5 +66,37 @@ fn feed_red_fixtures_are_rejected_by_the_generated_copy() {
         )
         .is_err(),
         "userUuid is required"
+    );
+    assert!(
+        serde_json::from_value::<CreatePostRequest>(
+            schema::read_json(schema::FEED_CREATE_POST_REQUEST_UNKNOWN_FIELD)
+                .expect("fixture is JSON")
+        )
+        .is_err(),
+        "the create-post request is closed"
+    );
+    assert!(
+        serde_json::from_value::<CreatePostRequest>(
+            schema::read_json(schema::FEED_CREATE_POST_REQUEST_NON_STRING)
+                .expect("fixture is JSON")
+        )
+        .is_err(),
+        "content is a nullable string"
+    );
+    assert!(
+        serde_json::from_value::<CreatePostResponse>(
+            schema::read_json(schema::FEED_CREATE_POST_RESPONSE_MISSING_UUID)
+                .expect("fixture is JSON")
+        )
+        .is_err(),
+        "postUuid is required"
+    );
+    assert!(
+        serde_json::from_value::<CreatePostResponse>(
+            schema::read_json(schema::FEED_CREATE_POST_RESPONSE_UNKNOWN_FIELD)
+                .expect("fixture is JSON")
+        )
+        .is_err(),
+        "the create-post response is closed"
     );
 }

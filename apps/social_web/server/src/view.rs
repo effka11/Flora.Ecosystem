@@ -73,6 +73,7 @@ mod tests {
             login: None,
             account: None,
             settings: None,
+            compose: None,
         }
     }
 

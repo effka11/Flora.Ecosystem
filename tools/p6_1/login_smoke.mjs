@@ -85,6 +85,8 @@ async function main() {
   let twoFactorSetupAttempts = 0;
   let twoFactorEnableAttempts = 0;
   let twoFactorDisableAttempts = 0;
+  let postAttempts = 0;
+  let lastPostContent = null;
 
   const auth = createServer(async (request, response) => {
     if (request.method === "POST" && request.url === "/api/auth/me/2fa/setup") {
@@ -137,6 +139,28 @@ async function main() {
         return;
       }
       response.writeHead(204).end();
+      return;
+    }
+    if (request.method === "POST" && request.url === "/api/auth/posts") {
+      postAttempts += 1;
+      if (request.headers.authorization !== "Bearer p6-1-access") {
+        response.writeHead(401).end();
+        return;
+      }
+      const body = JSON.parse((await readBody(request)) || "{}");
+      lastPostContent = body.content ?? null;
+      if (body.content !== "shell compose smoke") {
+        response.writeHead(400).end();
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          postUuid: "8e3f8f7c-3a0f-4c12-9d6f-3a8a4f2b1c9d",
+          content: body.content,
+          createdAt: "2026-11-23T10:00:00Z",
+        }),
+      );
       return;
     }
     if (request.method === "POST" && request.url === "/api/auth/logout") {
@@ -263,6 +287,11 @@ async function main() {
       page.url() === `${origin}/login`,
       `anonymous settings did not redirect: ${page.url()}`,
     );
+    await page.goto(`${origin}/feed/compose`, { waitUntil: "networkidle" });
+    check(
+      page.url() === `${origin}/login`,
+      `anonymous compose did not redirect: ${page.url()}`,
+    );
     await page.goto(`${origin}/`, { waitUntil: "networkidle" });
     check(
       page.url() === `${origin}/login`,
@@ -309,6 +338,10 @@ async function main() {
     check(
       (await page.locator('a[href="/login"]').count()) === 0,
       "signed-in header still offers the sign-in link",
+    );
+    check(
+      (await page.locator('a[href="/feed/compose"]').count()) === 1,
+      "signed-in feed lost the compose link",
     );
 
     // The root entry always points at the form; the form bounces a signed-in
@@ -480,6 +513,40 @@ async function main() {
       "disable did not render the success notice",
     );
 
+    // The composer is a shell-owned SSR-only form: private, script-free, one
+    // same-origin form; a valid submit reaches the upstream and redirects.
+    const compose = await page.goto(`${origin}/feed/compose`, {
+      waitUntil: "networkidle",
+    });
+    check(
+      compose.headers()["cache-control"] === "private, no-store",
+      `compose cache-control: ${compose.headers()["cache-control"]}`,
+    );
+    check(
+      (await page.locator('form[action="/feed/compose"]').count()) === 1,
+      "compose form missing",
+    );
+    check(
+      (await page.locator('textarea[name="content"]').count()) === 1,
+      "compose textarea missing",
+    );
+    check(
+      (await page.locator("script").count()) === 0,
+      "compose page must stay script-free",
+    );
+    await page.screenshot({
+      path: path.join(outDir, "compose.png"),
+      fullPage: true,
+    });
+    await page.fill('textarea[name="content"]', "shell compose smoke");
+    await page.click('form[action="/feed/compose"] button[type="submit"]');
+    await page.waitForURL(`${origin}/feed`, { timeout: 10_000 });
+    check(postAttempts === 1, `expected one post attempt, got ${postAttempts}`);
+    check(
+      lastPostContent === "shell compose smoke",
+      `compose sent ${JSON.stringify(lastPostContent)}`,
+    );
+
     // A signed-in browser is redirected away from the form.
     await page.goto(`${origin}/login`, { waitUntil: "networkidle" });
     check(
@@ -605,6 +672,8 @@ async function main() {
     twoFactorSetupAttempts,
     twoFactorEnableAttempts,
     twoFactorDisableAttempts,
+    postAttempts,
+    lastPostContent,
     failures,
     shellLog: shellLog.join(""),
   };
@@ -618,7 +687,7 @@ async function main() {
     return;
   }
   console.log(
-    `p6-1 login smoke: ok (${loginAttempts} auth attempts, ${logoutAttempts} revokes, 2FA ${twoFactorSetupAttempts}/${twoFactorEnableAttempts}/${twoFactorDisableAttempts})`,
+    `p6-1 login smoke: ok (${loginAttempts} auth attempts, ${logoutAttempts} revokes, 2FA ${twoFactorSetupAttempts}/${twoFactorEnableAttempts}/${twoFactorDisableAttempts}, posts ${postAttempts})`,
   );
 }
 

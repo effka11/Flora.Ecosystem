@@ -2,7 +2,7 @@
 // Do not edit: `cargo test -p flora-tokens` fails on drift.
 
 pub const LOCALES: [&str; 3] = ["ar", "en", "ru"];
-pub const ALL_KEYS: [&str; 111] = ["a11y.skip", "account.sign_in", "account.sign_out", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.invalid_query", "error.invalid_query_text", "error.title", "feed.by", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "login.description", "login.error.form", "login.error.invalid", "login.error.rate_limit", "login.error.two_factor", "login.error.unavailable", "login.heading", "login.identifier", "login.identifier_hint", "login.intro", "login.password", "login.submit", "login.two_factor", "login.two_factor_hint", "nav.feed", "nav.notifications", "nav.people", "nav.primary", "nav.profile", "nav.rules", "notifications.description", "notifications.follow", "notifications.heading", "notifications.intro", "notifications.like", "notifications.list", "notifications.mention", "notifications.open", "people.clear", "people.description", "people.empty", "people.found", "people.heading", "people.intro", "people.results", "people.search", "people.search_hint", "people.submit", "people.title", "people.view_profile", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.own_description", "profile.own_posts", "profile.own_public", "profile.own_settings", "profile.own_title", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "settings.back", "settings.code", "settings.code_hint", "settings.description", "settings.disable_intro", "settings.disable_legend", "settings.disable_password", "settings.disable_submit", "settings.enable_legend", "settings.enable_submit", "settings.enrollment_intro", "settings.error.expired", "settings.error.invalid", "settings.error.rate_limit", "settings.error.unavailable", "settings.intro", "settings.notice.disabled", "settings.notice.enabled", "settings.secret", "settings.security", "settings.security_intro", "settings.setup_legend", "settings.setup_password", "settings.setup_submit", "settings.title", "settings.uri", "site.name"];
+pub const ALL_KEYS: [&str; 127] = ["a11y.skip", "account.sign_in", "account.sign_out", "chat.folders.title", "chat.items.count", "common.cancel", "common.save", "compose.cancel", "compose.description", "compose.error.empty", "compose.error.expired", "compose.error.forbidden", "compose.error.rate_limit", "compose.error.rejected", "compose.error.too_long", "compose.error.unavailable", "compose.heading", "compose.hint", "compose.intro", "compose.label", "compose.submit", "compose.title", "error.back", "error.heading", "error.invalid_page", "error.invalid_page_text", "error.invalid_query", "error.invalid_query_text", "error.title", "feed.by", "feed.compose", "feed.description", "feed.empty", "feed.next", "feed.page", "feed.page_title", "feed.pagination", "feed.posts", "feed.previous", "feed.title", "login.description", "login.error.form", "login.error.invalid", "login.error.rate_limit", "login.error.two_factor", "login.error.unavailable", "login.heading", "login.identifier", "login.identifier_hint", "login.intro", "login.password", "login.submit", "login.two_factor", "login.two_factor_hint", "nav.feed", "nav.notifications", "nav.people", "nav.primary", "nav.profile", "nav.rules", "notifications.description", "notifications.follow", "notifications.heading", "notifications.intro", "notifications.like", "notifications.list", "notifications.mention", "notifications.open", "people.clear", "people.description", "people.empty", "people.found", "people.heading", "people.intro", "people.results", "people.search", "people.search_hint", "people.submit", "people.title", "people.view_profile", "profile.back", "profile.description", "profile.empty", "profile.not_found", "profile.own_description", "profile.own_posts", "profile.own_public", "profile.own_settings", "profile.own_title", "profile.posts", "profile.title", "rules.description", "rules.heading", "rules.intro", "rules.rule.1", "rules.rule.2", "rules.rule.3", "rules.rule.4", "rules.rule.5", "rules.title", "settings.back", "settings.code", "settings.code_hint", "settings.description", "settings.disable_intro", "settings.disable_legend", "settings.disable_password", "settings.disable_submit", "settings.enable_legend", "settings.enable_submit", "settings.enrollment_intro", "settings.error.expired", "settings.error.invalid", "settings.error.rate_limit", "settings.error.unavailable", "settings.intro", "settings.notice.disabled", "settings.notice.enabled", "settings.secret", "settings.security", "settings.security_intro", "settings.setup_legend", "settings.setup_password", "settings.setup_submit", "settings.title", "settings.uri", "site.name"];
 
 pub const A11Y_SKIP: &str = "a11y.skip";
 pub const ACCOUNT_SIGN_IN: &str = "account.sign_in";
@@ -11,6 +11,21 @@ pub const CHAT_FOLDERS_TITLE: &str = "chat.folders.title";
 pub const CHAT_ITEMS_COUNT: &str = "chat.items.count";
 pub const COMMON_CANCEL: &str = "common.cancel";
 pub const COMMON_SAVE: &str = "common.save";
+pub const COMPOSE_CANCEL: &str = "compose.cancel";
+pub const COMPOSE_DESCRIPTION: &str = "compose.description";
+pub const COMPOSE_ERROR_EMPTY: &str = "compose.error.empty";
+pub const COMPOSE_ERROR_EXPIRED: &str = "compose.error.expired";
+pub const COMPOSE_ERROR_FORBIDDEN: &str = "compose.error.forbidden";
+pub const COMPOSE_ERROR_RATE_LIMIT: &str = "compose.error.rate_limit";
+pub const COMPOSE_ERROR_REJECTED: &str = "compose.error.rejected";
+pub const COMPOSE_ERROR_TOO_LONG: &str = "compose.error.too_long";
+pub const COMPOSE_ERROR_UNAVAILABLE: &str = "compose.error.unavailable";
+pub const COMPOSE_HEADING: &str = "compose.heading";
+pub const COMPOSE_HINT: &str = "compose.hint";
+pub const COMPOSE_INTRO: &str = "compose.intro";
+pub const COMPOSE_LABEL: &str = "compose.label";
+pub const COMPOSE_SUBMIT: &str = "compose.submit";
+pub const COMPOSE_TITLE: &str = "compose.title";
 pub const ERROR_BACK: &str = "error.back";
 pub const ERROR_HEADING: &str = "error.heading";
 pub const ERROR_INVALID_PAGE: &str = "error.invalid_page";
@@ -19,6 +34,7 @@ pub const ERROR_INVALID_QUERY: &str = "error.invalid_query";
 pub const ERROR_INVALID_QUERY_TEXT: &str = "error.invalid_query_text";
 pub const ERROR_TITLE: &str = "error.title";
 pub const FEED_BY: &str = "feed.by";
+pub const FEED_COMPOSE: &str = "feed.compose";
 pub const FEED_DESCRIPTION: &str = "feed.description";
 pub const FEED_EMPTY: &str = "feed.empty";
 pub const FEED_NEXT: &str = "feed.next";

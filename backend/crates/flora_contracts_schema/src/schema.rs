@@ -27,7 +27,10 @@ use crate::generated::auth_contract::{
 use crate::generated::bff_policy::BffPolicy;
 use crate::generated::bridge_abi_version::BridgeAbiVersion;
 use crate::generated::epoch_check::{FscpEpochCheckRequest, FscpEpochCheckResponse};
-use crate::generated::feed::{FeedPageDto, FeedPostDto, FollowedReposterDto, PostVideoDto};
+use crate::generated::feed::{
+    CreatePostRequest, CreatePostResponse, FeedPageDto, FeedPostDto, FollowedReposterDto,
+    PostVideoDto,
+};
 use crate::generated::shell_contract::{
     BridgeTicket, ClientCacheSnapshot, FormToken, RenderContext, SseEnvelope, UpstreamContext,
 };
@@ -192,6 +195,27 @@ pub const POST_VIDEO_UNKNOWN_STATUS: &str =
 /// `FollowedReposterDto` without `userUuid`; must be rejected.
 pub const FOLLOWED_REPOSTER_MISSING_USER: &str =
     "artifacts/contracts/feed/fixtures/followed_reposter.red.missing_user_uuid.json";
+/// Valid `CreatePostRequest` (personal post; `communityId` absent).
+pub const FEED_CREATE_POST_REQUEST_GREEN: &str =
+    "artifacts/contracts/feed/fixtures/create_post_request.green.json";
+/// `CreatePostRequest` with an undeclared field; must be rejected.
+pub const FEED_CREATE_POST_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/feed/fixtures/create_post_request.red.unknown_field.json";
+/// `CreatePostRequest` with a numeric content; must be rejected.
+pub const FEED_CREATE_POST_REQUEST_NON_STRING: &str =
+    "artifacts/contracts/feed/fixtures/create_post_request.red.non_string_content.json";
+/// `CreatePostRequest` above the 5000-character bound; schema must reject it.
+pub const FEED_CREATE_POST_REQUEST_TOO_LONG: &str =
+    "artifacts/contracts/feed/fixtures/create_post_request.red.too_long_content.json";
+/// Valid `CreatePostResponse`.
+pub const FEED_CREATE_POST_RESPONSE_GREEN: &str =
+    "artifacts/contracts/feed/fixtures/create_post_response.green.json";
+/// `CreatePostResponse` without `postUuid`; must be rejected.
+pub const FEED_CREATE_POST_RESPONSE_MISSING_UUID: &str =
+    "artifacts/contracts/feed/fixtures/create_post_response.red.missing_post_uuid.json";
+/// `CreatePostResponse` with an undeclared field; must be rejected.
+pub const FEED_CREATE_POST_RESPONSE_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/feed/fixtures/create_post_response.red.unknown_field.json";
 
 /// Checked-in `typify` output for the bridge ABI envelope.
 const BRIDGE_ABI_VERSION_RUST: &str =
@@ -370,7 +394,8 @@ const MEDIA_SIGNING_NON_EMPTY: [(&str, &str); 3] = [
 ];
 
 /// The feed `$defs` objects and their field allowlists, sorted; every field is required.
-const FEED_OBJECT_FIELDS: [(&str, &[&str]); 4] = [
+const FEED_OBJECT_FIELDS: [(&str, &[&str]); 5] = [
+    ("CreatePostResponse", &["content", "createdAt", "postUuid"]),
     (
         "FeedPageDto",
         &["expiresAt", "generatedAt", "hasMore", "items", "nextCursor"],
@@ -417,7 +442,8 @@ const FEED_OBJECT_FIELDS: [(&str, &[&str]); 4] = [
         &["durationMs", "height", "status", "videoUuid", "width"],
     ),
 ];
-/// The feed enum and its only values.
+/// Fields of the optional request DTO; none of them is required.
+const FEED_REQUEST_FIELDS: [&str; 2] = ["communityId", "content"];
 const FEED_ENUMS: [(&str, &[&str]); 1] = [("PostVideoStatus", &["processing", "ready", "failed"])];
 /// Non-negative integer counters, the same fields travel to the TypeScript client.
 const FEED_COUNTERS: [(&str, &str); 7] = [
@@ -1060,17 +1086,38 @@ fn assert_media_signing(schema: &Value) -> Result<()> {
 /// explicit nullability, non-negative counters and a closed video status enum
 /// (`architecture.md` §4.3; `FeedSerializer` is the wire SoT).
 fn assert_feed_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-feed-version").and_then(Value::as_u64) != Some(1) {
-        bail!("{FEED_SCHEMA}: x-feed-version must be 1");
+    if schema.get("x-feed-version").and_then(Value::as_u64) != Some(2) {
+        bail!("{FEED_SCHEMA}: x-feed-version must be 2");
     }
     let defs = defs_of(FEED_SCHEMA, schema)?;
     let mut inventory = FEED_OBJECT_FIELDS
         .iter()
         .map(|(name, _)| *name)
         .chain(FEED_ENUMS.iter().map(|(name, _)| *name))
+        .chain(std::iter::once("CreatePostRequest"))
         .collect::<Vec<_>>();
     inventory.sort_unstable();
     assert_defs_inventory(FEED_SCHEMA, defs, &inventory)?;
+
+    // The create-post request is closed but has no required field: absent and
+    // explicit null are the same request on this wire.
+    let request = schema_def(FEED_SCHEMA, defs, "CreatePostRequest")?;
+    if request.get("required").is_some() {
+        bail!("{FEED_SCHEMA}: $defs.CreatePostRequest must not declare required fields");
+    }
+    assert_object_definition(FEED_SCHEMA, defs, "CreatePostRequest")?;
+    assert_closed_properties(FEED_SCHEMA, defs, "CreatePostRequest", &FEED_REQUEST_FIELDS)?;
+    for field in FEED_REQUEST_FIELDS {
+        assert_camel_case(FEED_SCHEMA, "CreatePostRequest", field)?;
+        let property = property_of(FEED_SCHEMA, defs, "CreatePostRequest", field)?;
+        if !declares_null(property) {
+            bail!("{FEED_SCHEMA}: $defs.CreatePostRequest.{field} must declare null");
+        }
+    }
+    let content = property_of(FEED_SCHEMA, defs, "CreatePostRequest", "content")?;
+    if content.get("maxLength").and_then(Value::as_u64) != Some(5000) {
+        bail!("{FEED_SCHEMA}: $defs.CreatePostRequest.content must declare maxLength 5000");
+    }
 
     for (name, fields) in FEED_OBJECT_FIELDS {
         assert_object_definition(FEED_SCHEMA, defs, name)?;
@@ -1456,9 +1503,23 @@ fn check_media_signing_fixtures(schema: &Value) -> Result<()> {
 fn check_feed_fixtures(schema: &Value) -> Result<()> {
     accept_instance(FEED_SCHEMA, schema, "FeedPageDto", FEED_PAGE_GREEN)?;
     accept_instance(FEED_SCHEMA, schema, "FeedPageDto", FEED_PAGE_LAST_GREEN)?;
+    accept_instance(
+        FEED_SCHEMA,
+        schema,
+        "CreatePostRequest",
+        FEED_CREATE_POST_REQUEST_GREEN,
+    )?;
+    accept_instance(
+        FEED_SCHEMA,
+        schema,
+        "CreatePostResponse",
+        FEED_CREATE_POST_RESPONSE_GREEN,
+    )?;
 
     accept_fixture::<FeedPageDto>(FEED_PAGE_GREEN)?;
     accept_fixture::<FeedPageDto>(FEED_PAGE_LAST_GREEN)?;
+    accept_fixture::<CreatePostRequest>(FEED_CREATE_POST_REQUEST_GREEN)?;
+    accept_fixture::<CreatePostResponse>(FEED_CREATE_POST_RESPONSE_GREEN)?;
 
     for (definition, fixture, why) in [
         (
@@ -1486,6 +1547,31 @@ fn check_feed_fixtures(schema: &Value) -> Result<()> {
             FOLLOWED_REPOSTER_MISSING_USER,
             "userUuid is required",
         ),
+        (
+            "CreatePostRequest",
+            FEED_CREATE_POST_REQUEST_UNKNOWN_FIELD,
+            "the create-post request is closed",
+        ),
+        (
+            "CreatePostRequest",
+            FEED_CREATE_POST_REQUEST_NON_STRING,
+            "content is a nullable string",
+        ),
+        (
+            "CreatePostRequest",
+            FEED_CREATE_POST_REQUEST_TOO_LONG,
+            "content is bounded at 5000 characters",
+        ),
+        (
+            "CreatePostResponse",
+            FEED_CREATE_POST_RESPONSE_MISSING_UUID,
+            "postUuid is required",
+        ),
+        (
+            "CreatePostResponse",
+            FEED_CREATE_POST_RESPONSE_UNKNOWN_FIELD,
+            "the create-post response is closed",
+        ),
     ] {
         reject_instance(FEED_SCHEMA, schema, definition, fixture, why)?;
     }
@@ -1495,6 +1581,22 @@ fn check_feed_fixtures(schema: &Value) -> Result<()> {
     reject_fixture::<FeedPostDto>(FEED_POST_NEGATIVE_LIKES, "counters are non-negative")?;
     reject_fixture::<PostVideoDto>(POST_VIDEO_UNKNOWN_STATUS, "status is a closed enum")?;
     reject_fixture::<FollowedReposterDto>(FOLLOWED_REPOSTER_MISSING_USER, "userUuid is required")?;
+    reject_fixture::<CreatePostRequest>(
+        FEED_CREATE_POST_REQUEST_UNKNOWN_FIELD,
+        "the create-post request is closed",
+    )?;
+    reject_fixture::<CreatePostRequest>(
+        FEED_CREATE_POST_REQUEST_NON_STRING,
+        "content is a nullable string",
+    )?;
+    reject_fixture::<CreatePostResponse>(
+        FEED_CREATE_POST_RESPONSE_MISSING_UUID,
+        "postUuid is required",
+    )?;
+    reject_fixture::<CreatePostResponse>(
+        FEED_CREATE_POST_RESPONSE_UNKNOWN_FIELD,
+        "the create-post response is closed",
+    )?;
     println!("contract-schema: feed green fixtures accepted, red fixtures rejected");
     Ok(())
 }

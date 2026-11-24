@@ -80,6 +80,24 @@ export interface FeedPostDto {
   followedReposts: FollowedReposterDto[] | null;
 }
 
+/** Body of POST /api/auth/posts. Fields are optional; absent is the same as null on this wire. communityId is a UUID string when the post belongs to a community the caller owns. */
+export interface CreatePostRequest {
+  /** Post text, at most 5000 characters; flora-content trims it before storing. */
+  content?: string | null;
+  /** Community UUID for a community post; null/absent for a personal post. */
+  communityId?: string | null;
+}
+
+/** Body of a successful POST /api/auth/posts: the new post identity and the stored text. */
+export interface CreatePostResponse {
+  /** UUID of the created post. */
+  postUuid: string;
+  /** Stored post text after trimming. */
+  content: string;
+  /** ISO 8601 UTC creation timestamp. */
+  createdAt: string;
+}
+
 /** One feed page: GET /api/auth/feed response body (FIRA.md 13.3). nextCursor is opaque and fixed by fixtures. */
 export interface FeedPageDto {
   /** Feed cards in display order. */

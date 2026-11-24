@@ -148,6 +148,7 @@ pub fn parse_payload(json: &str) -> Result<PageData, PayloadError> {
         login: None,
         account: None,
         settings: None,
+        compose: None,
     })
 }
 
@@ -235,6 +236,7 @@ mod tests {
             login: None,
             account: None,
             settings: None,
+            compose: None,
         }
     }
 
@@ -268,6 +270,7 @@ mod tests {
                     login: None,
                     account: None,
                     settings: None,
+                    compose: None,
                 };
                 let json = payload_json(&data).expect("payload");
                 assert!(!json.contains(char::is_control));

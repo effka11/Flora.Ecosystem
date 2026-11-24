@@ -76,7 +76,12 @@ const PUBLIC_ROUTES = [
   "/login",
 ];
 // Live-session pages: two hydrated routes and the SSR-only settings form.
-const AUTH_ROUTES = ["/profile", "/notifications", "/settings"];
+const AUTH_ROUTES = [
+  "/feed/compose",
+  "/profile",
+  "/notifications",
+  "/settings",
+];
 
 function loadAxeSource() {
   try {

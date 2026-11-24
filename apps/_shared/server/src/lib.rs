@@ -48,6 +48,7 @@ include!(concat!(env!("OUT_DIR"), "/schema_include.rs"));
 pub mod assets;
 pub mod auth_upstream;
 pub mod bridge_ticket;
+pub mod content_upstream;
 pub mod cookies;
 pub mod csp;
 pub mod csrf;
@@ -85,6 +86,10 @@ pub use auth_upstream::{
 pub use bridge_ticket::{
     BRIDGE_TICKET_TTL_SECONDS, BridgeTicketError, BridgeTicketRequest,
     apply_bridge_exchange_headers, consume_bridge_ticket, issue_bridge_ticket,
+};
+pub use content_upstream::{
+    CONTENT_CREATE_POST_PATH, CONTENT_UPSTREAM_MAX_BODY_BYTES, CONTENT_UPSTREAM_TIMEOUT_SECONDS,
+    ContentUpstream, ContentUpstreamError, CreatePostOutcome, ReqwestContentUpstream,
 };
 pub use cookies::{
     CLEAR_SITE_DATA, CookieError, clear_csrf_cookie, clear_refresh_cookie, csrf_cookie,

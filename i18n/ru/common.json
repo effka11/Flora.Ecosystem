@@ -109,5 +109,21 @@
   "error.invalid_page_text": "Номер страницы некорректен.",
   "error.invalid_query": "Некорректный запрос",
   "error.invalid_query_text": "Поисковый текст слишком длинный или содержит неподдерживаемые символы.",
-  "error.back": "Вернуться к ленте"
+  "error.back": "Вернуться к ленте",
+  "feed.compose": "Написать",
+  "compose.title": "Новый пост",
+  "compose.description": "Написать пост во Flora",
+  "compose.heading": "Новый пост",
+  "compose.intro": "Напишите пост — он появится в ленте.",
+  "compose.label": "Текст поста",
+  "compose.hint": "До {max} символов.",
+  "compose.submit": "Опубликовать",
+  "compose.cancel": "К ленте",
+  "compose.error.empty": "Напишите текст перед публикацией.",
+  "compose.error.too_long": "Пост слишком длинный.",
+  "compose.error.forbidden": "Здесь нельзя публиковать.",
+  "compose.error.expired": "Форма истекла. Попробуйте снова.",
+  "compose.error.rate_limit": "Слишком много попыток. Подождите минуту.",
+  "compose.error.unavailable": "Публикация временно недоступна. Попробуйте позже.",
+  "compose.error.rejected": "Пост отклонён. Проверьте текст."
 }

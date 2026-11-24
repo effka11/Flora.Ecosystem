@@ -975,21 +975,40 @@ const G2_NOTE =
   "evidence-only pre-flight of the G2 matrix on the pilot route set; not a G2 run, no pass/fail and no sign-off";
 
 const G2_NOT_APPLICABLE = {
-  ime: "pilot route set has no editable controls (forms/router are P4-1b)",
+  ime: "editable forms exist on /login and /settings; the IME matrix is a P6-1 residual, not measured in this evidence-only run",
   textEditing:
-    "dead keys / selection / caret / clipboard / undo-redo / autofill need editable controls (P4-1b forms)",
+    "dead keys / selection / caret / clipboard / undo-redo / autofill need a human IME harness (P6-1 residual)",
   cacheNavigation:
-    "needs authenticated ClientCacheSnapshot and a client router (P6-1 / P4-1b); the public pilot has neither",
+    "needs authenticated ClientCacheSnapshot and a client router (P6-1 / P4-1b); the shell has neither yet",
   productValue:
     "moderated task study with the product owner (P5-4), not measurable by an agent run",
 };
 
 async function withPage(browser, options, run) {
+  const { authenticated = false, ...contextOptions } = options;
   const context = await browser.newContext({
     extraHTTPHeaders: { "Accept-Language": "en" },
-    ...options,
+    ...contextOptions,
   });
   try {
+    if (authenticated) {
+      // Same dev-session mechanism the authenticated adoption scenarios use:
+      // the cookie is injected on document navigations, so the engine's
+      // Secure-cookie policy for plain http does not change the result.
+      await context.route("**/*", async (route) => {
+        if (route.request().resourceType() !== "document") {
+          await route.continue();
+          return;
+        }
+        const response = await route.fetch({
+          headers: {
+            ...route.request().headers(),
+            cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
+          },
+        });
+        await route.fulfill({ response });
+      });
+    }
     const page = await context.newPage();
     return await run(page);
   } finally {
@@ -997,71 +1016,126 @@ async function withPage(browser, options, run) {
   }
 }
 
+// Every committed Tier 1 route; `hydrated` marks the routes that carry the
+// P5-3 hydration payload, `authenticated` the live-session pages.
+const G2_ROUTES = [
+  { path: "/feed", hydrated: true },
+  { path: "/profile/alice", hydrated: true },
+  { path: "/people", hydrated: true },
+  { path: "/rules", hydrated: true },
+  { path: "/login", hydrated: false },
+  { path: "/feed/compose", authenticated: true, hydrated: false },
+  { path: "/profile", authenticated: true, hydrated: true },
+  { path: "/notifications", authenticated: true, hydrated: true },
+  { path: "/settings", authenticated: true, hydrated: false },
+];
+
+async function g2RoutePage(browser, baseUrl, route, options, run) {
+  return withPage(
+    browser,
+    { ...options, authenticated: Boolean(route.authenticated) },
+    async (page) => {
+      await page.goto(`${baseUrl}${route.path}`, {
+        waitUntil: "domcontentloaded",
+      });
+      if (route.hydrated) {
+        await waitForHydration(page);
+      }
+      return run(page);
+    },
+  );
+}
+
 /// 200% zoom equivalent (1280 -> 640 CSS px) and the WCAG 1.4.10 floor (320).
 async function g2Reflow(browser, baseUrl) {
-  const viewports = [];
-  for (const width of [640, 320]) {
-    viewports.push(
-      await withPage(
-        browser,
-        { viewport: { width, height: 800 } },
-        async (page) => {
-          await page.goto(`${baseUrl}/feed`, { waitUntil: "domcontentloaded" });
-          await waitForHydration(page);
-          return page.evaluate(
-            (viewport) => ({
-              width: viewport,
-              clientWidth: document.documentElement.clientWidth,
-              scrollWidth: document.documentElement.scrollWidth,
-              horizontalOverflow:
-                document.documentElement.scrollWidth >
-                document.documentElement.clientWidth + 1,
-              hydrated: document.documentElement.getAttribute(
-                "data-flora-hydrated",
-              ),
-            }),
-            width,
-          );
-        },
+  const routes = [];
+  for (const route of G2_ROUTES) {
+    const viewports = [];
+    for (const width of [640, 320]) {
+      viewports.push(
+        await g2RoutePage(
+          browser,
+          baseUrl,
+          route,
+          { viewport: { width, height: 800 } },
+          (page) =>
+            page.evaluate(
+              (viewport) => ({
+                width: viewport,
+                clientWidth: document.documentElement.clientWidth,
+                scrollWidth: document.documentElement.scrollWidth,
+                horizontalOverflow:
+                  document.documentElement.scrollWidth >
+                  document.documentElement.clientWidth + 1,
+                hydrated: document.documentElement.getAttribute(
+                  "data-flora-hydrated",
+                ),
+              }),
+              width,
+            ),
+        ),
+      );
+    }
+    routes.push({
+      route: route.path,
+      authenticated: Boolean(route.authenticated),
+      viewports,
+      horizontalOverflow: viewports.some(
+        (viewport) => viewport.horizontalOverflow,
       ),
-    );
+    });
   }
   return {
-    viewports,
-    horizontalOverflow: viewports.some(
-      (viewport) => viewport.horizontalOverflow,
-    ),
+    routes,
+    viewports: routes.flatMap((route) => route.viewports),
+    horizontalOverflow: routes.some((route) => route.horizontalOverflow),
   };
 }
 
 async function g2ReducedMotion(browser, baseUrl) {
-  return withPage(browser, { reducedMotion: "reduce" }, async (page) => {
-    await page.goto(`${baseUrl}/feed`, { waitUntil: "domcontentloaded" });
-    await waitForHydration(page);
-    return page.evaluate(() => {
-      const elements = [...document.querySelectorAll("*")];
-      const animated = elements.filter((element) => {
-        const style = getComputedStyle(element);
-        return (
-          style.animationName !== "none" &&
-          Number.parseFloat(style.animationDuration) > 0
-        );
-      }).length;
-      const transitioned = elements.filter((element) => {
-        const style = getComputedStyle(element);
-        return (
-          style.transitionProperty !== "none" &&
-          Number.parseFloat(style.transitionDuration) > 0
-        );
-      }).length;
-      return {
-        prefersReduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
-        animated,
-        transitioned,
-        hydrated: document.documentElement.getAttribute("data-flora-hydrated"),
-      };
-    });
-  });
+  const routes = [];
+  for (const route of G2_ROUTES) {
+    const observed = await g2RoutePage(
+      browser,
+      baseUrl,
+      route,
+      { reducedMotion: "reduce" },
+      (page) =>
+        page.evaluate(() => {
+          const elements = [...document.querySelectorAll("*")];
+          const animated = elements.filter((element) => {
+            const style = getComputedStyle(element);
+            return (
+              style.animationName !== "none" &&
+              Number.parseFloat(style.animationDuration) > 0
+            );
+          }).length;
+          const transitioned = elements.filter((element) => {
+            const style = getComputedStyle(element);
+            return (
+              style.transitionProperty !== "none" &&
+              Number.parseFloat(style.transitionDuration) > 0
+            );
+          }).length;
+          return {
+            prefersReduced: matchMedia("(prefers-reduced-motion: reduce)")
+              .matches,
+            animated,
+            transitioned,
+            hydrated: document.documentElement.getAttribute(
+              "data-flora-hydrated",
+            ),
+          };
+        }),
+    );
+    routes.push({ route: route.path, ...observed });
+  }
+  return {
+    routes,
+    prefersReduced: routes.every((route) => route.prefersReduced),
+    animated: routes.reduce((sum, route) => sum + route.animated, 0),
+    transitioned: routes.reduce((sum, route) => sum + route.transitioned, 0),
+  };
 }
 
 async function g2Focus(browser, baseUrl) {
@@ -1101,13 +1175,9 @@ async function g2Axe(browser, baseUrl, axe) {
     };
   }
   const pages = [];
-  for (const route of ["/feed", "/profile/alice", "/people", "/rules"]) {
+  for (const route of G2_ROUTES) {
     pages.push(
-      await withPage(browser, {}, async (page) => {
-        await page.goto(`${baseUrl}${route}`, {
-          waitUntil: "domcontentloaded",
-        });
-        await waitForHydration(page);
+      await g2RoutePage(browser, baseUrl, route, {}, async (page) => {
         await page.evaluate(axe);
         const result = await page.evaluate(() =>
           window.axe.run(document, {
@@ -1124,7 +1194,8 @@ async function g2Axe(browser, baseUrl, axe) {
           nodes: violation.nodes.length,
         }));
         return {
-          route,
+          route: route.path,
+          authenticated: Boolean(route.authenticated),
           critical: violations.filter((item) => item.impact === "critical")
             .length,
           serious: violations.filter((item) => item.impact === "serious")
@@ -1482,8 +1553,12 @@ async function main() {
           vector.inlineScripts > 0 ||
           vector.inlineHandlers > 0,
       );
+      const overflowing = g2.reflow.routes
+        .filter((route) => route.horizontalOverflow)
+        .map((route) => route.route)
+        .join(",");
       lines.push(
-        `${name} g2(evidence-only) reflow: overflow=${g2.reflow.horizontalOverflow} widths=${g2.reflow.viewports.map((viewport) => viewport.width).join("/")}`,
+        `${name} g2(evidence-only) reflow: routes=${g2.reflow.routes.length} overflow=${g2.reflow.horizontalOverflow}${overflowing ? `(${overflowing})` : ""} widths=${g2.reflow.viewports.map((viewport) => viewport.width).join("/")}`,
       );
       lines.push(
         `${name} g2(evidence-only) reduced-motion: prefers=${g2.reducedMotion.prefersReduced} animated=${g2.reducedMotion.animated} transitioned=${g2.reducedMotion.transitioned}`,
