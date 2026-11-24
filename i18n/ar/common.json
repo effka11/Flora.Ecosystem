@@ -143,5 +143,8 @@
   "messaging.opener.status.waiting": "جارٍ الاتصال بـ Flora…",
   "messaging.opener.status.connected": "المحادثة مفتوحة.",
   "messaging.opener.status.error": "تعذر فتح المحادثة. سجّل الدخول من جديد أو أعد فتحها من Flora.",
-  "messaging.opener.noscript": "تحتاج المحادثة إلى JavaScript. فعّله وأعد تحميل الصفحة."
+  "messaging.opener.noscript": "تحتاج المحادثة إلى JavaScript. فعّله وأعد تحميل الصفحة.",
+  "messaging.opener.popup.open": "افتح في نافذة منفصلة",
+  "messaging.opener.popup.note": "المحادثة مفتوحة في نافذة منفصلة.",
+  "messaging.opener.popup.blocked": "حجب المتصفح النافذة. تبقى المحادثة في هذه الصفحة."
 }

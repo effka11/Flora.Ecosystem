@@ -143,5 +143,8 @@
   "messaging.opener.status.waiting": "Connecting to Flora…",
   "messaging.opener.status.connected": "Chat is open.",
   "messaging.opener.status.error": "Could not open chat. Sign in again or reopen it from Flora.",
-  "messaging.opener.noscript": "Chat needs JavaScript. Enable it and reload the page."
+  "messaging.opener.noscript": "Chat needs JavaScript. Enable it and reload the page.",
+  "messaging.opener.popup.open": "Open in a separate window",
+  "messaging.opener.popup.note": "Chat is open in a separate window.",
+  "messaging.opener.popup.blocked": "Your browser blocked the window. Chat stays on this page."
 }

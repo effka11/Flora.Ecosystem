@@ -10,6 +10,7 @@
 - Shell `/messages` — **opener-страница**, а не чат: SSR-only chrome (live-session gate, CSRF, ticket mint) и iframe с messaging origin. Chat state и E2E-ключи живут только на messaging origin; opener не второй auth edge и не несёт chat-артефакт.
 - Messaging origin (`messaging.<domain>`) — отдельный origin с собственным `wasm-entry`/артефактом (`chat` profile) и отдельным IndexedDB namespace.
 - Messaging origin не получает refresh-cookie; получает short-lived bridge token через ticket exchange.
+- COOP: shell opener отдаёт `same-origin-allow-popups`; messaging `/messages` отдаёт `unsafe-none`, потому что собственный COOP попапа рвёт `window.opener` (проверено в Chromium/Firefox/WebKit).
 - Media origin (`media.<domain>`) — отдельно; см. [`signed_urls.md`](../media/signed_urls.md).
 
 Messaging origin — отдельный route group/deployment entry. Он учитывается в route-group бюджете и CI отдельно; переиспользование shell-артефакта допускается только с записанным CORS/provenance-решением и ADR.
@@ -19,7 +20,7 @@ Messaging origin — отдельный route group/deployment entry. Он уч�
 1. Shell создаёт one-time `bridge_ticket`: 128-bit random, TTL ≤60 s, привязан к user/session/origin, single-use.
 2. Shell передаёт ticket через `postMessage` с точным `targetOrigin`:
    - iframe: messaging проверяет `event.origin === shellOrigin` и `event.source === parent`;
-   - separate window: shell ставит `COOP: same-origin-allow-popups`, сохраняет window reference; messaging проверяет `event.source === opener`.
+   - separate window: shell ставит `COOP: same-origin-allow-popups`, сохраняет window reference; messaging проверяет `event.origin === shellOrigin` и `event.source === opener`; собственный COOP messaging-страницы — `unsafe-none`.
    - Ticket не попадает в URL.
 3. Messaging обменивает ticket на bridge token (≤5 min) через HTTPS endpoint shell: `POST`, JSON, ticket в body. Shell проверяет `Origin`, отвечает CORS allow-list для messaging origin, credentials omitted; `Cache-Control: no-store`, `Referrer-Policy: no-referrer`.
 4. Bridge token: `aud=messaging`, route allow-list (`/api/messaging/*` + `/api/fscp/epoch-check`), не даёт доступа к `flora-api` напрямую. Shell проверяет token и проксирует с `flora_access` → Bearer.
@@ -56,6 +57,7 @@ Messaging origin — отдельный route group/deployment entry. Он уч�
 - wrong origin/source, replay, expired, cross-tab, missing ticket, renewal, rate limit; opener mint failure → lock; token expiry без renewal → lock и очистка token/state.
 - ReplayStore unavailable/restart/multi-instance; ticket not accepted on store failure.
 - ticket-in-URL absence, wrong audience/scope, epoch-check allowed under `aud=messaging`, denied under other scope.
+- separate window: shell `COOP: same-origin-allow-popups`, messaging `unsafe-none`, popup keeps `window.opener`, renewal from the popup, closing it restores the embedded frame, blocked popup leaves the frame working, mint failure locks the popup.
 - no direct `flora-api` CORS.
 - first-use: approve active device, no active device, recovery phrase, stale key backup, bootstrap timeout.
 - logout → old plaintext/keys unavailable; closed shell/crash + idle → keys locked; account switch → lock + re-unlock.

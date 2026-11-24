@@ -223,3 +223,59 @@
 - **FSCP/unlock и реальный chat UI**: conversations/thread/composer/stickers/voice, device keys/approve/key-backup, `flora-client-web/fscp` в chat-артефакте; `/messages` пока SSR-скелет без данных.
 - **SSE/real-time**, cross-tab и logout ack (opener умирает при навигационной logout-форме; нужен явный ack-матрикс).
 - **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf-метрики chat-страницы. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2e — separate window + COOP (2026-11-24)
+
+- **Вход:** HEAD `830b787` (`p6-2d`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; FSCP unlock и реальный chat UI не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2e | separate window + COOP | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; FSCP unlock/real chat UI, SSE/cross-tab, provisioning — residual) | гейты ниже | flora-shell OpenerPolicy/FramePolicy; opener popup control; messages_opener.js peer model; web_chat opener cast; messaging COOP unsafe-none; bridge_e2e popup scenario`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| COOP seam | `flora_shell::render::OpenerPolicy` (`same-origin` / `same-origin-allow-popups`) + `FramePolicy { frame_src, opener }`; все страницы остаются `same-origin`, `/messages` opener — `same-origin-allow-popups`; мессенджинг `/messages` — `unsafe-none`. |
+| Opener UI | `social_web_view::opener`: JS-revealed кнопка `#flora-messaging-popup` (+ локализованная метка) и live-note `#flora-messaging-popup-note` с метками open/blocked; 3 i18n-ключа (148 всего). |
+| Opener script | `messages_opener.js`: `window.open(frameUrl, "flora-messaging", ...)` c проверкой origin frame URL, peer-модель «iframe или popup», тикет уходит только `event.source`, mint-цепочка последовательная (single-use тикеты не делятся и параллельный renew не даёт spuriously lock), lock — всем живым peer, popup блокирован — note + iframe продолжает работать, закрытие popup возвращает iframe, `frameLive` не даёт постить в about:blank после detach. |
+| Chat | `web_chat::shell_window` больше не использует typed getter для `window.opener`: cross-origin `WindowProxy` не проходит `instanceof Window`; проверка `is_object()` + unchecked cast, дальше те же origin/`event.source` проверки. |
+| E2E | `tools/p6_2/bridge_e2e.mjs` — четвёртый сценарий `popup`: real opener → popup connected (`window.opener` есть), renewal из popup, закрытие popup → возврат iframe и повторный handshake, mint failure → lock popup + error на opener, blocked popup; server-контракт проверяет COOP shell и CSP. |
+
+### Архитектурное решение
+
+- **COOP попапа принадлежит попапу.** Замер во всех трёх движках: собственный `COOP` messaging-страницы (включая `same-origin-allow-popups`) обнуляет `window.opener` попапа; `unsafe-none` его сохраняет. Shell opener отдаёт `same-origin-allow-popups` (изоляция shell от чужих opener'ов сохраняется), messaging — `unsafe-none`; запись P6-2c про allow-popups на messaging исправлена.
+- **Cross-origin `WindowProxy` — не `instanceof`.** `window.opener instanceof Window` и `dyn_into::<Window>` дают false/None в Chromium/Firefox/WebKit; opener — только цель `postMessage` за origin/`event.source` проверками, поэтому `is_object()` + unchecked cast.
+- **Одна chat-поверхность.** Popup открывается вместо iframe: iframe detach-ится и скрывается, при закрытии popup восстанавливается и проходит handshake заново; поздние ticket/lock не постятся в about:blank-замену (`frameLive`).
+- **Mint строго последовательный.** Тикет single-use: параллельные `bridge:ready`/`bridge:renew` ставятся в цепочку, а не отвергаются, иначе легитимный второй peer получал бы lock.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo test --workspace` | **2632 passed, 0 failed, 7 ignored** |
+| `cargo test -p social-web-server --lib` | 55 (opener: COOP allow-popups + popup-контракт в HTML) |
+| `cargo test -p social-web-view --features leptos-ssr` | 41 (popup control/note, hidden, метки) |
+| `cargo test -p social-web-wasm-entry --features chat` | 14 |
+| `cargo check -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown` | ok |
+| `cargo test -p social-messaging-server` | 5 (COOP `unsafe-none`) |
+| `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `flora-contracts-schema generate --check` | 16 артефактов без drift |
+| `flora-tokens-generate` | 148 keys / 3 locales |
+| `node tools/check_path_names.mjs` | 2 854 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 файла, 0 broken, 0 numeric TTL, 0 cross-doc |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `node tools/check_client_web_features.mjs` | 3 host + 3 wasm профиля, feature map exact |
+| `pwsh validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 existing + 0 planned / 29 decisions |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` / `npm run lint` | ok / 0 errors (30 pre-existing mobile warnings) |
+| `npm run test` | 1 083 / 1 084 — известный mobile RN-entry residual |
+| Chat artifact | build `b1b5d834070aa17d`: wasm 778 104 B raw / **248 112 B gzip** (budget ok), loader 14 129 B, glue 21 495 B |
+| `node tools/p6_2/bridge_e2e.mjs` | **Chromium/Firefox/WebKit pass**, 4 сценария × 3 движка + server-контракт; popup: opener есть, renewal, restore, mint-failure lock, blocked popup; console — только ожидаемый 503 |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX structure **30/30** × 3 engine, axe 0 critical/serious |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke` | 16/16 сценариев × 3 engine, 9 routes, рефлоу/axe/XSS green (evidence-only) |
+
+### Residual (P6-2 не закрыт)
+
+- **FSCP/unlock и реальный chat UI**: conversations/thread/composer/stickers/voice, device keys/approve/key-backup, `flora-client-web/fscp` в chat-артефакте; `/messages` — SSR-скелет без данных.
+- **SSE/real-time**, cross-tab и logout ack (opener умирает при навигационной logout-форме; нужен явный ack-матрикс).
+- **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf-метрики chat-страницы. **Коммитов нет; production chat cut не объявлен.**

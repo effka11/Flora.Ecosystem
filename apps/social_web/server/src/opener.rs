@@ -21,7 +21,8 @@ use data_encoding::{BASE64, HEXLOWER};
 use flora_shell::bridge_gate::BRIDGE_TICKET_PATH;
 use flora_shell::epoch_check::ShellState;
 use flora_shell::render::{
-    COOKIE_VARY, PRIVATE_CACHE_CONTROL, render_response_with_body_cache_and_frames,
+    COOKIE_VARY, FramePolicy, OpenerPolicy, PRIVATE_CACHE_CONTROL,
+    render_response_with_body_cache_and_frames,
 };
 use render_contracts::{HeadTag, Page, RenderError};
 use sha2::{Digest, Sha256, Sha384};
@@ -100,7 +101,10 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
         StatusCode::OK,
         PRIVATE_CACHE_CONTROL,
         COOKIE_VARY,
-        &[&origin],
+        FramePolicy {
+            frame_src: &[&origin],
+            opener: OpenerPolicy::SameOriginAllowPopups,
+        },
     );
     match rendered {
         Ok(mut response) => {
@@ -308,6 +312,15 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some(COOKIE_VARY)
         );
+        assert_eq!(
+            headers
+                .get(header::HeaderName::from_static(
+                    "cross-origin-opener-policy"
+                ))
+                .and_then(|value| value.to_str().ok()),
+            Some("same-origin-allow-popups"),
+            "a separate-window popup keeps its opener reference (origin_bridge.md §2)"
+        );
         assert!(
             headers.get(header::SET_COOKIE).is_some(),
             "a missing CSRF cookie is minted for the opener"
@@ -458,8 +471,22 @@ mod tests {
             view::OPENER_STATE_ATTR,
             view::OPENER_STATUS_ID,
             view::MESSAGING_FRAME_ID,
+            view::POPUP_CONTROL_ID,
+            view::POPUP_NOTE_ID,
         ] {
             assert!(OPENER_SCRIPT.contains(attribute), "{attribute}");
         }
+        assert!(
+            OPENER_SCRIPT.contains("window.open"),
+            "the separate-window topology opens the messaging origin itself"
+        );
+        assert!(
+            OPENER_SCRIPT.contains("event.source"),
+            "tickets go only to the window that asked from the messaging origin"
+        );
+        assert!(
+            OPENER_SCRIPT.contains("frame.removeAttribute(\"src\")"),
+            "one chat surface at a time"
+        );
     }
 }

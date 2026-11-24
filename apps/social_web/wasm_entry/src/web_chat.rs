@@ -147,11 +147,18 @@ fn shell_window(window: &Window) -> Option<Window> {
     {
         return Some(parent);
     }
+    // `window.opener` is a cross-origin `WindowProxy`: `instanceof Window` is
+    // false for it in Chromium, Firefox and WebKit, so the typed getter cannot
+    // be used here. The value is a window by the HTML contract once it is an
+    // object; it is only ever a message target (behind the shell-origin and
+    // `event.source` checks), never a source of properties.
     if let Ok(opener) = window.opener()
-        && let Ok(opener) = opener.dyn_into::<Window>()
-        && !same_window(&opener, window)
+        && opener.is_object()
     {
-        return Some(opener);
+        let opener: Window = opener.unchecked_into();
+        if !same_window(&opener, window) {
+            return Some(opener);
+        }
     }
     None
 }

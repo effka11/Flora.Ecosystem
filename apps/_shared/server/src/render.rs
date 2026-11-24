@@ -32,6 +32,57 @@ pub const LOCALE_VARY: &str = "Accept-Language";
 /// `Vary` for pages whose chrome changes with the session cookie.
 pub const COOKIE_VARY: &str = "Cookie, Accept-Language";
 
+/// `Cross-Origin-Opener-Policy` a shell page is served with (ADR-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenerPolicy {
+    /// Every shell page: a cross-origin opener is severed from this document.
+    SameOrigin,
+    /// The `/messages` opener: a cross-origin popup opened here keeps its
+    /// opener reference so the origin bridge can talk to it
+    /// (`origin_bridge.md` §2). No other page may relax this.
+    SameOriginAllowPopups,
+}
+
+impl OpenerPolicy {
+    /// Header value of the policy.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SameOrigin => "same-origin",
+            Self::SameOriginAllowPopups => "same-origin-allow-popups",
+        }
+    }
+}
+
+/// Origin-framing policy for a page that steps outside the shell baseline.
+///
+/// The `/messages` opener frames the messaging origin and opens it as a popup;
+/// every other page keeps [`FramePolicy::none`].
+#[derive(Debug, Clone, Copy)]
+pub struct FramePolicy<'a> {
+    /// Origins allowed in CSP `frame-src`; empty keeps `'none'`.
+    pub frame_src: &'a [&'a str],
+    /// COOP the page is served with.
+    pub opener: OpenerPolicy,
+}
+
+impl Default for FramePolicy<'_> {
+    fn default() -> Self {
+        Self::none()
+    }
+}
+
+impl<'a> FramePolicy<'a> {
+    /// Baseline: nothing is frameable and cross-origin openers are severed.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            frame_src: &[],
+            opener: OpenerPolicy::SameOrigin,
+        }
+    }
+}
+
 /// Stylesheet for shell-owned pages: generated tokens, component CSS, layout.
 #[must_use]
 pub fn stylesheet() -> String {
@@ -197,7 +248,7 @@ pub fn render_response_with_body(
         status,
         cache_control,
         LOCALE_VARY,
-        &[],
+        FramePolicy::none(),
     )
 }
 
@@ -219,12 +270,21 @@ pub fn render_response_with_body_and_cache(
     cache_control: &str,
     vary: &str,
 ) -> Result<Response, RenderError> {
-    render_response_with(page, body_html, policy, status, cache_control, vary, &[])
+    render_response_with(
+        page,
+        body_html,
+        policy,
+        status,
+        cache_control,
+        vary,
+        FramePolicy::none(),
+    )
 }
 
 /// Renders a page that may frame an explicit origin (the shell `/messages`
-/// opener frames the messaging origin). Every other directive stays at the
-/// baseline, so the framed page is not a relaxed CSP.
+/// opener frames the messaging origin and opens it as a popup). Every other
+/// CSP directive stays at the baseline, so the framed page is not a relaxed
+/// CSP; the opener policy is explicit instead of the shell default.
 ///
 /// # Errors
 ///
@@ -237,17 +297,9 @@ pub fn render_response_with_body_cache_and_frames(
     status: StatusCode,
     cache_control: &str,
     vary: &str,
-    frame_src: &[&str],
+    frames: FramePolicy<'_>,
 ) -> Result<Response, RenderError> {
-    render_response_with(
-        page,
-        body_html,
-        policy,
-        status,
-        cache_control,
-        vary,
-        frame_src,
-    )
+    render_response_with(page, body_html, policy, status, cache_control, vary, frames)
 }
 
 fn render_response_with(
@@ -257,7 +309,7 @@ fn render_response_with(
     status: StatusCode,
     cache_control: &str,
     vary: &str,
-    frame_src: &[&str],
+    frames: FramePolicy<'_>,
 ) -> Result<Response, RenderError> {
     let nonce = csp::nonce().map_err(|_| RenderError::Nonce)?;
     let renderer = HtmlRenderer::new(nonce.clone(), stylesheet())?;
@@ -265,7 +317,7 @@ fn render_response_with(
     let csp = csp::content_security_policy_with_frames(
         &nonce,
         policy.csp_report_to.as_deref(),
-        frame_src,
+        frames.frame_src,
     )?;
 
     let mut response = Response::new(Body::from(html));
@@ -286,7 +338,7 @@ fn render_response_with(
     insert(
         headers,
         HeaderName::from_static("cross-origin-opener-policy"),
-        "same-origin",
+        frames.opener.as_str(),
     );
     Ok(response)
 }
@@ -528,6 +580,20 @@ a:hover { color: var(--flora-white-template); }
   border: 0;
 }
 .flora-messaging__status { margin-block: 0 var(--flora-grid-step); }
+.flora-messaging__popup {
+  margin-block: 0 var(--flora-grid-step);
+  padding: var(--flora-grid-step-fine) var(--flora-grid-step);
+  border: 1px solid var(--flora-text-secondary);
+  background: transparent;
+  color: var(--flora-white-template);
+  font: inherit;
+  cursor: pointer;
+}
+.flora-messaging__popup:hover { border-color: var(--flora-white-template); }
+.flora-messaging__note { margin-block: 0 var(--flora-grid-step); color: var(--flora-text-secondary); }
+.flora-messaging__popup[hidden],
+.flora-messaging__note[hidden],
+.flora-messaging-frame[hidden] { display: none; }
 .flora-site-footer {
   padding: var(--flora-grid-step);
   border-block-start: 1px solid var(--flora-text-secondary);
@@ -652,6 +718,13 @@ mod tests {
         assert!(!csp.contains("unsafe-inline"));
         assert_eq!(
             headers
+                .get(HeaderName::from_static("cross-origin-opener-policy"))
+                .and_then(|value| value.to_str().ok()),
+            Some("same-origin"),
+            "only the /messages opener relaxes COOP"
+        );
+        assert_eq!(
+            headers
                 .get(CACHE_CONTROL)
                 .and_then(|value| value.to_str().ok()),
             Some(PILOT_CACHE_CONTROL)
@@ -694,7 +767,10 @@ mod tests {
             StatusCode::OK,
             PRIVATE_CACHE_CONTROL,
             COOKIE_VARY,
-            &["https://messaging.flora-s.net"],
+            FramePolicy {
+                frame_src: &["https://messaging.flora-s.net"],
+                opener: OpenerPolicy::SameOriginAllowPopups,
+            },
         )
         .expect("response");
         let csp = response
@@ -704,6 +780,13 @@ mod tests {
             .expect("csp");
         assert!(csp.contains("frame-src https://messaging.flora-s.net"));
         assert!(!csp.contains("frame-src 'none'"));
+        assert_eq!(
+            response
+                .headers()
+                .get(HeaderName::from_static("cross-origin-opener-policy"))
+                .and_then(|value| value.to_str().ok()),
+            Some("same-origin-allow-popups")
+        );
         let bad = render_response_with_body_cache_and_frames(
             &page(),
             "<main></main>",
@@ -711,7 +794,10 @@ mod tests {
             StatusCode::OK,
             PRIVATE_CACHE_CONTROL,
             COOKIE_VARY,
-            &["'self'"],
+            FramePolicy {
+                frame_src: &["'self'"],
+                opener: OpenerPolicy::SameOriginAllowPopups,
+            },
         );
         assert!(matches!(bad, Err(RenderError::Csp(_))));
     }

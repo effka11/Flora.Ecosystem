@@ -143,5 +143,8 @@
   "messaging.opener.status.waiting": "Подключение к Flora…",
   "messaging.opener.status.connected": "Чат открыт.",
   "messaging.opener.status.error": "Не удалось открыть чат. Войдите снова или откройте его из Flora.",
-  "messaging.opener.noscript": "Для чата нужен JavaScript. Включите его и перезагрузите страницу."
+  "messaging.opener.noscript": "Для чата нужен JavaScript. Включите его и перезагрузите страницу.",
+  "messaging.opener.popup.open": "Открыть в отдельном окне",
+  "messaging.opener.popup.note": "Чат открыт в отдельном окне.",
+  "messaging.opener.popup.blocked": "Браузер заблокировал окно. Чат остаётся на этой странице."
 }

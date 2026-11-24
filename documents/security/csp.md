@@ -28,9 +28,9 @@
 
 ## 3. COOP/COEP/CORP
 
-- `COOP: same-origin` — shell top-level.
+- `COOP: same-origin` — shell top-level (все страницы, кроме `/messages` opener).
 - Messaging iframe `credentialless` требует `COEP: credentialless` (или `require-corp` + `CORP`).
-- Separate-window bridge — `COOP: same-origin-allow-popups`.
+- Separate-window bridge: shell opener — `COOP: same-origin-allow-popups`, messaging `/messages` — `COOP: unsafe-none` (собственный COOP попапа рвёт `window.opener`).
 - Media origin: `CORP: cross-origin` или CORS allow-list shell origin; `Access-Control-Allow-Origin` — только shell origin, без credentials.
 - `Referrer-Policy: strict-origin-when-cross-origin` для shell; origin bridge/media — `no-referrer`.
 - `Permissions-Policy` — явный allow-list; `X-Content-Type-Options: nosniff`.

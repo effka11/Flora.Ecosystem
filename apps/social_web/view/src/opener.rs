@@ -32,9 +32,15 @@ pub const OPENER_STATE_ATTR: &str = "data-flora-opener";
 pub const OPENER_STATUS_ID: &str = "flora-opener-status";
 /// The framed messaging-origin document.
 pub const MESSAGING_FRAME_ID: &str = "flora-messaging-frame";
+/// Action that opens the chat in a separate window (`origin_bridge.md` §2).
+pub const POPUP_CONTROL_ID: &str = "flora-messaging-popup";
+/// Live note about the separate window (open or blocked).
+pub const POPUP_NOTE_ID: &str = "flora-messaging-popup-note";
 
 /// No ticket has been handed to the frame yet.
 pub const OPENER_WAITING: &str = "waiting";
+/// The chat runs in a separate window; the embedded frame is detached.
+pub const OPENER_POPUP: &str = "popup";
 /// The chat reported a working bridge token.
 pub const OPENER_CONNECTED: &str = "connected";
 /// Ticket issuance or the chat handshake failed.
@@ -44,6 +50,10 @@ pub const OPENER_ERROR: &str = "error";
 pub const LABEL_CONNECTED_ATTR: &str = "data-flora-label-connected";
 /// Failure label the opener script repaints the status node with.
 pub const LABEL_ERROR_ATTR: &str = "data-flora-label-error";
+/// Note label for an active separate window.
+pub const LABEL_POPUP_NOTE_ATTR: &str = "data-flora-label-popup-note";
+/// Note label for a popup the browser blocked.
+pub const LABEL_POPUP_BLOCKED_ATTR: &str = "data-flora-label-popup-blocked";
 
 /// Everything the SSR opener needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +82,12 @@ pub struct OpenerContent {
     pub error_label: String,
     /// No-JS fallback: chat needs JavaScript.
     pub noscript_label: String,
+    /// Action label that opens the chat in a separate window.
+    pub popup_label: String,
+    /// Note shown while the chat runs in a separate window.
+    pub popup_note: String,
+    /// Note shown when the browser blocked the separate window.
+    pub popup_blocked: String,
     /// Messaging origin the page frames.
     pub messaging_origin: String,
     /// Framed document URL.
@@ -116,6 +132,9 @@ impl OpenerContent {
             connected_label: message("messaging.opener.status.connected")?,
             error_label: message("messaging.opener.status.error")?,
             noscript_label: message("messaging.opener.noscript")?,
+            popup_label: message("messaging.opener.popup.open")?,
+            popup_note: message("messaging.opener.popup.note")?,
+            popup_blocked: message("messaging.opener.popup.blocked")?,
             frame_src: format!("{origin}/messages"),
             messaging_origin: origin,
             csrf_token: csrf_token.to_string(),
@@ -145,6 +164,9 @@ pub fn body_html(content: OpenerContent) -> String {
     let connected_label = content.connected_label.clone();
     let error_label = content.error_label.clone();
     let noscript_label = content.noscript_label.clone();
+    let popup_label = content.popup_label.clone();
+    let popup_note = content.popup_note.clone();
+    let popup_blocked = content.popup_blocked.clone();
     let messaging_origin = content.messaging_origin.clone();
     let frame_src = content.frame_src.clone();
     let csrf_token = content.csrf_token.clone();
@@ -190,6 +212,23 @@ pub fn body_html(content: OpenerContent) -> String {
             >
                 {waiting_label}
             </p>
+            <button
+                id=POPUP_CONTROL_ID
+                class="flora-messaging__popup"
+                type="button"
+                hidden=true
+            >
+                {popup_label}
+            </button>
+            <p
+                id=POPUP_NOTE_ID
+                class="flora-messaging__note"
+                role="status"
+                aria-live="polite"
+                data-flora-label-popup-note=popup_note
+                data-flora-label-popup-blocked=popup_blocked
+                hidden=true
+            ></p>
             <iframe
                 id=MESSAGING_FRAME_ID
                 class="flora-messaging-frame"
@@ -240,6 +279,9 @@ mod tests {
             assert_eq!(content.frame_src, "https://messaging.flora-s.net/messages");
             assert!(!content.error_label.is_empty());
             assert!(!content.noscript_label.is_empty());
+            assert!(!content.popup_label.is_empty());
+            assert!(!content.popup_note.is_empty());
+            assert!(!content.popup_blocked.is_empty());
             assert_eq!(content.site_name, "Flora");
             assert!(!content.nav_aria.is_empty());
             assert!(!content.feed_label.is_empty());
@@ -259,6 +301,14 @@ mod tests {
         assert!(body.contains("data-flora-opener=\"waiting\""));
         assert!(body.contains("id=\"flora-opener-status\""));
         assert!(body.contains("role=\"status\""));
+        assert!(body.contains("id=\"flora-messaging-popup\""));
+        assert!(body.contains("type=\"button\""));
+        assert!(body.contains("hidden"));
+        assert!(body.contains("id=\"flora-messaging-popup-note\""));
+        assert!(
+            body.contains("data-flora-label-popup-note=\"Chat is open in a separate window.\"")
+        );
+        assert!(body.contains("data-flora-label-popup-blocked="));
         assert!(body.contains("id=\"flora-messaging-frame\""));
         assert!(body.contains("src=\"https://messaging.flora-s.net/messages\""));
         assert!(body.contains("sandbox=\"allow-scripts allow-same-origin allow-forms\""));

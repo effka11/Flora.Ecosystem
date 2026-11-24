@@ -10,8 +10,11 @@
 //! Isolation headers are owned here: CSP `connect-src` names the shell (and
 //! optional media origin), `frame-ancestors` names the shell for the iframe
 //! topology, `Referrer-Policy: no-referrer` keeps the ticket exchange URL and
-//! document URL out of the `Referer`, and `COOP: same-origin-allow-popups`
-//! keeps the separate-window topology working.
+//! document URL out of the `Referer`, and `COOP: unsafe-none` keeps the
+//! separate-window topology working: the popup's own COOP decides whether it
+//! keeps `window.opener`, and any non-`unsafe-none` value severs it (checked in
+//! Chromium, Firefox and WebKit). The shell opener carries
+//! `same-origin-allow-popups` instead.
 
 use std::sync::Arc;
 
@@ -246,7 +249,7 @@ async fn messages(State(config): State<Arc<MessagingConfig>>, headers: HeaderMap
     insert(
         out,
         HeaderName::from_static("cross-origin-opener-policy"),
-        "same-origin-allow-popups",
+        "unsafe-none",
     );
     insert(
         out,
@@ -437,7 +440,8 @@ mod tests {
             headers
                 .get("cross-origin-opener-policy")
                 .and_then(|value| value.to_str().ok()),
-            Some("same-origin-allow-popups")
+            Some("unsafe-none"),
+            "a popup with its own COOP would lose window.opener"
         );
         assert_eq!(
             headers

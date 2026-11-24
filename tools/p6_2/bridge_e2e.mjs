@@ -24,7 +24,12 @@
  *     has no shell peer, the ticket never appears in a URL;
  *   - expiry: the exchange response is rewritten to a 3-second token, renewal
  *     is muted, and the chat must lock at expiry instead of keeping a dead
- *     token.
+ *     token;
+ *   - popup: the separate-window topology - `/messages` is served with
+ *     `COOP: same-origin-allow-popups`, the opener opens the messaging origin
+ *     itself, the popup keeps `window.opener`, renewal goes through it, closing
+ *     it restores the embedded frame, a blocked popup leaves the frame intact
+ *     and a mint failure locks the popup it could not vouch for.
  *
  * Usage:
  *   cargo build -p social-web-server -p social-messaging-server
@@ -599,6 +604,259 @@ async function runExpiryBrowser(browserName, shellOrigin, messagingOrigin) {
   };
 }
 
+/// Separate-window topology, staged by the real `/messages` opener.
+async function runPopupBrowser(browserName, shellOrigin, messagingOrigin) {
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "popup", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  const ticketUrls = [];
+
+  const routeShell = async (page, state, tag = "page") => {
+    page.on("console", (message) => {
+      if (message.type() === "error")
+        consoleErrors.push(`${tag}: ${message.text()}`);
+    });
+    page.on("request", (request) => {
+      if (request.url().includes("/api/bridge/"))
+        ticketUrls.push(request.url());
+    });
+    await page.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await page.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      if (state.failTickets) {
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "stub" }),
+        });
+        return;
+      }
+      state.ticketRequests += 1;
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      await route.fulfill({ response });
+    });
+  };
+
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    const page = await context.newPage();
+    const state = { ticketRequests: 0, failTickets: false };
+    await routeShell(page, state);
+
+    await page.goto(`${shellOrigin}/messages`);
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 20000,
+    });
+    checks.embeddedConnected = true;
+    checks.popupControlVisible = await page
+      .locator("#flora-messaging-popup")
+      .isVisible();
+
+    const [popup] = await Promise.all([
+      page.waitForEvent("popup", { timeout: 20000 }),
+      page.click("#flora-messaging-popup"),
+    ]);
+    popup.on("console", (message) => {
+      if (message.type() === "error")
+        consoleErrors.push(`popup: ${message.text()}`);
+    });
+    try {
+      await popup.waitForSelector('html[data-flora-bridge="connected"]', {
+        timeout: 20000,
+      });
+    } catch (error) {
+      checks.popupUrl = popup.url();
+      checks.popupBridge = await popup
+        .getAttribute("html", "data-flora-bridge")
+        .catch(() => null);
+      checks.popupHasOpenerNow = await popup
+        .evaluate(() => Boolean(window.opener))
+        .catch(() => "unreadable");
+      checks.popupStatus = await popup
+        .locator("#flora-bridge-status")
+        .textContent()
+        .catch(() => null);
+      checks.popupConsole = consoleErrors.slice(-6);
+      checks.openerState = await page
+        .getAttribute("#flora-main", "data-flora-opener")
+        .catch(() => null);
+      console.log(`[popup debug ${browserName}] ${JSON.stringify(checks)}`);
+      throw error;
+    }
+    checks.popupConnected = true;
+    checks.popupHasOpener = await popup.evaluate(() => Boolean(window.opener));
+    checks.frameDetached =
+      (await page.getAttribute("#flora-messaging-frame", "src")) === null;
+    checks.frameHidden = await page
+      .locator("#flora-messaging-frame")
+      .isHidden();
+    checks.noteVisible = await page
+      .locator("#flora-messaging-popup-note")
+      .isVisible();
+    checks.noteLabel = await page
+      .locator("#flora-messaging-popup-note")
+      .textContent();
+    checks.statusLabel = await page
+      .locator("#flora-opener-status")
+      .textContent();
+    checks.unreadCount = await popup
+      .locator("#flora-bridge-unread")
+      .textContent();
+
+    // Renewal from a popup goes to `window.opener`; the opener must mint again
+    // and answer the same window.
+    const before = state.ticketRequests;
+    await popup.evaluate((origin) => {
+      window.opener.postMessage(
+        JSON.stringify({ type: "bridge:renew" }),
+        origin,
+      );
+    }, shellOrigin);
+    await waitFor(
+      () => state.ticketRequests > before,
+      10000,
+      "popup renewal ticket",
+    );
+    await popup.waitForTimeout(300);
+    checks.popupRenewal =
+      (await popup.getAttribute("html", "data-flora-bridge")) === "connected";
+
+    // Closing the separate window brings the embedded surface back.
+    await popup.close();
+    await page.waitForFunction(
+      () => {
+        const frame = document.getElementById("flora-messaging-frame");
+        const note = document.getElementById("flora-messaging-popup-note");
+        return Boolean(
+          frame && frame.getAttribute("src") && note && note.hidden,
+        );
+      },
+      { timeout: 10000 },
+    );
+    checks.frameRestored =
+      (await page.getAttribute("#flora-messaging-frame", "src")) ===
+      `${messagingOrigin}/messages`;
+    checks.noteHiddenAfterClose = await page
+      .locator("#flora-messaging-popup-note")
+      .isHidden();
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 20000,
+    });
+    checks.embeddedRestored = true;
+
+    // A mint failure locks the separate window the opener could not vouch for.
+    const [second] = await Promise.all([
+      page.waitForEvent("popup", { timeout: 20000 }),
+      page.click("#flora-messaging-popup"),
+    ]);
+    second.on("console", (message) => {
+      if (message.type() === "error")
+        consoleErrors.push(`second: ${message.text()}`);
+    });
+    await second.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 20000,
+    });
+    state.failTickets = true;
+    await second.evaluate((origin) => {
+      window.opener.postMessage(
+        JSON.stringify({ type: "bridge:renew" }),
+        origin,
+      );
+    }, shellOrigin);
+    await second.waitForSelector('html[data-flora-bridge="locked"]', {
+      timeout: 10000,
+    });
+    checks.lockedOnMintFailure = true;
+    await page.waitForSelector('main[data-flora-opener="error"]', {
+      timeout: 10000,
+    });
+    checks.openerErrorState = true;
+    checks.ticketInUrlAbsent = ticketUrls.every((url) => !url.includes("?"));
+    await context.close();
+
+    // A blocked popup must leave the embedded chat working and say why.
+    const blocked = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    const blockedPage = await blocked.newPage();
+    await blockedPage.addInitScript(() => {
+      window.open = () => null;
+    });
+    const blockedState = {
+      ticketRequests: 0,
+      failTickets: false,
+    };
+    await routeShell(blockedPage, blockedState, "blocked");
+    await blockedPage.goto(`${shellOrigin}/messages`);
+    await blockedPage.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 20000,
+    });
+    await blockedPage.click("#flora-messaging-popup");
+    await blockedPage.waitForSelector(
+      "#flora-messaging-popup-note:not([hidden])",
+      { timeout: 10000 },
+    );
+    checks.blockedNote =
+      (await blockedPage
+        .locator("#flora-messaging-popup-note")
+        .textContent()) ===
+      "Your browser blocked the window. Chat stays on this page.";
+    checks.blockedKeepsFrame =
+      (await blockedPage.getAttribute("#flora-messaging-frame", "src")) ===
+      `${messagingOrigin}/messages`;
+    await blocked.close();
+  } finally {
+    await browser.close();
+  }
+  // The deliberate ticket 503 is the only expected console noise.
+  const unexpectedErrors = consoleErrors.filter(
+    (text) => !/503 \(Service Unavailable\)/.test(text),
+  );
+  checks.noConsoleErrors = unexpectedErrors.length === 0;
+  checks.consoleErrors = consoleErrors;
+  checks.unexpectedConsoleErrors = unexpectedErrors;
+  const passed =
+    checks.embeddedConnected &&
+    checks.popupControlVisible &&
+    checks.popupConnected &&
+    checks.popupHasOpener &&
+    checks.frameDetached &&
+    checks.frameHidden &&
+    checks.noteVisible &&
+    checks.noteLabel === "Chat is open in a separate window." &&
+    checks.statusLabel === "Chat is open." &&
+    checks.unreadCount === String(UNREAD) &&
+    checks.popupRenewal &&
+    checks.embeddedRestored &&
+    checks.frameRestored &&
+    checks.noteHiddenAfterClose &&
+    checks.lockedOnMintFailure &&
+    checks.openerErrorState &&
+    checks.ticketInUrlAbsent &&
+    checks.blockedNote &&
+    checks.blockedKeepsFrame &&
+    checks.noConsoleErrors;
+  return {
+    browser: browserName,
+    scenario: "popup",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
 /// Server-side opener contract, read without a browser.
 async function checkOpenerPage(shellOrigin, messagingOrigin) {
   const response = await fetch(`${shellOrigin}/messages`, {
@@ -610,6 +868,9 @@ async function checkOpenerPage(shellOrigin, messagingOrigin) {
   const checks = {
     status: response.status,
     private: response.headers.get("cache-control") === "private, no-store",
+    coop:
+      response.headers.get("cross-origin-opener-policy") ===
+      "same-origin-allow-popups",
     frameSrc: csp.includes(`frame-src ${messagingOrigin}`),
     noFrameAncestors: csp.includes("frame-ancestors 'none'"),
     noInline: !csp.includes("unsafe-inline"),
@@ -624,6 +885,7 @@ async function checkOpenerPage(shellOrigin, messagingOrigin) {
     passed:
       checks.status === 200 &&
       checks.private &&
+      checks.coop &&
       checks.frameSrc &&
       checks.noFrameAncestors &&
       checks.noInline &&
@@ -707,9 +969,12 @@ async function main() {
       results.push(
         await runExpiryBrowser(browserName, shellOrigin, messagingOrigin),
       );
+      results.push(
+        await runPopupBrowser(browserName, shellOrigin, messagingOrigin),
+      );
     }
     const report = {
-      slice: "P6-2d-opener",
+      slice: "P6-2e-popup",
       shellOrigin,
       messagingOrigin,
       server,
