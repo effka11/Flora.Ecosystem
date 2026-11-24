@@ -218,15 +218,12 @@ async fn messages(State(config): State<Arc<MessagingConfig>>, headers: HeaderMap
         Err(_) => return failure().await,
     };
     let body = social_web_view::messaging::body_html(content);
-    let html = match flora_shell::render::render_document_with_body(
-        &page,
-        &body,
-        &nonce,
-        flora_shell::render::PAGE_CSS,
-    ) {
-        Ok(html) => html,
-        Err(_) => return failure().await,
-    };
+    let stylesheet = flora_shell::render::stylesheet();
+    let html =
+        match flora_shell::render::render_document_with_body(&page, &body, &nonce, &stylesheet) {
+            Ok(html) => html,
+            Err(_) => return failure().await,
+        };
 
     let mut response = Response::new(Body::from(html));
     let out = response.headers_mut();
@@ -453,6 +450,10 @@ mod tests {
         assert!(html.contains("data-flora-bridge=\"waiting\""));
         assert!(!html.contains("data-flora-payload"));
         assert!(html.contains("Сообщения"));
+        assert!(
+            html.contains("--flora-bg:#0a0a0a") || html.contains("--flora-bg: #0a0a0a"),
+            "the page must carry design tokens, not only page CSS"
+        );
     }
 
     #[tokio::test]

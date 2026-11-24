@@ -1,0 +1,348 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "messaging-chat-contracts",
+  "description": "Chat data-plane wire DTOs of the modern messaging API (`/api/messaging/conversations*`). Declares $defs only: there is no route definition here. Responses are closed, every field is required and every nullable field carries an explicit null; the send request is the client subset of `POST /api/messaging/conversations/{uuid}/messages` (empty media arrays, no push previews).",
+  "x-messaging-version": 1,
+  "$defs": {
+    "ServerFrankReceiptDto": {
+      "title": "ServerFrankReceiptDto",
+      "description": "Blind server receipt attached to a message (franking.md §4.3).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signatureBase64Url",
+        "serverFrankingKeyId",
+        "serverReceivedAt"
+      ],
+      "properties": {
+        "signatureBase64Url": {
+          "description": "Detached Ed25519 signature, unpadded base64url.",
+          "type": "string"
+        },
+        "serverFrankingKeyId": {
+          "description": "Server franking key uuid.",
+          "type": "string"
+        },
+        "serverReceivedAt": {
+          "description": "Server receipt time, ISO 8601 UTC.",
+          "type": "string"
+        }
+      }
+    },
+    "ConversationListItemDto": {
+      "title": "ConversationListItemDto",
+      "description": "One 1:1 conversation row: peer profile, last-message summary and unread count.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "conversationUuid",
+        "otherUserUuid",
+        "otherUsername",
+        "otherDisplayName",
+        "otherAvatarUuid",
+        "lastMessageEncryptedForMe",
+        "lastMessageContent",
+        "lastMessageAt",
+        "lastMessageIsFromMe",
+        "lastMessageIsRead",
+        "unreadCount",
+        "otherUserIsOnline",
+        "otherUserLastSeenAt"
+      ],
+      "properties": {
+        "conversationUuid": {
+          "description": "Conversation uuid.",
+          "type": "string"
+        },
+        "otherUserUuid": {
+          "description": "Peer user uuid.",
+          "type": "string"
+        },
+        "otherUsername": {
+          "description": "Peer username.",
+          "type": "string"
+        },
+        "otherDisplayName": {
+          "description": "Peer display name; empty when the profile has none.",
+          "type": "string"
+        },
+        "otherAvatarUuid": {
+          "description": "Peer avatar uuid; null when the profile has no avatar.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastMessageEncryptedForMe": {
+          "description": "FSCP wire envelope of the last message addressed to the viewer; null for legacy plaintext.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastMessageContent": {
+          "description": "Legacy plaintext of the last message; null when the message is FSCP-encrypted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastMessageAt": {
+          "description": "Last message time, ISO 8601 UTC.",
+          "type": "string"
+        },
+        "lastMessageIsFromMe": {
+          "description": "Whether the viewer sent the last message.",
+          "type": "boolean"
+        },
+        "lastMessageIsRead": {
+          "description": "Whether the last message was read by its recipient.",
+          "type": "boolean"
+        },
+        "unreadCount": {
+          "description": "Unread messages in this conversation.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "otherUserIsOnline": {
+          "description": "Peer presence flag.",
+          "type": "boolean"
+        },
+        "otherUserLastSeenAt": {
+          "description": "Peer last-seen time, ISO 8601 UTC; null when unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ConversationsPageDto": {
+      "title": "ConversationsPageDto",
+      "description": "One page of 1:1 conversations, newest last message first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "nextCursor",
+        "hasMore"
+      ],
+      "properties": {
+        "items": {
+          "description": "Conversation rows.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConversationListItemDto"
+          }
+        },
+        "nextCursor": {
+          "description": "Cursor of the next page; null on the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasMore": {
+          "description": "Whether another page exists.",
+          "type": "boolean"
+        }
+      }
+    },
+    "MessageItemDto": {
+      "title": "MessageItemDto",
+      "description": "One message of a 1:1 thread as stored by flora-messaging.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "messageUuid",
+        "senderUserUuid",
+        "encryptedForMe",
+        "content",
+        "createdAt",
+        "isRead",
+        "isFromMe",
+        "voiceAssetUuids",
+        "imageAssetUuids",
+        "videoAssetUuids",
+        "serverFrankReceipt",
+        "frankTagBase64Url"
+      ],
+      "properties": {
+        "messageUuid": {
+          "description": "Message uuid.",
+          "type": "string"
+        },
+        "senderUserUuid": {
+          "description": "Sender user uuid.",
+          "type": "string"
+        },
+        "encryptedForMe": {
+          "description": "FSCP wire envelope addressed to the viewer; null for legacy plaintext.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content": {
+          "description": "Legacy plaintext; null when the message is FSCP-encrypted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "description": "Message time, ISO 8601 UTC.",
+          "type": "string"
+        },
+        "isRead": {
+          "description": "Read flag of this message.",
+          "type": "boolean"
+        },
+        "isFromMe": {
+          "description": "Whether the viewer sent this message.",
+          "type": "boolean"
+        },
+        "voiceAssetUuids": {
+          "description": "Voice attachment uuids.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "imageAssetUuids": {
+          "description": "Image attachment uuids.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "videoAssetUuids": {
+          "description": "Video attachment uuids.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "serverFrankReceipt": {
+          "description": "Blind server receipt; null when the server did not frank the message.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServerFrankReceiptDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "frankTagBase64Url": {
+          "description": "FSCP frank tag carried by the envelope; null when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "MessagesPageDto": {
+      "title": "MessagesPageDto",
+      "description": "One page of a 1:1 thread, newest message first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "nextCursor",
+        "hasMore"
+      ],
+      "properties": {
+        "items": {
+          "description": "Message rows, newest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MessageItemDto"
+          }
+        },
+        "nextCursor": {
+          "description": "Cursor of the next page; null on the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasMore": {
+          "description": "Whether another page exists.",
+          "type": "boolean"
+        }
+      }
+    },
+    "PostConversationMessageRequest": {
+      "title": "PostConversationMessageRequest",
+      "description": "Client subset of `POST /api/messaging/conversations/{uuid}/messages`: the web client always sends empty media arrays and no push previews. The FSCP unlock slice fills the two ciphertext fields.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "encryptedForReceiver",
+        "encryptedForSender",
+        "voiceAssetUuids",
+        "imageAssetUuids",
+        "videoAssetUuids"
+      ],
+      "properties": {
+        "encryptedForReceiver": {
+          "description": "FSCP wire envelope for the peer device.",
+          "type": "string"
+        },
+        "encryptedForSender": {
+          "description": "FSCP wire envelope for the sender's own devices.",
+          "type": "string"
+        },
+        "voiceAssetUuids": {
+          "description": "Voice attachment uuids.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "imageAssetUuids": {
+          "description": "Image attachment uuids.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "videoAssetUuids": {
+          "description": "Video attachment uuids.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "SendMessageResultDto": {
+      "title": "SendMessageResultDto",
+      "description": "Response of `POST /api/messaging/conversations/{uuid}/messages`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "messageUuid",
+        "createdAt",
+        "encryptedForMe"
+      ],
+      "properties": {
+        "messageUuid": {
+          "description": "Persisted message uuid.",
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "Server storage time, ISO 8601 UTC.",
+          "type": "string"
+        },
+        "encryptedForMe": {
+          "description": "The sender-addressed FSCP envelope echoed back.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}

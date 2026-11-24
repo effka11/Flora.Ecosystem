@@ -1,15 +1,15 @@
 #![forbid(unsafe_code)]
 //! Messaging-origin `/messages` view (`origin_bridge.md` §1–§3).
 //!
-//! The page is SSR-only: it carries no hydration payload, because the chat
-//! surface itself (conversations, thread, composer) needs the FSCP unlock and
-//! real messaging data that are not part of this slice. The page renders the
-//! shell-owned chrome, the localized connection state and the empty state; the
-//! `chat` wasm entry installs the origin-bridge handshake and updates the
-//! status/count nodes from the closed bridge state.
+//! The page is SSR-only and carries no hydration payload. It renders the
+//! shell-owned chrome, the localized connection state and the chat skeleton:
+//! conversation list, thread and the locked-composer panel. The `chat` wasm
+//! entry installs the origin-bridge handshake and fills the list/thread from
+//! `/api/messaging/*` through the shell bridge (P6-2f).
 //!
-//! The shell origin the entry must talk to is a render attribute — it never
-//! enters a hydration payload, and the page never reads cookies.
+//! The composer stays locked in this slice: reading is real, writing needs the
+//! FSCP unlock. The page never reads cookies and the shell origin the entry must
+//! talk to is a render attribute, never a hydration payload.
 
 use crate::i18n::{self, I18nError, Locale};
 
@@ -43,6 +43,31 @@ pub const LABEL_CONNECTED_ATTR: &str = "data-flora-label-connected";
 pub const LABEL_LOCKED_ATTR: &str = "data-flora-label-locked";
 /// Handshake failure label.
 pub const LABEL_ERROR_ATTR: &str = "data-flora-label-error";
+/// Preview text of an FSCP message the page cannot decrypt yet.
+pub const LABEL_LOCKED_PREVIEW_ATTR: &str = "data-flora-label-locked-preview";
+/// Attachment-only message text.
+pub const LABEL_ATTACHMENT_ATTR: &str = "data-flora-label-attachment";
+/// Visually-hidden sender prefix of the viewer's own message.
+pub const LABEL_SENDER_ME_ATTR: &str = "data-flora-label-sender-me";
+/// Visually-hidden sender prefix of the peer's message.
+pub const LABEL_SENDER_THEM_ATTR: &str = "data-flora-label-sender-them";
+/// Accessible name of one unread badge in the conversation list.
+pub const LABEL_UNREAD_ATTR: &str = "data-flora-label-unread";
+
+/// Conversation list container.
+pub const CONVERSATIONS_ID: &str = "flora-chat-conversations";
+/// Conversation list empty state.
+pub const LIST_EMPTY_ID: &str = "flora-chat-list-empty";
+/// Thread container.
+pub const THREAD_ID: &str = "flora-chat-thread";
+/// Thread empty state (`select a conversation`).
+pub const THREAD_EMPTY_ID: &str = "flora-chat-thread-empty";
+/// Selected peer name above the thread.
+pub const PEER_NAME_ID: &str = "flora-chat-peer-name";
+/// Data-loading failure line.
+pub const CHAT_ERROR_ID: &str = "flora-chat-error";
+/// Retry button revealed with the failure line.
+pub const CHAT_RETRY_ID: &str = "flora-chat-retry";
 
 /// Everything the SSR page needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,10 +90,32 @@ pub struct MessagingContent {
     pub error_label: String,
     /// Accessible name of the unread badge.
     pub unread_label: String,
-    /// Empty-state heading.
-    pub empty_title: String,
-    /// Empty-state body.
-    pub empty_body: String,
+    /// Conversation list heading.
+    pub list_title: String,
+    /// Thread heading.
+    pub thread_title: String,
+    /// Empty conversation list.
+    pub list_empty: String,
+    /// Empty thread before a conversation is selected.
+    pub select_conversation: String,
+    /// Locked composer heading.
+    pub locked_title: String,
+    /// Locked composer explanation.
+    pub locked_body: String,
+    /// Preview text of an undecrypted FSCP message.
+    pub locked_preview: String,
+    /// Data-loading failure line.
+    pub load_error: String,
+    /// Retry button label.
+    pub retry: String,
+    /// Sender prefix of the viewer's own message.
+    pub sender_me: String,
+    /// Sender prefix of the peer's message.
+    pub sender_them: String,
+    /// Attachment-only message text.
+    pub attachment_label: String,
+    /// No-JavaScript note.
+    pub noscript: String,
     /// Shell origin the entry posts tickets to and validates `postMessage` from.
     pub shell_origin: String,
 }
@@ -91,17 +138,31 @@ impl MessagingContent {
             locked_label: message("messaging.status.locked")?,
             error_label: message("messaging.status.error")?,
             unread_label: message("messaging.unread.label")?,
-            empty_title: message("messaging.empty.title")?,
-            empty_body: message("messaging.empty.body")?,
+            list_title: message("messaging.chat.list_title")?,
+            thread_title: message("messaging.chat.thread_title")?,
+            list_empty: message("messaging.chat.list_empty")?,
+            select_conversation: message("messaging.chat.select")?,
+            locked_title: message("messaging.chat.locked_title")?,
+            locked_body: message("messaging.chat.locked_body")?,
+            locked_preview: message("messaging.chat.locked_preview")?,
+            load_error: message("messaging.chat.load_error")?,
+            retry: message("messaging.chat.retry")?,
+            sender_me: message("messaging.chat.sender_me")?,
+            sender_them: message("messaging.chat.sender_them")?,
+            attachment_label: message("messaging.chat.attachment")?,
+            noscript: message("messaging.chat.noscript")?,
             shell_origin: shell_origin.to_string(),
         })
     }
 }
 
-/// SSR body: skip link, minimal chrome, `<main>` with the bridge contract.
+/// SSR body: chat skeleton with the bridge contract.
 ///
 /// The renderer injects this string into `<body>`; the shell document skeleton
-/// owns `<head>`, CSP and the loader script tag.
+/// owns `<head>`, CSP and the loader script tag. The chat entry fills
+/// [`CONVERSATIONS_ID`] and [`THREAD_ID`]; the localized labels it needs are
+/// plain `data-flora-label-*` attributes on `<main>`, so the entry has no second
+/// copy of the catalog.
 #[cfg(feature = "leptos-ssr")]
 #[must_use]
 pub fn body_html(content: MessagingContent) -> String {
@@ -112,12 +173,24 @@ pub fn body_html(content: MessagingContent) -> String {
     let skip_label = content.skip_label.clone();
     let waiting_label = content.waiting_label.clone();
     let unread_label = content.unread_label.clone();
-    let empty_title = content.empty_title.clone();
-    let empty_body = content.empty_body.clone();
+    let list_title = content.list_title.clone();
+    let list_empty = content.list_empty.clone();
+    let thread_title = content.thread_title.clone();
+    let select_conversation = content.select_conversation.clone();
+    let locked_title = content.locked_title.clone();
+    let locked_body = content.locked_body.clone();
+    let load_error = content.load_error.clone();
+    let retry = content.retry.clone();
+    let noscript = content.noscript.clone();
     let shell_origin = content.shell_origin.clone();
     let connected_label = content.connected_label.clone();
     let locked_label = content.locked_label.clone();
     let error_label = content.error_label.clone();
+    let locked_preview = content.locked_preview.clone();
+    let sender_me = content.sender_me.clone();
+    let sender_them = content.sender_them.clone();
+    let attachment_label = content.attachment_label.clone();
+    let unread_label_attr = content.unread_label.clone();
 
     view! {
         <a class="flora-skip-link" href="#flora-main">{skip_label}</a>
@@ -126,7 +199,7 @@ pub fn body_html(content: MessagingContent) -> String {
         </header>
         <main
             id="flora-main"
-            class="flora-page"
+            class="flora-page flora-page--chat"
             tabindex="-1"
             data-flora-route=MESSAGING_ROUTE_KEY
             data-flora-shell-origin=shell_origin
@@ -134,15 +207,44 @@ pub fn body_html(content: MessagingContent) -> String {
             data-flora-label-connected=connected_label
             data-flora-label-locked=locked_label
             data-flora-label-error=error_label
+            data-flora-label-locked-preview=locked_preview
+            data-flora-label-attachment=attachment_label
+            data-flora-label-sender-me=sender_me
+            data-flora-label-sender-them=sender_them
+            data-flora-label-unread=unread_label_attr
         >
             <h1 class="flora-page__title">{title}</h1>
             <p class="flora-page__intro">{description}</p>
             <p id=BRIDGE_STATUS_ID role="status" aria-live="polite">{waiting_label}</p>
             <p id=BRIDGE_UNREAD_ID aria-label=unread_label hidden=true></p>
-            <section aria-labelledby="flora-messaging-empty">
-                <h2 id="flora-messaging-empty">{empty_title}</h2>
-                <p>{empty_body}</p>
-            </section>
+            <div class="flora-chat">
+                <section class="flora-chat__panel" aria-labelledby="flora-chat-list-title">
+                    <h2 id="flora-chat-list-title" class="flora-chat__heading">{list_title}</h2>
+                    <p id=LIST_EMPTY_ID class="flora-chat__empty">{list_empty}</p>
+                    <ul id=CONVERSATIONS_ID class="flora-chat__conversations"></ul>
+                </section>
+                <section class="flora-chat__panel" aria-labelledby="flora-chat-thread-title">
+                    <h2 id="flora-chat-thread-title" class="flora-chat__heading">{thread_title}</h2>
+                    <p id=PEER_NAME_ID class="flora-chat__peer" hidden=true></p>
+                    <p id=THREAD_EMPTY_ID class="flora-chat__empty">{select_conversation}</p>
+                    <ol id=THREAD_ID class="flora-chat__messages"></ol>
+                    <p id=CHAT_ERROR_ID class="flora-chat__error" role="alert" hidden=true>
+                        {load_error.clone()}
+                    </p>
+                    <button id=CHAT_RETRY_ID type="button" class="flora-chat__retry" hidden=true>
+                        {retry}
+                    </button>
+                    <section class="flora-chat__locked" aria-labelledby="flora-chat-locked-title">
+                        <h3 id="flora-chat-locked-title" class="flora-chat__heading">
+                            {locked_title}
+                        </h3>
+                        <p>{locked_body}</p>
+                    </section>
+                </section>
+            </div>
+            <noscript>
+                <p class="flora-chat__empty">{noscript}</p>
+            </noscript>
         </main>
     }
     .into_view()
@@ -165,7 +267,10 @@ mod tests {
             assert_eq!(content.title, title);
             assert_eq!(content.shell_origin, "https://social.flora-s.net");
             assert!(!content.waiting_label.is_empty());
-            assert!(!content.empty_body.is_empty());
+            assert!(!content.list_empty.is_empty());
+            assert!(!content.locked_body.is_empty());
+            assert!(!content.sender_me.is_empty());
+            assert!(!content.noscript.is_empty());
         }
     }
 
@@ -183,10 +288,20 @@ mod tests {
         assert!(body.contains("role=\"status\""));
         assert!(body.contains("id=\"flora-bridge-unread\""));
         assert!(body.contains("data-flora-label-connected="));
+        assert!(body.contains("data-flora-label-locked-preview="));
+        assert!(body.contains("data-flora-label-sender-me="));
+        assert!(body.contains("id=\"flora-chat-conversations\""));
+        assert!(body.contains("id=\"flora-chat-thread\""));
+        assert!(body.contains("id=\"flora-chat-list-empty\""));
+        assert!(body.contains("id=\"flora-chat-peer-name\""));
+        assert!(body.contains("id=\"flora-chat-error\""));
+        assert!(body.contains("id=\"flora-chat-retry\""));
+        assert!(body.contains("<noscript>"));
         assert!(!body.contains("data-flora-payload"));
         assert!(!body.contains("<script"));
         assert!(!body.contains("<style"));
         assert!(!body.contains(" style=\""));
+        assert!(!body.contains("<!--"));
     }
 
     #[cfg(feature = "leptos-ssr")]

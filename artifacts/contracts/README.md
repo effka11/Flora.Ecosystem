@@ -9,7 +9,7 @@ artifacts/contracts/
   bff/       # bff-contract SoT: behavior/policy                           (owner P1-6)
   bridge/    # bridge schema SoT                                           (owner P1-1, consumer P7-1a)
   auth/      # auth wire DTO SoT: login/refresh/2FA                        (owner P2-S1a, codegen P2-S1c)
-  messaging/ # FSCP epoch check wire DTO SoT                               (owner P2-S1a, codegen P2-S1c)
+  messaging/ # FSCP epoch check + chat data-plane wire DTO SoT             (owner P2-S1a/P6-2f, codegen P2-S1c/P6-2f)
   media-signing/  # media sign DTO SoT: single + batch sign request/response (owner P2-S1a, codegen P2-S1c)
   feed/      # feed wire DTO SoT: /feed page + card                                (owner P2-S2)
   fscp-contracts.schema.json   # generated from fscp-contracts (FscpContractsManifest)
@@ -24,6 +24,7 @@ artifacts/contracts/
 | `bff/bff.schema.json` | hand-authored schema SoT (`$defs` only) | P1-6 |
 | `auth/auth.schema.json` | hand-authored schema SoT (`$defs` only) | P2-S1a |
 | `messaging/epoch_check.schema.json` | hand-authored schema SoT (`$defs` only) | P2-S1a |
+| `messaging/chat.schema.json` | hand-authored schema SoT (`$defs` only) | P6-2f |
 | `media-signing/media_signing.schema.json` | hand-authored schema SoT (`$defs` only) | P2-S1a |
 | `feed/feed.schema.json` | hand-authored schema SoT (`$defs` only) | P2-S2 |
 | `fscp-contracts.schema.json` | **generated** from `fscp_contracts::FscpContractsManifest` | `flora-contracts-schema` |
@@ -40,6 +41,7 @@ Generated Rust:
 | [`apps/_shared/server/schema`](../../apps/_shared/server/schema/README.md) | `shell-contract`, `bff-contract` |
 | [`products/flora-client/crates/flora-client-api-contracts/src/generated`](../../products/flora-client/crates/flora-client-api-contracts/src/generated/epoch_check.rs) | `epoch-check` (generated client copy; owner `flora-messaging-contracts`) |
 | [`products/flora-client/crates/flora-client-api-contracts/src/generated/feed.rs`](../../products/flora-client/crates/flora-client-api-contracts/src/generated/feed.rs) | `feed` (generated client copy; owner `flora-content`) |
+| [`products/flora-client/crates/flora-client-api-contracts/src/generated/messaging_chat.rs`](../../products/flora-client/crates/flora-client-api-contracts/src/generated/messaging_chat.rs) | `messaging/chat` (generated client copy; owner `flora-messaging-contracts`, consumer messaging-origin wasm entry) |
 
 Generated TypeScript (consumed by `@flora/client-core`):
 
@@ -62,7 +64,7 @@ cannot type — it never emits `any` (`backend/crates/flora-contracts-schema/src
   contract publishes its `$defs` inventory, provisional markers and closed snapshot allowlist;
   the bff policy stays closed and read-only; every shell/bff green fixture round-trips through
   the generated Rust and the red fixtures (`client_cache_snapshot.v2.unknown.json`,
-  `bff_policy.red.json`) are rejected. The auth, epoch-check, media-signing and feed inventories,
+  `bff_policy.red.json`) are rejected. The auth, epoch-check, media-signing, feed and chat inventories,
   closed objects, enums and explicit nullability are asserted, and their green fixtures are
   validated against the schema — against the generated Rust as well wherever a generated copy
   exists — while the red fixtures must be rejected.
@@ -87,6 +89,6 @@ copy is pulled in with `include!` from `flora-client-api-contracts/src/generated
 
 ## Fixtures
 
-`{shell,bff,bridge,auth,messaging,media-signing,feed}/fixtures/` holds round-trip fixtures
+`{shell,bff,bridge,auth,messaging,media-signing,feed}/fixtures/` holds round-trip fixtures (including the chat data-plane fixtures)
 (`w0b-scaffold-plan.md` §1.3): **green** are accepted reference documents, **red** prove that
 drift is caught.

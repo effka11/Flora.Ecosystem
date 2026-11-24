@@ -65,3 +65,45 @@ No epoch store, sequence allocation, migration or route here — those are P2-S1
 or key-backup payload: this is the epoch-check wire shape only. `documents/security/` owns the
 cursor/re-unlock semantics; `fscp-core` owns primitive validation (`last_epoch`/`last_sequence`)
 and `flora-messaging` maps DTO → primitives.
+
+## Chat data plane (`chat.schema.json`, version `x-messaging-version: 1`)
+
+`chat.schema.json` is the client contract of the modern 1:1 chat API the messaging-origin route
+group consumes through the shell bridge (`/api/messaging/*`, `origin_bridge.md` §2). The wire owner
+is [`flora_messaging_contracts`](../../../products/flora_social/crates/modules/flora_messaging_contracts/src/lib.rs);
+the generated client copy is
+[`flora_client_api_contracts`](../../../products/flora_client/crates/flora_client_api_contracts/src/generated/messaging_chat.rs),
+because the messaging-origin wasm entry cannot import a module-contracts crate.
+
+| `$defs` entry | Fields |
+| --- | --- |
+| `ServerFrankReceiptDto` | `signatureBase64Url`, `serverFrankingKeyId`, `serverReceivedAt` |
+| `ConversationListItemDto` | `conversationUuid`, `otherUserUuid`, `otherUsername`, `otherDisplayName`, `otherAvatarUuid`*, `lastMessageEncryptedForMe`*, `lastMessageContent`*, `lastMessageAt`, `lastMessageIsFromMe`, `lastMessageIsRead`, `unreadCount`, `otherUserIsOnline`, `otherUserLastSeenAt`* |
+| `ConversationsPageDto` | `items`, `nextCursor`*, `hasMore` |
+| `MessageItemDto` | `messageUuid`, `senderUserUuid`, `encryptedForMe`*, `content`*, `createdAt`, `isRead`, `isFromMe`, `voiceAssetUuids`, `imageAssetUuids`, `videoAssetUuids`, `serverFrankReceipt`*, `frankTagBase64Url`* |
+| `MessagesPageDto` | `items`, `nextCursor`*, `hasMore` |
+| `PostConversationMessageRequest` | `encryptedForReceiver`, `encryptedForSender`, `voiceAssetUuids`, `imageAssetUuids`, `videoAssetUuids` |
+| `SendMessageResultDto` | `messageUuid`, `createdAt`, `encryptedForMe` |
+
+`*` — nullable, required key with an explicit `null`. All objects are `additionalProperties: false`.
+`unreadCount` is `format: uint32`, `minimum: 0`. `PostConversationMessageRequest` is the client
+subset of the server request: the web client sends empty media arrays and no push previews;
+`encryptedPushPreviews`/`pushPreview` stay server-optional and are not part of this copy.
+
+Thread pages arrive newest-first; the chat view reverses them to chronological order.
+
+| Fixture | Expectation |
+| --- | --- |
+| `fixtures/conversations_page.green.json` | accepted, round-trips |
+| `fixtures/conversations_page.red.unknown_field.json` | **rejected** — page is closed |
+| `fixtures/conversations_page.red.negative_unread.json` | **rejected** — `unreadCount: -1` |
+| `fixtures/messages_page.green.json` | accepted, round-trips |
+| `fixtures/messages_page.red.missing_is_from_me.json` | **rejected** — `isFromMe` is required |
+| `fixtures/messages_page.red.unknown_field.json` | **rejected** — message is closed |
+| `fixtures/send_message_request.green.json` | accepted, round-trips |
+| `fixtures/send_message_request.red.unknown_field.json` | **rejected** — no `pushPreview` in the client copy |
+| `fixtures/send_message_response.green.json` | accepted, round-trips |
+
+```sh
+cargo test -p flora-contracts-schema --test messaging_chat_contract
+```

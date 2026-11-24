@@ -65,6 +65,8 @@ pub const MEDIA_SIGNING_SCHEMA: &str =
     "artifacts/contracts/media-signing/media_signing.schema.json";
 /// Hand-authored feed wire DTO schema (`$defs` only).
 pub const FEED_SCHEMA: &str = "artifacts/contracts/feed/feed.schema.json";
+/// Hand-authored chat data-plane schema (`$defs` only).
+pub const MESSAGING_CHAT_SCHEMA: &str = "artifacts/contracts/messaging/chat.schema.json";
 
 /// Valid `UpstreamContext`.
 pub const SHELL_UPSTREAM_CONTEXT_GREEN: &str =
@@ -244,6 +246,34 @@ pub const FEED_CREATE_POST_RESPONSE_MISSING_UUID: &str =
 pub const FEED_CREATE_POST_RESPONSE_UNKNOWN_FIELD: &str =
     "artifacts/contracts/feed/fixtures/create_post_response.red.unknown_field.json";
 
+/// Valid `ConversationsPageDto`.
+pub const MESSAGING_CONVERSATIONS_PAGE_GREEN: &str =
+    "artifacts/contracts/messaging/fixtures/conversations_page.green.json";
+/// `ConversationsPageDto` with an undeclared page field; must be rejected.
+pub const MESSAGING_CONVERSATIONS_PAGE_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/messaging/fixtures/conversations_page.red.unknown_field.json";
+/// `ConversationListItemDto` with a negative unread counter; must be rejected.
+pub const MESSAGING_CONVERSATIONS_PAGE_NEGATIVE_UNREAD: &str =
+    "artifacts/contracts/messaging/fixtures/conversations_page.red.negative_unread.json";
+/// Valid `MessagesPageDto`.
+pub const MESSAGING_MESSAGES_PAGE_GREEN: &str =
+    "artifacts/contracts/messaging/fixtures/messages_page.green.json";
+/// `MessageItemDto` without `isFromMe`; must be rejected.
+pub const MESSAGING_MESSAGES_PAGE_MISSING_IS_FROM_ME: &str =
+    "artifacts/contracts/messaging/fixtures/messages_page.red.missing_is_from_me.json";
+/// `MessageItemDto` with an undeclared field; must be rejected.
+pub const MESSAGING_MESSAGES_PAGE_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/messaging/fixtures/messages_page.red.unknown_field.json";
+/// Valid `PostConversationMessageRequest` (the client subset).
+pub const MESSAGING_SEND_REQUEST_GREEN: &str =
+    "artifacts/contracts/messaging/fixtures/send_message_request.green.json";
+/// Send request with a server-only `pushPreview` field; must be rejected.
+pub const MESSAGING_SEND_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/messaging/fixtures/send_message_request.red.unknown_field.json";
+/// Valid `SendMessageResultDto`.
+pub const MESSAGING_SEND_RESPONSE_GREEN: &str =
+    "artifacts/contracts/messaging/fixtures/send_message_response.green.json";
+
 /// Checked-in `typify` output for the bridge ABI envelope.
 const BRIDGE_ABI_VERSION_RUST: &str =
     "backend/crates/flora_contracts_schema/generated/bridge_abi_version.rs";
@@ -264,6 +294,13 @@ const EPOCH_CHECK_CLIENT_RUST: &str =
 /// Checked-in `typify` output for the feed wire DTOs, owned by the client contract crate.
 const FEED_CLIENT_RUST: &str =
     "products/flora_client/crates/flora_client_api_contracts/src/generated/feed.rs";
+/// Checked-in `typify` output for the chat data plane, owned by the client contract crate.
+///
+/// The messaging-origin wasm entry is an app crate and cannot import
+/// `flora-messaging-contracts` (`module-contracts`); this generated copy is its
+/// sanctioned consumer surface (`next_architecture.md` §5).
+const MESSAGING_CHAT_CLIENT_RUST: &str =
+    "products/flora_client/crates/flora_client_api_contracts/src/generated/messaging_chat.rs";
 /// Checked-in `typify` output for the auth wire DTOs, owned by the client contract crate.
 ///
 /// The Rust shell is a client of `/api/auth/*` and cannot import
@@ -524,6 +561,92 @@ const FEED_COUNTERS: [(&str, &str); 7] = [
     ("PostVideoDto", "height"),
     ("PostVideoDto", "durationMs"),
 ];
+/// The chat `$defs` objects and their field allowlists; every field is required.
+const MESSAGING_CHAT_OBJECT_FIELDS: [(&str, &[&str]); 7] = [
+    (
+        "ConversationListItemDto",
+        &[
+            "conversationUuid",
+            "lastMessageAt",
+            "lastMessageContent",
+            "lastMessageEncryptedForMe",
+            "lastMessageIsFromMe",
+            "lastMessageIsRead",
+            "otherAvatarUuid",
+            "otherDisplayName",
+            "otherUserIsOnline",
+            "otherUserLastSeenAt",
+            "otherUserUuid",
+            "otherUsername",
+            "unreadCount",
+        ],
+    ),
+    ("ConversationsPageDto", &["hasMore", "items", "nextCursor"]),
+    (
+        "MessageItemDto",
+        &[
+            "content",
+            "createdAt",
+            "encryptedForMe",
+            "frankTagBase64Url",
+            "imageAssetUuids",
+            "isFromMe",
+            "isRead",
+            "messageUuid",
+            "senderUserUuid",
+            "serverFrankReceipt",
+            "videoAssetUuids",
+            "voiceAssetUuids",
+        ],
+    ),
+    ("MessagesPageDto", &["hasMore", "items", "nextCursor"]),
+    (
+        "PostConversationMessageRequest",
+        &[
+            "encryptedForReceiver",
+            "encryptedForSender",
+            "imageAssetUuids",
+            "videoAssetUuids",
+            "voiceAssetUuids",
+        ],
+    ),
+    (
+        "SendMessageResultDto",
+        &["createdAt", "encryptedForMe", "messageUuid"],
+    ),
+    (
+        "ServerFrankReceiptDto",
+        &[
+            "serverFrankingKeyId",
+            "serverReceivedAt",
+            "signatureBase64Url",
+        ],
+    ),
+];
+/// Chat fields that carry an explicit `null` on the wire (`architecture.md` §4.3).
+const MESSAGING_CHAT_NULLABLE: [(&str, &str); 10] = [
+    ("ConversationListItemDto", "lastMessageContent"),
+    ("ConversationListItemDto", "lastMessageEncryptedForMe"),
+    ("ConversationListItemDto", "otherAvatarUuid"),
+    ("ConversationListItemDto", "otherUserLastSeenAt"),
+    ("ConversationsPageDto", "nextCursor"),
+    ("MessageItemDto", "content"),
+    ("MessageItemDto", "encryptedForMe"),
+    ("MessageItemDto", "frankTagBase64Url"),
+    ("MessageItemDto", "serverFrankReceipt"),
+    ("MessagesPageDto", "nextCursor"),
+];
+/// The only chat counter; it is unsigned on the wire.
+const MESSAGING_CHAT_COUNTERS: [(&str, &str); 1] = [("ConversationListItemDto", "unreadCount")];
+/// Attachment arrays that are plain string lists, not DTO references.
+const MESSAGING_CHAT_STRING_ARRAYS: [(&str, &str); 6] = [
+    ("MessageItemDto", "imageAssetUuids"),
+    ("MessageItemDto", "videoAssetUuids"),
+    ("MessageItemDto", "voiceAssetUuids"),
+    ("PostConversationMessageRequest", "imageAssetUuids"),
+    ("PostConversationMessageRequest", "videoAssetUuids"),
+    ("PostConversationMessageRequest", "voiceAssetUuids"),
+];
 /// Fields that carry an explicit `null` on the wire (`architecture.md` §4.3).
 const FEED_NULLABLE: [(&str, &str); 9] = [
     ("FeedPageDto", "nextCursor"),
@@ -594,6 +717,7 @@ pub fn check() -> Result<()> {
     let mut epoch_check_schema = None;
     let mut media_signing_schema = None;
     let mut feed_schema = None;
+    let mut messaging_chat_schema = None;
 
     let checked_in = [
         BRIDGE_ABI_VERSION_SCHEMA,
@@ -604,6 +728,7 @@ pub fn check() -> Result<()> {
         EPOCH_CHECK_SCHEMA,
         MEDIA_SIGNING_SCHEMA,
         FEED_SCHEMA,
+        MESSAGING_CHAT_SCHEMA,
     ];
     let relative = schema_files
         .iter()
@@ -638,6 +763,8 @@ pub fn check() -> Result<()> {
             media_signing_schema = Some(schema);
         } else if name == FEED_SCHEMA {
             feed_schema = Some(schema);
+        } else if name == MESSAGING_CHAT_SCHEMA {
+            messaging_chat_schema = Some(schema);
         }
     }
     let bridge_schema =
@@ -657,6 +784,9 @@ pub fn check() -> Result<()> {
     assert_media_signing(&media_signing_schema)?;
     let feed_schema = feed_schema.with_context(|| format!("{FEED_SCHEMA}: not validated"))?;
     assert_feed_contract(&feed_schema)?;
+    let messaging_chat_schema =
+        messaging_chat_schema.with_context(|| format!("{MESSAGING_CHAT_SCHEMA}: not validated"))?;
+    assert_messaging_chat_contract(&messaging_chat_schema)?;
     println!(
         "contract-schema: {} schema document(s) are well-formed 2020-12",
         schema_files.len()
@@ -686,6 +816,7 @@ pub fn check() -> Result<()> {
     check_epoch_check_fixtures(&epoch_check_schema)?;
     check_media_signing_fixtures(&media_signing_schema)?;
     check_feed_fixtures(&feed_schema)?;
+    check_messaging_chat_fixtures(&messaging_chat_schema)?;
     Ok(())
 }
 
@@ -1273,6 +1404,88 @@ fn assert_feed_contract(schema: &Value) -> Result<()> {
     Ok(())
 }
 
+fn assert_messaging_chat_contract(schema: &Value) -> Result<()> {
+    if schema.get("x-messaging-version").and_then(Value::as_u64) != Some(1) {
+        bail!("{MESSAGING_CHAT_SCHEMA}: x-messaging-version must be 1");
+    }
+    let defs = defs_of(MESSAGING_CHAT_SCHEMA, schema)?;
+    let mut inventory = MESSAGING_CHAT_OBJECT_FIELDS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>();
+    inventory.sort_unstable();
+    assert_defs_inventory(MESSAGING_CHAT_SCHEMA, defs, &inventory)?;
+
+    for (name, fields) in MESSAGING_CHAT_OBJECT_FIELDS {
+        assert_object_definition(MESSAGING_CHAT_SCHEMA, defs, name)?;
+        assert_closed_properties(MESSAGING_CHAT_SCHEMA, defs, name, fields)?;
+        assert_required_set(MESSAGING_CHAT_SCHEMA, defs, name, fields)?;
+        for field in fields {
+            assert_camel_case(MESSAGING_CHAT_SCHEMA, name, field)?;
+            let property = property_of(MESSAGING_CHAT_SCHEMA, defs, name, field)?;
+            let nullable = MESSAGING_CHAT_NULLABLE
+                .iter()
+                .any(|(owner, candidate)| *owner == name && candidate == field);
+            if declares_null(property) != nullable {
+                bail!(
+                    "{MESSAGING_CHAT_SCHEMA}: $defs.{name}.{field} must {}declare null",
+                    if nullable { "" } else { "not " }
+                );
+            }
+        }
+    }
+
+    for (name, field) in MESSAGING_CHAT_COUNTERS {
+        let counter = property_of(MESSAGING_CHAT_SCHEMA, defs, name, field)?;
+        if counter.get("type").and_then(Value::as_str) != Some("integer") {
+            bail!("{MESSAGING_CHAT_SCHEMA}: $defs.{name}.{field} must be an integer");
+        }
+        // `format: uint32` is what makes `typify` emit `u32`; without it a negative
+        // unread counter would survive the generated client copy.
+        if counter.get("format").and_then(Value::as_str) != Some("uint32") {
+            bail!("{MESSAGING_CHAT_SCHEMA}: $defs.{name}.{field} must declare format uint32");
+        }
+        if counter.get("minimum").and_then(Value::as_u64) != Some(0) {
+            bail!("{MESSAGING_CHAT_SCHEMA}: $defs.{name}.{field} must declare minimum 0");
+        }
+    }
+
+    for (name, field) in MESSAGING_CHAT_STRING_ARRAYS {
+        let array = property_of(MESSAGING_CHAT_SCHEMA, defs, name, field)?;
+        let items = array.get("items").and_then(|items| items.get("type"));
+        if array.get("type").and_then(Value::as_str) != Some("array")
+            || items.and_then(Value::as_str) != Some("string")
+        {
+            bail!("{MESSAGING_CHAT_SCHEMA}: $defs.{name}.{field} must be an array of strings");
+        }
+    }
+
+    assert_array_ref(
+        MESSAGING_CHAT_SCHEMA,
+        "ConversationsPageDto.items",
+        property_of(MESSAGING_CHAT_SCHEMA, defs, "ConversationsPageDto", "items")?,
+        "#/$defs/ConversationListItemDto",
+    )?;
+    assert_array_ref(
+        MESSAGING_CHAT_SCHEMA,
+        "MessagesPageDto.items",
+        property_of(MESSAGING_CHAT_SCHEMA, defs, "MessagesPageDto", "items")?,
+        "#/$defs/MessageItemDto",
+    )?;
+    assert_nullable_ref(
+        MESSAGING_CHAT_SCHEMA,
+        "MessageItemDto.serverFrankReceipt",
+        property_of(
+            MESSAGING_CHAT_SCHEMA,
+            defs,
+            "MessageItemDto",
+            "serverFrankReceipt",
+        )?,
+        "#/$defs/ServerFrankReceiptDto",
+    )?;
+    Ok(())
+}
+
 /// An array property whose items reference one `$defs` entry.
 fn assert_array_ref(source: &str, at: &str, property: &Value, expected: &str) -> Result<()> {
     let reference = property
@@ -1684,6 +1897,66 @@ fn check_feed_fixtures(schema: &Value) -> Result<()> {
     Ok(())
 }
 
+fn check_messaging_chat_fixtures(schema: &Value) -> Result<()> {
+    accept_instance(
+        MESSAGING_CHAT_SCHEMA,
+        schema,
+        "ConversationsPageDto",
+        MESSAGING_CONVERSATIONS_PAGE_GREEN,
+    )?;
+    accept_instance(
+        MESSAGING_CHAT_SCHEMA,
+        schema,
+        "MessagesPageDto",
+        MESSAGING_MESSAGES_PAGE_GREEN,
+    )?;
+    accept_instance(
+        MESSAGING_CHAT_SCHEMA,
+        schema,
+        "PostConversationMessageRequest",
+        MESSAGING_SEND_REQUEST_GREEN,
+    )?;
+    accept_instance(
+        MESSAGING_CHAT_SCHEMA,
+        schema,
+        "SendMessageResultDto",
+        MESSAGING_SEND_RESPONSE_GREEN,
+    )?;
+
+    for (definition, fixture, why) in [
+        (
+            "ConversationsPageDto",
+            MESSAGING_CONVERSATIONS_PAGE_UNKNOWN_FIELD,
+            "the conversations page is closed",
+        ),
+        (
+            "ConversationListItemDto",
+            MESSAGING_CONVERSATIONS_PAGE_NEGATIVE_UNREAD,
+            "unreadCount is unsigned",
+        ),
+        (
+            "MessageItemDto",
+            MESSAGING_MESSAGES_PAGE_MISSING_IS_FROM_ME,
+            "isFromMe is required",
+        ),
+        (
+            "MessageItemDto",
+            MESSAGING_MESSAGES_PAGE_UNKNOWN_FIELD,
+            "the message is closed",
+        ),
+        (
+            "PostConversationMessageRequest",
+            MESSAGING_SEND_REQUEST_UNKNOWN_FIELD,
+            "pushPreview is not part of the client request",
+        ),
+    ] {
+        reject_instance(MESSAGING_CHAT_SCHEMA, schema, definition, fixture, why)?;
+    }
+
+    println!("contract-schema: messaging chat green fixtures accepted, red fixtures rejected");
+    Ok(())
+}
+
 /// Deserialize a fixture through the generated type and require a lossless round-trip.
 fn accept_fixture<T>(fixture: &str) -> Result<()>
 where
@@ -1827,6 +2100,9 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
     let feed_schema = read_json(FEED_SCHEMA)?;
     validate_schema_document(FEED_SCHEMA, &feed_schema)?;
     assert_feed_contract(&feed_schema)?;
+    let messaging_chat_schema = read_json(MESSAGING_CHAT_SCHEMA)?;
+    validate_schema_document(MESSAGING_CHAT_SCHEMA, &messaging_chat_schema)?;
+    assert_messaging_chat_contract(&messaging_chat_schema)?;
 
     Ok(vec![
         GeneratedFile {
@@ -1864,6 +2140,10 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
         GeneratedFile {
             path: FEED_CLIENT_RUST,
             contents: rust_from_defs(FEED_SCHEMA, &feed_schema)?,
+        },
+        GeneratedFile {
+            path: MESSAGING_CHAT_CLIENT_RUST,
+            contents: rust_from_defs(MESSAGING_CHAT_SCHEMA, &messaging_chat_schema)?,
         },
         GeneratedFile {
             path: AUTH_CLIENT_RUST,

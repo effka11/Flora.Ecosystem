@@ -37,11 +37,15 @@
  *     --route-group messaging --out artifacts/p6_2/chat-assets \
  *     --target-dir target/p6_2_wasm
  *   node tools/p6_2/bridge_e2e.mjs --out artifacts/p6_2
+ *
+ * The chat a11y gate injects axe-core from the vitals tooling into the messaging
+ * frame; when it is missing, install it next to Playwright:
+ *   npm --prefix tools/baseline/vitals install --no-save --no-package-lock axe-core
  */
 
 import { execFileSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import http from "node:http";
 import path from "node:path";
@@ -54,12 +58,55 @@ const requireFromVitals = createRequire(
 );
 const playwright = requireFromVitals("playwright");
 
+function loadAxeSource() {
+  try {
+    return readFileSync(
+      requireFromVitals.resolve("axe-core/axe.min.js"),
+      "utf8",
+    );
+  } catch {
+    return null;
+  }
+}
+
+const axeSource = loadAxeSource();
+if (!axeSource) {
+  throw new Error(
+    "axe-core is not installed: npm --prefix tools/baseline/vitals install --no-save --no-package-lock axe-core",
+  );
+}
+
+async function runAxeOn(frame) {
+  if (!axeSource) return { available: false };
+  await frame.evaluate(axeSource);
+  return frame.evaluate(async () => {
+    const result = await window.axe.run(document, {
+      runOnly: {
+        type: "tag",
+        values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"],
+      },
+    });
+    return {
+      available: true,
+      count: result.violations.length,
+      critical: result.violations.filter((v) => v.impact === "critical").length,
+      serious: result.violations.filter((v) => v.impact === "serious").length,
+      ids: result.violations.map((v) => v.id),
+    };
+  });
+}
+
 const SESSION_ID = "p6-2d-session";
 const ACCESS_TOKEN = "p6-2d-access";
 const CSRF = "p6-2d-csrf";
 const COOKIE = `__Host-flora_refresh=${SESSION_ID}; __Host-flora_csrf=${CSRF}`;
 const UNREAD = 3;
 const EXPIRY_SECONDS = 3;
+const BOB_CONVERSATION = "11111111-1111-4111-8111-111111111111";
+const CAROL_CONVERSATION = "33333333-3333-4333-8333-333333333333";
+const BOB_MESSAGE = "77777777-7777-4777-8777-777777777777";
+const MY_MESSAGE = "99999999-9999-4999-8999-999999999999";
+const BOB = "22222222-2222-4222-8222-222222222222";
 
 function valueOf(flag) {
   const index = process.argv.indexOf(flag);
@@ -121,6 +168,12 @@ async function waitForOk(url, timeoutMs = 30000) {
   throw new Error(`${url} did not become ready`);
 }
 
+async function waitForUnread(frame) {
+  await frame.waitForSelector("#flora-bridge-unread:not([hidden])", {
+    timeout: 20000,
+  });
+}
+
 async function waitFor(predicate, timeoutMs, label) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
@@ -143,7 +196,83 @@ function capture(child, label) {
 
 function startStub() {
   const requests = [];
+  const reads = new Set();
+  const json = (response, status, value) => {
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(JSON.stringify(value));
+  };
+  const conversations = {
+    items: [
+      {
+        conversationUuid: BOB_CONVERSATION,
+        otherUserUuid: BOB,
+        otherUsername: "bob",
+        otherDisplayName: "Bob",
+        otherAvatarUuid: null,
+        lastMessageEncryptedForMe: "ZmxjcC13aXJl",
+        lastMessageContent: null,
+        lastMessageAt: "2026-11-24T10:00:00Z",
+        lastMessageIsFromMe: false,
+        lastMessageIsRead: false,
+        unreadCount: UNREAD,
+        otherUserIsOnline: true,
+        otherUserLastSeenAt: "2026-11-24T09:59:00Z",
+      },
+      {
+        conversationUuid: CAROL_CONVERSATION,
+        otherUserUuid: "44444444-4444-4444-8444-444444444444",
+        otherUsername: "carol",
+        otherDisplayName: "Carol",
+        otherAvatarUuid: null,
+        lastMessageEncryptedForMe: null,
+        lastMessageContent: "See you soon",
+        lastMessageAt: "2026-11-23T18:30:00Z",
+        lastMessageIsFromMe: true,
+        lastMessageIsRead: true,
+        unreadCount: 0,
+        otherUserIsOnline: false,
+        otherUserLastSeenAt: null,
+      },
+    ],
+    nextCursor: null,
+    hasMore: false,
+  };
+  const bobThread = {
+    items: [
+      {
+        messageUuid: BOB_MESSAGE,
+        senderUserUuid: BOB,
+        encryptedForMe: "ZmxjcC13aXJl",
+        content: null,
+        createdAt: "2026-11-24T10:00:00Z",
+        isRead: false,
+        isFromMe: false,
+        voiceAssetUuids: [],
+        imageAssetUuids: [],
+        videoAssetUuids: [],
+        serverFrankReceipt: null,
+        frankTagBase64Url: null,
+      },
+      {
+        messageUuid: MY_MESSAGE,
+        senderUserUuid: "99999999-9999-4999-8999-999999999999",
+        encryptedForMe: null,
+        content: "Hello Bob",
+        createdAt: "2026-11-24T09:58:00Z",
+        isRead: true,
+        isFromMe: true,
+        voiceAssetUuids: [],
+        imageAssetUuids: [],
+        videoAssetUuids: [],
+        serverFrankReceipt: null,
+        frankTagBase64Url: null,
+      },
+    ],
+    nextCursor: null,
+    hasMore: false,
+  };
   const server = http.createServer((request, response) => {
+    const pathname = new URL(request.url, "http://stub").pathname;
     requests.push({
       method: request.method,
       url: request.url,
@@ -152,34 +281,50 @@ function startStub() {
     });
     const authorized =
       request.headers.authorization === `Bearer ${ACCESS_TOKEN}`;
-    if (request.url === "/api/auth/me" && authorized) {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(
-        JSON.stringify({
-          userUuid: "7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d",
-          username: "alice",
-          displayName: "Alice",
-          status: "",
-          phone: "",
-          email: "alice@example.org",
-          followersCount: 1,
-          followingCount: 2,
-          accountBlocked: false,
-        }),
-      );
+    if (!authorized) {
+      json(response, 401, { error: "stub" });
       return;
     }
-    if (request.url === "/api/messaging/unread-count" && authorized) {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ unreadCount: UNREAD }));
+    if (pathname === "/api/auth/me") {
+      json(response, 200, {
+        userUuid: "7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d",
+        username: "alice",
+        displayName: "Alice",
+        status: "",
+        phone: "",
+        email: "alice@example.org",
+        followersCount: 1,
+        followingCount: 2,
+        accountBlocked: false,
+      });
       return;
     }
-    response.writeHead(authorized ? 404 : 401, {
-      "content-type": "application/json",
-    });
-    response.end(JSON.stringify({ error: "stub" }));
+    if (pathname === "/api/messaging/unread-count") {
+      json(response, 200, { unreadCount: reads.size > 0 ? 0 : UNREAD });
+      return;
+    }
+    if (pathname === "/api/messaging/conversations") {
+      json(response, 200, conversations);
+      return;
+    }
+    if (
+      pathname === `/api/messaging/conversations/${BOB_CONVERSATION}/messages`
+    ) {
+      json(response, 200, bobThread);
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      pathname === `/api/messaging/conversations/${BOB_CONVERSATION}/read`
+    ) {
+      reads.add(BOB_CONVERSATION);
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    json(response, 404, { error: "stub" });
   });
-  return { server, requests };
+  return { server, requests, reset: () => reads.clear() };
 }
 
 function harnessHtml(messagingOrigin) {
@@ -263,8 +408,15 @@ async function launch(browserName) {
   }
 }
 
-/// The real shell opener: `/messages` page, frame, ticket, renewal, lock.
-async function runOpenerBrowser(browserName, shellOrigin, messagingOrigin) {
+/// The real shell opener: `/messages` page, frame, ticket, renewal, lock, and
+/// the real chat data plane through the bridge (P6-2f).
+async function runOpenerBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset();
   const { browser, error } = await launch(browserName);
   if (error) return { browser: browserName, scenario: "opener", ...error };
   const checks = {};
@@ -320,6 +472,7 @@ async function runOpenerBrowser(browserName, shellOrigin, messagingOrigin) {
       timeout: 20000,
     });
     checks.chatConnected = true;
+    await waitForUnread(chat);
     checks.unreadCount = await chat
       .locator("#flora-bridge-unread")
       .textContent();
@@ -336,6 +489,95 @@ async function runOpenerBrowser(browserName, shellOrigin, messagingOrigin) {
       return script ? script.getAttribute("integrity") : null;
     });
     checks.ticketGranted = ticketRequests >= 1;
+
+    // P6-2f: the conversation list and the thread are real data fetched through
+    // the shell bridge. The stub rejects anything without the session Bearer, so
+    // a rendered list also proves the proxy hop.
+    await chat.waitForSelector(
+      `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      { timeout: 20000 },
+    );
+    checks.conversations = await chat
+      .locator("#flora-chat-conversations button")
+      .count();
+    checks.firstConversation = await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .textContent();
+    checks.secondConversation = await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${CAROL_CONVERSATION}"]`,
+      )
+      .textContent();
+    checks.listEmptyHidden = !(await chat
+      .locator("#flora-chat-list-empty")
+      .isVisible());
+    checks.lockedPreview = await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"] .flora-chat__conversation-preview`,
+      )
+      .textContent();
+    checks.bobUnread = await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"] .flora-chat__conversation-unread`,
+      )
+      .textContent();
+
+    await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .click();
+    await chat.waitForSelector("#flora-chat-thread li", { timeout: 20000 });
+    checks.threadMessages = await chat.locator("#flora-chat-thread li").count();
+    checks.threadTexts = await chat
+      .locator("#flora-chat-thread .flora-chat__message-text")
+      .allTextContents();
+    checks.threadFrom = await chat
+      .locator("#flora-chat-thread li")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute("data-from")),
+      );
+    checks.threadEmptyHidden = !(await chat
+      .locator("#flora-chat-thread-empty")
+      .isVisible());
+    checks.peerName = await chat.locator("#flora-chat-peer-name").textContent();
+
+    await waitFor(
+      () =>
+        stub.requests.some(
+          (entry) =>
+            entry.method === "POST" &&
+            entry.url ===
+              `/api/messaging/conversations/${BOB_CONVERSATION}/read`,
+        ),
+      10000,
+      "read marker",
+    );
+    checks.readMarked = true;
+    await chat.waitForSelector("#flora-bridge-unread", {
+      state: "hidden",
+      timeout: 10000,
+    });
+    checks.unreadHiddenAfterRead = true;
+    checks.dataRequestsAuthorized = stub.requests
+      .filter(
+        (entry) =>
+          entry.url.startsWith("/api/messaging/") &&
+          !entry.url.startsWith("/api/messaging/unread-count"),
+      )
+      .every((entry) => entry.authorization === `Bearer ${ACCESS_TOKEN}`);
+    checks.composerLocked = await chat
+      .locator(".flora-chat__locked")
+      .isVisible();
+    checks.composerLockedTitle = await chat
+      .locator("#flora-chat-locked-title")
+      .textContent();
+    checks.bodyBackground = await chat.evaluate(
+      () => getComputedStyle(document.body).backgroundColor,
+    );
+    checks.chatAxe = await runAxeOn(chat);
 
     // A renewal is chat → shell; posting it from the frame exercises the
     // opener's mint path without waiting for the 240-second timer.
@@ -394,6 +636,39 @@ async function runOpenerBrowser(browserName, shellOrigin, messagingOrigin) {
       checks.scriptIntegrity && checks.scriptIntegrity.startsWith("sha384-"),
     ) &&
     checks.ticketGranted &&
+    checks.conversations === 2 &&
+    Boolean(
+      checks.firstConversation &&
+      checks.firstConversation.includes("Bob") &&
+      checks.firstConversation.includes("Encrypted message") &&
+      checks.firstConversation.includes(String(UNREAD)),
+    ) &&
+    Boolean(
+      checks.secondConversation &&
+      checks.secondConversation.includes("Carol") &&
+      checks.secondConversation.includes("See you soon"),
+    ) &&
+    checks.listEmptyHidden &&
+    checks.lockedPreview === "Encrypted message" &&
+    Boolean(checks.bobUnread && checks.bobUnread.includes(String(UNREAD))) &&
+    checks.threadMessages === 2 &&
+    Array.isArray(checks.threadTexts) &&
+    checks.threadTexts[0] === "Hello Bob" &&
+    checks.threadTexts[1] === "Encrypted message" &&
+    Array.isArray(checks.threadFrom) &&
+    checks.threadFrom[0] === "me" &&
+    checks.threadFrom[1] === "them" &&
+    checks.threadEmptyHidden &&
+    checks.peerName === "Bob" &&
+    checks.readMarked &&
+    checks.unreadHiddenAfterRead &&
+    checks.dataRequestsAuthorized &&
+    checks.composerLocked &&
+    checks.composerLockedTitle === "End-to-end chat is locked" &&
+    checks.bodyBackground === "rgb(10, 10, 10)" &&
+    checks.chatAxe.available &&
+    checks.chatAxe.critical === 0 &&
+    checks.chatAxe.serious === 0 &&
     checks.renewalMintedTicket &&
     checks.chatStillConnected &&
     checks.ticketInUrlAbsent &&
@@ -411,7 +686,13 @@ async function runOpenerBrowser(browserName, shellOrigin, messagingOrigin) {
 }
 
 /// The harness document: negative paths that the real opener cannot stage.
-async function runHarnessBrowser(browserName, shellOrigin, messagingOrigin) {
+async function runHarnessBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset();
   const { browser, error } = await launch(browserName);
   if (error) return { browser: browserName, scenario: "harness", ...error };
   const checks = {};
@@ -462,6 +743,7 @@ async function runHarnessBrowser(browserName, shellOrigin, messagingOrigin) {
       timeout: 20000,
     });
     checks.connected = true;
+    await waitForUnread(chat);
     checks.unreadCount = await chat
       .locator("#flora-bridge-unread")
       .textContent();
@@ -526,7 +808,13 @@ async function runHarnessBrowser(browserName, shellOrigin, messagingOrigin) {
 }
 
 /// Renewal failure must lock at token expiry instead of keeping a dead token.
-async function runExpiryBrowser(browserName, shellOrigin, messagingOrigin) {
+async function runExpiryBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset();
   const { browser, error } = await launch(browserName);
   if (error) return { browser: browserName, scenario: "expiry", ...error };
   const checks = {};
@@ -605,7 +893,13 @@ async function runExpiryBrowser(browserName, shellOrigin, messagingOrigin) {
 }
 
 /// Separate-window topology, staged by the real `/messages` opener.
-async function runPopupBrowser(browserName, shellOrigin, messagingOrigin) {
+async function runPopupBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset();
   const { browser, error } = await launch(browserName);
   if (error) return { browser: browserName, scenario: "popup", ...error };
   const checks = {};
@@ -697,6 +991,7 @@ async function runPopupBrowser(browserName, shellOrigin, messagingOrigin) {
     }
     checks.popupConnected = true;
     checks.popupHasOpener = await popup.evaluate(() => Boolean(window.opener));
+    await waitForUnread(popup);
     checks.frameDetached =
       (await page.getAttribute("#flora-messaging-frame", "src")) === null;
     checks.frameHidden = await page
@@ -961,20 +1256,25 @@ async function main() {
     const results = [];
     for (const browserName of requestedBrowsers) {
       results.push(
-        await runOpenerBrowser(browserName, shellOrigin, messagingOrigin),
+        await runOpenerBrowser(browserName, shellOrigin, messagingOrigin, stub),
       );
       results.push(
-        await runHarnessBrowser(browserName, shellOrigin, messagingOrigin),
+        await runHarnessBrowser(
+          browserName,
+          shellOrigin,
+          messagingOrigin,
+          stub,
+        ),
       );
       results.push(
-        await runExpiryBrowser(browserName, shellOrigin, messagingOrigin),
+        await runExpiryBrowser(browserName, shellOrigin, messagingOrigin, stub),
       );
       results.push(
-        await runPopupBrowser(browserName, shellOrigin, messagingOrigin),
+        await runPopupBrowser(browserName, shellOrigin, messagingOrigin, stub),
       );
     }
     const report = {
-      slice: "P6-2e-popup",
+      slice: "P6-2f-chat-data",
       shellOrigin,
       messagingOrigin,
       server,

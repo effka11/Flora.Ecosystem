@@ -19,6 +19,8 @@
 //! (wired in P6-1) and never performs client-side read-through.
 
 pub mod bridge;
+#[cfg(feature = "chat")]
+pub mod chat;
 pub mod entry;
 pub mod snapshot;
 

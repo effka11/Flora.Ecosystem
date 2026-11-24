@@ -217,7 +217,7 @@ fn normalize(value: &str) -> String {
 
 /// An absolute `http(s)` origin with no path, query, fragment, userinfo or
 /// backslash; the only accepted trailing slash is stripped.
-fn origin_only(value: &str) -> Option<String> {
+pub(crate) fn origin_only(value: &str) -> Option<String> {
     let trimmed = value.trim().trim_end_matches('/');
     if trimmed
         .chars()

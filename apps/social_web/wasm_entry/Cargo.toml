@@ -55,11 +55,13 @@ wasm-bindgen-futures = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = [
   "Document",
   "Element",
+  "Event",
   "Headers",
   "HtmlElement",
   "MessageEvent",
   "Navigator",
   "Node",
+  "NodeList",
   "Request",
   "RequestCredentials",
   "RequestInit",

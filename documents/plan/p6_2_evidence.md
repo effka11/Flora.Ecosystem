@@ -279,3 +279,69 @@
 - **FSCP/unlock и реальный chat UI**: conversations/thread/composer/stickers/voice, device keys/approve/key-backup, `flora-client-web/fscp` в chat-артефакте; `/messages` — SSR-скелет без данных.
 - **SSE/real-time**, cross-tab и logout ack (opener умирает при навигационной logout-форме; нужен явный ack-матрикс).
 - **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf-метрики chat-страницы. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2f — chat data plane: conversations + thread (2026-11-24)
+
+- **Вход:** HEAD `e13dab8` (`p6-2e`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; FSCP unlock, composer и SSE не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2f | chat data plane + conversation list/thread | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; FSCP unlock/compose, SSE/cross-tab, provisioning — residual) | гейты ниже | artifacts/contracts/messaging/chat.schema.json; generated messaging_chat.rs; wasm_entry::chat; web_chat list/thread/read; messaging SSR skeleton; i18n 161; PAGE_CSS chat + tokens`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Контракты | `artifacts/contracts/messaging/chat.schema.json` (version 1): `ConversationListItemDto`, `ConversationsPageDto`, `MessageItemDto`, `MessagesPageDto`, `ServerFrankReceiptDto`, `PostConversationMessageRequest` (client subset, без push previews), `SendMessageResultDto`; 9 green/red fixtures; generator assertion + `messaging_chat_contract` test; generated Rust copy в `flora-client-api-contracts::generated::messaging_chat`. |
+| Data layer | `social-web-wasm-entry::chat` — host-testable URL builders (`/api/messaging/conversations[?take]`, `…/{uuid}/messages`, `…/{uuid}/read`), UUID-валидация path-сегмента, status→`ChatError`, разбор closed-контракта, `ConversationRow`/`MessageRow`; thread разворачивается в хронологический порядок. |
+| DOM/fetch | `web_chat`: после handshake — список диалогов, клик → тред + `POST …/read` + повторный unread-probe; `textContent`/`createElement` только (нет `innerHTML`, TT не ослаблен); delegated click + retry; revision-guard отбрасывает поздние ответы после lock/renewal; lock/fail очищают список, тред и peer-name. |
+| SSR | `/messages` messaging origin: секции списка/треда, peer-name, error/retry, locked-composer panel, `<noscript>`; локализованные `data-flora-label-*` (`locked-preview`, `attachment`, `sender-me/them`, `unread`); 13 новых i18n keys (161). |
+| Стили | `PAGE_CSS` — chat-сетка и `.flora-visually-hidden` только на токенах; messaging origin теперь отдаёт `flora_shell::render::stylesheet()` (tokens + component CSS + PAGE_CSS), а не голый `PAGE_CSS`. |
+| E2E | `bridge_e2e.mjs`: stub modern messaging API (2 диалога, тред, read, unread 3→0), 4 сценария × 3 движка; проверки списка/треда/read/authorized Bearer/запертого composer/фон `rgb(10, 10, 10)`; axe на chat-странице. |
+
+### Архитектурное решение
+
+- **Контракты — generated, не module-contracts.** Messaging-origin wasm entry — app-крейт; `flora-messaging-contracts` ему недоступен по adjacency. Клиентский срез генерируется из hand-authored схемы в `flora-client-api-contracts` (тот же путь, что auth/feed/bridge), поэтому wire не дублируется ручным mirror.
+- **SSR-скелет + data-plane в entry.** Messaging origin не имеет cookie и не может грузить данные SSR-ом; список/тред тянутся браузером через shell bridge с короткоживущим токеном. Локализованные подписи остаются в SSR (`data-flora-label-*`), entry не несёт второй каталог.
+- **Fail closed, но bridge не умирает из-за данных.** `401` (истёк/отозван bridge token) — lock и очистка DOM; `403/404/5xx/сеть` — видимая error-строка + retry при живом токене. Read-marker best-effort: его ошибка не скрывает тред.
+- **Revision вместо сравнения токена.** Renewal заменяет токен каждые 5 минут; сравнение строк отбрасывало бы легитимные ответы. Счётчик сессии инкрементируется на exchange и lock, поэтому stale-ответы старой сессии не могут перерисовать новую (включая account switch).
+- **Composer честно заперт.** Без FSCP unlock нельзя зашифровать сообщение; панель объясняет это и не показывает нерабочих контролов. Отправка ищет только ciphertext-поля контракта в следующем срезе.
+- **Почему messaging-страница стала читаемой.** До среза она получала `PAGE_CSS` без `TOKENS_CSS`/`COMPONENT_CSS`: все `var(--flora-*)` были неопределены (чёрный текст на прозрачном фоне). Теперь `stylesheet()` — тот же источник, что у shell-страниц; E2E проверяет вычисленный фон.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Generated artifacts: 17 file(s) (chat schema Rust copy добавлен), i18n 161 keys / 3 locales.
+- Схема БД, публичные HTTP-контракты, FSCP wire/эпохи/backup/franking/группы и векторы не менялись. `/flora-fscp-e2e` применён: FSCP v1/wire и vectors не тронуты; `products/fscp/ts`, `apps/web/lib/fscp` не менялись.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo test --workspace` | **2634 passed, 0 failed, 7 ignored** |
+| `cargo test -p social-web-view --features messaging,leptos-ssr --lib` | 44 (chat-скелет и подписи) |
+| `cargo test -p social-web-wasm-entry --features chat` | 19 (+5 data-layer) |
+| `cargo check -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown` | ok |
+| `cargo test -p social-messaging-server --lib` | 5 (tokens в HTML) |
+| `cargo test -p flora-contracts-schema --test messaging_chat_contract` | 2 |
+| `cargo test -p flora-client-api-contracts` | 10 |
+| `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo run -p flora-contracts-schema -- check` | 9 schema docs; chat green accepted, red rejected |
+| `cargo run -p flora-contracts-schema -- generate --check` | 17 артефактов без drift |
+| `node tools/check_path_names.mjs` | 2 868 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 файла, 0 broken, 0 numeric TTL, 0 cross-doc |
+| `node tools/check_client_web_features.mjs` | 3 host + 3 wasm профиля, feature map exact |
+| `pwsh validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 existing + 0 planned / 29 decisions |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+| `npm run test` | 1 083 / 1 084 — известный mobile RN-entry residual (`import typeof` в react-native) |
+| Chat artifact | build `ff7ac72779b3cda1`: wasm 841 126 B raw / **268 835 B gzip** (budget ok), loader 14 129 B |
+| `node tools/p6_2/bridge_e2e.mjs` | **12/12 сценариев × 3 движка + server-contract**: list 2, Bob locked preview + unread 3, thread ["Hello Bob","Encrypted message"] me→them, read POST, unread hidden, Bearer на каждом hop, composer locked, фон `rgb(10,10,10)`; popup/renewal/lock/expiry не регрессировали; console errors 0 |
+| axe на chat-странице (E2E) | available, 0 violations, critical/serious 0 (Chromium/Firefox/WebKit) |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX structure **30/30** × 3 engine, axe 0 critical/serious |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke` | все adoption/No-JS/TT/navigation/mismatch pass × 3 engine; G2 evidence-only |
+
+### Residual (P6-2 не закрыт)
+
+- **FSCP/unlock и compose**: device keys/approve/key-backup, `flora-client-web/fscp` в chat-артефакте, расшифровка `encryptedForMe`, отправка `PostConversationMessageRequest`, медиа/стикеры/голос. Список/тред показывают plaintext legacy-сообщений и localized locked-label для FSCP-envelope.
+- **SSE/real-time**, cross-tab и logout ack, пагинация (курсоры в контракте есть, UI берёт первую страницу).
+- **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы. **Коммитов нет; production chat cut не объявлен.**

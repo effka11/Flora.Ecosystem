@@ -96,3 +96,18 @@ pub mod feed {
         "../../../../products/flora_client/crates/flora_client_api_contracts/src/generated/feed.rs"
     );
 }
+
+/// Generated copy owned by `flora-client-api-contracts`; included by path so both the producer's
+/// fixture tests and the client crate compile exactly the checked-in bytes.
+#[allow(
+    dead_code,
+    unused_qualifications,
+    non_camel_case_types,
+    rustdoc::broken_intra_doc_links,
+    clippy::all
+)]
+pub mod messaging_chat {
+    include!(
+        "../../../../products/flora_client/crates/flora_client_api_contracts/src/generated/messaging_chat.rs"
+    );
+}

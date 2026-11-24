@@ -1,17 +1,22 @@
 #![forbid(unsafe_code)]
-//! DOM/fetch adapter for the `chat` route group's origin bridge.
+//! DOM/fetch adapter for the `chat` route group's origin bridge and data plane.
 //!
 //! The page is SSR-only; this entry never hydrates a view. It installs one
 //! `message` listener, validates the sender through [`crate::bridge`], exchanges
 //! the ticket for a bridge token at the shell, probes the proxy with
-//! `/api/messaging/unread-count`, schedules renewal and repaints the three
-//! shell-owned status nodes. Any failure leaves the page readable and tells the
-//! user to reopen chat from Flora.
+//! `/api/messaging/unread-count`, loads the conversation list and threads through
+//! `/api/messaging/conversations*` (P6-2f) and schedules renewal. Any bridge
+//! failure leaves the page readable and tells the user to reopen chat from Flora.
 //!
 //! Renewal follows the **token** lifetime, not the ticket grant: the ticket
 //! expires in a minute, the token in five. A renewal that produces no new token
 //! is retried once; when the token expires with no renewal the chat locks and
 //! drops the token (`origin_bridge.md` §3) instead of keeping a dead session.
+//!
+//! The composer stays locked: composing needs the FSCP unlock, so this slice only
+//! reads. Every rendered string except server data comes from the SSR page's
+//! `data-flora-label-*` attributes; server data is written with `textContent`
+//! and `createElement` only, never HTML.
 
 use std::cell::RefCell;
 
@@ -19,18 +24,30 @@ use flora_client_api_contracts::BridgeExchangeRequest;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{Document, Headers, MessageEvent, Request, RequestInit, Response, Window};
+use web_sys::{
+    Document, Element, Event, Headers, MessageEvent, Request, RequestInit, Response, Window,
+};
 
 use social_web_view::hydration::MAIN_ELEMENT_ID;
 use social_web_view::messaging as view;
 
 use crate::bridge;
+use crate::chat::{self, ChatError};
 
 thread_local! {
     /// Shell origin and the exact window that may post tickets.
     static SHELL: RefCell<Option<ShellPeer>> = const { RefCell::new(None) };
     /// Live token; never persisted, never leaves this document.
     static TOKEN: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Bridge-session revision: bumped on every exchange and every lock, so a
+    /// late response from an old session can never paint the current one.
+    static REVISION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Selected conversation uuid, kept across list reloads.
+    static SELECTED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Delegated click listener of the conversation list.
+    static LIST_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
+    /// Retry button listener.
+    static RETRY_CLICK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
     /// Pending renewal timer.
     static RENEW: RefCell<Option<i32>> = const { RefCell::new(None) };
     /// Renewal closure kept alive for the page lifetime.
@@ -57,6 +74,27 @@ struct ShellPeer {
     window: Window,
     exchange_url: String,
     unread_url: String,
+}
+
+/// Localized labels the SSR page hands to the entry as `data-flora-label-*`.
+struct ChatLabels {
+    locked_preview: String,
+    attachment: String,
+    sender_me: String,
+    sender_them: String,
+    unread: String,
+}
+
+impl ChatLabels {
+    fn from_main(document: &Document) -> Self {
+        Self {
+            locked_preview: main_attr(document, view::LABEL_LOCKED_PREVIEW_ATTR),
+            attachment: main_attr(document, view::LABEL_ATTACHMENT_ATTR),
+            sender_me: main_attr(document, view::LABEL_SENDER_ME_ATTR),
+            sender_them: main_attr(document, view::LABEL_SENDER_THEM_ATTR),
+            unread: main_attr(document, view::LABEL_UNREAD_ATTR),
+        }
+    }
 }
 
 fn install_panic_hook() {
@@ -104,6 +142,7 @@ pub fn start() -> Result<(), JsValue> {
         .add_event_listener_with_callback("message", listener.as_ref().unchecked_ref())
         .map_err(js_error)?;
     LISTENER.with(|slot| *slot.borrow_mut() = Some(listener));
+    install_chat_listeners(&peer, &document);
     SHELL.with(|slot| *slot.borrow_mut() = Some(peer.clone()));
     report(&peer, bridge::MESSAGE_READY);
     // The frame may start (and post `bridge:ready`) before the shell page has
@@ -217,6 +256,7 @@ fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRe
             }
         };
         TOKEN.with(|slot| *slot.borrow_mut() = Some(token.token.as_str().to_string()));
+        bump_revision();
         set_state(&document, view::BRIDGE_CONNECTED);
         set_status(&document, peer_label(&document, view::LABEL_CONNECTED_ATTR));
         // The token lifetime, not the ticket grant, drives renewal and expiry.
@@ -224,6 +264,7 @@ fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRe
         schedule_expiry(document.clone(), token.exp);
         report(&peer, bridge::MESSAGE_CONNECTED);
         probe_unread(&peer, &document).await;
+        load_conversations(&peer, &document).await;
     });
 }
 
@@ -256,51 +297,426 @@ async fn probe_unread(peer: &ShellPeer, document: &Document) {
     let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
         return;
     };
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let Ok(headers) = Headers::new() else {
-        return;
-    };
-    if headers
+    let revision = revision();
+    match request("GET", &peer.unread_url, &token, None).await {
+        Ok((status, body)) if status == 200 => {
+            if same_revision(revision)
+                && let Some(count) = bridge::parse_unread_count(&body)
+            {
+                show_unread(document, count);
+            }
+        }
+        _ => {
+            if same_revision(revision) {
+                fail(peer, document);
+            }
+        }
+    }
+}
+
+/// One fetch with the bridge token; status and text body, or a transport error.
+async fn request(
+    method: &str,
+    url: &str,
+    token: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), ()> {
+    let window = web_sys::window().ok_or(())?;
+    let headers = Headers::new().map_err(|_| ())?;
+    headers
         .set("authorization", &format!("Bearer {token}"))
-        .is_err()
-    {
-        return;
+        .map_err(|_| ())?;
+    if body.is_some() {
+        headers
+            .set("content-type", "application/json")
+            .map_err(|_| ())?;
     }
     let init = RequestInit::new();
-    init.set_method("GET");
+    init.set_method(method);
     init.set_mode(web_sys::RequestMode::Cors);
     init.set_credentials(web_sys::RequestCredentials::Omit);
     init.set_headers_headers(&headers);
-    let Ok(request) = Request::new_with_str_and_init(&peer.unread_url, &init) else {
+    if let Some(body) = body {
+        init.set_body(&JsValue::from_str(body));
+    }
+    let request = Request::new_with_str_and_init(url, &init).map_err(|_| ())?;
+    let response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| ())?
+        .dyn_into::<Response>()
+        .map_err(|_| ())?;
+    let status = response.status();
+    let text = JsFuture::from(response.text().map_err(|_| ())?)
+        .await
+        .map_err(|_| ())?;
+    Ok((status, text.as_string().unwrap_or_default()))
+}
+
+/// Loads the conversation list and paints it; a data failure keeps the bridge
+/// alive and offers a retry, while a rejected token locks the surface.
+async fn load_conversations(peer: &ShellPeer, document: &Document) {
+    let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
         return;
     };
-    let Ok(value) = JsFuture::from(window.fetch_with_request(&request)).await else {
-        fail(peer, document);
+    let revision = revision();
+    let Ok(url) = chat::conversations_url(&peer.origin) else {
+        show_chat_error(document);
         return;
     };
-    let Ok(response) = value.dyn_into::<Response>() else {
-        fail(peer, document);
+    match request("GET", &url, &token, None).await {
+        Ok((status, body)) => {
+            if !same_revision(revision) {
+                return;
+            }
+            match chat::parse_conversations(status, &body) {
+                Ok(page) => {
+                    let labels = ChatLabels::from_main(document);
+                    let rows = chat::conversation_rows(&page, &labels.locked_preview);
+                    render_conversations(document, &rows, &labels);
+                    hide_chat_error(document);
+                }
+                Err(ChatError::Unauthorized) => lock(document),
+                Err(_) => show_chat_error(document),
+            }
+        }
+        Err(()) => {
+            if same_revision(revision) {
+                show_chat_error(document);
+            }
+        }
+    }
+}
+
+/// Opens one conversation: thread first, then the read marker and a fresh list.
+async fn load_thread(
+    peer: &ShellPeer,
+    document: &Document,
+    conversation_uuid: &str,
+    labels: &ChatLabels,
+) {
+    let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
         return;
     };
-    if !response.ok() {
-        fail(peer, document);
+    let revision = revision();
+    let Ok(url) = chat::messages_url(&peer.origin, conversation_uuid) else {
+        show_chat_error(document);
+        return;
+    };
+    let rows = match request("GET", &url, &token, None).await {
+        Ok((status, body)) => {
+            if !same_revision(revision) || !selection_is(conversation_uuid) {
+                return;
+            }
+            match chat::parse_messages(status, &body) {
+                Ok(page) => chat::message_rows(&page, &labels.locked_preview, &labels.attachment),
+                Err(ChatError::Unauthorized) => {
+                    lock(document);
+                    return;
+                }
+                Err(_) => {
+                    show_chat_error(document);
+                    return;
+                }
+            }
+        }
+        Err(()) => {
+            if same_revision(revision) && selection_is(conversation_uuid) {
+                show_chat_error(document);
+            }
+            return;
+        }
+    };
+    render_thread(document, &rows, labels);
+    hide_chat_error(document);
+
+    if !selection_is(conversation_uuid) {
         return;
     }
-    let Ok(promise) = response.text() else {
-        fail(peer, document);
+    if let Ok(url) = chat::read_url(&peer.origin, conversation_uuid) {
+        match request("POST", &url, &token, None).await {
+            Ok((status, _)) if status == 200 || status == 204 => {}
+            Ok((401, _)) | Ok((403, _)) => {
+                lock(document);
+                return;
+            }
+            // The marker is best effort: a read failure must not hide the thread.
+            _ => {}
+        }
+    }
+    if !same_revision(revision) {
+        return;
+    }
+    load_conversations(peer, document).await;
+    probe_unread(peer, document).await;
+}
+
+fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
+    if let Some(list) = document.get_element_by_id(view::CONVERSATIONS_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            let Some(target) = event.target() else {
+                return;
+            };
+            let Ok(target) = target.dyn_into::<Element>() else {
+                return;
+            };
+            let Ok(Some(button)) = target.closest("[data-conversation]") else {
+                return;
+            };
+            let Some(uuid) = button.get_attribute("data-conversation") else {
+                return;
+            };
+            if !chat::is_uuid(&uuid) {
+                return;
+            }
+            let name = button
+                .get_attribute("data-conversation-name")
+                .unwrap_or_default();
+            select_conversation(peer.clone(), document.clone(), uuid, name);
+        });
+        let _ = list.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        LIST_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(retry) = document.get_element_by_id(view::CHAT_RETRY_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut()>::new(move || {
+            hide_chat_error(&document);
+            let peer = peer.clone();
+            let document = document.clone();
+            spawn_local(async move {
+                load_conversations(&peer, &document).await;
+            });
+        });
+        let _ = retry.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        RETRY_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+}
+
+fn select_conversation(peer: ShellPeer, document: Document, uuid: String, name: String) {
+    SELECTED.with(|slot| *slot.borrow_mut() = Some(uuid.clone()));
+    mark_selected(&document, &uuid);
+    set_peer_name(&document, &name);
+    toggle_hidden(&document, view::THREAD_EMPTY_ID, true);
+    hide_chat_error(&document);
+    clear_children(&document, view::THREAD_ID);
+    let labels = ChatLabels::from_main(&document);
+    spawn_local(async move {
+        load_thread(&peer, &document, &uuid, &labels).await;
+    });
+}
+
+fn render_conversations(document: &Document, rows: &[chat::ConversationRow], labels: &ChatLabels) {
+    let Some(list) = document.get_element_by_id(view::CONVERSATIONS_ID) else {
         return;
     };
-    let Ok(text) = JsFuture::from(promise).await else {
+    clear_children(document, view::CONVERSATIONS_ID);
+    let selected = SELECTED.with(|slot| slot.borrow().clone());
+    let mut selection_still_listed = false;
+    for row in rows {
+        if selected.as_deref() == Some(row.conversation_uuid.as_str()) {
+            selection_still_listed = true;
+        }
+        let Some(item) = create(document, "li", "") else {
+            continue;
+        };
+        let Some(button) = create(document, "button", "flora-chat__conversation") else {
+            continue;
+        };
+        let _ = button.set_attribute("type", "button");
+        let _ = button.set_attribute("data-conversation", &row.conversation_uuid);
+        let _ = button.set_attribute("data-conversation-name", &row.name);
+        if selected.as_deref() == Some(row.conversation_uuid.as_str()) {
+            let _ = button.set_attribute("aria-current", "true");
+        }
+
+        let Some(header) = create(document, "span", "flora-chat__row") else {
+            continue;
+        };
+        append_text(
+            document,
+            &header,
+            "span",
+            "flora-chat__conversation-name",
+            &row.name,
+        );
+        append_time(document, &header, "flora-chat__conversation-time", &row.at);
+        if row.unread > 0 {
+            let Some(badge) = create(document, "span", "flora-chat__conversation-unread") else {
+                continue;
+            };
+            // The visible number alone is a poor accessible name; the hidden
+            // prefix joins the button's name as "Unread messages: 3".
+            append_text(
+                document,
+                &badge,
+                "span",
+                "flora-visually-hidden",
+                &format!("{}: ", labels.unread),
+            );
+            append_text(document, &badge, "span", "", &row.unread.to_string());
+            let _ = header.append_child(&badge);
+        }
+        let _ = button.append_child(&header);
+        if !row.preview.is_empty() {
+            append_text(
+                document,
+                &button,
+                "p",
+                "flora-chat__conversation-preview",
+                &row.preview,
+            );
+        }
+        let _ = item.append_child(&button);
+        let _ = list.append_child(&item);
+    }
+    toggle_hidden(document, view::LIST_EMPTY_ID, !rows.is_empty());
+    if rows.is_empty() || (selected.is_some() && !selection_still_listed) {
+        reset_thread(document);
+    }
+}
+
+fn render_thread(document: &Document, rows: &[chat::MessageRow], labels: &ChatLabels) {
+    let Some(thread) = document.get_element_by_id(view::THREAD_ID) else {
         return;
     };
-    if let Some(count) = text
+    clear_children(document, view::THREAD_ID);
+    for row in rows {
+        let Some(item) = create(document, "li", "flora-chat__message") else {
+            continue;
+        };
+        let _ = item.set_attribute("data-message", &row.message_uuid);
+        let _ = item.set_attribute("data-from", if row.from_me { "me" } else { "them" });
+        let sender = if row.from_me {
+            labels.sender_me.as_str()
+        } else {
+            labels.sender_them.as_str()
+        };
+        append_text(
+            document,
+            &item,
+            "span",
+            "flora-visually-hidden",
+            &format!("{sender}: "),
+        );
+        append_text(document, &item, "p", "flora-chat__message-text", &row.text);
+        append_time(document, &item, "flora-chat__message-time", &row.at);
+        let _ = thread.append_child(&item);
+    }
+    toggle_hidden(document, view::THREAD_EMPTY_ID, !rows.is_empty());
+}
+
+fn reset_thread(document: &Document) {
+    SELECTED.with(|slot| *slot.borrow_mut() = None);
+    clear_children(document, view::THREAD_ID);
+    set_peer_name(document, "");
+    toggle_hidden(document, view::PEER_NAME_ID, true);
+    toggle_hidden(document, view::THREAD_EMPTY_ID, false);
+}
+
+/// Drops every piece of conversation data from the DOM; called on lock/error so
+/// a dead bridge never leaves a readable thread behind (`origin_bridge.md` §5).
+fn clear_chat(document: &Document) {
+    reset_thread(document);
+    clear_children(document, view::CONVERSATIONS_ID);
+    toggle_hidden(document, view::LIST_EMPTY_ID, true);
+    toggle_hidden(document, view::THREAD_EMPTY_ID, true);
+    toggle_hidden(document, view::CHAT_ERROR_ID, true);
+    toggle_hidden(document, view::CHAT_RETRY_ID, true);
+}
+
+fn show_chat_error(document: &Document) {
+    toggle_hidden(document, view::CHAT_ERROR_ID, false);
+    toggle_hidden(document, view::CHAT_RETRY_ID, false);
+}
+
+fn hide_chat_error(document: &Document) {
+    toggle_hidden(document, view::CHAT_ERROR_ID, true);
+    toggle_hidden(document, view::CHAT_RETRY_ID, true);
+}
+
+fn mark_selected(document: &Document, uuid: &str) {
+    let Some(list) = document.get_element_by_id(view::CONVERSATIONS_ID) else {
+        return;
+    };
+    let buttons = list.query_selector_all("[data-conversation]").ok();
+    if let Some(buttons) = buttons {
+        for index in 0..buttons.length() {
+            let Some(node) = buttons.item(index) else {
+                continue;
+            };
+            let Ok(button) = node.dyn_into::<Element>() else {
+                continue;
+            };
+            if button.get_attribute("data-conversation").as_deref() == Some(uuid) {
+                let _ = button.set_attribute("aria-current", "true");
+            } else {
+                let _ = button.remove_attribute("aria-current");
+            }
+        }
+    }
+}
+
+fn set_peer_name(document: &Document, name: &str) {
+    if let Some(element) = document.get_element_by_id(view::PEER_NAME_ID) {
+        element.set_text_content(Some(name));
+        toggle_hidden(document, view::PEER_NAME_ID, name.is_empty());
+    }
+}
+
+fn toggle_hidden(document: &Document, id: &str, hidden: bool) {
+    if let Some(element) = document.get_element_by_id(id) {
+        if hidden {
+            let _ = element.set_attribute("hidden", "");
+        } else {
+            let _ = element.remove_attribute("hidden");
+        }
+    }
+}
+
+fn clear_children(document: &Document, id: &str) {
+    if let Some(element) = document.get_element_by_id(id) {
+        element.set_text_content(Some(""));
+    }
+}
+
+fn create(document: &Document, tag: &str, class: &str) -> Option<Element> {
+    let element = document.create_element(tag).ok()?;
+    if !class.is_empty() {
+        let _ = element.set_attribute("class", class);
+    }
+    Some(element)
+}
+
+fn append_text(document: &Document, parent: &Element, tag: &str, class: &str, text: &str) {
+    if let Some(element) = create(document, tag, class) {
+        element.set_text_content(Some(text));
+        let _ = parent.append_child(&element);
+    }
+}
+
+/// Appends `<time datetime="iso">localized time</time>`.
+fn append_time(document: &Document, parent: &Element, class: &str, iso: &str) {
+    if let Some(element) = create(document, "time", class) {
+        let _ = element.set_attribute("datetime", iso);
+        element.set_text_content(Some(&format_time(document, iso)));
+        let _ = parent.append_child(&element);
+    }
+}
+
+fn format_time(document: &Document, iso: &str) -> String {
+    let date = js_sys::Date::new(&JsValue::from_str(iso));
+    if date.get_time().is_nan() {
+        return iso.to_string();
+    }
+    let lang = document
+        .document_element()
+        .and_then(|root| root.get_attribute("lang"))
+        .unwrap_or_else(|| "en".to_string());
+    date.to_locale_time_string(&lang)
         .as_string()
-        .and_then(|body| bridge::parse_unread_count(&body))
-    {
-        show_unread(document, count);
-    }
+        .unwrap_or_else(|| iso.to_string())
 }
 
 /// Schedules the first renewal and the single retry for one token lifetime.
@@ -395,18 +811,23 @@ fn clear_timers() {
     }
 }
 
-/// Shell-initiated lock (or token expiry): drop the token, timers and unread.
+/// Shell-initiated lock (or token expiry): drop the token, timers, unread and
+/// every rendered conversation.
 fn lock(document: &Document) {
     TOKEN.with(|slot| *slot.borrow_mut() = None);
+    bump_revision();
     clear_timers();
     hide_unread(document);
+    clear_chat(document);
     set_state(document, view::BRIDGE_LOCKED);
     set_status(document, peer_label(document, view::LABEL_LOCKED_ATTR));
 }
 
 fn fail(peer: &ShellPeer, document: &Document) {
     TOKEN.with(|slot| *slot.borrow_mut() = None);
+    bump_revision();
     clear_timers();
+    clear_chat(document);
     set_state(document, view::BRIDGE_ERROR);
     set_status(document, peer_label(document, view::LABEL_ERROR_ATTR));
     report(peer, bridge::MESSAGE_ERROR);
@@ -420,6 +841,10 @@ fn report(peer: &ShellPeer, kind: &str) {
 }
 
 fn peer_label(document: &Document, attribute: &str) -> String {
+    main_attr(document, attribute)
+}
+
+fn main_attr(document: &Document, attribute: &str) -> String {
     document
         .get_element_by_id(MAIN_ELEMENT_ID)
         .and_then(|main| main.get_attribute(attribute))
@@ -440,6 +865,10 @@ fn set_status(document: &Document, text: String) {
 }
 
 fn show_unread(document: &Document, count: u64) {
+    if count == 0 {
+        hide_unread(document);
+        return;
+    }
     if let Some(element) = document.get_element_by_id(view::BRIDGE_UNREAD_ID) {
         let _ = element.remove_attribute("hidden");
         let node: &web_sys::Node = element.as_ref();
@@ -457,6 +886,25 @@ fn hide_unread(document: &Document) {
 
 fn now() -> i64 {
     (js_sys::Date::now() / 1000.0) as i64
+}
+
+/// Whether the bridge still runs the session the request started in.
+fn same_revision(revision: u64) -> bool {
+    self::revision() == revision
+}
+
+/// Whether `uuid` is still the conversation the viewer selected; a late
+/// response for a previously opened conversation must not replace the thread.
+fn selection_is(uuid: &str) -> bool {
+    SELECTED.with(|slot| slot.borrow().as_deref() == Some(uuid))
+}
+
+fn revision() -> u64 {
+    REVISION.with(std::cell::Cell::get)
+}
+
+fn bump_revision() {
+    REVISION.with(|slot| slot.set(slot.get().wrapping_add(1)));
 }
 
 /// Delay from `now` to `at` (unix seconds) in milliseconds, clamped to `i32`.

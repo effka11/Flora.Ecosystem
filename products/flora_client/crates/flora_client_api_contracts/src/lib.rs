@@ -26,6 +26,10 @@
 //!   (`BridgeExchangeRequest`/`BridgeToken`) from `artifacts/contracts/shell/shell.schema.json`.
 //!   The messaging-origin wasm entry consumes it (P6-2); the shell schema stays the source of
 //!   truth.
+//! - [`generated::messaging_chat`] — generated copy of the 1:1 chat data plane
+//!   (`ConversationsPageDto`/`MessagesPageDto`/`PostConversationMessageRequest`/…) from
+//!   `artifacts/contracts/messaging/chat.schema.json`. Owner `flora-messaging-contracts`; the
+//!   messaging-origin wasm entry consumes it through the shell bridge (P6-2f).
 //!
 //! Deliberately absent in this scaffold (`documents/plan/w0b_scaffold_plan.md` §3, item P1-2):
 //!
@@ -47,11 +51,20 @@ pub mod generated {
     pub mod bridge {
         include!("generated/bridge.rs");
     }
+
+    /// Chat data-plane DTOs; nested for the same generated-helper isolation.
+    pub mod messaging_chat {
+        include!("generated/messaging_chat.rs");
+    }
 }
 
 pub use generated::bridge::{
     BridgeExchangeRequest, BridgeExchangeRequestTicket, BridgeToken, BridgeTokenAud,
     BridgeTokenToken,
+};
+pub use generated::messaging_chat::{
+    ConversationListItemDto, ConversationsPageDto, MessageItemDto, MessagesPageDto,
+    PostConversationMessageRequest, SendMessageResultDto, ServerFrankReceiptDto,
 };
 pub use generated::{
     CreatePostRequest, CreatePostResponse, DisableTwoFactorRequest, FeedPageDto, FeedPostDto,

@@ -1,0 +1,490 @@
+#![forbid(unsafe_code)]
+//! Chat data plane for the messaging-origin route group (`P6-2f`).
+//!
+//! The chat page is SSR-only: the browser entry fetches real 1:1 data through
+//! the shell bridge (`/api/messaging/*`, `origin_bridge.md` §2) and repaints the
+//! SSR skeleton. This module owns the host-testable half — URL building, status
+//! mapping, contract parsing and the row models the DOM adapter renders — so the
+//! wire decisions never live in `web_chat` DOM code.
+//!
+//! # Boundaries
+//!
+//! The messaging-origin entry is an app crate and cannot import
+//! `flora-messaging-contracts`; it consumes the generated client copy
+//! (`flora_client_api_contracts::generated::messaging_chat`).
+//!
+//! Nothing here sends a message: composing needs the FSCP unlock, so the
+//! composer stays locked in this slice. Reading is real: the conversation list,
+//! the thread and the read marker all go through the bridge.
+//!
+//! # Fail closed
+//!
+//! A conversation id from the list is re-validated as a UUID before it becomes a
+//! path segment, the shell origin is re-validated as an absolute origin, and a
+//! response outside the closed contract is [`ChatError::BadResponse`] instead of
+//! a partially rendered thread.
+
+use flora_client_api_contracts::{
+    ConversationListItemDto, ConversationsPageDto, MessageItemDto, MessagesPageDto,
+};
+
+use crate::bridge;
+
+/// Conversation list path on the shell origin.
+pub const CONVERSATIONS_PATH: &str = "/api/messaging/conversations";
+/// Page size of the conversation list.
+pub const CONVERSATIONS_TAKE: u32 = 20;
+/// Page size of one thread.
+pub const THREAD_TAKE: u32 = 50;
+
+/// Chat request failure. Every variant maps onto one visible outcome: lock,
+/// error line or an empty section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ChatError {
+    /// The rendered shell origin is not an absolute `http(s)` origin.
+    #[error("chat shell origin is invalid")]
+    InvalidOrigin,
+    /// A conversation id is not a UUID and must not become a path segment.
+    #[error("conversation id is not a uuid")]
+    InvalidConversation,
+    /// The bridge token or the session behind it is no longer accepted.
+    #[error("chat access is not authorized")]
+    Unauthorized,
+    /// The session may not read this conversation.
+    #[error("chat access is forbidden")]
+    Forbidden,
+    /// The conversation does not exist (or is not visible to this session).
+    #[error("conversation not found")]
+    NotFound,
+    /// The upstream is unavailable; the bridge itself may still be alive.
+    #[error("chat upstream is unavailable")]
+    Unavailable,
+    /// The response is outside the closed chat contract.
+    #[error("chat response is outside the contract")]
+    BadResponse,
+}
+
+/// `GET /api/messaging/conversations?take=…` on the shell origin.
+///
+/// # Errors
+///
+/// [`ChatError::InvalidOrigin`] for a malformed shell origin.
+pub fn conversations_url(shell_origin: &str) -> Result<String, ChatError> {
+    Ok(format!(
+        "{}{CONVERSATIONS_PATH}?take={CONVERSATIONS_TAKE}",
+        base(shell_origin)?
+    ))
+}
+
+/// `GET /api/messaging/conversations/{uuid}/messages?take=…` on the shell origin.
+///
+/// # Errors
+///
+/// [`ChatError::InvalidOrigin`] for a malformed shell origin and
+/// [`ChatError::InvalidConversation`] for a non-UUID conversation id.
+pub fn messages_url(shell_origin: &str, conversation_uuid: &str) -> Result<String, ChatError> {
+    let uuid = uuid_segment(conversation_uuid)?;
+    Ok(format!(
+        "{}{CONVERSATIONS_PATH}/{uuid}/messages?take={THREAD_TAKE}",
+        base(shell_origin)?
+    ))
+}
+
+/// `POST /api/messaging/conversations/{uuid}/read` on the shell origin.
+///
+/// # Errors
+///
+/// [`ChatError::InvalidOrigin`] for a malformed shell origin and
+/// [`ChatError::InvalidConversation`] for a non-UUID conversation id.
+pub fn read_url(shell_origin: &str, conversation_uuid: &str) -> Result<String, ChatError> {
+    let uuid = uuid_segment(conversation_uuid)?;
+    Ok(format!(
+        "{}{CONVERSATIONS_PATH}/{uuid}/read",
+        base(shell_origin)?
+    ))
+}
+
+/// Parses one conversation page.
+///
+/// # Errors
+///
+/// [`ChatError`] carries the status failure or [`ChatError::BadResponse`] when
+/// the body is not the closed `ConversationsPageDto`.
+pub fn parse_conversations(status: u16, body: &str) -> Result<ConversationsPageDto, ChatError> {
+    if status != 200 {
+        return Err(status_error(status));
+    }
+    serde_json::from_str(body).map_err(|_| ChatError::BadResponse)
+}
+
+/// Parses one thread page.
+///
+/// # Errors
+///
+/// [`ChatError`] carries the status failure or [`ChatError::BadResponse`] when
+/// the body is not the closed `MessagesPageDto`.
+pub fn parse_messages(status: u16, body: &str) -> Result<MessagesPageDto, ChatError> {
+    if status != 200 {
+        return Err(status_error(status));
+    }
+    serde_json::from_str(body).map_err(|_| ChatError::BadResponse)
+}
+
+/// One rendered conversation row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationRow {
+    /// Conversation id used as the path segment of the next request.
+    pub conversation_uuid: String,
+    /// Display name, falling back to the username when the name is blank.
+    pub name: String,
+    /// Last-message preview: plaintext when the wire carries it, the locked
+    /// label for an FSCP envelope, empty when the conversation has neither.
+    pub preview: String,
+    /// Last-message time as sent by the server (`<time datetime>` value).
+    pub at: String,
+    /// Unread messages in this conversation.
+    pub unread: u32,
+}
+
+/// One rendered thread row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageRow {
+    /// Message id (stable DOM key).
+    pub message_uuid: String,
+    /// Body text: plaintext, attachment label or the locked label.
+    pub text: String,
+    /// Message time as sent by the server (`<time datetime>` value).
+    pub at: String,
+    /// Whether the viewer sent this message.
+    pub from_me: bool,
+}
+
+/// Projects a contract page onto conversation rows.
+#[must_use]
+pub fn conversation_rows(
+    page: &ConversationsPageDto,
+    locked_preview: &str,
+) -> Vec<ConversationRow> {
+    page.items
+        .iter()
+        .map(|item| ConversationRow {
+            conversation_uuid: item.conversation_uuid.clone(),
+            name: display_name(item).to_string(),
+            preview: conversation_preview(item, locked_preview),
+            at: item.last_message_at.clone(),
+            unread: item.unread_count,
+        })
+        .collect()
+}
+
+/// Projects a contract page onto thread rows in chronological order.
+///
+/// The API returns newest-first; a thread is read top-down, so the page is
+/// reversed here and the DOM adapter never has to know the wire order.
+#[must_use]
+pub fn message_rows(
+    page: &MessagesPageDto,
+    locked_preview: &str,
+    attachment_label: &str,
+) -> Vec<MessageRow> {
+    page.items
+        .iter()
+        .rev()
+        .map(|item| MessageRow {
+            message_uuid: item.message_uuid.clone(),
+            text: message_text(item, locked_preview, attachment_label),
+            at: item.created_at.clone(),
+            from_me: item.is_from_me,
+        })
+        .collect()
+}
+
+/// Canonical UUID shape (`8-4-4-4-12` hex) accepted as a path segment.
+#[must_use]
+pub fn is_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        let separator = matches!(index, 8 | 13 | 18 | 23);
+        if separator {
+            if *byte != b'-' {
+                return false;
+            }
+        } else if !byte.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+fn base(shell_origin: &str) -> Result<String, ChatError> {
+    bridge::origin_only(shell_origin).ok_or(ChatError::InvalidOrigin)
+}
+
+fn uuid_segment(conversation_uuid: &str) -> Result<&str, ChatError> {
+    if is_uuid(conversation_uuid) {
+        Ok(conversation_uuid)
+    } else {
+        Err(ChatError::InvalidConversation)
+    }
+}
+
+fn status_error(status: u16) -> ChatError {
+    match status {
+        401 => ChatError::Unauthorized,
+        403 => ChatError::Forbidden,
+        404 => ChatError::NotFound,
+        500..=599 => ChatError::Unavailable,
+        _ => ChatError::BadResponse,
+    }
+}
+
+fn display_name(item: &ConversationListItemDto) -> &str {
+    if item.other_display_name.trim().is_empty() {
+        item.other_username.as_str()
+    } else {
+        item.other_display_name.as_str()
+    }
+}
+
+fn conversation_preview(item: &ConversationListItemDto, locked_preview: &str) -> String {
+    if let Some(text) = plaintext(&item.last_message_content) {
+        return text.to_string();
+    }
+    if item.last_message_encrypted_for_me.is_some() {
+        return locked_preview.to_string();
+    }
+    String::new()
+}
+
+fn message_text(item: &MessageItemDto, locked_preview: &str, attachment_label: &str) -> String {
+    if let Some(text) = plaintext(&item.content) {
+        return text.to_string();
+    }
+    if !item.voice_asset_uuids.is_empty()
+        || !item.image_asset_uuids.is_empty()
+        || !item.video_asset_uuids.is_empty()
+    {
+        return attachment_label.to_string();
+    }
+    if item.encrypted_for_me.is_some() {
+        return locked_preview.to_string();
+    }
+    String::new()
+}
+
+fn plaintext(value: &Option<String>) -> Option<&str> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHELL: &str = "https://social.flora-s.net";
+    const CONVERSATION: &str = "11111111-1111-4111-8111-111111111111";
+    const MESSAGE: &str = "77777777-7777-4777-8777-777777777777";
+    const PEER: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn conversation(
+        display_name: &str,
+        username: &str,
+        content: Option<&str>,
+        encrypted: Option<&str>,
+        unread: u32,
+    ) -> ConversationListItemDto {
+        ConversationListItemDto {
+            conversation_uuid: CONVERSATION.to_string(),
+            last_message_at: "2026-11-24T10:00:00Z".to_string(),
+            last_message_content: content.map(str::to_string),
+            last_message_encrypted_for_me: encrypted.map(str::to_string),
+            last_message_is_from_me: false,
+            last_message_is_read: false,
+            other_avatar_uuid: None,
+            other_display_name: display_name.to_string(),
+            other_user_is_online: true,
+            other_user_last_seen_at: None,
+            other_user_uuid: PEER.to_string(),
+            other_username: username.to_string(),
+            unread_count: unread,
+        }
+    }
+
+    fn message(
+        uuid: &str,
+        content: Option<&str>,
+        encrypted: Option<&str>,
+        media: bool,
+        from_me: bool,
+    ) -> MessageItemDto {
+        MessageItemDto {
+            content: content.map(str::to_string),
+            created_at: "2026-11-24T10:00:00Z".to_string(),
+            encrypted_for_me: encrypted.map(str::to_string),
+            frank_tag_base64_url: None,
+            image_asset_uuids: if media {
+                vec!["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string()]
+            } else {
+                Vec::new()
+            },
+            is_from_me: from_me,
+            is_read: true,
+            message_uuid: uuid.to_string(),
+            sender_user_uuid: PEER.to_string(),
+            server_frank_receipt: None,
+            video_asset_uuids: Vec::new(),
+            voice_asset_uuids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn urls_are_built_from_a_valid_origin_and_a_uuid_segment() {
+        assert_eq!(
+            conversations_url(SHELL).expect("list"),
+            "https://social.flora-s.net/api/messaging/conversations?take=20"
+        );
+        assert_eq!(
+            messages_url(SHELL, CONVERSATION).expect("thread"),
+            format!(
+                "https://social.flora-s.net/api/messaging/conversations/{CONVERSATION}/messages?take=50"
+            )
+        );
+        assert_eq!(
+            read_url(SHELL, CONVERSATION).expect("read"),
+            format!("https://social.flora-s.net/api/messaging/conversations/{CONVERSATION}/read")
+        );
+        for bad in [
+            "social.flora-s.net",
+            "https://social.flora-s.net/api",
+            "https://social.flora-s.net?x=1",
+        ] {
+            assert_eq!(
+                conversations_url(bad),
+                Err(ChatError::InvalidOrigin),
+                "{bad}"
+            );
+        }
+        for bad in [
+            "../../api/auth/me",
+            "11111111111141118111111111111111",
+            "11111111-1111-4111-8111-11111111111z",
+            "",
+        ] {
+            assert_eq!(
+                messages_url(SHELL, bad),
+                Err(ChatError::InvalidConversation),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn uuid_shape_is_strict() {
+        assert!(is_uuid(CONVERSATION));
+        assert!(is_uuid("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"));
+        for value in [
+            "11111111-1111-4111-8111-11111111111",
+            "11111111-1111-4111-8111-1111111111111",
+            "1111111-11111-4111-8111-111111111111",
+            "11111111_1111-4111-8111-111111111111",
+            "11111111-1111-4111-8111-11111111111g",
+        ] {
+            assert!(!is_uuid(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn statuses_map_onto_visible_outcomes() {
+        let body = r#"{"items":[],"nextCursor":null,"hasMore":false}"#;
+        assert!(parse_conversations(200, body).is_ok());
+        // `matches!` keeps the generated types out of `Debug` bounds they do not have.
+        assert!(matches!(
+            parse_conversations(401, body),
+            Err(ChatError::Unauthorized)
+        ));
+        assert!(matches!(
+            parse_conversations(403, body),
+            Err(ChatError::Forbidden)
+        ));
+        assert!(matches!(
+            parse_conversations(404, body),
+            Err(ChatError::NotFound)
+        ));
+        assert!(matches!(
+            parse_conversations(503, body),
+            Err(ChatError::Unavailable)
+        ));
+        assert!(matches!(
+            parse_conversations(418, body),
+            Err(ChatError::BadResponse)
+        ));
+        assert!(matches!(
+            parse_conversations(200, "{}"),
+            Err(ChatError::BadResponse)
+        ));
+        assert!(
+            matches!(
+                parse_messages(200, r#"{"items":[],"nextCursor":null}"#),
+                Err(ChatError::BadResponse)
+            ),
+            "hasMore is required"
+        );
+    }
+
+    #[test]
+    fn conversation_rows_fall_back_to_the_username_and_the_locked_preview() {
+        let page = ConversationsPageDto {
+            has_more: false,
+            items: vec![
+                conversation("  ", "bob", None, Some("cipher"), 3),
+                conversation("Carol", "carol", Some("  See you soon "), None, 0),
+            ],
+            next_cursor: None,
+        };
+        let rows = conversation_rows(&page, "Encrypted message");
+        assert_eq!(rows[0].name, "bob");
+        assert_eq!(rows[0].preview, "Encrypted message");
+        assert_eq!(rows[0].unread, 3);
+        assert_eq!(rows[1].name, "Carol");
+        assert_eq!(rows[1].preview, "See you soon");
+        assert_eq!(rows[1].unread, 0);
+        assert_eq!(rows[1].at, "2026-11-24T10:00:00Z");
+    }
+
+    #[test]
+    fn thread_rows_are_chronological_and_classified() {
+        let page = MessagesPageDto {
+            has_more: false,
+            items: vec![
+                message(MESSAGE, None, Some("cipher"), false, false),
+                message(
+                    "88888888-8888-4888-8888-888888888888",
+                    None,
+                    None,
+                    true,
+                    true,
+                ),
+                message(
+                    "99999999-9999-4999-8999-999999999999",
+                    Some("Hello Bob"),
+                    None,
+                    false,
+                    true,
+                ),
+            ],
+            next_cursor: None,
+        };
+        let rows = message_rows(&page, "Encrypted message", "Attachment");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].text, "Hello Bob");
+        assert!(rows[0].from_me);
+        assert_eq!(rows[1].text, "Attachment");
+        assert_eq!(rows[2].text, "Encrypted message");
+        assert!(!rows[2].from_me);
+    }
+}
