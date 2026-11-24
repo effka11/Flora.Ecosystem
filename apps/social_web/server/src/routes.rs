@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
-//! Public read-only pilot routes mounted on the shell listener.
+//! Public Tier 1 routes mounted on the shell listener.
 //!
 //! Route handlers only parse the request, pick a [`Route`], and hand the
 //! localized content to `view::page`; the shared content model and the
 //! hydration attributes come from `social-web-view`, the same crate the P5-3
-//! `wasm-entry` hydrates.
+//! `wasm-entry` hydrates. `/` is an entry redirect, not a rendered page.
 
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
@@ -41,8 +41,16 @@ pub const PEOPLE_QUERY_MAX_CHARS: usize = 64;
 /// P6-1 rollback mechanism, not a second route table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouteFlags {
+    /// Mount the `/` entry redirect on this shell.
+    pub root: bool,
     /// Mount `/login` on this shell.
     pub login: bool,
+    /// Mount `/feed` on this shell.
+    pub feed: bool,
+    /// Mount the public `/profile/{username}` page on this shell.
+    pub profile_public: bool,
+    /// Mount `/rules` on this shell.
+    pub rules: bool,
     /// Mount `/people` on this shell.
     pub people: bool,
     /// Mount the signed-in `/profile` page on this shell.
@@ -58,7 +66,11 @@ impl RouteFlags {
     #[must_use]
     pub fn from_env() -> Self {
         Self {
+            root: !disabled("SHELL_ROUTE_ROOT"),
             login: !disabled("SHELL_ROUTE_LOGIN"),
+            feed: !disabled("SHELL_ROUTE_FEED"),
+            profile_public: !disabled("SHELL_ROUTE_PROFILE_PUBLIC"),
+            rules: !disabled("SHELL_ROUTE_RULES"),
             people: !disabled("SHELL_ROUTE_PEOPLE"),
             profile: !disabled("SHELL_ROUTE_PROFILE"),
             settings: !disabled("SHELL_ROUTE_SETTINGS"),
@@ -70,7 +82,11 @@ impl RouteFlags {
     #[must_use]
     pub const fn all() -> Self {
         Self {
+            root: true,
             login: true,
+            feed: true,
+            profile_public: true,
+            rules: true,
             people: true,
             profile: true,
             settings: true,
@@ -86,8 +102,8 @@ fn disabled(variable: &str) -> bool {
     })
 }
 
-/// P5-1 pilot routes plus the P6-1 `/login` auth form; no other public
-/// routes are added.
+/// P5-1 pilot routes plus the P6-1 Tier 1 routes and the `/` entry redirect;
+/// no other public routes are added.
 pub fn app() -> Router<ShellState> {
     app_with(RouteFlags::from_env())
 }
@@ -95,12 +111,21 @@ pub fn app() -> Router<ShellState> {
 /// Same routes with explicit rollback flags (tests/deployments).
 pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
     let mut router = Router::new()
-        .route("/feed", get(feed))
-        .route("/profile/{username}", get(profile))
-        .route("/rules", get(rules))
         // Logout is an action, not a page: it stays mounted so a stale
         // session can always be torn down through the shell.
         .route("/logout", post(crate::logout::submit));
+    if flags.root {
+        router = router.route("/", get(root));
+    }
+    if flags.feed {
+        router = router.route("/feed", get(feed));
+    }
+    if flags.profile_public {
+        router = router.route("/profile/{username}", get(profile));
+    }
+    if flags.rules {
+        router = router.route("/rules", get(rules));
+    }
     if flags.people {
         router = router.route("/people", get(people));
     }
@@ -120,6 +145,13 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
         router = router.route("/login", get(crate::login::show).post(crate::login::submit));
     }
     router
+}
+
+/// `/` is the entry redirect, not a screen: it always points at the auth form
+/// and lets that route bounce a signed-in browser to `/feed`, matching the
+/// TypeScript root page. The redirect is never cached.
+async fn root() -> Response {
+    redirect_to_login()
 }
 
 async fn feed(
@@ -550,10 +582,7 @@ mod tests {
     async fn the_login_rollback_flag_unmounts_only_that_route() {
         let app = app_with(RouteFlags {
             login: false,
-            people: true,
-            profile: true,
-            settings: true,
-            notifications: true,
+            ..RouteFlags::all()
         })
         .with_state(state());
         let login = app
@@ -582,11 +611,8 @@ mod tests {
     #[tokio::test]
     async fn the_people_rollback_flag_unmounts_only_that_route() {
         let app = app_with(RouteFlags {
-            login: true,
             people: false,
-            profile: true,
-            settings: true,
-            notifications: true,
+            ..RouteFlags::all()
         })
         .with_state(state());
         let people = app
@@ -614,11 +640,94 @@ mod tests {
 
     #[test]
     fn route_flags_default_to_every_tier_one_route() {
-        assert!(RouteFlags::all().login);
-        assert!(RouteFlags::all().people);
-        assert!(RouteFlags::all().profile);
-        assert!(RouteFlags::all().settings);
-        assert!(RouteFlags::all().notifications);
+        let all = RouteFlags::all();
+        assert!(all.root);
+        assert!(all.login);
+        assert!(all.feed);
+        assert!(all.profile_public);
+        assert!(all.rules);
+        assert!(all.people);
+        assert!(all.profile);
+        assert!(all.settings);
+        assert!(all.notifications);
+    }
+
+    #[tokio::test]
+    async fn the_root_route_redirects_to_the_form_without_caching() {
+        let app = app_with(RouteFlags::all()).with_state(state());
+        for cookie in [None, Some("__Host-flora_refresh=session-1")] {
+            let response = app.clone().oneshot(get("/", cookie)).await.expect("root");
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(header_value(&response, header::LOCATION), Some("/login"));
+            assert_eq!(
+                header_value(&response, header::CACHE_CONTROL),
+                Some("no-store")
+            );
+            assert_eq!(header_value(&response, header::VARY), Some("Cookie"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_root_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags {
+            root: false,
+            ..RouteFlags::all()
+        })
+        .with_state(state());
+        let root = app.clone().oneshot(get("/", None)).await.expect("root");
+        assert_eq!(root.status(), StatusCode::NOT_FOUND);
+        let login = app.oneshot(get("/login", None)).await.expect("login");
+        assert_eq!(login.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_feed_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags {
+            feed: false,
+            ..RouteFlags::all()
+        })
+        .with_state(state());
+        let feed = app.clone().oneshot(get("/feed", None)).await.expect("feed");
+        assert_eq!(feed.status(), StatusCode::NOT_FOUND);
+        let rules = app.oneshot(get("/rules", None)).await.expect("rules");
+        assert_eq!(rules.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_public_profile_rollback_flag_unmounts_only_that_page() {
+        let app = app_with(RouteFlags {
+            profile_public: false,
+            ..RouteFlags::all()
+        })
+        .with_state(state_with_session());
+        let public = app
+            .clone()
+            .oneshot(get("/profile/alice", None))
+            .await
+            .expect("public profile");
+        assert_eq!(public.status(), StatusCode::NOT_FOUND);
+        let own = app
+            .oneshot(get("/profile", Some("__Host-flora_refresh=session-1")))
+            .await
+            .expect("own profile");
+        assert_eq!(own.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_rules_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags {
+            rules: false,
+            ..RouteFlags::all()
+        })
+        .with_state(state());
+        let rules = app
+            .clone()
+            .oneshot(get("/rules", None))
+            .await
+            .expect("rules");
+        assert_eq!(rules.status(), StatusCode::NOT_FOUND);
+        let feed = app.oneshot(get("/feed", None)).await.expect("feed");
+        assert_eq!(feed.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -672,11 +781,8 @@ mod tests {
     #[tokio::test]
     async fn the_profile_rollback_flag_unmounts_only_that_route() {
         let app = app_with(RouteFlags {
-            login: true,
-            people: true,
             profile: false,
-            settings: true,
-            notifications: true,
+            ..RouteFlags::all()
         })
         .with_state(state_with_session());
         let profile = app
@@ -698,11 +804,8 @@ mod tests {
     #[tokio::test]
     async fn the_settings_rollback_flag_unmounts_only_that_route() {
         let app = app_with(RouteFlags {
-            login: true,
-            people: true,
-            profile: true,
             settings: false,
-            notifications: true,
+            ..RouteFlags::all()
         })
         .with_state(state_with_session());
         let settings = app
@@ -789,11 +892,8 @@ mod tests {
     #[tokio::test]
     async fn the_notifications_rollback_flag_unmounts_only_that_route() {
         let app = app_with(RouteFlags {
-            login: true,
-            people: true,
-            profile: true,
-            settings: true,
             notifications: false,
+            ..RouteFlags::all()
         })
         .with_state(state_with_session());
         let notifications = app

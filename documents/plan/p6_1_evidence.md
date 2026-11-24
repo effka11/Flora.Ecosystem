@@ -351,3 +351,42 @@
 - Shared Redis `SessionStore` + KMS, signed-in G1/ax, per-route G1/G2, dual-run Next.js ↔ Rust — остаются residual P6-1.
 - Low-end warm startup ходит по границе 300 ms (274–318) — environment-residual; production-замер и бюджетный gate — на rollout-срезе.
 - **P6-1 не закрыт; коммитов нет.**
+
+## Slice P6-1g — root entry + full Tier 1 rollback matrix (2026-11-23)
+
+- **Вход:** HEAD `7bacce6` (`p6-1f`), дерево чистое. `/login`, `/logout`, `/feed`, `/people`, `/profile`, `/profile/{username}`, `/notifications`, `/settings` и `session_guard` не переписывались; production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP не менялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-1g | Tier 1 `/` entry + full rollback matrix | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; per-route G1/G2, real data и dual-run ops — residual) | гейты ниже | routes::root (303 `/login`); RouteFlags.root/feed/profile_public/rules; SHELL_ROUTE_ROOT/_FEED/_PROFILE_PUBLIC/_RULES; login_smoke root path`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| `/` | Entry redirect: `303` на `/login`, `Cache-Control: no-store`, `Vary: Cookie`. Shell не рендерит root; signed-in браузер доводится до `/feed` самой формой. |
+| Rollback | `RouteFlags` получил `root`, `feed`, `profile_public`, `rules`; env — `SHELL_ROUTE_ROOT`, `SHELL_ROUTE_FEED`, `SHELL_ROUTE_PROFILE_PUBLIC`, `SHELL_ROUTE_RULES`. Каждый route монтируется независимо; `/logout` остаётся смонтированным всегда. |
+| `app_with` | Пилотные routes (`/feed`, `/profile/{username}`, `/rules`) больше не монтируются безусловно; `Router::new()` содержит только `/logout`, остальное — за флагами. |
+| Tests | +5: root redirect (anonymous и stale cookie), root/feed/public-profile/rules rollback unmount только своего маршрута; `RouteFlags::all()` проверяет все девять полей. |
+| Tooling | `login_smoke` проверяет root: anonymous `/` → `/login` с формой; signed-in `/` → `/feed`. |
+
+### Архитектурное решение
+
+- **Root — redirect, а не страница.** Shell не владеет landing-решением: `/` всегда ведёт на форму, форма уже решает signed-in (`/feed`) и `requiresProfileCompletion` (`/profile`). Так root не дублирует session/landing-логику и не становится вторым входом.
+- **Один флаг на маршрут.** Dual-run откат работает без redeploy route table: выключенный путь не монтируется, и его обслуживает front door. `/logout` — действие, а не страница: он не флагуется, чтобы stale-сессию можно было снять при любом rollout-состоянии.
+- **Пилотные route-флаги не меняют поведение по умолчанию.** `from_env` включает всё, кроме явного `0`/`off`/`false`/`disabled`; smoke/E2E без env остаются на полном наборе.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test -p social-web-server` | 42 lib (+5) + 6 assets + 1 check + 7 hydration + 16 pages + 4 snapshot |
+| `cargo test --workspace --quiet` | green (0 failed; +5 к P6-1f) |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `node tools/doc_lint.mjs` | 133 файла, 0 broken/cross-doc |
+| `node tools/p6_1/login_smoke.mjs` | ok (root: anonymous → `/login`, signed-in → `/feed`; 3 auth attempts, 1 revoke, 2FA 1/1/1) |
+
+### Residual
+
+- Per-route G1/G2 evidence для `/people`, `/notifications`, `/profile`, `/settings`; real data loading (`/api/auth/feed`, `/profile`, `/people`) и `/feed/compose` — нужны закрытые контракты владельцев модулей; 2FA status contract; shared Redis `SessionStore` + KMS; dual-run Next.js ↔ Rust (front door уже поддержан, evidence — ops-срез).
+- **P6-1 не закрыт; коммитов нет.**

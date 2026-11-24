@@ -5,9 +5,10 @@
  *
  * Covers the primary path (credentials -> shell cookies -> `/feed`), the
  * already-signed-in redirect, rejected credentials (error alert, no session),
- * the RTL locale and the logout action (`POST /logout` clears both cookies and
- * revokes the upstream session). The shell binary and the stub are started by
- * this script; no external service is required.
+ * the anonymous root entry redirect, the RTL locale and the logout action
+ * (`POST /logout` clears both cookies and revokes the upstream session). The
+ * shell binary and the stub are started by this script; no external service is
+ * required.
  *
  * Usage:
  *   cargo build -p social-web-server
@@ -262,6 +263,15 @@ async function main() {
       page.url() === `${origin}/login`,
       `anonymous settings did not redirect: ${page.url()}`,
     );
+    await page.goto(`${origin}/`, { waitUntil: "networkidle" });
+    check(
+      page.url() === `${origin}/login`,
+      `anonymous root did not redirect to the form: ${page.url()}`,
+    );
+    check(
+      (await page.locator('form[action="/login"]').count()) === 1,
+      "the root redirect lost the login form",
+    );
 
     await page.fill('input[name="identifier"]', "alice@example.com");
     await page.fill('input[name="password"]', "correct horse");
@@ -299,6 +309,14 @@ async function main() {
     check(
       (await page.locator('a[href="/login"]').count()) === 0,
       "signed-in header still offers the sign-in link",
+    );
+
+    // The root entry always points at the form; the form bounces a signed-in
+    // browser to the feed, so `/` is an alias of the product entry path.
+    await page.goto(`${origin}/`, { waitUntil: "networkidle" });
+    check(
+      page.url() === `${origin}/feed`,
+      `signed-in root did not land on the feed: ${page.url()}`,
     );
 
     // `/people` renders the same session chrome and the filtered list.
