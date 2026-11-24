@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "shell-contract",
-  "description": "Shell control-plane contract (shape-only, P1-6). UpstreamContext, RenderContext, form_token, bridge_ticket, the SSE envelope and ClientCacheSnapshot. RenderContext and FormToken are provisional until P4-2a; SseEnvelope is final since P4-4. No command/event DTOs live here.",
-  "x-shell-version": 1,
+  "description": "Shell control-plane contract (shape-only, P1-6). UpstreamContext, RenderContext, form_token, bridge_ticket, the bridge exchange/token DTOs, the SSE envelope and ClientCacheSnapshot. RenderContext and FormToken are provisional until P4-2a; SseEnvelope is final since P4-4; the origin-bridge DTOs are final since P6-2a. No command/event DTOs live here.",
+  "x-shell-version": 2,
   "$defs": {
     "UpstreamContext": {
       "title": "UpstreamContext",
@@ -154,6 +154,20 @@
         }
       }
     },
+    "BridgeExchangeRequest": {
+      "title": "BridgeExchangeRequest",
+      "description": "Body of POST /api/bridge/exchange: the one-time ticket the shell handed to the messaging origin (documents/security/origin-bridge.md 2). The ticket travels in the POST body and never in a URL.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket"],
+      "properties": {
+        "ticket": {
+          "description": "128-bit random ticket, lowercase hex.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      }
+    },
     "BridgeTicket": {
       "title": "BridgeTicket",
       "description": "One-time messaging-origin ticket (documents/security/origin-bridge.md 2). 128-bit random, TTL at most 60 s, bound to user/session/origin, single-use; exchanged for a short-lived bridge token and never placed in a URL.",
@@ -175,6 +189,55 @@
           "description": "Session the ticket is bound to.",
           "type": "string",
           "minLength": 1
+        },
+        "origin": {
+          "description": "Messaging origin allowed to exchange the ticket.",
+          "type": "string",
+          "minLength": 1
+        },
+        "exp": {
+          "description": "Expiry, unix seconds; at most 60 s ahead of issuance.",
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "BridgeToken": {
+      "title": "BridgeToken",
+      "description": "Short-lived messaging-origin token returned by the ticket exchange (documents/security/origin-bridge.md 2). Audience-bound to messaging, session-bound server-side, never a refresh credential.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["aud", "token", "exp"],
+      "properties": {
+        "aud": {
+          "description": "Audience; only the messaging origin scope is representable.",
+          "type": "string",
+          "const": "messaging",
+          "enum": ["messaging"]
+        },
+        "token": {
+          "description": "256-bit opaque token, lowercase hex.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "exp": {
+          "description": "Expiry, unix seconds; at most 300 s ahead of issuance.",
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "BridgeTicketGrant": {
+      "title": "BridgeTicketGrant",
+      "description": "Response of POST /api/bridge/ticket: the shell page receives the ticket and passes it to the messaging origin via postMessage (documents/security/origin-bridge.md 2). Carries no session id and no user id: the session id stays in the HttpOnly cookie.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket", "origin", "exp"],
+      "properties": {
+        "ticket": {
+          "description": "128-bit random ticket, lowercase hex.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
         },
         "origin": {
           "description": "Messaging origin allowed to exchange the ticket.",

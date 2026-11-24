@@ -52,6 +52,12 @@ pub struct ShellPolicy {
     pub form_min_fill_seconds: i64,
     /// Optional CSP report group name.
     pub csp_report_to: Option<String>,
+    /// Messaging origin allowed to exchange bridge tickets; `None` disables the
+    /// origin bridge (Gov).
+    pub messaging_origin: Option<String>,
+    /// Fixed-window limit for `/api/bridge/*` and bridge-authenticated proxy
+    /// requests, per IP.
+    pub bridge_limit_per_minute: u32,
 }
 
 /// Invalid shell policy.
@@ -72,6 +78,9 @@ pub enum PolicyError {
     /// Epoch-check limit must be positive.
     #[error("epoch check limit must be positive")]
     InvalidRateLimit,
+    /// Bridge limit must be positive.
+    #[error("bridge limit must be positive")]
+    InvalidBridgeRateLimit,
     /// Anonymous form rate limits must be positive.
     #[error(transparent)]
     InvalidFormRateLimit(#[from] FormRateLimitConfigError),
@@ -96,6 +105,8 @@ impl ShellPolicy {
             form_rate_limit: FormRateLimitConfig::default(),
             form_min_fill_seconds: crate::no_js_form::DEFAULT_FORM_MIN_FILL_SECONDS,
             csp_report_to: Some("flora-csp".to_string()),
+            messaging_origin: Some("https://messaging.flora-s.net".to_string()),
+            bridge_limit_per_minute: 30,
         }
     }
 
@@ -114,6 +125,8 @@ impl ShellPolicy {
             form_rate_limit: FormRateLimitConfig::default(),
             form_min_fill_seconds: crate::no_js_form::DEFAULT_FORM_MIN_FILL_SECONDS,
             csp_report_to: Some("flora-csp".to_string()),
+            messaging_origin: None,
+            bridge_limit_per_minute: 30,
         }
     }
 
@@ -149,6 +162,12 @@ impl ShellPolicy {
         }
         if self.epoch_check_limit_per_minute == 0 {
             return Err(PolicyError::InvalidRateLimit);
+        }
+        if self.bridge_limit_per_minute == 0 {
+            return Err(PolicyError::InvalidBridgeRateLimit);
+        }
+        if let Some(origin) = &self.messaging_origin {
+            validate_origin(origin)?;
         }
         self.form_rate_limit.validate()?;
         if self.form_min_fill_seconds < 0 {
@@ -230,6 +249,25 @@ mod tests {
         let mut policy = ShellPolicy::social();
         policy.form_min_fill_seconds = -1;
         assert_eq!(policy.validate(), Err(PolicyError::InvalidFormMinFill(-1)));
+    }
+
+    #[test]
+    fn messaging_origin_and_bridge_limit_are_validated() {
+        let social = ShellPolicy::social();
+        assert_eq!(
+            social.messaging_origin.as_deref(),
+            Some("https://messaging.flora-s.net")
+        );
+        assert_eq!(social.bridge_limit_per_minute, 30);
+        assert!(ShellPolicy::gov().messaging_origin.is_none());
+
+        let mut policy = ShellPolicy::social();
+        policy.messaging_origin = Some("messaging.flora-s.net".to_string());
+        assert!(matches!(policy.validate(), Err(PolicyError::InvalidUrl(_))));
+
+        let mut policy = ShellPolicy::social();
+        policy.bridge_limit_per_minute = 0;
+        assert_eq!(policy.validate(), Err(PolicyError::InvalidBridgeRateLimit));
     }
 
     #[test]

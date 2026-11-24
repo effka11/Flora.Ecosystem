@@ -5,7 +5,7 @@
 //! holds exactly the bytes `cargo run -p flora-contracts-schema -- generate` writes.
 
 use flora_contracts_schema::generated::auth_contract::{
-    DisableTwoFactorRequest, LoginRequest, LoginResponse, RefreshRequest,
+    DisableTwoFactorRequest, LoginRequest, LoginResponse, MeResponse, RefreshRequest,
     TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
     TwoFactorSetupResponse,
 };
@@ -38,6 +38,7 @@ where
 fn auth_green_fixtures_round_trip() {
     round_trip::<LoginRequest>(schema::AUTH_LOGIN_REQUEST_GREEN);
     round_trip::<LoginResponse>(schema::AUTH_LOGIN_RESPONSE_GREEN);
+    round_trip::<MeResponse>(schema::AUTH_ME_RESPONSE_GREEN);
     round_trip::<RefreshRequest>(schema::AUTH_REFRESH_REQUEST_GREEN);
     round_trip::<TwoFactorChallengeResponse>(schema::AUTH_TWO_FACTOR_CHALLENGE_GREEN);
     round_trip::<TwoFactorPasswordRequest>(schema::AUTH_TWO_FACTOR_PASSWORD_REQUEST_GREEN);
@@ -59,6 +60,14 @@ fn auth_red_fixtures_are_rejected() {
     rejected::<LoginResponse>(
         schema::AUTH_LOGIN_RESPONSE_MISSING_TOKEN_TYPE,
         "tokenType is required",
+    );
+    rejected::<MeResponse>(
+        schema::AUTH_ME_RESPONSE_UNKNOWN_FIELD,
+        "the me response is closed",
+    );
+    rejected::<MeResponse>(
+        schema::AUTH_ME_RESPONSE_MISSING_USER_UUID,
+        "userUuid is required",
     );
     rejected::<TwoFactorChallengeResponse>(
         schema::AUTH_TWO_FACTOR_CHALLENGE_NON_BOOLEAN,

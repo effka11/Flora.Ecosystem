@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "auth-contracts",
-  "description": "Auth wire DTOs owned by flora-auth-contracts (W2a1s; architecture.md 4.3). Declares $defs only: there is no command/event DTO and no route definition here. Properties are camelCase, every object is closed and every nullable field is declared explicitly.",
-  "x-auth-version": 1,
+  "description": "Auth wire DTOs owned by flora-auth-contracts (W2a1s; architecture.md 4.3). Declares $defs only: there is no command/event DTO and no route definition here. Properties are camelCase, every object is closed and every nullable field is declared explicitly. Version 2 exports the existing GET /api/auth/me response for the shell viewer (no wire change).",
+  "x-auth-version": 2,
   "$defs": {
     "LoginRequest": {
       "title": "LoginRequest",
@@ -12,19 +12,31 @@
       "properties": {
         "email": {
           "description": "Account email; mutually exclusive with phone in practice, not in wire shape.",
-          "type": ["null", "string"]
+          "type": [
+            "null",
+            "string"
+          ]
         },
         "phone": {
           "description": "Account phone; the server resolves the account by email or phone.",
-          "type": ["null", "string"]
+          "type": [
+            "null",
+            "string"
+          ]
         },
         "password": {
           "description": "Account password.",
-          "type": ["null", "string"]
+          "type": [
+            "null",
+            "string"
+          ]
         },
         "twoFactorCode": {
           "description": "TOTP code retried after a two-factor challenge.",
-          "type": ["null", "string"]
+          "type": [
+            "null",
+            "string"
+          ]
         }
       }
     },
@@ -63,6 +75,92 @@
         }
       }
     },
+    "MeResponse": {
+      "title": "MeResponse",
+      "description": "Response of GET /api/auth/me: the signed-in account and its own profile counters. Never carries tokens.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "userUuid",
+        "username",
+        "displayName",
+        "status",
+        "phone",
+        "email",
+        "followersCount",
+        "followingCount",
+        "accountBlocked"
+      ],
+      "properties": {
+        "userUuid": {
+          "description": "Account id (UUID, lowercase).",
+          "type": "string"
+        },
+        "username": {
+          "description": "Account handle without the leading @.",
+          "type": "string"
+        },
+        "displayName": {
+          "description": "Profile display name; empty until the profile is completed.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Profile status line; empty when the profile has none.",
+          "type": "string"
+        },
+        "gender": {
+          "description": "Profile gender code; null when unset.",
+          "type": [
+            "null",
+            "integer"
+          ],
+          "format": "int32"
+        },
+        "birthDate": {
+          "description": "Birth date as stored by the profile; null when unset.",
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "avatarUuid": {
+          "description": "Avatar media id; null when absent or while the account is blocked.",
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "phone": {
+          "description": "Account phone as stored; may be empty.",
+          "type": "string"
+        },
+        "email": {
+          "description": "Account email as stored; may be empty.",
+          "type": "string"
+        },
+        "followersCount": {
+          "description": "Follower counter.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "followingCount": {
+          "description": "Following counter (people plus communities).",
+          "type": "integer",
+          "format": "int64"
+        },
+        "accountBlocked": {
+          "description": "An account sanction is active.",
+          "type": "boolean"
+        },
+        "accountBlockedUntil": {
+          "description": "Sanction deadline (ISO 8601 UTC); null while accountBlocked is true means permanent.",
+          "type": [
+            "null",
+            "string"
+          ]
+        }
+      }
+    },
     "RefreshRequest": {
       "title": "RefreshRequest",
       "description": "Body of POST /api/auth/refresh.",
@@ -71,7 +169,10 @@
       "properties": {
         "refreshToken": {
           "description": "Refresh token issued by login or by the previous refresh.",
-          "type": ["null", "string"]
+          "type": [
+            "null",
+            "string"
+          ]
         }
       }
     },
@@ -80,7 +181,9 @@
       "description": "Second factor required: the login response before the TOTP code is entered. Carries no tokens.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requiresTwoFactor"],
+      "required": [
+        "requiresTwoFactor"
+      ],
       "properties": {
         "requiresTwoFactor": {
           "description": "Always true on this response; false is not representable on the challenge path.",
@@ -88,7 +191,10 @@
         },
         "error": {
           "description": "Present when the previous code was rejected; null otherwise.",
-          "type": ["null", "string"]
+          "type": [
+            "null",
+            "string"
+          ]
         }
       }
     },
@@ -100,7 +206,10 @@
       "properties": {
         "password": {
           "description": "Current account password.",
-          "type": ["null", "string"]
+          "type": [
+            "null",
+            "string"
+          ]
         }
       }
     },
@@ -112,7 +221,10 @@
       "properties": {
         "code": {
           "description": "TOTP code from the authenticator application.",
-          "type": ["null", "string"]
+          "type": [
+            "null",
+            "string"
+          ]
         }
       }
     },
@@ -124,11 +236,17 @@
       "properties": {
         "password": {
           "description": "Current account password.",
-          "type": ["null", "string"]
+          "type": [
+            "null",
+            "string"
+          ]
         },
         "code": {
           "description": "TOTP code from the authenticator application.",
-          "type": ["null", "string"]
+          "type": [
+            "null",
+            "string"
+          ]
         }
       }
     },
@@ -137,7 +255,10 @@
       "description": "Response of POST /api/auth/me/2fa/setup: the TOTP secret and the otpauth URI for the authenticator application.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["secret", "otpAuthUri"],
+      "required": [
+        "secret",
+        "otpAuthUri"
+      ],
       "properties": {
         "secret": {
           "description": "Base32 TOTP secret.",

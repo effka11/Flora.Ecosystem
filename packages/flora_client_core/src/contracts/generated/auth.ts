@@ -27,6 +27,36 @@ export interface LoginResponse {
   requiresProfileCompletion: boolean;
 }
 
+/** Response of GET /api/auth/me: the signed-in account and its own profile counters. Never carries tokens. */
+export interface MeResponse {
+  /** Account id (UUID, lowercase). */
+  userUuid: string;
+  /** Account handle without the leading @. */
+  username: string;
+  /** Profile display name; empty until the profile is completed. */
+  displayName: string;
+  /** Profile status line; empty when the profile has none. */
+  status: string;
+  /** Profile gender code; null when unset. */
+  gender?: number | null;
+  /** Birth date as stored by the profile; null when unset. */
+  birthDate?: string | null;
+  /** Avatar media id; null when absent or while the account is blocked. */
+  avatarUuid?: string | null;
+  /** Account phone as stored; may be empty. */
+  phone: string;
+  /** Account email as stored; may be empty. */
+  email: string;
+  /** Follower counter. */
+  followersCount: number;
+  /** Following counter (people plus communities). */
+  followingCount: number;
+  /** An account sanction is active. */
+  accountBlocked: boolean;
+  /** Sanction deadline (ISO 8601 UTC); null while accountBlocked is true means permanent. */
+  accountBlockedUntil?: string | null;
+}
+
 /** Body of POST /api/auth/refresh. */
 export interface RefreshRequest {
   /** Refresh token issued by login or by the previous refresh. */

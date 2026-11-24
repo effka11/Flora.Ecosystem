@@ -14,7 +14,7 @@ use std::fmt;
 use std::time::Duration;
 
 use flora_client_api_contracts::{
-    DisableTwoFactorRequest, LoginRequest, LoginResponse, RefreshRequest,
+    DisableTwoFactorRequest, LoginRequest, LoginResponse, MeResponse, RefreshRequest,
     TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
     TwoFactorSetupResponse,
 };
@@ -40,6 +40,9 @@ pub const AUTH_TWO_FACTOR_ENABLE_PATH: &str = "/api/auth/me/2fa/enable";
 /// Two-factor management path on `flora-api` (Bearer access token).
 pub const AUTH_TWO_FACTOR_PATH: &str = "/api/auth/me/2fa";
 
+/// Viewer path on `flora-api` (Bearer access token).
+pub const AUTH_ME_PATH: &str = "/api/auth/me";
+
 /// Upstream request timeout.
 pub const AUTH_UPSTREAM_TIMEOUT_SECONDS: u64 = 5;
 
@@ -57,6 +60,27 @@ pub enum LoginOutcome {
     Rejected,
     /// The upstream is unhealthy or broke the contract; retry later.
     Unavailable,
+}
+
+/// Outcome of one viewer read (`GET /api/auth/me`).
+#[derive(Clone)]
+pub enum ViewerOutcome {
+    /// The signed-in account and its own profile counters.
+    Viewer(Box<MeResponse>),
+    /// The access token is no longer valid: the shell drops the session.
+    Unauthenticated,
+    /// The upstream is unhealthy or broke the contract; keep the session.
+    Unavailable,
+}
+
+impl fmt::Debug for ViewerOutcome {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Viewer(_) => formatter.write_str("Viewer(<redacted>)"),
+            Self::Unauthenticated => formatter.write_str("Unauthenticated"),
+            Self::Unavailable => formatter.write_str("Unavailable"),
+        }
+    }
 }
 
 /// Outcome of one refresh attempt.
@@ -139,6 +163,17 @@ pub trait AuthUpstream: Send + Sync {
     /// logout must not be blocked by an unavailable upstream.
     fn logout<'a>(&'a self, access_token: &'a str) -> BoxFuture<'a, Result<(), AuthUpstreamError>>;
 
+    /// Reads the signed-in account behind an access token.
+    ///
+    /// A transport without viewer support fails closed: routes that need the
+    /// account identity report an outage instead of inventing a viewer.
+    fn me<'a>(
+        &'a self,
+        _access_token: &'a str,
+    ) -> BoxFuture<'a, Result<ViewerOutcome, AuthUpstreamError>> {
+        Box::pin(async { Ok(ViewerOutcome::Unavailable) })
+    }
+
     /// Starts two-factor enrolment and returns the secret and otpauth URI.
     ///
     /// A transport that does not implement account management keeps the
@@ -178,6 +213,7 @@ pub struct ReqwestAuthUpstream {
     login_url: String,
     refresh_url: String,
     logout_url: String,
+    me_url: String,
     two_factor_setup_url: String,
     two_factor_enable_url: String,
     two_factor_url: String,
@@ -199,6 +235,8 @@ impl ReqwestAuthUpstream {
             .map_err(|_| AuthUpstreamError::InvalidUrl)?;
         let logout_url = flora_client_http::join_url(base, AUTH_LOGOUT_PATH)
             .map_err(|_| AuthUpstreamError::InvalidUrl)?;
+        let me_url = flora_client_http::join_url(base, AUTH_ME_PATH)
+            .map_err(|_| AuthUpstreamError::InvalidUrl)?;
         let two_factor_setup_url = flora_client_http::join_url(base, AUTH_TWO_FACTOR_SETUP_PATH)
             .map_err(|_| AuthUpstreamError::InvalidUrl)?;
         let two_factor_enable_url = flora_client_http::join_url(base, AUTH_TWO_FACTOR_ENABLE_PATH)
@@ -215,6 +253,7 @@ impl ReqwestAuthUpstream {
             login_url,
             refresh_url,
             logout_url,
+            me_url,
             two_factor_setup_url,
             two_factor_enable_url,
             two_factor_url,
@@ -288,6 +327,27 @@ impl AuthUpstream for ReqwestAuthUpstream {
                 200..=204 | 401 | 403 => Ok(()),
                 _ => Err(AuthUpstreamError::Client),
             }
+        })
+    }
+
+    fn me<'a>(
+        &'a self,
+        access_token: &'a str,
+    ) -> BoxFuture<'a, Result<ViewerOutcome, AuthUpstreamError>> {
+        Box::pin(async move {
+            let response = self
+                .client
+                .get(&self.me_url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| AuthUpstreamError::Client)?;
+            let status = response.status();
+            let body = read_capped(response, self.max_body_bytes)
+                .await
+                .ok_or(AuthUpstreamError::Client)?;
+            Ok(classify_viewer(status.as_u16(), &body))
         })
     }
 
@@ -383,6 +443,16 @@ fn classify(status: u16, body: &[u8]) -> LoginOutcome {
         // own anonymous limit and reports this as a temporary outage.
         429 => LoginOutcome::Unavailable,
         _ => LoginOutcome::Unavailable,
+    }
+}
+
+fn classify_viewer(status: u16, body: &[u8]) -> ViewerOutcome {
+    match status {
+        200 => serde_json::from_slice::<MeResponse>(body)
+            .map(|viewer| ViewerOutcome::Viewer(Box::new(viewer)))
+            .unwrap_or(ViewerOutcome::Unavailable),
+        401 | 403 => ViewerOutcome::Unauthenticated,
+        _ => ViewerOutcome::Unavailable,
     }
 }
 
@@ -562,6 +632,87 @@ mod tests {
                 .expect_err("unreachable"),
             AuthUpstreamError::Client
         );
+    }
+
+    #[test]
+    fn viewer_verdicts_are_not_confused_with_upstream_faults() {
+        let viewer = br#"{"userUuid":"7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d","username":"alice","displayName":"Alice","status":"","phone":"","email":"alice@example.org","followersCount":1,"followingCount":2,"accountBlocked":false}"#;
+        match classify_viewer(200, viewer) {
+            ViewerOutcome::Viewer(response) => {
+                assert_eq!(response.username, "alice");
+                assert_eq!(
+                    response.user_uuid.as_str(),
+                    "7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d"
+                );
+                assert!(!response.account_blocked);
+            }
+            other => panic!("expected viewer, got {other:?}"),
+        }
+        for status in [401, 403] {
+            assert!(matches!(
+                classify_viewer(status, b"{}"),
+                ViewerOutcome::Unauthenticated
+            ));
+        }
+        for (status, body) in [
+            (500, b"{}".as_slice()),
+            (429, b"".as_slice()),
+            (200, b"not json".as_slice()),
+            (200, b"{}".as_slice()),
+            (
+                200,
+                br#"{"userUuid":"7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d","username":"alice","displayName":"Alice","status":"","phone":"","email":"a@b.c","followersCount":1,"followingCount":2,"accountBlocked":false,"roles":[]}"#.as_slice(),
+            ),
+        ] {
+            assert!(
+                matches!(classify_viewer(status, body), ViewerOutcome::Unavailable),
+                "{status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn viewer_transport_sends_bearer_and_parses_the_closed_contract() {
+        use axum::Router;
+        use axum::http::HeaderMap;
+        use axum::routing::get;
+
+        let app = Router::new().route(
+            AUTH_ME_PATH,
+            get(|headers: HeaderMap| async move {
+                assert_eq!(
+                    headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok()),
+                    Some("Bearer access-1")
+                );
+                axum::Json(serde_json::json!({
+                    "userUuid": "7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d",
+                    "username": "alice",
+                    "displayName": "Alice",
+                    "status": "",
+                    "phone": "",
+                    "email": "alice@example.org",
+                    "followersCount": 1,
+                    "followingCount": 2,
+                    "accountBlocked": false,
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+
+        let upstream = ReqwestAuthUpstream::new(&format!("http://{address}")).expect("transport");
+        match upstream.me("access-1").await.expect("viewer") {
+            ViewerOutcome::Viewer(viewer) => {
+                assert_eq!(viewer.username, "alice");
+                assert_eq!(viewer.followers_count, 1);
+            }
+            other => panic!("expected viewer, got {other:?}"),
+        }
     }
 
     #[test]

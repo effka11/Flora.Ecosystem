@@ -20,7 +20,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::generated::auth_contract::{
-    DisableTwoFactorRequest, LoginRequest, LoginResponse, RefreshRequest,
+    DisableTwoFactorRequest, LoginRequest, LoginResponse, MeResponse, RefreshRequest,
     TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
     TwoFactorSetupResponse,
 };
@@ -32,7 +32,8 @@ use crate::generated::feed::{
     PostVideoDto,
 };
 use crate::generated::shell_contract::{
-    BridgeTicket, ClientCacheSnapshot, FormToken, RenderContext, SseEnvelope, UpstreamContext,
+    BridgeExchangeRequest, BridgeTicket, BridgeTicketGrant, BridgeToken, ClientCacheSnapshot,
+    FormToken, RenderContext, SseEnvelope, UpstreamContext,
 };
 use crate::{instance, typescript};
 
@@ -76,6 +77,24 @@ pub const SHELL_FORM_TOKEN_GREEN: &str = "artifacts/contracts/shell/fixtures/for
 /// Valid `BridgeTicket`.
 pub const SHELL_BRIDGE_TICKET_GREEN: &str =
     "artifacts/contracts/shell/fixtures/bridge_ticket.green.json";
+/// Valid `BridgeExchangeRequest`.
+pub const SHELL_BRIDGE_EXCHANGE_REQUEST_GREEN: &str =
+    "artifacts/contracts/shell/fixtures/bridge_exchange_request.green.json";
+/// `BridgeExchangeRequest` with an undeclared field; must be rejected.
+pub const SHELL_BRIDGE_EXCHANGE_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/shell/fixtures/bridge_exchange_request.red.unknown_field.json";
+/// Valid `BridgeTicketGrant`.
+pub const SHELL_BRIDGE_TICKET_GRANT_GREEN: &str =
+    "artifacts/contracts/shell/fixtures/bridge_ticket_grant.green.json";
+/// `BridgeTicketGrant` without `origin`; must be rejected.
+pub const SHELL_BRIDGE_TICKET_GRANT_MISSING_ORIGIN: &str =
+    "artifacts/contracts/shell/fixtures/bridge_ticket_grant.red.missing_origin.json";
+/// Valid `BridgeToken`.
+pub const SHELL_BRIDGE_TOKEN_GREEN: &str =
+    "artifacts/contracts/shell/fixtures/bridge_token.green.json";
+/// `BridgeToken` with a foreign audience; must be rejected.
+pub const SHELL_BRIDGE_TOKEN_WRONG_AUDIENCE: &str =
+    "artifacts/contracts/shell/fixtures/bridge_token.red.wrong_audience.json";
 /// Valid `SseEnvelope`.
 pub const SHELL_SSE_ENVELOPE_GREEN: &str =
     "artifacts/contracts/shell/fixtures/sse_envelope.green.json";
@@ -105,6 +124,14 @@ pub const AUTH_LOGIN_RESPONSE_GREEN: &str =
 /// `LoginResponse` without `tokenType`; must be rejected.
 pub const AUTH_LOGIN_RESPONSE_MISSING_TOKEN_TYPE: &str =
     "artifacts/contracts/auth/fixtures/login_response.red.missing_token_type.json";
+/// Valid `MeResponse`.
+pub const AUTH_ME_RESPONSE_GREEN: &str = "artifacts/contracts/auth/fixtures/me_response.green.json";
+/// `MeResponse` with an undeclared field; must be rejected.
+pub const AUTH_ME_RESPONSE_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/auth/fixtures/me_response.red.unknown_field.json";
+/// `MeResponse` without `userUuid`; must be rejected.
+pub const AUTH_ME_RESPONSE_MISSING_USER_UUID: &str =
+    "artifacts/contracts/auth/fixtures/me_response.red.missing_user_uuid.json";
 /// Valid `RefreshRequest`.
 pub const AUTH_REFRESH_REQUEST_GREEN: &str =
     "artifacts/contracts/auth/fixtures/refresh_request.green.json";
@@ -254,8 +281,11 @@ const TS_GENERATED_FEED: &str = "packages/flora_client_core/src/contracts/genera
 const TS_GENERATED_INDEX: &str = "packages/flora_client_core/src/contracts/generated/index.ts";
 
 /// The `$defs` the shell contract must publish (`implementation_plan.md` §4 P1-6).
-const SHELL_DEFS: [&str; 7] = [
+const SHELL_DEFS: [&str; 10] = [
+    "BridgeExchangeRequest",
     "BridgeTicket",
+    "BridgeTicketGrant",
+    "BridgeToken",
     "CacheEntry",
     "ClientCacheSnapshot",
     "FormToken",
@@ -301,7 +331,7 @@ struct AuthDefinition {
 }
 
 /// The auth `$defs` inventory (`W2a1s`): a DTO is never dropped or added silently.
-const AUTH_DEFINITIONS: [AuthDefinition; 8] = [
+const AUTH_DEFINITIONS: [AuthDefinition; 9] = [
     AuthDefinition {
         name: "DisableTwoFactorRequest",
         fields: &["code", "password"],
@@ -327,6 +357,35 @@ const AUTH_DEFINITIONS: [AuthDefinition; 8] = [
             "refreshToken",
             "requiresProfileCompletion",
             "tokenType",
+        ],
+    },
+    AuthDefinition {
+        name: "MeResponse",
+        fields: &[
+            "accountBlocked",
+            "accountBlockedUntil",
+            "avatarUuid",
+            "birthDate",
+            "displayName",
+            "email",
+            "followersCount",
+            "followingCount",
+            "gender",
+            "phone",
+            "status",
+            "userUuid",
+            "username",
+        ],
+        required: &[
+            "accountBlocked",
+            "displayName",
+            "email",
+            "followersCount",
+            "followingCount",
+            "phone",
+            "status",
+            "userUuid",
+            "username",
         ],
     },
     AuthDefinition {
@@ -705,8 +764,8 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
 /// The shell contract publishes the exact `$defs` inventory, keeps provisional parts marked
 /// and owns a closed snapshot field allowlist (`implementation_plan.md` §4 P1-6).
 fn assert_shell_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-shell-version").and_then(Value::as_u64) != Some(1) {
-        bail!("{SHELL_SCHEMA}: x-shell-version must be 1");
+    if schema.get("x-shell-version").and_then(Value::as_u64) != Some(2) {
+        bail!("{SHELL_SCHEMA}: x-shell-version must be 2");
     }
     let defs = defs_of(SHELL_SCHEMA, schema)?;
     for name in SHELL_DEFS {
@@ -930,8 +989,8 @@ fn declares_null(property: &Value) -> bool {
 /// Auth is a closed `$defs` inventory with camelCase fields, explicit nullability and fixed
 /// required sets (`architecture.md` §4.3; `W2a1s`).
 fn assert_auth_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-auth-version").and_then(Value::as_u64) != Some(1) {
-        bail!("{AUTH_SCHEMA}: x-auth-version must be 1");
+    if schema.get("x-auth-version").and_then(Value::as_u64) != Some(2) {
+        bail!("{AUTH_SCHEMA}: x-auth-version must be 2");
     }
     let defs = defs_of(AUTH_SCHEMA, schema)?;
     let inventory = AUTH_DEFINITIONS
@@ -1308,6 +1367,7 @@ fn check_auth_fixtures(schema: &Value) -> Result<()> {
     for (definition, fixture) in [
         ("LoginRequest", AUTH_LOGIN_REQUEST_GREEN),
         ("LoginResponse", AUTH_LOGIN_RESPONSE_GREEN),
+        ("MeResponse", AUTH_ME_RESPONSE_GREEN),
         ("RefreshRequest", AUTH_REFRESH_REQUEST_GREEN),
         (
             "TwoFactorChallengeResponse",
@@ -1332,6 +1392,7 @@ fn check_auth_fixtures(schema: &Value) -> Result<()> {
 
     accept_fixture::<LoginRequest>(AUTH_LOGIN_REQUEST_GREEN)?;
     accept_fixture::<LoginResponse>(AUTH_LOGIN_RESPONSE_GREEN)?;
+    accept_fixture::<MeResponse>(AUTH_ME_RESPONSE_GREEN)?;
     accept_fixture::<RefreshRequest>(AUTH_REFRESH_REQUEST_GREEN)?;
     accept_fixture::<TwoFactorChallengeResponse>(AUTH_TWO_FACTOR_CHALLENGE_GREEN)?;
     accept_fixture::<TwoFactorPasswordRequest>(AUTH_TWO_FACTOR_PASSWORD_REQUEST_GREEN)?;
@@ -1354,6 +1415,16 @@ fn check_auth_fixtures(schema: &Value) -> Result<()> {
             "LoginResponse",
             AUTH_LOGIN_RESPONSE_MISSING_TOKEN_TYPE,
             "tokenType is required",
+        ),
+        (
+            "MeResponse",
+            AUTH_ME_RESPONSE_UNKNOWN_FIELD,
+            "the me response is closed",
+        ),
+        (
+            "MeResponse",
+            AUTH_ME_RESPONSE_MISSING_USER_UUID,
+            "userUuid is required",
         ),
         (
             "TwoFactorChallengeResponse",
@@ -1381,6 +1452,8 @@ fn check_auth_fixtures(schema: &Value) -> Result<()> {
         AUTH_LOGIN_RESPONSE_MISSING_TOKEN_TYPE,
         "tokenType is required",
     )?;
+    reject_fixture::<MeResponse>(AUTH_ME_RESPONSE_UNKNOWN_FIELD, "the me response is closed")?;
+    reject_fixture::<MeResponse>(AUTH_ME_RESPONSE_MISSING_USER_UUID, "userUuid is required")?;
     reject_fixture::<TwoFactorChallengeResponse>(
         AUTH_TWO_FACTOR_CHALLENGE_NON_BOOLEAN,
         "requiresTwoFactor is a boolean",
@@ -1635,6 +1708,21 @@ fn check_shell_fixtures() -> Result<()> {
     accept_fixture::<RenderContext>(SHELL_RENDER_CONTEXT_GREEN)?;
     accept_fixture::<FormToken>(SHELL_FORM_TOKEN_GREEN)?;
     accept_fixture::<BridgeTicket>(SHELL_BRIDGE_TICKET_GREEN)?;
+    accept_fixture::<BridgeExchangeRequest>(SHELL_BRIDGE_EXCHANGE_REQUEST_GREEN)?;
+    accept_fixture::<BridgeTicketGrant>(SHELL_BRIDGE_TICKET_GRANT_GREEN)?;
+    accept_fixture::<BridgeToken>(SHELL_BRIDGE_TOKEN_GREEN)?;
+    reject_fixture::<BridgeExchangeRequest>(
+        SHELL_BRIDGE_EXCHANGE_REQUEST_UNKNOWN_FIELD,
+        "the exchange request is closed",
+    )?;
+    reject_fixture::<BridgeTicketGrant>(
+        SHELL_BRIDGE_TICKET_GRANT_MISSING_ORIGIN,
+        "origin is required",
+    )?;
+    reject_fixture::<BridgeToken>(
+        SHELL_BRIDGE_TOKEN_WRONG_AUDIENCE,
+        "the bridge token audience is fixed to messaging",
+    )?;
     accept_fixture::<SseEnvelope>(SHELL_SSE_ENVELOPE_GREEN)?;
     accept_fixture::<ClientCacheSnapshot>(SHELL_CACHE_SNAPSHOT_GREEN)?;
     reject_fixture::<ClientCacheSnapshot>(

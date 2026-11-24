@@ -1,0 +1,10 @@
+{
+  "username": "alice",
+  "displayName": "Alice",
+  "status": "Building small tools.",
+  "phone": "",
+  "email": "alice@example.org",
+  "followersCount": 12,
+  "followingCount": 21,
+  "accountBlocked": false
+}

@@ -47,7 +47,9 @@ include!(concat!(env!("OUT_DIR"), "/schema_include.rs"));
 
 pub mod assets;
 pub mod auth_upstream;
+pub mod bridge_gate;
 pub mod bridge_ticket;
+pub mod bridge_token;
 pub mod content_upstream;
 pub mod cookies;
 pub mod csp;
@@ -78,14 +80,26 @@ pub mod upstream_response;
 
 pub use assets::{ASSET_PREFIX, AssetError, MANIFEST_FILE, WasmAssets};
 pub use auth_upstream::{
-    AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_REFRESH_PATH, AUTH_TWO_FACTOR_ENABLE_PATH,
-    AUTH_TWO_FACTOR_PATH, AUTH_TWO_FACTOR_SETUP_PATH, AUTH_UPSTREAM_MAX_BODY_BYTES,
-    AUTH_UPSTREAM_TIMEOUT_SECONDS, AccountOutcome, AuthUpstream, AuthUpstreamError, LoginOutcome,
-    RefreshOutcome, ReqwestAuthUpstream, SetupOutcome,
+    AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_ME_PATH, AUTH_REFRESH_PATH,
+    AUTH_TWO_FACTOR_ENABLE_PATH, AUTH_TWO_FACTOR_PATH, AUTH_TWO_FACTOR_SETUP_PATH,
+    AUTH_UPSTREAM_MAX_BODY_BYTES, AUTH_UPSTREAM_TIMEOUT_SECONDS, AccountOutcome, AuthUpstream,
+    AuthUpstreamError, LoginOutcome, RefreshOutcome, ReqwestAuthUpstream, SetupOutcome,
+    ViewerOutcome,
+};
+pub use bridge_gate::{
+    BRIDGE_EXCHANGE_PATH, BRIDGE_PREFLIGHT_MAX_AGE_SECONDS, BRIDGE_PROXY_ALLOW_HEADERS,
+    BRIDGE_TICKET_PATH, apply_cors, bearer_token, epoch_check_preflight, exchange,
+    exchange_preflight, issue_ticket, messaging_origin_of,
 };
 pub use bridge_ticket::{
     BRIDGE_TICKET_TTL_SECONDS, BridgeTicketError, BridgeTicketRequest,
-    apply_bridge_exchange_headers, consume_bridge_ticket, issue_bridge_ticket,
+    apply_bridge_exchange_headers, consume_bridge_ticket, consume_bridge_ticket_for_origin,
+    issue_bridge_ticket,
+};
+pub use bridge_token::{
+    BRIDGE_EPOCH_CHECK_PATH, BRIDGE_MESSAGING_PREFIX, BRIDGE_TOKEN_AUDIENCE,
+    BRIDGE_TOKEN_TTL_SECONDS, BridgeTokenBinding, BridgeTokenError, BridgeTokenRequest,
+    bridge_scope_allows, issue_bridge_token, verify_bridge_token,
 };
 pub use content_upstream::{
     CONTENT_CREATE_POST_PATH, CONTENT_UPSTREAM_MAX_BODY_BYTES, CONTENT_UPSTREAM_TIMEOUT_SECONDS,

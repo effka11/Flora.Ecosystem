@@ -39,6 +39,8 @@ pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub enum ReplayKeyRole {
     /// One-time `bridge_ticket`.
     Bridge,
+    /// Short-lived messaging-origin `bridge_token`.
+    BridgeToken,
     /// Consumed `form_token` marker (lives for the token's lifetime).
     FormConsumed,
     /// `form_token` idempotency record (lives for the replay window).
@@ -53,6 +55,7 @@ impl ReplayKeyRole {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Bridge => "bridge",
+            Self::BridgeToken => "bridge_token",
             Self::FormConsumed => "form",
             Self::FormResult => "form",
             Self::Rate => "rate",
@@ -61,7 +64,7 @@ impl ReplayKeyRole {
 
     const fn suffix(self) -> &'static str {
         match self {
-            Self::Bridge => "",
+            Self::Bridge | Self::BridgeToken => "",
             Self::FormConsumed => ":consumed",
             Self::FormResult => ":result",
             Self::Rate => "",
@@ -81,6 +84,12 @@ impl ReplayKey {
     #[must_use]
     pub fn bridge_ticket(ticket: &str) -> Self {
         Self::hashed(ReplayKeyRole::Bridge, ticket)
+    }
+
+    /// Key of a short-lived messaging-origin `bridge_token`.
+    #[must_use]
+    pub fn bridge_token(token: &str) -> Self {
+        Self::hashed(ReplayKeyRole::BridgeToken, token)
     }
 
     /// Atomically consumed marker of a `form_token`; TTL covers the token's

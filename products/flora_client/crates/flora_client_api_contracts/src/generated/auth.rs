@@ -52,6 +52,55 @@ pub struct LoginResponse {
     #[serde(rename = "tokenType")]
     pub token_type: ::std::string::String,
 }
+///Response of GET /api/auth/me: the signed-in account and its own profile counters. Never carries tokens.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct MeResponse {
+    ///An account sanction is active.
+    #[serde(rename = "accountBlocked")]
+    pub account_blocked: bool,
+    ///Sanction deadline (ISO 8601 UTC); null while accountBlocked is true means permanent.
+    #[serde(
+        rename = "accountBlockedUntil",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub account_blocked_until: ::std::option::Option<::std::string::String>,
+    ///Avatar media id; null when absent or while the account is blocked.
+    #[serde(
+        rename = "avatarUuid",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub avatar_uuid: ::std::option::Option<::std::string::String>,
+    ///Birth date as stored by the profile; null when unset.
+    #[serde(
+        rename = "birthDate",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub birth_date: ::std::option::Option<::std::string::String>,
+    ///Profile display name; empty until the profile is completed.
+    #[serde(rename = "displayName")]
+    pub display_name: ::std::string::String,
+    ///Account email as stored; may be empty.
+    pub email: ::std::string::String,
+    ///Follower counter.
+    #[serde(rename = "followersCount")]
+    pub followers_count: i64,
+    ///Following counter (people plus communities).
+    #[serde(rename = "followingCount")]
+    pub following_count: i64,
+    ///Profile gender code; null when unset.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub gender: ::std::option::Option<i32>,
+    ///Account phone as stored; may be empty.
+    pub phone: ::std::string::String,
+    ///Profile status line; empty when the profile has none.
+    pub status: ::std::string::String,
+    ///Account id (UUID, lowercase).
+    #[serde(rename = "userUuid")]
+    pub user_uuid: ::std::string::String,
+    ///Account handle without the leading @.
+    pub username: ::std::string::String,
+}
 ///Body of POST /api/auth/refresh.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]

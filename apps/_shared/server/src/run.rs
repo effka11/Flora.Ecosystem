@@ -28,7 +28,7 @@ use crate::upstream_context::UpstreamKeyRing;
 #[must_use]
 pub fn check_summary(policy: &ShellPolicy) -> String {
     format!(
-        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min form_rate={}/min,{}/day form_min_fill={}s service_aud={}",
+        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min form_rate={}/min,{}/day form_min_fill={}s service_aud={} bridge={} bridge_limit={}/min",
         policy.app.as_str(),
         policy.public_origin,
         policy.upstream_api_base,
@@ -37,7 +37,9 @@ pub fn check_summary(policy: &ShellPolicy) -> String {
         policy.form_rate_limit.per_minute,
         policy.form_rate_limit.per_day,
         policy.form_min_fill_seconds,
-        SERVICE_JWT_AUDIENCE
+        SERVICE_JWT_AUDIENCE,
+        policy.messaging_origin.as_deref().unwrap_or("off"),
+        policy.bridge_limit_per_minute
     )
 }
 
@@ -80,6 +82,7 @@ pub async fn serve_with_pages(
     let auth = Arc::new(ReqwestAuthUpstream::new(&policy.upstream_api_base)?);
     let content = Arc::new(ReqwestContentUpstream::new(&policy.upstream_api_base)?);
     let forms = build_forms(&policy).await?;
+    let bridge_replay = build_bridge_replay(&policy).await?;
     let upstream = Arc::new(
         ReqwestEpochUpstream::new(&policy.upstream_api_base)?
             .with_service(Arc::new(service_provider(policy.app)?)),
@@ -95,6 +98,9 @@ pub async fn serve_with_pages(
         .with_forms(forms);
     if let Some(front_door) = front_door {
         state = state.with_front_door(Arc::new(front_door));
+    }
+    if let Some(replay) = bridge_replay {
+        state = state.with_replay(replay);
     }
     let assets_summary = assets.as_ref().map_or_else(
         || "off".to_string(),
@@ -170,6 +176,12 @@ fn apply_env_overrides(policy: &mut ShellPolicy) -> anyhow::Result<()> {
     }
     if let Ok(value) = std::env::var("SHELL_FORM_MIN_FILL_SECONDS") {
         policy.form_min_fill_seconds = value.parse()?;
+    }
+    if let Ok(value) = std::env::var("SHELL_MESSAGING_ORIGIN") {
+        policy.messaging_origin = if value.is_empty() { None } else { Some(value) };
+    }
+    if let Ok(value) = std::env::var("SHELL_BRIDGE_RATE_LIMIT") {
+        policy.bridge_limit_per_minute = value.parse()?;
     }
     Ok(())
 }
@@ -283,6 +295,26 @@ async fn build_forms(policy: &ShellPolicy) -> anyhow::Result<Arc<dyn FormFlowPor
     }
 }
 
+/// Replay store for the origin bridge (tickets and tokens); the same Redis
+/// keyspace as the forms when `FLORA_REPLAY_REDIS_URL` is set. `None` when the
+/// policy has no messaging origin, so Gov never mounts the bridge routes.
+async fn build_bridge_replay(
+    policy: &ShellPolicy,
+) -> anyhow::Result<Option<Arc<dyn crate::replay_store::ReplayStore>>> {
+    if policy.messaging_origin.is_none() {
+        return Ok(None);
+    }
+    match std::env::var("FLORA_REPLAY_REDIS_URL") {
+        Ok(url) if !url.is_empty() => {
+            let store = crate::replay_store::RedisReplayStore::connect(&url).await?;
+            Ok(Some(Arc::new(store)))
+        }
+        _ => Ok(Some(Arc::new(
+            crate::replay_store::InMemoryReplayStore::new(),
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,9 +326,11 @@ mod tests {
         assert!(social.contains("form_token_ttl=1800s"));
         assert!(social.contains("form_rate=10/min,100/day"));
         assert!(social.contains("form_min_fill=3s"));
+        assert!(social.contains("bridge=https://messaging.flora-s.net"));
         let gov = check_summary(&ShellPolicy::gov());
         assert!(gov.starts_with("gov ok:"));
         assert!(gov.contains("form_token_ttl=3600s"));
+        assert!(gov.contains("bridge=off"));
     }
 
     #[test]

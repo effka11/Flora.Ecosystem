@@ -42,8 +42,9 @@ pub mod generated {
 pub use generated::{
     CreatePostRequest, CreatePostResponse, DisableTwoFactorRequest, FeedPageDto, FeedPostDto,
     FollowedReposterDto, FscpEpochCheckRequest, FscpEpochCheckResponse, LoginRequest,
-    LoginResponse, PostVideoDto, PostVideoStatus, RefreshRequest, TwoFactorChallengeResponse,
-    TwoFactorCodeRequest, TwoFactorPasswordRequest, TwoFactorSetupResponse,
+    LoginResponse, MeResponse, PostVideoDto, PostVideoStatus, RefreshRequest,
+    TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
+    TwoFactorSetupResponse,
 };
 
 /// Schema-version marker of the client API contract surface.

@@ -103,7 +103,7 @@ fn normalize_origin(value: &str) -> String {
 ///
 /// Returns [`BridgeTicketError`] for an empty binding, a collision or a store
 /// failure.
-pub async fn issue_bridge_ticket<S: ReplayStore>(
+pub async fn issue_bridge_ticket<S: ReplayStore + ?Sized>(
     store: &S,
     request: &BridgeTicketRequest,
     now: i64,
@@ -187,6 +187,53 @@ pub async fn consume_bridge_ticket<S: ReplayStore>(
     }
     if record.user_id != expected_user_id {
         return Err(BridgeTicketError::Binding("user_id"));
+    }
+    if !store.remove(&key).await? {
+        return Err(BridgeTicketError::Missing);
+    }
+    Ok(BridgeTicket {
+        exp: record.exp,
+        origin: newtype::<BridgeTicketOrigin>(&record.origin)?,
+        session_id: newtype::<BridgeTicketSessionId>(&record.session_id)?,
+        ticket: newtype::<BridgeTicketTicket>(ticket)?,
+        user_id: newtype::<BridgeTicketUserId>(&record.user_id)?,
+    })
+}
+
+/// Atomically consumes a ticket presented by the messaging origin itself.
+///
+/// The exchange carries no session or user id: both come from the stored
+/// binding, so the caller proves possession of the ticket and the exact
+/// `Origin`; the session id never leaves the shell.
+///
+/// # Errors
+///
+/// Returns [`BridgeTicketError`] for a malformed/unknown/expired/consumed
+/// ticket, a foreign origin or a store failure.
+pub async fn consume_bridge_ticket_for_origin<S: ReplayStore + ?Sized>(
+    store: &S,
+    ticket: &str,
+    now: i64,
+    expected_origin: &str,
+) -> Result<BridgeTicket, BridgeTicketError> {
+    if ticket.len() != BRIDGE_TICKET_BYTES * 2
+        || !ticket
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch))
+    {
+        return Err(BridgeTicketError::InvalidTicket);
+    }
+    let key = ReplayKey::bridge_ticket(ticket);
+    let Some(stored) = store.get(&key).await? else {
+        return Err(BridgeTicketError::Missing);
+    };
+    let record: StoredBridgeTicket =
+        serde_json::from_slice(&stored).map_err(|_| BridgeTicketError::Corrupt)?;
+    if now >= record.exp {
+        return Err(BridgeTicketError::Expired);
+    }
+    if record.origin != normalize_origin(expected_origin) {
+        return Err(BridgeTicketError::Binding("origin"));
     }
     if !store.remove(&key).await? {
         return Err(BridgeTicketError::Missing);
@@ -323,6 +370,44 @@ mod tests {
             .await
             .expect_err("expired"),
             BridgeTicketError::Expired
+        );
+    }
+
+    #[tokio::test]
+    async fn the_exchange_consumes_by_ticket_and_origin_only() {
+        let store = Store::with_clock(ManualClock::new(0));
+        let ticket = issued(&store, 0).await;
+        assert_eq!(
+            consume_bridge_ticket_for_origin(
+                &store,
+                ticket.ticket.as_str(),
+                1,
+                "https://evil.example",
+            )
+            .await
+            .expect_err("origin"),
+            BridgeTicketError::Binding("origin")
+        );
+        let consumed = consume_bridge_ticket_for_origin(
+            &store,
+            ticket.ticket.as_str(),
+            1,
+            "https://messaging.flora-s.net/",
+        )
+        .await
+        .expect("consume");
+        assert_eq!(consumed.session_id.as_str(), "sess-1");
+        assert_eq!(consumed.user_id.as_str(), "user-1");
+        assert_eq!(
+            consume_bridge_ticket_for_origin(
+                &store,
+                ticket.ticket.as_str(),
+                2,
+                "https://messaging.flora-s.net",
+            )
+            .await
+            .expect_err("replay"),
+            BridgeTicketError::Missing
         );
     }
 

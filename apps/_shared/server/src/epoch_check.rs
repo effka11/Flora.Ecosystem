@@ -21,13 +21,16 @@ use flora_client_http::{epoch_check_request_with_service, forwardable_response_h
 use serde_json::json;
 
 use crate::auth_upstream::AuthUpstream;
+use crate::bridge_token::{BRIDGE_EPOCH_CHECK_PATH, verify_bridge_token};
 use crate::cookies::read_cookie;
 use crate::csrf;
 use crate::form_runtime::FormFlowPort;
 use crate::front_door::FrontDoor;
 use crate::headers::{is_same_origin_request, strip_client_identity};
 use crate::policy::ShellPolicy;
+use crate::replay_store::ReplayStore;
 use crate::service_jwt::{ServiceTokenProvider, unix_now};
+use crate::session_guard::{self, AccessTokenOutcome};
 use crate::sessions::SessionTokens;
 use crate::upstream_context::UpstreamKeyRing;
 
@@ -137,6 +140,10 @@ pub struct ShellState {
     pub content: Option<Arc<dyn crate::content_upstream::ContentUpstream>>,
     /// Form token/idempotency/rate-limit runtime; `None` disables shell forms.
     pub forms: Option<Arc<dyn FormFlowPort>>,
+    /// Shared replay store for the origin bridge; `None` disables bridge routes.
+    pub replay: Option<Arc<dyn ReplayStore>>,
+    /// Fixed-window limit for the bridge endpoints and the bridge proxy.
+    pub bridge_rate: Arc<RateLimiter>,
 }
 
 impl ShellState {
@@ -149,6 +156,7 @@ impl ShellState {
         keys: Arc<UpstreamKeyRing>,
     ) -> Self {
         let rate = Arc::new(RateLimiter::new(policy.epoch_check_limit_per_minute));
+        let bridge_rate = Arc::new(RateLimiter::new(policy.bridge_limit_per_minute));
         Self {
             policy: Arc::new(policy),
             sessions,
@@ -160,6 +168,8 @@ impl ShellState {
             auth: None,
             content: None,
             forms: None,
+            replay: None,
+            bridge_rate,
         }
     }
 
@@ -200,6 +210,13 @@ impl ShellState {
         self.forms = Some(forms);
         self
     }
+
+    /// Mounts the origin-bridge replay store (tickets and bridge tokens).
+    #[must_use]
+    pub fn with_replay(mut self, replay: Arc<dyn ReplayStore>) -> Self {
+        self.replay = Some(replay);
+        self
+    }
 }
 
 /// Browser-facing router.
@@ -216,10 +233,27 @@ pub fn public_router(state: ShellState) -> Router {
 pub fn public_router_with(state: ShellState, pages: Router<ShellState>) -> Router {
     let has_front_door = state.front_door.is_some();
     let has_assets = state.assets.is_some();
+    let bridge = state.policy.messaging_origin.is_some() && state.replay.is_some();
+    let epoch = if bridge {
+        post(epoch_check).options(crate::bridge_gate::epoch_check_preflight)
+    } else {
+        post(epoch_check)
+    };
     let mut router = Router::new()
         .route("/health", get(health))
-        .route("/api/fscp/epoch-check", post(epoch_check))
+        .route("/api/fscp/epoch-check", epoch)
         .merge(pages);
+    if bridge {
+        router = router
+            .route(
+                crate::bridge_gate::BRIDGE_TICKET_PATH,
+                post(crate::bridge_gate::issue_ticket),
+            )
+            .route(
+                crate::bridge_gate::BRIDGE_EXCHANGE_PATH,
+                post(crate::bridge_gate::exchange).options(crate::bridge_gate::exchange_preflight),
+            );
+    }
     if has_assets {
         router = router.route("/flora-assets/{*path}", get(crate::assets::serve));
     }
@@ -270,6 +304,15 @@ async fn epoch_check(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Some(origin) = crate::bridge_gate::messaging_origin_of(&state, &headers) {
+        let mut response = bridge_epoch_check(&state, addr, &headers, body, &origin).await;
+        crate::bridge_gate::apply_cors(
+            &mut response,
+            &origin,
+            crate::bridge_gate::BRIDGE_PROXY_ALLOW_HEADERS,
+        );
+        return response;
+    }
     if !is_same_origin_request(&state.policy, &headers) {
         return error_response(
             StatusCode::FORBIDDEN,
@@ -299,6 +342,52 @@ async fn epoch_check(
     };
 
     let body = body.to_vec();
+    match state.upstream.check(&access_token, &body).await {
+        Ok(upstream) => upstream_response(upstream),
+        Err(_) => error_response(StatusCode::BAD_GATEWAY, "flora-api upstream unavailable"),
+    }
+}
+
+/// Epoch check presented by the messaging origin with a bridge token instead
+/// of the shell cookie (`origin_bridge.md` §2 item 4).
+async fn bridge_epoch_check(
+    state: &ShellState,
+    addr: SocketAddr,
+    headers: &HeaderMap,
+    body: Bytes,
+    origin: &str,
+) -> Response {
+    if !state.bridge_rate.allow(addr.ip()) {
+        let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "epoch-check rate limit");
+        response
+            .headers_mut()
+            .insert(http::header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return response;
+    }
+    let Some(token) = crate::bridge_gate::bearer_token(headers) else {
+        return error_response(StatusCode::UNAUTHORIZED, "bridge token required");
+    };
+    let Some(store) = &state.replay else {
+        return error_response(StatusCode::UNAUTHORIZED, "bridge store unavailable");
+    };
+    if !crate::bridge_token::bridge_scope_allows(BRIDGE_EPOCH_CHECK_PATH) {
+        return error_response(StatusCode::FORBIDDEN, "bridge scope");
+    }
+    let Ok(binding) = verify_bridge_token(store.as_ref(), token, unix_now(), origin).await else {
+        return error_response(StatusCode::UNAUTHORIZED, "bridge token is not accepted");
+    };
+    let access_token = match session_guard::access_token(state, &binding.session_id).await {
+        AccessTokenOutcome::Token(token) => token,
+        AccessTokenOutcome::Unauthenticated => {
+            return error_response(StatusCode::UNAUTHORIZED, "session is not active");
+        }
+        AccessTokenOutcome::Unavailable => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session refresh unavailable",
+            );
+        }
+    };
     match state.upstream.check(&access_token, &body).await {
         Ok(upstream) => upstream_response(upstream),
         Err(_) => error_response(StatusCode::BAD_GATEWAY, "flora-api upstream unavailable"),
@@ -541,11 +630,13 @@ mod tests {
                 upstream: upstream.clone(),
                 keys,
                 rate: Arc::new(RateLimiter::new(limit)),
+                bridge_rate: Arc::new(RateLimiter::new(30)),
                 front_door: None,
                 assets: None,
                 auth: None,
                 content: None,
                 forms: None,
+                replay: None,
             },
             upstream,
         )
