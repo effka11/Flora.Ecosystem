@@ -19,6 +19,8 @@ pub mod i18n;
 pub mod leptos_view;
 #[cfg(feature = "messaging")]
 pub mod messaging;
+#[cfg(feature = "leptos-ssr")]
+pub mod opener;
 pub mod pilot;
 
 pub use content::{
@@ -36,4 +38,10 @@ pub use messaging::{
     BRIDGE_CONNECTED, BRIDGE_ERROR, BRIDGE_LOCKED, BRIDGE_STATE_ATTR, BRIDGE_STATUS_ID,
     BRIDGE_UNREAD_ID, BRIDGE_WAITING, LABEL_CONNECTED_ATTR, LABEL_ERROR_ATTR, LABEL_LOCKED_ATTR,
     MESSAGING_ROUTE_KEY, MessagingContent, SHELL_ORIGIN_ATTR,
+};
+#[cfg(feature = "leptos-ssr")]
+pub use opener::{
+    CSRF_ATTR, CSRF_HEADER_ATTR, MESSAGING_FRAME_ID, MESSAGING_ORIGIN_ATTR, OPENER_CONNECTED,
+    OPENER_ERROR, OPENER_ROUTE_KEY, OPENER_STATE_ATTR, OPENER_STATUS_ID, OPENER_WAITING,
+    OpenerContent, TICKET_PATH_ATTR,
 };

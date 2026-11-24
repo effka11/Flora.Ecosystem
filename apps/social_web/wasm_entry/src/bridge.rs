@@ -25,6 +25,10 @@ pub const MESSAGE_READY: &str = "bridge:ready";
 pub const MESSAGE_TICKET: &str = "bridge:ticket";
 /// Chat → shell: request a fresh ticket before the token expires.
 pub const MESSAGE_RENEW: &str = "bridge:renew";
+/// Chat → shell: the bridge token is live and the proxy answered.
+pub const MESSAGE_CONNECTED: &str = "bridge:connected";
+/// Chat → shell: the exchange or the proxy probe failed.
+pub const MESSAGE_ERROR: &str = "bridge:error";
 /// Shell → chat: lock the surface and drop the token.
 pub const MESSAGE_LOCK: &str = "bridge:lock";
 /// Shell → chat: the session ended.
@@ -32,6 +36,14 @@ pub const MESSAGE_LOGOUT: &str = "bridge:logout";
 
 /// Renew this many seconds before the bridge token expires (`origin_bridge.md` §3).
 pub const RENEW_LEAD_SECONDS: i64 = 60;
+
+/// Retry a renewal that produced no new token this many seconds before the
+/// token expires; without a token by `exp` the chat locks.
+pub const RENEW_RETRY_LEAD_SECONDS: i64 = 30;
+
+/// Re-announce this document once if the shell has not answered the first
+/// `bridge:ready` within this many seconds (slow wasm load or a lost message).
+pub const READY_RETRY_SECONDS: i64 = 2;
 
 /// Largest accepted `postMessage` payload, bytes.
 pub const MAX_MESSAGE_BYTES: usize = 2048;
@@ -185,6 +197,13 @@ pub const fn renewal_due(exp: i64) -> i64 {
     if due < 0 { 0 } else { due }
 }
 
+/// When the chat retries a renewal that produced no new token.
+#[must_use]
+pub const fn renewal_retry_due(exp: i64) -> i64 {
+    let due = exp.saturating_sub(RENEW_RETRY_LEAD_SECONDS);
+    if due < 0 { 0 } else { due }
+}
+
 /// Parses the probe body `{ "unreadCount": <non-negative integer> }`.
 #[must_use]
 pub fn parse_unread_count(body: &str) -> Option<u64> {
@@ -325,6 +344,14 @@ mod tests {
             Some(RemoteMessage::Logout)
         ));
         assert!(accept_message(SHELL, true, SHELL, r#"{"type":"bridge:other"}"#, 1_000).is_none());
+        // Chat → shell acks are not shell → chat commands.
+        for ack in [MESSAGE_CONNECTED, MESSAGE_ERROR] {
+            let data = serde_json::json!({ "type": ack }).to_string();
+            assert!(
+                accept_message(SHELL, true, SHELL, &data, 1_000).is_none(),
+                "{ack} is chat → shell only"
+            );
+        }
     }
 
     #[test]
@@ -396,6 +423,9 @@ mod tests {
     fn renewal_and_probe_numbers_are_exact() {
         assert_eq!(renewal_due(1_000), 940);
         assert_eq!(renewal_due(10), 0);
+        assert_eq!(renewal_retry_due(1_000), 970);
+        assert_eq!(renewal_retry_due(10), 0);
+        assert!(renewal_due(1_000) < renewal_retry_due(1_000));
         assert_eq!(parse_unread_count(r#"{"unreadCount":3}"#), Some(3));
         assert_eq!(parse_unread_count(r#"{"unreadCount":0}"#), Some(0));
         assert_eq!(parse_unread_count(r#"{"unreadCount":-1}"#), None);

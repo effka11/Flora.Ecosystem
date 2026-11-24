@@ -190,7 +190,15 @@ pub fn render_response_with_body(
     } else {
         ERROR_CACHE_CONTROL
     };
-    render_response_with(page, body_html, policy, status, cache_control, LOCALE_VARY)
+    render_response_with(
+        page,
+        body_html,
+        policy,
+        status,
+        cache_control,
+        LOCALE_VARY,
+        &[],
+    )
 }
 
 /// Renders a page with an explicit cache policy and `Vary` list.
@@ -211,7 +219,35 @@ pub fn render_response_with_body_and_cache(
     cache_control: &str,
     vary: &str,
 ) -> Result<Response, RenderError> {
-    render_response_with(page, body_html, policy, status, cache_control, vary)
+    render_response_with(page, body_html, policy, status, cache_control, vary, &[])
+}
+
+/// Renders a page that may frame an explicit origin (the shell `/messages`
+/// opener frames the messaging origin). Every other directive stays at the
+/// baseline, so the framed page is not a relaxed CSP.
+///
+/// # Errors
+///
+/// Returns [`RenderError`] when the nonce or CSP cannot be built or the body
+/// carries `<script>`/`<style>`/comment markup.
+pub fn render_response_with_body_cache_and_frames(
+    page: &Page,
+    body_html: &str,
+    policy: &ShellPolicy,
+    status: StatusCode,
+    cache_control: &str,
+    vary: &str,
+    frame_src: &[&str],
+) -> Result<Response, RenderError> {
+    render_response_with(
+        page,
+        body_html,
+        policy,
+        status,
+        cache_control,
+        vary,
+        frame_src,
+    )
 }
 
 fn render_response_with(
@@ -221,11 +257,16 @@ fn render_response_with(
     status: StatusCode,
     cache_control: &str,
     vary: &str,
+    frame_src: &[&str],
 ) -> Result<Response, RenderError> {
     let nonce = csp::nonce().map_err(|_| RenderError::Nonce)?;
     let renderer = HtmlRenderer::new(nonce.clone(), stylesheet())?;
     let html = renderer.render_body(page, body_html)?;
-    let csp = csp::content_security_policy(&nonce, policy.csp_report_to.as_deref())?;
+    let csp = csp::content_security_policy_with_frames(
+        &nonce,
+        policy.csp_report_to.as_deref(),
+        frame_src,
+    )?;
 
     let mut response = Response::new(Body::from(html));
     *response.status_mut() = status;
@@ -480,6 +521,13 @@ a:hover { color: var(--flora-white-template); }
 }
 .flora-rules__list { margin: 0; padding-inline-start: var(--flora-grid-step); }
 .flora-rules__list li + li { margin-block-start: var(--flora-grid-step-fine); }
+.flora-messaging-frame {
+  display: block;
+  inline-size: 100%;
+  min-block-size: calc(48 * var(--flora-grid-step));
+  border: 0;
+}
+.flora-messaging__status { margin-block: 0 var(--flora-grid-step); }
 .flora-site-footer {
   padding: var(--flora-grid-step);
   border-block-start: 1px solid var(--flora-text-secondary);
@@ -635,6 +683,37 @@ mod tests {
             .and_then(|rest| rest.split('"').next())
             .expect("nonce");
         assert!(csp.contains(&format!("'nonce-{nonce}'")));
+    }
+
+    #[tokio::test]
+    async fn framed_pages_name_only_the_allowed_origin() {
+        let response = render_response_with_body_cache_and_frames(
+            &page(),
+            "<main id=\"flora-main\"></main>",
+            &ShellPolicy::social(),
+            StatusCode::OK,
+            PRIVATE_CACHE_CONTROL,
+            COOKIE_VARY,
+            &["https://messaging.flora-s.net"],
+        )
+        .expect("response");
+        let csp = response
+            .headers()
+            .get(CONTENT_SECURITY_POLICY)
+            .and_then(|value| value.to_str().ok())
+            .expect("csp");
+        assert!(csp.contains("frame-src https://messaging.flora-s.net"));
+        assert!(!csp.contains("frame-src 'none'"));
+        let bad = render_response_with_body_cache_and_frames(
+            &page(),
+            "<main></main>",
+            &ShellPolicy::social(),
+            StatusCode::OK,
+            PRIVATE_CACHE_CONTROL,
+            COOKIE_VARY,
+            &["'self'"],
+        );
+        assert!(matches!(bad, Err(RenderError::Csp(_))));
     }
 
     #[tokio::test]

@@ -135,5 +135,13 @@
   "messaging.status.error": "Не удалось подключиться. Откройте чат снова из Flora.",
   "messaging.unread.label": "Непрочитанные сообщения",
   "messaging.empty.title": "Пока нет переписок",
-  "messaging.empty.body": "Переписки появятся здесь после разблокировки чата."
+  "messaging.empty.body": "Переписки появятся здесь после разблокировки чата.",
+  "messaging.opener.title": "Сообщения",
+  "messaging.opener.description": "Откройте сообщения Flora",
+  "messaging.opener.skip": "Перейти к сообщениям",
+  "messaging.opener.frame_title": "Чат Flora",
+  "messaging.opener.status.waiting": "Подключение к Flora…",
+  "messaging.opener.status.connected": "Чат открыт.",
+  "messaging.opener.status.error": "Не удалось открыть чат. Войдите снова или откройте его из Flora.",
+  "messaging.opener.noscript": "Для чата нужен JavaScript. Включите его и перезагрузите страницу."
 }

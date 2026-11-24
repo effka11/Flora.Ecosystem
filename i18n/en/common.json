@@ -135,5 +135,13 @@
   "messaging.status.error": "Could not connect. Reopen chat from Flora.",
   "messaging.unread.label": "Unread messages",
   "messaging.empty.title": "No conversations yet",
-  "messaging.empty.body": "Conversations appear here once chat is unlocked."
+  "messaging.empty.body": "Conversations appear here once chat is unlocked.",
+  "messaging.opener.title": "Messages",
+  "messaging.opener.description": "Open your Flora messages",
+  "messaging.opener.skip": "Skip to messages",
+  "messaging.opener.frame_title": "Flora chat",
+  "messaging.opener.status.waiting": "Connecting to Flora…",
+  "messaging.opener.status.connected": "Chat is open.",
+  "messaging.opener.status.error": "Could not open chat. Sign in again or reopen it from Flora.",
+  "messaging.opener.noscript": "Chat needs JavaScript. Enable it and reload the page."
 }

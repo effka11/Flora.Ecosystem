@@ -7,6 +7,7 @@
 ## 1. Топология
 
 - Shell (`shell.<domain>`) — единственная browser auth edge.
+- Shell `/messages` — **opener-страница**, а не чат: SSR-only chrome (live-session gate, CSRF, ticket mint) и iframe с messaging origin. Chat state и E2E-ключи живут только на messaging origin; opener не второй auth edge и не несёт chat-артефакт.
 - Messaging origin (`messaging.<domain>`) — отдельный origin с собственным `wasm-entry`/артефактом (`chat` profile) и отдельным IndexedDB namespace.
 - Messaging origin не получает refresh-cookie; получает short-lived bridge token через ticket exchange.
 - Media origin (`media.<domain>`) — отдельно; см. [`signed_urls.md`](../media/signed_urls.md).
@@ -27,7 +28,8 @@ Messaging origin — отдельный route group/deployment entry. Он уч�
 ## 3. Продление и lease
 
 - За 60 s до истечения messaging отправляет `postMessage({type: "bridge:renew"})` в shell (iframe — `parent`; separate window — сохранённая ссылка/`event.source`).
-- Shell проверяет origin/source и rate-limit, выдаёт новый one-time ticket; messaging обменивает его тем же endpoint.
+- Shell проверяет origin/source и rate-limit, выдаёт новый one-time ticket; messaging обменивает его тем же endpoint. Один retry допустим, если новый ticket не пришёл; без нового token к `exp` messaging блокируется.
+- Messaging сообщает shell `bridge:connected` (token живой, proxy ответил) и `bridge:error` (exchange/proxy failure); opener repaints статус только по этим ack, а не по факту выдачи ticket.
 - Если shell недоступен/окно закрыто — re-auth, не тихая потеря сессии; refresh-cookie на messaging origin не появляется.
 - Unlock lease: messaging origin держит unlocked-состояние не дольше TTL bridge token и idle-порога; при истечении или `renew` failure — zeroize plaintext/keys, очистка DOM, re-auth.
 - `bridge:lock` — дополнительный сигнал, не единственный триггер.
@@ -51,7 +53,7 @@ Messaging origin — отдельный route group/deployment entry. Он уч�
 
 ## 6. Тесты
 
-- wrong origin/source, replay, expired, cross-tab, missing ticket, renewal, rate limit.
+- wrong origin/source, replay, expired, cross-tab, missing ticket, renewal, rate limit; opener mint failure → lock; token expiry без renewal → lock и очистка token/state.
 - ReplayStore unavailable/restart/multi-instance; ticket not accepted on store failure.
 - ticket-in-URL absence, wrong audience/scope, epoch-check allowed under `aud=messaging`, denied under other scope.
 - no direct `flora-api` CORS.

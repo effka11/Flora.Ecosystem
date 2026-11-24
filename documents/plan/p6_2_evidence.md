@@ -164,3 +164,62 @@
 - **Renewal в браузере** (ждёт 240 s до `exp-60`), auto-lock по истечении token, SSE/real-time, cross-tab и logout ack — unit/следующий E2E.
 - **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2; perf/G2-метрики chat-страницы.
 - **Бюджет**: chat-артефакт пока линкует контент shell-view (247 KB gzip), FSCP-профиль и UI-бюджеты — следующий срез. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2d — shell opener `/messages` + renewal/expiry (2026-11-24)
+
+- **Вход:** HEAD `2d5467f` (`p6-2c`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; separate-window и FSCP unlock — residual.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2d | shell `/messages` opener + renewal/expiry | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; separate-window, FSCP unlock/real chat UI, provisioning — residual) | гейты ниже | social_web_server::opener; messages_opener.js; social_web_view::opener; csp frames; chat token-expiry/renewal/acks; E2E opener/harness/expiry`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Shell route | `social_web_server::opener` — `GET /messages`: rollback `SHELL_ROUTE_MESSAGES`, 404 без messaging origin/replay store, живая сессия или `303 /login` + `no-store`, иначе `private, no-store` + `Vary: Cookie`, `noindex`; CSRF берётся из session chrome (fresh mint + `Set-Cookie` при отсутствии cookie). |
+| View | `social_web_view::opener` — en/ru/ar, RTL, skip-link, статус-узел `role=status`, iframe messaging origin (`referrerpolicy=no-referrer`, `sandbox=allow-scripts allow-same-origin allow-forms`), `<noscript>`, data-контракт (`data-flora-messaging-origin`/`ticket-path`/`csrf-header`/`csrf`/`opener`). SSR-only: без hydration payload и без shell wasm loader tag. |
+| CSP | `csp::content_security_policy_with_frames` + `render_response_with_body_cache_and_frames`: ровно один валидированный `frame-src <origin>`, `frame-ancestors 'none'`, `require-trusted-types-for 'script'` и остальной baseline без изменений; origin-валидатор отвергает path/query/`'self'`/wildcard. |
+| Opener script | `apps/social_web/server/src/messages_opener.js` (shell-owned статика): `ETag` + `Cache-Control: no-cache` + `nosniff` + `CORP`; SRI `sha384` в документе считается из тех же байтов. Скрипт валидирует origin+source, свежесть/формат grant, mint только через same-origin ticket path с CSRF-заголовком, без string sinks/`eval`/storage. |
+| Chat state machine | Renewal теперь от `exp` **bridge token** (300 s), не тикета (60 s): прежняя привязка давала `renewal_due = now` и немедленный цикл renew→ticket→renew. Добавлены одно retry (`exp-30`), hard lock по `exp` (token/timers/unread очищаются) и однократный re-announce `bridge:ready`, если shell не успел установить listener. |
+| Акки | Chat → shell: `bridge:connected` (token живой, proxy ответил) и `bridge:error`; shell→chat набор не расширялся (`ticket`/`lock`/`logout`), inbound ack игнорируются тестом. Opener repaints статус только по этим сообщениям, не по факту выдачи тикета. |
+| Chrome/a11y | Opener несёт стандартные landmarks: banner с brand-ссылкой на `/feed`, именованный nav (feed), `main` с h1/статусом/iframe, footer, skip-link; `/messages` добавлен в `ax_smoke` AUTH_ROUTES (структурный гейт требует nav/footer). |
+| E2E | `tools/p6_2/bridge_e2e.mjs` — три сценария на движок: real opener (SSR-контракт, ticket, renewal, lock, anonymous→`/login`), harness negatives (self-lock, top-level, ticket-in-URL), expiry (exchange `exp` переписан на +3 s, renew замьючен → lock по истечении). |
+
+### Архитектурное решение
+
+- **Opener — продуктовая точка входа, а не чат.** Shell отдаёт только chrome, CSRF-тикет и iframe; сообщения, ключи и FSCP unlock остаются на messaging origin. Страница SSR-only, поэтому в неё не линкуется ни shell hydration artifact, ни chat-артефакт.
+- **CSP расширяется точечно.** `frame-src` получает единственный origin через валидирующий seam; любая другая страница сохраняет `frame-src 'none'`, а `frame-ancestors`/TT остаются baseline. Инлайн-скрипт по-прежнему невозможен: opener — внешний SRI-pinned файл.
+- **SRI без build-step.** Скрипт маленький и статический, поэтому хэш считается из `include_str!`-байтов при старте; `ETag` + `no-cache` не дают браузеру смешать старые байты с новым integrity.
+- **Renewal живёт по токену, lock — по его `exp`.** Тикет — короткоживущая capability (60 s), токен — сессия бриджа (300 s); renewal по тикету был ошибкой среза P6-2c. При отсутствии нового токена к `exp` чат блокируется и стирает token/timers/unread, а не держит мёртвую сессию (`origin_bridge.md` §3).
+- **Shell не узнаёт о состоянии чата косвенно.** `bridge:connected`/`bridge:error` — явные ack; opener не пишет «Connected» только потому, что отправил тикет.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo test --workspace` | **2632 passed, 0 failed, 7 ignored** (+11) |
+| `cargo test -p social-web-server` | 55 passed (5 opener) |
+| `cargo test -p social-web-view --features leptos-ssr` | 41 passed (3 opener) |
+| `cargo test -p social-web-wasm-entry --features chat` | 14 passed (bridge renewal/ack/retry) |
+| `cargo check -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown` | ok |
+| `cargo test -p flora-tokens` | 6 passed (145 keys parity, generated in sync) |
+| `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `flora-contracts-schema generate --check` / `check` | 16 артефактов без drift; fixtures green/red |
+| `node tools/check_path_names.mjs` | 2 854 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 файла, 0 broken, 0 numeric TTL, 0 cross-doc |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `node tools/check_client_web_features.mjs` | 3 host + 3 wasm профиля, feature map exact |
+| `pwsh validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 existing + 0 planned / 29 decisions |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` / `npm run lint` | ok / 0 errors (30 pre-existing mobile warnings) |
+| `npm run test` | 1 083 / 1 084 — известный mobile RN-entry residual |
+| `wasm_assets --features chat --route-group messaging` | build `3062c17f91fc4371`: wasm 777 847 B raw / **248 009 B gzip** (budget ok) |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX structure **30/30** в Chromium/Firefox/WebKit (включая `/messages` × en/ru/ar), axe 0 critical/serious, Chromium CDP AX tree ok |
+| `node tools/p6_2/bridge_e2e.mjs` | **Chromium/Firefox/WebKit pass** — 9 browser-сценариев + server-контракт; 0 console errors |
+
+### Residual (P6-2 не закрыт)
+
+- **Separate-window**: `window.open` + shell `COOP: same-origin-allow-popups` и проверка `event.source === opener`; сейчас opener — iframe-only.
+- **FSCP/unlock и реальный chat UI**: conversations/thread/composer/stickers/voice, device keys/approve/key-backup, `flora-client-web/fscp` в chat-артефакте; `/messages` пока SSR-скелет без данных.
+- **SSE/real-time**, cross-tab и logout ack (opener умирает при навигационной logout-форме; нужен явный ack-матрикс).
+- **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf-метрики chat-страницы. **Коммитов нет; production chat cut не объявлен.**

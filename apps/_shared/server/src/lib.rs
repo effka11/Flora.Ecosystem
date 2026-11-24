@@ -114,7 +114,10 @@ pub use cookies::{
     CLEAR_SITE_DATA, CookieError, clear_csrf_cookie, clear_refresh_cookie, csrf_cookie,
     read_cookie, refresh_cookie,
 };
-pub use csp::{CspError, PERMISSIONS_POLICY, REFERRER_POLICY, content_security_policy};
+pub use csp::{
+    CspError, PERMISSIONS_POLICY, REFERRER_POLICY, content_security_policy,
+    content_security_policy_with_frames, frame_source,
+};
 pub use csrf::{CsrfError, constant_time_eq, new_csrf_token};
 pub use data_plane::{
     CLIENT_SNAPSHOT_VERSION, DATA_PLANE_CACHE_CONTROL, DATA_PLANE_VARY, FetchReason,
@@ -170,7 +173,8 @@ pub use policy::{AppId, PolicyError, ShellPolicy};
 pub use render::{
     COOKIE_VARY, ERROR_CACHE_CONTROL, HtmlRenderer, LOCALE_VARY, PILOT_CACHE_CONTROL,
     PRIVATE_CACHE_CONTROL, RenderError, render_document_with_body, render_error_response,
-    render_response, render_response_with_body, render_response_with_body_and_cache, stylesheet,
+    render_response, render_response_with_body, render_response_with_body_and_cache,
+    render_response_with_body_cache_and_frames, stylesheet,
 };
 pub use render_context::{
     RENDER_CONTEXT_TTL_SECONDS, RenderRequest, issue_render_context, verify_render_context,

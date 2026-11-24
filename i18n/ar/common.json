@@ -135,5 +135,13 @@
   "messaging.status.error": "تعذر الاتصال. أعد فتح المحادثة من Flora.",
   "messaging.unread.label": "رسائل غير مقروءة",
   "messaging.empty.title": "لا محادثات بعد",
-  "messaging.empty.body": "ستظهر المحادثات هنا بعد فتح قفل الدردشة."
+  "messaging.empty.body": "ستظهر المحادثات هنا بعد فتح قفل الدردشة.",
+  "messaging.opener.title": "الرسائل",
+  "messaging.opener.description": "افتح رسائل Flora",
+  "messaging.opener.skip": "انتقل إلى الرسائل",
+  "messaging.opener.frame_title": "دردشة Flora",
+  "messaging.opener.status.waiting": "جارٍ الاتصال بـ Flora…",
+  "messaging.opener.status.connected": "المحادثة مفتوحة.",
+  "messaging.opener.status.error": "تعذر فتح المحادثة. سجّل الدخول من جديد أو أعد فتحها من Flora.",
+  "messaging.opener.noscript": "تحتاج المحادثة إلى JavaScript. فعّله وأعد تحميل الصفحة."
 }

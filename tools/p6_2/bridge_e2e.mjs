@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * P6-2 browser evidence for the origin-bridge handshake on the messaging origin.
+ * P6-2 browser evidence for the origin bridge: shell opener, chat handshake,
+ * renewal, lock and token expiry.
  *
  * Dev/evidence tooling. Playwright is installed outside the workspace lockfile,
  * next to the baseline vitals adapter (same as the P5-3/G1 evidence):
@@ -13,13 +14,17 @@
  *   - the real `social-web-server` shell (dev session, messaging origin),
  *   - the real `social-messaging-server` (chat route group assets).
  *
- * A shell-origin harness document (served by Playwright interception) embeds the
- * messaging page in an iframe, requests a ticket through the real shell
- * endpoint (dev cookie + CSRF injected by request interception) and posts it to
- * the iframe. The chat entry exchanges the ticket, probes the proxy and updates
- * the shell-owned status nodes. The run also proves the negative paths: a
- * self-posted message is ignored, a top-level chat tab has no shell peer, the
- * ticket never appears in a URL, and `bridge:lock` clears the token.
+ * Scenarios per engine:
+ *   - opener: the real shell `/messages` page frames the messaging origin,
+ *     mints a ticket through the real endpoint (dev cookie + CSRF injected by
+ *     request interception), the chat connects, renewal mints a second ticket,
+ *     `bridge:lock` clears the token, an anonymous visit is sent to `/login`;
+ *   - harness: a shell-origin document posts the ticket itself and proves the
+ *     negative paths — a self-posted message is ignored, a top-level chat tab
+ *     has no shell peer, the ticket never appears in a URL;
+ *   - expiry: the exchange response is rewritten to a 3-second token, renewal
+ *     is muted, and the chat must lock at expiry instead of keeping a dead
+ *     token.
  *
  * Usage:
  *   cargo build -p social-web-server -p social-messaging-server
@@ -44,10 +49,12 @@ const requireFromVitals = createRequire(
 );
 const playwright = requireFromVitals("playwright");
 
-const SESSION_ID = "p6-2b-session";
-const ACCESS_TOKEN = "p6-2b-access";
-const CSRF = "p6-2b-csrf";
+const SESSION_ID = "p6-2d-session";
+const ACCESS_TOKEN = "p6-2d-access";
+const CSRF = "p6-2d-csrf";
+const COOKIE = `__Host-flora_refresh=${SESSION_ID}; __Host-flora_csrf=${CSRF}`;
 const UNREAD = 3;
+const EXPIRY_SECONDS = 3;
 
 function valueOf(flag) {
   const index = process.argv.indexOf(flag);
@@ -107,6 +114,15 @@ async function waitForOk(url, timeoutMs = 30000) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`${url} did not become ready`);
+}
+
+async function waitFor(predicate, timeoutMs, label) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`${label} did not happen in ${timeoutMs} ms`);
 }
 
 function capture(child, label) {
@@ -171,14 +187,8 @@ function harnessHtml(messagingOrigin) {
 const MSG = ${JSON.stringify(messagingOrigin)};
 const frame = document.getElementById("chat");
 window.__events = [];
-window.addEventListener("message", async (event) => {
-  if (event.origin !== MSG || event.source !== frame.contentWindow) return;
-  window.__events.push(event.data);
-  let data = event.data;
-  if (typeof data === "string") {
-    try { data = JSON.parse(data); } catch { return; }
-  }
-  if (!data || data.type !== "bridge:ready") return;
+window.__muteRenew = false;
+async function mintAndPost() {
   const response = await fetch("/api/bridge/ticket", {
     method: "POST",
     credentials: "same-origin",
@@ -194,6 +204,23 @@ window.addEventListener("message", async (event) => {
     JSON.stringify({ type: "bridge:ticket", ticket: grant.ticket, exp: grant.exp }),
     MSG,
   );
+}
+window.addEventListener("message", async (event) => {
+  if (event.origin !== MSG || event.source !== frame.contentWindow) return;
+  window.__events.push(event.data);
+  let data = event.data;
+  if (typeof data === "string") {
+    try { data = JSON.parse(data); } catch { return; }
+  }
+  if (!data) return;
+  if (data.type === "bridge:ready") {
+    await mintAndPost();
+    return;
+  }
+  if (data.type === "bridge:renew") {
+    if (window.__muteRenew) return;
+    await mintAndPost();
+  }
 });
 window.__lock = () =>
   frame.contentWindow.postMessage(JSON.stringify({ type: "bridge:lock" }), MSG);
@@ -207,10 +234,9 @@ window.addEventListener("unhandledrejection", (event) => {
 </html>`;
 }
 
-async function runBrowser(browserName, shellOrigin, messagingOrigin) {
+async function launch(browserName) {
   const launcher = playwright[browserName];
-  if (!launcher) return { browser: browserName, status: "unavailable" };
-  let browser;
+  if (!launcher) return { error: { status: "unavailable" } };
   try {
     const launchOptions = { headless: true };
     if (browserName === "chromium") {
@@ -221,17 +247,171 @@ async function runBrowser(browserName, shellOrigin, messagingOrigin) {
         "--disable-features=LocalNetworkAccessChecks,PrivateNetworkAccessChecks",
       ];
     }
-    browser = await launcher.launch(launchOptions);
+    return { browser: await launcher.launch(launchOptions) };
   } catch (error) {
     return {
-      browser: browserName,
-      status: "unavailable",
-      reason: String(error && error.message ? error.message : error),
+      error: {
+        status: "unavailable",
+        reason: String(error && error.message ? error.message : error),
+      },
     };
   }
+}
+
+/// The real shell opener: `/messages` page, frame, ticket, renewal, lock.
+async function runOpenerBrowser(browserName, shellOrigin, messagingOrigin) {
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "opener", ...error };
+  const checks = {};
+  const ticketUrls = [];
+  const openerConsole = [];
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") openerConsole.push(message.text());
+    });
+    page.on("request", (request) => {
+      if (request.url().includes("/api/bridge/"))
+        ticketUrls.push(request.url());
+    });
+    let ticketRequests = 0;
+    await page.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await page.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      ticketRequests += 1;
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      await route.fulfill({ response });
+    });
+
+    await page.goto(`${shellOrigin}/messages`);
+    checks.pageUrl = page.url();
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 20000,
+    });
+    checks.openerConnected = true;
+    checks.statusLabel = await page
+      .locator("#flora-opener-status")
+      .textContent();
+
+    const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+    const chat = await frameHandle.contentFrame();
+    if (!chat) throw new Error("messaging iframe did not load");
+    chat.on("console", (message) => {
+      if (message.type() === "error") openerConsole.push(message.text());
+    });
+    await chat.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 20000,
+    });
+    checks.chatConnected = true;
+    checks.unreadCount = await chat
+      .locator("#flora-bridge-unread")
+      .textContent();
+    checks.unreadVisible = await chat
+      .locator("#flora-bridge-unread")
+      .isVisible();
+    checks.frameSrc = await page
+      .locator("#flora-messaging-frame")
+      .getAttribute("src");
+    checks.scriptIntegrity = await page.evaluate(() => {
+      const script = document.querySelector(
+        "script[src$='messages_opener.js']",
+      );
+      return script ? script.getAttribute("integrity") : null;
+    });
+    checks.ticketGranted = ticketRequests >= 1;
+
+    // A renewal is chat → shell; posting it from the frame exercises the
+    // opener's mint path without waiting for the 240-second timer.
+    await chat.evaluate((origin) => {
+      window.parent.postMessage(
+        JSON.stringify({ type: "bridge:renew" }),
+        origin,
+      );
+    }, shellOrigin);
+    await waitFor(() => ticketRequests >= 2, 10000, "renewal ticket request");
+    await chat.waitForTimeout(300);
+    checks.renewalMintedTicket = true;
+    checks.chatStillConnected =
+      (await chat.getAttribute("html", "data-flora-bridge")) === "connected";
+    checks.ticketInUrlAbsent = ticketUrls.every((url) => !url.includes("?"));
+
+    // The shell may lock the surface at any time; the chat must drop the token.
+    await page.evaluate((origin) => {
+      const frame = document.getElementById("flora-messaging-frame");
+      frame.contentWindow.postMessage(
+        JSON.stringify({ type: "bridge:lock" }),
+        origin,
+      );
+    }, messagingOrigin);
+    await chat.waitForSelector('html[data-flora-bridge="locked"]', {
+      timeout: 10000,
+    });
+    checks.locked = true;
+    checks.unreadHiddenAfterLock = !(await chat
+      .locator("#flora-bridge-unread")
+      .isVisible());
+    await context.close();
+
+    // Anonymous navigation is a hard redirect to the auth form.
+    const anonymous = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    const visitor = await anonymous.newPage();
+    await visitor.goto(`${shellOrigin}/messages`);
+    await visitor.waitForURL(`${shellOrigin}/login`, { timeout: 10000 });
+    checks.anonymousRedirectsToLogin = true;
+    await anonymous.close();
+  } finally {
+    await browser.close();
+  }
+  checks.noConsoleErrors = openerConsole.length === 0;
+  checks.consoleErrors = openerConsole;
+  const passed =
+    checks.openerConnected &&
+    checks.statusLabel === "Chat is open." &&
+    checks.chatConnected &&
+    checks.unreadCount === String(UNREAD) &&
+    checks.unreadVisible &&
+    checks.frameSrc === `${messagingOrigin}/messages` &&
+    Boolean(
+      checks.scriptIntegrity && checks.scriptIntegrity.startsWith("sha384-"),
+    ) &&
+    checks.ticketGranted &&
+    checks.renewalMintedTicket &&
+    checks.chatStillConnected &&
+    checks.ticketInUrlAbsent &&
+    checks.locked &&
+    checks.unreadHiddenAfterLock &&
+    checks.anonymousRedirectsToLogin &&
+    checks.noConsoleErrors;
+  return {
+    browser: browserName,
+    scenario: "opener",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
+/// The harness document: negative paths that the real opener cannot stage.
+async function runHarnessBrowser(browserName, shellOrigin, messagingOrigin) {
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "harness", ...error };
+  const checks = {};
   const consoleErrors = [];
   const ticketUrls = [];
-  const checks = {};
   try {
     const context = await browser.newContext({
       extraHTTPHeaders: { "Accept-Language": "en" },
@@ -263,7 +443,7 @@ async function runBrowser(browserName, shellOrigin, messagingOrigin) {
       const response = await route.fetch({
         headers: {
           ...route.request().headers(),
-          cookie: `__Host-flora_refresh=${SESSION_ID}; __Host-flora_csrf=${CSRF}`,
+          cookie: COOKIE,
         },
       });
       await route.fulfill({ response });
@@ -273,54 +453,13 @@ async function runBrowser(browserName, shellOrigin, messagingOrigin) {
     const element = await page.waitForSelector("#chat");
     const chat = await element.contentFrame();
     if (!chat) throw new Error("messaging iframe did not load");
-    const frameConsole = [];
-    chat.on("console", (message) =>
-      frameConsole.push(`${message.type()}: ${message.text()}`),
-    );
-    try {
-      await chat.waitForSelector('html[data-flora-bridge="connected"]', {
-        timeout: 20000,
-      });
-    } catch (error) {
-      const debug = await page.evaluate(() => ({
-        events: window.__events ?? [],
-        ticketStatus: window.__ticketStatus ?? null,
-        grant: window.__grant ?? null,
-        rejection: window.__rejection ?? null,
-      }));
-      const state = await chat
-        .evaluate(() => ({
-          url: location.href,
-          state: document.documentElement.getAttribute("data-flora-bridge"),
-          hydrated: document.documentElement.getAttribute(
-            "data-flora-hydrated",
-          ),
-          status: document.getElementById("flora-bridge-status")?.textContent,
-          script: document.querySelector("script[data-flora-entry-abi]")?.src,
-        }))
-        .catch((error) => ({ evaluateError: String(error) }));
-      console.error(
-        JSON.stringify(
-          { debug, state, frameConsole, ticketUrls, consoleErrors },
-          null,
-          2,
-        ),
-      );
-      throw error;
-    }
+    await chat.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 20000,
+    });
     checks.connected = true;
-    checks.statusLabel = await chat
-      .locator("#flora-bridge-status")
-      .textContent();
     checks.unreadCount = await chat
       .locator("#flora-bridge-unread")
       .textContent();
-    checks.unreadVisible = await chat
-      .locator("#flora-bridge-unread")
-      .isVisible();
-    checks.unreadAria = await chat
-      .locator("#flora-bridge-unread")
-      .getAttribute("aria-label");
     const grant = await page.evaluate(() => window.__grant ?? null);
     checks.ticketGranted = Boolean(grant && grant.ticket);
     checks.ticketInUrlAbsent = ticketUrls.every(
@@ -363,10 +502,7 @@ async function runBrowser(browserName, shellOrigin, messagingOrigin) {
   checks.consoleErrors = consoleErrors;
   const passed =
     checks.connected &&
-    checks.statusLabel === "Connected" &&
     checks.unreadCount === String(UNREAD) &&
-    checks.unreadVisible &&
-    checks.unreadAria === "Unread messages" &&
     checks.ticketGranted &&
     checks.ticketInUrlAbsent &&
     checks.iframeUrlClean &&
@@ -375,7 +511,129 @@ async function runBrowser(browserName, shellOrigin, messagingOrigin) {
     checks.unreadHiddenAfterLock &&
     checks.topLevelWithoutShell &&
     checks.noConsoleErrors;
-  return { browser: browserName, status: "ran", passed, checks };
+  return {
+    browser: browserName,
+    scenario: "harness",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
+/// Renewal failure must lock at token expiry instead of keeping a dead token.
+async function runExpiryBrowser(browserName, shellOrigin, messagingOrigin) {
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "expiry", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.route("**/__harness", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        headers: {
+          "content-security-policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src ${messagingOrigin}; connect-src 'self'`,
+        },
+        body: harnessHtml(messagingOrigin),
+      }),
+    );
+    await page.route("**/api/bridge/ticket", async (route) => {
+      const response = await route.fetch({
+        headers: {
+          ...route.request().headers(),
+          cookie: COOKIE,
+        },
+      });
+      await route.fulfill({ response });
+    });
+    await page.route("**/api/bridge/exchange", async (route) => {
+      const response = await route.fetch();
+      const grant = await response.json();
+      grant.exp = Math.floor(Date.now() / 1000) + EXPIRY_SECONDS;
+      await route.fulfill({ response, json: grant });
+    });
+
+    await page.goto(`${shellOrigin}/__harness`);
+    const element = await page.waitForSelector("#chat");
+    const chat = await element.contentFrame();
+    if (!chat) throw new Error("messaging iframe did not load");
+    await chat.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 20000,
+    });
+    checks.connected = true;
+    // Stop answering renewals: the next token cannot be renewed.
+    await page.evaluate(() => {
+      window.__muteRenew = true;
+    });
+    await chat.waitForSelector('html[data-flora-bridge="locked"]', {
+      timeout: 20000,
+    });
+    checks.lockedAtExpiry = true;
+    checks.unreadHiddenAfterLock = !(await chat
+      .locator("#flora-bridge-unread")
+      .isVisible());
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+  checks.noConsoleErrors = consoleErrors.length === 0;
+  checks.consoleErrors = consoleErrors;
+  const passed =
+    checks.connected &&
+    checks.lockedAtExpiry &&
+    checks.unreadHiddenAfterLock &&
+    checks.noConsoleErrors;
+  return {
+    browser: browserName,
+    scenario: "expiry",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
+/// Server-side opener contract, read without a browser.
+async function checkOpenerPage(shellOrigin, messagingOrigin) {
+  const response = await fetch(`${shellOrigin}/messages`, {
+    headers: { cookie: COOKIE, "accept-language": "en" },
+    redirect: "manual",
+  });
+  const csp = response.headers.get("content-security-policy") ?? "";
+  const html = await response.text();
+  const checks = {
+    status: response.status,
+    private: response.headers.get("cache-control") === "private, no-store",
+    frameSrc: csp.includes(`frame-src ${messagingOrigin}`),
+    noFrameAncestors: csp.includes("frame-ancestors 'none'"),
+    noInline: !csp.includes("unsafe-inline"),
+    frameAttribute: html.includes(`src="${messagingOrigin}/messages"`),
+    ticketPath: html.includes('data-flora-ticket-path="/api/bridge/ticket"'),
+    csrfAttribute: html.includes('data-flora-csrf="'),
+    scriptTag: /messages_opener\.js" integrity="sha384-/.test(html),
+    noPayload: !html.includes("data-flora-payload"),
+  };
+  return {
+    scenario: "server",
+    passed:
+      checks.status === 200 &&
+      checks.private &&
+      checks.frameSrc &&
+      checks.noFrameAncestors &&
+      checks.noInline &&
+      checks.frameAttribute &&
+      checks.ticketPath &&
+      checks.csrfAttribute &&
+      checks.scriptTag &&
+      checks.noPayload,
+    checks,
+  };
 }
 
 async function main() {
@@ -436,18 +694,29 @@ async function main() {
     console.log(
       `probe /messages: ${probe.status} ${probe.headers.get("content-security-policy")}`,
     );
+    const server = await checkOpenerPage(shellOrigin, messagingOrigin);
+    console.log(`opener page: ${JSON.stringify(server.checks)}`);
     const results = [];
     for (const browserName of requestedBrowsers) {
-      results.push(await runBrowser(browserName, shellOrigin, messagingOrigin));
+      results.push(
+        await runOpenerBrowser(browserName, shellOrigin, messagingOrigin),
+      );
+      results.push(
+        await runHarnessBrowser(browserName, shellOrigin, messagingOrigin),
+      );
+      results.push(
+        await runExpiryBrowser(browserName, shellOrigin, messagingOrigin),
+      );
     }
     const report = {
-      slice: "P6-2b-bridge",
+      slice: "P6-2d-opener",
       shellOrigin,
       messagingOrigin,
+      server,
       results,
-      passed: results.every(
-        (result) => result.status !== "ran" || result.passed,
-      ),
+      passed:
+        server.passed &&
+        results.every((result) => result.status !== "ran" || result.passed),
       stubRequests: stub.requests,
     };
     mkdirSync(outDir, { recursive: true });

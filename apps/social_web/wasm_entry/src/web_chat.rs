@@ -7,6 +7,11 @@
 //! `/api/messaging/unread-count`, schedules renewal and repaints the three
 //! shell-owned status nodes. Any failure leaves the page readable and tells the
 //! user to reopen chat from Flora.
+//!
+//! Renewal follows the **token** lifetime, not the ticket grant: the ticket
+//! expires in a minute, the token in five. A renewal that produces no new token
+//! is retried once; when the token expires with no renewal the chat locks and
+//! drops the token (`origin_bridge.md` §3) instead of keeping a dead session.
 
 use std::cell::RefCell;
 
@@ -30,8 +35,20 @@ thread_local! {
     static RENEW: RefCell<Option<i32>> = const { RefCell::new(None) };
     /// Renewal closure kept alive for the page lifetime.
     static RENEW_CALLBACK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// Renewal retry timer.
+    static RETRY: RefCell<Option<i32>> = const { RefCell::new(None) };
+    /// Retry closure kept alive for the page lifetime.
+    static RETRY_CALLBACK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// Hard token-expiry timer.
+    static EXPIRY: RefCell<Option<i32>> = const { RefCell::new(None) };
+    /// Expiry closure kept alive for the page lifetime.
+    static EXPIRY_CALLBACK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
     /// Message listener kept alive for the page lifetime.
     static LISTENER: RefCell<Option<Closure<dyn FnMut(MessageEvent)>>> = const { RefCell::new(None) };
+    /// One-shot `bridge:ready` retry until the shell answers with a ticket.
+    static READY_RETRY: RefCell<Option<i32>> = const { RefCell::new(None) };
+    /// Ready retry closure kept alive for the page lifetime.
+    static READY_CALLBACK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
 #[derive(Clone)]
@@ -88,7 +105,17 @@ pub fn start() -> Result<(), JsValue> {
         .map_err(js_error)?;
     LISTENER.with(|slot| *slot.borrow_mut() = Some(listener));
     SHELL.with(|slot| *slot.borrow_mut() = Some(peer.clone()));
-    post(&peer, bridge::MESSAGE_READY)
+    report(&peer, bridge::MESSAGE_READY);
+    // The frame may start (and post `bridge:ready`) before the shell page has
+    // installed its listener; one re-announcement closes that window.
+    schedule(
+        &peer,
+        now().saturating_add(bridge::READY_RETRY_SECONDS),
+        bridge::MESSAGE_READY,
+        &READY_RETRY,
+        &READY_CALLBACK,
+    );
+    Ok(())
 }
 
 /// Chat is SSR-only: there is no hydratable root.
@@ -147,44 +174,49 @@ fn message_listener(peer: ShellPeer, document: Document) -> Closure<dyn FnMut(Me
             return;
         };
         match message {
-            bridge::RemoteMessage::Ticket { request, exp } => {
-                spawn_exchange(peer.clone(), document.clone(), request, exp);
+            bridge::RemoteMessage::Ticket { request, .. } => {
+                spawn_exchange(peer.clone(), document.clone(), request);
             }
-            bridge::RemoteMessage::Lock | bridge::RemoteMessage::Logout => lock(&document),
+            bridge::RemoteMessage::Lock | bridge::RemoteMessage::Logout => {
+                lock(&document);
+            }
             // Renewal is chat → shell; a shell-originated renew carries no ticket.
             bridge::RemoteMessage::Renew => {}
         }
     })
 }
 
-fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRequest, exp: i64) {
+fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRequest) {
     spawn_local(async move {
         let body = match bridge::exchange_body(&request) {
             Ok(body) => body,
             Err(_) => {
-                fail(&document);
+                fail(&peer, &document);
                 return;
             }
         };
         let status_and_body = match exchange(&peer, &body).await {
             Ok(value) => value,
             Err(_) => {
-                fail(&document);
+                fail(&peer, &document);
                 return;
             }
         };
         let token = match bridge::parse_exchange(status_and_body.0, &status_and_body.1, now()) {
             Ok(token) => token,
             Err(_) => {
-                fail(&document);
+                fail(&peer, &document);
                 return;
             }
         };
         TOKEN.with(|slot| *slot.borrow_mut() = Some(token.token.as_str().to_string()));
         set_state(&document, view::BRIDGE_CONNECTED);
         set_status(&document, peer_label(&document, view::LABEL_CONNECTED_ATTR));
-        schedule_renewal(peer.clone(), exp);
-        probe_unread(peer, document).await;
+        // The token lifetime, not the ticket grant, drives renewal and expiry.
+        schedule_renewal(&peer, token.exp);
+        schedule_expiry(document.clone(), token.exp);
+        report(&peer, bridge::MESSAGE_CONNECTED);
+        probe_unread(&peer, &document).await;
     });
 }
 
@@ -213,7 +245,7 @@ async fn exchange(peer: &ShellPeer, body: &str) -> Result<(u16, String), JsValue
     Ok((status, text.as_string().unwrap_or_default()))
 }
 
-async fn probe_unread(peer: ShellPeer, document: Document) {
+async fn probe_unread(peer: &ShellPeer, document: &Document) {
     let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
         return;
     };
@@ -238,19 +270,19 @@ async fn probe_unread(peer: ShellPeer, document: Document) {
         return;
     };
     let Ok(value) = JsFuture::from(window.fetch_with_request(&request)).await else {
-        set_state(&document, view::BRIDGE_ERROR);
+        fail(peer, document);
         return;
     };
     let Ok(response) = value.dyn_into::<Response>() else {
-        set_state(&document, view::BRIDGE_ERROR);
+        fail(peer, document);
         return;
     };
     if !response.ok() {
-        fail(&document);
+        fail(peer, document);
         return;
     }
     let Ok(promise) = response.text() else {
-        fail(&document);
+        fail(peer, document);
         return;
     };
     let Ok(text) = JsFuture::from(promise).await else {
@@ -260,28 +292,74 @@ async fn probe_unread(peer: ShellPeer, document: Document) {
         .as_string()
         .and_then(|body| bridge::parse_unread_count(&body))
     {
-        show_unread(&document, count);
+        show_unread(document, count);
     }
 }
 
-fn schedule_renewal(peer: ShellPeer, exp: i64) {
+/// Schedules the first renewal and the single retry for one token lifetime.
+fn schedule_renewal(peer: &ShellPeer, exp: i64) {
+    if let Some(window) = web_sys::window() {
+        clear_renewal(&window);
+    }
+    schedule(
+        peer,
+        bridge::renewal_due(exp),
+        bridge::MESSAGE_RENEW,
+        &RENEW,
+        &RENEW_CALLBACK,
+    );
+    schedule(
+        peer,
+        bridge::renewal_retry_due(exp),
+        bridge::MESSAGE_RENEW,
+        &RETRY,
+        &RETRY_CALLBACK,
+    );
+}
+
+/// Schedules the hard lock at the token expiry.
+fn schedule_expiry(document: Document, exp: i64) {
     let Some(window) = web_sys::window() else {
         return;
     };
-    let delay_ms = bridge::renewal_due(exp)
-        .saturating_sub(now())
-        .saturating_mul(1_000);
-    let delay = i32::try_from(delay_ms).unwrap_or(i32::MAX);
-    clear_renewal(&window);
+    clear_expiry(&window);
     let callback = Closure::<dyn FnMut()>::new(move || {
-        let _ = post(&peer, bridge::MESSAGE_RENEW);
+        lock(&document);
     });
     if let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
         callback.as_ref().unchecked_ref(),
-        delay,
+        delay_ms(exp),
     ) {
-        RENEW.with(|slot| *slot.borrow_mut() = Some(handle));
-        RENEW_CALLBACK.with(|slot| *slot.borrow_mut() = Some(callback));
+        EXPIRY.with(|slot| *slot.borrow_mut() = Some(handle));
+        EXPIRY_CALLBACK.with(|slot| *slot.borrow_mut() = Some(callback));
+    }
+}
+
+/// Posts one closed message at `at` (unix seconds), keeping the closure alive.
+/// The `bridge:ready` retry is a no-op once a token exists.
+fn schedule(
+    peer: &ShellPeer,
+    at: i64,
+    kind: &'static str,
+    handle_slot: &'static std::thread::LocalKey<RefCell<Option<i32>>>,
+    callback_slot: &'static std::thread::LocalKey<RefCell<Option<Closure<dyn FnMut()>>>>,
+) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let peer = peer.clone();
+    let callback = Closure::<dyn FnMut()>::new(move || {
+        if kind == bridge::MESSAGE_READY && TOKEN.with(|slot| slot.borrow().is_some()) {
+            return;
+        }
+        report(&peer, kind);
+    });
+    if let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+        callback.as_ref().unchecked_ref(),
+        delay_ms(at),
+    ) {
+        handle_slot.with(|slot| *slot.borrow_mut() = Some(handle));
+        callback_slot.with(|slot| *slot.borrow_mut() = Some(callback));
     }
 }
 
@@ -290,27 +368,48 @@ fn clear_renewal(window: &Window) {
         window.clear_timeout_with_handle(handle);
     }
     RENEW_CALLBACK.with(|slot| *slot.borrow_mut() = None);
+    if let Some(handle) = RETRY.with(|slot| slot.borrow_mut().take()) {
+        window.clear_timeout_with_handle(handle);
+    }
+    RETRY_CALLBACK.with(|slot| *slot.borrow_mut() = None);
 }
 
-fn lock(document: &Document) {
-    TOKEN.with(|slot| *slot.borrow_mut() = None);
+fn clear_expiry(window: &Window) {
+    if let Some(handle) = EXPIRY.with(|slot| slot.borrow_mut().take()) {
+        window.clear_timeout_with_handle(handle);
+    }
+    EXPIRY_CALLBACK.with(|slot| *slot.borrow_mut() = None);
+}
+
+fn clear_timers() {
     if let Some(window) = web_sys::window() {
         clear_renewal(&window);
+        clear_expiry(&window);
     }
+}
+
+/// Shell-initiated lock (or token expiry): drop the token, timers and unread.
+fn lock(document: &Document) {
+    TOKEN.with(|slot| *slot.borrow_mut() = None);
+    clear_timers();
     hide_unread(document);
     set_state(document, view::BRIDGE_LOCKED);
     set_status(document, peer_label(document, view::LABEL_LOCKED_ATTR));
 }
 
-fn fail(document: &Document) {
+fn fail(peer: &ShellPeer, document: &Document) {
     TOKEN.with(|slot| *slot.borrow_mut() = None);
+    clear_timers();
     set_state(document, view::BRIDGE_ERROR);
     set_status(document, peer_label(document, view::LABEL_ERROR_ATTR));
+    report(peer, bridge::MESSAGE_ERROR);
 }
 
-fn post(peer: &ShellPeer, kind: &str) -> Result<(), JsValue> {
+/// Posts one closed chat → shell message; failures are not recoverable and must
+/// not break the visible state.
+fn report(peer: &ShellPeer, kind: &str) {
     let message = JsValue::from_str(&serde_json::json!({ "type": kind }).to_string());
-    peer.window.post_message(&message, &peer.origin)
+    let _ = peer.window.post_message(&message, &peer.origin);
 }
 
 fn peer_label(document: &Document, attribute: &str) -> String {
@@ -351,4 +450,10 @@ fn hide_unread(document: &Document) {
 
 fn now() -> i64 {
     (js_sys::Date::now() / 1000.0) as i64
+}
+
+/// Delay from `now` to `at` (unix seconds) in milliseconds, clamped to `i32`.
+fn delay_ms(at: i64) -> i32 {
+    let millis = at.saturating_sub(now()).saturating_mul(1_000);
+    i32::try_from(millis).unwrap_or(i32::MAX)
 }

@@ -46,6 +46,8 @@ Read-only routes без wasm для G1; зафиксированы web lead 2026
 
 **P6-2c срез 2026-11-24 (agent):** `/messages` существует на messaging origin как SSR-скелет (`apps/social_web/messaging_server`) + отдельный `chat`-артефакт с origin-bridge handshake (ticket→token→`/api/messaging/*` proxy); hydration, FSCP/unlock, real data и production chat cut остаются на `W7b2a2`. Evidence — [`p6_2_evidence.md`](p6_2_evidence.md).
 
+**P6-2d срез 2026-11-24 (agent):** продуктовая точка входа — shell-origin `/messages` opener (`social_web_server::opener`, rollback `SHELL_ROUTE_MESSAGES`): SSR-only, живая сессия, CSRF-тикет через `/api/bridge/ticket`, iframe messaging origin с CSP `frame-src` ровно на него и SRI-pinned opener script; chat/keys остаются на messaging origin. Renewal переведён на `exp` bridge token, добавлены hard lock по истечении и `bridge:connected`/`bridge:error` ack. Separate-window, FSCP/unlock, real chat UI и production cut — остаются на `W7b2a2`. Evidence — [`p6_2_evidence.md`](p6_2_evidence.md).
+
 ## Tier 2 — после G2 (Web)
 
 | Route | Тип | Условие |

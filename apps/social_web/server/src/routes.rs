@@ -62,6 +62,8 @@ pub struct RouteFlags {
     pub compose: bool,
     /// Mount `/notifications` on this shell.
     pub notifications: bool,
+    /// Mount the shell `/messages` opener and its script on this shell.
+    pub messages: bool,
 }
 
 impl RouteFlags {
@@ -79,6 +81,7 @@ impl RouteFlags {
             settings: !disabled("SHELL_ROUTE_SETTINGS"),
             compose: !disabled("SHELL_ROUTE_COMPOSE"),
             notifications: !disabled("SHELL_ROUTE_NOTIFICATIONS"),
+            messages: !disabled("SHELL_ROUTE_MESSAGES"),
         }
     }
 
@@ -96,6 +99,7 @@ impl RouteFlags {
             settings: true,
             compose: true,
             notifications: true,
+            messages: true,
         }
     }
 }
@@ -154,6 +158,12 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
     }
     if flags.login {
         router = router.route("/login", get(crate::login::show).post(crate::login::submit));
+    }
+    if flags.messages {
+        router = router.route("/messages", get(crate::opener::show)).route(
+            crate::opener::OPENER_SCRIPT_PATH,
+            get(crate::opener::script),
+        );
     }
     router
 }
@@ -662,6 +672,30 @@ mod tests {
         assert!(all.settings);
         assert!(all.compose);
         assert!(all.notifications);
+        assert!(all.messages);
+    }
+
+    #[tokio::test]
+    async fn the_messages_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags {
+            messages: false,
+            ..RouteFlags::all()
+        })
+        .with_state(state());
+        let messages = app
+            .clone()
+            .oneshot(get("/messages", None))
+            .await
+            .expect("messages");
+        assert_eq!(messages.status(), StatusCode::NOT_FOUND);
+        let script = app
+            .clone()
+            .oneshot(get(crate::opener::OPENER_SCRIPT_PATH, None))
+            .await
+            .expect("script");
+        assert_eq!(script.status(), StatusCode::NOT_FOUND);
+        let feed = app.oneshot(get("/feed", None)).await.expect("feed");
+        assert_eq!(feed.status(), StatusCode::OK);
     }
 
     #[tokio::test]

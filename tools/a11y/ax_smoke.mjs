@@ -75,12 +75,14 @@ const PUBLIC_ROUTES = [
   "/rules",
   "/login",
 ];
-// Live-session pages: two hydrated routes and the SSR-only settings form.
+// Live-session pages: two hydrated routes, the SSR-only settings form and the
+// shell `/messages` opener (its framed chat origin is not part of this gate).
 const AUTH_ROUTES = [
   "/feed/compose",
   "/profile",
   "/notifications",
   "/settings",
+  "/messages",
 ];
 
 function loadAxeSource() {
