@@ -47,6 +47,15 @@ pub const BRIDGE_EXCHANGE_ALLOW_HEADERS: &str = "content-type";
 /// Request headers accepted by the epoch-check proxy preflight.
 pub const BRIDGE_PROXY_ALLOW_HEADERS: &str = "authorization, content-type";
 
+/// Request headers accepted by the messaging proxy preflight.
+///
+/// The list is the messaging-origin contract: `authorization` carries the
+/// bridge token, the rest are client data headers the upstream understands.
+pub const MESSAGING_PROXY_ALLOW_HEADERS: &str = "accept, accept-language, authorization, content-type, if-match, if-none-match, if-range, last-event-id, range, user-agent, x-flora-client, x-request-id";
+
+/// Methods accepted by the messaging proxy.
+pub const MESSAGING_PROXY_ALLOW_METHODS: &str = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS";
+
 /// `POST /api/bridge/ticket`: same-origin shell page, live session.
 ///
 /// The response is a [`BridgeTicketGrant`]: only the ticket, its origin and its
@@ -252,8 +261,76 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
+/// `OPTIONS /api/messaging/*`: allow-listed preflight for the messaging origin
+/// only.
+#[must_use]
+pub fn messaging_preflight(state: &ShellState, headers: &HeaderMap) -> Response {
+    let Some(origin) = cors_origin(state, headers) else {
+        return json_error(StatusCode::FORBIDDEN, "bridge origin is not allowed", None);
+    };
+    if let Err(message) = check_messaging_preflight(headers) {
+        return json_error(StatusCode::FORBIDDEN, message, Some(&origin));
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    apply_messaging_cors(&mut response, &origin);
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static(BRIDGE_PREFLIGHT_MAX_AGE_SECONDS),
+    );
+    response
+}
+
+fn check_messaging_preflight(headers: &HeaderMap) -> Result<(), &'static str> {
+    let method = headers
+        .get(header::ACCESS_CONTROL_REQUEST_METHOD)
+        .and_then(|value| value.to_str().ok());
+    let Some(method) = method else {
+        return Err("preflight method is missing");
+    };
+    if !MESSAGING_PROXY_ALLOW_METHODS
+        .split(',')
+        .any(|allowed| allowed.trim().eq_ignore_ascii_case(method))
+    {
+        return Err("preflight method is not allowed");
+    }
+    if let Some(requested) = headers
+        .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
+        .and_then(|value| value.to_str().ok())
+    {
+        for name in requested
+            .split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            if !MESSAGING_PROXY_ALLOW_HEADERS
+                .split(',')
+                .any(|allowed| allowed.trim().eq_ignore_ascii_case(name))
+            {
+                return Err("preflight header is not allowed");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Adds the messaging-proxy CORS headers (methods and header allow-list) to a
+/// response. Credentials are never allowed: the messaging origin holds a
+/// bridge token, not a shell cookie.
+pub fn apply_messaging_cors(response: &mut Response, origin: &str) {
+    insert_cors(
+        response,
+        origin,
+        MESSAGING_PROXY_ALLOW_HEADERS,
+        MESSAGING_PROXY_ALLOW_METHODS,
+    );
+}
+
 /// Adds the allow-listed CORS headers to a response.
 pub fn apply_cors(response: &mut Response, origin: &str, allow_headers: &str) {
+    insert_cors(response, origin, allow_headers, "POST, OPTIONS");
+}
+
+fn insert_cors(response: &mut Response, origin: &str, allow_headers: &str, allow_methods: &str) {
     let headers = response.headers_mut();
     if let Ok(value) = HeaderValue::from_str(origin) {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
@@ -262,10 +339,9 @@ pub fn apply_cors(response: &mut Response, origin: &str, allow_headers: &str) {
     if let Ok(value) = HeaderValue::from_str(allow_headers) {
         headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, value);
     }
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("POST, OPTIONS"),
-    );
+    if let Ok(value) = HeaderValue::from_str(allow_methods) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, value);
+    }
 }
 
 fn preflight(state: &ShellState, headers: &HeaderMap, allow_headers: &str) -> Response {

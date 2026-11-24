@@ -15,7 +15,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use flora_client_http::{epoch_check_request_with_service, forwardable_response_header};
 use serde_json::json;
@@ -142,8 +142,12 @@ pub struct ShellState {
     pub forms: Option<Arc<dyn FormFlowPort>>,
     /// Shared replay store for the origin bridge; `None` disables bridge routes.
     pub replay: Option<Arc<dyn ReplayStore>>,
-    /// Fixed-window limit for the bridge endpoints and the bridge proxy.
+    /// Fixed-window limit for the bridge endpoints.
     pub bridge_rate: Arc<RateLimiter>,
+    /// Fixed-window limit for the messaging proxy (`/api/messaging/*`).
+    pub messaging_rate: Arc<RateLimiter>,
+    /// Messaging-origin proxy; `None` keeps `/api/messaging/*` unmounted.
+    pub messaging: Option<Arc<crate::messaging_proxy::MessagingProxy>>,
 }
 
 impl ShellState {
@@ -157,6 +161,7 @@ impl ShellState {
     ) -> Self {
         let rate = Arc::new(RateLimiter::new(policy.epoch_check_limit_per_minute));
         let bridge_rate = Arc::new(RateLimiter::new(policy.bridge_limit_per_minute));
+        let messaging_rate = Arc::new(RateLimiter::new(policy.messaging_proxy_limit_per_minute));
         Self {
             policy: Arc::new(policy),
             sessions,
@@ -170,6 +175,8 @@ impl ShellState {
             forms: None,
             replay: None,
             bridge_rate,
+            messaging_rate,
+            messaging: None,
         }
     }
 
@@ -217,6 +224,16 @@ impl ShellState {
         self.replay = Some(replay);
         self
     }
+
+    /// Mounts the messaging-origin proxy; requires the bridge replay store.
+    #[must_use]
+    pub fn with_messaging(
+        mut self,
+        messaging: Arc<crate::messaging_proxy::MessagingProxy>,
+    ) -> Self {
+        self.messaging = Some(messaging);
+        self
+    }
 }
 
 /// Browser-facing router.
@@ -234,6 +251,7 @@ pub fn public_router_with(state: ShellState, pages: Router<ShellState>) -> Route
     let has_front_door = state.front_door.is_some();
     let has_assets = state.assets.is_some();
     let bridge = state.policy.messaging_origin.is_some() && state.replay.is_some();
+    let messaging = bridge && state.messaging.is_some();
     let epoch = if bridge {
         post(epoch_check).options(crate::bridge_gate::epoch_check_preflight)
     } else {
@@ -253,6 +271,12 @@ pub fn public_router_with(state: ShellState, pages: Router<ShellState>) -> Route
                 crate::bridge_gate::BRIDGE_EXCHANGE_PATH,
                 post(crate::bridge_gate::exchange).options(crate::bridge_gate::exchange_preflight),
             );
+    }
+    if messaging {
+        router = router.route(
+            "/api/messaging/{*path}",
+            any(crate::messaging_proxy::forward),
+        );
     }
     if has_assets {
         router = router.route("/flora-assets/{*path}", get(crate::assets::serve));
@@ -620,6 +644,7 @@ mod tests {
         let upstream = Arc::new(MockUpstream::default());
         let mut policy = ShellPolicy::social();
         policy.epoch_check_limit_per_minute = limit;
+        let messaging_limit = policy.messaging_proxy_limit_per_minute;
         let keys = Arc::new(
             UpstreamKeyRing::new("kid-a", SigningKey::from_bytes(&[7_u8; 32])).expect("ring"),
         );
@@ -631,12 +656,14 @@ mod tests {
                 keys,
                 rate: Arc::new(RateLimiter::new(limit)),
                 bridge_rate: Arc::new(RateLimiter::new(30)),
+                messaging_rate: Arc::new(RateLimiter::new(messaging_limit)),
                 front_door: None,
                 assets: None,
                 auth: None,
                 content: None,
                 forms: None,
                 replay: None,
+                messaging: None,
             },
             upstream,
         )

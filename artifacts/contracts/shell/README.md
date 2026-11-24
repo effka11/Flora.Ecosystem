@@ -9,7 +9,7 @@ event catalog here. Generated Rust is checked in at
 [`apps/_shared/server/schema`](../../../apps/_shared/server/schema/README.md); both
 implementations and tests consume that codegen, never a hand-written mirror.
 
-## `$defs` inventory (version `x-shell-version: 1`)
+## `$defs` inventory (version `x-shell-version: 2`)
 
 | `$defs` entry | Status | Shape |
 | --- | --- | --- |
@@ -17,6 +17,9 @@ implementations and tests consume that codegen, never a hand-written mirror.
 | `RenderContext` | **provisional** (P4-2a) | `aud` const `web-render`, `route_scope`, `request_id`, `exp`; optional `form_token` |
 | `FormToken` | **provisional** (P4-2a) | `value`, `form_id`, `route_scope`, `exp`, `single_use` const `true`; optional `session_id`, `account_id`, `origin` |
 | `BridgeTicket` | final for P1-6 | `ticket` (`^[0-9a-f]{32}$`), `user_id`, `session_id`, `origin`, `exp` |
+| `BridgeExchangeRequest` | final for P6-2a | `ticket` (`^[0-9a-f]{32}$`), POST body only |
+| `BridgeTicketGrant` | final for P6-2a | `ticket`, `origin`, `exp`; no session/user id |
+| `BridgeToken` | final for P6-2a | `aud` const `messaging`, `token` (`^[0-9a-f]{64}$`), `exp` |
 | `SseEnvelope` | **provisional** (P4-4) | `event_id` (u64 cursor), `event`, `data`; optional `retry_ms` |
 | `ClientCacheSnapshot` | final for P1-6 | `snapshot_version` const `1`, `route`, `generated_at`, `ttl_seconds`, `entries` |
 | `CacheEntry` | final for P1-6 | `id`, `kind`; optional `display_name`, `count`, `updated_at` |
@@ -25,8 +28,8 @@ Every entry is `additionalProperties: false`. Provisional entries carry an `x-pr
 marker with `superseded-by`, and `contract-schema` fails if a marker is missing or misplaced.
 
 Semantic sources, not replaced by this schema: [`web-upstream-trust.md`](../../../documents/security/web-upstream-trust.md)
-§1–§2 (`UpstreamContext` / `RenderContext` / form token), [`origin-bridge.md`](../../../documents/security/origin-bridge.md)
-§2 (`bridge_ticket`), [`next-architecture.md`](../../../next-architecture.md) §5 (ownership),
+§1–§2 (`UpstreamContext` / `RenderContext` / form token), [`origin_bridge.md`](../../../documents/security/origin_bridge.md)
+§2 (`bridge_ticket`, exchange, bridge token), [`next-architecture.md`](../../../next-architecture.md) §5 (ownership),
 §8.3 (snapshot field allowlist), §9.2 (snapshot and cache policy).
 
 ## `const` plus `enum`
@@ -79,6 +82,12 @@ Fixtures:
 | `render_context.green.json` | accepted, round-trips (includes `form_token`) |
 | `form_token.green.json` | accepted, round-trips |
 | `bridge_ticket.green.json` | accepted, round-trips |
+| `bridge_exchange_request.green.json` | accepted, round-trips |
+| `bridge_exchange_request.red.unknown_field.json` | **rejected** — undeclared `origin` |
+| `bridge_ticket_grant.green.json` | accepted, round-trips |
+| `bridge_ticket_grant.red.missing_origin.json` | **rejected** — `origin` is required |
+| `bridge_token.green.json` | accepted, round-trips |
+| `bridge_token.red.wrong_audience.json` | **rejected** — `aud: "social"` |
 | `sse_envelope.green.json` | accepted, round-trips |
 | `client_cache_snapshot.v1.green.json` | accepted, round-trips |
 | `client_cache_snapshot.v2.unknown.json` | **rejected** (`snapshot_version: 2`) |

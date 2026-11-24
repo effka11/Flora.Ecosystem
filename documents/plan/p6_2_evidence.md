@@ -47,11 +47,64 @@
 | `cargo deny check` | advisories/bans/licenses/sources ok |
 | `npm run typecheck` / `npm run lint` | ok (0 errors; 30 pre-existing mobile warnings) |
 
+## Slice P6-2b — messaging API proxy (2026-11-24)
+
+- **Вход:** HEAD `66fb6b6` (`p6-2`, P6-2a закоммичен пользователем), в дереве оставались только два обновлённых README contract-артефактов P6-2a — не перезаписывались. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; chat route group, messaging-origin provisioning, `postMessage` и `/messages` не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2b | /api/messaging/* через bridge token | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; chat route group, browser handshake, bootstrap/canary — residual) | гейты ниже | flora-shell::messaging_proxy; ShellState::with_messaging/messaging_rate; MESSAGING_PROXY_ALLOW_HEADERS/_METHODS; SHELL_MESSAGING_PROXY_LIMIT`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Маршрут | `ANY /api/messaging/{*path}` монтируется только при настроенном `SHELL_MESSAGING_ORIGIN`, ReplayStore и `MessagingProxy`; Gov/неполная конфигурация — маршрута нет (`404`). `OPTIONS` обрабатывается внутри того же handler'а. |
+| Аутентификация | Только `Origin` == allow-listed messaging origin → `Authorization: Bearer <bridge_token>` → `verify_bridge_token` (`aud=messaging`, TTL, origin) → `session_guard::access_token` по `session_id` из записи токена. Cookie/CSRF/`Origin` в upstream не уходят; bridge token тоже. |
+| Upstream | `Authorization: Bearer <access_token>` + `X-Forwarded-For` из `X-Real-IP`/правого hop'а `X-Forwarded-For`, иначе peer IP (та же логика, что TS-прокси; сырые forwarding-заголовки не копируются). Allow-list запросных заголовков: `accept`, `accept-language`, `content-type`, `if-match`, `if-none-match`, `if-range`, `last-event-id`, `range`, `user-agent`, `x-flora-client`, `x-request-id`. |
+| Потоковая передача | Тело запроса — `Body::wrap_stream` (без 64 KiB лимита экстракторов: 2 MiB тест), ответ — `Body::from_stream` (SSE/большие media не буферизуются; тест с паузой 800 ms). `GET`/`HEAD` без тела. |
+| Ответ | Allow-list: `accept-ranges`, `cache-control`, `content-disposition`, `content-length`, `content-range`, `content-type`, `etag`, `last-modified`, `retry-after`, `x-request-id`; без `set-cookie`/`location`/CSP/upstream-CORS. Если upstream не задал `Cache-Control`, ставится `no-store`. |
+| CORS | Preflight — строгий allow-list методов (`GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS`) и заголовков; чужой origin — `403` без CORS-заголовков; `Access-Control-Allow-Credentials` не выдаётся. CORS навешивается на все ответы прокси, включая `401/429/502/503`. |
+| Fail closed | Нет/битый/просроченный/чужой токен — `401`; отказ refresh удаляет сессию и даёт `401`; недоступность refresh — `503`; недоступный upstream — `502`; path escape (`..`, `%2e%2e`, `%2f`/`%5c` в сегменте, raw `\\`) — `403` до вызова upstream. |
+| Лимит | Отдельный fixed-window `SHELL_MESSAGING_PROXY_LIMIT` (default 600/min на IP) не делит bucket с ticket/exchange (`SHELL_BRIDGE_RATE_LIMIT` 30/min); `429` + `Retry-After: 60`. |
+| Config | `ShellPolicy::messaging_proxy_limit_per_minute` (+валидация), `ShellState::messaging`/`messaging_rate`, `MessagingProxy::new` (только absolute `http(s)` origin, connect-timeout 5 s, redirects не follow, без total/read timeout), `--check` печатает `messaging_limit=<N>/min`. README `apps/_shared/server` — env-список. |
+
+### Архитектурное решение
+
+- **Прокси — часть bridge, не второй auth edge.** Маршрут существует только вместе с messaging origin и ReplayStore; cookie-путь `/api/messaging/*` на shell origin не вводится, messaging origin не получает shell-cookie. `flora-api` по-прежнему видит только access Bearer.
+- **Bridge token — capability, а не identity.** Прокси не доверяет ни `user_id`, ни `session_id` из запроса: обе привязки берутся из проверенной записи токена, а upstream-пользователь выводится upstream'ом из Bearer.
+- **Ответственность за буферизацию — на транспорте.** `reqwest` + `Body::wrap_stream`/`from_stream` дают поток в обе стороны; shell не вводит второй лимит размера поверх 37 MiB messaging-лимита, но и не читает тело в память.
+- **Заголовки — allow-list в обе стороны.** `Set-Cookie`, `Location`, CSP и `access-control-*` от upstream отбрасываются; CORS, кэш и forwarding-заголовки формирует shell.
+- **Отдельный rate-limit для chat-трафика.** Сообщения/списки/медиа — запросоёмкий трафик; общий 30/min bucket сделал бы прокси непригодным. Ticket/exchange остаются на прежнем лимите.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo test -p flora-shell` | **237 passed** (16 новых proxy-тестов + client-ip/resolution) |
+| `cargo test --workspace` | **2603 passed, 0 failed, 7 ignored** (+17 к P6-2a) |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo run -p flora-contracts-schema -- generate --check` | 15 артефактов совпадают |
+| `node tools/check_path_names.mjs` | 2 841 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 файла, 0 broken, 0 numeric TTL, 0 cross-doc |
+| `node tools/check_client_web_features.mjs` | 3 host + 3 wasm профиля, feature map exact |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `pwsh ./tools/validate_architecture_rust.ps1` | 75 crates |
+| `python tools/architecture_docs.py --check` | 75+0 crates / 29 decisions |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+
+### Матрица прокси (Rust E2E, реальный upstream-stub)
+
+- allowed origin + valid token → метод/путь/query сохранены, upstream видит `Bearer access-1`, `X-Forwarded-For`, `x-flora-client`; cookie/CSRF не ушли; CORS + `no-store`.
+- `DELETE` с телом и `HEAD` проброшены; 2 MiB upload не обрезан; upstream stream отдаётся без буферизации.
+- upstream `Set-Cookie`/`Location` отброшены, `x-request-id`/`content-type` сохранены.
+- чужой/отсутствующий `Origin` → `403` без CORS; preflight с чужим методом/заголовком/`cookie` → `403`; валидный preflight → `204` + allow-list.
+- missing/битый/просроченный/чужой-origin токен → `401` + CORS; path escape → `403`; нет сессии → `401`; refresh unavailable → `503`; rejected refresh → `401` + сессия удалена; dead upstream → `502`; лимит → `429` + `Retry-After`.
+- без messaging origin / без ReplayStore / без `MessagingProxy` — маршрут не смонтирован (`404`).
+
 ### Residual (P6-2 не закрыт)
 
-- **Chat route group**: `chat` профиль/`wasm-entry` на messaging origin, Leptos `/messages`, один артефакт на route group и его бюджет.
-- **Messaging proxy**: `/api/messaging/*` через shell (bridge token → `flora_access` → Bearer), SSE/limit'ы, origin-bridge матрица для proxy-путей.
-- **Browser handshake**: iframe/separate-window, `postMessage` ticket/`bridge:renew`/`bridge:lock`, ticket-in-URL absence проверка на клиенте.
-- **Bootstrap**: новые device keys, approve активным устройством, key-backup restore, wipe shell-origin chat keys, organizer-cache cleanup, shadow chat-kinds discard; canary consumer.
+- **Chat route group**: `chat` профиль/`wasm-entry` на messaging origin, Leptos `/messages`, бюджет артефакта.
+- **Browser handshake**: iframe/separate-window, `postMessage` ticket/`bridge:renew`/`bridge:lock`, ticket-in-URL absence, cross-tab, logout/account switch — браузерная матрица.
+- **Bootstrap**: device keys, approve активным устройством, key-backup restore, wipe shell-origin chat keys, organizer-cache cleanup, shadow chat-kinds discard; canary consumer.
 - **Human/infra**: messaging-origin provisioning (DNS/TLS/cookie domain/origin allow-list), Redis HA, security sign-off, 30-day canary, G2.
-- `MeResponse` пока не используется страницами (`/profile` own всё ещё на pilot-фикстуре); real-data loading, viewer UI и 2FA status — отдельные срезы.
+- `MeResponse` пока не используется страницами; real-data loading, viewer UI и 2FA status — отдельные срезы. **Коммитов нет; production chat cut не объявлен.**

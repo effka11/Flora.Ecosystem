@@ -63,6 +63,7 @@ pub mod front_door;
 pub mod headers;
 mod html;
 pub mod kill_switch;
+pub mod messaging_proxy;
 pub mod no_js_form;
 pub mod policy;
 pub mod render;
@@ -88,8 +89,9 @@ pub use auth_upstream::{
 };
 pub use bridge_gate::{
     BRIDGE_EXCHANGE_PATH, BRIDGE_PREFLIGHT_MAX_AGE_SECONDS, BRIDGE_PROXY_ALLOW_HEADERS,
-    BRIDGE_TICKET_PATH, apply_cors, bearer_token, epoch_check_preflight, exchange,
-    exchange_preflight, issue_ticket, messaging_origin_of,
+    BRIDGE_TICKET_PATH, MESSAGING_PROXY_ALLOW_HEADERS, MESSAGING_PROXY_ALLOW_METHODS, apply_cors,
+    apply_messaging_cors, bearer_token, epoch_check_preflight, exchange, exchange_preflight,
+    issue_ticket, messaging_origin_of, messaging_preflight,
 };
 pub use bridge_ticket::{
     BRIDGE_TICKET_TTL_SECONDS, BridgeTicketError, BridgeTicketRequest,
@@ -148,6 +150,10 @@ pub use headers::{is_same_origin_request, strip_client_identity};
 pub use kill_switch::{
     GateError, MAINTENANCE_BODY, MAINTENANCE_CONTENT_TYPE, UpstreamDecision, UpstreamGate,
     UpstreamStop, maintenance_response,
+};
+pub use messaging_proxy::{
+    MESSAGING_PROXY_CONNECT_TIMEOUT_SECONDS, MESSAGING_PROXY_REQUEST_HEADERS,
+    MESSAGING_PROXY_RESPONSE_HEADERS, MessagingProxy, MessagingProxyError, is_forwardable_path,
 };
 pub use no_js_form::{
     DEFAULT_FORM_MIN_FILL_SECONDS, FORM_CSRF_FIELD, FORM_ENCTYPE, FORM_HONEYPOT_FIELD,

@@ -27,7 +27,7 @@ getrandom = { workspace = true }
 http = { workspace = true }
 redis = { workspace = true }
 render-contracts = { path = "../../../libs/render_contracts" }
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["stream"] }
 regress = "0.12"
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -39,5 +39,6 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
+tokio-stream = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time", "net"] }
 tower = { workspace = true, features = ["util"] }

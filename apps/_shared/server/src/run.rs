@@ -28,7 +28,7 @@ use crate::upstream_context::UpstreamKeyRing;
 #[must_use]
 pub fn check_summary(policy: &ShellPolicy) -> String {
     format!(
-        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min form_rate={}/min,{}/day form_min_fill={}s service_aud={} bridge={} bridge_limit={}/min",
+        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min form_rate={}/min,{}/day form_min_fill={}s service_aud={} bridge={} bridge_limit={}/min messaging_limit={}",
         policy.app.as_str(),
         policy.public_origin,
         policy.upstream_api_base,
@@ -39,7 +39,11 @@ pub fn check_summary(policy: &ShellPolicy) -> String {
         policy.form_min_fill_seconds,
         SERVICE_JWT_AUDIENCE,
         policy.messaging_origin.as_deref().unwrap_or("off"),
-        policy.bridge_limit_per_minute
+        policy.bridge_limit_per_minute,
+        policy.messaging_origin.as_ref().map_or_else(
+            || "off".to_string(),
+            |_| format!("{}/min", policy.messaging_proxy_limit_per_minute),
+        )
     )
 }
 
@@ -101,6 +105,11 @@ pub async fn serve_with_pages(
     }
     if let Some(replay) = bridge_replay {
         state = state.with_replay(replay);
+    }
+    if policy.messaging_origin.is_some() {
+        state = state.with_messaging(Arc::new(crate::messaging_proxy::MessagingProxy::new(
+            &policy.upstream_api_base,
+        )?));
     }
     let assets_summary = assets.as_ref().map_or_else(
         || "off".to_string(),
@@ -182,6 +191,9 @@ fn apply_env_overrides(policy: &mut ShellPolicy) -> anyhow::Result<()> {
     }
     if let Ok(value) = std::env::var("SHELL_BRIDGE_RATE_LIMIT") {
         policy.bridge_limit_per_minute = value.parse()?;
+    }
+    if let Ok(value) = std::env::var("SHELL_MESSAGING_PROXY_LIMIT") {
+        policy.messaging_proxy_limit_per_minute = value.parse()?;
     }
     Ok(())
 }
@@ -327,10 +339,12 @@ mod tests {
         assert!(social.contains("form_rate=10/min,100/day"));
         assert!(social.contains("form_min_fill=3s"));
         assert!(social.contains("bridge=https://messaging.flora-s.net"));
+        assert!(social.contains("messaging_limit=600/min"));
         let gov = check_summary(&ShellPolicy::gov());
         assert!(gov.starts_with("gov ok:"));
         assert!(gov.contains("form_token_ttl=3600s"));
         assert!(gov.contains("bridge=off"));
+        assert!(gov.contains("messaging_limit=off"));
     }
 
     #[test]

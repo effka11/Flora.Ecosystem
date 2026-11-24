@@ -3,16 +3,21 @@
 **Owner:** P2-S1a (DTO move). **Schema export / codegen:** P2-S1c. **Consumer rewiring:** P2-S3.
 
 `auth.schema.json` is hand-authored JSON Schema 2020-12 and the single source of truth for the
-eight auth wire DTOs moved into
+nine auth wire DTOs moved into
 [`flora-auth-contracts`](../../../products/Flora.Social/crates/modules/flora-auth-contracts/src/lib.rs)
 in P2-S1a. It declares `$defs` only: there is no route definition and no command/event DTO here.
 
-## `$defs` inventory (version `x-auth-version: 1`)
+Version 2 adds `MeResponse` (`GET /api/auth/me`): the endpoint already existed in
+`flora-users`, and the shell now consumes its wire shape instead of reading identity from a
+fixture. The wire form of the endpoint did not change.
+
+## `$defs` inventory (version `x-auth-version: 2`)
 
 | `$defs` entry | Fields | Required |
 | --- | --- | --- |
 | `LoginRequest` | `email`, `phone`, `password`, `twoFactorCode` (all nullable strings) | — |
 | `LoginResponse` | `accessToken`, `refreshToken`, `expiresAt`, `tokenType`, `requiresProfileCompletion` | all |
+| `MeResponse` | `userUuid`, `username`, `displayName`, `status`, `phone`, `email`, `followersCount`, `followingCount`, `accountBlocked`; nullable `gender`, `birthDate`, `avatarUuid`, `accountBlockedUntil` | core fields |
 | `RefreshRequest` | `refreshToken` (nullable string) | — |
 | `TwoFactorChallengeResponse` | `requiresTwoFactor` (boolean), `error` (nullable string) | `requiresTwoFactor` |
 | `TwoFactorPasswordRequest` | `password` (nullable string) | — |
@@ -30,6 +35,7 @@ field and an explicit `null` are the same request on the wire.
 | DTO | Route |
 | --- | --- |
 | `LoginRequest` → `LoginResponse` \| `TwoFactorChallengeResponse` | `POST /api/auth/login` |
+| — → `MeResponse` | `GET /api/auth/me` (Bearer access token) |
 | `RefreshRequest` → `LoginResponse` | `POST /api/auth/refresh` |
 | `TwoFactorPasswordRequest` → `TwoFactorSetupResponse` | `POST /api/auth/me/2fa/setup` |
 | `TwoFactorCodeRequest` | `POST /api/auth/me/2fa/enable` |
@@ -44,6 +50,7 @@ shape.
 | --- | --- |
 | `fixtures/login_request.green.json` | accepted, round-trips |
 | `fixtures/login_response.green.json` | accepted, round-trips |
+| `fixtures/me_response.green.json` | accepted, round-trips |
 | `fixtures/refresh_request.green.json` | accepted, round-trips |
 | `fixtures/two_factor_challenge_response.green.json` | accepted, round-trips (with `error`) |
 | `fixtures/two_factor_password_request.green.json` | accepted, round-trips |
@@ -53,6 +60,8 @@ shape.
 | `fixtures/login_request.red.unknown_field.json` | **rejected** — `rememberMe` |
 | `fixtures/login_request.red.non_string_password.json` | **rejected** — numeric `password` |
 | `fixtures/login_response.red.missing_token_type.json` | **rejected** — `tokenType` is required |
+| `fixtures/me_response.red.unknown_field.json` | **rejected** — undeclared `roles` |
+| `fixtures/me_response.red.missing_user_uuid.json` | **rejected** — `userUuid` is required |
 | `fixtures/two_factor_challenge_response.red.non_boolean_requires.json` | **rejected** — `requiresTwoFactor: "yes"` |
 | `fixtures/two_factor_setup_response.red.missing_otp_auth_uri.json` | **rejected** — `otpAuthUri` is required |
 

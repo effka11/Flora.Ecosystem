@@ -55,9 +55,13 @@ pub struct ShellPolicy {
     /// Messaging origin allowed to exchange bridge tickets; `None` disables the
     /// origin bridge (Gov).
     pub messaging_origin: Option<String>,
-    /// Fixed-window limit for `/api/bridge/*` and bridge-authenticated proxy
-    /// requests, per IP.
+    /// Fixed-window limit for `/api/bridge/ticket` and `/api/bridge/exchange`,
+    /// per IP.
     pub bridge_limit_per_minute: u32,
+    /// Fixed-window limit for bridge-authenticated `/api/messaging/*` proxy
+    /// requests, per IP. Chat traffic is request-heavy, so it gets its own
+    /// bucket instead of sharing the ticket/exchange limit.
+    pub messaging_proxy_limit_per_minute: u32,
 }
 
 /// Invalid shell policy.
@@ -81,6 +85,9 @@ pub enum PolicyError {
     /// Bridge limit must be positive.
     #[error("bridge limit must be positive")]
     InvalidBridgeRateLimit,
+    /// Messaging proxy limit must be positive.
+    #[error("messaging proxy limit must be positive")]
+    InvalidMessagingProxyRateLimit,
     /// Anonymous form rate limits must be positive.
     #[error(transparent)]
     InvalidFormRateLimit(#[from] FormRateLimitConfigError),
@@ -107,6 +114,7 @@ impl ShellPolicy {
             csp_report_to: Some("flora-csp".to_string()),
             messaging_origin: Some("https://messaging.flora-s.net".to_string()),
             bridge_limit_per_minute: 30,
+            messaging_proxy_limit_per_minute: 600,
         }
     }
 
@@ -127,6 +135,7 @@ impl ShellPolicy {
             csp_report_to: Some("flora-csp".to_string()),
             messaging_origin: None,
             bridge_limit_per_minute: 30,
+            messaging_proxy_limit_per_minute: 600,
         }
     }
 
@@ -165,6 +174,9 @@ impl ShellPolicy {
         }
         if self.bridge_limit_per_minute == 0 {
             return Err(PolicyError::InvalidBridgeRateLimit);
+        }
+        if self.messaging_proxy_limit_per_minute == 0 {
+            return Err(PolicyError::InvalidMessagingProxyRateLimit);
         }
         if let Some(origin) = &self.messaging_origin {
             validate_origin(origin)?;
@@ -259,6 +271,7 @@ mod tests {
             Some("https://messaging.flora-s.net")
         );
         assert_eq!(social.bridge_limit_per_minute, 30);
+        assert_eq!(social.messaging_proxy_limit_per_minute, 600);
         assert!(ShellPolicy::gov().messaging_origin.is_none());
 
         let mut policy = ShellPolicy::social();
@@ -268,6 +281,13 @@ mod tests {
         let mut policy = ShellPolicy::social();
         policy.bridge_limit_per_minute = 0;
         assert_eq!(policy.validate(), Err(PolicyError::InvalidBridgeRateLimit));
+
+        let mut policy = ShellPolicy::social();
+        policy.messaging_proxy_limit_per_minute = 0;
+        assert_eq!(
+            policy.validate(),
+            Err(PolicyError::InvalidMessagingProxyRateLimit)
+        );
     }
 
     #[test]
