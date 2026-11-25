@@ -676,7 +676,8 @@ a:hover { color: var(--flora-white-template); }
 .flora-chat__message-text { margin: 0; }
 .flora-chat__message-time { color: var(--flora-text-secondary); }
 .flora-chat__error { margin-block: 0 var(--flora-grid-step-fine); color: var(--flora-signal); }
-.flora-chat__retry {
+.flora-chat__retry,
+.flora-chat__more {
   margin-block-end: var(--flora-grid-step);
   padding: var(--flora-grid-step-fine) var(--flora-grid-step);
   border: 1px solid var(--flora-text-secondary);
@@ -685,7 +686,9 @@ a:hover { color: var(--flora-white-template); }
   font: inherit;
   cursor: pointer;
 }
-.flora-chat__retry:hover { border-color: var(--flora-white-template); }
+.flora-chat__retry:hover,
+.flora-chat__more:hover { border-color: var(--flora-white-template); }
+.flora-chat__more[disabled] { opacity: 0.6; cursor: default; }
 .flora-chat__locked {
   margin-block-start: var(--flora-grid-step);
   padding: var(--flora-grid-step);

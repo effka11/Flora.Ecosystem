@@ -60,6 +60,7 @@ Messaging origin — отдельный route group/deployment entry. Он уч�
 - multi-tab: две вкладки messaging origin — Web Lock виден (`navigator.locks.query`), второй resolve ждёт и не создаёт второй identity; logout в одной вкладке (`profile-wiped`) закрывает plaintext/keys/token/opener в другой, а reload видит `needs-password` без новой identity; отклонённый renewal (`session-ended`) блокирует обе вкладки без wipe профиля; после reload профиль восстанавливается локально.
 - ReplayStore unavailable/restart/multi-instance; ticket not accepted on store failure.
 - ticket-in-URL absence, wrong audience/scope, epoch-check allowed under `aud=messaging`, denied under other scope.
+- pagination: cursor уходит только escaped query value (`%2B`, `%2F`, `%3D`); вторая страница списка/треда — один запрос; refresh списка после read-marker не сбрасывает уже открытую страницу; старые сообщения вставляются выше без скачка scroll; `hasMore=false` убирает control.
 - separate window: shell `COOP: same-origin-allow-popups`, messaging `unsafe-none`, popup keeps `window.opener`, renewal from the popup, closing it restores the embedded frame, blocked popup leaves the frame working, mint failure locks the popup.
 - no direct `flora-api` CORS.
 - first-use: approve active device, no active device, recovery phrase, stale key backup, bootstrap timeout.

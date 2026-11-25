@@ -543,3 +543,66 @@
 - **Key lifecycle**: key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup.
 - **Chat UI**: медиа/стикеры/голос, пагинация.
 - **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` остаётся pilot-фикстурой; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2j — chat pagination (2026-11-25)
+
+- **Вход:** HEAD `c4c8ecf` (`p6-2i`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; SSE/real-time, key-backup upload, media/voice, bootstrap/approve/wipe не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2j | chat pagination | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; SSE/real-time, key-backup upload, media/voice, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | cursor URLs; rows/cursor state; merged refresh; scroll anchor; SSR controls; i18n 181; E2E 27/27`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| `chat.rs` | `conversations_url_with_cursor` / `messages_url_with_cursor`: курсор — единственный дополнительный query value, percent-encoded по RFC 3986 (`%2B`, `%2F`, `%3D`); пустой/control/ >256-байтный курсор — `ChatError::InvalidCursor` до запроса. `conversations_next_cursor`/`messages_next_cursor` считают `hasMore=false` или пустой `nextCursor` концом страниц. `merge_conversation_rows` сохраняет ранее открытые страницы при refresh. |
+| Chat runtime | `web_chat` хранит painted rows и opaque cursor отдельно для списка и треда; `request_more_conversations` дописывает страницу без дублей, `request_older_messages` вставляет страницу в начало; один запрос на surface, revision/selection guard отбрасывают ответ после lock/смены чата. Refresh списка (read-marker, renewal, отправка) при открытой второй странице делает merge, а не замену. Вставка старых сообщений сохраняет scroll-анкер. `clear_chat`/`lock_keys`/смена чата сбрасывают rows/cursor и скрывают controls; `hasMore=false` скрывает control. |
+| SSR/a11y | `social_web_view::messaging` — кнопки `flora-chat-conversations-more`/`flora-chat-thread-more` (`hidden` по умолчанию), локализованные подписи из скрытого labels-узла; тред получил `tabindex="0"`, потому что CSS делает его скроллируемым (axe `scrollable-region-focusable`). CSS: `.flora-chat__more` делит стиль с `.flora-chat__retry` + disabled-состояние. |
+| i18n | `messaging.chat.more_conversations` / `messaging.chat.more_messages` в en/ru/ar; regenerated `libs/flora_tokens/generated/i18n_keys.rs` (181 key, 3 locales); parity-список обновлён. |
+| E2E | `bridge_e2e_stub` mode `paging`: две страницы списка и треда с курсорами `chats+1/next==`/`older+1/msg==`, неизвестный курсор — `400`. Сценарий `paging` (реальный opener): страница 1 → control, закодированный cursor в upstream URL, страница 2 → Carol, control скрыт; открытие треда и refresh списка сохраняют вторую страницу и selection; тред `Show older` → строка «Paging older line» встаёт выше, порядок сохраняется, scroll не прыгает; axe 0. |
+
+### Архитектурное решение
+
+- **Курсор принадлежит серверу.** Клиент не разбирает и не собирает курсор: он валидирует размер/control-символы, percent-encode-ит его как одно значение и передаёт обратно; `take` остаётся константой страницы.
+- **Пагинация — read-only поверхность.** Новых прав/маршрутов нет: те же `/api/messaging/*` через тот же bridge token, proxy и allow-list; query уже форвардится shell-прокси как `path_and_query`.
+- **Refresh не сбрасывает страницы.** Read-marker и renewal обновляют превью/счётчики, поэтому при открытой второй странице первый ответ сливается с уже показанными rows по `conversation_uuid`.
+- **Старые сообщения не двигают viewport.** Перед repaint запоминается `scrollHeight/scrollTop`, после вставки scrollTop сдвигается на добавленную высоту.
+- **Один in-flight на surface.** Быстрые клики не дублируют страницы, а stale-ответ после lock/смены чата отбрасывается revision/selection guard, как и в data plane.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Generated: только `i18n_keys.rs` (181 key); `design_tokens.rs`/`tokens.css`, контрактные схемы, fixtures и TS-артефакты не менялись.
+- Схема БД, публичные HTTP-контракты, FSCP wire/эпохи/backup/franking/группы и `documents/test-vectors/**` не менялись; `products/fscp/ts` и `apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --tests -- -D warnings` | ok |
+| `cargo clippy -p social-web-view --features messaging,leptos-ssr --tests -- -D warnings` | ok |
+| `cargo test --workspace` | **2636 passed, 0 failed, 7 ignored** |
+| `cargo test -p social-web-wasm-entry --features chat` | **41** (было 37; +4 cursor/merge) |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 44 |
+| `cargo test -p social-web-server --lib` | 55 |
+| `cargo test -p flora-tokens` | 6 |
+| `cargo run -p flora-tokens --bin flora-tokens-generate` | 181 keys / 3 locales; `i18n_keys.rs` regenerated |
+| `cargo run -p flora-contracts-schema -- check` | media-signing/feed/messaging chat green fixtures accepted, red rejected |
+| `node tools/check_path_names.mjs` | 2 872 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 файла, 0 broken, 0 numeric TTL, 0 cross-doc |
+| `node tools/check_client_web_features.mjs` | map exact; `fscp` wasm 89 crates |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 existing + 0 planned / 29 decisions |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+| Chat artifact | build `9da014961d36f803`: **1 484 136 B raw / 477 303 B gzip** (`chat` ≤1.3 MB, budget ok); loader 14 129 B, glue 37 240 B |
+| `node tools/p6_2/bridge_e2e.mjs` | **27/27 сценариев × 3 движка** (`opener`, `restore`, `harness`, `expiry`, `idle`, `popup`, `paging`, `tabs`, `tabs-renew`); `paging` зелёный × Chromium/Firefox/WebKit; axe 0 critical/serious; console — только ожидаемые 404 |
+
+### Residual (P6-2 не закрыт)
+
+- **Real-time**: SSE/real-time (broker/cursor/resync) и связанный startup/INP budget; пагинация не подменяет live-обновления.
+- **Key lifecycle**: key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup.
+- **Chat UI**: медиа/стикеры/голос.
+- **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` остаётся pilot-фикстурой; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**

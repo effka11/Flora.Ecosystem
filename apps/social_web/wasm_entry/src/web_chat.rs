@@ -5,8 +5,12 @@
 //! `message` listener, validates the sender through [`crate::bridge`], exchanges
 //! the ticket for a bridge token at the shell, probes the proxy with
 //! `/api/messaging/unread-count`, loads the conversation list and threads through
-//! `/api/messaging/conversations*` (P6-2f) and schedules renewal. Any bridge
-//! failure leaves the page readable and tells the user to reopen chat from Flora.
+//! `/api/messaging/conversations*` (P6-2f) and schedules renewal. The list and
+//! the thread follow the server's opaque page cursors (P6-2j): one request per
+//! surface at a time, a later list refresh merges instead of dropping loaded
+//! pages, and an older thread page is prepended without moving the viewport.
+//! Any bridge failure leaves the page readable and tells the user to reopen chat
+//! from Flora.
 //!
 //! Renewal follows the **token** lifetime, not the ticket grant: the ticket
 //! expires in a minute, the token in five. A renewal that produces no new token
@@ -31,7 +35,7 @@
 
 use std::cell::RefCell;
 
-use flora_client_api_contracts::BridgeExchangeRequest;
+use flora_client_api_contracts::{BridgeExchangeRequest, ConversationsPageDto, MessagesPageDto};
 use flora_client_web::fscp_profile::{
     FscpBootstrapStatus, FscpLocalMaterial, FscpResolveOptions, FscpResolvePorts, FscpRetryOptions,
     KeyStorage, OwnerSerializer, resolve_fscp_material_on_device,
@@ -116,6 +120,26 @@ thread_local! {
     static CHANNEL: RefCell<Option<BroadcastChannel>> = const { RefCell::new(None) };
     /// Peer-event listener kept alive for the page lifetime.
     static CHANNEL_LISTENER: PeerListener = const { RefCell::new(None) };
+    /// Conversation rows painted now; a refresh merges into them instead of
+    /// dropping pages the user already opened.
+    static CONVERSATIONS_ROWS: RefCell<Vec<chat::ConversationRow>> =
+        const { RefCell::new(Vec::new()) };
+    /// Thread rows painted now, oldest first; an older page prepends to them.
+    static THREAD_ROWS: RefCell<Vec<chat::MessageRow>> = const { RefCell::new(Vec::new()) };
+    /// Opaque next-page cursor; `Some` only while another page exists.
+    static CONVERSATIONS_CURSOR: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Opaque older-page cursor of the open thread.
+    static THREAD_CURSOR: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The list has loaded a second page; refreshes must merge, not replace.
+    static CONVERSATIONS_PAGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// One page request per surface at a time.
+    static LIST_MORE_INFLIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// One older-page request per thread at a time.
+    static THREAD_MORE_INFLIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Conversation-list page control listener.
+    static LIST_MORE_CLICK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// Thread older-page control listener.
+    static THREAD_MORE_CLICK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
 type PeerListener = RefCell<Option<Closure<dyn FnMut(MessageEvent)>>>;
@@ -839,37 +863,179 @@ async fn load_conversations(peer: &ShellPeer, document: &Document, idle_guard: b
         return;
     };
     let revision = revision();
-    let Ok(url) = chat::conversations_url(&peer.origin) else {
-        show_chat_error(document);
-        return;
-    };
-    match request("GET", &url, &token, None).await {
-        Ok((status, body)) => {
+    match fetch_conversations_page(peer, &token, None).await {
+        Ok(page) => {
             if !same_revision(revision) {
                 return;
             }
             if idle_guard && !IDLE_LOCKED.get() {
                 return;
             }
-            match chat::parse_conversations(status, &body) {
-                Ok(page) => {
-                    let labels = ChatLabels::from_main(document);
-                    let rows = with_decryptor(|decryptor| {
-                        chat::conversation_rows(&page, &labels.locked_preview, decryptor)
-                    });
-                    render_conversations(document, &rows, &labels);
-                    hide_chat_error(document);
-                }
-                Err(ChatError::Unauthorized) => end_session(document, peer),
-                Err(_) => show_chat_error(document),
-            }
+            let labels = ChatLabels::from_main(document);
+            let fresh = with_decryptor(|decryptor| {
+                chat::conversation_rows(&page, &labels.locked_preview, decryptor)
+            });
+            // A refresh after a second page was opened must keep the older rows:
+            // otherwise the read marker or a renewal would collapse the list.
+            let rows = if CONVERSATIONS_PAGED.get() {
+                let previous = CONVERSATIONS_ROWS.with(|slot| slot.borrow().clone());
+                chat::merge_conversation_rows(fresh, &previous)
+            } else {
+                fresh
+            };
+            let cursor = chat::conversations_next_cursor(&page).map(str::to_owned);
+            CONVERSATIONS_ROWS.with(|slot| *slot.borrow_mut() = rows.clone());
+            CONVERSATIONS_CURSOR.with(|slot| *slot.borrow_mut() = cursor.clone());
+            render_conversations(document, &rows, &labels);
+            set_more_visible(document, view::CONVERSATIONS_MORE_ID, cursor.is_some());
+            hide_chat_error(document);
         }
-        Err(()) => {
-            if same_revision(revision) {
+        Err(error) => {
+            if !same_revision(revision) {
+                return;
+            }
+            if idle_guard && !IDLE_LOCKED.get() {
+                return;
+            }
+            if error == ChatError::Unauthorized {
+                end_session(document, peer);
+            } else {
                 show_chat_error(document);
             }
         }
     }
+}
+
+async fn fetch_conversations_page(
+    peer: &ShellPeer,
+    token: &str,
+    cursor: Option<&str>,
+) -> Result<ConversationsPageDto, ChatError> {
+    let url = chat::conversations_url_with_cursor(&peer.origin, cursor)?;
+    match request("GET", &url, token, None).await {
+        Ok((status, body)) => chat::parse_conversations(status, &body),
+        Err(()) => Err(ChatError::Unavailable),
+    }
+}
+
+async fn fetch_messages_page(
+    peer: &ShellPeer,
+    token: &str,
+    conversation_uuid: &str,
+    cursor: Option<&str>,
+) -> Result<MessagesPageDto, ChatError> {
+    let url = chat::messages_url_with_cursor(&peer.origin, conversation_uuid, cursor)?;
+    match request("GET", &url, token, None).await {
+        Ok((status, body)) => chat::parse_messages(status, &body),
+        Err(()) => Err(ChatError::Unavailable),
+    }
+}
+
+/// Appends the next conversation page. One request at a time; a row the server
+/// repeats is not painted twice.
+fn request_more_conversations(peer: ShellPeer, document: Document) {
+    if LIST_MORE_INFLIGHT.replace(true) {
+        return;
+    }
+    let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
+        LIST_MORE_INFLIGHT.set(false);
+        return;
+    };
+    let Some(cursor) = CONVERSATIONS_CURSOR.with(|slot| slot.borrow().clone()) else {
+        LIST_MORE_INFLIGHT.set(false);
+        return;
+    };
+    let revision = revision();
+    set_more_busy(&document, view::CONVERSATIONS_MORE_ID, true);
+    spawn_local(async move {
+        let outcome = fetch_conversations_page(&peer, &token, Some(&cursor)).await;
+        LIST_MORE_INFLIGHT.set(false);
+        if !same_revision(revision) {
+            set_more_busy(&document, view::CONVERSATIONS_MORE_ID, false);
+            return;
+        }
+        set_more_busy(&document, view::CONVERSATIONS_MORE_ID, false);
+        match outcome {
+            Ok(page) => {
+                let labels = ChatLabels::from_main(&document);
+                let fresh = with_decryptor(|decryptor| {
+                    chat::conversation_rows(&page, &labels.locked_preview, decryptor)
+                });
+                let rows = CONVERSATIONS_ROWS.with(|slot| {
+                    let mut rows = slot.borrow_mut();
+                    for row in fresh {
+                        if !rows
+                            .iter()
+                            .any(|candidate| candidate.conversation_uuid == row.conversation_uuid)
+                        {
+                            rows.push(row);
+                        }
+                    }
+                    rows.clone()
+                });
+                let cursor = chat::conversations_next_cursor(&page).map(str::to_owned);
+                CONVERSATIONS_PAGED.set(true);
+                CONVERSATIONS_CURSOR.with(|slot| *slot.borrow_mut() = cursor.clone());
+                render_conversations(&document, &rows, &labels);
+                set_more_visible(&document, view::CONVERSATIONS_MORE_ID, cursor.is_some());
+                hide_chat_error(&document);
+            }
+            Err(ChatError::Unauthorized) => end_session(&document, &peer),
+            Err(_) => show_chat_error(&document),
+        }
+    });
+}
+
+/// Prepends the next older page of the open thread; one request at a time.
+fn request_older_messages(peer: ShellPeer, document: Document) {
+    if THREAD_MORE_INFLIGHT.replace(true) {
+        return;
+    }
+    let Some(conversation) = SELECTED.with(|slot| slot.borrow().clone()) else {
+        THREAD_MORE_INFLIGHT.set(false);
+        return;
+    };
+    let Some(cursor) = THREAD_CURSOR.with(|slot| slot.borrow().clone()) else {
+        THREAD_MORE_INFLIGHT.set(false);
+        return;
+    };
+    let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
+        THREAD_MORE_INFLIGHT.set(false);
+        return;
+    };
+    let revision = revision();
+    let labels = ChatLabels::from_main(&document);
+    set_more_busy(&document, view::THREAD_MORE_ID, true);
+    spawn_local(async move {
+        let outcome = fetch_messages_page(&peer, &token, &conversation, Some(&cursor)).await;
+        THREAD_MORE_INFLIGHT.set(false);
+        if !same_revision(revision) || !selection_is(&conversation) {
+            set_more_busy(&document, view::THREAD_MORE_ID, false);
+            return;
+        }
+        set_more_busy(&document, view::THREAD_MORE_ID, false);
+        match outcome {
+            Ok(page) => {
+                let older = with_decryptor(|decryptor| {
+                    chat::message_rows(&page, &labels.locked_preview, &labels.attachment, decryptor)
+                });
+                let rows = THREAD_ROWS.with(|slot| {
+                    let mut rows = slot.borrow_mut();
+                    let mut merged = older;
+                    merged.append(&mut rows);
+                    *rows = merged;
+                    rows.clone()
+                });
+                let cursor = chat::messages_next_cursor(&page).map(str::to_owned);
+                THREAD_CURSOR.with(|slot| *slot.borrow_mut() = cursor.clone());
+                render_thread(&document, &rows, &labels, true);
+                set_more_visible(&document, view::THREAD_MORE_ID, cursor.is_some());
+                hide_chat_error(&document);
+            }
+            Err(ChatError::Unauthorized) => end_session(&document, &peer),
+            Err(_) => show_chat_error(&document),
+        }
+    });
 }
 
 /// Opens one conversation: thread first, then the read marker and a fresh list.
@@ -884,40 +1050,39 @@ async fn load_thread(
         return;
     };
     let revision = revision();
-    let Ok(url) = chat::messages_url(&peer.origin, conversation_uuid) else {
-        show_chat_error(document);
-        return;
-    };
-    let rows = match request("GET", &url, &token, None).await {
-        Ok((status, body)) => {
+    let page = match fetch_messages_page(peer, &token, conversation_uuid, None).await {
+        Ok(page) => {
             if !same_revision(revision) || !selection_is(conversation_uuid) {
                 return;
             }
             if idle_guard && !IDLE_LOCKED.get() {
                 return;
             }
-            match chat::parse_messages(status, &body) {
-                Ok(page) => with_decryptor(|decryptor| {
-                    chat::message_rows(&page, &labels.locked_preview, &labels.attachment, decryptor)
-                }),
-                Err(ChatError::Unauthorized) => {
-                    end_session(document, peer);
-                    return;
-                }
-                Err(_) => {
-                    show_chat_error(document);
-                    return;
-                }
-            }
+            page
         }
-        Err(()) => {
-            if same_revision(revision) && selection_is(conversation_uuid) {
+        Err(error) => {
+            if !same_revision(revision) || !selection_is(conversation_uuid) {
+                return;
+            }
+            if idle_guard && !IDLE_LOCKED.get() {
+                return;
+            }
+            if error == ChatError::Unauthorized {
+                end_session(document, peer);
+            } else {
                 show_chat_error(document);
             }
             return;
         }
     };
-    render_thread(document, &rows, labels);
+    let rows = with_decryptor(|decryptor| {
+        chat::message_rows(&page, &labels.locked_preview, &labels.attachment, decryptor)
+    });
+    let cursor = chat::messages_next_cursor(&page).map(str::to_owned);
+    THREAD_ROWS.with(|slot| *slot.borrow_mut() = rows.clone());
+    THREAD_CURSOR.with(|slot| *slot.borrow_mut() = cursor.clone());
+    render_thread(document, &rows, labels, false);
+    set_more_visible(document, view::THREAD_MORE_ID, cursor.is_some());
     hide_chat_error(document);
 
     if !selection_is(conversation_uuid) {
@@ -988,6 +1153,24 @@ fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
         });
         let _ = retry.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
         RETRY_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(more) = document.get_element_by_id(view::CONVERSATIONS_MORE_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut()>::new(move || {
+            request_more_conversations(peer.clone(), document.clone());
+        });
+        let _ = more.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        LIST_MORE_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(more) = document.get_element_by_id(view::THREAD_MORE_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut()>::new(move || {
+            request_older_messages(peer.clone(), document.clone());
+        });
+        let _ = more.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        THREAD_MORE_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
     }
     install_unlock_listener(peer, document);
     install_composer_listener(peer, document);
@@ -1219,6 +1402,9 @@ fn select_conversation(
     set_peer_name(&document, &name);
     toggle_hidden(&document, view::THREAD_EMPTY_ID, true);
     hide_chat_error(&document);
+    THREAD_ROWS.with(|slot| slot.borrow_mut().clear());
+    THREAD_CURSOR.with(|slot| *slot.borrow_mut() = None);
+    set_more_visible(&document, view::THREAD_MORE_ID, false);
     clear_children(&document, view::THREAD_ID);
     let labels = ChatLabels::from_main(&document);
     spawn_local(async move {
@@ -1297,10 +1483,18 @@ fn render_conversations(document: &Document, rows: &[chat::ConversationRow], lab
     }
 }
 
-fn render_thread(document: &Document, rows: &[chat::MessageRow], labels: &ChatLabels) {
+fn render_thread(
+    document: &Document,
+    rows: &[chat::MessageRow],
+    labels: &ChatLabels,
+    anchor: bool,
+) {
     let Some(thread) = document.get_element_by_id(view::THREAD_ID) else {
         return;
     };
+    // An older page is prepended above the viewport: keep the message the user
+    // was reading in place instead of jumping to the new top.
+    let anchor_before = anchor.then(|| (thread.scroll_height(), thread.scroll_top()));
     clear_children(document, view::THREAD_ID);
     for row in rows {
         let Some(item) = create(document, "li", "flora-chat__message") else {
@@ -1325,11 +1519,18 @@ fn render_thread(document: &Document, rows: &[chat::MessageRow], labels: &ChatLa
         let _ = thread.append_child(&item);
     }
     toggle_hidden(document, view::THREAD_EMPTY_ID, !rows.is_empty());
+    if let Some((height_before, top_before)) = anchor_before {
+        let added = thread.scroll_height() - height_before;
+        thread.set_scroll_top(top_before.saturating_add(added));
+    }
 }
 
 fn reset_thread(document: &Document) {
     SELECTED.with(|slot| *slot.borrow_mut() = None);
     SELECTED_PEER.with(|slot| *slot.borrow_mut() = None);
+    THREAD_ROWS.with(|slot| slot.borrow_mut().clear());
+    THREAD_CURSOR.with(|slot| *slot.borrow_mut() = None);
+    set_more_visible(document, view::THREAD_MORE_ID, false);
     clear_children(document, view::THREAD_ID);
     set_peer_name(document, "");
     toggle_hidden(document, view::PEER_NAME_ID, true);
@@ -1340,6 +1541,14 @@ fn reset_thread(document: &Document) {
 /// a dead bridge never leaves a readable thread behind (`origin_bridge.md` §5).
 fn clear_chat(document: &Document) {
     reset_thread(document);
+    CONVERSATIONS_ROWS.with(|slot| slot.borrow_mut().clear());
+    CONVERSATIONS_CURSOR.with(|slot| *slot.borrow_mut() = None);
+    CONVERSATIONS_PAGED.set(false);
+    // A request that never settles must not leave the next bridge session
+    // without its page control; a late response is dropped by the revision.
+    LIST_MORE_INFLIGHT.set(false);
+    THREAD_MORE_INFLIGHT.set(false);
+    set_more_visible(document, view::CONVERSATIONS_MORE_ID, false);
     clear_children(document, view::CONVERSATIONS_ID);
     toggle_hidden(document, view::LIST_EMPTY_ID, true);
     toggle_hidden(document, view::THREAD_EMPTY_ID, true);
@@ -1392,6 +1601,20 @@ fn toggle_hidden(document: &Document, id: &str, hidden: bool) {
             let _ = element.set_attribute("hidden", "");
         } else {
             let _ = element.remove_attribute("hidden");
+        }
+    }
+}
+
+fn set_more_visible(document: &Document, id: &str, visible: bool) {
+    toggle_hidden(document, id, !visible);
+}
+
+fn set_more_busy(document: &Document, id: &str, busy: bool) {
+    if let Some(element) = document.get_element_by_id(id) {
+        if busy {
+            let _ = element.set_attribute("disabled", "");
+        } else {
+            let _ = element.remove_attribute("disabled");
         }
     }
 }
@@ -1590,6 +1813,13 @@ fn lock_keys(document: &Document) {
     FSCP.with(|slot| *slot.borrow_mut() = None);
     IDLE_LOCKED.set(true);
     bump_revision();
+    CONVERSATIONS_ROWS.with(|slot| slot.borrow_mut().clear());
+    CONVERSATIONS_CURSOR.with(|slot| *slot.borrow_mut() = None);
+    CONVERSATIONS_PAGED.set(false);
+    THREAD_ROWS.with(|slot| slot.borrow_mut().clear());
+    THREAD_CURSOR.with(|slot| *slot.borrow_mut() = None);
+    set_more_visible(document, view::CONVERSATIONS_MORE_ID, false);
+    set_more_visible(document, view::THREAD_MORE_ID, false);
     for id in [view::CONVERSATIONS_ID, view::THREAD_ID] {
         if let Some(node) = document.get_element_by_id(id) {
             let node: &web_sys::Node = node.as_ref();

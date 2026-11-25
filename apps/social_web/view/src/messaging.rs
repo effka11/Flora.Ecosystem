@@ -115,13 +115,21 @@ pub const LABEL_COMPOSER_SEND_ATTR: &str = "data-flora-label-composer-send";
 pub const LABEL_COMPOSER_EMPTY_ATTR: &str = "data-flora-label-composer-empty";
 /// Send failure error.
 pub const LABEL_COMPOSER_ERROR_ATTR: &str = "data-flora-label-composer-error";
+/// Conversation-list page control.
+pub const LABEL_MORE_CONVERSATIONS_ATTR: &str = "data-flora-label-more-conversations";
+/// Thread older-page control.
+pub const LABEL_MORE_MESSAGES_ATTR: &str = "data-flora-label-more-messages";
 
 /// Conversation list container.
 pub const CONVERSATIONS_ID: &str = "flora-chat-conversations";
 /// Conversation list empty state.
 pub const LIST_EMPTY_ID: &str = "flora-chat-list-empty";
+/// Next conversation-page control under the list.
+pub const CONVERSATIONS_MORE_ID: &str = "flora-chat-conversations-more";
 /// Thread container.
 pub const THREAD_ID: &str = "flora-chat-thread";
+/// Older thread-page control above the thread.
+pub const THREAD_MORE_ID: &str = "flora-chat-thread-more";
 /// Thread empty state (`select a conversation`).
 pub const THREAD_EMPTY_ID: &str = "flora-chat-thread-empty";
 /// Selected peer name above the thread.
@@ -227,6 +235,10 @@ pub struct MessagingContent {
     pub composer_empty: String,
     /// Send failure error.
     pub composer_error: String,
+    /// Conversation-list page control.
+    pub more_conversations: String,
+    /// Thread older-page control.
+    pub more_messages: String,
     /// Preview text of an undecrypted FSCP message.
     pub locked_preview: String,
     /// Data-loading failure line.
@@ -287,6 +299,8 @@ impl MessagingContent {
             composer_send: message("messaging.chat.composer.send")?,
             composer_empty: message("messaging.chat.composer.empty")?,
             composer_error: message("messaging.chat.composer.error")?,
+            more_conversations: message("messaging.chat.more_conversations")?,
+            more_messages: message("messaging.chat.more_messages")?,
             locked_preview: message("messaging.chat.locked_preview")?,
             load_error: message("messaging.chat.load_error")?,
             retry: message("messaging.chat.retry")?,
@@ -340,6 +354,8 @@ pub fn body_html(content: MessagingContent) -> String {
     let composer_send = content.composer_send.clone();
     let composer_empty = content.composer_empty.clone();
     let composer_error = content.composer_error.clone();
+    let more_conversations = content.more_conversations.clone();
+    let more_messages = content.more_messages.clone();
     let load_error = content.load_error.clone();
     let retry = content.retry.clone();
     let noscript = content.noscript.clone();
@@ -393,6 +409,8 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-composer-send=composer_send.clone()
                 data-flora-label-composer-empty=composer_empty
                 data-flora-label-composer-error=composer_error
+                data-flora-label-more-conversations=more_conversations.clone()
+                data-flora-label-more-messages=more_messages.clone()
             ></div>
             <h1 class="flora-page__title">{title}</h1>
             <p class="flora-page__intro">{description}</p>
@@ -426,12 +444,28 @@ pub fn body_html(content: MessagingContent) -> String {
                     <h2 id="flora-chat-list-title" class="flora-chat__heading">{list_title}</h2>
                     <p id=LIST_EMPTY_ID class="flora-chat__empty">{list_empty}</p>
                     <ul id=CONVERSATIONS_ID class="flora-chat__conversations"></ul>
+                    <button
+                        id=CONVERSATIONS_MORE_ID
+                        type="button"
+                        class="flora-chat__more"
+                        hidden=true
+                    >
+                        {more_conversations}
+                    </button>
                 </section>
                 <section class="flora-chat__panel" aria-labelledby="flora-chat-thread-title">
                     <h2 id="flora-chat-thread-title" class="flora-chat__heading">{thread_title}</h2>
                     <p id=PEER_NAME_ID class="flora-chat__peer" hidden=true></p>
+                    <button
+                        id=THREAD_MORE_ID
+                        type="button"
+                        class="flora-chat__more"
+                        hidden=true
+                    >
+                        {more_messages}
+                    </button>
                     <p id=THREAD_EMPTY_ID class="flora-chat__empty">{select_conversation}</p>
-                    <ol id=THREAD_ID class="flora-chat__messages"></ol>
+                    <ol id=THREAD_ID class="flora-chat__messages" tabindex="0"></ol>
                     <p id=CHAT_ERROR_ID class="flora-chat__error" role="alert" hidden=true>
                         {load_error.clone()}
                     </p>
@@ -511,7 +545,14 @@ mod tests {
         assert!(body.contains("data-flora-label-sender-me="));
         assert!(body.contains("id=\"flora-chat-conversations\""));
         assert!(body.contains("id=\"flora-chat-thread\""));
+        assert!(body.contains("class=\"flora-chat__messages\""));
+        assert!(body.contains("tabindex=\"0\""));
         assert!(body.contains("id=\"flora-chat-list-empty\""));
+        assert!(body.contains("id=\"flora-chat-conversations-more\""));
+        assert!(body.contains("id=\"flora-chat-thread-more\""));
+        assert!(body.contains("class=\"flora-chat__more\""));
+        assert!(body.contains("data-flora-label-more-conversations="));
+        assert!(body.contains("data-flora-label-more-messages="));
         assert!(body.contains("id=\"flora-chat-peer-name\""));
         assert!(body.contains("id=\"flora-chat-error\""));
         assert!(body.contains("id=\"flora-chat-retry\""));

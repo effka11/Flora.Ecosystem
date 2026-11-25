@@ -37,6 +37,8 @@ pub const CONVERSATIONS_PATH: &str = "/api/messaging/conversations";
 pub const CONVERSATIONS_TAKE: u32 = 20;
 /// Page size of one thread.
 pub const THREAD_TAKE: u32 = 50;
+/// Longest page cursor accepted from the server.
+pub const CURSOR_MAX_CHARS: usize = 256;
 
 /// Chat request failure. Every variant maps onto one visible outcome: lock,
 /// error line or an empty section.
@@ -48,6 +50,9 @@ pub enum ChatError {
     /// A conversation id is not a UUID and must not become a path segment.
     #[error("conversation id is not a uuid")]
     InvalidConversation,
+    /// A page cursor is empty, too long or carries a control character.
+    #[error("chat page cursor is malformed")]
+    InvalidCursor,
     /// The bridge token or the session behind it is no longer accepted.
     #[error("chat access is not authorized")]
     Unauthorized,
@@ -71,8 +76,25 @@ pub enum ChatError {
 ///
 /// [`ChatError::InvalidOrigin`] for a malformed shell origin.
 pub fn conversations_url(shell_origin: &str) -> Result<String, ChatError> {
+    conversations_url_with_cursor(shell_origin, None)
+}
+
+/// `GET /api/messaging/conversations?take=…&cursor=…` on the shell origin.
+///
+/// The cursor is opaque to this client and is percent-encoded as a query
+/// value; only the server may produce one.
+///
+/// # Errors
+///
+/// [`ChatError::InvalidOrigin`] for a malformed shell origin and
+/// [`ChatError::InvalidCursor`] for a cursor that must not be sent.
+pub fn conversations_url_with_cursor(
+    shell_origin: &str,
+    cursor: Option<&str>,
+) -> Result<String, ChatError> {
+    let query = page_query(CONVERSATIONS_TAKE, cursor)?;
     Ok(format!(
-        "{}{CONVERSATIONS_PATH}?take={CONVERSATIONS_TAKE}",
+        "{}{CONVERSATIONS_PATH}?{query}",
         base(shell_origin)?
     ))
 }
@@ -84,9 +106,25 @@ pub fn conversations_url(shell_origin: &str) -> Result<String, ChatError> {
 /// [`ChatError::InvalidOrigin`] for a malformed shell origin and
 /// [`ChatError::InvalidConversation`] for a non-UUID conversation id.
 pub fn messages_url(shell_origin: &str, conversation_uuid: &str) -> Result<String, ChatError> {
+    messages_url_with_cursor(shell_origin, conversation_uuid, None)
+}
+
+/// `GET /api/messaging/conversations/{uuid}/messages?take=…&cursor=…`.
+///
+/// # Errors
+///
+/// [`ChatError::InvalidOrigin`] for a malformed shell origin,
+/// [`ChatError::InvalidConversation`] for a non-UUID conversation id and
+/// [`ChatError::InvalidCursor`] for a cursor that must not be sent.
+pub fn messages_url_with_cursor(
+    shell_origin: &str,
+    conversation_uuid: &str,
+    cursor: Option<&str>,
+) -> Result<String, ChatError> {
     let uuid = uuid_segment(conversation_uuid)?;
+    let query = page_query(THREAD_TAKE, cursor)?;
     Ok(format!(
-        "{}{CONVERSATIONS_PATH}/{uuid}/messages?take={THREAD_TAKE}",
+        "{}{CONVERSATIONS_PATH}/{uuid}/messages?{query}",
         base(shell_origin)?
     ))
 }
@@ -117,6 +155,78 @@ pub fn send_message_url(shell_origin: &str, conversation_uuid: &str) -> Result<S
         "{}{CONVERSATIONS_PATH}/{uuid}/messages",
         base(shell_origin)?
     ))
+}
+
+/// Cursor of the next conversation page when the server says one exists.
+///
+/// A `hasMore` without a usable cursor is treated as the last page: there is
+/// nothing this client could request next.
+#[must_use]
+pub fn conversations_next_cursor(page: &ConversationsPageDto) -> Option<&str> {
+    next_cursor(page.has_more, page.next_cursor.as_deref())
+}
+
+/// Cursor of the next thread page when the server says one exists.
+#[must_use]
+pub fn messages_next_cursor(page: &MessagesPageDto) -> Option<&str> {
+    next_cursor(page.has_more, page.next_cursor.as_deref())
+}
+
+/// Appends previously loaded conversation rows that a fresh first page did not
+/// repeat, so a refresh keeps the pages the user already opened.
+#[must_use]
+pub fn merge_conversation_rows(
+    fresh: Vec<ConversationRow>,
+    previous: &[ConversationRow],
+) -> Vec<ConversationRow> {
+    let mut merged = fresh;
+    for row in previous {
+        if !merged
+            .iter()
+            .any(|candidate| candidate.conversation_uuid == row.conversation_uuid)
+        {
+            merged.push(row.clone());
+        }
+    }
+    merged
+}
+
+fn next_cursor(has_more: bool, next_cursor: Option<&str>) -> Option<&str> {
+    has_more
+        .then_some(next_cursor)
+        .flatten()
+        .filter(|cursor| !cursor.is_empty())
+}
+
+fn page_query(take: u32, cursor: Option<&str>) -> Result<String, ChatError> {
+    match cursor {
+        None => Ok(format!("take={take}")),
+        Some(cursor) => Ok(format!("take={take}&cursor={}", encode_cursor(cursor)?)),
+    }
+}
+
+/// Percent-encodes a cursor as one RFC 3986 query value.
+///
+/// `take`/`cursor` are the only query parameters, so the cursor is kept opaque
+/// and cannot add parameters or a fragment of its own.
+fn encode_cursor(cursor: &str) -> Result<String, ChatError> {
+    if cursor.is_empty() || cursor.len() > CURSOR_MAX_CHARS || cursor.chars().any(char::is_control)
+    {
+        return Err(ChatError::InvalidCursor);
+    }
+    let mut encoded = String::with_capacity(cursor.len());
+    for byte in cursor.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(char::from(byte));
+            }
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(encoded, "%{byte:02X}");
+            }
+        }
+    }
+    Ok(encoded)
 }
 
 /// Parses one conversation page.
@@ -461,6 +571,85 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn cursors_are_opaque_single_query_values() {
+        assert_eq!(
+            conversations_url_with_cursor(SHELL, Some("a+b/c==")).expect("list cursor"),
+            "https://social.flora-s.net/api/messaging/conversations?take=20&cursor=a%2Bb%2Fc%3D%3D"
+        );
+        assert_eq!(
+            messages_url_with_cursor(SHELL, CONVERSATION, Some("page:2|next"))
+                .expect("thread cursor"),
+            format!(
+                "https://social.flora-s.net/api/messaging/conversations/{CONVERSATION}/messages?take=50&cursor=page%3A2%7Cnext"
+            )
+        );
+        assert_eq!(
+            conversations_url_with_cursor(SHELL, Some("safe-._~")).expect("unreserved"),
+            "https://social.flora-s.net/api/messaging/conversations?take=20&cursor=safe-._~"
+        );
+    }
+
+    #[test]
+    fn unusable_cursors_are_rejected_before_a_request() {
+        let long = "a".repeat(CURSOR_MAX_CHARS + 1);
+        for bad in ["", long.as_str(), "a\nb", "tab\tvalue"] {
+            assert_eq!(
+                conversations_url_with_cursor(SHELL, Some(bad)),
+                Err(ChatError::InvalidCursor),
+                "{bad:?}"
+            );
+            assert_eq!(
+                messages_url_with_cursor(SHELL, CONVERSATION, Some(bad)),
+                Err(ChatError::InvalidCursor),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_page_with_a_cursor_continues() {
+        let page = |has_more: bool, cursor: Option<&str>| ConversationsPageDto {
+            has_more,
+            items: Vec::new(),
+            next_cursor: cursor.map(str::to_string),
+        };
+        assert_eq!(
+            conversations_next_cursor(&page(true, Some("next"))),
+            Some("next")
+        );
+        assert_eq!(conversations_next_cursor(&page(true, None)), None);
+        assert_eq!(conversations_next_cursor(&page(true, Some(""))), None);
+        assert_eq!(conversations_next_cursor(&page(false, Some("stale"))), None);
+        let thread = MessagesPageDto {
+            has_more: true,
+            items: Vec::new(),
+            next_cursor: Some("older".to_string()),
+        };
+        assert_eq!(messages_next_cursor(&thread), Some("older"));
+    }
+
+    #[test]
+    fn fresh_pages_keep_the_older_rows_they_did_not_repeat() {
+        let row = |uuid: &str, name: &str| ConversationRow {
+            conversation_uuid: uuid.to_string(),
+            peer_uuid: PEER.to_string(),
+            name: name.to_string(),
+            preview: String::new(),
+            at: "2026-11-24T10:00:00Z".to_string(),
+            unread: 0,
+        };
+        let fresh = vec![row(CONVERSATION, "Bob")];
+        let previous = vec![
+            row(CONVERSATION, "Bob"),
+            row("33333333-3333-4333-8333-333333333333", "Carol"),
+        ];
+        let merged = merge_conversation_rows(fresh, &previous);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].name, "Bob");
+        assert_eq!(merged[1].name, "Carol");
     }
 
     #[test]

@@ -160,6 +160,8 @@
   "messaging.chat.composer.send": "Send",
   "messaging.chat.composer.empty": "Type a message first.",
   "messaging.chat.composer.error": "The message was not sent. Try again.",
+  "messaging.chat.more_conversations": "Show more chats",
+  "messaging.chat.more_messages": "Show older messages",
   "messaging.chat.locked_preview": "Encrypted message",
   "messaging.chat.attachment": "Attachment",
   "messaging.chat.load_error": "Conversation data is unavailable. Try again later.",

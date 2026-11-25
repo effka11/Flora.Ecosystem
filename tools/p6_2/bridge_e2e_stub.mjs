@@ -6,6 +6,10 @@
  * routes and the send endpoint. The send endpoint validates the frozen FSCP v1
  * dual-wire shape (prefix, version, sender, conversation, two recipients,
  * signing fields, franking off) without opening the ciphertext.
+ *
+ * `reset("paging")` splits both list endpoints into two cursor pages with
+ * cursors that require percent-encoding, for the P6-2j pagination scenario.
+ * Every other mode keeps the single-page responses.
  */
 import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
@@ -39,6 +43,10 @@ export function dmConversationUuid(a, b) {
 
 export const BOB_CONVERSATION = dmConversationUuid(ALICE, BOB);
 export const CAROL_CONVERSATION = "33333333-3333-4333-8333-333333333333";
+export const OLDER_MESSAGE = "55555555-5555-4555-8555-555555555555";
+/** Paging cursors deliberately carry characters a query value must escape. */
+export const PAGING_CONVERSATIONS_CURSOR = "chats+1/next==";
+export const PAGING_MESSAGES_CURSOR = "older+1/msg==";
 
 function decodeWire(wire) {
   if (typeof wire !== "string" || !wire.startsWith("fscp1:")) return null;
@@ -130,63 +138,112 @@ export function startStub() {
       frankTagBase64Url: null,
     },
   ];
-  const thread = () => ({
-    items: [
+  // Paging-only older line: the single-page scenarios keep their two messages.
+  const olderMessage = () => ({
+    messageUuid: OLDER_MESSAGE,
+    senderUserUuid: BOB,
+    encryptedForMe: null,
+    content: "Paging older line",
+    createdAt: "2026-11-24T09:50:00Z",
+    isRead: true,
+    isFromMe: false,
+    voiceAssetUuids: [],
+    imageAssetUuids: [],
+    videoAssetUuids: [],
+    serverFrankReceipt: null,
+    frankTagBase64Url: null,
+  });
+  const threadPage = (cursor) => {
+    const items = [
       ...state.sent
         .slice()
         .reverse()
         .map((message) => message.item),
       ...baseThread(),
-    ],
-    nextCursor: null,
-    hasMore: false,
-  });
-  const conversations = () => {
+    ];
+    if (state.mode !== "paging") {
+      return { items, nextCursor: null, hasMore: false };
+    }
+    const paged = [...items, olderMessage()];
+    if (cursor === null) {
+      return {
+        items: paged.slice(0, 2),
+        nextCursor: PAGING_MESSAGES_CURSOR,
+        hasMore: true,
+      };
+    }
+    if (cursor === PAGING_MESSAGES_CURSOR) {
+      return {
+        items: paged.slice(2),
+        nextCursor: null,
+        hasMore: false,
+      };
+    }
+    return null;
+  };
+  const conversationsPage = (cursor) => {
     const last = state.sent.at(-1);
-    return {
-      items: [
-        {
-          conversationUuid: BOB_CONVERSATION,
-          otherUserUuid: BOB,
-          otherUsername: "bob",
-          otherDisplayName: "Bob",
-          otherAvatarUuid: null,
-          lastMessageEncryptedForMe: last
-            ? last.item.encryptedForMe
-            : "ZmxjcC13aXJl",
-          lastMessageContent: null,
-          lastMessageAt: last ? last.item.createdAt : "2026-11-24T10:00:00Z",
-          lastMessageIsFromMe: Boolean(last),
-          lastMessageIsRead: Boolean(last),
-          unreadCount: reads.size > 0 || last ? 0 : UNREAD,
-          otherUserIsOnline: true,
-          otherUserLastSeenAt: "2026-11-24T09:59:00Z",
-        },
-        {
-          conversationUuid: CAROL_CONVERSATION,
-          otherUserUuid: "44444444-4444-4444-8444-444444444444",
-          otherUsername: "carol",
-          otherDisplayName: "Carol",
-          otherAvatarUuid: null,
-          lastMessageEncryptedForMe: null,
-          lastMessageContent: "See you soon",
-          lastMessageAt: "2026-11-23T18:30:00Z",
-          lastMessageIsFromMe: true,
-          lastMessageIsRead: true,
-          unreadCount: 0,
-          otherUserIsOnline: false,
-          otherUserLastSeenAt: null,
-        },
-      ],
-      nextCursor: null,
-      hasMore: false,
-    };
+    const items = [
+      {
+        conversationUuid: BOB_CONVERSATION,
+        otherUserUuid: BOB,
+        otherUsername: "bob",
+        otherDisplayName: "Bob",
+        otherAvatarUuid: null,
+        lastMessageEncryptedForMe: last
+          ? last.item.encryptedForMe
+          : "ZmxjcC13aXJl",
+        lastMessageContent: null,
+        lastMessageAt: last ? last.item.createdAt : "2026-11-24T10:00:00Z",
+        lastMessageIsFromMe: Boolean(last),
+        lastMessageIsRead: Boolean(last),
+        unreadCount: reads.size > 0 || last ? 0 : UNREAD,
+        otherUserIsOnline: true,
+        otherUserLastSeenAt: "2026-11-24T09:59:00Z",
+      },
+      {
+        conversationUuid: CAROL_CONVERSATION,
+        otherUserUuid: "44444444-4444-4444-8444-444444444444",
+        otherUsername: "carol",
+        otherDisplayName: "Carol",
+        otherAvatarUuid: null,
+        lastMessageEncryptedForMe: null,
+        lastMessageContent: "See you soon",
+        lastMessageAt: "2026-11-23T18:30:00Z",
+        lastMessageIsFromMe: true,
+        lastMessageIsRead: true,
+        unreadCount: 0,
+        otherUserIsOnline: false,
+        otherUserLastSeenAt: null,
+      },
+    ];
+    if (state.mode !== "paging") {
+      return { items, nextCursor: null, hasMore: false };
+    }
+    if (cursor === null) {
+      return {
+        items: items.slice(0, 1),
+        nextCursor: PAGING_CONVERSATIONS_CURSOR,
+        hasMore: true,
+      };
+    }
+    if (cursor === PAGING_CONVERSATIONS_CURSOR) {
+      return {
+        items: items.slice(1),
+        nextCursor: null,
+        hasMore: false,
+      };
+    }
+    return null;
   };
   const server = http.createServer(async (request, response) => {
-    const pathname = new URL(request.url, "http://stub").pathname;
+    const url = new URL(request.url, "http://stub");
+    const pathname = url.pathname;
+    const cursor = url.searchParams.get("cursor");
     const entry = {
       method: request.method,
       url: request.url,
+      cursor,
       authorization: request.headers.authorization ?? "",
       origin: request.headers.origin ?? "",
     };
@@ -274,7 +331,12 @@ export function startStub() {
       return;
     }
     if (pathname === "/api/messaging/conversations") {
-      json(response, 200, conversations());
+      const page = conversationsPage(cursor);
+      if (!page) {
+        json(response, 400, { error: "unknown cursor" });
+        return;
+      }
+      json(response, 200, page);
       return;
     }
     if (
@@ -324,7 +386,12 @@ export function startStub() {
         });
         return;
       }
-      json(response, 200, thread());
+      const page = threadPage(cursor);
+      if (!page) {
+        json(response, 400, { error: "unknown cursor" });
+        return;
+      }
+      json(response, 200, page);
       return;
     }
     if (

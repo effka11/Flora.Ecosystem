@@ -231,6 +231,8 @@ fn i18n_keys_and_plural_categories_are_parity() {
             "messaging.chat.locked_body",
             "messaging.chat.locked_preview",
             "messaging.chat.locked_title",
+            "messaging.chat.more_conversations",
+            "messaging.chat.more_messages",
             "messaging.chat.noscript",
             "messaging.chat.retry",
             "messaging.chat.select",

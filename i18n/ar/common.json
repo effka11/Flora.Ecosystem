@@ -160,6 +160,8 @@
   "messaging.chat.composer.send": "إرسال",
   "messaging.chat.composer.empty": "اكتب رسالة أولًا.",
   "messaging.chat.composer.error": "لم تُرسل الرسالة. حاول مجددًا.",
+  "messaging.chat.more_conversations": "عرض المزيد من المحادثات",
+  "messaging.chat.more_messages": "عرض رسائل أقدم",
   "messaging.chat.locked_preview": "رسالة مشفرة",
   "messaging.chat.attachment": "مرفق",
   "messaging.chat.load_error": "بيانات المحادثات غير متاحة. حاول لاحقًا.",

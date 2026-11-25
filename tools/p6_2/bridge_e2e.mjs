@@ -28,6 +28,9 @@
  *   - idle: the messaging document's idle lease is shortened to a few seconds;
  *     the open keys close on inactivity (plaintext dropped, composer locked)
  *     while the bridge token stays alive, and an empty unlock restores them;
+ *   - paging: two conversation pages and two thread pages through the bridge;
+ *     cursors travel as escaped query values, a list refresh keeps the page the
+ *     user already opened, and an older page is prepended without a jump;
  *   - popup: the separate-window topology - `/messages` is served with
  *     `COOP: same-origin-allow-popups`, the opener opens the messaging origin
  *     itself, the popup keeps `window.opener`, renewal goes through it, closing
@@ -61,6 +64,8 @@ import {
   BOB_MESSAGE,
   CAROL_CONVERSATION,
   MY_MESSAGE,
+  PAGING_CONVERSATIONS_CURSOR,
+  PAGING_MESSAGES_CURSOR,
   SENT_TEXT,
   startStub,
 } from "./bridge_e2e_stub.mjs";
@@ -1466,6 +1471,267 @@ async function runRestoreBrowser(
   };
 }
 
+/// Chat pagination through the bridge (P6-2j): two conversation pages, two
+/// thread pages, cursors as escaped query values, a refresh that keeps rows of
+/// an already loaded page, and an older page that does not jump the thread.
+async function runPagingBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset("paging");
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "paging", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  const ticketStatuses = [];
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    await context.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await context.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      ticketStatuses.push(response.status());
+      await route.fulfill({ response });
+    });
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.goto(`${shellOrigin}/messages`);
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 30000,
+    });
+    const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+    const chat = await frameHandle.contentFrame();
+    if (!chat) throw new Error("messaging iframe did not load");
+    chat.on("console", (message) => {
+      if (message.type() === "error")
+        consoleErrors.push(`chat: ${message.text()}`);
+    });
+    await chat.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 30000,
+    });
+    await chat.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+
+    // Page 1: only Bob, with the page control and a plain first request.
+    await chat.waitForSelector(
+      `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      { timeout: 20000 },
+    );
+    checks.firstPageCount = await chat
+      .locator("#flora-chat-conversations button")
+      .count();
+    checks.firstPageHidesCarol = !(await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${CAROL_CONVERSATION}"]`,
+      )
+      .isVisible()
+      .catch(() => false));
+    checks.listMoreVisible = await chat
+      .locator("#flora-chat-conversations-more")
+      .isVisible();
+    checks.listMoreLabel = await chat
+      .locator("#flora-chat-conversations-more")
+      .textContent();
+    checks.firstListRequestUncursored = stub.requests.some(
+      (entry) =>
+        entry.method === "GET" &&
+        entry.url.startsWith("/api/messaging/conversations?") &&
+        !entry.url.includes("cursor="),
+    );
+
+    // Page 2 through the control: Carol appears, the control disappears.
+    await chat.locator("#flora-chat-conversations-more").click();
+    await chat.waitForSelector(
+      `#flora-chat-conversations button[data-conversation="${CAROL_CONVERSATION}"]`,
+      { timeout: 20000 },
+    );
+    checks.secondPageCount = await chat
+      .locator("#flora-chat-conversations button")
+      .count();
+    checks.listMoreHiddenAfterLast = !(await chat
+      .locator("#flora-chat-conversations-more")
+      .isVisible());
+    const listCursorRequest = stub.requests.find(
+      (entry) =>
+        entry.method === "GET" &&
+        entry.url.startsWith("/api/messaging/conversations?") &&
+        entry.url.includes("cursor="),
+    );
+    checks.listCursorEncoded = Boolean(
+      listCursorRequest &&
+      listCursorRequest.url.includes(
+        `cursor=${encodeURIComponent(PAGING_CONVERSATIONS_CURSOR)}`,
+      ) &&
+      listCursorRequest.cursor === PAGING_CONVERSATIONS_CURSOR,
+    );
+
+    // Opening a thread refreshes the list; the loaded page must survive it.
+    await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .click();
+    await chat.waitForSelector("#flora-chat-thread li", { timeout: 20000 });
+    checks.threadFirstPageCount = await chat
+      .locator("#flora-chat-thread li")
+      .count();
+    checks.threadMoreVisible = await chat
+      .locator("#flora-chat-thread-more")
+      .isVisible();
+    checks.threadMoreLabel = await chat
+      .locator("#flora-chat-thread-more")
+      .textContent();
+    await waitFor(
+      () =>
+        stub.requests.some(
+          (entry) =>
+            entry.method === "POST" &&
+            entry.url ===
+              `/api/messaging/conversations/${BOB_CONVERSATION}/read`,
+        ),
+      10000,
+      "read marker",
+    );
+    await waitFor(
+      () => {
+        const readIndex = stub.requests.findIndex(
+          (entry) =>
+            entry.method === "POST" &&
+            entry.url ===
+              `/api/messaging/conversations/${BOB_CONVERSATION}/read`,
+        );
+        return (
+          readIndex >= 0 &&
+          stub.requests
+            .slice(readIndex)
+            .some(
+              (entry) =>
+                entry.method === "GET" &&
+                entry.url.startsWith("/api/messaging/conversations?") &&
+                !entry.url.includes("cursor="),
+            )
+        );
+      },
+      10000,
+      "list refresh after the read marker",
+    );
+    checks.listKeptAfterRefresh =
+      (await chat.locator("#flora-chat-conversations button").count()) === 2;
+    checks.selectionKeptAfterRefresh = Boolean(
+      await chat
+        .locator(
+          `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+        )
+        .getAttribute("aria-current"),
+    );
+
+    // One older page, prepended above the viewport without a jump.
+    await chat.evaluate(() => {
+      const thread = document.getElementById("flora-chat-thread");
+      thread.style.maxBlockSize = "5rem";
+      thread.scrollTop = thread.scrollHeight;
+    });
+    checks.threadScrollBefore = await chat.evaluate(
+      () => document.getElementById("flora-chat-thread").scrollTop,
+    );
+    await chat.locator("#flora-chat-thread-more").click();
+    await chat.waitForFunction(
+      () => document.querySelectorAll("#flora-chat-thread li").length === 3,
+      undefined,
+      { timeout: 20000 },
+    );
+    checks.threadSecondPageCount = await chat
+      .locator("#flora-chat-thread li")
+      .count();
+    checks.threadTexts = await chat
+      .locator("#flora-chat-thread .flora-chat__message-text")
+      .allTextContents();
+    checks.threadMoreHiddenAfterLast = !(await chat
+      .locator("#flora-chat-thread-more")
+      .isVisible());
+    checks.threadScrollAfter = await chat.evaluate(
+      () => document.getElementById("flora-chat-thread").scrollTop,
+    );
+    const threadCursorRequest = stub.requests.find(
+      (entry) =>
+        entry.method === "GET" &&
+        entry.url.startsWith(
+          `/api/messaging/conversations/${BOB_CONVERSATION}/messages?`,
+        ) &&
+        entry.url.includes("cursor="),
+    );
+    checks.threadCursorEncoded = Boolean(
+      threadCursorRequest &&
+      threadCursorRequest.url.includes(
+        `cursor=${encodeURIComponent(PAGING_MESSAGES_CURSOR)}`,
+      ) &&
+      threadCursorRequest.cursor === PAGING_MESSAGES_CURSOR,
+    );
+
+    checks.chatAxe = await runAxeOn(chat);
+    checks.ticketInUrlAbsent = stub.requests.every(
+      (entry) => !entry.url.includes("token="),
+    );
+    checks.ticketGranted = ticketStatuses.some((status) => status === 200);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+  checks.consoleErrors = consoleErrors;
+  checks.unexpectedConsoleErrors = unexpectedConsole(consoleErrors);
+  const passed =
+    checks.firstPageCount === 1 &&
+    checks.firstPageHidesCarol &&
+    checks.listMoreVisible &&
+    checks.listMoreLabel === "Show more chats" &&
+    checks.firstListRequestUncursored &&
+    checks.secondPageCount === 2 &&
+    checks.listMoreHiddenAfterLast &&
+    checks.listCursorEncoded &&
+    checks.threadFirstPageCount === 2 &&
+    checks.threadMoreVisible &&
+    checks.threadMoreLabel === "Show older messages" &&
+    checks.listKeptAfterRefresh &&
+    checks.selectionKeptAfterRefresh &&
+    checks.threadSecondPageCount === 3 &&
+    Array.isArray(checks.threadTexts) &&
+    checks.threadTexts[0] === "Paging older line" &&
+    checks.threadTexts[1] === "Hello Bob" &&
+    checks.threadTexts[2] === "Encrypted message" &&
+    checks.threadMoreHiddenAfterLast &&
+    checks.threadScrollAfter > checks.threadScrollBefore &&
+    checks.threadCursorEncoded &&
+    checks.chatAxe.available &&
+    checks.chatAxe.critical === 0 &&
+    checks.chatAxe.serious === 0 &&
+    checks.ticketGranted &&
+    checks.ticketInUrlAbsent &&
+    checks.unexpectedConsoleErrors.length === 0;
+  return {
+    browser: browserName,
+    scenario: "paging",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
 /// Server-side opener contract, read without a browser.
 /**
  * Opens one shell `/messages` tab and waits for the full handshake + unlock.
@@ -1989,6 +2255,11 @@ async function main() {
             runPopupBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
         [
+          "paging",
+          () =>
+            runPagingBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
           "tabs",
           () => runTabsBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
@@ -2008,7 +2279,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2i-cross-tab",
+      slice: "P6-2j-chat-pagination",
       shellOrigin,
       messagingOrigin,
       server,

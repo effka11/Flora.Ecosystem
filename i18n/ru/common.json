@@ -160,6 +160,8 @@
   "messaging.chat.composer.send": "Отправить",
   "messaging.chat.composer.empty": "Сначала введите сообщение.",
   "messaging.chat.composer.error": "Сообщение не отправлено. Повторите попытку.",
+  "messaging.chat.more_conversations": "Показать ещё чаты",
+  "messaging.chat.more_messages": "Показать более ранние сообщения",
   "messaging.chat.locked_preview": "Зашифрованное сообщение",
   "messaging.chat.attachment": "Вложение",
   "messaging.chat.load_error": "Данные переписок недоступны. Повторите позже.",
