@@ -674,3 +674,58 @@
 - **Upstream hub:** `/api/auth/signals/stream` остаётся in-memory хабом `flora-notifications`; multi-instance upstream — отдельный срез.
 - **Потребители edge:** chat использует поток; feed/notifications shell-страницы ещё не подписаны на `/api/events`.
 - **Остаток P6-2:** key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup, медиа/стикеры/голос, messaging DNS/TLS/provisioning, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2l — multi-instance SSE live relay (2026-11-25)
+
+- **Вход:** HEAD `ee42801` (`p6-2k`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; key-backup upload, media/voice, bootstrap/approve/wipe и Redis provisioning не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2l | multi-instance SSE live relay | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; Redis HA/provisioning, live-Redis E2E, key-backup upload, media/voice, bootstrap/approve/wipe — residual) | гейты ниже | subject digest; SseBus supports_live/subscribe_live; attach_bus_live; Redis PUBLISH/SUBSCRIBE; FLORA_SSE_REDIS_URL; +4 tests`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Subject digest | `sse::subject_digest` — SHA-256 hex сессии. Локальный map и Redis-ключи (`{prefix}:sse:{digest}`) используют digest; raw session id не попадает ни в ключ, ни в live-кадр. `UserStream` хранит raw subject только для resync-publish. |
+| Bus port | `SseBus::supports_live` (default `false`) и `subscribe_live` (default `Unavailable`); `SseLiveFrame { subject, envelope }`, `SseLiveEvent::{Frame, Gap}`, `SseLiveReceiver`. Контракт: receiver отдаёт только чужие кадры, publisher раздаёт свой локально. |
+| Hub relay | `SseHub::attach_bus_live` запускает задачу: `subscribe_live` → один `resync` на локальный subject → раздача `Frame`/`Gap`; reconnect с backoff 500 ms → 30 s. `Gap` и каждый успешный (re)connect публикуют cursored `resync` (browser edge отбрасывает `event_id` не выше cursor). Replay-only bus relay не запускает. |
+| Redis | `RedisSseBus` хранит `client` и случайный `instance_id`; после RPUSH/LTRIM/PEXPIRE публикует закрытый payload (`subject`, `origin`, `envelope`) в `{prefix}:sse:live`; `subscribe_live` открывает отдельное pub/sub-соединение, читает поток и валидирует payload (`event_id > 0`, plain-token event, digest subject, size ≤ окна, control-free origin); malformed → `Gap`; собственный `origin` → `Own` (без дубля); конец соединения → `Gap`. Live-путь проверяется существующим `redis_bus_is_shared_when_configured` при `FLORA_SSE_REDIS_URL` (два bus-инстанса: кадр доходит до peer hub, replay содержит его). |
+| Config | `FLORA_SSE_REDIS_URL` включает bus; `FLORA_SSE_REDIS_PREFIX` (default `flora:<app>`: `flora:social` / `flora:gov`); `FLORA_SSE_REPLAY_TTL_SECONDS` (default `SSE_REPLAY_TTL_SECONDS = 900`). Недоступный Redis — отказ старта; стартовая строка печатает `sse=redis|local`. Без URL — прежний single-instance путь. |
+
+### Архитектурное решение
+
+- **Live relay — часть bus, а не второй edge.** Browser-facing маршрут, cookie/bridge-токен, caps и recycle не менялись; меняется только источник live-кадров для локального fan-out.
+- **Кадры не теряются тихо.** Cursor глобальный и продолжает расти при обрыве pub/sub, поэтому пропуск обязан стать явным `resync` (тот же приём, что у upstream-реконнекта), иначе клиент навсегда остался бы на старом состоянии.
+- **Свой echo отбрасывается по `origin`.** Publisher уже раздал кадр локальным соединениям; без фильтра каждая вкладка получила бы дубль.
+- **Payload закрыт и обезличен.** Redis видит digest субъекта и envelope, но не session id; неизвестные поля, нулевой cursor, битый event и oversize отвергаются как gap.
+- **Redis недоступен — fail closed.** Publish в bus возвращает ошибку, supervisor закрывает поток и публикует `resync`; relay переподключается с backoff.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Generated: ничего нового (i18n 181); контрактные схемы/fixtures/TS-артефакты не менялись.
+- Публичные HTTP-контракты `flora-api`/схема БД/FSCP wire и векторы не менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён.
+- `/api/events` остаётся shell control-plane маршрутом; multi-instance включается только конфигурацией, single-instance default не меняется.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test --workspace` | **2658 passed, 0 failed, 7 ignored** (+4 к P6-2k) |
+| `cargo test -p flora-shell` | **262** (+4: live frame между инстансами ровно один раз; Gap → cursored resync; replay-only bus без relay; закрытый payload/own-echo/zero-cursor/bad-event/oversize) |
+| `node tools/p6_2/bridge_e2e.mjs --scenarios realtime` | **3/3 движка** (Chromium/Firefox/WebKit) на пересобранном shell; single-instance realtime без регрессий |
+| `node tools/check_path_names.mjs` | 2 876 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 файла, 0 broken, 0 numeric TTL, 0 cross-doc |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 existing + 0 planned / 29 decisions |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+
+### Residual (P6-2 не закрыт)
+
+- **Multi-instance E2E на живом Redis** и Redis HA/provisioning — infrastructure/human; в этой среде Redis не поднят, поэтому hub-семантика проверена на in-process bus, а Redis-путь — тестом под `FLORA_SSE_REDIS_URL` (skip без него).
+- `/api/auth/signals/stream` остаётся in-memory хабом `flora-notifications`; multi-instance upstream — отдельный срез.
+- Feed/notifications shell-страницы ещё не подписаны на `/api/events`.
+- key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup, медиа/стикеры/голос, messaging DNS/TLS/provisioning, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**

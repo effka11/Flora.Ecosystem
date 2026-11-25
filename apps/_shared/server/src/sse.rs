@@ -12,9 +12,13 @@
 //! user, [`SSE_MAX_CONNECTIONS_PER_USER`] and [`SSE_MAX_CONNECTIONS_PER_IP`]
 //! concurrent connections. With a shared bus the **bus allocates the cursor**, so
 //! `event_id` stays monotonic across shell instances; without one the hub keeps a
-//! local counter. The browser-facing route, the upstream SSE transport and the
-//! multi-instance trigger decision are live-stack work; this module owns the
-//! state machine and its ports, including the Redis bus.
+//! local counter. The browser-facing route and the upstream SSE transport are
+//! live-stack work; this module owns the state machine, its ports, and the
+//! cross-instance live relay: the Redis bus publishes every cursored frame on one
+//! pub/sub channel, and each instance relays the frames it did not publish into
+//! its local fan-out ([`SseHub::attach_bus_live`]). A relay gap publishes one
+//! `resync` per local subject, so a dropped pub/sub connection never leaves a
+//! silent hole behind an advancing cursor.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -23,11 +27,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use futures_util::StreamExt;
 use redis::aio::ConnectionManager;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::shell_contract::{SseEnvelope, SseEnvelopeEvent};
 
@@ -52,6 +58,24 @@ pub const SSE_RESYNC_EVENT: &str = "resync";
 /// stream has to reconnect (the replay window then answers with `resync`), so the
 /// buffer bounds memory instead of growing for one stalled socket.
 pub const SSE_LIVE_BUFFER: usize = 64;
+
+/// Cross-instance frames buffered between the bus reader and the local fan-out.
+///
+/// A full buffer drops the oldest frame and reports one gap: the hub answers
+/// with `resync`, which is cheaper than stalling the Redis connection.
+pub const SSE_LIVE_RELAY_BUFFER: usize = 256;
+
+/// Default replay lifetime with a Redis bus, seconds.
+///
+/// Longer than [`crate::sse_edge::SSE_STREAM_LIFETIME_SECONDS`] so a client that
+/// reconnects after a stream recycle still lands inside the window.
+pub const SSE_REPLAY_TTL_SECONDS: u64 = 900;
+
+/// First reconnect delay of the live relay.
+const SSE_LIVE_RELAY_BACKOFF_START: Duration = Duration::from_millis(500);
+
+/// Longest reconnect delay of the live relay.
+const SSE_LIVE_RELAY_BACKOFF_MAX: Duration = Duration::from_secs(30);
 
 /// Boxed bus future.
 pub type SseBusFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -170,8 +194,11 @@ pub struct PublishReport {
     pub shared_cursor: bool,
 }
 
-/// One user's replay window and live fan-out channel.
+/// One subject's replay window and live fan-out channel.
 struct UserStream {
+    /// Raw subject (session id) kept for the relay's resync publish; the map key
+    /// and the bus carry only [`subject_digest`].
+    user: String,
     next_event_id: u64,
     ring: VecDeque<SseEnvelope>,
     ring_bytes: usize,
@@ -179,9 +206,10 @@ struct UserStream {
 }
 
 impl UserStream {
-    fn new() -> Self {
+    fn new(user: String) -> Self {
         let (live, _) = broadcast::channel(SSE_LIVE_BUFFER);
         Self {
+            user,
             next_event_id: 0,
             ring: VecDeque::new(),
             ring_bytes: 0,
@@ -208,6 +236,10 @@ struct Connections {
 }
 
 /// Per-user SSE hub with a local replay window and an optional shared bus.
+///
+/// The local map is keyed by [`subject_digest`], so the raw session id is not
+/// used as a map key, a Redis key or a pub/sub subject. `connections` still
+/// counts the raw user and IP for the budget caps.
 pub struct SseHub {
     limits: SseLimits,
     bus: Option<Arc<dyn SseBus>>,
@@ -285,6 +317,8 @@ impl SseHub {
         if let Some(bus) = &self.bus {
             let envelope = bus.publish(user, probe.event.as_str(), probe.data).await?;
             // The bus owns replay; local connections still need the live frame.
+            // The relay drops this instance's own pub/sub echo, so the frame is
+            // delivered here exactly once.
             self.broadcast(user, &envelope);
             return Ok(PublishReport {
                 event_id: envelope.event_id,
@@ -292,13 +326,14 @@ impl SseHub {
             });
         }
         let envelope = {
+            let key = subject_digest(user);
             let mut streams = self
                 .streams
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             let stream = streams
-                .entry(user.to_string())
-                .or_insert_with(UserStream::new);
+                .entry(key)
+                .or_insert_with(|| UserStream::new(user.to_string()));
             stream.next_event_id = stream.next_event_id.saturating_add(1);
             let mut envelope = probe;
             envelope.event_id = stream.next_event_id;
@@ -322,8 +357,81 @@ impl SseHub {
             .streams
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if let Some(stream) = streams.get(user) {
+        if let Some(stream) = streams.get(&subject_digest(user)) {
             let _ = stream.live.send(envelope.clone());
+        }
+    }
+
+    /// Delivers one relayed frame to the local subject it belongs to.
+    fn deliver_live(&self, frame: &SseLiveFrame) {
+        let streams = self
+            .streams
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(stream) = streams.get(&frame.subject) {
+            let _ = stream.live.send(frame.envelope.clone());
+        }
+    }
+
+    /// Starts the cross-instance live relay on `self`.
+    ///
+    /// Returns `None` without a bus and for a replay-only bus (single-instance
+    /// deployments and tests keep the current local fan-out). The relay task
+    /// reconnects with backoff and treats every (re)connect and every reported
+    /// gap as one `resync` per local subject: the shared cursor keeps advancing,
+    /// so a missing frame must become an explicit refetch instead of a hole.
+    #[must_use]
+    pub fn attach_bus_live(self: &Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
+        let bus = Arc::clone(self.bus.as_ref()?);
+        if !bus.supports_live() {
+            return None;
+        }
+        let hub = Arc::clone(self);
+        Some(tokio::spawn(async move { hub.run_live_relay(bus).await }))
+    }
+
+    async fn run_live_relay(self: Arc<Self>, bus: Arc<dyn SseBus>) {
+        let mut backoff = SSE_LIVE_RELAY_BACKOFF_START;
+        loop {
+            if let Ok(mut events) = bus.subscribe_live().await {
+                // (Re)connected: whatever was published while the relay was down
+                // is outside this receiver. One resync per local subject turns
+                // that into a refetch; without local subjects it is a no-op.
+                self.resync_local().await;
+                backoff = SSE_LIVE_RELAY_BACKOFF_START;
+                while let Some(event) = events.recv().await {
+                    match event {
+                        SseLiveEvent::Frame(frame) => self.deliver_live(&frame),
+                        SseLiveEvent::Gap => self.resync_local().await,
+                    }
+                }
+                // The reader ended; the next successful subscribe resyncs every
+                // local subject before delivering new frames.
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = backoff.saturating_mul(2).min(SSE_LIVE_RELAY_BACKOFF_MAX);
+        }
+    }
+
+    /// Publishes one `resync` for every local subject that still has a reader.
+    ///
+    /// The publish goes through the bus, so it allocates a fresh shared cursor:
+    /// the browser edge drops live frames at or below its cursor, and only a
+    /// cursored frame can reach a client.
+    async fn resync_local(&self) {
+        let users: Vec<String> = {
+            let streams = self
+                .streams
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            streams
+                .values()
+                .filter(|stream| stream.live.receiver_count() > 0)
+                .map(|stream| stream.user.clone())
+                .collect()
+        };
+        for user in users {
+            let _ = self.publish(&user, SSE_RESYNC_EVENT, Map::new()).await;
         }
     }
 
@@ -337,11 +445,12 @@ impl SseHub {
             .streams
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        let key = subject_digest(user);
         if streams
-            .get(user)
+            .get(&key)
             .is_some_and(|stream| stream.live.receiver_count() == 0)
         {
-            streams.remove(user);
+            streams.remove(&key);
         }
     }
 
@@ -368,13 +477,14 @@ impl SseHub {
         last_event_id: Option<u64>,
     ) -> (SseSubscription, broadcast::Receiver<SseEnvelope>) {
         let (receiver, local) = {
+            let key = subject_digest(user);
             let mut streams = self
                 .streams
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             let stream = streams
-                .entry(user.to_string())
-                .or_insert_with(UserStream::new);
+                .entry(key)
+                .or_insert_with(|| UserStream::new(user.to_string()));
             (
                 stream.live.subscribe(),
                 (
@@ -615,10 +725,41 @@ pub struct SseReplay {
     pub latest_event_id: u64,
 }
 
+/// Hashed subject used as the local map key and as the bus key suffix.
+///
+/// The raw session id never reaches Redis in a key or a live frame: the replay
+/// list key and the pub/sub payload carry only this digest.
+fn subject_digest(user: &str) -> String {
+    data_encoding::HEXLOWER.encode(&Sha256::digest(user.as_bytes()))
+}
+
+/// One frame relayed from another shell instance.
+#[derive(Debug, Clone)]
+pub struct SseLiveFrame {
+    /// [`subject_digest`] of the session the frame belongs to.
+    pub subject: String,
+    /// Cursored envelope; the bus already allocated the global `event_id`.
+    pub envelope: SseEnvelope,
+}
+
+/// Item the cross-instance live relay yields.
+#[derive(Debug, Clone)]
+pub enum SseLiveEvent {
+    /// A frame published by another instance.
+    Frame(SseLiveFrame),
+    /// Frames were lost; the hub publishes one `resync` per local subject.
+    Gap,
+}
+
+/// Receiver returned by [`SseBus::subscribe_live`].
+pub type SseLiveReceiver = mpsc::Receiver<SseLiveEvent>;
+
 /// Shared bus for >1 shell instance.
 ///
 /// The bus owns the cursor: with several instances a per-process counter would
-/// produce duplicate `event_id`s, so `publish` allocates the global id.
+/// produce duplicate `event_id`s, so `publish` allocates the global id and
+/// republishes the cursored frame on a live channel. Each instance relays the
+/// frames it did not publish into its local fan-out.
 pub trait SseBus: Send + Sync {
     /// Allocates the next global cursor for `user` and stores the frame.
     /// `event` is already a plain token (the hub validates it).
@@ -631,6 +772,31 @@ pub trait SseBus: Send + Sync {
 
     /// Reads the shared replay window for `user`.
     fn replay<'a>(&'a self, user: &'a str) -> SseBusFuture<'a, Result<SseReplay, SseBusError>>;
+
+    /// Whether [`Self::subscribe_live`] relays frames between instances.
+    ///
+    /// A replay-only bus returns `false`; the hub then keeps its local live
+    /// fan-out and [`SseHub::attach_bus_live`] spawns nothing.
+    fn supports_live(&self) -> bool {
+        false
+    }
+
+    /// Subscribes this instance to the live channel.
+    ///
+    /// The receiver yields only frames published by **other** instances: the
+    /// publisher already fanned its own frame out locally. A lost connection is
+    /// reported as [`SseLiveEvent::Gap`] before the receiver ends.
+    ///
+    /// # Errors
+    ///
+    /// [`SseBusError::Unavailable`] when the channel cannot be opened.
+    fn subscribe_live(&self) -> SseBusFuture<'_, Result<SseLiveReceiver, SseBusError>> {
+        Box::pin(async {
+            Err(SseBusError::Unavailable(
+                "live relay is not supported".to_string(),
+            ))
+        })
+    }
 }
 
 /// Bus failure.
@@ -664,7 +830,10 @@ pub enum SseBusError {
 /// instead of replaying duplicate ids. Key count per active user is therefore a
 /// provisioning concern (infrastructure/Redis HA residual).
 pub struct RedisSseBus {
+    client: redis::Client,
     manager: ConnectionManager,
+    instance_id: String,
+    live_channel: String,
     prefix: String,
     replay_ttl: Duration,
     limits: SseLimits,
@@ -672,6 +841,9 @@ pub struct RedisSseBus {
 
 impl RedisSseBus {
     /// Connects to `url` (e.g. `redis://127.0.0.1:6379/0`).
+    ///
+    /// The live channel is `{prefix}:sse:live`; the instance id is random per
+    /// connection so a publisher can drop its own pub/sub echo.
     ///
     /// # Errors
     ///
@@ -691,8 +863,14 @@ impl RedisSseBus {
             .get_connection_manager()
             .await
             .map_err(map_redis_error)?;
+        let mut instance = [0_u8; 16];
+        getrandom::fill(&mut instance)
+            .map_err(|_| SseBusError::Unavailable("instance id entropy".to_string()))?;
         Ok(Self {
+            client,
             manager,
+            instance_id: data_encoding::HEXLOWER.encode(&instance),
+            live_channel: format!("{prefix}:sse:live"),
             prefix: prefix.to_string(),
             replay_ttl,
             limits,
@@ -700,12 +878,7 @@ impl RedisSseBus {
     }
 
     fn key(&self, user: &str) -> String {
-        let digest = Sha256::digest(user.as_bytes());
-        format!(
-            "{}:sse:{}",
-            self.prefix,
-            data_encoding::HEXLOWER.encode(&digest)
-        )
+        format!("{}:sse:{}", self.prefix, subject_digest(user))
     }
 }
 
@@ -794,6 +967,16 @@ impl SseBus for RedisSseBus {
                 .query_async(&mut connection)
                 .await
                 .map_err(map_redis_error)?;
+            // The replay write succeeded, so the frame is recoverable; a failed
+            // PUBLISH is still a bus failure: the relay would not deliver it to
+            // the other instances, and the caller answers by resyncing.
+            let live = encode_live_payload(user, &self.instance_id, &envelope)?;
+            let _: i64 = redis::cmd("PUBLISH")
+                .arg(&self.live_channel)
+                .arg(live)
+                .query_async(&mut connection)
+                .await
+                .map_err(map_redis_error)?;
             Ok(envelope)
         })
     }
@@ -834,10 +1017,122 @@ impl SseBus for RedisSseBus {
             })
         })
     }
+
+    fn supports_live(&self) -> bool {
+        true
+    }
+
+    fn subscribe_live(&self) -> SseBusFuture<'_, Result<SseLiveReceiver, SseBusError>> {
+        Box::pin(async move {
+            let mut pubsub = self
+                .client
+                .get_async_pubsub()
+                .await
+                .map_err(map_redis_error)?;
+            pubsub
+                .subscribe(self.live_channel.as_str())
+                .await
+                .map_err(map_redis_error)?;
+            let (sender, receiver) = mpsc::channel(SSE_LIVE_RELAY_BUFFER);
+            let own = self.instance_id.clone();
+            let limits = self.limits;
+            tokio::spawn(async move {
+                let mut messages = pubsub.on_message();
+                while let Some(message) = messages.next().await {
+                    let Ok(raw) = message.get_payload::<String>() else {
+                        if sender.send(SseLiveEvent::Gap).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    };
+                    match read_live_payload(&raw, &own, limits) {
+                        LiveDecode::Own => {}
+                        LiveDecode::Frame(frame) => {
+                            if sender.send(SseLiveEvent::Frame(frame)).await.is_err() {
+                                return;
+                            }
+                        }
+                        LiveDecode::Gap => {
+                            if sender.send(SseLiveEvent::Gap).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+                // The connection ended: whatever was published after the last
+                // delivered frame is unknown, so the hub must resync.
+                let _ = sender.send(SseLiveEvent::Gap).await;
+            });
+            Ok(receiver)
+        })
+    }
 }
 
 fn ttl_millis(ttl: Duration) -> u64 {
     u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).max(1)
+}
+
+/// Wire form of one cross-instance live frame.
+///
+/// `origin` lets the publisher drop its own pub/sub echo (it already fanned the
+/// frame out locally); `subject` is [`subject_digest`], never the session id.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SseLivePayload {
+    subject: String,
+    origin: String,
+    envelope: SseEnvelope,
+}
+
+/// Encoding of one live payload.
+#[derive(Debug, Clone)]
+enum LiveDecode {
+    /// Published by this instance: already delivered locally.
+    Own,
+    /// A frame from another instance.
+    Frame(SseLiveFrame),
+    /// Malformed or oversize: the hub resyncs instead of carrying it.
+    Gap,
+}
+
+fn encode_live_payload(
+    user: &str,
+    origin: &str,
+    envelope: &SseEnvelope,
+) -> Result<String, SseBusError> {
+    serde_json::to_string(&SseLivePayload {
+        subject: subject_digest(user),
+        origin: origin.to_string(),
+        envelope: envelope.clone(),
+    })
+    .map_err(|_| SseBusError::Corrupt)
+}
+
+fn read_live_payload(raw: &str, own_origin: &str, limits: SseLimits) -> LiveDecode {
+    let Ok(payload) = serde_json::from_str::<SseLivePayload>(raw) else {
+        return LiveDecode::Gap;
+    };
+    if !is_subject_digest(&payload.subject)
+        || payload.origin.is_empty()
+        || payload.origin.len() > 128
+        || payload.origin.chars().any(char::is_control)
+        || payload.envelope.event_id == 0
+        || event_name(payload.envelope.event.as_str()).is_err()
+        || envelope_bytes(&payload.envelope) > limits.max_bytes
+    {
+        return LiveDecode::Gap;
+    }
+    if payload.origin == own_origin {
+        return LiveDecode::Own;
+    }
+    LiveDecode::Frame(SseLiveFrame {
+        subject: payload.subject,
+        envelope: payload.envelope,
+    })
+}
+
+fn is_subject_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn map_redis_error(error: redis::RedisError) -> SseBusError {
@@ -1216,27 +1511,65 @@ mod tests {
                 .expect("clock")
                 .as_nanos()
         );
-        let first = RedisSseBus::connect(&url, &prefix, Duration::from_secs(30), limits)
-            .await
-            .expect("first");
-        let second = RedisSseBus::connect(&url, &prefix, Duration::from_secs(30), limits)
-            .await
-            .expect("second");
-        let hub = SseHub::new().with_bus(Arc::new(first));
+        let first = Arc::new(
+            RedisSseBus::connect(&url, &prefix, Duration::from_secs(30), limits)
+                .await
+                .expect("first"),
+        );
+        let second = Arc::new(
+            RedisSseBus::connect(&url, &prefix, Duration::from_secs(30), limits)
+                .await
+                .expect("second"),
+        );
+        let hub = Arc::new(SseHub::new().with_bus(first.clone()));
+        let peer = Arc::new(SseHub::new().with_bus(second.clone()));
+        assert!(hub.attach_bus_live().is_some());
+        assert!(peer.attach_bus_live().is_some());
+        let (_subscription, mut live) = peer.open("redis-user", None).await;
         hub.publish("redis-user", "e", data("one"))
             .await
             .expect("publish");
         hub.publish("redis-user", "e", data("two"))
             .await
             .expect("publish");
+        // A relay (re)connect publishes its own `resync`; the data frames are
+        // what this test observes. Cursors are not pinned: a relay that
+        // subscribed after `open` may have advanced the sequence already.
+        let mut data_frames = Vec::new();
+        while data_frames.len() < 2 {
+            let frame = tokio::time::timeout(Duration::from_secs(10), live.recv())
+                .await
+                .expect("live relay timed out")
+                .expect("live channel closed");
+            if frame.event.as_str() == "e" {
+                data_frames.push(frame);
+            }
+        }
+        let one = data_frames[0]
+            .data
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let two = data_frames[1]
+            .data
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!((one.as_str(), two.as_str()), ("one", "two"));
+        assert!(data_frames[1].event_id > data_frames[0].event_id);
         let replay = second.replay("redis-user").await.expect("replay");
-        assert_eq!(replay.latest_event_id, 2);
-        assert_eq!(replay.events.len(), 2);
-        assert_replay(
-            &hub.subscribe("redis-user", Some(1)).await,
-            &[(2, "two")],
-            2,
-        );
+        assert!(replay.latest_event_id >= data_frames[1].event_id);
+        assert!(replay.events.iter().any(|event| {
+            event.event.as_str() == "e"
+                && event.data.get("text") == Some(&Value::String("two".to_string()))
+        }));
+        assert!(matches!(
+            hub.subscribe("redis-user", Some(data_frames[1].event_id))
+                .await,
+            SseSubscription::Live { .. }
+        ));
     }
 
     #[tokio::test]
@@ -1299,6 +1632,230 @@ mod tests {
                 .is_empty(),
             "the bus owns replay; a local entry with no receiver must not exist"
         );
+    }
+
+    /// Shared state of two in-process "instances" of one live bus.
+    #[derive(Default)]
+    struct LiveNetwork {
+        next_event_id: Mutex<u64>,
+        events: Mutex<Vec<SseEnvelope>>,
+        subscribers: Mutex<HashMap<String, mpsc::Sender<SseLiveEvent>>>,
+    }
+
+    struct LiveBus {
+        network: Arc<LiveNetwork>,
+        instance: String,
+    }
+
+    impl LiveBus {
+        fn instance(network: &Arc<LiveNetwork>, id: &str) -> Arc<Self> {
+            Arc::new(Self {
+                network: Arc::clone(network),
+                instance: id.to_string(),
+            })
+        }
+    }
+
+    impl SseBus for LiveBus {
+        fn publish<'a>(
+            &'a self,
+            user: &'a str,
+            event: &'a str,
+            data: Map<String, Value>,
+        ) -> SseBusFuture<'a, Result<SseEnvelope, SseBusError>> {
+            Box::pin(async move {
+                let mut next = self.network.next_event_id.lock().expect("counter");
+                *next += 1;
+                let envelope = SseEnvelope {
+                    data,
+                    event: event_name(event).map_err(|_| SseBusError::InvalidEvent)?,
+                    event_id: *next,
+                    retry_ms: None,
+                };
+                drop(next);
+                self.network
+                    .events
+                    .lock()
+                    .expect("events")
+                    .push(envelope.clone());
+                let frame = SseLiveEvent::Frame(SseLiveFrame {
+                    subject: subject_digest(user),
+                    envelope: envelope.clone(),
+                });
+                let subscribers = self.network.subscribers.lock().expect("subscribers");
+                for (id, sender) in subscribers.iter() {
+                    if id != &self.instance {
+                        let _ = sender.try_send(frame.clone());
+                    }
+                }
+                Ok(envelope)
+            })
+        }
+
+        fn replay<'a>(
+            &'a self,
+            _user: &'a str,
+        ) -> SseBusFuture<'a, Result<SseReplay, SseBusError>> {
+            Box::pin(async move {
+                let events = self.network.events.lock().expect("events").clone();
+                let latest_event_id = events.last().map(|event| event.event_id).unwrap_or(0);
+                Ok(SseReplay {
+                    events,
+                    latest_event_id,
+                })
+            })
+        }
+
+        fn supports_live(&self) -> bool {
+            true
+        }
+
+        fn subscribe_live(&self) -> SseBusFuture<'_, Result<SseLiveReceiver, SseBusError>> {
+            Box::pin(async move {
+                let (sender, receiver) = mpsc::channel(SSE_LIVE_RELAY_BUFFER);
+                self.network
+                    .subscribers
+                    .lock()
+                    .expect("subscribers")
+                    .insert(self.instance.clone(), sender);
+                Ok(receiver)
+            })
+        }
+    }
+
+    async fn wait_for_relay(network: &Arc<LiveNetwork>, instances: usize) {
+        for _ in 0..200 {
+            if network.subscribers.lock().expect("subscribers").len() >= instances {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the live relay did not subscribe");
+    }
+
+    async fn next_live(live: &mut broadcast::Receiver<SseEnvelope>) -> SseEnvelope {
+        tokio::time::timeout(Duration::from_secs(2), live.recv())
+            .await
+            .expect("live frame timed out")
+            .expect("live channel closed")
+    }
+
+    #[tokio::test]
+    async fn a_live_frame_reaches_peer_instances_exactly_once() {
+        let network = Arc::new(LiveNetwork::default());
+        let hub_a = Arc::new(SseHub::new().with_bus(LiveBus::instance(&network, "a")));
+        let hub_b = Arc::new(SseHub::new().with_bus(LiveBus::instance(&network, "b")));
+        assert!(hub_a.attach_bus_live().is_some());
+        assert!(hub_b.attach_bus_live().is_some());
+        wait_for_relay(&network, 2).await;
+
+        let (_subscription_a, mut live_a) = hub_a.open("session-1", None).await;
+        let (_subscription_b, mut live_b) = hub_b.open("session-1", None).await;
+        hub_a
+            .publish("session-1", "message", data("one"))
+            .await
+            .expect("publish");
+
+        // The publisher's own fan-out is local; the relay drops its pub/sub
+        // echo, so neither instance sees the frame twice.
+        let own = next_live(&mut live_a).await;
+        let peer = next_live(&mut live_b).await;
+        assert_eq!(own.event_id, 1);
+        assert_eq!(peer.event_id, 1);
+        assert_eq!(
+            peer.data.get("text"),
+            Some(&Value::String("one".to_string()))
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), live_a.recv())
+                .await
+                .is_err(),
+            "the publishing instance must not receive its own echo"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), live_b.recv())
+                .await
+                .is_err(),
+            "one publish is one live frame"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_relay_gap_publishes_a_cursored_resync_for_local_subjects() {
+        let network = Arc::new(LiveNetwork::default());
+        let hub = Arc::new(SseHub::new().with_bus(LiveBus::instance(&network, "a")));
+        assert!(hub.attach_bus_live().is_some());
+        wait_for_relay(&network, 1).await;
+        let (_subscription, mut live) = hub.open("session-1", None).await;
+
+        // Dropping the reader ends the subscription: the hub must turn that
+        // into one cursored resync and then reconnect.
+        network.subscribers.lock().expect("subscribers").remove("a");
+        let resync = next_live(&mut live).await;
+        assert_eq!(resync.event.as_str(), SSE_RESYNC_EVENT);
+        assert!(resync.event_id > 0, "resync must carry a bus cursor");
+        wait_for_relay(&network, 1).await;
+    }
+
+    #[test]
+    fn a_replay_only_bus_runs_no_live_relay() {
+        let hub = Arc::new(SseHub::new().with_bus(Arc::new(FakeBus::default())));
+        assert!(hub.attach_bus_live().is_none());
+        assert!(Arc::new(SseHub::new()).attach_bus_live().is_none());
+    }
+
+    #[test]
+    fn the_live_payload_is_closed_around_one_subject_and_one_cursor() {
+        let limits = SseLimits::default();
+        let frame = envelope(7, "message", "one");
+        let raw = encode_live_payload("session-1", "a", &frame).expect("encode");
+        let LiveDecode::Frame(decoded) = read_live_payload(&raw, "b", limits) else {
+            panic!("a foreign frame must decode");
+        };
+        assert_eq!(decoded.subject, subject_digest("session-1"));
+        assert_eq!(decoded.envelope.event_id, 7);
+        assert!(matches!(
+            read_live_payload(&raw, "a", limits),
+            LiveDecode::Own
+        ));
+
+        let payload = |subject: &str, origin: &str, frame: &SseEnvelope| {
+            serde_json::json!({
+                "subject": subject,
+                "origin": origin,
+                "envelope": frame,
+            })
+            .to_string()
+        };
+        for bad in [
+            payload("session-1", "b", &frame),
+            payload(&subject_digest("session-1"), "", &frame),
+            payload(
+                &subject_digest("session-1"),
+                "b",
+                &envelope(0, "message", "x"),
+            ),
+            serde_json::json!({
+                "subject": subject_digest("session-1"),
+                "origin": "b",
+                "envelope": { "data": {}, "event": "bad event", "event_id": 7 },
+            })
+            .to_string(),
+        ] {
+            assert!(matches!(
+                read_live_payload(&bad, "a", limits),
+                LiveDecode::Gap
+            ));
+        }
+        let tight = SseLimits {
+            max_bytes: 8,
+            ..limits
+        };
+        assert!(matches!(
+            read_live_payload(&raw, "b", tight),
+            LiveDecode::Gap
+        ));
+        assert_eq!(subject_digest("session-1").len(), 64);
     }
 
     fn envelope(event_id: u64, event: &str, text: &str) -> SseEnvelope {

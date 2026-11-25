@@ -199,10 +199,11 @@ pub use session_guard::{
 };
 pub use sessions::{MAX_SESSIONS, MemorySessions, SESSION_TTL_SECONDS, SessionTokens};
 pub use sse::{
-    PublishReport, RedisSseBus, ResyncReason, SSE_LIVE_BUFFER, SSE_MAX_CONNECTIONS_PER_IP,
-    SSE_MAX_CONNECTIONS_PER_USER, SSE_RESYNC_EVENT, SSE_RING_MAX_BYTES, SSE_RING_MAX_EVENTS,
-    SseBus, SseBusError, SseBusFuture, SseConnectionGuard, SseError, SseHub, SseLimits, SseReplay,
-    SseSubscription, encode_frame,
+    PublishReport, RedisSseBus, ResyncReason, SSE_LIVE_BUFFER, SSE_LIVE_RELAY_BUFFER,
+    SSE_MAX_CONNECTIONS_PER_IP, SSE_MAX_CONNECTIONS_PER_USER, SSE_REPLAY_TTL_SECONDS,
+    SSE_RESYNC_EVENT, SSE_RING_MAX_BYTES, SSE_RING_MAX_EVENTS, SseBus, SseBusError, SseBusFuture,
+    SseConnectionGuard, SseError, SseHub, SseLimits, SseLiveEvent, SseLiveFrame, SseLiveReceiver,
+    SseReplay, SseSubscription, encode_frame,
 };
 pub use sse_edge::{
     SSE_ALLOW_HEADERS, SSE_ALLOW_METHODS, SSE_EVENTS_PATH, SSE_KEEPALIVE_SECONDS,

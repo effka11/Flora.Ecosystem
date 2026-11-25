@@ -88,8 +88,9 @@ pub async fn serve_with_pages(
     let content = Arc::new(ReqwestContentUpstream::new(&policy.upstream_api_base)?);
     let forms = build_forms(&policy).await?;
     let bridge_replay = build_bridge_replay(&policy).await?;
+    let (hub, sse_mode) = build_sse_hub(policy.app).await?;
     let sse = crate::sse_supervisor::SseSupervisor::new(
-        Arc::new(crate::sse::SseHub::new()),
+        hub,
         Arc::new(crate::sse_upstream::ReqwestSseUpstream::new(
             &policy.upstream_api_base,
         )?),
@@ -141,7 +142,7 @@ pub async fn serve_with_pages(
     let public = crate::epoch_check::public_router_with(state.clone(), pages);
     let public_listener = tokio::net::TcpListener::bind(public_addr).await?;
     println!(
-        "{} shell: public http://{public_addr} upstream={} front_door={} assets={} auth=on forms={forms_summary}",
+        "{} shell: public http://{public_addr} upstream={} front_door={} assets={} auth=on forms={forms_summary} sse={sse_mode}",
         policy.app.as_str(),
         policy.upstream_api_base,
         if front_door_enabled { "on" } else { "off" },
@@ -319,6 +320,42 @@ async fn build_forms(policy: &ShellPolicy) -> anyhow::Result<Arc<dyn FormFlowPor
     match std::env::var("FLORA_REPLAY_REDIS_URL") {
         Ok(url) if !url.is_empty() => Ok(redis_form_runtime(&url, policy.form_rate_limit).await?),
         _ => Ok(memory_form_runtime(policy.form_rate_limit)?),
+    }
+}
+
+/// SSE hub with the optional cross-instance live relay.
+///
+/// `FLORA_SSE_REDIS_URL` turns on the shared cursor/replay window and the
+/// pub/sub live relay; without it every instance keeps its own replay window
+/// and fan-out (single-instance dev/staging). A reachable Redis is required at
+/// startup so a half-configured deployment fails before serving traffic. The
+/// default prefix is per app (`flora:social` / `flora:gov`), so two apps never
+/// share cursors or relay each other's frames.
+async fn build_sse_hub(
+    app: crate::policy::AppId,
+) -> anyhow::Result<(Arc<crate::sse::SseHub>, &'static str)> {
+    match std::env::var("FLORA_SSE_REDIS_URL") {
+        Ok(url) if !url.is_empty() => {
+            let prefix = std::env::var("FLORA_SSE_REDIS_PREFIX")
+                .unwrap_or_else(|_| format!("flora:{}", app.as_str()));
+            let ttl_seconds = std::env::var("FLORA_SSE_REPLAY_TTL_SECONDS")
+                .ok()
+                .map(|raw| raw.parse::<u64>())
+                .transpose()?
+                .unwrap_or(crate::sse::SSE_REPLAY_TTL_SECONDS);
+            let bus = crate::sse::RedisSseBus::connect(
+                &url,
+                &prefix,
+                Duration::from_secs(ttl_seconds),
+                crate::sse::SseLimits::default(),
+            )
+            .await?;
+            let hub = Arc::new(crate::sse::SseHub::new().with_bus(Arc::new(bus)));
+            // Detached for the process lifetime; the relay holds the hub strongly.
+            let _relay = hub.attach_bus_live();
+            Ok((hub, "redis"))
+        }
+        _ => Ok((Arc::new(crate::sse::SseHub::new()), "local")),
     }
 }
 
