@@ -92,6 +92,14 @@ thread_local! {
     static UNLOCK_INFLIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// One send at a time.
     static SEND_INFLIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Pending idle-lease timer.
+    static IDLE: RefCell<Option<i32>> = const { RefCell::new(None) };
+    /// Idle-lease closure kept alive for the page lifetime.
+    static IDLE_CALLBACK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// Activity listener that restarts the idle lease.
+    static IDLE_ACTIVITY: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
+    /// The idle lease closed the keys; do not auto-resolve on a renewal ticket.
+    static IDLE_LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[derive(Clone)]
@@ -115,6 +123,7 @@ struct ChatLabels {
     unlock_needs: String,
     unlock_wrong: String,
     unlock_no_backup: String,
+    unlock_idle: String,
     unlock_unavailable: String,
     unlock_error: String,
     composer_empty: String,
@@ -135,6 +144,7 @@ impl ChatLabels {
             unlock_needs: config_attr(document, view::LABEL_UNLOCK_NEEDS_ATTR),
             unlock_wrong: config_attr(document, view::LABEL_UNLOCK_WRONG_ATTR),
             unlock_no_backup: config_attr(document, view::LABEL_UNLOCK_NO_BACKUP_ATTR),
+            unlock_idle: config_attr(document, view::LABEL_UNLOCK_IDLE_ATTR),
             unlock_unavailable: config_attr(document, view::LABEL_UNLOCK_UNAVAILABLE_ATTR),
             unlock_error: config_attr(document, view::LABEL_UNLOCK_ERROR_ATTR),
             composer_empty: config_attr(document, view::LABEL_COMPOSER_EMPTY_ATTR),
@@ -189,6 +199,7 @@ pub fn start() -> Result<(), JsValue> {
         .map_err(js_error)?;
     LISTENER.with(|slot| *slot.borrow_mut() = Some(listener));
     install_chat_listeners(&peer, &document);
+    install_idle_listener(&document);
     SHELL.with(|slot| *slot.borrow_mut() = Some(peer.clone()));
     report(&peer, bridge::MESSAGE_READY);
     // The frame may start (and post `bridge:ready`) before the shell page has
@@ -273,7 +284,7 @@ fn message_listener(peer: ShellPeer, document: Document) -> Closure<dyn FnMut(Me
                 spawn_exchange(peer.clone(), document.clone(), request);
             }
             bridge::RemoteMessage::Lock => {
-                lock(&document);
+                lock(&document, &peer);
             }
             bridge::RemoteMessage::Logout => {
                 logout(&document, &peer);
@@ -313,13 +324,16 @@ fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRe
         set_status(&document, peer_label(&document, view::LABEL_CONNECTED_ATTR));
         // The token lifetime, not the ticket grant, drives renewal and expiry.
         schedule_renewal(&peer, token.exp);
-        schedule_expiry(document.clone(), token.exp);
+        schedule_expiry(peer.clone(), document.clone(), token.exp);
         report(&peer, bridge::MESSAGE_CONNECTED);
         probe_unread(&peer, &document).await;
         // The data plane is readable without keys; the unlock then repaints the
-        // already-loaded rows with decrypted text and enables the composer.
-        spawn_unlock(peer.clone(), document.clone(), None);
-        load_conversations(&peer, &document).await;
+        // already-loaded rows with decrypted text and enables the composer. An
+        // idle-closed key lease stays closed until the user unlocks again.
+        if !IDLE_LOCKED.get() {
+            spawn_unlock(peer.clone(), document.clone(), None);
+        }
+        load_conversations(&peer, &document, false).await;
     });
 }
 
@@ -490,6 +504,10 @@ fn spawn_unlock(peer: ShellPeer, document: Document, password: Option<String>) {
     if UNLOCK_INFLIGHT.replace(true) {
         return;
     }
+    // A manual unlock (or the automatic resolve of a fresh bridge session) ends
+    // the idle-closed lease; a renewal ticket never reaches this path while the
+    // lease holds.
+    IDLE_LOCKED.set(false);
     let labels = ChatLabels::from_main(&document);
     let Some(owner) = IDENTITY.with(|slot| slot.borrow().clone()) else {
         UNLOCK_INFLIGHT.set(false);
@@ -596,6 +614,9 @@ async fn resolve_material(
 }
 
 fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: UnlockOutcome) {
+    // Renewal re-resolves the same material; it must not restart the idle clock,
+    // otherwise a bridge that renews every few minutes would never idle-lock.
+    let keys_were_open = FSCP.with(|slot| slot.borrow().is_some());
     match outcome {
         UnlockOutcome::Ready(material) => {
             FSCP.with(|slot| *slot.borrow_mut() = Some(material));
@@ -607,6 +628,9 @@ fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: Unloc
                 None,
                 true,
             );
+            if !keys_were_open {
+                schedule_idle(document);
+            }
             reload_open_conversation(document);
         }
         UnlockOutcome::Degraded(material) => {
@@ -619,16 +643,21 @@ fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: Unloc
                 None,
                 false,
             );
+            if !keys_were_open {
+                schedule_idle(document);
+            }
             reload_open_conversation(document);
         }
-        UnlockOutcome::NeedsPassword => set_unlock_state(
-            document,
-            view::UNLOCK_NEEDS_PASSWORD,
-            &labels.unlock_needs,
-            true,
-            None,
-            false,
-        ),
+        UnlockOutcome::NeedsPassword => {
+            set_unlock_state(
+                document,
+                view::UNLOCK_NEEDS_PASSWORD,
+                &labels.unlock_needs,
+                true,
+                None,
+                false,
+            );
+        }
         UnlockOutcome::WrongPassword => set_unlock_state(
             document,
             view::UNLOCK_WRONG_PASSWORD,
@@ -700,17 +729,20 @@ fn reload_open_conversation(document: &Document) {
     };
     let document = document.clone();
     spawn_local(async move {
-        load_conversations(&peer, &document).await;
+        load_conversations(&peer, &document, false).await;
         if let Some(conversation) = SELECTED.with(|slot| slot.borrow().clone()) {
             let labels = ChatLabels::from_main(&document);
-            load_thread(&peer, &document, &conversation, &labels).await;
+            load_thread(&peer, &document, &conversation, &labels, false).await;
         }
     });
 }
 
 /// Loads the conversation list and paints it; a data failure keeps the bridge
 /// alive and offers a retry, while a rejected token locks the surface.
-async fn load_conversations(peer: &ShellPeer, document: &Document) {
+///
+/// `idle_guard` marks the repaint started by the idle lease: it must not paint
+/// once the user has started a new unlock (`IDLE_LOCKED` cleared).
+async fn load_conversations(peer: &ShellPeer, document: &Document, idle_guard: bool) {
     let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
         return;
     };
@@ -724,6 +756,9 @@ async fn load_conversations(peer: &ShellPeer, document: &Document) {
             if !same_revision(revision) {
                 return;
             }
+            if idle_guard && !IDLE_LOCKED.get() {
+                return;
+            }
             match chat::parse_conversations(status, &body) {
                 Ok(page) => {
                     let labels = ChatLabels::from_main(document);
@@ -733,7 +768,7 @@ async fn load_conversations(peer: &ShellPeer, document: &Document) {
                     render_conversations(document, &rows, &labels);
                     hide_chat_error(document);
                 }
-                Err(ChatError::Unauthorized) => lock(document),
+                Err(ChatError::Unauthorized) => lock(document, peer),
                 Err(_) => show_chat_error(document),
             }
         }
@@ -751,6 +786,7 @@ async fn load_thread(
     document: &Document,
     conversation_uuid: &str,
     labels: &ChatLabels,
+    idle_guard: bool,
 ) {
     let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
         return;
@@ -765,12 +801,15 @@ async fn load_thread(
             if !same_revision(revision) || !selection_is(conversation_uuid) {
                 return;
             }
+            if idle_guard && !IDLE_LOCKED.get() {
+                return;
+            }
             match chat::parse_messages(status, &body) {
                 Ok(page) => with_decryptor(|decryptor| {
                     chat::message_rows(&page, &labels.locked_preview, &labels.attachment, decryptor)
                 }),
                 Err(ChatError::Unauthorized) => {
-                    lock(document);
+                    lock(document, peer);
                     return;
                 }
                 Err(_) => {
@@ -796,7 +835,7 @@ async fn load_thread(
         match request("POST", &url, &token, None).await {
             Ok((status, _)) if status == 200 || status == 204 => {}
             Ok((401, _)) | Ok((403, _)) => {
-                lock(document);
+                lock(document, peer);
                 return;
             }
             // The marker is best effort: a read failure must not hide the thread.
@@ -806,7 +845,10 @@ async fn load_thread(
     if !same_revision(revision) {
         return;
     }
-    load_conversations(peer, document).await;
+    if idle_guard && !IDLE_LOCKED.get() {
+        return;
+    }
+    load_conversations(peer, document, idle_guard).await;
     probe_unread(peer, document).await;
 }
 
@@ -849,7 +891,7 @@ fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
             let peer = peer.clone();
             let document = document.clone();
             spawn_local(async move {
-                load_conversations(&peer, &document).await;
+                load_conversations(&peer, &document, false).await;
             });
         });
         let _ = retry.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
@@ -867,17 +909,20 @@ fn install_unlock_listener(peer: &ShellPeer, document: &Document) {
     let document = document.clone();
     let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
         event.prevent_default();
-        let Some(password) = input_value(&document, view::UNLOCK_PASSWORD_ID) else {
-            return;
-        };
+        let password = input_value(&document, view::UNLOCK_PASSWORD_ID).unwrap_or_default();
         let password = password.trim().to_string();
-        if password.is_empty() {
-            return;
-        }
         // The password goes straight into the KDF input and is never stored,
-        // logged or posted; clearing the field keeps it out of the DOM.
+        // logged or posted; clearing the field keeps it out of the DOM. An empty
+        // field is a valid unlock after the idle lease: the sealed local profile
+        // opens without a password, and a password-required account simply asks
+        // again.
         clear_value(&document, view::UNLOCK_PASSWORD_ID);
-        spawn_unlock(peer.clone(), document.clone(), Some(password));
+        let password = if password.is_empty() {
+            None
+        } else {
+            Some(password)
+        };
+        spawn_unlock(peer.clone(), document.clone(), password);
     });
     let _ = form.add_event_listener_with_callback("submit", closure.as_ref().unchecked_ref());
     UNLOCK_SUBMIT.with(|slot| *slot.borrow_mut() = Some(closure));
@@ -942,11 +987,11 @@ fn install_composer_listener(peer: &ShellPeer, document: &Document) {
                     clear_value(&document, view::COMPOSER_TEXT_ID);
                     hide_composer_error(&document);
                     let labels = ChatLabels::from_main(&document);
-                    load_thread(&peer, &document, &conversation, &labels).await;
-                    load_conversations(&peer, &document).await;
+                    load_thread(&peer, &document, &conversation, &labels, false).await;
+                    load_conversations(&peer, &document, false).await;
                     probe_unread(&peer, &document).await;
                 }
-                Err(SendFailure::Unauthorized) => lock(&document),
+                Err(SendFailure::Unauthorized) => lock(&document, &peer),
                 Err(SendFailure::Failed) => {
                     let labels = ChatLabels::from_main(&document);
                     show_composer_error(&document, &labels.composer_error);
@@ -1085,7 +1130,7 @@ fn select_conversation(
     clear_children(&document, view::THREAD_ID);
     let labels = ChatLabels::from_main(&document);
     spawn_local(async move {
-        load_thread(&peer_window, &document, &uuid, &labels).await;
+        load_thread(&peer_window, &document, &uuid, &labels, false).await;
     });
 }
 
@@ -1332,13 +1377,13 @@ fn schedule_renewal(peer: &ShellPeer, exp: i64) {
 }
 
 /// Schedules the hard lock at the token expiry.
-fn schedule_expiry(document: Document, exp: i64) {
+fn schedule_expiry(peer: ShellPeer, document: Document, exp: i64) {
     let Some(window) = web_sys::window() else {
         return;
     };
     clear_expiry(&window);
     let callback = Closure::<dyn FnMut()>::new(move || {
-        lock(&document);
+        lock(&document, &peer);
     });
     if let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
         callback.as_ref().unchecked_ref(),
@@ -1395,18 +1440,112 @@ fn clear_expiry(window: &Window) {
     EXPIRY_CALLBACK.with(|slot| *slot.borrow_mut() = None);
 }
 
+fn clear_idle_timer(window: &Window) {
+    if let Some(handle) = IDLE.with(|slot| slot.borrow_mut().take()) {
+        window.clear_timeout_with_handle(handle);
+    }
+    IDLE_CALLBACK.with(|slot| *slot.borrow_mut() = None);
+}
+
+/// Restarts the idle lease whenever the user interacts with the document.
+///
+/// The lease only runs while keys are open: a locked chat has nothing to drop,
+/// and repeated locks would turn into an ack/remint loop with the shell.
+fn install_idle_listener(document: &Document) {
+    let target = document.clone();
+    let closure = Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+        if FSCP.with(|slot| slot.borrow().is_some()) {
+            schedule_idle(&target);
+        }
+    });
+    for event in ["pointerdown", "keydown", "focusin"] {
+        let _ = document.add_event_listener_with_callback(event, closure.as_ref().unchecked_ref());
+    }
+    IDLE_ACTIVITY.with(|slot| *slot.borrow_mut() = Some(closure));
+}
+
+/// (Re)arms the idle lease from the server-rendered value (`origin_bridge.md` §3).
+fn schedule_idle(document: &Document) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    clear_idle_timer(&window);
+    let raw = main_attr(document, view::IDLE_LEASE_ATTR);
+    let lease = bridge::idle_lease_seconds(Some(&raw), i64::from(view::IDLE_LEASE_SECONDS));
+    let document = document.clone();
+    let callback = Closure::<dyn FnMut()>::new(move || {
+        if FSCP.with(|slot| slot.borrow().is_none()) {
+            return;
+        }
+        lock_keys(&document);
+    });
+    let millis = i32::try_from(lease.saturating_mul(1_000)).unwrap_or(i32::MAX);
+    if let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+        callback.as_ref().unchecked_ref(),
+        millis,
+    ) {
+        IDLE.with(|slot| *slot.borrow_mut() = Some(handle));
+        IDLE_CALLBACK.with(|slot| *slot.borrow_mut() = Some(callback));
+    }
+}
+
+/// Idle lease expiry: zeroize the open keys and every rendered plaintext while
+/// the bridge token stays alive. The next unlock re-reads the sealed profile.
+///
+/// A renewal ticket that arrives afterwards must not silently reopen the keys:
+/// `IDLE_LOCKED` suppresses the automatic resolve until the user unlocks.
+fn lock_keys(document: &Document) {
+    FSCP.with(|slot| *slot.borrow_mut() = None);
+    IDLE_LOCKED.set(true);
+    bump_revision();
+    for id in [view::CONVERSATIONS_ID, view::THREAD_ID] {
+        if let Some(node) = document.get_element_by_id(id) {
+            let node: &web_sys::Node = node.as_ref();
+            node.set_text_content(Some(""));
+        }
+    }
+    let labels = ChatLabels::from_main(document);
+    set_unlock_state(
+        document,
+        view::UNLOCK_IDLE,
+        &labels.unlock_idle,
+        true,
+        None,
+        false,
+    );
+    let Some(peer) = SHELL.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
+    let document = document.clone();
+    spawn_local(async move {
+        load_conversations(&peer, &document, true).await;
+        if let Some(conversation) = SELECTED.with(|slot| slot.borrow().clone()) {
+            let labels = ChatLabels::from_main(&document);
+            load_thread(&peer, &document, &conversation, &labels, true).await;
+        }
+    });
+}
+
 fn clear_timers() {
     if let Some(window) = web_sys::window() {
         clear_renewal(&window);
         clear_expiry(&window);
+        clear_idle_timer(&window);
     }
 }
 
 /// Shell-initiated lock (or token expiry): drop the token, open keys, timers,
-/// unread and every rendered conversation.
-fn lock(document: &Document) {
+/// unread and every rendered conversation, then acknowledge the lock to the shell.
+fn lock(document: &Document, peer: &ShellPeer) {
+    lock_surface(document);
+    report(peer, bridge::MESSAGE_LOCKED);
+}
+
+/// Drops the bridge token and every plaintext surface; no ack.
+fn lock_surface(document: &Document) {
     TOKEN.with(|slot| *slot.borrow_mut() = None);
     FSCP.with(|slot| *slot.borrow_mut() = None);
+    IDLE_LOCKED.set(false);
     bump_revision();
     clear_timers();
     hide_unread(document);
@@ -1416,21 +1555,35 @@ fn lock(document: &Document) {
     set_status(document, peer_label(document, view::LABEL_LOCKED_ATTR));
 }
 
-/// The shell ended the session: lock and wipe the sealed FSCP profile so the
-/// next account never inherits this origin namespace.
+/// The shell ended the session: lock, wipe the sealed FSCP profile so the next
+/// account never inherits this origin namespace, then acknowledge the logout.
+///
+/// The ack is only sent after the wipe: a failed wipe reports `bridge:error`
+/// instead of pretending the profile is gone.
 fn logout(document: &Document, peer: &ShellPeer) {
-    lock(document);
+    lock_surface(document);
     IDENTITY.with(|slot| *slot.borrow_mut() = None);
     let profile_id = messaging_profile_id(&peer.origin);
+    let peer = peer.clone();
     spawn_local(async move {
-        if let Ok(mut storage) = WebFscpKeyStorage::open(&profile_id).await {
-            let _ = storage.clear_all_profiles().await;
+        let wiped = match WebFscpKeyStorage::open(&profile_id).await {
+            Ok(mut storage) => storage.clear_all_profiles().await.is_ok(),
+            Err(_) => false,
+        };
+        if wiped {
+            report(&peer, bridge::MESSAGE_LOGGED_OUT);
+        } else {
+            report(&peer, bridge::MESSAGE_ERROR);
         }
     });
 }
 
 /// Puts the unlock panel back into its initial waiting phase.
 fn reset_unlock(document: &Document) {
+    IDLE_LOCKED.set(false);
+    if let Some(window) = web_sys::window() {
+        clear_idle_timer(&window);
+    }
     set_unlock_state(
         document,
         view::UNLOCK_WAITING,
@@ -1445,6 +1598,7 @@ fn reset_unlock(document: &Document) {
 fn fail(peer: &ShellPeer, document: &Document) {
     TOKEN.with(|slot| *slot.borrow_mut() = None);
     FSCP.with(|slot| *slot.borrow_mut() = None);
+    IDLE_LOCKED.set(false);
     bump_revision();
     clear_timers();
     clear_chat(document);

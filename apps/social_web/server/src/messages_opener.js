@@ -41,6 +41,11 @@
   const LOCK = "bridge:lock";
   const CONNECTED = "bridge:connected";
   const FAILED = "bridge:error";
+  // Chat → shell acks (`origin_bridge.md` §5): the lock/logout reached the chat.
+  const LOCKED = "bridge:locked";
+  const LOGGED_OUT = "bridge:logged-out";
+  const LOCK_ATTEMPTS = 3;
+  const LOCK_RETRY_MS = 2000;
 
   const WAITING_STATE = "waiting";
   const POPUP_STATE = "popup";
@@ -97,6 +102,11 @@
   // The embedded document is detached while the separate window owns the chat;
   // a late ticket/lock must not be posted into its about:blank replacement.
   let frameLive = true;
+  // After a lock/logout ack or a mint failure the shell stops vouching for this
+  // page: no further ticket is minted until the page is reloaded.
+  let sealed = false;
+  let lockTimer = 0;
+  let lockAttempts = 0;
 
   function normalizeOrigin(value) {
     return String(value).trim().replace(/\/+$/, "").toLowerCase();
@@ -164,16 +174,18 @@
   // share a grant, and a renewal that arrives while another mint is in flight
   // must not turn into a spurious lock.
   function handTicket(target) {
+    if (sealed) return;
     mintChain = mintChain.then(() => deliverTicket(target));
   }
 
   async function deliverTicket(target) {
+    if (sealed) return;
     const grant = await mint();
     if (!grant) {
       // The shell could not vouch for this page: lock every surface instead of
       // leaving a token that the chat cannot renew.
-      postAll(JSON.stringify({ type: LOCK }));
       setState(ERROR_STATE, errorLabel);
+      requestLock();
       return;
     }
     post(
@@ -184,6 +196,35 @@
           : { type: TICKET, ticket: grant.ticket, exp: grant.exp },
       ),
     );
+  }
+
+  // Lock is acknowledged by the chat (`bridge:locked`); until the ack arrives the
+  // shell repeats it a bounded number of times instead of assuming delivery.
+  function requestLock() {
+    if (sealed || lockTimer) return;
+    lockAttempts = 0;
+    sendLock();
+  }
+
+  function sendLock() {
+    lockAttempts += 1;
+    postAll(JSON.stringify({ type: LOCK }));
+    if (lockAttempts >= LOCK_ATTEMPTS) {
+      setState(ERROR_STATE, errorLabel);
+      return;
+    }
+    lockTimer = window.setTimeout(() => {
+      lockTimer = 0;
+      sendLock();
+    }, LOCK_RETRY_MS);
+  }
+
+  function lockAcknowledged() {
+    if (lockTimer) {
+      window.clearTimeout(lockTimer);
+      lockTimer = 0;
+    }
+    setState(ERROR_STATE, errorLabel);
   }
 
   function post(target, data) {
@@ -209,6 +250,9 @@
       popup.focus();
       return;
     }
+    // Opening a chat surface is an explicit user action: it may start a fresh
+    // handshake even after a lock ack sealed the previous one.
+    sealed = false;
     const opened = window.open(frameUrl, POPUP_NAME, POPUP_FEATURES);
     if (!opened) {
       popupNote.textContent = blockedLabel;
@@ -243,6 +287,7 @@
     popupNote.textContent = "";
     popupNote.hidden = true;
     frame.hidden = false;
+    sealed = false;
     if (!frame.getAttribute("src")) frame.setAttribute("src", frameUrl);
     frameLive = true;
     setState(WAITING_STATE, waitingLabel);
@@ -271,6 +316,13 @@
     }
     if (message.type === FAILED) {
       setState(ERROR_STATE, errorLabel);
+      return;
+    }
+    if (message.type === LOCKED || message.type === LOGGED_OUT) {
+      // Acks carry no fields; a payload is not the closed message.
+      if (Object.keys(message).length !== 1) return;
+      sealed = true;
+      lockAcknowledged();
     }
   });
 })();

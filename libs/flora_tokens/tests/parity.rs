@@ -240,6 +240,7 @@ fn i18n_keys_and_plural_categories_are_parity() {
             "messaging.chat.unlock.body",
             "messaging.chat.unlock.degraded",
             "messaging.chat.unlock.error",
+            "messaging.chat.unlock.idle",
             "messaging.chat.unlock.needs_password",
             "messaging.chat.unlock.no_backup",
             "messaging.chat.unlock.password",

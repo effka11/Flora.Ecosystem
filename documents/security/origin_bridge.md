@@ -31,8 +31,9 @@ Messaging origin — отдельный route group/deployment entry. Он уч�
 - За 60 s до истечения messaging отправляет `postMessage({type: "bridge:renew"})` в shell (iframe — `parent`; separate window — сохранённая ссылка/`event.source`).
 - Shell проверяет origin/source и rate-limit, выдаёт новый one-time ticket; messaging обменивает его тем же endpoint. Один retry допустим, если новый ticket не пришёл; без нового token к `exp` messaging блокируется.
 - Messaging сообщает shell `bridge:connected` (token живой, proxy ответил) и `bridge:error` (exchange/proxy failure); opener repaints статус только по этим ack, а не по факту выдачи ticket.
+- `bridge:lock`/`bridge:logout` подтверждаются `bridge:locked`/`bridge:logged-out`. Shell повторяет lock до ack (ограниченное число попыток) и после ack не выдаёт новые тикеты автоматически; новый handshake — только явным действием пользователя (перезагрузка страницы, открытие/закрытие отдельного окна). `bridge:logged-out` отправляется только после wipe профиля, неудача wipe — `bridge:error`.
 - Если shell недоступен/окно закрыто — re-auth, не тихая потеря сессии; refresh-cookie на messaging origin не появляется.
-- Unlock lease: messaging origin держит unlocked-состояние не дольше TTL bridge token и idle-порога; при истечении или `renew` failure — zeroize plaintext/keys, очистка DOM, re-auth.
+- Unlock lease: messaging origin держит unlocked-состояние не дольше TTL bridge token и idle-порога; при истечении или `renew` failure — zeroize plaintext/keys, очистка DOM, re-auth. Idle-порог — server-rendered `data-flora-idle-seconds` (≤ TTL токена; default 300 s): по истечении ключи и plaintext закрываются, composer запирается, bridge token может остаться; повторный unlock открывает sealed-профиль без нового ticket. Renewal после idle не открывает ключи автоматически.
 - `bridge:lock` — дополнительный сигнал, не единственный триггер.
 
 ## 4. Ключи и первый вход
@@ -48,13 +49,13 @@ Messaging origin — отдельный route group/deployment entry. Он уч�
 
 - Shell отправляет `bridge:lock`/`bridge:logout` в messaging origin.
 - Messaging origin блокирует/очищает keys/state, отклоняет bridge token с чужим `account_id`/`session_id`.
-- Bridge token привязан к `session_id`/epoch; shell отзывает при logout; lock/logout — ack + retry; messaging origin locks on 401/renew failure.
+- Bridge token привязан к `session_id`/epoch; shell отзывает при logout; lock/logout — `bridge:locked`/`bridge:logged-out` ack + retry; messaging origin locks on 401/renew failure.
 - После нового unlock старый namespace недоступен.
 - `Clear-Site-Data` на shell дополняется bridge-lock, не заменяется.
 
 ## 6. Тесты
 
-- wrong origin/source, replay, expired, cross-tab, missing ticket, renewal, rate limit; opener mint failure → lock; token expiry без renewal → lock и очистка token/state.
+- wrong origin/source, replay, expired, cross-tab, missing ticket, renewal, rate limit; opener mint failure → lock; token expiry без renewal → lock и очистка token/state; lock/logout ack + retry; idle lease закрывает ключи при живом bridge token.
 - ReplayStore unavailable/restart/multi-instance; ticket not accepted on store failure.
 - ticket-in-URL absence, wrong audience/scope, epoch-check allowed under `aud=messaging`, denied under other scope.
 - separate window: shell `COOP: same-origin-allow-popups`, messaging `unsafe-none`, popup keeps `window.opener`, renewal from the popup, closing it restores the embedded frame, blocked popup leaves the frame working, mint failure locks the popup.

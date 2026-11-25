@@ -25,6 +25,9 @@
  *   - expiry: the exchange response is rewritten to a 3-second token, renewal
  *     is muted, and the chat must lock at expiry instead of keeping a dead
  *     token;
+ *   - idle: the messaging document's idle lease is shortened to a few seconds;
+ *     the open keys close on inactivity (plaintext dropped, composer locked)
+ *     while the bridge token stays alive, and an empty unlock restores them;
  *   - popup: the separate-window topology - `/messages` is served with
  *     `COOP: same-origin-allow-popups`, the opener opens the messaging origin
  *     itself, the popup keeps `window.opener`, renewal goes through it, closing
@@ -255,6 +258,8 @@ window.addEventListener("message", async (event) => {
 });
 window.__lock = () =>
   frame.contentWindow.postMessage(JSON.stringify({ type: "bridge:lock" }), MSG);
+window.__logout = () =>
+  frame.contentWindow.postMessage(JSON.stringify({ type: "bridge:logout" }), MSG);
 window.__selfLock = () =>
   window.postMessage(JSON.stringify({ type: "bridge:lock" }), "*");
 window.addEventListener("unhandledrejection", (event) => {
@@ -557,6 +562,11 @@ async function runOpenerBrowser(
     checks.lockedPanelVisibleOnLock = await chat
       .locator(".flora-chat__locked")
       .isVisible();
+    // The chat acknowledges the lock; the opener repaints from that ack.
+    await page.waitForSelector('main[data-flora-opener="error"]', {
+      timeout: 10000,
+    });
+    checks.openerLockAck = true;
     await context.close();
 
     // Anonymous navigation is a hard redirect to the auth form.
@@ -634,6 +644,7 @@ async function runOpenerBrowser(
     checks.unlockResetOnLock &&
     checks.composerHiddenOnLock &&
     checks.lockedPanelVisibleOnLock &&
+    checks.openerLockAck &&
     checks.anonymousRedirectsToLogin &&
     checks.noConsoleErrors;
   return {
@@ -739,9 +750,33 @@ async function runHarnessBrowser(
     });
     await chat.waitForTimeout(100);
     checks.locked = true;
+    checks.lockAck = await page.evaluate(() =>
+      (window.__events || []).some((data) => {
+        try {
+          return JSON.parse(data).type === "bridge:locked";
+        } catch {
+          return false;
+        }
+      }),
+    );
     checks.unreadHiddenAfterLock = !(await chat
       .locator("#flora-bridge-unread")
       .isVisible());
+    // Logout wipes the sealed profile and acknowledges only after the wipe.
+    await page.evaluate(() => window.__logout());
+    await page.waitForFunction(
+      () =>
+        (window.__events || []).some((data) => {
+          try {
+            return JSON.parse(data).type === "bridge:logged-out";
+          } catch {
+            return false;
+          }
+        }),
+      null,
+      { timeout: 10000 },
+    );
+    checks.logoutAck = true;
     await context.close();
 
     // A top-level chat tab has no shell peer, so the handshake cannot start.
@@ -771,7 +806,9 @@ async function runHarnessBrowser(
     checks.lockedPanelVisible &&
     checks.selfLockIgnored &&
     checks.locked &&
+    checks.lockAck &&
     checks.unreadHiddenAfterLock &&
+    checks.logoutAck &&
     checks.topLevelWithoutShell &&
     checks.noConsoleErrors;
   return {
@@ -862,6 +899,192 @@ async function runExpiryBrowser(
   return {
     browser: browserName,
     scenario: "expiry",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
+/// The idle lease closes open keys on inactivity while the bridge token stays
+/// alive; an empty unlock reopens the sealed local profile.
+async function runIdleBrowser(browserName, shellOrigin, messagingOrigin, stub) {
+  stub.reset();
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "idle", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  let ticketRequests = 0;
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await page.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      ticketRequests += 1;
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      await route.fulfill({ response });
+    });
+    // The lease value is server-rendered; shortening it here keeps the evidence
+    // fast without changing the production value.
+    await context.route(
+      (url) => url.href === `${messagingOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch();
+        const body = (await response.text()).replace(
+          'data-flora-idle-seconds="300"',
+          'data-flora-idle-seconds="2"',
+        );
+        await route.fulfill({ response, body });
+      },
+    );
+
+    await page.goto(`${shellOrigin}/messages`);
+    const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+    const chat = await frameHandle.contentFrame();
+    if (!chat) throw new Error("messaging iframe did not load");
+    chat.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await chat.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 20000,
+    });
+    await chat.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    checks.unlockReady = true;
+    checks.idleLeaseShortened =
+      (await chat.getAttribute(
+        "main#flora-main",
+        "data-flora-idle-seconds",
+      )) === "2";
+
+    await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .click();
+    await chat.waitForSelector("#flora-chat-thread li", { timeout: 20000 });
+    checks.composerVisible = await chat
+      .locator("#flora-chat-composer")
+      .isVisible();
+    await chat.fill("#flora-chat-composer-text", SENT_TEXT);
+    await chat.click("#flora-chat-composer-send");
+    await waitFor(
+      () => stub.state.wires.length === 1,
+      30000,
+      "one accepted FSCP wire",
+    );
+    await chat.waitForFunction(
+      (text) => {
+        const items = document.querySelectorAll(
+          "#flora-chat-thread li .flora-chat__message-text",
+        );
+        return items.length > 0 && items[items.length - 1].textContent === text;
+      },
+      SENT_TEXT,
+      { timeout: 20000 },
+    );
+    checks.sentDecrypted = true;
+
+    // A renewal resolves the same keys again; it must not restart the idle
+    // clock, otherwise a renewing bridge would never idle-lock.
+    await chat.evaluate((origin) => {
+      window.parent.postMessage(
+        JSON.stringify({ type: "bridge:renew" }),
+        origin,
+      );
+    }, shellOrigin);
+    await waitFor(() => ticketRequests >= 2, 10000, "renewal ticket request");
+    checks.renewalMintedTicket = true;
+
+    // No interaction from here: the two-second lease must close the keys while
+    // the bridge token and the rendered conversations stay alive.
+    await chat.waitForSelector('html[data-flora-unlock="idle"]', {
+      timeout: 20000,
+    });
+    checks.idleLocked = true;
+    checks.bridgeStayedConnected =
+      (await chat.getAttribute("html", "data-flora-bridge")) === "connected";
+    checks.composerHidden = !(await chat
+      .locator("#flora-chat-composer")
+      .isVisible());
+    checks.unlockFormVisible = await chat
+      .locator("#flora-chat-unlock-form")
+      .isVisible();
+    checks.idleLabel = await chat
+      .locator("#flora-chat-unlock-status")
+      .textContent();
+    await chat.waitForFunction(
+      (text) => {
+        const items = document.querySelectorAll(
+          "#flora-chat-thread li .flora-chat__message-text",
+        );
+        return Array.from(items).every((item) => item.textContent !== text);
+      },
+      SENT_TEXT,
+      { timeout: 20000 },
+    );
+    checks.plaintextDropped = true;
+
+    // The sealed local profile reopens without a password after the lease.
+    await chat.click("#flora-chat-unlock-submit");
+    await chat.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    checks.unlockRestored = true;
+    await chat.waitForFunction(
+      (text) => {
+        const items = document.querySelectorAll(
+          "#flora-chat-thread li .flora-chat__message-text",
+        );
+        return Array.from(items).some((item) => item.textContent === text);
+      },
+      SENT_TEXT,
+      { timeout: 20000 },
+    );
+    checks.plaintextRestored = true;
+    checks.composerVisibleAfter = await chat
+      .locator("#flora-chat-composer")
+      .isVisible();
+    checks.noConsoleErrors = unexpectedConsole(consoleErrors).length === 0;
+    checks.consoleErrors = consoleErrors;
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+  const passed =
+    checks.unlockReady &&
+    checks.idleLeaseShortened &&
+    checks.composerVisible &&
+    checks.sentDecrypted &&
+    checks.renewalMintedTicket &&
+    checks.idleLocked &&
+    checks.bridgeStayedConnected &&
+    checks.composerHidden &&
+    checks.unlockFormVisible &&
+    Boolean(checks.idleLabel && checks.idleLabel.length > 0) &&
+    checks.plaintextDropped &&
+    checks.unlockRestored &&
+    checks.plaintextRestored &&
+    checks.composerVisibleAfter &&
+    checks.noConsoleErrors;
+  return {
+    browser: browserName,
+    scenario: "idle",
     status: "ran",
     passed,
     checks,
@@ -1360,11 +1583,14 @@ async function main() {
         await runExpiryBrowser(browserName, shellOrigin, messagingOrigin, stub),
       );
       results.push(
+        await runIdleBrowser(browserName, shellOrigin, messagingOrigin, stub),
+      );
+      results.push(
         await runPopupBrowser(browserName, shellOrigin, messagingOrigin, stub),
       );
     }
     const report = {
-      slice: "P6-2g-fscp-unlock",
+      slice: "P6-2h-bridge-lifecycle",
       shellOrigin,
       messagingOrigin,
       server,

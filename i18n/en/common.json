@@ -153,6 +153,7 @@
   "messaging.chat.unlock.needs_password": "Enter your account password to open your key backup.",
   "messaging.chat.unlock.wrong_password": "That password did not open your key backup.",
   "messaging.chat.unlock.no_backup": "This account has encryption enabled but no password backup. Open chat on a device that already has the keys to approve this one.",
+  "messaging.chat.unlock.idle": "Keys were locked after inactivity. Unlock to keep reading and typing.",
   "messaging.chat.unlock.unavailable": "This browser could not identify the account. Reopen chat from Flora.",
   "messaging.chat.unlock.error": "Encryption could not be unlocked. Reopen chat from Flora or try again.",
   "messaging.chat.composer.label": "Message",

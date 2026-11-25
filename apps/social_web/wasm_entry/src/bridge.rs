@@ -33,6 +33,12 @@ pub const MESSAGE_ERROR: &str = "bridge:error";
 pub const MESSAGE_LOCK: &str = "bridge:lock";
 /// Shell → chat: the session ended.
 pub const MESSAGE_LOGOUT: &str = "bridge:logout";
+/// Chat → shell: the surface is locked and the token is dropped (ack for
+/// `bridge:lock` and for a self-lock at token expiry).
+pub const MESSAGE_LOCKED: &str = "bridge:locked";
+/// Chat → shell: the session ended and the sealed profile is wiped (ack for
+/// `bridge:logout`).
+pub const MESSAGE_LOGGED_OUT: &str = "bridge:logged-out";
 
 /// Renew this many seconds before the bridge token expires (`origin_bridge.md` §3).
 pub const RENEW_LEAD_SECONDS: i64 = 60;
@@ -53,6 +59,19 @@ pub const BRIDGE_EXCHANGE_PATH: &str = "/api/bridge/exchange";
 
 /// Shell proxy path used as the connectivity probe after a token is issued.
 pub const UNREAD_COUNT_PATH: &str = "/api/messaging/unread-count";
+
+/// Reads the server-rendered unlock idle lease (`data-flora-idle-seconds`).
+///
+/// A missing, malformed or non-positive value falls back to `max`, and a larger
+/// value is clamped: the page may shorten its own lease but never outlive the
+/// token-compatible maximum (`origin_bridge.md` §3).
+#[must_use]
+pub fn idle_lease_seconds(raw: Option<&str>, max: i64) -> i64 {
+    let max = max.max(1);
+    raw.and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|seconds| *seconds >= 1)
+        .map_or(max, |seconds| seconds.min(max))
+}
 
 /// Closed shell → chat message set.
 #[derive(Debug, Clone)]
@@ -423,13 +442,37 @@ mod tests {
         ));
         assert!(accept_message(SHELL, true, SHELL, r#"{"type":"bridge:other"}"#, 1_000).is_none());
         // Chat → shell acks are not shell → chat commands.
-        for ack in [MESSAGE_CONNECTED, MESSAGE_ERROR] {
+        for ack in [
+            MESSAGE_CONNECTED,
+            MESSAGE_ERROR,
+            MESSAGE_LOCKED,
+            MESSAGE_LOGGED_OUT,
+        ] {
             let data = serde_json::json!({ "type": ack }).to_string();
             assert!(
                 accept_message(SHELL, true, SHELL, &data, 1_000).is_none(),
                 "{ack} is chat → shell only"
             );
         }
+    }
+
+    #[test]
+    fn the_idle_lease_is_clamped_to_the_rendered_maximum() {
+        let max = idle_lease_seconds(None, 300);
+        assert_eq!(max, 300);
+        assert_eq!(idle_lease_seconds(Some("300"), 300), 300);
+        assert_eq!(idle_lease_seconds(Some("1"), 300), 1);
+        for over in ["301", "9999", "86400"] {
+            assert_eq!(idle_lease_seconds(Some(over), 300), max, "{over}");
+        }
+        for invalid in ["0", "-5", "", "  ", "soon", "1.5"] {
+            assert_eq!(idle_lease_seconds(Some(invalid), 300), max, "{invalid}");
+        }
+        assert_eq!(
+            idle_lease_seconds(Some("5"), 0),
+            1,
+            "a broken max stays safe"
+        );
     }
 
     #[test]

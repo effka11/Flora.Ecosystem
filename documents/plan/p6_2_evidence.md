@@ -413,3 +413,67 @@
 - **Key lifecycle**: key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup.
 - **Chat UI**: медиа/стикеры/голос, пагинация (курсоры в контракте есть, UI берёт первую страницу).
 - **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` остаётся pilot-фикстурой. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2h — bridge lifecycle: lock/logout ack + idle lease (2026-11-25)
+
+- **Вход:** HEAD `aa744e2` (`p6-2g`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; SSE/cross-tab, key-backup upload и bootstrap/approve/wipe не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2h | lock/logout ack + idle unlock lease | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; SSE/cross-tab Web Locks, key-backup upload, media/voice, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | bridge ack set; messages_opener retry/sealed; idle lease attr+state; web_chat ack/idle; origin_bridge §3/§5/§6; E2E 18/18`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Bridge | `bridge::MESSAGE_LOCKED`/`MESSAGE_LOGGED_OUT` — закрытый chat → shell ack-набор (один ключ, без payload); `bridge::idle_lease_seconds(raw, max)` — разбор SSR-значения с clamp 1..=max. Тесты: acks не принимаются как shell → chat, clamp/дефолт/битые значения. |
+| Chat runtime | `lock()` после очистки token/keys/DOM шлёт `bridge:locked` (shell lock, 401/403, expiry); `logout()` шлёт `bridge:logged-out` только после успешного wipe sealed-профиля, ошибка wipe — `bridge:error`; `fail()` остаётся `bridge:error`. Idle lease: таймер от `data-flora-idle-seconds`, перезапуск на `pointerdown`/`keydown`/`focusin`, только при открытых ключах; по истечении FSCP-материал и plaintext-DOM очищаются, composer запирается, `data-flora-unlock=idle`, bridge token остаётся; renewal не открывает ключи автоматически (`IDLE_LOCKED`), пустая отправка unlock-формы резолвит sealed-профиль без пароля. |
+| View/i18n | `<main>` получает `data-flora-idle-seconds="300"` (`IDLE_LEASE_SECONDS`), скрытый label-узел — `data-flora-label-unlock-idle`, состояние `UNLOCK_IDLE`; `required` снят с password-поля (пустой unlock валиден для idle). 1 новый ключ `messaging.chat.unlock.idle` × en/ru/ar (179). |
+| Opener | `messages_opener.js` принимает `bridge:locked`/`bridge:logged-out`, останавливает mint-цепочку (`sealed`) и repaint-ит opener в error по ack; при mint failure lock повторяется до ack (≤3 попытки, 2 s); явное действие пользователя (открыть/закрыть отдельное окно, перезагрузка) снимает seal и начинает новый handshake. |
+| E2E | Harness: `bridge:lock` → `bridge:locked`, `bridge:logout` → `bridge:logged-out`. Новый сценарий `idle`: реальный opener, SSR-атрибут сокращён до 2 s; unlock → отправка wire → ключи закрываются по неактивности (composer hidden, form visible, plaintext отправленного сообщения исчезает, bridge остаётся connected) → пустой unlock → plaintext и composer возвращаются. Opener-сценарий проверяет `data-flora-opener="error"` после ack. |
+
+### Архитектурное решение
+
+- **Ack — часть закрытого контракта, а не свободный JSON.** Chat → shell остаётся набором сообщений ровно с полем `type`: opener принимает only-one-key acks и игнорирует payload. `bridge:logged-out` отправляется после wipe: если IndexedDB не очистилась, shell получает `bridge:error`, а не ложное подтверждение.
+- **Lock с retry, затем seal.** Один lost `postMessage` не должен оставлять живую chat-поверхность с мёртвым token. Shell повторяет lock ограниченное число раз; после ack автоматические тикеты прекращаются. Новый handshake возможен только явным действием пользователя (перезагрузка/отдельное окно) — не тихая самоподмена сессии.
+- **Idle lease принадлежит SSR, не клиенту.** Порог приходит атрибутом страницы (default/max 300 s = TTL bridge token); клиент может его сократить, но не удлинить. Таймер крутится только при открытых ключах — иначе lock превратился бы в ack/remint-цикл с opener.
+- **Lease закрывает ключи, а не bridge.** Спека разделяет bridge token и unlock lease: по неактивности zeroize-ятся FSCP-материал и plaintext DOM, token и список остаются. `IDLE_LOCKED` не даёт renewal-тикету молча вернуть ключи; пользователь явно отправляет unlock (пустой пароль допустим — sealed-профиль открывается локально).
+- **Stale repaint не может перезаписать расшифровку.** Idle increment-ит bridge revision (старые ответы отбрасываются), а фоновая перезагрузка помечена `idle_guard`: если пользователь уже начал новый unlock (`IDLE_LOCKED` снят), locked-строки не перерисуются поверх расшифрованных.
+- **Почему не auto-remint после lock.** Мёртвый token при живом shell-сеансе неотличим от logout до попытки mint; молчаливая замена скрыла бы потерю сессии. Opener показывает error и ждёт явного действия, как требует `origin_bridge.md` §3/§5.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Generated: i18n 179 keys / 3 locales; контрактные схемы, fixtures и TS-артефакты не менялись.
+- Схема БД, публичные HTTP-контракты, FSCP wire/эпохи/backup/franking/группы и `documents/test-vectors/**` не менялись; `products/fscp/ts` и `apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test --workspace` | **2636 passed, 0 failed, 7 ignored** |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 44 |
+| `cargo test -p social-web-wasm-entry --features chat` | 31 (+ wasm32 check) |
+| `cargo test -p social-web-server --lib` | 55 |
+| `cargo test -p flora-tokens` | 6 (179 keys × 3 locales, parity) |
+| `cargo run -p flora-contracts-schema -- check` / `generate --check` | 9 schemas / 17 артефактов без drift |
+| `node tools/check_path_names.mjs` | 2 871 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 файла, 0 broken, 0 numeric TTL, 0 cross-doc |
+| `node tools/check_client_web_features.mjs` | map exact; 3 host + 3 wasm профиля |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 existing + 0 planned / 29 decisions |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+| `npm test` | 1 083 / 1 084 — известный mobile RN-entry residual |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX structure **30/30** × 3 engine, axe 0 critical/serious |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke` | все сценарии pass × 3 engine, 9 routes, axe 0 |
+| Chat artifact | build `1ce3848d249d2edf`: **1 436 221 B raw / 479 758 B gzip** (`chat` ≤1.3 MB, budget ok) |
+| `node tools/p6_2/bridge_e2e.mjs` | **18/18 сценариев × 3 движка + server contract**: opener lock ack (`data-flora-opener=error`), harness lock/logout acks, idle lease 2 s (renewal во время idle не сбрасывает таймер; bridge connected, plaintext drop/restore, empty unlock), прежние opener/restore/expiry/popup сценарии без регрессий; axe 0; console — только ожидаемые 404/503 |
+
+### Residual (P6-2 не закрыт)
+
+- **Real-time и multi-tab**: SSE/real-time, cross-tab Web Locks serializer, logout/renewal ack между вкладками.
+- **Key lifecycle**: key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup.
+- **Chat UI**: медиа/стикеры/голос, пагинация.
+- **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` остаётся pilot-фикстурой. **Коммитов нет; production chat cut не объявлен.**

@@ -153,6 +153,7 @@
   "messaging.chat.unlock.needs_password": "أدخل كلمة مرور الحساب لفتح نسخة المفاتيح الاحتياطية.",
   "messaging.chat.unlock.wrong_password": "لم تفتح كلمة المرور هذه نسخة المفاتيح الاحتياطية.",
   "messaging.chat.unlock.no_backup": "التشفير مفعّل في هذا الحساب لكن لا توجد نسخة احتياطية بكلمة مرور. افتح الدردشة على جهاز يملك المفاتيح للموافقة على هذا الجهاز.",
+  "messaging.chat.unlock.idle": "أُقفلت المفاتيح بعد عدم النشاط. افتح القفل لمتابعة القراءة والكتابة.",
   "messaging.chat.unlock.unavailable": "تعذر على المتصفح تحديد الحساب. أعد فتح الدردشة من Flora.",
   "messaging.chat.unlock.error": "تعذر فتح قفل التشفير. أعد فتح الدردشة من Flora أو حاول مجددًا.",
   "messaging.chat.composer.label": "رسالة",

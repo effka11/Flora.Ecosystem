@@ -25,6 +25,12 @@ pub const BRIDGE_STATE_ATTR: &str = "data-flora-bridge";
 /// Document attribute carrying the FSCP unlock phase for tests/telemetry.
 pub const UNLOCK_STATE_ATTR: &str = "data-flora-unlock";
 
+/// `<main>` attribute with the unlock idle lease, seconds (`origin_bridge.md` §3).
+pub const IDLE_LEASE_ATTR: &str = "data-flora-idle-seconds";
+
+/// Longest unlock idle lease the entry accepts, seconds (`origin_bridge.md` §3).
+pub const IDLE_LEASE_SECONDS: u32 = 300;
+
 /// Node whose text is the localized connection state.
 pub const BRIDGE_STATUS_ID: &str = "flora-bridge-status";
 
@@ -54,6 +60,8 @@ pub const UNLOCK_NEEDS_PASSWORD: &str = "needs-password";
 pub const UNLOCK_WRONG_PASSWORD: &str = "wrong-password";
 /// The account has E2E state but no password backup to restore.
 pub const UNLOCK_NO_BACKUP: &str = "no-backup";
+/// The idle lease closed the keys; the bridge token itself is still alive.
+pub const UNLOCK_IDLE: &str = "idle";
 /// The shell did not name the account, so keys cannot be namespaced.
 pub const UNLOCK_UNAVAILABLE: &str = "unavailable";
 /// Unlock failed; a retry may help.
@@ -89,6 +97,8 @@ pub const LABEL_UNLOCK_NEEDS_ATTR: &str = "data-flora-label-unlock-needs";
 pub const LABEL_UNLOCK_WRONG_ATTR: &str = "data-flora-label-unlock-wrong";
 /// Unlock panel status when no backup exists to restore.
 pub const LABEL_UNLOCK_NO_BACKUP_ATTR: &str = "data-flora-label-unlock-no-backup";
+/// Unlock panel status after the idle lease closed the keys.
+pub const LABEL_UNLOCK_IDLE_ATTR: &str = "data-flora-label-unlock-idle";
 /// Unlock panel status when the shell named no account.
 pub const LABEL_UNLOCK_UNAVAILABLE_ATTR: &str = "data-flora-label-unlock-unavailable";
 /// Unlock panel status for a terminal failure.
@@ -203,6 +213,8 @@ pub struct MessagingContent {
     pub unlock_wrong: String,
     /// Unlock status when no backup exists to restore.
     pub unlock_no_backup: String,
+    /// Unlock status after the idle lease closed the keys.
+    pub unlock_idle: String,
     /// Unlock status when the shell named no account.
     pub unlock_unavailable: String,
     /// Unlock status for a terminal failure.
@@ -268,6 +280,7 @@ impl MessagingContent {
             unlock_needs: message("messaging.chat.unlock.needs_password")?,
             unlock_wrong: message("messaging.chat.unlock.wrong_password")?,
             unlock_no_backup: message("messaging.chat.unlock.no_backup")?,
+            unlock_idle: message("messaging.chat.unlock.idle")?,
             unlock_unavailable: message("messaging.chat.unlock.unavailable")?,
             unlock_error: message("messaging.chat.unlock.error")?,
             composer_label: message("messaging.chat.composer.label")?,
@@ -320,6 +333,7 @@ pub fn body_html(content: MessagingContent) -> String {
     let unlock_needs = content.unlock_needs.clone();
     let unlock_wrong = content.unlock_wrong.clone();
     let unlock_no_backup = content.unlock_no_backup.clone();
+    let unlock_idle = content.unlock_idle.clone();
     let unlock_unavailable = content.unlock_unavailable.clone();
     let unlock_error = content.unlock_error.clone();
     let composer_label = content.composer_label.clone();
@@ -352,6 +366,7 @@ pub fn body_html(content: MessagingContent) -> String {
             data-flora-shell-origin=shell_origin
             data-flora-bridge=BRIDGE_WAITING
             data-flora-unlock=UNLOCK_WAITING
+            data-flora-idle-seconds=IDLE_LEASE_SECONDS.to_string()
             data-flora-label-connected=connected_label
             data-flora-label-locked=locked_label
             data-flora-label-error=error_label
@@ -369,6 +384,7 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-unlock-needs=unlock_needs
                 data-flora-label-unlock-wrong=unlock_wrong
                 data-flora-label-unlock-no-backup=unlock_no_backup
+                data-flora-label-unlock-idle=unlock_idle
                 data-flora-label-unlock-unavailable=unlock_unavailable
                 data-flora-label-unlock-error=unlock_error
                 data-flora-label-password=password_label.clone()
@@ -400,7 +416,6 @@ pub fn body_html(content: MessagingContent) -> String {
                         id=UNLOCK_PASSWORD_ID
                         type="password"
                         autocomplete="current-password"
-                        required=true
                     />
                     <button id=UNLOCK_SUBMIT_ID type="submit">{unlock_submit}</button>
                 </form>
@@ -487,6 +502,7 @@ mod tests {
         assert!(body.contains("data-flora-shell-origin=\"https://social.flora-s.net\""));
         assert!(body.contains("data-flora-bridge=\"waiting\""));
         assert!(body.contains("data-flora-unlock=\"waiting\""));
+        assert!(body.contains("data-flora-idle-seconds=\"300\""));
         assert!(body.contains("id=\"flora-bridge-status\""));
         assert!(body.contains("role=\"status\""));
         assert!(body.contains("id=\"flora-bridge-unread\""));
@@ -501,6 +517,7 @@ mod tests {
         assert!(body.contains("id=\"flora-chat-retry\""));
         assert!(body.contains("id=\"flora-chat-labels\""));
         assert!(body.contains("data-flora-label-unlock-needs="));
+        assert!(body.contains("data-flora-label-unlock-idle="));
         assert!(body.contains("data-flora-label-composer="));
         assert!(body.contains("id=\"flora-chat-unlock\""));
         assert!(body.contains("id=\"flora-chat-unlock-status\""));

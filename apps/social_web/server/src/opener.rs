@@ -479,6 +479,8 @@ mod tests {
             social_web_wasm_entry::bridge::MESSAGE_LOCK,
             social_web_wasm_entry::bridge::MESSAGE_CONNECTED,
             social_web_wasm_entry::bridge::MESSAGE_ERROR,
+            social_web_wasm_entry::bridge::MESSAGE_LOCKED,
+            social_web_wasm_entry::bridge::MESSAGE_LOGGED_OUT,
         ] {
             assert!(OPENER_SCRIPT.contains(message), "{message}");
         }
@@ -513,6 +515,10 @@ mod tests {
         assert!(
             OPENER_SCRIPT.contains("frame.removeAttribute(\"src\")"),
             "one chat surface at a time"
+        );
+        assert!(
+            OPENER_SCRIPT.contains("LOCK_ATTEMPTS"),
+            "the shell repeats lock until the chat acknowledges it"
         );
     }
 }
