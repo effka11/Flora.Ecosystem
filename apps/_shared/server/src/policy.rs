@@ -65,6 +65,10 @@ pub struct ShellPolicy {
     /// Fixed-window limit for opening `/api/events` SSE connections, per IP.
     /// Connection caps come from the SSE hub (`budgets.md`); this bounds churn.
     pub sse_connect_limit_per_minute: u32,
+    /// Fixed-window limit for the `/api/notifications` data-plane refresh, per
+    /// IP. The live client refetches on inbox signals, so this bounds a runaway
+    /// reconnect/refresh loop without touching the SSE connect bucket.
+    pub notifications_limit_per_minute: u32,
 }
 
 /// Invalid shell policy.
@@ -94,6 +98,9 @@ pub enum PolicyError {
     /// SSE connect limit must be positive.
     #[error("sse connect limit must be positive")]
     InvalidSseRateLimit,
+    /// Notification refresh limit must be positive.
+    #[error("notifications limit must be positive")]
+    InvalidNotificationsRateLimit,
     /// Anonymous form rate limits must be positive.
     #[error(transparent)]
     InvalidFormRateLimit(#[from] FormRateLimitConfigError),
@@ -122,6 +129,7 @@ impl ShellPolicy {
             bridge_limit_per_minute: 30,
             messaging_proxy_limit_per_minute: 600,
             sse_connect_limit_per_minute: 60,
+            notifications_limit_per_minute: 120,
         }
     }
 
@@ -144,6 +152,7 @@ impl ShellPolicy {
             bridge_limit_per_minute: 30,
             messaging_proxy_limit_per_minute: 600,
             sse_connect_limit_per_minute: 60,
+            notifications_limit_per_minute: 120,
         }
     }
 
@@ -188,6 +197,9 @@ impl ShellPolicy {
         }
         if self.sse_connect_limit_per_minute == 0 {
             return Err(PolicyError::InvalidSseRateLimit);
+        }
+        if self.notifications_limit_per_minute == 0 {
+            return Err(PolicyError::InvalidNotificationsRateLimit);
         }
         if let Some(origin) = &self.messaging_origin {
             validate_origin(origin)?;
@@ -284,6 +296,7 @@ mod tests {
         assert_eq!(social.bridge_limit_per_minute, 30);
         assert_eq!(social.messaging_proxy_limit_per_minute, 600);
         assert_eq!(social.sse_connect_limit_per_minute, 60);
+        assert_eq!(social.notifications_limit_per_minute, 120);
         assert!(ShellPolicy::gov().messaging_origin.is_none());
 
         let mut policy = ShellPolicy::social();
@@ -304,6 +317,13 @@ mod tests {
         let mut policy = ShellPolicy::social();
         policy.sse_connect_limit_per_minute = 0;
         assert_eq!(policy.validate(), Err(PolicyError::InvalidSseRateLimit));
+
+        let mut policy = ShellPolicy::social();
+        policy.notifications_limit_per_minute = 0;
+        assert_eq!(
+            policy.validate(),
+            Err(PolicyError::InvalidNotificationsRateLimit)
+        );
     }
 
     #[test]

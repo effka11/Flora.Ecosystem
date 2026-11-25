@@ -65,6 +65,7 @@ mod html;
 pub mod kill_switch;
 pub mod messaging_proxy;
 pub mod no_js_form;
+pub mod notifications_upstream;
 pub mod policy;
 pub mod render;
 pub mod render_context;
@@ -173,6 +174,12 @@ pub use no_js_form::{
     POST_REDIRECT_STATUS, RenderedField, RenderedForm, VerifiedSubmission, observe_forms,
     redirect_after_post, rejection_response, render_form_prelude, rerender_form, submitted_field,
     verify_rendered_forms, verify_submission_request, verify_submission_timing,
+};
+pub use notifications_upstream::{
+    NOTIFICATIONS_LIST_PATH, NOTIFICATIONS_UNREAD_MAX_BODY_BYTES, NOTIFICATIONS_UNREAD_PATH,
+    NOTIFICATIONS_UPSTREAM_MAX_BODY_BYTES, NOTIFICATIONS_UPSTREAM_TIMEOUT_SECONDS,
+    NotificationsOutcome, NotificationsUpstream, NotificationsUpstreamError,
+    ReqwestNotificationsUpstream,
 };
 pub use policy::{AppId, PolicyError, ShellPolicy};
 pub use render::{

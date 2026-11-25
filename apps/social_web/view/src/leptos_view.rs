@@ -15,7 +15,8 @@ use leptos::prelude::*;
 
 use crate::content::{
     AccountChrome, Active, Body, Chrome, ErrorContent, FEED_HREF, FeedContent, LOGIN_HREF,
-    LOGOUT_ACTION, LoginContent, NOTIFICATIONS_HREF, NotificationsContent, PEOPLE_HREF,
+    LOGOUT_ACTION, LoginContent, NOTIFICATIONS_EMPTY_ID, NOTIFICATIONS_HREF, NOTIFICATIONS_LIST_ID,
+    NOTIFICATIONS_STATUS_ID, NOTIFICATIONS_UNREAD_ID, NotificationsContent, PEOPLE_HREF,
     PROFILE_HREF, PageContent, Pagination, PeopleContent, PersonCard, PostCard, ProfileContent,
     ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent, SETTINGS_HREF,
 };
@@ -657,44 +658,73 @@ fn person_card(person: PersonCard) -> AnyView {
     .into_any()
 }
 
-fn notifications_children(route_key: &str, notifications: NotificationsContent) -> Vec<AnyView> {
+fn notifications_children(_route_key: &str, notifications: NotificationsContent) -> Vec<AnyView> {
     let NotificationsContent {
         heading: heading_text,
         intro: intro_text,
         list_label,
+        empty_label,
+        unread_count,
+        unread_label,
+        unread_template,
+        refresh_error,
         items,
     } = notifications;
+    let is_empty = items.is_empty();
     let mut children = vec![heading(heading_text), intro(intro_text)];
+    children.push(
+        view! {
+            <p id=NOTIFICATIONS_UNREAD_ID
+                class="flora-notifications__unread"
+                data-flora-unread-template=unread_template
+                hidden=unread_count == 0>
+                {unread_label}
+            </p>
+        }
+        .into_any(),
+    );
     let rows: Vec<AnyView> = items
         .into_iter()
         .map(|item| {
-            let key = item.href.clone();
-            let item_id = hydration::item_node("notification", &key).dom_attr();
-            let link_id =
-                hydration::link_node_scoped("notification-profile", &item.href, &key).dom_attr();
+            let unread = if item.unread { "true" } else { "false" };
             view! {
-                <li data-flora-id=item_id>
-                    <Card>
-                        <Stack gap=StackGap::Fine>
-                            <p class="flora-post__title">{item.text}</p>
-                            <p>
-                                <a href=item.href data-flora-id=link_id>
-                                    {item.open_label}
-                                </a>
-                            </p>
-                        </Stack>
-                    </Card>
+                <li class="flora-notifications__item"
+                    data-flora-notification=item.uuid
+                    data-flora-unread=unread>
+                    <p class="flora-post__title">{item.text}</p>
                 </li>
             }
             .into_any()
         })
         .collect();
-    let list_id = hydration::list_node(route_key, "notifications");
+    // The live refresh replaces this list's children in place; the ids and the
+    // row attributes are its only contract with the SSR markup.
     children.push(
         view! {
-            <List class="flora-notifications__list" aria_label=Some(list_label) node_id=Some(list_id)>
+            <ul id=NOTIFICATIONS_LIST_ID
+                class="flora-notifications__list"
+                aria-label=list_label
+                aria-live="polite"
+                data-flora-label-error=refresh_error>
                 {rows}
-            </List>
+            </ul>
+        }
+        .into_any(),
+    );
+    children.push(
+        view! {
+            <p id=NOTIFICATIONS_EMPTY_ID class="flora-notifications__empty" hidden=!is_empty>
+                {empty_label}
+            </p>
+        }
+        .into_any(),
+    );
+    children.push(
+        view! {
+            <p id=NOTIFICATIONS_STATUS_ID
+                class="flora-notifications__status"
+                role="status"
+                hidden=true></p>
         }
         .into_any(),
     );
@@ -933,8 +963,9 @@ fn pagination_view(pagination: Pagination) -> AnyView {
 mod tests {
     use super::*;
     use crate::content::{
-        AccountRender, EnrollmentRender, ErrorKind, LoginErrorKind, LoginRender, PageData, Route,
-        SettingsErrorKind, SettingsFormRender, SettingsRender, Theme, resolve,
+        AccountRender, EnrollmentRender, ErrorKind, LoginErrorKind, LoginRender, NotificationRow,
+        NotificationsRender, PageData, Route, SettingsErrorKind, SettingsFormRender,
+        SettingsRender, Theme, resolve,
     };
     use crate::i18n::Locale;
 
@@ -948,6 +979,7 @@ mod tests {
             account: None,
             settings: None,
             compose: None,
+            notifications: None,
         }
     }
 
@@ -989,6 +1021,7 @@ mod tests {
                 account: None,
                 settings: None,
                 compose: None,
+                notifications: None,
             },
             PageData {
                 route: Route::Rules,
@@ -999,6 +1032,7 @@ mod tests {
                 account: None,
                 settings: None,
                 compose: None,
+                notifications: None,
             },
             PageData {
                 route: Route::ProfileOwn,
@@ -1011,6 +1045,7 @@ mod tests {
                 }),
                 settings: None,
                 compose: None,
+                notifications: None,
             },
         ] {
             let content = resolve(&data).expect("content");
@@ -1047,6 +1082,7 @@ mod tests {
             account: None,
             settings: None,
             compose: None,
+            notifications: None,
         };
         let profile_html = body(
             resolve(&profile_data).expect("profile"),
@@ -1070,6 +1106,7 @@ mod tests {
             account: None,
             settings: None,
             compose: None,
+            notifications: None,
         };
         let rules_html = body(
             resolve(&rules_data).expect("rules"),
@@ -1096,6 +1133,7 @@ mod tests {
             account: None,
             settings: None,
             compose: None,
+            notifications: None,
         };
         let error_html = body(
             resolve(&error_data).expect("error"),
@@ -1119,16 +1157,26 @@ mod tests {
         data.account = Some(AccountRender {
             csrf_token: "csrf-value".to_string(),
         });
+        data.notifications = Some(NotificationsRender {
+            items: vec![NotificationRow {
+                uuid: "44444444-4444-4444-8444-444444444444".to_string(),
+                text: "Alice liked your post".to_string(),
+                is_read: false,
+            }],
+            unread: 1,
+        });
         let hydration = hydration::attributes(&data).expect("hydration");
         let html = body(resolve(&data).expect("notifications"), hydration)
             .into_view()
             .to_html();
         assert!(html.contains("href=\"/notifications\""));
         assert!(html.contains("aria-current=\"page\""));
-        assert!(html.contains("class=\"flora-ui-list flora-notifications__list\""));
-        assert_eq!(html.matches("href=\"/profile/alice\"").count(), 1);
+        assert!(html.contains("class=\"flora-notifications__list\""));
+        assert!(html.contains("data-flora-notification=\"44444444-4444-4444-8444-444444444444\""));
+        assert!(html.contains("data-flora-unread=\"true\""));
+        assert!(html.contains("data-flora-unread-template=\"Unread: {count}\""));
+        assert!(html.contains("Unread: 1"));
         assert!(html.contains("Alice liked your post"));
-        assert!(html.contains("Open profile of Alice"));
         assert!(html.contains("form action=\"/logout\""));
         assert!(!html.contains("<script"));
 

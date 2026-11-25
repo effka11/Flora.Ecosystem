@@ -74,6 +74,7 @@ mod tests {
             account: None,
             settings: None,
             compose: None,
+            notifications: None,
         }
     }
 

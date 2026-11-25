@@ -59,6 +59,34 @@ pub fn message(locale: Locale, key: &str, vars: &[(&str, &str)]) -> Result<Strin
     flora_ui::i18n::render_with_fallback(locale, catalog, catalogs.get(&Locale::En), key, vars)
 }
 
+/// Returns the raw catalog source of one message, placeholders intact
+/// (`"Unread: {count}"`).
+///
+/// The notifications live script re-renders the same sentence with a counter
+/// the server did not know at render time, so it needs the template rather than
+/// one formatted value. Readers of this function must pass every placeholder
+/// themselves; a plural message is not a template and the caller must format it
+/// with [`message`].
+///
+/// # Errors
+///
+/// Returns [`I18nError::MissingKey`] when the key is absent and
+/// [`I18nError::Catalog`] when the checked-in catalog is not valid JSON.
+pub fn template(locale: Locale, key: &str) -> Result<String, I18nError> {
+    let raw = match locale {
+        Locale::En => I18N_EN_COMMON,
+        Locale::Ru => I18N_RU_COMMON,
+        Locale::Ar => I18N_AR_COMMON,
+    };
+    let catalog: serde_json::Value =
+        serde_json::from_str(raw).map_err(|error| I18nError::Catalog(error.to_string()))?;
+    catalog
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| I18nError::MissingKey(key.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -64,6 +64,8 @@ import {
   BOB_MESSAGE,
   CAROL_CONVERSATION,
   MY_MESSAGE,
+  LIVE_NOTIFICATION,
+  LIVE_NOTIFICATION_TEXT,
   LIVE_TEXT,
   PAGING_CONVERSATIONS_CURSOR,
   PAGING_MESSAGES_CURSOR,
@@ -2362,6 +2364,99 @@ async function checkOpenerPage(shellOrigin, messagingOrigin) {
   };
 }
 
+/// `/notifications` on the shell origin: SSR rows from the inbox upstream,
+/// then a live `notification` / `notification_removed` pair delivered through
+/// the real `/api/events` edge and the same-origin refresh route (P6-2m).
+async function runNotifyBrowser(browserName, shellOrigin, stubOrigin, stub) {
+  stub.reset();
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "notify", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  try {
+    // The probe (`artifacts/probe-cookie.mjs` run) proved that a Playwright
+    // context can attach the host-only session cookie to EventSource and fetch
+    // requests over a plain-http test origin in all three engines; no route
+    // interception is needed for the live stream.
+    const context = await browser.newContext({
+      extraHTTPHeaders: { cookie: COOKIE, "Accept-Language": "en" },
+    });
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    const rows = () =>
+      page
+        .locator("li[data-flora-notification] .flora-post__title")
+        .allTextContents();
+    const unread = async () =>
+      (
+        (await page.locator("#flora-notifications-unread").textContent()) ?? ""
+      ).trim();
+    const waitForRow = (text, present) =>
+      page.waitForFunction(
+        ([needle, shouldExist]) => {
+          const nodes = Array.from(
+            document.querySelectorAll(
+              "li[data-flora-notification] .flora-post__title",
+            ),
+          ).map((node) => node.textContent);
+          return shouldExist ? nodes.includes(needle) : !nodes.includes(needle);
+        },
+        [text, present],
+        { timeout: 20000 },
+      );
+
+    await page.goto(`${shellOrigin}/notifications`, {
+      waitUntil: "domcontentloaded",
+    });
+    await page.waitForSelector("li[data-flora-notification]", {
+      timeout: 20000,
+    });
+    const ssrRows = await rows();
+    checks.ssrRows = ssrRows.length === 3;
+    checks.ssrFirstRow = ssrRows[0] === "Alice liked your post";
+    checks.ssrUnread = (await unread()) === "Unread: 2";
+    checks.noHydration =
+      (await page.locator("html[data-flora-hydrated]").count()) === 0;
+    checks.noPayload =
+      (await page.locator("main[data-flora-payload]").count()) === 0;
+    checks.noWasm = !(await page.content()).includes("/flora-assets/");
+    checks.script =
+      (await page
+        .locator('script[src="/flora-shell/notifications_live.js"]')
+        .count()) === 1;
+
+    const added = await fetch(`${stubOrigin}/_test/notification`, {
+      method: "POST",
+      body: JSON.stringify({ text: LIVE_NOTIFICATION_TEXT }),
+    }).then((response) => response.json());
+    checks.liveDelivered = added.delivered > 0;
+    await waitForRow(LIVE_NOTIFICATION_TEXT, true);
+    checks.liveRow = (await rows())[0] === LIVE_NOTIFICATION_TEXT;
+    checks.unreadAfterLive = (await unread()) === "Unread: 3";
+
+    await fetch(`${stubOrigin}/_test/notification-removed`, {
+      method: "POST",
+      body: JSON.stringify({ notificationUuid: LIVE_NOTIFICATION }),
+    }).then((response) => response.json());
+    await waitForRow(LIVE_NOTIFICATION_TEXT, false);
+    checks.removedRow = (await rows()).length === 3;
+    checks.unreadAfterRemoval = (await unread()) === "Unread: 2";
+    checks.console = unexpectedConsole(consoleErrors).length === 0;
+    checks.consoleErrors = consoleErrors.filter(
+      (text) => !/404 \(Not Found\)/.test(text),
+    );
+    await context.close();
+  } finally {
+    await browser?.close();
+  }
+  const passed = Object.entries(checks).every(
+    ([key, value]) => key === "consoleErrors" || Boolean(value),
+  );
+  return { browser: browserName, scenario: "notify", checks, passed };
+}
+
 async function main() {
   if (!existsSync(path.join(assetsDir, "manifest.json"))) {
     throw new Error(`missing chat assets at ${assetsDir}`);
@@ -2471,6 +2566,10 @@ async function main() {
             runRealtimeBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
         [
+          "notify",
+          () => runNotifyBrowser(browserName, shellOrigin, stubOrigin, stub),
+        ],
+        [
           "tabs",
           () => runTabsBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
@@ -2490,7 +2589,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2k-chat-realtime",
+      slice: "P6-2m-notifications-live",
       shellOrigin,
       messagingOrigin,
       server,

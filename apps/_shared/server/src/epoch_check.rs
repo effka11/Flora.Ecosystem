@@ -152,6 +152,10 @@ pub struct ShellState {
     pub sse_rate: Arc<RateLimiter>,
     /// SSE edge; `None` keeps `/api/events` unmounted.
     pub sse: Option<Arc<crate::sse_supervisor::SseSupervisor>>,
+    /// Notification inbox upstream; `None` keeps `/notifications` unmounted.
+    pub notifications: Option<Arc<dyn crate::notifications_upstream::NotificationsUpstream>>,
+    /// Fixed-window limit for the `/api/notifications` refresh route.
+    pub notifications_rate: Arc<RateLimiter>,
 }
 
 impl ShellState {
@@ -167,6 +171,7 @@ impl ShellState {
         let bridge_rate = Arc::new(RateLimiter::new(policy.bridge_limit_per_minute));
         let messaging_rate = Arc::new(RateLimiter::new(policy.messaging_proxy_limit_per_minute));
         let sse_rate = Arc::new(RateLimiter::new(policy.sse_connect_limit_per_minute));
+        let notifications_rate = Arc::new(RateLimiter::new(policy.notifications_limit_per_minute));
         Self {
             policy: Arc::new(policy),
             sessions,
@@ -184,6 +189,8 @@ impl ShellState {
             messaging: None,
             sse_rate,
             sse: None,
+            notifications: None,
+            notifications_rate,
         }
     }
 
@@ -246,6 +253,17 @@ impl ShellState {
     #[must_use]
     pub fn with_sse(mut self, sse: Arc<crate::sse_supervisor::SseSupervisor>) -> Self {
         self.sse = Some(sse);
+        self
+    }
+
+    /// Mounts the notification inbox upstream used by `/notifications` and
+    /// `/api/notifications`.
+    #[must_use]
+    pub fn with_notifications(
+        mut self,
+        notifications: Arc<dyn crate::notifications_upstream::NotificationsUpstream>,
+    ) -> Self {
+        self.notifications = Some(notifications);
         self
     }
 }
@@ -698,6 +716,8 @@ mod tests {
                 replay: None,
                 messaging: None,
                 sse: None,
+                notifications: None,
+                notifications_rate: Arc::new(RateLimiter::new(120)),
             },
             upstream,
         )

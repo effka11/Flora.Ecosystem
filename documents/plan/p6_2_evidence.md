@@ -729,3 +729,68 @@
 - `/api/auth/signals/stream` остаётся in-memory хабом `flora-notifications`; multi-instance upstream — отдельный срез.
 - Feed/notifications shell-страницы ещё не подписаны на `/api/events`.
 - key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup, медиа/стикеры/голос, messaging DNS/TLS/provisioning, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2m — notifications data plane + live refresh (2026-11-25)
+
+- **Вход:** HEAD `8b9914b` (`p6-2l`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; key-backup upload, media/voice, bootstrap/approve/wipe и Redis provisioning не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2m | notification inbox data plane + `/api/events` live refresh | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; feed-edge, signals multi-instance, key-backup upload, media/voice, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | notifications schema + generated copy; NotificationsUpstream; SSR `/notifications`; `/api/notifications`; notifications_live.js; policy `notifications_limit`; E2E `notify` 3/3`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Contract | `artifacts/contracts/notifications/notifications.schema.json` (`$defs`: `NotificationItemDto`, `NotificationsUnreadDto`, `NotificationsPageDto`; версия `x-notifications-version: 1`) + 6 fixtures; generator assertions и `check`/`generate` wiring; generated Rust copy `flora_client_api_contracts/src/generated/notifications.rs`; contract tests (фикстуры + bare-array parse). |
+| Upstream | `flora-shell::notifications_upstream` — `NotificationsUpstream::page` читает `GET /api/auth/notifications` (bare array) и `GET /api/auth/notifications/unread-count` concurrent, body caps 256 KiB / 4 KiB, timeout 5 s, closed DTO; исходы `Loaded`/`Unauthenticated`/`Unavailable`, `Debug` без текста уведомлений. |
+| Page | `/notifications` — SSR-only (rows + counter из upstream, `HydrationAttributes::ssr_only`, без wasm-loader), `private, no-store`, `Vary: Cookie`; anonymous/stale — `303 /login`; upstream `401` стирает сессию; `Unavailable` — локализованная retry-страница `503` (`ErrorKind::NotificationsUnavailable`); нет порта — `404` (fail closed). |
+| Refresh | `GET /api/notifications` — cookie-only, same-origin (Origin/`Sec-Fetch-Site`), `private, no-store` + `Vary: Cookie` + `nosniff`, fixed-window `SHELL_NOTIFICATIONS_LIMIT` (default 120/min) + `Retry-After`; `401` стирает сессию; upstream fault — `503`. |
+| Live script | `notifications_live.js` — shell-owned, SRI/`ETag`/`no-cache`/CORP same-origin; `EventSource('/api/events')`, debounce, one in-flight + queued; на `notification`/`notification_removed`/`resync` — refresh и перерисовка `li`/счётчика/empty через `createElement`/`textContent`; `401` → `/login`; ошибка — локализованная строка `role="status"`. |
+| View/i18n | `NotificationsRender`/`NotificationRow` в render-состоянии `PageData` (не payload), plain `<ul>` с `aria-live="polite"`, unread-маркер и счётчик; CSS на токенах; 5 новых ключей × 3 locale (186). |
+| Policy | `notifications_limit_per_minute` (default 120), `SHELL_NOTIFICATIONS_LIMIT`, `check_summary`, validation. |
+
+### Архитектурное решение
+
+- **Real per-user rows не живут в hydration payload.** Payload — route-данные; строки inbox'а приходят из upstream только на сервере, страница SSR-only, а live-сигнал вызывает refresh. Иначе клиент рендерил бы данные из подписанного FNV-payload без свежести и с риском расхождения с SSR.
+- **`/api/events` остаётся единственным browser-facing источником сигналов.** Скрипт не опрашивает таймером: кадр `notification`/`notification_removed`/`resync` — повод перезапросить состояние; потерянные live-кадры уже превращаются shell'ом в cursored `resync`.
+- **Refresh — тот же auth edge, не второй.** Cookie-only маршрут на shell origin, `no-store`, без CORS; bridge token и messaging origin не участвуют.
+- **Fail closed.** Нет upstream — страница не смонтирована; upstream сломан — `503` retry вместо пустого inbox; `401` anywhere стирает сессию; refresh лимитируется отдельно от SSE connect.
+- **DOM без строковых sink'ов.** Скрипт собирает узлы `createElement`/`textContent` под `require-trusted-types-for 'script'`; `innerHTML`/`eval` в скрипте отсутствуют (contract-test).
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Generated: notifications schema + fixtures + Rust copy; i18n 186 × 3. Публичные HTTP-контракты `flora-api`/схема БД/FSCP wire и векторы не менялись; `/flora-fscp-e2e` применён: wire/эпохи/backup/franking/группы и `products/fscp/ts`/`apps/web/lib/fscp` не тронуты.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test --workspace` | **2675 passed, 0 failed, 7 ignored** (+17) |
+| `cargo test -p flora-shell` | **266** (+4) |
+| `cargo test -p social-web-server` | 62 (+7) |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 45 (+1) |
+| contracts `check` / `generate --check` | 10 schemas / 18 artifacts |
+| `cargo test -p flora-contracts-schema --test notifications_contract` | 3 |
+| `cargo test -p flora-client-api-contracts` | 12 |
+| `cargo test -p flora-tokens` | 186 keys × 3 locales |
+| `node tools/p6_2/bridge_e2e.mjs --scenarios notify` | **3/3 движка** (Chromium/Firefox/WebKit): SSR rows 3 + `Unread: 2`, no payload/wasm, live row + `Unread: 3`, removal + `Unread: 2`, 0 console errors |
+| `node tools/p5_3/hydration_e2e.mjs` | **3/3 движка**: notifications SSR-only, native navigation из hydrated `/people`, RTL; webCi startup 20–67 ms; mobile-low-end 1 951 ms — evidence-only профиль вне бюджета |
+| `node tools/p5_3/hydration_e2e.mjs --chromium-only --g2-smoke` | reflow/reduced-motion/focus/axe/xss green, `/notifications` 0/0 |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX structure **30/30** × 3, axe 0 critical/serious |
+| `node tools/check_path_names.mjs` | 2 888 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 files, 0 broken |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 decisions |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` / `npm run lint` | ok / 0 errors (30 pre-existing mobile warnings) |
+
+### Residual (P6-2 не закрыт)
+
+- **Feed-edge:** у `/api/auth/signals/stream` нет feed-сигнала; страница `/feed` не подписана на `/api/events` до появления upstream-события.
+- `/api/auth/signals/stream` остаётся in-memory хабом `flora-notifications`; multi-instance notifications delivery — отдельный срез.
+- Real upstream data/per-route p95/TTFB в staging; mobile-low-end профиль hydration — evidence-only (вне бюджета на этой машине, webCi в бюджете).
+- key-backup upload (heal) с паролем требует «доказанного» пароля (bootstrap cut); bootstrap/approve/wipe, organizer cache cleanup, медиа/стикеры/голос, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**
+

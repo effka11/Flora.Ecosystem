@@ -32,6 +32,7 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -61,6 +62,58 @@ const sessionCookie = process.argv.includes("--session")
   : undefined;
 const axeSource = runAxe ? loadAxeSource() : null;
 mkdirSync(outDir, { recursive: true });
+
+// The authenticated `/notifications` page reads the inbox upstream; the
+// spawned shell gets a closed-contract stub instead of an unmounted route.
+let notificationsStubOrigin = null;
+
+async function startNotificationsStub() {
+  const items = [
+    {
+      notificationUuid: "44444444-4444-4444-8444-444444444444",
+      type: "like",
+      category: "social",
+      text: "Alice liked your post",
+      createdAt: "2026-11-24T10:00:00.000Z",
+      isRead: false,
+      postUuid: null,
+      commentUuid: null,
+    },
+  ];
+  const streams = new Set();
+  const server = createHttpServer((request, response) => {
+    const url = new URL(request.url, "http://stub");
+    if (url.pathname === "/api/auth/notifications") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(items));
+      return;
+    }
+    if (url.pathname === "/api/auth/notifications/unread-count") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ unreadCount: 1 }));
+      return;
+    }
+    if (url.pathname === "/api/auth/signals/stream") {
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+      });
+      response.write(
+        `event: connected\ndata: ${JSON.stringify({ connectionId: "stub" })}\n\n`,
+      );
+      streams.add(response);
+      request.on("close", () => streams.delete(response));
+      return;
+    }
+    response.writeHead(404, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: "stub" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  server.unref();
+  notificationsStubOrigin = `http://127.0.0.1:${server.address().port}`;
+  return server;
+}
 
 const LOCALES = [
   { id: "en", header: "en" },
@@ -145,7 +198,7 @@ async function startShell() {
     ...process.env,
     SHELL_LISTEN: `127.0.0.1:${port}`,
     SHELL_PUBLIC_ORIGIN: baseUrl,
-    FLORA_API_INTERNAL_BASE: "http://127.0.0.1:9",
+    FLORA_API_INTERNAL_BASE: notificationsStubOrigin ?? "http://127.0.0.1:9",
     SHELL_FORM_MIN_FILL_SECONDS: "0",
   };
   if (sessionCookie) {
@@ -165,24 +218,18 @@ async function startShell() {
 
 async function newContext(browser, locale, authenticated, secureCookie) {
   const context = await browser.newContext({
-    extraHTTPHeaders: { "Accept-Language": locale.header },
+    extraHTTPHeaders: {
+      "Accept-Language": locale.header,
+      // The seeded session is a raw request header: it reaches the document,
+      // the live `fetch` and the live `EventSource`, and it is not subject to
+      // the engine's Secure-cookie policy for plain-http test origins.
+      ...(authenticated
+        ? {
+            cookie: `__Host-flora_refresh=${sessionCookie}; __Host-flora_csrf=ax-csrf`,
+          }
+        : {}),
+    },
   });
-  if (authenticated) {
-    const { hostname } = new URL(baseUrl);
-    await context.addCookies([
-      {
-        name: "__Host-flora_refresh",
-        value: sessionCookie,
-        domain: hostname,
-        path: "/",
-        httpOnly: true,
-        // WebKit refuses to send a Secure cookie over plain http; the shell
-        // reads the same header either way and production cookies stay Secure.
-        secure: secureCookie,
-        sameSite: "Lax",
-      },
-    ]);
-  }
   return context;
 }
 
@@ -437,6 +484,9 @@ async function main() {
   const engines = includeCrossBrowser
     ? ["chromium", "firefox", "webkit"]
     : ["chromium"];
+  if (spawnShell) {
+    await startNotificationsStub();
+  }
   const shell = await startShell();
   try {
     const report = {

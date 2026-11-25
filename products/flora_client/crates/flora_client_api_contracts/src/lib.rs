@@ -30,6 +30,10 @@
 //!   (`ConversationsPageDto`/`MessagesPageDto`/`PostConversationMessageRequest`/…) from
 //!   `artifacts/contracts/messaging/chat.schema.json`. Owner `flora-messaging-contracts`; the
 //!   messaging-origin wasm entry consumes it through the shell bridge (P6-2f).
+//! - [`generated::notifications`] — generated copy of the notification inbox
+//!   (`NotificationItemDto`/`NotificationsPageDto`/`NotificationsUnreadDto`) from
+//!   `artifacts/contracts/notifications/notifications.schema.json`. Owner
+//!   `flora-notifications-contracts`; the Rust shell consumes it (P6-2m).
 //!
 //! Deliberately absent in this scaffold (`documents/plan/w0b_scaffold_plan.md` §3, item P1-2):
 //!
@@ -56,6 +60,11 @@ pub mod generated {
     pub mod messaging_chat {
         include!("generated/messaging_chat.rs");
     }
+
+    /// Notification inbox DTOs; nested for the same generated-helper isolation.
+    pub mod notifications {
+        include!("generated/notifications.rs");
+    }
 }
 
 pub use generated::bridge::{
@@ -65,6 +74,9 @@ pub use generated::bridge::{
 pub use generated::messaging_chat::{
     ConversationListItemDto, ConversationsPageDto, MessageItemDto, MessagesPageDto,
     PostConversationMessageRequest, SendMessageResultDto, ServerFrankReceiptDto,
+};
+pub use generated::notifications::{
+    NotificationItemDto, NotificationsPageDto, NotificationsUnreadDto,
 };
 pub use generated::{
     CreatePostRequest, CreatePostResponse, DisableTwoFactorRequest, FeedPageDto, FeedPostDto,
@@ -155,6 +167,57 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    fn notifications_fixture(name: &str) -> String {
+        let path = format!(
+            "{}/../../../../artifacts/contracts/notifications/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    #[test]
+    fn notification_fixtures_round_trip_through_the_generated_copy() {
+        for name in [
+            "notifications_page.green.json",
+            "notifications_page.empty.green.json",
+        ] {
+            let expected: serde_json::Value =
+                serde_json::from_str(&notifications_fixture(name)).expect("fixture is JSON");
+            let page: NotificationsPageDto = serde_json::from_value(expected.clone())
+                .unwrap_or_else(|error| panic!("{name}: fixture rejected: {error}"));
+            assert_eq!(
+                serde_json::to_value(&page).expect("page serializes"),
+                expected,
+                "{name} does not round-trip"
+            );
+        }
+    }
+
+    #[test]
+    fn notification_red_fixtures_are_rejected_by_the_generated_copy() {
+        assert!(
+            serde_json::from_str::<NotificationsPageDto>(&notifications_fixture(
+                "notifications_page.red.unknown_field.json",
+            ))
+            .is_err(),
+            "the notifications page is closed"
+        );
+        assert!(
+            serde_json::from_str::<NotificationItemDto>(&notifications_fixture(
+                "notification_item.red.missing_is_read.json",
+            ))
+            .is_err(),
+            "isRead is required"
+        );
+        assert!(
+            serde_json::from_str::<NotificationsUnreadDto>(&notifications_fixture(
+                "notifications_unread.red.negative.json",
+            ))
+            .is_err(),
+            "unreadCount is unsigned"
+        );
     }
 
     #[test]

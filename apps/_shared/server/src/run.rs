@@ -28,7 +28,7 @@ use crate::upstream_context::UpstreamKeyRing;
 #[must_use]
 pub fn check_summary(policy: &ShellPolicy) -> String {
     format!(
-        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min form_rate={}/min,{}/day form_min_fill={}s service_aud={} bridge={} bridge_limit={}/min messaging_limit={} sse_limit={}/min",
+        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min form_rate={}/min,{}/day form_min_fill={}s service_aud={} bridge={} bridge_limit={}/min messaging_limit={} sse_limit={}/min notifications_limit={}/min",
         policy.app.as_str(),
         policy.public_origin,
         policy.upstream_api_base,
@@ -44,7 +44,8 @@ pub fn check_summary(policy: &ShellPolicy) -> String {
             || "off".to_string(),
             |_| format!("{}/min", policy.messaging_proxy_limit_per_minute),
         ),
-        policy.sse_connect_limit_per_minute
+        policy.sse_connect_limit_per_minute,
+        policy.notifications_limit_per_minute
     )
 }
 
@@ -86,6 +87,11 @@ pub async fn serve_with_pages(
     let sessions = Arc::new(build_sessions());
     let auth = Arc::new(ReqwestAuthUpstream::new(&policy.upstream_api_base)?);
     let content = Arc::new(ReqwestContentUpstream::new(&policy.upstream_api_base)?);
+    let notifications = Arc::new(
+        crate::notifications_upstream::ReqwestNotificationsUpstream::new(
+            &policy.upstream_api_base,
+        )?,
+    );
     let forms = build_forms(&policy).await?;
     let bridge_replay = build_bridge_replay(&policy).await?;
     let (hub, sse_mode) = build_sse_hub(policy.app).await?;
@@ -111,6 +117,7 @@ pub async fn serve_with_pages(
     let mut state = ShellState::new(policy.clone(), sessions, upstream, keys)
         .with_auth(auth)
         .with_content(content)
+        .with_notifications(notifications)
         .with_forms(forms)
         .with_sse(sse);
     if let Some(front_door) = front_door {
@@ -210,6 +217,9 @@ fn apply_env_overrides(policy: &mut ShellPolicy) -> anyhow::Result<()> {
     }
     if let Ok(value) = std::env::var("SHELL_SSE_CONNECT_LIMIT") {
         policy.sse_connect_limit_per_minute = value.parse()?;
+    }
+    if let Ok(value) = std::env::var("SHELL_NOTIFICATIONS_LIMIT") {
+        policy.notifications_limit_per_minute = value.parse()?;
     }
     Ok(())
 }
@@ -393,12 +403,14 @@ mod tests {
         assert!(social.contains("bridge=https://messaging.flora-s.net"));
         assert!(social.contains("messaging_limit=600/min"));
         assert!(social.contains("sse_limit=60/min"));
+        assert!(social.contains("notifications_limit=120/min"));
         let gov = check_summary(&ShellPolicy::gov());
         assert!(gov.starts_with("gov ok:"));
         assert!(gov.contains("form_token_ttl=3600s"));
         assert!(gov.contains("bridge=off"));
         assert!(gov.contains("messaging_limit=off"));
         assert!(gov.contains("sse_limit=60/min"));
+        assert!(gov.contains("notifications_limit=120/min"));
     }
 
     #[test]

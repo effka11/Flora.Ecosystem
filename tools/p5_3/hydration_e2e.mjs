@@ -37,6 +37,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -51,6 +52,11 @@ const budgets = { startupMs: 300, inpMs: 200, tbtMs: 300 };
 // Seeded dev session for the authenticated `/notifications` adoption case.
 const DEV_SESSION_ID = "p6-1d-session";
 const DEV_ACCESS_TOKEN = "p6-1d-access";
+// The csrf cookie is included so the shell never answers `Set-Cookie`: a jar
+// cookie would make the browser compose its own Cookie header and drop the
+// injected session, which the live `/api/events` and `/api/notifications`
+// requests cannot recover from.
+const SESSION_HEADER = `__Host-flora_refresh=${DEV_SESSION_ID}; __Host-flora_csrf=hydration-csrf`;
 
 function valueOf(flag) {
   const index = process.argv.indexOf(flag);
@@ -91,6 +97,57 @@ const includeCrossBrowser = !hasFlag("--chromium-only");
 // dependency (Playwright).
 const g2Smoke = hasFlag("--g2-smoke");
 const axeSource = g2Smoke ? loadAxeSource() : null;
+
+// The authenticated `/notifications` page reads the inbox upstream, so the
+// evidence servers get a closed-contract stub instead of an unmounted route.
+let notificationsStubOrigin = null;
+
+async function startNotificationsStub() {
+  const items = [
+    {
+      notificationUuid: "44444444-4444-4444-8444-444444444444",
+      type: "like",
+      category: "social",
+      text: "Alice liked your post",
+      createdAt: "2026-11-24T10:00:00.000Z",
+      isRead: false,
+      postUuid: null,
+      commentUuid: null,
+    },
+  ];
+  const streams = new Set();
+  const server = createHttpServer((request, response) => {
+    const url = new URL(request.url, "http://stub");
+    if (url.pathname === "/api/auth/notifications") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(items));
+      return;
+    }
+    if (url.pathname === "/api/auth/notifications/unread-count") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ unreadCount: 1 }));
+      return;
+    }
+    if (url.pathname === "/api/auth/signals/stream") {
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+      });
+      response.write(
+        `event: connected\ndata: ${JSON.stringify({ connectionId: "stub" })}\n\n`,
+      );
+      streams.add(response);
+      request.on("close", () => streams.delete(response));
+      return;
+    }
+    response.writeHead(404, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: "stub" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  notificationsStubOrigin = `http://127.0.0.1:${server.address().port}`;
+  return server;
+}
 
 function loadAxeSource() {
   try {
@@ -153,9 +210,12 @@ async function startServer({ port, assetsDir, label }) {
       SHELL_LISTEN: `127.0.0.1:${port}`,
       SHELL_WASM_ASSETS_DIR: assetsDir,
       SHELL_PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
-      // Seeded session for the authenticated `/notifications` adoption case.
+      // Seeded session for the authenticated `/notifications` page.
       SHELL_DEV_SESSION_ID: DEV_SESSION_ID,
       SHELL_DEV_ACCESS_TOKEN: DEV_ACCESS_TOKEN,
+      // The inbox page reads the notification upstream; without it the page is
+      // not mounted and the scenario would only see a 404.
+      FLORA_API_INTERNAL_BASE: notificationsStubOrigin ?? "http://127.0.0.1:9",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -515,97 +575,109 @@ async function navigationScenario(page, baseUrl) {
 }
 
 async function notificationsScenario(browser, baseUrl) {
-  // `/notifications` is the authenticated Tier 1 route. WebKit refuses a
-  // secure host-only cookie on an http test origin, so the seeded dev session
-  // is injected into the `/notifications` requests (document and router fetch)
-  // through Playwright request interception; the cookie never exists in the
-  // browser jar for this evidence case.
+  // `/notifications` is the authenticated Tier 1 route and is SSR-only: its
+  // rows are per-user data from the inbox upstream, so the page carries no
+  // hydration payload and links the live-refresh script instead of the wasm
+  // loader. The seeded session is injected through `extraHTTPHeaders` because
+  // WebKit refuses a Secure host-only cookie on an http test origin; the same
+  // header reaches the page, the live EventSource and the refresh fetch.
   const context = await browser.newContext({
-    extraHTTPHeaders: { "Accept-Language": "en" },
+    extraHTTPHeaders: {
+      "Accept-Language": "en",
+      cookie: SESSION_HEADER,
+    },
   });
   const page = await context.newPage();
-  await page.route("**/notifications", async (route) => {
-    // `route.continue` cannot override the browser-managed Cookie header; an
-    // explicit API request can, and the fulfilled response keeps the shell's
-    // CSP/cache headers intact.
-    const response = await route.fetch({
-      headers: {
-        ...route.request().headers(),
-        cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
-      },
-    });
-    await route.fulfill({ response });
-  });
   await instrument(page);
-  const adopted = await adoptScenario(page, `${baseUrl}/notifications`, {
-    h1: 1,
+  const response = await page.goto(`${baseUrl}/notifications`, {
+    waitUntil: "domcontentloaded",
   });
-  const rows = await page.locator("main#flora-main li").count();
+  await page.waitForSelector("li[data-flora-notification]", { timeout: 20000 });
+  const rows = await page.locator("li[data-flora-notification]").count();
   const currentNav = await page
     .locator('header a[href="/notifications"][aria-current="page"]')
     .count();
+  const html = await page.content();
+  const ssr = {
+    status: response ? response.status() : 0,
+    rows,
+    currentNav,
+    noPayload: (await page.locator("main[data-flora-payload]").count()) === 0,
+    noViewSignature:
+      (await page.locator("main[data-flora-view]").count()) === 0,
+    noWasm: !html.includes("/flora-assets/"),
+    noHydrationMarker:
+      (await page.locator("html[data-flora-hydrated]").count()) === 0,
+    liveScript: /notifications_live\.js" integrity="sha384-/.test(html),
+    firstRow: (
+      await page
+        .locator("li[data-flora-notification] .flora-post__title")
+        .allTextContents()
+    )[0],
+  };
 
-  // The signed-in nav entry is only rendered with the session, so the router
-  // round trip also proves that a swapped `<main>` re-marks it current.
-  await page.click('header a[href="/people"]');
-  await page.waitForURL("**/people");
+  // A hydrated page must treat this route as a native navigation: the router
+  // fetches the document, sees no payload and falls back to `location.assign`.
+  await page.goto(`${baseUrl}/people`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('html[data-flora-route="people"]', {
-    timeout: 10000,
+    timeout: 20000,
   });
   await page.click('header a[href="/notifications"]');
-  await page.waitForURL("**/notifications");
-  await page.waitForSelector('html[data-flora-route="notifications"]', {
-    timeout: 10000,
-  });
-  const swapped = await hydrateState(page);
-  const currentNavAfterSwap = await page
-    .locator('header a[href="/notifications"][aria-current="page"]')
-    .count();
+  await page.waitForURL("**/notifications", { timeout: 20000 });
+  await page.waitForSelector("li[data-flora-notification]", { timeout: 20000 });
+  const native = {
+    url: new URL(page.url()).pathname,
+    rows: await page.locator("li[data-flora-notification]").count(),
+    noHydrationMarker:
+      (await page.locator("html[data-flora-hydrated]").count()) === 0,
+  };
   await context.close();
 
   // The same authenticated list in RTL: direction, localized heading and the
-  // mirrored chrome must survive SSR + hydration.
+  // server-rendered rows.
   const rtlContext = await browser.newContext({
-    extraHTTPHeaders: { "Accept-Language": "ar" },
+    extraHTTPHeaders: {
+      "Accept-Language": "ar",
+      cookie: SESSION_HEADER,
+    },
   });
   const rtlPage = await rtlContext.newPage();
-  await rtlPage.route("**/notifications", async (route) => {
-    const response = await route.fetch({
-      headers: {
-        ...route.request().headers(),
-        cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
-      },
-    });
-    await route.fulfill({ response });
-  });
   await instrument(rtlPage);
-  const rtl = await adoptScenario(rtlPage, `${baseUrl}/notifications`, {
-    h1: 1,
+  await rtlPage.goto(`${baseUrl}/notifications`, {
+    waitUntil: "domcontentloaded",
+  });
+  await rtlPage.waitForSelector("li[data-flora-notification]", {
+    timeout: 20000,
   });
   const rtlDir = await rtlPage.locator("html").getAttribute("dir");
   const rtlHeading = (await rtlPage.locator("h1").first().textContent()) ?? "";
+  const rtlRows = await rtlPage.locator("li[data-flora-notification]").count();
   await rtlContext.close();
   const checks = {
-    ...adopted.checks,
-    threeRows: rows === 3,
-    currentNav: currentNav === 1,
-    routerRoundTrip:
-      swapped.hydrated === "adopted" && swapped.mains === 1 && swapped.h1 === 1,
-    currentNavAfterSwap: currentNavAfterSwap === 1,
-    rtl: rtl.passed && rtlDir === "rtl" && rtlHeading.includes("الإشعارات"),
+    ssr:
+      ssr.status === 200 &&
+      ssr.rows === 1 &&
+      ssr.currentNav === 1 &&
+      ssr.noPayload &&
+      ssr.noViewSignature &&
+      ssr.noWasm &&
+      ssr.noHydrationMarker &&
+      ssr.liveScript &&
+      ssr.firstRow === "Alice liked your post",
+    nativeNavigation:
+      native.url === "/notifications" &&
+      native.rows === 1 &&
+      native.noHydrationMarker,
+    rtl: rtlDir === "rtl" && rtlHeading.includes("الإشعارات") && rtlRows === 1,
   };
   return {
-    ...adopted,
-    rows,
-    currentNav,
-    swapped,
-    currentNavAfterSwap,
-    rtl: { dir: rtlDir, heading: rtlHeading, passed: rtl.passed },
+    ssr,
+    native,
+    rtl: { dir: rtlDir, heading: rtlHeading, rows: rtlRows },
     checks,
     passed: Object.values(checks).every(Boolean),
   };
 }
-
 async function profileOwnScenario(browser, baseUrl) {
   // `/profile` is the signed-in own-profile route. The seeded session is
   // injected per request (document and router fetch) because WebKit refuses a
@@ -619,7 +691,7 @@ async function profileOwnScenario(browser, baseUrl) {
     const response = await route.fetch({
       headers: {
         ...route.request().headers(),
-        cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
+        cookie: SESSION_HEADER,
       },
     });
     await route.fulfill({ response });
@@ -630,7 +702,7 @@ async function profileOwnScenario(browser, baseUrl) {
     const response = await route.fetch({
       headers: {
         ...route.request().headers(),
-        cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
+        cookie: SESSION_HEADER,
       },
     });
     await route.fulfill({ response });
@@ -682,7 +754,7 @@ async function profileOwnScenario(browser, baseUrl) {
     const response = await route.fetch({
       headers: {
         ...route.request().headers(),
-        cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
+        cookie: SESSION_HEADER,
       },
     });
     await route.fulfill({ response });
@@ -987,28 +1059,18 @@ const G2_NOT_APPLICABLE = {
 async function withPage(browser, options, run) {
   const { authenticated = false, ...contextOptions } = options;
   const context = await browser.newContext({
-    extraHTTPHeaders: { "Accept-Language": "en" },
+    extraHTTPHeaders: {
+      "Accept-Language": "en",
+      // Same dev-session mechanism the authenticated scenarios use: a raw
+      // request header reaches documents, the live `fetch` and the live
+      // `EventSource` (route interception cannot stream an SSE response).
+      ...(authenticated
+        ? { cookie: `__Host-flora_refresh=${DEV_SESSION_ID}` }
+        : {}),
+    },
     ...contextOptions,
   });
   try {
-    if (authenticated) {
-      // Same dev-session mechanism the authenticated adoption scenarios use:
-      // the cookie is injected on document navigations, so the engine's
-      // Secure-cookie policy for plain http does not change the result.
-      await context.route("**/*", async (route) => {
-        if (route.request().resourceType() !== "document") {
-          await route.continue();
-          return;
-        }
-        const response = await route.fetch({
-          headers: {
-            ...route.request().headers(),
-            cookie: `__Host-flora_refresh=${DEV_SESSION_ID}`,
-          },
-        });
-        await route.fulfill({ response });
-      });
-    }
     const page = await context.newPage();
     return await run(page);
   } finally {
@@ -1026,7 +1088,7 @@ const G2_ROUTES = [
   { path: "/login", hydrated: false },
   { path: "/feed/compose", authenticated: true, hydrated: false },
   { path: "/profile", authenticated: true, hydrated: true },
-  { path: "/notifications", authenticated: true, hydrated: true },
+  { path: "/notifications", authenticated: true, hydrated: false },
   { path: "/settings", authenticated: true, hydrated: false },
 ];
 
@@ -1477,6 +1539,7 @@ async function main() {
   }
   mkdirSync(outDir, { recursive: true });
   const commit = gitCommit();
+  const notificationsStub = await startNotificationsStub();
   const release = await startServer({
     port: 18081,
     assetsDir: releaseAssets,
@@ -1514,6 +1577,8 @@ async function main() {
   } finally {
     release.child.kill();
     strict.child.kill();
+    notificationsStub.closeAllConnections();
+    notificationsStub.close();
   }
   const file = path.join(outDir, "e2e.json");
   writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);

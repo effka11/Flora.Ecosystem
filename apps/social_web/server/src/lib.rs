@@ -18,6 +18,7 @@ pub use social_web_view::{i18n, pilot};
 pub mod compose;
 pub mod login;
 pub mod logout;
+pub mod notifications;
 pub mod opener;
 pub mod routes;
 pub mod settings;

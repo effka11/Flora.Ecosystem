@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "notifications-contracts",
+  "description": "Notification inbox DTOs of the shell data plane (`GET /api/auth/notifications`, `GET /api/auth/notifications/unread-count`, and the shell-assembled `GET /api/notifications` page). Declares $defs only: there is no route definition here. Every object is closed, every field is required and every nullable field carries an explicit null.",
+  "x-notifications-version": 1,
+  "$defs": {
+    "NotificationItemDto": {
+      "title": "NotificationItemDto",
+      "description": "One notification row of the signed-in viewer's inbox, newest first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "notificationUuid",
+        "type",
+        "category",
+        "text",
+        "createdAt",
+        "isRead",
+        "postUuid",
+        "commentUuid"
+      ],
+      "properties": {
+        "notificationUuid": {
+          "description": "Notification uuid.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Notification type (`like`, `follow`, `mention`, `comment`, `app_update`, …).",
+          "type": "string"
+        },
+        "category": {
+          "description": "Notification category (`social`, `developer`, …).",
+          "type": "string"
+        },
+        "text": {
+          "description": "Server-rendered sentence shown in the row.",
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "Creation time, ISO 8601 UTC.",
+          "type": "string"
+        },
+        "isRead": {
+          "description": "Whether the viewer has read the notification.",
+          "type": "boolean"
+        },
+        "postUuid": {
+          "description": "Related post uuid; null when the notification is not about a post.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commentUuid": {
+          "description": "Related comment uuid; null when the notification is not about a comment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "NotificationsUnreadDto": {
+      "title": "NotificationsUnreadDto",
+      "description": "Response of `GET /api/auth/notifications/unread-count`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unreadCount"
+      ],
+      "properties": {
+        "unreadCount": {
+          "description": "Unread notifications of the viewer.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      }
+    },
+    "NotificationsPageDto": {
+      "title": "NotificationsPageDto",
+      "description": "Shell data-plane page (`GET /api/notifications`): the inbox rows plus the unread counter read from the same upstream state.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "unreadCount"
+      ],
+      "properties": {
+        "items": {
+          "description": "Notification rows, newest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotificationItemDto"
+          }
+        },
+        "unreadCount": {
+          "description": "Unread notifications of the viewer.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

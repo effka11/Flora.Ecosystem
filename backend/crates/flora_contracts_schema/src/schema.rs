@@ -67,6 +67,9 @@ pub const MEDIA_SIGNING_SCHEMA: &str =
 pub const FEED_SCHEMA: &str = "artifacts/contracts/feed/feed.schema.json";
 /// Hand-authored chat data-plane schema (`$defs` only).
 pub const MESSAGING_CHAT_SCHEMA: &str = "artifacts/contracts/messaging/chat.schema.json";
+/// Hand-authored notification inbox schema (`$defs` only).
+pub const NOTIFICATIONS_SCHEMA: &str =
+    "artifacts/contracts/notifications/notifications.schema.json";
 
 /// Valid `UpstreamContext`.
 pub const SHELL_UPSTREAM_CONTEXT_GREEN: &str =
@@ -274,6 +277,25 @@ pub const MESSAGING_SEND_REQUEST_UNKNOWN_FIELD: &str =
 pub const MESSAGING_SEND_RESPONSE_GREEN: &str =
     "artifacts/contracts/messaging/fixtures/send_message_response.green.json";
 
+/// Valid `NotificationsPageDto` (three rows, two unread).
+pub const NOTIFICATIONS_PAGE_GREEN: &str =
+    "artifacts/contracts/notifications/fixtures/notifications_page.green.json";
+/// Valid empty `NotificationsPageDto`.
+pub const NOTIFICATIONS_PAGE_EMPTY_GREEN: &str =
+    "artifacts/contracts/notifications/fixtures/notifications_page.empty.green.json";
+/// `NotificationsPageDto` with an undeclared page field; must be rejected.
+pub const NOTIFICATIONS_PAGE_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/notifications/fixtures/notifications_page.red.unknown_field.json";
+/// `NotificationItemDto` without `isRead`; must be rejected.
+pub const NOTIFICATION_ITEM_MISSING_IS_READ: &str =
+    "artifacts/contracts/notifications/fixtures/notification_item.red.missing_is_read.json";
+/// `NotificationItemDto` with an undeclared field; must be rejected.
+pub const NOTIFICATION_ITEM_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/notifications/fixtures/notification_item.red.unknown_field.json";
+/// `NotificationsUnreadDto` with a negative counter; must be rejected.
+pub const NOTIFICATIONS_UNREAD_NEGATIVE: &str =
+    "artifacts/contracts/notifications/fixtures/notifications_unread.red.negative.json";
+
 /// Checked-in `typify` output for the bridge ABI envelope.
 const BRIDGE_ABI_VERSION_RUST: &str =
     "backend/crates/flora_contracts_schema/generated/bridge_abi_version.rs";
@@ -294,6 +316,12 @@ const EPOCH_CHECK_CLIENT_RUST: &str =
 /// Checked-in `typify` output for the feed wire DTOs, owned by the client contract crate.
 const FEED_CLIENT_RUST: &str =
     "products/flora_client/crates/flora_client_api_contracts/src/generated/feed.rs";
+/// Checked-in `typify` output for the notification inbox, owned by the client contract crate.
+///
+/// The shell cannot import `flora-notifications-contracts` (`module-contracts`); this generated
+/// copy is its notification data-plane surface.
+const NOTIFICATIONS_CLIENT_RUST: &str =
+    "products/flora_client/crates/flora_client_api_contracts/src/generated/notifications.rs";
 /// Checked-in `typify` output for the chat data plane, owned by the client contract crate.
 ///
 /// The messaging-origin wasm entry is an app crate and cannot import
@@ -647,6 +675,34 @@ const MESSAGING_CHAT_STRING_ARRAYS: [(&str, &str); 6] = [
     ("PostConversationMessageRequest", "videoAssetUuids"),
     ("PostConversationMessageRequest", "voiceAssetUuids"),
 ];
+/// The notification inbox `$defs` objects and their field allowlists; every field is required.
+const NOTIFICATIONS_OBJECT_FIELDS: [(&str, &[&str]); 3] = [
+    (
+        "NotificationItemDto",
+        &[
+            "category",
+            "commentUuid",
+            "createdAt",
+            "isRead",
+            "notificationUuid",
+            "postUuid",
+            "text",
+            "type",
+        ],
+    ),
+    ("NotificationsUnreadDto", &["unreadCount"]),
+    ("NotificationsPageDto", &["items", "unreadCount"]),
+];
+/// Notification fields that carry an explicit `null` on the wire.
+const NOTIFICATIONS_NULLABLE: [(&str, &str); 2] = [
+    ("NotificationItemDto", "postUuid"),
+    ("NotificationItemDto", "commentUuid"),
+];
+/// Unsigned notification counters.
+const NOTIFICATIONS_COUNTERS: [(&str, &str); 2] = [
+    ("NotificationsUnreadDto", "unreadCount"),
+    ("NotificationsPageDto", "unreadCount"),
+];
 /// Fields that carry an explicit `null` on the wire (`architecture.md` §4.3).
 const FEED_NULLABLE: [(&str, &str); 9] = [
     ("FeedPageDto", "nextCursor"),
@@ -718,6 +774,7 @@ pub fn check() -> Result<()> {
     let mut media_signing_schema = None;
     let mut feed_schema = None;
     let mut messaging_chat_schema = None;
+    let mut notifications_schema = None;
 
     let checked_in = [
         BRIDGE_ABI_VERSION_SCHEMA,
@@ -729,6 +786,7 @@ pub fn check() -> Result<()> {
         MEDIA_SIGNING_SCHEMA,
         FEED_SCHEMA,
         MESSAGING_CHAT_SCHEMA,
+        NOTIFICATIONS_SCHEMA,
     ];
     let relative = schema_files
         .iter()
@@ -765,6 +823,8 @@ pub fn check() -> Result<()> {
             feed_schema = Some(schema);
         } else if name == MESSAGING_CHAT_SCHEMA {
             messaging_chat_schema = Some(schema);
+        } else if name == NOTIFICATIONS_SCHEMA {
+            notifications_schema = Some(schema);
         }
     }
     let bridge_schema =
@@ -787,6 +847,9 @@ pub fn check() -> Result<()> {
     let messaging_chat_schema =
         messaging_chat_schema.with_context(|| format!("{MESSAGING_CHAT_SCHEMA}: not validated"))?;
     assert_messaging_chat_contract(&messaging_chat_schema)?;
+    let notifications_schema =
+        notifications_schema.with_context(|| format!("{NOTIFICATIONS_SCHEMA}: not validated"))?;
+    assert_notifications_contract(&notifications_schema)?;
     println!(
         "contract-schema: {} schema document(s) are well-formed 2020-12",
         schema_files.len()
@@ -817,6 +880,7 @@ pub fn check() -> Result<()> {
     check_media_signing_fixtures(&media_signing_schema)?;
     check_feed_fixtures(&feed_schema)?;
     check_messaging_chat_fixtures(&messaging_chat_schema)?;
+    check_notifications_fixtures(&notifications_schema)?;
     Ok(())
 }
 
@@ -1957,6 +2021,108 @@ fn check_messaging_chat_fixtures(schema: &Value) -> Result<()> {
     Ok(())
 }
 
+fn assert_notifications_contract(schema: &Value) -> Result<()> {
+    if schema
+        .get("x-notifications-version")
+        .and_then(Value::as_u64)
+        != Some(1)
+    {
+        bail!("{NOTIFICATIONS_SCHEMA}: x-notifications-version must be 1");
+    }
+    let defs = defs_of(NOTIFICATIONS_SCHEMA, schema)?;
+    let mut inventory = NOTIFICATIONS_OBJECT_FIELDS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>();
+    inventory.sort_unstable();
+    assert_defs_inventory(NOTIFICATIONS_SCHEMA, defs, &inventory)?;
+
+    for (name, fields) in NOTIFICATIONS_OBJECT_FIELDS {
+        assert_object_definition(NOTIFICATIONS_SCHEMA, defs, name)?;
+        assert_closed_properties(NOTIFICATIONS_SCHEMA, defs, name, fields)?;
+        assert_required_set(NOTIFICATIONS_SCHEMA, defs, name, fields)?;
+        for field in fields {
+            assert_camel_case(NOTIFICATIONS_SCHEMA, name, field)?;
+            let property = property_of(NOTIFICATIONS_SCHEMA, defs, name, field)?;
+            let nullable = NOTIFICATIONS_NULLABLE
+                .iter()
+                .any(|(owner, candidate)| *owner == name && candidate == field);
+            if declares_null(property) != nullable {
+                bail!(
+                    "{NOTIFICATIONS_SCHEMA}: $defs.{name}.{field} must {}declare null",
+                    if nullable { "" } else { "not " }
+                );
+            }
+        }
+    }
+
+    for (name, field) in NOTIFICATIONS_COUNTERS {
+        let counter = property_of(NOTIFICATIONS_SCHEMA, defs, name, field)?;
+        if counter.get("type").and_then(Value::as_str) != Some("integer") {
+            bail!("{NOTIFICATIONS_SCHEMA}: $defs.{name}.{field} must be an integer");
+        }
+        // `format: uint32` is what makes `typify` emit `u32`; otherwise a negative
+        // unread counter would survive the generated client copy.
+        if counter.get("format").and_then(Value::as_str) != Some("uint32") {
+            bail!("{NOTIFICATIONS_SCHEMA}: $defs.{name}.{field} must declare format uint32");
+        }
+        if counter.get("minimum").and_then(Value::as_u64) != Some(0) {
+            bail!("{NOTIFICATIONS_SCHEMA}: $defs.{name}.{field} must declare minimum 0");
+        }
+    }
+
+    assert_array_ref(
+        NOTIFICATIONS_SCHEMA,
+        "NotificationsPageDto.items",
+        property_of(NOTIFICATIONS_SCHEMA, defs, "NotificationsPageDto", "items")?,
+        "#/$defs/NotificationItemDto",
+    )?;
+    Ok(())
+}
+
+fn check_notifications_fixtures(schema: &Value) -> Result<()> {
+    accept_instance(
+        NOTIFICATIONS_SCHEMA,
+        schema,
+        "NotificationsPageDto",
+        NOTIFICATIONS_PAGE_GREEN,
+    )?;
+    accept_instance(
+        NOTIFICATIONS_SCHEMA,
+        schema,
+        "NotificationsPageDto",
+        NOTIFICATIONS_PAGE_EMPTY_GREEN,
+    )?;
+
+    for (definition, fixture, why) in [
+        (
+            "NotificationsPageDto",
+            NOTIFICATIONS_PAGE_UNKNOWN_FIELD,
+            "the notifications page is closed",
+        ),
+        (
+            "NotificationItemDto",
+            NOTIFICATION_ITEM_MISSING_IS_READ,
+            "isRead is required",
+        ),
+        (
+            "NotificationItemDto",
+            NOTIFICATION_ITEM_UNKNOWN_FIELD,
+            "the notification item is closed",
+        ),
+        (
+            "NotificationsUnreadDto",
+            NOTIFICATIONS_UNREAD_NEGATIVE,
+            "unreadCount is unsigned",
+        ),
+    ] {
+        reject_instance(NOTIFICATIONS_SCHEMA, schema, definition, fixture, why)?;
+    }
+
+    println!("contract-schema: notification inbox green fixtures accepted, red fixtures rejected");
+    Ok(())
+}
+
 /// Deserialize a fixture through the generated type and require a lossless round-trip.
 fn accept_fixture<T>(fixture: &str) -> Result<()>
 where
@@ -2103,6 +2269,9 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
     let messaging_chat_schema = read_json(MESSAGING_CHAT_SCHEMA)?;
     validate_schema_document(MESSAGING_CHAT_SCHEMA, &messaging_chat_schema)?;
     assert_messaging_chat_contract(&messaging_chat_schema)?;
+    let notifications_schema = read_json(NOTIFICATIONS_SCHEMA)?;
+    validate_schema_document(NOTIFICATIONS_SCHEMA, &notifications_schema)?;
+    assert_notifications_contract(&notifications_schema)?;
 
     Ok(vec![
         GeneratedFile {
@@ -2144,6 +2313,10 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
         GeneratedFile {
             path: MESSAGING_CHAT_CLIENT_RUST,
             contents: rust_from_defs(MESSAGING_CHAT_SCHEMA, &messaging_chat_schema)?,
+        },
+        GeneratedFile {
+            path: NOTIFICATIONS_CLIENT_RUST,
+            contents: rust_from_defs(NOTIFICATIONS_SCHEMA, &notifications_schema)?,
         },
         GeneratedFile {
             path: AUTH_CLIENT_RUST,

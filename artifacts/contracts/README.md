@@ -12,6 +12,7 @@ artifacts/contracts/
   messaging/ # FSCP epoch check + chat data-plane wire DTO SoT             (owner P2-S1a/P6-2f, codegen P2-S1c/P6-2f)
   media-signing/  # media sign DTO SoT: single + batch sign request/response (owner P2-S1a, codegen P2-S1c)
   feed/      # feed wire DTO SoT: /feed page + card                                (owner P2-S2)
+  notifications/ # notification inbox DTO SoT: list + unread + shell page        (owner P6-2m)
   fscp-contracts.schema.json   # generated from fscp-contracts (FscpContractsManifest)
 ```
 
@@ -27,8 +28,9 @@ artifacts/contracts/
 | `messaging/chat.schema.json` | hand-authored schema SoT (`$defs` only) | P6-2f |
 | `media-signing/media_signing.schema.json` | hand-authored schema SoT (`$defs` only) | P2-S1a |
 | `feed/feed.schema.json` | hand-authored schema SoT (`$defs` only) | P2-S2 |
+| `notifications/notifications.schema.json` | hand-authored schema SoT (`$defs` only) | P6-2m |
 | `fscp-contracts.schema.json` | **generated** from `fscp_contracts::FscpContractsManifest` | `flora-contracts-schema` |
-| `{shell,bff,bridge,auth,messaging,media-signing,feed}/fixtures/*.json` | hand-authored fixtures | P1-1, P1-6, P2-S1a, P2-S1c, P2-S2 |
+| `{shell,bff,bridge,auth,messaging,media-signing,feed,notifications}/fixtures/*.json` | hand-authored fixtures | P1-1, P1-6, P2-S1a, P2-S1c, P2-S2, P6-2m |
 
 Generated files are never edited by hand: the generator owns them and `generate --check`
 fails on drift.
@@ -42,6 +44,7 @@ Generated Rust:
 | [`products/flora-client/crates/flora-client-api-contracts/src/generated`](../../products/flora-client/crates/flora-client-api-contracts/src/generated/epoch_check.rs) | `epoch-check` (generated client copy; owner `flora-messaging-contracts`) |
 | [`products/flora-client/crates/flora-client-api-contracts/src/generated/feed.rs`](../../products/flora-client/crates/flora-client-api-contracts/src/generated/feed.rs) | `feed` (generated client copy; owner `flora-content`) |
 | [`products/flora-client/crates/flora-client-api-contracts/src/generated/messaging_chat.rs`](../../products/flora-client/crates/flora-client-api-contracts/src/generated/messaging_chat.rs) | `messaging/chat` (generated client copy; owner `flora-messaging-contracts`, consumer messaging-origin wasm entry) |
+| [`products/flora-client/crates/flora-client-api-contracts/src/generated/notifications.rs`](../../products/flora-client/crates/flora-client-api-contracts/src/generated/notifications.rs) | `notifications` (generated client copy; owner `flora-notifications-contracts`, consumer Rust shell) |
 
 Generated TypeScript (consumed by `@flora/client-core`):
 
@@ -64,7 +67,7 @@ cannot type — it never emits `any` (`backend/crates/flora-contracts-schema/src
   contract publishes its `$defs` inventory, provisional markers and closed snapshot allowlist;
   the bff policy stays closed and read-only; every shell/bff green fixture round-trips through
   the generated Rust and the red fixtures (`client_cache_snapshot.v2.unknown.json`,
-  `bff_policy.red.json`) are rejected. The auth, epoch-check, media-signing, feed and chat inventories,
+  `bff_policy.red.json`) are rejected. The auth, epoch-check, media-signing, feed, chat and notifications inventories,
   closed objects, enums and explicit nullability are asserted, and their green fixtures are
   validated against the schema — against the generated Rust as well wherever a generated copy
   exists — while the red fixtures must be rejected.
@@ -89,6 +92,6 @@ copy is pulled in with `include!` from `flora-client-api-contracts/src/generated
 
 ## Fixtures
 
-`{shell,bff,bridge,auth,messaging,media-signing,feed}/fixtures/` holds round-trip fixtures (including the chat data-plane fixtures)
+`{shell,bff,bridge,auth,messaging,media-signing,feed,notifications}/fixtures/` holds round-trip fixtures (including the chat data-plane and notification inbox fixtures)
 (`w0b-scaffold-plan.md` §1.3): **green** are accepted reference documents, **red** prove that
 drift is caught.

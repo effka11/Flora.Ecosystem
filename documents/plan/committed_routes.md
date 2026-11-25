@@ -22,7 +22,7 @@
 | `/profile/[username]` | динамический маршрут | SSR + SEO + back/forward + focus | G1/G2 |
 | `/settings` | формы | privacy/settings, validation, RTL/длинные строки | G2 |
 | `/people` | поиск/список | list + filter + keyboard/focus | G1/G2 |
-| `/notifications` | список/SSE | SSE lifetime/reconnect, empty/error | G2 |
+| `/notifications` | список/SSE | SSR inbox + live refresh (SSE lifetime/refresh), empty/unavailable | G2 |
 | `/rules` | статический контент | no-JS/SEO/canonical | G1 |
 | `/` | redirect/entry | smoke, auth redirect | smoke |
 

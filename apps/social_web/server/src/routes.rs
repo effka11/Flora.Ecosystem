@@ -154,7 +154,13 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
         );
     }
     if flags.notifications {
-        router = router.route("/notifications", get(notifications));
+        router = router
+            .route("/notifications", get(crate::notifications::show))
+            .route("/api/notifications", get(crate::notifications::data))
+            .route(
+                crate::notifications::LIVE_SCRIPT_PATH,
+                get(crate::notifications::script),
+            );
     }
     if flags.login {
         router = router.route("/login", get(crate::login::show).post(crate::login::submit));
@@ -189,7 +195,7 @@ async fn feed(
         Ok(None) => 1,
         Err(()) => {
             return respond(
-                data(
+                page_data(
                     &session,
                     &state,
                     Route::Error {
@@ -205,7 +211,7 @@ async fn feed(
     };
     if page_number > pilot::total_pages() {
         return respond(
-            data(
+            page_data(
                 &session,
                 &state,
                 Route::Error {
@@ -219,7 +225,7 @@ async fn feed(
         );
     }
     respond(
-        data(&session, &state, Route::Feed { page: page_number }, locale),
+        page_data(&session, &state, Route::Feed { page: page_number }, locale),
         &session,
         &state,
         StatusCode::OK,
@@ -237,7 +243,7 @@ async fn profile(
     let locale = locale(&headers);
     if pilot::profile(&username).is_none() {
         return respond(
-            data(
+            page_data(
                 &session,
                 &state,
                 Route::Error {
@@ -251,7 +257,7 @@ async fn profile(
         );
     }
     respond(
-        data(&session, &state, Route::Profile { username }, locale),
+        page_data(&session, &state, Route::Profile { username }, locale),
         &session,
         &state,
         StatusCode::OK,
@@ -263,7 +269,7 @@ async fn rules(State(state): State<ShellState>, headers: HeaderMap) -> Response 
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     respond(
-        data(&session, &state, Route::Rules, locale(&headers)),
+        page_data(&session, &state, Route::Rules, locale(&headers)),
         &session,
         &state,
         StatusCode::OK,
@@ -292,7 +298,7 @@ async fn people(
     // page instead of axum's plain-text extractor rejection.
     let Ok(Query(params)) = params else {
         return respond(
-            data(
+            page_data(
                 &session,
                 &state,
                 Route::Error {
@@ -314,7 +320,7 @@ async fn people(
         .is_some_and(|value| !valid_people_query(value))
     {
         return respond(
-            data(
+            page_data(
                 &session,
                 &state,
                 Route::Error {
@@ -328,7 +334,7 @@ async fn people(
         );
     }
     respond(
-        data(&session, &state, Route::People { query }, locale),
+        page_data(&session, &state, Route::People { query }, locale),
         &session,
         &state,
         StatusCode::OK,
@@ -346,32 +352,19 @@ async fn profile_own(State(state): State<ShellState>, headers: HeaderMap) -> Res
         return redirect_to_login();
     }
     respond(
-        data(&session, &state, Route::ProfileOwn, locale(&headers)),
+        page_data(&session, &state, Route::ProfileOwn, locale(&headers)),
         &session,
         &state,
         StatusCode::OK,
     )
 }
 
-/// `/notifications` requires a live shell session; anonymous navigation is a
-/// hard redirect to the form, matching the TypeScript dashboard route guard.
-/// Notifications data is a deterministic pilot fixture until the closed wire
-/// contract lands (P6-1 residual), so the handler never calls the upstream and
-/// cannot fail open on an unavailable API.
-async fn notifications(State(state): State<ShellState>, headers: HeaderMap) -> Response {
-    let Ok(session) = page_session(&state, &headers) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    if !session.signed_in {
-        return redirect_to_login();
-    }
-    respond(
-        data(&session, &state, Route::Notifications, locale(&headers)),
-        &session,
-        &state,
-        StatusCode::OK,
-    )
-}
+// `/notifications` lives in `crate::notifications`: the page is SSR-only and
+// reads the inbox upstream, and the same module owns the `/api/notifications`
+// refresh route and its live script.
+//
+// The notifications module is mounted by `app_with`; this file keeps the
+// rollback flag and the shared page helpers it uses.
 
 /// Redirects an anonymous browser to the auth form without caching the verdict.
 pub(crate) fn redirect_to_login() -> Response {
@@ -444,7 +437,12 @@ pub(crate) fn session_cookie(state: &ShellState, headers: &HeaderMap) -> Option<
     read_cookie(Some(cookie_header), &state.policy.session_cookie).map(str::to_string)
 }
 
-fn data(session: &PageSession, state: &ShellState, route: Route, locale: Locale) -> PageData {
+pub(crate) fn page_data(
+    session: &PageSession,
+    state: &ShellState,
+    route: Route,
+    locale: Locale,
+) -> PageData {
     let mut data = PageData::new(
         route,
         locale,
@@ -487,24 +485,39 @@ fn page_parameter(query: Option<&str>) -> Result<Option<usize>, ()> {
 /// Signed-in pages are per-user (`private, no-store`); both variants vary on
 /// the session cookie because the header offers either the logout form or the
 /// sign-in link.
-fn respond(
+pub(crate) fn respond(
     data: PageData,
     session: &PageSession,
     state: &ShellState,
     status: StatusCode,
 ) -> Response {
+    // `/notifications` is SSR-only: its rows are per-user data normalized from
+    // the inbox upstream, not route data the client entry could re-render from
+    // the payload. The live script owns the in-place refresh, and the wasm
+    // loader is not linked on this page at all.
+    let live = matches!(data.route, Route::Notifications);
     let Ok(content) = content::resolve(&data) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let Ok(hydration) = hydration::attributes(&data) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let hydration = if live {
+        hydration::HydrationAttributes::ssr_only()
+    } else {
+        let Ok(hydration) = hydration::attributes(&data) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        hydration
     };
     let Ok(mut page) = view::page(&content) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    if live {
+        page.push_head(crate::notifications::live_script_head_tag());
+    }
     // The hydrated route group carries exactly one external, SRI-pinned loader
     // tag; without the opt-in asset registry the pages stay script-free.
-    if let Some(assets) = &state.assets {
+    if let Some(assets) = &state.assets
+        && !live
+    {
         page.push_head(assets.head_tag().clone());
     }
     let body = view::body(&content, &hydration);
@@ -885,71 +898,6 @@ mod tests {
         assert_eq!(compose.status(), StatusCode::NOT_FOUND);
         let feed = app.oneshot(get("/feed", None)).await.expect("feed");
         assert_eq!(feed.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn notifications_redirect_anonymous_browsers_to_the_form() {
-        let app = app_with(RouteFlags::all()).with_state(state());
-        let response = app
-            .oneshot(get("/notifications", None))
-            .await
-            .expect("anonymous notifications");
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(header_value(&response, header::LOCATION), Some("/login"));
-        assert_eq!(
-            header_value(&response, header::CACHE_CONTROL),
-            Some("no-store")
-        );
-        assert_eq!(header_value(&response, header::VARY), Some("Cookie"));
-    }
-
-    #[tokio::test]
-    async fn a_stale_session_cookie_is_not_enough_to_render_notifications() {
-        let app = app_with(RouteFlags::all()).with_state(state());
-        let response = app
-            .oneshot(get("/notifications", Some("__Host-flora_refresh=gone")))
-            .await
-            .expect("stale notifications");
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(header_value(&response, header::LOCATION), Some("/login"));
-    }
-
-    #[tokio::test]
-    async fn notifications_render_privately_for_a_live_session() {
-        let app = app_with(RouteFlags::all()).with_state(state_with_session());
-        let response = app
-            .oneshot(get(
-                "/notifications",
-                Some("__Host-flora_refresh=session-1"),
-            ))
-            .await
-            .expect("notifications");
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            header_value(&response, header::CACHE_CONTROL),
-            Some(PRIVATE_CACHE_CONTROL)
-        );
-        assert_eq!(header_value(&response, header::VARY), Some(COOKIE_VARY));
-        assert!(
-            response
-                .headers()
-                .get_all(header::SET_COOKIE)
-                .iter()
-                .any(|value| value
-                    .to_str()
-                    .is_ok_and(|cookie| cookie.starts_with("__Host-flora_csrf="))),
-            "a missing CSRF cookie is minted for the logout form"
-        );
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
-            .await
-            .expect("body");
-        let html = String::from_utf8(body.to_vec()).expect("utf8");
-        assert!(html.contains("Notifications"));
-        assert!(html.contains("Alice liked your post"));
-        assert!(html.contains("href=\"/profile/alice\""));
-        assert!(html.contains("form action=\"/logout\""));
-        assert!(html.contains("data-flora-payload="));
-        assert!(html.contains("notifications"));
     }
 
     #[tokio::test]

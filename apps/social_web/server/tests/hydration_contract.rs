@@ -21,6 +21,7 @@ fn data(route: Route, locale: Locale) -> PageData {
         account: None,
         settings: None,
         compose: None,
+        notifications: None,
     }
 }
 

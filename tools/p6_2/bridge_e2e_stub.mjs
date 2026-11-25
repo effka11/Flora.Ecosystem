@@ -27,6 +27,12 @@ export const MY_MESSAGE = "99999999-9999-4999-8999-999999999999";
 export const SENT_TEXT = "Hello from the shell bridge";
 /** Thread row the `/_test/sse` frame announces. */
 export const LIVE_TEXT = "Live line";
+/** Notification row the `/_test/notification` frame adds. */
+export const LIVE_NOTIFICATION_TEXT = "Live notification";
+export const NOTIFICATION_LIKE = "44444444-4444-4444-8444-444444444444";
+export const NOTIFICATION_COMMENT = "55555555-5555-4555-8555-555555555555";
+export const NOTIFICATION_FOLLOW = "77777777-7777-4777-8777-777777777777";
+export const LIVE_NOTIFICATION = "88888888-8888-4888-8888-888888888888";
 const FLORA_NAMESPACE_DNS_SCOPE = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
 const ACCESS_TOKEN = "p6-2d-access";
 const UNREAD = 3;
@@ -113,11 +119,56 @@ export function startStub() {
     sent: [],
     wires: [],
     liveThread: [],
+    notifications: [],
     sseConnects: 0,
   };
   const json = (response, status, value) => {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify(value));
+  };
+  const defaultNotifications = () => [
+    {
+      notificationUuid: NOTIFICATION_LIKE,
+      type: "like",
+      category: "social",
+      text: "Alice liked your post",
+      createdAt: "2026-11-24T10:00:00.000Z",
+      isRead: false,
+      postUuid: BOB_MESSAGE,
+      commentUuid: null,
+    },
+    {
+      notificationUuid: NOTIFICATION_COMMENT,
+      type: "comment",
+      category: "social",
+      text: "Bob commented on your post",
+      createdAt: "2026-11-24T09:30:00.000Z",
+      isRead: false,
+      postUuid: BOB_MESSAGE,
+      commentUuid: "66666666-6666-4666-8666-666666666666",
+    },
+    {
+      notificationUuid: NOTIFICATION_FOLLOW,
+      type: "follow",
+      category: "social",
+      text: "Carol started following you",
+      createdAt: "2026-11-23T18:00:00.000Z",
+      isRead: true,
+      postUuid: null,
+      commentUuid: null,
+    },
+  ];
+  const unreadCount = () =>
+    state.notifications.filter((item) => !item.isRead).length;
+  const broadcast = (frame) => {
+    let delivered = 0;
+    for (const stream of streams) {
+      if (!stream.destroyed) {
+        stream.write(frame);
+        delivered += 1;
+      }
+    }
+    return delivered;
   };
   const baseThread = () => [
     {
@@ -259,6 +310,7 @@ export function startStub() {
       cursor,
       authorization: request.headers.authorization ?? "",
       origin: request.headers.origin ?? "",
+      cookie: request.headers.cookie ?? "",
     };
     requests.push(entry);
     const body = await readBody(request);
@@ -308,6 +360,60 @@ export function startStub() {
       for (const stream of streams) stream.destroy();
       streams.clear();
       json(response, 200, { dropped });
+      return;
+    }
+    if (pathname === "/_test/notification") {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        parsed = null;
+      }
+      const item = {
+        notificationUuid: parsed?.notificationUuid ?? LIVE_NOTIFICATION,
+        type: parsed?.type ?? "mention",
+        category: "social",
+        text: parsed?.text ?? LIVE_NOTIFICATION_TEXT,
+        createdAt: parsed?.createdAt ?? new Date().toISOString(),
+        isRead: false,
+        postUuid: null,
+        commentUuid: null,
+      };
+      state.notifications.unshift(item);
+      const delivered = broadcast(
+        `event: notification\ndata: ${JSON.stringify({
+          notificationUuid: item.notificationUuid,
+          type: item.type,
+          category: item.category,
+          text: item.text,
+          createdAt: item.createdAt,
+          actorUserUuid: BOB,
+          postUuid: null,
+          commentUuid: null,
+          update: null,
+        })}\n\n`,
+      );
+      json(response, 200, { delivered, unreadCount: unreadCount() });
+      return;
+    }
+    if (pathname === "/_test/notification-removed") {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        parsed = null;
+      }
+      const notificationUuid = parsed?.notificationUuid ?? LIVE_NOTIFICATION;
+      state.notifications = state.notifications.filter(
+        (item) => item.notificationUuid !== notificationUuid,
+      );
+      const delivered = broadcast(
+        `event: notification_removed\ndata: ${JSON.stringify({
+          notificationUuid,
+          groupKey: null,
+        })}\n\n`,
+      );
+      json(response, 200, { delivered, unreadCount: unreadCount() });
       return;
     }
     if (request.headers.authorization !== `Bearer ${ACCESS_TOKEN}`) {
@@ -397,6 +503,14 @@ export function startStub() {
         publicKeyBase64: state.ownKey,
         deviceUuid: randomUUID(),
       });
+      return;
+    }
+    if (pathname === "/api/auth/notifications") {
+      json(response, 200, state.notifications);
+      return;
+    }
+    if (pathname === "/api/auth/notifications/unread-count") {
+      json(response, 200, { unreadCount: unreadCount() });
       return;
     }
     if (pathname === "/api/messaging/unread-count") {
@@ -496,6 +610,7 @@ export function startStub() {
       state.sent.length = 0;
       state.wires.length = 0;
       state.liveThread.length = 0;
+      state.notifications = defaultNotifications();
       state.sseConnects = 0;
     },
   };

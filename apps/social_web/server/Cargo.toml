@@ -18,6 +18,7 @@ flora-client-api-contracts = { path = "../../../products/flora_client/crates/flo
 flora-shell = { path = "../../_shared/server" }
 render-contracts = { path = "../../../libs/render_contracts" }
 serde = { workspace = true }
+serde_json = { workspace = true }
 sha2 = { workspace = true }
 social-web-view = { path = "../view", features = ["leptos-ssr"] }
 thiserror = { workspace = true }
@@ -26,6 +27,5 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 [dev-dependencies]
 ed25519-dalek = { workspace = true }
 flate2 = { workspace = true }
-serde_json = { workspace = true }
 social-web-wasm-entry = { path = "../wasm_entry" }
 tower = { workspace = true, features = ["util"] }

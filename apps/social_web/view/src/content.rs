@@ -29,6 +29,9 @@ pub enum ErrorKind {
     /// `?q=` is longer than the search input limit or carries control
     /// characters that cannot round-trip through the hydration payload.
     InvalidQuery,
+    /// The notification inbox upstream is unavailable or broke its contract.
+    /// The page fails closed with a retry link instead of showing an empty inbox.
+    NotificationsUnavailable,
 }
 
 /// Login failure shown on the re-rendered form.
@@ -128,6 +131,7 @@ const fn error_key(kind: ErrorKind) -> &'static str {
         ErrorKind::ProfileNotFound => "profile-not-found",
         ErrorKind::InvalidPage => "invalid-page",
         ErrorKind::InvalidQuery => "invalid-query",
+        ErrorKind::NotificationsUnavailable => "notifications-unavailable",
     }
 }
 
@@ -183,6 +187,12 @@ pub struct PageData {
     /// Never part of the hydration payload: `/feed/compose` carries single-use
     /// form tokens and is SSR-only, like `/login` and `/settings`.
     pub compose: Option<ComposeRender>,
+    /// Render-only notification inbox rows and unread counter.
+    ///
+    /// Never part of the hydration payload: `/notifications` is SSR-only and
+    /// the rows are per-user data normalized from the inbox upstream, not
+    /// route data the client could re-render without a fetch.
+    pub notifications: Option<NotificationsRender>,
 }
 
 impl PageData {
@@ -198,6 +208,7 @@ impl PageData {
             account: None,
             settings: None,
             compose: None,
+            notifications: None,
         }
     }
 }
@@ -272,6 +283,26 @@ impl fmt::Debug for ComposeRender {
             .field("error", &self.error)
             .finish_non_exhaustive()
     }
+}
+
+/// One inbox row as the shell route normalized it from the upstream DTO.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationRow {
+    /// Notification uuid; the row identity the live refresh matches on.
+    pub uuid: String,
+    /// Server-rendered sentence shown in the row.
+    pub text: String,
+    /// Whether the viewer has read the notification.
+    pub is_read: bool,
+}
+
+/// Render-only notification inbox data supplied by the shell route.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotificationsRender {
+    /// Inbox rows, newest first.
+    pub items: Vec<NotificationRow>,
+    /// Unread notifications of the viewer.
+    pub unread: u32,
 }
 
 /// Composer failure shown above the textarea.
@@ -779,13 +810,22 @@ pub struct PersonCard {
 /// One notification row on `/notifications`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationCard {
-    /// Localized sentence naming the actor.
+    /// Stable row identity (`notificationUuid`).
+    pub uuid: String,
+    /// Server-rendered sentence shown in the row.
     pub text: String,
-    /// `/profile/{actor}`.
-    pub href: String,
-    /// Accessible link label.
-    pub open_label: String,
+    /// Unread marker the live refresh also paints.
+    pub unread: bool,
 }
+
+/// Element id of the notification list the live refresh replaces in place.
+pub const NOTIFICATIONS_LIST_ID: &str = "flora-notifications-list";
+/// Element id of the unread counter (hidden when zero).
+pub const NOTIFICATIONS_UNREAD_ID: &str = "flora-notifications-unread";
+/// Element id of the empty-inbox sentence.
+pub const NOTIFICATIONS_EMPTY_ID: &str = "flora-notifications-empty";
+/// Element id of the live-refresh status line (`role="status"`).
+pub const NOTIFICATIONS_STATUS_ID: &str = "flora-notifications-status";
 
 /// Notifications page body: authenticated list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -796,6 +836,16 @@ pub struct NotificationsContent {
     pub intro: String,
     /// Accessible name of the list.
     pub list_label: String,
+    /// Empty-inbox sentence.
+    pub empty_label: String,
+    /// Unread notifications of the viewer.
+    pub unread_count: u32,
+    /// Formatted unread counter (hidden when zero).
+    pub unread_label: String,
+    /// `{count}` template the live refresh re-renders with.
+    pub unread_template: String,
+    /// Live-refresh failure status.
+    pub refresh_error: String,
     /// Notification rows.
     pub items: Vec<NotificationCard>,
 }
@@ -1396,27 +1446,23 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
             })
         }
         Route::Notifications => {
-            let items: Vec<NotificationCard> = pilot::notifications()
+            let inbox = data.notifications.clone().unwrap_or_default();
+            let items = inbox
+                .items
                 .iter()
-                .map(|notification| {
-                    let actor = notification.actor;
-                    let key = match notification.kind {
-                        pilot::NotificationKind::Like => "notifications.like",
-                        pilot::NotificationKind::Follow => "notifications.follow",
-                        pilot::NotificationKind::Mention => "notifications.mention",
-                    };
-                    Ok(NotificationCard {
-                        text: i18n::message(locale, key, &[("name", actor.name)])?,
-                        href: format!("/profile/{}", actor.username),
-                        open_label: i18n::message(
-                            locale,
-                            "notifications.open",
-                            &[("name", actor.name)],
-                        )?,
-                    })
+                .map(|row| NotificationCard {
+                    uuid: row.uuid.clone(),
+                    text: row.text.clone(),
+                    unread: !row.is_read,
                 })
-                .collect::<Result<_, I18nError>>()?;
+                .collect::<Vec<_>>();
             let heading = t(locale, "notifications.heading")?;
+            let unread_template = i18n::template(locale, "notifications.unread")?;
+            let unread_label = i18n::message(
+                locale,
+                "notifications.unread",
+                &[("count", &inbox.unread.to_string())],
+            )?;
             Ok(PageContent {
                 route_key: data.route.key(),
                 locale,
@@ -1435,6 +1481,11 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                     heading,
                     intro: t(locale, "notifications.intro")?,
                     list_label: t(locale, "notifications.list")?,
+                    empty_label: t(locale, "notifications.empty")?,
+                    unread_count: inbox.unread,
+                    unread_label,
+                    unread_template,
+                    refresh_error: t(locale, "notifications.refresh_error")?,
                     items,
                 }),
             })
@@ -1505,6 +1556,9 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
             let body = match kind {
                 ErrorKind::InvalidPage => Some(t(locale, "error.invalid_page_text")?),
                 ErrorKind::InvalidQuery => Some(t(locale, "error.invalid_query_text")?),
+                ErrorKind::NotificationsUnavailable => {
+                    Some(t(locale, "error.notifications_unavailable_text")?)
+                }
                 ErrorKind::NotFound | ErrorKind::ProfileNotFound => None,
             };
             Ok(PageContent {
@@ -1513,6 +1567,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 dir: locale.dir(),
                 active: match kind {
                     ErrorKind::InvalidQuery => Active::People,
+                    ErrorKind::NotificationsUnavailable => Active::Notifications,
                     ErrorKind::NotFound | ErrorKind::ProfileNotFound | ErrorKind::InvalidPage => {
                         Active::Feed
                     }
@@ -1573,6 +1628,7 @@ fn error_heading(kind: ErrorKind) -> &'static str {
         ErrorKind::ProfileNotFound => "profile.not_found",
         ErrorKind::InvalidPage => "error.invalid_page",
         ErrorKind::InvalidQuery => "error.invalid_query",
+        ErrorKind::NotificationsUnavailable => "error.notifications_unavailable",
     }
 }
 
@@ -1594,6 +1650,7 @@ mod tests {
             account: None,
             settings: None,
             compose: None,
+            notifications: None,
         }
     }
 
@@ -1653,6 +1710,7 @@ mod tests {
             account: None,
             settings: None,
             compose: None,
+            notifications: None,
         })
         .expect("rules");
         let Body::Rules(body) = &rules.body else {
@@ -1786,6 +1844,21 @@ mod tests {
         request.account = Some(AccountRender {
             csrf_token: "csrf-value".to_string(),
         });
+        request.notifications = Some(NotificationsRender {
+            items: vec![
+                NotificationRow {
+                    uuid: "44444444-4444-4444-8444-444444444444".to_string(),
+                    text: "Alice liked your post".to_string(),
+                    is_read: false,
+                },
+                NotificationRow {
+                    uuid: "77777777-7777-4777-8777-777777777777".to_string(),
+                    text: "Carol started following you".to_string(),
+                    is_read: true,
+                },
+            ],
+            unread: 1,
+        });
         let notifications = resolve(&request).expect("notifications");
         assert_eq!(notifications.active, Active::Notifications);
         assert_eq!(
@@ -1801,12 +1874,14 @@ mod tests {
         let Body::Notifications(body) = &notifications.body else {
             panic!("notifications body");
         };
-        assert_eq!(body.items.len(), pilot::notifications().len());
+        assert_eq!(body.items.len(), 2);
         assert_eq!(body.items[0].text, "Alice liked your post");
-        assert_eq!(body.items[0].href, "/profile/alice");
-        assert_eq!(body.items[0].open_label, "Open profile of Alice");
-        assert!(body.items[1].text.contains("Bob"));
-        assert!(body.items[2].text.contains("Carol"));
+        assert!(body.items[0].unread);
+        assert!(!body.items[1].unread);
+        assert_eq!(body.empty_label, "No notifications yet.");
+        assert_eq!(body.unread_count, 1);
+        assert_eq!(body.unread_label, "Unread: 1");
+        assert_eq!(body.unread_template, "Unread: {count}");
 
         let mut rtl = request;
         rtl.locale = Locale::Ar;
@@ -1817,6 +1892,18 @@ mod tests {
         };
         assert!(body.items[0].text.contains("Alice"));
         assert_eq!(body.list_label, "الإشعارات");
+    }
+
+    #[test]
+    fn an_empty_inbox_has_no_rows_and_an_empty_sentence() {
+        let request = data(Route::Notifications);
+        let notifications = resolve(&request).expect("notifications");
+        let Body::Notifications(body) = &notifications.body else {
+            panic!("notifications body");
+        };
+        assert!(body.items.is_empty());
+        assert_eq!(body.unread_count, 0);
+        assert!(!body.empty_label.is_empty());
     }
 
     #[test]
