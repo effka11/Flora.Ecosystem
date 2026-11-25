@@ -57,6 +57,49 @@ pub const PHOTO_INPUT_MIMES: [&str; 3] = ["image/jpeg", "image/png", "image/webp
 /// the web shell cannot decode the native codec (native parity — `P7-4`).
 pub const PHOTO_RENDER_MIMES: [&str; 4] = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 
+/// Upload ceiling of `flora-messaging` (`MAX_MESSAGE_VIDEO_BYTES`).
+pub const MAX_VIDEO_ASSET_BYTES: usize = 36 * 1024 * 1024;
+
+/// Largest source video the picker hands to the preparer.
+pub const MAX_VIDEO_INPUT_BYTES: f64 = 100.0 * 1024.0 * 1024.0;
+
+/// Largest prepared video sent without transcoding (TS parity: 25 MiB leaves
+/// room for the AES-GCM tag below the server ceiling).
+pub const MAX_VIDEO_SEND_BYTES: u64 = 25 * 1024 * 1024;
+
+/// Longest video message the composer accepts (TS parity: 5 minutes).
+pub const MAX_VIDEO_DURATION_MS: u64 = 5 * 60 * 1000;
+
+/// Longest edge of a transcoded clip (TS parity).
+pub const VIDEO_MAX_EDGE: u32 = 1280;
+
+/// Video bitrate of the client transcode (TS parity).
+pub const VIDEO_BITS_PER_SECOND: u32 = 1_500_000;
+
+/// Audio bitrate of the client transcode (TS parity).
+pub const VIDEO_AUDIO_BITS_PER_SECOND: u32 = 96_000;
+
+/// Video formats the picker accepts and the shell can re-encode.
+pub const VIDEO_INPUT_MIMES: [&str; 3] = ["video/mp4", "video/quicktime", "video/webm"];
+
+/// Video formats a bubble can hand to `<video>`. FRC-V is deliberately absent:
+/// the web shell cannot decode the native codec (native parity — `P7-4`).
+pub const VIDEO_RENDER_MIMES: [&str; 4] =
+    ["video/webm", "video/mp4", "video/quicktime", "video/ogg"];
+
+/// Recorder containers tried in quality order for the client transcode.
+pub const VIDEO_RECORDER_MIMES: [&str; 6] = [
+    "video/webm;codecs=av01,opus",
+    "video/webm;codecs=av01",
+    "video/webm;codecs=vp9,opus",
+    "video/webm;codecs=vp9",
+    "video/webm;codecs=vp8,opus",
+    "video/webm",
+];
+
+/// Conservative container of a video bubble.
+pub const VIDEO_MIME: &str = "video/webm";
+
 /// Bars the recorder extracts per voice message (TS parity: 84).
 pub const WAVEFORM_BARS: usize = 84;
 
@@ -248,6 +291,75 @@ pub fn is_renderable_photo_mime(content_type: &str) -> bool {
     PHOTO_RENDER_MIMES.contains(&declared.as_str())
 }
 
+/// MIME of one video bubble: the FSCP content type, or `video/webm`.
+#[must_use]
+pub fn video_mime(content_type: &str) -> &str {
+    sanitize_mime(content_type, VIDEO_MIME)
+}
+
+/// Whether the picker may probe and re-encode this MIME.
+#[must_use]
+pub fn is_supported_video_mime(content_type: &str) -> bool {
+    let declared = normalize_mime(content_type);
+    VIDEO_INPUT_MIMES.contains(&declared.as_str())
+}
+
+/// Whether a bubble can open this MIME without the native FRC-V codec.
+#[must_use]
+pub fn is_renderable_video_mime(content_type: &str) -> bool {
+    let declared = normalize_mime(content_type);
+    VIDEO_RENDER_MIMES.contains(&declared.as_str())
+}
+
+/// Whether the picked clip must be re-encoded before it is sent.
+///
+/// MP4/MOV always go through the canvas recorder (TS parity: browsers rarely
+/// record them, and the recorder yields a smaller AV1/VP9 WebM), and any clip
+/// above [`MAX_VIDEO_SEND_BYTES`] is re-encoded even when it is already WebM.
+#[must_use]
+pub fn video_needs_transcode(content_type: &str, size_bytes: u64) -> bool {
+    if size_bytes > MAX_VIDEO_SEND_BYTES {
+        return true;
+    }
+    matches!(
+        normalize_mime(content_type).as_str(),
+        "video/mp4" | "video/quicktime"
+    )
+}
+
+/// Target `(width, height)` of a transcoded clip: even edges, longest side
+/// capped at `max_edge`, never upscaled, never zero.
+#[must_use]
+pub fn video_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    let width = width.max(1);
+    let height = height.max(1);
+    let max_edge = max_edge.max(2);
+    let longest = width.max(height);
+    let scaled = |edge: u32| {
+        let value = if longest > max_edge {
+            (u64::from(edge) * u64::from(max_edge) + u64::from(longest) / 2) / u64::from(longest)
+        } else {
+            u64::from(edge)
+        };
+        u32::try_from((value.max(2) / 2) * 2).unwrap_or(max_edge)
+    };
+    (scaled(width), scaled(height))
+}
+
+/// Milliseconds of a probed media duration; unknown or non-finite stays `0`.
+#[must_use]
+pub fn video_duration_ms(seconds: f64) -> u64 {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return 0;
+    }
+    let millis = (seconds * 1000.0).round();
+    if millis >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        millis as u64
+    }
+}
+
 /// Scales `(width, height)` so neither edge exceeds `max_edge`.
 ///
 /// Never upscales and never returns a zero edge; a zero-sized input stays
@@ -382,5 +494,49 @@ mod tests {
         assert_eq!(scale_dimensions(0, 0, 2048), (1, 1));
         assert_eq!(scale_dimensions(3000, 1, 2048), (2048, 1));
         assert_eq!(scale_dimensions(10, 10, 1), (1, 1));
+    }
+
+    #[test]
+    fn video_mimes_split_between_the_picker_the_bubble_and_the_transcoder() {
+        assert!(is_supported_video_mime("video/mp4"));
+        assert!(is_supported_video_mime("VIDEO/WEBM; codecs=vp9"));
+        assert!(is_supported_video_mime("video/quicktime"));
+        assert!(!is_supported_video_mime("video/x-flora-frc-v"));
+        assert!(!is_supported_video_mime("video/ogg"));
+        assert!(!is_supported_video_mime(""));
+        assert!(is_renderable_video_mime("video/webm"));
+        assert!(is_renderable_video_mime("video/mp4"));
+        assert!(!is_renderable_video_mime("video/x-flora-frc-v"));
+        assert_eq!(video_mime(""), "video/webm");
+        assert_eq!(video_mime("video/mp4\r\n"), "video/mp4");
+
+        assert!(!video_needs_transcode("video/webm", MAX_VIDEO_SEND_BYTES));
+        assert!(video_needs_transcode(
+            "video/webm",
+            MAX_VIDEO_SEND_BYTES + 1
+        ));
+        assert!(video_needs_transcode("video/mp4", 1024));
+        assert!(video_needs_transcode("video/quicktime", 1024));
+    }
+
+    #[test]
+    fn video_dimensions_stay_even_and_fit_the_transcode_edge() {
+        assert_eq!(video_dimensions(640, 480, VIDEO_MAX_EDGE), (640, 480));
+        assert_eq!(video_dimensions(641, 481, VIDEO_MAX_EDGE), (640, 480));
+        assert_eq!(video_dimensions(1920, 1080, VIDEO_MAX_EDGE), (1280, 720));
+        assert_eq!(video_dimensions(1080, 1920, VIDEO_MAX_EDGE), (720, 1280));
+        assert_eq!(video_dimensions(0, 0, VIDEO_MAX_EDGE), (2, 2));
+        assert_eq!(video_dimensions(1, 4000, VIDEO_MAX_EDGE), (2, 1280));
+    }
+
+    #[test]
+    fn video_durations_round_and_unknown_stays_zero() {
+        assert_eq!(video_duration_ms(0.0), 0);
+        assert_eq!(video_duration_ms(-1.0), 0);
+        assert_eq!(video_duration_ms(f64::NAN), 0);
+        assert_eq!(video_duration_ms(f64::INFINITY), 0);
+        assert_eq!(video_duration_ms(0.001), 1);
+        assert_eq!(video_duration_ms(1.5), 1_500);
+        assert_eq!(video_duration_ms(65.25), 65_250);
     }
 }

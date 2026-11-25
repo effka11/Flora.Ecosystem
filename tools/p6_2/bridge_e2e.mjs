@@ -2820,6 +2820,233 @@ async function runPhotoBrowser(
   return { browser: browserName, scenario: "photo", checks, passed };
 }
 
+/** Records a short WebM clip in the page context (canvas + MediaRecorder). */
+async function recordClip(page) {
+  return page.evaluate(async () => {
+    if (typeof MediaRecorder === "undefined") return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = 160;
+    canvas.height = 120;
+    const ctx = canvas.getContext("2d");
+    let frame = 0;
+    const timer = setInterval(() => {
+      ctx.fillStyle = frame++ % 2 ? "#0a0a0a" : "#dde2e8";
+      ctx.fillRect(0, 0, 160, 120);
+    }, 40);
+    const stream = canvas.captureStream(25);
+    const chunks = [];
+    const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) chunks.push(event.data);
+    };
+    const stopped = new Promise((resolve) => {
+      recorder.onstop = resolve;
+    });
+    recorder.start(100);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    recorder.stop();
+    await stopped;
+    clearInterval(timer);
+    for (const track of stream.getTracks()) track.stop();
+    const blob = new Blob(chunks, { type: "video/webm" });
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return { base64: btoa(binary), bytes: bytes.length };
+  });
+}
+
+async function runVideoBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+  options = {},
+) {
+  const transcode = Boolean(options.transcode);
+  const scenario = transcode ? "video-transcode" : "video";
+  stub.reset("fresh");
+  if (browserName === "webkit") {
+    // Playwright WebKit on this host records no video frames; the path is
+    // covered by Chromium and Firefox, the rest of the chat by all three.
+    return {
+      browser: browserName,
+      scenario,
+      status: "skipped",
+      reason: "no MediaRecorder video in WebKit",
+    };
+  }
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario, ...error };
+  const checks = {};
+  const consoleErrors = [];
+  const ticketStatuses = [];
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    await context.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await context.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      ticketStatuses.push(response.status());
+      await route.fulfill({ response });
+    });
+
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.goto(`${shellOrigin}/messages`);
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 30000,
+    });
+    const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+    const chat = await frameHandle.contentFrame();
+    if (!chat) throw new Error("messaging iframe did not load");
+    chat.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await chat.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .click();
+    await chat.waitForSelector("#flora-chat-thread li", { timeout: 20000 });
+    await chat.waitForSelector("#flora-chat-composer-video:not([hidden])", {
+      timeout: 20000,
+    });
+
+    const clip = await recordClip(page);
+    if (!clip) {
+      return {
+        browser: browserName,
+        scenario,
+        status: "skipped",
+        reason: "MediaRecorder recorded no clip",
+      };
+    }
+    const source = Buffer.from(clip.base64, "base64");
+    checks.clipRecorded = source.length > 100;
+
+    // The picker intercepts the real file chooser. A direct scenario sends the
+    // WebM as is; the transcode scenario declares MP4 so the canvas recorder
+    // runs on the same bytes (the element sniffs the container).
+    const chooserPromise = page.waitForEvent("filechooser", { timeout: 20000 });
+    await chat.click("#flora-chat-composer-video");
+    const chooser = await chooserPromise;
+    await chooser.setFiles({
+      name: transcode ? "clip.mp4" : "clip.webm",
+      mimeType: transcode ? "video/mp4" : "video/webm",
+      buffer: source,
+    });
+    await waitFor(
+      () => stub.state.videos.size === 1,
+      transcode ? 120000 : 60000,
+      "one uploaded video",
+    );
+    await waitFor(
+      () => stub.state.sent.length === 1,
+      transcode ? 120000 : 60000,
+      "one sent video",
+    );
+    checks.videoUploaded = true;
+    const upload = stub.requests.find(
+      (entry) =>
+        entry.method === "POST" && entry.url === "/api/messaging/video-assets",
+    );
+    checks.uploadMultipart = Boolean(
+      upload &&
+      upload.multipart.toUserUuid === BOB &&
+      upload.multipart.bytes > 0,
+    );
+    checks.declaredVideo = (upload?.multipart.contentType ?? "").startsWith(
+      "video/",
+    );
+    checks.durationMs = (upload?.multipart.durationMs ?? -1) >= 0;
+    checks.fileIsOctetStream =
+      upload?.multipart.fileContentType === "application/octet-stream";
+    const sent = stub.requests.find(
+      (entry) => entry.method === "POST" && entry.wireProblem !== undefined,
+    );
+    checks.wireAccepted = sent?.wireProblem === "none";
+    checks.videoBound = sent?.videoBinding === "bound";
+    const asset = [...stub.state.videos.values()][0];
+    checks.ciphertextNotPlain = !asset.bytes
+      .subarray(0, 4)
+      .equals(source.subarray(0, 4));
+    if (transcode) {
+      checks.transcodedToWebm = asset.contentType === "video/webm";
+    }
+
+    // The sent clip is repainted as a bubble that fetches on first open and
+    // hands the decrypted bytes to `<video>` as a same-origin blob URL.
+    await chat.waitForSelector("[data-video]", { timeout: 60000 });
+    checks.videoCell = (await chat.locator("[data-video]").count()) === 1;
+    checks.videoLoadLabel =
+      ((await chat.locator("[data-video-load]").textContent()) ?? "").trim() ===
+      "Open video";
+    await chat.click("[data-video-load]");
+    await chat.waitForSelector('[data-video][data-state="ready"]', {
+      timeout: 60000,
+    });
+    checks.videoFetched = stub.requests.some(
+      (entry) =>
+        entry.method === "GET" &&
+        entry.url.startsWith("/api/messaging/video-assets/"),
+    );
+    await chat.waitForFunction(
+      () => {
+        const player = document.querySelector(
+          '[data-video][data-state="ready"] [data-video-player]',
+        );
+        return Boolean(
+          player &&
+          !player.hasAttribute("hidden") &&
+          (player.getAttribute("src") ?? "").startsWith("blob:") &&
+          (player.videoWidth > 0 || player.readyState >= 1),
+        );
+      },
+      { timeout: 60000 },
+    );
+    checks.videoPainted = true;
+    checks.preview =
+      (
+        (await chat
+          .locator(
+            `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+          )
+          .textContent()) ?? ""
+      ).includes("Video message") === true;
+
+    checks.chatAxe = await runAxeOn(chat);
+    checks.console = unexpectedConsole(consoleErrors).length === 0;
+    checks.consoleErrors = consoleErrors.filter(
+      (text) => !/404 \(Not Found\)/.test(text),
+    );
+    checks.ticketStatuses = ticketStatuses.every((status) => status === 200);
+    await context.close();
+  } finally {
+    await browser?.close();
+  }
+  const passed = Object.entries(checks).every(
+    ([key, value]) => key === "consoleErrors" || Boolean(value),
+  );
+  return { browser: browserName, scenario, checks, passed };
+}
+
 async function main() {
   if (!existsSync(path.join(assetsDir, "manifest.json"))) {
     throw new Error(`missing chat assets at ${assetsDir}`);
@@ -2943,6 +3170,18 @@ async function main() {
             runPhotoBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
         [
+          "video",
+          () =>
+            runVideoBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
+          "video-transcode",
+          () =>
+            runVideoBrowser(browserName, shellOrigin, messagingOrigin, stub, {
+              transcode: true,
+            }),
+        ],
+        [
           "tabs",
           () => runTabsBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
@@ -2962,7 +3201,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2o-chat-photo",
+      slice: "P6-2p-chat-video",
       shellOrigin,
       messagingOrigin,
       server,

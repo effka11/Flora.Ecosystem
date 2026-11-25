@@ -163,6 +163,20 @@ pub const LABEL_PHOTO_TOO_LARGE_ATTR: &str = "data-flora-label-photo-too-large";
 pub const LABEL_PHOTO_UNSUPPORTED_ATTR: &str = "data-flora-label-photo-unsupported";
 /// The photo asset could not be fetched, decrypted or decoded.
 pub const LABEL_PHOTO_UNAVAILABLE_ATTR: &str = "data-flora-label-photo-unavailable";
+/// Video-message preview in the conversation list and the thread fallback.
+pub const LABEL_VIDEO_PREVIEW_ATTR: &str = "data-flora-label-video-preview";
+/// Composer control that opens the video picker.
+pub const LABEL_VIDEO_PICK_ATTR: &str = "data-flora-label-video-pick";
+/// Control that fetches and opens one video bubble.
+pub const LABEL_VIDEO_LOAD_ATTR: &str = "data-flora-label-video-load";
+/// The picked file is larger than the upload ceiling.
+pub const LABEL_VIDEO_TOO_LARGE_ATTR: &str = "data-flora-label-video-too-large";
+/// The picked video is longer than the message limit.
+pub const LABEL_VIDEO_TOO_LONG_ATTR: &str = "data-flora-label-video-too-long";
+/// The picked file is not a video this shell can decode or re-encode.
+pub const LABEL_VIDEO_UNSUPPORTED_ATTR: &str = "data-flora-label-video-unsupported";
+/// The video asset could not be fetched, decrypted or opened.
+pub const LABEL_VIDEO_UNAVAILABLE_ATTR: &str = "data-flora-label-video-unavailable";
 /// Conversation-list page control.
 pub const LABEL_MORE_CONVERSATIONS_ATTR: &str = "data-flora-label-more-conversations";
 /// Thread older-page control.
@@ -212,6 +226,10 @@ pub const COMPOSER_VOICE_ID: &str = "flora-chat-composer-voice";
 pub const COMPOSER_PHOTO_ID: &str = "flora-chat-composer-photo";
 /// Hidden file input the photo button clicks.
 pub const COMPOSER_PHOTO_INPUT_ID: &str = "flora-chat-composer-photo-input";
+/// Composer video button that opens the picker.
+pub const COMPOSER_VIDEO_ID: &str = "flora-chat-composer-video";
+/// Hidden file input the video button clicks.
+pub const COMPOSER_VIDEO_INPUT_ID: &str = "flora-chat-composer-video-input";
 /// Recording panel below the composer.
 pub const VOICE_PANEL_ID: &str = "flora-chat-voice-panel";
 /// Recording status line (timer / sending).
@@ -228,6 +246,8 @@ pub const VOICE_LABELS_ID: &str = "flora-chat-voice-labels";
 /// Hidden node carrying the photo labels; it has its own node because the
 /// bridge/unlock label node is already at the Leptos attribute cap.
 pub const PHOTO_LABELS_ID: &str = "flora-chat-photo-labels";
+/// Hidden node carrying the video labels; separate for the same attribute cap.
+pub const VIDEO_LABELS_ID: &str = "flora-chat-video-labels";
 /// Hidden node carrying the unlock/composer labels.
 ///
 /// Leptos/tachys caps one element at 26 attributes, so the chat labels are
@@ -339,6 +359,20 @@ pub struct MessagingContent {
     pub photo_unsupported: String,
     /// The photo asset could not be opened.
     pub photo_unavailable: String,
+    /// Video-message preview and thread fallback label.
+    pub video_preview: String,
+    /// Composer video-picker control label.
+    pub video_pick: String,
+    /// Control label of one not-yet-opened video bubble.
+    pub video_load: String,
+    /// The picked video is too large.
+    pub video_too_large: String,
+    /// The picked video is longer than the message limit.
+    pub video_too_long: String,
+    /// The picked video format cannot be decoded or re-encoded.
+    pub video_unsupported: String,
+    /// The video asset could not be opened.
+    pub video_unavailable: String,
     /// Conversation-list page control.
     pub more_conversations: String,
     /// Thread older-page control.
@@ -421,6 +455,13 @@ impl MessagingContent {
             photo_too_large: message("messaging.chat.photo.too_large")?,
             photo_unsupported: message("messaging.chat.photo.unsupported")?,
             photo_unavailable: message("messaging.chat.photo.unavailable")?,
+            video_preview: message("messaging.chat.video.preview")?,
+            video_pick: message("messaging.chat.video.pick")?,
+            video_load: message("messaging.chat.video.load")?,
+            video_too_large: message("messaging.chat.video.too_large")?,
+            video_too_long: message("messaging.chat.video.too_long")?,
+            video_unsupported: message("messaging.chat.video.unsupported")?,
+            video_unavailable: message("messaging.chat.video.unavailable")?,
             more_conversations: message("messaging.chat.more_conversations")?,
             more_messages: message("messaging.chat.more_messages")?,
             locked_preview: message("messaging.chat.locked_preview")?,
@@ -498,6 +539,14 @@ pub fn body_html(content: MessagingContent) -> String {
     let photo_too_large = content.photo_too_large.clone();
     let photo_unsupported = content.photo_unsupported.clone();
     let photo_unavailable = content.photo_unavailable.clone();
+    let video_preview = content.video_preview.clone();
+    let video_pick = content.video_pick.clone();
+    let video_load = content.video_load.clone();
+    let video_too_large = content.video_too_large.clone();
+    let video_too_long = content.video_too_long.clone();
+    let video_unsupported = content.video_unsupported.clone();
+    let video_unavailable = content.video_unavailable.clone();
+    let video_pick_control = content.video_pick.clone();
     let more_conversations = content.more_conversations.clone();
     let more_messages = content.more_messages.clone();
     let load_error = content.load_error.clone();
@@ -578,6 +627,15 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-photo-too-large=photo_too_large
                 data-flora-label-photo-unsupported=photo_unsupported
                 data-flora-label-photo-unavailable=photo_unavailable
+            ></div>
+            <div id=VIDEO_LABELS_ID hidden=true
+                data-flora-label-video-preview=video_preview
+                data-flora-label-video-pick=video_pick
+                data-flora-label-video-load=video_load
+                data-flora-label-video-too-large=video_too_large
+                data-flora-label-video-too-long=video_too_long
+                data-flora-label-video-unsupported=video_unsupported
+                data-flora-label-video-unavailable=video_unavailable
             ></div>
             <h1 class="flora-page__title">{title}</h1>
             <p class="flora-page__intro">{description}</p>
@@ -663,6 +721,14 @@ pub fn body_html(content: MessagingContent) -> String {
                                 {photo_pick_control}
                             </button>
                             <button
+                                id=COMPOSER_VIDEO_ID
+                                class="flora-chat__video-pick"
+                                type="button"
+                                hidden=true
+                            >
+                                {video_pick_control}
+                            </button>
+                            <button
                                 id=COMPOSER_VOICE_ID
                                 class="flora-chat__voice-record"
                                 type="button"
@@ -685,6 +751,12 @@ pub fn body_html(content: MessagingContent) -> String {
                             id=COMPOSER_PHOTO_INPUT_ID
                             type="file"
                             accept="image/jpeg,image/png,image/webp"
+                            hidden=true
+                        />
+                        <input
+                            id=COMPOSER_VIDEO_INPUT_ID
+                            type="file"
+                            accept="video/mp4,video/quicktime,video/webm"
                             hidden=true
                         />
                         <p id=COMPOSER_ERROR_ID class="flora-chat__error" role="alert" hidden=true></p>
@@ -771,12 +843,17 @@ mod tests {
         assert!(body.contains("id=\"flora-chat-composer-photo\""));
         assert!(body.contains("id=\"flora-chat-composer-photo-input\""));
         assert!(body.contains("accept=\"image/jpeg,image/png,image/webp\""));
+        assert!(body.contains("id=\"flora-chat-composer-video\""));
+        assert!(body.contains("id=\"flora-chat-composer-video-input\""));
+        assert!(body.contains("accept=\"video/mp4,video/quicktime,video/webm\""));
         assert!(body.contains("id=\"flora-chat-voice-panel\""));
         assert!(body.contains("id=\"flora-chat-voice-status\""));
         assert!(body.contains("data-flora-label-voice-preview="));
         assert!(body.contains("data-flora-label-voice-recording="));
         assert!(body.contains("data-flora-label-photo-preview="));
         assert!(body.contains("data-flora-label-photo-load="));
+        assert!(body.contains("data-flora-label-video-preview="));
+        assert!(body.contains("data-flora-label-video-load="));
         assert!(body.contains("type=\"password\""));
         assert!(body.contains("<noscript>"));
         assert!(!body.contains("data-flora-payload"));

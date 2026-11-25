@@ -288,6 +288,12 @@ pub const MESSAGING_IMAGE_UPLOAD_GREEN: &str =
 /// `UploadImageAssetResultDto` with an undeclared field; must be rejected.
 pub const MESSAGING_IMAGE_UPLOAD_UNKNOWN_FIELD: &str =
     "artifacts/contracts/messaging/fixtures/image_upload.red.unknown_field.json";
+/// Valid `UploadVideoAssetResultDto`.
+pub const MESSAGING_VIDEO_UPLOAD_GREEN: &str =
+    "artifacts/contracts/messaging/fixtures/video_upload.green.json";
+/// `UploadVideoAssetResultDto` with an undeclared field; must be rejected.
+pub const MESSAGING_VIDEO_UPLOAD_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/messaging/fixtures/video_upload.red.unknown_field.json";
 
 /// Valid `NotificationsPageDto` (three rows, two unread).
 pub const NOTIFICATIONS_PAGE_GREEN: &str =
@@ -602,7 +608,7 @@ const FEED_COUNTERS: [(&str, &str); 7] = [
     ("PostVideoDto", "durationMs"),
 ];
 /// The chat `$defs` objects and their field allowlists; every field is required.
-const MESSAGING_CHAT_OBJECT_FIELDS: [(&str, &[&str]); 9] = [
+const MESSAGING_CHAT_OBJECT_FIELDS: [(&str, &[&str]); 10] = [
     (
         "ConversationListItemDto",
         &[
@@ -665,6 +671,10 @@ const MESSAGING_CHAT_OBJECT_FIELDS: [(&str, &[&str]); 9] = [
     (
         "UploadImageAssetResultDto",
         &["contentType", "imageAssetUuid"],
+    ),
+    (
+        "UploadVideoAssetResultDto",
+        &["contentType", "videoAssetUuid"],
     ),
     (
         "UploadVoiceAssetResultDto",
@@ -2006,6 +2016,12 @@ fn check_messaging_chat_fixtures(schema: &Value) -> Result<()> {
         "SendMessageResultDto",
         MESSAGING_SEND_RESPONSE_GREEN,
     )?;
+    accept_instance(
+        MESSAGING_CHAT_SCHEMA,
+        schema,
+        "UploadVideoAssetResultDto",
+        MESSAGING_VIDEO_UPLOAD_GREEN,
+    )?;
 
     for (definition, fixture, why) in [
         (
@@ -2032,6 +2048,11 @@ fn check_messaging_chat_fixtures(schema: &Value) -> Result<()> {
             "PostConversationMessageRequest",
             MESSAGING_SEND_REQUEST_UNKNOWN_FIELD,
             "pushPreview is not part of the client request",
+        ),
+        (
+            "UploadVideoAssetResultDto",
+            MESSAGING_VIDEO_UPLOAD_UNKNOWN_FIELD,
+            "the video upload response is closed",
         ),
     ] {
         reject_instance(MESSAGING_CHAT_SCHEMA, schema, definition, fixture, why)?;

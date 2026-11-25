@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// The `chat` entry keeps one `thread_local!` block per surface (token, timers,
+// listeners, caches); the default macro recursion limit is too small for it.
+#![recursion_limit = "256"]
 //! `social.*` web route-group entry (`apps/social_web/wasm_entry`, P5-3).
 //!
 //! One `cdylib` per route group. The production wasm artifact exports only the

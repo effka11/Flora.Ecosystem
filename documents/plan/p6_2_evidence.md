@@ -926,3 +926,66 @@
 
 - Video/stickers и multi-photo коллажи (grid — P6-4); FRC-I decode в web shell (native-only codec; parity — P7-4); HE-AAC transcode; live-метр записи; групповой голос/фото; WebKit recording E2E (нет fake capture).
 - key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2p — chat video (2026-11-25)
+
+- **Вход:** HEAD `dd9bbd6` (`p6-2o`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; key-backup upload, stickers/collages, bootstrap/approve/wipe и provisioning не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2p | chat video | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; stickers/collages, FRC-V/FRC-I web decode, HE-AAC/native parity, group video, WebKit video E2E, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | video upload DTO; AES-256-GCM video asset; FSCP video block; canvas transcode 1280 px; on-demand video bubble; E2E video + transcode 4/4`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Contract | `artifacts/contracts/messaging/chat.schema.json` + `UploadVideoAssetResultDto` (closed, `videoAssetUuid`/`contentType`), 2 fixtures, `flora_contracts_schema` inventory/fixtures/test, generated `messaging_chat` copy и реэкспорт. Схема остаётся `x-messaging-version: 1` (аддитивный экспорт существующей ручки `/api/messaging/video-assets`). |
+| Asset crypto/policy | `chat_media` — тот же AES-256-GCM envelope (`AssetKey`); лимиты 36 MiB (server), 100 MiB (input), 25 MiB (send), 5 min; MIME-политика: picker `video/mp4|quicktime|webm`, bubble `webm|mp4|quicktime|ogg`, FRC-V — unsupported label; размеры transcode — чётные, длинная сторона ≤1280. |
+| Wire | `chat_crypto::build_video_wire` — frozen v1 envelope с `blocks`-payload `kind: video` (`assetUuid`/`contentType`/`durationMs`/`width`/`height`/`encryption aes-gcm`); `build_blocks_wire` принимает video; `decrypted_message` возвращает первый video-блок в порядке payload. |
+| Chat data plane | `chat::VideoMessage`; `MessageRow.video`, `DecryptedMessage.video`; preview «Видеосообщение» и fallback по `videoAssetUuids`; `video_upload_url`/`video_asset_url` с UUID-guard; `send_message_request` несёт `videoAssetUuids`. |
+| Pick/transcode | SSR: video-кнопка, hidden `<input type=file accept="video/mp4,video/quicktime,video/webm">`, video-labels node; entry: проверка MIME/размера → `<video>` metadata probe → MP4/MOV или >25 MiB перекодируются canvas `captureStream` + Web Audio destination + `MediaRecorder` (AV1→VP9→VP8, 1.5 Mbps/96 kbps) → AES-GCM → multipart upload → FSCP block → send; ошибки `video.too_large`/`video.too_long`/`video.unsupported`/`composer.error`; lock/idle/logout отменяют отправку и отзывают URLs. |
+| Bubble | «Открыть видео» + длительность в ячейке; первое открытие фетчит ciphertext через bridge, расшифровывает и ставит `blob:` URL в `<video controls preload="metadata" playsinline>`; bounded object-URL cache (4) с возвратом вытесненной ячейки в idle; повторный рендер/пагинация восстанавливают уже открытые клипы; lock/смена чата отзывают всё. |
+| CSP/i18n | `media-src 'self' blob:` уже покрывает `<video>`; `Permissions-Policy` не расширялась. 7 ключей × 3 locale (211): `video.preview/pick/load/too_large/too_long/unsupported/unavailable`. |
+| E2E | Stub: `POST/GET /api/messaging/video-assets`, bind ассета в send (`videoBinding`), state map; harness: `video` — клип записывается в page context (canvas+MediaRecorder) → реальный file chooser → upload/send/bubble/open; `video-transcode` — те же байты с `video/mp4`, элемент декодирует контент, recorder выдаёт WebM. |
+
+### Архитектурное решение
+
+- **Видео — блок уже существующего plaintext, а не новый wire.** Конверт остаётся frozen v1; `videoAssetUuids` в send-запросе — серверная привязка для GC/проверки владения, рендер опирается на FSCP-блок. Байты и ключ не видит сервер: ciphertext идёт в существующую opaque-ручку через bridge-proxy.
+- **Транскод — на клиенте.** MP4/MOV не уходят как есть: canvas-проход даёт предсказуемый размер/контейнер, срезает метаданные и укладывает клип в лимит; WebM ≤25 MiB идёт без перекодирования. Если `MediaRecorder` нет, небольшой клип отправляется напрямую, иначе — локализованный unsupported-статус.
+- **Открытие — только по действию пользователя.** Тред не качает все клипы; payload даёт метаданные, object URLs ограничены 4 и отзываются на lock/смену чата.
+- **FRC-V — native-only.** Web shell не декодирует FRC-V и честно показывает unsupported-статус; parity — P7-4, как HE-AAC.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Generated: messaging contract (18 артефактов), i18n 211 × 3. Публичные HTTP-контракты `flora-api`/схема БД/FSCP wire и векторы не менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён: wire/эпохи/backup/franking/группы не тронуты.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown -- -D warnings` | ok |
+| `cargo test --workspace` | **2677 passed, 0 failed, 7 ignored** (chat-фичи не входят в default workspace run) |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | **63** (+5: video MIME/transcode policy, video geometry, video duration, video wire/row, video binding) |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 45 |
+| `cargo test -p social-web-server -p social-messaging-server` | 62 + 6 |
+| contracts `check` / `generate --check` | 10 schemas / 18 artifacts |
+| `cargo test -p flora-contracts-schema --test messaging_chat_contract` | 2 |
+| `cargo test -p flora-tokens` | 211 keys × 3 locales |
+| `node tools/check_path_names.mjs` | 2 895 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 files, 0 broken |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `node tools/check_fscp_purity.mjs` | 0 violations (3 crates, 59 files) |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 decisions |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` / `npm run lint` | ok / 0 errors (30 pre-existing mobile warnings) |
+| `node tools/p6_2/bridge_e2e.mjs` | **42/42 ran зелёные** (15 сценариев × 3; WebKit `voice`/`video`/`video-transcode` skipped): `video` — клип ≈2.5 KB → multipart `contentType=video/webm`, `durationMs≈738`, файл `application/octet-stream`, ciphertext не содержит WebM-сигнатуры, wire `none`, `videoBinding=bound`, bubble «Open video», fetch `GET /api/messaging/video-assets/{uuid}`, `<video src=blob:>` с `videoWidth>0`, preview «Video message»; `video-transcode` — MP4-декларация → recorder выдаёт `video/webm`; axe 0; прежние 13 сценариев без регрессий |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX structure 30/30 × 3, axe 0 |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke` | 3/3 движка, функциональные сценарии pass; G2 reflow/reduced-motion/focus/axe/xss green |
+| Chat artifact | `37832ddf93c87496` 1 738 595 B raw / **569 583 B gzip** (`chat` ≤1.3 MB) |
+
+### Residual (P6-2 не закрыт)
+
+- Stickers и multi-photo коллажи (grid — P6-4); FRC-V/FRC-I decode в web shell (native-only codecs; parity — P7-4); HE-AAC transcode; live-метр записи; групповой голос/фото/видео; WebKit recording/video E2E (нет MediaRecorder video).
+- key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. Production chat cut не объявлен; изменения волны не закоммичены.

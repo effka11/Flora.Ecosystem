@@ -198,6 +198,17 @@ pub struct UploadImageAssetResultDto {
     #[serde(rename = "imageAssetUuid")]
     pub image_asset_uuid: ::std::string::String,
 }
+///Response of `POST /api/messaging/video-assets`: the opaque AES-GCM ciphertext is stored, and its uuid is bound in the FSCP video block and the send request.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct UploadVideoAssetResultDto {
+    ///Normalised stored container type (parameters stripped).
+    #[serde(rename = "contentType")]
+    pub content_type: ::std::string::String,
+    ///Persisted asset uuid.
+    #[serde(rename = "videoAssetUuid")]
+    pub video_asset_uuid: ::std::string::String,
+}
 ///Response of `POST /api/messaging/voice-assets`: the opaque AES-GCM ciphertext is stored, and its uuid is bound in the FSCP voice block and the send request.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]

@@ -863,6 +863,34 @@ a:hover { color: var(--flora-white-template); }
   block-size: auto;
 }
 .flora-chat__photo-status { flex-basis: 100%; margin: 0; color: var(--flora-signal); }
+.flora-chat__video-pick { border-color: var(--flora-text-secondary); }
+.flora-chat__video {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--flora-grid-step-fine);
+  margin-block-start: var(--flora-grid-step-fine);
+  padding: var(--flora-grid-step-fine);
+  border: 1px solid var(--flora-text-secondary);
+}
+.flora-chat__video[data-state="ready"] { border-color: var(--flora-accent); }
+.flora-chat__video-load {
+  padding: var(--flora-grid-step-fine) var(--flora-grid-step);
+  border: 0;
+  background: transparent;
+  color: var(--flora-white-template);
+  font: inherit;
+  cursor: pointer;
+}
+.flora-chat__video-load:hover { text-decoration: underline; }
+.flora-chat__video-load[disabled] { opacity: 0.6; cursor: progress; }
+.flora-chat__video-player {
+  display: block;
+  max-inline-size: calc(36 * var(--flora-grid-step));
+}
+.flora-chat__video-player[hidden] { display: none; }
+.flora-chat__video-time { color: var(--flora-text-secondary); font-variant-numeric: tabular-nums; }
+.flora-chat__video-status { flex-basis: 100%; margin: 0; color: var(--flora-signal); }
 "#;
 
 #[cfg(test)]

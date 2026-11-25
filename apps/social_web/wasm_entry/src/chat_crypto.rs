@@ -207,6 +207,84 @@ where
     )
 }
 
+/// One video asset as the FSCP payload carries it.
+///
+/// Keys and nonce are produced by [`chat_media::AssetKey`]; the duration and
+/// dimensions are the values the browser probed (unknown stays `0`, exactly
+/// like the TS client).
+pub struct VideoAssetInput<'a> {
+    /// Persisted asset uuid returned by the upload.
+    pub asset_uuid: &'a str,
+    /// Stored container type the sender declares (`video/webm`, …).
+    pub content_type: &'a str,
+    /// Probed duration in milliseconds (`0` when unknown).
+    pub duration_ms: u64,
+    /// Probed width in pixels (`0` when unknown).
+    pub width: u32,
+    /// Probed height in pixels (`0` when unknown).
+    pub height: u32,
+    /// AES-GCM key, canonical unpadded base64url.
+    pub key_base64_url: &'a str,
+    /// AES-GCM nonce, canonical unpadded base64url.
+    pub nonce_base64_url: &'a str,
+}
+
+/// Builds the v1 wire for one 1:1 video message with the frozen blocks payload.
+///
+/// The video block mirrors `products/fscp/ts/src/envelope.ts` exactly (camelCase
+/// `assetUuid`/`contentType`/`durationMs`/`width`/`height`/`encryption`); the
+/// envelope itself is the same dual-recipient v1 envelope as a text message.
+///
+/// # Errors
+///
+/// [`ChatCryptoError::Uuid`] for a non-UUID participant,
+/// [`ChatCryptoError::AssetUuid`] for a non-UUID asset,
+/// [`ChatCryptoError::Duration`] for a clip longer than the message limit,
+/// [`ChatCryptoError::Payload`] when the blocks object cannot be serialised and
+/// [`ChatCryptoError::Build`] when the kernel rejects the inputs.
+#[allow(clippy::too_many_arguments)]
+pub fn build_video_wire<R>(
+    rng: &mut R,
+    material: &FscpLocalMaterial,
+    message_uuid: Uuid,
+    message_key_id: Uuid,
+    sender_user_uuid: &str,
+    receiver_user_uuid: &str,
+    receiver_agreement_public_key: &[u8; 32],
+    created_at: &str,
+    video: &VideoAssetInput<'_>,
+) -> Result<String, ChatCryptoError>
+where
+    R: SecureRandom + ?Sized,
+{
+    if video.duration_ms > chat_media::MAX_VIDEO_DURATION_MS {
+        return Err(ChatCryptoError::Duration);
+    }
+    let block = FscpMessageBlock::Video {
+        asset_uuid: video.asset_uuid.to_string(),
+        content_type: video.content_type.to_string(),
+        duration_ms: i64::try_from(video.duration_ms).map_err(|_| ChatCryptoError::Duration)?,
+        width: i64::from(video.width),
+        height: i64::from(video.height),
+        encryption: FscpAssetEncryption {
+            algorithm: "aes-gcm".to_string(),
+            key_base64_url: video.key_base64_url.to_string(),
+            nonce_base64_url: video.nonce_base64_url.to_string(),
+        },
+    };
+    build_blocks_wire(
+        rng,
+        material,
+        message_uuid,
+        message_key_id,
+        sender_user_uuid,
+        receiver_user_uuid,
+        receiver_agreement_public_key,
+        created_at,
+        block,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_blocks_wire<R>(
     rng: &mut R,
@@ -225,9 +303,9 @@ where
     let sender = Uuid::parse_str(sender_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
     let receiver = Uuid::parse_str(receiver_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
     let asset_uuid = match &block {
-        FscpMessageBlock::Voice { asset_uuid, .. } | FscpMessageBlock::Image { asset_uuid, .. } => {
-            asset_uuid
-        }
+        FscpMessageBlock::Voice { asset_uuid, .. }
+        | FscpMessageBlock::Image { asset_uuid, .. }
+        | FscpMessageBlock::Video { asset_uuid, .. } => asset_uuid,
         _ => return Err(ChatCryptoError::Payload),
     };
     Uuid::parse_str(asset_uuid).map_err(|_| ChatCryptoError::AssetUuid)?;
@@ -356,14 +434,15 @@ pub fn open_message(
 /// Maps one opened plaintext onto the render model of the thread.
 ///
 /// Text blocks keep their order and are trimmed as before; the first voice
-/// block becomes a [`chat::VoiceMessage`] with quantised bars, and every image
-/// block becomes a [`chat::ImageMessage`] with its key material. Video blocks
-/// only mark the message as a media attachment this slice cannot render.
+/// block becomes a [`chat::VoiceMessage`] with quantised bars, every image
+/// block becomes a [`chat::ImageMessage`] with its key material, and the first
+/// video block becomes a [`chat::VideoMessage`].
 #[must_use]
 pub fn decrypted_message(plain: &FscpMessagePlaintext) -> chat::DecryptedMessage {
     let text = extract_text_from_plaintext(plain).trim().to_string();
     let mut voice = None;
     let mut images = Vec::new();
+    let mut video = None;
     let mut has_media = false;
     for block in &plain.blocks {
         match block {
@@ -396,7 +475,27 @@ pub fn decrypted_message(plain: &FscpMessagePlaintext) -> chat::DecryptedMessage
                 key_base64_url: encryption.key_base64_url.clone(),
                 nonce_base64_url: encryption.nonce_base64_url.clone(),
             }),
-            FscpMessageBlock::Video { .. } => has_media = true,
+            FscpMessageBlock::Video {
+                asset_uuid,
+                content_type,
+                duration_ms,
+                width,
+                height,
+                encryption,
+            } => {
+                if video.is_none() {
+                    video = Some(chat::VideoMessage {
+                        asset_uuid: asset_uuid.clone(),
+                        content_type: content_type.clone(),
+                        duration_ms: u64::try_from(*duration_ms).unwrap_or(0),
+                        width: u32::try_from(*width).unwrap_or(0),
+                        height: u32::try_from(*height).unwrap_or(0),
+                        key_base64_url: encryption.key_base64_url.clone(),
+                        nonce_base64_url: encryption.nonce_base64_url.clone(),
+                    });
+                }
+                has_media = true;
+            }
             FscpMessageBlock::Text { .. } | FscpMessageBlock::Unknown { .. } => {}
         }
     }
@@ -404,6 +503,7 @@ pub fn decrypted_message(plain: &FscpMessagePlaintext) -> chat::DecryptedMessage
         text,
         voice,
         images,
+        video,
         has_media,
     }
 }
@@ -594,6 +694,87 @@ mod tests {
                 &bad,
             ),
             Err(ChatCryptoError::AssetUuid)
+        ));
+    }
+
+    #[test]
+    fn a_video_wire_carries_the_block_and_opens_as_a_video_row() {
+        let sender = identity(1);
+        let receiver = identity(2);
+        let receiver_key = derive_agreement_public_key_bytes(&receiver);
+        let sender_uuid = "7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d";
+        let receiver_uuid = "22222222-2222-4222-8222-222222222222";
+        let video = VideoAssetInput {
+            asset_uuid: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            content_type: "video/webm",
+            duration_ms: 4_000,
+            width: 640,
+            height: 480,
+            key_base64_url: "a2V5",
+            nonce_base64_url: "bm9uY2U",
+        };
+        let wire = build_video_wire(
+            &mut deterministic_rng(3),
+            &sender,
+            Uuid::from_u128(0x5555),
+            Uuid::from_u128(0x6666),
+            sender_uuid,
+            receiver_uuid,
+            &receiver_key,
+            "2026-11-25T12:00:00.000Z",
+            &video,
+        )
+        .expect("wire");
+
+        let plain = open_message(&wire, receiver_uuid, &receiver).expect("open");
+        match &plain.blocks[0] {
+            FscpMessageBlock::Video {
+                asset_uuid,
+                content_type,
+                duration_ms,
+                width,
+                height,
+                encryption,
+            } => {
+                assert_eq!(asset_uuid, "cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+                assert_eq!(content_type, "video/webm");
+                assert_eq!((*duration_ms, *width, *height), (4_000, 640, 480));
+                assert_eq!(encryption.algorithm, "aes-gcm");
+            }
+            other => panic!("expected a video block, got {other:?}"),
+        }
+        let row = decrypted_message(&plain);
+        assert_eq!(row.text, "");
+        assert!(row.has_media);
+        assert!(row.voice.is_none());
+        assert!(row.images.is_empty());
+        let video = row.video.expect("video row");
+        assert_eq!(video.duration_ms, 4_000);
+        assert_eq!((video.width, video.height), (640, 480));
+        assert_eq!(video.key_base64_url, "a2V5");
+
+        let too_long = VideoAssetInput {
+            asset_uuid: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            content_type: "video/webm",
+            duration_ms: chat_media::MAX_VIDEO_DURATION_MS + 1,
+            width: 640,
+            height: 480,
+            key_base64_url: "a2V5",
+            nonce_base64_url: "bm9uY2U",
+        };
+        assert!(matches!(
+            build_video_wire(
+                &mut deterministic_rng(4),
+                &sender,
+                Uuid::from_u128(1),
+                Uuid::from_u128(2),
+                sender_uuid,
+                receiver_uuid,
+                &receiver_key,
+                "2026-11-25T12:00:00.000Z",
+                &too_long,
+            ),
+            Err(ChatCryptoError::Duration)
         ));
     }
 

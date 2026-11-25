@@ -389,6 +389,26 @@
           "type": "string"
         }
       }
+    },
+    "UploadVideoAssetResultDto": {
+      "title": "UploadVideoAssetResultDto",
+      "description": "Response of `POST /api/messaging/video-assets`: the opaque AES-GCM ciphertext is stored, and its uuid is bound in the FSCP video block and the send request.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "videoAssetUuid",
+        "contentType"
+      ],
+      "properties": {
+        "videoAssetUuid": {
+          "description": "Persisted asset uuid.",
+          "type": "string"
+        },
+        "contentType": {
+          "description": "Normalised stored container type (parameters stripped).",
+          "type": "string"
+        }
+      }
     }
   }
 }

@@ -41,7 +41,7 @@ use std::rc::Rc;
 
 use flora_client_api_contracts::{
     BridgeExchangeRequest, ConversationsPageDto, MessagesPageDto, UploadImageAssetResultDto,
-    UploadVoiceAssetResultDto,
+    UploadVideoAssetResultDto, UploadVoiceAssetResultDto,
 };
 use flora_client_web::fscp_profile::{
     FscpBootstrapStatus, FscpLocalMaterial, FscpResolveOptions, FscpResolvePorts, FscpRetryOptions,
@@ -55,12 +55,13 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AbortController, AbortSignal, AudioBuffer, AudioContext, Blob, BlobEvent, BlobPropertyBag,
-    BroadcastChannel, CanvasRenderingContext2d, Document, Element, Event, File, FormData, Headers,
-    HtmlAudioElement, HtmlCanvasElement, HtmlInputElement, HtmlTextAreaElement, ImageBitmap,
-    MediaRecorder, MediaRecorderOptions, MediaStream, MediaStreamConstraints, MediaStreamTrack,
-    MessageEvent, ReadableStreamDefaultReader, ReadableStreamReadResult, Request, RequestInit,
-    Response, TextDecodeOptions, TextDecoder, Url, Window,
+    AbortController, AbortSignal, AudioBuffer, AudioContext, AudioNode, Blob, BlobEvent,
+    BlobPropertyBag, BroadcastChannel, CanvasRenderingContext2d, Document, Element, Event, File,
+    FormData, Headers, HtmlAudioElement, HtmlCanvasElement, HtmlInputElement, HtmlTextAreaElement,
+    HtmlVideoElement, ImageBitmap, MediaRecorder, MediaRecorderOptions, MediaStream,
+    MediaStreamConstraints, MediaStreamTrack, MessageEvent, ReadableStreamDefaultReader,
+    ReadableStreamReadResult, RecordingState, Request, RequestInit, Response, TextDecodeOptions,
+    TextDecoder, Url, Window,
 };
 
 use social_web_view::hydration::MAIN_ELEMENT_ID;
@@ -203,6 +204,19 @@ thread_local! {
     /// Decrypted photo assets of the open thread, bounded; object URLs are
     /// revoked when the thread is dropped or locked.
     static PHOTO_MEDIA: RefCell<Vec<PhotoMedia>> = const { RefCell::new(Vec::new()) };
+    /// Composer video-picker button listener.
+    static VIDEO_PICK_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
+    /// Hidden video file-input change listener.
+    static VIDEO_INPUT_CHANGE: RefCell<Option<Closure<dyn FnMut(Event)>>> =
+        const { RefCell::new(None) };
+    /// Delegated video-open listener of the thread (survives row repaints).
+    static VIDEO_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
+    /// A video is being probed, re-encoded, encrypted and sent; the picker
+    /// stays disabled.
+    static VIDEO_SEND_INFLIGHT: Cell<bool> = const { Cell::new(false) };
+    /// Decrypted video assets of the open thread, bounded; object URLs are
+    /// revoked when the thread is dropped or locked.
+    static VIDEO_MEDIA: RefCell<Vec<VideoMedia>> = const { RefCell::new(Vec::new()) };
 }
 
 type PeerListener = RefCell<Option<Closure<dyn FnMut(MessageEvent)>>>;
@@ -239,6 +253,16 @@ struct PhotoMedia {
 /// Bound of the decrypted photo cache; the oldest asset is revoked first and
 /// its bubble returns to the “open photo” state.
 const PHOTO_MEDIA_CACHE: usize = 8;
+
+/// One decrypted video asset of the open thread.
+struct VideoMedia {
+    asset_uuid: String,
+    object_url: String,
+}
+
+/// Bound of the decrypted video cache; the oldest asset is revoked first and
+/// its bubble returns to the "open video" state.
+const VIDEO_MEDIA_CACHE: usize = 4;
 
 #[derive(Clone)]
 struct ShellPeer {
@@ -280,6 +304,12 @@ struct ChatLabels {
     photo_too_large: String,
     photo_unsupported: String,
     photo_unavailable: String,
+    video_preview: String,
+    video_load: String,
+    video_too_large: String,
+    video_too_long: String,
+    video_unsupported: String,
+    video_unavailable: String,
 }
 
 impl ChatLabels {
@@ -315,6 +345,12 @@ impl ChatLabels {
             photo_too_large: config_attr(document, view::LABEL_PHOTO_TOO_LARGE_ATTR),
             photo_unsupported: config_attr(document, view::LABEL_PHOTO_UNSUPPORTED_ATTR),
             photo_unavailable: config_attr(document, view::LABEL_PHOTO_UNAVAILABLE_ATTR),
+            video_preview: config_attr(document, view::LABEL_VIDEO_PREVIEW_ATTR),
+            video_load: config_attr(document, view::LABEL_VIDEO_LOAD_ATTR),
+            video_too_large: config_attr(document, view::LABEL_VIDEO_TOO_LARGE_ATTR),
+            video_too_long: config_attr(document, view::LABEL_VIDEO_TOO_LONG_ATTR),
+            video_unsupported: config_attr(document, view::LABEL_VIDEO_UNSUPPORTED_ATTR),
+            video_unavailable: config_attr(document, view::LABEL_VIDEO_UNAVAILABLE_ATTR),
         }
     }
 }
@@ -965,6 +1001,7 @@ fn set_unlock_state(
     if composer {
         reveal_voice_control(document);
         reveal_photo_control(document);
+        reveal_video_control(document);
     } else {
         cancel_voice_recording(document);
     }
@@ -1018,6 +1055,7 @@ async fn load_conversations(peer: &ShellPeer, document: &Document, idle_guard: b
                     &labels.attachment,
                     &labels.voice_preview,
                     &labels.photo_preview,
+                    &labels.video_preview,
                     decryptor,
                 )
             });
@@ -1111,6 +1149,7 @@ fn request_more_conversations(peer: ShellPeer, document: Document) {
                         &labels.attachment,
                         &labels.voice_preview,
                         &labels.photo_preview,
+                        &labels.video_preview,
                         decryptor,
                     )
                 });
@@ -1176,6 +1215,7 @@ fn request_older_messages(peer: ShellPeer, document: Document) {
                         &labels.attachment,
                         &labels.voice_preview,
                         &labels.photo_preview,
+                        &labels.video_preview,
                         decryptor,
                     )
                 });
@@ -1243,6 +1283,7 @@ async fn load_thread(
             &labels.attachment,
             &labels.voice_preview,
             &labels.photo_preview,
+            &labels.video_preview,
             decryptor,
         )
     });
@@ -1354,6 +1395,7 @@ fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
     install_composer_listener(peer, document);
     install_voice_listeners(peer, document);
     install_photo_listeners(peer, document);
+    install_video_listeners(peer, document);
 }
 
 fn install_unlock_listener(peer: &ShellPeer, document: &Document) {
@@ -1509,7 +1551,7 @@ async fn send_message(
 
     let url =
         chat::send_message_url(&peer.origin, conversation_uuid).map_err(|_| SendFailure::Failed)?;
-    let request_body = chat::send_message_request(&wire, None, None);
+    let request_body = chat::send_message_request(&wire, None, None, None);
     let body = serde_json::to_string(&request_body).map_err(|_| SendFailure::Failed)?;
     let (status, response) = request("POST", &url, token, Some(&body))
         .await
@@ -1620,6 +1662,7 @@ fn restore_composer(document: &Document) {
     toggle_hidden(document, view::COMPOSER_SEND_ID, false);
     reveal_voice_control(document);
     reveal_photo_control(document);
+    reveal_video_control(document);
     if let Some(stop) = document.get_element_by_id(view::VOICE_STOP_ID) {
         let _ = stop.remove_attribute("disabled");
     }
@@ -1634,6 +1677,7 @@ fn enter_recording_ui(document: &Document, labels: &ChatLabels) {
     toggle_hidden(document, view::COMPOSER_SEND_ID, true);
     toggle_hidden(document, view::COMPOSER_VOICE_ID, true);
     toggle_hidden(document, view::COMPOSER_PHOTO_ID, true);
+    toggle_hidden(document, view::COMPOSER_VIDEO_ID, true);
     toggle_hidden(document, view::VOICE_PANEL_ID, false);
     hide_composer_error(document);
     set_recording_status(document, labels, 0);
@@ -2080,7 +2124,7 @@ async fn send_voice_take(
             return;
         }
     };
-    let request_body = chat::send_message_request(&wire, None, Some(&asset_uuid));
+    let request_body = chat::send_message_request(&wire, None, None, Some(&asset_uuid));
     let Ok(body) = serde_json::to_string(&request_body) else {
         show_composer_error(document, &labels.composer_error);
         return;
@@ -2569,7 +2613,7 @@ fn install_photo_listeners(peer: &ShellPeer, document: &Document) {
             let Some(input) = input.dyn_ref::<HtmlInputElement>() else {
                 return;
             };
-            let _ = input.click();
+            input.click();
         });
         let _ = button.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
         PHOTO_PICK_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
@@ -2765,7 +2809,7 @@ async fn send_photo(
     })?;
     let url = chat::send_message_url(&peer.origin, conversation_uuid)
         .map_err(|_| PhotoFailure::Failed)?;
-    let request_body = chat::send_message_request(&wire, Some(&asset_uuid), None);
+    let request_body = chat::send_message_request(&wire, Some(&asset_uuid), None, None);
     let body = serde_json::to_string(&request_body).map_err(|_| PhotoFailure::Failed)?;
     match request("POST", &url, token, Some(&body)).await {
         Ok((200, response)) if chat::parse_send_result(200, &response).is_ok() => Ok(()),
@@ -3167,6 +3211,923 @@ fn append_photos(
     let _ = parent.append_child(&grid);
 }
 
+// ── Video messages (`P6-2p`) ────────────────────────────────────────────────────
+
+/// Why a video could not be probed, encoded, encrypted or sent.
+enum VideoFailure {
+    Unauthorized,
+    TooLarge,
+    TooLong,
+    Unsupported,
+    Failed,
+}
+
+/// One prepared clip, ready to encrypt and send.
+struct PreparedVideo {
+    bytes: Vec<u8>,
+    content_type: String,
+    duration_ms: u64,
+    width: u32,
+    height: u32,
+}
+
+/// Whether this browser has a media element the picker can probe.
+fn video_supported() -> bool {
+    web_sys::window().is_some()
+}
+
+/// Reveals the video control once the composer is usable.
+fn reveal_video_control(document: &Document) {
+    toggle_hidden(document, view::COMPOSER_VIDEO_ID, !video_supported());
+}
+
+/// Installs the video picker, its hidden file input and the delegated open
+/// listener of the thread.
+fn install_video_listeners(peer: &ShellPeer, document: &Document) {
+    if let Some(button) = document.get_element_by_id(view::COMPOSER_VIDEO_ID) {
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            event.prevent_default();
+            let Some(input) = document.get_element_by_id(view::COMPOSER_VIDEO_INPUT_ID) else {
+                return;
+            };
+            let Some(input) = input.dyn_ref::<HtmlInputElement>() else {
+                return;
+            };
+            input.click();
+        });
+        let _ = button.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        VIDEO_PICK_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(input) = document.get_element_by_id(view::COMPOSER_VIDEO_INPUT_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            event.prevent_default();
+            let Some(input) = document.get_element_by_id(view::COMPOSER_VIDEO_INPUT_ID) else {
+                return;
+            };
+            let Some(input) = input.dyn_ref::<HtmlInputElement>() else {
+                return;
+            };
+            let file: Option<File> = input.files().and_then(|files| files.item(0));
+            // Clearing the value lets the user pick the same file again.
+            input.set_value("");
+            let Some(file) = file else {
+                return;
+            };
+            start_video_send(&peer, &document, file);
+        });
+        let _ = input.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
+        VIDEO_INPUT_CHANGE.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(thread) = document.get_element_by_id(view::THREAD_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            let Some(target) = event
+                .target()
+                .and_then(|value| value.dyn_into::<Element>().ok())
+            else {
+                return;
+            };
+            let Ok(Some(button)) = target.closest("[data-video-load]") else {
+                return;
+            };
+            let asset = button.get_attribute("data-asset").unwrap_or_default();
+            if !chat::is_uuid(&asset) {
+                return;
+            }
+            event.prevent_default();
+            load_video(&peer, &document, &asset);
+        });
+        let _ = thread.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        VIDEO_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+}
+
+fn set_video_picker_enabled(document: &Document, enabled: bool) {
+    if let Some(button) = document.get_element_by_id(view::COMPOSER_VIDEO_ID) {
+        if enabled {
+            let _ = button.remove_attribute("disabled");
+        } else {
+            let _ = button.set_attribute("disabled", "");
+        }
+    }
+    if let Some(form) = document.get_element_by_id(view::COMPOSER_ID) {
+        if enabled {
+            let _ = form.remove_attribute("aria-busy");
+        } else {
+            let _ = form.set_attribute("aria-busy", "true");
+        }
+    }
+}
+
+/// Picks one clip, prepares it, encrypts it and sends it.
+fn start_video_send(peer: &ShellPeer, document: &Document, file: File) {
+    if VIDEO_SEND_INFLIGHT.get() {
+        return;
+    }
+    let labels = ChatLabels::from_main(document);
+    let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let Some(conversation) = SELECTED.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let Some(peer_uuid) = SELECTED_PEER.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let Some(viewer) = IDENTITY.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    if FSCP.with(|slot| slot.borrow().is_none()) {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    }
+    // `File` is a `Blob` in the DOM; the picker checked its type and size.
+    let name = file.name();
+    let blob: Blob = file.unchecked_into();
+    let Some(mime) = video_input_mime(&blob.type_(), &name) else {
+        show_composer_error(document, &labels.video_unsupported);
+        return;
+    };
+    if blob.size() > chat_media::MAX_VIDEO_INPUT_BYTES {
+        show_composer_error(document, &labels.video_too_large);
+        return;
+    }
+    VIDEO_SEND_INFLIGHT.set(true);
+    set_video_picker_enabled(document, false);
+    hide_composer_error(document);
+    let revision = revision();
+    let peer = peer.clone();
+    let document = document.clone();
+    spawn_local(async move {
+        let outcome = send_video(
+            &peer,
+            &token,
+            &conversation,
+            &peer_uuid,
+            &viewer,
+            &blob,
+            &mime,
+        )
+        .await;
+        VIDEO_SEND_INFLIGHT.set(false);
+        if !same_revision(revision) {
+            return;
+        }
+        set_video_picker_enabled(&document, true);
+        let labels = ChatLabels::from_main(&document);
+        match outcome {
+            Ok(()) => {
+                hide_composer_error(&document);
+                load_thread(&peer, &document, &conversation, &labels, false).await;
+                load_conversations(&peer, &document, false).await;
+                probe_unread(&peer, &document).await;
+            }
+            Err(VideoFailure::Unauthorized) => end_session(&document, &peer),
+            Err(VideoFailure::TooLarge) => {
+                show_composer_error(&document, &labels.video_too_large);
+            }
+            Err(VideoFailure::TooLong) => {
+                show_composer_error(&document, &labels.video_too_long);
+            }
+            Err(VideoFailure::Unsupported) => {
+                show_composer_error(&document, &labels.video_unsupported);
+            }
+            Err(VideoFailure::Failed) => {
+                show_composer_error(&document, &labels.composer_error);
+            }
+        }
+    });
+}
+
+/// Picker MIME: the declared type when accepted, otherwise the file extension.
+fn video_input_mime(declared: &str, name: &str) -> Option<String> {
+    if chat_media::is_supported_video_mime(declared) {
+        return Some(
+            declared
+                .split(';')
+                .next()
+                .unwrap_or(declared)
+                .trim()
+                .to_lowercase(),
+        );
+    }
+    let name = name.trim().to_lowercase();
+    let extension = name.rsplit('/').next().unwrap_or(&name);
+    let mime = if extension.ends_with(".mp4") || extension.ends_with(".m4v") {
+        "video/mp4"
+    } else if extension.ends_with(".mov") {
+        "video/quicktime"
+    } else if extension.ends_with(".webm") {
+        "video/webm"
+    } else {
+        return None;
+    };
+    Some(mime.to_string())
+}
+
+async fn send_video(
+    peer: &ShellPeer,
+    token: &str,
+    conversation_uuid: &str,
+    peer_uuid: &str,
+    viewer: &str,
+    blob: &Blob,
+    mime: &str,
+) -> Result<(), VideoFailure> {
+    let prepared = prepare_video(blob, mime).await?;
+    if prepared.bytes.is_empty() || prepared.bytes.len() as u64 > chat_media::MAX_VIDEO_SEND_BYTES {
+        return Err(VideoFailure::TooLarge);
+    }
+    let key =
+        chat_media::AssetKey::random(&mut WebSecureRandom).map_err(|_| VideoFailure::Failed)?;
+    let ciphertext = key
+        .encrypt(&prepared.bytes)
+        .map_err(|_| VideoFailure::Failed)?;
+    let cipher_blob = blob_from_bytes(&ciphertext, "application/octet-stream")
+        .map_err(|()| VideoFailure::Failed)?;
+    let uploaded = upload_video_asset(
+        peer,
+        token,
+        peer_uuid,
+        &cipher_blob,
+        prepared.duration_ms,
+        &prepared.content_type,
+    )
+    .await?;
+    let asset_uuid = uploaded.video_asset_uuid.clone();
+    let receiver_key = match peer_agreement_key(peer, token, peer_uuid).await {
+        Ok(key) => key,
+        Err(SendFailure::Unauthorized) => return Err(VideoFailure::Unauthorized),
+        Err(SendFailure::Failed) => return Err(VideoFailure::Failed),
+    };
+    let created_at = js_sys::Date::new_0()
+        .to_iso_string()
+        .as_string()
+        .unwrap_or_default();
+    let key_base64_url = key.key_base64_url();
+    let nonce_base64_url = key.nonce_base64_url();
+    let wire = FSCP.with(|slot| {
+        let guard = slot.borrow();
+        let material = guard.as_ref().ok_or(VideoFailure::Failed)?;
+        chat_crypto::build_video_wire(
+            &mut WebSecureRandom,
+            material,
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            viewer,
+            peer_uuid,
+            &receiver_key,
+            &created_at,
+            &chat_crypto::VideoAssetInput {
+                asset_uuid: &asset_uuid,
+                content_type: &prepared.content_type,
+                duration_ms: prepared.duration_ms,
+                width: prepared.width,
+                height: prepared.height,
+                key_base64_url: &key_base64_url,
+                nonce_base64_url: &nonce_base64_url,
+            },
+        )
+        .map_err(|_| VideoFailure::Failed)
+    })?;
+    let url = chat::send_message_url(&peer.origin, conversation_uuid)
+        .map_err(|_| VideoFailure::Failed)?;
+    let request_body = chat::send_message_request(&wire, None, Some(&asset_uuid), None);
+    let body = serde_json::to_string(&request_body).map_err(|_| VideoFailure::Failed)?;
+    match request("POST", &url, token, Some(&body)).await {
+        Ok((200, response)) if chat::parse_send_result(200, &response).is_ok() => Ok(()),
+        Ok((401, _)) => Err(VideoFailure::Unauthorized),
+        _ => Err(VideoFailure::Failed),
+    }
+}
+
+/// Probes metadata and, when needed, re-encodes the clip on a canvas.
+async fn prepare_video(blob: &Blob, mime: &str) -> Result<PreparedVideo, VideoFailure> {
+    let url = Url::create_object_url_with_blob(blob).map_err(|_| VideoFailure::Failed)?;
+    let probed = probe_video(&url).await;
+    let (duration_ms, width, height) = match probed {
+        Ok(probed) => probed,
+        Err(failure) => {
+            let _ = Url::revoke_object_url(&url);
+            return Err(failure);
+        }
+    };
+    if duration_ms > chat_media::MAX_VIDEO_DURATION_MS {
+        let _ = Url::revoke_object_url(&url);
+        return Err(VideoFailure::TooLong);
+    }
+    let size = blob.size() as u64;
+    if !chat_media::video_needs_transcode(mime, size) {
+        let bytes = blob_bytes(blob).await.map_err(|()| VideoFailure::Failed);
+        let _ = Url::revoke_object_url(&url);
+        return Ok(PreparedVideo {
+            bytes: bytes?,
+            content_type: mime.to_string(),
+            duration_ms,
+            width,
+            height,
+        });
+    }
+    let recorder_mime = match pick_video_recorder_mime() {
+        Some(mime) => mime,
+        None => {
+            // A small clip that is already a browser container can still be
+            // sent as is; anything larger needs the re-encoder.
+            if size > chat_media::MAX_VIDEO_SEND_BYTES {
+                let _ = Url::revoke_object_url(&url);
+                return Err(VideoFailure::TooLarge);
+            }
+            let bytes = blob_bytes(blob).await.map_err(|()| VideoFailure::Failed);
+            let _ = Url::revoke_object_url(&url);
+            return Ok(PreparedVideo {
+                bytes: bytes?,
+                content_type: mime.to_string(),
+                duration_ms,
+                width,
+                height,
+            });
+        }
+    };
+    let outcome = transcode_video(&url, width, height, &recorder_mime).await;
+    let _ = Url::revoke_object_url(&url);
+    let (bytes, width, height) = outcome?;
+    if bytes.is_empty() {
+        return Err(VideoFailure::Failed);
+    }
+    if bytes.len() as u64 > chat_media::MAX_VIDEO_SEND_BYTES {
+        return Err(VideoFailure::TooLarge);
+    }
+    Ok(PreparedVideo {
+        bytes,
+        content_type: video_base_type(&recorder_mime).to_string(),
+        duration_ms,
+        width,
+        height,
+    })
+}
+
+/// Reads duration and dimensions from a detached `<video>` element.
+async fn probe_video(url: &str) -> Result<(u64, u32, u32), VideoFailure> {
+    let window = web_sys::window().ok_or(VideoFailure::Failed)?;
+    let document = window.document().ok_or(VideoFailure::Failed)?;
+    let element = document
+        .create_element("video")
+        .map_err(|_| VideoFailure::Failed)?;
+    let video = element
+        .dyn_into::<HtmlVideoElement>()
+        .map_err(|_| VideoFailure::Failed)?;
+    video.set_preload("metadata");
+    video.set_muted(true);
+    let promise = media_event_promise(&video, "loadedmetadata");
+    video.set_src(url);
+    JsFuture::from(promise)
+        .await
+        .map_err(|_| VideoFailure::Unsupported)?;
+    let duration_ms = chat_media::video_duration_ms(video.duration());
+    let width = video.video_width();
+    let height = video.video_height();
+    video.set_src("");
+    Ok((duration_ms, width, height))
+}
+
+/// First `MediaRecorder` video container this browser accepts.
+fn pick_video_recorder_mime() -> Option<String> {
+    if !js_sys::Reflect::has(
+        web_sys::window()?.as_ref(),
+        &JsValue::from_str("MediaRecorder"),
+    )
+    .unwrap_or(false)
+    {
+        return None;
+    }
+    chat_media::VIDEO_RECORDER_MIMES
+        .iter()
+        .find(|mime| MediaRecorder::is_type_supported(mime))
+        .map(|mime| (*mime).to_string())
+}
+
+fn video_base_type(mime: &str) -> &str {
+    mime.split(';').next().unwrap_or(mime).trim()
+}
+
+/// Re-encodes the clip in real time: canvas frames plus a Web Audio destination
+/// feed one `MediaRecorder`; the source audio never reaches the speakers.
+async fn transcode_video(
+    url: &str,
+    width: u32,
+    height: u32,
+    recorder_mime: &str,
+) -> Result<(Vec<u8>, u32, u32), VideoFailure> {
+    let window = web_sys::window().ok_or(VideoFailure::Unsupported)?;
+    let document = window.document().ok_or(VideoFailure::Unsupported)?;
+    let element = document
+        .create_element("video")
+        .map_err(|_| VideoFailure::Unsupported)?;
+    let video = element
+        .dyn_into::<HtmlVideoElement>()
+        .map_err(|_| VideoFailure::Unsupported)?;
+    video.set_preload("auto");
+    let _ = video.set_attribute("playsinline", "");
+    let can_play = media_event_promise(&video, "canplay");
+    video.set_src(url);
+    JsFuture::from(can_play)
+        .await
+        .map_err(|_| VideoFailure::Unsupported)?;
+
+    let (target_width, target_height) =
+        chat_media::video_dimensions(width, height, chat_media::VIDEO_MAX_EDGE);
+    let element = document
+        .create_element("canvas")
+        .map_err(|_| VideoFailure::Failed)?;
+    let canvas = element
+        .dyn_into::<HtmlCanvasElement>()
+        .map_err(|_| VideoFailure::Failed)?;
+    canvas.set_width(target_width);
+    canvas.set_height(target_height);
+    let context = canvas
+        .get_context("2d")
+        .map_err(|_| VideoFailure::Failed)?
+        .ok_or(VideoFailure::Failed)?
+        .dyn_into::<CanvasRenderingContext2d>()
+        .map_err(|_| VideoFailure::Failed)?;
+
+    let canvas_stream = canvas
+        .capture_stream()
+        .map_err(|_| VideoFailure::Unsupported)?;
+    let audio_context = AudioContext::new().map_err(|_| VideoFailure::Unsupported)?;
+    let source = audio_context
+        .create_media_element_source(video.unchecked_ref())
+        .map_err(|_| VideoFailure::Unsupported)?;
+    let destination = audio_context
+        .create_media_stream_destination()
+        .map_err(|_| VideoFailure::Unsupported)?;
+    let source_node: &AudioNode = source.unchecked_ref();
+    let destination_node: &AudioNode = destination.unchecked_ref();
+    let _ = source_node.connect_with_audio_node(destination_node);
+
+    let tracks = js_sys::Array::new();
+    for track in canvas_stream.get_video_tracks().iter() {
+        tracks.push(&track);
+    }
+    for track in destination.stream().get_audio_tracks().iter() {
+        tracks.push(&track);
+    }
+    let stream = MediaStream::new_with_tracks(tracks.as_ref()).map_err(|_| VideoFailure::Failed)?;
+    let options = MediaRecorderOptions::new();
+    options.set_mime_type(recorder_mime);
+    options.set_video_bits_per_second(chat_media::VIDEO_BITS_PER_SECOND);
+    options.set_audio_bits_per_second(chat_media::VIDEO_AUDIO_BITS_PER_SECOND);
+    let recorder =
+        MediaRecorder::new_with_media_stream_and_media_recorder_options(&stream, &options)
+            .map_err(|_| VideoFailure::Unsupported)?;
+
+    let chunks: Rc<RefCell<Vec<Blob>>> = Rc::new(RefCell::new(Vec::new()));
+    let data_chunks = chunks.clone();
+    let on_data = Closure::<dyn FnMut(BlobEvent)>::new(move |event: BlobEvent| {
+        if let Some(data) = event.data()
+            && data.size() > 0.0
+        {
+            data_chunks.borrow_mut().push(data);
+        }
+    });
+    recorder.set_ondataavailable(Some(on_data.as_ref().unchecked_ref()));
+
+    let stopped = js_sys::Promise::new(&mut |resolve, reject| {
+        let resolve = resolve.clone();
+        let on_stop = Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+            let _ = resolve.call0(&JsValue::NULL);
+        });
+        let on_error = Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+            let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("video recorder"));
+        });
+        recorder.set_onstop(Some(on_stop.as_ref().unchecked_ref()));
+        recorder.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+        on_stop.forget();
+        on_error.forget();
+    });
+
+    recorder
+        .start_with_time_slice(1_000)
+        .map_err(|_| VideoFailure::Unsupported)?;
+    let draw_context = context.clone();
+    let draw_video = video.clone();
+    let draw_width = f64::from(target_width);
+    let draw_height = f64::from(target_height);
+    let draw = Closure::<dyn FnMut()>::new(move || {
+        let _ = draw_context.draw_image_with_html_video_element_and_dw_and_dh(
+            &draw_video,
+            0.0,
+            0.0,
+            draw_width,
+            draw_height,
+        );
+    });
+    let draw_handle = window
+        .set_interval_with_callback_and_timeout_and_arguments_0(draw.as_ref().unchecked_ref(), 33)
+        .map_err(|_| VideoFailure::Failed)?;
+
+    let ended = media_event_promise(&video, "ended");
+    let play = video.play().map_err(|_| VideoFailure::Unsupported)?;
+    let played = JsFuture::from(play).await;
+
+    let mut failure = None;
+    if played.is_ok() {
+        if JsFuture::from(ended).await.is_err() {
+            failure = Some(VideoFailure::Failed);
+        }
+    } else {
+        failure = Some(VideoFailure::Unsupported);
+    }
+    window.clear_interval_with_handle(draw_handle);
+    if recorder.state() != RecordingState::Inactive {
+        let _ = recorder.stop();
+    }
+    let stopped = JsFuture::from(stopped).await;
+    let _ = video.pause();
+    video.set_src("");
+    for track in stream.get_tracks().iter() {
+        if let Ok(track) = track.dyn_into::<MediaStreamTrack>() {
+            track.stop();
+        }
+    }
+    let _ = audio_context.close();
+    match failure {
+        Some(failure) => Err(failure),
+        None => {
+            stopped.map_err(|_| VideoFailure::Failed)?;
+            let blob = blob_from_chunks(&chunks.borrow(), video_base_type(recorder_mime))
+                .map_err(|()| VideoFailure::Failed)?;
+            let bytes = blob_bytes(&blob).await.map_err(|()| VideoFailure::Failed)?;
+            Ok((bytes, target_width, target_height))
+        }
+    }
+}
+
+/// Promise for one media element event; rejects on `error` or after 20 s.
+///
+/// The listeners live on the detached element and are collected with it, so the
+/// probe still works without a visible `<video>` in the page.
+fn media_event_promise(video: &HtmlVideoElement, event: &str) -> js_sys::Promise {
+    let video = video.clone();
+    let name = event.to_string();
+    let window = web_sys::window();
+    js_sys::Promise::new(&mut move |resolve, reject| {
+        let success = {
+            let resolve = resolve.clone();
+            Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+                let _ = resolve.call0(&JsValue::NULL);
+            })
+        };
+        let failure = {
+            let reject = reject.clone();
+            Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+                let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("media event"));
+            })
+        };
+        let _ = video.add_event_listener_with_callback(&name, success.as_ref().unchecked_ref());
+        let _ = video.add_event_listener_with_callback("error", failure.as_ref().unchecked_ref());
+        success.forget();
+        failure.forget();
+        if let Some(window) = &window {
+            let timeout = Closure::once_into_js(move || {
+                let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("media timeout"));
+            });
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                timeout.unchecked_ref(),
+                20_000,
+            );
+        }
+    })
+}
+
+/// Uploads the AES-GCM ciphertext as one multipart field.
+async fn upload_video_asset(
+    peer: &ShellPeer,
+    token: &str,
+    peer_uuid: &str,
+    ciphertext: &Blob,
+    duration_ms: u64,
+    content_type: &str,
+) -> Result<UploadVideoAssetResultDto, VideoFailure> {
+    let url = chat::video_upload_url(&peer.origin).map_err(|_| VideoFailure::Failed)?;
+    let window = web_sys::window().ok_or(VideoFailure::Failed)?;
+    let form = FormData::new().map_err(|_| VideoFailure::Failed)?;
+    form.append_with_str("toUserUuid", peer_uuid)
+        .map_err(|_| VideoFailure::Failed)?;
+    form.append_with_str("durationMs", &duration_ms.to_string())
+        .map_err(|_| VideoFailure::Failed)?;
+    form.append_with_str("contentType", content_type)
+        .map_err(|_| VideoFailure::Failed)?;
+    form.append_with_blob_and_filename("file", ciphertext, "video")
+        .map_err(|_| VideoFailure::Failed)?;
+    let headers = Headers::new().map_err(|_| VideoFailure::Failed)?;
+    headers
+        .set("authorization", &format!("Bearer {token}"))
+        .map_err(|_| VideoFailure::Failed)?;
+    let init = RequestInit::new();
+    init.set_method("POST");
+    init.set_mode(web_sys::RequestMode::Cors);
+    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_headers_headers(&headers);
+    init.set_body(form.as_ref());
+    let request = Request::new_with_str_and_init(&url, &init).map_err(|_| VideoFailure::Failed)?;
+    let response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| VideoFailure::Failed)?
+        .dyn_into::<Response>()
+        .map_err(|_| VideoFailure::Failed)?;
+    let status = response.status();
+    let text = JsFuture::from(response.text().map_err(|_| VideoFailure::Failed)?)
+        .await
+        .map_err(|_| VideoFailure::Failed)?
+        .as_string()
+        .unwrap_or_default();
+    match status {
+        200 => serde_json::from_str::<UploadVideoAssetResultDto>(&text)
+            .map_err(|_| VideoFailure::Failed),
+        401 => Err(VideoFailure::Unauthorized),
+        _ => Err(VideoFailure::Failed),
+    }
+}
+
+/// Finds the video metadata of an asset in the painted thread rows.
+fn video_row(asset_uuid: &str) -> Option<chat::VideoMessage> {
+    THREAD_ROWS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .find_map(|row| {
+                row.video
+                    .as_ref()
+                    .filter(|video| video.asset_uuid == asset_uuid)
+            })
+            .cloned()
+    })
+}
+
+/// Cached object URL of an already opened video.
+fn cached_video_url(asset_uuid: &str) -> Option<String> {
+    VIDEO_MEDIA.with(|slot| {
+        slot.borrow()
+            .iter()
+            .find(|entry| entry.asset_uuid == asset_uuid)
+            .map(|entry| entry.object_url.clone())
+    })
+}
+
+fn video_cell(document: &Document, asset_uuid: &str) -> Option<Element> {
+    document
+        .query_selector(&format!("[data-video][data-asset=\"{asset_uuid}\"]"))
+        .ok()
+        .flatten()
+}
+
+/// Paints one decrypted clip into its bubble.
+fn paint_video(document: &Document, asset_uuid: &str, object_url: &str) {
+    let Some(cell) = video_cell(document, asset_uuid) else {
+        return;
+    };
+    let _ = cell.set_attribute("data-state", "ready");
+    if let Ok(Some(button)) = cell.query_selector("[data-video-load]") {
+        let _ = button.set_attribute("hidden", "");
+        let _ = button.set_attribute("disabled", "");
+    }
+    if let Ok(Some(player)) = cell.query_selector("[data-video-player]") {
+        let _ = player.set_attribute("src", object_url);
+        let _ = player.remove_attribute("hidden");
+        if let Some(player) = player.dyn_ref::<HtmlVideoElement>() {
+            player.load();
+        }
+    }
+    if let Ok(Some(status)) = cell.query_selector("[data-video-status]") {
+        let node: &web_sys::Node = status.as_ref();
+        node.set_text_content(Some(""));
+        let _ = status.set_attribute("hidden", "");
+    }
+}
+
+/// Returns one bubble to the “open video” state after its object URL is revoked.
+fn reset_video_cell(document: &Document, asset_uuid: &str) {
+    let Some(cell) = video_cell(document, asset_uuid) else {
+        return;
+    };
+    let _ = cell.set_attribute("data-state", "idle");
+    if let Ok(Some(player)) = cell.query_selector("[data-video-player]") {
+        if let Some(player) = player.dyn_ref::<HtmlVideoElement>() {
+            let _ = player.pause();
+            let _ = player.remove_attribute("src");
+            player.load();
+        }
+        let _ = player.set_attribute("hidden", "");
+    }
+    if let Ok(Some(button)) = cell.query_selector("[data-video-load]") {
+        let _ = button.remove_attribute("hidden");
+        let _ = button.remove_attribute("disabled");
+    }
+}
+
+/// Turns one video bubble into its localized error state.
+fn show_video_error(document: &Document, asset_uuid: &str, label: &str) {
+    let Some(cell) = video_cell(document, asset_uuid) else {
+        return;
+    };
+    let _ = cell.set_attribute("data-state", "error");
+    if let Ok(Some(button)) = cell.query_selector("[data-video-load]") {
+        let _ = button.set_attribute("hidden", "");
+        let _ = button.set_attribute("disabled", "");
+    }
+    if let Ok(Some(status)) = cell.query_selector("[data-video-status]") {
+        let node: &web_sys::Node = status.as_ref();
+        node.set_text_content(Some(label));
+        let _ = status.remove_attribute("hidden");
+    }
+}
+
+/// Fetches, decrypts and opens one clip on first open.
+fn load_video(peer: &ShellPeer, document: &Document, asset_uuid: &str) {
+    if cached_video_url(asset_uuid).is_some() {
+        return;
+    }
+    let labels = ChatLabels::from_main(document);
+    let Some(video) = video_row(asset_uuid) else {
+        return;
+    };
+    if !chat_media::is_renderable_video_mime(&video.content_type) {
+        show_video_error(document, asset_uuid, &labels.video_unsupported);
+        return;
+    }
+    let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
+    if let Some(cell) = video_cell(document, asset_uuid) {
+        let _ = cell.set_attribute("data-state", "loading");
+        if let Ok(Some(button)) = cell.query_selector("[data-video-load]") {
+            let _ = button.set_attribute("disabled", "");
+        }
+    }
+    let peer = peer.clone();
+    let document = document.clone();
+    let asset = asset_uuid.to_string();
+    spawn_local(async move {
+        let bytes = match fetch_asset_bytes(
+            &match chat::video_asset_url(&peer.origin, &asset) {
+                Ok(url) => url,
+                Err(_) => {
+                    let labels = ChatLabels::from_main(&document);
+                    show_video_error(&document, &asset, &labels.video_unavailable);
+                    return;
+                }
+            },
+            &token,
+        )
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(VoiceFailure::Unauthorized) => {
+                end_session(&document, &peer);
+                return;
+            }
+            Err(VoiceFailure::Failed) => {
+                let labels = ChatLabels::from_main(&document);
+                show_video_error(&document, &asset, &labels.video_unavailable);
+                return;
+            }
+        };
+        let plaintext =
+            match chat_media::AssetKey::from_base64(&video.key_base64_url, &video.nonce_base64_url)
+                .and_then(|key| key.decrypt(&bytes))
+            {
+                Ok(plaintext) => plaintext,
+                Err(_) => {
+                    let labels = ChatLabels::from_main(&document);
+                    show_video_error(&document, &asset, &labels.video_unavailable);
+                    return;
+                }
+            };
+        let mime = chat_media::video_mime(&video.content_type);
+        let Ok(blob) = blob_from_bytes(&plaintext, mime) else {
+            let labels = ChatLabels::from_main(&document);
+            show_video_error(&document, &asset, &labels.video_unavailable);
+            return;
+        };
+        let Ok(url) = Url::create_object_url_with_blob(&blob) else {
+            let labels = ChatLabels::from_main(&document);
+            show_video_error(&document, &asset, &labels.video_unavailable);
+            return;
+        };
+        paint_video(&document, &asset, &url);
+        VIDEO_MEDIA.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            guard.push(VideoMedia {
+                asset_uuid: asset.clone(),
+                object_url: url,
+            });
+            while guard.len() > VIDEO_MEDIA_CACHE {
+                let evicted = guard.remove(0);
+                reset_video_cell(&document, &evicted.asset_uuid);
+                let _ = Url::revoke_object_url(&evicted.object_url);
+            }
+        });
+    });
+}
+
+/// Revokes every decrypted clip of the thread (lock, logout, switch).
+fn clear_videos() {
+    VIDEO_MEDIA.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        for entry in guard.drain(..) {
+            let _ = Url::revoke_object_url(&entry.object_url);
+        }
+    });
+}
+
+/// Appends the video bubble: hidden label, open control, duration and a
+/// `<video controls>` that receives a same-origin blob URL on first open.
+fn append_video_card(
+    document: &Document,
+    parent: &Element,
+    video: &chat::VideoMessage,
+    labels: &ChatLabels,
+) {
+    let Some(card) = create(document, "div", "flora-chat__video") else {
+        return;
+    };
+    let _ = card.set_attribute("data-video", "");
+    let _ = card.set_attribute("data-asset", &video.asset_uuid);
+    append_text(
+        document,
+        &card,
+        "span",
+        "flora-visually-hidden",
+        &labels.video_preview,
+    );
+    let renderable = chat_media::is_renderable_video_mime(&video.content_type);
+    let button = create(document, "button", "flora-chat__video-load");
+    if let Some(button) = &button {
+        let _ = button.set_attribute("type", "button");
+        let _ = button.set_attribute("data-video-load", "");
+        let _ = button.set_attribute("data-asset", &video.asset_uuid);
+        button.set_text_content(Some(&labels.video_load));
+        if !renderable {
+            let _ = button.set_attribute("hidden", "");
+            let _ = button.set_attribute("disabled", "");
+        }
+        let _ = card.append_child(button);
+    }
+    if video.duration_ms > 0 {
+        append_text(
+            document,
+            &card,
+            "span",
+            "flora-chat__video-time",
+            &chat_media::format_duration(video.duration_ms),
+        );
+    }
+    if let Some(player) = create(document, "video", "flora-chat__video-player") {
+        let _ = player.set_attribute("data-video-player", "");
+        let _ = player.set_attribute("controls", "");
+        let _ = player.set_attribute("preload", "metadata");
+        let _ = player.set_attribute("playsinline", "");
+        let _ = player.set_attribute("hidden", "");
+        let _ = card.append_child(&player);
+    }
+    let status = create(document, "p", "flora-chat__video-status");
+    if let Some(status) = &status {
+        let _ = status.set_attribute("role", "status");
+        let _ = status.set_attribute("data-video-status", "");
+        let _ = status.set_attribute("hidden", "");
+        let _ = card.append_child(status);
+    }
+    if !renderable {
+        let _ = card.set_attribute("data-state", "error");
+        if let Some(status) = &status {
+            let node: &web_sys::Node = status.as_ref();
+            node.set_text_content(Some(&labels.video_unsupported));
+            let _ = status.remove_attribute("hidden");
+        }
+    } else if let Some(url) = cached_video_url(&video.asset_uuid) {
+        let _ = card.set_attribute("data-state", "ready");
+        if let Some(button) = &button {
+            let _ = button.set_attribute("hidden", "");
+            let _ = button.set_attribute("disabled", "");
+        }
+        if let Ok(Some(player)) = card.query_selector("[data-video-player]") {
+            let _ = player.set_attribute("src", &url);
+            let _ = player.remove_attribute("hidden");
+        }
+    } else {
+        let _ = card.set_attribute("data-state", "idle");
+    }
+    let _ = parent.append_child(&card);
+}
+
 fn select_conversation(
     peer_window: ShellPeer,
     document: Document,
@@ -3193,6 +4154,7 @@ fn select_conversation(
     clear_children(&document, view::THREAD_ID);
     clear_voice_media();
     clear_photos();
+    clear_videos();
     let labels = ChatLabels::from_main(&document);
     spawn_local(async move {
         load_thread(&peer_window, &document, &uuid, &labels, false).await;
@@ -3308,6 +4270,9 @@ fn render_thread(
             append_voice_card(document, &item, voice, labels);
         }
         append_photos(document, &item, &row.images, labels);
+        if let Some(video) = &row.video {
+            append_video_card(document, &item, video, labels);
+        }
         append_time(document, &item, "flora-chat__message-time", &row.at);
         let _ = thread.append_child(&item);
     }
@@ -3328,6 +4293,7 @@ fn reset_thread(document: &Document) {
     clear_children(document, view::THREAD_ID);
     clear_voice_media();
     clear_photos();
+    clear_videos();
     set_peer_name(document, "");
     toggle_hidden(document, view::PEER_NAME_ID, true);
     toggle_hidden(document, view::THREAD_EMPTY_ID, false);
@@ -4036,6 +5002,7 @@ fn lock_keys(document: &Document) {
     THREAD_PAGED.set(false);
     clear_voice_media();
     clear_photos();
+    clear_videos();
     set_more_visible(document, view::CONVERSATIONS_MORE_ID, false);
     set_more_visible(document, view::THREAD_MORE_ID, false);
     for id in [view::CONVERSATIONS_ID, view::THREAD_ID] {
@@ -4210,6 +5177,7 @@ fn config_attr(document: &Document, attribute: &str) -> String {
         view::LABELS_ID,
         view::VOICE_LABELS_ID,
         view::PHOTO_LABELS_ID,
+        view::VIDEO_LABELS_ID,
     ] {
         if let Some(value) = document
             .get_element_by_id(id)

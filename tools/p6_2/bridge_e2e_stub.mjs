@@ -159,6 +159,7 @@ export function startStub() {
     wires: [],
     voices: new Map(),
     images: new Map(),
+    videos: new Map(),
     liveThread: [],
     notifications: [],
     sseConnects: 0,
@@ -668,6 +669,68 @@ export function startStub() {
       response.end(asset.bytes);
       return;
     }
+    if (
+      pathname === "/api/messaging/video-assets" &&
+      request.method === "POST"
+    ) {
+      const fields = parseMultipart(body, request.headers["content-type"]);
+      const file = fields?.file;
+      const toUserUuid = fields?.toUserUuid?.content?.toString("utf8") ?? "";
+      const declaredType = fields?.contentType?.content?.toString("utf8") ?? "";
+      const durationMs = Number.parseInt(
+        fields?.durationMs?.content?.toString("utf8") ?? "0",
+        10,
+      );
+      entry.multipart = {
+        toUserUuid,
+        contentType: declaredType,
+        durationMs,
+        bytes: file?.content?.length ?? 0,
+        fileContentType: file?.contentType ?? null,
+      };
+      if (
+        !file ||
+        !file.content.length ||
+        toUserUuid !== BOB ||
+        !(durationMs >= 0)
+      ) {
+        json(response, 400, { error: "video upload" });
+        return;
+      }
+      if (!declaredType.startsWith("video/")) {
+        json(response, 400, { error: "video content type" });
+        return;
+      }
+      const videoAssetUuid = randomUUID();
+      state.videos.set(videoAssetUuid, {
+        bytes: file.content,
+        contentType: declaredType.split(";")[0].trim(),
+        durationMs,
+        toUserUuid,
+      });
+      json(response, 200, {
+        videoAssetUuid,
+        contentType: declaredType.split(";")[0].trim(),
+      });
+      return;
+    }
+    const videoAsset = /^\/api\/messaging\/video-assets\/([0-9a-f-]{36})$/.exec(
+      pathname,
+    );
+    if (videoAsset && request.method === "GET") {
+      const asset = state.videos.get(videoAsset[1]);
+      if (!asset) {
+        json(response, 404, { error: "no asset" });
+        return;
+      }
+      response.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "cache-control": "private, no-store",
+        "x-flora-video-content-type": asset.contentType,
+      });
+      response.end(asset.bytes);
+      return;
+    }
     if (pathname === "/api/messaging/conversations") {
       const page = conversationsPage(cursor);
       if (!page) {
@@ -717,6 +780,18 @@ export function startStub() {
           return;
         }
         entry.imageBinding = imageAssetUuids.length > 0 ? "bound" : "none";
+        const videoAssetUuids = Array.isArray(parsed.videoAssetUuids)
+          ? parsed.videoAssetUuids.filter((uuid) => typeof uuid === "string")
+          : [];
+        if (
+          videoAssetUuids.length > 0 &&
+          !videoAssetUuids.every((uuid) => state.videos.has(uuid))
+        ) {
+          entry.videoBinding = "unknown-asset";
+          json(response, 400, { error: "video asset is not uploaded" });
+          return;
+        }
+        entry.videoBinding = videoAssetUuids.length > 0 ? "bound" : "none";
         const createdAt = new Date().toISOString();
         const messageUuid = randomUUID();
         const item = {
@@ -729,7 +804,7 @@ export function startStub() {
           isFromMe: true,
           voiceAssetUuids,
           imageAssetUuids,
-          videoAssetUuids: [],
+          videoAssetUuids,
           serverFrankReceipt: null,
           frankTagBase64Url: null,
         };
@@ -784,6 +859,7 @@ export function startStub() {
       state.wires.length = 0;
       state.voices.clear();
       state.images.clear();
+      state.videos.clear();
       state.liveThread.length = 0;
       state.notifications = defaultNotifications();
       state.sseConnects = 0;
