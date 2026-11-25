@@ -36,6 +36,12 @@
  *     itself, the popup keeps `window.opener`, renewal goes through it, closing
  *     it restores the embedded frame, a blocked popup leaves the frame intact
  *     and a mint failure locks the popup it could not vouch for.
+ *   - voice: the composer records a take with the fake device, the encrypted
+ *     asset is uploaded through the bridge, bound in the send request and the
+ *     voice bubble fetches/decrypts/plays it on demand.
+ *   - photo: the composer picks a PNG through the real hidden file input, the
+ *     shell re-encodes it to a bounded JPEG, uploads the ciphertext, binds
+ *     `imageAssetUuids` and the photo bubble opens it through the bridge.
  *
  * Usage:
  *   cargo build -p social-web-server -p social-messaging-server
@@ -2653,6 +2659,167 @@ async function runVoiceBrowser(
   return { browser: browserName, scenario: "voice", checks, passed };
 }
 
+/** 1×1 red PNG: the photo path only needs a decodable raster to exercise. */
+const PHOTO_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+async function runPhotoBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset("fresh");
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "photo", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  const ticketStatuses = [];
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    await context.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await context.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      ticketStatuses.push(response.status());
+      await route.fulfill({ response });
+    });
+
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.goto(`${shellOrigin}/messages`);
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 30000,
+    });
+    const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+    const chat = await frameHandle.contentFrame();
+    if (!chat) throw new Error("messaging iframe did not load");
+    chat.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await chat.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .click();
+    await chat.waitForSelector("#flora-chat-thread li", { timeout: 20000 });
+    await chat.waitForSelector("#flora-chat-composer-photo:not([hidden])", {
+      timeout: 20000,
+    });
+
+    // Pick through the real button: it clicks the hidden file input and the OS
+    // chooser is intercepted by Playwright.
+    const chooserPromise = page.waitForEvent("filechooser", { timeout: 20000 });
+    await chat.click("#flora-chat-composer-photo");
+    const chooser = await chooserPromise;
+    await chooser.setFiles({
+      name: "photo.png",
+      mimeType: "image/png",
+      buffer: PHOTO_PNG,
+    });
+    await waitFor(
+      () => stub.state.images.size === 1,
+      30000,
+      "one uploaded image",
+    );
+    await waitFor(() => stub.state.sent.length === 1, 30000, "one sent photo");
+    checks.photoUploaded = true;
+    const upload = stub.requests.find(
+      (entry) =>
+        entry.method === "POST" && entry.url === "/api/messaging/image-assets",
+    );
+    checks.uploadMultipart = Boolean(
+      upload &&
+      upload.multipart.toUserUuid === BOB &&
+      upload.multipart.bytes > 0,
+    );
+    checks.declaredJpeg = upload?.multipart.contentType === "image/jpeg";
+    checks.fileIsOctetStream =
+      upload?.multipart.fileContentType === "application/octet-stream";
+    const sent = stub.requests.find(
+      (entry) => entry.method === "POST" && entry.wireProblem !== undefined,
+    );
+    checks.wireAccepted = sent?.wireProblem === "none";
+    checks.imageBound = sent?.imageBinding === "bound";
+    const asset = [...stub.state.images.values()][0];
+    checks.ciphertextNotPlainPng = !asset.bytes
+      .subarray(0, 8)
+      .equals(PHOTO_PNG.subarray(0, 8));
+
+    // The sent photo is repainted as a bubble that fetches on first open and
+    // hands the decrypted bytes to `<img>` as a same-origin blob URL.
+    await chat.waitForSelector("[data-photo]", { timeout: 30000 });
+    checks.photoCell = (await chat.locator("[data-photo]").count()) === 1;
+    checks.photoLoadLabel =
+      ((await chat.locator("[data-photo-load]").textContent()) ?? "").trim() ===
+      "Open photo";
+    await chat.click("[data-photo-load]");
+    await chat.waitForSelector('[data-photo][data-state="ready"]', {
+      timeout: 30000,
+    });
+    checks.photoFetched = stub.requests.some(
+      (entry) =>
+        entry.method === "GET" &&
+        entry.url.startsWith("/api/messaging/image-assets/"),
+    );
+    await chat.waitForFunction(
+      () => {
+        const image = document.querySelector(
+          '[data-photo][data-state="ready"] [data-photo-image]',
+        );
+        return Boolean(
+          image &&
+          !image.hasAttribute("hidden") &&
+          (image.getAttribute("src") ?? "").startsWith("blob:") &&
+          image.naturalWidth > 0,
+        );
+      },
+      { timeout: 30000 },
+    );
+    checks.photoPainted = true;
+    checks.preview =
+      (
+        (await chat
+          .locator(
+            `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+          )
+          .textContent()) ?? ""
+      ).includes("Photo") === true;
+
+    checks.chatAxe = await runAxeOn(chat);
+    checks.console = unexpectedConsole(consoleErrors).length === 0;
+    checks.consoleErrors = consoleErrors.filter(
+      (text) => !/404 \(Not Found\)/.test(text),
+    );
+    checks.ticketStatuses = ticketStatuses.every((status) => status === 200);
+    await context.close();
+  } finally {
+    await browser?.close();
+  }
+  const passed = Object.entries(checks).every(
+    ([key, value]) => key === "consoleErrors" || Boolean(value),
+  );
+  return { browser: browserName, scenario: "photo", checks, passed };
+}
+
 async function main() {
   if (!existsSync(path.join(assetsDir, "manifest.json"))) {
     throw new Error(`missing chat assets at ${assetsDir}`);
@@ -2771,6 +2938,11 @@ async function main() {
             runVoiceBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
         [
+          "photo",
+          () =>
+            runPhotoBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
           "tabs",
           () => runTabsBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
@@ -2790,7 +2962,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2n-chat-voice",
+      slice: "P6-2o-chat-photo",
       shellOrigin,
       messagingOrigin,
       server,

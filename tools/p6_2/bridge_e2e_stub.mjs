@@ -158,6 +158,7 @@ export function startStub() {
     sent: [],
     wires: [],
     voices: new Map(),
+    images: new Map(),
     liveThread: [],
     notifications: [],
     sseConnects: 0,
@@ -616,6 +617,57 @@ export function startStub() {
       response.end(asset.bytes);
       return;
     }
+    if (
+      pathname === "/api/messaging/image-assets" &&
+      request.method === "POST"
+    ) {
+      const fields = parseMultipart(body, request.headers["content-type"]);
+      const file = fields?.file;
+      const toUserUuid = fields?.toUserUuid?.content?.toString("utf8") ?? "";
+      const declaredType = fields?.contentType?.content?.toString("utf8") ?? "";
+      entry.multipart = {
+        toUserUuid,
+        contentType: declaredType,
+        bytes: file?.content?.length ?? 0,
+        fileContentType: file?.contentType ?? null,
+      };
+      if (!file || !file.content.length || toUserUuid !== BOB) {
+        json(response, 400, { error: "image upload" });
+        return;
+      }
+      if (!declaredType.startsWith("image/")) {
+        json(response, 400, { error: "image content type" });
+        return;
+      }
+      const imageAssetUuid = randomUUID();
+      state.images.set(imageAssetUuid, {
+        bytes: file.content,
+        contentType: declaredType.split(";")[0].trim(),
+        toUserUuid,
+      });
+      json(response, 200, {
+        imageAssetUuid,
+        contentType: declaredType.split(";")[0].trim(),
+      });
+      return;
+    }
+    const imageAsset = /^\/api\/messaging\/image-assets\/([0-9a-f-]{36})$/.exec(
+      pathname,
+    );
+    if (imageAsset && request.method === "GET") {
+      const asset = state.images.get(imageAsset[1]);
+      if (!asset) {
+        json(response, 404, { error: "no asset" });
+        return;
+      }
+      response.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "cache-control": "private, no-store",
+        "x-flora-image-content-type": asset.contentType,
+      });
+      response.end(asset.bytes);
+      return;
+    }
     if (pathname === "/api/messaging/conversations") {
       const page = conversationsPage(cursor);
       if (!page) {
@@ -653,6 +705,18 @@ export function startStub() {
           return;
         }
         entry.voiceBinding = voiceAssetUuids.length > 0 ? "bound" : "none";
+        const imageAssetUuids = Array.isArray(parsed.imageAssetUuids)
+          ? parsed.imageAssetUuids.filter((uuid) => typeof uuid === "string")
+          : [];
+        if (
+          imageAssetUuids.length > 0 &&
+          !imageAssetUuids.every((uuid) => state.images.has(uuid))
+        ) {
+          entry.imageBinding = "unknown-asset";
+          json(response, 400, { error: "image asset is not uploaded" });
+          return;
+        }
+        entry.imageBinding = imageAssetUuids.length > 0 ? "bound" : "none";
         const createdAt = new Date().toISOString();
         const messageUuid = randomUUID();
         const item = {
@@ -664,7 +728,7 @@ export function startStub() {
           isRead: true,
           isFromMe: true,
           voiceAssetUuids,
-          imageAssetUuids: [],
+          imageAssetUuids,
           videoAssetUuids: [],
           serverFrankReceipt: null,
           frankTagBase64Url: null,
@@ -719,6 +783,7 @@ export function startStub() {
       state.sent.length = 0;
       state.wires.length = 0;
       state.voices.clear();
+      state.images.clear();
       state.liveThread.length = 0;
       state.notifications = defaultNotifications();
       state.sseConnects = 0;

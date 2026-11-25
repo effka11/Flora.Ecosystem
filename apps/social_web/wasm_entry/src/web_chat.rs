@@ -40,7 +40,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flora_client_api_contracts::{
-    BridgeExchangeRequest, ConversationsPageDto, MessagesPageDto, UploadVoiceAssetResultDto,
+    BridgeExchangeRequest, ConversationsPageDto, MessagesPageDto, UploadImageAssetResultDto,
+    UploadVoiceAssetResultDto,
 };
 use flora_client_web::fscp_profile::{
     FscpBootstrapStatus, FscpLocalMaterial, FscpResolveOptions, FscpResolvePorts, FscpRetryOptions,
@@ -55,11 +56,11 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     AbortController, AbortSignal, AudioBuffer, AudioContext, Blob, BlobEvent, BlobPropertyBag,
-    BroadcastChannel, Document, Element, Event, FormData, Headers, HtmlAudioElement,
-    HtmlInputElement, HtmlTextAreaElement, MediaRecorder, MediaRecorderOptions, MediaStream,
-    MediaStreamConstraints, MediaStreamTrack, MessageEvent, ReadableStreamDefaultReader,
-    ReadableStreamReadResult, Request, RequestInit, Response, TextDecodeOptions, TextDecoder, Url,
-    Window,
+    BroadcastChannel, CanvasRenderingContext2d, Document, Element, Event, File, FormData, Headers,
+    HtmlAudioElement, HtmlCanvasElement, HtmlInputElement, HtmlTextAreaElement, ImageBitmap,
+    MediaRecorder, MediaRecorderOptions, MediaStream, MediaStreamConstraints, MediaStreamTrack,
+    MessageEvent, ReadableStreamDefaultReader, ReadableStreamReadResult, Request, RequestInit,
+    Response, TextDecodeOptions, TextDecoder, Url, Window,
 };
 
 use social_web_view::hydration::MAIN_ELEMENT_ID;
@@ -190,6 +191,18 @@ thread_local! {
     static RECORD_TIMER_CALLBACK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
     /// Start of the active take, milliseconds since the epoch.
     static RECORD_STARTED: Cell<f64> = const { Cell::new(0.0) };
+    /// Composer photo-picker button listener.
+    static PHOTO_PICK_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
+    /// Hidden file-input change listener.
+    static PHOTO_INPUT_CHANGE: RefCell<Option<Closure<dyn FnMut(Event)>>> =
+        const { RefCell::new(None) };
+    /// Delegated photo-open listener of the thread (survives row repaints).
+    static PHOTO_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
+    /// A photo is being encoded, encrypted and sent; the picker stays disabled.
+    static PHOTO_SEND_INFLIGHT: Cell<bool> = const { Cell::new(false) };
+    /// Decrypted photo assets of the open thread, bounded; object URLs are
+    /// revoked when the thread is dropped or locked.
+    static PHOTO_MEDIA: RefCell<Vec<PhotoMedia>> = const { RefCell::new(Vec::new()) };
 }
 
 type PeerListener = RefCell<Option<Closure<dyn FnMut(MessageEvent)>>>;
@@ -216,6 +229,16 @@ struct VoiceMedia {
 
 /// Bound of the decrypted voice cache; the oldest asset is revoked first.
 const VOICE_MEDIA_CACHE: usize = 8;
+
+/// One decrypted photo asset of the open thread.
+struct PhotoMedia {
+    asset_uuid: String,
+    object_url: String,
+}
+
+/// Bound of the decrypted photo cache; the oldest asset is revoked first and
+/// its bubble returns to the “open photo” state.
+const PHOTO_MEDIA_CACHE: usize = 8;
 
 #[derive(Clone)]
 struct ShellPeer {
@@ -252,6 +275,11 @@ struct ChatLabels {
     voice_unsupported: String,
     voice_too_long: String,
     voice_unavailable: String,
+    photo_preview: String,
+    photo_load: String,
+    photo_too_large: String,
+    photo_unsupported: String,
+    photo_unavailable: String,
 }
 
 impl ChatLabels {
@@ -282,6 +310,11 @@ impl ChatLabels {
             voice_unsupported: config_attr(document, view::LABEL_VOICE_UNSUPPORTED_ATTR),
             voice_too_long: config_attr(document, view::LABEL_VOICE_TOO_LONG_ATTR),
             voice_unavailable: config_attr(document, view::LABEL_VOICE_UNAVAILABLE_ATTR),
+            photo_preview: config_attr(document, view::LABEL_PHOTO_PREVIEW_ATTR),
+            photo_load: config_attr(document, view::LABEL_PHOTO_LOAD_ATTR),
+            photo_too_large: config_attr(document, view::LABEL_PHOTO_TOO_LARGE_ATTR),
+            photo_unsupported: config_attr(document, view::LABEL_PHOTO_UNSUPPORTED_ATTR),
+            photo_unavailable: config_attr(document, view::LABEL_PHOTO_UNAVAILABLE_ATTR),
         }
     }
 }
@@ -931,6 +964,7 @@ fn set_unlock_state(
     toggle_hidden(document, view::COMPOSER_ID, !composer);
     if composer {
         reveal_voice_control(document);
+        reveal_photo_control(document);
     } else {
         cancel_voice_recording(document);
     }
@@ -983,6 +1017,7 @@ async fn load_conversations(peer: &ShellPeer, document: &Document, idle_guard: b
                     &labels.locked_preview,
                     &labels.attachment,
                     &labels.voice_preview,
+                    &labels.photo_preview,
                     decryptor,
                 )
             });
@@ -1075,6 +1110,7 @@ fn request_more_conversations(peer: ShellPeer, document: Document) {
                         &labels.locked_preview,
                         &labels.attachment,
                         &labels.voice_preview,
+                        &labels.photo_preview,
                         decryptor,
                     )
                 });
@@ -1139,6 +1175,7 @@ fn request_older_messages(peer: ShellPeer, document: Document) {
                         &labels.locked_preview,
                         &labels.attachment,
                         &labels.voice_preview,
+                        &labels.photo_preview,
                         decryptor,
                     )
                 });
@@ -1205,6 +1242,7 @@ async fn load_thread(
             &labels.locked_preview,
             &labels.attachment,
             &labels.voice_preview,
+            &labels.photo_preview,
             decryptor,
         )
     });
@@ -1315,6 +1353,7 @@ fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
     install_unlock_listener(peer, document);
     install_composer_listener(peer, document);
     install_voice_listeners(peer, document);
+    install_photo_listeners(peer, document);
 }
 
 fn install_unlock_listener(peer: &ShellPeer, document: &Document) {
@@ -1470,7 +1509,7 @@ async fn send_message(
 
     let url =
         chat::send_message_url(&peer.origin, conversation_uuid).map_err(|_| SendFailure::Failed)?;
-    let request_body = chat::send_message_request(&wire, None);
+    let request_body = chat::send_message_request(&wire, None, None);
     let body = serde_json::to_string(&request_body).map_err(|_| SendFailure::Failed)?;
     let (status, response) = request("POST", &url, token, Some(&body))
         .await
@@ -1567,12 +1606,20 @@ fn reveal_voice_control(document: &Document) {
     toggle_hidden(document, view::COMPOSER_VOICE_ID, !voice_supported());
 }
 
+/// Reveals the photo control once the composer is usable; a browser without
+/// `createImageBitmap`/`canvas.toBlob` keeps it hidden instead of offering a
+/// dead button.
+fn reveal_photo_control(document: &Document) {
+    toggle_hidden(document, view::COMPOSER_PHOTO_ID, !photo_supported());
+}
+
 /// Restores the text composer after a take ends (sent or discarded).
 fn restore_composer(document: &Document) {
     toggle_hidden(document, view::VOICE_PANEL_ID, true);
     toggle_hidden(document, view::COMPOSER_TEXT_ID, false);
     toggle_hidden(document, view::COMPOSER_SEND_ID, false);
     reveal_voice_control(document);
+    reveal_photo_control(document);
     if let Some(stop) = document.get_element_by_id(view::VOICE_STOP_ID) {
         let _ = stop.remove_attribute("disabled");
     }
@@ -1586,6 +1633,7 @@ fn enter_recording_ui(document: &Document, labels: &ChatLabels) {
     toggle_hidden(document, view::COMPOSER_TEXT_ID, true);
     toggle_hidden(document, view::COMPOSER_SEND_ID, true);
     toggle_hidden(document, view::COMPOSER_VOICE_ID, true);
+    toggle_hidden(document, view::COMPOSER_PHOTO_ID, true);
     toggle_hidden(document, view::VOICE_PANEL_ID, false);
     hide_composer_error(document);
     set_recording_status(document, labels, 0);
@@ -2032,7 +2080,7 @@ async fn send_voice_take(
             return;
         }
     };
-    let request_body = chat::send_message_request(&wire, Some(&asset_uuid));
+    let request_body = chat::send_message_request(&wire, None, Some(&asset_uuid));
     let Ok(body) = serde_json::to_string(&request_body) else {
         show_composer_error(document, &labels.composer_error);
         return;
@@ -2209,6 +2257,11 @@ async fn fetch_voice_bytes(
     asset_uuid: &str,
 ) -> Result<Vec<u8>, VoiceFailure> {
     let url = chat::voice_asset_url(&peer.origin, asset_uuid).map_err(|_| VoiceFailure::Failed)?;
+    fetch_asset_bytes(&url, token).await
+}
+
+/// Fetches one opaque asset (voice or photo) through the bridge.
+async fn fetch_asset_bytes(url: &str, token: &str) -> Result<Vec<u8>, VoiceFailure> {
     let window = web_sys::window().ok_or(VoiceFailure::Failed)?;
     let headers = Headers::new().map_err(|_| VoiceFailure::Failed)?;
     headers
@@ -2219,7 +2272,7 @@ async fn fetch_voice_bytes(
     init.set_mode(web_sys::RequestMode::Cors);
     init.set_credentials(web_sys::RequestCredentials::Omit);
     init.set_headers_headers(&headers);
-    let request = Request::new_with_str_and_init(&url, &init).map_err(|_| VoiceFailure::Failed)?;
+    let request = Request::new_with_str_and_init(url, &init).map_err(|_| VoiceFailure::Failed)?;
     let response = JsFuture::from(window.fetch_with_request(&request))
         .await
         .map_err(|_| VoiceFailure::Failed)?
@@ -2461,6 +2514,659 @@ fn clear_voice_media() {
     });
 }
 
+// ── Photo messages (`P6-2o`) ──────────────────────────────────────────────────
+
+/// Why a photo could not be encoded, encrypted or sent.
+enum PhotoFailure {
+    Unauthorized,
+    TooLarge,
+    Unsupported,
+    Failed,
+}
+
+/// Whether this browser can decode, re-encode and paint photos.
+///
+/// Both APIs the path needs are checked: `createImageBitmap` decodes the picked
+/// file and `canvas.toBlob` produces the bounded JPEG that is uploaded.
+fn photo_supported() -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    if !js_sys::Reflect::has(window.as_ref(), &JsValue::from_str("createImageBitmap"))
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let Some(document) = window.document() else {
+        return false;
+    };
+    let canvas = document
+        .create_element("canvas")
+        .ok()
+        .and_then(|element| element.dyn_into::<HtmlCanvasElement>().ok());
+    let Some(canvas) = canvas else {
+        return false;
+    };
+    js_sys::Reflect::get(canvas.as_ref(), &JsValue::from_str("toBlob"))
+        .map(|value| value.is_function())
+        .unwrap_or(false)
+}
+
+/// Installs the photo picker, its hidden file input and the delegated open
+/// listener of the thread.
+///
+/// One delegated listener on the thread serves every photo bubble, so a row
+/// repaint (pagination, live refresh, read marker) never leaves a dead button
+/// behind.
+fn install_photo_listeners(peer: &ShellPeer, document: &Document) {
+    if let Some(button) = document.get_element_by_id(view::COMPOSER_PHOTO_ID) {
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            event.prevent_default();
+            let Some(input) = document.get_element_by_id(view::COMPOSER_PHOTO_INPUT_ID) else {
+                return;
+            };
+            let Some(input) = input.dyn_ref::<HtmlInputElement>() else {
+                return;
+            };
+            let _ = input.click();
+        });
+        let _ = button.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        PHOTO_PICK_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(input) = document.get_element_by_id(view::COMPOSER_PHOTO_INPUT_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            event.prevent_default();
+            let Some(input) = document.get_element_by_id(view::COMPOSER_PHOTO_INPUT_ID) else {
+                return;
+            };
+            let Some(input) = input.dyn_ref::<HtmlInputElement>() else {
+                return;
+            };
+            let file: Option<File> = input.files().and_then(|files| files.item(0));
+            // Clearing the value lets the user pick the same file again.
+            input.set_value("");
+            let Some(file) = file else {
+                return;
+            };
+            start_photo_send(&peer, &document, file);
+        });
+        let _ = input.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
+        PHOTO_INPUT_CHANGE.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(thread) = document.get_element_by_id(view::THREAD_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            let Some(target) = event
+                .target()
+                .and_then(|value| value.dyn_into::<Element>().ok())
+            else {
+                return;
+            };
+            let Ok(Some(button)) = target.closest("[data-photo-load]") else {
+                return;
+            };
+            let asset = button.get_attribute("data-asset").unwrap_or_default();
+            if !chat::is_uuid(&asset) {
+                return;
+            }
+            event.prevent_default();
+            load_photo(&peer, &document, &asset);
+        });
+        let _ = thread.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        PHOTO_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+}
+
+fn set_photo_picker_enabled(document: &Document, enabled: bool) {
+    if let Some(button) = document.get_element_by_id(view::COMPOSER_PHOTO_ID) {
+        if enabled {
+            let _ = button.remove_attribute("disabled");
+        } else {
+            let _ = button.set_attribute("disabled", "");
+        }
+    }
+    if let Some(form) = document.get_element_by_id(view::COMPOSER_ID) {
+        if enabled {
+            let _ = form.remove_attribute("aria-busy");
+        } else {
+            let _ = form.set_attribute("aria-busy", "true");
+        }
+    }
+}
+
+/// Picks one file, re-encodes it to a bounded JPEG, encrypts and sends it.
+fn start_photo_send(peer: &ShellPeer, document: &Document, file: File) {
+    if PHOTO_SEND_INFLIGHT.get() {
+        return;
+    }
+    let labels = ChatLabels::from_main(document);
+    let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let Some(conversation) = SELECTED.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let Some(peer_uuid) = SELECTED_PEER.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let Some(viewer) = IDENTITY.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    if FSCP.with(|slot| slot.borrow().is_none()) {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    }
+    // `File` is a `Blob` in the DOM; the picker checked its type and size.
+    let blob: Blob = file.unchecked_into();
+    if !chat_media::is_supported_photo_mime(&blob.type_()) {
+        show_composer_error(document, &labels.photo_unsupported);
+        return;
+    }
+    if blob.size() > chat_media::MAX_IMAGE_INPUT_BYTES {
+        show_composer_error(document, &labels.photo_too_large);
+        return;
+    }
+    PHOTO_SEND_INFLIGHT.set(true);
+    set_photo_picker_enabled(document, false);
+    hide_composer_error(document);
+    let revision = revision();
+    let peer = peer.clone();
+    let document = document.clone();
+    spawn_local(async move {
+        let outcome = send_photo(&peer, &token, &conversation, &peer_uuid, &viewer, &blob).await;
+        PHOTO_SEND_INFLIGHT.set(false);
+        if !same_revision(revision) {
+            return;
+        }
+        set_photo_picker_enabled(&document, true);
+        match outcome {
+            Ok(()) => {
+                hide_composer_error(&document);
+                let labels = ChatLabels::from_main(&document);
+                load_thread(&peer, &document, &conversation, &labels, false).await;
+                load_conversations(&peer, &document, false).await;
+                probe_unread(&peer, &document).await;
+            }
+            Err(PhotoFailure::Unauthorized) => end_session(&document, &peer),
+            Err(PhotoFailure::TooLarge) => {
+                let labels = ChatLabels::from_main(&document);
+                show_composer_error(&document, &labels.photo_too_large);
+            }
+            Err(PhotoFailure::Unsupported) => {
+                let labels = ChatLabels::from_main(&document);
+                show_composer_error(&document, &labels.photo_unsupported);
+            }
+            Err(PhotoFailure::Failed) => {
+                let labels = ChatLabels::from_main(&document);
+                show_composer_error(&document, &labels.composer_error);
+            }
+        }
+    });
+}
+
+async fn send_photo(
+    peer: &ShellPeer,
+    token: &str,
+    conversation_uuid: &str,
+    peer_uuid: &str,
+    viewer: &str,
+    blob: &Blob,
+) -> Result<(), PhotoFailure> {
+    let bytes = encode_photo(blob).await?;
+    if bytes.is_empty() || bytes.len() > chat_media::MAX_IMAGE_ASSET_BYTES {
+        return Err(PhotoFailure::TooLarge);
+    }
+    let key =
+        chat_media::AssetKey::random(&mut WebSecureRandom).map_err(|_| PhotoFailure::Failed)?;
+    let ciphertext = key.encrypt(&bytes).map_err(|_| PhotoFailure::Failed)?;
+    let cipher_blob = blob_from_bytes(&ciphertext, "application/octet-stream")
+        .map_err(|()| PhotoFailure::Failed)?;
+    let uploaded = upload_image_asset(peer, token, peer_uuid, &cipher_blob).await?;
+    let asset_uuid = uploaded.image_asset_uuid.clone();
+    let receiver_key = match peer_agreement_key(peer, token, peer_uuid).await {
+        Ok(key) => key,
+        Err(SendFailure::Unauthorized) => return Err(PhotoFailure::Unauthorized),
+        Err(SendFailure::Failed) => return Err(PhotoFailure::Failed),
+    };
+    let created_at = js_sys::Date::new_0()
+        .to_iso_string()
+        .as_string()
+        .unwrap_or_default();
+    let key_base64_url = key.key_base64_url();
+    let nonce_base64_url = key.nonce_base64_url();
+    let wire = FSCP.with(|slot| {
+        let guard = slot.borrow();
+        let material = guard.as_ref().ok_or(PhotoFailure::Failed)?;
+        chat_crypto::build_image_wire(
+            &mut WebSecureRandom,
+            material,
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            viewer,
+            peer_uuid,
+            &receiver_key,
+            &created_at,
+            &chat_crypto::ImageAssetInput {
+                asset_uuid: &asset_uuid,
+                content_type: chat_media::PHOTO_MIME,
+                key_base64_url: &key_base64_url,
+                nonce_base64_url: &nonce_base64_url,
+            },
+        )
+        .map_err(|_| PhotoFailure::Failed)
+    })?;
+    let url = chat::send_message_url(&peer.origin, conversation_uuid)
+        .map_err(|_| PhotoFailure::Failed)?;
+    let request_body = chat::send_message_request(&wire, Some(&asset_uuid), None);
+    let body = serde_json::to_string(&request_body).map_err(|_| PhotoFailure::Failed)?;
+    match request("POST", &url, token, Some(&body)).await {
+        Ok((200, response)) if chat::parse_send_result(200, &response).is_ok() => Ok(()),
+        Ok((401, _)) => Err(PhotoFailure::Unauthorized),
+        _ => Err(PhotoFailure::Failed),
+    }
+}
+
+/// Re-encodes a picked photo into a bounded JPEG.
+///
+/// The canvas pass strips metadata (EXIF/GPS), applies the EXIF orientation
+/// through `createImageBitmap` and keeps the encrypted asset well under the
+/// server ceiling; the sender's original bytes never leave the browser.
+async fn encode_photo(blob: &Blob) -> Result<Vec<u8>, PhotoFailure> {
+    let window = web_sys::window().ok_or(PhotoFailure::Failed)?;
+    let document = window.document().ok_or(PhotoFailure::Failed)?;
+    let bitmap = JsFuture::from(
+        window
+            .create_image_bitmap_with_blob(blob)
+            .map_err(|_| PhotoFailure::Unsupported)?,
+    )
+    .await
+    .map_err(|_| PhotoFailure::Unsupported)?
+    .dyn_into::<ImageBitmap>()
+    .map_err(|_| PhotoFailure::Unsupported)?;
+    let (width, height) =
+        chat_media::scale_dimensions(bitmap.width(), bitmap.height(), chat_media::IMAGE_MAX_EDGE);
+    let canvas = document
+        .create_element("canvas")
+        .ok()
+        .and_then(|element| element.dyn_into::<HtmlCanvasElement>().ok())
+        .ok_or(PhotoFailure::Failed)?;
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let context = canvas
+        .get_context("2d")
+        .ok()
+        .flatten()
+        .and_then(|object| object.dyn_into::<CanvasRenderingContext2d>().ok())
+        .ok_or(PhotoFailure::Failed)?;
+    context
+        .draw_image_with_image_bitmap_and_dw_and_dh(
+            &bitmap,
+            0.0,
+            0.0,
+            f64::from(width),
+            f64::from(height),
+        )
+        .map_err(|_| PhotoFailure::Failed)?;
+    bitmap.close();
+    let jpeg = canvas_to_jpeg(&canvas).await?;
+    blob_bytes(&jpeg).await.map_err(|()| PhotoFailure::Failed)
+}
+
+/// Encodes the canvas as JPEG with the configured quality.
+async fn canvas_to_jpeg(canvas: &HtmlCanvasElement) -> Result<Blob, PhotoFailure> {
+    let options = js_sys::Object::new();
+    js_sys::Reflect::set(
+        &options,
+        &JsValue::from_str("quality"),
+        &JsValue::from_f64(chat_media::IMAGE_JPEG_QUALITY),
+    )
+    .map_err(|_| PhotoFailure::Failed)?;
+    let promise = js_sys::Promise::new(&mut |resolve, reject| {
+        let reject_error = reject.clone();
+        let callback = Closure::once_into_js(move |blob: Option<Blob>| match blob {
+            Some(blob) => {
+                let _ = resolve.call1(&JsValue::NULL, blob.as_ref());
+            }
+            None => {
+                let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("photo encode"));
+            }
+        });
+        if let Err(error) = canvas.to_blob_with_type_and_encoder_options(
+            callback.unchecked_ref(),
+            chat_media::PHOTO_MIME,
+            options.as_ref(),
+        ) {
+            let _ = reject_error.call1(&JsValue::NULL, &error);
+        }
+    });
+    JsFuture::from(promise)
+        .await
+        .map_err(|_| PhotoFailure::Failed)?
+        .dyn_into::<Blob>()
+        .map_err(|_| PhotoFailure::Failed)
+}
+
+/// Uploads the AES-GCM ciphertext as one multipart field.
+async fn upload_image_asset(
+    peer: &ShellPeer,
+    token: &str,
+    peer_uuid: &str,
+    ciphertext: &Blob,
+) -> Result<UploadImageAssetResultDto, PhotoFailure> {
+    let url = chat::image_upload_url(&peer.origin).map_err(|_| PhotoFailure::Failed)?;
+    let window = web_sys::window().ok_or(PhotoFailure::Failed)?;
+    let form = FormData::new().map_err(|_| PhotoFailure::Failed)?;
+    form.append_with_str("toUserUuid", peer_uuid)
+        .map_err(|_| PhotoFailure::Failed)?;
+    form.append_with_str("contentType", chat_media::PHOTO_MIME)
+        .map_err(|_| PhotoFailure::Failed)?;
+    form.append_with_blob_and_filename("file", ciphertext, "photo")
+        .map_err(|_| PhotoFailure::Failed)?;
+    let headers = Headers::new().map_err(|_| PhotoFailure::Failed)?;
+    headers
+        .set("authorization", &format!("Bearer {token}"))
+        .map_err(|_| PhotoFailure::Failed)?;
+    let init = RequestInit::new();
+    init.set_method("POST");
+    init.set_mode(web_sys::RequestMode::Cors);
+    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_headers_headers(&headers);
+    init.set_body(form.as_ref());
+    let request = Request::new_with_str_and_init(&url, &init).map_err(|_| PhotoFailure::Failed)?;
+    let response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| PhotoFailure::Failed)?
+        .dyn_into::<Response>()
+        .map_err(|_| PhotoFailure::Failed)?;
+    let status = response.status();
+    let text = JsFuture::from(response.text().map_err(|_| PhotoFailure::Failed)?)
+        .await
+        .map_err(|_| PhotoFailure::Failed)?
+        .as_string()
+        .unwrap_or_default();
+    match status {
+        200 => serde_json::from_str::<UploadImageAssetResultDto>(&text)
+            .map_err(|_| PhotoFailure::Failed),
+        401 => Err(PhotoFailure::Unauthorized),
+        _ => Err(PhotoFailure::Failed),
+    }
+}
+
+/// Finds the photo metadata of an asset in the painted thread rows.
+fn photo_row(asset_uuid: &str) -> Option<chat::ImageMessage> {
+    THREAD_ROWS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .find_map(|row| {
+                row.images
+                    .iter()
+                    .find(|image| image.asset_uuid == asset_uuid)
+            })
+            .cloned()
+    })
+}
+
+/// Cached object URL of an already opened photo.
+fn cached_photo_url(asset_uuid: &str) -> Option<String> {
+    PHOTO_MEDIA.with(|slot| {
+        slot.borrow()
+            .iter()
+            .find(|entry| entry.asset_uuid == asset_uuid)
+            .map(|entry| entry.object_url.clone())
+    })
+}
+
+fn photo_cell(document: &Document, asset_uuid: &str) -> Option<Element> {
+    document
+        .query_selector(&format!("[data-photo][data-asset=\"{asset_uuid}\"]"))
+        .ok()
+        .flatten()
+}
+
+/// Paints one decrypted photo into every cell of its asset.
+fn paint_photo(document: &Document, asset_uuid: &str, object_url: &str) {
+    let Some(cell) = photo_cell(document, asset_uuid) else {
+        return;
+    };
+    let _ = cell.set_attribute("data-state", "ready");
+    if let Ok(Some(button)) = cell.query_selector("[data-photo-load]") {
+        let _ = button.set_attribute("hidden", "");
+        let _ = button.set_attribute("disabled", "");
+    }
+    if let Ok(Some(image)) = cell.query_selector("[data-photo-image]") {
+        let _ = image.set_attribute("src", object_url);
+        let _ = image.remove_attribute("hidden");
+    }
+    if let Ok(Some(status)) = cell.query_selector("[data-photo-status]") {
+        let node: &web_sys::Node = status.as_ref();
+        node.set_text_content(Some(""));
+        let _ = status.set_attribute("hidden", "");
+    }
+}
+
+/// Returns one cell to the “open photo” state after its object URL is revoked.
+fn reset_photo_cell(document: &Document, asset_uuid: &str) {
+    let Some(cell) = photo_cell(document, asset_uuid) else {
+        return;
+    };
+    let _ = cell.set_attribute("data-state", "idle");
+    if let Ok(Some(image)) = cell.query_selector("[data-photo-image]") {
+        let _ = image.remove_attribute("src");
+        let _ = image.set_attribute("hidden", "");
+    }
+    if let Ok(Some(button)) = cell.query_selector("[data-photo-load]") {
+        let _ = button.remove_attribute("hidden");
+        let _ = button.remove_attribute("disabled");
+    }
+}
+
+/// Turns one photo bubble into its localized error state.
+fn show_photo_error(document: &Document, asset_uuid: &str, label: &str) {
+    let Some(cell) = photo_cell(document, asset_uuid) else {
+        return;
+    };
+    let _ = cell.set_attribute("data-state", "error");
+    if let Ok(Some(button)) = cell.query_selector("[data-photo-load]") {
+        let _ = button.set_attribute("hidden", "");
+        let _ = button.set_attribute("disabled", "");
+    }
+    if let Ok(Some(status)) = cell.query_selector("[data-photo-status]") {
+        let node: &web_sys::Node = status.as_ref();
+        node.set_text_content(Some(label));
+        let _ = status.remove_attribute("hidden");
+    }
+}
+
+/// Fetches, decrypts and paints one photo on first open.
+fn load_photo(peer: &ShellPeer, document: &Document, asset_uuid: &str) {
+    if cached_photo_url(asset_uuid).is_some() {
+        return;
+    }
+    let labels = ChatLabels::from_main(document);
+    let Some(image) = photo_row(asset_uuid) else {
+        return;
+    };
+    if !chat_media::is_renderable_photo_mime(&image.content_type) {
+        show_photo_error(document, asset_uuid, &labels.photo_unsupported);
+        return;
+    }
+    let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
+    if let Some(cell) = photo_cell(document, asset_uuid) {
+        let _ = cell.set_attribute("data-state", "loading");
+        if let Ok(Some(button)) = cell.query_selector("[data-photo-load]") {
+            let _ = button.set_attribute("disabled", "");
+        }
+    }
+    let peer = peer.clone();
+    let document = document.clone();
+    let asset = asset_uuid.to_string();
+    spawn_local(async move {
+        let bytes = match fetch_asset_bytes(
+            &match chat::image_asset_url(&peer.origin, &asset) {
+                Ok(url) => url,
+                Err(_) => {
+                    let labels = ChatLabels::from_main(&document);
+                    show_photo_error(&document, &asset, &labels.photo_unavailable);
+                    return;
+                }
+            },
+            &token,
+        )
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(VoiceFailure::Unauthorized) => {
+                end_session(&document, &peer);
+                return;
+            }
+            Err(VoiceFailure::Failed) => {
+                let labels = ChatLabels::from_main(&document);
+                show_photo_error(&document, &asset, &labels.photo_unavailable);
+                return;
+            }
+        };
+        let plaintext =
+            match chat_media::AssetKey::from_base64(&image.key_base64_url, &image.nonce_base64_url)
+                .and_then(|key| key.decrypt(&bytes))
+            {
+                Ok(plaintext) => plaintext,
+                Err(_) => {
+                    let labels = ChatLabels::from_main(&document);
+                    show_photo_error(&document, &asset, &labels.photo_unavailable);
+                    return;
+                }
+            };
+        let mime = chat_media::photo_mime(&image.content_type);
+        let Ok(blob) = blob_from_bytes(&plaintext, mime) else {
+            let labels = ChatLabels::from_main(&document);
+            show_photo_error(&document, &asset, &labels.photo_unavailable);
+            return;
+        };
+        let Ok(url) = Url::create_object_url_with_blob(&blob) else {
+            let labels = ChatLabels::from_main(&document);
+            show_photo_error(&document, &asset, &labels.photo_unavailable);
+            return;
+        };
+        paint_photo(&document, &asset, &url);
+        PHOTO_MEDIA.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            guard.push(PhotoMedia {
+                asset_uuid: asset.clone(),
+                object_url: url,
+            });
+            while guard.len() > PHOTO_MEDIA_CACHE {
+                let evicted = guard.remove(0);
+                reset_photo_cell(&document, &evicted.asset_uuid);
+                let _ = Url::revoke_object_url(&evicted.object_url);
+            }
+        });
+    });
+}
+
+/// Revokes every decrypted photo of the thread (lock, logout, conversation
+/// switch). Painted cells are dropped with the thread DOM.
+fn clear_photos() {
+    PHOTO_MEDIA.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        for entry in guard.drain(..) {
+            let _ = Url::revoke_object_url(&entry.object_url);
+        }
+    });
+}
+
+/// Appends the photo grid of one message.
+///
+/// Bars are classed instead of styled inline: the CSP forbids `style-src-attr`,
+/// so the sizes live in the shell stylesheet. A photo already open in this
+/// thread is painted from the object-URL cache; everything else waits for the
+/// user, so opening a thread never downloads every photo at once.
+fn append_photos(
+    document: &Document,
+    parent: &Element,
+    images: &[chat::ImageMessage],
+    labels: &ChatLabels,
+) {
+    if images.is_empty() {
+        return;
+    }
+    let Some(grid) = create(document, "div", "flora-chat__photos") else {
+        return;
+    };
+    let _ = grid.set_attribute("data-photos", "");
+    for image in images {
+        let Some(cell) = create(document, "div", "flora-chat__photo") else {
+            continue;
+        };
+        let _ = cell.set_attribute("data-photo", "");
+        let _ = cell.set_attribute("data-asset", &image.asset_uuid);
+        append_text(
+            document,
+            &cell,
+            "span",
+            "flora-visually-hidden",
+            &labels.photo_preview,
+        );
+        let renderable = chat_media::is_renderable_photo_mime(&image.content_type);
+        let button = create(document, "button", "flora-chat__photo-load");
+        if let Some(button) = &button {
+            let _ = button.set_attribute("type", "button");
+            let _ = button.set_attribute("data-photo-load", "");
+            let _ = button.set_attribute("data-asset", &image.asset_uuid);
+            button.set_text_content(Some(&labels.photo_load));
+            if !renderable {
+                let _ = button.set_attribute("hidden", "");
+                let _ = button.set_attribute("disabled", "");
+            }
+            let _ = cell.append_child(button);
+        }
+        if let Some(image_element) = create(document, "img", "flora-chat__photo-image") {
+            let _ = image_element.set_attribute("alt", "");
+            let _ = image_element.set_attribute("data-photo-image", "");
+            let _ = image_element.set_attribute("hidden", "");
+            let _ = cell.append_child(&image_element);
+        }
+        let status = create(document, "p", "flora-chat__photo-status");
+        if let Some(status) = &status {
+            let _ = status.set_attribute("role", "status");
+            let _ = status.set_attribute("data-photo-status", "");
+            let _ = status.set_attribute("hidden", "");
+            let _ = cell.append_child(status);
+        }
+        if !renderable {
+            let _ = cell.set_attribute("data-state", "error");
+            if let Some(status) = &status {
+                let node: &web_sys::Node = status.as_ref();
+                node.set_text_content(Some(&labels.photo_unsupported));
+                let _ = status.remove_attribute("hidden");
+            }
+        } else if let Some(url) = cached_photo_url(&image.asset_uuid) {
+            let _ = cell.set_attribute("data-state", "ready");
+            if let Some(button) = &button {
+                let _ = button.set_attribute("hidden", "");
+                let _ = button.set_attribute("disabled", "");
+            }
+            if let Ok(Some(image_element)) = cell.query_selector("[data-photo-image]") {
+                let _ = image_element.set_attribute("src", &url);
+                let _ = image_element.remove_attribute("hidden");
+            }
+        } else {
+            let _ = cell.set_attribute("data-state", "idle");
+        }
+        let _ = grid.append_child(&cell);
+    }
+    let _ = parent.append_child(&grid);
+}
+
 fn select_conversation(
     peer_window: ShellPeer,
     document: Document,
@@ -2486,6 +3192,7 @@ fn select_conversation(
     set_more_visible(&document, view::THREAD_MORE_ID, false);
     clear_children(&document, view::THREAD_ID);
     clear_voice_media();
+    clear_photos();
     let labels = ChatLabels::from_main(&document);
     spawn_local(async move {
         load_thread(&peer_window, &document, &uuid, &labels, false).await;
@@ -2600,6 +3307,7 @@ fn render_thread(
         if let Some(voice) = &row.voice {
             append_voice_card(document, &item, voice, labels);
         }
+        append_photos(document, &item, &row.images, labels);
         append_time(document, &item, "flora-chat__message-time", &row.at);
         let _ = thread.append_child(&item);
     }
@@ -2619,6 +3327,7 @@ fn reset_thread(document: &Document) {
     set_more_visible(document, view::THREAD_MORE_ID, false);
     clear_children(document, view::THREAD_ID);
     clear_voice_media();
+    clear_photos();
     set_peer_name(document, "");
     toggle_hidden(document, view::PEER_NAME_ID, true);
     toggle_hidden(document, view::THREAD_EMPTY_ID, false);
@@ -3326,6 +4035,7 @@ fn lock_keys(document: &Document) {
     THREAD_CURSOR.with(|slot| *slot.borrow_mut() = None);
     THREAD_PAGED.set(false);
     clear_voice_media();
+    clear_photos();
     set_more_visible(document, view::CONVERSATIONS_MORE_ID, false);
     set_more_visible(document, view::THREAD_MORE_ID, false);
     for id in [view::CONVERSATIONS_ID, view::THREAD_ID] {
@@ -3496,7 +4206,11 @@ fn main_attr(document: &Document, attribute: &str) -> String {
 
 /// Label attribute from the hidden chat-label node, falling back to `<main>`.
 fn config_attr(document: &Document, attribute: &str) -> String {
-    for id in [view::LABELS_ID, view::VOICE_LABELS_ID] {
+    for id in [
+        view::LABELS_ID,
+        view::VOICE_LABELS_ID,
+        view::PHOTO_LABELS_ID,
+    ] {
         if let Some(value) = document
             .get_element_by_id(id)
             .and_then(|node| node.get_attribute(attribute))

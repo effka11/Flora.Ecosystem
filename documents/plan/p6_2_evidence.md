@@ -861,3 +861,68 @@
 - Images/video/stickers и групповой голос; live-метр уровня при записи; HE-AAC transcode (shell шлёт browser-native контейнер, native parity — P7-4); WebKit recording E2E (нет fake capture) — playback/UI там покрыты общими сценариями без записи.
 - key-backup upload (heal) с паролем требует «доказанного» пароля (bootstrap cut); bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**
 
+## Slice P6-2o — chat photos (2026-11-25)
+
+- **Вход:** HEAD `d9971ec` (`p6-2n`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; key-backup upload, video/stickers, bootstrap/approve/wipe и provisioning не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2o | chat photos | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; video/stickers/collages, FRC-I web decode, HE-AAC/native parity, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | image upload DTO; AES-256-GCM photo asset; FSCP image block; canvas re-encode; on-demand photo bubble; CSP `img-src blob:`; E2E photo 3/3`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Contract | `artifacts/contracts/messaging/chat.schema.json` + `UploadImageAssetResultDto` (closed, `imageAssetUuid`/`contentType`), 2 fixtures, `flora_contracts_schema` inventory/test, generated `messaging_chat` copy и реэкспорт. Схема остаётся `x-messaging-version: 1` (аддитивный экспорт существующей ручки). |
+| Asset crypto | `chat_media` — тот же AES-256-GCM envelope (`AssetKey`); лимиты 5 MiB (upload) / 24 MiB (вход пикера, до декода); JPEG-перекодирование q0.85, длинная сторона ≤2048; MIME-политика: пикер `jpeg/png/webp`, рендер `jpeg/png/webp/gif`, FRC-I — unsupported label. |
+| Wire | `chat_crypto::build_image_wire` — frozen v1 envelope с `blocks`-payload `kind: image` (`assetUuid`/`contentType`/`encryption aes-gcm`); voice/text сборка вынесена в общий `build_blocks_wire`; `decrypted_message` возвращает все image-блоки в порядке payload. |
+| Chat data plane | `chat::ImageMessage`; `MessageRow.images`, preview «Фото» для image-сообщений; `image_upload_url`/`image_asset_url` с UUID-guard; send request несёт `imageAssetUuids`. |
+| Picker/UI | SSR: photo-кнопка, hidden `<input type=file accept="image/jpeg,image/png,image/webp">`, photo-labels node; entry: `createImageBitmap` → canvas 2d → `toBlob('image/jpeg')` (EXIF-ориентация применяется декодером, метаданные срезаются) → encrypt → multipart upload → FSCP block → send; ошибки `photo.too_large`/`photo.unsupported`/`composer.error`; lock/idle/logout отменяют отправку и отзывают URLs. |
+| Bubble | «Открыть фото» в ячейке; первое открытие фетчит ciphertext через bridge, расшифровывает и ставит `blob:` URL в `<img>`; bounded object-URL cache (8) с возвратом вытесненной ячейки в idle; повторный рендер/пагинация восстанавливают уже открытые фото из кэша; lock/смена чата отзывают всё. |
+| CSP | messaging `img-src 'self' blob:` (уже был для media) закреплён тестом; `Permissions-Policy` не расширялась — файловый пикер не требует camera. |
+| i18n | 6 ключей × 3 locale (204): `photo.preview/pick/load/too_large/unsupported/unavailable`. |
+| E2E | Stub: `POST/GET /api/messaging/image-assets`, bind ассета в send (`imageBinding`), state map; harness: `photo` scenario — реальный клик по кнопке → `filechooser` → 1×1 PNG → upload/send/bubble/open/axe. |
+
+### Архитектурное решение
+
+- **Фото — блок уже существующего plaintext, а не новый wire.** Конверт остаётся frozen v1; `imageAssetUuids` в send-запросе — серверная привязка для GC/проверки владения, рендер опирается на FSCP-блок.
+- **Браузер не отправляет исходный файл.** Canvas-проход применяет EXIF-ориентацию, срезает метаданные (включая GPS) и укладывает ассет в серверный лимит. Исходные байты не покидают страницу.
+- **Сервер не видит ни plaintext, ни file key.** Ciphertext идёт в существующую opaque-ручку через bridge-proxy; `contentType` в блоке — контейнер, который произвёл shell (`image/jpeg`).
+- **Декрипт — только по действию пользователя.** Открытие треда не качает все фото; payload даёт только метаданные. Object URLs ограничены 8, вытеснение возвращает ячейку в «открыть», lock/смена чата отзывают URLs.
+- **FRC-I — native-only.** Web shell не декодирует FRC-I и честно показывает unsupported-статус; parity — P7-4, как и HE-AAC.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Generated: messaging contract (18 артефактов), i18n 204 × 3. Публичные HTTP-контракты `flora-api`/схема БД/FSCP wire и векторы не менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён: wire/эпохи/backup/franking/группы не тронуты.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown -- -D warnings` | ok |
+| `cargo test --workspace` | **2677 passed, 0 failed, 7 ignored** (chat-фичи не входят в default workspace run) |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | **58** (+4: image wire open, photo-row/preview, photo MIME split, photo scaling) |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 45 |
+| `cargo test -p social-web-server` | 62 |
+| `cargo test -p social-messaging-server` | 6 (CSP `img-src blob:` assert) |
+| contracts `check` / `generate --check` | 10 schemas / 18 artifacts |
+| `cargo test -p flora-contracts-schema --test messaging_chat_contract` | 2 |
+| `cargo test -p flora-tokens` | 204 keys × 3 locales |
+| `node tools/check_path_names.mjs` | 2 893 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 files, 0 broken |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `node tools/check_fscp_purity.mjs` | 0 violations (3 crates, 59 files) |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 decisions |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` / `npm run lint` | ok / 0 errors (30 pre-existing mobile warnings) |
+| `node tools/p6_2/bridge_e2e.mjs` | **38/38 ran зелёные** (13 сценариев × 3; WebKit `voice` skipped без fake capture): picker → `filechooser` → PNG, multipart `contentType=image/jpeg`, файл — `application/octet-stream`, `imageBinding=bound`, wire `none`, ciphertext не содержит PNG-сигнатуры, `photoCell`, «Open photo», fetch `GET /api/messaging/image-assets/{uuid}`, `img.src=blob:` с `naturalWidth>0`, preview «Photo», axe 0 |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX structure 30/30 × 3, axe 0 |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke` | 3/3 движка, функциональные сценарии pass; G2 reflow/reduced-motion/focus/axe/xss green |
+| Chat artifact | `f1c19573a419ebbf` 1 675 264 B raw / **536 243 B gzip** (`chat` ≤1.3 MB) |
+
+### Residual (P6-2 не закрыт)
+
+- Video/stickers и multi-photo коллажи (grid — P6-4); FRC-I decode в web shell (native-only codec; parity — P7-4); HE-AAC transcode; live-метр записи; групповой голос/фото; WebKit recording E2E (нет fake capture).
+- key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**

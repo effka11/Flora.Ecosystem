@@ -44,10 +44,10 @@ pub enum ChatCryptoError {
     #[error("the peer publishes no agreement public key")]
     MissingKey,
     /// A media block carries an asset id that is not a UUID.
-    #[error("voice asset id is not a uuid")]
+    #[error("media asset id is not a uuid")]
     AssetUuid,
     /// A media block carries a duration outside the accepted range.
-    #[error("voice duration is malformed")]
+    #[error("media duration is malformed")]
     Duration,
     /// The plaintext could not be serialised into the frozen blocks object.
     #[error("message plaintext is not serialisable")]
@@ -116,26 +116,125 @@ pub fn build_voice_wire<R>(
 where
     R: SecureRandom + ?Sized,
 {
-    let sender = Uuid::parse_str(sender_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
-    let receiver = Uuid::parse_str(receiver_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
-    Uuid::parse_str(voice.asset_uuid).map_err(|_| ChatCryptoError::AssetUuid)?;
     if voice.duration_ms == 0 || voice.duration_ms > chat_media::MAX_VOICE_DURATION_MS {
         return Err(ChatCryptoError::Duration);
     }
+    let block = FscpMessageBlock::Voice {
+        asset_uuid: voice.asset_uuid.to_string(),
+        duration_ms: i64::try_from(voice.duration_ms).map_err(|_| ChatCryptoError::Duration)?,
+        waveform: voice.waveform.to_vec(),
+        content_type: voice.content_type.to_string(),
+        encryption: FscpAssetEncryption {
+            algorithm: "aes-gcm".to_string(),
+            key_base64_url: voice.key_base64_url.to_string(),
+            nonce_base64_url: voice.nonce_base64_url.to_string(),
+        },
+    };
+    build_blocks_wire(
+        rng,
+        material,
+        message_uuid,
+        message_key_id,
+        sender_user_uuid,
+        receiver_user_uuid,
+        receiver_agreement_public_key,
+        created_at,
+        block,
+    )
+}
+
+/// One photo asset as the FSCP payload carries it.
+///
+/// Keys and nonce are produced by [`chat_media::AssetKey`]; the content type is
+/// the container the shell re-encoded the photo into (`image/jpeg`).
+pub struct ImageAssetInput<'a> {
+    /// Persisted asset uuid returned by the upload.
+    pub asset_uuid: &'a str,
+    /// Stored container type the sender declares (`image/jpeg`, …).
+    pub content_type: &'a str,
+    /// AES-GCM key, canonical unpadded base64url.
+    pub key_base64_url: &'a str,
+    /// AES-GCM nonce, canonical unpadded base64url.
+    pub nonce_base64_url: &'a str,
+}
+
+/// Builds the v1 wire for one 1:1 photo message with the frozen blocks payload.
+///
+/// The image block mirrors `products/fscp/ts/src/envelope.ts` exactly (camelCase
+/// `assetUuid`/`contentType`/`encryption`); the envelope itself is the same
+/// dual-recipient v1 envelope as a text message.
+///
+/// # Errors
+///
+/// [`ChatCryptoError::Uuid`] for a non-UUID participant,
+/// [`ChatCryptoError::AssetUuid`] for a non-UUID asset,
+/// [`ChatCryptoError::Payload`] when the blocks object cannot be serialised and
+/// [`ChatCryptoError::Build`] when the kernel rejects the inputs.
+#[allow(clippy::too_many_arguments)]
+pub fn build_image_wire<R>(
+    rng: &mut R,
+    material: &FscpLocalMaterial,
+    message_uuid: Uuid,
+    message_key_id: Uuid,
+    sender_user_uuid: &str,
+    receiver_user_uuid: &str,
+    receiver_agreement_public_key: &[u8; 32],
+    created_at: &str,
+    image: &ImageAssetInput<'_>,
+) -> Result<String, ChatCryptoError>
+where
+    R: SecureRandom + ?Sized,
+{
+    let block = FscpMessageBlock::Image {
+        asset_uuid: image.asset_uuid.to_string(),
+        content_type: image.content_type.to_string(),
+        encryption: FscpAssetEncryption {
+            algorithm: "aes-gcm".to_string(),
+            key_base64_url: image.key_base64_url.to_string(),
+            nonce_base64_url: image.nonce_base64_url.to_string(),
+        },
+    };
+    build_blocks_wire(
+        rng,
+        material,
+        message_uuid,
+        message_key_id,
+        sender_user_uuid,
+        receiver_user_uuid,
+        receiver_agreement_public_key,
+        created_at,
+        block,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_blocks_wire<R>(
+    rng: &mut R,
+    material: &FscpLocalMaterial,
+    message_uuid: Uuid,
+    message_key_id: Uuid,
+    sender_user_uuid: &str,
+    receiver_user_uuid: &str,
+    receiver_agreement_public_key: &[u8; 32],
+    created_at: &str,
+    block: FscpMessageBlock,
+) -> Result<String, ChatCryptoError>
+where
+    R: SecureRandom + ?Sized,
+{
+    let sender = Uuid::parse_str(sender_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
+    let receiver = Uuid::parse_str(receiver_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
+    let asset_uuid = match &block {
+        FscpMessageBlock::Voice { asset_uuid, .. } | FscpMessageBlock::Image { asset_uuid, .. } => {
+            asset_uuid
+        }
+        _ => return Err(ChatCryptoError::Payload),
+    };
+    Uuid::parse_str(asset_uuid).map_err(|_| ChatCryptoError::AssetUuid)?;
     let payload = FscpMessagePlaintext {
         kind: "blocks".to_string(),
         version: 1,
-        blocks: vec![FscpMessageBlock::Voice {
-            asset_uuid: voice.asset_uuid.to_string(),
-            duration_ms: i64::try_from(voice.duration_ms).map_err(|_| ChatCryptoError::Duration)?,
-            waveform: voice.waveform.to_vec(),
-            content_type: voice.content_type.to_string(),
-            encryption: FscpAssetEncryption {
-                algorithm: "aes-gcm".to_string(),
-                key_base64_url: voice.key_base64_url.to_string(),
-                nonce_base64_url: voice.nonce_base64_url.to_string(),
-            },
-        }],
+        blocks: vec![block],
         client_created_at: created_at.to_string(),
         reply_to: None,
     };
@@ -257,12 +356,14 @@ pub fn open_message(
 /// Maps one opened plaintext onto the render model of the thread.
 ///
 /// Text blocks keep their order and are trimmed as before; the first voice
-/// block becomes a [`chat::VoiceMessage`] with quantised bars, and image/video
-/// blocks only mark the message as a media attachment this slice cannot render.
+/// block becomes a [`chat::VoiceMessage`] with quantised bars, and every image
+/// block becomes a [`chat::ImageMessage`] with its key material. Video blocks
+/// only mark the message as a media attachment this slice cannot render.
 #[must_use]
 pub fn decrypted_message(plain: &FscpMessagePlaintext) -> chat::DecryptedMessage {
     let text = extract_text_from_plaintext(plain).trim().to_string();
     let mut voice = None;
+    let mut images = Vec::new();
     let mut has_media = false;
     for block in &plain.blocks {
         match block {
@@ -285,13 +386,24 @@ pub fn decrypted_message(plain: &FscpMessagePlaintext) -> chat::DecryptedMessage
                 }
                 has_media = true;
             }
-            FscpMessageBlock::Image { .. } | FscpMessageBlock::Video { .. } => has_media = true,
+            FscpMessageBlock::Image {
+                asset_uuid,
+                content_type,
+                encryption,
+            } => images.push(chat::ImageMessage {
+                asset_uuid: asset_uuid.clone(),
+                content_type: content_type.clone(),
+                key_base64_url: encryption.key_base64_url.clone(),
+                nonce_base64_url: encryption.nonce_base64_url.clone(),
+            }),
+            FscpMessageBlock::Video { .. } => has_media = true,
             FscpMessageBlock::Text { .. } | FscpMessageBlock::Unknown { .. } => {}
         }
     }
     chat::DecryptedMessage {
         text,
         voice,
+        images,
         has_media,
     }
 }
@@ -408,10 +520,81 @@ mod tests {
         let row = decrypted_message(&plain);
         assert_eq!(row.text, "");
         assert!(row.has_media);
+        assert!(row.images.is_empty());
         let voice = row.voice.expect("voice row");
         assert_eq!(voice.duration_ms, 1_500);
         assert_eq!(voice.waveform, vec![0, 6, 11]);
         assert_eq!(voice.key_base64_url, "a2V5");
+    }
+
+    #[test]
+    fn an_image_wire_carries_the_block_and_opens_as_a_photo_row() {
+        let sender = identity(1);
+        let receiver = identity(2);
+        let receiver_key = derive_agreement_public_key_bytes(&receiver);
+        let sender_uuid = "7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d";
+        let receiver_uuid = "22222222-2222-4222-8222-222222222222";
+        let image = ImageAssetInput {
+            asset_uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            content_type: "image/jpeg",
+            key_base64_url: "a2V5",
+            nonce_base64_url: "bm9uY2U",
+        };
+        let wire = build_image_wire(
+            &mut deterministic_rng(3),
+            &sender,
+            Uuid::from_u128(0x3333),
+            Uuid::from_u128(0x4444),
+            sender_uuid,
+            receiver_uuid,
+            &receiver_key,
+            "2026-11-25T10:00:00.000Z",
+            &image,
+        )
+        .expect("wire");
+
+        let plain = open_message(&wire, receiver_uuid, &receiver).expect("open");
+        match &plain.blocks[0] {
+            FscpMessageBlock::Image {
+                asset_uuid,
+                content_type,
+                encryption,
+            } => {
+                assert_eq!(asset_uuid, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+                assert_eq!(content_type, "image/jpeg");
+                assert_eq!(encryption.algorithm, "aes-gcm");
+            }
+            other => panic!("expected an image block, got {other:?}"),
+        }
+        let row = decrypted_message(&plain);
+        assert_eq!(row.text, "");
+        assert!(!row.has_media);
+        assert!(row.voice.is_none());
+        let photo = row.images.first().expect("photo row");
+        assert_eq!(photo.asset_uuid, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        assert_eq!(photo.content_type, "image/jpeg");
+        assert_eq!(photo.nonce_base64_url, "bm9uY2U");
+
+        let bad = ImageAssetInput {
+            asset_uuid: "../../me",
+            content_type: "image/jpeg",
+            key_base64_url: "a2V5",
+            nonce_base64_url: "bm9uY2U",
+        };
+        assert!(matches!(
+            build_image_wire(
+                &mut deterministic_rng(4),
+                &sender,
+                Uuid::from_u128(1),
+                Uuid::from_u128(2),
+                sender_uuid,
+                receiver_uuid,
+                &receiver_key,
+                "2026-11-25T10:00:00.000Z",
+                &bad,
+            ),
+            Err(ChatCryptoError::AssetUuid)
+        ));
     }
 
     #[test]

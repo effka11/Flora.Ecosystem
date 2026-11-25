@@ -421,6 +421,10 @@ mod tests {
         assert!(csp.contains("connect-src 'self' https://social.flora-s.net"));
         assert!(csp.contains("frame-ancestors https://social.flora-s.net"));
         assert!(csp.contains("'wasm-unsafe-eval'"));
+        assert!(
+            csp.contains("img-src 'self' blob:"),
+            "a decrypted photo paints from a same-origin blob URL"
+        );
         assert_eq!(
             headers
                 .get(header::CONTENT_LANGUAGE)

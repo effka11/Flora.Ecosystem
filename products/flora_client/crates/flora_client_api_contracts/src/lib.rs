@@ -74,7 +74,7 @@ pub use generated::bridge::{
 pub use generated::messaging_chat::{
     ConversationListItemDto, ConversationsPageDto, MessageItemDto, MessagesPageDto,
     PostConversationMessageRequest, SendMessageResultDto, ServerFrankReceiptDto,
-    UploadVoiceAssetResultDto,
+    UploadImageAssetResultDto, UploadVoiceAssetResultDto,
 };
 pub use generated::notifications::{
     NotificationItemDto, NotificationsPageDto, NotificationsUnreadDto,

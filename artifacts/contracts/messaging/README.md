@@ -84,6 +84,8 @@ because the messaging-origin wasm entry cannot import a module-contracts crate.
 | `MessagesPageDto` | `items`, `nextCursor`*, `hasMore` |
 | `PostConversationMessageRequest` | `encryptedForReceiver`, `encryptedForSender`, `voiceAssetUuids`, `imageAssetUuids`, `videoAssetUuids` |
 | `SendMessageResultDto` | `messageUuid`, `createdAt`, `encryptedForMe` |
+| `UploadVoiceAssetResultDto` | `voiceAssetUuid`, `contentType`, `durationMs` |
+| `UploadImageAssetResultDto` | `imageAssetUuid`, `contentType` |
 
 `*` — nullable, required key with an explicit `null`. All objects are `additionalProperties: false`.
 `unreadCount` is `format: uint32`, `minimum: 0`. `PostConversationMessageRequest` is the client
@@ -103,6 +105,10 @@ Thread pages arrive newest-first; the chat view reverses them to chronological o
 | `fixtures/send_message_request.green.json` | accepted, round-trips |
 | `fixtures/send_message_request.red.unknown_field.json` | **rejected** — no `pushPreview` in the client copy |
 | `fixtures/send_message_response.green.json` | accepted, round-trips |
+| `fixtures/voice_upload.green.json` | accepted, round-trips |
+| `fixtures/voice_upload.red.unknown_field.json` | **rejected** — `durationSeconds` |
+| `fixtures/image_upload.green.json` | accepted, round-trips |
+| `fixtures/image_upload.red.unknown_field.json` | **rejected** — `bytes` |
 
 ```sh
 cargo test -p flora-contracts-schema --test messaging_chat_contract

@@ -151,6 +151,18 @@ pub const LABEL_VOICE_UNSUPPORTED_ATTR: &str = "data-flora-label-voice-unsupport
 pub const LABEL_VOICE_TOO_LONG_ATTR: &str = "data-flora-label-voice-too-long";
 /// The asset could not be fetched, decrypted or played.
 pub const LABEL_VOICE_UNAVAILABLE_ATTR: &str = "data-flora-label-voice-unavailable";
+/// Photo-message preview in the conversation list and the thread fallback.
+pub const LABEL_PHOTO_PREVIEW_ATTR: &str = "data-flora-label-photo-preview";
+/// Composer control that opens the photo picker.
+pub const LABEL_PHOTO_PICK_ATTR: &str = "data-flora-label-photo-pick";
+/// Control that fetches and opens one photo bubble.
+pub const LABEL_PHOTO_LOAD_ATTR: &str = "data-flora-label-photo-load";
+/// The picked file is larger than the upload ceiling.
+pub const LABEL_PHOTO_TOO_LARGE_ATTR: &str = "data-flora-label-photo-too-large";
+/// The picked file is not an image this shell can decode.
+pub const LABEL_PHOTO_UNSUPPORTED_ATTR: &str = "data-flora-label-photo-unsupported";
+/// The photo asset could not be fetched, decrypted or decoded.
+pub const LABEL_PHOTO_UNAVAILABLE_ATTR: &str = "data-flora-label-photo-unavailable";
 /// Conversation-list page control.
 pub const LABEL_MORE_CONVERSATIONS_ATTR: &str = "data-flora-label-more-conversations";
 /// Thread older-page control.
@@ -196,6 +208,10 @@ pub const COMPOSER_TEXT_ID: &str = "flora-chat-composer-text";
 pub const COMPOSER_SEND_ID: &str = "flora-chat-composer-send";
 /// Composer voice-record button (revealed by the entry when capture works).
 pub const COMPOSER_VOICE_ID: &str = "flora-chat-composer-voice";
+/// Composer photo button that opens the picker.
+pub const COMPOSER_PHOTO_ID: &str = "flora-chat-composer-photo";
+/// Hidden file input the photo button clicks.
+pub const COMPOSER_PHOTO_INPUT_ID: &str = "flora-chat-composer-photo-input";
 /// Recording panel below the composer.
 pub const VOICE_PANEL_ID: &str = "flora-chat-voice-panel";
 /// Recording status line (timer / sending).
@@ -209,6 +225,9 @@ pub const COMPOSER_ERROR_ID: &str = "flora-chat-composer-error";
 /// Hidden node carrying the voice labels (the main label node is at the
 /// Leptos 26-attribute cap).
 pub const VOICE_LABELS_ID: &str = "flora-chat-voice-labels";
+/// Hidden node carrying the photo labels; it has its own node because the
+/// bridge/unlock label node is already at the Leptos attribute cap.
+pub const PHOTO_LABELS_ID: &str = "flora-chat-photo-labels";
 /// Hidden node carrying the unlock/composer labels.
 ///
 /// Leptos/tachys caps one element at 26 attributes, so the chat labels are
@@ -308,6 +327,18 @@ pub struct MessagingContent {
     pub voice_too_long: String,
     /// Asset unavailable label.
     pub voice_unavailable: String,
+    /// Photo-message preview and thread fallback label.
+    pub photo_preview: String,
+    /// Composer photo-picker control label.
+    pub photo_pick: String,
+    /// Control label of one not-yet-opened photo bubble.
+    pub photo_load: String,
+    /// The picked photo is too large.
+    pub photo_too_large: String,
+    /// The picked photo format cannot be decoded.
+    pub photo_unsupported: String,
+    /// The photo asset could not be opened.
+    pub photo_unavailable: String,
     /// Conversation-list page control.
     pub more_conversations: String,
     /// Thread older-page control.
@@ -384,6 +415,12 @@ impl MessagingContent {
             voice_unsupported: message("messaging.chat.voice.unsupported")?,
             voice_too_long: message("messaging.chat.voice.too_long")?,
             voice_unavailable: message("messaging.chat.voice.unavailable")?,
+            photo_preview: message("messaging.chat.photo.preview")?,
+            photo_pick: message("messaging.chat.photo.pick")?,
+            photo_load: message("messaging.chat.photo.load")?,
+            photo_too_large: message("messaging.chat.photo.too_large")?,
+            photo_unsupported: message("messaging.chat.photo.unsupported")?,
+            photo_unavailable: message("messaging.chat.photo.unavailable")?,
             more_conversations: message("messaging.chat.more_conversations")?,
             more_messages: message("messaging.chat.more_messages")?,
             locked_preview: message("messaging.chat.locked_preview")?,
@@ -444,6 +481,7 @@ pub fn body_html(content: MessagingContent) -> String {
     let voice_stop = content.voice_stop.clone();
     let voice_cancel = content.voice_cancel.clone();
     let voice_record_control = content.voice_record.clone();
+    let photo_pick_control = content.photo_pick.clone();
     let voice_stop_control = content.voice_stop.clone();
     let voice_cancel_control = content.voice_cancel.clone();
     let voice_recording = content.voice_recording.clone();
@@ -454,6 +492,12 @@ pub fn body_html(content: MessagingContent) -> String {
     let voice_unsupported = content.voice_unsupported.clone();
     let voice_too_long = content.voice_too_long.clone();
     let voice_unavailable = content.voice_unavailable.clone();
+    let photo_preview = content.photo_preview.clone();
+    let photo_pick = content.photo_pick.clone();
+    let photo_load = content.photo_load.clone();
+    let photo_too_large = content.photo_too_large.clone();
+    let photo_unsupported = content.photo_unsupported.clone();
+    let photo_unavailable = content.photo_unavailable.clone();
     let more_conversations = content.more_conversations.clone();
     let more_messages = content.more_messages.clone();
     let load_error = content.load_error.clone();
@@ -526,6 +570,14 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-voice-unsupported=voice_unsupported
                 data-flora-label-voice-too-long=voice_too_long
                 data-flora-label-voice-unavailable=voice_unavailable
+            ></div>
+            <div id=PHOTO_LABELS_ID hidden=true
+                data-flora-label-photo-preview=photo_preview
+                data-flora-label-photo-pick=photo_pick
+                data-flora-label-photo-load=photo_load
+                data-flora-label-photo-too-large=photo_too_large
+                data-flora-label-photo-unsupported=photo_unsupported
+                data-flora-label-photo-unavailable=photo_unavailable
             ></div>
             <h1 class="flora-page__title">{title}</h1>
             <p class="flora-page__intro">{description}</p>
@@ -603,6 +655,14 @@ pub fn body_html(content: MessagingContent) -> String {
                         ></textarea>
                         <div class="flora-chat__composer-actions">
                             <button
+                                id=COMPOSER_PHOTO_ID
+                                class="flora-chat__photo-pick"
+                                type="button"
+                                hidden=true
+                            >
+                                {photo_pick_control}
+                            </button>
+                            <button
                                 id=COMPOSER_VOICE_ID
                                 class="flora-chat__voice-record"
                                 type="button"
@@ -621,6 +681,12 @@ pub fn body_html(content: MessagingContent) -> String {
                                 <button id=VOICE_CANCEL_ID type="button">{voice_cancel_control}</button>
                             </div>
                         </div>
+                        <input
+                            id=COMPOSER_PHOTO_INPUT_ID
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            hidden=true
+                        />
                         <p id=COMPOSER_ERROR_ID class="flora-chat__error" role="alert" hidden=true></p>
                     </form>
                 </section>
@@ -702,10 +768,15 @@ mod tests {
         assert!(body.contains("id=\"flora-chat-composer"));
         assert!(body.contains("id=\"flora-chat-composer-text\""));
         assert!(body.contains("id=\"flora-chat-composer-voice\""));
+        assert!(body.contains("id=\"flora-chat-composer-photo\""));
+        assert!(body.contains("id=\"flora-chat-composer-photo-input\""));
+        assert!(body.contains("accept=\"image/jpeg,image/png,image/webp\""));
         assert!(body.contains("id=\"flora-chat-voice-panel\""));
         assert!(body.contains("id=\"flora-chat-voice-status\""));
         assert!(body.contains("data-flora-label-voice-preview="));
         assert!(body.contains("data-flora-label-voice-recording="));
+        assert!(body.contains("data-flora-label-photo-preview="));
+        assert!(body.contains("data-flora-label-photo-load="));
         assert!(body.contains("type=\"password\""));
         assert!(body.contains("<noscript>"));
         assert!(!body.contains("data-flora-payload"));

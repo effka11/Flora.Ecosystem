@@ -7,7 +7,8 @@
 
 use flora_contracts_schema::generated::messaging_chat::{
     ConversationListItemDto, ConversationsPageDto, MessageItemDto, MessagesPageDto,
-    PostConversationMessageRequest, SendMessageResultDto, UploadVoiceAssetResultDto,
+    PostConversationMessageRequest, SendMessageResultDto, UploadImageAssetResultDto,
+    UploadVoiceAssetResultDto,
 };
 use flora_contracts_schema::schema;
 
@@ -29,6 +30,7 @@ fn messaging_chat_green_fixtures_round_trip() {
     round_trip::<PostConversationMessageRequest>(schema::MESSAGING_SEND_REQUEST_GREEN);
     round_trip::<SendMessageResultDto>(schema::MESSAGING_SEND_RESPONSE_GREEN);
     round_trip::<UploadVoiceAssetResultDto>(schema::MESSAGING_VOICE_UPLOAD_GREEN);
+    round_trip::<UploadImageAssetResultDto>(schema::MESSAGING_IMAGE_UPLOAD_GREEN);
 }
 
 #[test]
@@ -80,5 +82,13 @@ fn messaging_chat_red_fixtures_are_rejected_by_the_generated_copy() {
         )
         .is_err(),
         "the upload response is closed"
+    );
+    assert!(
+        serde_json::from_value::<UploadImageAssetResultDto>(
+            schema::read_json(schema::MESSAGING_IMAGE_UPLOAD_UNKNOWN_FIELD)
+                .expect("fixture is JSON")
+        )
+        .is_err(),
+        "the image upload response is closed"
     );
 }

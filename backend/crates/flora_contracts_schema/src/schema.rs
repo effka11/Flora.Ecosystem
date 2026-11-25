@@ -282,6 +282,12 @@ pub const MESSAGING_VOICE_UPLOAD_GREEN: &str =
 /// `UploadVoiceAssetResultDto` with an undeclared field; must be rejected.
 pub const MESSAGING_VOICE_UPLOAD_UNKNOWN_FIELD: &str =
     "artifacts/contracts/messaging/fixtures/voice_upload.red.unknown_field.json";
+/// Valid `UploadImageAssetResultDto`.
+pub const MESSAGING_IMAGE_UPLOAD_GREEN: &str =
+    "artifacts/contracts/messaging/fixtures/image_upload.green.json";
+/// `UploadImageAssetResultDto` with an undeclared field; must be rejected.
+pub const MESSAGING_IMAGE_UPLOAD_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/messaging/fixtures/image_upload.red.unknown_field.json";
 
 /// Valid `NotificationsPageDto` (three rows, two unread).
 pub const NOTIFICATIONS_PAGE_GREEN: &str =
@@ -596,7 +602,7 @@ const FEED_COUNTERS: [(&str, &str); 7] = [
     ("PostVideoDto", "durationMs"),
 ];
 /// The chat `$defs` objects and their field allowlists; every field is required.
-const MESSAGING_CHAT_OBJECT_FIELDS: [(&str, &[&str]); 8] = [
+const MESSAGING_CHAT_OBJECT_FIELDS: [(&str, &[&str]); 9] = [
     (
         "ConversationListItemDto",
         &[
@@ -655,6 +661,10 @@ const MESSAGING_CHAT_OBJECT_FIELDS: [(&str, &[&str]); 8] = [
             "serverReceivedAt",
             "signatureBase64Url",
         ],
+    ),
+    (
+        "UploadImageAssetResultDto",
+        &["contentType", "imageAssetUuid"],
     ),
     (
         "UploadVoiceAssetResultDto",

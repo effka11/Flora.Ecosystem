@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Voice-message media for the `chat` route group (`P6-2n`).
+//! Encrypted message media for the `chat` route group (`P6-2n`, `P6-2o`).
 //!
 //! The chat sends the same media blocks the TypeScript client sends
 //! (`products/fscp/ts/src/envelope.ts`): an opaque, AES-256-GCM encrypted asset
@@ -7,15 +7,15 @@
 //! stores ciphertext and never sees the asset key (`documents/security/fscp.md`).
 //!
 //! This module owns the host-testable half — the AES-GCM envelope, the
-//! base64url key material, waveform quantisation and duration formatting. The
-//! browser recorder, decoder and `<audio>` playback live in [`crate::web_chat`];
-//! nothing here touches the DOM.
+//! base64url key material, waveform quantisation, duration formatting and photo
+//! re-encoding math. The browser recorder, decoder and `<audio>`/`<img>`
+//! playback live in [`crate::web_chat`]; nothing here touches the DOM.
 //!
 //! # Boundaries
 //!
 //! The asset AEAD is **not** the FSCP wire AEAD: the message envelope stays the
-//! frozen v1 envelope built by `fscp-client`, and the voice bytes travel in a
-//! separate opaque asset (`origin_bridge.md` §2, `/api/messaging/voice-assets`).
+//! frozen v1 envelope built by `fscp-client`, and the media bytes travel in a
+//! separate opaque asset (`origin_bridge.md` §2, `/api/messaging/*-assets`).
 //! Keys and nonces are drawn from the injected [`SecureRandom`], so no ambient
 //! RNG (and no `getrandom`) enters the wasm graph.
 
@@ -29,6 +29,33 @@ pub const MAX_VOICE_ASSET_BYTES: usize = 14 * 1024 * 1024;
 
 /// Longest voice message `flora-messaging` accepts (`MAX_VOICE_ASSET_DURATION_MS`).
 pub const MAX_VOICE_DURATION_MS: u64 = 30 * 60 * 1000;
+
+/// Upload ceiling of `flora-messaging` (`MAX_MESSAGE_IMAGE_BYTES`).
+pub const MAX_IMAGE_ASSET_BYTES: usize = 5 * 1024 * 1024;
+
+/// Largest photo file the picker hands to the decoder; bigger files are
+/// refused before they are read into wasm memory.
+pub const MAX_IMAGE_INPUT_BYTES: f64 = 24.0 * 1024.0 * 1024.0;
+
+/// Longest photo edge kept before re-encoding; a bigger photo is scaled down,
+/// so one upload stays well below the server limit.
+pub const IMAGE_MAX_EDGE: u32 = 2048;
+
+/// JPEG quality of the re-encoded photo (the browser encoder default is 0.92).
+pub const IMAGE_JPEG_QUALITY: f64 = 0.85;
+
+/// Container the shell re-encodes every picked photo into: the canvas pass
+/// normalises orientation and strips metadata, so the plaintext type is ours.
+pub const PHOTO_MIME: &str = "image/jpeg";
+
+/// Photo formats the picker accepts and the shell can re-encode. SVG is refused
+/// on purpose: it is not a raster photo and canvas rasterisation would change
+/// its meaning.
+pub const PHOTO_INPUT_MIMES: [&str; 3] = ["image/jpeg", "image/png", "image/webp"];
+
+/// Photo formats a bubble can hand to `<img>`. FRC-I is deliberately absent:
+/// the web shell cannot decode the native codec (native parity — `P7-4`).
+pub const PHOTO_RENDER_MIMES: [&str; 4] = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 
 /// Bars the recorder extracts per voice message (TS parity: 84).
 pub const WAVEFORM_BARS: usize = 84;
@@ -198,9 +225,63 @@ pub fn format_duration(duration_ms: u64) -> String {
 /// bubble needs. An empty or malformed value falls back to `audio/webm`.
 #[must_use]
 pub fn playback_mime(content_type: &str) -> &str {
+    sanitize_mime(content_type, "audio/webm")
+}
+
+/// MIME of one photo bubble: the FSCP content type, or `image/jpeg`.
+#[must_use]
+pub fn photo_mime(content_type: &str) -> &str {
+    sanitize_mime(content_type, "image/jpeg")
+}
+
+/// Whether the picker may decode and re-encode this MIME.
+#[must_use]
+pub fn is_supported_photo_mime(content_type: &str) -> bool {
+    let declared = normalize_mime(content_type);
+    PHOTO_INPUT_MIMES.contains(&declared.as_str())
+}
+
+/// Whether a bubble can display this MIME without the native FRC-I codec.
+#[must_use]
+pub fn is_renderable_photo_mime(content_type: &str) -> bool {
+    let declared = normalize_mime(content_type);
+    PHOTO_RENDER_MIMES.contains(&declared.as_str())
+}
+
+/// Scales `(width, height)` so neither edge exceeds `max_edge`.
+///
+/// Never upscales and never returns a zero edge; a zero-sized input stays
+/// `(1, 1)` so the canvas and the encoder get a valid bitmap.
+#[must_use]
+pub fn scale_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    let width = width.max(1);
+    let height = height.max(1);
+    let max_edge = max_edge.max(1);
+    let longest = width.max(height);
+    if longest <= max_edge {
+        return (width, height);
+    }
+    let scaled = |edge: u32| {
+        let value =
+            (u64::from(edge) * u64::from(max_edge) + u64::from(longest) / 2) / u64::from(longest);
+        u32::try_from(value.max(1)).unwrap_or(max_edge)
+    };
+    (scaled(width), scaled(height))
+}
+
+fn normalize_mime(content_type: &str) -> String {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn sanitize_mime<'a>(content_type: &'a str, fallback: &'a str) -> &'a str {
     let trimmed = content_type.trim();
     if trimmed.is_empty() || trimmed.contains(['\r', '\n']) {
-        "audio/webm"
+        fallback
     } else {
         trimmed
     }
@@ -274,5 +355,32 @@ mod tests {
         assert_eq!(playback_mime(""), "audio/webm");
         assert_eq!(playback_mime("audio/ogg"), "audio/ogg");
         assert_eq!(playback_mime("audio/webm\r\n"), "audio/webm");
+        assert_eq!(photo_mime(""), "image/jpeg");
+        assert_eq!(photo_mime("image/png"), "image/png");
+        assert_eq!(photo_mime("image/png\n"), "image/png");
+    }
+
+    #[test]
+    fn photo_mimes_are_split_between_the_picker_and_the_bubble() {
+        assert!(is_supported_photo_mime("image/jpeg"));
+        assert!(is_supported_photo_mime("IMAGE/PNG; q=1"));
+        assert!(is_supported_photo_mime("image/webp"));
+        assert!(!is_supported_photo_mime("image/gif"));
+        assert!(!is_supported_photo_mime("image/svg+xml"));
+        assert!(!is_supported_photo_mime("image/x-flora-frc-i"));
+        assert!(is_renderable_photo_mime("image/gif"));
+        assert!(is_renderable_photo_mime("image/jpeg"));
+        assert!(!is_renderable_photo_mime("image/x-flora-frc-i"));
+        assert!(!is_renderable_photo_mime(""));
+    }
+
+    #[test]
+    fn photo_scaling_fits_the_longest_edge_without_upscaling() {
+        assert_eq!(scale_dimensions(800, 600, 2048), (800, 600));
+        assert_eq!(scale_dimensions(4096, 2048, 2048), (2048, 1024));
+        assert_eq!(scale_dimensions(1000, 4000, 2048), (512, 2048));
+        assert_eq!(scale_dimensions(0, 0, 2048), (1, 1));
+        assert_eq!(scale_dimensions(3000, 1, 2048), (2048, 1));
+        assert_eq!(scale_dimensions(10, 10, 1), (1, 1));
     }
 }
