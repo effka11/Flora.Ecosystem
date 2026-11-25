@@ -24,10 +24,12 @@
 //! answers a duplicate within its grace window with the same pair instead of
 //! revoking the family. No per-session lock is needed.
 
+use std::sync::Arc;
+
 use flora_client_api_contracts::RefreshRequest;
 
-use crate::auth_upstream::RefreshOutcome;
-use crate::epoch_check::ShellState;
+use crate::auth_upstream::{AuthUpstream, RefreshOutcome};
+use crate::epoch_check::{SessionStore, ShellState};
 use crate::service_jwt::unix_now;
 use crate::sessions::SessionTokens;
 
@@ -55,63 +57,115 @@ pub fn session_is_live(state: &ShellState, session_id: &str) -> bool {
     state.sessions.tokens(session_id).is_some()
 }
 
+/// Session store plus auth upstream: everything [`access_token`] needs.
+///
+/// Long-lived tasks (the SSE upstream subscription) outlive one request, so they
+/// hold this pair instead of the whole shell state.
+#[derive(Clone)]
+pub struct TokenResolver {
+    sessions: Arc<dyn SessionStore>,
+    auth: Option<Arc<dyn AuthUpstream>>,
+}
+
+impl TokenResolver {
+    /// Resolver over explicit ports.
+    #[must_use]
+    pub fn new(sessions: Arc<dyn SessionStore>, auth: Option<Arc<dyn AuthUpstream>>) -> Self {
+        Self { sessions, auth }
+    }
+
+    /// Resolver over the ports of a live shell.
+    #[must_use]
+    pub fn from_state(state: &ShellState) -> Self {
+        Self {
+            sessions: Arc::clone(&state.sessions),
+            auth: state.auth.clone(),
+        }
+    }
+
+    /// Resolves a session into an access token, refreshing it when needed.
+    pub async fn access_token(&self, session_id: &str) -> AccessTokenOutcome {
+        let Some(tokens) = self.sessions.tokens(session_id) else {
+            return AccessTokenOutcome::Unauthenticated;
+        };
+        let now = unix_now();
+        if usable(&tokens, now) {
+            return AccessTokenOutcome::Token(tokens.access_token);
+        }
+        if tokens.refresh_token.is_empty() {
+            return AccessTokenOutcome::Unauthenticated;
+        }
+        let Some(auth) = &self.auth else {
+            return AccessTokenOutcome::Unavailable;
+        };
+
+        let request = RefreshRequest {
+            refresh_token: Some(tokens.refresh_token.clone()),
+        };
+        match auth.refresh(&request).await {
+            Ok(RefreshOutcome::Success(response)) => {
+                let Some(expires_at) = parse_expires_at(&response.expires_at) else {
+                    // A closed-contract pair without a usable expiry cannot be
+                    // stored: the next request would present an unknown-lifetime
+                    // token. Keep the session and fail closed.
+                    return AccessTokenOutcome::Unavailable;
+                };
+                let rotated = SessionTokens {
+                    access_token: response.access_token,
+                    refresh_token: response.refresh_token,
+                    expires_at,
+                };
+                if self.sessions.rotate_if_current(
+                    session_id,
+                    &tokens.refresh_token,
+                    rotated.clone(),
+                ) {
+                    return AccessTokenOutcome::Token(rotated.access_token);
+                }
+                // Another request rotated first. Its pair is often younger than
+                // this response; use it instead of overwriting it.
+                self.current_token_or_signed_out(session_id, &tokens.refresh_token)
+            }
+            Ok(RefreshOutcome::Rejected) => {
+                // A concurrent rotation may have won the race; the rejection then
+                // belongs to the stale token, not to this session.
+                if self
+                    .sessions
+                    .tokens(session_id)
+                    .is_some_and(|current| current.refresh_token != tokens.refresh_token)
+                {
+                    return self.current_token_or_signed_out(session_id, &tokens.refresh_token);
+                }
+                self.sessions.remove_session(session_id);
+                AccessTokenOutcome::Unauthenticated
+            }
+            Ok(RefreshOutcome::Unavailable) | Err(_) => AccessTokenOutcome::Unavailable,
+        }
+    }
+
+    /// Current access token after a lost rotation race; the caller's refresh
+    /// token is stale, so only a different fresh stored pair proves a winner.
+    fn current_token_or_signed_out(
+        &self,
+        session_id: &str,
+        used_refresh: &str,
+    ) -> AccessTokenOutcome {
+        match self.sessions.tokens(session_id) {
+            Some(current)
+                if current.refresh_token != used_refresh && !current.access_token.is_empty() =>
+            {
+                AccessTokenOutcome::Token(current.access_token)
+            }
+            _ => AccessTokenOutcome::Unauthenticated,
+        }
+    }
+}
+
 /// Resolves a session into an access token, refreshing it when needed.
 pub async fn access_token(state: &ShellState, session_id: &str) -> AccessTokenOutcome {
-    let Some(tokens) = state.sessions.tokens(session_id) else {
-        return AccessTokenOutcome::Unauthenticated;
-    };
-    let now = unix_now();
-    if usable(&tokens, now) {
-        return AccessTokenOutcome::Token(tokens.access_token);
-    }
-    if tokens.refresh_token.is_empty() {
-        return AccessTokenOutcome::Unauthenticated;
-    }
-    let Some(auth) = &state.auth else {
-        return AccessTokenOutcome::Unavailable;
-    };
-
-    let request = RefreshRequest {
-        refresh_token: Some(tokens.refresh_token.clone()),
-    };
-    match auth.refresh(&request).await {
-        Ok(RefreshOutcome::Success(response)) => {
-            let Some(expires_at) = parse_expires_at(&response.expires_at) else {
-                // A closed-contract pair without a usable expiry cannot be
-                // stored: the next request would present an unknown-lifetime
-                // token. Keep the session and fail closed.
-                return AccessTokenOutcome::Unavailable;
-            };
-            let rotated = SessionTokens {
-                access_token: response.access_token,
-                refresh_token: response.refresh_token,
-                expires_at,
-            };
-            if state
-                .sessions
-                .rotate_if_current(session_id, &tokens.refresh_token, rotated.clone())
-            {
-                return AccessTokenOutcome::Token(rotated.access_token);
-            }
-            // Another request rotated first. Its pair is often younger than
-            // this response; use it instead of overwriting it.
-            current_token_or_signed_out(state, session_id, &tokens.refresh_token)
-        }
-        Ok(RefreshOutcome::Rejected) => {
-            // A concurrent rotation may have won the race; the rejection then
-            // belongs to the stale token, not to this session.
-            if state
-                .sessions
-                .tokens(session_id)
-                .is_some_and(|current| current.refresh_token != tokens.refresh_token)
-            {
-                return current_token_or_signed_out(state, session_id, &tokens.refresh_token);
-            }
-            state.sessions.remove_session(session_id);
-            AccessTokenOutcome::Unauthenticated
-        }
-        Ok(RefreshOutcome::Unavailable) | Err(_) => AccessTokenOutcome::Unavailable,
-    }
+    TokenResolver::from_state(state)
+        .access_token(session_id)
+        .await
 }
 
 /// Parses the generated `LoginResponse.expiresAt` (RFC 3339, UTC).
@@ -126,23 +180,6 @@ fn usable(tokens: &SessionTokens, now: i64) -> bool {
     !tokens.access_token.is_empty()
         && tokens.expires_at > 0
         && tokens.expires_at > now.saturating_add(ACCESS_TOKEN_REFRESH_SKEW_SECONDS)
-}
-
-/// Current access token after a lost rotation race; the caller's refresh token
-/// is stale, so only a different fresh stored pair proves a winner.
-fn current_token_or_signed_out(
-    state: &ShellState,
-    session_id: &str,
-    used_refresh: &str,
-) -> AccessTokenOutcome {
-    match state.sessions.tokens(session_id) {
-        Some(current)
-            if current.refresh_token != used_refresh && !current.access_token.is_empty() =>
-        {
-            AccessTokenOutcome::Token(current.access_token)
-        }
-        _ => AccessTokenOutcome::Unauthenticated,
-    }
 }
 
 #[cfg(test)]

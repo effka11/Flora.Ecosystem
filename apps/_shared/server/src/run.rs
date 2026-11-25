@@ -28,7 +28,7 @@ use crate::upstream_context::UpstreamKeyRing;
 #[must_use]
 pub fn check_summary(policy: &ShellPolicy) -> String {
     format!(
-        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min form_rate={}/min,{}/day form_min_fill={}s service_aud={} bridge={} bridge_limit={}/min messaging_limit={}",
+        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min form_rate={}/min,{}/day form_min_fill={}s service_aud={} bridge={} bridge_limit={}/min messaging_limit={} sse_limit={}/min",
         policy.app.as_str(),
         policy.public_origin,
         policy.upstream_api_base,
@@ -43,7 +43,8 @@ pub fn check_summary(policy: &ShellPolicy) -> String {
         policy.messaging_origin.as_ref().map_or_else(
             || "off".to_string(),
             |_| format!("{}/min", policy.messaging_proxy_limit_per_minute),
-        )
+        ),
+        policy.sse_connect_limit_per_minute
     )
 }
 
@@ -87,6 +88,16 @@ pub async fn serve_with_pages(
     let content = Arc::new(ReqwestContentUpstream::new(&policy.upstream_api_base)?);
     let forms = build_forms(&policy).await?;
     let bridge_replay = build_bridge_replay(&policy).await?;
+    let sse = crate::sse_supervisor::SseSupervisor::new(
+        Arc::new(crate::sse::SseHub::new()),
+        Arc::new(crate::sse_upstream::ReqwestSseUpstream::new(
+            &policy.upstream_api_base,
+        )?),
+        crate::session_guard::TokenResolver::new(
+            Arc::clone(&sessions) as Arc<dyn crate::epoch_check::SessionStore>,
+            Some(Arc::clone(&auth) as Arc<dyn crate::auth_upstream::AuthUpstream>),
+        ),
+    );
     let upstream = Arc::new(
         ReqwestEpochUpstream::new(&policy.upstream_api_base)?
             .with_service(Arc::new(service_provider(policy.app)?)),
@@ -99,7 +110,8 @@ pub async fn serve_with_pages(
     let mut state = ShellState::new(policy.clone(), sessions, upstream, keys)
         .with_auth(auth)
         .with_content(content)
-        .with_forms(forms);
+        .with_forms(forms)
+        .with_sse(sse);
     if let Some(front_door) = front_door {
         state = state.with_front_door(Arc::new(front_door));
     }
@@ -194,6 +206,9 @@ fn apply_env_overrides(policy: &mut ShellPolicy) -> anyhow::Result<()> {
     }
     if let Ok(value) = std::env::var("SHELL_MESSAGING_PROXY_LIMIT") {
         policy.messaging_proxy_limit_per_minute = value.parse()?;
+    }
+    if let Ok(value) = std::env::var("SHELL_SSE_CONNECT_LIMIT") {
+        policy.sse_connect_limit_per_minute = value.parse()?;
     }
     Ok(())
 }
@@ -340,11 +355,13 @@ mod tests {
         assert!(social.contains("form_min_fill=3s"));
         assert!(social.contains("bridge=https://messaging.flora-s.net"));
         assert!(social.contains("messaging_limit=600/min"));
+        assert!(social.contains("sse_limit=60/min"));
         let gov = check_summary(&ShellPolicy::gov());
         assert!(gov.starts_with("gov ok:"));
         assert!(gov.contains("form_token_ttl=3600s"));
         assert!(gov.contains("bridge=off"));
         assert!(gov.contains("messaging_limit=off"));
+        assert!(gov.contains("sse_limit=60/min"));
     }
 
     #[test]

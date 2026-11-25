@@ -68,6 +68,9 @@ pub enum ChatError {
     /// The response is outside the closed chat contract.
     #[error("chat response is outside the contract")]
     BadResponse,
+    /// The shell event stream is not framed as `event`/`data`/`id` fields.
+    #[error("chat event stream is malformed")]
+    MalformedStream,
 }
 
 /// `GET /api/messaging/conversations?take=…` on the shell origin.
@@ -164,6 +167,184 @@ pub fn send_message_url(shell_origin: &str, conversation_uuid: &str) -> Result<S
 #[must_use]
 pub fn conversations_next_cursor(page: &ConversationsPageDto) -> Option<&str> {
     next_cursor(page.has_more, page.next_cursor.as_deref())
+}
+
+/// Shell SSE edge path (`app/_shared/server/src/sse_edge.rs`).
+pub const EVENTS_PATH: &str = "/api/events";
+
+/// Largest incomplete SSE frame the client buffers before failing closed.
+pub const SSE_MAX_FRAME_BYTES: usize = 128 * 1024;
+
+/// First reconnect delay after a closed/failed event stream, milliseconds.
+pub const REALTIME_RETRY_START_MS: u32 = 1_000;
+
+/// Longest reconnect delay, milliseconds.
+pub const REALTIME_RETRY_MAX_MS: u32 = 30_000;
+
+/// `GET /api/events` on the shell origin.
+///
+/// # Errors
+///
+/// [`ChatError::InvalidOrigin`] for a malformed shell origin.
+pub fn events_url(shell_origin: &str) -> Result<String, ChatError> {
+    Ok(format!("{}{EVENTS_PATH}", base(shell_origin)?))
+}
+
+/// One decoded shell event frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct SseFrame {
+    /// Event name; `message` when the frame carries none.
+    pub event: String,
+    /// `data` lines joined with `\n`.
+    pub data: String,
+    /// Shell cursor from the `id` field, when present.
+    pub id: Option<u64>,
+}
+
+/// Incremental parser for the shell edge's SSE frames.
+#[derive(Debug, Default)]
+pub struct SseFrameParser {
+    buffer: String,
+    event: Option<String>,
+    data: Vec<String>,
+    id: Option<u64>,
+}
+
+impl SseFrameParser {
+    /// Appends `chunk` and returns every frame that completed.
+    ///
+    /// # Errors
+    ///
+    /// [`ChatError::MalformedStream`] when a cursor is not a `u64` or one
+    /// incomplete frame grows past [`SSE_MAX_FRAME_BYTES`].
+    pub fn push(&mut self, chunk: &str) -> Result<Vec<SseFrame>, ChatError> {
+        self.buffer.push_str(chunk);
+        let mut frames = Vec::new();
+        while let Some(newline) = self.buffer.find('\n') {
+            let mut line = self.buffer[..newline].to_string();
+            self.buffer.drain(..=newline);
+            if line.ends_with('\r') {
+                line.pop();
+            }
+            if line.is_empty() {
+                if let Some(frame) = self.flush() {
+                    frames.push(frame);
+                }
+                continue;
+            }
+            if line.starts_with(':') {
+                continue;
+            }
+            let (name, rest) = line.split_once(':').unwrap_or((line.as_str(), ""));
+            let value = rest.strip_prefix(' ').unwrap_or(rest);
+            match name {
+                "event" => self.event = Some(value.to_string()),
+                "data" => self.data.push(value.to_string()),
+                "id" => {
+                    self.id = Some(
+                        value
+                            .parse::<u64>()
+                            .map_err(|_| ChatError::MalformedStream)?,
+                    );
+                }
+                _ => {}
+            }
+        }
+        if self.buffer.len() > SSE_MAX_FRAME_BYTES {
+            return Err(ChatError::MalformedStream);
+        }
+        Ok(frames)
+    }
+
+    fn flush(&mut self) -> Option<SseFrame> {
+        let data = std::mem::take(&mut self.data);
+        let event = self.event.take();
+        let id = self.id.take();
+        if data.is_empty() {
+            return None;
+        }
+        Some(SseFrame {
+            event: event.unwrap_or_else(|| "message".to_string()),
+            data: data.join("\n"),
+            id,
+        })
+    }
+}
+
+/// What one shell frame means for the chat surface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub enum RealtimeSignal {
+    /// A new message in one conversation.
+    Message {
+        /// Conversation the signal belongs to.
+        conversation_uuid: String,
+    },
+    /// Replay history is gone; refetch the loaded state.
+    Resync,
+    /// A signal this surface does not use.
+    Ignored,
+}
+
+/// Maps one frame onto the closed signal set the chat reacts to.
+pub fn parse_realtime_frame(frame: &SseFrame) -> RealtimeSignal {
+    if frame.event == "resync" {
+        return RealtimeSignal::Resync;
+    }
+    if frame.event != "message" {
+        return RealtimeSignal::Ignored;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&frame.data) else {
+        return RealtimeSignal::Ignored;
+    };
+    let Some(conversation_uuid) = value.get("conversationUuid").and_then(|v| v.as_str()) else {
+        return RealtimeSignal::Ignored;
+    };
+    if !is_uuid(conversation_uuid) {
+        return RealtimeSignal::Ignored;
+    }
+    RealtimeSignal::Message {
+        conversation_uuid: conversation_uuid.to_string(),
+    }
+}
+
+/// Reconnect delay after `attempt` consecutive failures, milliseconds.
+///
+/// `jitter` is the platform random value in `[0, 1)`; the result spans
+/// `[0.5, 1.5]` of the capped exponential delay so reconnecting tabs spread out.
+#[must_use]
+pub fn realtime_retry_ms(attempt: u32, jitter: f64) -> i32 {
+    let factor = 1_u32 << attempt.min(5);
+    let base = REALTIME_RETRY_START_MS
+        .saturating_mul(factor)
+        .min(REALTIME_RETRY_MAX_MS) as f64;
+    let jitter = if jitter.is_finite() {
+        jitter.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let delay = base * (0.5 + jitter);
+    delay.min(f64::from(REALTIME_RETRY_MAX_MS)) as i32
+}
+
+/// Merges a fresh first thread page into already painted rows.
+///
+/// Rows already shown are kept in place unless the fresh page repeats them, so
+/// older pages stay above a live refresh instead of collapsing back to page one.
+#[must_use]
+pub fn merge_thread_rows(fresh: Vec<MessageRow>, previous: &[MessageRow]) -> Vec<MessageRow> {
+    let mut merged: Vec<MessageRow> = previous
+        .iter()
+        .filter(|row| {
+            !fresh
+                .iter()
+                .any(|candidate| candidate.message_uuid == row.message_uuid)
+        })
+        .cloned()
+        .collect();
+    merged.extend(fresh);
+    merged
 }
 
 /// Cursor of the next thread page when the server says one exists.
@@ -830,5 +1011,129 @@ mod tests {
         assert_eq!(rows[1].text, "Attachment");
         assert_eq!(rows[2].text, "Encrypted message");
         assert!(!rows[2].from_me);
+    }
+
+    #[test]
+    fn events_url_uses_the_shell_origin_and_the_edge_path() {
+        assert_eq!(
+            events_url(SHELL).expect("url"),
+            format!("{SHELL}{EVENTS_PATH}")
+        );
+        assert_eq!(
+            events_url("https://social.flora-s.net/").expect("trailing slash"),
+            format!("{SHELL}{EVENTS_PATH}")
+        );
+        assert_eq!(
+            events_url("social.flora-s.net"),
+            Err(ChatError::InvalidOrigin)
+        );
+    }
+
+    #[test]
+    fn sse_frames_carry_the_cursor_and_survive_splits() {
+        let mut parser = SseFrameParser::default();
+        assert!(
+            parser
+                .push(": ping\n\nid: 7\nevent: message\nda")
+                .expect("part")
+                .is_empty()
+        );
+        let frames = parser
+            .push("ta: {\"conversationUuid\":\"u\"}\n\n")
+            .expect("frames");
+        assert_eq!(
+            frames,
+            vec![SseFrame {
+                event: "message".to_string(),
+                data: "{\"conversationUuid\":\"u\"}".to_string(),
+                id: Some(7),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_frame_without_an_id_is_a_valid_resync() {
+        let mut parser = SseFrameParser::default();
+        let frames = parser.push("event: resync\ndata: {}\n\n").expect("frame");
+        assert_eq!(frames[0].id, None);
+        assert_eq!(parse_realtime_frame(&frames[0]), RealtimeSignal::Resync);
+    }
+
+    #[test]
+    fn signals_are_a_closed_set() {
+        let frame = |event: &str, data: &str| SseFrame {
+            event: event.to_string(),
+            data: data.to_string(),
+            id: None,
+        };
+        assert_eq!(
+            parse_realtime_frame(&frame(
+                "message",
+                &format!("{{\"conversationUuid\":\"{CONVERSATION}\"}}")
+            )),
+            RealtimeSignal::Message {
+                conversation_uuid: CONVERSATION.to_string()
+            }
+        );
+        assert_eq!(
+            parse_realtime_frame(&frame("message", "not json")),
+            RealtimeSignal::Ignored
+        );
+        assert_eq!(
+            parse_realtime_frame(&frame("message", "{\"conversationUuid\":\"x\"}")),
+            RealtimeSignal::Ignored
+        );
+        assert_eq!(
+            parse_realtime_frame(&frame("typing", "{}")),
+            RealtimeSignal::Ignored
+        );
+        assert_eq!(
+            parse_realtime_frame(&frame("connected", "{}")),
+            RealtimeSignal::Ignored
+        );
+    }
+
+    #[test]
+    fn malformed_cursors_and_oversize_frames_fail_closed() {
+        let mut parser = SseFrameParser::default();
+        assert_eq!(
+            parser.push("id: nope\ndata: {}\n\n"),
+            Err(ChatError::MalformedStream)
+        );
+        let mut parser = SseFrameParser::default();
+        assert_eq!(
+            parser.push(&"x".repeat(SSE_MAX_FRAME_BYTES + 1)),
+            Err(ChatError::MalformedStream)
+        );
+    }
+
+    #[test]
+    fn reconnect_delays_grow_jitter_and_stay_inside_the_cap() {
+        assert_eq!(realtime_retry_ms(0, 0.0), 500);
+        assert_eq!(realtime_retry_ms(0, 0.5), 1_000);
+        assert_eq!(realtime_retry_ms(1, 0.5), 2_000);
+        assert_eq!(realtime_retry_ms(2, 0.5), 4_000);
+        assert_eq!(realtime_retry_ms(6, 0.5), 30_000);
+        assert_eq!(realtime_retry_ms(0, 1.0), 1_500);
+        assert_eq!(realtime_retry_ms(0, -5.0), 500);
+        assert_eq!(realtime_retry_ms(0, f64::NAN), 1_000);
+    }
+
+    #[test]
+    fn a_live_refresh_keeps_older_pages_above_the_new_rows() {
+        let row = |uuid: &str, text: &str| MessageRow {
+            message_uuid: uuid.to_string(),
+            text: text.to_string(),
+            at: "2026-11-24T10:00:00Z".to_string(),
+            from_me: false,
+        };
+        let older = row("11111111-1111-4111-8111-111111111111", "older");
+        let repeated = row(MESSAGE, "repeated");
+        let live = row("22222222-2222-4222-8222-222222222222", "live");
+        let rows = merge_thread_rows(vec![repeated.clone(), live], &[older, repeated]);
+        assert_eq!(
+            rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(),
+            vec!["older", "repeated", "live"]
+        );
     }
 }

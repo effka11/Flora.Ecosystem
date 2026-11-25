@@ -62,6 +62,9 @@ pub struct ShellPolicy {
     /// requests, per IP. Chat traffic is request-heavy, so it gets its own
     /// bucket instead of sharing the ticket/exchange limit.
     pub messaging_proxy_limit_per_minute: u32,
+    /// Fixed-window limit for opening `/api/events` SSE connections, per IP.
+    /// Connection caps come from the SSE hub (`budgets.md`); this bounds churn.
+    pub sse_connect_limit_per_minute: u32,
 }
 
 /// Invalid shell policy.
@@ -88,6 +91,9 @@ pub enum PolicyError {
     /// Messaging proxy limit must be positive.
     #[error("messaging proxy limit must be positive")]
     InvalidMessagingProxyRateLimit,
+    /// SSE connect limit must be positive.
+    #[error("sse connect limit must be positive")]
+    InvalidSseRateLimit,
     /// Anonymous form rate limits must be positive.
     #[error(transparent)]
     InvalidFormRateLimit(#[from] FormRateLimitConfigError),
@@ -115,6 +121,7 @@ impl ShellPolicy {
             messaging_origin: Some("https://messaging.flora-s.net".to_string()),
             bridge_limit_per_minute: 30,
             messaging_proxy_limit_per_minute: 600,
+            sse_connect_limit_per_minute: 60,
         }
     }
 
@@ -136,6 +143,7 @@ impl ShellPolicy {
             messaging_origin: None,
             bridge_limit_per_minute: 30,
             messaging_proxy_limit_per_minute: 600,
+            sse_connect_limit_per_minute: 60,
         }
     }
 
@@ -177,6 +185,9 @@ impl ShellPolicy {
         }
         if self.messaging_proxy_limit_per_minute == 0 {
             return Err(PolicyError::InvalidMessagingProxyRateLimit);
+        }
+        if self.sse_connect_limit_per_minute == 0 {
+            return Err(PolicyError::InvalidSseRateLimit);
         }
         if let Some(origin) = &self.messaging_origin {
             validate_origin(origin)?;
@@ -272,6 +283,7 @@ mod tests {
         );
         assert_eq!(social.bridge_limit_per_minute, 30);
         assert_eq!(social.messaging_proxy_limit_per_minute, 600);
+        assert_eq!(social.sse_connect_limit_per_minute, 60);
         assert!(ShellPolicy::gov().messaging_origin.is_none());
 
         let mut policy = ShellPolicy::social();
@@ -288,6 +300,10 @@ mod tests {
             policy.validate(),
             Err(PolicyError::InvalidMessagingProxyRateLimit)
         );
+
+        let mut policy = ShellPolicy::social();
+        policy.sse_connect_limit_per_minute = 0;
+        assert_eq!(policy.validate(), Err(PolicyError::InvalidSseRateLimit));
     }
 
     #[test]

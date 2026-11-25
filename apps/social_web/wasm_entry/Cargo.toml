@@ -57,6 +57,8 @@ uuid = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 wasm-bindgen-futures = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = [
+  "AbortController",
+  "AbortSignal",
   "BroadcastChannel",
   "Document",
   "Element",
@@ -69,11 +71,16 @@ web-sys = { workspace = true, optional = true, features = [
   "Navigator",
   "Node",
   "NodeList",
+  "ReadableStream",
+  "ReadableStreamDefaultReader",
+  "ReadableStreamReadResult",
   "Request",
   "RequestCredentials",
   "RequestInit",
   "RequestMode",
   "Response",
+  "TextDecodeOptions",
+  "TextDecoder",
   "Window",
   "console",
 ] }

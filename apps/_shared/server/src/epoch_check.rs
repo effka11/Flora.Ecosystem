@@ -148,6 +148,10 @@ pub struct ShellState {
     pub messaging_rate: Arc<RateLimiter>,
     /// Messaging-origin proxy; `None` keeps `/api/messaging/*` unmounted.
     pub messaging: Option<Arc<crate::messaging_proxy::MessagingProxy>>,
+    /// Fixed-window limit for opening `/api/events` SSE connections.
+    pub sse_rate: Arc<RateLimiter>,
+    /// SSE edge; `None` keeps `/api/events` unmounted.
+    pub sse: Option<Arc<crate::sse_supervisor::SseSupervisor>>,
 }
 
 impl ShellState {
@@ -162,6 +166,7 @@ impl ShellState {
         let rate = Arc::new(RateLimiter::new(policy.epoch_check_limit_per_minute));
         let bridge_rate = Arc::new(RateLimiter::new(policy.bridge_limit_per_minute));
         let messaging_rate = Arc::new(RateLimiter::new(policy.messaging_proxy_limit_per_minute));
+        let sse_rate = Arc::new(RateLimiter::new(policy.sse_connect_limit_per_minute));
         Self {
             policy: Arc::new(policy),
             sessions,
@@ -177,6 +182,8 @@ impl ShellState {
             bridge_rate,
             messaging_rate,
             messaging: None,
+            sse_rate,
+            sse: None,
         }
     }
 
@@ -232,6 +239,13 @@ impl ShellState {
         messaging: Arc<crate::messaging_proxy::MessagingProxy>,
     ) -> Self {
         self.messaging = Some(messaging);
+        self
+    }
+
+    /// Mounts the SSE edge (hub + upstream supervisor).
+    #[must_use]
+    pub fn with_sse(mut self, sse: Arc<crate::sse_supervisor::SseSupervisor>) -> Self {
+        self.sse = Some(sse);
         self
     }
 }
@@ -292,6 +306,12 @@ pub fn public_router_with(state: ShellState, pages: Router<ShellState>) -> Route
     }
     if has_assets {
         router = router.route("/flora-assets/{*path}", get(crate::assets::serve));
+    }
+    if state.sse.is_some() {
+        router = router.route(
+            crate::sse_edge::SSE_EVENTS_PATH,
+            get(crate::sse_edge::events).options(crate::sse_edge::preflight),
+        );
     }
     let router = router.layer(DefaultBodyLimit::max(EPOCH_CHECK_BODY_LIMIT));
     let router = if has_front_door {
@@ -669,6 +689,7 @@ mod tests {
                 rate: Arc::new(RateLimiter::new(limit)),
                 bridge_rate: Arc::new(RateLimiter::new(30)),
                 messaging_rate: Arc::new(RateLimiter::new(messaging_limit)),
+                sse_rate: Arc::new(RateLimiter::new(60)),
                 front_door: None,
                 assets: None,
                 auth: None,
@@ -676,6 +697,7 @@ mod tests {
                 forms: None,
                 replay: None,
                 messaging: None,
+                sse: None,
             },
             upstream,
         )

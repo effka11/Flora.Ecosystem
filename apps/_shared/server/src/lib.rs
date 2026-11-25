@@ -74,6 +74,9 @@ pub mod service_jwt;
 pub mod session_guard;
 pub mod sessions;
 pub mod sse;
+pub mod sse_edge;
+pub mod sse_supervisor;
+pub mod sse_upstream;
 pub mod token_ring;
 pub mod upstream_context;
 pub mod upstream_html;
@@ -191,15 +194,27 @@ pub use service_jwt::{
     verify_service_jwt,
 };
 pub use session_guard::{
-    ACCESS_TOKEN_REFRESH_SKEW_SECONDS, AccessTokenOutcome, access_token, parse_expires_at,
-    session_is_live,
+    ACCESS_TOKEN_REFRESH_SKEW_SECONDS, AccessTokenOutcome, TokenResolver, access_token,
+    parse_expires_at, session_is_live,
 };
 pub use sessions::{MAX_SESSIONS, MemorySessions, SESSION_TTL_SECONDS, SessionTokens};
 pub use sse::{
-    PublishReport, RedisSseBus, ResyncReason, SSE_MAX_CONNECTIONS_PER_IP,
+    PublishReport, RedisSseBus, ResyncReason, SSE_LIVE_BUFFER, SSE_MAX_CONNECTIONS_PER_IP,
     SSE_MAX_CONNECTIONS_PER_USER, SSE_RESYNC_EVENT, SSE_RING_MAX_BYTES, SSE_RING_MAX_EVENTS,
     SseBus, SseBusError, SseBusFuture, SseConnectionGuard, SseError, SseHub, SseLimits, SseReplay,
     SseSubscription, encode_frame,
+};
+pub use sse_edge::{
+    SSE_ALLOW_HEADERS, SSE_ALLOW_METHODS, SSE_EVENTS_PATH, SSE_KEEPALIVE_SECONDS,
+    SSE_STREAM_LIFETIME_SECONDS, SSE_STREAM_MIN_LIFETIME_SECONDS,
+};
+pub use sse_supervisor::{
+    SSE_UPSTREAM_RETRY_MAX, SSE_UPSTREAM_RETRY_START, SseAttachmentLease, SseSupervisor,
+};
+pub use sse_upstream::{
+    ReqwestSseUpstream, SIGNALS_STREAM_PATH, SSE_UPSTREAM_CONNECT_TIMEOUT_SECONDS,
+    SSE_UPSTREAM_MAX_FRAME_BYTES, SSE_UPSTREAM_QUEUE, SseUpstream, SseUpstreamConnection,
+    SseUpstreamError, SseUpstreamFuture, UpstreamFrame, UpstreamParser, Utf8Decoder,
 };
 pub use token_ring::{Ed25519Signer, KeyRing, PublicKeyEntry, RingError, TokenSigner};
 pub use upstream_context::{

@@ -3,13 +3,19 @@
  *
  * Serves the closed messaging contracts the chat consumes through the shell
  * bridge: unread, conversations, threads, the E2E state/key-backup/public-key
- * routes and the send endpoint. The send endpoint validates the frozen FSCP v1
- * dual-wire shape (prefix, version, sender, conversation, two recipients,
- * signing fields, franking off) without opening the ciphertext.
+ * routes, the send endpoint and the `/api/auth/signals/stream` upstream. The
+ * send endpoint validates the frozen FSCP v1 dual-wire shape (prefix, version,
+ * sender, conversation, two recipients, signing fields, franking off) without
+ * opening the ciphertext; the signals stream carries the `message` frames the
+ * shell edge republishes.
  *
  * `reset("paging")` splits both list endpoints into two cursor pages with
  * cursors that require percent-encoding, for the P6-2j pagination scenario.
  * Every other mode keeps the single-page responses.
+ *
+ * `/_test/sse` pushes one live `message` frame and adds the matching thread row;
+ * `/_test/sse-drop` destroys the open upstream streams so the shell has to
+ * reconnect and resync. Both are test-only routes outside the contract.
  */
 import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
@@ -19,6 +25,8 @@ export const BOB = "22222222-2222-4222-8222-222222222222";
 export const BOB_MESSAGE = "77777777-7777-4777-8777-777777777777";
 export const MY_MESSAGE = "99999999-9999-4999-8999-999999999999";
 export const SENT_TEXT = "Hello from the shell bridge";
+/** Thread row the `/_test/sse` frame announces. */
+export const LIVE_TEXT = "Live line";
 const FLORA_NAMESPACE_DNS_SCOPE = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
 const ACCESS_TOKEN = "p6-2d-access";
 const UNREAD = 3;
@@ -97,12 +105,15 @@ function readBody(request) {
 export function startStub() {
   const requests = [];
   const reads = new Set();
+  const streams = new Set();
   const state = {
     mode: "fresh",
     e2e: "not_initialized",
     ownKey: null,
     sent: [],
     wires: [],
+    liveThread: [],
+    sseConnects: 0,
   };
   const json = (response, status, value) => {
     response.writeHead(status, { "content-type": "application/json" });
@@ -155,6 +166,7 @@ export function startStub() {
   });
   const threadPage = (cursor) => {
     const items = [
+      ...state.liveThread.slice().reverse(),
       ...state.sent
         .slice()
         .reverse()
@@ -182,7 +194,8 @@ export function startStub() {
     return null;
   };
   const conversationsPage = (cursor) => {
-    const last = state.sent.at(-1);
+    const live = state.liveThread.at(-1);
+    const last = live ?? state.sent.at(-1)?.item;
     const items = [
       {
         conversationUuid: BOB_CONVERSATION,
@@ -191,11 +204,11 @@ export function startStub() {
         otherDisplayName: "Bob",
         otherAvatarUuid: null,
         lastMessageEncryptedForMe: last
-          ? last.item.encryptedForMe
+          ? (last.encryptedForMe ?? null)
           : "ZmxjcC13aXJl",
-        lastMessageContent: null,
-        lastMessageAt: last ? last.item.createdAt : "2026-11-24T10:00:00Z",
-        lastMessageIsFromMe: Boolean(last),
+        lastMessageContent: live ? LIVE_TEXT : null,
+        lastMessageAt: last ? last.createdAt : "2026-11-24T10:00:00Z",
+        lastMessageIsFromMe: Boolean(last) && last.senderUserUuid === ALICE,
         lastMessageIsRead: Boolean(last),
         unreadCount: reads.size > 0 || last ? 0 : UNREAD,
         otherUserIsOnline: true,
@@ -248,11 +261,59 @@ export function startStub() {
       origin: request.headers.origin ?? "",
     };
     requests.push(entry);
+    const body = await readBody(request);
+    if (pathname === "/_test/sse") {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        parsed = null;
+      }
+      const conversationUuid = parsed?.conversationUuid ?? BOB_CONVERSATION;
+      const senderUserUuid = parsed?.senderUserUuid ?? BOB;
+      if (conversationUuid === BOB_CONVERSATION) {
+        state.liveThread.push({
+          messageUuid: parsed?.messageUuid ?? randomUUID(),
+          senderUserUuid,
+          encryptedForMe: null,
+          content: LIVE_TEXT,
+          createdAt: parsed?.sentAt ?? new Date().toISOString(),
+          isRead: true,
+          isFromMe: false,
+          voiceAssetUuids: [],
+          imageAssetUuids: [],
+          videoAssetUuids: [],
+          serverFrankReceipt: null,
+          frankTagBase64Url: null,
+        });
+      }
+      const frame = `event: message\ndata: ${JSON.stringify({
+        conversationUuid,
+        senderUserUuid,
+        sentAt: parsed?.sentAt ?? new Date().toISOString(),
+        kind: "dm",
+      })}\n\n`;
+      let delivered = 0;
+      for (const stream of streams) {
+        if (!stream.destroyed) {
+          stream.write(frame);
+          delivered += 1;
+        }
+      }
+      json(response, 200, { delivered });
+      return;
+    }
+    if (pathname === "/_test/sse-drop") {
+      const dropped = streams.size;
+      for (const stream of streams) stream.destroy();
+      streams.clear();
+      json(response, 200, { dropped });
+      return;
+    }
     if (request.headers.authorization !== `Bearer ${ACCESS_TOKEN}`) {
       json(response, 401, { error: "stub" });
       return;
     }
-    const body = await readBody(request);
     if (pathname === "/api/auth/me") {
       json(response, 200, {
         userUuid: ALICE,
@@ -265,6 +326,20 @@ export function startStub() {
         followingCount: 2,
         accountBlocked: false,
       });
+      return;
+    }
+    if (pathname === "/api/auth/signals/stream") {
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+      });
+      response.write(
+        `event: connected\ndata: ${JSON.stringify({ connectionId: randomUUID() })}\n\n`,
+      );
+      state.sseConnects += 1;
+      streams.add(response);
+      request.on("close", () => streams.delete(response));
       return;
     }
     if (pathname === "/api/messaging/e2e/state") {
@@ -412,12 +487,16 @@ export function startStub() {
     reset: (mode = "fresh") => {
       reads.clear();
       requests.length = 0;
+      for (const stream of streams) stream.destroy();
+      streams.clear();
       state.mode = mode;
       state.e2e = mode === "backup" ? "active" : "not_initialized";
       state.ownKey =
         mode === "backup" ? Buffer.alloc(32, 7).toString("base64url") : null;
       state.sent.length = 0;
       state.wires.length = 0;
+      state.liveThread.length = 0;
+      state.sseConnects = 0;
     },
   };
 }

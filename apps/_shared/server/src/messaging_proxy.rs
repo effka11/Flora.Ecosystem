@@ -198,7 +198,7 @@ impl MessagingProxy {
     }
 }
 
-fn normalize_base(raw: &str) -> Option<String> {
+pub(crate) fn normalize_base(raw: &str) -> Option<String> {
     let trimmed = raw.trim_end_matches('/');
     if trimmed
         .chars()

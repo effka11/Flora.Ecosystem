@@ -64,6 +64,7 @@ import {
   BOB_MESSAGE,
   CAROL_CONVERSATION,
   MY_MESSAGE,
+  LIVE_TEXT,
   PAGING_CONVERSATIONS_CURSOR,
   PAGING_MESSAGES_CURSOR,
   SENT_TEXT,
@@ -1732,6 +1733,208 @@ async function runPagingBrowser(
   };
 }
 
+/// Shell SSE edge: one upstream stream, a live repaint, and resync after a
+/// reconnect (P6-2k).
+async function runRealtimeBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset("fresh");
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "realtime", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  const ticketStatuses = [];
+  const stubOrigin = `http://127.0.0.1:${stub.server.address().port}`;
+  const listRequests = () =>
+    stub.requests.filter(
+      (entry) =>
+        entry.method === "GET" &&
+        entry.url.startsWith("/api/messaging/conversations?"),
+    ).length;
+  const pushSignal = async (body) => {
+    const response = await fetch(`${stubOrigin}/_test/sse`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return response.ok ? (await response.json()).delivered : -1;
+  };
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    await context.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await context.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      ticketStatuses.push(response.status());
+      await route.fulfill({ response });
+    });
+    const { chat } = await openChatTab(
+      context,
+      "realtime",
+      shellOrigin,
+      consoleErrors,
+      ticketStatuses,
+    );
+
+    // The edge stream is open and fed by exactly one shell → flora-api stream.
+    await chat.waitForSelector('html[data-flora-realtime="live"]', {
+      timeout: 30000,
+    });
+    checks.realtimeLive = true;
+    await waitFor(
+      () => stub.state.sseConnects >= 1,
+      10000,
+      "one upstream signals stream",
+    );
+    checks.upstreamStreams = stub.state.sseConnects;
+
+    await chat.waitForSelector(
+      `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      { timeout: 20000 },
+    );
+    await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .click();
+    await chat.waitForSelector("#flora-chat-thread li", { timeout: 20000 });
+    checks.threadBefore = await chat
+      .locator("#flora-chat-thread .flora-chat__message-text")
+      .allTextContents();
+
+    // One `message` frame repaints the open thread and the list preview.
+    const firstDelivered = await pushSignal({
+      conversationUuid: BOB_CONVERSATION,
+      senderUserUuid: BOB,
+    });
+    checks.firstDelivered = firstDelivered >= 1;
+    await chat.waitForFunction(
+      (text) =>
+        Array.from(
+          document.querySelectorAll(
+            "#flora-chat-thread .flora-chat__message-text",
+          ),
+        ).some((node) => node.textContent === text),
+      LIVE_TEXT,
+      { timeout: 20000 },
+    );
+    checks.liveRowPainted = true;
+    await chat.waitForFunction(
+      ({ conversation, text }) => {
+        const preview = document.querySelector(
+          `#flora-chat-conversations button[data-conversation="${conversation}"] .flora-chat__conversation-preview`,
+        );
+        return preview !== null && preview.textContent === text;
+      },
+      { conversation: BOB_CONVERSATION, text: LIVE_TEXT },
+      { timeout: 20000 },
+    );
+    checks.listPreview = await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"] .flora-chat__conversation-preview`,
+      )
+      .textContent();
+    checks.previewUpdated = checks.listPreview === LIVE_TEXT;
+    checks.threadKeptAfterLive =
+      (await chat.locator("#flora-chat-thread li").count()) ===
+      checks.threadBefore.length + 1;
+    checks.liveReadMarked = stub.requests.some(
+      (entry) =>
+        entry.method === "POST" &&
+        entry.url === `/api/messaging/conversations/${BOB_CONVERSATION}/read`,
+    );
+
+    // Killing the upstream stream forces a shell reconnect; the shell emits one
+    // `resync`, the page refetches and the edge stream stays `live`.
+    const beforeDropLists = listRequests();
+    const drop = await fetch(`${stubOrigin}/_test/sse-drop`, {
+      method: "POST",
+    });
+    checks.dropOk = drop.ok;
+    await waitFor(
+      () => stub.state.sseConnects >= 2,
+      20000,
+      "upstream stream reconnect",
+    );
+    checks.reconnected = stub.state.sseConnects >= 2;
+    await waitFor(
+      () => listRequests() > beforeDropLists,
+      20000,
+      "resync refetch after the upstream drop",
+    );
+    checks.resyncRefetched = true;
+    checks.stillLiveAfterReconnect =
+      (await chat.getAttribute("html", "data-flora-realtime")) === "live";
+
+    // The reconnected stream still delivers: a second signal refreshes the list.
+    const beforeSecond = listRequests();
+    const secondDelivered = await pushSignal({
+      conversationUuid: BOB_CONVERSATION,
+      senderUserUuid: BOB,
+    });
+    checks.secondDelivered = secondDelivered >= 1;
+    await waitFor(
+      () => listRequests() > beforeSecond,
+      20000,
+      "list refresh after the second signal",
+    );
+    checks.secondSignalRefetched = true;
+
+    checks.chatAxe = await runAxeOn(chat);
+    checks.ticketInUrlAbsent = stub.requests.every(
+      (entry) => !entry.url.includes("token="),
+    );
+    checks.ticketGranted = ticketStatuses.some((status) => status === 200);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+  checks.consoleErrors = consoleErrors;
+  checks.unexpectedConsoleErrors = unexpectedConsole(consoleErrors);
+  const passed =
+    checks.realtimeLive &&
+    checks.upstreamStreams >= 1 &&
+    Array.isArray(checks.threadBefore) &&
+    checks.firstDelivered &&
+    checks.liveRowPainted &&
+    checks.previewUpdated &&
+    checks.threadKeptAfterLive &&
+    checks.liveReadMarked &&
+    checks.dropOk &&
+    checks.reconnected &&
+    checks.resyncRefetched &&
+    checks.stillLiveAfterReconnect &&
+    checks.secondDelivered &&
+    checks.secondSignalRefetched &&
+    checks.chatAxe.available &&
+    checks.chatAxe.critical === 0 &&
+    checks.chatAxe.serious === 0 &&
+    checks.ticketGranted &&
+    checks.ticketInUrlAbsent &&
+    checks.unexpectedConsoleErrors.length === 0;
+  return {
+    browser: browserName,
+    scenario: "realtime",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
 /// Server-side opener contract, read without a browser.
 /**
  * Opens one shell `/messages` tab and waits for the full handshake + unlock.
@@ -2198,6 +2401,9 @@ async function main() {
       // itself is covered by the shell's Rust tests, so the functional evidence
       // run stays above it instead of failing on the per-IP window.
       SHELL_BRIDGE_RATE_LIMIT: "600",
+      // The suite opens one SSE stream per tab and reconnects on purpose; the
+      // connect limiter itself is covered by the shell's Rust tests.
+      SHELL_SSE_CONNECT_LIMIT: "2000",
     },
   });
   capture(shell, "shell");
@@ -2260,6 +2466,11 @@ async function main() {
             runPagingBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
         [
+          "realtime",
+          () =>
+            runRealtimeBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
           "tabs",
           () => runTabsBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
@@ -2279,7 +2490,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2j-chat-pagination",
+      slice: "P6-2k-chat-realtime",
       shellOrigin,
       messagingOrigin,
       server,

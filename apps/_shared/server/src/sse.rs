@@ -27,6 +27,7 @@ use redis::aio::ConnectionManager;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio::sync::broadcast;
 
 use crate::shell_contract::{SseEnvelope, SseEnvelopeEvent};
 
@@ -44,6 +45,13 @@ pub const SSE_MAX_CONNECTIONS_PER_IP: usize = 32;
 
 /// Event name the shell emits when the cursor cannot be replayed.
 pub const SSE_RESYNC_EVENT: &str = "resync";
+
+/// Live frames buffered per user between a publish and one connection's read.
+///
+/// A slow browser connection that falls further behind loses the frame and the
+/// stream has to reconnect (the replay window then answers with `resync`), so the
+/// buffer bounds memory instead of growing for one stalled socket.
+pub const SSE_LIVE_BUFFER: usize = 64;
 
 /// Boxed bus future.
 pub type SseBusFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -162,15 +170,25 @@ pub struct PublishReport {
     pub shared_cursor: bool,
 }
 
-/// One user's replay window.
-#[derive(Debug)]
+/// One user's replay window and live fan-out channel.
 struct UserStream {
     next_event_id: u64,
     ring: VecDeque<SseEnvelope>,
     ring_bytes: usize,
+    live: broadcast::Sender<SseEnvelope>,
 }
 
 impl UserStream {
+    fn new() -> Self {
+        let (live, _) = broadcast::channel(SSE_LIVE_BUFFER);
+        Self {
+            next_event_id: 0,
+            ring: VecDeque::new(),
+            ring_bytes: 0,
+            live,
+        }
+    }
+
     fn push(&mut self, envelope: SseEnvelope, bytes: usize, limits: SseLimits) {
         self.ring.push_back(envelope);
         self.ring_bytes = self.ring_bytes.saturating_add(bytes);
@@ -266,6 +284,8 @@ impl SseHub {
         }
         if let Some(bus) = &self.bus {
             let envelope = bus.publish(user, probe.event.as_str(), probe.data).await?;
+            // The bus owns replay; local connections still need the live frame.
+            self.broadcast(user, &envelope);
             return Ok(PublishReport {
                 event_id: envelope.event_id,
                 shared_cursor: true,
@@ -278,15 +298,12 @@ impl SseHub {
                 .unwrap_or_else(|poison| poison.into_inner());
             let stream = streams
                 .entry(user.to_string())
-                .or_insert_with(|| UserStream {
-                    next_event_id: 0,
-                    ring: VecDeque::new(),
-                    ring_bytes: 0,
-                });
+                .or_insert_with(UserStream::new);
             stream.next_event_id = stream.next_event_id.saturating_add(1);
             let mut envelope = probe;
             envelope.event_id = stream.next_event_id;
             stream.push(envelope.clone(), bytes, self.limits);
+            let _ = stream.live.send(envelope.clone());
             envelope
         };
         Ok(PublishReport {
@@ -295,68 +312,106 @@ impl SseHub {
         })
     }
 
+    /// Sends one already-cursored frame to this instance's live connections.
+    ///
+    /// A user with no local receiver is not materialised: with a shared bus the
+    /// replay window lives in the bus, and an entry created here would never be
+    /// released.
+    fn broadcast(&self, user: &str, envelope: &SseEnvelope) {
+        let streams = self
+            .streams
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(stream) = streams.get(user) {
+            let _ = stream.live.send(envelope.clone());
+        }
+    }
+
+    /// Drops the user entry after the last connection is gone.
+    ///
+    /// Without a bus the entry is the local replay window, so a reconnect that
+    /// still carries a cursor gets `resync` instead of a stale replay. With a bus
+    /// the bus keeps history; the local entry only held the live channel.
+    pub fn release(&self, user: &str) {
+        let mut streams = self
+            .streams
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if streams
+            .get(user)
+            .is_some_and(|stream| stream.live.receiver_count() == 0)
+        {
+            streams.remove(user);
+        }
+    }
+
     /// Resolves the frames a (re)connecting client must receive.
     ///
     /// `None` means a fresh stream: no history is replayed, the client already
     /// has its snapshot. With a shared bus the bus is the only source of truth:
     /// local counters from different instances are not comparable.
     pub async fn subscribe(&self, user: &str, last_event_id: Option<u64>) -> SseSubscription {
-        if let Some(bus) = &self.bus {
-            let replay = match bus.replay(user).await {
-                Ok(replay) => replay,
-                Err(_) => return resync(0, ResyncReason::BusUnavailable),
-            };
-            return match last_event_id {
-                None | Some(0) => SseSubscription::Live {
-                    cursor: replay.latest_event_id,
-                },
-                Some(last) => subscription_from_bus(&replay, last, self.limits),
-            };
-        }
-        let local = {
-            let streams = self
+        self.open(user, last_event_id).await.0
+    }
+
+    /// Resolves the replay frames and registers the live channel in one step.
+    ///
+    /// The receiver is created under the same lock that reads the cursor, so a
+    /// frame published between the replay snapshot and the first read is
+    /// delivered exactly once: it is either in the ring or in the channel. With
+    /// a shared bus the replay snapshot is read after the channel is registered,
+    /// so a frame can appear in both places; the edge stream keeps a cursor and
+    /// drops anything at or below what it already sent.
+    pub async fn open(
+        &self,
+        user: &str,
+        last_event_id: Option<u64>,
+    ) -> (SseSubscription, broadcast::Receiver<SseEnvelope>) {
+        let (receiver, local) = {
+            let mut streams = self
                 .streams
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            streams.get(user).map(|stream| {
+            let stream = streams
+                .entry(user.to_string())
+                .or_insert_with(UserStream::new);
+            (
+                stream.live.subscribe(),
                 (
                     stream.next_event_id,
                     stream.ring.iter().cloned().collect::<Vec<_>>(),
-                )
-            })
+                ),
+            )
         };
-        let Some((cursor, ring)) = local else {
-            return match last_event_id {
-                None | Some(0) => SseSubscription::Live { cursor: 0 },
-                Some(_) => resync(0, ResyncReason::NoHistory),
-            };
+        let subscription = if let Some(bus) = &self.bus {
+            match bus.replay(user).await {
+                Ok(replay) => match last_event_id {
+                    None | Some(0) => SseSubscription::Live {
+                        cursor: replay.latest_event_id,
+                    },
+                    Some(last) => subscription_from_bus(&replay, last, self.limits),
+                },
+                Err(_) => resync(0, ResyncReason::BusUnavailable),
+            }
+        } else {
+            subscription_from_local(local, last_event_id, self.limits)
         };
-        let Some(last) = last_event_id else {
-            return SseSubscription::Live { cursor };
-        };
-        if last == cursor {
-            return SseSubscription::Live { cursor };
-        }
-        if last > cursor {
-            return resync(cursor, ResyncReason::CursorAhead);
-        }
-        match replay_from(&ring, last, cursor, self.limits) {
-            Some(frames) if frames.is_empty() => SseSubscription::Live { cursor },
-            Some(frames) => SseSubscription::Replay { frames, cursor },
-            None => resync(cursor, ResyncReason::CursorOutsideWindow),
-        }
+        (subscription, receiver)
     }
 
     /// Opens a connection slot; the guard releases it on drop.
+    ///
+    /// The guard also drops the user's replay entry once its last live receiver
+    /// is gone, so an idle chat tab leaves no cursor window behind.
     ///
     /// # Errors
     ///
     /// Returns [`SseError::ConnectionLimit`] when the user or IP cap is reached.
     pub fn try_open_connection(
-        &self,
+        self: &Arc<Self>,
         user: &str,
         ip: &str,
-    ) -> Result<SseConnectionGuard<'_>, SseError> {
+    ) -> Result<SseConnectionGuard, SseError> {
         let mut connections = self
             .connections
             .lock()
@@ -374,7 +429,7 @@ impl SseHub {
             .insert(user.to_string(), user_count + 1);
         connections.per_ip.insert(ip.to_string(), ip_count + 1);
         Ok(SseConnectionGuard {
-            hub: self,
+            hub: Arc::clone(self),
             user: user.to_string(),
             ip: ip.to_string(),
         })
@@ -399,21 +454,52 @@ impl std::fmt::Debug for SseHub {
 
 /// RAII connection slot.
 #[derive(Debug)]
-pub struct SseConnectionGuard<'a> {
-    hub: &'a SseHub,
+pub struct SseConnectionGuard {
+    hub: Arc<SseHub>,
     user: String,
     ip: String,
 }
 
-impl Drop for SseConnectionGuard<'_> {
+impl Drop for SseConnectionGuard {
     fn drop(&mut self) {
-        let mut connections = self
-            .hub
-            .connections
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        release(&mut connections.per_user, &self.user);
-        release(&mut connections.per_ip, &self.ip);
+        {
+            let mut connections = self
+                .hub
+                .connections
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            release(&mut connections.per_user, &self.user);
+            release(&mut connections.per_ip, &self.ip);
+        }
+        self.hub.release(&self.user);
+    }
+}
+
+/// Local replay decision for one cursor.
+fn subscription_from_local(
+    local: (u64, Vec<SseEnvelope>),
+    last_event_id: Option<u64>,
+    limits: SseLimits,
+) -> SseSubscription {
+    let (cursor, ring) = local;
+    let Some(last) = last_event_id else {
+        return SseSubscription::Live { cursor };
+    };
+    if last == cursor {
+        return SseSubscription::Live { cursor };
+    }
+    if ring.is_empty() {
+        // No history for this subject at all (never published, or the entry was
+        // released with its last connection): any cursor has to resync.
+        return resync(cursor, ResyncReason::NoHistory);
+    }
+    if last > cursor {
+        return resync(cursor, ResyncReason::CursorAhead);
+    }
+    match replay_from(&ring, last, cursor, limits) {
+        Some(frames) if frames.is_empty() => SseSubscription::Live { cursor },
+        Some(frames) => SseSubscription::Replay { frames, cursor },
+        None => resync(cursor, ResyncReason::CursorOutsideWindow),
     }
 }
 
@@ -973,11 +1059,11 @@ mod tests {
 
     #[tokio::test]
     async fn connection_caps_are_per_user_and_per_ip() {
-        let hub = SseHub::with_limits(SseLimits {
+        let hub = Arc::new(SseHub::with_limits(SseLimits {
             max_connections_per_user: 2,
             max_connections_per_ip: 3,
             ..SseLimits::default()
-        });
+        }));
         let first = hub.try_open_connection("u1", "ip-1").expect("first");
         let second = hub.try_open_connection("u1", "ip-1").expect("second");
         assert_eq!(
@@ -1150,6 +1236,68 @@ mod tests {
             &hub.subscribe("redis-user", Some(1)).await,
             &[(2, "two")],
             2,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_live_receiver_gets_frames_published_after_open() {
+        let hub = SseHub::new();
+        let (subscription, mut live) = hub.open("u", None).await;
+        assert_live(&subscription, 0);
+        hub.publish("u", "e", data("one")).await.expect("p1");
+        hub.publish("u", "e", data("two")).await.expect("p2");
+        let first = live.try_recv().expect("live one");
+        let second = live.try_recv().expect("live two");
+        assert_eq!(first.event_id, 1);
+        assert_eq!(second.event_id, 2);
+        assert_eq!(
+            second.data.get("text"),
+            Some(&Value::String("two".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_replaying_connection_continues_live_without_losing_the_cursor() {
+        let hub = SseHub::new();
+        hub.publish("u", "e", data("one")).await.expect("p1");
+        hub.publish("u", "e", data("two")).await.expect("p2");
+        let (subscription, mut live) = hub.open("u", Some(1)).await;
+        assert_replay(&subscription, &[(2, "two")], 2);
+        hub.publish("u", "e", data("three")).await.expect("p3");
+        let third = live.try_recv().expect("live three");
+        assert_eq!(third.event_id, 3);
+    }
+
+    #[tokio::test]
+    async fn the_last_released_connection_drops_the_replay_window() {
+        let hub = Arc::new(SseHub::with_limits(SseLimits::default()));
+        hub.publish("u", "e", data("one")).await.expect("p1");
+        let (_subscription, live) = hub.open("u", None).await;
+        let guard = hub.try_open_connection("u", "ip").expect("slot");
+        // The edge stream drops the frame receiver before its guard, so the
+        // guard's release sees the last receiver gone.
+        drop(live);
+        drop(guard);
+        // The guard released the entry with its last receiver, so a cursor from
+        // the closed page cannot be replayed against a stale window.
+        assert_resync(
+            &hub.subscribe("u", Some(1)).await,
+            0,
+            ResyncReason::NoHistory,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bus_publish_without_local_receivers_leaves_no_entry() {
+        let bus = Arc::new(FakeBus::default());
+        let hub = SseHub::new().with_bus(bus);
+        hub.publish("u", "e", data("one")).await.expect("publish");
+        assert!(
+            hub.streams
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .is_empty(),
+            "the bus owns replay; a local entry with no receiver must not exist"
         );
     }
 

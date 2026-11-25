@@ -22,6 +22,18 @@ pub const SHELL_ORIGIN_ATTR: &str = "data-flora-shell-origin";
 /// Document attribute carrying the bridge phase for tests/telemetry.
 pub const BRIDGE_STATE_ATTR: &str = "data-flora-bridge";
 
+/// Document attribute carrying the realtime phase for tests/telemetry.
+pub const REALTIME_STATE_ATTR: &str = "data-flora-realtime";
+
+/// No live connection has been attempted yet.
+pub const REALTIME_OFF: &str = "off";
+/// The entry is opening the shell event stream.
+pub const REALTIME_CONNECTING: &str = "connecting";
+/// The shell event stream is open and delivering frames.
+pub const REALTIME_LIVE: &str = "live";
+/// The stream closed; a reconnect is scheduled with backoff.
+pub const REALTIME_RETRY: &str = "retry";
+
 /// Document attribute carrying the FSCP unlock phase for tests/telemetry.
 pub const UNLOCK_STATE_ATTR: &str = "data-flora-unlock";
 
@@ -381,6 +393,7 @@ pub fn body_html(content: MessagingContent) -> String {
             data-flora-route=MESSAGING_ROUTE_KEY
             data-flora-shell-origin=shell_origin
             data-flora-bridge=BRIDGE_WAITING
+            data-flora-realtime=REALTIME_OFF
             data-flora-unlock=UNLOCK_WAITING
             data-flora-idle-seconds=IDLE_LEASE_SECONDS.to_string()
             data-flora-label-connected=connected_label
@@ -535,6 +548,7 @@ mod tests {
         assert!(body.contains("data-flora-route=\"messages\""));
         assert!(body.contains("data-flora-shell-origin=\"https://social.flora-s.net\""));
         assert!(body.contains("data-flora-bridge=\"waiting\""));
+        assert!(body.contains("data-flora-realtime=\"off\""));
         assert!(body.contains("data-flora-unlock=\"waiting\""));
         assert!(body.contains("data-flora-idle-seconds=\"300\""));
         assert!(body.contains("id=\"flora-bridge-status\""));

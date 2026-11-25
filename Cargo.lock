@@ -1731,6 +1731,7 @@ dependencies = [
  "flora-client-http",
  "flora-tokens",
  "flora-ui",
+ "futures-util",
  "getrandom 0.3.4",
  "http",
  "http-body-util",
@@ -5421,6 +5422,7 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

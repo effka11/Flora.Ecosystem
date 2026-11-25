@@ -48,8 +48,10 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    BroadcastChannel, Document, Element, Event, Headers, HtmlInputElement, HtmlTextAreaElement,
-    MessageEvent, Request, RequestInit, Response, Window,
+    AbortController, AbortSignal, BroadcastChannel, Document, Element, Event, Headers,
+    HtmlInputElement, HtmlTextAreaElement, MessageEvent, ReadableStreamDefaultReader,
+    ReadableStreamReadResult, Request, RequestInit, Response, TextDecodeOptions, TextDecoder,
+    Window,
 };
 
 use social_web_view::hydration::MAIN_ELEMENT_ID;
@@ -140,6 +142,24 @@ thread_local! {
     static LIST_MORE_CLICK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
     /// Thread older-page control listener.
     static THREAD_MORE_CLICK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// The thread has loaded a second (older) page; refreshes must keep its cursor.
+    static THREAD_PAGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Abort handle of the current shell event stream.
+    static REALTIME_ABORT: RefCell<Option<AbortController>> = const { RefCell::new(None) };
+    /// Stream generation: a cancelled or replaced stream never repaints.
+    static REALTIME_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Last delivered shell cursor for `Last-Event-ID` on reconnect.
+    static REALTIME_LAST_ID: RefCell<Option<u64>> = const { RefCell::new(None) };
+    /// Pending debounce timer of the realtime refresh.
+    static REALTIME_REFRESH: RefCell<Option<i32>> = const { RefCell::new(None) };
+    /// Debounce closure kept alive for the page lifetime.
+    static REALTIME_CALLBACK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// A live refresh is running; further signals wait for the next round.
+    static REALTIME_INFLIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A signal arrived while a refresh was running.
+    static REALTIME_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The refresh must repaint the open thread, not only the list.
+    static REALTIME_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 type PeerListener = RefCell<Option<Closure<dyn FnMut(MessageEvent)>>>;
@@ -194,6 +214,9 @@ impl ChatLabels {
         }
     }
 }
+
+/// Debounce of a realtime repaint, milliseconds.
+const REALTIME_REFRESH_DEBOUNCE_MS: i32 = 250;
 
 fn install_panic_hook() {
     crate::web_common::install_panic_hook();
@@ -434,6 +457,7 @@ fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRe
         schedule_renewal(&peer, token.exp);
         schedule_expiry(peer.clone(), document.clone(), token.exp);
         report(&peer, bridge::MESSAGE_CONNECTED);
+        start_realtime(peer.clone(), document.clone());
         probe_unread(&peer, &document).await;
         // The data plane is readable without keys; the unlock then repaints the
         // already-loaded rows with decrypted text and enables the composer. An
@@ -1028,6 +1052,7 @@ fn request_older_messages(peer: ShellPeer, document: Document) {
                 });
                 let cursor = chat::messages_next_cursor(&page).map(str::to_owned);
                 THREAD_CURSOR.with(|slot| *slot.borrow_mut() = cursor.clone());
+                THREAD_PAGED.set(true);
                 render_thread(&document, &rows, &labels, true);
                 set_more_visible(&document, view::THREAD_MORE_ID, cursor.is_some());
                 hide_chat_error(&document);
@@ -1075,10 +1100,20 @@ async fn load_thread(
             return;
         }
     };
-    let rows = with_decryptor(|decryptor| {
+    let fresh = with_decryptor(|decryptor| {
         chat::message_rows(&page, &labels.locked_preview, &labels.attachment, decryptor)
     });
-    let cursor = chat::messages_next_cursor(&page).map(str::to_owned);
+    // A live refresh (or a send) must not drop the older pages the user already
+    // opened: the first page is merged into the painted rows.
+    let rows = THREAD_ROWS.with(|slot| chat::merge_thread_rows(fresh, &slot.borrow().clone()));
+    let next = chat::messages_next_cursor(&page).map(str::to_owned);
+    // Once an older page is loaded, its cursor is the one that continues the
+    // thread; page one must not reset it and repeat the same page.
+    let cursor = if THREAD_PAGED.get() {
+        THREAD_CURSOR.with(|slot| slot.borrow().clone())
+    } else {
+        next
+    };
     THREAD_ROWS.with(|slot| *slot.borrow_mut() = rows.clone());
     THREAD_CURSOR.with(|slot| *slot.borrow_mut() = cursor.clone());
     render_thread(document, &rows, labels, false);
@@ -1404,6 +1439,7 @@ fn select_conversation(
     hide_chat_error(&document);
     THREAD_ROWS.with(|slot| slot.borrow_mut().clear());
     THREAD_CURSOR.with(|slot| *slot.borrow_mut() = None);
+    THREAD_PAGED.set(false);
     set_more_visible(&document, view::THREAD_MORE_ID, false);
     clear_children(&document, view::THREAD_ID);
     let labels = ChatLabels::from_main(&document);
@@ -1530,6 +1566,7 @@ fn reset_thread(document: &Document) {
     SELECTED_PEER.with(|slot| *slot.borrow_mut() = None);
     THREAD_ROWS.with(|slot| slot.borrow_mut().clear());
     THREAD_CURSOR.with(|slot| *slot.borrow_mut() = None);
+    THREAD_PAGED.set(false);
     set_more_visible(document, view::THREAD_MORE_ID, false);
     clear_children(document, view::THREAD_ID);
     set_peer_name(document, "");
@@ -1762,6 +1799,343 @@ fn clear_idle_timer(window: &Window) {
     IDLE_CALLBACK.with(|slot| *slot.borrow_mut() = None);
 }
 
+/// Sets the realtime phase on the document root (`data-flora-realtime`).
+fn set_realtime_state(document: &Document, state: &str) {
+    if let Some(root) = document.document_element() {
+        let _ = root.set_attribute(view::REALTIME_STATE_ATTR, state);
+    }
+}
+
+fn realtime_current(generation: u64) -> bool {
+    REALTIME_GENERATION.with(std::cell::Cell::get) == generation
+}
+
+fn realtime_jitter() -> f64 {
+    js_sys::Math::random()
+}
+
+/// Opens the shell event stream for the current bridge token.
+///
+/// Replaces any previous stream: a renewal gets a fresh `Last-Event-ID` window on
+/// the same session, so a token rotation never strands the page on a stream that
+/// was opened with the old capability.
+fn start_realtime(peer: ShellPeer, document: Document) {
+    let Ok(controller) = AbortController::new() else {
+        return;
+    };
+    if let Some(previous) =
+        REALTIME_ABORT.with(|slot| slot.borrow_mut().replace(controller.clone()))
+    {
+        previous.abort();
+    }
+    let generation = REALTIME_GENERATION.with(|slot| {
+        let next = slot.get().wrapping_add(1);
+        slot.set(next);
+        next
+    });
+    set_realtime_state(&document, view::REALTIME_CONNECTING);
+    let signal = controller.signal();
+    spawn_local(async move {
+        let mut attempt = 0_u32;
+        loop {
+            if !realtime_current(generation) {
+                return;
+            }
+            let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
+                return;
+            };
+            let Ok(url) = chat::events_url(&peer.origin) else {
+                set_realtime_state(&document, view::REALTIME_RETRY);
+                return;
+            };
+            let last = REALTIME_LAST_ID.with(|slot| *slot.borrow());
+            let opened = open_events(&url, &token, last, &signal).await;
+            match opened {
+                EventOpen::Response(response) => {
+                    if !realtime_current(generation) {
+                        return;
+                    }
+                    set_realtime_state(&document, view::REALTIME_LIVE);
+                    attempt = 0;
+                    match read_events(response, generation, &signal, &peer, &document).await {
+                        EventRead::Aborted => return,
+                        EventRead::Ended | EventRead::Failed => {}
+                    }
+                    if !realtime_current(generation) {
+                        return;
+                    }
+                    set_realtime_state(&document, view::REALTIME_RETRY);
+                }
+                EventOpen::Unauthorized => {
+                    if realtime_current(generation) {
+                        end_session(&document, &peer);
+                    }
+                    return;
+                }
+                EventOpen::Aborted => return,
+                EventOpen::Failed => {
+                    if !realtime_current(generation) {
+                        return;
+                    }
+                    set_realtime_state(&document, view::REALTIME_RETRY);
+                }
+            }
+            let delay = chat::realtime_retry_ms(attempt, realtime_jitter());
+            attempt = attempt.saturating_add(1);
+            if !sleep_ms(delay).await || !realtime_current(generation) {
+                return;
+            }
+        }
+    });
+}
+
+/// Stops the stream and every pending realtime repaint.
+///
+/// A new bridge session starts with no cursor; a renewal keeps it, so the shell
+/// replay window can fill the gap between the aborted and the fresh stream.
+fn stop_realtime(document: &Document, reset_cursor: bool) {
+    REALTIME_GENERATION.with(|slot| slot.set(slot.get().wrapping_add(1)));
+    if let Some(controller) = REALTIME_ABORT.with(|slot| slot.borrow_mut().take()) {
+        controller.abort();
+    }
+    if let Some(window) = web_sys::window() {
+        if let Some(handle) = REALTIME_REFRESH.with(|slot| slot.borrow_mut().take()) {
+            window.clear_timeout_with_handle(handle);
+        }
+    }
+    REALTIME_CALLBACK.with(|slot| *slot.borrow_mut() = None);
+    REALTIME_INFLIGHT.set(false);
+    REALTIME_PENDING.set(false);
+    REALTIME_THREAD.set(false);
+    if reset_cursor {
+        REALTIME_LAST_ID.with(|slot| *slot.borrow_mut() = None);
+    }
+    set_realtime_state(document, view::REALTIME_OFF);
+}
+
+enum EventOpen {
+    Response(Response),
+    Unauthorized,
+    Failed,
+    Aborted,
+}
+
+enum EventRead {
+    Ended,
+    Failed,
+    Aborted,
+}
+
+async fn open_events(
+    url: &str,
+    token: &str,
+    last_event_id: Option<u64>,
+    signal: &AbortSignal,
+) -> EventOpen {
+    let Some(window) = web_sys::window() else {
+        return EventOpen::Failed;
+    };
+    let Ok(headers) = Headers::new() else {
+        return EventOpen::Failed;
+    };
+    if headers
+        .set("authorization", &format!("Bearer {token}"))
+        .is_err()
+    {
+        return EventOpen::Failed;
+    }
+    let _ = headers.set("accept", "text/event-stream");
+    if let Some(last) = last_event_id {
+        let _ = headers.set("last-event-id", &last.to_string());
+    }
+    let init = RequestInit::new();
+    init.set_method("GET");
+    init.set_mode(web_sys::RequestMode::Cors);
+    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_headers_headers(&headers);
+    init.set_signal(Some(signal));
+    let Ok(request) = Request::new_with_str_and_init(url, &init) else {
+        return EventOpen::Failed;
+    };
+    let response = JsFuture::from(window.fetch_with_request(&request)).await;
+    if signal.aborted() {
+        return EventOpen::Aborted;
+    }
+    let Ok(value) = response else {
+        return EventOpen::Failed;
+    };
+    let Ok(response) = value.dyn_into::<Response>() else {
+        return EventOpen::Failed;
+    };
+    match response.status() {
+        200 => EventOpen::Response(response),
+        401 | 403 => EventOpen::Unauthorized,
+        _ => EventOpen::Failed,
+    }
+}
+
+/// Reads frames until the shell closes the stream, the client aborts or a frame
+/// cannot be parsed.
+async fn read_events(
+    response: Response,
+    generation: u64,
+    signal: &AbortSignal,
+    peer: &ShellPeer,
+    document: &Document,
+) -> EventRead {
+    let Some(body) = response.body() else {
+        return EventRead::Failed;
+    };
+    let reader = body
+        .get_reader()
+        .unchecked_into::<ReadableStreamDefaultReader>();
+    let Ok(decoder) = TextDecoder::new() else {
+        return EventRead::Failed;
+    };
+    let options = TextDecodeOptions::new();
+    options.set_stream(true);
+    let mut parser = chat::SseFrameParser::default();
+    loop {
+        let read = JsFuture::from(reader.read()).await;
+        if signal.aborted() || !realtime_current(generation) {
+            return EventRead::Aborted;
+        }
+        let Ok(value) = read else {
+            return EventRead::Failed;
+        };
+        if value.is_undefined() || value.is_null() {
+            return EventRead::Ended;
+        }
+        let result = value.unchecked_into::<ReadableStreamReadResult>();
+        if result.get_done().unwrap_or(true) {
+            return EventRead::Ended;
+        }
+        let chunk = result.get_value();
+        if chunk.is_undefined() || chunk.is_null() {
+            return EventRead::Ended;
+        }
+        let bytes = js_sys::Uint8Array::new(&chunk);
+        let data = bytes.to_vec();
+        let Ok(text) = decoder.decode_with_u8_array_and_options(&data, &options) else {
+            return EventRead::Failed;
+        };
+        let Ok(frames) = parser.push(&text) else {
+            return EventRead::Failed;
+        };
+        for frame in frames {
+            if !realtime_current(generation) {
+                return EventRead::Aborted;
+            }
+            if let Some(id) = frame.id {
+                REALTIME_LAST_ID.with(|slot| {
+                    let current = *slot.borrow();
+                    if current.is_none_or(|current| id > current) {
+                        *slot.borrow_mut() = Some(id);
+                    }
+                });
+            }
+            match chat::parse_realtime_frame(&frame) {
+                chat::RealtimeSignal::Resync => {
+                    let thread = SELECTED.with(|slot| slot.borrow().is_some());
+                    schedule_realtime_refresh(peer, document, thread);
+                }
+                chat::RealtimeSignal::Message { conversation_uuid } => {
+                    let thread = selection_is(&conversation_uuid);
+                    schedule_realtime_refresh(peer, document, thread);
+                }
+                chat::RealtimeSignal::Ignored => {}
+            }
+        }
+    }
+}
+
+/// Arms one debounced repaint; repeated signals in the window share it.
+fn schedule_realtime_refresh(peer: &ShellPeer, document: &Document, thread: bool) {
+    if thread {
+        REALTIME_THREAD.set(true);
+    }
+    if REALTIME_REFRESH.with(|slot| slot.borrow().is_some()) {
+        return;
+    }
+    arm_realtime_refresh(peer.clone(), document.clone());
+}
+
+fn arm_realtime_refresh(peer: ShellPeer, document: Document) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let callback = Closure::<dyn FnMut()>::new(move || {
+        REALTIME_REFRESH.with(|slot| *slot.borrow_mut() = None);
+        run_realtime_refresh(peer.clone(), document.clone());
+    });
+    if let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+        callback.as_ref().unchecked_ref(),
+        REALTIME_REFRESH_DEBOUNCE_MS,
+    ) {
+        REALTIME_REFRESH.with(|slot| *slot.borrow_mut() = Some(handle));
+        REALTIME_CALLBACK.with(|slot| *slot.borrow_mut() = Some(callback));
+    }
+}
+
+/// Repaints the list and, when the signal touched the open thread, the thread.
+///
+/// One refresh at a time: a signal that arrives meanwhile sets
+/// [`REALTIME_PENDING`] and gets the next round, so a burst cannot lose the last
+/// message. Rows are merged, not replaced (see [`chat::merge_thread_rows`]).
+fn run_realtime_refresh(peer: ShellPeer, document: Document) {
+    if REALTIME_INFLIGHT.replace(true) {
+        REALTIME_PENDING.set(true);
+        return;
+    }
+    let thread = REALTIME_THREAD.replace(false);
+    let revision = revision();
+    let finish_peer = peer.clone();
+    let finish_document = document.clone();
+    spawn_local(async move {
+        if same_revision(revision) {
+            let labels = ChatLabels::from_main(&document);
+            let selected = SELECTED.with(|slot| slot.borrow().clone());
+            match (thread, selected) {
+                (true, Some(conversation)) if !THREAD_MORE_INFLIGHT.get() => {
+                    load_thread(&peer, &document, &conversation, &labels, false).await;
+                }
+                (true, Some(_)) => {
+                    // An older page is in flight; retry the thread after it
+                    // settles instead of collapsing the paging window.
+                    REALTIME_PENDING.set(true);
+                    load_conversations(&peer, &document, false).await;
+                    probe_unread(&peer, &document).await;
+                }
+                _ => {
+                    load_conversations(&peer, &document, false).await;
+                    probe_unread(&peer, &document).await;
+                }
+            }
+        }
+        finish_realtime_refresh(finish_peer, finish_document);
+    });
+}
+
+fn finish_realtime_refresh(peer: ShellPeer, document: Document) {
+    REALTIME_INFLIGHT.set(false);
+    let again = REALTIME_PENDING.replace(false) || REALTIME_THREAD.get();
+    if again && REALTIME_REFRESH.with(|slot| slot.borrow().is_none()) {
+        arm_realtime_refresh(peer, document);
+    }
+}
+
+/// Abortable delay; returns whether the full delay elapsed.
+async fn sleep_ms(delay: i32) -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        let _ =
+            window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, delay.max(0));
+    });
+    JsFuture::from(promise).await.is_ok()
+}
+
 /// Restarts the idle lease whenever the user interacts with the document.
 ///
 /// The lease only runs while keys are open: a locked chat has nothing to drop,
@@ -1818,6 +2192,7 @@ fn lock_keys(document: &Document) {
     CONVERSATIONS_PAGED.set(false);
     THREAD_ROWS.with(|slot| slot.borrow_mut().clear());
     THREAD_CURSOR.with(|slot| *slot.borrow_mut() = None);
+    THREAD_PAGED.set(false);
     set_more_visible(document, view::CONVERSATIONS_MORE_ID, false);
     set_more_visible(document, view::THREAD_MORE_ID, false);
     for id in [view::CONVERSATIONS_ID, view::THREAD_ID] {
@@ -1892,6 +2267,7 @@ fn lock_surface(document: &Document) {
     FSCP.with(|slot| *slot.borrow_mut() = None);
     IDLE_LOCKED.set(false);
     bump_revision();
+    stop_realtime(document, true);
     clear_timers();
     hide_unread(document);
     clear_chat(document);
@@ -1956,6 +2332,7 @@ fn fail(peer: &ShellPeer, document: &Document) {
     FSCP.with(|slot| *slot.borrow_mut() = None);
     IDLE_LOCKED.set(false);
     bump_revision();
+    stop_realtime(document, true);
     clear_timers();
     clear_chat(document);
     reset_unlock(document);

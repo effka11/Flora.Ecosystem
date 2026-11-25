@@ -23,6 +23,7 @@ flora-client-api-contracts = { path = "../../../products/flora_client/crates/flo
 flora-client-http = { path = "../../../products/flora_client/crates/flora_client_http" }
 flora-tokens = { path = "../../../libs/flora_tokens" }
 flora-ui = { path = "../ui" }
+futures-util = "0.3"
 getrandom = { workspace = true }
 http = { workspace = true }
 redis = { workspace = true }
@@ -35,7 +36,14 @@ service-auth = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = [
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "sync",
+  "time",
+] }
+tokio-stream = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 http-body-util = { workspace = true }

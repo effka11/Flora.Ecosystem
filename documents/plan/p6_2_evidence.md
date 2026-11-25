@@ -602,7 +602,75 @@
 
 ### Residual (P6-2 не закрыт)
 
-- **Real-time**: SSE/real-time (broker/cursor/resync) и связанный startup/INP budget; пагинация не подменяет live-обновления.
+- **Real-time**: SSE/real-time (broker/cursor/resync) и связанный startup/INP budget; пагинация не подменяет live-обновления. **Закрыто срезом P6-2k ниже (agent part).**
 - **Key lifecycle**: key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup.
 - **Chat UI**: медиа/стикеры/голос.
 - **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` остаётся pilot-фикстурой; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2k — SSE/real-time: shell edge + upstream stream (2026-11-25)
+
+- **Вход:** HEAD `1bc409c` (срез P6-2j в дереве; сообщение коммита `p6-2h`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; key-backup upload, media/voice, bootstrap/approve/wipe не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2k | shell SSE edge + chat realtime | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; multi-instance live bus/Redis HA, key-backup upload, media/voice, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | sse open/live/release; sse_upstream; sse_supervisor; `/api/events`; web_chat realtime; E2E 30/30`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Hub | `sse::SseHub` получил live-рассылку: у каждого subject есть `broadcast`-канал (64 кадра) рядом с ring; `open()` в одной критической секции регистрирует receiver и снимает replay-снимок; `release()` удаляет subject после последнего receiver; `SseConnectionGuard` стал владеющим (`Arc<SseHub>`) и освобождает и caps, и replay-entry. |
+| Upstream | Новый `flora-shell::sse_upstream`: `SseUpstream`-порт, `ReqwestSseUpstream` (GET `/api/auth/signals/stream`, Bearer, `Accept: text/event-stream`, connect-timeout 5 s, без read-timeout), incremental `Utf8Decoder` (разделённый multi-byte символ не теряется) и `UpstreamParser` (`event`, multi-line `data`, `: ping`, CRLF, неизвестные поля; `id`/`retry` upstream не становятся курсором; кадр >64 KiB — fail closed). Чтение — bounded mpsc (16), закрытие receiver останавливает задачу. |
+| Supervisor | `sse_supervisor`: одна upstream-подписка на сессию с refcount/cancel; две вкладки не дублируют события. Реконнект upstream не может переиграть потерянные кадры (у потока нет cursor), поэтому перед новым соединением публикуется один `resync`; мёртвая сессия (`Unauthenticated`) публикует `resync` и останавливается. Retry — экспонента 500 ms → 30 s; cancel снимает задачу. |
+| Edge | `GET /api/events`: auth — same-origin `__Host-` cookie или bridge token messaging origin (CORS без credentials); чужой origin `403`, мёртвая сессия/токен `401`, malformed `Last-Event-ID` `400`, caps/connect rate `429`. Cursor — shell `u64`: `Last-Event-ID` внутри окна отдаёт replay, вне окна/впереди — один `resync`. Keep-alive `: ping` 25 s; стрим закрывается через `min(access exp, 300 s)`, клиент переподключается. При отставании live-канала — один `resync` на соединение. |
+| Config | `ShellPolicy::sse_connect_limit_per_minute` (default 60, env `SHELL_SSE_CONNECT_LIMIT`, `--check`), `ShellState::sse_rate`/`sse`, `TokenResolver` в `session_guard` (общий refresh-путь для долгоживущих задач). |
+| Chat runtime | `web_chat`: поток читается через `fetch` + `ReadableStream` (EventSource не умеет `Authorization`), `TextDecoder(stream)`; `Last-Event-ID` хранится в памяти, reconnect с jitter/backoff, 401/403 — lock. Сигналы — закрытый набор `message`/`resync`/игнор; repaint дебаунсится 250 ms, один refresh за раз (+pending), revision/selection guard. Live refresh треда делает merge и сохраняет older pages вместе с их cursor (`THREAD_PAGED`); preview/список обновляются тем же сигналом. `data-flora-realtime` — `off`/`connecting`/`live`/`retry`; lock/logout/fail останавливают поток и сбрасывают cursor. |
+| SSR/view | `social_web_view::messaging` — `data-flora-realtime="off"` в `<main>`, константы фаз; новых видимых строк нет (i18n 181 без изменений). |
+| E2E | `bridge_e2e_stub`: `/api/auth/signals/stream` (SSE с `connected`), `/_test/sse` (live-строка + `message`-кадр), `/_test/sse-drop` (обрыв upstream). Сценарий `realtime`: live-строка и preview без collapse, drop → shell reconnect + `resync` refetch, второй сигнал после реконнекта; axe 0. |
+
+### Архитектурное решение
+
+- **Shell — единственный browser-facing SSE edge.** Messaging origin не получает cookie-путь: он презентует bridge token в `Authorization`, поэтому CORS включается без credentials, а upstream видит только Bearer сессии. `flora-api` остаётся browser-free.
+- **Один upstream на сессию.** События — per-user сигналы; подписка на вкладку дублировала бы каждый кадр. Refcount держит поток, пока жива хотя бы одна вкладка; последняя отмена освобождает соединение.
+- **Cursor принадлежит shell.** Upstream `id` не пробрасывается: окно replay и нумерация — свойство shell. Потеря истории — явный `resync`, а не тихая дыра; клиент перезапрашивает состояние через bridge (explicit resync budget, `budgets.md`).
+- **SSE — только сигналы.** Кадр `message` несёт `conversationUuid`/`senderUserUuid`/`sentAt`; plaintext по-прежнему приходит только расшифрованным на клиенте через data plane. Поэтому поток не расширяет E2E-поверхность.
+- **Recycle ≤ token TTL.** Долгоживущий стрим не должен переживать access/bridge token: shell закрывает его не позже `exp` (и не позже 300 s), клиент переподключается с `Last-Event-ID` и текущим токеном.
+- **Refresh не ломает пагинацию.** Live-обновление треда вставляет новые строки снизу и сохраняет уже загруженные older pages и их cursor; иначе каждое сообщение откатывало бы пейджинг к первой странице.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Generated: ничего нового (i18n 181 key); контрактные схемы/fixtures/TS-артефакты не менялись.
+- Публичные HTTP-контракты `flora-api` и схема БД не менялись; FSCP wire/эпохи/backup/franking/группы и векторы не менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён.
+- `/api/events` — shell control-plane маршрут (не `flora-api`), монтируется вместе с supervisor; без него `404`. CORS allow-list — только messaging origin.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test --workspace` | **2654 passed, 0 failed, 7 ignored** (+18 к P6-2j) |
+| `cargo test -p flora-shell` | **258** (+11: hub live/release/bus, upstream parser/utf8, supervisor refcount/resync, edge cursors/lifetime) |
+| `cargo test -p social-web-wasm-entry --features chat` | **48** (было 41; +7 cursor/frames/signals/backoff/merge) |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 44 |
+| `cargo check -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown` | ok |
+| `cargo run -p flora-contracts-schema -- check` / `generate --check` | 9 схем / 17 артефактов |
+| `node tools/check_path_names.mjs` | 2 875 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 файла, 0 broken, 0 numeric TTL, 0 cross-doc |
+| `node tools/check_client_web_features.mjs` | map exact; `fscp` wasm 89 crates |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 existing + 0 planned / 29 decisions |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+| `npm run test` | 1 083 / 1 084 — известный mobile RN-entry residual (3 suites) |
+| Chat artifact | build `223d16270221b6ef`: **1 512 265 B raw / 503 079 B gzip** (`chat` ≤1.3 MB); loader 14 129 B |
+| `node tools/p6_2/bridge_e2e.mjs` | **30/30 сценариев × 3 движка** (10 сценариев: `opener`, `restore`, `harness`, `expiry`, `idle`, `popup`, `paging`, `realtime`, `tabs`, `tabs-renew`); `realtime` зелёный × Chromium/Firefox/WebKit; axe 0; console — только ожидаемые 404 |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX structure **30/30** × Chromium/Firefox/WebKit, axe 0 critical/serious |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke` | green (adoption/mismatch/no-JS/CSP/TT; G2 evidence-only, 9 routes axe 0) |
+
+### Residual (P6-2 не закрыт)
+
+- **Multi-instance:** substrate `SseBus`/Redis replay есть, но live-подписка на bus между shell-инстансами не включалась; Redis HA — infrastructure. Сейчас SSE edge — single-instance (dev/staging).
+- **Upstream hub:** `/api/auth/signals/stream` остаётся in-memory хабом `flora-notifications`; multi-instance upstream — отдельный срез.
+- **Потребители edge:** chat использует поток; feed/notifications shell-страницы ещё не подписаны на `/api/events`.
+- **Остаток P6-2:** key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup, медиа/стикеры/голос, messaging DNS/TLS/provisioning, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**
