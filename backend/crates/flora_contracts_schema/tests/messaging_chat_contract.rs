@@ -7,7 +7,7 @@
 
 use flora_contracts_schema::generated::messaging_chat::{
     ConversationListItemDto, ConversationsPageDto, MessageItemDto, MessagesPageDto,
-    PostConversationMessageRequest, SendMessageResultDto,
+    PostConversationMessageRequest, SendMessageResultDto, UploadVoiceAssetResultDto,
 };
 use flora_contracts_schema::schema;
 
@@ -28,6 +28,7 @@ fn messaging_chat_green_fixtures_round_trip() {
     round_trip::<MessagesPageDto>(schema::MESSAGING_MESSAGES_PAGE_GREEN);
     round_trip::<PostConversationMessageRequest>(schema::MESSAGING_SEND_REQUEST_GREEN);
     round_trip::<SendMessageResultDto>(schema::MESSAGING_SEND_RESPONSE_GREEN);
+    round_trip::<UploadVoiceAssetResultDto>(schema::MESSAGING_VOICE_UPLOAD_GREEN);
 }
 
 #[test]
@@ -71,5 +72,13 @@ fn messaging_chat_red_fixtures_are_rejected_by_the_generated_copy() {
         )
         .is_err(),
         "pushPreview is not part of the client request"
+    );
+    assert!(
+        serde_json::from_value::<UploadVoiceAssetResultDto>(
+            schema::read_json(schema::MESSAGING_VOICE_UPLOAD_UNKNOWN_FIELD)
+                .expect("fixture is JSON")
+        )
+        .is_err(),
+        "the upload response is closed"
     );
 }

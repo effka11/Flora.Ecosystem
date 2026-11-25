@@ -287,7 +287,7 @@ window.addEventListener("unhandledrejection", (event) => {
 </html>`;
 }
 
-async function launch(browserName) {
+async function launch(browserName, { fakeMedia = false } = {}) {
   const launcher = playwright[browserName];
   if (!launcher) return { error: { status: "unavailable" } };
   try {
@@ -299,6 +299,18 @@ async function launch(browserName) {
       launchOptions.args = [
         "--disable-features=LocalNetworkAccessChecks,PrivateNetworkAccessChecks",
       ];
+      if (fakeMedia) {
+        launchOptions.args.push(
+          "--use-fake-device-for-media-stream",
+          "--use-fake-ui-for-media-stream",
+        );
+      }
+    }
+    if (browserName === "firefox" && fakeMedia) {
+      launchOptions.firefoxUserPrefs = {
+        "media.navigator.streams.fake": true,
+        "media.navigator.permission.disabled": true,
+      };
     }
     return { browser: await launcher.launch(launchOptions) };
   } catch (error) {
@@ -2457,6 +2469,190 @@ async function runNotifyBrowser(browserName, shellOrigin, stubOrigin, stub) {
   return { browser: browserName, scenario: "notify", checks, passed };
 }
 
+async function runVoiceBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset("fresh");
+  if (browserName === "webkit") {
+    // Playwright WebKit has no fake capture device on this host; the recording
+    // path is covered by Chromium and Firefox, the rest of the chat by all three.
+    return {
+      browser: browserName,
+      scenario: "voice",
+      status: "skipped",
+      reason: "no fake microphone in WebKit",
+    };
+  }
+  const { browser, error } = await launch(browserName, { fakeMedia: true });
+  if (error) return { browser: browserName, scenario: "voice", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  const ticketStatuses = [];
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    try {
+      await context.grantPermissions(["microphone"], {
+        origin: messagingOrigin,
+      });
+    } catch {
+      // Firefox fake capture needs no grant; the pref disables the prompt.
+    }
+    await context.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await context.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      ticketStatuses.push(response.status());
+      await route.fulfill({ response });
+    });
+
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.goto(`${shellOrigin}/messages`);
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 30000,
+    });
+    const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+    const chat = await frameHandle.contentFrame();
+    if (!chat) throw new Error("messaging iframe did not load");
+    chat.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await chat.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .click();
+    await chat.waitForSelector("#flora-chat-thread li", { timeout: 20000 });
+    await chat.waitForSelector("#flora-chat-composer-voice:not([hidden])", {
+      timeout: 20000,
+    });
+
+    // Record one take and stop: the stop control sends it.
+    await chat.click("#flora-chat-composer-voice");
+    await chat.waitForSelector("#flora-chat-voice-panel:not([hidden])", {
+      timeout: 20000,
+    });
+    checks.recordingPanel = true;
+    await page.waitForTimeout(1200);
+    checks.recordingStatus = await chat
+      .locator("#flora-chat-voice-status")
+      .textContent();
+    checks.recordingTicks = /\d:\d\d/.test(checks.recordingStatus ?? "");
+    await chat.click("#flora-chat-voice-stop");
+    await waitFor(
+      () => stub.state.voices.size === 1,
+      30000,
+      "one uploaded voice asset",
+    );
+    await waitFor(() => stub.state.sent.length === 1, 30000, "one sent voice");
+    checks.voiceUploaded = true;
+    const asset = [...stub.state.voices.values()][0];
+    checks.voiceUploadBytes = asset.bytes.length > 100;
+    checks.voiceDuration = asset.durationMs > 0;
+    const uploaded = stub.requests.find((entry) => entry.multipart);
+    checks.uploadMultipart = Boolean(
+      uploaded &&
+      uploaded.multipart.toUserUuid === BOB &&
+      uploaded.multipart.bytes > 100,
+    );
+    const sent = stub.requests.find(
+      (entry) => entry.method === "POST" && entry.wireProblem !== undefined,
+    );
+    checks.wireAccepted = sent?.wireProblem === "none";
+    checks.wireBound = sent?.voiceBinding === "bound";
+
+    // The sent voice is re-fetched and re-decrypted by the same entry: a voice
+    // bubble with bars, a duration and a play control.
+    await chat.waitForSelector("[data-voice-card]", { timeout: 30000 });
+    checks.voiceCard = (await chat.locator("[data-voice-card]").count()) === 1;
+    checks.waveBars =
+      (await chat
+        .locator("[data-voice-card] .flora-chat__wave-bar")
+        .count()) === 48;
+    checks.voiceTime = /^\d+:\d\d$/.test(
+      (
+        (await chat
+          .locator("[data-voice-card] .flora-chat__voice-time")
+          .textContent()) ?? ""
+      ).trim(),
+    );
+    checks.playLabel =
+      ((await chat.locator("[data-voice-play]").textContent()) ?? "").trim() ===
+      "Play";
+
+    // Play: the asset is fetched through the bridge, decrypted in wasm and
+    // handed to an `<audio>` element as a same-origin blob URL.
+    await chat.click("[data-voice-play]");
+    await chat.waitForSelector('[data-voice-play][data-state="play"]', {
+      timeout: 30000,
+    });
+    checks.voiceFetched = stub.requests.some(
+      (entry) =>
+        entry.method === "GET" &&
+        entry.url.startsWith("/api/messaging/voice-assets/"),
+    );
+    checks.audioPlaying = await chat.evaluate(() => {
+      const audio = document.querySelector("[data-voice-card] audio");
+      return Boolean(audio && !audio.paused);
+    });
+    checks.noPlaintextInRequests = !stub.requests.some(
+      (entry) =>
+        String(entry.url).includes("voice") &&
+        String(entry.url).includes("text="),
+    );
+
+    // A discarded take uploads nothing.
+    await chat.waitForSelector("#flora-chat-composer-voice:not([hidden])", {
+      timeout: 30000,
+    });
+    await chat.click("#flora-chat-composer-voice");
+    await chat.waitForSelector("#flora-chat-voice-panel:not([hidden])", {
+      timeout: 20000,
+    });
+    await page.waitForTimeout(500);
+    await chat.click("#flora-chat-voice-cancel");
+    await page.waitForTimeout(800);
+    checks.cancelDiscarded =
+      stub.state.voices.size === 1 && stub.state.sent.length === 1;
+    checks.composerRestored = await chat
+      .locator("#flora-chat-composer-text")
+      .isVisible();
+
+    checks.chatAxe = await runAxeOn(chat);
+    checks.console = unexpectedConsole(consoleErrors).length === 0;
+    checks.consoleErrors = consoleErrors.filter(
+      (text) => !/404 \(Not Found\)/.test(text),
+    );
+    checks.ticketStatuses = ticketStatuses.every((status) => status === 200);
+    await context.close();
+  } finally {
+    await browser?.close();
+  }
+  const passed = Object.entries(checks).every(
+    ([key, value]) => key === "consoleErrors" || Boolean(value),
+  );
+  return { browser: browserName, scenario: "voice", checks, passed };
+}
+
 async function main() {
   if (!existsSync(path.join(assetsDir, "manifest.json"))) {
     throw new Error(`missing chat assets at ${assetsDir}`);
@@ -2570,6 +2766,11 @@ async function main() {
           () => runNotifyBrowser(browserName, shellOrigin, stubOrigin, stub),
         ],
         [
+          "voice",
+          () =>
+            runVoiceBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
           "tabs",
           () => runTabsBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
@@ -2589,7 +2790,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2m-notifications-live",
+      slice: "P6-2n-chat-voice",
       shellOrigin,
       messagingOrigin,
       server,

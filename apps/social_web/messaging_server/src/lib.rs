@@ -239,7 +239,7 @@ async fn messages(State(config): State<Arc<MessagingConfig>>, headers: HeaderMap
     insert(
         out,
         HeaderName::from_static("permissions-policy"),
-        flora_shell::csp::PERMISSIONS_POLICY,
+        flora_shell::csp::MESSAGING_PERMISSIONS_POLICY,
     );
     insert(out, header::REFERRER_POLICY, "no-referrer");
     insert(out, header::X_CONTENT_TYPE_OPTIONS, "nosniff");
@@ -291,7 +291,7 @@ fn content_security_policy(nonce: &str, config: &MessagingConfig) -> String {
         format!("style-src 'self' 'nonce-{nonce}'"),
         "style-src-attr 'none'".to_string(),
         format!("img-src 'self' blob:{media}"),
-        format!("media-src 'self'{media}"),
+        format!("media-src 'self' blob:{media}"),
         "font-src 'self'".to_string(),
         format!("connect-src 'self' {}{media}", config.shell_origin),
         "worker-src 'self'".to_string(),
@@ -542,11 +542,19 @@ mod tests {
         media.media_origin = Some("https://media.flora-s.net".to_string());
         let csp = content_security_policy("0123456789abcdef", &media);
         assert!(csp.contains("img-src 'self' blob: https://media.flora-s.net"));
-        assert!(csp.contains("media-src 'self' https://media.flora-s.net"));
+        assert!(csp.contains("media-src 'self' blob: https://media.flora-s.net"));
         assert!(
             csp.contains("connect-src 'self' https://social.flora-s.net https://media.flora-s.net")
         );
         assert!(csp.contains("script-src 'self' 'nonce-0123456789abcdef'"));
         assert!(!csp.contains("unsafe-inline"));
+    }
+
+    #[test]
+    fn the_chat_origin_may_use_the_microphone_only() {
+        let policy = flora_shell::csp::MESSAGING_PERMISSIONS_POLICY;
+        assert!(policy.contains("microphone=(self)"));
+        assert!(policy.contains("camera=()"));
+        assert!(!policy.contains("microphone=()"));
     }
 }

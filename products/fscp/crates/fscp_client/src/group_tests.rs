@@ -431,7 +431,7 @@ fn roundtrips_voice_and_image_blocks_in_group_plaintext() {
         } => {
             assert_eq!(asset_uuid, "dddddddd-dddd-4ddd-8ddd-dddddddddddd");
             assert_eq!(*duration_ms, 1500);
-            assert_eq!(waveform.as_slice(), [1, 5, 2]);
+            assert_eq!(waveform.as_slice(), [1.0, 5.0, 2.0]);
             assert_eq!(content_type, "audio/webm");
         }
         other => panic!("expected a voice block, got {other:?}"),

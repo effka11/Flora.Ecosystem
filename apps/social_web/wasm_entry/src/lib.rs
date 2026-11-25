@@ -25,6 +25,8 @@ pub mod chat;
 pub mod chat_api;
 #[cfg(feature = "chat")]
 pub mod chat_crypto;
+#[cfg(feature = "chat")]
+pub mod chat_media;
 pub mod entry;
 #[cfg(feature = "chat")]
 pub mod lifecycle;

@@ -180,7 +180,7 @@ pub struct FscpGroupEnvelopeWire {
 }
 
 /// Metadata of a successfully decrypted group message (from the signed envelope).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FscpGroupDecryptedMessage {
     /// Normalised plaintext blocks.
     pub plaintext: FscpMessagePlaintext,

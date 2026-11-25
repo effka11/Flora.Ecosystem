@@ -343,6 +343,32 @@
           "type": "string"
         }
       }
+    },
+    "UploadVoiceAssetResultDto": {
+      "title": "UploadVoiceAssetResultDto",
+      "description": "Response of `POST /api/messaging/voice-assets`: the opaque AES-GCM ciphertext is stored, and its uuid is bound in the FSCP voice block and the send request.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "voiceAssetUuid",
+        "contentType",
+        "durationMs"
+      ],
+      "properties": {
+        "voiceAssetUuid": {
+          "description": "Persisted asset uuid.",
+          "type": "string"
+        },
+        "contentType": {
+          "description": "Normalised stored container type (parameters stripped).",
+          "type": "string"
+        },
+        "durationMs": {
+          "description": "Recorded duration, milliseconds.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
     }
   }
 }

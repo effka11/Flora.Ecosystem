@@ -187,3 +187,17 @@ pub struct ServerFrankReceiptDto {
     #[serde(rename = "signatureBase64Url")]
     pub signature_base64_url: ::std::string::String,
 }
+///Response of `POST /api/messaging/voice-assets`: the opaque AES-GCM ciphertext is stored, and its uuid is bound in the FSCP voice block and the send request.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct UploadVoiceAssetResultDto {
+    ///Normalised stored container type (parameters stripped).
+    #[serde(rename = "contentType")]
+    pub content_type: ::std::string::String,
+    ///Recorded duration, milliseconds.
+    #[serde(rename = "durationMs")]
+    pub duration_ms: ::std::num::NonZeroU64,
+    ///Persisted asset uuid.
+    #[serde(rename = "voiceAssetUuid")]
+    pub voice_asset_uuid: ::std::string::String,
+}

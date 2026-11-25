@@ -97,6 +97,11 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let body = view::body_html(content);
+    // The chat records voice messages in the framed messaging origin. The
+    // top-level page must delegate `microphone` to exactly that origin; every
+    // other feature stays at the baseline deny.
+    let permissions_policy =
+        format!("camera=(), microphone=(self \"{origin}\"), geolocation=(), payment=(), usb=()");
     let rendered = render_response_with_body_cache_and_frames(
         &page,
         &body,
@@ -107,6 +112,7 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
         FramePolicy {
             frame_src: &[&origin],
             opener: OpenerPolicy::SameOriginAllowPopups,
+            permissions_policy: Some(&permissions_policy),
         },
     );
     match rendered {
@@ -351,8 +357,18 @@ mod tests {
             headers.get(header::SET_COOKIE).is_some(),
             "a missing CSRF cookie is minted for the opener"
         );
+        assert_eq!(
+            headers
+                .get(header::HeaderName::from_static("permissions-policy"))
+                .and_then(|value| value.to_str().ok()),
+            Some(
+                "camera=(), microphone=(self \"https://messaging.flora-s.net\"), geolocation=(), payment=(), usb=()"
+            ),
+            "the chat origin is delegated the microphone (P6-2n)"
+        );
         assert!(html.contains("src=\"https://messaging.flora-s.net/messages\""));
         assert!(html.contains("id=\"flora-messaging-frame\""));
+        assert!(html.contains("allow=\"microphone\""));
         assert!(html.contains("<nav aria-label="));
         assert!(html.contains("href=\"/feed\""));
         assert!(html.contains("<footer class=\"flora-site-footer\">"));

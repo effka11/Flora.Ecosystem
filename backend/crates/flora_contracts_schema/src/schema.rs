@@ -276,6 +276,12 @@ pub const MESSAGING_SEND_REQUEST_UNKNOWN_FIELD: &str =
 /// Valid `SendMessageResultDto`.
 pub const MESSAGING_SEND_RESPONSE_GREEN: &str =
     "artifacts/contracts/messaging/fixtures/send_message_response.green.json";
+/// Valid `UploadVoiceAssetResultDto`.
+pub const MESSAGING_VOICE_UPLOAD_GREEN: &str =
+    "artifacts/contracts/messaging/fixtures/voice_upload.green.json";
+/// `UploadVoiceAssetResultDto` with an undeclared field; must be rejected.
+pub const MESSAGING_VOICE_UPLOAD_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/messaging/fixtures/voice_upload.red.unknown_field.json";
 
 /// Valid `NotificationsPageDto` (three rows, two unread).
 pub const NOTIFICATIONS_PAGE_GREEN: &str =
@@ -590,7 +596,7 @@ const FEED_COUNTERS: [(&str, &str); 7] = [
     ("PostVideoDto", "durationMs"),
 ];
 /// The chat `$defs` objects and their field allowlists; every field is required.
-const MESSAGING_CHAT_OBJECT_FIELDS: [(&str, &[&str]); 7] = [
+const MESSAGING_CHAT_OBJECT_FIELDS: [(&str, &[&str]); 8] = [
     (
         "ConversationListItemDto",
         &[
@@ -649,6 +655,10 @@ const MESSAGING_CHAT_OBJECT_FIELDS: [(&str, &[&str]); 7] = [
             "serverReceivedAt",
             "signatureBase64Url",
         ],
+    ),
+    (
+        "UploadVoiceAssetResultDto",
+        &["contentType", "durationMs", "voiceAssetUuid"],
     ),
 ];
 /// Chat fields that carry an explicit `null` on the wire (`architecture.md` §4.3).

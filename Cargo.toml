@@ -196,6 +196,10 @@ x25519-dalek = "2.0"
 ed25519-dalek = "2.0"
 hkdf = "0.12"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# Message-media assets are AES-256-GCM (`products/fscp/ts` soT): the ciphertext
+# is a separate opaque asset, the FSCP wire keeps its own AEAD. No ambient RNG:
+# keys and nonces are injected, so neither `getrandom` nor `rand` enters wasm.
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
 ml-kem = { version = "0.3.2", features = ["hazmat"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 lettre = { version = "0.11.19", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1-rustls-tls"] }

@@ -22,8 +22,12 @@ pub struct FscpAssetEncryption {
 }
 
 /// One message block. The wire tag is `kind`; field names are camelCase.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum FscpMessageBlock {
     /// `{ "kind": "text", "body": "..." }`.
     Text { body: String },
@@ -31,7 +35,8 @@ pub enum FscpMessageBlock {
     Voice {
         asset_uuid: String,
         duration_ms: i64,
-        waveform: Vec<i64>,
+        /// Normalised bar levels (`0.0..=1.0`), as the TS SoT stores them.
+        waveform: Vec<f64>,
         content_type: String,
         encryption: FscpAssetEncryption,
     },
@@ -64,7 +69,7 @@ pub struct FscpMessageReplyRef {
 }
 
 /// Decrypted message plaintext.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FscpMessagePlaintext {
     /// `blocks`.
@@ -126,7 +131,7 @@ fn normalize_block(block: &Map<String, Value>) -> Option<FscpMessageBlock> {
             let waveform = block
                 .get("waveform")
                 .and_then(Value::as_array)
-                .map(|w| w.iter().filter_map(Value::as_i64).collect())
+                .map(|w| w.iter().filter_map(Value::as_f64).collect())
                 .unwrap_or_default();
             return Some(FscpMessageBlock::Voice {
                 asset_uuid: asset_uuid.to_string(),
@@ -334,6 +339,34 @@ mod tests {
             message_blocks_to_preview(&plain.blocks),
             "до · Сообщение · после"
         );
+    }
+
+    #[test]
+    fn keeps_fractional_voice_waveform_levels() {
+        let raw = json!({
+            "type": "blocks",
+            "version": 1,
+            "blocks": [{
+                "kind": "voice",
+                "assetUuid": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                "durationMs": 1500,
+                "waveform": [0.25, 1, 0.05],
+                "contentType": "audio/webm",
+                "encryption": {
+                    "algorithm": "aes-gcm",
+                    "keyBase64Url": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    "nonceBase64Url": "AAAAAAAAAAAAAAAA",
+                },
+            }],
+            "clientCreatedAt": "2026-01-01T00:00:00.000Z",
+        });
+        let plain = normalize_fscp_message_plaintext(&raw).expect("valid plaintext");
+        match &plain.blocks[0] {
+            FscpMessageBlock::Voice { waveform, .. } => {
+                assert_eq!(waveform.as_slice(), [0.25, 1.0, 0.05]);
+            }
+            other => panic!("expected a voice block, got {other:?}"),
+        }
     }
 
     #[test]

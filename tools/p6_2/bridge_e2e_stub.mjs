@@ -103,9 +103,48 @@ function readBody(request) {
   return new Promise((resolve) => {
     const chunks = [];
     request.on("data", (chunk) => chunks.push(chunk));
-    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    request.on("error", () => resolve(""));
+    request.on("end", () => resolve(Buffer.concat(chunks)));
+    request.on("error", () => resolve(Buffer.alloc(0)));
   });
+}
+
+/** Minimal multipart parser: `name="…"` fields and one `file` blob. */
+function splitBuffer(buffer, delimiter) {
+  const parts = [];
+  let start = 0;
+  for (;;) {
+    const index = buffer.indexOf(delimiter, start);
+    if (index < 0) {
+      parts.push(buffer.subarray(start));
+      break;
+    }
+    parts.push(buffer.subarray(start, index));
+    start = index + delimiter.length;
+  }
+  return parts;
+}
+
+function parseMultipart(body, contentType) {
+  const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType ?? "");
+  if (!match) return null;
+  const boundary = `--${(match[1] ?? match[2]).trim()}`;
+  const prefixed = Buffer.concat([Buffer.from("\r\n"), body]);
+  const parts = splitBuffer(prefixed, Buffer.from(`\r\n${boundary}`));
+  const fields = {};
+  for (const part of parts.slice(1)) {
+    if (part.subarray(0, 2).equals(Buffer.from("--"))) break;
+    const headerEnd = part.indexOf("\r\n\r\n");
+    if (headerEnd < 0) continue;
+    const headerText = part.subarray(0, headerEnd).toString("utf8");
+    const raw = part.subarray(headerEnd + 4);
+    const content = raw;
+    const name = /name="([^"]+)"/i.exec(headerText)?.[1];
+    if (!name) continue;
+    const type =
+      /content-type:\s*([^\r\n]+)/i.exec(headerText)?.[1]?.trim() ?? null;
+    fields[name] = { content, contentType: type };
+  }
+  return fields;
 }
 
 export function startStub() {
@@ -118,6 +157,7 @@ export function startStub() {
     ownKey: null,
     sent: [],
     wires: [],
+    voices: new Map(),
     liveThread: [],
     notifications: [],
     sseConnects: 0,
@@ -519,6 +559,63 @@ export function startStub() {
       });
       return;
     }
+    if (
+      pathname === "/api/messaging/voice-assets" &&
+      request.method === "POST"
+    ) {
+      const fields = parseMultipart(body, request.headers["content-type"]);
+      const file = fields?.file;
+      const toUserUuid = fields?.toUserUuid?.content?.toString("utf8") ?? "";
+      const durationMs = Number.parseInt(
+        fields?.durationMs?.content?.toString("utf8") ?? "0",
+        10,
+      );
+      entry.multipart = {
+        toUserUuid,
+        durationMs,
+        bytes: file?.content?.length ?? 0,
+        contentType: file?.contentType ?? null,
+      };
+      if (
+        !file ||
+        !file.content.length ||
+        toUserUuid !== BOB ||
+        !(durationMs > 0)
+      ) {
+        json(response, 400, { error: "voice upload" });
+        return;
+      }
+      const contentType = (file.contentType ?? "audio/webm")
+        .split(";")[0]
+        ?.trim();
+      const voiceAssetUuid = randomUUID();
+      state.voices.set(voiceAssetUuid, {
+        bytes: file.content,
+        contentType,
+        durationMs,
+        toUserUuid,
+      });
+      json(response, 200, { voiceAssetUuid, contentType, durationMs });
+      return;
+    }
+    const voiceAsset = /^\/api\/messaging\/voice-assets\/([0-9a-f-]{36})$/.exec(
+      pathname,
+    );
+    if (voiceAsset && request.method === "GET") {
+      const asset = state.voices.get(voiceAsset[1]);
+      if (!asset) {
+        json(response, 404, { error: "no asset" });
+        return;
+      }
+      response.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "cache-control": "private, no-store",
+        "x-flora-voice-content-type": asset.contentType,
+        "x-flora-voice-duration-ms": String(asset.durationMs),
+      });
+      response.end(asset.bytes);
+      return;
+    }
     if (pathname === "/api/messaging/conversations") {
       const page = conversationsPage(cursor);
       if (!page) {
@@ -544,6 +641,18 @@ export function startStub() {
           json(response, 400, { error: problem });
           return;
         }
+        const voiceAssetUuids = Array.isArray(parsed.voiceAssetUuids)
+          ? parsed.voiceAssetUuids.filter((uuid) => typeof uuid === "string")
+          : [];
+        if (
+          voiceAssetUuids.length > 0 &&
+          !voiceAssetUuids.every((uuid) => state.voices.has(uuid))
+        ) {
+          entry.voiceBinding = "unknown-asset";
+          json(response, 400, { error: "voice asset is not uploaded" });
+          return;
+        }
+        entry.voiceBinding = voiceAssetUuids.length > 0 ? "bound" : "none";
         const createdAt = new Date().toISOString();
         const messageUuid = randomUUID();
         const item = {
@@ -554,7 +663,7 @@ export function startStub() {
           createdAt,
           isRead: true,
           isFromMe: true,
-          voiceAssetUuids: [],
+          voiceAssetUuids,
           imageAssetUuids: [],
           videoAssetUuids: [],
           serverFrankReceipt: null,
@@ -609,6 +718,7 @@ export function startStub() {
         mode === "backup" ? Buffer.alloc(32, 7).toString("base64url") : null;
       state.sent.length = 0;
       state.wires.length = 0;
+      state.voices.clear();
       state.liveThread.length = 0;
       state.notifications = defaultNotifications();
       state.sseConnects = 0;

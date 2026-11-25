@@ -127,6 +127,30 @@ pub const LABEL_COMPOSER_SEND_ATTR: &str = "data-flora-label-composer-send";
 pub const LABEL_COMPOSER_EMPTY_ATTR: &str = "data-flora-label-composer-empty";
 /// Send failure error.
 pub const LABEL_COMPOSER_ERROR_ATTR: &str = "data-flora-label-composer-error";
+/// Voice-message preview in the conversation list and the thread fallback.
+pub const LABEL_VOICE_PREVIEW_ATTR: &str = "data-flora-label-voice-preview";
+/// Composer control that starts a voice recording.
+pub const LABEL_VOICE_RECORD_ATTR: &str = "data-flora-label-voice-record";
+/// Recording control that stops and sends.
+pub const LABEL_VOICE_STOP_ATTR: &str = "data-flora-label-voice-stop";
+/// Recording control that discards the take.
+pub const LABEL_VOICE_CANCEL_ATTR: &str = "data-flora-label-voice-cancel";
+/// Recording status template (`Recording {duration}`); the entry formats it.
+pub const LABEL_VOICE_RECORDING_ATTR: &str = "data-flora-label-voice-recording";
+/// Play control of a voice bubble.
+pub const LABEL_VOICE_PLAY_ATTR: &str = "data-flora-label-voice-play";
+/// Pause control of a voice bubble.
+pub const LABEL_VOICE_PAUSE_ATTR: &str = "data-flora-label-voice-pause";
+/// Status while an encrypted take is uploaded and sent.
+pub const LABEL_VOICE_SENDING_ATTR: &str = "data-flora-label-voice-sending";
+/// Microphone permission was denied.
+pub const LABEL_VOICE_DENIED_ATTR: &str = "data-flora-label-voice-denied";
+/// The browser has no recorder/media capture.
+pub const LABEL_VOICE_UNSUPPORTED_ATTR: &str = "data-flora-label-voice-unsupported";
+/// The take exceeded the server duration/byte limit.
+pub const LABEL_VOICE_TOO_LONG_ATTR: &str = "data-flora-label-voice-too-long";
+/// The asset could not be fetched, decrypted or played.
+pub const LABEL_VOICE_UNAVAILABLE_ATTR: &str = "data-flora-label-voice-unavailable";
 /// Conversation-list page control.
 pub const LABEL_MORE_CONVERSATIONS_ATTR: &str = "data-flora-label-more-conversations";
 /// Thread older-page control.
@@ -170,8 +194,21 @@ pub const COMPOSER_ID: &str = "flora-chat-composer";
 pub const COMPOSER_TEXT_ID: &str = "flora-chat-composer-text";
 /// Composer send button.
 pub const COMPOSER_SEND_ID: &str = "flora-chat-composer-send";
+/// Composer voice-record button (revealed by the entry when capture works).
+pub const COMPOSER_VOICE_ID: &str = "flora-chat-composer-voice";
+/// Recording panel below the composer.
+pub const VOICE_PANEL_ID: &str = "flora-chat-voice-panel";
+/// Recording status line (timer / sending).
+pub const VOICE_STATUS_ID: &str = "flora-chat-voice-status";
+/// Stop-and-send control of the recording panel.
+pub const VOICE_STOP_ID: &str = "flora-chat-voice-stop";
+/// Discard control of the recording panel.
+pub const VOICE_CANCEL_ID: &str = "flora-chat-voice-cancel";
 /// Composer error line.
 pub const COMPOSER_ERROR_ID: &str = "flora-chat-composer-error";
+/// Hidden node carrying the voice labels (the main label node is at the
+/// Leptos 26-attribute cap).
+pub const VOICE_LABELS_ID: &str = "flora-chat-voice-labels";
 /// Hidden node carrying the unlock/composer labels.
 ///
 /// Leptos/tachys caps one element at 26 attributes, so the chat labels are
@@ -247,6 +284,30 @@ pub struct MessagingContent {
     pub composer_empty: String,
     /// Send failure error.
     pub composer_error: String,
+    /// Voice-message preview and thread fallback label.
+    pub voice_preview: String,
+    /// Start-recording control label.
+    pub voice_record: String,
+    /// Stop-and-send control label.
+    pub voice_stop: String,
+    /// Discard control label.
+    pub voice_cancel: String,
+    /// Recording status template with a `{duration}` placeholder.
+    pub voice_recording: String,
+    /// Play control label.
+    pub voice_play: String,
+    /// Pause control label.
+    pub voice_pause: String,
+    /// Sending status label.
+    pub voice_sending: String,
+    /// Microphone denied label.
+    pub voice_denied: String,
+    /// Unsupported browser label.
+    pub voice_unsupported: String,
+    /// Too long take label.
+    pub voice_too_long: String,
+    /// Asset unavailable label.
+    pub voice_unavailable: String,
     /// Conversation-list page control.
     pub more_conversations: String,
     /// Thread older-page control.
@@ -311,6 +372,18 @@ impl MessagingContent {
             composer_send: message("messaging.chat.composer.send")?,
             composer_empty: message("messaging.chat.composer.empty")?,
             composer_error: message("messaging.chat.composer.error")?,
+            voice_preview: message("messaging.chat.voice.preview")?,
+            voice_record: message("messaging.chat.voice.record")?,
+            voice_stop: message("messaging.chat.voice.stop")?,
+            voice_cancel: message("messaging.chat.voice.cancel")?,
+            voice_recording: i18n::template(locale, "messaging.chat.voice.recording")?,
+            voice_play: message("messaging.chat.voice.play")?,
+            voice_pause: message("messaging.chat.voice.pause")?,
+            voice_sending: message("messaging.chat.voice.sending")?,
+            voice_denied: message("messaging.chat.voice.denied")?,
+            voice_unsupported: message("messaging.chat.voice.unsupported")?,
+            voice_too_long: message("messaging.chat.voice.too_long")?,
+            voice_unavailable: message("messaging.chat.voice.unavailable")?,
             more_conversations: message("messaging.chat.more_conversations")?,
             more_messages: message("messaging.chat.more_messages")?,
             locked_preview: message("messaging.chat.locked_preview")?,
@@ -366,6 +439,21 @@ pub fn body_html(content: MessagingContent) -> String {
     let composer_send = content.composer_send.clone();
     let composer_empty = content.composer_empty.clone();
     let composer_error = content.composer_error.clone();
+    let voice_preview = content.voice_preview.clone();
+    let voice_record = content.voice_record.clone();
+    let voice_stop = content.voice_stop.clone();
+    let voice_cancel = content.voice_cancel.clone();
+    let voice_record_control = content.voice_record.clone();
+    let voice_stop_control = content.voice_stop.clone();
+    let voice_cancel_control = content.voice_cancel.clone();
+    let voice_recording = content.voice_recording.clone();
+    let voice_play = content.voice_play.clone();
+    let voice_pause = content.voice_pause.clone();
+    let voice_sending = content.voice_sending.clone();
+    let voice_denied = content.voice_denied.clone();
+    let voice_unsupported = content.voice_unsupported.clone();
+    let voice_too_long = content.voice_too_long.clone();
+    let voice_unavailable = content.voice_unavailable.clone();
     let more_conversations = content.more_conversations.clone();
     let more_messages = content.more_messages.clone();
     let load_error = content.load_error.clone();
@@ -424,6 +512,20 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-composer-error=composer_error
                 data-flora-label-more-conversations=more_conversations.clone()
                 data-flora-label-more-messages=more_messages.clone()
+            ></div>
+            <div id=VOICE_LABELS_ID hidden=true
+                data-flora-label-voice-preview=voice_preview
+                data-flora-label-voice-record=voice_record
+                data-flora-label-voice-stop=voice_stop
+                data-flora-label-voice-cancel=voice_cancel
+                data-flora-label-voice-recording=voice_recording
+                data-flora-label-voice-play=voice_play
+                data-flora-label-voice-pause=voice_pause
+                data-flora-label-voice-sending=voice_sending
+                data-flora-label-voice-denied=voice_denied
+                data-flora-label-voice-unsupported=voice_unsupported
+                data-flora-label-voice-too-long=voice_too_long
+                data-flora-label-voice-unavailable=voice_unavailable
             ></div>
             <h1 class="flora-page__title">{title}</h1>
             <p class="flora-page__intro">{description}</p>
@@ -499,9 +601,26 @@ pub fn body_html(content: MessagingContent) -> String {
                             maxlength="4000"
                             required=true
                         ></textarea>
-                        <button id=COMPOSER_SEND_ID type="submit">
-                            {composer_send}
-                        </button>
+                        <div class="flora-chat__composer-actions">
+                            <button
+                                id=COMPOSER_VOICE_ID
+                                class="flora-chat__voice-record"
+                                type="button"
+                                hidden=true
+                            >
+                                {voice_record_control}
+                            </button>
+                            <button id=COMPOSER_SEND_ID type="submit">
+                                {composer_send}
+                            </button>
+                        </div>
+                        <div id=VOICE_PANEL_ID class="flora-chat__recorder" hidden=true>
+                            <p id=VOICE_STATUS_ID class="flora-chat__recorder-status" role="status" aria-live="polite"></p>
+                            <div class="flora-chat__recorder-actions">
+                                <button id=VOICE_STOP_ID type="button">{voice_stop_control}</button>
+                                <button id=VOICE_CANCEL_ID type="button">{voice_cancel_control}</button>
+                            </div>
+                        </div>
                         <p id=COMPOSER_ERROR_ID class="flora-chat__error" role="alert" hidden=true></p>
                     </form>
                 </section>
@@ -580,8 +699,13 @@ mod tests {
         assert!(body.contains("id=\"flora-chat-unlock-password\""));
         assert!(body.contains("autocomplete=\"current-password\""));
         assert!(body.contains("id=\"flora-chat-locked\""));
-        assert!(body.contains("id=\"flora-chat-composer\""));
+        assert!(body.contains("id=\"flora-chat-composer"));
         assert!(body.contains("id=\"flora-chat-composer-text\""));
+        assert!(body.contains("id=\"flora-chat-composer-voice\""));
+        assert!(body.contains("id=\"flora-chat-voice-panel\""));
+        assert!(body.contains("id=\"flora-chat-voice-status\""));
+        assert!(body.contains("data-flora-label-voice-preview="));
+        assert!(body.contains("data-flora-label-voice-recording="));
         assert!(body.contains("type=\"password\""));
         assert!(body.contains("<noscript>"));
         assert!(!body.contains("data-flora-payload"));

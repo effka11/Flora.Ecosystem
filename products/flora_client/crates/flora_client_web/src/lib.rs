@@ -80,7 +80,7 @@ pub mod fscp_profile {
     pub use flora_client_fscp_state::{FSCP_STATE_KINDS, FscpStateKind};
     pub use fscp_client::{
         AgreementPublicKeyError, BuildFscpWireEnvelopeParams, DecryptFscpWireEnvelopeParams,
-        EnvelopeBuildError, FSCP_CLIENT_SCHEMA_VERSION, FscpDecryptError,
+        EnvelopeBuildError, FSCP_CLIENT_SCHEMA_VERSION, FscpAssetEncryption, FscpDecryptError,
         FscpDecryptFailureCategory, FscpDecryptedWire, FscpEnvelopeWire, FscpMessageBlock,
         FscpMessagePlaintext, FscpState, FscpWireClock, build_fscp_wire_envelope,
         create_initial_fscp_identity, decode_agreement_public_key_bytes,
@@ -88,6 +88,7 @@ pub mod fscp_profile {
         derive_agreement_public_key_bytes, extract_text_from_plaintext, is_fscp_wire_payload,
         plaintext_to_preview,
     };
+    pub use fscp_crypto::base64url;
     pub use fscp_crypto::{CryptoError, random::SecureRandom};
 }
 

@@ -18,11 +18,15 @@
 
 use flora_client_web::fscp_profile::{
     AgreementPublicKeyError, BuildFscpWireEnvelopeParams, DecryptFscpWireEnvelopeParams,
-    EnvelopeBuildError, FscpLocalMaterial, FscpWireClock, SecureRandom, build_fscp_wire_envelope,
+    EnvelopeBuildError, FscpAssetEncryption, FscpLocalMaterial, FscpMessageBlock,
+    FscpMessagePlaintext, FscpWireClock, SecureRandom, build_fscp_wire_envelope,
     decode_agreement_public_key_bytes, decrypt_fscp_wire_envelope, extract_text_from_plaintext,
 };
 use serde_json::Value;
 use uuid::Uuid;
+
+use crate::chat;
+use crate::chat_media;
 
 /// Why a chat message could not be built or decoded.
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +43,15 @@ pub enum ChatCryptoError {
     /// The peer-key response carries no `publicKeyBase64` string.
     #[error("the peer publishes no agreement public key")]
     MissingKey,
+    /// A media block carries an asset id that is not a UUID.
+    #[error("voice asset id is not a uuid")]
+    AssetUuid,
+    /// A media block carries a duration outside the accepted range.
+    #[error("voice duration is malformed")]
+    Duration,
+    /// The plaintext could not be serialised into the frozen blocks object.
+    #[error("message plaintext is not serialisable")]
+    Payload,
 }
 
 /// Decodes `UserE2ePublicKeyDto.publicKeyBase64` into the raw agreement key.
@@ -53,6 +66,92 @@ pub fn peer_key_from_value(value: &Value) -> Result<[u8; 32], ChatCryptoError> {
         .and_then(Value::as_str)
         .ok_or(ChatCryptoError::MissingKey)?;
     decode_agreement_public_key_bytes(key).map_err(ChatCryptoError::Key)
+}
+
+/// One voice asset as the FSCP payload carries it.
+///
+/// Keys and nonce are produced by [`chat_media::AssetKey`]; the waveform is the
+/// raw `0.0..=1.0` level list the TS client sends (quantisation is a render
+/// concern and happens on open).
+pub struct VoiceAssetInput<'a> {
+    /// Persisted asset uuid returned by the upload.
+    pub asset_uuid: &'a str,
+    /// Recorded duration in milliseconds (1..=`chat_media::MAX_VOICE_DURATION_MS`).
+    pub duration_ms: u64,
+    /// Raw waveform levels, `0.0..=1.0`.
+    pub waveform: &'a [f64],
+    /// Stored container type returned by the upload.
+    pub content_type: &'a str,
+    /// AES-GCM key, canonical unpadded base64url.
+    pub key_base64_url: &'a str,
+    /// AES-GCM nonce, canonical unpadded base64url.
+    pub nonce_base64_url: &'a str,
+}
+
+/// Builds the v1 wire for one 1:1 voice message with the frozen blocks payload.
+///
+/// The voice block mirrors `products/fscp/ts/src/envelope.ts` exactly (camelCase
+/// `assetUuid`/`durationMs`/`waveform`/`contentType`/`encryption`); the envelope
+/// itself is the same dual-recipient v1 envelope as a text message.
+///
+/// # Errors
+///
+/// [`ChatCryptoError::Uuid`] for a non-UUID participant,
+/// [`ChatCryptoError::AssetUuid`] for a non-UUID asset,
+/// [`ChatCryptoError::Duration`] for an empty or too long voice,
+/// [`ChatCryptoError::Payload`] when the blocks object cannot be serialised and
+/// [`ChatCryptoError::Build`] when the kernel rejects the inputs.
+#[allow(clippy::too_many_arguments)]
+pub fn build_voice_wire<R>(
+    rng: &mut R,
+    material: &FscpLocalMaterial,
+    message_uuid: Uuid,
+    message_key_id: Uuid,
+    sender_user_uuid: &str,
+    receiver_user_uuid: &str,
+    receiver_agreement_public_key: &[u8; 32],
+    created_at: &str,
+    voice: &VoiceAssetInput<'_>,
+) -> Result<String, ChatCryptoError>
+where
+    R: SecureRandom + ?Sized,
+{
+    let sender = Uuid::parse_str(sender_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
+    let receiver = Uuid::parse_str(receiver_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
+    Uuid::parse_str(voice.asset_uuid).map_err(|_| ChatCryptoError::AssetUuid)?;
+    if voice.duration_ms == 0 || voice.duration_ms > chat_media::MAX_VOICE_DURATION_MS {
+        return Err(ChatCryptoError::Duration);
+    }
+    let payload = FscpMessagePlaintext {
+        kind: "blocks".to_string(),
+        version: 1,
+        blocks: vec![FscpMessageBlock::Voice {
+            asset_uuid: voice.asset_uuid.to_string(),
+            duration_ms: i64::try_from(voice.duration_ms).map_err(|_| ChatCryptoError::Duration)?,
+            waveform: voice.waveform.to_vec(),
+            content_type: voice.content_type.to_string(),
+            encryption: FscpAssetEncryption {
+                algorithm: "aes-gcm".to_string(),
+                key_base64_url: voice.key_base64_url.to_string(),
+                nonce_base64_url: voice.nonce_base64_url.to_string(),
+            },
+        }],
+        client_created_at: created_at.to_string(),
+        reply_to: None,
+    };
+    let payload = serde_json::to_value(&payload).map_err(|_| ChatCryptoError::Payload)?;
+    build_wire(
+        rng,
+        material,
+        message_uuid,
+        message_key_id,
+        sender,
+        receiver,
+        receiver_agreement_public_key,
+        created_at,
+        None,
+        Some(payload),
+    )
 }
 
 /// Builds the v1 wire for one 1:1 text message.
@@ -83,6 +182,36 @@ where
 {
     let sender = Uuid::parse_str(sender_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
     let receiver = Uuid::parse_str(receiver_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
+    build_wire(
+        rng,
+        material,
+        message_uuid,
+        message_key_id,
+        sender,
+        receiver,
+        receiver_agreement_public_key,
+        created_at,
+        Some(text.to_string()),
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_wire<R>(
+    rng: &mut R,
+    material: &FscpLocalMaterial,
+    message_uuid: Uuid,
+    message_key_id: Uuid,
+    sender: Uuid,
+    receiver: Uuid,
+    receiver_agreement_public_key: &[u8; 32],
+    created_at: &str,
+    message_body: Option<String>,
+    message_payload: Option<Value>,
+) -> Result<String, ChatCryptoError>
+where
+    R: SecureRandom + ?Sized,
+{
     let clock = FscpWireClock {
         message_uuid,
         message_key_id,
@@ -97,35 +226,74 @@ where
             sender_agreement_private_key: *material.agreement_private_key(),
             sender_signing_private_key: material.signing_private_key().to_vec(),
             receiver_agreement_public_key: *receiver_agreement_public_key,
-            message_body: Some(text.to_string()),
-            message_payload: None,
+            message_body,
+            message_payload,
             emit_frank_tag: false,
         },
     )
     .map_err(ChatCryptoError::Build)
 }
 
-/// Opens one `fscp1:` envelope for `viewer_user_uuid` and returns its text.
+/// Opens one `fscp1:` envelope for `viewer_user_uuid`.
 ///
 /// `None` means "cannot open": not FSCP, a foreign/mismatched key, a malformed
-/// or unsigned envelope, or a media-only payload. The thread then shows the
-/// localized locked/attachment label instead of guessing.
+/// or unsigned envelope. The thread then shows the localized locked label
+/// instead of guessing.
 #[must_use]
-pub fn open_text(
+pub fn open_message(
     wire: &str,
     viewer_user_uuid: &str,
     material: &FscpLocalMaterial,
-) -> Option<String> {
-    let plaintext = decrypt_fscp_wire_envelope(&DecryptFscpWireEnvelopeParams {
+) -> Option<FscpMessagePlaintext> {
+    decrypt_fscp_wire_envelope(&DecryptFscpWireEnvelopeParams {
         wire,
         viewer_user_uuid,
         agreement_private_key: material.agreement_private_key(),
         allow_unsigned_legacy: false,
     })
-    .ok()?;
-    let text = extract_text_from_plaintext(&plaintext);
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    .ok()
+}
+
+/// Maps one opened plaintext onto the render model of the thread.
+///
+/// Text blocks keep their order and are trimmed as before; the first voice
+/// block becomes a [`chat::VoiceMessage`] with quantised bars, and image/video
+/// blocks only mark the message as a media attachment this slice cannot render.
+#[must_use]
+pub fn decrypted_message(plain: &FscpMessagePlaintext) -> chat::DecryptedMessage {
+    let text = extract_text_from_plaintext(plain).trim().to_string();
+    let mut voice = None;
+    let mut has_media = false;
+    for block in &plain.blocks {
+        match block {
+            FscpMessageBlock::Voice {
+                asset_uuid,
+                duration_ms,
+                waveform,
+                content_type,
+                encryption,
+            } => {
+                if voice.is_none() {
+                    voice = Some(chat::VoiceMessage {
+                        asset_uuid: asset_uuid.clone(),
+                        duration_ms: u64::try_from(*duration_ms).unwrap_or(0),
+                        waveform: chat_media::quantize_waveform(waveform),
+                        content_type: content_type.clone(),
+                        key_base64_url: encryption.key_base64_url.clone(),
+                        nonce_base64_url: encryption.nonce_base64_url.clone(),
+                    });
+                }
+                has_media = true;
+            }
+            FscpMessageBlock::Image { .. } | FscpMessageBlock::Video { .. } => has_media = true,
+            FscpMessageBlock::Text { .. } | FscpMessageBlock::Unknown { .. } => {}
+        }
+    }
+    chat::DecryptedMessage {
+        text,
+        voice,
+        has_media,
+    }
 }
 
 #[cfg(test)]
@@ -179,15 +347,71 @@ mod tests {
 
         assert!(wire.starts_with("fscp1:"));
         assert_eq!(
-            open_text(&wire, receiver_uuid, &receiver).as_deref(),
+            open_message(&wire, receiver_uuid, &receiver)
+                .map(|plain| decrypted_message(&plain).text)
+                .as_deref(),
             Some("Hello Bob")
         );
         assert_eq!(
-            open_text(&wire, sender_uuid, &sender).as_deref(),
+            open_message(&wire, sender_uuid, &sender)
+                .map(|plain| decrypted_message(&plain).text)
+                .as_deref(),
             Some("Hello Bob")
         );
-        assert!(open_text(&wire, "33333333-3333-4333-8333-333333333333", &identity(4)).is_none());
-        assert!(open_text("not-fscp", sender_uuid, &sender).is_none());
+        assert!(
+            open_message(&wire, "33333333-3333-4333-8333-333333333333", &identity(4)).is_none()
+        );
+        assert!(open_message("not-fscp", sender_uuid, &sender).is_none());
+    }
+
+    #[test]
+    fn a_voice_wire_carries_the_block_and_opens_as_a_voice_row() {
+        let sender = identity(1);
+        let receiver = identity(2);
+        let receiver_key = derive_agreement_public_key_bytes(&receiver);
+        let sender_uuid = "7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d";
+        let receiver_uuid = "22222222-2222-4222-8222-222222222222";
+        let waveform = [0.0, 0.55, 1.0];
+        let voice = VoiceAssetInput {
+            asset_uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            duration_ms: 1_500,
+            waveform: &waveform,
+            content_type: "audio/webm",
+            key_base64_url: "a2V5",
+            nonce_base64_url: "bm9uY2U",
+        };
+        let wire = build_voice_wire(
+            &mut deterministic_rng(3),
+            &sender,
+            Uuid::from_u128(0x1111),
+            Uuid::from_u128(0x2222),
+            sender_uuid,
+            receiver_uuid,
+            &receiver_key,
+            "2026-11-24T10:00:00.000Z",
+            &voice,
+        )
+        .expect("wire");
+
+        let plain = open_message(&wire, receiver_uuid, &receiver).expect("open");
+        match &plain.blocks[0] {
+            FscpMessageBlock::Voice {
+                asset_uuid,
+                waveform,
+                ..
+            } => {
+                assert_eq!(asset_uuid, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+                assert_eq!(waveform.as_slice(), [0.0, 0.55, 1.0]);
+            }
+            other => panic!("expected a voice block, got {other:?}"),
+        }
+        let row = decrypted_message(&plain);
+        assert_eq!(row.text, "");
+        assert!(row.has_media);
+        let voice = row.voice.expect("voice row");
+        assert_eq!(voice.duration_ms, 1_500);
+        assert_eq!(voice.waveform, vec![0, 6, 11]);
+        assert_eq!(voice.key_base64_url, "a2V5");
     }
 
     #[test]

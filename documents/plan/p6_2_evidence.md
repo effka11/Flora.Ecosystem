@@ -794,3 +794,70 @@
 - Real upstream data/per-route p95/TTFB в staging; mobile-low-end профиль hydration — evidence-only (вне бюджета на этой машине, webCi в бюджете).
 - key-backup upload (heal) с паролем требует «доказанного» пароля (bootstrap cut); bootstrap/approve/wipe, organizer cache cleanup, медиа/стикеры/голос, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**
 
+## Slice P6-2n — chat voice messages (2026-11-25)
+
+- **Вход:** HEAD `9add486` (`p6-2m`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; key-backup upload, images/stickers/video, bootstrap/approve/wipe и provisioning не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2n | chat voice messages | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; images/stickers/video, HE-AAC transcode, live meter, group voice, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | voice upload DTO; AES-256-GCM asset; FSCP voice block; recorder/playback; CSP microphone/media blob; E2E voice 2/2`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Contract | `artifacts/contracts/messaging/chat.schema.json` + `UploadVoiceAssetResultDto` (closed, `voiceAssetUuid`/`contentType`/`durationMs`, `durationMs` ≥ 1), 2 fixtures, `flora_contracts_schema` inventory/test, generated `messaging_chat` copy и реэкспорт. |
+| FSCP model | `fscp-client::plaintext`: typed `FscpMessageBlock` сериализуется/парсится camelCase (`rename_all_fields`), `waveform` — `Vec<f64>` как в TS SoT; `FscpDecryptedWire`/`FscpGroupDecryptedMessage` остаются `PartialEq` (f64 не `Eq`). Bytes конверта не менялись. |
+| Asset crypto | `chat_media` — AES-256-GCM file key (32 B key / 12 B nonce из `SecureRandom`), canonical base64url, лимиты 14 MiB / 30 min, quantize 0..=11, bucket 48 bars, `m:ss`, playback MIME fallback. |
+| Wire | `chat_crypto::build_voice_wire` — frozen v1 envelope с `blocks`-payload `kind: voice` (`assetUuid`/`durationMs`/`waveform`/`contentType`/`encryption aes-gcm`); `open_message`/`decrypted_message` возвращают text + первый voice-блок; `build_text_wire` сохранён. |
+| Chat data plane | `chat::VoiceMessage`/`DecryptedMessage`; `message_rows`/`conversation_rows` понимают voice, preview — локализованный voice label; `voice_upload_url`/`voice_asset_url` с UUID-guard; send request несёт `voiceAssetUuids`. |
+| Recorder/UI | SSR: mic-кнопка, recording-panel (статус/стоп/удалить), voice-labels node; entry: `MediaRecorder` (mono, no AGC/NS/echo cancellation, 128 kbps), таймер, авто-стоп на 30 min, `decodeAudioData` → 84 бара, encrypt → multipart upload → FSCP block → send, cancel без сети; bubble: play/pause, 48 баров, duration, fetch-on-play, decrypt, `blob:` audio, bounded object-URL cache; lock/idle/logout отменяют take и отзывают URLs. |
+| CSP/Permissions | messaging `media-src … blob:`; `MESSAGING_PERMISSIONS_POLICY` (`microphone=(self)`); shell opener делегирует микрофон messaging origin (`microphone=(self "<origin>")` + `allow="microphone"`; сам opener capture не использует), `FramePolicy::permissions_policy`. |
+| i18n | 12 ключей × 3 locale (198); `messaging.chat.voice.recording` — сырой template с `{duration}`, форматируется entry. |
+| E2E | Stub: multipart parser, `POST/GET /api/messaging/voice-assets`, bind ассета в send (`voiceBinding`), state map; harness: `voice` scenario с fake microphone (Chromium/Firefox), upload/play/cancel/axe. |
+
+### Архитектурное решение
+
+- **Voice — это блок уже существующего plaintext, а не новый wire.** Конверт остаётся frozen v1 (два recipient, подпись); меняется только payload, который TS и Rust уже описывают (`documents/security/fscp.md` §plaintext blocks). Ключ ассета не переиспользует `messageKey`.
+- **Сервер не видит ни plaintext, ни file key.** Ciphertext грузится в существующую opaque-ручку через bridge; `contentType` в FSCP-блоке — исходный контейнер рекордера, а не `application/octet-stream` загрузки. Это совместимо с legacy TS и даёт правильный MIME при проигрывании.
+- **Декрипт — только по действию пользователя.** Bubble не тянет ассеты при рендере: payload даёт метаданные/волну, байты приходят на первый play. Это сохраняет ленту дешёвой и не создаёт второй plaintext-кэш; object URLs ограничены 8 и отзываются на lock/смену чата.
+- **Запись не блокируется декодированием.** Если браузер не умеет декодировать свой контейнер, волна пустая, но сообщение уходит; отправка ограничена серверными лимитами (14 MiB/30 min) и локализованной ошибкой.
+- **Микрофон — узкая делегация.** Baseline `microphone=()` остаётся для всех страниц; только `/messages` (shell) перечисляет messaging origin, а messaging origin разрешает `microphone=(self)`. Никакого `Permissions-Policy`-ослабления на других shell-страницах.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Generated: messaging contract (18 артефактов), i18n 198 × 3. Публичные HTTP-контракты `flora-api`/схема БД/FSCP wire и векторы не менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён: wire/эпохи/backup/franking/группы не тронуты.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown -- -D warnings` | ok |
+| `cargo test --workspace` | **2677 passed, 0 failed, 7 ignored** (+2 host) |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | **54** (+8) |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 45 |
+| `cargo test -p social-web-server` | 62 |
+| `cargo test -p social-messaging-server` | 6 (+1) |
+| contracts `check` / `generate --check` | 10 schemas / 18 artifacts |
+| `cargo test -p flora-contracts-schema --test messaging_chat_contract` | 2 (+1) |
+| `cargo test -p flora-tokens` | 198 keys × 3 locales |
+| `node tools/check_path_names.mjs` | 2 891 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 files, 0 broken |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `node tools/check_fscp_purity.mjs` | 0 violations (3 crates, 59 files) |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 decisions |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `cargo deny check` | ok (duplicate-version warnings only) |
+| `npm run typecheck` / `npm run lint` | ok / 0 errors (30 pre-existing mobile warnings) |
+| `node tools/p6_2/bridge_e2e.mjs` | **35/35 ran зелёные** (12 сценариев × 3; `voice` — Chromium/Firefox, WebKit skipped): upload multipart 13–23 KB, duration 1.3 s, `voiceBinding=bound`, wire `none`, 48 баров, play → fetch → decrypt → `audio.paused=false`, cancel без второго ассета, axe 0 |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX structure 30/30 × 3, axe 0 |
+| `node tools/p5_3/hydration_e2e.mjs` | 3/3 движка, все функциональные сценарии pass; mobile-low-end 1 942–1 984 ms — evidence-only вне бюджета, webCi 25–66 ms |
+| `node tools/p5_3/hydration_e2e.mjs --chromium-only --g2-smoke` | reflow/reduced-motion/focus/axe/xss green |
+| Chat artifact | `2acac3d8613ab107` 1 624 964 B raw / **538 079 B gzip** (`chat` ≤1.3 MB) |
+
+### Residual (P6-2 не закрыт)
+
+- Images/video/stickers и групповой голос; live-метр уровня при записи; HE-AAC transcode (shell шлёт browser-native контейнер, native parity — P7-4); WebKit recording E2E (нет fake capture) — playback/UI там покрыты общими сценариями без записи.
+- key-backup upload (heal) с паролем требует «доказанного» пароля (bootstrap cut); bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**
+

@@ -246,6 +246,7 @@ pub fn body_html(content: OpenerContent) -> String {
                 class="flora-messaging-frame"
                 src=frame_src
                 title=frame_title
+                allow="microphone"
                 referrerpolicy="no-referrer"
                 sandbox="allow-scripts allow-same-origin allow-forms"
             ></iframe>
@@ -324,6 +325,7 @@ mod tests {
         );
         assert!(body.contains("data-flora-label-popup-blocked="));
         assert!(body.contains("id=\"flora-messaging-frame\""));
+        assert!(body.contains("allow=\"microphone\""));
         assert!(body.contains("src=\"https://messaging.flora-s.net/messages\""));
         assert!(body.contains("sandbox=\"allow-scripts allow-same-origin allow-forms\""));
         assert!(body.contains("<noscript>"));

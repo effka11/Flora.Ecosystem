@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// `_CHAT` slots hold `Closure<dyn FnMut(…)>` keep-alives by design: spelling each
+// slot type once at the declaration is clearer than a one-off alias per event.
+#![allow(clippy::type_complexity)]
 //! DOM/fetch adapter for the `chat` route group's origin bridge and data plane.
 //!
 //! The page is SSR-only; this entry never hydrates a view. It installs one
@@ -33,9 +36,12 @@
 //! drop keys, plaintext and the token, then acknowledge the lock to their own
 //! shell (`origin_bridge.md` §3/§5).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
-use flora_client_api_contracts::{BridgeExchangeRequest, ConversationsPageDto, MessagesPageDto};
+use flora_client_api_contracts::{
+    BridgeExchangeRequest, ConversationsPageDto, MessagesPageDto, UploadVoiceAssetResultDto,
+};
 use flora_client_web::fscp_profile::{
     FscpBootstrapStatus, FscpLocalMaterial, FscpResolveOptions, FscpResolvePorts, FscpRetryOptions,
     KeyStorage, OwnerSerializer, resolve_fscp_material_on_device,
@@ -48,9 +54,11 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AbortController, AbortSignal, BroadcastChannel, Document, Element, Event, Headers,
-    HtmlInputElement, HtmlTextAreaElement, MessageEvent, ReadableStreamDefaultReader,
-    ReadableStreamReadResult, Request, RequestInit, Response, TextDecodeOptions, TextDecoder,
+    AbortController, AbortSignal, AudioBuffer, AudioContext, Blob, BlobEvent, BlobPropertyBag,
+    BroadcastChannel, Document, Element, Event, FormData, Headers, HtmlAudioElement,
+    HtmlInputElement, HtmlTextAreaElement, MediaRecorder, MediaRecorderOptions, MediaStream,
+    MediaStreamConstraints, MediaStreamTrack, MessageEvent, ReadableStreamDefaultReader,
+    ReadableStreamReadResult, Request, RequestInit, Response, TextDecodeOptions, TextDecoder, Url,
     Window,
 };
 
@@ -61,6 +69,7 @@ use crate::bridge;
 use crate::chat::{self, ChatError, MessageDecryptor};
 use crate::chat_api::{self, JsonHttp};
 use crate::chat_crypto;
+use crate::chat_media;
 use crate::lifecycle;
 
 thread_local! {
@@ -160,9 +169,53 @@ thread_local! {
     static REALTIME_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The refresh must repaint the open thread, not only the list.
     static REALTIME_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Active voice recording; the closures keep the JS callbacks alive.
+    static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
+    /// Decrypted voice assets of the open thread, bounded; object URLs are
+    /// revoked when the thread is dropped or locked.
+    static VOICE_MEDIA: RefCell<Vec<VoiceMedia>> = const { RefCell::new(Vec::new()) };
+    /// Delegated voice-play listener of the thread (survives row repaints).
+    static VOICE_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
+    /// Composer voice-record button listener.
+    static VOICE_RECORD_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> =
+        const { RefCell::new(None) };
+    /// Recording stop-and-send listener.
+    static VOICE_STOP_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> =
+        const { RefCell::new(None) };
+    /// Recording discard listener.
+    static VOICE_CANCEL_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> =
+        const { RefCell::new(None) };
+    /// Recording timer handle and its keep-alive closure.
+    static RECORD_TIMER: Cell<Option<i32>> = const { Cell::new(None) };
+    static RECORD_TIMER_CALLBACK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// Start of the active take, milliseconds since the epoch.
+    static RECORD_STARTED: Cell<f64> = const { Cell::new(0.0) };
 }
 
 type PeerListener = RefCell<Option<Closure<dyn FnMut(MessageEvent)>>>;
+
+/// One in-flight recording. The recorder callbacks capture their own clones;
+/// this struct only keeps them alive and exposes the handles the stop/cancel
+/// controls need.
+struct Recording {
+    recorder: MediaRecorder,
+    _data_callback: Option<Closure<dyn FnMut(BlobEvent)>>,
+    _stop_callback: Option<Closure<dyn FnMut(Event)>>,
+    cancel: Rc<Cell<bool>>,
+}
+
+/// One decrypted voice asset of the open thread.
+struct VoiceMedia {
+    asset_uuid: String,
+    object_url: String,
+    audio: HtmlAudioElement,
+    _ended: Option<Closure<dyn FnMut(Event)>>,
+    _playing: Option<Closure<dyn FnMut(Event)>>,
+    _paused: Option<Closure<dyn FnMut(Event)>>,
+}
+
+/// Bound of the decrypted voice cache; the oldest asset is revoked first.
+const VOICE_MEDIA_CACHE: usize = 8;
 
 #[derive(Clone)]
 struct ShellPeer {
@@ -190,6 +243,15 @@ struct ChatLabels {
     unlock_error: String,
     composer_empty: String,
     composer_error: String,
+    voice_preview: String,
+    voice_recording: String,
+    voice_play: String,
+    voice_pause: String,
+    voice_sending: String,
+    voice_denied: String,
+    voice_unsupported: String,
+    voice_too_long: String,
+    voice_unavailable: String,
 }
 
 impl ChatLabels {
@@ -211,6 +273,15 @@ impl ChatLabels {
             unlock_error: config_attr(document, view::LABEL_UNLOCK_ERROR_ATTR),
             composer_empty: config_attr(document, view::LABEL_COMPOSER_EMPTY_ATTR),
             composer_error: config_attr(document, view::LABEL_COMPOSER_ERROR_ATTR),
+            voice_preview: config_attr(document, view::LABEL_VOICE_PREVIEW_ATTR),
+            voice_recording: config_attr(document, view::LABEL_VOICE_RECORDING_ATTR),
+            voice_play: config_attr(document, view::LABEL_VOICE_PLAY_ATTR),
+            voice_pause: config_attr(document, view::LABEL_VOICE_PAUSE_ATTR),
+            voice_sending: config_attr(document, view::LABEL_VOICE_SENDING_ATTR),
+            voice_denied: config_attr(document, view::LABEL_VOICE_DENIED_ATTR),
+            voice_unsupported: config_attr(document, view::LABEL_VOICE_UNSUPPORTED_ATTR),
+            voice_too_long: config_attr(document, view::LABEL_VOICE_TOO_LONG_ATTR),
+            voice_unavailable: config_attr(document, view::LABEL_VOICE_UNAVAILABLE_ATTR),
         }
     }
 }
@@ -584,8 +655,9 @@ struct LiveDecryptor<'a> {
 }
 
 impl MessageDecryptor for LiveDecryptor<'_> {
-    fn decrypt_text(&self, wire: &str) -> Option<String> {
-        chat_crypto::open_text(wire, self.viewer, self.material)
+    fn decrypt(&self, wire: &str) -> Option<chat::DecryptedMessage> {
+        chat_crypto::open_message(wire, self.viewer, self.material)
+            .map(|plain| chat_crypto::decrypted_message(&plain))
     }
 }
 
@@ -623,6 +695,10 @@ fn adopt_identity(user_uuid: Option<String>) {
         changed
     });
     if changed {
+        // A different account never inherits the previous one's open keys,
+        // decrypted voice blobs or an in-flight take.
+        stop_voice_recording(true);
+        clear_voice_media();
         FSCP.with(|slot| *slot.borrow_mut() = None);
     }
 }
@@ -853,6 +929,11 @@ fn set_unlock_state(
     }
     toggle_hidden(document, view::LOCKED_ID, composer);
     toggle_hidden(document, view::COMPOSER_ID, !composer);
+    if composer {
+        reveal_voice_control(document);
+    } else {
+        cancel_voice_recording(document);
+    }
     if !composer {
         set_text(document, view::COMPOSER_ERROR_ID, "");
         toggle_hidden(document, view::COMPOSER_ERROR_ID, true);
@@ -897,7 +978,13 @@ async fn load_conversations(peer: &ShellPeer, document: &Document, idle_guard: b
             }
             let labels = ChatLabels::from_main(document);
             let fresh = with_decryptor(|decryptor| {
-                chat::conversation_rows(&page, &labels.locked_preview, decryptor)
+                chat::conversation_rows(
+                    &page,
+                    &labels.locked_preview,
+                    &labels.attachment,
+                    &labels.voice_preview,
+                    decryptor,
+                )
             });
             // A refresh after a second page was opened must keep the older rows:
             // otherwise the read marker or a renewal would collapse the list.
@@ -983,7 +1070,13 @@ fn request_more_conversations(peer: ShellPeer, document: Document) {
             Ok(page) => {
                 let labels = ChatLabels::from_main(&document);
                 let fresh = with_decryptor(|decryptor| {
-                    chat::conversation_rows(&page, &labels.locked_preview, decryptor)
+                    chat::conversation_rows(
+                        &page,
+                        &labels.locked_preview,
+                        &labels.attachment,
+                        &labels.voice_preview,
+                        decryptor,
+                    )
                 });
                 let rows = CONVERSATIONS_ROWS.with(|slot| {
                     let mut rows = slot.borrow_mut();
@@ -1041,7 +1134,13 @@ fn request_older_messages(peer: ShellPeer, document: Document) {
         match outcome {
             Ok(page) => {
                 let older = with_decryptor(|decryptor| {
-                    chat::message_rows(&page, &labels.locked_preview, &labels.attachment, decryptor)
+                    chat::message_rows(
+                        &page,
+                        &labels.locked_preview,
+                        &labels.attachment,
+                        &labels.voice_preview,
+                        decryptor,
+                    )
                 });
                 let rows = THREAD_ROWS.with(|slot| {
                     let mut rows = slot.borrow_mut();
@@ -1101,7 +1200,13 @@ async fn load_thread(
         }
     };
     let fresh = with_decryptor(|decryptor| {
-        chat::message_rows(&page, &labels.locked_preview, &labels.attachment, decryptor)
+        chat::message_rows(
+            &page,
+            &labels.locked_preview,
+            &labels.attachment,
+            &labels.voice_preview,
+            decryptor,
+        )
     });
     // A live refresh (or a send) must not drop the older pages the user already
     // opened: the first page is merged into the painted rows.
@@ -1209,6 +1314,7 @@ fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
     }
     install_unlock_listener(peer, document);
     install_composer_listener(peer, document);
+    install_voice_listeners(peer, document);
 }
 
 fn install_unlock_listener(peer: &ShellPeer, document: &Document) {
@@ -1364,7 +1470,7 @@ async fn send_message(
 
     let url =
         chat::send_message_url(&peer.origin, conversation_uuid).map_err(|_| SendFailure::Failed)?;
-    let request_body = chat::send_message_request(&wire);
+    let request_body = chat::send_message_request(&wire, None);
     let body = serde_json::to_string(&request_body).map_err(|_| SendFailure::Failed)?;
     let (status, response) = request("POST", &url, token, Some(&body))
         .await
@@ -1418,6 +1524,943 @@ fn hide_composer_error(document: &Document) {
     toggle_hidden(document, view::COMPOSER_ERROR_ID, true);
 }
 
+// ── Voice messages (`P6-2n`) ───────────────────────────────────────────────────
+
+/// Candidate `MediaRecorder` containers, best first (opus in a browser-native
+/// container; the declared type travels in the FSCP voice block).
+const VOICE_MIME_CANDIDATES: [&str; 4] = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/mp4",
+];
+
+/// Capture bitrate; the server accepts up to 14 MiB and the API limit is 30 min.
+const VOICE_RECORD_BITS_PER_SECOND: u32 = 128_000;
+
+/// Timer tick of the recording status.
+const VOICE_TIMER_MS: i32 = 250;
+
+/// Whether this browser can record voice at all.
+fn voice_supported() -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    window.navigator().media_devices().is_ok()
+        && js_sys::Reflect::has(window.as_ref(), &JsValue::from_str("MediaRecorder"))
+            .unwrap_or(false)
+}
+
+/// First `MediaRecorder` container this browser accepts, or an empty string
+/// (the recorder then picks its own default).
+fn pick_voice_mime() -> String {
+    VOICE_MIME_CANDIDATES
+        .iter()
+        .find(|mime| MediaRecorder::is_type_supported(mime))
+        .map(|mime| (*mime).to_string())
+        .unwrap_or_default()
+}
+
+/// Reveals the record control once the composer is usable; an unsupported
+/// browser keeps it hidden instead of offering a dead button.
+fn reveal_voice_control(document: &Document) {
+    toggle_hidden(document, view::COMPOSER_VOICE_ID, !voice_supported());
+}
+
+/// Restores the text composer after a take ends (sent or discarded).
+fn restore_composer(document: &Document) {
+    toggle_hidden(document, view::VOICE_PANEL_ID, true);
+    toggle_hidden(document, view::COMPOSER_TEXT_ID, false);
+    toggle_hidden(document, view::COMPOSER_SEND_ID, false);
+    reveal_voice_control(document);
+    if let Some(stop) = document.get_element_by_id(view::VOICE_STOP_ID) {
+        let _ = stop.remove_attribute("disabled");
+    }
+    if let Some(cancel) = document.get_element_by_id(view::VOICE_CANCEL_ID) {
+        let _ = cancel.remove_attribute("disabled");
+    }
+}
+
+/// Switches the composer into the recording state and paints the timer.
+fn enter_recording_ui(document: &Document, labels: &ChatLabels) {
+    toggle_hidden(document, view::COMPOSER_TEXT_ID, true);
+    toggle_hidden(document, view::COMPOSER_SEND_ID, true);
+    toggle_hidden(document, view::COMPOSER_VOICE_ID, true);
+    toggle_hidden(document, view::VOICE_PANEL_ID, false);
+    hide_composer_error(document);
+    set_recording_status(document, labels, 0);
+}
+
+fn set_recording_status(document: &Document, labels: &ChatLabels, elapsed_ms: u64) {
+    let status = labels
+        .voice_recording
+        .replace("{duration}", &chat_media::format_duration(elapsed_ms));
+    set_text(document, view::VOICE_STATUS_ID, &status);
+}
+
+fn stop_voice_tracks(stream: &MediaStream) {
+    for track in stream.get_tracks() {
+        if let Ok(track) = track.dyn_into::<MediaStreamTrack>() {
+            track.stop();
+        }
+    }
+}
+
+fn clear_recording_timer(window: &Window) {
+    if let Some(handle) = RECORD_TIMER.get() {
+        window.clear_interval_with_handle(handle);
+    }
+    RECORD_TIMER.set(None);
+    RECORD_TIMER_CALLBACK.with(|slot| *slot.borrow_mut() = None);
+}
+
+/// Installs the record/stop/cancel controls and the delegated play listener.
+///
+/// One delegated listener on the thread serves every voice bubble, so a row
+/// repaint (pagination, live refresh, read marker) never leaves a dead button
+/// behind.
+fn install_voice_listeners(peer: &ShellPeer, document: &Document) {
+    if let Some(button) = document.get_element_by_id(view::COMPOSER_VOICE_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            event.prevent_default();
+            start_voice_recording(&peer, &document);
+        });
+        let _ = button.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        VOICE_RECORD_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(button) = document.get_element_by_id(view::VOICE_STOP_ID) {
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            event.prevent_default();
+            stop_voice_recording(false);
+        });
+        let _ = button.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        VOICE_STOP_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(button) = document.get_element_by_id(view::VOICE_CANCEL_ID) {
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            event.prevent_default();
+            stop_voice_recording(true);
+        });
+        let _ = button.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        VOICE_CANCEL_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(thread) = document.get_element_by_id(view::THREAD_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            let Some(target) = event
+                .target()
+                .and_then(|value| value.dyn_into::<Element>().ok())
+            else {
+                return;
+            };
+            let Ok(Some(button)) = target.closest("[data-voice-play]") else {
+                return;
+            };
+            let asset = button.get_attribute("data-asset").unwrap_or_default();
+            if !chat::is_uuid(&asset) {
+                return;
+            }
+            event.prevent_default();
+            toggle_voice_playback(&peer, &document, &asset);
+        });
+        let _ = thread.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        VOICE_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+}
+
+/// Starts one take: microphone permission, recorder and the recording UI.
+fn start_voice_recording(peer: &ShellPeer, document: &Document) {
+    if RECORDING.with(|slot| slot.borrow().is_some()) || SEND_INFLIGHT.get() {
+        return;
+    }
+    let labels = ChatLabels::from_main(document);
+    if !voice_supported() {
+        show_composer_error(document, &labels.voice_unsupported);
+        return;
+    }
+    if FSCP.with(|slot| slot.borrow().is_none()) {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    }
+    if SELECTED.with(|slot| slot.borrow().is_none())
+        || SELECTED_PEER.with(|slot| slot.borrow().is_none())
+    {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    }
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(devices) = window.navigator().media_devices() else {
+        show_composer_error(document, &labels.voice_unsupported);
+        return;
+    };
+
+    // Capture constraints mirror the TS client: mono, no echo cancellation or
+    // AGC in the recording path (they cause dropouts on Windows).
+    let audio = js_sys::Object::new();
+    set_ideal(&audio, "channelCount", &JsValue::from_f64(1.0));
+    set_ideal(&audio, "echoCancellation", &JsValue::FALSE);
+    set_ideal(&audio, "noiseSuppression", &JsValue::FALSE);
+    set_ideal(&audio, "autoGainControl", &JsValue::FALSE);
+    let constraints = MediaStreamConstraints::new();
+    constraints.set_audio(audio.as_ref());
+
+    let peer = peer.clone();
+    let document = document.clone();
+    spawn_local(async move {
+        let Ok(promise) = devices.get_user_media_with_constraints(&constraints) else {
+            let labels = ChatLabels::from_main(&document);
+            show_composer_error(&document, &labels.voice_unsupported);
+            return;
+        };
+        let stream = match JsFuture::from(promise).await {
+            Ok(stream) => stream,
+            Err(_) => {
+                let labels = ChatLabels::from_main(&document);
+                show_composer_error(&document, &labels.voice_denied);
+                return;
+            }
+        };
+        let Ok(stream) = stream.dyn_into::<MediaStream>() else {
+            let labels = ChatLabels::from_main(&document);
+            show_composer_error(&document, &labels.voice_unsupported);
+            return;
+        };
+        begin_voice_recording(&peer, &document, stream);
+    });
+}
+
+fn set_ideal(object: &js_sys::Object, name: &str, value: &JsValue) {
+    let ideal = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&ideal, &JsValue::from_str("ideal"), value);
+    let _ = js_sys::Reflect::set(object, &JsValue::from_str(name), ideal.as_ref());
+}
+
+fn begin_voice_recording(peer: &ShellPeer, document: &Document, stream: MediaStream) {
+    let labels = ChatLabels::from_main(document);
+    let mime = pick_voice_mime();
+    let options = MediaRecorderOptions::new();
+    if !mime.is_empty() {
+        options.set_mime_type(&mime);
+    }
+    options.set_audio_bits_per_second(VOICE_RECORD_BITS_PER_SECOND);
+    let Ok(recorder) =
+        MediaRecorder::new_with_media_stream_and_media_recorder_options(&stream, &options)
+    else {
+        stop_voice_tracks(&stream);
+        show_composer_error(document, &labels.voice_unsupported);
+        return;
+    };
+
+    let chunks: Rc<RefCell<Vec<Blob>>> = Rc::new(RefCell::new(Vec::new()));
+    let chunks_for_data = Rc::clone(&chunks);
+    let data_callback = Closure::<dyn FnMut(BlobEvent)>::new(move |event: BlobEvent| {
+        if let Some(blob) = event.data()
+            && blob.size() > 0.0
+        {
+            chunks_for_data.borrow_mut().push(blob);
+        }
+    });
+    recorder.set_ondataavailable(Some(data_callback.as_ref().unchecked_ref()));
+
+    let cancel: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+    let cancel_for_stop = Rc::clone(&cancel);
+    let chunks_for_stop = Rc::clone(&chunks);
+    let stop_peer = peer.clone();
+    let stop_document = document.clone();
+    let stop_stream = stream.clone();
+    let stop_recorder = recorder.clone();
+    let stop_callback = Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+        if let Some(window) = web_sys::window() {
+            clear_recording_timer(&window);
+        }
+        stop_voice_tracks(&stop_stream);
+        let cancelled = cancel_for_stop.get();
+        let elapsed_ms = (js_sys::Date::now() - RECORD_STARTED.get()).max(0.0) as u64;
+        let mime = stop_recorder.mime_type();
+        let chunks = chunks_for_stop.borrow().clone();
+        let peer = stop_peer.clone();
+        let document = stop_document.clone();
+        spawn_local(async move {
+            if cancelled {
+                restore_composer(&document);
+                RECORDING.with(|slot| *slot.borrow_mut() = None);
+                return;
+            }
+            let labels = ChatLabels::from_main(&document);
+            set_text(&document, view::VOICE_STATUS_ID, &labels.voice_sending);
+            if let Some(stop) = document.get_element_by_id(view::VOICE_STOP_ID) {
+                let _ = stop.set_attribute("disabled", "");
+            }
+            if let Some(cancel) = document.get_element_by_id(view::VOICE_CANCEL_ID) {
+                let _ = cancel.set_attribute("disabled", "");
+            }
+            send_voice_take(&peer, &document, &chunks, &mime, elapsed_ms).await;
+            restore_composer(&document);
+            RECORDING.with(|slot| *slot.borrow_mut() = None);
+        });
+    });
+    recorder.set_onstop(Some(stop_callback.as_ref().unchecked_ref()));
+
+    if recorder.start().is_err() {
+        stop_voice_tracks(&stream);
+        show_composer_error(document, &labels.voice_unsupported);
+        return;
+    }
+    RECORD_STARTED.set(js_sys::Date::now());
+    enter_recording_ui(document, &labels);
+    begin_recording_timer(document);
+
+    RECORDING.with(|slot| {
+        *slot.borrow_mut() = Some(Recording {
+            recorder,
+            _data_callback: Some(data_callback),
+            _stop_callback: Some(stop_callback),
+            cancel,
+        });
+    });
+}
+
+/// Paints the take timer and stops the recorder at the server duration limit.
+fn begin_recording_timer(document: &Document) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    clear_recording_timer(&window);
+    let document = document.clone();
+    let callback = Closure::<dyn FnMut()>::new(move || {
+        let labels = ChatLabels::from_main(&document);
+        let elapsed = (js_sys::Date::now() - RECORD_STARTED.get()).max(0.0) as u64;
+        set_recording_status(&document, &labels, elapsed);
+        if elapsed >= chat_media::MAX_VOICE_DURATION_MS {
+            stop_voice_recording(false);
+        }
+    });
+    if let Ok(handle) = window.set_interval_with_callback_and_timeout_and_arguments_0(
+        callback.as_ref().unchecked_ref(),
+        VOICE_TIMER_MS,
+    ) {
+        RECORD_TIMER.set(Some(handle));
+        RECORD_TIMER_CALLBACK.with(|slot| *slot.borrow_mut() = Some(callback));
+    }
+}
+
+/// Reads the recorder state without the typed accessor (web-sys 0.3.103 does
+/// not expose `MediaRecorder.state()`).
+fn recorder_state(recorder: &MediaRecorder) -> String {
+    js_sys::Reflect::get(recorder.as_ref(), &JsValue::from_str("state"))
+        .ok()
+        .and_then(|value| value.as_string())
+        .unwrap_or_default()
+}
+
+/// Stops the active take; `discard` drops the chunks instead of sending them.
+fn stop_voice_recording(discard: bool) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    clear_recording_timer(&window);
+    RECORDING.with(|slot| {
+        let guard = slot.borrow();
+        let Some(recording) = guard.as_ref() else {
+            return;
+        };
+        recording.cancel.set(discard);
+        if recorder_state(&recording.recorder) == "recording" {
+            let _ = recording.recorder.stop();
+        }
+    });
+}
+
+/// Encrypts and sends one finished take, then refreshes list/thread/unread.
+async fn send_voice_take(
+    peer: &ShellPeer,
+    document: &Document,
+    chunks: &[Blob],
+    recorder_mime: &str,
+    duration_ms: u64,
+) {
+    let labels = ChatLabels::from_main(document);
+    let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let Some(conversation) = SELECTED.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let Some(peer_uuid) = SELECTED_PEER.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let Some(viewer) = IDENTITY.with(|slot| slot.borrow().clone()) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    if chunks.is_empty() {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    }
+    let mime = if recorder_mime.trim().is_empty() {
+        "audio/webm"
+    } else {
+        recorder_mime
+    };
+    let Ok(blob) = blob_from_chunks(chunks, mime) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let bytes = match blob_bytes(&blob).await {
+        Ok(bytes) => bytes,
+        Err(()) => {
+            show_composer_error(document, &labels.composer_error);
+            return;
+        }
+    };
+    if bytes.is_empty() || bytes.len() > chat_media::MAX_VOICE_ASSET_BYTES {
+        show_composer_error(document, &labels.voice_too_long);
+        return;
+    }
+    let duration_ms = duration_ms.clamp(1, chat_media::MAX_VOICE_DURATION_MS);
+
+    // The waveform is a render hint, never a send blocker: a container the
+    // browser cannot decode still uploads and plays on the receiving side.
+    let waveform = extract_waveform(&blob).await;
+
+    let key = match chat_media::AssetKey::random(&mut WebSecureRandom) {
+        Ok(key) => key,
+        Err(_) => {
+            show_composer_error(document, &labels.composer_error);
+            return;
+        }
+    };
+    let Ok(ciphertext) = key.encrypt(&bytes) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let Ok(cipher_blob) = blob_from_bytes(&ciphertext, "application/octet-stream") else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    let uploaded =
+        match upload_voice_asset(peer, &token, &peer_uuid, &cipher_blob, duration_ms).await {
+            Ok(uploaded) => uploaded,
+            Err(SendFailure::Unauthorized) => {
+                end_session(document, peer);
+                return;
+            }
+            Err(SendFailure::Failed) => {
+                show_composer_error(document, &labels.composer_error);
+                return;
+            }
+        };
+    let asset_uuid = uploaded.voice_asset_uuid.clone();
+    // The stored type describes the opaque ciphertext; the FSCP block names the
+    // container the recorder produced, exactly as the TS client sends it.
+    let content_type = mime
+        .split(';')
+        .next()
+        .unwrap_or("audio/webm")
+        .trim()
+        .to_string();
+    let content_type = if content_type.is_empty() {
+        "audio/webm".to_string()
+    } else {
+        content_type
+    };
+
+    let receiver_key = match peer_agreement_key(peer, &token, &peer_uuid).await {
+        Ok(key) => key,
+        Err(SendFailure::Unauthorized) => {
+            end_session(document, peer);
+            return;
+        }
+        Err(SendFailure::Failed) => {
+            show_composer_error(document, &labels.composer_error);
+            return;
+        }
+    };
+    let created_at = js_sys::Date::new_0()
+        .to_iso_string()
+        .as_string()
+        .unwrap_or_default();
+    let key_base64_url = key.key_base64_url();
+    let nonce_base64_url = key.nonce_base64_url();
+    let wire = FSCP.with(|slot| {
+        let guard = slot.borrow();
+        let material = guard.as_ref().ok_or(SendFailure::Failed)?;
+        chat_crypto::build_voice_wire(
+            &mut WebSecureRandom,
+            material,
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            &viewer,
+            &peer_uuid,
+            &receiver_key,
+            &created_at,
+            &chat_crypto::VoiceAssetInput {
+                asset_uuid: &asset_uuid,
+                duration_ms,
+                waveform: &waveform,
+                content_type: &content_type,
+                key_base64_url: &key_base64_url,
+                nonce_base64_url: &nonce_base64_url,
+            },
+        )
+        .map_err(|_| SendFailure::Failed)
+    });
+    let wire = match wire {
+        Ok(wire) => wire,
+        Err(SendFailure::Unauthorized) => {
+            end_session(document, peer);
+            return;
+        }
+        Err(SendFailure::Failed) => {
+            show_composer_error(document, &labels.composer_error);
+            return;
+        }
+    };
+
+    let url = match chat::send_message_url(&peer.origin, &conversation) {
+        Ok(url) => url,
+        Err(_) => {
+            show_composer_error(document, &labels.composer_error);
+            return;
+        }
+    };
+    let request_body = chat::send_message_request(&wire, Some(&asset_uuid));
+    let Ok(body) = serde_json::to_string(&request_body) else {
+        show_composer_error(document, &labels.composer_error);
+        return;
+    };
+    match request("POST", &url, &token, Some(&body)).await {
+        Ok((200, response)) if chat::parse_send_result(200, &response).is_ok() => {
+            hide_composer_error(document);
+            let labels = ChatLabels::from_main(document);
+            load_thread(peer, document, &conversation, &labels, false).await;
+            load_conversations(peer, document, false).await;
+            probe_unread(peer, document).await;
+        }
+        Ok((401, _)) => end_session(document, peer),
+        _ => show_composer_error(document, &labels.composer_error),
+    }
+}
+
+/// Uploads the AES-GCM ciphertext as one multipart field.
+async fn upload_voice_asset(
+    peer: &ShellPeer,
+    token: &str,
+    peer_uuid: &str,
+    ciphertext: &Blob,
+    duration_ms: u64,
+) -> Result<UploadVoiceAssetResultDto, SendFailure> {
+    let url = chat::voice_upload_url(&peer.origin).map_err(|_| SendFailure::Failed)?;
+    let window = web_sys::window().ok_or(SendFailure::Failed)?;
+    let form = FormData::new().map_err(|_| SendFailure::Failed)?;
+    form.append_with_str("toUserUuid", peer_uuid)
+        .map_err(|_| SendFailure::Failed)?;
+    form.append_with_str("durationMs", &duration_ms.to_string())
+        .map_err(|_| SendFailure::Failed)?;
+    form.append_with_blob_and_filename("file", ciphertext, "voice")
+        .map_err(|_| SendFailure::Failed)?;
+    let headers = Headers::new().map_err(|_| SendFailure::Failed)?;
+    headers
+        .set("authorization", &format!("Bearer {token}"))
+        .map_err(|_| SendFailure::Failed)?;
+    let init = RequestInit::new();
+    init.set_method("POST");
+    init.set_mode(web_sys::RequestMode::Cors);
+    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_headers_headers(&headers);
+    init.set_body(form.as_ref());
+    let request = Request::new_with_str_and_init(&url, &init).map_err(|_| SendFailure::Failed)?;
+    let response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| SendFailure::Failed)?
+        .dyn_into::<Response>()
+        .map_err(|_| SendFailure::Failed)?;
+    let status = response.status();
+    let text = JsFuture::from(response.text().map_err(|_| SendFailure::Failed)?)
+        .await
+        .map_err(|_| SendFailure::Failed)?
+        .as_string()
+        .unwrap_or_default();
+    match status {
+        200 => serde_json::from_str::<UploadVoiceAssetResultDto>(&text)
+            .map_err(|_| SendFailure::Failed),
+        401 => Err(SendFailure::Unauthorized),
+        _ => Err(SendFailure::Failed),
+    }
+}
+
+/// Reads the peer agreement key once for a voice send.
+async fn peer_agreement_key(
+    peer: &ShellPeer,
+    token: &str,
+    peer_uuid: &str,
+) -> Result<[u8; 32], SendFailure> {
+    let key_url =
+        chat_api::user_public_key_url(&peer.origin, peer_uuid).map_err(|_| SendFailure::Failed)?;
+    let (status, body) = request("GET", &key_url, token, None)
+        .await
+        .map_err(|()| SendFailure::Failed)?;
+    match status {
+        200 => {}
+        401 => return Err(SendFailure::Unauthorized),
+        _ => return Err(SendFailure::Failed),
+    }
+    let key_value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|_| SendFailure::Failed)?;
+    chat_crypto::peer_key_from_value(&key_value).map_err(|_| SendFailure::Failed)
+}
+
+fn blob_from_chunks(chunks: &[Blob], mime: &str) -> Result<Blob, ()> {
+    let parts = js_sys::Array::new();
+    for chunk in chunks {
+        parts.push(chunk);
+    }
+    let options = BlobPropertyBag::new();
+    options.set_type(mime);
+    Blob::new_with_blob_sequence_and_options(&parts, &options).map_err(|_| ())
+}
+
+fn blob_from_bytes(bytes: &[u8], mime: &str) -> Result<Blob, ()> {
+    let parts = js_sys::Array::new();
+    parts.push(&js_sys::Uint8Array::from(bytes));
+    let options = BlobPropertyBag::new();
+    options.set_type(mime);
+    Blob::new_with_u8_array_sequence_and_options(&parts, &options).map_err(|_| ())
+}
+
+async fn blob_bytes(blob: &Blob) -> Result<Vec<u8>, ()> {
+    let buffer = JsFuture::from(blob.array_buffer()).await.map_err(|_| ())?;
+    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+}
+
+/// Extracts 84 peak levels (`0.05..=1.0`) from the recorded container.
+///
+/// An undecodable container yields an empty waveform instead of failing the
+/// send; the bubble then renders without bars.
+async fn extract_waveform(blob: &Blob) -> Vec<f64> {
+    let Ok(context) = AudioContext::new() else {
+        return Vec::new();
+    };
+    let waveform = extract_waveform_with(&context, blob).await;
+    let _ = context.close();
+    waveform
+}
+
+async fn extract_waveform_with(context: &AudioContext, blob: &Blob) -> Vec<f64> {
+    let buffer = match JsFuture::from(blob.array_buffer()).await {
+        Ok(buffer) => buffer,
+        Err(_) => return Vec::new(),
+    };
+    let Ok(buffer) = buffer.dyn_into::<js_sys::ArrayBuffer>() else {
+        return Vec::new();
+    };
+    let Ok(decode) = context.decode_audio_data(&buffer) else {
+        return Vec::new();
+    };
+    let Ok(audio) = JsFuture::from(decode).await else {
+        return Vec::new();
+    };
+    let Ok(audio) = audio.dyn_into::<AudioBuffer>() else {
+        return Vec::new();
+    };
+    let length = audio.length() as usize;
+    let channels = audio.number_of_channels();
+    if length == 0 || channels == 0 {
+        return Vec::new();
+    }
+    let mut levels = Vec::with_capacity(chat_media::WAVEFORM_BARS);
+    for index in 0..chat_media::WAVEFORM_BARS {
+        let start = index * length / chat_media::WAVEFORM_BARS;
+        let end = (((index + 1) * length / chat_media::WAVEFORM_BARS).max(start + 1)).min(length);
+        let count = end - start;
+        let mut peak: f32 = 0.0;
+        for channel in 0..channels {
+            let mut scratch = vec![0.0_f32; count];
+            if audio
+                .copy_from_channel_with_start_in_channel(
+                    &mut scratch,
+                    i32::try_from(channel).unwrap_or(i32::MAX),
+                    u32::try_from(start).unwrap_or(u32::MAX),
+                )
+                .is_ok()
+            {
+                for sample in scratch {
+                    peak = peak.max(sample.abs());
+                }
+            }
+        }
+        levels.push(f64::from(peak).clamp(0.05, 1.0));
+    }
+    levels
+}
+
+/// Fetches, decrypts and caches one voice asset for playback.
+async fn fetch_voice_bytes(
+    peer: &ShellPeer,
+    token: &str,
+    asset_uuid: &str,
+) -> Result<Vec<u8>, VoiceFailure> {
+    let url = chat::voice_asset_url(&peer.origin, asset_uuid).map_err(|_| VoiceFailure::Failed)?;
+    let window = web_sys::window().ok_or(VoiceFailure::Failed)?;
+    let headers = Headers::new().map_err(|_| VoiceFailure::Failed)?;
+    headers
+        .set("authorization", &format!("Bearer {token}"))
+        .map_err(|_| VoiceFailure::Failed)?;
+    let init = RequestInit::new();
+    init.set_method("GET");
+    init.set_mode(web_sys::RequestMode::Cors);
+    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_headers_headers(&headers);
+    let request = Request::new_with_str_and_init(&url, &init).map_err(|_| VoiceFailure::Failed)?;
+    let response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| VoiceFailure::Failed)?
+        .dyn_into::<Response>()
+        .map_err(|_| VoiceFailure::Failed)?;
+    match response.status() {
+        200 => {}
+        401 => return Err(VoiceFailure::Unauthorized),
+        _ => return Err(VoiceFailure::Failed),
+    }
+    let buffer = JsFuture::from(response.array_buffer().map_err(|_| VoiceFailure::Failed)?)
+        .await
+        .map_err(|_| VoiceFailure::Failed)?;
+    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+}
+
+enum VoiceFailure {
+    Unauthorized,
+    Failed,
+}
+
+/// Finds the voice metadata of an asset in the painted thread rows.
+fn voice_row(asset_uuid: &str) -> Option<chat::VoiceMessage> {
+    THREAD_ROWS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .find_map(|row| {
+                row.voice
+                    .as_ref()
+                    .filter(|voice| voice.asset_uuid == asset_uuid)
+            })
+            .cloned()
+    })
+}
+
+fn voice_button(document: &Document, asset_uuid: &str) -> Option<Element> {
+    let thread = document.get_element_by_id(view::THREAD_ID)?;
+    let buttons = thread.query_selector_all("[data-voice-play]").ok()?;
+    for index in 0..buttons.length() {
+        let button = buttons.item(index)?.dyn_into::<Element>().ok()?;
+        if button.get_attribute("data-asset").as_deref() == Some(asset_uuid) {
+            return Some(button);
+        }
+    }
+    None
+}
+
+fn set_voice_button(button: &Element, labels: &ChatLabels, playing: bool) {
+    let node: &web_sys::Node = button.as_ref();
+    node.set_text_content(Some(if playing {
+        labels.voice_pause.as_str()
+    } else {
+        labels.voice_play.as_str()
+    }));
+    let _ = button.set_attribute("data-state", if playing { "play" } else { "paused" });
+}
+
+fn show_voice_error(document: &Document, asset_uuid: &str, labels: &ChatLabels) {
+    let Some(card) = document
+        .query_selector(&format!("[data-voice-card][data-asset=\"{asset_uuid}\"]"))
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    let _ = card.set_attribute("data-state", "error");
+    if let Ok(Some(status)) = card.query_selector("[data-voice-status]") {
+        let node: &web_sys::Node = status.as_ref();
+        node.set_text_content(Some(&labels.voice_unavailable));
+        let _ = status.remove_attribute("hidden");
+    }
+    if let Ok(Some(button)) = card.query_selector("[data-voice-play]") {
+        let _ = button.set_attribute("disabled", "");
+        set_voice_button(&button, labels, false);
+    }
+}
+
+/// Toggles playback of one cached voice asset, fetching it on first use.
+fn toggle_voice_playback(peer: &ShellPeer, document: &Document, asset_uuid: &str) {
+    let labels = ChatLabels::from_main(document);
+    if let Some(index) = VOICE_MEDIA.with(|slot| {
+        slot.borrow()
+            .iter()
+            .position(|entry| entry.asset_uuid == asset_uuid)
+    }) {
+        let playing = VOICE_MEDIA.with(|slot| {
+            let guard = slot.borrow();
+            let entry = &guard[index];
+            if entry.audio.paused() {
+                let _ = entry.audio.play();
+                true
+            } else {
+                let _ = entry.audio.pause();
+                false
+            }
+        });
+        if let Some(button) = voice_button(document, asset_uuid) {
+            set_voice_button(&button, &labels, playing);
+        }
+        return;
+    }
+    let Some(voice) = voice_row(asset_uuid) else {
+        return;
+    };
+    let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
+    if let Some(button) = voice_button(document, asset_uuid) {
+        let _ = button.set_attribute("disabled", "");
+        let _ = button.set_attribute("data-state", "loading");
+    }
+    let peer = peer.clone();
+    let document = document.clone();
+    let asset = asset_uuid.to_string();
+    spawn_local(async move {
+        let bytes = match fetch_voice_bytes(&peer, &token, &asset).await {
+            Ok(bytes) => bytes,
+            Err(VoiceFailure::Unauthorized) => {
+                end_session(&document, &peer);
+                return;
+            }
+            Err(VoiceFailure::Failed) => {
+                let labels = ChatLabels::from_main(&document);
+                show_voice_error(&document, &asset, &labels);
+                return;
+            }
+        };
+        let plaintext =
+            match chat_media::AssetKey::from_base64(&voice.key_base64_url, &voice.nonce_base64_url)
+                .and_then(|key| key.decrypt(&bytes))
+            {
+                Ok(plaintext) => plaintext,
+                Err(_) => {
+                    let labels = ChatLabels::from_main(&document);
+                    show_voice_error(&document, &asset, &labels);
+                    return;
+                }
+            };
+        let mime = chat_media::playback_mime(&voice.content_type);
+        let Ok(blob) = blob_from_bytes(&plaintext, mime) else {
+            let labels = ChatLabels::from_main(&document);
+            show_voice_error(&document, &asset, &labels);
+            return;
+        };
+        let Ok(url) = Url::create_object_url_with_blob(&blob) else {
+            let labels = ChatLabels::from_main(&document);
+            show_voice_error(&document, &asset, &labels);
+            return;
+        };
+        let Some(audio) = document
+            .create_element("audio")
+            .ok()
+            .and_then(|element| element.dyn_into::<HtmlAudioElement>().ok())
+        else {
+            let _ = Url::revoke_object_url(&url);
+            let labels = ChatLabels::from_main(&document);
+            show_voice_error(&document, &asset, &labels);
+            return;
+        };
+        audio.set_src(&url);
+        let _ = audio.set_attribute("preload", "metadata");
+        let _ = audio.set_attribute("hidden", "");
+        let _ = audio.set_attribute("data-asset", &asset);
+
+        let ended = {
+            let document = document.clone();
+            let asset = asset.clone();
+            Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+                let labels = ChatLabels::from_main(&document);
+                if let Some(button) = voice_button(&document, &asset) {
+                    set_voice_button(&button, &labels, false);
+                }
+            })
+        };
+        let playing = {
+            let document = document.clone();
+            let asset = asset.clone();
+            Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+                let labels = ChatLabels::from_main(&document);
+                if let Some(button) = voice_button(&document, &asset) {
+                    set_voice_button(&button, &labels, true);
+                }
+            })
+        };
+        let paused = {
+            let document = document.clone();
+            let asset = asset.clone();
+            Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+                let labels = ChatLabels::from_main(&document);
+                if let Some(button) = voice_button(&document, &asset) {
+                    set_voice_button(&button, &labels, false);
+                }
+            })
+        };
+        audio.set_onended(Some(ended.as_ref().unchecked_ref()));
+        audio.set_onplay(Some(playing.as_ref().unchecked_ref()));
+        audio.set_onpause(Some(paused.as_ref().unchecked_ref()));
+
+        if let Ok(Some(card)) =
+            document.query_selector(&format!("[data-voice-card][data-asset=\"{asset}\"]"))
+        {
+            let _ = card.append_child(audio.as_ref());
+        }
+        let _ = audio.play();
+        VOICE_MEDIA.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            guard.push(VoiceMedia {
+                asset_uuid: asset.clone(),
+                object_url: url,
+                audio,
+                _ended: Some(ended),
+                _playing: Some(playing),
+                _paused: Some(paused),
+            });
+            while guard.len() > VOICE_MEDIA_CACHE {
+                let evicted = guard.remove(0);
+                let _ = evicted.audio.pause();
+                let _ = Url::revoke_object_url(&evicted.object_url);
+            }
+        });
+        let labels = ChatLabels::from_main(&document);
+        if let Some(button) = voice_button(&document, &asset) {
+            let _ = button.remove_attribute("disabled");
+            set_voice_button(&button, &labels, true);
+        }
+    });
+}
+
+fn clear_voice_media() {
+    VOICE_MEDIA.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        for entry in guard.drain(..) {
+            let _ = entry.audio.pause();
+            entry.audio.set_onended(None);
+            entry.audio.set_onplay(None);
+            entry.audio.set_onpause(None);
+            let _ = Url::revoke_object_url(&entry.object_url);
+        }
+    });
+}
+
 fn select_conversation(
     peer_window: ShellPeer,
     document: Document,
@@ -1442,6 +2485,7 @@ fn select_conversation(
     THREAD_PAGED.set(false);
     set_more_visible(&document, view::THREAD_MORE_ID, false);
     clear_children(&document, view::THREAD_ID);
+    clear_voice_media();
     let labels = ChatLabels::from_main(&document);
     spawn_local(async move {
         load_thread(&peer_window, &document, &uuid, &labels, false).await;
@@ -1550,7 +2594,12 @@ fn render_thread(
             "flora-visually-hidden",
             &format!("{sender}: "),
         );
-        append_text(document, &item, "p", "flora-chat__message-text", &row.text);
+        if !row.text.is_empty() {
+            append_text(document, &item, "p", "flora-chat__message-text", &row.text);
+        }
+        if let Some(voice) = &row.voice {
+            append_voice_card(document, &item, voice, labels);
+        }
         append_time(document, &item, "flora-chat__message-time", &row.at);
         let _ = thread.append_child(&item);
     }
@@ -1569,6 +2618,7 @@ fn reset_thread(document: &Document) {
     THREAD_PAGED.set(false);
     set_more_visible(document, view::THREAD_MORE_ID, false);
     clear_children(document, view::THREAD_ID);
+    clear_voice_media();
     set_peer_name(document, "");
     toggle_hidden(document, view::PEER_NAME_ID, true);
     toggle_hidden(document, view::THREAD_EMPTY_ID, false);
@@ -1705,6 +2755,87 @@ fn format_time(document: &Document, iso: &str) -> String {
     date.to_locale_time_string(&lang)
         .as_string()
         .unwrap_or_else(|| iso.to_string())
+}
+
+/// Appends the voice bubble: play control, waveform bars and duration.
+///
+/// Bars are classed (`data-level="0..=11"`) instead of styled inline: the CSP
+/// forbids `style-src-attr`, so the heights live in the shell stylesheet.
+fn append_voice_card(
+    document: &Document,
+    parent: &Element,
+    voice: &chat::VoiceMessage,
+    labels: &ChatLabels,
+) {
+    let Some(card) = create(document, "div", "flora-chat__voice") else {
+        return;
+    };
+    let _ = card.set_attribute("data-voice-card", "");
+    let _ = card.set_attribute("data-asset", &voice.asset_uuid);
+    let _ = card.set_attribute("data-state", "idle");
+
+    let play_button = create(document, "button", "flora-chat__voice-play");
+    if let Some(button) = &play_button {
+        let _ = button.set_attribute("type", "button");
+        let _ = button.set_attribute("data-voice-play", "");
+        let _ = button.set_attribute("data-asset", &voice.asset_uuid);
+        set_voice_button(button, labels, false);
+        let _ = card.append_child(button);
+    }
+
+    let wave = create(document, "div", "flora-chat__wave");
+    if let Some(wave) = &wave {
+        let _ = wave.set_attribute("aria-hidden", "true");
+        for level in chat_media::bucket_waveform(&voice.waveform, chat_media::VOICE_BUBBLE_BARS) {
+            if let Some(bar) = create(document, "span", "flora-chat__wave-bar") {
+                let _ = bar.set_attribute("data-level", &level.to_string());
+                let _ = wave.append_child(&bar);
+            }
+        }
+        let _ = card.append_child(wave);
+    }
+
+    append_text(
+        document,
+        &card,
+        "span",
+        "flora-chat__voice-time",
+        &chat_media::format_duration(voice.duration_ms),
+    );
+    if let Some(status) = create(document, "p", "flora-chat__voice-status") {
+        let _ = status.set_attribute("role", "status");
+        let _ = status.set_attribute("data-voice-status", "");
+        let _ = status.set_attribute("hidden", "");
+        let _ = card.append_child(&status);
+    }
+
+    // A repaint while the asset is already open keeps the control honest.
+    if let Some(button) = &play_button {
+        let playing = VOICE_MEDIA.with(|slot| {
+            slot.borrow()
+                .iter()
+                .find(|entry| entry.asset_uuid == voice.asset_uuid)
+                .map(|entry| !entry.audio.paused())
+        });
+        if let Some(playing) = playing {
+            set_voice_button(button, labels, playing);
+            let _ = card.set_attribute("data-state", if playing { "play" } else { "paused" });
+        }
+    }
+    let _ = parent.append_child(&card);
+}
+
+/// Drops an active take and restores the text composer (lock, logout, idle).
+fn cancel_voice_recording(document: &Document) {
+    if RECORDING.with(|slot| slot.borrow().is_some()) {
+        stop_voice_recording(true);
+    }
+    if let Some(window) = web_sys::window() {
+        clear_recording_timer(&window);
+    }
+    if document.get_element_by_id(view::VOICE_PANEL_ID).is_some() {
+        restore_composer(document);
+    }
 }
 
 /// Schedules the first renewal and the single retry for one token lifetime.
@@ -1898,10 +3029,10 @@ fn stop_realtime(document: &Document, reset_cursor: bool) {
     if let Some(controller) = REALTIME_ABORT.with(|slot| slot.borrow_mut().take()) {
         controller.abort();
     }
-    if let Some(window) = web_sys::window() {
-        if let Some(handle) = REALTIME_REFRESH.with(|slot| slot.borrow_mut().take()) {
-            window.clear_timeout_with_handle(handle);
-        }
+    if let Some(window) = web_sys::window()
+        && let Some(handle) = REALTIME_REFRESH.with(|slot| slot.borrow_mut().take())
+    {
+        window.clear_timeout_with_handle(handle);
     }
     REALTIME_CALLBACK.with(|slot| *slot.borrow_mut() = None);
     REALTIME_INFLIGHT.set(false);
@@ -2184,6 +3315,7 @@ fn schedule_idle(document: &Document) {
 /// A renewal ticket that arrives afterwards must not silently reopen the keys:
 /// `IDLE_LOCKED` suppresses the automatic resolve until the user unlocks.
 fn lock_keys(document: &Document) {
+    cancel_voice_recording(document);
     FSCP.with(|slot| *slot.borrow_mut() = None);
     IDLE_LOCKED.set(true);
     bump_revision();
@@ -2193,6 +3325,7 @@ fn lock_keys(document: &Document) {
     THREAD_ROWS.with(|slot| slot.borrow_mut().clear());
     THREAD_CURSOR.with(|slot| *slot.borrow_mut() = None);
     THREAD_PAGED.set(false);
+    clear_voice_media();
     set_more_visible(document, view::CONVERSATIONS_MORE_ID, false);
     set_more_visible(document, view::THREAD_MORE_ID, false);
     for id in [view::CONVERSATIONS_ID, view::THREAD_ID] {
@@ -2264,6 +3397,7 @@ fn lock_from_peer(document: &Document, peer: &ShellPeer, kind: lifecycle::Kind) 
 /// Drops the bridge token and every plaintext surface; no ack.
 fn lock_surface(document: &Document) {
     TOKEN.with(|slot| *slot.borrow_mut() = None);
+    cancel_voice_recording(document);
     FSCP.with(|slot| *slot.borrow_mut() = None);
     IDLE_LOCKED.set(false);
     bump_revision();
@@ -2329,6 +3463,7 @@ fn reset_unlock(document: &Document) {
 
 fn fail(peer: &ShellPeer, document: &Document) {
     TOKEN.with(|slot| *slot.borrow_mut() = None);
+    cancel_voice_recording(document);
     FSCP.with(|slot| *slot.borrow_mut() = None);
     IDLE_LOCKED.set(false);
     bump_revision();
@@ -2361,14 +3496,17 @@ fn main_attr(document: &Document, attribute: &str) -> String {
 
 /// Label attribute from the hidden chat-label node, falling back to `<main>`.
 fn config_attr(document: &Document, attribute: &str) -> String {
+    for id in [view::LABELS_ID, view::VOICE_LABELS_ID] {
+        if let Some(value) = document
+            .get_element_by_id(id)
+            .and_then(|node| node.get_attribute(attribute))
+        {
+            return value;
+        }
+    }
     document
-        .get_element_by_id(view::LABELS_ID)
-        .and_then(|node| node.get_attribute(attribute))
-        .or_else(|| {
-            document
-                .get_element_by_id(MAIN_ELEMENT_ID)
-                .and_then(|main| main.get_attribute(attribute))
-        })
+        .get_element_by_id(MAIN_ELEMENT_ID)
+        .and_then(|main| main.get_attribute(attribute))
         .unwrap_or_default()
 }
 

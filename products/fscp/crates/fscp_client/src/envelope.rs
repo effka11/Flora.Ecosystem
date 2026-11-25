@@ -112,7 +112,7 @@ pub struct FscpEnvelopeWire {
 }
 
 /// The result of a full wire decryption.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FscpDecryptedWire {
     pub plaintext: FscpMessagePlaintext,
     /// The exact AEAD body bytes, padding included.

@@ -154,6 +154,13 @@ pub fn frame_source(value: &str) -> Option<String> {
 /// Baseline `Permissions-Policy` value.
 pub const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=()";
 
+/// Messaging-origin policy: the chat records voice messages, so the origin
+/// itself may use the microphone. Every other feature stays off, and the shell
+/// page that frames the chat must delegate `microphone` to this origin
+/// (`FramePolicy::permissions_policy`).
+pub const MESSAGING_PERMISSIONS_POLICY: &str =
+    "camera=(), microphone=(self), geolocation=(), payment=(), usb=()";
+
 /// Baseline `Referrer-Policy` value.
 pub const REFERRER_POLICY: &str = "strict-origin-when-cross-origin";
 

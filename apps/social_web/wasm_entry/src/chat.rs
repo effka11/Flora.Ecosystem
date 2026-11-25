@@ -37,6 +37,8 @@ pub const CONVERSATIONS_PATH: &str = "/api/messaging/conversations";
 pub const CONVERSATIONS_TAKE: u32 = 20;
 /// Page size of one thread.
 pub const THREAD_TAKE: u32 = 50;
+/// Voice asset path on the shell origin.
+pub const VOICE_ASSETS_PATH: &str = "/api/messaging/voice-assets";
 /// Longest page cursor accepted from the server.
 pub const CURSOR_MAX_CHARS: usize = 256;
 
@@ -62,6 +64,9 @@ pub enum ChatError {
     /// The conversation does not exist (or is not visible to this session).
     #[error("conversation not found")]
     NotFound,
+    /// A media asset id is not a UUID and must not become a path segment.
+    #[error("media asset id is not a uuid")]
+    InvalidAsset,
     /// The upstream is unavailable; the bridge itself may still be alive.
     #[error("chat upstream is unavailable")]
     Unavailable,
@@ -158,6 +163,26 @@ pub fn send_message_url(shell_origin: &str, conversation_uuid: &str) -> Result<S
         "{}{CONVERSATIONS_PATH}/{uuid}/messages",
         base(shell_origin)?
     ))
+}
+
+/// `POST /api/messaging/voice-assets` on the shell origin (multipart upload).
+///
+/// # Errors
+///
+/// [`ChatError::InvalidOrigin`] for a malformed shell origin.
+pub fn voice_upload_url(shell_origin: &str) -> Result<String, ChatError> {
+    Ok(format!("{}{VOICE_ASSETS_PATH}", base(shell_origin)?))
+}
+
+/// `GET /api/messaging/voice-assets/{uuid}` on the shell origin.
+///
+/// # Errors
+///
+/// [`ChatError::InvalidOrigin`] for a malformed shell origin and
+/// [`ChatError::InvalidAsset`] for a non-UUID asset id.
+pub fn voice_asset_url(shell_origin: &str, asset_uuid: &str) -> Result<String, ChatError> {
+    let uuid = uuid_segment(asset_uuid).map_err(|_| ChatError::InvalidAsset)?;
+    Ok(format!("{}{VOICE_ASSETS_PATH}/{uuid}", base(shell_origin)?))
 }
 
 /// Cursor of the next conversation page when the server says one exists.
@@ -455,11 +480,47 @@ pub struct ConversationRow {
     pub unread: u32,
 }
 
-/// Decrypts one `fscp1:` envelope into its text, or `None` when the viewer's
-/// keys cannot open it.
+/// One voice block of an opened message, ready to render and to fetch.
+///
+/// The asset bytes stay ciphertext until the user plays the message; only the
+/// key material of the FSCP payload travels here, exactly as the TS client
+/// stores it (`products/fscp/ts/src/envelope.ts`, `FscpVoiceBlock`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceMessage {
+    /// Persisted asset id (`GET /api/messaging/voice-assets/{uuid}`).
+    pub asset_uuid: String,
+    /// Recorded duration, milliseconds.
+    pub duration_ms: u64,
+    /// Quantised bar levels (`0..=WAVEFORM_LEVEL_CLASSES`); empty when the
+    /// sender sent no waveform.
+    pub waveform: Vec<u8>,
+    /// Container declared by the sender (`audio/webm`, `audio/mp4`, …).
+    pub content_type: String,
+    /// AES-256-GCM key, canonical unpadded base64url.
+    pub key_base64_url: String,
+    /// AES-GCM nonce, canonical unpadded base64url.
+    pub nonce_base64_url: String,
+}
+
+/// One opened FSCP message: the text blocks and, when present, the first voice
+/// block. Image/video blocks are signalled through [`Self::has_media`] so the
+/// thread can show the localized attachment label instead of guessing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DecryptedMessage {
+    /// Text blocks joined by `\n`; empty for a media-only message.
+    pub text: String,
+    /// First voice block of the message.
+    pub voice: Option<VoiceMessage>,
+    /// Whether the message carries an image/video block this slice renders as
+    /// an attachment label.
+    pub has_media: bool,
+}
+
+/// Decrypts one `fscp1:` envelope into its renderable blocks, or `None` when
+/// the viewer's keys cannot open it.
 pub trait MessageDecryptor {
-    /// Returns the text blocks of `wire`.
-    fn decrypt_text(&self, wire: &str) -> Option<String>;
+    /// Returns the opened text/media blocks of `wire`.
+    fn decrypt(&self, wire: &str) -> Option<DecryptedMessage>;
 }
 
 /// One rendered thread row.
@@ -467,8 +528,11 @@ pub trait MessageDecryptor {
 pub struct MessageRow {
     /// Message id (stable DOM key).
     pub message_uuid: String,
-    /// Body text: plaintext, attachment label or the locked label.
+    /// Body text: plaintext, attachment label or the locked label; empty for a
+    /// voice-only message.
     pub text: String,
+    /// Voice block of an opened message.
+    pub voice: Option<VoiceMessage>,
     /// Message time as sent by the server (`<time datetime>` value).
     pub at: String,
     /// Whether the viewer sent this message.
@@ -480,6 +544,8 @@ pub struct MessageRow {
 pub fn conversation_rows(
     page: &ConversationsPageDto,
     locked_preview: &str,
+    attachment_label: &str,
+    voice_preview: &str,
     decryptor: Option<&dyn MessageDecryptor>,
 ) -> Vec<ConversationRow> {
     page.items
@@ -488,7 +554,13 @@ pub fn conversation_rows(
             conversation_uuid: item.conversation_uuid.clone(),
             peer_uuid: item.other_user_uuid.clone(),
             name: display_name(item).to_string(),
-            preview: conversation_preview(item, locked_preview, decryptor),
+            preview: conversation_preview(
+                item,
+                locked_preview,
+                attachment_label,
+                voice_preview,
+                decryptor,
+            ),
             at: item.last_message_at.clone(),
             unread: item.unread_count,
         })
@@ -504,16 +576,27 @@ pub fn message_rows(
     page: &MessagesPageDto,
     locked_preview: &str,
     attachment_label: &str,
+    voice_preview: &str,
     decryptor: Option<&dyn MessageDecryptor>,
 ) -> Vec<MessageRow> {
     page.items
         .iter()
         .rev()
-        .map(|item| MessageRow {
-            message_uuid: item.message_uuid.clone(),
-            text: message_text(item, locked_preview, attachment_label, decryptor),
-            at: item.created_at.clone(),
-            from_me: item.is_from_me,
+        .map(|item| {
+            let (text, voice) = message_content(
+                item,
+                locked_preview,
+                attachment_label,
+                voice_preview,
+                decryptor,
+            );
+            MessageRow {
+                message_uuid: item.message_uuid.clone(),
+                text,
+                voice,
+                at: item.created_at.clone(),
+                from_me: item.is_from_me,
+            }
         })
         .collect()
 }
@@ -521,16 +604,20 @@ pub fn message_rows(
 /// Body of `POST /api/messaging/conversations/{uuid}/messages` for one v1 wire.
 ///
 /// FSCP v1 carries one recipient row per participant, so both ciphertext fields
-/// are the same string (`try_validate_dual_wire`). The web client sends no media
-/// arrays and no push previews.
+/// are the same string (`try_validate_dual_wire`). A voice message binds the
+/// uploaded asset uuid in the server-side metadata array and in the FSCP voice
+/// block; text messages stay empty in all media arrays.
 #[must_use]
-pub fn send_message_request(wire: &str) -> PostConversationMessageRequest {
+pub fn send_message_request(
+    wire: &str,
+    voice_asset_uuid: Option<&str>,
+) -> PostConversationMessageRequest {
     PostConversationMessageRequest {
         encrypted_for_receiver: wire.to_string(),
         encrypted_for_sender: wire.to_string(),
         image_asset_uuids: Vec::new(),
         video_asset_uuids: Vec::new(),
-        voice_asset_uuids: Vec::new(),
+        voice_asset_uuids: voice_asset_uuid.into_iter().map(str::to_string).collect(),
     }
 }
 
@@ -600,44 +687,65 @@ fn display_name(item: &ConversationListItemDto) -> &str {
 fn conversation_preview(
     item: &ConversationListItemDto,
     locked_preview: &str,
+    attachment_label: &str,
+    voice_preview: &str,
     decryptor: Option<&dyn MessageDecryptor>,
 ) -> String {
     if let Some(text) = plaintext(&item.last_message_content) {
         return text.to_string();
     }
     if let Some(wire) = item.last_message_encrypted_for_me.as_deref() {
-        if let Some(text) = decryptor.and_then(|decryptor| decryptor.decrypt_text(wire)) {
-            return text;
+        if let Some(opened) = decryptor.and_then(|decryptor| decryptor.decrypt(wire)) {
+            if !opened.text.trim().is_empty() {
+                return opened.text.trim().to_string();
+            }
+            if opened.voice.is_some() {
+                return voice_preview.to_string();
+            }
+            if opened.has_media {
+                return attachment_label.to_string();
+            }
+            return String::new();
         }
         return locked_preview.to_string();
     }
     String::new()
 }
 
-fn message_text(
+fn message_content(
     item: &MessageItemDto,
     locked_preview: &str,
     attachment_label: &str,
+    voice_preview: &str,
     decryptor: Option<&dyn MessageDecryptor>,
-) -> String {
+) -> (String, Option<VoiceMessage>) {
     if let Some(text) = plaintext(&item.content) {
-        return text.to_string();
+        return (text.to_string(), None);
     }
     if let Some(wire) = item.encrypted_for_me.as_deref()
-        && let Some(text) = decryptor.and_then(|decryptor| decryptor.decrypt_text(wire))
+        && let Some(opened) = decryptor.and_then(|decryptor| decryptor.decrypt(wire))
     {
-        return text;
+        if opened.voice.is_some() {
+            return (opened.text, opened.voice);
+        }
+        if !opened.text.trim().is_empty() {
+            return (opened.text, None);
+        }
+        if opened.has_media {
+            return (attachment_label.to_string(), None);
+        }
+        return (String::new(), None);
     }
-    if !item.voice_asset_uuids.is_empty()
-        || !item.image_asset_uuids.is_empty()
-        || !item.video_asset_uuids.is_empty()
-    {
-        return attachment_label.to_string();
+    if !item.voice_asset_uuids.is_empty() {
+        return (voice_preview.to_string(), None);
+    }
+    if !item.image_asset_uuids.is_empty() || !item.video_asset_uuids.is_empty() {
+        return (attachment_label.to_string(), None);
     }
     if item.encrypted_for_me.is_some() {
-        return locked_preview.to_string();
+        return (locked_preview.to_string(), None);
     }
-    String::new()
+    (String::new(), None)
 }
 
 fn plaintext(value: &Option<String>) -> Option<&str> {
@@ -728,6 +836,18 @@ mod tests {
             format!(
                 "https://social.flora-s.net/api/messaging/conversations/{CONVERSATION}/messages"
             )
+        );
+        assert_eq!(
+            voice_upload_url(SHELL).expect("voice upload"),
+            "https://social.flora-s.net/api/messaging/voice-assets"
+        );
+        assert_eq!(
+            voice_asset_url(SHELL, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").expect("voice asset"),
+            "https://social.flora-s.net/api/messaging/voice-assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        );
+        assert_eq!(
+            voice_asset_url(SHELL, "../../api/auth/me"),
+            Err(ChatError::InvalidAsset)
         );
         for bad in [
             "social.flora-s.net",
@@ -852,8 +972,12 @@ mod tests {
     fn decrypted_wires_replace_the_locked_label() {
         struct Fake;
         impl MessageDecryptor for Fake {
-            fn decrypt_text(&self, wire: &str) -> Option<String> {
-                (wire == "cipher").then(|| "Decrypted text".to_string())
+            fn decrypt(&self, wire: &str) -> Option<DecryptedMessage> {
+                (wire == "cipher").then(|| DecryptedMessage {
+                    text: "Decrypted text".to_string(),
+                    voice: None,
+                    has_media: false,
+                })
             }
         }
         let conversations = ConversationsPageDto {
@@ -861,7 +985,13 @@ mod tests {
             items: vec![conversation("Bob", "bob", None, Some("cipher"), 1)],
             next_cursor: None,
         };
-        let rows = conversation_rows(&conversations, "Encrypted message", Some(&Fake));
+        let rows = conversation_rows(
+            &conversations,
+            "Encrypted message",
+            "Attachment",
+            "Voice message",
+            Some(&Fake),
+        );
         assert_eq!(rows[0].preview, "Decrypted text");
 
         let thread = MessagesPageDto {
@@ -869,7 +999,13 @@ mod tests {
             items: vec![message(MESSAGE, None, Some("cipher"), false, false)],
             next_cursor: None,
         };
-        let rows = message_rows(&thread, "Encrypted message", "Attachment", Some(&Fake));
+        let rows = message_rows(
+            &thread,
+            "Encrypted message",
+            "Attachment",
+            "Voice message",
+            Some(&Fake),
+        );
         assert_eq!(rows[0].text, "Decrypted text");
 
         let unknown = MessagesPageDto {
@@ -877,14 +1013,86 @@ mod tests {
             items: vec![message(MESSAGE, None, Some("other"), false, false)],
             next_cursor: None,
         };
-        let rows = message_rows(&unknown, "Encrypted message", "Attachment", Some(&Fake));
+        let rows = message_rows(
+            &unknown,
+            "Encrypted message",
+            "Attachment",
+            "Voice message",
+            Some(&Fake),
+        );
         assert_eq!(rows[0].text, "Encrypted message");
+    }
+
+    #[test]
+    fn voice_blocks_become_voice_rows_and_previews() {
+        struct Voice;
+        impl MessageDecryptor for Voice {
+            fn decrypt(&self, wire: &str) -> Option<DecryptedMessage> {
+                (wire == "voice-wire").then(|| DecryptedMessage {
+                    text: String::new(),
+                    voice: Some(VoiceMessage {
+                        asset_uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
+                        duration_ms: 1_500,
+                        waveform: vec![0, 11, 6],
+                        content_type: "audio/webm".to_string(),
+                        key_base64_url: "a2V5".to_string(),
+                        nonce_base64_url: "bm9uY2U".to_string(),
+                    }),
+                    has_media: true,
+                })
+            }
+        }
+        let conversations = ConversationsPageDto {
+            has_more: false,
+            items: vec![conversation("Bob", "bob", None, Some("voice-wire"), 0)],
+            next_cursor: None,
+        };
+        let rows = conversation_rows(
+            &conversations,
+            "Encrypted",
+            "Attachment",
+            "Voice message",
+            Some(&Voice),
+        );
+        assert_eq!(rows[0].preview, "Voice message");
+
+        let thread = MessagesPageDto {
+            has_more: false,
+            items: vec![message(MESSAGE, None, Some("voice-wire"), false, false)],
+            next_cursor: None,
+        };
+        let rows = message_rows(
+            &thread,
+            "Encrypted",
+            "Attachment",
+            "Voice message",
+            Some(&Voice),
+        );
+        assert_eq!(rows[0].text, "");
+        let voice = rows[0].voice.as_ref().expect("voice block");
+        assert_eq!(voice.asset_uuid, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        assert_eq!(voice.duration_ms, 1_500);
+        assert_eq!(voice.waveform, vec![0, 11, 6]);
+    }
+
+    #[test]
+    fn media_arrays_fall_back_to_localized_labels() {
+        let mut voice = message(MESSAGE, None, None, false, false);
+        voice.voice_asset_uuids = vec!["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string()];
+        let page = MessagesPageDto {
+            has_more: false,
+            items: vec![voice],
+            next_cursor: None,
+        };
+        let rows = message_rows(&page, "Encrypted", "Attachment", "Voice message", None);
+        assert_eq!(rows[0].text, "Voice message");
+        assert!(rows[0].voice.is_none());
     }
 
     #[test]
     fn send_request_uses_one_wire_for_both_ciphertexts() {
         let wire = "fscp1:example";
-        let request = send_message_request(wire);
+        let request = send_message_request(wire, None);
         assert_eq!(request.encrypted_for_receiver, wire);
         assert_eq!(request.encrypted_for_sender, wire);
         assert!(request.image_asset_uuids.is_empty());
@@ -899,6 +1107,12 @@ mod tests {
                 "imageAssetUuids": [],
                 "videoAssetUuids": [],
             })
+        );
+
+        let voice = send_message_request(wire, Some("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        assert_eq!(
+            voice.voice_asset_uuids,
+            vec!["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string()]
         );
     }
 
@@ -970,7 +1184,13 @@ mod tests {
             ],
             next_cursor: None,
         };
-        let rows = conversation_rows(&page, "Encrypted message", None);
+        let rows = conversation_rows(
+            &page,
+            "Encrypted message",
+            "Attachment",
+            "Voice message",
+            None,
+        );
         assert_eq!(rows[0].name, "bob");
         assert_eq!(rows[0].preview, "Encrypted message");
         assert_eq!(rows[0].unread, 3);
@@ -1004,13 +1224,20 @@ mod tests {
             ],
             next_cursor: None,
         };
-        let rows = message_rows(&page, "Encrypted message", "Attachment", None);
+        let rows = message_rows(
+            &page,
+            "Encrypted message",
+            "Attachment",
+            "Voice message",
+            None,
+        );
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].text, "Hello Bob");
         assert!(rows[0].from_me);
         assert_eq!(rows[1].text, "Attachment");
         assert_eq!(rows[2].text, "Encrypted message");
         assert!(!rows[2].from_me);
+        assert!(rows[1].voice.is_none());
     }
 
     #[test]
@@ -1124,6 +1351,7 @@ mod tests {
         let row = |uuid: &str, text: &str| MessageRow {
             message_uuid: uuid.to_string(),
             text: text.to_string(),
+            voice: None,
             at: "2026-11-24T10:00:00Z".to_string(),
             from_me: false,
         };

@@ -36,17 +36,20 @@ core = ["dep:flora-client-web", "flora-client-web/core"]
 chat = [
   "dep:flora-client-web",
   "flora-client-web/fscp",
+  "dep:aes-gcm",
   "dep:js-sys",
   "dep:uuid",
   "dep:wasm-bindgen",
   "dep:wasm-bindgen-futures",
   "dep:web-sys",
+  "dep:zeroize",
   "social-web-view/messaging",
 ]
 
 [dependencies]
 flora-client-api-contracts = { path = "../../../products/flora_client/crates/flora_client_api_contracts" }
 flora-client-web = { path = "../../../products/flora_client/crates/flora_client_web", optional = true }
+aes-gcm = { workspace = true, optional = true }
 js-sys = { workspace = true, optional = true }
 leptos = { workspace = true, optional = true, default-features = false }
 serde = { workspace = true }
@@ -56,17 +59,32 @@ thiserror = { workspace = true }
 uuid = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 wasm-bindgen-futures = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = [
   "AbortController",
   "AbortSignal",
+  "AudioBuffer",
+  "AudioContext",
+  "BaseAudioContext",
+  "Blob",
+  "BlobEvent",
+  "BlobPropertyBag",
   "BroadcastChannel",
   "Document",
   "Element",
   "Event",
+  "FormData",
   "Headers",
+  "HtmlAudioElement",
   "HtmlElement",
   "HtmlInputElement",
   "HtmlTextAreaElement",
+  "MediaDevices",
+  "MediaRecorder",
+  "MediaRecorderOptions",
+  "MediaStream",
+  "MediaStreamConstraints",
+  "MediaStreamTrack",
   "MessageEvent",
   "Navigator",
   "Node",
@@ -81,6 +99,7 @@ web-sys = { workspace = true, optional = true, features = [
   "Response",
   "TextDecodeOptions",
   "TextDecoder",
+  "Url",
   "Window",
   "console",
 ] }

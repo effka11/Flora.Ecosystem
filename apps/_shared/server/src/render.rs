@@ -64,6 +64,10 @@ pub struct FramePolicy<'a> {
     pub frame_src: &'a [&'a str],
     /// COOP the page is served with.
     pub opener: OpenerPolicy,
+    /// `Permissions-Policy` override; `None` keeps the baseline (no feature is
+    /// delegated). The `/messages` opener names the framed messaging origin so
+    /// the chat may ask for the microphone.
+    pub permissions_policy: Option<&'a str>,
 }
 
 impl Default for FramePolicy<'_> {
@@ -79,6 +83,7 @@ impl<'a> FramePolicy<'a> {
         Self {
             frame_src: &[],
             opener: OpenerPolicy::SameOrigin,
+            permissions_policy: None,
         }
     }
 }
@@ -331,7 +336,7 @@ fn render_response_with(
     insert(
         headers,
         HeaderName::from_static("permissions-policy"),
-        PERMISSIONS_POLICY,
+        frames.permissions_policy.unwrap_or(PERMISSIONS_POLICY),
     );
     insert(headers, REFERRER_POLICY, csp::REFERRER_POLICY);
     insert(headers, X_CONTENT_TYPE_OPTIONS, "nosniff");
@@ -772,6 +777,64 @@ a:hover { color: var(--flora-white-template); }
   padding: var(--flora-grid-step);
   border: 1px solid var(--flora-text-secondary);
 }
+.flora-chat__composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--flora-grid-step-fine);
+}
+.flora-chat__composer-actions button { justify-self: auto; }
+.flora-chat__voice-record { border-color: var(--flora-text-secondary); }
+.flora-chat__recorder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--flora-grid-step-fine);
+  padding: var(--flora-grid-step-fine);
+  border: 1px dashed var(--flora-text-secondary);
+}
+.flora-chat__recorder[hidden] { display: none; }
+.flora-chat__recorder-status { margin: 0; color: var(--flora-text-secondary); }
+.flora-chat__recorder-actions { display: flex; gap: var(--flora-grid-step-fine); }
+.flora-chat__voice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--flora-grid-step-fine);
+  margin-block-start: var(--flora-grid-step-fine);
+}
+.flora-chat__voice-play {
+  padding: 0 var(--flora-grid-step-fine);
+  border: 1px solid var(--flora-accent);
+  background: transparent;
+  color: var(--flora-white-template);
+  font: inherit;
+  cursor: pointer;
+}
+.flora-chat__voice-play:hover { border-color: var(--flora-white-template); }
+.flora-chat__voice-play[disabled] { opacity: 0.6; cursor: progress; }
+.flora-chat__wave {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  block-size: calc(3 * var(--flora-grid-step));
+  inline-size: calc(12 * var(--flora-grid-step));
+}
+.flora-chat__wave-bar { display: block; inline-size: 2px; background: var(--flora-accent); block-size: 8%; }
+.flora-chat__wave-bar[data-level="1"] { block-size: 16%; }
+.flora-chat__wave-bar[data-level="2"] { block-size: 24%; }
+.flora-chat__wave-bar[data-level="3"] { block-size: 32%; }
+.flora-chat__wave-bar[data-level="4"] { block-size: 40%; }
+.flora-chat__wave-bar[data-level="5"] { block-size: 48%; }
+.flora-chat__wave-bar[data-level="6"] { block-size: 56%; }
+.flora-chat__wave-bar[data-level="7"] { block-size: 64%; }
+.flora-chat__wave-bar[data-level="8"] { block-size: 72%; }
+.flora-chat__wave-bar[data-level="9"] { block-size: 80%; }
+.flora-chat__wave-bar[data-level="10"] { block-size: 90%; }
+.flora-chat__wave-bar[data-level="11"] { block-size: 100%; }
+.flora-chat__voice-time { color: var(--flora-text-secondary); font-variant-numeric: tabular-nums; }
+.flora-chat__voice-status { flex-basis: 100%; margin: 0; color: var(--flora-signal); }
+.flora-chat__voice[data-state="error"] .flora-chat__wave { opacity: 0.5; }
 "#;
 
 #[cfg(test)]
@@ -943,6 +1006,7 @@ mod tests {
             FramePolicy {
                 frame_src: &["https://messaging.flora-s.net"],
                 opener: OpenerPolicy::SameOriginAllowPopups,
+                permissions_policy: None,
             },
         )
         .expect("response");
@@ -970,6 +1034,7 @@ mod tests {
             FramePolicy {
                 frame_src: &["'self'"],
                 opener: OpenerPolicy::SameOriginAllowPopups,
+                permissions_policy: None,
             },
         );
         assert!(matches!(bad, Err(RenderError::Csp(_))));
