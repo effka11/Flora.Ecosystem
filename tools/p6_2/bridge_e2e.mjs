@@ -39,7 +39,8 @@
  *   node tools/wasm_assets.mjs --profile release --features chat \
  *     --route-group messaging --out artifacts/p6_2/chat-assets \
  *     --target-dir target/p6_2_wasm
- *   node tools/p6_2/bridge_e2e.mjs --out artifacts/p6_2
+ *   node tools/p6_2/bridge_e2e.mjs --out artifacts/p6_2 \
+ *     [--browsers chromium,firefox,webkit] [--scenarios tabs,tabs-renew]
  *
  * The chat a11y gate injects axe-core from the vitals tooling into the messaging
  * frame; when it is missing, install it next to Playwright:
@@ -134,6 +135,14 @@ const requestedBrowsers = (valueOf("--browsers") ?? "chromium,firefox,webkit")
   .split(",")
   .map((name) => name.trim())
   .filter(Boolean);
+const requestedScenarios = (valueOf("--scenarios") ?? "")
+  .split(",")
+  .map((name) => name.trim())
+  .filter(Boolean);
+
+function scenarioSelected(name) {
+  return requestedScenarios.length === 0 || requestedScenarios.includes(name);
+}
 
 function binary(name) {
   return path.join(
@@ -1458,6 +1467,392 @@ async function runRestoreBrowser(
 }
 
 /// Server-side opener contract, read without a browser.
+/**
+ * Opens one shell `/messages` tab and waits for the full handshake + unlock.
+ * A missed handshake throws a diagnostic error instead of a bare timeout.
+ */
+async function openChatTab(
+  context,
+  label,
+  shellOrigin,
+  consoleErrors,
+  ticketStatuses,
+) {
+  const page = await context.newPage();
+  page.on("console", (message) => {
+    if (message.type() === "error")
+      consoleErrors.push(`${label}: ${message.text()}`);
+  });
+  await page.goto(`${shellOrigin}/messages`);
+  try {
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 30000,
+    });
+  } catch (error) {
+    const state = await page
+      .evaluate(() => {
+        const main = document.querySelector("main");
+        const frame = document.getElementById("flora-messaging-frame");
+        return {
+          opener: main ? main.getAttribute("data-flora-opener") : null,
+          status: (document.getElementById("flora-opener-status") || {})
+            .textContent,
+          frameSrc: frame ? frame.getAttribute("src") : null,
+        };
+      })
+      .catch(() => null);
+    throw new Error(
+      `${label}: opener did not connect ${JSON.stringify({ state, consoleErrors, ticketStatuses })}: ${error}`,
+    );
+  }
+  const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+  const chat = await frameHandle.contentFrame();
+  if (!chat) throw new Error(`${label}: messaging iframe did not load`);
+  chat.on("console", (message) => {
+    if (message.type() === "error")
+      consoleErrors.push(`${label}-chat: ${message.text()}`);
+  });
+  await chat.waitForSelector('html[data-flora-bridge="connected"]', {
+    timeout: 30000,
+  });
+  await chat.waitForSelector('html[data-flora-unlock="ready"]', {
+    timeout: 30000,
+  });
+  return { page, chat };
+}
+
+async function runTabsBrowser(browserName, shellOrigin, messagingOrigin, stub) {
+  stub.reset("fresh");
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "tabs", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  const ticketStatuses = [];
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    await context.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await context.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      ticketStatuses.push(response.status());
+      await route.fulfill({ response });
+    });
+    // Hold the server-key read of the local branch so the second tab's resolve
+    // stays inside the owner gate long enough for the first tab to observe the
+    // held Web Lock.
+    const heldKeyPath = `/api/auth/users/${ALICE}/e2e-public-key`;
+    let holdResolve = false;
+    let keyReadHeld = false;
+    let releaseResolve = Promise.resolve();
+    await context.route(`${shellOrigin}${heldKeyPath}`, async (route) => {
+      if (holdResolve) {
+        keyReadHeld = true;
+        await releaseResolve;
+      }
+      const response = await route.fetch();
+      await route.fulfill({ response });
+    });
+
+    const openTab = (label) =>
+      openChatTab(context, label, shellOrigin, consoleErrors, ticketStatuses);
+
+    const first = await openTab("a");
+    checks.firstUnlocked = true;
+
+    holdResolve = true;
+    let releaseResolveGate = () => {};
+    releaseResolve = new Promise((resolve) => {
+      releaseResolveGate = resolve;
+    });
+    const secondPromise = openTab("b");
+    // Wait until the second tab's resolve is queued on (or holding) the owner
+    // gate; a held read keeps the lock visible while we query.
+    await waitFor(() => keyReadHeld, 10000, "second tab FSCP key read");
+    const lockObserved = await first.chat.evaluate(async (prefix) => {
+      const snapshot = await navigator.locks.query();
+      return snapshot.held.some((lock) => lock.name.startsWith(prefix));
+    }, "flora.fscp.profile.");
+    checks.webLockHeld = lockObserved;
+    releaseResolveGate();
+    holdResolve = false;
+    const second = await secondPromise;
+    checks.secondUnlocked = true;
+
+    // One profile, one identity: the second tab read the sealed profile the
+    // first tab wrote instead of minting a second key.
+    const ownKeyWrites = stub.requests.filter(
+      (entry) =>
+        (entry.method === "PUT" || entry.method === "POST") &&
+        entry.url === "/api/auth/me/e2e-public-key",
+    ).length;
+    checks.ownKeyWrites = ownKeyWrites;
+
+    // A message sent by one tab decrypts in the other: both tabs hold the same
+    // account material from the shared sealed profile.
+    await first.chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .click();
+    await first.chat.waitForSelector("#flora-chat-thread li", {
+      timeout: 20000,
+    });
+    await first.chat.fill("#flora-chat-composer-text", SENT_TEXT);
+    await first.chat.click("#flora-chat-composer-send");
+    await waitFor(() => stub.state.wires.length === 1, 30000, "one wire");
+    await second.chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .click();
+    await second.chat.waitForFunction(
+      (text) =>
+        Array.from(
+          document.querySelectorAll(
+            "#flora-chat-thread li .flora-chat__message-text",
+          ),
+        ).some((node) => node.textContent === text),
+      SENT_TEXT,
+      { timeout: 30000 },
+    );
+    checks.decryptedInPeerTab = true;
+
+    // Logout in the first tab wipes the shared sealed profile, acknowledges its
+    // own shell, and announces the wipe to the second tab.
+    await first.page.evaluate((origin) => {
+      const frame = document.getElementById("flora-messaging-frame");
+      frame.contentWindow.postMessage(
+        JSON.stringify({ type: "bridge:logout" }),
+        origin,
+      );
+    }, messagingOrigin);
+    await first.chat.waitForSelector('html[data-flora-bridge="locked"]', {
+      timeout: 10000,
+    });
+    await first.page.waitForSelector('main[data-flora-opener="error"]', {
+      timeout: 10000,
+    });
+    checks.firstLoggedOut = true;
+
+    await second.chat.waitForSelector('html[data-flora-bridge="locked"]', {
+      timeout: 15000,
+    });
+    checks.peerLocked = true;
+    checks.peerThreadDropped =
+      (await second.chat.locator("#flora-chat-thread li").count()) === 0;
+    checks.peerComposerHidden = !(await second.chat
+      .locator("#flora-chat-composer")
+      .isVisible());
+    checks.peerUnlockReset =
+      (await second.chat.getAttribute("html", "data-flora-unlock")) ===
+      "waiting";
+    await second.page.waitForSelector('main[data-flora-opener="error"]', {
+      timeout: 10000,
+    });
+    checks.peerLockAck = true;
+
+    // The wiped namespace is gone for a fresh document too: the reloaded tab
+    // resolves the active server account into `needs-password` and does not
+    // mint a second identity.
+    await second.page.reload();
+    const reloadedFrame = await second.page.waitForSelector(
+      "#flora-messaging-frame",
+    );
+    const reloaded = await reloadedFrame.contentFrame();
+    if (!reloaded) throw new Error("reloaded messaging iframe did not load");
+    await reloaded.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 30000,
+    });
+    await reloaded.waitForSelector('html[data-flora-unlock="needs-password"]', {
+      timeout: 30000,
+    });
+    checks.profileGoneAfterReload = true;
+    checks.noSecondIdentity =
+      stub.requests.filter(
+        (entry) =>
+          (entry.method === "PUT" || entry.method === "POST") &&
+          entry.url === "/api/auth/me/e2e-public-key",
+      ).length === 1;
+    checks.noUnexpectedConsole = unexpectedConsole(consoleErrors).length === 0;
+    checks.consoleErrors = consoleErrors;
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+  const passed =
+    checks.firstUnlocked &&
+    checks.webLockHeld &&
+    checks.secondUnlocked &&
+    checks.ownKeyWrites === 1 &&
+    checks.decryptedInPeerTab &&
+    checks.firstLoggedOut &&
+    checks.peerLocked &&
+    checks.peerThreadDropped &&
+    checks.peerComposerHidden &&
+    checks.peerUnlockReset &&
+    checks.peerLockAck &&
+    checks.profileGoneAfterReload &&
+    checks.noSecondIdentity &&
+    checks.noUnexpectedConsole;
+  return {
+    browser: browserName,
+    scenario: "tabs",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
+async function runTabsRenewBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset("fresh");
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "tabs-renew", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  const ticketStatuses = [];
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    await context.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await context.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      ticketStatuses.push(response.status());
+      await route.fulfill({ response });
+    });
+    let rejectNextExchange = false;
+    await context.route(`${shellOrigin}/api/bridge/exchange`, async (route) => {
+      if (route.request().method() !== "POST") {
+        const response = await route.fetch();
+        await route.fulfill({ response });
+        return;
+      }
+      if (!rejectNextExchange) {
+        const response = await route.fetch();
+        await route.fulfill({ response });
+        return;
+      }
+      rejectNextExchange = false;
+      await route.fulfill({
+        status: 401,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+          "access-control-allow-origin": messagingOrigin,
+        },
+        body: JSON.stringify({ error: "session ended" }),
+      });
+    });
+
+    const openTab = (label) =>
+      openChatTab(context, label, shellOrigin, consoleErrors, ticketStatuses);
+
+    const first = await openTab("a");
+    const second = await openTab("b");
+    checks.bothConnected = true;
+
+    // A renewal rejected with 401 is a session end, not a handshake failure:
+    // the rejected tab locks and announces it; the peer locks without wiping
+    // the profile.
+    rejectNextExchange = true;
+    await first.chat.evaluate((origin) => {
+      window.parent.postMessage(
+        JSON.stringify({ type: "bridge:renew" }),
+        origin,
+      );
+    }, shellOrigin);
+    await first.chat.waitForSelector('html[data-flora-bridge="locked"]', {
+      timeout: 15000,
+    });
+    await first.page.waitForSelector('main[data-flora-opener="error"]', {
+      timeout: 10000,
+    });
+    await second.chat.waitForSelector('html[data-flora-bridge="locked"]', {
+      timeout: 15000,
+    });
+    await second.page.waitForSelector('main[data-flora-opener="error"]', {
+      timeout: 10000,
+    });
+    checks.peerLockedByRenewal = true;
+    checks.peerComposerHidden = !(await second.chat
+      .locator("#flora-chat-composer")
+      .isVisible());
+
+    // The profile survived the session end: a fresh document resolves the same
+    // account to `ready` without minting another identity.
+    await second.page.reload();
+    const reloadedFrame = await second.page.waitForSelector(
+      "#flora-messaging-frame",
+    );
+    const reloaded = await reloadedFrame.contentFrame();
+    if (!reloaded) throw new Error("reloaded messaging iframe did not load");
+    await reloaded.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 30000,
+    });
+    await reloaded.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    checks.profileKeptAfterRenewal = true;
+    checks.noSecondIdentity =
+      stub.requests.filter(
+        (entry) =>
+          (entry.method === "PUT" || entry.method === "POST") &&
+          entry.url === "/api/auth/me/e2e-public-key",
+      ).length === 1;
+    checks.noUnexpectedConsole =
+      unexpectedConsole(
+        // The rejected renewal is the scenario's own 401; every other error is
+        // still unexpected.
+        consoleErrors.filter((text) => !/401 \(Unauthorized\)/.test(text)),
+      ).length === 0;
+    checks.consoleErrors = consoleErrors;
+    checks.ticketStatuses = ticketStatuses;
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+  const passed =
+    checks.bothConnected &&
+    checks.peerLockedByRenewal &&
+    checks.peerComposerHidden &&
+    checks.profileKeptAfterRenewal &&
+    checks.noSecondIdentity &&
+    checks.noUnexpectedConsole;
+  return {
+    browser: browserName,
+    scenario: "tabs-renew",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
 async function checkOpenerPage(shellOrigin, messagingOrigin) {
   const response = await fetch(`${shellOrigin}/messages`, {
     headers: { cookie: COOKIE, "accept-language": "en" },
@@ -1533,7 +1928,10 @@ async function main() {
       SHELL_MESSAGING_ORIGIN: messagingOrigin,
       SHELL_DEV_SESSION_ID: SESSION_ID,
       SHELL_DEV_ACCESS_TOKEN: ACCESS_TOKEN,
-      SHELL_BRIDGE_RATE_LIMIT: "120",
+      // The suite opens many short-lived tabs and reloads; the ticket limiter
+      // itself is covered by the shell's Rust tests, so the functional evidence
+      // run stays above it instead of failing on the per-IP window.
+      SHELL_BRIDGE_RATE_LIMIT: "600",
     },
   });
   capture(shell, "shell");
@@ -1560,37 +1958,57 @@ async function main() {
     console.log(`opener page: ${JSON.stringify(server.checks)}`);
     const results = [];
     for (const browserName of requestedBrowsers) {
-      results.push(
-        await runOpenerBrowser(browserName, shellOrigin, messagingOrigin, stub),
-      );
-      results.push(
-        await runRestoreBrowser(
-          browserName,
-          shellOrigin,
-          messagingOrigin,
-          stub,
-        ),
-      );
-      results.push(
-        await runHarnessBrowser(
-          browserName,
-          shellOrigin,
-          messagingOrigin,
-          stub,
-        ),
-      );
-      results.push(
-        await runExpiryBrowser(browserName, shellOrigin, messagingOrigin, stub),
-      );
-      results.push(
-        await runIdleBrowser(browserName, shellOrigin, messagingOrigin, stub),
-      );
-      results.push(
-        await runPopupBrowser(browserName, shellOrigin, messagingOrigin, stub),
-      );
+      const scenarios = [
+        [
+          "opener",
+          () =>
+            runOpenerBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
+          "restore",
+          () =>
+            runRestoreBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
+          "harness",
+          () =>
+            runHarnessBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
+          "expiry",
+          () =>
+            runExpiryBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
+          "idle",
+          () => runIdleBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
+          "popup",
+          () =>
+            runPopupBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
+          "tabs",
+          () => runTabsBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
+          "tabs-renew",
+          () =>
+            runTabsRenewBrowser(
+              browserName,
+              shellOrigin,
+              messagingOrigin,
+              stub,
+            ),
+        ],
+      ];
+      for (const [name, runScenario] of scenarios) {
+        if (scenarioSelected(name)) results.push(await runScenario());
+      }
     }
     const report = {
-      slice: "P6-2h-bridge-lifecycle",
+      slice: "P6-2i-cross-tab",
       shellOrigin,
       messagingOrigin,
       server,

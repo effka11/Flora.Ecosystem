@@ -26,6 +26,8 @@ pub mod chat_api;
 #[cfg(feature = "chat")]
 pub mod chat_crypto;
 pub mod entry;
+#[cfg(feature = "chat")]
+pub mod lifecycle;
 pub mod snapshot;
 
 #[cfg(all(target_arch = "wasm32", any(feature = "hydrate", feature = "chat")))]

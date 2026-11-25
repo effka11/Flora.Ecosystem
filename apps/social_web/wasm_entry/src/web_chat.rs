@@ -13,28 +13,39 @@
 //! is retried once; when the token expires with no renewal the chat locks and
 //! drops the token (`origin_bridge.md` §3) instead of keeping a dead session.
 //!
-//! The composer stays locked: composing needs the FSCP unlock, so this slice only
-//! reads. Every rendered string except server data comes from the SSR page's
-//! `data-flora-label-*` attributes; server data is written with `textContent`
-//! and `createElement` only, never HTML.
+//! The composer stays locked until the FSCP unlock reaches `ready`; the unlock
+//! and the logout wipe are serialized across tabs, and a session that ended in
+//! one tab locks the others (`origin_bridge.md` §3). Every rendered string
+//! except server data comes from the SSR page's `data-flora-label-*` attributes;
+//! server data is written with `textContent` and `createElement` only, never HTML.
+//!
+//! # Multi-tab
+//!
+//! Every messaging document holds its own bridge token and idle lease, but the
+//! sealed FSCP profile and the shell session are shared by the origin. The
+//! profile resolve and the logout wipe run under [`WebLocksExecutor`], so two
+//! tabs never interleave the read/decide/write window, and a completed wipe or
+//! a definitive rejection announces itself on [`crate::lifecycle`]: peer tabs
+//! drop keys, plaintext and the token, then acknowledge the lock to their own
+//! shell (`origin_bridge.md` §3/§5).
 
 use std::cell::RefCell;
 
 use flora_client_api_contracts::BridgeExchangeRequest;
 use flora_client_web::fscp_profile::{
     FscpBootstrapStatus, FscpLocalMaterial, FscpResolveOptions, FscpResolvePorts, FscpRetryOptions,
-    KeyStorage, resolve_fscp_material_on_device,
+    KeyStorage, OwnerSerializer, resolve_fscp_material_on_device,
 };
 use flora_client_web::web::{
-    SerialExecutor, WebClock, WebFscpKeyStorage, WebRng, WebSecureRandom, WebSleeper,
+    WebClock, WebFscpKeyStorage, WebLocksExecutor, WebRng, WebSecureRandom, WebSleeper,
 };
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    Document, Element, Event, Headers, HtmlInputElement, HtmlTextAreaElement, MessageEvent,
-    Request, RequestInit, Response, Window,
+    BroadcastChannel, Document, Element, Event, Headers, HtmlInputElement, HtmlTextAreaElement,
+    MessageEvent, Request, RequestInit, Response, Window,
 };
 
 use social_web_view::hydration::MAIN_ELEMENT_ID;
@@ -44,6 +55,7 @@ use crate::bridge;
 use crate::chat::{self, ChatError, MessageDecryptor};
 use crate::chat_api::{self, JsonHttp};
 use crate::chat_crypto;
+use crate::lifecycle;
 
 thread_local! {
     /// Shell origin and the exact window that may post tickets.
@@ -100,7 +112,13 @@ thread_local! {
     static IDLE_ACTIVITY: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
     /// The idle lease closed the keys; do not auto-resolve on a renewal ticket.
     static IDLE_LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Same-origin lifecycle channel shared with peer messaging documents.
+    static CHANNEL: RefCell<Option<BroadcastChannel>> = const { RefCell::new(None) };
+    /// Peer-event listener kept alive for the page lifetime.
+    static CHANNEL_LISTENER: PeerListener = const { RefCell::new(None) };
 }
+
+type PeerListener = RefCell<Option<Closure<dyn FnMut(MessageEvent)>>>;
 
 #[derive(Clone)]
 struct ShellPeer {
@@ -201,6 +219,7 @@ pub fn start() -> Result<(), JsValue> {
     install_chat_listeners(&peer, &document);
     install_idle_listener(&document);
     SHELL.with(|slot| *slot.borrow_mut() = Some(peer.clone()));
+    install_lifecycle_listener(&document);
     report(&peer, bridge::MESSAGE_READY);
     // The frame may start (and post `bridge:ready`) before the shell page has
     // installed its listener; one re-announcement closes that window.
@@ -295,8 +314,64 @@ fn message_listener(peer: ShellPeer, document: Document) -> Closure<dyn FnMut(Me
     })
 }
 
+/// Joins the same-origin lifecycle channel (`origin_bridge.md` §3).
+///
+/// A peer message can only shorten this surface: `profile-wiped` and
+/// `session-ended` both drop keys, plaintext and the token, and acknowledge the
+/// lock to this document's shell. The channel is a notification, not an
+/// authority: every payload is validated against the closed shape and scoped to
+/// the account before anything is dropped.
+fn install_lifecycle_listener(document: &Document) {
+    let Ok(channel) = BroadcastChannel::new(lifecycle::CHANNEL_NAME) else {
+        return;
+    };
+    let document = document.clone();
+    let closure = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+        let Some(data) = event.data().as_string() else {
+            return;
+        };
+        let Some(event) = lifecycle::accept(&data) else {
+            return;
+        };
+        let owner = IDENTITY.with(|slot| slot.borrow().clone());
+        if !lifecycle::applies(owner.as_deref(), &event) {
+            return;
+        }
+        let Some(peer) = SHELL.with(|slot| slot.borrow().clone()) else {
+            return;
+        };
+        lock_from_peer(&document, &peer, event.kind);
+    });
+    let _ = channel.add_event_listener_with_callback("message", closure.as_ref().unchecked_ref());
+    CHANNEL.with(|slot| *slot.borrow_mut() = Some(channel));
+    CHANNEL_LISTENER.with(|slot| *slot.borrow_mut() = Some(closure));
+}
+
+/// Announces one lifecycle event for the current account.
+fn announce(kind: &str) {
+    let owner = IDENTITY.with(|slot| slot.borrow().clone());
+    announce_with(kind, owner.as_deref());
+}
+
+/// Announces one lifecycle event for an explicit owner (the logout clears the
+/// account hint before the wipe completes).
+fn announce_with(kind: &str, owner: Option<&str>) {
+    let Some(payload) = lifecycle::encode(kind, owner) else {
+        return;
+    };
+    CHANNEL.with(|slot| {
+        if let Some(channel) = slot.borrow().as_ref() {
+            let _ = channel.post_message(&JsValue::from_str(&payload));
+        }
+    });
+}
+
 fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRequest) {
     spawn_local(async move {
+        // A ticket may be the answer to a renewal; a definite rejection then
+        // means the session is gone, not that one handshake failed.
+        let renewal = TOKEN.with(|slot| slot.borrow().is_some());
+        let revision = revision();
         let body = match bridge::exchange_body(&request) {
             Ok(body) => body,
             Err(_) => {
@@ -311,6 +386,10 @@ fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRe
                 return;
             }
         };
+        if renewal && matches!(status_and_body.0, 401 | 403) {
+            end_session(&document, &peer);
+            return;
+        }
         let token = match bridge::parse_exchange(status_and_body.0, &status_and_body.1, now()) {
             Ok(token) => token,
             Err(_) => {
@@ -318,6 +397,11 @@ fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRe
                 return;
             }
         };
+        // A lock or a peer event while the exchange was in flight ends this
+        // session; a late token must not repaint the closed surface.
+        if !same_revision(revision) {
+            return;
+        }
         TOKEN.with(|slot| *slot.borrow_mut() = Some(token.token.as_str().to_string()));
         bump_revision();
         set_state(&document, view::BRIDGE_CONNECTED);
@@ -368,11 +452,19 @@ async fn probe_unread(peer: &ShellPeer, document: &Document) {
     };
     let revision = revision();
     match request("GET", &peer.unread_url, &token, None).await {
-        Ok((status, body)) if status == 200 => {
-            if same_revision(revision)
-                && let Some(count) = bridge::parse_unread_count(&body)
-            {
-                show_unread(document, count);
+        Ok((status, body)) => {
+            if status == 200 {
+                if same_revision(revision)
+                    && let Some(count) = bridge::parse_unread_count(&body)
+                {
+                    show_unread(document, count);
+                }
+            } else if same_revision(revision) {
+                if matches!(status, 401 | 403) {
+                    end_session(document, peer);
+                } else {
+                    fail(peer, document);
+                }
             }
         }
         _ => {
@@ -576,7 +668,7 @@ async fn resolve_material(
         FscpResolvePorts {
             api: &api,
             storage: &mut storage,
-            serializer: &SerialExecutor,
+            serializer: &WebLocksExecutor,
             clock: &WebClock,
             sleeper: &WebSleeper,
             rng: &mut rng,
@@ -768,7 +860,7 @@ async fn load_conversations(peer: &ShellPeer, document: &Document, idle_guard: b
                     render_conversations(document, &rows, &labels);
                     hide_chat_error(document);
                 }
-                Err(ChatError::Unauthorized) => lock(document, peer),
+                Err(ChatError::Unauthorized) => end_session(document, peer),
                 Err(_) => show_chat_error(document),
             }
         }
@@ -809,7 +901,7 @@ async fn load_thread(
                     chat::message_rows(&page, &labels.locked_preview, &labels.attachment, decryptor)
                 }),
                 Err(ChatError::Unauthorized) => {
-                    lock(document, peer);
+                    end_session(document, peer);
                     return;
                 }
                 Err(_) => {
@@ -835,7 +927,7 @@ async fn load_thread(
         match request("POST", &url, &token, None).await {
             Ok((status, _)) if status == 200 || status == 204 => {}
             Ok((401, _)) | Ok((403, _)) => {
-                lock(document, peer);
+                end_session(document, peer);
                 return;
             }
             // The marker is best effort: a read failure must not hide the thread.
@@ -991,7 +1083,7 @@ fn install_composer_listener(peer: &ShellPeer, document: &Document) {
                     load_conversations(&peer, &document, false).await;
                     probe_unread(&peer, &document).await;
                 }
-                Err(SendFailure::Unauthorized) => lock(&document, &peer),
+                Err(SendFailure::Unauthorized) => end_session(&document, &peer),
                 Err(SendFailure::Failed) => {
                     let labels = ChatLabels::from_main(&document);
                     show_composer_error(&document, &labels.composer_error);
@@ -1536,7 +1628,30 @@ fn clear_timers() {
 
 /// Shell-initiated lock (or token expiry): drop the token, open keys, timers,
 /// unread and every rendered conversation, then acknowledge the lock to the shell.
+///
+/// A local lock is not a session end: peers keep their own tokens, so this path
+/// does not announce itself on the lifecycle channel.
 fn lock(document: &Document, peer: &ShellPeer) {
+    lock_surface(document);
+    report(peer, bridge::MESSAGE_LOCKED);
+}
+
+/// A definitive rejection (`401`/`403`) means the shared shell session is gone:
+/// lock this surface, acknowledge it to the shell, and tell peer documents of
+/// the same origin so none keeps plaintext behind a dead session.
+fn end_session(document: &Document, peer: &ShellPeer) {
+    announce(lifecycle::SESSION_ENDED);
+    lock(document, peer);
+}
+
+/// A peer document ended the session or wiped the profile: drop this surface
+/// too and acknowledge the lock to this document's shell, without re-announcing
+/// (the sender already did). A wiped profile also drops the account hint: the
+/// next ticket must name the account before any resolve runs.
+fn lock_from_peer(document: &Document, peer: &ShellPeer, kind: lifecycle::Kind) {
+    if kind == lifecycle::Kind::ProfileWiped {
+        IDENTITY.with(|slot| *slot.borrow_mut() = None);
+    }
     lock_surface(document);
     report(peer, bridge::MESSAGE_LOCKED);
 }
@@ -1558,19 +1673,30 @@ fn lock_surface(document: &Document) {
 /// The shell ended the session: lock, wipe the sealed FSCP profile so the next
 /// account never inherits this origin namespace, then acknowledge the logout.
 ///
-/// The ack is only sent after the wipe: a failed wipe reports `bridge:error`
-/// instead of pretending the profile is gone.
+/// The wipe holds the cross-tab owner gate, the same one the resolve holds, so a
+/// queued resolve cannot write a profile after the wipe. The ack is only sent
+/// after the wipe: a failed wipe reports `bridge:error` instead of pretending the
+/// profile is gone. A successful wipe is also announced to peer documents: they
+/// share the namespace and must drop their open material.
 fn logout(document: &Document, peer: &ShellPeer) {
+    let owner = IDENTITY.with(|slot| slot.borrow().clone());
     lock_surface(document);
     IDENTITY.with(|slot| *slot.borrow_mut() = None);
     let profile_id = messaging_profile_id(&peer.origin);
     let peer = peer.clone();
     spawn_local(async move {
-        let wiped = match WebFscpKeyStorage::open(&profile_id).await {
-            Ok(mut storage) => storage.clear_all_profiles().await.is_ok(),
-            Err(_) => false,
+        let wipe = || async {
+            match WebFscpKeyStorage::open(&profile_id).await {
+                Ok(mut storage) => storage.clear_all_profiles().await.is_ok(),
+                Err(_) => false,
+            }
+        };
+        let wiped = match owner.as_deref() {
+            Some(owner) => WebLocksExecutor.run(owner, wipe).await,
+            None => wipe().await,
         };
         if wiped {
+            announce_with(lifecycle::PROFILE_WIPED, owner.as_deref());
             report(&peer, bridge::MESSAGE_LOGGED_OUT);
         } else {
             report(&peer, bridge::MESSAGE_ERROR);

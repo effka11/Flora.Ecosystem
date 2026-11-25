@@ -477,3 +477,69 @@
 - **Key lifecycle**: key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup.
 - **Chat UI**: медиа/стикеры/голос, пагинация.
 - **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` остаётся pilot-фикстурой. **Коммитов нет; production chat cut не объявлен.**
+
+## Slice P6-2i — cross-tab: Web Locks owner gate + lifecycle channel (2026-11-25)
+
+- **Вход:** HEAD `859fbd1` (`p6-2h`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; SSE/real-time, key-backup upload и bootstrap/approve/wipe не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2i | cross-tab owner gate + lifecycle | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; SSE/real-time, key-backup upload, media/voice, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | WebLocksExecutor; owner lock + scoped wipe; lifecycle channel; stale-renew guard; origin_bridge §3/§6; E2E 24/24`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| `flora-client-web` | `WebLocksExecutor` — `OwnerSerializer` через `navigator.locks.request` (`Reflect`, без unstable web-sys); имя `flora.fscp.profile.<owner_norm>`; `lock_name` — чистый хелпер с тестами; in-realm fallback без API/при ошибке запроса/неканоничном owner. `SerialExecutor` остаётся fallback/test-адаптером. |
+| Chat runtime | `web_chat` использует `WebLocksExecutor` для resolve и logout wipe (общий owner-лок); same-origin `BroadcastChannel` `flora.messaging.lifecycle.v1` с закрытым набором `profile-wiped`/`session-ended`; peer lock + `bridge:locked` ack; `401/403` на renewal-exchange и proxy завершают сессию и объявляются, истечение токена без ответа — нет; revision-guard отбрасывает поздний renewal-token после lock/peer-события. |
+| `lifecycle.rs` | Host-testable модуль: `encode`/`accept`/`applies`, `deny_unknown_fields`, canonical UUID owner, лимит размера; 6 тестов. |
+| Docs | `origin_bridge.md` §3 (multi-tab) и §6 (сценарии); `e2e_security.md` — Stage 2B закрывает оговорку, legacy TS residual; `known/security.md` — `fscp-multitab-mutex` закрыт для web Stage 2B, legacy TS до `P6-3a`. |
+| E2E | `bridge_e2e` +`--scenarios`; сценарий `tabs` (два таба: Web Lock виден, один identity, decrypt между вкладками, logout → peer lock/wipe + reload `needs-password`); `tabs-renew` (renewal 401 → обе вкладки locked, профиль сохраняется); harness поднимает `SHELL_BRIDGE_RATE_LIMIT` до 600 для функционального среза (лимит покрыт Rust-тестами). |
+
+### Архитектурное решение
+
+- **Owner gate — платформенный, не модульный.** `OwnerSerializer` в `flora-client-fscp` остаётся портом; `flora-client-web` реализует его через Web Locks, поэтому две вкладки одного origin входят в read/decide/write по одной. Имя лока — owner, а не страница: разные аккаунты не блокируют друг друга.
+- **Wipe под тем же локом.** Logout не может быть перезаписан отложенным resolve: wipe ждёт owner-лок, а resolve, проснувшийся после wipe, видит пустое хранилище и server `active` → `needs-password`, а не создаёт новый identity.
+- **Lifecycle — уведомление, не полномочие.** `BroadcastChannel` доступен любому same-origin документу; подделанное сообщение может только закрыть surface. Поэтому сообщение ничего не разрешает: оно лишь zeroize-ит ключи/plaintext/token и подтверждает lock своему shell.
+- **Объявляется только определённое.** Wipe — после успешной очистки; `401/403` — сессия мертва; истечение токена без ответа может быть сетевым сбоем одного таба и не блокирует соседей.
+- **Late token безопасен.** Revision bump на lock/peer-событии отбрасывает результат exchange, пришедший после закрытия поверхности.
+- **Fallback записан.** Без `navigator.locks` вкладки деградируют к in-realm порядку; это остаточный риск, а не молчаливая подмена.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Generated: i18n 179 keys не менялся; контрактные схемы, fixtures и TS-артефакты не менялись.
+- Схема БД, публичные HTTP-контракты, FSCP wire/эпохи/backup/franking/группы и `documents/test-vectors/**` не менялись; `products/fscp/ts` и `apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --tests -- -D warnings` | ok |
+| `cargo clippy -p flora-client-web --features fscp -- -D warnings` | ok |
+| `cargo test --workspace` | **2636 passed, 0 failed, 7 ignored** |
+| `cargo test -p social-web-wasm-entry --features chat` | **37** (+ wasm32 check) |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 44 |
+| `cargo test -p social-web-server --lib` | 55 |
+| `cargo test -p flora-client-web --features fscp` | 11 passed, 1 pre-existing host-only failure: `nonce_is_twelve_bytes` использует `WebRng`→js-sys global на non-wasm; тест не менялся в этом срезе |
+| `cargo run -p flora-contracts-schema -- check` / `generate --check` | 9 schemas / 17 артефактов без drift |
+| `node tools/check_path_names.mjs` | 2 872 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 файла, 0 broken, 0 numeric TTL, 0 cross-doc |
+| `node tools/check_client_web_features.mjs` | map exact; 3 host + 3 wasm профиля; `fscp` wasm 89 crates |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 existing + 0 planned / 29 decisions |
+| `node --test tools/*.test.mjs` | 178 pass / 0 fail |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+| `npm test` | pre-existing mobile RN-flow entry residual: 3 suites не парсят RN `typeof` import; web-диффу не относится |
+| Chat artifact | build `1f6c3d890de00cf9`: **1 463 190 B raw / 485 863 B gzip** (`chat` ≤1.3 MB, budget ok) |
+| `node tools/p6_2/bridge_e2e.mjs` | **24/24 сценариев × 3 движка**: `opener`, `restore`, `harness`, `expiry`, `idle`, `popup`, `tabs`, `tabs-renew`; axe 0; console — только ожидаемые 404/503 и собственный 401 в `tabs-renew` |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX structure **30/30** × 3 engine, axe 0 critical/serious |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke` | green × 3 engine, 9 routes, axe 0 |
+
+### Residual (P6-2 не закрыт)
+
+- **Real-time**: SSE/real-time (broker/cursor/resync) и связанный startup/INP budget.
+- **Key lifecycle**: key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup.
+- **Chat UI**: медиа/стикеры/голос, пагинация.
+- **Provisioning**: messaging DNS/TLS/origin allow-list, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` остаётся pilot-фикстурой; host-only `flora-client-web` nonce-test residual. **Коммитов нет; production chat cut не объявлен.**

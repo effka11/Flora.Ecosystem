@@ -65,7 +65,7 @@ pub use facade::{CoreInitError, SignalsCore};
 #[cfg(feature = "fscp")]
 pub use fscp::{
     FSCP_PROFILE_DEK_ID, FSCP_PROFILE_KIND, SerialExecutor, WebFscpKeyStorage, WebFscpStorageError,
-    WebSecureRandom, WebSleeper, profile_dek_slot,
+    WebLocksExecutor, WebSecureRandom, WebSleeper, lock_name, profile_dek_slot,
 };
 #[cfg(all(feature = "bindings", feature = "fscp"))]
 pub use production_import::dry_run_production_import_facade;

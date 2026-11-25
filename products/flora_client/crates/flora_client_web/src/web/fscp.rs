@@ -8,7 +8,7 @@
 //! | Port | Adapter | Platform source |
 //! | --- | --- | --- |
 //! | `flora_client_fscp::KeyStorage` | [`WebFscpKeyStorage`] | `ClientStateEnvelope` under `fscp.profile` + non-extractable AES-256-GCM DEK in IndexedDB |
-//! | `flora_client_fscp::OwnerSerializer` | [`SerialExecutor`] | one JS realm, bodies run in order inside it |
+//! | `flora_client_fscp::OwnerSerializer` | [`WebLocksExecutor`] | `navigator.locks.request`, per normalized owner |
 //! | `flora_client_fscp::Sleeper` | [`WebSleeper`] | `window.setTimeout` |
 //! | `fscp_crypto::random::SecureRandom` | [`WebSecureRandom`] | `crypto.getRandomValues` via [`WebRng`] |
 //!
@@ -26,10 +26,13 @@
 //!
 //! # Cross-tab note
 //!
-//! [`SerialExecutor`] executes the body immediately: one JS realm cannot interleave the
-//! synchronous parts of a resolve, and the IndexedDB envelope revision rejects a stale
-//! writer. Two tabs can still race through the read/decide/write window; a Web Locks-backed
-//! serializer is a later slice (`origin_bridge.md` §3, residual).
+//! Two tabs of the messaging origin share one IndexedDB namespace, so the sealed-profile
+//! read/decide/write window must be exclusive across documents. [`WebLocksExecutor`] asks the
+//! platform for `navigator.locks.request` under a name derived from the normalized owner:
+//! bodies of one owner run one after another, bodies of different owners do not block each
+//! other (`client_state_envelope.md` §5.4, `origin_bridge.md` §3). [`SerialExecutor`] stays the
+//! in-realm fallback for hosts without the API; a stateful caller must run under one or the
+//! other, never under both.
 
 use std::future::Future;
 
@@ -260,10 +263,64 @@ fn fresh_nonce() -> [u8; 12] {
     nonce
 }
 
+/// `OwnerSerializer` backed by the Web Locks API (`navigator.locks.request`).
+///
+/// The gate is shared by every document of the origin: two messaging tabs resolve the same
+/// account one after another, so the read/decide/write window of the sealed profile cannot
+/// interleave, and the logout wipe can hold the same gate. The lock name is derived from the
+/// normalized owner; different owners do not block each other.
+///
+/// `navigator.locks` is a secure-context API. When it is missing (a host build, an insecure
+/// origin, an old engine) or the owner is not a canonical token, the executor runs the body
+/// inline exactly like [`SerialExecutor`]; the fallback is recorded in
+/// `documents/known/security.md`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WebLocksExecutor;
+
+impl OwnerSerializer for WebLocksExecutor {
+    fn run<'a, T, F, Fut>(&'a self, owner_norm: &'a str, body: F) -> impl Future<Output = T> + 'a
+    where
+        F: FnOnce() -> Fut + 'a,
+        Fut: Future<Output = T> + 'a,
+        T: 'a,
+    {
+        let name = lock_name(owner_norm);
+        async move {
+            #[cfg(target_arch = "wasm32")]
+            {
+                if let Some(name) = name.as_deref()
+                    && let Some(gate) = acquire(name).await
+                {
+                    let value = body().await;
+                    gate.release();
+                    return value;
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = name;
+            body().await
+        }
+    }
+}
+
+/// Web Locks name for one normalized owner, or `None` when the owner cannot be
+/// used in a lock name.
+#[must_use]
+pub fn lock_name(owner_norm: &str) -> Option<String> {
+    let owner = owner_norm.trim().to_ascii_lowercase();
+    let valid = !owner.is_empty()
+        && owner.len() <= 64
+        && owner
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    valid.then(|| format!("flora.fscp.profile.{owner}"))
+}
+
 /// `OwnerSerializer` for one JS realm.
 ///
 /// Bodies run immediately and in call order; the host cannot interleave them inside one
-/// task. Cross-tab exclusion is not claimed (see the module note).
+/// task. Cross-tab exclusion is not claimed (see the module note); browser hosts use
+/// [`WebLocksExecutor`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SerialExecutor;
 
@@ -276,6 +333,82 @@ impl OwnerSerializer for SerialExecutor {
     {
         body()
     }
+}
+
+/// One granted Web Lock; resolving it releases the lock.
+#[cfg(target_arch = "wasm32")]
+struct LockGate {
+    release: std::rc::Rc<std::cell::RefCell<Option<js_sys::Function>>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl LockGate {
+    fn release(self) {
+        if let Some(resolve) = self.release.borrow_mut().take() {
+            let _ = resolve.call0(&JsValue::UNDEFINED);
+        }
+    }
+}
+
+/// Requests the exclusive lock `name` and waits until the platform grants it.
+///
+/// Returns `None` when the API is unavailable, the request threw, or the document is not
+/// fully active: the caller then runs the body inline (the recorded fallback). A rejected
+/// request settles the wait as "no gate" instead of hanging the resolve.
+#[cfg(target_arch = "wasm32")]
+async fn acquire(name: &str) -> Option<LockGate> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use wasm_bindgen::closure::Closure;
+
+    let window = web_sys::window()?;
+    let navigator = window.navigator();
+    let locks = js_sys::Reflect::get(navigator.as_ref(), &JsValue::from_str("locks")).ok()?;
+    if !locks.is_object() {
+        return None;
+    }
+    let request = js_sys::Reflect::get(&locks, &JsValue::from_str("request")).ok()?;
+    let request: js_sys::Function = request.dyn_into().ok()?;
+
+    // The callback runs at acquisition; it resolves `acquired` and hands the
+    // platform the promise that keeps the lock until `release()`.
+    let mut acquired_resolver = None;
+    let acquired = js_sys::Promise::new(&mut |resolve, _reject| {
+        acquired_resolver = Some(resolve);
+    });
+    let acquired_resolver = acquired_resolver?;
+    let mut release_resolver = None;
+    let release = js_sys::Promise::new(&mut |resolve, _reject| {
+        release_resolver = Some(resolve);
+    });
+    let release_resolver = Rc::new(RefCell::new(release_resolver));
+
+    let acquire_signal = acquired_resolver.clone();
+    let callback = Closure::once(move |_lock: JsValue| -> JsValue {
+        let _ = acquire_signal.call0(&JsValue::UNDEFINED);
+        release.into()
+    });
+    let callback = callback.into_js_value();
+    let pending = request
+        .call2(&locks, &JsValue::from_str(name), &callback)
+        .ok()?;
+
+    let reject_signal = acquired_resolver;
+    let on_rejected = Closure::once_into_js(move |_error: JsValue| -> JsValue {
+        let _ = reject_signal.call0(&JsValue::UNDEFINED);
+        JsValue::UNDEFINED
+    });
+    if let Ok(catch) = js_sys::Reflect::get(&pending, &JsValue::from_str("catch"))
+        && let Ok(catch) = catch.dyn_into::<js_sys::Function>()
+    {
+        let _ = catch.call1(&pending, &on_rejected);
+    }
+
+    JsFuture::from(acquired).await.ok()?;
+    Some(LockGate {
+        release: release_resolver,
+    })
 }
 
 /// Timer port over `window.setTimeout`.
@@ -330,5 +463,25 @@ mod tests {
             profile_dek_slot("messaging.chat.flora-s.net.v1"),
             "messaging.chat.flora-s.net.v1\u{0}fscp.profile\u{0}fscp-profile-dek-v1"
         );
+    }
+
+    #[test]
+    fn lock_names_follow_the_normalized_owner() {
+        assert_eq!(
+            lock_name("7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d").as_deref(),
+            Some("flora.fscp.profile.7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d")
+        );
+        assert_eq!(
+            lock_name("  7B0C1A2D-3E4F-4A5B-8C9D-0E1F2A3B4C5D  ").as_deref(),
+            Some("flora.fscp.profile.7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d")
+        );
+    }
+
+    #[test]
+    fn owners_that_cannot_name_a_lock_fall_back_inline() {
+        assert_eq!(lock_name(""), None);
+        assert_eq!(lock_name("   "), None);
+        assert_eq!(lock_name("owner with spaces"), None);
+        assert_eq!(lock_name(&"a".repeat(65)), None);
     }
 }

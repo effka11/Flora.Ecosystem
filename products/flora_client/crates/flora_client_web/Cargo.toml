@@ -76,6 +76,7 @@ web-sys = { workspace = true, optional = true, features = [
   "IdbRequest",
   "IdbTransaction",
   "IdbTransactionMode",
+  "Navigator",
   "ReadableStream",
   "ReadableStreamDefaultReader",
   "ReadableStreamReadResult",

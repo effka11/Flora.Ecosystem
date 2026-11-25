@@ -538,6 +538,8 @@ Resolve сериализован цепочкой промисов по норм
 
 **Известное ограничение.** Мьютекс действует только в одном JS-realm. Две вкладки всё ещё могут соревноваться через общий `localStorage`. `navigator.locks` сознательно не внедрён: это web-only API, которое потребовало бы отдельной поверхности проводки в `apps/web` ради редкой гонки на свежем аккаунте. Возможное будущее исправление — `navigator.locks.request()` в web-адаптере.
 
+**Stage 2B web (2026-11-25).** Ограничение выше относится к legacy TS-пути (`apps/web/lib/fscp`) до `W2c1b-security`. Messaging origin Stage 2B закрывает гонку: `flora-client-web::WebLocksExecutor` выполняет resolve под `navigator.locks.request` с именем `flora.fscp.profile.<owner_norm>`, тот же лок держит logout wipe, поэтому две вкладки не проходят через read/decide/write одновременно. Cross-tab lifecycle (`BroadcastChannel`) только уведомляет о завершённом wipe или отклонённой сессии: источник истины остаётся meta + envelope.
+
 ### Дедупликация логин-синка
 
 Логин-синк передаёт уже прочитанные `raw` backup, server bundle и `knownE2eState` необязательными параметрами по цепочке `resolve → restore → finalize → ensure`. Поэтому чистый браузер делает примерно четыре HTTP-запроса вместо десяти: `apiGetE2EState`, `apiTryGetUserE2ePublicKey`, `apiGetKeyBackup`, `apiPutMyE2ePublicKey` для `deviceUuid`. Последний не нужен, если `deviceUuid` уже вернул сервер. Один и тот же password backup расшифровывается одним запуском Argon2id, а не двумя.

@@ -35,6 +35,7 @@ Messaging origin — отдельный route group/deployment entry. Он уч�
 - Если shell недоступен/окно закрыто — re-auth, не тихая потеря сессии; refresh-cookie на messaging origin не появляется.
 - Unlock lease: messaging origin держит unlocked-состояние не дольше TTL bridge token и idle-порога; при истечении или `renew` failure — zeroize plaintext/keys, очистка DOM, re-auth. Idle-порог — server-rendered `data-flora-idle-seconds` (≤ TTL токена; default 300 s): по истечении ключи и plaintext закрываются, composer запирается, bridge token может остаться; повторный unlock открывает sealed-профиль без нового ticket. Renewal после idle не открывает ключи автоматически.
 - `bridge:lock` — дополнительный сигнал, не единственный триггер.
+- **Multi-tab.** Каждый messaging-документ держит собственный bridge token и idle lease; профиль FSCP и shell-сессия общие для origin. Resolve профиля и logout wipe выполняются под `navigator.locks.request` с именем `flora.fscp.profile.<owner_norm>` (`client_state_envelope.md` §5.4): вкладки не проходят через read/decide/write одновременно, а wipe не может быть перезаписан отложенным resolve. Завершённый wipe и отклонённая сессия (`401`/`403` на exchange или proxy) объявляются на same-origin `BroadcastChannel` (`flora.messaging.lifecycle.v1`, закрытый набор `profile-wiped`/`session-ended`): пиры закрывают ключи, plaintext и token и подтверждают lock своему shell. Канал — уведомление, не полномочие: подделанное сообщение может только сократить поверхность. При отсутствии `navigator.locks`/`BroadcastChannel` действует in-realm fallback (записан в `known/security.md`).
 
 ## 4. Ключи и первый вход
 
@@ -56,6 +57,7 @@ Messaging origin — отдельный route group/deployment entry. Он уч�
 ## 6. Тесты
 
 - wrong origin/source, replay, expired, cross-tab, missing ticket, renewal, rate limit; opener mint failure → lock; token expiry без renewal → lock и очистка token/state; lock/logout ack + retry; idle lease закрывает ключи при живом bridge token.
+- multi-tab: две вкладки messaging origin — Web Lock виден (`navigator.locks.query`), второй resolve ждёт и не создаёт второй identity; logout в одной вкладке (`profile-wiped`) закрывает plaintext/keys/token/opener в другой, а reload видит `needs-password` без новой identity; отклонённый renewal (`session-ended`) блокирует обе вкладки без wipe профиля; после reload профиль восстанавливается локально.
 - ReplayStore unavailable/restart/multi-instance; ticket not accepted on store failure.
 - ticket-in-URL absence, wrong audience/scope, epoch-check allowed under `aud=messaging`, denied under other scope.
 - separate window: shell `COOP: same-origin-allow-popups`, messaging `unsafe-none`, popup keeps `window.opener`, renewal from the popup, closing it restores the embedded frame, blocked popup leaves the frame working, mint failure locks the popup.
