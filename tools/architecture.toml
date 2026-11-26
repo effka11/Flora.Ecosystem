@@ -730,6 +730,36 @@ owner = "Flora.Client lead"
 platform = "wasm"
 status = "existing"
 
+[[crate]]
+name = "flora-client-bridge-contracts"
+path = "products/flora_client/crates/flora_client_bridge_contracts"
+category = "functional-contracts"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "portable"
+status = "existing"
+note = "generated bridge command/event DTO (P7-1a); no logic, no workspace deps"
+
+[[crate]]
+name = "flora-client-native"
+path = "products/flora_client/crates/flora_client_native"
+category = "functional-client"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "portable"
+status = "existing"
+note = "native compositor: OS clock/RNG, telemetry counters, token-store seam (P7-1a)"
+
+[[crate]]
+name = "flora-client-ffi"
+path = "products/flora_client/crates/flora_client_ffi"
+category = "functional-client"
+product = "Flora.Client"
+owner = "Flora.Client lead"
+platform = "mobile"
+status = "existing"
+note = "C ABI/JNI/Swift core surface: event/command FFI, bounded queue, snapshot/resync (P7-1a; chat — W9c2)"
+
 # ---------------------------------------------------------------------------
 # Stage 2B design-SoT + web UI scaffold (P4-1a). `design/*.json` is the sole
 # design source; `flora-ui` is the only web UI substrate crate (Leptos).
@@ -974,7 +1004,6 @@ source = "tools/validate_architecture_rust.ps1#floraClientAdjacency"
   "fpp-core",
   "frc-i",
 ]
-"flora-client-host" = ["flora-client-api-contracts", "flora-client-bridge-contracts"]
 "flora-client-ffi" = [
   "flora-client-native",
   "flora-client-chat",
@@ -989,10 +1018,10 @@ source = "tools/validate_architecture_rust.ps1#floraClientAdjacency"
 
 [abi.bridge]
 name = "bridge_abi_version"
-status = "planned"
+status = "existing"
 item = "P7-1a"
 contract_crate = "flora-client-bridge-contracts"
-note = "ABI envelope only; full bridge contract lands with P7-1a"
+note = "ABI envelope + command/event schema (artifacts/contracts/bridge/bridge.schema.json); FFI envelope and numeric kinds live in flora-client-ffi (ffi_abi.md)"
 
 # ---------------------------------------------------------------------------
 # Client state kinds (`state_kinds`) — W0a item 37

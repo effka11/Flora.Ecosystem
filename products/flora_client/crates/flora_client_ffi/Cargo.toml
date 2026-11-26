@@ -1,0 +1,27 @@
+[package]
+name = "flora-client-ffi"
+description = "Flora.Client native core ABI for Mobile: event/command FFI, bounded queues, snapshot/resync (functional product Flora.Client)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+# `next_architecture.md` 8.1: native compositor + bridge DTO only; the core is reached through
+# `flora-client-native` (adjacency forbids a direct `flora-client` edge).
+flora-client-bridge-contracts = { path = "../flora_client_bridge_contracts" }
+flora-client-native = { path = "../flora_client_native" }
+serde_json = { workspace = true }
+
+[features]
+default = []
+# Reserved: the chat feature lands with W9c2 (ABI additive; no chat surface yet).
+chat = []
+
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"

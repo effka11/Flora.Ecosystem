@@ -82,6 +82,21 @@ pub mod epoch_check {
     );
 }
 
+/// Generated copy owned by `flora-client-bridge-contracts` (P7-1a); included by path so both the
+/// producer's fixture tests and the crate compile exactly the checked-in bytes.
+#[allow(
+    dead_code,
+    unused_qualifications,
+    non_camel_case_types,
+    rustdoc::broken_intra_doc_links,
+    clippy::all
+)]
+pub mod bridge_contracts {
+    include!(
+        "../../../../products/flora_client/crates/flora_client_bridge_contracts/src/generated/bridge.rs"
+    );
+}
+
 /// Generated copy owned by `flora-client-api-contracts`; included by path so both the producer's
 /// fixture tests and the client crate compile exactly the checked-in bytes.
 #[allow(

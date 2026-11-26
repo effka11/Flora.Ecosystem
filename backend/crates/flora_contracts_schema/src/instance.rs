@@ -9,9 +9,10 @@
 //! silent pass. A contract that starts using an unvalidated keyword must extend this module.
 //!
 //! Supported: `$ref` (local `#/$defs/*`), `type` (string or array), `enum`, `const`, `anyOf`,
-//! `required`, `properties`, `additionalProperties` (boolean or schema), `items`, `minimum`,
-//! `maximum`, `minLength`, `maxLength`. Non-assertion keywords (`$schema`, `$defs`, `title`,
-//! `description`, `default`, `examples`, `deprecated`, `format`, `x-*`) are ignored.
+//! `required`, `properties`, `additionalProperties` (boolean or schema), `items`, `minItems`,
+//! `maxItems`, `uniqueItems`, `minimum`, `maximum`, `minLength`, `maxLength`. Non-assertion
+//! keywords (`$schema`, `$defs`, `title`, `description`, `default`, `examples`, `deprecated`,
+//! `format`, `x-*`) are ignored.
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -154,6 +155,27 @@ fn validate(source: &str, root: &Value, schema: &Value, instance: &Value, at: &s
         }
     }
 
+    if let Value::Array(items) = instance {
+        if let Some(minimum) = object.get("minItems") {
+            require_items(source, at, "minItems", minimum, items, Order::AtLeast)?;
+        }
+        if let Some(maximum) = object.get("maxItems") {
+            require_items(source, at, "maxItems", maximum, items, Order::AtMost)?;
+        }
+        if let Some(unique) = object.get("uniqueItems") {
+            let unique = unique
+                .as_bool()
+                .with_context(|| format!("{source}: uniqueItems at {at} must be a boolean"))?;
+            if unique {
+                for (index, item) in items.iter().enumerate() {
+                    if items[..index].contains(item) {
+                        bail!("{source}: instance at {at}[{index}] duplicates an earlier item");
+                    }
+                }
+            }
+        }
+    }
+
     if let (Value::Array(items), Some(item_schema)) = (instance, object.get("items")) {
         for (index, item) in items.iter().enumerate() {
             validate(source, root, item_schema, item, &format!("{at}[{index}]"))?;
@@ -222,6 +244,28 @@ fn require_length(
     Ok(())
 }
 
+fn require_items(
+    source: &str,
+    at: &str,
+    keyword: &str,
+    bound: &Value,
+    items: &[Value],
+    order: Order,
+) -> Result<()> {
+    let bound = bound
+        .as_u64()
+        .with_context(|| format!("{source}: {keyword} at {at} must be a non-negative integer"))?;
+    let length = items.len() as u64;
+    let ok = match order {
+        Order::AtLeast => length >= bound,
+        Order::AtMost => length <= bound,
+    };
+    if !ok {
+        bail!("{source}: instance at {at} violates {keyword} {bound}");
+    }
+    Ok(())
+}
+
 fn resolve_ref<'a>(source: &str, root: &'a Value, reference: &str, at: &str) -> Result<&'a Value> {
     let name = reference.strip_prefix("#/$defs/").with_context(|| {
         format!("{source}: $ref {reference} at {at} is not a local $defs reference")
@@ -277,6 +321,9 @@ fn is_supported(keyword: &str) -> bool {
                 | "properties"
                 | "additionalProperties"
                 | "items"
+                | "minItems"
+                | "maxItems"
+                | "uniqueItems"
                 | "minimum"
                 | "maximum"
                 | "minLength"
@@ -403,5 +450,44 @@ mod tests {
             validate_instance("test", &schema, nullable, &json!({ "videoUuid": 1 })).is_err(),
             "every branch must be checked"
         );
+    }
+
+    #[test]
+    fn enforces_item_bounds_and_uniqueness() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {
+                "Kinds": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kinds"],
+                    "properties": {
+                        "kinds": {
+                            "type": "array",
+                            "items": { "type": "string", "enum": ["a", "b"] },
+                            "minItems": 1,
+                            "maxItems": 2,
+                            "uniqueItems": true
+                        }
+                    }
+                }
+            }
+        });
+        let kinds = &schema["$defs"]["Kinds"];
+
+        validate_instance("test", &schema, kinds, &json!({ "kinds": ["a"] }))
+            .expect("one item is inside the bounds");
+        validate_instance("test", &schema, kinds, &json!({ "kinds": ["a", "b"] }))
+            .expect("two items are inside the bounds");
+        for (case, instance) in [
+            ("empty", json!({ "kinds": [] })),
+            ("too many", json!({ "kinds": ["a", "b", "a"] })),
+            ("duplicate", json!({ "kinds": ["a", "a"] })),
+        ] {
+            assert!(
+                validate_instance("test", &schema, kinds, &instance).is_err(),
+                "case {case} must be rejected"
+            );
+        }
     }
 }

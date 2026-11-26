@@ -1,0 +1,195 @@
+//! FFI ABI constants and the `#[repr(C)]` event envelope.
+//!
+//! Canonical prose: `documents/security/ffi_abi.md` §1–§2. The numbers below are the ABI: an
+//! existing value is never reused or renumbered, and a breaking change bumps
+//! [`FFI_ABI_VERSION`]. The C mirror is `include/flora_client_ffi.h`; a test asserts both
+//! declare the same layout and constants.
+
+/// ABI version returned by `ffi_abi_version`.
+pub const FFI_ABI_VERSION: u32 = 1;
+
+/// Version of the `#[repr(C)]` envelope header.
+pub const FFI_ENVELOPE_VERSION: u32 = 1;
+
+/// Size of [`FfiEnvelope`] in bytes (C header `FLORA_FFI_ENVELOPE_SIZE`).
+pub const FFI_ENVELOPE_SIZE: usize = 24;
+
+/// Maximum JSON payload of one command or event (`ffi_abi.md` §1).
+pub const FFI_MAX_PAYLOAD: usize = 64 * 1024;
+
+/// Maximum number of live subscriptions.
+pub const FFI_MAX_SUBSCRIPTIONS: usize = 8;
+
+/// Maximum number of `command.completed` events waiting in the queue.
+pub const FFI_CRITICAL_QUEUE_LIMIT: usize = 64;
+
+/// How many completed `request_id`s stay replayable for idempotent duplicates.
+pub const FFI_COMPLETED_LIMIT: usize = 4096;
+
+/// Success.
+pub const FFI_OK: i32 = 0;
+/// Null pointer, invalid UTF-8 or malformed JSON.
+pub const FFI_INVALID_ARGUMENT: i32 = -1;
+/// The output buffer cannot hold every queued event; `out_written` carries the required size.
+pub const FFI_BUFFER_TOO_SMALL: i32 = -2;
+/// Unknown command kind or an event mask with undefined bits.
+pub const FFI_UNSUPPORTED_KIND: i32 = -3;
+/// The command needs a successful `bridge.handshake` first.
+pub const FFI_NOT_HANDSHAKED: i32 = -4;
+/// No such subscription or request id.
+pub const FFI_UNKNOWN_REQUEST: i32 = -5;
+/// Payload above [`FFI_MAX_PAYLOAD`].
+pub const FFI_PAYLOAD_TOO_LARGE: i32 = -6;
+/// A Rust panic crossed a handler and was caught at the boundary.
+pub const FFI_PANIC: i32 = -7;
+/// No free subscription slot.
+pub const FFI_SUBSCRIPTION_LIMIT: i32 = -8;
+/// The critical queue is full; the command was not executed and may be retried.
+pub const FFI_BACKPRESSURE: i32 = -9;
+/// The UI was built against another ABI version; the handshake is refused, never downgraded.
+pub const FFI_UNSUPPORTED_ABI_VERSION: i32 = -10;
+
+/// Numeric event kinds; bit `kind - 1` is the subscription mask bit.
+pub mod event_kind {
+    /// `bridge.ready`: the handshake was accepted; payload is the bridge `BridgeHandshake` DTO.
+    pub const BRIDGE_READY: u32 = 1;
+    /// `session.state`: token-free session state changed.
+    pub const SESSION_STATE: u32 = 2;
+    /// `state.snapshot`: full state at a generation; completes a snapshot command.
+    pub const STATE_SNAPSHOT: u32 = 3;
+    /// `command.completed`: one command finished; correlated by `request_id`.
+    pub const COMMAND_COMPLETED: u32 = 4;
+    /// `metrics.dropped`: droppable delivery counters (latest-wins).
+    pub const METRICS_DROPPED: u32 = 5;
+    /// Number of defined event kinds.
+    pub const COUNT: u32 = 5;
+}
+
+/// Numeric command kinds.
+pub mod command_kind {
+    /// `bridge.handshake`: payload is the bridge `BridgeHandshake` DTO.
+    pub const BRIDGE_HANDSHAKE: u32 = 1;
+    /// `state.snapshot`: payload is the bridge `StateSnapshotRequest` DTO.
+    pub const STATE_SNAPSHOT: u32 = 2;
+    /// `session.sign_out`: no payload; clears the token-free session.
+    pub const SESSION_SIGN_OUT: u32 = 3;
+    /// `bridge.ping`: no payload; a latency probe answered by `command.completed`.
+    pub const BRIDGE_PING: u32 = 4;
+}
+
+/// One event frame header: a fixed `#[repr(C)]` prefix followed by `payload_len` UTF-8 JSON
+/// bytes. Field order, offsets and size are the ABI (`ffi_abi.md` §1).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FfiEnvelope {
+    /// [`FFI_ENVELOPE_VERSION`].
+    pub version: u32,
+    /// Event kind; one of [`event_kind`].
+    pub kind: u32,
+    /// Critical-state generation the frame was produced at.
+    pub generation: u64,
+    /// Payload schema version of this kind.
+    pub payload_version: u32,
+    /// UTF-8 JSON payload length in bytes; a frame is `size_of::<FfiEnvelope>() + payload_len`.
+    pub payload_len: u32,
+}
+
+/// Subscriptions take a bit per event kind.
+#[must_use]
+pub const fn event_mask(kind: u32) -> u32 {
+    if kind >= 1 && kind <= event_kind::COUNT {
+        1 << (kind - 1)
+    } else {
+        0
+    }
+}
+
+/// Mask of every defined event kind.
+#[must_use]
+pub const fn all_events_mask() -> u32 {
+    (1 << event_kind::COUNT) - 1
+}
+
+impl FfiEnvelope {
+    /// Serialize the header into its wire bytes (native endianness, like the C struct).
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; FFI_ENVELOPE_SIZE] {
+        let mut bytes = [0_u8; FFI_ENVELOPE_SIZE];
+        bytes[0..4].copy_from_slice(&self.version.to_ne_bytes());
+        bytes[4..8].copy_from_slice(&self.kind.to_ne_bytes());
+        bytes[8..16].copy_from_slice(&self.generation.to_ne_bytes());
+        bytes[16..20].copy_from_slice(&self.payload_version.to_ne_bytes());
+        bytes[20..24].copy_from_slice(&self.payload_len.to_ne_bytes());
+        bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{align_of, size_of};
+
+    #[test]
+    fn the_envelope_layout_matches_the_c_header() {
+        assert_eq!(size_of::<FfiEnvelope>(), FFI_ENVELOPE_SIZE);
+        assert_eq!(size_of::<FfiEnvelope>(), 24);
+        assert_eq!(align_of::<FfiEnvelope>(), 8);
+        let header = include_str!("../include/flora_client_ffi.h");
+        assert!(header.contains("FLORA_FFI_ENVELOPE_SIZE 24"), "{header}");
+        assert!(header.contains("uint32_t version;"), "{header}");
+        assert!(header.contains("uint32_t kind;"), "{header}");
+        assert!(header.contains("uint64_t generation;"), "{header}");
+        assert!(header.contains("uint32_t payload_version;"), "{header}");
+        assert!(header.contains("uint32_t payload_len;"), "{header}");
+    }
+
+    #[test]
+    fn the_envelope_bytes_are_field_order_preserving() {
+        let envelope = FfiEnvelope {
+            version: FFI_ENVELOPE_VERSION,
+            kind: event_kind::STATE_SNAPSHOT,
+            generation: 7,
+            payload_version: 1,
+            payload_len: 3,
+        };
+        let bytes = envelope.to_bytes();
+        assert_eq!(
+            u32::from_ne_bytes(bytes[0..4].try_into().expect("4 bytes")),
+            1
+        );
+        assert_eq!(
+            u32::from_ne_bytes(bytes[4..8].try_into().expect("4 bytes")),
+            3
+        );
+        assert_eq!(
+            u64::from_ne_bytes(bytes[8..16].try_into().expect("8 bytes")),
+            7
+        );
+        assert_eq!(
+            u32::from_ne_bytes(bytes[16..20].try_into().expect("4 bytes")),
+            1
+        );
+        assert_eq!(
+            u32::from_ne_bytes(bytes[20..24].try_into().expect("4 bytes")),
+            3
+        );
+    }
+
+    #[test]
+    fn every_defined_kind_has_its_own_mask_bit() {
+        assert_eq!(event_mask(event_kind::BRIDGE_READY), 1);
+        assert_eq!(event_mask(event_kind::METRICS_DROPPED), 1 << 4);
+        assert_eq!(all_events_mask(), 0b1_1111);
+        assert_eq!(event_mask(0), 0);
+        assert_eq!(event_mask(event_kind::COUNT + 1), 0);
+    }
+}
+
+/// Command kinds that exist only in test builds; never part of the published ABI.
+#[cfg(test)]
+pub mod test_command_kind {
+    /// Panics inside the handler to prove the boundary catches unwinding.
+    pub const PANIC: u32 = 0xFFFF_FF01;
+    /// Emits a droppable metrics event to exercise the drop policy.
+    pub const DROPPABLE: u32 = 0xFFFF_FF02;
+}

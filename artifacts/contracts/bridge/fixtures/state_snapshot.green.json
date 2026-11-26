@@ -1,0 +1,15 @@
+{
+  "requestId": 7,
+  "generation": 3,
+  "sessionState": {
+    "status": "twoFactorPending",
+    "expiresAtMs": null,
+    "requiresProfileCompletion": null,
+    "twoFactorEnabled": null,
+    "challengeError": "Invalid code"
+  },
+  "dropCounters": {
+    "criticalCoalesced": 1,
+    "droppableDropped": 0
+  }
+}

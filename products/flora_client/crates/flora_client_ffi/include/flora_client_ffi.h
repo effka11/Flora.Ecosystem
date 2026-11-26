@@ -1,0 +1,91 @@
+/*
+ * flora_client_ffi.h — C ABI of the Flora.Client native core (flora-client-ffi, W9a).
+ *
+ * Canonical prose: documents/security/ffi_abi.md. This header mirrors src/abi.rs; a Rust test
+ * fails when the two drift. Frames are a fixed header followed by UTF-8 JSON:
+ *
+ *   [ flora_ffi_envelope (24 bytes) ][ payload_len bytes of JSON ]
+ *
+ * Events are drained only by flora_ffi_poll_events; the subscription callback is wake-only and
+ * carries no payload. Every function is safe to call from any thread; the implementation never
+ * unwinds across the boundary and reports FFI_PANIC instead.
+ */
+#ifndef FLORA_CLIENT_FFI_H
+#define FLORA_CLIENT_FFI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define FLORA_FFI_ABI_VERSION 1u
+#define FLORA_FFI_ENVELOPE_VERSION 1u
+#define FLORA_FFI_ENVELOPE_SIZE 24
+#define FLORA_FFI_MAX_PAYLOAD (64u * 1024u)
+#define FLORA_FFI_MAX_SUBSCRIPTIONS 8
+#define FLORA_FFI_CRITICAL_QUEUE_LIMIT 64
+
+typedef enum flora_ffi_status {
+    FLORA_FFI_OK = 0,
+    FLORA_FFI_INVALID_ARGUMENT = -1,
+    FLORA_FFI_BUFFER_TOO_SMALL = -2,
+    FLORA_FFI_UNSUPPORTED_KIND = -3,
+    FLORA_FFI_NOT_HANDSHAKED = -4,
+    FLORA_FFI_UNKNOWN_REQUEST = -5,
+    FLORA_FFI_PAYLOAD_TOO_LARGE = -6,
+    FLORA_FFI_PANIC = -7,
+    FLORA_FFI_SUBSCRIPTION_LIMIT = -8,
+    FLORA_FFI_BACKPRESSURE = -9,
+    FLORA_FFI_UNSUPPORTED_ABI_VERSION = -10
+} flora_ffi_status;
+
+typedef enum flora_ffi_event_kind {
+    FLORA_FFI_EVENT_BRIDGE_READY = 1,
+    FLORA_FFI_EVENT_SESSION_STATE = 2,
+    FLORA_FFI_EVENT_STATE_SNAPSHOT = 3,
+    FLORA_FFI_EVENT_COMMAND_COMPLETED = 4,
+    FLORA_FFI_EVENT_METRICS_DROPPED = 5
+} flora_ffi_event_kind;
+
+typedef enum flora_ffi_command_kind {
+    FLORA_FFI_COMMAND_BRIDGE_HANDSHAKE = 1,
+    FLORA_FFI_COMMAND_STATE_SNAPSHOT = 2,
+    FLORA_FFI_COMMAND_SESSION_SIGN_OUT = 3,
+    FLORA_FFI_COMMAND_BRIDGE_PING = 4
+} flora_ffi_command_kind;
+
+/* Fixed prefix of every event frame; payload follows at offset 24. */
+typedef struct flora_ffi_envelope {
+    uint32_t version;
+    uint32_t kind;
+    uint64_t generation;
+    uint32_t payload_version;
+    uint32_t payload_len;
+} flora_ffi_envelope;
+
+typedef uint64_t flora_ffi_subscription_id;
+
+/* Wake-only notification: drain with flora_ffi_poll_events, never from here. */
+typedef void (*flora_ffi_callback)(void *user_data);
+
+uint32_t flora_ffi_abi_version(void);
+
+flora_ffi_subscription_id flora_ffi_subscribe(uint32_t kind_mask,
+                                                flora_ffi_callback callback,
+                                                void *user_data);
+
+int32_t flora_ffi_unsubscribe(flora_ffi_subscription_id id);
+
+int32_t flora_ffi_poll_events(uint8_t *buffer, size_t capacity, size_t *out_written);
+
+int32_t flora_ffi_command(uint32_t kind, uint64_t request_id, const uint8_t *payload, size_t len);
+
+int32_t flora_ffi_cancel(uint64_t request_id);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* FLORA_CLIENT_FFI_H */

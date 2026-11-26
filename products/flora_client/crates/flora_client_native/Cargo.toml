@@ -1,0 +1,17 @@
+[package]
+name = "flora-client-native"
+description = "Flora.Client native adapters: OS clock/RNG, telemetry counters and the secure token-store seam (functional product Flora.Client)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `next_architecture.md` 8.1: the native compositor wraps the core and enables the token pairs
+# that web never names. Kernel adapters (`economy`/`personhood`/`frc`) stay feature-gated follow-ups.
+flora-client = { path = "../flora_client", features = ["native-session"] }
+getrandom = { workspace = true }

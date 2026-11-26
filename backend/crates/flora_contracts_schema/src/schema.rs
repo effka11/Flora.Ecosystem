@@ -26,6 +26,10 @@ use crate::generated::auth_contract::{
 };
 use crate::generated::bff_policy::BffPolicy;
 use crate::generated::bridge_abi_version::BridgeAbiVersion;
+use crate::generated::bridge_contracts::{
+    BridgeHandshake, CommandResultDto, DropCountersDto, SessionStateDto, StateSnapshotDto,
+    StateSnapshotRequest,
+};
 use crate::generated::epoch_check::{FscpEpochCheckRequest, FscpEpochCheckResponse};
 use crate::generated::feed::{
     CreatePostRequest, CreatePostResponse, FeedPageDto, FeedPostDto, FollowedReposterDto,
@@ -49,6 +53,59 @@ pub const BRIDGE_ABI_VERSION_GREEN_FIXTURE: &str =
 /// Invalid `bridge_abi_version` envelope (version below minimum, blank `ui_build_id`).
 pub const BRIDGE_ABI_VERSION_RED_FIXTURE: &str =
     "artifacts/contracts/bridge/fixtures/bridge_abi_version.red.json";
+/// Hand-authored native UI <-> `flora-client-ffi` command/event schema (`$defs` only, P7-1a).
+pub const BRIDGE_SCHEMA: &str = "artifacts/contracts/bridge/bridge.schema.json";
+/// Valid `BridgeHandshake` payload (matches the published envelope fixtures).
+pub const BRIDGE_HANDSHAKE_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_handshake.green.json";
+/// `BridgeHandshake` with a blank `ui_build_id`; must be rejected.
+pub const BRIDGE_HANDSHAKE_BLANK_BUILD_ID: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_handshake.red.blank_ui_build_id.json";
+/// `BridgeHandshake` with version `0`; must be rejected.
+pub const BRIDGE_HANDSHAKE_ZERO_VERSION: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_handshake.red.zero_version.json";
+/// `BridgeHandshake` with an undeclared field; must be rejected.
+pub const BRIDGE_HANDSHAKE_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_handshake.red.unknown_field.json";
+/// Valid authenticated `SessionStateDto`.
+pub const SESSION_STATE_AUTHENTICATED_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_state.authenticated.green.json";
+/// `SessionStateDto` without `twoFactorEnabled`; must be rejected.
+pub const SESSION_STATE_MISSING_TWO_FACTOR: &str =
+    "artifacts/contracts/bridge/fixtures/session_state.red.missing_two_factor.json";
+/// `SessionStateDto` with an undeclared status; must be rejected.
+pub const SESSION_STATE_UNKNOWN_STATUS: &str =
+    "artifacts/contracts/bridge/fixtures/session_state.red.unknown_status.json";
+/// Valid `StateSnapshotDto` with a pending-challenge session.
+pub const STATE_SNAPSHOT_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/state_snapshot.green.json";
+/// `StateSnapshotDto` without `generation`; must be rejected.
+pub const STATE_SNAPSHOT_MISSING_GENERATION: &str =
+    "artifacts/contracts/bridge/fixtures/state_snapshot.red.missing_generation.json";
+/// Valid `StateSnapshotRequest`.
+pub const STATE_SNAPSHOT_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/state_snapshot_request.green.json";
+/// `StateSnapshotRequest` with no kinds; must be rejected.
+pub const STATE_SNAPSHOT_REQUEST_EMPTY: &str =
+    "artifacts/contracts/bridge/fixtures/state_snapshot_request.red.empty_kinds.json";
+/// `StateSnapshotRequest` with an undeclared kind; must be rejected.
+pub const STATE_SNAPSHOT_REQUEST_UNKNOWN_KIND: &str =
+    "artifacts/contracts/bridge/fixtures/state_snapshot_request.red.unknown_kind.json";
+/// Valid `CommandResultDto`.
+pub const COMMAND_RESULT_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/command_result.green.json";
+/// `CommandResultDto` with an undeclared status; must be rejected.
+pub const COMMAND_RESULT_UNKNOWN_STATUS: &str =
+    "artifacts/contracts/bridge/fixtures/command_result.red.unknown_status.json";
+/// `CommandResultDto` with a negative `requestId`; must be rejected.
+pub const COMMAND_RESULT_NEGATIVE_REQUEST_ID: &str =
+    "artifacts/contracts/bridge/fixtures/command_result.red.negative_request_id.json";
+/// Valid `DropCountersDto`.
+pub const DROP_COUNTERS_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/drop_counters.green.json";
+/// `DropCountersDto` with a negative counter; must be rejected.
+pub const DROP_COUNTERS_NEGATIVE: &str =
+    "artifacts/contracts/bridge/fixtures/drop_counters.red.negative.json";
 /// Generated `FscpContractsManifest` schema.
 pub const FSCP_CONTRACTS_SCHEMA: &str = "artifacts/contracts/fscp-contracts.schema.json";
 
@@ -320,6 +377,9 @@ const BRIDGE_ABI_VERSION_RUST: &str =
 /// Checked-in `typify` output for the FSCP contract manifest.
 const FSCP_CONTRACTS_MANIFEST_RUST: &str =
     "backend/crates/flora_contracts_schema/generated/fscp_contracts_manifest.rs";
+/// Checked-in `typify` output for the bridge command/event DTOs (P7-1a).
+const BRIDGE_CONTRACTS_RUST: &str =
+    "products/flora_client/crates/flora_client_bridge_contracts/src/generated/bridge.rs";
 /// Checked-in `typify` output for the shell `$defs`; consumed by `apps/_shared/server` in P4-2a.
 const SHELL_CONTRACT_RUST: &str = "apps/_shared/server/schema/shell_contract.rs";
 /// Checked-in `typify` output for `BffPolicy`.
@@ -525,6 +585,53 @@ const EPOCH_CHECK_COUNTERS: [(&str, &str); 4] = [
 ];
 /// `Number.MAX_SAFE_INTEGER`: the same counters travel to the TypeScript client.
 const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+/// The bridge command/event `$defs` objects and their sorted field allowlists (P7-1a).
+/// `BridgeHandshake` keeps the published envelope's snake_case fields; every other object is
+/// camelCase (`ffi_abi.md` §2, ADR-22).
+const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 6] = [
+    ("BridgeHandshake", &["bridge_abi_version", "ui_build_id"]),
+    (
+        "CommandResultDto",
+        &["error", "errorCode", "requestId", "status"],
+    ),
+    (
+        "DropCountersDto",
+        &["criticalCoalesced", "droppableDropped"],
+    ),
+    (
+        "SessionStateDto",
+        &[
+            "challengeError",
+            "expiresAtMs",
+            "requiresProfileCompletion",
+            "status",
+            "twoFactorEnabled",
+        ],
+    ),
+    (
+        "StateSnapshotDto",
+        &["dropCounters", "generation", "requestId", "sessionState"],
+    ),
+    ("StateSnapshotRequest", &["kinds"]),
+];
+/// The bridge command/event `$defs` enums and their closed vocabularies, in declaration order.
+const BRIDGE_ENUMS: [(&str, &[&str]); 3] = [
+    ("BridgeCommandStatus", &["ok", "rejected", "cancelled"]),
+    (
+        "BridgeSessionStatus",
+        &["anonymous", "twoFactorPending", "authenticated"],
+    ),
+    ("BridgeStateKind", &["session.state"]),
+];
+/// Bridge counter fields: non-negative `uint64` inside the JS safe-integer range.
+const BRIDGE_COUNTERS: [(&str, &str); 5] = [
+    ("CommandResultDto", "requestId"),
+    ("DropCountersDto", "criticalCoalesced"),
+    ("DropCountersDto", "droppableDropped"),
+    ("SessionStateDto", "expiresAtMs"),
+    ("StateSnapshotDto", "generation"),
+];
 
 /// The media sign `$defs` inventory and the field allowlist of its objects, sorted.
 const MEDIA_SIGNING_OBJECT_FIELDS: [(&str, &[&str]); 4] = [
@@ -797,6 +904,7 @@ pub fn check() -> Result<()> {
     let mut schema_files = Vec::new();
     collect_schemas(&root.join(CONTRACTS_DIR), &mut schema_files)?;
     let mut bridge_schema = None;
+    let mut bridge_contract_schema = None;
     let mut shell_schema = None;
     let mut bff_schema = None;
     let mut auth_schema = None;
@@ -808,6 +916,7 @@ pub fn check() -> Result<()> {
 
     let checked_in = [
         BRIDGE_ABI_VERSION_SCHEMA,
+        BRIDGE_SCHEMA,
         FSCP_CONTRACTS_SCHEMA,
         SHELL_SCHEMA,
         BFF_SCHEMA,
@@ -839,6 +948,8 @@ pub fn check() -> Result<()> {
         validate_schema_document(name, &schema)?;
         if name == BRIDGE_ABI_VERSION_SCHEMA {
             bridge_schema = Some(schema);
+        } else if name == BRIDGE_SCHEMA {
+            bridge_contract_schema = Some(schema);
         } else if name == SHELL_SCHEMA {
             shell_schema = Some(schema);
         } else if name == BFF_SCHEMA {
@@ -860,6 +971,9 @@ pub fn check() -> Result<()> {
     let bridge_schema =
         bridge_schema.with_context(|| format!("{BRIDGE_ABI_VERSION_SCHEMA}: not validated"))?;
     assert_bridge_envelope_invariants(&bridge_schema)?;
+    let bridge_contract_schema =
+        bridge_contract_schema.with_context(|| format!("{BRIDGE_SCHEMA}: not validated"))?;
+    assert_bridge_contract(&bridge_contract_schema)?;
     let shell_schema = shell_schema.with_context(|| format!("{SHELL_SCHEMA}: not validated"))?;
     assert_shell_contract(&shell_schema)?;
     let bff_schema = bff_schema.with_context(|| format!("{BFF_SCHEMA}: not validated"))?;
@@ -904,6 +1018,7 @@ pub fn check() -> Result<()> {
     println!("contract-schema: bridge_abi_version green fixture accepted, red fixture rejected");
 
     check_shell_fixtures()?;
+    check_bridge_contract_fixtures(&bridge_contract_schema)?;
     check_bff_fixtures()?;
     check_auth_fixtures(&auth_schema)?;
     check_epoch_check_fixtures(&epoch_check_schema)?;
@@ -994,6 +1109,125 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
         .get("$defs")
         .and_then(Value::as_object)
         .with_context(|| format!("{source}: $defs must be an object"))
+}
+
+/// The bridge command/event contract stays a closed, additive surface: object DTOs are closed
+/// with explicit nulls, enums are closed, counters are JS-safe `uint64` and the snapshot
+/// request names its kinds (`ffi_abi.md` §1-§4, ADR-22).
+fn assert_bridge_contract(schema: &Value) -> Result<()> {
+    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(1) {
+        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 1");
+    }
+    let defs = defs_of(BRIDGE_SCHEMA, schema)?;
+    let mut inventory = BRIDGE_OBJECT_FIELDS
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(BRIDGE_ENUMS.iter().map(|(name, _)| *name))
+        .collect::<Vec<_>>();
+    inventory.sort_unstable();
+    assert_defs_inventory(BRIDGE_SCHEMA, defs, &inventory)?;
+
+    for (name, fields) in BRIDGE_OBJECT_FIELDS {
+        assert_object_definition(BRIDGE_SCHEMA, defs, name)?;
+        assert_closed_properties(BRIDGE_SCHEMA, defs, name, fields)?;
+        assert_required_set(BRIDGE_SCHEMA, defs, name, fields)?;
+        if name == "BridgeHandshake" {
+            continue;
+        }
+        for field in fields {
+            assert_camel_case(BRIDGE_SCHEMA, name, field)?;
+        }
+    }
+    for (name, values) in BRIDGE_ENUMS {
+        let definition = schema_def(BRIDGE_SCHEMA, defs, name)?;
+        if definition.get("type").and_then(Value::as_str) != Some("string") {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name} must be a string enum");
+        }
+        let declared = definition
+            .get("enum")
+            .and_then(Value::as_array)
+            .with_context(|| format!("{BRIDGE_SCHEMA}: $defs.{name}.enum must be an array"))?
+            .iter()
+            .map(|value| {
+                value.as_str().map(str::to_owned).with_context(|| {
+                    format!("{BRIDGE_SCHEMA}: $defs.{name}.enum entries must be strings")
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let expected = values
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect::<Vec<_>>();
+        if declared != expected {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.{name}.enum drifted: expected {expected:?}, found {declared:?}"
+            );
+        }
+    }
+    for (name, field) in BRIDGE_COUNTERS {
+        let counter = property_of(BRIDGE_SCHEMA, defs, name, field)?;
+        if counter.get("format").and_then(Value::as_str) != Some("uint64") {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.{field} must declare format uint64");
+        }
+        if counter.get("minimum").and_then(Value::as_u64) != Some(0) {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.{field} must declare minimum 0");
+        }
+        if counter.get("maximum").and_then(Value::as_u64) != Some(JS_SAFE_INTEGER) {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.{field} must declare maximum {JS_SAFE_INTEGER}");
+        }
+    }
+    let version = property_of(BRIDGE_SCHEMA, defs, "BridgeHandshake", "bridge_abi_version")?;
+    if version.get("type").and_then(Value::as_str) != Some("integer")
+        || version.get("format").and_then(Value::as_str) != Some("uint32")
+        || version.get("minimum").and_then(Value::as_u64) != Some(1)
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.BridgeHandshake.bridge_abi_version must be a uint32 >= 1 (published envelope)"
+        );
+    }
+    let status = property_of(BRIDGE_SCHEMA, defs, "SessionStateDto", "status")?;
+    if status.get("$ref").and_then(Value::as_str) != Some("#/$defs/BridgeSessionStatus") {
+        bail!("{BRIDGE_SCHEMA}: $defs.SessionStateDto.status must reference BridgeSessionStatus");
+    }
+    let kinds = property_of(BRIDGE_SCHEMA, defs, "StateSnapshotRequest", "kinds")?;
+    if kinds.get("type").and_then(Value::as_str) != Some("array") {
+        bail!("{BRIDGE_SCHEMA}: $defs.StateSnapshotRequest.kinds must be an array");
+    }
+    if kinds
+        .get("items")
+        .and_then(|items| items.get("$ref"))
+        .and_then(Value::as_str)
+        != Some("#/$defs/BridgeStateKind")
+    {
+        bail!("{BRIDGE_SCHEMA}: $defs.StateSnapshotRequest.kinds must reference BridgeStateKind");
+    }
+    if kinds.get("minItems").and_then(Value::as_u64) != Some(1)
+        || kinds.get("maxItems").and_then(Value::as_u64) != Some(8)
+        || kinds.get("uniqueItems") != Some(&Value::Bool(true))
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.StateSnapshotRequest.kinds must declare minItems 1, maxItems 8 and uniqueItems true"
+        );
+    }
+    let session_state = property_of(BRIDGE_SCHEMA, defs, "StateSnapshotDto", "sessionState")?;
+    let any_of = session_state
+        .get("anyOf")
+        .and_then(Value::as_array)
+        .with_context(|| {
+            format!("{BRIDGE_SCHEMA}: $defs.StateSnapshotDto.sessionState must be an anyOf")
+        })?;
+    let references_session = any_of
+        .iter()
+        .any(|entry| entry.get("$ref").and_then(Value::as_str) == Some("#/$defs/SessionStateDto"));
+    let allows_null = any_of
+        .iter()
+        .any(|entry| entry.get("type").and_then(Value::as_str) == Some("null"));
+    if !references_session || !allows_null {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.StateSnapshotDto.sessionState must allow SessionStateDto or null"
+        );
+    }
+    Ok(())
 }
 
 /// The shell contract publishes the exact `$defs` inventory, keeps provisional parts marked
@@ -1783,6 +2017,117 @@ fn check_auth_fixtures(schema: &Value) -> Result<()> {
     Ok(())
 }
 
+fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
+    for (definition, fixture) in [
+        ("BridgeHandshake", BRIDGE_HANDSHAKE_GREEN),
+        ("SessionStateDto", SESSION_STATE_AUTHENTICATED_GREEN),
+        ("StateSnapshotDto", STATE_SNAPSHOT_GREEN),
+        ("StateSnapshotRequest", STATE_SNAPSHOT_REQUEST_GREEN),
+        ("CommandResultDto", COMMAND_RESULT_GREEN),
+        ("DropCountersDto", DROP_COUNTERS_GREEN),
+    ] {
+        accept_instance(BRIDGE_SCHEMA, schema, definition, fixture)?;
+    }
+
+    accept_fixture::<BridgeHandshake>(BRIDGE_HANDSHAKE_GREEN)?;
+    accept_fixture::<SessionStateDto>(SESSION_STATE_AUTHENTICATED_GREEN)?;
+    accept_fixture::<StateSnapshotDto>(STATE_SNAPSHOT_GREEN)?;
+    accept_fixture::<StateSnapshotRequest>(STATE_SNAPSHOT_REQUEST_GREEN)?;
+    accept_fixture::<CommandResultDto>(COMMAND_RESULT_GREEN)?;
+    accept_fixture::<DropCountersDto>(DROP_COUNTERS_GREEN)?;
+
+    for (definition, fixture, why) in [
+        (
+            "BridgeHandshake",
+            BRIDGE_HANDSHAKE_BLANK_BUILD_ID,
+            "ui_build_id cannot be blank",
+        ),
+        (
+            "BridgeHandshake",
+            BRIDGE_HANDSHAKE_ZERO_VERSION,
+            "the ABI version starts at 1",
+        ),
+        (
+            "BridgeHandshake",
+            BRIDGE_HANDSHAKE_UNKNOWN_FIELD,
+            "the handshake is a closed envelope",
+        ),
+        (
+            "SessionStateDto",
+            SESSION_STATE_MISSING_TWO_FACTOR,
+            "every session field is explicit",
+        ),
+        (
+            "SessionStateDto",
+            SESSION_STATE_UNKNOWN_STATUS,
+            "the session status vocabulary is closed",
+        ),
+        (
+            "StateSnapshotDto",
+            STATE_SNAPSHOT_MISSING_GENERATION,
+            "a snapshot always carries its generation",
+        ),
+        (
+            "StateSnapshotRequest",
+            STATE_SNAPSHOT_REQUEST_EMPTY,
+            "a snapshot request names at least one kind",
+        ),
+        (
+            "StateSnapshotRequest",
+            STATE_SNAPSHOT_REQUEST_UNKNOWN_KIND,
+            "the state kind vocabulary is closed",
+        ),
+        (
+            "CommandResultDto",
+            COMMAND_RESULT_UNKNOWN_STATUS,
+            "the command status vocabulary is closed",
+        ),
+        (
+            "CommandResultDto",
+            COMMAND_RESULT_NEGATIVE_REQUEST_ID,
+            "request ids are non-negative",
+        ),
+        (
+            "DropCountersDto",
+            DROP_COUNTERS_NEGATIVE,
+            "drop counters are non-negative",
+        ),
+    ] {
+        reject_instance(BRIDGE_SCHEMA, schema, definition, fixture, why)?;
+    }
+
+    reject_fixture::<BridgeHandshake>(
+        BRIDGE_HANDSHAKE_BLANK_BUILD_ID,
+        "ui_build_id cannot be blank",
+    )?;
+    reject_fixture::<BridgeHandshake>(
+        BRIDGE_HANDSHAKE_ZERO_VERSION,
+        "the ABI version starts at 1",
+    )?;
+    reject_fixture::<BridgeHandshake>(
+        BRIDGE_HANDSHAKE_UNKNOWN_FIELD,
+        "the handshake is a closed envelope",
+    )?;
+    reject_fixture::<SessionStateDto>(
+        SESSION_STATE_MISSING_TWO_FACTOR,
+        "every session field is explicit",
+    )?;
+    reject_fixture::<StateSnapshotDto>(
+        STATE_SNAPSHOT_MISSING_GENERATION,
+        "a snapshot always carries its generation",
+    )?;
+    reject_fixture::<CommandResultDto>(
+        COMMAND_RESULT_NEGATIVE_REQUEST_ID,
+        "request ids are non-negative",
+    )?;
+    reject_fixture::<DropCountersDto>(DROP_COUNTERS_NEGATIVE, "drop counters are non-negative")?;
+    // `state_snapshot_request.red.empty_kinds.json` is rejected by the schema only: typify has
+    // no `minItems` for a `Vec`, so the generated type accepts an empty list and the FFI
+    // validates the request before executing it.
+    println!("contract-schema: bridge green fixtures accepted, red fixtures rejected");
+    Ok(())
+}
+
 fn check_epoch_check_fixtures(schema: &Value) -> Result<()> {
     accept_instance(
         EPOCH_CHECK_SCHEMA,
@@ -2289,6 +2634,9 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
     validate_schema_document(FSCP_CONTRACTS_SCHEMA, &fscp_schema)?;
     let bridge_schema = read_json(BRIDGE_ABI_VERSION_SCHEMA)?;
     validate_schema_document(BRIDGE_ABI_VERSION_SCHEMA, &bridge_schema)?;
+    let bridge_contract_schema = read_json(BRIDGE_SCHEMA)?;
+    validate_schema_document(BRIDGE_SCHEMA, &bridge_contract_schema)?;
+    assert_bridge_contract(&bridge_contract_schema)?;
     let shell_schema = read_json(SHELL_SCHEMA)?;
     validate_schema_document(SHELL_SCHEMA, &shell_schema)?;
     assert_shell_contract(&shell_schema)?;
@@ -2322,6 +2670,10 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
         GeneratedFile {
             path: BRIDGE_ABI_VERSION_RUST,
             contents: rust_from_schema(BRIDGE_ABI_VERSION_SCHEMA, &bridge_schema)?,
+        },
+        GeneratedFile {
+            path: BRIDGE_CONTRACTS_RUST,
+            contents: rust_from_defs(BRIDGE_SCHEMA, &bridge_contract_schema)?,
         },
         GeneratedFile {
             path: FSCP_CONTRACTS_MANIFEST_RUST,

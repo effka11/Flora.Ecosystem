@@ -1354,6 +1354,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flora-client-bridge-contracts"
+version = "0.15.0-alpha"
+dependencies = [
+ "regress",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "flora-client-chat"
 version = "0.15.0-alpha"
 dependencies = [
@@ -1365,6 +1374,15 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.18",
  "time",
+]
+
+[[package]]
+name = "flora-client-ffi"
+version = "0.15.0-alpha"
+dependencies = [
+ "flora-client-bridge-contracts",
+ "flora-client-native",
+ "serde_json",
 ]
 
 [[package]]
@@ -1401,6 +1419,14 @@ version = "0.15.0-alpha"
 dependencies = [
  "http",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "flora-client-native"
+version = "0.15.0-alpha"
+dependencies = [
+ "flora-client",
+ "getrandom 0.3.4",
 ]
 
 [[package]]

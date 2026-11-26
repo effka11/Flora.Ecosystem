@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "flora-bridge-contracts",
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values.",
+  "x-bridge-version": 1,
+  "$defs": {
+    "BridgeHandshake": {
+      "title": "BridgeHandshake",
+      "description": "Handshake payload of the bridge.handshake command: the ABI version the UI was built against plus its build id. Same shape as artifacts/contracts/bridge/bridge_abi_version.schema.json; an incompatible version is refused, never downgraded.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bridge_abi_version", "ui_build_id"],
+      "properties": {
+        "bridge_abi_version": {
+          "description": "ABI version of the bridge. Bumped on breaking command/event ABI changes; 1 is the first published version.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "ui_build_id": {
+          "description": "Identifier of the UI build that opened the bridge; used to reject stale shells at handshake.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "BridgeStateKind": {
+      "title": "BridgeStateKind",
+      "description": "State kinds a state.snapshot command may request. The set grows additively; the FFI ABI ignores kinds it does not know.",
+      "type": "string",
+      "enum": ["session.state"]
+    },
+    "BridgeSessionStatus": {
+      "title": "BridgeSessionStatus",
+      "description": "Discriminator of SessionStateDto; mirrors flora-client SessionState.",
+      "type": "string",
+      "enum": ["anonymous", "twoFactorPending", "authenticated"]
+    },
+    "BridgeCommandStatus": {
+      "title": "BridgeCommandStatus",
+      "description": "Outcome of one command. cancelled is produced by ffi_cancel for a request that had not completed.",
+      "type": "string",
+      "enum": ["ok", "rejected", "cancelled"]
+    },
+    "SessionStateDto": {
+      "title": "SessionStateDto",
+      "description": "Token-free session state delivered to the native UI (token_lifecycle.md 1). expiresAtMs, requiresProfileCompletion and twoFactorEnabled are non-null only for authenticated; challengeError is non-null only for twoFactorPending.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "expiresAtMs", "requiresProfileCompletion", "twoFactorEnabled", "challengeError"],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/BridgeSessionStatus"
+        },
+        "expiresAtMs": {
+          "description": "Access-token expiry, milliseconds since the Unix epoch; null unless authenticated.",
+          "type": ["integer", "null"],
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "requiresProfileCompletion": {
+          "description": "The account still has to complete its profile; null unless authenticated.",
+          "type": ["boolean", "null"]
+        },
+        "twoFactorEnabled": {
+          "description": "Second factor is enabled for the account; null unless authenticated.",
+          "type": ["boolean", "null"]
+        },
+        "challengeError": {
+          "description": "Rejected TOTP code message; null outside a pending two-factor challenge.",
+          "type": ["string", "null"],
+          "maxLength": 512
+        }
+      }
+    },
+    "DropCountersDto": {
+      "title": "DropCountersDto",
+      "description": "Delivery counters of the FFI event queue. Critical state coalescing is lossless (the current state replaces an older copy); droppable progress events are dropped by policy.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["criticalCoalesced", "droppableDropped"],
+      "properties": {
+        "criticalCoalesced": {
+          "description": "How many critical events were superseded by a newer copy of the same kind.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "droppableDropped": {
+          "description": "How many droppable events were dropped by the latest/oldest policy.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "StateSnapshotRequest": {
+      "title": "StateSnapshotRequest",
+      "description": "Payload of the state.snapshot command: the state kinds the UI wants after an overflow, restart or generation mismatch.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kinds"],
+      "properties": {
+        "kinds": {
+          "description": "Requested state kinds; at least one, no duplicates.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BridgeStateKind"
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true
+        }
+      }
+    },
+    "StateSnapshotDto": {
+      "title": "StateSnapshotDto",
+      "description": "Payload of the state.snapshot event: the generation the snapshot was taken at, the requested state and the delivery counters. A newer generation replaces the UI local state; requestId is null for snapshots the producer enqueued on its own.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "generation", "sessionState", "dropCounters"],
+      "properties": {
+        "requestId": {
+          "description": "request_id of the state.snapshot command, or null for an unsolicited snapshot.",
+          "type": ["integer", "null"],
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "generation": {
+          "description": "Monotonic generation of the critical state; a gap means the UI must resync.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sessionState": {
+          "description": "Requested session state; null when the kind was not requested.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionStateDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dropCounters": {
+          "$ref": "#/$defs/DropCountersDto"
+        }
+      }
+    },
+    "CommandResultDto": {
+      "title": "CommandResultDto",
+      "description": "Payload of the command.completed event: the request_id, its outcome and, for a rejection, a stable machine code plus a short diagnostic. error is for logs, never for display.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "status", "errorCode", "error"],
+      "properties": {
+        "requestId": {
+          "description": "request_id the command was submitted with.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "$ref": "#/$defs/BridgeCommandStatus"
+        },
+        "errorCode": {
+          "description": "Stable negative FFI error code for a rejection; null when the command succeeded or was cancelled.",
+          "type": ["integer", "null"],
+          "format": "int32",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "error": {
+          "description": "Short diagnostic of the rejection; null when the command succeeded or was cancelled.",
+          "type": ["string", "null"],
+          "maxLength": 256
+        }
+      }
+    }
+  }
+}
