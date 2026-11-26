@@ -1426,7 +1426,12 @@ name = "flora-client-native"
 version = "0.15.0-alpha"
 dependencies = [
  "flora-client",
+ "flora-client-fscp",
+ "fscp-client",
+ "fscp-crypto",
  "getrandom 0.3.4",
+ "serde_json",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

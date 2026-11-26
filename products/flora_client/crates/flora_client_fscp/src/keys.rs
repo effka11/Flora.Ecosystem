@@ -67,8 +67,10 @@ pub enum FscpKeyMaterialError<E> {
 /// Owner normalisation: `ownerUserUuid.trim().toLowerCase()`.
 ///
 /// Shared with the bootstrap orchestration (`crate::bootstrap`) so every owner-keyed store call
-/// funnels through the same rule.
-pub(crate) fn normalize_owner(owner_user_uuid: &str) -> String {
+/// funnels through the same rule. Public because platform adapters that key their own stores
+/// (`flora-client-native`, the FFI host) must not restate the rule.
+#[must_use]
+pub fn normalize_owner(owner_user_uuid: &str) -> String {
     owner_user_uuid.trim().to_lowercase()
 }
 

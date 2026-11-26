@@ -1,6 +1,6 @@
 [package]
 name = "flora-client-native"
-description = "Flora.Client native adapters: OS clock/RNG, telemetry counters and the secure token-store seam (functional product Flora.Client)"
+description = "Flora.Client native adapters: OS clock/RNG, telemetry counters, the secure token-store seam and the FSCP facade (functional product Flora.Client)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,4 +14,15 @@ workspace = true
 # `next_architecture.md` 8.1: the native compositor wraps the core and enables the token pairs
 # that web never names. Kernel adapters (`economy`/`personhood`/`frc`) stay feature-gated follow-ups.
 flora-client = { path = "../flora_client", features = ["native-session"] }
+# The FSCP orchestration the native facade composes (`next_architecture.md` §8.1, P7-1a). Its
+# ports are platform seams; this crate supplies storage, time, entropy and the owner gate.
+flora-client-fscp = { path = "../flora_client_fscp" }
 getrandom = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# Test fixtures only: genuine kernel identities and password backups at the libsodium minimum
+# cost, so the facade tests exercise the real material/backup codecs instead of mocks.
+fscp-client = { path = "../../../fscp/crates/fscp_client" }
+fscp-crypto = { path = "../../../fscp/crates/fscp_crypto" }
+serde_json = { workspace = true }

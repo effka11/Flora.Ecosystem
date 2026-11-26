@@ -5,10 +5,11 @@
 //! `documents/security/token_lifecycle.md`.
 //!
 //! This crate is the native compositor the FFI consumes: it re-exports the core surface the
-//! native host is allowed to see (session controller, ports, token seam) and supplies the two
-//! platform adapters the core requires — a wall clock and an OS randomness source — plus a
-//! telemetry sink. Kernel adapters (`economy`, `personhood`, `frc`) are feature-gated modules and
-//! are deliberately absent from the base build.
+//! native host is allowed to see (session controller, ports, token seam), composes the FSCP
+//! orchestration over native adapters ([`NativeFscpFacade`]), and supplies the platform adapters
+//! the core requires — a wall clock, an OS randomness source for jitter, a fail-closed CSPRNG for
+//! key material — plus a telemetry sink. Kernel adapters (`economy`, `personhood`, `frc`) are
+//! feature-gated modules and are deliberately absent from the base build.
 //!
 //! ## Boundaries
 //!
@@ -16,15 +17,21 @@
 //!   in a later W9a slice.
 //! - **No secrets in the UI path.** [`MemoryTokenStore`] keeps the pair in process memory only;
 //!   the OS keystore adapter is host glue and lands with W9a (`ffi_abi.md` §6).
-//! - **Only `flora-client` internally.** No FSCP, no Social, no apps (`architecture.md` §2.3).
+//! - **Only `flora-client` and the FSCP orchestration internally.** No Social, no apps
+//!   (`architecture.md` §2.3); the FSCP facade is composed here, not in the FFI crate.
 
 mod clock;
+mod fscp;
 mod rng;
 mod telemetry;
 mod token_store;
 
 pub use clock::NativeClock;
-pub use rng::NativeRng;
+pub use fscp::{
+    NativeFscpFacade, NativeOwnerGate, NativeProfileStore, NativeProfileStoreError,
+    NativeProfileSummary, NativeSleeper,
+};
+pub use rng::{NativeCryptoRng, NativeRng};
 pub use telemetry::{NativeTelemetry, NativeTelemetryCounters};
 pub use token_store::MemoryTokenStore;
 

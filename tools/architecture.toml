@@ -748,7 +748,7 @@ product = "Flora.Client"
 owner = "Flora.Client lead"
 platform = "portable"
 status = "existing"
-note = "native compositor: OS clock/RNG, telemetry counters, token-store seam (P7-1a)"
+note = "native compositor: OS clock/RNG, telemetry counters, token-store seam, FSCP facade composition (P7-1a)"
 
 [[crate]]
 name = "flora-client-ffi"
@@ -1000,6 +1000,7 @@ source = "tools/validate_architecture_rust.ps1#floraClientAdjacency"
 "flora-client-http" = ["flora-client-request", "flora-client-api-contracts"]
 "flora-client-native" = [
   "flora-client",
+  "flora-client-fscp",
   "flora-economy-crypto",
   "fpp-core",
   "frc-i",

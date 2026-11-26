@@ -94,3 +94,85 @@
 - `chat` feature surface — W9c2; push/deep-link — P7-2; store packaging — W9d.
 - **P7-1a не закрыт**; P6-3a entry (FFI/bridge parity или recorded ADR exception) не объявлен;
   изменения волны не закоммичены.
+
+## Slice P7-1a (second) — native FSCP facade — 2026-11-26
+
+- **Вход:** HEAD `49ac14f` (`dec`), дерево чистое. Production cutover/G2/P4/P5/P6 exit не
+  объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire/эпохи/backup/БД/i18n не менялись;
+  chat feature не включалась; bridge schema/ABI, FFI command/event `kind`-номера и C header не
+  менялись; Kotlin/Swift glue и cross-build не появлялись.
+- **Модель:** runtime — `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P7-1a | W9a FFI/bridge early slice (second: native FSCP facade) |
+  opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; FFI commands/transport, Kotlin/
+  Swift glue, cross-build, native state store — residual) | гейты ниже | native→fscp edge;
+  facade composition; fail-closed CSPRNG; 9 parity fixtures`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Adjacency | `tools/architecture.toml` `[flora_client_adjacency.crates]`: `flora-client-native` → `flora-client-fscp` (facade composition). Нормативные доки синхронизированы: `next_architecture.md` §8.1 (строка `flora-client-native`, правило «FSCP — только у…») и `architecture.md` §2.3. |
+| Facade | `flora-client-native`: `fscp` module — `NativeProfileStore` (`KeyStorage` поверх `Mutex<BTreeMap>`; token-free `NativeProfileSummary`, без выдачи private halves), `NativeSleeper` (OS timer), `NativeOwnerGate` (`OwnerSerializer` для single-threaded FFI worker), `NativeFscpFacade<A: E2eApi>` с `resolve` / `sync_on_login` / `ensure_key_backup` / `check_epoch` / `load`/`persist`/`has`/`clear` material. `api()` — read-only доступ к host transport. |
+| Entropy | `NativeCryptoRng`: `getrandom`-only, fail-closed (panic на отказе OS CSPRNG → `catch_unwind`/`panic=abort` на FFI-границе), потому что `flora-client-fscp` выводит identity keys из `Rng`-порта. `NativeRng` остаётся jitter-источником core (splitmix-fallback) — doc исправлен. |
+| Surface | `flora-client-fscp`: `normalize_owner` стал `pub` (single source правила `trim().toLowerCase()` для platform-адаптеров; поведение не менялось). |
+| Tests | `flora-client-native/tests/fscp_facade.rs` — 9 фикстур через реальный orchestration с fake host transport: matching profile → `ready`; forced restore из password backup; wrong password → пустой store; transient без локального материала не теряется (1 attempt); sync uploads missing backup; healthy backup `unchanged`; no password `no_password`; `reUnlockRequired`; clear one/all. |
+
+### Архитектурное решение
+
+- **D-P7-1a-2 — FSCP facade живёт в native, не в FFI.** FFI видит ядро только через
+  `flora-client-native` (та же причина, по которой adjacency запрещает `flora-client-ffi →
+  flora-client`); добавлено единственное ребро `native → fscp`. Правило §8.1 обновлено явно:
+  `flora-client-native` — композитор FSCP-оркестрации для Mobile, сам FSCP-state остаётся у
+  `flora-client-fscp-state`/`flora-client-fscp`. FFI command/event surface не расширялась: async
+  transport-команды — следующий срез.
+- **D-P7-1a-3 — fail-closed ключевой CSPRNG.** `flora-client-fscp` берёт identity keys из
+  `flora_client::Rng`; поэтому FSCP-facade использует `NativeCryptoRng` (только OS источник,
+  отказ = остановка операции), а не jitter-совместимый `NativeRng` со splitmix-fallback. Паника
+  не пересекает `extern "C"`; при `panic=abort` процесс завершается — оба исхода fail-closed.
+- **Owner gate.** `OwnerSerializer`-контракт разрешает direct-run для single-threaded platform;
+  FFI runtime сериализует команды на одном worker, поэтому `NativeOwnerGate` — direct-run, а
+  multi-threaded host подаёт свой gate через тот же порт.
+- **Sleeper.** Отдельного reactor нет: `NativeSleeper` спит polling thread. Это допустимо только
+  на FFI worker (команды не идут с UI-потока, `ffi_abi.md` §2); host с общим executor подаёт
+  собственный `Sleeper`.
+
+### Границы
+
+- Новых крейтов нет (**79**); `tools/architecture.toml` — только adjacency-строка; validator 79.
+- Публичные HTTP-контракты, схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не
+  менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты; bridge schema/ABI не менялись;
+  i18n не менялся; `apps/*`, route table, nginx, CSP не менялись.
+- `/flora-fscp-e2e` не требовался (wire не тронут); `/apps-web-grid-placement` не требовался
+  (UI нет).
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test --workspace` | **2791 passed, 0 failed, 7 ignored** (+10; 242 targets) |
+| `cargo test -p flora-client-native` | 6 unit + **9** facade fixtures |
+| `cargo test -p flora-client-fscp` | 160 (12 targets), unchanged |
+| `pwsh ./tools/validate_architecture_rust.ps1` | passed (79 crates) |
+| `python tools/architecture_docs.py --check` | 79 existing + 0 planned; 29 decisions in sync |
+| `node tools/check_path_names.mjs` | ok (2942 paths; baseline 0) |
+| `node tools/doc_lint.mjs` | 137 files, 0 broken links, 0 numeric/cross-doc violations |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+
+Не прогонялись (не затронуто): wasm32 `chat` clippy, `npm run ci`, `bridge_e2e`/`hydration_e2e`,
+Android/iOS cross-build — TS/маршруты/UI/host-инструменты не менялись.
+
+### Residual
+
+- **FFI command surface** для FSCP (async commands, host HTTP seam, `transport.request`/
+  `transport.response`, latency) — следующий срез W9a; bridge schema/ABI additive bump тогда же.
+- **Native-adapter `legacy_state_migration` §3 fixtures** (файл/secure-store `StateStore` +
+  `AeadAdapter`) — host glue/W9a; чистая план/apply-логика уже покрыта в
+  `flora-client-fscp-state` (in-memory store).
+- **Kotlin/Swift DTO codegen и host glue**, cross-build `aarch64-linux-android`/
+  `aarch64-apple-ios`, Gradle/Xcode — требуют host-инструментов; на Windows невыполнимы.
+- OS keystore adapter (Android Keystore/StrongBox, iOS keychain) — host glue; `NativeProfileStore`
+  и `MemoryTokenStore` живут только процесс.
+- `chat` feature surface — W9c2; push/deep-link — P7-2; store packaging — W9d.
+  **P7-1a не закрыт; P6-3a entry не объявлен; изменения волны не закоммичены.**

@@ -79,7 +79,8 @@ pub use keys::{
     FscpDeviceKeys, FscpKeyMaterialError, FscpLocalMaterial, FscpLocalMaterialError,
     FscpProfileRecord, agreement_public_key_base64_url, clear_fscp_material_for_user,
     derive_agreement_public_key_bytes, device_agreement_public_key_base64_url,
-    load_fscp_local_material, local_material_self_check, persist_fscp_local_material,
+    load_fscp_local_material, local_material_self_check, normalize_owner,
+    persist_fscp_local_material,
 };
 pub use port::{E2eApi, FSCP_PROFILE_STATE_KIND, KeyStorage, OwnerSerializer, Sleeper};
 pub use recovery::{
