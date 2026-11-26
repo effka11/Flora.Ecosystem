@@ -221,6 +221,22 @@ pub const LABEL_DEVICES_ERROR_ATTR: &str = "data-flora-label-devices-error";
 pub const LABEL_DEVICES_UNAVAILABLE_ATTR: &str = "data-flora-label-devices-unavailable";
 /// This device is pending and cannot approve itself.
 pub const LABEL_DEVICES_PENDING_SELF_ATTR: &str = "data-flora-label-devices-pending-self";
+/// Fingerprint line of one device (`{fingerprint}`).
+pub const LABEL_DEVICES_FINGERPRINT_ATTR: &str = "data-flora-label-devices-fingerprint";
+/// Approve confirmation question (`{fingerprint}`).
+pub const LABEL_DEVICES_CONFIRM_APPROVE_ATTR: &str = "data-flora-label-devices-confirm-approve";
+/// Cancel control of a confirmation step.
+pub const LABEL_DEVICES_CANCEL_ATTR: &str = "data-flora-label-devices-cancel";
+/// Control that delivers the recovery envelope to an active device.
+pub const LABEL_DEVICES_RECOVERY_ATTR: &str = "data-flora-label-devices-recovery";
+/// Recovery-delivery control while the request runs.
+pub const LABEL_DEVICES_RECOVERY_SENDING_ATTR: &str = "data-flora-label-devices-recovery-sending";
+/// Recovery-delivery confirmation question (`{name}`).
+pub const LABEL_DEVICES_RECOVERY_CONFIRM_ATTR: &str = "data-flora-label-devices-recovery-confirm";
+/// Recovery-delivery success line (`{expires}`).
+pub const LABEL_DEVICES_RECOVERY_SENT_ATTR: &str = "data-flora-label-devices-recovery-sent";
+/// Recovery-delivery failure line.
+pub const LABEL_DEVICES_RECOVERY_ERROR_ATTR: &str = "data-flora-label-devices-recovery-error";
 
 /// Conversation list container.
 pub const CONVERSATIONS_ID: &str = "flora-chat-conversations";
@@ -500,6 +516,22 @@ pub struct MessagingContent {
     pub devices_unavailable: String,
     /// This device is pending and cannot approve itself.
     pub devices_pending_self: String,
+    /// Fingerprint line of one device with a `{fingerprint}` placeholder.
+    pub devices_fingerprint: String,
+    /// Approve confirmation question with a `{fingerprint}` placeholder.
+    pub devices_confirm_approve: String,
+    /// Cancel control of a confirmation step.
+    pub devices_cancel: String,
+    /// Control label that delivers the recovery envelope.
+    pub devices_recovery: String,
+    /// Recovery-delivery control while the request runs.
+    pub devices_recovery_sending: String,
+    /// Recovery-delivery confirmation question with a `{name}` placeholder.
+    pub devices_recovery_confirm: String,
+    /// Recovery-delivery success line with an `{expires}` placeholder.
+    pub devices_recovery_sent: String,
+    /// Recovery-delivery failure line.
+    pub devices_recovery_error: String,
     /// Preview text of an undecrypted FSCP message.
     pub locked_preview: String,
     /// Data-loading failure line.
@@ -609,6 +641,20 @@ impl MessagingContent {
             devices_error: message("messaging.chat.devices.error")?,
             devices_unavailable: message("messaging.chat.devices.unavailable")?,
             devices_pending_self: message("messaging.chat.devices.pending_self")?,
+            devices_fingerprint: i18n::template(locale, "messaging.chat.devices.fingerprint")?,
+            devices_confirm_approve: i18n::template(
+                locale,
+                "messaging.chat.devices.confirm_approve",
+            )?,
+            devices_cancel: message("messaging.chat.devices.cancel")?,
+            devices_recovery: message("messaging.chat.devices.recovery")?,
+            devices_recovery_sending: message("messaging.chat.devices.recovery_sending")?,
+            devices_recovery_confirm: i18n::template(
+                locale,
+                "messaging.chat.devices.recovery_confirm",
+            )?,
+            devices_recovery_sent: i18n::template(locale, "messaging.chat.devices.recovery_sent")?,
+            devices_recovery_error: message("messaging.chat.devices.recovery_error")?,
             locked_preview: message("messaging.chat.locked_preview")?,
             load_error: message("messaging.chat.load_error")?,
             retry: message("messaging.chat.retry")?,
@@ -716,6 +762,14 @@ pub fn body_html(content: MessagingContent) -> String {
     let devices_error = content.devices_error.clone();
     let devices_unavailable = content.devices_unavailable.clone();
     let devices_pending_self = content.devices_pending_self.clone();
+    let devices_fingerprint = content.devices_fingerprint.clone();
+    let devices_confirm_approve = content.devices_confirm_approve.clone();
+    let devices_cancel = content.devices_cancel.clone();
+    let devices_recovery = content.devices_recovery.clone();
+    let devices_recovery_sending = content.devices_recovery_sending.clone();
+    let devices_recovery_confirm = content.devices_recovery_confirm.clone();
+    let devices_recovery_sent = content.devices_recovery_sent.clone();
+    let devices_recovery_error = content.devices_recovery_error.clone();
     let load_error = content.load_error.clone();
     let retry = content.retry.clone();
     let noscript = content.noscript.clone();
@@ -825,6 +879,14 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-devices-error=devices_error.clone()
                 data-flora-label-devices-unavailable=devices_unavailable
                 data-flora-label-devices-pending-self=devices_pending_self
+                data-flora-label-devices-fingerprint=devices_fingerprint
+                data-flora-label-devices-confirm-approve=devices_confirm_approve
+                data-flora-label-devices-cancel=devices_cancel
+                data-flora-label-devices-recovery=devices_recovery
+                data-flora-label-devices-recovery-sending=devices_recovery_sending
+                data-flora-label-devices-recovery-confirm=devices_recovery_confirm
+                data-flora-label-devices-recovery-sent=devices_recovery_sent
+                data-flora-label-devices-recovery-error=devices_recovery_error
             ></div>
             <h1 class="flora-page__title">{title}</h1>
             <p class="flora-page__intro">{description}</p>
@@ -1117,6 +1179,14 @@ mod tests {
         assert!(body.contains("data-flora-label-devices-title="));
         assert!(body.contains("data-flora-label-devices-approve="));
         assert!(body.contains("data-flora-label-devices-pending-self="));
+        assert!(body.contains("data-flora-label-devices-fingerprint="));
+        assert!(body.contains("data-flora-label-devices-confirm-approve="));
+        assert!(body.contains("data-flora-label-devices-cancel="));
+        assert!(body.contains("data-flora-label-devices-recovery="));
+        assert!(body.contains("data-flora-label-devices-recovery-sending="));
+        assert!(body.contains("data-flora-label-devices-recovery-confirm="));
+        assert!(body.contains("data-flora-label-devices-recovery-sent="));
+        assert!(body.contains("data-flora-label-devices-recovery-error="));
         assert!(body.contains("type=\"password\""));
         assert!(body.contains("<noscript>"));
         assert!(!body.contains("data-flora-payload"));

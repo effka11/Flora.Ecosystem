@@ -4947,7 +4947,7 @@ fn append_time(document: &Document, parent: &Element, class: &str, iso: &str) {
     }
 }
 
-fn format_time(document: &Document, iso: &str) -> String {
+pub(crate) fn format_time(document: &Document, iso: &str) -> String {
     let date = js_sys::Date::new(&JsValue::from_str(iso));
     if date.get_time().is_nan() {
         return iso.to_string();

@@ -1416,3 +1416,88 @@
   sign-off, 30-day canary, G2/perf chat pages; `MeResponse` in `/profile` — pilot fixture;
   host-only `flora-client-web` nonce-test residual.
 - **P6-2 not closed; production chat cut not declared; wave changes not committed.**
+
+## Wave P6-2w — trusted-device recovery source UX, 2026-11-26
+
+**Entry:** `036b7b4` (`p6-2v`), clean tree. Model: `opencode/go/deepseek-v4.1-flash` (in-thread).
+
+### What changed
+
+- `apps/social_web/wasm_entry/src/chat_devices.rs` — every registry row shows the signing-key
+  fingerprint (`device_fingerprint`); `Approve` and `Send recovery key` open a confirmation step
+  bound to that fingerprint (or the target name), `Cancel` returns to the row; a successful approve
+  opens the recovery confirmation for the same row; the recovery action composes
+  `recovery_payload_from_local_material` + `deliver_recovery_envelope` with the source signing key
+  and the server device id, and is restricted to bootstrap-epoch rows; success shows the local
+  expiry time, failure a typed recovery line; lock/idle reset both confirmations and the in-flight
+  marker.
+- `apps/social_web/wasm_entry/src/chat.rs` — host-testable `device_fingerprint` (first twelve
+  base64url characters in groups of four, `…` when truncated, `—` when the key carries no usable
+  characters) with a unit test.
+- `apps/social_web/wasm_entry/src/web_chat.rs` — `format_time` shared with the panel (visibility
+  only, no behaviour change).
+- `apps/social_web/view/src/messaging.rs` — eight `data-flora-label-devices-*` attributes
+  (`fingerprint`, `confirm_approve`, `cancel`, `recovery`, `recovery_sending`,
+  `recovery_confirm`, `recovery_sent`, `recovery_error`), content fields, resolver entries and
+  SSR-contract assertions.
+- `i18n/{en,ru,ar}/common.json` — eight chat device keys (241 keys per locale);
+  `libs/flora_tokens/generated/i18n_keys.rs` regenerated; `libs/flora_tokens/tests/parity.rs`
+  key list extended to 241.
+- `tools/p6_2/bridge_e2e_stub.mjs` — `POST`/`GET .../devices/{uuid}/recover-key`: stores the
+  posted envelope, echoes its `recoveryRequestId`, returns a 15-minute expiry; state reset clears
+  the envelopes.
+- `tools/p6_2/bridge_e2e.mjs` — `devices` scenario now checks the fingerprint, the cancel path,
+  the approve confirmation, the approve request, the recovery confirmation, the `recover-key`
+  request and the stored envelope.
+
+### Boundaries
+
+- No new crates (76), `tools/architecture.toml` untouched, validator 76/14.
+- No generated contract artifacts changed; no HTTP contract, DB schema, FSCP wire, epoch, backup,
+  franking or group change; `products/fscp/ts` and `apps/web/lib/fscp` untouched.
+- `/flora-fscp-e2e` applied: recovery composes the already-frozen D2D build/open and canonical
+  lines; the envelope is encrypted to the registry-attested target agreement key and signed with
+  this device's stored signing key.
+- i18n: 241 keys × 3 locales, parity regenerated and asserted.
+
+### Checks
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown -- -D warnings` | ok |
+| `cargo test --workspace` | **2717 passed, 0 failed, 7 ignored** |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | **73** (+1 fingerprint) |
+| `cargo test -p social-web-view --lib --all-features` | 45 |
+| `cargo test -p flora-tokens --test parity` | 6 (241 keys × 3 locales) |
+| `cargo run -p flora-contracts-schema -- check` / `generate --check` | 10 schemas / 18 artifacts |
+| `node tools/check_path_names.mjs` | 2 902 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 135 files, 0 broken |
+| `node tools/check_fscp_purity.mjs` | 0 violations |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+| `npm test` | 1 083/1 084 — known mobile RN-entry residual, unchanged |
+| Chat artifact | `47ef71f850c69a9a` 1 853 780 B wasm / **609 769 B gzip** (route group 624 061 B gzip; `chat` ≤1.3 MB) |
+| Browser E2E | per-engine full runs: chromium **17/17**, firefox **17/17**, webkit **14 ran + 3 skipped** (`voice`/`video`/`video-transcode`); `devices` covers fingerprint, cancel, approve-confirm, recovery-confirm, `recover-key` request and stored envelope, axe 0; after the final confirm-text change `devices` re-ran **3/3 engines** on `47ef71f850c69a9a` |
+| a11y | `ax_smoke --spawn-shell --session --axe` 30/30 × 3, axe 0 |
+| Hydration | `hydration_e2e --g2-smoke` 3/3 engines, green |
+
+### Residual (P6-2 not closed)
+
+- **P6-2x** — target side: per-device shell keys, pending registration of a material-less browser
+  from the backup's `primaryKeyEpochId`, `complete_unlock_recovery` with registry rebind, and the
+  target approve/recovery UI (notification, waiting, fingerprint, password).
+- Key-backup heal with a password (proven-password seam); repeated recovery of an
+  already-`recovered` epoch set (commitment `409`) needs a product decision or a new epoch.
+- Stickers per D-P6-2-1; collage over 4, voice/video collages, DOM-to-image share export,
+  media-origin signed URL — P6-4; FRC-V/FRC-I decode — P7-4; group voice/photo/video; WebKit
+  recording/video E2E; organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security
+  sign-off, 30-day canary, G2/perf chat pages; `MeResponse` in `/profile` — pilot fixture;
+  host-only `flora-client-web` nonce-test residual.
+- **P6-2 not closed; production chat cut not declared; wave changes not committed.**

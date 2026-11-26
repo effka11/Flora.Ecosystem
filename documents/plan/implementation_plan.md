@@ -1774,3 +1774,50 @@ Append-only. Формат строки: `wave | part | model | subagent | status
   canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only
   `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен;
   изменения волны не закоммичены.**
+
+### Wave P6-2w — trusted-device recovery source UX — 2026-11-26
+
+- **Модель:** runtime — `opencode/go/deepseek-v4.1-flash` (in-thread).
+- **Entry:** HEAD `036b7b4` (`p6-2v`), дерево чистое. Production cutover/G2/P4/P5 exit не
+  объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; per-device ключи,
+  target-side recovery, key-backup heal и provisioning не появлялись.
+- `P6-2w | trusted-device recovery source UX | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; target-side enrollment/completion, per-device keys, heal — residual) | гейты ниже | fingerprint строки; двухшаговые approve/recovery; recovery-конверт из открытого материала; E2E devices расширен`
+- **Архитектурное решение:** записано в [`p6_2_decisions.md`](p6_2_decisions.md) **D-P6-2-5**.
+  Source-половина trusted-device recovery получила продуктовую поверхность без новых ключей и без
+  изменения wire: панель показывает fingerprint signing-ключа каждого устройства (первые 12
+  base64url-символов блоками), `Approve` и `Send recovery key` требуют явного подтверждения с этим
+  fingerprint, а после успешного approve сразу открывается подтверждение отправки конверта.
+  Конверт строится из открытого материала (`recovery_payload_from_local_material`) и подписывается
+  signing-ключом этого устройства; source device id — только из server-реестра, действие доступно
+  только для bootstrap-эпохи (named epoch профиль не несёт). Время жизни конверта показывается
+  локальным временем. Отпечаток — подсказка, не trust anchor: ядро сверяет ключи реестра.
+- **Границы:** новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14.
+  Публичные HTTP-контракты, схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не менялись;
+  `products/fscp/ts`/`apps/web/lib/fscp` не тронуты; i18n 241 ключ × 3 locale. `/flora-fscp-e2e`
+  применён (wire/эпохи/backup не тронуты; recovery использует закреплённые build/open).
+- **Гейты:** `cargo fmt --all --check`; clippy workspace `-D warnings`; clippy
+  `social-web-wasm-entry --features chat --target wasm32-unknown-unknown` `-D warnings`;
+  `cargo test --workspace` — **2717 passed, 0 failed, 7 ignored**;
+  `social-web-wasm-entry --features chat --lib` **73** (+1: fingerprint); `social-web-view --lib
+  --all-features` 45; `flora-tokens --test parity` 6 (241 × 3); contracts `check` 10 /
+  `generate --check` 18; `check_path_names` 2 902/0; `doc-lint` 135/0; `check_fscp_purity` 0;
+  `check_client_web_features` map exact (`fscp` wasm 89); `node --test` 178/178; validator 76;
+  architecture-docs 76+0/29; `cargo deny` ok; typecheck ok; lint 0 errors (30 pre-existing mobile
+  warnings); `npm test` 1 083/1 084 — известный mobile RN-entry residual, не менялся. Chat artifact
+  `47ef71f850c69a9a` 1 853 780 B wasm / **609 769 B gzip** (route-group total 624 061 B gzip;
+  `chat` ≤1.3 MB). `bridge_e2e` по-движковые полные прогоны (лейбл общий): chromium **17/17**,
+  firefox **17/17**, webkit **14 ran + 3 skipped** (`voice`/`video`/`video-transcode`); `devices`
+  проверяет fingerprint, cancel, approve-confirm, recovery-confirm, POST `recover-key` и
+  сохранённый конверт, axe 0. После правки текста подтверждения `devices` перепрогнан на финальном
+  артефакте — **3/3 движка**. `ax_smoke --spawn-shell --session --axe` 30/30 × 3, axe 0;
+  `hydration_e2e --g2-smoke` green. Evidence — [`p6_2_evidence.md`](p6_2_evidence.md).
+- **Residual:** **P6-2x** — target-сторона: per-device ключи shell, pending-registration браузера
+  без материала по `primaryKeyEpochId` из backup-метаданных, `complete_unlock_recovery` с rebind;
+  approve/recovery UI на target-устройстве (уведомление, ожидание, fingerprint, ввод пароля).
+  Key-backup heal с паролем (proven-password seam); repeated recovery уже-`recovered` epoch set
+  (commitment 409) — продуктовое решение/new epoch; stickers по D-P6-2-1; collage сверх 4,
+  voice/video-коллажи, DOM-to-image share export и media-origin signed URL — P6-4; FRC-V/FRC-I
+  decode — P7-4; групповой голос/фото/видео; WebKit recording/video E2E; organizer cache cleanup,
+  messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы;
+  `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual.
+  **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**

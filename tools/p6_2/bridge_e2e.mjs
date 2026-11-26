@@ -1499,9 +1499,11 @@ async function runRestoreBrowser(
   };
 }
 
-/// Device registry panel (`P6-2u`): the first shell login migrates the legacy
-/// bindings into the device registry, the panel lists this browser as the active
-/// current device, and a pending device seeded by the stub is approved by it.
+/// Device registry panel (`P6-2u`/`P6-2w`): the first shell login migrates the
+/// legacy bindings into the device registry, the panel lists this browser as the
+/// active current device, a seeded pending device is approved after a
+/// fingerprint confirmation, and the active row receives the D2D recovery
+/// envelope after its own confirmation.
 async function runDevicesBrowser(
   browserName,
   shellOrigin,
@@ -1585,7 +1587,19 @@ async function runDevicesBrowser(
     checks.pendingName = (await row.textContent())?.includes("Test phone");
     checks.approveButton =
       (await row.locator("[data-device-approve]").count()) === 1;
+    checks.fingerprint = ((await row.textContent()) ?? "").includes(
+      "Key fingerprint",
+    );
     await row.locator("[data-device-approve]").click();
+    await row
+      .locator("[data-device-approve-confirm]")
+      .waitFor({ timeout: 30000 });
+    checks.confirmShown = true;
+    await row.locator("[data-device-cancel]").click();
+    await row.locator("[data-device-approve]").waitFor({ timeout: 30000 });
+    checks.cancelReturns = true;
+    await row.locator("[data-device-approve]").click();
+    await row.locator("[data-device-approve-confirm]").click();
     await chat.waitForFunction(
       (uuid) => {
         const row = document.querySelector(
@@ -1602,9 +1616,32 @@ async function runDevicesBrowser(
         entry.method === "POST" &&
         entry.url.includes(`/devices/${pending}/approve`),
     );
+    await row
+      .locator("[data-device-recovery-confirm]")
+      .waitFor({ timeout: 30000 });
+    checks.recoveryConfirm = true;
+    await row.locator("[data-device-recovery-confirm]").click();
+    await chat.waitForFunction(
+      () =>
+        (
+          document.querySelector("#flora-chat-devices-error")?.textContent ?? ""
+        ).includes("Recovery key sent"),
+      undefined,
+      { timeout: 30000 },
+    );
+    checks.recoverySent = true;
+    checks.recoveryRequest = stub.requests.some(
+      (entry) =>
+        entry.method === "POST" &&
+        entry.url.includes(`/devices/${pending}/recover-key`),
+    );
+    const stored = stub.state.recoveryEnvelopes.get(pending);
+    checks.recoveryEnvelope =
+      typeof stored?.recoveryRequestId === "string" &&
+      stored.sourceDeviceUuid !== "";
     checks.notice = (
       (await chat.locator("#flora-chat-devices-error").textContent()) ?? ""
-    ).includes("Device approved");
+    ).includes("Recovery key sent");
     const axe = await runAxeOn(chat);
     checks.axe = axe;
     checks.noConsoleErrors = unexpectedConsole(consoleErrors).length === 0;
@@ -1620,8 +1657,15 @@ async function runDevicesBrowser(
     checks.pendingRow &&
     checks.pendingName &&
     checks.approveButton &&
+    checks.fingerprint &&
+    checks.confirmShown &&
+    checks.cancelReturns &&
     checks.approved &&
     checks.approveRequest &&
+    checks.recoveryConfirm &&
+    checks.recoverySent &&
+    checks.recoveryRequest &&
+    checks.recoveryEnvelope &&
     checks.notice &&
     checks.axe?.available === true &&
     checks.axe.critical === 0 &&
@@ -3632,7 +3676,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2v-device-recovery-kernel",
+      slice: "P6-2w-trusted-device-recovery-source",
       shellOrigin,
       messagingOrigin,
       server,

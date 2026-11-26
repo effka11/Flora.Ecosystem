@@ -159,6 +159,7 @@ export function startStub() {
     ownKey: null,
     legacyDeviceUuid: null,
     devices: [],
+    recoveryEnvelopes: new Map(),
     sent: [],
     wires: [],
     voices: new Map(),
@@ -628,6 +629,55 @@ export function startStub() {
         });
         return;
       }
+      const recover = /^\/([0-9a-f-]{36})\/recover-key$/.exec(suffix);
+      if (recover) {
+        const deviceUuid = recover[1];
+        const row = state.devices.find(
+          (entry) =>
+            entry.deviceUuid === deviceUuid && entry.keyEpochId === epoch,
+        );
+        if (!row || !["Pending", "Active"].includes(row.status)) {
+          json(response, 404, { error: "unknown recovery target" });
+          return;
+        }
+        if (request.method === "POST") {
+          let parsed = null;
+          try {
+            parsed = JSON.parse(body);
+          } catch {
+            parsed = null;
+          }
+          const envelope = parsed?.envelope;
+          if (
+            !envelope ||
+            typeof envelope !== "object" ||
+            typeof envelope.recoveryRequestId !== "string"
+          ) {
+            json(response, 400, { error: "bad recovery envelope" });
+            return;
+          }
+          const stored = {
+            envelope,
+            sourceDeviceUuid: envelope.sourceDeviceUuid ?? "",
+            recoveryRequestId: envelope.recoveryRequestId,
+            createdAt: "2026-11-26T11:00:00Z",
+            expiresAt: "2026-11-26T11:15:00Z",
+          };
+          state.recoveryEnvelopes.set(deviceUuid, stored);
+          json(response, 200, {
+            recoveryRequestId: stored.recoveryRequestId,
+            expiresAt: stored.expiresAt,
+          });
+          return;
+        }
+        const stored = state.recoveryEnvelopes.get(deviceUuid);
+        if (!stored) {
+          json(response, 404, { error: "no recovery envelope" });
+          return;
+        }
+        json(response, 200, stored);
+        return;
+      }
       json(response, 404, { error: "unknown device route" });
       return;
     }
@@ -982,6 +1032,7 @@ export function startStub() {
         mode === "backup" ? Buffer.alloc(32, 7).toString("base64url") : null;
       state.legacyDeviceUuid = null;
       state.devices.length = 0;
+      state.recoveryEnvelopes.clear();
       state.sent.length = 0;
       state.wires.length = 0;
       state.voices.clear();

@@ -751,6 +751,33 @@ pub fn parse_send_result(status: u16, body: &str) -> Result<SendMessageResultDto
     serde_json::from_str(body).map_err(|_| ChatError::BadResponse)
 }
 
+/// Groups the first twelve base64url characters of a device signing key.
+///
+/// The device panel shows this fingerprint next to an approve or recovery
+/// confirmation; it is a local confirmation aid, not a trust anchor — the
+/// kernel still verifies the registered key it acts on.
+#[must_use]
+pub fn device_fingerprint(signing_public_key: &str) -> String {
+    let chars: Vec<char> = signing_public_key
+        .chars()
+        .filter(|value| value.is_ascii_alphanumeric() || *value == '-' || *value == '_')
+        .take(12)
+        .collect();
+    let mut grouped = String::with_capacity(chars.len() + 3);
+    for (index, chunk) in chars.chunks(4).enumerate() {
+        if index > 0 {
+            grouped.push('-');
+        }
+        grouped.extend(chunk);
+    }
+    if grouped.is_empty() {
+        grouped.push('—');
+    } else if signing_public_key.chars().count() > chars.len() {
+        grouped.push('…');
+    }
+    grouped
+}
+
 /// Canonical UUID shape (`8-4-4-4-12` hex) accepted as a path segment.
 #[must_use]
 pub fn is_uuid(value: &str) -> bool {
@@ -1507,6 +1534,17 @@ mod tests {
             fill_placeholders("no braces", &[("count", "1")]),
             "no braces"
         );
+    }
+
+    #[test]
+    fn a_device_fingerprint_groups_the_first_twelve_characters() {
+        assert_eq!(
+            device_fingerprint("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"),
+            "ABCD-EFGH-IJKL…"
+        );
+        assert_eq!(device_fingerprint("abc"), "abc");
+        assert_eq!(device_fingerprint(""), "—");
+        assert_eq!(device_fingerprint("!!!!"), "—");
     }
 
     #[test]

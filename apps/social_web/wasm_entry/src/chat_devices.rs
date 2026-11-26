@@ -1,13 +1,16 @@
 #![forbid(unsafe_code)]
 // Listener slots hold `Closure<dyn FnMut(…)>` keep-alives by design, exactly like `web_chat`.
 #![allow(clippy::type_complexity)]
-//! Trusted-device registry panel of the `chat` route group (`P6-2u`).
+//! Trusted-device registry panel of the `chat` route group (`P6-2u`/`P6-2w`).
 //!
 //! The panel reads the account's key-epoch device registry through the shell
-//! bridge and lets an active device approve a pending one. It never signs
-//! anything itself: registration, migration and the approve signature all live
-//! in the I/O-free `flora-client-fscp` kernel, and this module only owns the DOM
-//! state, the network adapter and the localized strings.
+//! bridge and lets an active device approve a pending one. Approve and recovery
+//! delivery both go through a confirmation step that shows the signing-key
+//! fingerprint, so a click can never trust an unnamed key. It never signs
+//! anything itself: registration, migration, the approve signature and the D2D
+//! recovery envelope all live in the I/O-free `flora-client-fscp` kernel, and
+//! this module only owns the DOM state, the network adapter and the localized
+//! strings.
 //!
 //! # Lifecycle
 //!
@@ -31,10 +34,12 @@
 use std::cell::{Cell, RefCell};
 
 use flora_client_web::fscp_profile::{
-    BOOTSTRAP_KEY_EPOCH_ID, FscpDeviceEnrollment, FscpDeviceEntry, FscpDeviceError,
-    FscpDeviceStatus, FscpEnrollmentState, FscpLocalMaterial, approve_pending_device,
-    ensure_registered_device, list_devices,
+    BOOTSTRAP_KEY_EPOCH_ID, DeliverRecoveryParams, FscpDeviceEnrollment, FscpDeviceEntry,
+    FscpDeviceError, FscpDeviceStatus, FscpEnrollmentState, FscpLocalMaterial,
+    FscpRecoveryDelivery, FscpRecoveryError, approve_pending_device, deliver_recovery_envelope,
+    ensure_registered_device, list_devices, recovery_payload_from_local_material,
 };
+use flora_client_web::web::WebRng;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -42,9 +47,11 @@ use web_sys::{Document, Element, Event};
 
 use social_web_view::messaging as view;
 
+use crate::chat::{device_fingerprint, fill_placeholders};
 use crate::chat_api::{BridgeE2eApi, JsonHttp};
 use crate::web_chat::{
-    bridge_snapshot, config_attr, device_panel_can_approve, device_panel_material, request,
+    BridgeSnapshot, bridge_snapshot, config_attr, device_panel_can_approve, device_panel_material,
+    format_time, request,
 };
 
 thread_local! {
@@ -54,6 +61,8 @@ thread_local! {
     static INFLIGHT: Cell<bool> = const { Cell::new(false) };
     /// The pending device an approve request is running for.
     static APPROVING: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The active device a recovery-envelope delivery is running for.
+    static RECOVERING: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Bumped on every unlock and every clear; a late response for an older
     /// generation never repaints.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
@@ -71,6 +80,10 @@ struct Panel {
     entries: Vec<FscpDeviceEntry>,
     error: Option<String>,
     notice: Option<String>,
+    /// Pending row whose approve confirmation is open.
+    confirm_approve: Option<String>,
+    /// Active row whose recovery-delivery confirmation is open.
+    confirm_recovery: Option<String>,
 }
 
 impl Panel {
@@ -82,6 +95,8 @@ impl Panel {
             entries: Vec::new(),
             error: None,
             notice: None,
+            confirm_approve: None,
+            confirm_recovery: None,
         }
     }
 
@@ -104,6 +119,16 @@ impl Panel {
             _ => view::DEVICE_UNAVAILABLE,
         }
     }
+}
+
+/// Row action dispatched by the delegated list listener.
+#[derive(Clone, Copy)]
+enum Action {
+    RequestApprove,
+    ConfirmApprove,
+    RequestRecovery,
+    ConfirmRecovery,
+    Cancel,
 }
 
 /// Bridge-authorized JSON transport for the device routes.
@@ -133,13 +158,28 @@ pub(crate) fn install(document: &Document) {
             let Ok(target) = target.dyn_into::<Element>() else {
                 return;
             };
-            let Ok(Some(button)) = target.closest("[data-device-approve]") else {
+            for (attribute, action) in [
+                ("data-device-approve-confirm", Action::ConfirmApprove),
+                ("data-device-recovery-confirm", Action::ConfirmRecovery),
+                ("data-device-approve", Action::RequestApprove),
+                ("data-device-recovery", Action::RequestRecovery),
+                ("data-device-cancel", Action::Cancel),
+            ] {
+                let Ok(Some(button)) = target.closest(&format!("[{attribute}]")) else {
+                    continue;
+                };
+                let Some(device_uuid) = button.get_attribute(attribute) else {
+                    return;
+                };
+                match action {
+                    Action::RequestApprove => request_approve(document.clone(), device_uuid),
+                    Action::ConfirmApprove => confirm_approve(document.clone(), device_uuid),
+                    Action::RequestRecovery => request_recovery(document.clone(), device_uuid),
+                    Action::ConfirmRecovery => confirm_recovery(document.clone(), device_uuid),
+                    Action::Cancel => cancel_confirm(document.clone(), device_uuid),
+                }
                 return;
-            };
-            let Some(device_uuid) = button.get_attribute("data-device-approve") else {
-                return;
-            };
-            request_approve(document.clone(), device_uuid);
+            }
         });
         let _ = list.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
         LIST_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
@@ -208,6 +248,7 @@ pub(crate) fn clear(document: &Document) {
     GENERATION.with(|value| value.update(|generation| generation.wrapping_add(1)));
     INFLIGHT.set(false);
     APPROVING.with(|slot| *slot.borrow_mut() = None);
+    RECOVERING.with(|slot| *slot.borrow_mut() = None);
     PANEL.with(|slot| *slot.borrow_mut() = Panel::reset());
     render(document);
 }
@@ -288,7 +329,40 @@ fn request_refresh(document: Document) {
     });
 }
 
+/// Opens the approve confirmation of one pending row.
 fn request_approve(document: Document, device_uuid: String) {
+    PANEL.with(|slot| {
+        let mut panel = slot.borrow_mut();
+        if panel
+            .entries
+            .iter()
+            .any(|entry| entry.device_uuid == device_uuid)
+        {
+            panel.confirm_approve = Some(device_uuid);
+            panel.confirm_recovery = None;
+            panel.notice = None;
+            panel.error = None;
+        }
+    });
+    render(&document);
+}
+
+/// Cancels whichever confirmation is open for one row.
+fn cancel_confirm(document: Document, device_uuid: String) {
+    PANEL.with(|slot| {
+        let mut panel = slot.borrow_mut();
+        if panel.confirm_approve.as_deref() == Some(device_uuid.as_str()) {
+            panel.confirm_approve = None;
+        }
+        if panel.confirm_recovery.as_deref() == Some(device_uuid.as_str()) {
+            panel.confirm_recovery = None;
+        }
+    });
+    render(&document);
+}
+
+/// Runs the approve request after the user confirmed the fingerprint.
+fn confirm_approve(document: Document, device_uuid: String) {
     let Some(snapshot) = bridge_snapshot() else {
         set_unavailable(&document);
         return;
@@ -308,6 +382,7 @@ fn request_approve(document: Document, device_uuid: String) {
     if APPROVING.with(|slot| slot.borrow().is_some()) {
         return;
     }
+    PANEL.with(|slot| slot.borrow_mut().confirm_approve = None);
     APPROVING.with(|slot| *slot.borrow_mut() = Some(device_uuid.clone()));
     PANEL.with(|slot| slot.borrow_mut().error = None);
     render(&document);
@@ -336,6 +411,7 @@ fn request_approve(document: Document, device_uuid: String) {
                         entry.status = FscpDeviceStatus::Active;
                     }
                     panel.notice = Some(labels().devices_approved);
+                    panel.confirm_recovery = Some(approval.device_uuid.clone());
                     panel.error = None;
                 });
             }
@@ -349,7 +425,119 @@ fn request_approve(document: Document, device_uuid: String) {
     });
 }
 
-/// Short-lived duplicate of the open material for one approve request.
+/// Opens the recovery-delivery confirmation of one active row.
+fn request_recovery(document: Document, device_uuid: String) {
+    PANEL.with(|slot| {
+        let mut panel = slot.borrow_mut();
+        if panel
+            .entries
+            .iter()
+            .any(|entry| entry.device_uuid == device_uuid)
+        {
+            panel.confirm_recovery = Some(device_uuid);
+            panel.confirm_approve = None;
+            panel.notice = None;
+            panel.error = None;
+        }
+    });
+    render(&document);
+}
+
+/// Delivers the D2D recovery envelope after the user confirmed the target.
+fn confirm_recovery(document: Document, device_uuid: String) {
+    let Some(snapshot) = bridge_snapshot() else {
+        set_unavailable(&document);
+        return;
+    };
+    let Some(material) = device_panel_material() else {
+        return;
+    };
+    let Some(epoch) = PANEL.with(|slot| {
+        slot.borrow()
+            .entries
+            .iter()
+            .find(|entry| entry.device_uuid == device_uuid)
+            .map(|entry| entry.key_epoch_id.clone())
+    }) else {
+        return;
+    };
+    if !is_bootstrap_epoch(&epoch) {
+        return;
+    }
+    if RECOVERING.with(|slot| slot.borrow().is_some()) {
+        return;
+    }
+    PANEL.with(|slot| {
+        let mut panel = slot.borrow_mut();
+        panel.confirm_recovery = None;
+        panel.notice = None;
+        panel.error = None;
+    });
+    RECOVERING.with(|slot| *slot.borrow_mut() = Some(device_uuid.clone()));
+    render(&document);
+    let generation = GENERATION.with(Cell::get);
+    spawn_local(async move {
+        let outcome = deliver_recovery(&snapshot, &material, &epoch, &device_uuid).await;
+        if !current(generation) {
+            return;
+        }
+        RECOVERING.with(|slot| *slot.borrow_mut() = None);
+        let labels = labels();
+        match outcome {
+            Ok(delivery) => {
+                let expires = format_time(&document, &delivery.expires_at);
+                let notice =
+                    fill_placeholders(&labels.devices_recovery_sent, &[("expires", &expires)]);
+                PANEL.with(|slot| {
+                    let mut panel = slot.borrow_mut();
+                    panel.notice = Some(notice);
+                    panel.error = None;
+                });
+            }
+            Err(_) => {
+                PANEL.with(|slot| {
+                    slot.borrow_mut().error = Some(labels.devices_recovery_error);
+                });
+            }
+        }
+        render(&document);
+    });
+}
+
+/// Builds and posts the recovery envelope of this device for one target row.
+async fn deliver_recovery(
+    snapshot: &BridgeSnapshot,
+    material: &FscpLocalMaterial,
+    epoch: &str,
+    device_uuid: &str,
+) -> Result<FscpRecoveryDelivery, FscpRecoveryError> {
+    let payload = recovery_payload_from_local_material(material, epoch)?;
+    let source_uuid = material
+        .device_uuid_from_server()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or(FscpRecoveryError::NotRegistered)?;
+    let http = Http {
+        token: snapshot.token.clone(),
+    };
+    let api = BridgeE2eApi::new(&http, &snapshot.origin);
+    let mut rng = WebRng;
+    deliver_recovery_envelope(
+        &api,
+        &DeliverRecoveryParams {
+            owner_user_uuid: &snapshot.owner,
+            key_epoch_id: epoch,
+            source_device_uuid: source_uuid,
+            source_device_signing_private_key: material.signing_private_key(),
+            target_device_uuid: device_uuid,
+            payload: &payload,
+        },
+        &mut rng,
+    )
+    .await
+}
+
+/// Short-lived duplicate of the open material for one device-registry request.
 fn duplicate(material: &FscpLocalMaterial) -> FscpLocalMaterial {
     FscpLocalMaterial::new(
         *material.agreement_private_key(),
@@ -370,6 +558,14 @@ struct Labels {
     devices_error: String,
     devices_unavailable: String,
     devices_pending_self: String,
+    devices_fingerprint: String,
+    devices_confirm_approve: String,
+    devices_cancel: String,
+    devices_recovery: String,
+    devices_recovery_sending: String,
+    devices_recovery_confirm: String,
+    devices_recovery_sent: String,
+    devices_recovery_error: String,
 }
 
 fn labels() -> Labels {
@@ -386,6 +582,14 @@ fn labels() -> Labels {
             devices_error: String::new(),
             devices_unavailable: String::new(),
             devices_pending_self: String::new(),
+            devices_fingerprint: String::new(),
+            devices_confirm_approve: String::new(),
+            devices_cancel: String::new(),
+            devices_recovery: String::new(),
+            devices_recovery_sending: String::new(),
+            devices_recovery_confirm: String::new(),
+            devices_recovery_sent: String::new(),
+            devices_recovery_error: String::new(),
         };
     };
     Labels {
@@ -400,37 +604,60 @@ fn labels() -> Labels {
         devices_error: config_attr(&document, view::LABEL_DEVICES_ERROR_ATTR),
         devices_unavailable: config_attr(&document, view::LABEL_DEVICES_UNAVAILABLE_ATTR),
         devices_pending_self: config_attr(&document, view::LABEL_DEVICES_PENDING_SELF_ATTR),
+        devices_fingerprint: config_attr(&document, view::LABEL_DEVICES_FINGERPRINT_ATTR),
+        devices_confirm_approve: config_attr(&document, view::LABEL_DEVICES_CONFIRM_APPROVE_ATTR),
+        devices_cancel: config_attr(&document, view::LABEL_DEVICES_CANCEL_ATTR),
+        devices_recovery: config_attr(&document, view::LABEL_DEVICES_RECOVERY_ATTR),
+        devices_recovery_sending: config_attr(&document, view::LABEL_DEVICES_RECOVERY_SENDING_ATTR),
+        devices_recovery_confirm: config_attr(&document, view::LABEL_DEVICES_RECOVERY_CONFIRM_ATTR),
+        devices_recovery_sent: config_attr(&document, view::LABEL_DEVICES_RECOVERY_SENT_ATTR),
+        devices_recovery_error: config_attr(&document, view::LABEL_DEVICES_RECOVERY_ERROR_ATTR),
     }
 }
 
 fn render(document: &Document) {
     let labels = labels();
-    let (visible, phase, status, error, notice, current_uuid, entries, approving, is_active) =
-        PANEL.with(|slot| {
-            let panel = slot.borrow();
-            let status = match panel.enrollment {
-                Some(FscpEnrollmentState::Active) if panel.entries.len() <= 1 => {
-                    labels.devices_empty.clone()
-                }
-                Some(FscpEnrollmentState::Pending) => labels.devices_pending_self.clone(),
-                Some(FscpEnrollmentState::Revoked) => labels.devices_revoked.clone(),
-                Some(FscpEnrollmentState::Foreign | FscpEnrollmentState::Unknown(_)) => {
-                    labels.devices_unavailable.clone()
-                }
-                _ => String::new(),
-            };
-            (
-                panel.visible,
-                panel.phase(),
-                status,
-                panel.error.clone(),
-                panel.notice.clone(),
-                panel.current.clone(),
-                panel.entries.clone(),
-                APPROVING.with(|slot| slot.borrow().clone()),
-                matches!(panel.enrollment, Some(FscpEnrollmentState::Active)),
-            )
-        });
+    let (
+        visible,
+        phase,
+        status,
+        error,
+        notice,
+        current_uuid,
+        entries,
+        approving,
+        recovering,
+        confirm_approve,
+        confirm_recovery,
+        is_active,
+    ) = PANEL.with(|slot| {
+        let panel = slot.borrow();
+        let status = match panel.enrollment {
+            Some(FscpEnrollmentState::Active) if panel.entries.len() <= 1 => {
+                labels.devices_empty.clone()
+            }
+            Some(FscpEnrollmentState::Pending) => labels.devices_pending_self.clone(),
+            Some(FscpEnrollmentState::Revoked) => labels.devices_revoked.clone(),
+            Some(FscpEnrollmentState::Foreign | FscpEnrollmentState::Unknown(_)) => {
+                labels.devices_unavailable.clone()
+            }
+            _ => String::new(),
+        };
+        (
+            panel.visible,
+            panel.phase(),
+            status,
+            panel.error.clone(),
+            panel.notice.clone(),
+            panel.current.clone(),
+            panel.entries.clone(),
+            APPROVING.with(|slot| slot.borrow().clone()),
+            RECOVERING.with(|slot| slot.borrow().clone()),
+            panel.confirm_approve.clone(),
+            panel.confirm_recovery.clone(),
+            matches!(panel.enrollment, Some(FscpEnrollmentState::Active)),
+        )
+    });
     let can_approve = is_active && current_uuid.is_some() && device_panel_can_approve();
 
     if let Some(section) = document.get_element_by_id(view::DEVICES_ID) {
@@ -485,23 +712,108 @@ fn render(document: &Document) {
                 &labels.devices_current,
             );
         }
+        let fingerprint = device_fingerprint(&entry.signing_public_key_base64_url);
+        append_span(
+            document,
+            &item,
+            "flora-chat__device-fingerprint",
+            &fill_placeholders(
+                &labels.devices_fingerprint,
+                &[("fingerprint", &fingerprint)],
+            ),
+        );
         let pending = matches!(entry.status, FscpDeviceStatus::Pending);
+        let active = matches!(entry.status, FscpDeviceStatus::Active);
+        // The shell profile carries the bootstrap epoch material only; sending it
+        // labelled as another epoch would misrepresent the recovered key material.
+        let recoverable_epoch = is_bootstrap_epoch(&entry.key_epoch_id);
         let is_self = current_uuid.as_deref() == Some(entry.device_uuid.as_str());
         if pending && can_approve && !is_self {
-            let running = approving.as_deref() == Some(entry.device_uuid.as_str());
-            let button_label = if running {
-                &labels.devices_approving
+            if confirm_approve.as_deref() == Some(entry.device_uuid.as_str()) {
+                append_span(
+                    document,
+                    &item,
+                    "flora-chat__device-confirm",
+                    &fill_placeholders(
+                        &labels.devices_confirm_approve,
+                        &[("fingerprint", &fingerprint)],
+                    ),
+                );
+                append_action_button(
+                    document,
+                    &item,
+                    "data-device-approve-confirm",
+                    &entry.device_uuid,
+                    &labels.devices_approve,
+                    false,
+                );
+                append_action_button(
+                    document,
+                    &item,
+                    "data-device-cancel",
+                    &entry.device_uuid,
+                    &labels.devices_cancel,
+                    false,
+                );
             } else {
-                &labels.devices_approve
-            };
-            if let Ok(button) = document.create_element("button") {
-                let _ = button.set_attribute("type", "button");
-                let _ = button.set_attribute("data-device-approve", &entry.device_uuid);
-                if running {
-                    let _ = button.set_attribute("disabled", "");
-                }
-                button.set_text_content(Some(button_label));
-                let _ = item.append_child(&button);
+                let running = approving.as_deref() == Some(entry.device_uuid.as_str());
+                let button_label = if running {
+                    &labels.devices_approving
+                } else {
+                    &labels.devices_approve
+                };
+                append_action_button(
+                    document,
+                    &item,
+                    "data-device-approve",
+                    &entry.device_uuid,
+                    button_label,
+                    running,
+                );
+            }
+        }
+        if active && recoverable_epoch && can_approve && !is_self {
+            if confirm_recovery.as_deref() == Some(entry.device_uuid.as_str()) {
+                append_span(
+                    document,
+                    &item,
+                    "flora-chat__device-confirm",
+                    &fill_placeholders(
+                        &labels.devices_recovery_confirm,
+                        &[("name", &name), ("fingerprint", &fingerprint)],
+                    ),
+                );
+                append_action_button(
+                    document,
+                    &item,
+                    "data-device-recovery-confirm",
+                    &entry.device_uuid,
+                    &labels.devices_recovery,
+                    false,
+                );
+                append_action_button(
+                    document,
+                    &item,
+                    "data-device-cancel",
+                    &entry.device_uuid,
+                    &labels.devices_cancel,
+                    false,
+                );
+            } else {
+                let running = recovering.as_deref() == Some(entry.device_uuid.as_str());
+                let button_label = if running {
+                    &labels.devices_recovery_sending
+                } else {
+                    &labels.devices_recovery
+                };
+                append_action_button(
+                    document,
+                    &item,
+                    "data-device-recovery",
+                    &entry.device_uuid,
+                    button_label,
+                    running,
+                );
             }
         }
         let _ = list.append_child(&item);
@@ -519,6 +831,29 @@ fn status_label(labels: &Labels, status: &FscpDeviceStatus) -> String {
 
 fn short_uuid(uuid: &str) -> &str {
     uuid.get(..8).unwrap_or(uuid)
+}
+
+fn is_bootstrap_epoch(epoch: &str) -> bool {
+    epoch.eq_ignore_ascii_case(&BOOTSTRAP_KEY_EPOCH_ID.to_string())
+}
+
+fn append_action_button(
+    document: &Document,
+    item: &Element,
+    attribute: &str,
+    device_uuid: &str,
+    label: &str,
+    disabled: bool,
+) {
+    if let Ok(button) = document.create_element("button") {
+        let _ = button.set_attribute("type", "button");
+        let _ = button.set_attribute(attribute, device_uuid);
+        if disabled {
+            let _ = button.set_attribute("disabled", "");
+        }
+        button.set_text_content(Some(label));
+        let _ = item.append_child(&button);
+    }
 }
 
 fn append_span(document: &Document, item: &Element, class: &str, text: &str) {
