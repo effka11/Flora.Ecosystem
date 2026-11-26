@@ -163,6 +163,18 @@ pub const LABEL_PHOTO_TOO_LARGE_ATTR: &str = "data-flora-label-photo-too-large";
 pub const LABEL_PHOTO_UNSUPPORTED_ATTR: &str = "data-flora-label-photo-unsupported";
 /// The photo asset could not be fetched, decrypted or decoded.
 pub const LABEL_PHOTO_UNAVAILABLE_ATTR: &str = "data-flora-label-photo-unavailable";
+/// Open-photo control of one collage cell (`{index}`/`{count}`).
+pub const LABEL_PHOTO_LOAD_ITEM_ATTR: &str = "data-flora-label-photo-load-item";
+/// Hidden cell label of one collage cell (`{index}`/`{count}`).
+pub const LABEL_PHOTO_PREVIEW_ITEM_ATTR: &str = "data-flora-label-photo-preview-item";
+/// Send-staged-photo control label.
+pub const LABEL_PHOTO_SEND_ATTR: &str = "data-flora-label-photo-send";
+/// Send-staged-photos template (`{count}`).
+pub const LABEL_PHOTO_SEND_MANY_ATTR: &str = "data-flora-label-photo-send-many";
+/// Remove-staged-photo control label.
+pub const LABEL_PHOTO_REMOVE_ATTR: &str = "data-flora-label-photo-remove";
+/// Staged-photo cap template (`{count}`).
+pub const LABEL_PHOTO_LIMIT_ATTR: &str = "data-flora-label-photo-limit";
 /// Video-message preview in the conversation list and the thread fallback.
 pub const LABEL_VIDEO_PREVIEW_ATTR: &str = "data-flora-label-video-preview";
 /// Composer control that opens the video picker.
@@ -226,6 +238,14 @@ pub const COMPOSER_VOICE_ID: &str = "flora-chat-composer-voice";
 pub const COMPOSER_PHOTO_ID: &str = "flora-chat-composer-photo";
 /// Hidden file input the photo button clicks.
 pub const COMPOSER_PHOTO_INPUT_ID: &str = "flora-chat-composer-photo-input";
+/// Composer stage of the photos picked but not sent yet.
+pub const PHOTO_STAGE_ID: &str = "flora-chat-photo-stage";
+/// Preview grid inside the photo stage.
+pub const PHOTO_STAGE_LIST_ID: &str = "flora-chat-photo-stage-list";
+/// Send control of the photo stage.
+pub const PHOTO_STAGE_SEND_ID: &str = "flora-chat-photo-stage-send";
+/// Clear control of the photo stage.
+pub const PHOTO_STAGE_CLEAR_ID: &str = "flora-chat-photo-stage-clear";
 /// Composer video button that opens the picker.
 pub const COMPOSER_VIDEO_ID: &str = "flora-chat-composer-video";
 /// Hidden file input the video button clicks.
@@ -359,6 +379,22 @@ pub struct MessagingContent {
     pub photo_unsupported: String,
     /// The photo asset could not be opened.
     pub photo_unavailable: String,
+    /// Heading of the staged-photo grid.
+    pub photo_stage: String,
+    /// Send-staged-photo control label.
+    pub photo_send: String,
+    /// Send-staged-photos template with a `{count}` placeholder.
+    pub photo_send_many: String,
+    /// Clear-staged-photos control label.
+    pub photo_clear: String,
+    /// Remove one staged photo.
+    pub photo_remove: String,
+    /// Staged-photo cap template with a `{count}` placeholder.
+    pub photo_limit: String,
+    /// Open control of one collage cell with `{index}`/`{count}`.
+    pub photo_load_item: String,
+    /// Hidden cell label of one collage cell with `{index}`/`{count}`.
+    pub photo_preview_item: String,
     /// Video-message preview and thread fallback label.
     pub video_preview: String,
     /// Composer video-picker control label.
@@ -455,6 +491,14 @@ impl MessagingContent {
             photo_too_large: message("messaging.chat.photo.too_large")?,
             photo_unsupported: message("messaging.chat.photo.unsupported")?,
             photo_unavailable: message("messaging.chat.photo.unavailable")?,
+            photo_stage: message("messaging.chat.photo.stage")?,
+            photo_send: message("messaging.chat.photo.send")?,
+            photo_send_many: i18n::template(locale, "messaging.chat.photo.send_many")?,
+            photo_clear: message("messaging.chat.photo.clear")?,
+            photo_remove: message("messaging.chat.photo.remove")?,
+            photo_limit: i18n::template(locale, "messaging.chat.photo.limit")?,
+            photo_load_item: i18n::template(locale, "messaging.chat.photo.load_item")?,
+            photo_preview_item: i18n::template(locale, "messaging.chat.photo.preview_item")?,
             video_preview: message("messaging.chat.video.preview")?,
             video_pick: message("messaging.chat.video.pick")?,
             video_load: message("messaging.chat.video.load")?,
@@ -539,6 +583,14 @@ pub fn body_html(content: MessagingContent) -> String {
     let photo_too_large = content.photo_too_large.clone();
     let photo_unsupported = content.photo_unsupported.clone();
     let photo_unavailable = content.photo_unavailable.clone();
+    let photo_stage_title = content.photo_stage.clone();
+    let photo_send = content.photo_send.clone();
+    let photo_send_many = content.photo_send_many.clone();
+    let photo_clear = content.photo_clear.clone();
+    let photo_remove = content.photo_remove.clone();
+    let photo_limit = content.photo_limit.clone();
+    let photo_load_item = content.photo_load_item.clone();
+    let photo_preview_item = content.photo_preview_item.clone();
     let video_preview = content.video_preview.clone();
     let video_pick = content.video_pick.clone();
     let video_load = content.video_load.clone();
@@ -627,6 +679,12 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-photo-too-large=photo_too_large
                 data-flora-label-photo-unsupported=photo_unsupported
                 data-flora-label-photo-unavailable=photo_unavailable
+                data-flora-label-photo-send=photo_send.clone()
+                data-flora-label-photo-send-many=photo_send_many
+                data-flora-label-photo-remove=photo_remove
+                data-flora-label-photo-limit=photo_limit
+                data-flora-label-photo-load-item=photo_load_item
+                data-flora-label-photo-preview-item=photo_preview_item
             ></div>
             <div id=VIDEO_LABELS_ID hidden=true
                 data-flora-label-video-preview=video_preview
@@ -711,6 +769,25 @@ pub fn body_html(content: MessagingContent) -> String {
                             maxlength="4000"
                             required=true
                         ></textarea>
+                        <section
+                            id=PHOTO_STAGE_ID
+                            class="flora-chat__photo-stage"
+                            aria-labelledby="flora-chat-photo-stage-title"
+                            hidden=true
+                        >
+                            <h3 id="flora-chat-photo-stage-title" class="flora-chat__heading">
+                                {photo_stage_title}
+                            </h3>
+                            <ul id=PHOTO_STAGE_LIST_ID class="flora-chat__photo-stage-list"></ul>
+                            <div class="flora-chat__photo-stage-actions">
+                                <button id=PHOTO_STAGE_SEND_ID type="button">
+                                    {photo_send}
+                                </button>
+                                <button id=PHOTO_STAGE_CLEAR_ID type="button">
+                                    {photo_clear}
+                                </button>
+                            </div>
+                        </section>
                         <div class="flora-chat__composer-actions">
                             <button
                                 id=COMPOSER_PHOTO_ID
@@ -751,6 +828,7 @@ pub fn body_html(content: MessagingContent) -> String {
                             id=COMPOSER_PHOTO_INPUT_ID
                             type="file"
                             accept="image/jpeg,image/png,image/webp"
+                            multiple=true
                             hidden=true
                         />
                         <input
@@ -843,6 +921,12 @@ mod tests {
         assert!(body.contains("id=\"flora-chat-composer-photo\""));
         assert!(body.contains("id=\"flora-chat-composer-photo-input\""));
         assert!(body.contains("accept=\"image/jpeg,image/png,image/webp\""));
+        assert!(body.contains("multiple"));
+        assert!(body.contains("id=\"flora-chat-photo-stage\""));
+        assert!(body.contains("id=\"flora-chat-photo-stage-list\""));
+        assert!(body.contains("id=\"flora-chat-photo-stage-send\""));
+        assert!(body.contains("id=\"flora-chat-photo-stage-clear\""));
+        assert!(body.contains("aria-labelledby=\"flora-chat-photo-stage-title\""));
         assert!(body.contains("id=\"flora-chat-composer-video\""));
         assert!(body.contains("id=\"flora-chat-composer-video-input\""));
         assert!(body.contains("accept=\"video/mp4,video/quicktime,video/webm\""));
@@ -852,6 +936,12 @@ mod tests {
         assert!(body.contains("data-flora-label-voice-recording="));
         assert!(body.contains("data-flora-label-photo-preview="));
         assert!(body.contains("data-flora-label-photo-load="));
+        assert!(body.contains("data-flora-label-photo-send="));
+        assert!(body.contains("data-flora-label-photo-send-many="));
+        assert!(body.contains("data-flora-label-photo-remove="));
+        assert!(body.contains("data-flora-label-photo-limit="));
+        assert!(body.contains("data-flora-label-photo-load-item="));
+        assert!(body.contains("data-flora-label-photo-preview-item="));
         assert!(body.contains("data-flora-label-video-preview="));
         assert!(body.contains("data-flora-label-video-load="));
         assert!(body.contains("type=\"password\""));

@@ -57,6 +57,20 @@ pub const PHOTO_INPUT_MIMES: [&str; 3] = ["image/jpeg", "image/png", "image/webp
 /// the web shell cannot decode the native codec (native parity — `P7-4`).
 pub const PHOTO_RENDER_MIMES: [&str; 4] = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 
+/// Photos one collage message stages and sends.
+///
+/// The frozen v1 plaintext already carries any number of image blocks; the cap
+/// is a composer limit so one staged grid stays readable and the upload burst
+/// stays bounded (`P6-2q`, W7b2b collages).
+pub const MAX_COLLAGE_PHOTOS: usize = 4;
+
+/// How many of `picked` files fit into the staged collage after `staged`
+/// photos are already waiting.
+#[must_use]
+pub fn collage_slots(staged: usize, picked: usize) -> usize {
+    picked.min(MAX_COLLAGE_PHOTOS.saturating_sub(staged))
+}
+
 /// Upload ceiling of `flora-messaging` (`MAX_MESSAGE_VIDEO_BYTES`).
 pub const MAX_VIDEO_ASSET_BYTES: usize = 36 * 1024 * 1024;
 
@@ -527,6 +541,16 @@ mod tests {
         assert_eq!(video_dimensions(1080, 1920, VIDEO_MAX_EDGE), (720, 1280));
         assert_eq!(video_dimensions(0, 0, VIDEO_MAX_EDGE), (2, 2));
         assert_eq!(video_dimensions(1, 4000, VIDEO_MAX_EDGE), (2, 1280));
+    }
+
+    #[test]
+    fn collage_slots_fill_the_cap_in_pick_order() {
+        assert_eq!(collage_slots(0, 2), 2);
+        assert_eq!(collage_slots(3, 2), 1);
+        assert_eq!(collage_slots(MAX_COLLAGE_PHOTOS, 2), 0);
+        assert_eq!(collage_slots(MAX_COLLAGE_PHOTOS + 1, 2), 0);
+        assert_eq!(collage_slots(0, 10), MAX_COLLAGE_PHOTOS);
+        assert_eq!(collage_slots(2, 0), 0);
     }
 
     #[test]

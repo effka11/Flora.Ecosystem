@@ -706,22 +706,36 @@ pub fn message_rows(
 ///
 /// FSCP v1 carries one recipient row per participant, so both ciphertext fields
 /// are the same string (`try_validate_dual_wire`). A media message binds the
-/// uploaded asset uuid in the server-side metadata array and in the FSCP block;
-/// text messages stay empty in all media arrays.
+/// uploaded asset uuids in the server-side metadata arrays and in the FSCP
+/// blocks; text messages stay empty in all media arrays. A collage binds every
+/// uploaded photo in `image_asset_uuids` in the same order as its image blocks.
 #[must_use]
 pub fn send_message_request(
     wire: &str,
-    image_asset_uuid: Option<&str>,
+    image_asset_uuids: &[String],
     video_asset_uuid: Option<&str>,
     voice_asset_uuid: Option<&str>,
 ) -> PostConversationMessageRequest {
     PostConversationMessageRequest {
         encrypted_for_receiver: wire.to_string(),
         encrypted_for_sender: wire.to_string(),
-        image_asset_uuids: image_asset_uuid.into_iter().map(str::to_string).collect(),
+        image_asset_uuids: image_asset_uuids.to_vec(),
         video_asset_uuids: video_asset_uuid.into_iter().map(str::to_string).collect(),
         voice_asset_uuids: voice_asset_uuid.into_iter().map(str::to_string).collect(),
     }
+}
+
+/// Replaces `{name}` placeholders in a pre-localised template.
+///
+/// The SSR page hands the entry plain templates (`"Send {count} photos"`); the
+/// entry fills the numbers it knows without carrying a second catalog copy.
+#[must_use]
+pub fn fill_placeholders(template: &str, values: &[(&str, &str)]) -> String {
+    let mut filled = template.to_string();
+    for (name, value) in values {
+        filled = filled.replace(&format!("{{{name}}}"), value);
+    }
+    filled
 }
 
 /// Parses the send response.
@@ -1404,7 +1418,7 @@ mod tests {
     #[test]
     fn send_request_uses_one_wire_for_both_ciphertexts() {
         let wire = "fscp1:example";
-        let request = send_message_request(wire, None, None, None);
+        let request = send_message_request(wire, &[], None, None);
         assert_eq!(request.encrypted_for_receiver, wire);
         assert_eq!(request.encrypted_for_sender, wire);
         assert!(request.image_asset_uuids.is_empty());
@@ -1423,7 +1437,7 @@ mod tests {
 
         let voice = send_message_request(
             wire,
-            None,
+            &[],
             None,
             Some("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
         );
@@ -1435,7 +1449,7 @@ mod tests {
 
         let photo = send_message_request(
             wire,
-            Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
+            &[String::from("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")],
             None,
             None,
         );
@@ -1445,9 +1459,26 @@ mod tests {
         );
         assert!(photo.voice_asset_uuids.is_empty());
 
+        let collage = send_message_request(
+            wire,
+            &[
+                String::from("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
+                String::from("dddddddd-dddd-4ddd-8ddd-dddddddddddd"),
+            ],
+            None,
+            None,
+        );
+        assert_eq!(
+            collage.image_asset_uuids,
+            vec![
+                "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+                "dddddddd-dddd-4ddd-8ddd-dddddddddddd".to_string()
+            ]
+        );
+
         let video = send_message_request(
             wire,
-            None,
+            &[],
             Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc"),
             None,
         );
@@ -1457,6 +1488,25 @@ mod tests {
         );
         assert!(video.image_asset_uuids.is_empty());
         assert!(video.voice_asset_uuids.is_empty());
+    }
+
+    #[test]
+    fn placeholders_fill_from_the_ssr_template() {
+        assert_eq!(
+            fill_placeholders("Send {count} photos", &[("count", "3"), ("index", "1")]),
+            "Send 3 photos"
+        );
+        assert_eq!(
+            fill_placeholders(
+                "Open photo {index} of {count}",
+                &[("index", "2"), ("count", "4")]
+            ),
+            "Open photo 2 of 4"
+        );
+        assert_eq!(
+            fill_placeholders("no braces", &[("count", "1")]),
+            "no braces"
+        );
     }
 
     #[test]

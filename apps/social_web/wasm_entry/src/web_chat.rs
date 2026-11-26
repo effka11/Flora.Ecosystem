@@ -204,6 +204,20 @@ thread_local! {
     /// Decrypted photo assets of the open thread, bounded; object URLs are
     /// revoked when the thread is dropped or locked.
     static PHOTO_MEDIA: RefCell<Vec<PhotoMedia>> = const { RefCell::new(Vec::new()) };
+    /// Photos staged in the composer, encoded and previewed; cleared on send,
+    /// lock and conversation switch.
+    static STAGED_PHOTOS: RefCell<Vec<StagedPhoto>> = const { RefCell::new(Vec::new()) };
+    /// Picked files are being decoded into staged previews.
+    static PHOTO_STAGE_INFLIGHT: Cell<bool> = const { Cell::new(false) };
+    /// Delegated remove listener of the staged photo list.
+    static PHOTO_STAGE_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> =
+        const { RefCell::new(None) };
+    /// Send-staged-photos listener.
+    static PHOTO_STAGE_SEND: RefCell<Option<Closure<dyn FnMut(Event)>>> =
+        const { RefCell::new(None) };
+    /// Clear-staged-photos listener.
+    static PHOTO_STAGE_CLEAR: RefCell<Option<Closure<dyn FnMut(Event)>>> =
+        const { RefCell::new(None) };
     /// Composer video-picker button listener.
     static VIDEO_PICK_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
     /// Hidden video file-input change listener.
@@ -248,6 +262,23 @@ const VOICE_MEDIA_CACHE: usize = 8;
 struct PhotoMedia {
     asset_uuid: String,
     object_url: String,
+}
+
+/// One photo staged in the composer before its collage is sent.
+///
+/// The blob is the re-encoded JPEG (metadata stripped, bounded edge); the
+/// object URL paints the preview and is revoked when the photo leaves the
+/// stage.
+struct StagedPhoto {
+    blob: Blob,
+    object_url: String,
+}
+
+/// One uploaded photo of a collage, ready for the wire.
+struct UploadedPhoto {
+    asset_uuid: String,
+    key_base64_url: String,
+    nonce_base64_url: String,
 }
 
 /// Bound of the decrypted photo cache; the oldest asset is revoked first and
@@ -304,6 +335,12 @@ struct ChatLabels {
     photo_too_large: String,
     photo_unsupported: String,
     photo_unavailable: String,
+    photo_send: String,
+    photo_send_many: String,
+    photo_remove: String,
+    photo_limit: String,
+    photo_load_item: String,
+    photo_preview_item: String,
     video_preview: String,
     video_load: String,
     video_too_large: String,
@@ -345,6 +382,12 @@ impl ChatLabels {
             photo_too_large: config_attr(document, view::LABEL_PHOTO_TOO_LARGE_ATTR),
             photo_unsupported: config_attr(document, view::LABEL_PHOTO_UNSUPPORTED_ATTR),
             photo_unavailable: config_attr(document, view::LABEL_PHOTO_UNAVAILABLE_ATTR),
+            photo_send: config_attr(document, view::LABEL_PHOTO_SEND_ATTR),
+            photo_send_many: config_attr(document, view::LABEL_PHOTO_SEND_MANY_ATTR),
+            photo_remove: config_attr(document, view::LABEL_PHOTO_REMOVE_ATTR),
+            photo_limit: config_attr(document, view::LABEL_PHOTO_LIMIT_ATTR),
+            photo_load_item: config_attr(document, view::LABEL_PHOTO_LOAD_ITEM_ATTR),
+            photo_preview_item: config_attr(document, view::LABEL_PHOTO_PREVIEW_ITEM_ATTR),
             video_preview: config_attr(document, view::LABEL_VIDEO_PREVIEW_ATTR),
             video_load: config_attr(document, view::LABEL_VIDEO_LOAD_ATTR),
             video_too_large: config_attr(document, view::LABEL_VIDEO_TOO_LARGE_ATTR),
@@ -765,9 +808,12 @@ fn adopt_identity(user_uuid: Option<String>) {
     });
     if changed {
         // A different account never inherits the previous one's open keys,
-        // decrypted voice blobs or an in-flight take.
+        // decrypted media or an in-flight take.
         stop_voice_recording(true);
         clear_voice_media();
+        clear_photos();
+        clear_videos();
+        clear_staged_photos();
         FSCP.with(|slot| *slot.borrow_mut() = None);
     }
 }
@@ -1551,7 +1597,7 @@ async fn send_message(
 
     let url =
         chat::send_message_url(&peer.origin, conversation_uuid).map_err(|_| SendFailure::Failed)?;
-    let request_body = chat::send_message_request(&wire, None, None, None);
+    let request_body = chat::send_message_request(&wire, &[], None, None);
     let body = serde_json::to_string(&request_body).map_err(|_| SendFailure::Failed)?;
     let (status, response) = request("POST", &url, token, Some(&body))
         .await
@@ -2124,7 +2170,7 @@ async fn send_voice_take(
             return;
         }
     };
-    let request_body = chat::send_message_request(&wire, None, None, Some(&asset_uuid));
+    let request_body = chat::send_message_request(&wire, &[], None, Some(&asset_uuid));
     let Ok(body) = serde_json::to_string(&request_body) else {
         show_composer_error(document, &labels.composer_error);
         return;
@@ -2596,8 +2642,8 @@ fn photo_supported() -> bool {
         .unwrap_or(false)
 }
 
-/// Installs the photo picker, its hidden file input and the delegated open
-/// listener of the thread.
+/// Installs the photo picker, its hidden multi-file input, the staged-preview
+/// controls and the delegated open listener of the thread.
 ///
 /// One delegated listener on the thread serves every photo bubble, so a row
 /// repaint (pagination, live refresh, read marker) never leaves a dead button
@@ -2607,6 +2653,9 @@ fn install_photo_listeners(peer: &ShellPeer, document: &Document) {
         let document = document.clone();
         let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
             event.prevent_default();
+            if PHOTO_SEND_INFLIGHT.get() || PHOTO_STAGE_INFLIGHT.get() {
+                return;
+            }
             let Some(input) = document.get_element_by_id(view::COMPOSER_PHOTO_INPUT_ID) else {
                 return;
             };
@@ -2619,7 +2668,6 @@ fn install_photo_listeners(peer: &ShellPeer, document: &Document) {
         PHOTO_PICK_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
     }
     if let Some(input) = document.get_element_by_id(view::COMPOSER_PHOTO_INPUT_ID) {
-        let peer = peer.clone();
         let document = document.clone();
         let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
             event.prevent_default();
@@ -2629,16 +2677,68 @@ fn install_photo_listeners(peer: &ShellPeer, document: &Document) {
             let Some(input) = input.dyn_ref::<HtmlInputElement>() else {
                 return;
             };
-            let file: Option<File> = input.files().and_then(|files| files.item(0));
-            // Clearing the value lets the user pick the same file again.
-            input.set_value("");
-            let Some(file) = file else {
-                return;
+            let files: Vec<File> = match input.files() {
+                Some(list) => (0..list.length())
+                    .filter_map(|index| list.item(index))
+                    .collect(),
+                None => Vec::new(),
             };
-            start_photo_send(&peer, &document, file);
+            // Clearing the value lets the user pick the same files again.
+            input.set_value("");
+            if files.is_empty() {
+                return;
+            }
+            stage_picked_photos(&document, files);
         });
         let _ = input.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
         PHOTO_INPUT_CHANGE.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(list) = document.get_element_by_id(view::PHOTO_STAGE_LIST_ID) {
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            let Some(target) = event
+                .target()
+                .and_then(|value| value.dyn_into::<Element>().ok())
+            else {
+                return;
+            };
+            let Ok(Some(button)) = target.closest("[data-stage-remove]") else {
+                return;
+            };
+            let Some(index) = button
+                .get_attribute("data-stage-remove")
+                .and_then(|raw| raw.parse::<usize>().ok())
+            else {
+                return;
+            };
+            event.prevent_default();
+            remove_staged_photo(&document, index);
+        });
+        let _ = list.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        PHOTO_STAGE_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(button) = document.get_element_by_id(view::PHOTO_STAGE_SEND_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            event.prevent_default();
+            start_collage_send(&peer, &document);
+        });
+        let _ = button.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        PHOTO_STAGE_SEND.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
+    if let Some(button) = document.get_element_by_id(view::PHOTO_STAGE_CLEAR_ID) {
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            event.prevent_default();
+            if PHOTO_SEND_INFLIGHT.get() {
+                return;
+            }
+            clear_photo_stage(&document);
+            hide_composer_error(&document);
+        });
+        let _ = button.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        PHOTO_STAGE_CLEAR.with(|slot| *slot.borrow_mut() = Some(closure));
     }
     if let Some(thread) = document.get_element_by_id(view::THREAD_ID) {
         let peer = peer.clone();
@@ -2665,12 +2765,22 @@ fn install_photo_listeners(peer: &ShellPeer, document: &Document) {
     }
 }
 
-fn set_photo_picker_enabled(document: &Document, enabled: bool) {
-    if let Some(button) = document.get_element_by_id(view::COMPOSER_PHOTO_ID) {
-        if enabled {
-            let _ = button.remove_attribute("disabled");
-        } else {
-            let _ = button.set_attribute("disabled", "");
+/// Enables or disables the photo picker and the staged-photo controls.
+///
+/// While one pick is being encoded or one collage is uploading, every control
+/// that could change the stage is disabled and the composer is `aria-busy`.
+fn set_photo_controls_enabled(document: &Document, enabled: bool) {
+    for id in [
+        view::COMPOSER_PHOTO_ID,
+        view::PHOTO_STAGE_SEND_ID,
+        view::PHOTO_STAGE_CLEAR_ID,
+    ] {
+        if let Some(control) = document.get_element_by_id(id) {
+            if enabled {
+                let _ = control.remove_attribute("disabled");
+            } else {
+                let _ = control.set_attribute("disabled", "");
+            }
         }
     }
     if let Some(form) = document.get_element_by_id(view::COMPOSER_ID) {
@@ -2682,12 +2792,180 @@ fn set_photo_picker_enabled(document: &Document, enabled: bool) {
     }
 }
 
-/// Picks one file, re-encodes it to a bounded JPEG, encrypts and sends it.
-fn start_photo_send(peer: &ShellPeer, document: &Document, file: File) {
-    if PHOTO_SEND_INFLIGHT.get() {
+/// Decodes the picked files into staged previews; the collage is sent only by
+/// the explicit stage control.
+///
+/// A file that does not decode or exceeds the limits is skipped and reported;
+/// the accepted files still reach the stage. More files than free slots are
+/// capped in pick order and the cap is reported, never silently dropped.
+fn stage_picked_photos(document: &Document, files: Vec<File>) {
+    if PHOTO_STAGE_INFLIGHT.get() || PHOTO_SEND_INFLIGHT.get() {
         return;
     }
     let labels = ChatLabels::from_main(document);
+    let staged = STAGED_PHOTOS.with(|slot| slot.borrow().len());
+    let slots = chat_media::collage_slots(staged, files.len());
+    if slots == 0 {
+        show_composer_error(document, &photo_limit_text(&labels));
+        return;
+    }
+    let truncated = files.len() > slots;
+    let files: Vec<File> = files.into_iter().take(slots).collect();
+    PHOTO_STAGE_INFLIGHT.set(true);
+    set_photo_controls_enabled(document, false);
+    hide_composer_error(document);
+    let document = document.clone();
+    spawn_local(async move {
+        let mut failure: Option<PhotoFailure> = None;
+        let mut accepted: Vec<StagedPhoto> = Vec::new();
+        for file in files {
+            // `File` is a `Blob` in the DOM; the picker checked its type/size.
+            let blob: Blob = file.unchecked_into();
+            if !chat_media::is_supported_photo_mime(&blob.type_()) {
+                failure.get_or_insert(PhotoFailure::Unsupported);
+                continue;
+            }
+            if blob.size() > chat_media::MAX_IMAGE_INPUT_BYTES {
+                failure.get_or_insert(PhotoFailure::TooLarge);
+                continue;
+            }
+            let encoded = match encode_photo(&blob).await {
+                Ok(bytes)
+                    if !bytes.is_empty() && bytes.len() <= chat_media::MAX_IMAGE_ASSET_BYTES =>
+                {
+                    bytes
+                }
+                Ok(_) => {
+                    failure.get_or_insert(PhotoFailure::TooLarge);
+                    continue;
+                }
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    continue;
+                }
+            };
+            let Ok(preview) = blob_from_bytes(&encoded, chat_media::PHOTO_MIME) else {
+                failure.get_or_insert(PhotoFailure::Failed);
+                continue;
+            };
+            let Ok(object_url) = Url::create_object_url_with_blob(&preview) else {
+                failure.get_or_insert(PhotoFailure::Failed);
+                continue;
+            };
+            accepted.push(StagedPhoto {
+                blob: preview,
+                object_url,
+            });
+        }
+        STAGED_PHOTOS.with(|slot| slot.borrow_mut().extend(accepted));
+        PHOTO_STAGE_INFLIGHT.set(false);
+        render_photo_stage(&document);
+        let labels = ChatLabels::from_main(&document);
+        if let Some(failure) = failure {
+            show_composer_error(&document, &photo_failure_text(&labels, failure));
+        } else if truncated {
+            show_composer_error(&document, &photo_limit_text(&labels));
+        }
+    });
+}
+
+/// Repaints the staged grid and its controls from [`STAGED_PHOTOS`].
+fn render_photo_stage(document: &Document) {
+    let labels = ChatLabels::from_main(document);
+    let staged = STAGED_PHOTOS.with(|slot| slot.borrow().len());
+    clear_children(document, view::PHOTO_STAGE_LIST_ID);
+    if let Some(list) = document.get_element_by_id(view::PHOTO_STAGE_LIST_ID) {
+        STAGED_PHOTOS.with(|slot| {
+            let staged_photos = slot.borrow();
+            for (index, photo) in staged_photos.iter().enumerate() {
+                let Some(item) = create(document, "li", "flora-chat__photo-stage-item") else {
+                    continue;
+                };
+                if let Some(image) = create(document, "img", "flora-chat__photo-stage-image") {
+                    let _ = image.set_attribute("src", &photo.object_url);
+                    let _ = image.set_attribute("alt", "");
+                    let _ = item.append_child(&image);
+                }
+                let label = chat::fill_placeholders(
+                    &labels.photo_preview_item,
+                    &[
+                        ("index", &(index + 1).to_string()),
+                        ("count", &staged.to_string()),
+                    ],
+                );
+                append_text(document, &item, "span", "flora-visually-hidden", &label);
+                if let Some(button) = create(document, "button", "flora-chat__photo-stage-remove") {
+                    let _ = button.set_attribute("type", "button");
+                    let _ = button.set_attribute("data-stage-remove", &index.to_string());
+                    let _ = button.set_attribute(
+                        "aria-label",
+                        &format!("{} {}", labels.photo_remove, index + 1),
+                    );
+                    button.set_text_content(Some(&labels.photo_remove));
+                    let _ = item.append_child(&button);
+                }
+                let _ = list.append_child(&item);
+            }
+        });
+    }
+    toggle_hidden(document, view::PHOTO_STAGE_ID, staged == 0);
+    if let Some(button) = document.get_element_by_id(view::PHOTO_STAGE_SEND_ID) {
+        let label = if staged == 1 {
+            labels.photo_send.clone()
+        } else {
+            chat::fill_placeholders(&labels.photo_send_many, &[("count", &staged.to_string())])
+        };
+        button.set_text_content(Some(&label));
+    }
+    let busy = PHOTO_SEND_INFLIGHT.get() || PHOTO_STAGE_INFLIGHT.get();
+    set_photo_controls_enabled(document, !busy);
+}
+
+/// Removes one staged photo and revokes its preview URL.
+fn remove_staged_photo(document: &Document, index: usize) {
+    if PHOTO_SEND_INFLIGHT.get() || PHOTO_STAGE_INFLIGHT.get() {
+        return;
+    }
+    let removed = STAGED_PHOTOS.with(|slot| {
+        let mut staged = slot.borrow_mut();
+        (index < staged.len()).then(|| staged.remove(index))
+    });
+    if let Some(photo) = removed {
+        let _ = Url::revoke_object_url(&photo.object_url);
+    }
+    render_photo_stage(document);
+}
+
+/// Drops every staged photo and revokes its preview URL.
+fn clear_staged_photos() {
+    STAGED_PHOTOS.with(|slot| {
+        for photo in slot.borrow_mut().drain(..) {
+            let _ = Url::revoke_object_url(&photo.object_url);
+        }
+    });
+}
+
+/// Drops the stage and repaints it empty (conversation switch, lock, send).
+fn clear_photo_stage(document: &Document) {
+    clear_staged_photos();
+    render_photo_stage(document);
+}
+
+/// Uploads every staged photo, then sends them as one collage message.
+fn start_collage_send(peer: &ShellPeer, document: &Document) {
+    if PHOTO_SEND_INFLIGHT.get() || PHOTO_STAGE_INFLIGHT.get() {
+        return;
+    }
+    let labels = ChatLabels::from_main(document);
+    let blobs: Vec<Blob> = STAGED_PHOTOS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .map(|photo| photo.blob.clone())
+            .collect()
+    });
+    if blobs.is_empty() {
+        return;
+    }
     let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
         show_composer_error(document, &labels.composer_error);
         return;
@@ -2708,88 +2986,89 @@ fn start_photo_send(peer: &ShellPeer, document: &Document, file: File) {
         show_composer_error(document, &labels.composer_error);
         return;
     }
-    // `File` is a `Blob` in the DOM; the picker checked its type and size.
-    let blob: Blob = file.unchecked_into();
-    if !chat_media::is_supported_photo_mime(&blob.type_()) {
-        show_composer_error(document, &labels.photo_unsupported);
-        return;
-    }
-    if blob.size() > chat_media::MAX_IMAGE_INPUT_BYTES {
-        show_composer_error(document, &labels.photo_too_large);
-        return;
-    }
     PHOTO_SEND_INFLIGHT.set(true);
-    set_photo_picker_enabled(document, false);
+    set_photo_controls_enabled(document, false);
     hide_composer_error(document);
     let revision = revision();
     let peer = peer.clone();
     let document = document.clone();
     spawn_local(async move {
-        let outcome = send_photo(&peer, &token, &conversation, &peer_uuid, &viewer, &blob).await;
+        let outcome = send_collage(&peer, &token, &conversation, &peer_uuid, &viewer, &blobs).await;
         PHOTO_SEND_INFLIGHT.set(false);
+        if outcome.is_ok() {
+            clear_photo_stage(&document);
+            hide_composer_error(&document);
+        }
         if !same_revision(revision) {
             return;
         }
-        set_photo_picker_enabled(&document, true);
+        render_photo_stage(&document);
+        set_photo_controls_enabled(&document, true);
         match outcome {
             Ok(()) => {
-                hide_composer_error(&document);
                 let labels = ChatLabels::from_main(&document);
                 load_thread(&peer, &document, &conversation, &labels, false).await;
                 load_conversations(&peer, &document, false).await;
                 probe_unread(&peer, &document).await;
             }
             Err(PhotoFailure::Unauthorized) => end_session(&document, &peer),
-            Err(PhotoFailure::TooLarge) => {
+            Err(failure) => {
                 let labels = ChatLabels::from_main(&document);
-                show_composer_error(&document, &labels.photo_too_large);
-            }
-            Err(PhotoFailure::Unsupported) => {
-                let labels = ChatLabels::from_main(&document);
-                show_composer_error(&document, &labels.photo_unsupported);
-            }
-            Err(PhotoFailure::Failed) => {
-                let labels = ChatLabels::from_main(&document);
-                show_composer_error(&document, &labels.composer_error);
+                show_composer_error(&document, &photo_failure_text(&labels, failure));
             }
         }
     });
 }
 
-async fn send_photo(
+async fn send_collage(
     peer: &ShellPeer,
     token: &str,
     conversation_uuid: &str,
     peer_uuid: &str,
     viewer: &str,
-    blob: &Blob,
+    blobs: &[Blob],
 ) -> Result<(), PhotoFailure> {
-    let bytes = encode_photo(blob).await?;
-    if bytes.is_empty() || bytes.len() > chat_media::MAX_IMAGE_ASSET_BYTES {
-        return Err(PhotoFailure::TooLarge);
-    }
-    let key =
-        chat_media::AssetKey::random(&mut WebSecureRandom).map_err(|_| PhotoFailure::Failed)?;
-    let ciphertext = key.encrypt(&bytes).map_err(|_| PhotoFailure::Failed)?;
-    let cipher_blob = blob_from_bytes(&ciphertext, "application/octet-stream")
-        .map_err(|()| PhotoFailure::Failed)?;
-    let uploaded = upload_image_asset(peer, token, peer_uuid, &cipher_blob).await?;
-    let asset_uuid = uploaded.image_asset_uuid.clone();
+    // Fail before uploading anything when the peer publishes no usable key.
     let receiver_key = match peer_agreement_key(peer, token, peer_uuid).await {
         Ok(key) => key,
         Err(SendFailure::Unauthorized) => return Err(PhotoFailure::Unauthorized),
         Err(SendFailure::Failed) => return Err(PhotoFailure::Failed),
     };
+    let mut uploaded: Vec<UploadedPhoto> = Vec::with_capacity(blobs.len());
+    for blob in blobs {
+        let bytes = blob_bytes(blob).await.map_err(|()| PhotoFailure::Failed)?;
+        if bytes.is_empty() || bytes.len() > chat_media::MAX_IMAGE_ASSET_BYTES {
+            return Err(PhotoFailure::TooLarge);
+        }
+        let key =
+            chat_media::AssetKey::random(&mut WebSecureRandom).map_err(|_| PhotoFailure::Failed)?;
+        let ciphertext = key.encrypt(&bytes).map_err(|_| PhotoFailure::Failed)?;
+        let cipher_blob = blob_from_bytes(&ciphertext, "application/octet-stream")
+            .map_err(|()| PhotoFailure::Failed)?;
+        let uploaded_asset = upload_image_asset(peer, token, peer_uuid, &cipher_blob).await?;
+        uploaded.push(UploadedPhoto {
+            asset_uuid: uploaded_asset.image_asset_uuid,
+            key_base64_url: key.key_base64_url(),
+            nonce_base64_url: key.nonce_base64_url(),
+        });
+    }
     let created_at = js_sys::Date::new_0()
         .to_iso_string()
         .as_string()
         .unwrap_or_default();
-    let key_base64_url = key.key_base64_url();
-    let nonce_base64_url = key.nonce_base64_url();
+    let images: Vec<chat_crypto::ImageAssetInput<'_>> = uploaded
+        .iter()
+        .map(|photo| chat_crypto::ImageAssetInput {
+            asset_uuid: &photo.asset_uuid,
+            content_type: chat_media::PHOTO_MIME,
+            key_base64_url: &photo.key_base64_url,
+            nonce_base64_url: &photo.nonce_base64_url,
+        })
+        .collect();
     let wire = FSCP.with(|slot| {
         let guard = slot.borrow();
         let material = guard.as_ref().ok_or(PhotoFailure::Failed)?;
-        chat_crypto::build_image_wire(
+        chat_crypto::build_image_collage_wire(
             &mut WebSecureRandom,
             material,
             Uuid::now_v7(),
@@ -2798,24 +3077,38 @@ async fn send_photo(
             peer_uuid,
             &receiver_key,
             &created_at,
-            &chat_crypto::ImageAssetInput {
-                asset_uuid: &asset_uuid,
-                content_type: chat_media::PHOTO_MIME,
-                key_base64_url: &key_base64_url,
-                nonce_base64_url: &nonce_base64_url,
-            },
+            &images,
         )
         .map_err(|_| PhotoFailure::Failed)
     })?;
+    let asset_uuids: Vec<String> = uploaded
+        .iter()
+        .map(|photo| photo.asset_uuid.clone())
+        .collect();
     let url = chat::send_message_url(&peer.origin, conversation_uuid)
         .map_err(|_| PhotoFailure::Failed)?;
-    let request_body = chat::send_message_request(&wire, Some(&asset_uuid), None, None);
+    let request_body = chat::send_message_request(&wire, &asset_uuids, None, None);
     let body = serde_json::to_string(&request_body).map_err(|_| PhotoFailure::Failed)?;
     match request("POST", &url, token, Some(&body)).await {
         Ok((200, response)) if chat::parse_send_result(200, &response).is_ok() => Ok(()),
         Ok((401, _)) => Err(PhotoFailure::Unauthorized),
         _ => Err(PhotoFailure::Failed),
     }
+}
+
+fn photo_failure_text(labels: &ChatLabels, failure: PhotoFailure) -> String {
+    match failure {
+        PhotoFailure::TooLarge => labels.photo_too_large.clone(),
+        PhotoFailure::Unsupported => labels.photo_unsupported.clone(),
+        PhotoFailure::Unauthorized | PhotoFailure::Failed => labels.composer_error.clone(),
+    }
+}
+
+fn photo_limit_text(labels: &ChatLabels) -> String {
+    chat::fill_placeholders(
+        &labels.photo_limit,
+        &[("count", &chat_media::MAX_COLLAGE_PHOTOS.to_string())],
+    )
 }
 
 /// Re-encodes a picked photo into a bounded JPEG.
@@ -3147,18 +3440,30 @@ fn append_photos(
         return;
     };
     let _ = grid.set_attribute("data-photos", "");
-    for image in images {
+    let total = images.len();
+    for (index, image) in images.iter().enumerate() {
         let Some(cell) = create(document, "div", "flora-chat__photo") else {
             continue;
         };
         let _ = cell.set_attribute("data-photo", "");
         let _ = cell.set_attribute("data-asset", &image.asset_uuid);
+        let cell_label = if total > 1 {
+            chat::fill_placeholders(
+                &labels.photo_preview_item,
+                &[
+                    ("index", &(index + 1).to_string()),
+                    ("count", &total.to_string()),
+                ],
+            )
+        } else {
+            labels.photo_preview.clone()
+        };
         append_text(
             document,
             &cell,
             "span",
             "flora-visually-hidden",
-            &labels.photo_preview,
+            &cell_label,
         );
         let renderable = chat_media::is_renderable_photo_mime(&image.content_type);
         let button = create(document, "button", "flora-chat__photo-load");
@@ -3166,7 +3471,18 @@ fn append_photos(
             let _ = button.set_attribute("type", "button");
             let _ = button.set_attribute("data-photo-load", "");
             let _ = button.set_attribute("data-asset", &image.asset_uuid);
-            button.set_text_content(Some(&labels.photo_load));
+            let open_label = if total > 1 {
+                chat::fill_placeholders(
+                    &labels.photo_load_item,
+                    &[
+                        ("index", &(index + 1).to_string()),
+                        ("count", &total.to_string()),
+                    ],
+                )
+            } else {
+                labels.photo_load.clone()
+            };
+            button.set_text_content(Some(&open_label));
             if !renderable {
                 let _ = button.set_attribute("hidden", "");
                 let _ = button.set_attribute("disabled", "");
@@ -3500,7 +3816,7 @@ async fn send_video(
     })?;
     let url = chat::send_message_url(&peer.origin, conversation_uuid)
         .map_err(|_| VideoFailure::Failed)?;
-    let request_body = chat::send_message_request(&wire, None, Some(&asset_uuid), None);
+    let request_body = chat::send_message_request(&wire, &[], Some(&asset_uuid), None);
     let body = serde_json::to_string(&request_body).map_err(|_| VideoFailure::Failed)?;
     match request("POST", &url, token, Some(&body)).await {
         Ok((200, response)) if chat::parse_send_result(200, &response).is_ok() => Ok(()),
@@ -4155,6 +4471,7 @@ fn select_conversation(
     clear_voice_media();
     clear_photos();
     clear_videos();
+    clear_photo_stage(&document);
     let labels = ChatLabels::from_main(&document);
     spawn_local(async move {
         load_thread(&peer_window, &document, &uuid, &labels, false).await;
@@ -5003,6 +5320,7 @@ fn lock_keys(document: &Document) {
     clear_voice_media();
     clear_photos();
     clear_videos();
+    clear_photo_stage(document);
     set_more_visible(document, view::CONVERSATIONS_MORE_ID, false);
     set_more_visible(document, view::THREAD_MORE_ID, false);
     for id in [view::CONVERSATIONS_ID, view::THREAD_ID] {
@@ -5082,6 +5400,7 @@ fn lock_surface(document: &Document) {
     clear_timers();
     hide_unread(document);
     clear_chat(document);
+    clear_photo_stage(document);
     reset_unlock(document);
     set_state(document, view::BRIDGE_LOCKED);
     set_status(document, peer_label(document, view::LABEL_LOCKED_ATTR));

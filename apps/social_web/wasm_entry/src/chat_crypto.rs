@@ -49,6 +49,9 @@ pub enum ChatCryptoError {
     /// A media block carries a duration outside the accepted range.
     #[error("media duration is malformed")]
     Duration,
+    /// A collage has no photos or more than `chat_media::MAX_COLLAGE_PHOTOS`.
+    #[error("photo collage size is not supported")]
+    CollageSize,
     /// The plaintext could not be serialised into the frozen blocks object.
     #[error("message plaintext is not serialisable")]
     Payload,
@@ -139,14 +142,15 @@ where
         receiver_user_uuid,
         receiver_agreement_public_key,
         created_at,
-        block,
+        vec![block],
     )
 }
 
-/// One photo asset as the FSCP payload carries it.
+/// One image asset as the FSCP payload carries it.
 ///
-/// Keys and nonce are produced by [`chat_media::AssetKey`]; the content type is
-/// the container the shell re-encoded the photo into (`image/jpeg`).
+/// Keys and nonce are produced by [`chat_media::AssetKey`]; several of them in
+/// one wire are the collage form the TS client already reads
+/// (`products/fscp/ts/src/preview.ts` groups consecutive image blocks).
 pub struct ImageAssetInput<'a> {
     /// Persisted asset uuid returned by the upload.
     pub asset_uuid: &'a str,
@@ -162,7 +166,8 @@ pub struct ImageAssetInput<'a> {
 ///
 /// The image block mirrors `products/fscp/ts/src/envelope.ts` exactly (camelCase
 /// `assetUuid`/`contentType`/`encryption`); the envelope itself is the same
-/// dual-recipient v1 envelope as a text message.
+/// dual-recipient v1 envelope as a text message. A one-photo message is the
+/// one-block form of [`build_image_collage_wire`].
 ///
 /// # Errors
 ///
@@ -185,15 +190,64 @@ pub fn build_image_wire<R>(
 where
     R: SecureRandom + ?Sized,
 {
-    let block = FscpMessageBlock::Image {
-        asset_uuid: image.asset_uuid.to_string(),
-        content_type: image.content_type.to_string(),
-        encryption: FscpAssetEncryption {
-            algorithm: "aes-gcm".to_string(),
-            key_base64_url: image.key_base64_url.to_string(),
-            nonce_base64_url: image.nonce_base64_url.to_string(),
-        },
-    };
+    build_image_collage_wire(
+        rng,
+        material,
+        message_uuid,
+        message_key_id,
+        sender_user_uuid,
+        receiver_user_uuid,
+        receiver_agreement_public_key,
+        created_at,
+        std::slice::from_ref(image),
+    )
+}
+
+/// Builds the v1 wire for one 1:1 photo collage with the frozen blocks payload.
+///
+/// Every image becomes one `image` block in pick order, exactly the shape the
+/// TS client already renders as a grid (`FscpImageBlock[]`); the wire stays the
+/// same dual-recipient v1 envelope. The composer caps the count, so an empty or
+/// oversized slice is rejected instead of being cut silently.
+///
+/// # Errors
+///
+/// [`ChatCryptoError::CollageSize`] for zero photos or more than
+/// [`chat_media::MAX_COLLAGE_PHOTOS`],
+/// [`ChatCryptoError::Uuid`] for a non-UUID participant,
+/// [`ChatCryptoError::AssetUuid`] for a non-UUID asset,
+/// [`ChatCryptoError::Payload`] when the blocks object cannot be serialised and
+/// [`ChatCryptoError::Build`] when the kernel rejects the inputs.
+#[allow(clippy::too_many_arguments)]
+pub fn build_image_collage_wire<R>(
+    rng: &mut R,
+    material: &FscpLocalMaterial,
+    message_uuid: Uuid,
+    message_key_id: Uuid,
+    sender_user_uuid: &str,
+    receiver_user_uuid: &str,
+    receiver_agreement_public_key: &[u8; 32],
+    created_at: &str,
+    images: &[ImageAssetInput<'_>],
+) -> Result<String, ChatCryptoError>
+where
+    R: SecureRandom + ?Sized,
+{
+    if images.is_empty() || images.len() > chat_media::MAX_COLLAGE_PHOTOS {
+        return Err(ChatCryptoError::CollageSize);
+    }
+    let blocks = images
+        .iter()
+        .map(|image| FscpMessageBlock::Image {
+            asset_uuid: image.asset_uuid.to_string(),
+            content_type: image.content_type.to_string(),
+            encryption: FscpAssetEncryption {
+                algorithm: "aes-gcm".to_string(),
+                key_base64_url: image.key_base64_url.to_string(),
+                nonce_base64_url: image.nonce_base64_url.to_string(),
+            },
+        })
+        .collect();
     build_blocks_wire(
         rng,
         material,
@@ -203,7 +257,7 @@ where
         receiver_user_uuid,
         receiver_agreement_public_key,
         created_at,
-        block,
+        blocks,
     )
 }
 
@@ -281,7 +335,7 @@ where
         receiver_user_uuid,
         receiver_agreement_public_key,
         created_at,
-        block,
+        vec![block],
     )
 }
 
@@ -295,24 +349,26 @@ fn build_blocks_wire<R>(
     receiver_user_uuid: &str,
     receiver_agreement_public_key: &[u8; 32],
     created_at: &str,
-    block: FscpMessageBlock,
+    blocks: Vec<FscpMessageBlock>,
 ) -> Result<String, ChatCryptoError>
 where
     R: SecureRandom + ?Sized,
 {
     let sender = Uuid::parse_str(sender_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
     let receiver = Uuid::parse_str(receiver_user_uuid).map_err(|_| ChatCryptoError::Uuid)?;
-    let asset_uuid = match &block {
-        FscpMessageBlock::Voice { asset_uuid, .. }
-        | FscpMessageBlock::Image { asset_uuid, .. }
-        | FscpMessageBlock::Video { asset_uuid, .. } => asset_uuid,
-        _ => return Err(ChatCryptoError::Payload),
-    };
-    Uuid::parse_str(asset_uuid).map_err(|_| ChatCryptoError::AssetUuid)?;
+    for block in &blocks {
+        let asset_uuid = match block {
+            FscpMessageBlock::Voice { asset_uuid, .. }
+            | FscpMessageBlock::Image { asset_uuid, .. }
+            | FscpMessageBlock::Video { asset_uuid, .. } => asset_uuid,
+            _ => return Err(ChatCryptoError::Payload),
+        };
+        Uuid::parse_str(asset_uuid).map_err(|_| ChatCryptoError::AssetUuid)?;
+    }
     let payload = FscpMessagePlaintext {
         kind: "blocks".to_string(),
         version: 1,
-        blocks: vec![block],
+        blocks,
         client_created_at: created_at.to_string(),
         reply_to: None,
     };
@@ -694,6 +750,95 @@ mod tests {
                 &bad,
             ),
             Err(ChatCryptoError::AssetUuid)
+        ));
+    }
+
+    #[test]
+    fn an_image_collage_wire_carries_every_block_in_order() {
+        let sender = identity(1);
+        let receiver = identity(2);
+        let receiver_key = derive_agreement_public_key_bytes(&receiver);
+        let sender_uuid = "7b0c1a2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d";
+        let receiver_uuid = "22222222-2222-4222-8222-222222222222";
+        let first = ImageAssetInput {
+            asset_uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            content_type: "image/jpeg",
+            key_base64_url: "a2V5",
+            nonce_base64_url: "bm9uY2U",
+        };
+        let second = ImageAssetInput {
+            asset_uuid: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+            content_type: "image/jpeg",
+            key_base64_url: "a2V5Mg",
+            nonce_base64_url: "bm9uY2Uy",
+        };
+        let wire = build_image_collage_wire(
+            &mut deterministic_rng(3),
+            &sender,
+            Uuid::from_u128(0x7777),
+            Uuid::from_u128(0x8888),
+            sender_uuid,
+            receiver_uuid,
+            &receiver_key,
+            "2026-11-26T10:00:00.000Z",
+            &[first, second],
+        )
+        .expect("wire");
+
+        let plain = open_message(&wire, receiver_uuid, &receiver).expect("open");
+        let row = decrypted_message(&plain);
+        assert_eq!(row.text, "");
+        assert!(!row.has_media);
+        let assets: Vec<&str> = row
+            .images
+            .iter()
+            .map(|image| image.asset_uuid.as_str())
+            .collect();
+        assert_eq!(
+            assets,
+            [
+                "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            ]
+        );
+        assert_eq!(row.images[1].key_base64_url, "a2V5Mg");
+
+        let empty: [ImageAssetInput<'_>; 0] = [];
+        assert!(matches!(
+            build_image_collage_wire(
+                &mut deterministic_rng(4),
+                &sender,
+                Uuid::from_u128(1),
+                Uuid::from_u128(2),
+                sender_uuid,
+                receiver_uuid,
+                &receiver_key,
+                "2026-11-26T10:00:00.000Z",
+                &empty,
+            ),
+            Err(ChatCryptoError::CollageSize)
+        ));
+
+        let too_many: [ImageAssetInput<'_>; chat_media::MAX_COLLAGE_PHOTOS + 1] =
+            std::array::from_fn(|_| ImageAssetInput {
+                asset_uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                content_type: "image/jpeg",
+                key_base64_url: "a2V5",
+                nonce_base64_url: "bm9uY2U",
+            });
+        assert!(matches!(
+            build_image_collage_wire(
+                &mut deterministic_rng(5),
+                &sender,
+                Uuid::from_u128(1),
+                Uuid::from_u128(2),
+                sender_uuid,
+                receiver_uuid,
+                &receiver_key,
+                "2026-11-26T10:00:00.000Z",
+                &too_many,
+            ),
+            Err(ChatCryptoError::CollageSize)
         ));
     }
 

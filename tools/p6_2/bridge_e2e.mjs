@@ -42,6 +42,9 @@
  *   - photo: the composer picks a PNG through the real hidden file input, the
  *     shell re-encodes it to a bounded JPEG, uploads the ciphertext, binds
  *     `imageAssetUuids` and the photo bubble opens it through the bridge.
+ *   - collage: the multi-file picker stages two photos, the explicit stage
+ *     control sends one message with both image blocks, and both bubbles open
+ *     independently (`P6-2q`).
  *
  * Usage:
  *   cargo build -p social-web-server -p social-messaging-server
@@ -2735,6 +2738,18 @@ async function runPhotoBrowser(
       mimeType: "image/png",
       buffer: PHOTO_PNG,
     });
+    // The picker stages the encoded photo; the collage is sent by the explicit
+    // stage control, never on selection.
+    await chat.waitForSelector("#flora-chat-photo-stage:not([hidden])", {
+      timeout: 30000,
+    });
+    checks.stageSingle =
+      (await chat.locator("#flora-chat-photo-stage-list li").count()) === 1;
+    checks.stageSendLabel =
+      (
+        (await chat.locator("#flora-chat-photo-stage-send").textContent()) ?? ""
+      ).trim() === "Send photo";
+    await chat.click("#flora-chat-photo-stage-send");
     await waitFor(
       () => stub.state.images.size === 1,
       30000,
@@ -2795,6 +2810,10 @@ async function runPhotoBrowser(
       { timeout: 30000 },
     );
     checks.photoPainted = true;
+    await chat.waitForSelector("#flora-chat-photo-stage[hidden]", {
+      timeout: 20000,
+    });
+    checks.stageCleared = true;
     checks.preview =
       (
         (await chat
@@ -2818,6 +2837,212 @@ async function runPhotoBrowser(
     ([key, value]) => key === "consoleErrors" || Boolean(value),
   );
   return { browser: browserName, scenario: "photo", checks, passed };
+}
+
+/**
+ * Collage: the multi-file picker stages both photos, the explicit stage control
+ * uploads them and sends one message with two image blocks, and both cells open
+ * independently through the bridge (`P6-2q`).
+ */
+async function runCollageBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset("fresh");
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "collage", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  const ticketStatuses = [];
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    await context.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await context.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      ticketStatuses.push(response.status());
+      await route.fulfill({ response });
+    });
+
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.goto(`${shellOrigin}/messages`);
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 30000,
+    });
+    const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+    const chat = await frameHandle.contentFrame();
+    if (!chat) throw new Error("messaging iframe did not load");
+    chat.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await chat.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .click();
+    await chat.waitForSelector("#flora-chat-thread li", { timeout: 20000 });
+    await chat.waitForSelector("#flora-chat-composer-photo:not([hidden])", {
+      timeout: 20000,
+    });
+    checks.multiSelect =
+      (await chat
+        .locator("#flora-chat-composer-photo-input")
+        .getAttribute("multiple")) !== null;
+
+    const chooserPromise = page.waitForEvent("filechooser", { timeout: 20000 });
+    await chat.click("#flora-chat-composer-photo");
+    const chooser = await chooserPromise;
+    await chooser.setFiles([
+      { name: "one.png", mimeType: "image/png", buffer: PHOTO_PNG },
+      { name: "two.png", mimeType: "image/png", buffer: PHOTO_PNG },
+      { name: "three.png", mimeType: "image/png", buffer: PHOTO_PNG },
+    ]);
+    await chat.waitForSelector("#flora-chat-photo-stage:not([hidden])", {
+      timeout: 30000,
+    });
+    checks.stagedThree =
+      (await chat.locator("#flora-chat-photo-stage-list li").count()) === 3;
+    await chat.waitForFunction(
+      () => {
+        const images = [
+          ...document.querySelectorAll("#flora-chat-photo-stage-list img"),
+        ];
+        return (
+          images.length === 3 &&
+          images.every(
+            (image) =>
+              image.complete &&
+              image.naturalWidth > 0 &&
+              (image.getAttribute("src") ?? "").startsWith("blob:"),
+          )
+        );
+      },
+      { timeout: 20000 },
+    );
+    checks.stagePreviews = true;
+    // Removing one staged photo leaves the other two in pick order.
+    await chat
+      .locator(
+        "#flora-chat-photo-stage-list li:nth-child(2) [data-stage-remove]",
+      )
+      .click();
+    await chat.waitForFunction(
+      () =>
+        document.querySelectorAll("#flora-chat-photo-stage-list li").length ===
+        2,
+      { timeout: 10000 },
+    );
+    checks.removedOne =
+      (await chat.locator("#flora-chat-photo-stage-list li").count()) === 2;
+    checks.stageSendLabel =
+      (
+        (await chat.locator("#flora-chat-photo-stage-send").textContent()) ?? ""
+      ).trim() === "Send 2 photos";
+
+    await chat.click("#flora-chat-photo-stage-send");
+    await waitFor(
+      () => stub.state.images.size === 2,
+      30000,
+      "two uploaded images",
+    );
+    await waitFor(
+      () => stub.state.sent.length === 1,
+      30000,
+      "one collage message",
+    );
+    checks.collageUploaded = true;
+    const sent = stub.requests.find(
+      (entry) => entry.method === "POST" && entry.wireProblem !== undefined,
+    );
+    checks.wireAccepted = sent?.wireProblem === "none";
+    checks.imageBound = sent?.imageBinding === "bound";
+    const item = stub.state.sent[0]?.item;
+    checks.boundTwo = item?.imageAssetUuids?.length === 2;
+    await chat.waitForSelector("#flora-chat-photo-stage[hidden]", {
+      timeout: 20000,
+    });
+    checks.stageCleared = true;
+
+    await chat.waitForSelector("[data-photo]", { timeout: 30000 });
+    checks.photoCells = (await chat.locator("[data-photo]").count()) === 2;
+    const labels = await chat.locator("[data-photo-load]").allTextContents();
+    checks.itemLabels =
+      labels.map((label) => label.trim()).join("|") ===
+      "Open photo 1 of 2|Open photo 2 of 2";
+
+    const cells = chat.locator("[data-photo]");
+    await cells.nth(0).locator("[data-photo-load]").click();
+    await cells.nth(1).locator("[data-photo-load]").click();
+    await chat.waitForFunction(
+      () => {
+        const images = [
+          ...document.querySelectorAll(
+            '[data-photo][data-state="ready"] [data-photo-image]',
+          ),
+        ];
+        return (
+          images.length === 2 &&
+          images.every(
+            (image) =>
+              !image.hasAttribute("hidden") &&
+              (image.getAttribute("src") ?? "").startsWith("blob:") &&
+              image.naturalWidth > 0,
+          )
+        );
+      },
+      { timeout: 30000 },
+    );
+    checks.photosPainted = true;
+    checks.fetchedBoth = [0, 1].every((index) =>
+      stub.requests.some(
+        (entry) =>
+          entry.method === "GET" &&
+          entry.url ===
+            `/api/messaging/image-assets/${item.imageAssetUuids[index]}`,
+      ),
+    );
+    checks.preview =
+      (
+        (await chat
+          .locator(
+            `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+          )
+          .textContent()) ?? ""
+      ).includes("Photo") === true;
+
+    checks.chatAxe = await runAxeOn(chat);
+    checks.console = unexpectedConsole(consoleErrors).length === 0;
+    checks.consoleErrors = consoleErrors.filter(
+      (text) => !/404 \(Not Found\)/.test(text),
+    );
+    checks.ticketStatuses = ticketStatuses.every((status) => status === 200);
+    await context.close();
+  } finally {
+    await browser?.close();
+  }
+  const passed = Object.entries(checks).every(
+    ([key, value]) => key === "consoleErrors" || Boolean(value),
+  );
+  return { browser: browserName, scenario: "collage", checks, passed };
 }
 
 /** Records a short WebM clip in the page context (canvas + MediaRecorder). */
@@ -3170,6 +3395,11 @@ async function main() {
             runPhotoBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
         [
+          "collage",
+          () =>
+            runCollageBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
           "video",
           () =>
             runVideoBrowser(browserName, shellOrigin, messagingOrigin, stub),
@@ -3201,7 +3431,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2p-chat-video",
+      slice: "P6-2q-chat-collage",
       shellOrigin,
       messagingOrigin,
       server,

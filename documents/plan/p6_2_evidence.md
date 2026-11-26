@@ -989,3 +989,64 @@
 
 - Stickers и multi-photo коллажи (grid — P6-4); FRC-V/FRC-I decode в web shell (native-only codecs; parity — P7-4); HE-AAC transcode; live-метр записи; групповой голос/фото/видео; WebKit recording/video E2E (нет MediaRecorder video).
 - key-backup upload (heal) с паролем, bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. Production chat cut не объявлен; изменения волны не закоммичены.
+
+## Slice P6-2q — chat photo collage + composer photo stage (2026-11-26)
+
+- **Вход:** HEAD `21f4536` (`p6-2p`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; stickers, share export, bootstrap/approve/wipe, key-backup upload и provisioning не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2q | chat photo collage + composer photo stage | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; stickers, media hardening/share export, voice/video collage, group media, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | multi-select picker; staged grid; plural wire; one message with N image blocks; grid bubble; E2E collage 2/2`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Composer | Скрытый photo-input получил `multiple`; выбор больше не отправляется сразу, а декадируется и раскладывается в stage (`#flora-chat-photo-stage`): до `MAX_COLLAGE_PHOTOS = 4` превью-ячеек, у каждой — remove-контрол; stage send/clear явные, `aria-busy` на форме на время кодирования/отправки. |
+| Wire | `chat_crypto::build_image_collage_wire` собирает `FscpMessagePlaintext { kind: "blocks" }` с N `image`-блоками в порядке выбора; `build_image_wire` — обёртка над ним для одного фото. Пустой/превышающий cap slice — `CollageSize` (не усекается молча). |
+| Send | `chat::send_message_request` принимает `&[String]` image-uuids; одно сообщение связывает все загруженные ассеты, порядок блоков совпадает с порядком uuid. `fill_placeholders` заполняет `{count}`/`{index}` из SSR-шаблонов. |
+| Bubble | `append_photos` нумерует ячейки при коллаже: hidden label и open-кнопка получают `{index} of {count}` (`Open photo 1 of 2`); одно фото сохраняет прежние `Photo`/`Open photo`. |
+| Clear paths | Stage сбрасывается (blob URLs отзываются) на send, смене чата, idle-lock, shell lock и logout/account switch. |
+| i18n | 8 ключей × 3 locale (219): `photo.stage/send/send_many/clear/remove/limit/load_item/preview_item`. `i18n_keys.rs` перегенерирован. |
+
+### Архитектурное решение
+
+- **Коллаж — не новый wire.** Frozen v1 plaintext уже допускает несколько `image`-блоков, а TS SoT группирует подряд идущие image-блоки в превью; Rust-рендер уже принимал `Vec<ImageMessage>`. Срез добавляет только отправительскую половину и нумерацию ячеек.
+- **Превью — это перекодированный JPEG, а не исходник.** Picker по-прежнему прогоняет каждый файл через `createImageBitmap`/canvas (EXIF-ориентация, 2048 px, q0.85), поэтому stage хранит только bounded JPEG, а исходные байты и метаданные не покидают браузер. Object URLs живут до remove/clear/lock.
+- **Один коллаж — одно сообщение.** Фото не отправляются по одному при выборе: пользователь видит stage и отправляет один FSCP-конверт с N блоками и N `imageAssetUuids`; частичный upload-провал не создаёт неполное сообщение — stage остаётся для retry.
+- **Cap 4 — продуктовый лимит композера.** Сервер принимает массив любой длины, но grid-превью и burst upload остаются предсказуемыми; cap применяется в `collage_slots` до кодирования и повторно в wire-builder.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Generated: i18n 219 × 3. Публичные HTTP-контракты `flora-api`, схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown -- -D warnings` | ok |
+| `cargo test --workspace` | **2677 passed, 0 failed, 7 ignored** (chat-фичи не входят в default workspace run) |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | **66** (+3: collage slots, placeholder fill, collage wire) |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 45 |
+| `cargo test -p social-web-server -p social-messaging-server` | 62 + 6 |
+| `cargo test -p flora-tokens` | 6 (219 keys × 3) |
+| contracts `check` / `generate --check` | 10 schemas / 18 artifacts |
+| `node tools/check_path_names.mjs` | 2 895 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 files, 0 broken |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `node tools/check_fscp_purity.mjs` | 0 violations |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` / `npm run lint` | ok / 0 errors (30 pre-existing mobile warnings) |
+| `npm test` | 1 083/1 084 — известный mobile RN-entry residual |
+| `node tools/p6_2/bridge_e2e.mjs` | **48 results = 16 сценариев × 3**: 45 ran зелёные; WebKit `voice`/`video`/`video-transcode` skipped (нет fake capture/MediaRecorder video). `photo` — stage 1 ячейки → send → upload → bubble; `collage` — 3 файла → stage 3 blob-превью с `naturalWidth>0` → remove одной → 2 ячейки → send → 2 uploads → один sent с 2 uuid → `Open photo 1 of 2`/`2 of 2`, обе открываются и рисуются `blob:`; axe 0; console — только ожидаемые 404 |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX 30/30 × 3, axe 0 |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke` | 3/3 движка; G2 reflow/reduced-motion/focus/axe/xss green |
+| Chat artifact | `e4402dcc423243bc` 1 754 647 B raw / **575 407 B gzip** (`chat` ≤1.3 MB) |
+
+### Residual (P6-2 не закрыт)
+
+- Stickers (нет wire-kind: frozen v1 hardening сводит `sticker` к `unknown`; нужен product/wire-решение), collage multi-photo сверх 4, voice/video-коллажи с фото, media hardening/signed URL и DOM-to-image share export — P6-4; FRC-V/FRC-I decode в web shell (native-only codecs; parity — P7-4); HE-AAC transcode; live-метр записи; групповой голос/фото/видео; WebKit recording/video E2E.
+- key-backup upload (heal) с паролем (blocked: нужен proven-password seam, bootstrap cut), bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**
