@@ -1,6 +1,6 @@
 # P5-3 — W7b1-hydrated: vertical slices (agent evidence)
 
-**Статус:** partial evidence, 2026-11-22. **G2 не объявлен; P5-3 не закрыт; P4 exit не объявлен.**
+**Статус:** partial evidence, 2026-11-22. **2026-11-26:** G2 закрыт waiver-based по директиве пользователя (technical evidence ниже остаётся); P5-3 не закрыт; P4 exit не объявлен. Реестр — [`human_gates_closure.md`](human_gates_closure.md).
 
 - Первый срез: route-group entry, общий content model, hydration-контракт и клиентский snapshot reader.
 - Второй срез (этот документ, §8): shell-owned доставка артефакта (loader + wasm-bindgen glue + `.wasm`), браузерный hydration E2E в Chromium/Firefox/WebKit, mismatch prod/dev, CSP/TT, startup/INP/TBT. Authenticated snapshot, SW и telemetry sink остаются residual (`P6-1`).

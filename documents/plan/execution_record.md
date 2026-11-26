@@ -1,5 +1,7 @@
 # Execution record — agent waves, review owners, verification/context budget (P0-E1)
 
+**2026-11-26 (директива пользователя):** implementation-first, без календарных дедлайнов; signature-компоненты human-only пунктов waived; production-гейты (P3-G, provisioning, canaries, W7c) — release-чеклист оператора, не блокеры реализации. Реестр — [`human_gates_closure.md`](human_gates_closure.md).
+
 **Статус:** Draft per-task mapping; item 25 accepted 2026-11-12; record-owner architect; unsigned. Документ фиксирует execution-разметку к [`implementation_plan.md`](implementation_plan.md) (§3–§13) и **не закрывает** P0-E1 как принятое: без named sign-off, без назначения моделей агентов (model routing — отдельный шаг, вне этого файла), без назначения людей (только роли).
 
 **Нормативные источники:** [`implementation_plan.md`](implementation_plan.md) §0 (правила 1–12), §2.1, §3–§11 (task tables), §12 (потоки), §13 (review/verification protocol); [`w0a_decision_record.md`](w0a_decision_record.md) items 25/27 (execution premise, accepted 2026-11-12).

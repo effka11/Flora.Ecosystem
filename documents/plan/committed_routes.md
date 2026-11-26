@@ -1,6 +1,6 @@
 # Committed route list — Tier 1/2/3
 
-**Статус:** W0a baseline rev 20.6. **Web Tier 1 approved by product owner 2026-11-12** (9 экранов + root; architect/security named sign-off pending); Tier 2 non-chat — post-G2 expansion, не часть W7c 0-TS DoD до отдельного commitment; Tier 3 Web — deferred; **Gov Tier 1 — W8 start gate, не W0a**. **W2d/chat committed 2026-11-12; W2d — domain-only, production chat — W7b2a2.** Источник путей — `apps/web/app/**/page.tsx` и `apps/gov/app/**/page.tsx` (срез 2026-11-11).
+**Статус:** W0a baseline rev 20.6. **Web Tier 1 approved by product owner 2026-11-12** (9 экранов + root; architect/security named sign-off waived 2026-11-22, item 4 closed 2026-11-26); Tier 2 non-chat — post-G2 expansion, не часть W7c 0-TS DoD до отдельного commitment; Tier 3 Web — deferred; **Gov Tier 1 — W8 start gate, не W0a**. **W2d/chat committed 2026-11-12; W2d — domain-only, production chat — W7b2a2.** Источник путей — `apps/web/app/**/page.tsx` и `apps/gov/app/**/page.tsx` (срез 2026-11-11).
 
 ## Правила
 

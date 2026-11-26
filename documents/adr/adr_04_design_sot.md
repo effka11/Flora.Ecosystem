@@ -1,6 +1,6 @@
 # ADR-04 — Design SoT: JSON data → generated Rust/TS/CSS
 
-- Статус: `proposed`
+- Статус: `accepted` (content, 2026-11-26; named sign-off waived by user directive — signatures not required)
 - Дата: 2026-11-10
 - Владелец: владелец дизайна
 - Связанные разделы: [`next_architecture.md`](../../next_architecture.md) §7.4, §7.5, W6b; [`documents/design/flora_grid.md`](../design/flora_grid.md), [`documents/design/color_reference.md`](../design/color_reference.md)

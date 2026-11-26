@@ -1,6 +1,6 @@
 # P5-2 — G1 human closure checklist
 
-**Статус:** closure record для human-пунктов G1, 2026-11-22. **G1 закрыт 2026-11-22 на agent evidence + явных waiver-ах; это не утверждение, что waived-прогоны были выполнены.** G2 не начат; P5-3 начат 2026-11-22 — см. [`p5_3_evidence.md`](p5_3_evidence.md).
+**Статус:** closure record для human-пунктов G1, 2026-11-22. **2026-11-26:** G2 закрыт waiver-based (implementation-first), см. [`human_gates_closure.md`](human_gates_closure.md). **G1 закрыт 2026-11-22 на agent evidence + явных waiver-ах; это не утверждение, что waived-прогоны были выполнены.** G2 не начат; P5-3 начат 2026-11-22 — см. [`p5_3_evidence.md`](p5_3_evidence.md).
 
 Связанные документы: [`p5_g1_evidence.md`](p5_g1_evidence.md) (agent evidence), [`implementation_plan.md`](implementation_plan.md) §8 (P5-2), [`execution_record.md`](execution_record.md) §2, [`budgets.md`](../perf/budgets.md) (G1 row), [`baseline_protocol.md`](../perf/baseline_protocol.md) §5.
 
@@ -221,4 +221,4 @@ time_to_change_hours = (production_flag_on_at - first_commit_at) / 3600
 | Screen-reader smoke | **reduced 2026-11-22:** automated ARIA/AX smoke (9/9 × 3 engines); human audit optional |
 | Dev-velocity sample | **waived 2026-11-22**; residual `G1-R2`, измерение W7c |
 | WebKit keyboard residual | **closed for G1 2026-11-22:** app-side focus+Enter proven; Tab preference is platform policy |
-| **G1 declared** | **да, `closed (waiver-based)` 2026-11-22**; G2 не начат; P5-3 начат 2026-11-22 |
+| **G1 declared** | **да, `closed (waiver-based)` 2026-11-22**; G2 закрыт waiver-based 2026-11-26 (реестр); P5-3 начат 2026-11-22 |

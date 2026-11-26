@@ -1,5 +1,7 @@
 # Target v21.3 — one page
 
+**2026-11-26 (директива пользователя):** implementation-first, без календарных дедлайнов; G2/P0-D13/P0-E3/ADR-04 закрыты или waived; production-гейты (P3-G, provisioning, canaries, W7c) — release-чеклист оператора. Реестр — [`human_gates_closure.md`](human_gates_closure.md).
+
 **Статус:** target rev 21.3 = product decision 2026-11-14 + review closure 2026-11-14 + execution closure 2026-11-15: **Web/Gov — Leptos (Rust); Mobile — native Kotlin/Compose + Swift/SwiftUI + Rust core; Desktop shell — not developed, reserved; core — Rust everywhere.** ADR-18 (web) remains accepted; ADR-22 (platform UI substrates) accepted; ADR-19 superseded; ADR-17 deferred/reserved; ADR-23 framework contingency — accepted (2026-11-15). Stage 1/2A/2B scope, FSCP, contracts and security model unchanged. W0a/W0b gates сохраняются; W0b blocked until W0a entry checklist is closed.
 
 **Ссылки:** accepted product ADR — [ADR-01](../adr/adr_01_web_substrate.md)/[ADR-18](../adr/adr_18_rust_web_ui_committed.md)/[ADR-22](../adr/adr_22_platform_ui_substrates.md)/[ADR-21](../adr/adr_21_crypto_suite_pq_migration.md); статусы — [`status_matrix.md`](status_matrix.md); карта — [`next_architecture.md`](../../next_architecture.md); Stage 2B — [`stage2b_rust_ui.md`](stage2b_rust_ui.md); Desktop future — [`desktop_track.md`](desktop_track.md); client state — [`client_state_envelope.md`](../security/client_state_envelope.md); media — [`signed_urls.md`](../media/signed_urls.md); BFF — `artifacts/contracts/bff`; bridge — `artifacts/contracts/bridge`.

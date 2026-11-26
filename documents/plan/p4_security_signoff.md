@@ -4,6 +4,8 @@
 
 **Owner:** security reviewer (подпись); web lead / media owner (evidence owners).
 
+**2026-11-26 (user directive):** signature components are waived (signatures not required, 2026-11-22); this dossier remains the evidence record and is reviewed by the operator at release/W7c re-entry. Register: [`human_gates_closure.md`](human_gates_closure.md).
+
 ## 1. Evidence
 
 | Пункт | Evidence | Статус |

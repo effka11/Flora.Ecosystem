@@ -155,3 +155,43 @@ Item 29 split (`W2c1b-security`/`W2c1b-chat`, `W7c` зависит от обеи
 | 54 | Redis HA / KMS target | managed Redis 7 HA, TLS/auth, `noeviction`; KMS-backed Ed25519, active/retiring `kid`, private key не покидает KMS; infra + security | infrastructure + security | [`shell_degradation.md`](../security/shell_degradation.md) §4 | 2026-11-22 (content; provisioning pending) |
 
 Named sign-off, exact limits/spend and provisioning dates for rows 44–54 are still `<fill>`; content acceptance does not replace them.
+
+## 10. Closure errata — 2026-11-26 (human gates)
+
+Append-only: формулировки items 1–39 не переписываются. Signature-компонент human-гейтов снят
+решением пользователя 2026-11-22 («signatures not required»); записи ниже фиксируют закрытие/
+waiver, а не проведённые ревью. Реестр решений — [`human_gates_closure.md`](human_gates_closure.md).
+
+| Item | Closure | Basis | Date |
+| --- | --- | --- | --- |
+| 4 | Web Tier 1 named sign-off — closed (waiver-based); item 4 закрыт | P6-1 agent closure 2026-11-23 (все Tier 1 non-chat routes, per-route evidence); signatures not required 2026-11-22 | 2026-11-26 |
+| 15 | W0a record: architect/security named confirmation — signature-компонент waived; content не меняется | user decision 2026-11-22 | 2026-11-26 |
+| 30 | ADR-10/11/14 named sign-off — waived; content accepted 2026-11-22 | user decision 2026-11-22 | 2026-11-26 |
+| 31 | ADR-10 hard gate — остаётся content-gate; waiver подписи не ослабляет изоляцию | ADR-10 accepted content 2026-11-22 | 2026-11-26 |
+| 34 | `legacy_state_migration.md`/`client_state_envelope.md`/`signed_urls.md` named sign-off — signature-компонент waived (signed_urls уже 2026-11-22) | user decision 2026-11-22 | 2026-11-26 |
+| 35–39 | Ratify items + SLA content — content stands; named confirmation waived | user decision 2026-11-22 | 2026-11-26 |
+| P0-D10/D11 | Named sign-off waived; content 2026-11-22 (`mitigate`; `403` after window) stands | user decision 2026-11-22; `no_js_form`/`form_token` tests | 2026-11-26 |
+| Security sign-off P3/P4/P6 | Signature waived; evidence dossiers stand; формальный review — re-entry до production cut/W7c | user decisions 2026-11-21/2026-11-22 | 2026-11-26 |
+
+Не закрыто этой записью: G2, P0-D13, P0-E3, ADR-04, P3-G/P0-B6, provisioning (messaging/media/
+Redis/KMS), data-loss acceptance, residual-topology acceptance — см. реестр §3–§4.
+
+## 11. Implementation-first directive — 2026-11-26
+
+Append-only: items 1–39 не переписываются. Директива пользователя: строим всю архитектуру и
+приложения сейчас; календарных рамок нет; production release выполняет product owner после
+неформальных тестов; правки плана в части способа реализации разрешены; новых архитектурных
+решений не вводится. Production-only гейты становятся release-чеклистом оператора, не блокерами.
+
+| Item | Record | Basis / evidence | Date |
+| --- | --- | --- | --- |
+| P0-D13 | Календарное окно TS-fallback и forced date не устанавливаются (waived-date). Fallback закрывается стартом `W2c1b-security` (P6-3a); production release — оператор | user directive 2026-11-26; links P3-G/P6-3a | 2026-11-26 |
+| P0-E3 | Spike-note closed (waiver-based): Leptos/один substrate подтверждён ADR-23 + evidence P4-1b/P5-3/P6-1; native Compose/SwiftUI + FFI spike — device lab P7-3; CSS/TT proof — P5-2/P5-4 | user directive 2026-11-26 | 2026-11-26 |
+| ADR-04 | `accepted` (content): `design/*.json` — единственный design-SoT; tokens/grid parity зелёные; W6b исполнен в P4-1a/P4-1b | user directive 2026-11-26 | 2026-11-26 |
+| P5-4 (G2) | G2 closed (waiver-based): technical evidence стоит; product-value study — post-release активность оператора; cache/navigation/IME — W7c; production release — оператор | user directive 2026-11-26; P5-4 pre-flight 2026-11-22 | 2026-11-26 |
+| P6-3b wipe | Sealed-vault wipe data-loss pre-accepted для состояния, покрытого key-backup restore; непокрытое состояние — residual-запись до wipe | user directive 2026-11-26 | 2026-11-26 |
+| P6-5 residual topology | Текущий residual list принят на closure без открытых P1/P2; production release — оператор | user directive 2026-11-26 | 2026-11-26 |
+| P3-G / P0-B6 / provisioning / canaries / W7c | Release-чеклист оператора (production import, RPO/drill, messaging/media origin, Redis HA, KMS, 30-day canary, W7c-измерения); не блокируют реализацию | user directive 2026-11-26 | 2026-11-26 |
+
+Следствие: P6-2/P6-3a/P6-3b/P6-5/P6-6 code slices идут без ожидания production-гейтов;
+production cutover не объявляется агентом. Реестр — [`human_gates_closure.md`](human_gates_closure.md).

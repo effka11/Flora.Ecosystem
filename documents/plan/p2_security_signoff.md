@@ -3,6 +3,8 @@
 **Статус:** подготовлен 2026-11-17; подписи — human-only. Owner: security reviewer + FSCP owner + web lead.
 **Scope:** P2-S1 (contracts/epoch), P2-S3 (BFF/session), P2-F (crypto/FSM parity). Exit P2 требует эти три sign-off.
 
+**2026-11-26 (user directive):** signature components are waived (signatures not required, 2026-11-22); this dossier remains the evidence record and is reviewed by the operator at release/W7c re-entry. Register: [`human_gates_closure.md`](human_gates_closure.md).
+
 ## 1. Evidence
 
 | Пункт | Evidence (tests/files) | Gate |

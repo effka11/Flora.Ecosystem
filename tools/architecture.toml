@@ -1097,9 +1097,10 @@ source = "documents/adr/adr_03_engine_seam.md"
 
 [[decision]]
 id = "ADR-04"
-status = "proposed"
+status = "accepted"
 owner = "design"
 source = "documents/adr/adr_04_design_sot.md"
+note = "accepted 2026-11-26 (content; implementation-first directive); named sign-off waived (signatures not required)"
 
 [[decision]]
 id = "ADR-05"
