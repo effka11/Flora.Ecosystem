@@ -28,6 +28,9 @@ flora-client-api-contracts = { path = "../flora_client_api_contracts" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# Epoch/device ids are UUIDs at the wire boundary: enrollment parses the backup's
+# `primaryKeyEpochId` and refuses a malformed id before any server call.
+uuid = { workspace = true }
 
 [dev-dependencies]
 # Benchmark fixtures need the kernel's UUID type (`fscp-client` group/organizer params).

@@ -599,6 +599,9 @@ fn every_port_is_consulted() {
         agreement_private_b64: "agreement".to_owned(),
         signing_private_b64: "signing".to_owned(),
         device_uuid_from_server: Some("device".to_owned()),
+        device_agreement_private_b64: None,
+        device_signing_private_b64: None,
+        pending_device_epoch: None,
     };
     block_on(storage.set_profile("owner", &record)).expect("persist");
     assert_eq!(

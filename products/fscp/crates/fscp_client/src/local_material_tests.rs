@@ -12,11 +12,11 @@ use fscp_crypto::ed25519::Ed25519Keypair;
 use fscp_crypto::x25519::{X25519SecretKey, scalarmult_base};
 
 use crate::local_material::{
-    AGREEMENT_PRIVATE_KEY_BYTES, FscpLocalMaterial, FscpLocalMaterialError, FscpProfileRecord,
-    SIGNING_PRIVATE_KEY_BYTES, agreement_public_key_base64_url, agreement_scalar32_from_box_secret,
-    create_initial_fscp_identity, derive_agreement_public_key_bytes,
-    local_material_from_profile_record, local_material_self_check,
-    profile_record_from_local_material,
+    AGREEMENT_PRIVATE_KEY_BYTES, FscpDeviceKeys, FscpLocalMaterial, FscpLocalMaterialError,
+    FscpProfileRecord, SIGNING_PRIVATE_KEY_BYTES, agreement_public_key_base64_url,
+    agreement_scalar32_from_box_secret, create_initial_fscp_identity,
+    derive_agreement_public_key_bytes, local_material_from_profile_record,
+    local_material_self_check, profile_record_from_local_material,
 };
 
 /// Deterministic host CSPRNG: a plain byte counter.
@@ -304,4 +304,133 @@ fn profile_record_rejects_malformed_fields() {
         local_material_from_profile_record(&short_signing).err(),
         Some(FscpLocalMaterialError::UnexpectedSigningSecretLength)
     );
+}
+
+#[test]
+fn legacy_profile_json_parses_without_the_device_fields() {
+    let json = format!(
+        "{{\"agreementPrivateB64\":\"{}\",\"signingPrivateB64\":\"{}\",\"deviceUuidFromServer\":null}}",
+        base64url::encode(&[7_u8; 32]),
+        base64url::encode(&[9_u8; 64]),
+    );
+    let record: FscpProfileRecord = serde_json::from_str(&json).expect("legacy record parses");
+    assert!(record.device_agreement_private_b64.is_none());
+    assert!(record.device_signing_private_b64.is_none());
+    assert!(record.pending_device_epoch.is_none());
+
+    let material = local_material_from_profile_record(&record).expect("legacy record decodes");
+    assert!(material.device_keys().is_none());
+    assert!(material.pending_device_epoch().is_none());
+    // Device accessors fall back to the epoch halves exactly as before.
+    assert_eq!(
+        material.device_agreement_private_key(),
+        material.agreement_private_key()
+    );
+    assert_eq!(
+        material.device_signing_private_key(),
+        material.signing_private_key()
+    );
+}
+
+#[test]
+fn device_keys_and_pending_epoch_round_trip() {
+    let epoch = deterministic_material();
+    let mut next = 0x80_u8;
+    let mut rng = |destination: &mut [u8]| {
+        for slot in destination {
+            *slot = next;
+            next = next.wrapping_add(1);
+        }
+        Ok(())
+    };
+    let identity = create_initial_fscp_identity(&mut rng).expect("identity");
+    let device = FscpDeviceKeys::from_epoch_material(&identity);
+    let mut material = epoch.with_device_keys(device);
+    let pending = "0193a1b2-7c4d-7e6f-8a9b-0c1d2e3f4a5b".to_string();
+    material.set_pending_device_epoch(Some(pending.clone()));
+
+    let record = profile_record_from_local_material(&material);
+    assert!(record.device_agreement_private_b64.is_some());
+    assert!(record.device_signing_private_b64.is_some());
+    assert_eq!(
+        record.pending_device_epoch.as_deref(),
+        Some(pending.as_str())
+    );
+
+    let restored = local_material_from_profile_record(&record).expect("record decodes");
+    let device = restored.device_keys().expect("device keys survive");
+    assert_eq!(
+        device.agreement_private_key(),
+        identity.agreement_private_key()
+    );
+    assert_eq!(device.signing_private_key(), identity.signing_private_key());
+    assert_eq!(restored.pending_device_epoch(), Some(pending.as_str()));
+    // The epoch halves stay the epoch halves.
+    assert_eq!(
+        restored.agreement_private_key(),
+        material.agreement_private_key()
+    );
+    assert_ne!(
+        restored.agreement_private_key(),
+        device.agreement_private_key()
+    );
+}
+
+#[test]
+fn a_partial_device_keypair_is_rejected() {
+    let material = deterministic_material();
+    let mut record = profile_record_from_local_material(&material);
+    record.device_agreement_private_b64 = Some(base64url::encode(&[1_u8; 32]));
+    assert_eq!(
+        local_material_from_profile_record(&record).err(),
+        Some(FscpLocalMaterialError::PartialDeviceKeys)
+    );
+
+    let mut record = profile_record_from_local_material(&material);
+    record.device_signing_private_b64 = Some(base64url::encode(&[2_u8; 64]));
+    assert_eq!(
+        local_material_from_profile_record(&record).err(),
+        Some(FscpLocalMaterialError::PartialDeviceKeys)
+    );
+}
+
+#[test]
+fn a_pending_epoch_must_be_a_uuid() {
+    let material = deterministic_material();
+    let mut record = profile_record_from_local_material(&material);
+    record.pending_device_epoch = Some("not-a-uuid".to_string());
+    assert_eq!(
+        local_material_from_profile_record(&record).err(),
+        Some(FscpLocalMaterialError::InvalidPendingDeviceEpoch)
+    );
+}
+
+#[test]
+fn rebuild_keeps_the_device_identity_and_pending_marker() {
+    let mut next = 0x40_u8;
+    let mut rng = |destination: &mut [u8]| {
+        for slot in destination {
+            *slot = next;
+            next = next.wrapping_add(1);
+        }
+        Ok(())
+    };
+    let identity = create_initial_fscp_identity(&mut rng).expect("identity");
+    let mut material =
+        deterministic_material().with_device_keys(FscpDeviceKeys::from_epoch_material(&identity));
+    material.set_pending_device_epoch(Some("0193a1b2-7c4d-7e6f-8a9b-0c1d2e3f4a5b".to_string()));
+
+    let rebuilt = material.with_device_uuid_from_server(Some("device-2".to_string()));
+    assert_eq!(rebuilt.device_uuid_from_server(), Some("device-2"));
+    assert!(rebuilt.device_keys().is_some());
+    assert!(rebuilt.pending_device_epoch().is_some());
+    assert_eq!(
+        rebuilt.device_keys().expect("device").signing_private_key(),
+        identity.signing_private_key()
+    );
+
+    let mut cleared =
+        rebuilt.with_device_uuid_from_server(rebuilt.device_uuid_from_server().map(str::to_owned));
+    cleared.set_pending_device_epoch(None);
+    assert!(cleared.pending_device_epoch().is_none());
 }

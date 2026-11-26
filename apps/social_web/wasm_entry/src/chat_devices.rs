@@ -27,6 +27,8 @@
 //! - The approve action asks the chat surface for a short-lived duplicate of the
 //!   open material and drops it when the request finishes; the panel keeps no
 //!   long-lived copy of the keys.
+//! - The approval token returned by `approve` is short-lived: it is kept only to
+//!   relay with the recovery envelope and is dropped with the panel on lock/idle.
 //! - Only a `Pending` row can be approved, and only while this device is
 //!   `Active`; the kernel additionally refuses to approve without a stored
 //!   server device id.
@@ -84,6 +86,11 @@ struct Panel {
     confirm_approve: Option<String>,
     /// Active row whose recovery-delivery confirmation is open.
     confirm_recovery: Option<String>,
+    /// Short-lived approval token the last approve returned; the recovery relay sends
+    /// it with the envelope so the target can finish `unlock-complete`.
+    approval_token: Option<String>,
+    /// Device the stored approval token was issued for; the relay sends it only to that row.
+    approval_token_device: Option<String>,
 }
 
 impl Panel {
@@ -97,6 +104,8 @@ impl Panel {
             notice: None,
             confirm_approve: None,
             confirm_recovery: None,
+            approval_token: None,
+            approval_token_device: None,
         }
     }
 
@@ -410,6 +419,8 @@ fn confirm_approve(document: Document, device_uuid: String) {
                     {
                         entry.status = FscpDeviceStatus::Active;
                     }
+                    panel.approval_token = approval.trusted_device_approval_token.clone();
+                    panel.approval_token_device = Some(approval.device_uuid.clone());
                     panel.notice = Some(labels().devices_approved);
                     panel.confirm_recovery = Some(approval.device_uuid.clone());
                     panel.error = None;
@@ -477,7 +488,22 @@ fn confirm_recovery(document: Document, device_uuid: String) {
     render(&document);
     let generation = GENERATION.with(Cell::get);
     spawn_local(async move {
-        let outcome = deliver_recovery(&snapshot, &material, &epoch, &device_uuid).await;
+        let approval_token = PANEL.with(|slot| {
+            let panel = slot.borrow();
+            panel
+                .approval_token_device
+                .as_deref()
+                .filter(|known| *known == device_uuid)
+                .and_then(|_| panel.approval_token.clone())
+        });
+        let outcome = deliver_recovery(
+            &snapshot,
+            &material,
+            &epoch,
+            &device_uuid,
+            approval_token.as_deref(),
+        )
+        .await;
         if !current(generation) {
             return;
         }
@@ -510,6 +536,7 @@ async fn deliver_recovery(
     material: &FscpLocalMaterial,
     epoch: &str,
     device_uuid: &str,
+    approval_token: Option<&str>,
 ) -> Result<FscpRecoveryDelivery, FscpRecoveryError> {
     let payload = recovery_payload_from_local_material(material, epoch)?;
     let source_uuid = material
@@ -528,9 +555,10 @@ async fn deliver_recovery(
             owner_user_uuid: &snapshot.owner,
             key_epoch_id: epoch,
             source_device_uuid: source_uuid,
-            source_device_signing_private_key: material.signing_private_key(),
+            source_device_signing_private_key: material.device_signing_private_key(),
             target_device_uuid: device_uuid,
             payload: &payload,
+            trusted_device_approval_token: approval_token,
         },
         &mut rng,
     )
@@ -539,11 +567,7 @@ async fn deliver_recovery(
 
 /// Short-lived duplicate of the open material for one device-registry request.
 fn duplicate(material: &FscpLocalMaterial) -> FscpLocalMaterial {
-    FscpLocalMaterial::new(
-        *material.agreement_private_key(),
-        *material.signing_private_key(),
-        material.device_uuid_from_server().map(str::to_owned),
-    )
+    material.with_device_uuid_from_server(material.device_uuid_from_server().map(str::to_owned))
 }
 
 struct Labels {

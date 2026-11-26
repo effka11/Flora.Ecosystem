@@ -171,11 +171,12 @@ pub use key_backup::{
     parse_key_backup_payload, parse_key_backup_plaintext,
 };
 pub use local_material::{
-    AGREEMENT_PRIVATE_KEY_BYTES, FscpLocalMaterial, FscpLocalMaterialError, FscpProfileRecord,
-    SELF_CHECK_PROBE, SIGNING_PRIVATE_KEY_BYTES, agreement_public_key_base64_url,
-    agreement_scalar32_from_box_secret, create_initial_fscp_identity,
-    derive_agreement_public_key_bytes, local_material_from_profile_record,
-    local_material_self_check, profile_record_from_local_material,
+    AGREEMENT_PRIVATE_KEY_BYTES, FscpDeviceKeys, FscpLocalMaterial, FscpLocalMaterialError,
+    FscpProfileRecord, SELF_CHECK_PROBE, SIGNING_PRIVATE_KEY_BYTES,
+    agreement_public_key_base64_url, agreement_scalar32_from_box_secret,
+    create_initial_fscp_identity, derive_agreement_public_key_bytes,
+    local_material_from_profile_record, local_material_self_check,
+    profile_record_from_local_material,
 };
 pub use login_handoff::{DEFAULT_TTL_MS as LOGIN_HANDOFF_DEFAULT_TTL_MS, LoginHandoff};
 pub use notification_preview::{

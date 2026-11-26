@@ -39,6 +39,17 @@ struct TokenPayload {
     expires_at_unix: i64,
 }
 
+/// Claims of a verified `device-approval` proof token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceApprovalClaims {
+    /// Epoch the approval was issued for.
+    pub key_epoch_id: Uuid,
+    /// Pending device the approval was issued for.
+    pub new_device_uuid: Uuid,
+    /// Active device that signed the approval.
+    pub approving_device_uuid: Uuid,
+}
+
 /// Подписывает и проверяет proof-токены. `None`-секрет = токены отключены:
 /// выдача возвращает `None`, проверка всегда отклоняет (fail-closed).
 pub struct E2eProofTokens {
@@ -108,6 +119,29 @@ impl E2eProofTokens {
 
     pub fn verify_device_approval(&self, token: &str, user_uuid: Uuid) -> Result<(), String> {
         self.verify(token, user_uuid, "device-approval").map(|_| ())
+    }
+
+    /// Verifies a `device-approval` token and returns the epoch/device binding it carries.
+    ///
+    /// `unlock-complete` and the recovery-envelope relay compare these claims with the
+    /// route and the pending row they are used for, so an approval issued for one device
+    /// can never finish another device's recovery (errata-8).
+    pub fn verify_device_approval_claims(
+        &self,
+        token: &str,
+        user_uuid: Uuid,
+    ) -> Result<DeviceApprovalClaims, String> {
+        let payload = self.verify(token, user_uuid, "device-approval")?;
+        let (Some(new_device_uuid), Some(approving_device_uuid)) =
+            (payload.new_device_uuid, payload.approving_device_uuid)
+        else {
+            return Err(String::from("Proof-токен не содержит binding устройства."));
+        };
+        Ok(DeviceApprovalClaims {
+            key_epoch_id: payload.scope_id,
+            new_device_uuid,
+            approving_device_uuid,
+        })
     }
 
     fn sign(&self, payload: &TokenPayload) -> Option<String> {
@@ -200,6 +234,27 @@ mod tests {
             .issue_device_approval(user, Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7())
             .unwrap();
         assert_eq!(t.verify_device_approval(&token, user), Ok(()));
+    }
+
+    #[test]
+    fn device_approval_claims_carry_the_epoch_and_device_binding() {
+        let t = tokens();
+        let user = Uuid::now_v7();
+        let epoch = Uuid::now_v7();
+        let new_device = Uuid::now_v7();
+        let approving_device = Uuid::now_v7();
+        let (token, _) = t
+            .issue_device_approval(user, epoch, new_device, approving_device)
+            .unwrap();
+
+        let claims = t.verify_device_approval_claims(&token, user).unwrap();
+        assert_eq!(claims.key_epoch_id, epoch);
+        assert_eq!(claims.new_device_uuid, new_device);
+        assert_eq!(claims.approving_device_uuid, approving_device);
+
+        // A recovery-unlock token never carries a device binding.
+        let (recovery, _) = t.issue_recovery_unlock(user, Uuid::now_v7()).unwrap();
+        assert!(t.verify_device_approval_claims(&recovery, user).is_err());
     }
 
     #[test]

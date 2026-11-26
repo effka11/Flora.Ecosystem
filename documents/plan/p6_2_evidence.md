@@ -1501,3 +1501,100 @@
   sign-off, 30-day canary, G2/perf chat pages; `MeResponse` in `/profile` — pilot fixture;
   host-only `flora-client-web` nonce-test residual.
 - **P6-2 not closed; production chat cut not declared; wave changes not committed.**
+
+## Slice P6-2x — target-side device identity + approval token relay (2026-11-26)
+
+- **Вход:** HEAD `9a99881` (`p6-2w`), дерево чистое. Production cutover/G2/P4/P5 exit не
+  объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; target UI, push,
+  heal и provisioning не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2x | target-side device identity + approval relay | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; target UI/push, legacy→per-device conversion, heal — residual) | гейты ниже | pending profile marker; device halves in profile; begin/complete/adopt enrollment; token relay через recover-key; errata-8`
+
+### Решения (зафиксированы)
+
+- [`p6_2_decisions.md`](p6_2_decisions.md) **D-P6-2-6 — target-side device identity:** браузер без
+  материала создаёт собственную device-пару и регистрирует её `pending` в epoch из
+  `primaryKeyEpochId` backup-метаданных; профиль помечается `pendingDeviceEpoch` и resolve
+  отвечает `registration_pending`, не сверяя идентичность с `user_e2e_keys`. Device-половины
+  (`deviceAgreementPrivateB64`/`deviceSigningPrivateB64`) живут рядом с epoch-половинами и
+  используются реестром/approve/подписью source-конверта; legacy-профили падают обратно на
+  epoch-половины. `complete_pending_recovery` завершает `unlock-complete`, `adopt_recovered_material`
+  собирает итоговый профиль.
+- **Errata-8** в [`e2e_security.md`](../security/e2e_security.md): approval-токен доставляется
+  target-у через `POST/GET recover-key` (binding проверяется сервером), а `unlock-complete`
+  связывает токен с `keyBackup.primaryKeyEpochId` и ключами строки `newDeviceUuid`.
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Kernel модель | `fscp_client::FscpDeviceKeys` (agreement+signing, `Zeroizing`, redacted `Debug`); `FscpLocalMaterial` получил `device_keys` и `pending_device_epoch`; аксессоры `device_*` с legacy-fallback; `with_device_uuid_from_server` сохраняет идентичность при пересборках publish/sync/finalize. |
+| Profile codec | `FscpProfileRecord` — необязательные `deviceAgreementPrivateB64`, `deviceSigningPrivateB64`, `pendingDeviceEpoch` (`skip_serializing_if`, старые записи парсятся без изменений); частичная device-пара и не-UUID epoch отклоняются типизированно (`PartialDeviceKeys`, `InvalidPendingDeviceEpoch`). |
+| Device registry | `pending_payload`/`signing_public_key_base64url`/`ensure_registered_device`/`approve_pending_device` используют device-половины (legacy — epoch); новый `keys::device_agreement_public_key_base64_url`; unit-тест на публикацию device-ключей. |
+| Target enrollment | `recovery::primary_key_epoch_id_from_backup`, `create_pending_device_material`, `begin_pending_enrollment`, `pending_enrollment_state`, `complete_pending_recovery`, `adopt_recovered_material`; `FscpPendingEnrollment`. |
+| Resolve/sync | Pending-профиль короткозамыкает resolve (`registration_pending`, без серверных чтений и перезаписи) и не ретраится в `sync_fscp_on_login`; `duplicate_material` сохраняет device-ключи/маркер. |
+| Relay | `DeliverRecoveryParams.trusted_device_approval_token` → тело `POST recover-key`; `FscpRecoveryEnvelopeResponse.trusted_device_approval_token`; `complete_unlock_recovery` берёт relayed-токен при `proof: None` (иначе `MissingProof`). |
+| Server | DTO `PostDeviceRecoveryEnvelopeRequestDto.trustedDeviceApprovalToken` + optional поле в GET-ответе; `E2eProofTokens::{DeviceApprovalClaims, verify_device_approval_claims}`; POST проверяет kind/user/TTL/epoch/target и хранит токен с конвертом; GET возвращает; `unlock-complete` сверяет epoch и ключи pending-строки. Миграция `20261126120000_device_recovery_approval_token.sql` (nullable column + length check). |
+| Shell | `chat_devices` хранит approval-токен после approve и передаёт его с конвертом; материал панели/дубликаты сохраняют device-ключи; E2E stub хранит/возвращает токен. Target UI сознательно не добавлен — см. residual. |
+| Tests | +15: 5 codec/identity, 1 device payload, 6 recovery (metadata/pending/state/no-proof/relay/adopt), 1 resolve short-circuit, 1 token claims, 1 PG-gated relay test. |
+
+### Архитектурное решение
+
+- **Pending-профиль — не epoch-материал.** Флаг живёт в профиле, а не в отдельном state kind:
+  новых `fscp.*` видов и миграций не появляется, а resolve отличает идентичность от материала
+  до любых серверных чтений. Legacy-профили остаются валидными, поэтому конверсия существующих
+  браузеров — не prerequisite этого среза.
+- **Device-ключи — дополнение, а не замена.** Сообщения и password backup остаются на epoch-
+  половинах; меняется только источник ключей реестра/approve/D2D. Это сохраняет wire/backup и
+  позволяет одному коду обслуживать оба поколения профилей.
+- **Relay вместо второго канала.** Токен едет вместе с уже существующим конвертом: POST проверяет
+  binding до записи, GET отдаёт его target-у, `unlock-complete` дополнительно привязывает к
+  epoch и ключам. Повторная отправка конверта без токена остаётся легальной (recovery-phrase flow).
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14.
+- Публичный HTTP-контракт расширен аддитивно (optional token в request/response
+  `flora-messaging-contracts`); БД — одна nullable-колонка миграцией. FSCP wire/эпохи/backup/
+  franking/группы и векторы не менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты;
+  i18n не менялся. `/flora-fscp-e2e` применён.
+
+### Гейты
+
+- `cargo fmt --all --check`; clippy workspace `-D warnings`; clippy
+  `social-web-wasm-entry --features chat --target wasm32-unknown-unknown` `-D warnings`.
+- `cargo test --workspace` — **2732 passed, 0 failed, 7 ignored** (+15);
+  `fscp-client --lib` **351** (+5); `flora-client-fscp --lib` **7** (+1);
+  `flora-client-fscp --test recovery` **18** (+6); `--test resolve` **19** (+1);
+  `--test devices` 11; `flora-messaging --lib` **87** (+1); PG-gated
+  `device_registry_pg` **4** (relay test added; без `FLORA_DEVICE_PG=1` — no-op, локальный PG
+  недоступен); `flora-tokens --test parity` 6 (241 × 3).
+- Contracts `check` / `generate --check` 18; `check_path_names` 2 903/0; `doc-lint` 135/0;
+  `check_fscp_purity` 0 violations; `check_client_web_features` map exact (`fscp` wasm 89);
+  `node --test` 178/178; validator 76; architecture-docs 76+0/29; `cargo deny` ok; typecheck ok;
+  lint 0 errors (30 pre-existing mobile warnings); `npm test` 1 083/1 084 — тот же
+  pre-existing mobile RN-entry residual.
+- Chat artifact `0025365043230715` 1 856 535 B raw / **610 666 B gzip** (route-group total
+  1 932 016 B raw / 625 360 B gzip; `chat` ≤1.3 MB).
+- `bridge_e2e` — **51 результат = 17 сценариев × 3**: chromium **17/17**, firefox **17/17**,
+  webkit **14 ran + 3 skipped** (`voice`/`video`/`video-transcode`); все checks зелёные;
+  `devices` подтверждает approve → recovery-confirm → `POST recover-key` (теперь с relayed-
+  токеном в теле). Полная матрица снята на артефакте `c838da925d9ac87a`; после правки выбора
+  токена (только `chat_devices`) артефакт пересобран (`0025365043230715`) и сценарий `devices`
+  перепрогнан на нём во всех трёх движках — **3/3 ran**. `ax_smoke --spawn-shell --session
+  --axe` 30/30 × 3, axe 0; `hydration_e2e --g2-smoke` green.
+
+### Residual
+
+- **P6-2y (target UI)** — ожидание approve (polling), fingerprint своего ключа, ввод пароля,
+  `complete_pending_recovery` + persist/adopt в shell, разрешение `recovering`-состояния в
+  unlock-панели; push-уведомление на старое устройство; конвертация legacy-профилей на
+  per-device ключи (сейчас новый браузер получает идентичность только через pending-enrollment,
+  существующие делят legacy `deviceUuid`).
+- Key-backup heal с паролем (proven-password seam); repeated recovery уже-`recovered` epoch set
+  (`409` commitment) — продуктовое решение/new epoch; stickers по D-P6-2-1; collage сверх 4,
+  voice/video-коллажи, DOM-to-image share export и media-origin signed URL — P6-4; FRC-V/FRC-I
+  decode — P7-4; групповой голос/фото/видео; WebKit recording/video E2E; organizer cache cleanup,
+  messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы;
+  `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual.
+  **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**

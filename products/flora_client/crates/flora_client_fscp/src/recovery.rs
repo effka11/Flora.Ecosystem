@@ -53,9 +53,20 @@
 //!
 //! # Deliberately deferred
 //!
-//! Per-device shell keys (the shell still shares the legacy account device keys), the UI that
-//! drives approve + recovery, and storage wipes beyond the profile record are separate slices;
-//! this module only owns the transport orchestration and the crypto composition.
+//! The target-side UI (waiting panel, password form), storage wipes beyond the profile record and
+//! the push notification are separate slices; this module owns the transport orchestration, the
+//! pending-device enrollment and the crypto composition.
+//!
+//! # Target-side enrollment
+//!
+//! A browser with no material cannot open the password backup of a reset account (the backup is
+//! still wrapped with the old password). [`begin_pending_enrollment`] creates a fresh device
+//! identity, registers it pending in the epoch named by the backup's `primaryKeyEpochId` and marks
+//! the returned material as pending: [`crate::resolve_fscp_material_on_device`] then reports
+//! `registration_pending` without reconciling a device identity against the epoch keys. Once the
+//! trusted device approved the row and delivered the envelope, [`complete_unlock_recovery`] finishes
+//! the recovery and [`adopt_recovered_material`] composes the usable profile (recovered epoch halves
+//! plus the pending identity as the device keypair).
 
 use std::fmt;
 use std::future::Future;
@@ -63,19 +74,20 @@ use std::future::Future;
 use flora_client::{Rng, TransportError};
 use fscp_client::{
     BuildDeviceRecoveryEnvelopeParams, ConversationKeyBackup, CreateKeyBackupParams,
-    DeviceRecoveryBuildError, DeviceRecoveryExpectations, FscpDeviceRecoveryEnvelope,
-    FscpDeviceRecoveryEpoch, FscpDeviceRecoveryOpenErrorCategory, FscpDeviceRecoveryPayload,
-    FscpLocalMaterial, FscpLocalMaterialError, FscpProfileRecord, KeyBackupBuildError,
-    KeyBackupPlaintext, KeyEpochBackupEntry, KeyEpochStatus, OpenDeviceRecoveryEnvelopeParams,
-    build_device_recovery_envelope, create_key_backup, local_material_from_profile_record,
-    open_device_recovery_envelope,
+    DeviceRecoveryBuildError, DeviceRecoveryExpectations, FscpDeviceKeys,
+    FscpDeviceRecoveryEnvelope, FscpDeviceRecoveryEpoch, FscpDeviceRecoveryOpenErrorCategory,
+    FscpDeviceRecoveryPayload, FscpLocalMaterial, FscpLocalMaterialError, FscpProfileRecord,
+    KeyBackupBuildError, KeyBackupPlaintext, KeyEpochBackupEntry, KeyEpochStatus,
+    OpenDeviceRecoveryEnvelopeParams, build_device_recovery_envelope, create_initial_fscp_identity,
+    create_key_backup, local_material_from_profile_record, open_device_recovery_envelope,
 };
 use fscp_crypto::base64url;
 use fscp_crypto::ed25519::{ED25519_SECRET_KEY_BYTES, ED25519_SEED_BYTES, Ed25519Keypair};
 use serde_json::Value;
 
 use crate::devices::{
-    FscpDeviceApi, FscpDeviceEntry, FscpDeviceError, FscpDeviceStatus, list_devices,
+    FscpDeviceApi, FscpDeviceEntry, FscpDeviceError, FscpDeviceStatus, FscpEnrollmentState,
+    list_devices, register_pending_device,
 };
 use crate::keys::normalize_owner;
 use crate::port::E2eApi;
@@ -182,6 +194,14 @@ pub enum FscpRecoveryError {
     /// The account password is empty, so the recovered backup cannot be rewrapped.
     #[error("FSCP recovery: the account password is empty.")]
     NoPassword,
+    /// `unlock-complete` needs a proof token and neither the caller nor the stored envelope
+    /// supplied one.
+    #[error("FSCP recovery: unlock-complete needs a trusted-device approval token.")]
+    MissingProof,
+    /// The injected entropy source refused the identity generation (the port cannot fail, so
+    /// this is defensive).
+    #[error("FSCP recovery: the entropy source failed.")]
+    RandomSource,
 }
 
 impl From<FscpDeviceError> for FscpRecoveryError {
@@ -208,6 +228,11 @@ pub struct FscpRecoveryEnvelopeResponse {
     pub created_at: String,
     /// Server `expiresAt` string; the server refuses an expired envelope before this read.
     pub expires_at: String,
+    /// Short-lived approval token the source relayed with the envelope, when present.
+    ///
+    /// `unlock-complete` accepts it as its `trustedDeviceApprovalToken` proof; the
+    /// server bound it to this epoch and target device when the envelope was stored.
+    pub trusted_device_approval_token: Option<String>,
 }
 
 /// `POST .../unlock-complete/challenge` body.
@@ -321,6 +346,12 @@ pub struct DeliverRecoveryParams<'a> {
     pub target_device_uuid: &'a str,
     /// Epoch material to transfer.
     pub payload: &'a FscpDeviceRecoveryPayload,
+    /// Short-lived approval token the approving device relays with the envelope.
+    ///
+    /// The target needs it for `unlock-complete`; the server stores it next to the
+    /// envelope after binding it to this epoch and target, and returns it on
+    /// `GET recover-key`.
+    pub trusted_device_approval_token: Option<&'a str>,
 }
 
 /// Fields of the `unlock-complete` canonical line, in the order the server joins them.
@@ -393,8 +424,8 @@ pub struct FscpUnlockRecoveryOptions<'a> {
     pub device_signing_public_key_base64_url: &'a str,
     /// This device's X25519 agreement public key registered as pending.
     pub device_agreement_public_key_base64_url: &'a str,
-    /// Proof token from the approving device or the recovery-backup read.
-    pub proof: FscpUnlockProof<'a>,
+    /// Proof token; `None` takes the approval token the source relayed with the envelope.
+    pub proof: Option<FscpUnlockProof<'a>>,
 }
 
 /// Strict parse of the `GET .../recover-key` body.
@@ -417,6 +448,12 @@ pub fn parse_recovery_envelope_response(
     let recovery_request_id = required_string(object, "recoveryRequestId")?;
     let created_at = required_string(object, "createdAt")?;
     let expires_at = required_string(object, "expiresAt")?;
+    let trusted_device_approval_token = object
+        .get("trustedDeviceApprovalToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned);
     // The server reports the envelope's own binding; a disagreement means one of the two was
     // substituted, so neither can be trusted.
     if !envelope
@@ -434,6 +471,7 @@ pub fn parse_recovery_envelope_response(
         recovery_request_id: recovery_request_id.to_ascii_lowercase(),
         created_at,
         expires_at,
+        trusted_device_approval_token,
     })
 }
 
@@ -529,6 +567,9 @@ pub fn open_recovered_material(
         agreement_private_b64: primary.root_key_base64_url.clone(),
         signing_private_b64: primary.signing_private_key_base64_url.clone(),
         device_uuid_from_server: Some(target_row.device_uuid.clone()),
+        device_agreement_private_b64: None,
+        device_signing_private_b64: None,
+        pending_device_epoch: None,
     })?;
 
     Ok(FscpRecoveredMaterial {
@@ -788,7 +829,17 @@ where
         )?
     };
 
-    let body = serde_json::json!({ "envelope": envelope });
+    let body = match params
+        .trusted_device_approval_token
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        Some(token) => serde_json::json!({
+            "envelope": envelope,
+            "trustedDeviceApprovalToken": token,
+        }),
+        None => serde_json::json!({ "envelope": envelope }),
+    };
     let raw = api
         .post_recovery_envelope(&epoch, &target_uuid, &body)
         .await?;
@@ -832,6 +883,15 @@ where
 
     let response =
         parse_recovery_envelope_response(&api.get_recovery_envelope(&epoch, &target_uuid).await?)?;
+    let proof = options.proof.or_else(|| {
+        response
+            .trusted_device_approval_token
+            .as_deref()
+            .map(FscpUnlockProof::TrustedDeviceApproval)
+    });
+    let Some(proof) = proof else {
+        return Err(FscpRecoveryError::MissingProof);
+    };
     let devices = list_devices(api, &epoch).await?;
     let recovered = open_recovered_material(&OpenRecoveredMaterialParams {
         response: &response,
@@ -862,7 +922,7 @@ where
             existing_epoch_set_revision: epoch_set_revision,
             device_signing_public_key_base64_url: options.device_signing_public_key_base64_url,
             device_agreement_public_key_base64_url: options.device_agreement_public_key_base64_url,
-            proof: options.proof,
+            proof,
         },
     )?;
     api.unlock_complete(&body).await?;
@@ -893,6 +953,199 @@ where
         epochs,
         material,
     })
+}
+
+/// A browser `Pending` device identity prepared for trusted-device recovery.
+#[derive(Debug)]
+pub struct FscpPendingEnrollment {
+    /// Epoch the identity is enrolled in (the backup's `primaryKeyEpochId`).
+    pub key_epoch_id: String,
+    /// Server id of the pending registry row.
+    pub device_uuid: String,
+    /// Identity material marked pending; the epoch slots hold the device halves until the
+    /// recovery replaces them.
+    pub material: FscpLocalMaterial,
+}
+
+/// Reads `primaryKeyEpochId` from the `GET key-backup` metadata.
+///
+/// The metadata is readable without the password, which is exactly what a material-less browser
+/// needs: the epoch id it must enroll its pending device identity in. A missing or malformed value
+/// is `None`; the caller treats that as "no backup to recover from".
+#[must_use]
+pub fn primary_key_epoch_id_from_backup(raw: &Value) -> Option<String> {
+    ["primaryKeyEpochId", "PrimaryKeyEpochId"]
+        .iter()
+        .find_map(|key| raw.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| uuid::Uuid::parse_str(value).ok())
+        .map(|parsed| parsed.to_string())
+}
+
+/// Creates a fresh device identity marked pending for `key_epoch_id`.
+///
+/// No server call: the caller registers it with [`begin_pending_enrollment`] or posts the pending
+/// row itself. An invalid epoch id is refused before any entropy is spent.
+///
+/// # Errors
+///
+/// [`FscpRecoveryError::Protocol`] for an empty or non-UUID epoch and
+/// [`FscpRecoveryError::RandomSource`] for a refused entropy source.
+pub fn create_pending_device_material<R: Rng>(
+    rng: &mut R,
+    key_epoch_id: &str,
+) -> Result<FscpLocalMaterial, FscpRecoveryError> {
+    let epoch = uuid::Uuid::parse_str(key_epoch_id.trim())
+        .map(|parsed| parsed.to_string())
+        .map_err(|_| FscpRecoveryError::Protocol)?;
+    let mut fill = |dst: &mut [u8]| {
+        fill_from_rng(rng, dst);
+        Ok(())
+    };
+    let mut material =
+        create_initial_fscp_identity(&mut fill).map_err(|_| FscpRecoveryError::RandomSource)?;
+    material.set_pending_device_epoch(Some(epoch));
+    Ok(material)
+}
+
+/// Registers a pending device identity in the epoch named by the backup metadata.
+///
+/// The whole target-side start in one call: read the epoch from the metadata, create the identity,
+/// post it as pending and return the material marked pending with the server row id. A backup
+/// without `primaryKeyEpochId` fails with [`FscpRecoveryError::MissingPrimaryEpoch`] before any
+/// server write.
+///
+/// # Errors
+///
+/// [`FscpRecoveryError::MissingPrimaryEpoch`] when the metadata names no epoch, the identity
+/// errors of [`create_pending_device_material`], and the transport/protocol errors of
+/// [`register_pending_device`].
+pub async fn begin_pending_enrollment<A, R>(
+    api: &A,
+    backup_metadata: &Value,
+    display_name: &str,
+    rng: &mut R,
+) -> Result<FscpPendingEnrollment, FscpRecoveryError>
+where
+    A: FscpDeviceApi,
+    R: Rng,
+{
+    let key_epoch_id = primary_key_epoch_id_from_backup(backup_metadata)
+        .ok_or(FscpRecoveryError::MissingPrimaryEpoch)?;
+    let material = create_pending_device_material(rng, &key_epoch_id)?;
+    let pending = register_pending_device(api, &material, &key_epoch_id, display_name).await?;
+    let device_uuid = pending.device_uuid.trim().to_ascii_lowercase();
+    if uuid::Uuid::parse_str(&device_uuid).is_err() {
+        return Err(FscpRecoveryError::Protocol);
+    }
+    let material = material.with_device_uuid_from_server(Some(device_uuid.clone()));
+    Ok(FscpPendingEnrollment {
+        key_epoch_id,
+        device_uuid,
+        material,
+    })
+}
+
+/// Re-reads the registry and reports the state of the pending identity's row.
+///
+/// `Foreign` means the row disappeared (revoked or replaced by another device); the caller should
+/// stop waiting and offer a fresh enrollment.
+///
+/// # Errors
+///
+/// [`FscpRecoveryError::Protocol`] when `material` is not a pending identity and the
+/// transport/protocol errors of [`list_devices`].
+pub async fn pending_enrollment_state<A: FscpDeviceApi>(
+    api: &A,
+    material: &FscpLocalMaterial,
+) -> Result<FscpEnrollmentState, FscpRecoveryError> {
+    let epoch = material
+        .pending_device_epoch()
+        .ok_or(FscpRecoveryError::Protocol)?;
+    let devices = list_devices(api, epoch).await?;
+    let signing = Ed25519Keypair::from_secret_key_bytes(material.device_signing_private_key())
+        .map_err(|_| FscpRecoveryError::Signing)?;
+    let signing = base64url::encode(signing.public_key().as_bytes());
+    let agreement = crate::keys::device_agreement_public_key_base64_url(material);
+    let row = devices.iter().find(|entry| {
+        entry.signing_public_key_base64_url == signing
+            && entry.agreement_public_key_base64_url == agreement
+    });
+    Ok(row.map_or(FscpEnrollmentState::Foreign, |entry| {
+        crate::devices::enrollment_state(&entry.status)
+    }))
+}
+
+/// Finishes the recovery of a pending identity with the given password.
+///
+/// The proof token is taken from the stored envelope (the source relays the approval token with
+/// `POST recover-key`); the device keys are the pending identity's own halves.
+///
+/// # Errors
+///
+/// [`FscpRecoveryError::Protocol`] when `pending.material` is not a pending identity, the target
+/// errors of [`complete_unlock_recovery`] and [`FscpRecoveryError::MissingProof`] when the stored
+/// envelope carries no approval token.
+pub async fn complete_pending_recovery<A, R>(
+    api: &A,
+    owner_user_uuid: &str,
+    pending: &FscpPendingEnrollment,
+    password: &str,
+    rng: &mut R,
+) -> Result<FscpRecoveryCompleted, FscpRecoveryError>
+where
+    A: FscpRecoveryApi + FscpDeviceApi + E2eApi,
+    R: Rng,
+{
+    if pending.material.pending_device_epoch().is_none() {
+        return Err(FscpRecoveryError::Protocol);
+    }
+    let signing =
+        Ed25519Keypair::from_secret_key_bytes(pending.material.device_signing_private_key())
+            .map_err(|_| FscpRecoveryError::Signing)?;
+    let signing_public = base64url::encode(signing.public_key().as_bytes());
+    let agreement_public = crate::keys::device_agreement_public_key_base64_url(&pending.material);
+    complete_unlock_recovery(
+        api,
+        &FscpUnlockRecoveryOptions {
+            owner_user_uuid,
+            key_epoch_id: &pending.key_epoch_id,
+            target_device_uuid: &pending.device_uuid,
+            target_agreement_private_key: pending.material.device_agreement_private_key(),
+            primary_key_epoch_id: &pending.key_epoch_id,
+            password,
+            device_signing_public_key_base64_url: &signing_public,
+            device_agreement_public_key_base64_url: &agreement_public,
+            proof: None,
+        },
+        rng,
+    )
+    .await
+}
+
+/// Composes the usable profile after a completed recovery.
+///
+/// The recovered epoch halves become the epoch material and the pending identity halves become the
+/// device keypair, so the registry row and the D2D envelope keep using the keys the server approved.
+/// The pending marker is cleared; the host persists the result as the profile.
+///
+/// # Errors
+///
+/// [`FscpRecoveryError::Protocol`] when `pending` carries no pending marker (it is not the identity
+/// that started the recovery).
+pub fn adopt_recovered_material(
+    completed: FscpRecoveryCompleted,
+    pending: &FscpLocalMaterial,
+) -> Result<FscpLocalMaterial, FscpRecoveryError> {
+    if pending.pending_device_epoch().is_none() {
+        return Err(FscpRecoveryError::Protocol);
+    }
+    let device_keys = FscpDeviceKeys::from_epoch_material(pending);
+    let mut material = completed.material.with_device_keys(device_keys);
+    material.set_pending_device_epoch(None);
+    material.set_device_uuid_from_server(Some(completed.device_uuid));
+    Ok(material)
 }
 
 fn decode_epoch(epoch: &FscpDeviceRecoveryEpoch) -> Result<FscpRecoveredEpoch, FscpRecoveryError> {

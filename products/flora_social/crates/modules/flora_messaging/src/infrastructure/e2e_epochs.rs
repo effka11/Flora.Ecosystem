@@ -326,15 +326,57 @@ pub async fn unlock_complete(
         }
         (recovery, approval) => {
             let recovery_ok = recovery.map(|t| tokens.verify_recovery_unlock(t, user_uuid));
-            let approval_ok = approval.map(|t| tokens.verify_device_approval(t, user_uuid));
-            let any_valid =
-                matches!(recovery_ok, Some(Ok(()))) || matches!(approval_ok, Some(Ok(())));
+            let mut approval_error = None;
+            let approval_claims =
+                approval.and_then(
+                    |t| match tokens.verify_device_approval_claims(t, user_uuid) {
+                        Ok(claims) => Some(claims),
+                        Err(error) => {
+                            approval_error = Some(error);
+                            None
+                        }
+                    },
+                );
+            let any_valid = matches!(recovery_ok, Some(Ok(()))) || approval_claims.is_some();
             if !any_valid {
                 let detail = recovery_ok
                     .and_then(Result::err)
-                    .or_else(|| approval_ok.and_then(Result::err))
+                    .or(approval_error)
                     .unwrap_or_else(|| "Proof-токен не прошёл проверку.".into());
                 return Err(E2eEpochRepoError::ProofTokenInvalid(detail));
+            }
+            // Errata-8: an approval token finishes only the recovery of the device row
+            // it was issued for, with the same keys the request submits.
+            if let Some(claims) = approval_claims {
+                if claims.key_epoch_id != request.key_backup.primary_key_epoch_id {
+                    return Err(E2eEpochRepoError::Conflict(
+                        "Approval token is bound to another key epoch.".into(),
+                    ));
+                }
+                let row: Option<(String, String, String)> = sqlx::query_as(
+                    r#"
+                    SELECT status, signing_public_key_base64url, agreement_public_key_base64url
+                    FROM flora_core.user_device_keys
+                    WHERE device_uuid = $1 AND user_uuid = $2 AND key_epoch_id = $3
+                    "#,
+                )
+                .bind(claims.new_device_uuid)
+                .bind(user_uuid)
+                .bind(claims.key_epoch_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+                let matches_keys = row.is_some_and(|(status, signing, agreement)| {
+                    matches!(status.as_str(), "Pending" | "Active")
+                        && signing.trim() == request.new_device_signing_public_key_base64_url.trim()
+                        && agreement.trim()
+                            == request.new_device_agreement_public_key_base64_url.trim()
+                });
+                if !matches_keys {
+                    return Err(E2eEpochRepoError::Forbidden(
+                        "Approval token is not bound to the submitted device keys.".into(),
+                    ));
+                }
             }
         }
     }

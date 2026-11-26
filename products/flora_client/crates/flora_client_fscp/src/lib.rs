@@ -74,20 +74,23 @@ pub use key_backup_bootstrap::{
     restore_local_material_from_backup_plaintext,
 };
 pub use keys::{
-    FscpKeyMaterialError, FscpLocalMaterial, FscpLocalMaterialError, FscpProfileRecord,
-    agreement_public_key_base64_url, clear_fscp_material_for_user,
-    derive_agreement_public_key_bytes, load_fscp_local_material, local_material_self_check,
-    persist_fscp_local_material,
+    FscpDeviceKeys, FscpKeyMaterialError, FscpLocalMaterial, FscpLocalMaterialError,
+    FscpProfileRecord, agreement_public_key_base64_url, clear_fscp_material_for_user,
+    derive_agreement_public_key_bytes, device_agreement_public_key_base64_url,
+    load_fscp_local_material, local_material_self_check, persist_fscp_local_material,
 };
 pub use port::{E2eApi, FSCP_PROFILE_STATE_KIND, KeyStorage, OwnerSerializer, Sleeper};
 pub use recovery::{
-    BuildUnlockCompleteParams, DeliverRecoveryParams, FscpRecoveredEpoch, FscpRecoveredMaterial,
-    FscpRecoveryApi, FscpRecoveryCompleted, FscpRecoveryDelivery, FscpRecoveryEnvelopeResponse,
-    FscpRecoveryError, FscpUnlockChallenge, FscpUnlockProof, FscpUnlockRecoveryOptions,
-    OpenRecoveredMaterialParams, UNLOCK_COMPLETE_CANONICAL_DOMAIN, UnlockCompleteCanonical,
-    build_unlock_complete_canonical, build_unlock_complete_payload, complete_unlock_recovery,
-    deliver_recovery_envelope, open_recovered_material, parse_recovery_envelope_response,
-    parse_unlock_challenge, recovery_payload_from_local_material,
+    BuildUnlockCompleteParams, DeliverRecoveryParams, FscpPendingEnrollment, FscpRecoveredEpoch,
+    FscpRecoveredMaterial, FscpRecoveryApi, FscpRecoveryCompleted, FscpRecoveryDelivery,
+    FscpRecoveryEnvelopeResponse, FscpRecoveryError, FscpUnlockChallenge, FscpUnlockProof,
+    FscpUnlockRecoveryOptions, OpenRecoveredMaterialParams, UNLOCK_COMPLETE_CANONICAL_DOMAIN,
+    UnlockCompleteCanonical, adopt_recovered_material, begin_pending_enrollment,
+    build_unlock_complete_canonical, build_unlock_complete_payload, complete_pending_recovery,
+    complete_unlock_recovery, create_pending_device_material, deliver_recovery_envelope,
+    open_recovered_material, parse_recovery_envelope_response, parse_unlock_challenge,
+    pending_enrollment_state, primary_key_epoch_id_from_backup,
+    recovery_payload_from_local_material,
 };
 pub use resilience::{
     FSCP_RESOLVE_DEADLINE_MS, FSCP_RETRY_ATTEMPTS, FSCP_RETRY_DELAYS_MS, FscpDeadline,

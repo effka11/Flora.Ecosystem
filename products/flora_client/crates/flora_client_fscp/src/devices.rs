@@ -30,8 +30,9 @@
 //!   line; a JWT alone never makes a device trusted.
 //! - The approving device must already carry a server-assigned id ([`FscpLocalMaterial::device_uuid_from_server`]);
 //!   without one the call fails closed instead of inventing an id.
-//! - A pending device's public keys are derived from the same [`FscpLocalMaterial`] the rest of the
-//!   client uses, so the registered keys cannot drift from the keys that later sign messages.
+//! - Public and private halves come from the *device* keypair ([`FscpLocalMaterial::device_signing_private_key`] /
+//!   [`FscpLocalMaterial::device_agreement_private_key`]): a browser enrolled through trusted-device
+//!   recovery signs with its own keys, while legacy material keeps signing with the epoch halves.
 //! - Device-list parsing is strict about the fields the kernel consumes and passes `status`
 //!   through by name (`Pending` / `Active` / `Revoked`, anything else kept verbatim as unknown).
 //! - An epoch that already lists devices but none with this client's keys is reported as
@@ -45,7 +46,7 @@ use fscp_crypto::ed25519::Ed25519Keypair;
 use serde_json::Value;
 
 use crate::TransportError;
-use crate::keys::agreement_public_key_base64_url;
+use crate::keys::device_agreement_public_key_base64_url;
 
 /// The device-registry calls of `e2e_security.md` §Devices.
 ///
@@ -312,7 +313,7 @@ pub async fn approve_pending_device<A: FscpDeviceApi>(
         &new_device_uuid,
         &approving_device_uuid,
     );
-    let signing = Ed25519Keypair::from_secret_key_bytes(material.signing_private_key())
+    let signing = Ed25519Keypair::from_secret_key_bytes(material.device_signing_private_key())
         .map_err(|_| FscpDeviceError::Signing)?;
     let signature = signing.sign_detached(canonical.as_bytes());
     let payload = serde_json::json!({
@@ -354,7 +355,7 @@ pub async fn ensure_registered_device<A: FscpDeviceApi>(
 ) -> Result<FscpDeviceEnrollment, FscpDeviceError> {
     let epoch = key_epoch_id.trim();
     let signing = signing_public_key_base64url(material)?;
-    let agreement = agreement_public_key_base64_url(material);
+    let agreement = device_agreement_public_key_base64_url(material);
     let mut devices = list_devices(api, epoch).await?;
 
     if let Some(index) = matching_index(&devices, &signing, &agreement) {
@@ -405,13 +406,14 @@ fn pending_payload(
 ) -> Result<Value, FscpDeviceError> {
     Ok(serde_json::json!({
         "signingPublicKeyBase64Url": signing_public_key_base64url(material)?,
-        "agreementPublicKeyBase64Url": agreement_public_key_base64_url(material),
+        "agreementPublicKeyBase64Url": device_agreement_public_key_base64_url(material),
         "displayName": display_name,
     }))
 }
 
+/// Public signing half of the *device* keypair (epoch identity for legacy material).
 fn signing_public_key_base64url(material: &FscpLocalMaterial) -> Result<String, FscpDeviceError> {
-    let signing = Ed25519Keypair::from_secret_key_bytes(material.signing_private_key())
+    let signing = Ed25519Keypair::from_secret_key_bytes(material.device_signing_private_key())
         .map_err(|_| FscpDeviceError::Signing)?;
     Ok(base64url::encode(signing.public_key().as_bytes()))
 }
@@ -423,7 +425,7 @@ fn matching_index(devices: &[FscpDeviceEntry], signing: &str, agreement: &str) -
     })
 }
 
-fn enrollment_state(status: &FscpDeviceStatus) -> FscpEnrollmentState {
+pub(crate) fn enrollment_state(status: &FscpDeviceStatus) -> FscpEnrollmentState {
     match status {
         FscpDeviceStatus::Active => FscpEnrollmentState::Active,
         FscpDeviceStatus::Pending => FscpEnrollmentState::Pending,
@@ -496,7 +498,10 @@ fn required_object_string(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fscp_client::FscpDeviceKeys;
     use serde_json::json;
+
+    use crate::keys::agreement_public_key_base64_url;
 
     fn identity(seed: u8) -> FscpLocalMaterial {
         let signing = Ed25519Keypair::from_seed(&[seed; 32]);
@@ -554,6 +559,29 @@ mod tests {
             agreement_public_key_base64_url(&material)
         );
         assert_eq!(payload["displayName"], "Phone");
+    }
+
+    #[test]
+    fn a_distinct_device_keypair_is_the_one_published() {
+        let epoch = identity(1);
+        let material = identity(2).with_device_keys(FscpDeviceKeys::from_epoch_material(&epoch));
+        let payload = pending_payload(&material, "Browser").expect("payload");
+
+        let device_signing =
+            Ed25519Keypair::from_secret_key_bytes(material.device_signing_private_key())
+                .expect("device signing key");
+        assert_eq!(
+            payload["signingPublicKeyBase64Url"],
+            base64url::encode(device_signing.public_key().as_bytes())
+        );
+        assert_eq!(
+            payload["agreementPublicKeyBase64Url"],
+            device_agreement_public_key_base64_url(&material)
+        );
+        assert_ne!(
+            payload["agreementPublicKeyBase64Url"],
+            agreement_public_key_base64_url(&material)
+        );
     }
 
     #[test]

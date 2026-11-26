@@ -805,9 +805,13 @@ where
     }
 
     // 6. A pending registration retries whichever step previously failed; a failure propagates.
+    // A pending *device identity* is never retried here: it has no epoch material to publish, and
+    // the target-side recovery owns its next step.
     if bootstrap.status == FscpBootstrapStatus::RegistrationPending {
         match (bootstrap.material.take(), bootstrap.pending_operation) {
-            (Some(material), Some(pending_operation)) => {
+            (Some(material), Some(pending_operation))
+                if material.pending_device_epoch().is_none() =>
+            {
                 bootstrap = retry_pending_fscp_operation(
                     api,
                     &mut *storage,

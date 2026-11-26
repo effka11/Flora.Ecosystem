@@ -15,11 +15,14 @@ use std::thread::{self, Thread};
 
 use flora_client_fscp::{
     BuildUnlockCompleteParams, DeliverRecoveryParams, E2eApi, FscpDeviceApi, FscpDeviceEntry,
-    FscpDeviceStatus, FscpLocalMaterial, FscpRecoveryApi, FscpRecoveryError, FscpUnlockChallenge,
+    FscpDeviceStatus, FscpEnrollmentState, FscpLocalMaterial, FscpPendingEnrollment,
+    FscpRecoveryApi, FscpRecoveryCompleted, FscpRecoveryError, FscpUnlockChallenge,
     FscpUnlockProof, FscpUnlockRecoveryOptions, OpenRecoveredMaterialParams, Rng, TransportError,
-    UnlockCompleteCanonical, agreement_public_key_base64_url, build_unlock_complete_canonical,
-    build_unlock_complete_payload, complete_unlock_recovery, deliver_recovery_envelope,
-    open_recovered_material, parse_recovery_envelope_response,
+    UnlockCompleteCanonical, adopt_recovered_material, agreement_public_key_base64_url,
+    begin_pending_enrollment, build_unlock_complete_canonical, build_unlock_complete_payload,
+    complete_unlock_recovery, create_pending_device_material, deliver_recovery_envelope,
+    device_agreement_public_key_base64_url, open_recovered_material,
+    parse_recovery_envelope_response, pending_enrollment_state, primary_key_epoch_id_from_backup,
     recovery_payload_from_local_material,
 };
 use fscp_client::{
@@ -528,6 +531,8 @@ struct FakeServer {
     device_lists: RefCell<VecDeque<Value>>,
     challenge: RefCell<Option<Value>>,
     backup: RefCell<Option<Value>>,
+    pending: RefCell<Option<Result<Value, TransportError>>>,
+    pending_posts: RefCell<Vec<(String, Value)>>,
     recovery_gets: RefCell<Vec<(String, String)>>,
     recovery_posts: RefCell<Vec<(String, String, Value)>>,
     unlock_posts: RefCell<Vec<Value>>,
@@ -605,10 +610,17 @@ impl FscpDeviceApi for FakeServer {
 
     async fn add_pending_device(
         &self,
-        _key_epoch_id: &str,
-        _payload: &Value,
+        key_epoch_id: &str,
+        payload: &Value,
     ) -> Result<Value, TransportError> {
-        Err(TransportError::Protocol)
+        self.calls.borrow_mut().push("add_pending_device");
+        self.pending_posts
+            .borrow_mut()
+            .push((key_epoch_id.to_owned(), payload.clone()));
+        self.pending
+            .borrow_mut()
+            .take()
+            .unwrap_or(Err(TransportError::Protocol))
     }
 
     async fn list_devices(&self, key_epoch_id: &str) -> Result<Value, TransportError> {
@@ -738,7 +750,7 @@ fn complete_unlock_recovery_runs_the_target_sequence() {
             password: "new-password",
             device_signing_public_key_base64_url: &device_signing,
             device_agreement_public_key_base64_url: &device_agreement,
-            proof: FscpUnlockProof::TrustedDeviceApproval("approval-token"),
+            proof: Some(FscpUnlockProof::TrustedDeviceApproval("approval-token")),
         },
         &mut rng,
     ))
@@ -794,7 +806,7 @@ fn a_blank_password_stops_before_any_server_call() {
             password: "",
             device_signing_public_key_base64_url: "s",
             device_agreement_public_key_base64_url: "a",
-            proof: FscpUnlockProof::RecoveryUnlock("token"),
+            proof: Some(FscpUnlockProof::RecoveryUnlock("token")),
         },
         &mut rng,
     ))
@@ -819,7 +831,7 @@ fn a_transport_failure_surfaces_unchanged() {
             password: "pw",
             device_signing_public_key_base64_url: "s",
             device_agreement_public_key_base64_url: "a",
-            proof: FscpUnlockProof::RecoveryUnlock("token"),
+            proof: Some(FscpUnlockProof::RecoveryUnlock("token")),
         },
         &mut rng,
     ))
@@ -870,6 +882,7 @@ fn deliver_recovery_envelope_round_trips_through_the_registry_keys() {
             source_device_signing_private_key: source.signing_private_key(),
             target_device_uuid: TARGET,
             payload: &payload,
+            trusted_device_approval_token: Some("approval-token"),
         },
         &mut rng,
     ))
@@ -883,6 +896,7 @@ fn deliver_recovery_envelope_round_trips_through_the_registry_keys() {
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].0, EPOCH_A);
     assert_eq!(posts[0].1, TARGET);
+    assert_eq!(posts[0].2["trustedDeviceApprovalToken"], "approval-token");
     let envelope_value = &posts[0].2["envelope"];
     assert_eq!(
         envelope_value["recoveryRequestId"],
@@ -945,6 +959,7 @@ fn delivery_requires_a_pending_or_active_target_row() {
             source_device_signing_private_key: source.signing_private_key(),
             target_device_uuid: TARGET,
             payload: &payload,
+            trusted_device_approval_token: None,
         },
         &mut rng,
     ))
@@ -987,6 +1002,7 @@ fn a_revoked_source_key_is_still_checked_by_the_delivery_registry_read() {
             source_device_signing_private_key: source.signing_private_key(),
             target_device_uuid: TARGET,
             payload: &payload,
+            trusted_device_approval_token: None,
         },
         &mut rng,
     ))
@@ -1029,10 +1045,248 @@ fn delivery_requires_an_active_source_row() {
             source_device_signing_private_key: source.signing_private_key(),
             target_device_uuid: TARGET,
             payload: &payload,
+            trusted_device_approval_token: None,
         },
         &mut rng,
     ))
     .expect_err("pending source");
     assert!(matches!(error, FscpRecoveryError::SourceNotActive));
     assert!(!server.calls.borrow().contains(&"post_recovery_envelope"));
+}
+
+// ---------------------------------------------------------------------------
+// Target-side enrollment (material-less browser)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_backup_metadata_names_the_epoch_to_enroll_in() {
+    assert_eq!(
+        primary_key_epoch_id_from_backup(&json!({ "primaryKeyEpochId": EPOCH_A.to_uppercase() })),
+        Some(EPOCH_A.to_owned())
+    );
+    assert_eq!(
+        primary_key_epoch_id_from_backup(&json!({ "PrimaryKeyEpochId": EPOCH_A })),
+        Some(EPOCH_A.to_owned())
+    );
+    assert_eq!(
+        primary_key_epoch_id_from_backup(&json!({ "primaryKeyEpochId": "not-a-uuid" })),
+        None
+    );
+    assert_eq!(primary_key_epoch_id_from_backup(&json!({})), None);
+}
+
+#[test]
+fn pending_enrollment_registers_a_fresh_identity_from_backup_metadata() {
+    let server = FakeServer::default();
+    *server.pending.borrow_mut() = Some(Ok(json!({ "deviceUuid": TARGET })));
+    let mut rng = SeqRng::default();
+    let enrollment = block_on(begin_pending_enrollment(
+        &server,
+        &json!({ "primaryKeyEpochId": EPOCH_A }),
+        "Browser",
+        &mut rng,
+    ))
+    .expect("enrolled");
+
+    assert_eq!(enrollment.key_epoch_id, EPOCH_A);
+    assert_eq!(enrollment.device_uuid, TARGET);
+    assert_eq!(enrollment.material.pending_device_epoch(), Some(EPOCH_A));
+    assert_eq!(enrollment.material.device_uuid_from_server(), Some(TARGET));
+
+    let posts = server.pending_posts.borrow();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0, EPOCH_A);
+    let signing =
+        Ed25519Keypair::from_secret_key_bytes(enrollment.material.device_signing_private_key())
+            .expect("signing");
+    assert_eq!(
+        posts[0].1["signingPublicKeyBase64Url"],
+        base64url::encode(signing.public_key().as_bytes())
+    );
+    assert_eq!(
+        posts[0].1["agreementPublicKeyBase64Url"],
+        device_agreement_public_key_base64_url(&enrollment.material)
+    );
+    assert_eq!(posts[0].1["displayName"], "Browser");
+
+    // No epoch in the metadata stops before any server write.
+    let server = FakeServer::default();
+    assert!(matches!(
+        block_on(begin_pending_enrollment(
+            &server,
+            &json!({ "backupRevision": 3 }),
+            "Browser",
+            &mut SeqRng::default(),
+        )),
+        Err(FscpRecoveryError::MissingPrimaryEpoch)
+    ));
+    assert!(server.pending_posts.borrow().is_empty());
+}
+
+#[test]
+fn pending_state_follows_the_registered_row() {
+    let material =
+        create_pending_device_material(&mut SeqRng::default(), EPOCH_A).expect("pending identity");
+    let signing = Ed25519Keypair::from_secret_key_bytes(material.device_signing_private_key())
+        .expect("signing");
+    let signing = base64url::encode(signing.public_key().as_bytes());
+    let agreement = device_agreement_public_key_base64_url(&material);
+
+    let server = FakeServer::default();
+    server
+        .device_lists
+        .borrow_mut()
+        .push_back(json!([device_row_value(
+            TARGET, &signing, &agreement, "Pending"
+        )]));
+    assert_eq!(
+        block_on(pending_enrollment_state(&server, &material)).expect("state"),
+        FscpEnrollmentState::Pending
+    );
+
+    let server = FakeServer::default();
+    server
+        .device_lists
+        .borrow_mut()
+        .push_back(json!([device_row_value(
+            TARGET, &signing, &agreement, "Active"
+        )]));
+    assert_eq!(
+        block_on(pending_enrollment_state(&server, &material)).expect("state"),
+        FscpEnrollmentState::Active
+    );
+
+    // A row with other keys (revoked, replaced) is foreign, not pending.
+    let server = FakeServer::default();
+    server
+        .device_lists
+        .borrow_mut()
+        .push_back(json!([device_row_value(
+            TARGET, &signing, &signing, "Active"
+        )]));
+    assert_eq!(
+        block_on(pending_enrollment_state(&server, &material)).expect("state"),
+        FscpEnrollmentState::Foreign
+    );
+}
+
+#[test]
+fn a_pending_identity_without_an_approval_token_never_completes() {
+    let material =
+        create_pending_device_material(&mut SeqRng::default(), EPOCH_A).expect("pending identity");
+    let server = FakeServer::with_envelope(envelope_response());
+    let pending = FscpPendingEnrollment {
+        key_epoch_id: EPOCH_A.to_owned(),
+        device_uuid: TARGET.to_owned(),
+        material,
+    };
+    let mut rng = SeqRng::default();
+    let error = block_on(flora_client_fscp::complete_pending_recovery(
+        &server,
+        OWNER,
+        &pending,
+        "new-password",
+        &mut rng,
+    ))
+    .expect_err("no proof");
+    assert!(matches!(error, FscpRecoveryError::MissingProof));
+    assert_eq!(server.calls.borrow().as_slice(), ["get_recovery_envelope"]);
+}
+
+#[test]
+fn the_source_relayed_approval_token_completes_the_recovery() {
+    let (_, device_signing) = device_keys();
+    let device_agreement = base64url::encode(&[31_u8; 32]);
+    let v = vector();
+    let target_agreement_private = b64(&v, "/keys/targetAgreementPrivateKeyBase64Url");
+
+    let mut response = envelope_response();
+    response["trustedDeviceApprovalToken"] = json!("relayed-token");
+    let server = FakeServer::with_envelope(response);
+    *server.challenge.borrow_mut() = Some(json!({
+        "challengeId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        "resetRequestId": REQUEST,
+        "expiresAt": "2026-11-26T11:00:00.000Z",
+        "canonicalPayloadPreview": "preview"
+    }));
+    *server.backup.borrow_mut() = Some(json!({
+        "backupRevision": 2,
+        "epochSetRevision": 5
+    }));
+    let active_source = device_row_value(
+        SOURCE,
+        v.pointer("/keys/sourceSigningPublicKeyBase64Url")
+            .and_then(Value::as_str)
+            .expect("source key"),
+        &base64url::encode(&[9_u8; 32]),
+        "Active",
+    );
+    server.device_lists.borrow_mut().push_back(json!([
+        active_source.clone(),
+        device_row_value(TARGET, &device_signing, &device_agreement, "Pending")
+    ]));
+    server.device_lists.borrow_mut().push_back(json!([
+        active_source,
+        device_row_value(TARGET, &device_signing, &device_agreement, "Pending"),
+        device_row_value(NEW_ACTIVE, &device_signing, &device_agreement, "Active")
+    ]));
+
+    let mut rng = SeqRng::default();
+    let completed = block_on(complete_unlock_recovery(
+        &server,
+        &FscpUnlockRecoveryOptions {
+            owner_user_uuid: OWNER,
+            key_epoch_id: EPOCH_A,
+            target_device_uuid: TARGET,
+            target_agreement_private_key: &target_agreement_private,
+            primary_key_epoch_id: EPOCH_A,
+            password: "new-password",
+            device_signing_public_key_base64_url: &device_signing,
+            device_agreement_public_key_base64_url: &device_agreement,
+            proof: None,
+        },
+        &mut rng,
+    ))
+    .expect("recovery completes");
+
+    assert_eq!(completed.device_uuid, NEW_ACTIVE);
+    let posts = server.unlock_posts.borrow();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["trustedDeviceApprovalToken"], "relayed-token");
+}
+
+#[test]
+fn adopting_a_completed_recovery_keeps_the_identity_as_device_keys() {
+    let pending_material =
+        create_pending_device_material(&mut SeqRng::default(), EPOCH_A).expect("pending identity");
+    let pending = FscpPendingEnrollment {
+        key_epoch_id: EPOCH_A.to_owned(),
+        device_uuid: TARGET.to_owned(),
+        material: pending_material,
+    };
+    let mut epoch_material = identity(90);
+    epoch_material.set_device_uuid_from_server(Some(NEW_ACTIVE.to_owned()));
+    let completed = FscpRecoveryCompleted {
+        device_uuid: NEW_ACTIVE.to_owned(),
+        primary_key_epoch_id: EPOCH_A.to_owned(),
+        epochs: Vec::new(),
+        material: epoch_material,
+    };
+
+    let material = adopt_recovered_material(completed, &pending.material).expect("adopt");
+    assert_eq!(material.pending_device_epoch(), None);
+    assert_eq!(material.device_uuid_from_server(), Some(NEW_ACTIVE));
+    assert_eq!(
+        material.agreement_private_key().as_slice(),
+        identity(90).agreement_private_key().as_slice()
+    );
+    let device = material.device_keys().expect("device keys");
+    assert_eq!(
+        device.agreement_private_key(),
+        pending.material.agreement_private_key()
+    );
+    assert_eq!(
+        device.signing_private_key(),
+        pending.material.signing_private_key()
+    );
 }

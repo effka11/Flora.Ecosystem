@@ -343,11 +343,8 @@ pub(crate) fn bridge_snapshot() -> Option<BridgeSnapshot> {
 pub(crate) fn device_panel_material() -> Option<FscpLocalMaterial> {
     FSCP.with(|slot| {
         slot.borrow().as_ref().map(|material| {
-            FscpLocalMaterial::new(
-                *material.agreement_private_key(),
-                *material.signing_private_key(),
-                material.device_uuid_from_server().map(str::to_owned),
-            )
+            material
+                .with_device_uuid_from_server(material.device_uuid_from_server().map(str::to_owned))
         })
     })
 }

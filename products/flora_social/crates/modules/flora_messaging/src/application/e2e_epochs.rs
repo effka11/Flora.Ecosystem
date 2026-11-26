@@ -299,6 +299,26 @@ impl E2eEpochService {
         )
         .map_err(RecoverKeyError::SignatureInvalid)?;
 
+        // Errata-8: the source relays the approval token it got from `approve`. Verify the
+        // binding before storing so the target can never pick up a token issued for another
+        // epoch or device.
+        let approval_token = request
+            .trusted_device_approval_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty());
+        if let Some(token) = approval_token {
+            let claims = self
+                .tokens
+                .verify_device_approval_claims(token, user_uuid)
+                .map_err(RecoverKeyError::Forbidden)?;
+            if claims.key_epoch_id != key_epoch_id || claims.new_device_uuid != target_device_uuid {
+                return Err(RecoverKeyError::Forbidden(
+                    "Approval token is bound to another epoch or device.".into(),
+                ));
+            }
+        }
+
         let expires_at = store_recovery_envelope(
             &self.pool,
             user_uuid,
@@ -308,6 +328,7 @@ impl E2eEpochService {
             summary.recovery_request_id,
             &summary.transferred_key_epoch_ids,
             &summary.canonical_json,
+            approval_token,
         )
         .await
         .map_err(map_recover_key_repo_error)?;
@@ -357,6 +378,7 @@ impl E2eEpochService {
             recovery_request_id: stored.recovery_request_id,
             created_at: format_utc(stored.created_at),
             expires_at: format_utc(stored.expires_at),
+            trusted_device_approval_token: stored.trusted_device_approval_token,
         })
     }
 

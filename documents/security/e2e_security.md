@@ -1379,6 +1379,8 @@ flora.messaging.unlock-complete.v1 | userUuid | resetRequestId | challengeId | b
 - новый клиент открывает E2E material и формирует `epochUnlockSignatures` так же, как в recovery-flow (те же правила canonical payload и challenge);
 - новый клиент отправляет `unlock-complete` с новым encrypted key backup, `epochIdentityPublicKeys`, `trustedDeviceApprovalToken` и `epochUnlockSignatures`.
 
+**Доставка `trustedDeviceApprovalToken` (v1, реализовано — errata-8).** `approve` выдаёт токен старому устройству; новому он передаётся через сервер вместе с D2D-конвертом: `POST .../recover-key` принимает необязательное поле `trustedDeviceApprovalToken`, сервер проверяет binding (`kind = device-approval`, `userUuid`, TTL, `scope_id` = `keyEpochId` из path, `newDeviceUuid` = `deviceUuid` из path) и хранит токен рядом с конвертом; `GET .../recover-key` возвращает его в поле `trustedDeviceApprovalToken`, и новый клиент предъявляет его в `unlock-complete`. `unlock-complete` дополнительно требует, чтобы токен был выдан для той же epoch, что `keyBackup.primaryKeyEpochId`, и чтобы строка `user_device_keys` устройства из токена несла ровно те `newDevice*` ключи, что в запросе. Конверт без токена (повторная отправка, recovery-phrase flow) поле не заполняет, и клиент использует собственный proof.
+
 Сервер проверяет, что:
 
 - `challengeId` выдан текущему flow, не истёк и не был использован для другого успешного `unlock-complete`;

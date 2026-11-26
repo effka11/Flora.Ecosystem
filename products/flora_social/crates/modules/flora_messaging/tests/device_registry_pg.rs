@@ -12,7 +12,9 @@ use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use flora_messaging::infrastructure::{E2eEpochRepoError, migrate_legacy_device};
+use flora_messaging::infrastructure::{
+    E2eEpochRepoError, fetch_recovery_envelope, migrate_legacy_device, store_recovery_envelope,
+};
 use flora_messaging_contracts::MigrateLegacyDeviceRequestDto;
 use flora_shared::config::FloraConfig;
 use flora_shared::npgsql::NpgsqlConnectionString;
@@ -112,6 +114,7 @@ async fn cleanup(pool: &PgPool, user: Uuid) {
         "DELETE FROM flora_core.user_device_keys WHERE user_uuid = $1",
         "DELETE FROM flora_core.key_epoch_public_identities WHERE user_uuid = $1",
         "DELETE FROM flora_core.user_e2e_keys WHERE user_uuid = $1",
+        "DELETE FROM flora_core.user_device_recovery_envelopes WHERE user_uuid = $1",
         "DELETE FROM flora_core.user_e2e_account_states WHERE user_uuid = $1",
     ] {
         let _ = sqlx::query(statement).bind(user).execute(pool).await;
@@ -314,6 +317,71 @@ async fn a_new_identity_can_become_the_genesis_device() {
             .await
             .expect("genesis migration"),
         legacy_device
+    );
+
+    cleanup(&pool, user).await;
+}
+
+#[tokio::test]
+async fn the_approval_token_is_stored_next_to_the_envelope() {
+    if !enabled() {
+        eprintln!("skip: set FLORA_DEVICE_PG=1");
+        return;
+    }
+    let pool = connect().await;
+    let user = Uuid::now_v7();
+    let target = Uuid::now_v7();
+    let source = Uuid::now_v7();
+    let request_id = Uuid::now_v7();
+    cleanup(&pool, user).await;
+
+    let expires = store_recovery_envelope(
+        &pool,
+        user,
+        EPOCH,
+        target,
+        source,
+        request_id,
+        &[EPOCH],
+        "{}",
+        Some("fet1.token-a"),
+    )
+    .await
+    .expect("store");
+    assert!(expires > OffsetDateTime::now_utc());
+
+    let row = fetch_recovery_envelope(&pool, user, EPOCH, target)
+        .await
+        .expect("fetch")
+        .expect("stored row");
+    assert_eq!(
+        row.trusted_device_approval_token.as_deref(),
+        Some("fet1.token-a")
+    );
+
+    // A replay of the same envelope with the newer approval keeps the request id
+    // and replaces the token.
+    let replayed = store_recovery_envelope(
+        &pool,
+        user,
+        EPOCH,
+        target,
+        source,
+        request_id,
+        &[EPOCH],
+        "{}",
+        Some("fet1.token-b"),
+    )
+    .await
+    .expect("replay");
+    assert_eq!(replayed, expires);
+    let row = fetch_recovery_envelope(&pool, user, EPOCH, target)
+        .await
+        .expect("fetch")
+        .expect("stored row");
+    assert_eq!(
+        row.trusted_device_approval_token.as_deref(),
+        Some("fet1.token-b")
     );
 
     cleanup(&pool, user).await;

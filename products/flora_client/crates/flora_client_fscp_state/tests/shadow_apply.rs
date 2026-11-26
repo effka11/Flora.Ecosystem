@@ -169,6 +169,9 @@ fn profile_record(agreement: &str) -> FscpProfileRecord {
         agreement_private_b64: agreement.to_owned(),
         signing_private_b64: "signing-private".to_owned(),
         device_uuid_from_server: Some("device-1".to_owned()),
+        device_agreement_private_b64: None,
+        device_signing_private_b64: None,
+        pending_device_epoch: None,
     }
 }
 

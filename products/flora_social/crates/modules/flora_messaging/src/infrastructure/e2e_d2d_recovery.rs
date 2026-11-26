@@ -22,6 +22,7 @@ pub struct StoredRecoveryEnvelopeRow {
     pub transferred_key_epoch_ids: Vec<Uuid>,
     pub envelope_canonical_json: String,
     pub request_body_hash: String,
+    pub trusted_device_approval_token: Option<String>,
     pub created_at: OffsetDateTime,
     pub expires_at: OffsetDateTime,
 }
@@ -59,7 +60,9 @@ pub async fn fetch_device_binding(
 /// Правила замещения: живой конверт с тем же `recoveryRequestId` и тем же телом —
 /// идемпотентный replay (возвращается прежний `expires_at`); тот же request id
 /// с другим телом — Conflict; новый request id — замещает предыдущий (новая
-/// попытка передачи от аутентифицированного source-устройства).
+/// попытка передачи от аутентифицированного source-устройства). Proof-токен
+/// обновляется вместе с конвертом и в replay-hash не входит: approve выдаёт новый
+/// токен независимо от тела конверта.
 #[allow(clippy::too_many_arguments)]
 pub async fn store_recovery_envelope(
     pool: &PgPool,
@@ -70,6 +73,7 @@ pub async fn store_recovery_envelope(
     recovery_request_id: Uuid,
     transferred_key_epoch_ids: &[Uuid],
     envelope_canonical_json: &str,
+    trusted_device_approval_token: Option<&str>,
 ) -> Result<OffsetDateTime, E2eEpochRepoError> {
     let body_hash = compute_body_hash(envelope_canonical_json);
     let now = OffsetDateTime::now_utc();
@@ -92,7 +96,8 @@ pub async fn store_recovery_envelope(
     let existing: Option<StoredRecoveryEnvelopeRow> = sqlx::query_as(
         r#"
         SELECT source_device_uuid, recovery_request_id, transferred_key_epoch_ids,
-               envelope_canonical_json, request_body_hash, created_at, expires_at
+               envelope_canonical_json, request_body_hash, trusted_device_approval_token,
+               created_at, expires_at
         FROM flora_core.user_device_recovery_envelopes
         WHERE user_uuid = $1 AND key_epoch_id = $2 AND target_device_uuid = $3
         FOR UPDATE
@@ -110,6 +115,25 @@ pub async fn store_recovery_envelope(
         && existing.recovery_request_id == recovery_request_id
     {
         if existing.request_body_hash.eq_ignore_ascii_case(&body_hash) {
+            if trusted_device_approval_token.is_some()
+                && existing.trusted_device_approval_token.as_deref()
+                    != trusted_device_approval_token
+            {
+                sqlx::query(
+                    r#"
+                    UPDATE flora_core.user_device_recovery_envelopes
+                    SET trusted_device_approval_token = $4
+                    WHERE user_uuid = $1 AND key_epoch_id = $2 AND target_device_uuid = $3
+                    "#,
+                )
+                .bind(user_uuid)
+                .bind(key_epoch_id)
+                .bind(target_device_uuid)
+                .bind(trusted_device_approval_token)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+            }
             tx.commit()
                 .await
                 .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
@@ -126,14 +150,15 @@ pub async fn store_recovery_envelope(
         INSERT INTO flora_core.user_device_recovery_envelopes
             (user_uuid, key_epoch_id, target_device_uuid, source_device_uuid,
              recovery_request_id, transferred_key_epoch_ids, envelope_canonical_json,
-             request_body_hash, created_at, expires_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             request_body_hash, trusted_device_approval_token, created_at, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         ON CONFLICT ON CONSTRAINT pk_user_device_recovery_envelopes DO UPDATE SET
             source_device_uuid = EXCLUDED.source_device_uuid,
             recovery_request_id = EXCLUDED.recovery_request_id,
             transferred_key_epoch_ids = EXCLUDED.transferred_key_epoch_ids,
             envelope_canonical_json = EXCLUDED.envelope_canonical_json,
             request_body_hash = EXCLUDED.request_body_hash,
+            trusted_device_approval_token = EXCLUDED.trusted_device_approval_token,
             created_at = EXCLUDED.created_at,
             expires_at = EXCLUDED.expires_at
         "#,
@@ -146,6 +171,7 @@ pub async fn store_recovery_envelope(
     .bind(transferred_key_epoch_ids)
     .bind(envelope_canonical_json)
     .bind(&body_hash)
+    .bind(trusted_device_approval_token)
     .bind(now)
     .bind(expires_at)
     .execute(&mut *tx)
@@ -168,7 +194,8 @@ pub async fn fetch_recovery_envelope(
     let row: Option<StoredRecoveryEnvelopeRow> = sqlx::query_as(
         r#"
         SELECT source_device_uuid, recovery_request_id, transferred_key_epoch_ids,
-               envelope_canonical_json, request_body_hash, created_at, expires_at
+               envelope_canonical_json, request_body_hash, trusted_device_approval_token,
+               created_at, expires_at
         FROM flora_core.user_device_recovery_envelopes
         WHERE user_uuid = $1 AND key_epoch_id = $2 AND target_device_uuid = $3
         "#,

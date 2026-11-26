@@ -1304,3 +1304,48 @@ fn a_failing_local_read_surfaces_as_an_error() {
     );
     assert_eq!(api.calls(), 0, "no server call before local state is known");
 }
+
+// ---------------------------------------------------------------------------
+// Pending device identity
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_pending_device_identity_is_reported_without_reading_the_server() {
+    let api = FakeE2eApi::default();
+    let mut storage = FakeKeyStorage::default();
+    let serializer = RecordingSerializer::default();
+    let clock = FakeClock::default();
+    let mut rng = CountingRng::new();
+
+    let epoch = "11111111-1111-4111-8111-111111111111";
+    let mut material = local_material();
+    material.set_pending_device_epoch(Some(epoch.to_owned()));
+    storage.seed("owner-1", &material);
+
+    let outcome = resolve(
+        &api,
+        &mut storage,
+        &serializer,
+        &clock,
+        &mut rng,
+        FscpResolveOptions {
+            owner_user_uuid: "owner-1",
+            account_password: Some(PASSWORD),
+            prefer_backup_over_local: true,
+            force_restore_from_backup_on_login: true,
+            deadline: None,
+        },
+    )
+    .expect("a pending identity is a soft result");
+
+    assert_eq!(
+        outcome.bootstrap.status,
+        FscpBootstrapStatus::RegistrationPending
+    );
+    assert_eq!(api.calls(), 0, "a pending identity never reads the server");
+    assert_eq!(storage.reads(), 1);
+    assert_eq!(storage.writes(), 0, "the identity is not rewritten");
+    let material = outcome.bootstrap.material.expect("material carried");
+    assert_eq!(material.pending_device_epoch(), Some(epoch));
+    assert_eq!(material.device_uuid_from_server(), None);
+}

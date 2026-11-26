@@ -232,3 +232,52 @@ repeated-recovery commitment остаются отдельными решени�
 
 **Триггер пересмотра.** Появился target-срез per-device ключей; либо панель начинает работать с
 named epoch (тогда payload строится из epoch-материала, а не из bootstrap-профиля).
+
+## D-P6-2-6 — Target-side device identity: pending profile, device keys, approval relay (2026-11-26)
+
+**Статус:** accepted.
+
+**Контекст (проверено в коде).** `resolveFscpMaterialOnDevice` считал любой сохранённый профиль
+epoch-материалом и сверял его с `user_e2e_keys`; устройства в реестре и approve-подпись строились
+из тех же половин, что и epoch. У браузера без материала (E2E locked после reset) нет ни epoch id
+(он есть только в backup-метаданных), ни ключей, которые сервер уже approved; а `approve` отдаёт
+`trustedDeviceApprovalToken` старому устройству, и канала доставки его новому не существовало.
+
+**Решения.**
+
+1. **Pending-профиль.** Браузер без материала создаёт собственную device-пару и регистрирует её
+   `pending` в epoch из `primaryKeyEpochId` backup-метаданных (`begin_pending_enrollment`). Пока
+   recovery не завершён, профиль помечен `pendingDeviceEpoch`; `resolve` возвращает
+   `registration_pending` и **не** сверяет идентичность с `user_e2e_keys`, поэтому pending-профиль
+   не превращается в `key_mismatch` и не теряется.
+2. **Device-ключи живут рядом с epoch-ключами.** `FscpProfileRecord` получает необязательные
+   `deviceAgreementPrivateB64`/`deviceSigningPrivateB64`; `FscpLocalMaterial` — аксессоры
+   `device_*` с legacy-fallback на epoch-половины. Реестр, approve-подпись и подпись source-конверта
+   используют device-половины, сообщения и password backup — epoch-половины. Legacy-профили без
+   device-ключей работают как раньше, поэтому конвертация существующих браузеров не требуется.
+3. **Завершение.** `complete_pending_recovery` привязывает `unlock-complete` к pending-строке и
+   pending-ключу; `adopt_recovered_material` собирает итоговый профиль: epoch-половины —
+   восстановленные, device-половины — идентичность pending-устройства, маркер снят, id — новая
+   Active-строка.
+4. **Relay approval-токена.** `POST recover-key` принимает необязательный
+   `trustedDeviceApprovalToken`; сервер проверяет binding (kind/user/TTL/epoch/target device) и
+   хранит его с конвертом, `GET recover-key` возвращает токен target-у. `unlock-complete`
+   дополнительно сверяет epoch токена с `keyBackup.primaryKeyEpochId` и ключи строки
+   `newDeviceUuid` с `newDevice*` запроса (errata-8).
+5. **Повторная отправка конверта** без токена допустима: поле остаётся `null`, и клиент обязан
+   предъявить собственный proof (recovery-phrase flow); relay лишь закрывает trusted-device flow.
+
+**Почему безопасно.** Pending-профиль не публикует ничего в `user_e2e_keys` и не получает прав:
+`add_pending_device` создаёт строку `Pending`, а Active появляется только после подписи
+active-устройства. Токен бесполезен без epoch-материала (его подписей требует `unlock-complete`)
+и привязан к конкретной pending-строке; сервер отклоняет токен чужой epoch/устройства до записи.
+Открытие конверта по-прежнему возможно только agreement-ключом target-устройства и только после
+проверки source-подписи по реестру.
+
+**Последствия.** Target-ядро и транспорт закрыты; `P6-2x` остаётся открытым по UI-половине
+(панель ожидания/approve, fingerprint, ввод пароля, polling), push-уведомлению, конвертации
+существующих браузеров на per-device ключи и key-backup heal с паролем — следующий срез `P6-2y`.
+
+**Триггер пересмотра.** Shell начинает конвертировать legacy-профили в per-device ключи; либо
+сервер перестаёт выдавать approval-токен в ответе `approve` (тогда relay становится
+самостоятельной выдачей); либо `unlock-complete` принимает неизменённый commitment.

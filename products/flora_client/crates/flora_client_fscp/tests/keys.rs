@@ -281,6 +281,9 @@ fn a_corrupt_stored_record_is_a_typed_material_error() {
             agreement_private_b64: "not+canonical".to_owned(),
             signing_private_b64: "AAAA".to_owned(),
             device_uuid_from_server: None,
+            device_agreement_private_b64: None,
+            device_signing_private_b64: None,
+            pending_device_epoch: None,
         },
     ))
     .expect("seed");

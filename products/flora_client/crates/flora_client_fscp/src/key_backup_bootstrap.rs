@@ -93,6 +93,9 @@ pub fn restore_local_material_from_backup_plaintext(
         agreement_private_b64: epoch.root_key_base64_url.clone(),
         signing_private_b64: epoch.epoch_account_identity_private_key_base64_url.clone(),
         device_uuid_from_server: None,
+        device_agreement_private_b64: None,
+        device_signing_private_b64: None,
+        pending_device_epoch: None,
     };
     Ok(local_material_from_profile_record(&record)?)
 }

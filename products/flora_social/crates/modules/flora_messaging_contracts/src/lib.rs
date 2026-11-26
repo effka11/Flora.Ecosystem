@@ -563,10 +563,15 @@ pub struct ApproveDeviceResponseDto {
 /// `envelope` — opaque `DeviceToDeviceRecoveryEnvelope` (e2e_security.md
 /// §DeviceToDeviceRecoveryEnvelope): сервер валидирует форму, binding и подпись
 /// source-устройства (fscp-core), но не расшифровывает ciphertext.
+/// `trustedDeviceApprovalToken` — короткоживущий токен, выданный approve этого target'а;
+/// source передаёт его рядом с конвертом, сервер проверяет binding и хранит вместе с
+/// конвертом, чтобы GET вернул его target-устройству для `unlock-complete`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PostDeviceRecoveryEnvelopeRequestDto {
     pub envelope: serde_json::Value,
+    #[serde(default)]
+    pub trusted_device_approval_token: Option<String>,
 }
 
 /// Response for POST .../recover-key.
@@ -586,6 +591,10 @@ pub struct DeviceRecoveryEnvelopeResponseDto {
     pub recovery_request_id: Uuid,
     pub created_at: String,
     pub expires_at: String,
+    /// Proof-токен, переданный source-устройством с конвертом (errata-8): target
+    /// предъявляет его в `unlock-complete` как `trustedDeviceApprovalToken`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trusted_device_approval_token: Option<String>,
 }
 
 // ── Legacy E2E public key (`/api/auth/.../e2e-public-key`) ─────────────────

@@ -16,6 +16,8 @@
 //! `persist` rejects it.
 
 use fscp_client::{local_material_from_profile_record, profile_record_from_local_material};
+use fscp_crypto::base64url;
+use fscp_crypto::x25519::X25519SecretKey;
 
 use crate::port::KeyStorage;
 
@@ -23,9 +25,20 @@ use crate::port::KeyStorage;
 // `deriveAgreementPublicKeyBytes`, `agreementPublicKeyBase64Url`, `localMaterialSelfCheck`).
 // Re-exported, never redefined: the kernel already pins the base64url variant and the device rule.
 pub use fscp_client::{
-    FscpLocalMaterial, FscpLocalMaterialError, FscpProfileRecord, agreement_public_key_base64_url,
-    derive_agreement_public_key_bytes, local_material_self_check,
+    FscpDeviceKeys, FscpLocalMaterial, FscpLocalMaterialError, FscpProfileRecord,
+    agreement_public_key_base64_url, derive_agreement_public_key_bytes, local_material_self_check,
 };
+
+/// Agreement public key of the device identity (device halves when present).
+///
+/// The registry and the D2D envelope use the device keypair; a legacy profile
+/// without distinct device halves derives the epoch root, exactly like
+/// [`agreement_public_key_base64_url`].
+#[must_use]
+pub fn device_agreement_public_key_base64_url(material: &FscpLocalMaterial) -> String {
+    let secret = X25519SecretKey::from_bytes(*material.device_agreement_private_key());
+    base64url::encode(secret.public_key().as_bytes())
+}
 
 /// Failure of a local-material store operation.
 ///

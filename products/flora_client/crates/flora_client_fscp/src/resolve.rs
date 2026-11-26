@@ -342,6 +342,23 @@ where
             .await
             .map_err(FscpBootstrapError::Storage)?;
 
+        // A pending device identity is not epoch material: the browser enrolled it in the epoch
+        // named by the backup metadata and waits for the trusted device. Reconciling it with
+        // `user_e2e_keys` would report a permanent key mismatch and drop the identity, so the
+        // resolve reports the pending state and leaves the target-side recovery to its caller.
+        if let Some(material) = &local
+            && material.pending_device_epoch().is_some()
+        {
+            return Ok(FscpResolveOutcome {
+                bootstrap: crate::bootstrap::registration_pending_result(
+                    duplicate_material(material),
+                    None,
+                    FscpPendingOperation::Publish,
+                ),
+                reads,
+            });
+        }
+
         // 2. Mobile login: always restore from the password backup.
         if let (Some(password), true) = (self.password, self.force_restore_from_backup_on_login) {
             let fetched = match self.read_backup().await {
@@ -629,11 +646,9 @@ where
                         reads,
                     });
                 }
-                FscpPublishOutcome::Published { device_uuid } => FscpLocalMaterial::new(
-                    *identity.agreement_private_key(),
-                    *identity.signing_private_key(),
-                    Some(device_uuid),
-                ),
+                FscpPublishOutcome::Published { device_uuid } => {
+                    identity.with_device_uuid_from_server(Some(device_uuid))
+                }
             };
             persist_fscp_local_material(&mut *self.storage, self.owner_norm, &material)
                 .await
@@ -860,11 +875,7 @@ fn backup_state_of(error: &FscpOperationError) -> Option<FscpBackupState> {
 /// rebuilt from the private halves through the kernel constructor (which zeroizes on drop),
 /// mirroring what `sync_fscp_device_uuid` and `finalize_with_server_pubkey` already do internally.
 fn duplicate_material(material: &FscpLocalMaterial) -> FscpLocalMaterial {
-    FscpLocalMaterial::new(
-        *material.agreement_private_key(),
-        *material.signing_private_key(),
-        material.device_uuid_from_server().map(str::to_owned),
-    )
+    material.with_device_uuid_from_server(material.device_uuid_from_server().map(str::to_owned))
 }
 
 /// Fill `dst` from the injected [`Rng`], eight bytes per draw.

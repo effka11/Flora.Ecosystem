@@ -662,6 +662,11 @@ export function startStub() {
             recoveryRequestId: envelope.recoveryRequestId,
             createdAt: "2026-11-26T11:00:00Z",
             expiresAt: "2026-11-26T11:15:00Z",
+            trustedDeviceApprovalToken:
+              typeof parsed.trustedDeviceApprovalToken === "string" &&
+              parsed.trustedDeviceApprovalToken.length > 0
+                ? parsed.trustedDeviceApprovalToken
+                : undefined,
           };
           state.recoveryEnvelopes.set(deviceUuid, stored);
           json(response, 200, {
@@ -675,7 +680,16 @@ export function startStub() {
           json(response, 404, { error: "no recovery envelope" });
           return;
         }
-        json(response, 200, stored);
+        json(response, 200, {
+          envelope: stored.envelope,
+          sourceDeviceUuid: stored.sourceDeviceUuid,
+          recoveryRequestId: stored.recoveryRequestId,
+          createdAt: stored.createdAt,
+          expiresAt: stored.expiresAt,
+          ...(stored.trustedDeviceApprovalToken
+            ? { trustedDeviceApprovalToken: stored.trustedDeviceApprovalToken }
+            : {}),
+        });
         return;
       }
       json(response, 404, { error: "unknown device route" });

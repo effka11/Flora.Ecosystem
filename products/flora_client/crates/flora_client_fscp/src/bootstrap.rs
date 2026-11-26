@@ -229,11 +229,7 @@ where
     };
 
     let device_uuid = read_device_uuid(&response);
-    let updated = FscpLocalMaterial::new(
-        *material.agreement_private_key(),
-        *material.signing_private_key(),
-        Some(device_uuid.clone()),
-    );
+    let updated = material.with_device_uuid_from_server(Some(device_uuid.clone()));
     persist_fscp_local_material(storage, &owner_norm, &updated)
         .await
         .map_err(FscpSyncError::Storage)?;
@@ -423,11 +419,7 @@ where
 
     let device = read_bundle_device_uuid(server)
         .or_else(|| material.device_uuid_from_server().map(str::to_owned));
-    let mut final_material = FscpLocalMaterial::new(
-        *material.agreement_private_key(),
-        *material.signing_private_key(),
-        device,
-    );
+    let mut final_material = material.with_device_uuid_from_server(device);
     persist_fscp_local_material(storage, &owner_norm, &final_material)
         .await
         .map_err(FscpBootstrapError::Storage)?;
@@ -437,11 +429,7 @@ where
             .await?
         {
             FscpPublishOutcome::Published { device_uuid } => {
-                final_material = FscpLocalMaterial::new(
-                    *final_material.agreement_private_key(),
-                    *final_material.signing_private_key(),
-                    Some(device_uuid),
-                );
+                final_material = final_material.with_device_uuid_from_server(Some(device_uuid));
             }
             FscpPublishOutcome::Failed(_) => {
                 return Ok(registration_pending_result(
@@ -565,6 +553,15 @@ where
     A: E2eApi,
     S: KeyStorage,
 {
+    // A pending device identity has no epoch material to publish: retrying would upload the device
+    // key as the account's epoch agreement key. Its next step belongs to the target-side recovery.
+    if material.pending_device_epoch().is_some() {
+        return Ok(registration_pending_result(
+            material,
+            None,
+            pending_operation,
+        ));
+    }
     if pending_operation == FscpPendingOperation::Publish {
         return publish_local_key_core(api, storage, owner_user_uuid, material).await;
     }
@@ -580,11 +577,7 @@ where
             ))
         }
         FscpPublishOutcome::Published { device_uuid } => {
-            let ready_material = FscpLocalMaterial::new(
-                *material.agreement_private_key(),
-                *material.signing_private_key(),
-                Some(device_uuid),
-            );
+            let ready_material = material.with_device_uuid_from_server(Some(device_uuid));
             let server = read_server_bundle(api, &owner_norm).await?;
             Ok(ready_result(
                 ready_material,
@@ -652,11 +645,7 @@ where
             FscpPendingOperation::Publish,
         )),
         FscpPublishOutcome::Published { device_uuid } => {
-            let ready_material = FscpLocalMaterial::new(
-                *material.agreement_private_key(),
-                *material.signing_private_key(),
-                Some(device_uuid),
-            );
+            let ready_material = material.with_device_uuid_from_server(Some(device_uuid));
             persist_fscp_local_material(storage, &owner_norm, &ready_material)
                 .await
                 .map_err(FscpBootstrapError::Storage)?;
