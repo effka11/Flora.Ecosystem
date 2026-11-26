@@ -252,6 +252,8 @@ pub const COMPOSER_VIDEO_ID: &str = "flora-chat-composer-video";
 pub const COMPOSER_VIDEO_INPUT_ID: &str = "flora-chat-composer-video-input";
 /// Recording panel below the composer.
 pub const VOICE_PANEL_ID: &str = "flora-chat-voice-panel";
+/// Live level meter of the active take (decorative).
+pub const VOICE_METER_ID: &str = "flora-chat-voice-meter";
 /// Recording status line (timer / sending).
 pub const VOICE_STATUS_ID: &str = "flora-chat-voice-status";
 /// Stop-and-send control of the recording panel.
@@ -818,6 +820,12 @@ pub fn body_html(content: MessagingContent) -> String {
                             </button>
                         </div>
                         <div id=VOICE_PANEL_ID class="flora-chat__recorder" hidden=true>
+                            <div
+                                id=VOICE_METER_ID
+                                class="flora-chat__wave flora-chat__recorder-wave"
+                                hidden=true
+                                aria-hidden="true"
+                            ></div>
                             <p id=VOICE_STATUS_ID class="flora-chat__recorder-status" role="status" aria-live="polite"></p>
                             <div class="flora-chat__recorder-actions">
                                 <button id=VOICE_STOP_ID type="button">{voice_stop_control}</button>
@@ -931,6 +939,8 @@ mod tests {
         assert!(body.contains("id=\"flora-chat-composer-video-input\""));
         assert!(body.contains("accept=\"video/mp4,video/quicktime,video/webm\""));
         assert!(body.contains("id=\"flora-chat-voice-panel\""));
+        assert!(body.contains("id=\"flora-chat-voice-meter\""));
+        assert!(body.contains("flora-chat__recorder-wave"));
         assert!(body.contains("id=\"flora-chat-voice-status\""));
         assert!(body.contains("data-flora-label-voice-preview="));
         assert!(body.contains("data-flora-label-voice-recording="));

@@ -63,6 +63,7 @@ zeroize = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = [
   "AbortController",
   "AbortSignal",
+  "AnalyserNode",
   "AudioBuffer",
   "AudioContext",
   "AudioNode",
@@ -93,6 +94,8 @@ web-sys = { workspace = true, optional = true, features = [
   "MediaRecorderOptions",
   "MediaStream",
   "MediaStreamAudioDestinationNode",
+  "MediaStreamAudioSourceNode",
+  "MediaStreamAudioSourceOptions",
   "MediaStreamConstraints",
   "MediaStreamTrack",
   "RecordingState",

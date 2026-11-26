@@ -36,9 +36,10 @@
  *     itself, the popup keeps `window.opener`, renewal goes through it, closing
  *     it restores the embedded frame, a blocked popup leaves the frame intact
  *     and a mint failure locks the popup it could not vouch for.
- *   - voice: the composer records a take with the fake device, the encrypted
- *     asset is uploaded through the bridge, bound in the send request and the
- *     voice bubble fetches/decrypts/plays it on demand.
+ *   - voice: the composer records a take with the fake device, the live level
+ *     meter follows the capture signal, the encrypted asset is uploaded through
+ *     the bridge, bound in the send request and the voice bubble
+ *     fetches/decrypts/plays it on demand (`P6-2r`).
  *   - photo: the composer picks a PNG through the real hidden file input, the
  *     shell re-encodes it to a bounded JPEG, uploads the ciphertext, binds
  *     `imageAssetUuids` and the photo bubble opens it through the bridge.
@@ -2561,7 +2562,28 @@ async function runVoiceBrowser(
       timeout: 20000,
     });
     checks.recordingPanel = true;
-    await page.waitForTimeout(1200);
+    await chat.waitForSelector("#flora-chat-voice-meter:not([hidden])", {
+      timeout: 20000,
+    });
+    checks.meterBars =
+      (await chat
+        .locator("#flora-chat-voice-meter .flora-chat__wave-bar")
+        .count()) === 48;
+    await page.waitForTimeout(700);
+    const meterLevels = await chat
+      .locator("#flora-chat-voice-meter .flora-chat__wave-bar")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => Number(node.getAttribute("data-level") ?? "0")),
+      );
+    checks.meterClassed = meterLevels.every(
+      (level) => Number.isInteger(level) && level >= 0 && level <= 11,
+    );
+    checks.meterLevels = meterLevels.join(",");
+    // Chromium's fake capture device emits a tone; Firefox's fake microphone
+    // may be silent, so only Chromium proves the meter follows the signal.
+    checks.meterLive =
+      browserName !== "chromium" || Math.max(...meterLevels, 0) > 0;
+    await page.waitForTimeout(500);
     checks.recordingStatus = await chat
       .locator("#flora-chat-voice-status")
       .textContent();
@@ -2593,6 +2615,11 @@ async function runVoiceBrowser(
     // bubble with bars, a duration and a play control.
     await chat.waitForSelector("[data-voice-card]", { timeout: 30000 });
     checks.voiceCard = (await chat.locator("[data-voice-card]").count()) === 1;
+    await chat.waitForSelector("#flora-chat-voice-meter", {
+      state: "hidden",
+      timeout: 30000,
+    });
+    checks.meterHiddenAfterSend = true;
     checks.waveBars =
       (await chat
         .locator("[data-voice-card] .flora-chat__wave-bar")
@@ -2640,8 +2667,13 @@ async function runVoiceBrowser(
     await page.waitForTimeout(500);
     await chat.click("#flora-chat-voice-cancel");
     await page.waitForTimeout(800);
+    await chat.waitForSelector("#flora-chat-voice-meter", {
+      state: "hidden",
+      timeout: 20000,
+    });
     checks.cancelDiscarded =
       stub.state.voices.size === 1 && stub.state.sent.length === 1;
+    checks.meterHiddenAfterCancel = true;
     checks.composerRestored = await chat
       .locator("#flora-chat-composer-text")
       .isVisible();
@@ -3431,7 +3463,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2q-chat-collage",
+      slice: "P6-2r-chat-live-meter",
       shellOrigin,
       messagingOrigin,
       server,

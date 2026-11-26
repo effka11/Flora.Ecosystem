@@ -794,6 +794,13 @@ a:hover { color: var(--flora-white-template); }
   border: 1px dashed var(--flora-text-secondary);
 }
 .flora-chat__recorder[hidden] { display: none; }
+.flora-chat__recorder .flora-chat__recorder-wave {
+  flex-basis: 100%;
+  inline-size: 100%;
+  block-size: calc(3 * var(--flora-grid-step));
+}
+.flora-chat__recorder-wave[hidden] { display: none; }
+.flora-chat__recorder-wave .flora-chat__wave-bar { background: var(--flora-accent); }
 .flora-chat__recorder-status { margin: 0; color: var(--flora-text-secondary); }
 .flora-chat__recorder-actions { display: flex; gap: var(--flora-grid-step-fine); }
 .flora-chat__voice {

@@ -123,6 +123,27 @@ pub const VOICE_BUBBLE_BARS: usize = 48;
 /// Discrete bar classes; the CSS maps `[data-level="0..=11"]` to a height.
 pub const WAVEFORM_LEVEL_CLASSES: u8 = 11;
 
+/// Display floor of one live-meter bar (TS parity `VOICE_WAVE_MIN_LEVEL`).
+pub const VOICE_WAVE_MIN_LEVEL: f64 = 0.12;
+
+/// Live-meter sampling interval in milliseconds (TS parity
+/// `VOICE_LIVE_METER_INTERVAL_MS`).
+pub const VOICE_LIVE_METER_INTERVAL_MS: u32 = 60;
+
+/// Analyser gain of the live meter only; the decoded-waveform path does not use
+/// it (TS parity `VOICE_LIVE_METER_GAIN`).
+pub const VOICE_LIVE_METER_GAIN: f64 = 2.4;
+
+/// Bars of the composer's live meter.
+///
+/// The TS composer draws an 84-bar strip; the shell recorder panel is narrower,
+/// so it shows the same scrolling window at the bubble width (48).
+pub const VOICE_LIVE_METER_BARS: usize = VOICE_BUBBLE_BARS;
+
+/// Peak the live window is lifted to when the take is quieter than the decoded
+/// waveform (TS parity `VOICE_EXTRACT_DISPLAY_PEAK_TARGET`).
+const VOICE_EXTRACT_DISPLAY_PEAK_TARGET: f64 = 0.78;
+
 /// AES-256 key length of the asset envelope.
 pub const ASSET_KEY_BYTES: usize = 32;
 
@@ -244,6 +265,74 @@ pub fn quantize_level(value: f64) -> u8 {
 #[must_use]
 pub fn quantize_waveform(values: &[f64]) -> Vec<u8> {
     values.iter().copied().map(quantize_level).collect()
+}
+
+/// Clamps one analyser peak into the meter's display range (TS
+/// `waveLevelFromPeakAbs`).
+#[must_use]
+pub fn wave_level_from_peak(peak_abs: f64) -> f64 {
+    if peak_abs.is_finite() {
+        peak_abs.clamp(VOICE_WAVE_MIN_LEVEL, 1.0)
+    } else {
+        VOICE_WAVE_MIN_LEVEL
+    }
+}
+
+/// Peak of one float time-domain analyser window (TS `measurePeakFromFloatTimeDomain`).
+#[must_use]
+pub fn peak_from_float(samples: &[f32]) -> f64 {
+    samples.iter().fold(0.0_f64, |peak, sample| {
+        let value = f64::from(*sample);
+        if value.is_finite() {
+            peak.max(value.abs())
+        } else {
+            peak
+        }
+    })
+}
+
+/// Peak of one byte time-domain analyser window centred at 128 (TS
+/// `measurePeakFromTimeDomainBytes`).
+#[must_use]
+pub fn peak_from_bytes(samples: &[u8]) -> f64 {
+    samples.iter().fold(0.0_f64, |peak, sample| {
+        peak.max((f64::from(*sample) - 128.0).abs() / 128.0)
+    })
+}
+
+/// Pads the newest `total` levels with the display floor and lifts the visible
+/// shape to the decoded-waveform peak target when the take is quiet (TS
+/// `buildScrollingInlineWaveform` + `boostLiveWaveformForDisplay`).
+#[must_use]
+pub fn scrolling_levels(source: &[f64], total: usize) -> Vec<f64> {
+    if total == 0 {
+        return Vec::new();
+    }
+    let start = source.len().saturating_sub(total);
+    let visible = &source[start..];
+    let mut padded = vec![VOICE_WAVE_MIN_LEVEL; total - visible.len()];
+    padded.extend(visible.iter().copied().map(wave_level_from_peak));
+    boost_live_levels(&padded)
+}
+
+fn boost_live_levels(levels: &[f64]) -> Vec<f64> {
+    let max = levels.iter().copied().fold(0.0_f64, f64::max);
+    if max <= VOICE_WAVE_MIN_LEVEL + 0.02 {
+        return levels.to_vec();
+    }
+    let headroom = VOICE_EXTRACT_DISPLAY_PEAK_TARGET - VOICE_WAVE_MIN_LEVEL;
+    let source_headroom = max - VOICE_WAVE_MIN_LEVEL;
+    let scale = headroom / source_headroom;
+    levels
+        .iter()
+        .map(|level| {
+            if *level <= VOICE_WAVE_MIN_LEVEL + 0.01 {
+                VOICE_WAVE_MIN_LEVEL
+            } else {
+                wave_level_from_peak(VOICE_WAVE_MIN_LEVEL + (*level - VOICE_WAVE_MIN_LEVEL) * scale)
+            }
+        })
+        .collect()
 }
 
 /// Resamples a waveform to `size` bars, taking the loudest level per bucket.
@@ -469,6 +558,43 @@ mod tests {
         assert_eq!(bucket_waveform(&levels, 8).len(), 8);
         assert_eq!(bucket_waveform(&[], 4), Vec::<u8>::new());
         assert_eq!(bucket_waveform(&levels, 0), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn live_meter_levels_match_the_ts_scale() {
+        assert!((wave_level_from_peak(0.0) - VOICE_WAVE_MIN_LEVEL).abs() < f64::EPSILON);
+        assert!((wave_level_from_peak(0.5) - 0.5).abs() < f64::EPSILON);
+        assert!((wave_level_from_peak(2.0) - 1.0).abs() < f64::EPSILON);
+        assert!((wave_level_from_peak(f64::NAN) - VOICE_WAVE_MIN_LEVEL).abs() < f64::EPSILON);
+
+        assert!((peak_from_float(&[0.25, -0.5]) - 0.5).abs() < f64::EPSILON);
+        assert!(peak_from_float(&[]).abs() < f64::EPSILON);
+        assert!((peak_from_float(&[f32::NAN, -0.25]) - 0.25).abs() < f64::EPSILON);
+        assert!(peak_from_bytes(&[128, 128]).abs() < f64::EPSILON);
+        assert!((peak_from_bytes(&[0, 128]) - 1.0).abs() < f64::EPSILON);
+        assert!(peak_from_bytes(&[]).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn live_meter_window_scrolls_and_lifts_the_quiet_shape() {
+        let padded = scrolling_levels(&[0.2, 0.4], 4);
+        assert_eq!(padded.len(), 4);
+        assert!((padded[0] - VOICE_WAVE_MIN_LEVEL).abs() < f64::EPSILON);
+        assert!((padded[1] - VOICE_WAVE_MIN_LEVEL).abs() < f64::EPSILON);
+        assert!((padded[3] - VOICE_EXTRACT_DISPLAY_PEAK_TARGET).abs() < 1e-9);
+        assert!(padded[2] > VOICE_WAVE_MIN_LEVEL && padded[2] < padded[3]);
+
+        let source: Vec<f64> = (0..60).map(|index| f64::from(index) / 100.0).collect();
+        let window = scrolling_levels(&source, 48);
+        assert_eq!(window.len(), 48);
+        assert!((window[47] - VOICE_EXTRACT_DISPLAY_PEAK_TARGET).abs() < 1e-9);
+        assert!(scrolling_levels(&[], 0).is_empty());
+        assert_eq!(scrolling_levels(&[], 3).len(), 3);
+        assert!(
+            scrolling_levels(&[], 3)
+                .iter()
+                .all(|level| (*level - VOICE_WAVE_MIN_LEVEL).abs() < f64::EPSILON)
+        );
     }
 
     #[test]

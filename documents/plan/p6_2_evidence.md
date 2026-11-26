@@ -1050,3 +1050,64 @@
 
 - Stickers (нет wire-kind: frozen v1 hardening сводит `sticker` к `unknown`; нужен product/wire-решение), collage multi-photo сверх 4, voice/video-коллажи с фото, media hardening/signed URL и DOM-to-image share export — P6-4; FRC-V/FRC-I decode в web shell (native-only codecs; parity — P7-4); HE-AAC transcode; live-метр записи; групповой голос/фото/видео; WebKit recording/video E2E.
 - key-backup upload (heal) с паролем (blocked: нужен proven-password seam, bootstrap cut), bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**
+
+## Slice P6-2r — voice recording live level meter (2026-11-26)
+
+- **Вход:** HEAD `f7126d8` (`p6-2q`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; stickers/share export, bootstrap/approve/wipe, key-backup upload и provisioning не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2r | voice recording live level meter | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; stickers, media hardening/share export, voice/video collage, group media, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | TS-parity level math; analyser graph on the click gesture; 48-bar scrolling meter; E2E voice 2/2 + media 12 ran`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Level math | `chat_media` получил TS-parity формулы: `wave_level_from_peak` (floor 0.12), `peak_from_float`/`peak_from_bytes`, gain 2.4, `scrolling_levels` (последние N уровней + подъём тихой формы к 0.78); константы `VOICE_LIVE_METER_INTERVAL_MS = 60`, `VOICE_LIVE_METER_GAIN`, `VOICE_LIVE_METER_BARS = 48`. |
+| Recording graph | В `web_chat` добавлен `RecordingMeter` (`AudioContext` + `MediaStreamAudioSourceNode` + `AnalyserNode` + interval-closure). Контекст создаётся и `resume()`-ится в click-жесте до `getUserMedia`; анализатор подключён только к source, к destination не подключён. |
+| Sampling | Каждые 60 ms читается float-окно 1024, при нулевом float-пике — байтовое окно (TS fallback); уровень умножается на gain, клампится, кладётся в bounded-окно (96) и рисуется 48 барами `data-level` `0..=11`. |
+| Cleanup | Граф закрывается на stop, cancel, естественном лимите 30 минут, idle/shell lock и смене аккаунта; после send/cancel метра нет и панель скрыта. |
+| View/CSS | `#flora-chat-voice-meter` (`flora-chat__wave flora-chat__recorder-wave`, `hidden`, `aria-hidden="true"`) внутри панели записи; CSS — токены `--flora-accent`/`--flora-grid-step`, без inline-стилей; i18n не менялся. |
+
+### Архитектурное решение
+
+- **Метр — только индикация.** Отправляемый `waveform` по-прежнему строится из декодированного после stop файла (84 точки), а live-значения никуда не уходят: wire, `waveform`-payload и байты ассета не меняются.
+- **TS parity, а не второй алгоритм.** Формулы `voice_waveform.ts` (`waveLevelFromPeakAbs`, `measurePeakFrom…`, `boostLiveWaveformForDisplay`, `buildScrollingInlineWaveform`) перенесены в host-testable `chat_media`; DOM-код только читает окно и пишет `data-level`. Ширина 48 баров вместо 84 — ограничение панели композера, шкала и скроллинг те же.
+- **Жест и autoplay.** `AudioContext` создаётся в click-обработчике до промпта микрофона и `resume()`-ится там же; создание контекста после `getUserMedia` могло оставить его suspended. Отказ `AudioContext`/узла/панели не блокирует запись — take идёт без метра.
+- **Нет второго аудио-пути.** `AnalyserNode` подключён только к source: нет выхода в destination, нет эха и повторного захвата. Граф и interval закрываются на всех путях завершения записи, включая cross-tab lock и logout.
+- **CSP/TT.** Барам не пишутся inline-стили: высота — класс `[data-level]` в stylesheet; DOM собирается `createElement`/`setAttribute`/`textContent`, HTML не вставляется.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. В `web-sys` включены `AnalyserNode`, `MediaStreamAudioSourceNode`, `MediaStreamAudioSourceOptions`; внешних зависимостей не добавлено.
+- Generated: i18n не менялся (219 × 3); контрактные схемы/fixtures/TS-артефакты не менялись. Публичные HTTP-контракты `flora-api`, схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --tests -- -D warnings` | ok |
+| `cargo test --workspace` | **2677 passed, 0 failed, 7 ignored** |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | **68** (+2: level/peak parity, scrolling window/boost) |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 45 |
+| `cargo test -p social-web-server -p social-messaging-server` | 102 |
+| contracts `check` / `generate --check` | 10 schemas / 18 artifacts |
+| `node tools/check_path_names.mjs` | 2 896 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 files, 0 broken |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `node tools/check_fscp_purity.mjs` | 0 violations |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` / `npm run lint` | ok / 0 errors (30 pre-existing mobile warnings) |
+| Chat artifact | `13e07b8e50e9eef6` 1 766 047 B raw / **565 677 B gzip** (`chat` ≤1.3 MB) |
+| `node tools/p6_2/bridge_e2e.mjs --scenarios voice,photo,collage,video,video-transcode` | **15 результатов = 5 × 3**: 12 ran зелёные, WebKit `voice`/`video`/`video-transcode` skipped; `voice` — 48 баров, классы `0..=11`, живой уровень >0 в Chromium/Firefox, метр скрыт после send и cancel, axe 0, console — только ожидаемые 404 |
+| `node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe` | AX 30/30 × 3, axe 0 |
+| `node tools/p5_3/hydration_e2e.mjs --g2-smoke` | 3/3 движка; G2 reflow/reduced-motion/focus/axe/xss green |
+
+### Residual (P6-2 не закрыт)
+
+- Stickers (нет wire-kind: frozen v1 hardening сводит `sticker` к `unknown`; нужен product/wire-решение), collage сверх 4, voice/video-коллажи с фото, media hardening/signed URL и DOM-to-image share export — P6-4; FRC-V/FRC-I decode в web shell (native-only codecs; parity — P7-4); HE-AAC transcode; групповой голос/фото/видео; WebKit recording/video E2E.
+- key-backup upload (heal) с паролем (blocked: нужен proven-password seam, bootstrap cut), bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**

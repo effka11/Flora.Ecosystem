@@ -55,13 +55,13 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AbortController, AbortSignal, AudioBuffer, AudioContext, AudioNode, Blob, BlobEvent,
-    BlobPropertyBag, BroadcastChannel, CanvasRenderingContext2d, Document, Element, Event, File,
-    FormData, Headers, HtmlAudioElement, HtmlCanvasElement, HtmlInputElement, HtmlTextAreaElement,
-    HtmlVideoElement, ImageBitmap, MediaRecorder, MediaRecorderOptions, MediaStream,
-    MediaStreamConstraints, MediaStreamTrack, MessageEvent, ReadableStreamDefaultReader,
-    ReadableStreamReadResult, RecordingState, Request, RequestInit, Response, TextDecodeOptions,
-    TextDecoder, Url, Window,
+    AbortController, AbortSignal, AnalyserNode, AudioBuffer, AudioContext, AudioNode, Blob,
+    BlobEvent, BlobPropertyBag, BroadcastChannel, CanvasRenderingContext2d, Document, Element,
+    Event, File, FormData, Headers, HtmlAudioElement, HtmlCanvasElement, HtmlInputElement,
+    HtmlTextAreaElement, HtmlVideoElement, ImageBitmap, MediaRecorder, MediaRecorderOptions,
+    MediaStream, MediaStreamAudioSourceNode, MediaStreamAudioSourceOptions, MediaStreamConstraints,
+    MediaStreamTrack, MessageEvent, ReadableStreamDefaultReader, ReadableStreamReadResult,
+    RecordingState, Request, RequestInit, Response, TextDecodeOptions, TextDecoder, Url, Window,
 };
 
 use social_web_view::hydration::MAIN_ELEMENT_ID;
@@ -173,6 +173,8 @@ thread_local! {
     static REALTIME_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Active voice recording; the closures keep the JS callbacks alive.
     static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
+    /// Live level meter of the active take: analyser graph and its timer.
+    static RECORD_METER: RefCell<Option<RecordingMeter>> = const { RefCell::new(None) };
     /// Decrypted voice assets of the open thread, bounded; object URLs are
     /// revoked when the thread is dropped or locked.
     static VOICE_MEDIA: RefCell<Vec<VoiceMedia>> = const { RefCell::new(Vec::new()) };
@@ -243,6 +245,16 @@ struct Recording {
     _data_callback: Option<Closure<dyn FnMut(BlobEvent)>>,
     _stop_callback: Option<Closure<dyn FnMut(Event)>>,
     cancel: Rc<Cell<bool>>,
+}
+
+/// Audio graph of the live recording meter; the bars are painted by the
+/// interval closure this struct keeps alive.
+struct RecordingMeter {
+    context: AudioContext,
+    _source: MediaStreamAudioSourceNode,
+    _analyser: AnalyserNode,
+    _callback: Closure<dyn FnMut()>,
+    timer: i32,
 }
 
 /// One decrypted voice asset of the open thread.
@@ -1703,6 +1715,8 @@ fn reveal_photo_control(document: &Document) {
 
 /// Restores the text composer after a take ends (sent or discarded).
 fn restore_composer(document: &Document) {
+    stop_voice_meter();
+    hide_voice_meter(document);
     toggle_hidden(document, view::VOICE_PANEL_ID, true);
     toggle_hidden(document, view::COMPOSER_TEXT_ID, false);
     toggle_hidden(document, view::COMPOSER_SEND_ID, false);
@@ -1741,6 +1755,132 @@ fn stop_voice_tracks(stream: &MediaStream) {
         if let Ok(track) = track.dyn_into::<MediaStreamTrack>() {
             track.stop();
         }
+    }
+}
+
+/// FFT window of the live meter: short enough to follow speech at the 60 ms
+/// tick without a second buffer copy.
+const VOICE_METER_FFT_SIZE: u32 = 1024;
+
+/// Mounts the analyser graph of one take and paints the scrolling bars.
+///
+/// The analyser taps the capture stream and is connected to nothing else, so the
+/// meter adds no path to the speakers (no echo) and records nothing. A browser
+/// without `AudioContext`, a context that failed to start, or a missing meter
+/// node leaves the take running without the meter instead of failing it.
+fn start_voice_meter(document: &Document, stream: &MediaStream, context: Option<AudioContext>) {
+    stop_voice_meter();
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let context = match context {
+        Some(context) => context,
+        None => match AudioContext::new() {
+            Ok(context) => context,
+            Err(_) => return,
+        },
+    };
+    let Ok(source) =
+        MediaStreamAudioSourceNode::new(&context, &MediaStreamAudioSourceOptions::new(stream))
+    else {
+        let _ = context.close();
+        return;
+    };
+    let Ok(analyser) = context.create_analyser() else {
+        let _ = context.close();
+        return;
+    };
+    analyser.set_fft_size(VOICE_METER_FFT_SIZE);
+    if source.connect_with_audio_node(&analyser).is_err() {
+        let _ = context.close();
+        return;
+    }
+    let _ = context.resume();
+    let Some(meter) = document.get_element_by_id(view::VOICE_METER_ID) else {
+        let _ = context.close();
+        return;
+    };
+    meter.set_text_content(Some(""));
+    let mut bars = Vec::with_capacity(chat_media::VOICE_LIVE_METER_BARS);
+    for _ in 0..chat_media::VOICE_LIVE_METER_BARS {
+        let Some(bar) = create(document, "span", "flora-chat__wave-bar") else {
+            continue;
+        };
+        let _ = bar.set_attribute("data-level", "0");
+        let _ = meter.append_child(&bar);
+        bars.push(bar);
+    }
+    let bars: Rc<RefCell<Vec<Element>>> = Rc::new(RefCell::new(bars));
+    let levels: Rc<RefCell<Vec<f64>>> = Rc::new(RefCell::new(Vec::new()));
+    let analyser_loop = analyser.clone();
+    let mut float_samples = vec![0.0_f32; VOICE_METER_FFT_SIZE as usize];
+    let mut byte_samples = vec![0_u8; VOICE_METER_FFT_SIZE as usize];
+    let callback = Closure::<dyn FnMut()>::new(move || {
+        analyser_loop.get_float_time_domain_data(&mut float_samples);
+        let mut peak = chat_media::peak_from_float(&float_samples);
+        // Some engines return an all-zero float buffer for a live graph; the
+        // byte view is the TS fallback for exactly that case.
+        if peak <= 0.0001 {
+            analyser_loop.get_byte_time_domain_data(&mut byte_samples);
+            peak = chat_media::peak_from_bytes(&byte_samples);
+        }
+        let level = chat_media::wave_level_from_peak(peak * chat_media::VOICE_LIVE_METER_GAIN);
+        let window_levels = {
+            let mut levels = levels.borrow_mut();
+            levels.push(level);
+            let keep = chat_media::VOICE_LIVE_METER_BARS * 2;
+            if levels.len() > keep {
+                let excess = levels.len() - keep;
+                levels.drain(..excess);
+            }
+            chat_media::scrolling_levels(&levels, chat_media::VOICE_LIVE_METER_BARS)
+        };
+        for (bar, level) in bars.borrow().iter().zip(window_levels.iter()) {
+            let class = chat_media::quantize_level(*level);
+            let _ = bar.set_attribute("data-level", &class.to_string());
+        }
+    });
+    let Ok(timer) = window.set_interval_with_callback_and_timeout_and_arguments_0(
+        callback.as_ref().unchecked_ref(),
+        chat_media::VOICE_LIVE_METER_INTERVAL_MS as i32,
+    ) else {
+        let _ = context.close();
+        return;
+    };
+    toggle_hidden(document, view::VOICE_METER_ID, false);
+    RECORD_METER.with(|slot| {
+        *slot.borrow_mut() = Some(RecordingMeter {
+            context,
+            _source: source,
+            _analyser: analyser,
+            _callback: callback,
+            timer,
+        });
+    });
+}
+
+/// Stops the meter graph of the current take; safe to call when none is open.
+fn stop_voice_meter() {
+    let Some(meter) = RECORD_METER.with(|slot| slot.borrow_mut().take()) else {
+        return;
+    };
+    if let Some(window) = web_sys::window() {
+        window.clear_interval_with_handle(meter.timer);
+    }
+    let _ = meter.context.close();
+}
+
+/// Removes the bars and collapses the meter between takes.
+fn hide_voice_meter(document: &Document) {
+    if let Some(meter) = document.get_element_by_id(view::VOICE_METER_ID) {
+        meter.set_text_content(Some(""));
+        let _ = meter.set_attribute("hidden", "");
+    }
+}
+
+fn close_meter_context(context: &Option<AudioContext>) {
+    if let Some(context) = context {
+        let _ = context.close();
     }
 }
 
@@ -1847,10 +1987,19 @@ fn start_voice_recording(peer: &ShellPeer, document: &Document) {
     let constraints = MediaStreamConstraints::new();
     constraints.set_audio(audio.as_ref());
 
+    // The meter context is created and resumed inside the click gesture: a
+    // context created after the permission prompt may stay suspended by the
+    // browser's autoplay policy. A failed take closes it again.
+    let meter_context = AudioContext::new().ok();
+    if let Some(context) = &meter_context {
+        let _ = context.resume();
+    }
+
     let peer = peer.clone();
     let document = document.clone();
     spawn_local(async move {
         let Ok(promise) = devices.get_user_media_with_constraints(&constraints) else {
+            close_meter_context(&meter_context);
             let labels = ChatLabels::from_main(&document);
             show_composer_error(&document, &labels.voice_unsupported);
             return;
@@ -1858,17 +2007,19 @@ fn start_voice_recording(peer: &ShellPeer, document: &Document) {
         let stream = match JsFuture::from(promise).await {
             Ok(stream) => stream,
             Err(_) => {
+                close_meter_context(&meter_context);
                 let labels = ChatLabels::from_main(&document);
                 show_composer_error(&document, &labels.voice_denied);
                 return;
             }
         };
         let Ok(stream) = stream.dyn_into::<MediaStream>() else {
+            close_meter_context(&meter_context);
             let labels = ChatLabels::from_main(&document);
             show_composer_error(&document, &labels.voice_unsupported);
             return;
         };
-        begin_voice_recording(&peer, &document, stream);
+        begin_voice_recording(&peer, &document, stream, meter_context);
     });
 }
 
@@ -1878,7 +2029,12 @@ fn set_ideal(object: &js_sys::Object, name: &str, value: &JsValue) {
     let _ = js_sys::Reflect::set(object, &JsValue::from_str(name), ideal.as_ref());
 }
 
-fn begin_voice_recording(peer: &ShellPeer, document: &Document, stream: MediaStream) {
+fn begin_voice_recording(
+    peer: &ShellPeer,
+    document: &Document,
+    stream: MediaStream,
+    meter_context: Option<AudioContext>,
+) {
     let labels = ChatLabels::from_main(document);
     let mime = pick_voice_mime();
     let options = MediaRecorderOptions::new();
@@ -1890,6 +2046,7 @@ fn begin_voice_recording(peer: &ShellPeer, document: &Document, stream: MediaStr
         MediaRecorder::new_with_media_stream_and_media_recorder_options(&stream, &options)
     else {
         stop_voice_tracks(&stream);
+        close_meter_context(&meter_context);
         show_composer_error(document, &labels.voice_unsupported);
         return;
     };
@@ -1913,6 +2070,7 @@ fn begin_voice_recording(peer: &ShellPeer, document: &Document, stream: MediaStr
     let stop_stream = stream.clone();
     let stop_recorder = recorder.clone();
     let stop_callback = Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+        stop_voice_meter();
         if let Some(window) = web_sys::window() {
             clear_recording_timer(&window);
         }
@@ -1946,12 +2104,14 @@ fn begin_voice_recording(peer: &ShellPeer, document: &Document, stream: MediaStr
 
     if recorder.start().is_err() {
         stop_voice_tracks(&stream);
+        close_meter_context(&meter_context);
         show_composer_error(document, &labels.voice_unsupported);
         return;
     }
     RECORD_STARTED.set(js_sys::Date::now());
     enter_recording_ui(document, &labels);
     begin_recording_timer(document);
+    start_voice_meter(document, &stream, meter_context);
 
     RECORDING.with(|slot| {
         *slot.borrow_mut() = Some(Recording {
@@ -2001,6 +2161,7 @@ fn stop_voice_recording(discard: bool) {
     let Some(window) = web_sys::window() else {
         return;
     };
+    stop_voice_meter();
     clear_recording_timer(&window);
     RECORDING.with(|slot| {
         let guard = slot.borrow();
