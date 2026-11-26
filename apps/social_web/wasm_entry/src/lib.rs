@@ -28,6 +28,8 @@ pub mod chat;
 pub mod chat_api;
 #[cfg(feature = "chat")]
 pub mod chat_crypto;
+#[cfg(all(target_arch = "wasm32", feature = "chat"))]
+pub mod chat_devices;
 #[cfg(feature = "chat")]
 pub mod chat_media;
 pub mod entry;
@@ -42,7 +44,7 @@ mod web_common;
 mod web;
 
 #[cfg(all(target_arch = "wasm32", feature = "chat"))]
-mod web_chat;
+pub(crate) mod web_chat;
 
 #[cfg(all(target_arch = "wasm32", feature = "hydrate"))]
 pub use web::{entry_abi_version, hydrate, on_browser_event, on_sw_message, start};

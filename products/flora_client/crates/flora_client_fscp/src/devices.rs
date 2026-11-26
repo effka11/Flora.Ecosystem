@@ -1,5 +1,5 @@
-//! Device enrollment — pending registration, device listing and trusted-device approve
-//! (`documents/security/e2e_security.md` §Devices).
+//! Device enrollment — legacy migration, pending registration, device listing and trusted-device
+//! approve (`documents/security/e2e_security.md` §Devices).
 //!
 //! The server half of the flow exists in `flora-messaging`; this module is the I/O-free client
 //! orchestration the host adapters call. It owns no UI and no storage: the pending device's keys
@@ -12,6 +12,17 @@
 //! and fake. Device enrollment is a different concern with its own endpoints, so it gets its own
 //! port instead of widening the established trait for all implementors.
 //!
+//! # Legacy migration
+//!
+//! The first shell device on an account that was created by the legacy client has no
+//! `user_device_keys` row: the legacy flow published one agreement key into `user_e2e_keys` and
+//! never enrolled a device. [`ensure_registered_device`] records that existing binding as the
+//! epoch's genesis device through the server's migration route, so the account gets a trusted
+//! device without inventing a second key and without a JWT-only self-approval of a *new* device.
+//! The server only migrates the one binding stored in `user_e2e_keys`, only while the epoch has no
+//! device rows, and every later device still needs a pending registration plus an active device's
+//! signature.
+//!
 //! # Security invariants
 //!
 //! - The approve request is signed with the *stored* device signing key over the server's canonical
@@ -23,6 +34,8 @@
 //!   client uses, so the registered keys cannot drift from the keys that later sign messages.
 //! - Device-list parsing is strict about the fields the kernel consumes and passes `status`
 //!   through by name (`Pending` / `Active` / `Revoked`, anything else kept verbatim as unknown).
+//! - An epoch that already lists devices but none with this client's keys is reported as
+//!   [`FscpEnrollmentState::Foreign`]; the kernel never registers a duplicate or overwrites a row.
 
 use std::future::Future;
 
@@ -34,11 +47,24 @@ use serde_json::Value;
 use crate::TransportError;
 use crate::keys::agreement_public_key_base64_url;
 
-/// The three device-registry calls of `e2e_security.md` §Devices.
+/// The device-registry calls of `e2e_security.md` §Devices.
 ///
 /// Payloads stay [`Value`]: the server DTOs are generated in `flora-messaging-contracts`, but the
-/// client crate does not depend on Social contracts, and the shapes here are two flat objects.
+/// client crate does not depend on Social contracts, and the shapes here are flat objects.
 pub trait FscpDeviceApi {
+    /// `POST /api/messaging/e2e/epochs/{keyEpochId}/devices/migrate-legacy`.
+    ///
+    /// Records the account's existing `user_e2e_keys` binding as the epoch's genesis device.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TransportError`] when the call fails.
+    fn migrate_legacy_device(
+        &self,
+        key_epoch_id: &str,
+        payload: &Value,
+    ) -> impl Future<Output = Result<Value, TransportError>>;
+
     /// `POST /api/messaging/e2e/epochs/{keyEpochId}/devices/pending`.
     ///
     /// # Errors
@@ -152,6 +178,46 @@ pub struct FscpPendingDevice {
     pub device_uuid: String,
 }
 
+/// Registry state of the local device in one epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FscpEnrollmentState {
+    /// Registered and trusted in the epoch; this device may approve others.
+    Active,
+    /// Registered, waiting for an active device of the same epoch to approve it.
+    Pending,
+    /// Registered but revoked; the server refuses it.
+    Revoked,
+    /// A status this client does not know; kept verbatim (forward compatibility).
+    Unknown(String),
+    /// The epoch lists devices, but none carries this client's keys.
+    Foreign,
+}
+
+impl FscpEnrollmentState {
+    /// The server's literal status string; `Foreign` has no server row.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Active => "Active",
+            Self::Pending => "Pending",
+            Self::Revoked => "Revoked",
+            Self::Unknown(value) => value,
+            Self::Foreign => "Foreign",
+        }
+    }
+}
+
+/// What [`ensure_registered_device`] found and wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FscpDeviceEnrollment {
+    /// State of this device's binding in the epoch.
+    pub state: FscpEnrollmentState,
+    /// Server device id, when a row carries this client's keys.
+    pub device_uuid: Option<String>,
+    /// Every device row the epoch lists, as the server returned it.
+    pub devices: Vec<FscpDeviceEntry>,
+}
+
 /// Result of a successful approve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FscpDeviceApproval {
@@ -197,11 +263,21 @@ pub async fn list_devices<A: FscpDeviceApi>(
     api: &A,
     key_epoch_id: &str,
 ) -> Result<Vec<FscpDeviceEntry>, FscpDeviceError> {
+    let epoch = key_epoch_id.trim();
     let raw = api
-        .list_devices(key_epoch_id.trim())
+        .list_devices(epoch)
         .await
         .map_err(FscpDeviceError::Transport)?;
-    parse_device_entries(&raw)
+    let entries = parse_device_entries(&raw)?;
+    // The endpoint is epoch-scoped: a row bound to another epoch is a server bug, and using it
+    // could approve a device in the wrong scope.
+    if entries
+        .iter()
+        .any(|entry| !entry.key_epoch_id.eq_ignore_ascii_case(epoch))
+    {
+        return Err(FscpDeviceError::Protocol);
+    }
+    Ok(entries)
 }
 
 /// Approves `new_device_uuid` with this device's signing key.
@@ -257,6 +333,62 @@ pub async fn approve_pending_device<A: FscpDeviceApi>(
     })
 }
 
+/// Ensures the local device has a registry row in `key_epoch_id`.
+///
+/// The three outcomes that do not need a write are reported as they are: an active match, a
+/// pending match (this device cannot approve itself) and a revoked match. If the epoch lists no
+/// devices at all, the account's legacy `user_e2e_keys` binding is migrated into the registry (the
+/// server gates that on the stored agreement key), and the fresh list is returned. An epoch that
+/// lists other devices is reported as [`FscpEnrollmentState::Foreign`] and no write is attempted.
+///
+/// # Errors
+///
+/// [`FscpDeviceError::Signing`] when the stored signing key is malformed,
+/// [`FscpDeviceError::Transport`] when a call fails, and [`FscpDeviceError::Protocol`] when the
+/// server accepts a migration but the row does not appear or carries other keys.
+pub async fn ensure_registered_device<A: FscpDeviceApi>(
+    api: &A,
+    material: &FscpLocalMaterial,
+    key_epoch_id: &str,
+    display_name: &str,
+) -> Result<FscpDeviceEnrollment, FscpDeviceError> {
+    let epoch = key_epoch_id.trim();
+    let signing = signing_public_key_base64url(material)?;
+    let agreement = agreement_public_key_base64_url(material);
+    let mut devices = list_devices(api, epoch).await?;
+
+    if let Some(index) = matching_index(&devices, &signing, &agreement) {
+        let state = enrollment_state(&devices[index].status);
+        let device_uuid = Some(devices[index].device_uuid.clone());
+        return Ok(FscpDeviceEnrollment {
+            state,
+            device_uuid,
+            devices,
+        });
+    }
+    if !devices.is_empty() {
+        return Ok(FscpDeviceEnrollment {
+            state: FscpEnrollmentState::Foreign,
+            device_uuid: None,
+            devices,
+        });
+    }
+
+    let payload = pending_payload(material, display_name)?;
+    api.migrate_legacy_device(epoch, &payload)
+        .await
+        .map_err(FscpDeviceError::Transport)?;
+    devices = list_devices(api, epoch).await?;
+    let index = matching_index(&devices, &signing, &agreement).ok_or(FscpDeviceError::Protocol)?;
+    let state = enrollment_state(&devices[index].status);
+    let device_uuid = Some(devices[index].device_uuid.clone());
+    Ok(FscpDeviceEnrollment {
+        state,
+        device_uuid,
+        devices,
+    })
+}
+
 /// Strict parse of `GET .../devices`: a JSON array of complete entries.
 ///
 /// # Errors
@@ -271,13 +403,33 @@ fn pending_payload(
     material: &FscpLocalMaterial,
     display_name: &str,
 ) -> Result<Value, FscpDeviceError> {
-    let signing = Ed25519Keypair::from_secret_key_bytes(material.signing_private_key())
-        .map_err(|_| FscpDeviceError::Signing)?;
     Ok(serde_json::json!({
-        "signingPublicKeyBase64Url": base64url::encode(signing.public_key().as_bytes()),
+        "signingPublicKeyBase64Url": signing_public_key_base64url(material)?,
         "agreementPublicKeyBase64Url": agreement_public_key_base64_url(material),
         "displayName": display_name,
     }))
+}
+
+fn signing_public_key_base64url(material: &FscpLocalMaterial) -> Result<String, FscpDeviceError> {
+    let signing = Ed25519Keypair::from_secret_key_bytes(material.signing_private_key())
+        .map_err(|_| FscpDeviceError::Signing)?;
+    Ok(base64url::encode(signing.public_key().as_bytes()))
+}
+
+fn matching_index(devices: &[FscpDeviceEntry], signing: &str, agreement: &str) -> Option<usize> {
+    devices.iter().position(|entry| {
+        entry.signing_public_key_base64_url == signing
+            && entry.agreement_public_key_base64_url == agreement
+    })
+}
+
+fn enrollment_state(status: &FscpDeviceStatus) -> FscpEnrollmentState {
+    match status {
+        FscpDeviceStatus::Active => FscpEnrollmentState::Active,
+        FscpDeviceStatus::Pending => FscpEnrollmentState::Pending,
+        FscpDeviceStatus::Revoked => FscpEnrollmentState::Revoked,
+        FscpDeviceStatus::Unknown(value) => FscpEnrollmentState::Unknown(value.clone()),
+    }
 }
 
 fn approve_canonical(

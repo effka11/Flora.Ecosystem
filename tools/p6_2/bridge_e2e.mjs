@@ -46,6 +46,9 @@
  *   - collage: the multi-file picker stages two photos, the explicit stage
  *     control sends one message with both image blocks, and both bubbles open
  *     independently (`P6-2q`).
+ *   - devices: the first shell login migrates the legacy binding into the key
+ *     registry, the panel shows the current active device, and a pending device
+ *     seeded by the stub is approved by it (`P6-2u`).
  *
  * Usage:
  *   cargo build -p social-web-server -p social-messaging-server
@@ -1490,6 +1493,143 @@ async function runRestoreBrowser(
   return {
     browser: browserName,
     scenario: "restore",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
+/// Device registry panel (`P6-2u`): the first shell login migrates the legacy
+/// bindings into the device registry, the panel lists this browser as the active
+/// current device, and a pending device seeded by the stub is approved by it.
+async function runDevicesBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset("fresh");
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "devices", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  try {
+    const context = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    await context.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await context.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      await route.fulfill({ response });
+    });
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.goto(`${shellOrigin}/messages`);
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 30000,
+    });
+    const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+    const chat = await frameHandle.contentFrame();
+    if (!chat) throw new Error("messaging iframe did not load");
+    chat.on("console", (message) => {
+      if (message.type() === "error")
+        consoleErrors.push(`chat: ${message.text()}`);
+    });
+    await chat.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 30000,
+    });
+    await chat.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    await chat.waitForSelector("#flora-chat-devices:not([hidden])", {
+      timeout: 30000,
+    });
+    await chat.waitForSelector(
+      '#flora-chat-devices[data-flora-devices="active"]',
+      { timeout: 30000 },
+    );
+    checks.migrated = stub.requests.some(
+      (entry) =>
+        entry.method === "POST" &&
+        entry.url.endsWith("/devices/migrate-legacy"),
+    );
+    checks.singleDevice =
+      (await chat.locator("#flora-chat-devices-list li").count()) === 1;
+    checks.currentMarked =
+      (await chat
+        .locator("#flora-chat-devices-list li .flora-chat__device-current")
+        .count()) === 1;
+
+    const pending = stub.seedPendingDevice("Test phone");
+    await chat.click("#flora-chat-devices-refresh");
+    await chat.waitForSelector(
+      `#flora-chat-devices-list li[data-device="${pending}"]`,
+      { timeout: 30000 },
+    );
+    const row = chat.locator(
+      `#flora-chat-devices-list li[data-device="${pending}"]`,
+    );
+    checks.pendingRow = (await row.getAttribute("data-status")) === "Pending";
+    checks.pendingName = (await row.textContent())?.includes("Test phone");
+    checks.approveButton =
+      (await row.locator("[data-device-approve]").count()) === 1;
+    await row.locator("[data-device-approve]").click();
+    await chat.waitForFunction(
+      (uuid) => {
+        const row = document.querySelector(
+          `#flora-chat-devices-list li[data-device="${uuid}"]`,
+        );
+        return row?.getAttribute("data-status") === "Active";
+      },
+      pending,
+      { timeout: 30000 },
+    );
+    checks.approved = true;
+    checks.approveRequest = stub.requests.some(
+      (entry) =>
+        entry.method === "POST" &&
+        entry.url.includes(`/devices/${pending}/approve`),
+    );
+    checks.notice = (
+      (await chat.locator("#flora-chat-devices-error").textContent()) ?? ""
+    ).includes("Device approved");
+    const axe = await runAxeOn(chat);
+    checks.axe = axe;
+    checks.noConsoleErrors = unexpectedConsole(consoleErrors).length === 0;
+    checks.consoleErrors = consoleErrors;
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+  const passed =
+    checks.migrated &&
+    checks.singleDevice &&
+    checks.currentMarked &&
+    checks.pendingRow &&
+    checks.pendingName &&
+    checks.approveButton &&
+    checks.approved &&
+    checks.approveRequest &&
+    checks.notice &&
+    checks.axe?.available === true &&
+    checks.axe.critical === 0 &&
+    checks.axe.serious === 0 &&
+    checks.noConsoleErrors;
+  return {
+    browser: browserName,
+    scenario: "devices",
     status: "ran",
     passed,
     checks,
@@ -3408,6 +3548,11 @@ async function main() {
             runRestoreBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
         [
+          "devices",
+          () =>
+            runDevicesBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
           "harness",
           () =>
             runHarnessBrowser(browserName, shellOrigin, messagingOrigin, stub),
@@ -3487,7 +3632,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2t-device-enrollment-kernel",
+      slice: "P6-2u-device-registry-approve-ui",
       shellOrigin,
       messagingOrigin,
       server,

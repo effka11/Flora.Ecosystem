@@ -5,7 +5,8 @@ use std::sync::Arc;
 use flora_messaging_contracts::{
     AddPendingDeviceRequestDto, AddPendingDeviceResponseDto, ApproveDeviceRequestDto,
     ApproveDeviceResponseDto, CreateEpochRequestDto, DeviceKeyEntryDto,
-    DeviceRecoveryEnvelopeResponseDto, PostDeviceRecoveryEnvelopeRequestDto,
+    DeviceRecoveryEnvelopeResponseDto, MigrateLegacyDeviceRequestDto,
+    MigrateLegacyDeviceResponseDto, PostDeviceRecoveryEnvelopeRequestDto,
     PostDeviceRecoveryEnvelopeResponseDto, UnlockChallengeResponseDto, UnlockCompleteRequestDto,
 };
 use flora_shared::time_fmt::format_utc_millis;
@@ -16,7 +17,8 @@ use uuid::Uuid;
 use crate::infrastructure::{
     DeviceBindingRow, E2eEpochRepoError, E2eProofTokens, add_pending_device, approve_device,
     create_epoch, fetch_device_binding, fetch_devices, fetch_recovery_envelope,
-    request_unlock_challenge, revoke_device, store_recovery_envelope, unlock_complete,
+    migrate_legacy_device, request_unlock_challenge, revoke_device, store_recovery_envelope,
+    unlock_complete,
 };
 
 #[derive(Debug, Clone)]
@@ -61,6 +63,15 @@ pub enum ApproveDeviceError {
 pub enum AddPendingDeviceError {
     AccountNotInRequiredState(String),
     NotFound(String),
+    Internal(String),
+}
+
+#[derive(Debug)]
+pub enum MigrateLegacyDeviceError {
+    AccountNotInRequiredState(String),
+    InvalidRequest(String),
+    Forbidden(String),
+    Conflict(String),
     Internal(String),
 }
 
@@ -191,6 +202,31 @@ impl E2eEpochService {
                 other => AddPendingDeviceError::Internal(other.to_string()),
             })?;
         Ok(AddPendingDeviceResponseDto { device_uuid })
+    }
+
+    /// Migrates the account's existing legacy E2E binding into `user_device_keys` as the epoch's
+    /// genesis device (`e2e_security.md` §Devices, errata-7).
+    pub async fn migrate_legacy_device(
+        &self,
+        user_uuid: Uuid,
+        key_epoch_id: Uuid,
+        request: MigrateLegacyDeviceRequestDto,
+    ) -> Result<MigrateLegacyDeviceResponseDto, MigrateLegacyDeviceError> {
+        let device_uuid = migrate_legacy_device(&self.pool, user_uuid, key_epoch_id, &request)
+            .await
+            .map_err(|e| match e {
+                E2eEpochRepoError::AccountNotInRequiredState(msg) => {
+                    MigrateLegacyDeviceError::AccountNotInRequiredState(msg)
+                }
+                E2eEpochRepoError::InvalidRequest(msg) => {
+                    MigrateLegacyDeviceError::InvalidRequest(msg)
+                }
+                E2eEpochRepoError::Forbidden(msg) => MigrateLegacyDeviceError::Forbidden(msg),
+                E2eEpochRepoError::Conflict(msg) => MigrateLegacyDeviceError::Conflict(msg),
+                E2eEpochRepoError::Internal(msg) => MigrateLegacyDeviceError::Internal(msg),
+                other => MigrateLegacyDeviceError::Internal(other.to_string()),
+            })?;
+        Ok(MigrateLegacyDeviceResponseDto { device_uuid })
     }
 
     pub async fn get_devices(

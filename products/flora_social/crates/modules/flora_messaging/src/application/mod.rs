@@ -25,8 +25,9 @@ pub use e2e::{
     SetE2ePublicKeyError,
 };
 pub use e2e_epochs::{
-    AddPendingDeviceError, ApproveDeviceError, CreateEpochError, E2eEpochService, RecoverKeyError,
-    RevokeDeviceError, UnlockChallengeError, UnlockCompleteError,
+    AddPendingDeviceError, ApproveDeviceError, CreateEpochError, E2eEpochService,
+    MigrateLegacyDeviceError, RecoverKeyError, RevokeDeviceError, UnlockChallengeError,
+    UnlockCompleteError,
 };
 pub use franking::{
     FrankingError, FrankingService, FrankingSigner, MAX_ACCOUNT_BLOCK_DAYS, MIN_ACCOUNT_BLOCK_DAYS,

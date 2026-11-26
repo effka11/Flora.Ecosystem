@@ -315,6 +315,54 @@ struct ShellPeer {
     unread_url: String,
 }
 
+/// One live bridge session as other surfaces of this entry see it: the shell
+/// origin, the bridge token and the account id. A surface that outlives a single
+/// resolve (the device registry panel) reads it on every request instead of
+/// keeping its own copy of the token.
+pub(crate) struct BridgeSnapshot {
+    pub(crate) origin: String,
+    pub(crate) token: String,
+    pub(crate) owner: String,
+}
+
+pub(crate) fn bridge_snapshot() -> Option<BridgeSnapshot> {
+    let origin = SHELL.with(|slot| slot.borrow().as_ref().map(|peer| peer.origin.clone()))?;
+    let token = TOKEN.with(|slot| slot.borrow().clone())?;
+    let owner = IDENTITY.with(|slot| slot.borrow().clone())?;
+    Some(BridgeSnapshot {
+        origin,
+        token,
+        owner,
+    })
+}
+
+/// Short-lived duplicate of the open material for one device-registry request.
+///
+/// The panel must not keep a second long-lived copy of the keys, so it asks for
+/// this duplicate per approve and drops it with the request.
+pub(crate) fn device_panel_material() -> Option<FscpLocalMaterial> {
+    FSCP.with(|slot| {
+        slot.borrow().as_ref().map(|material| {
+            FscpLocalMaterial::new(
+                *material.agreement_private_key(),
+                *material.signing_private_key(),
+                material.device_uuid_from_server().map(str::to_owned),
+            )
+        })
+    })
+}
+
+/// Whether the open material carries the server device id the approve signature needs.
+pub(crate) fn device_panel_can_approve() -> bool {
+    FSCP.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|material| {
+            material
+                .device_uuid_from_server()
+                .is_some_and(|id| !id.trim().is_empty())
+        })
+    })
+}
+
 /// Localized labels the SSR page hands to the entry as `data-flora-label-*`.
 struct ChatLabels {
     locked_preview: String,
@@ -719,7 +767,7 @@ async fn probe_unread(peer: &ShellPeer, document: &Document) {
 }
 
 /// One fetch with the bridge token; status and text body, or a transport error.
-async fn request(
+pub(crate) async fn request(
     method: &str,
     url: &str,
     token: &str,
@@ -962,6 +1010,7 @@ fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: Unloc
     let keys_were_open = FSCP.with(|slot| slot.borrow().is_some());
     match outcome {
         UnlockOutcome::Ready(material) => {
+            crate::chat_devices::after_unlock(document, &material);
             FSCP.with(|slot| *slot.borrow_mut() = Some(material));
             set_unlock_state(
                 document,
@@ -977,6 +1026,7 @@ fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: Unloc
             reload_open_conversation(document);
         }
         UnlockOutcome::Degraded(material) => {
+            crate::chat_devices::after_unlock(document, &material);
             FSCP.with(|slot| *slot.borrow_mut() = Some(material));
             set_unlock_state(
                 document,
@@ -1454,6 +1504,7 @@ fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
     install_voice_listeners(peer, document);
     install_photo_listeners(peer, document);
     install_video_listeners(peer, document);
+    crate::chat_devices::install(document);
 }
 
 fn install_unlock_listener(peer: &ShellPeer, document: &Document) {
@@ -5469,6 +5520,7 @@ fn schedule_idle(document: &Document) {
 /// `IDLE_LOCKED` suppresses the automatic resolve until the user unlocks.
 fn lock_keys(document: &Document) {
     cancel_voice_recording(document);
+    crate::chat_devices::clear(document);
     FSCP.with(|slot| *slot.borrow_mut() = None);
     IDLE_LOCKED.set(true);
     bump_revision();
@@ -5554,6 +5606,7 @@ fn lock_from_peer(document: &Document, peer: &ShellPeer, kind: lifecycle::Kind) 
 fn lock_surface(document: &Document) {
     TOKEN.with(|slot| *slot.borrow_mut() = None);
     cancel_voice_recording(document);
+    crate::chat_devices::clear(document);
     FSCP.with(|slot| *slot.borrow_mut() = None);
     IDLE_LOCKED.set(false);
     bump_revision();
@@ -5652,12 +5705,13 @@ fn main_attr(document: &Document, attribute: &str) -> String {
 }
 
 /// Label attribute from the hidden chat-label node, falling back to `<main>`.
-fn config_attr(document: &Document, attribute: &str) -> String {
+pub(crate) fn config_attr(document: &Document, attribute: &str) -> String {
     for id in [
         view::LABELS_ID,
         view::VOICE_LABELS_ID,
         view::PHOTO_LABELS_ID,
         view::VIDEO_LABELS_ID,
+        view::DEVICES_LABELS_ID,
     ] {
         if let Some(value) = document
             .get_element_by_id(id)

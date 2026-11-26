@@ -490,6 +490,26 @@ pub struct AddPendingDeviceRequestDto {
     pub display_name: Option<String>,
 }
 
+/// Request body for POST .../epochs/{keyEpochId}/devices/migrate-legacy.
+///
+/// Migrates the account's existing `user_e2e_keys` binding into `user_device_keys` as the epoch's
+/// genesis device. The keys must match the stored legacy binding; no approve signature is
+/// involved, and the server refuses the call while the epoch already lists a device.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrateLegacyDeviceRequestDto {
+    pub signing_public_key_base64_url: String,
+    pub agreement_public_key_base64_url: String,
+    pub display_name: Option<String>,
+}
+
+/// Result for POST .../epochs/{keyEpochId}/devices/migrate-legacy.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrateLegacyDeviceResponseDto {
+    pub device_uuid: Uuid,
+}
+
 /// Response entry for GET .../epochs/{keyEpochId}/devices.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

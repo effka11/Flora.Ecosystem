@@ -83,3 +83,56 @@ heal-upload не входят в этот срез: heal требует proven-p
 
 **Триггер пересмотра.** Появилось зарегистрированное устройство/эпоха у легаси-аккаунта или
 решение о password-proof seam для heal.
+
+## D-P6-2-3 — Legacy device migration: genesis-запись через `migrate-legacy` (2026-11-26)
+
+**Статус:** accepted.
+
+**Контекст.** Ни один клиент не регистрирует устройство в `user_device_keys`: shell публикует
+один agreement-ключ в `user_e2e_keys` и получает `deviceUuid`, а строка epoch в
+`key_epoch_public_identities` появляется только через `POST epochs` (FSM `locked`) или `PUT
+key-backup` с companion keys. Approve требует подписи **другого active-устройства той же
+epoch**, которого у legacy-аккаунта нет. Поэтому «просто добавить кнопку approve» невозможно:
+на каждом аккаунте нет ни одного active-устройства.
+
+**Варианты.**
+
+| Вариант | Что | Вердикт |
+| --- | --- | --- |
+| A. `PUT key-backup` + server-side backfill | Клиент шлёт companion `epochIdentityPublicKeys`, сервер создаёт epoch и строку устройства из `user_e2e_keys`; backfill повторяется миграцией | **Отклонён как единственный путь:** требует существующего backup и не работает для shell-аккаунта без backup; backfill не может заполнить signing key, пока клиент не опубликовал identity |
+| B. `POST epochs` | Новая epoch + Active-устройство в FSM `locked` | **Отклонён:** доступен только при `locked`, меняет epoch identity и семантику «отказаться от старой истории»; для обычного входа неприменим |
+| C. Отдельный `POST .../devices/migrate-legacy` | Сервер переносит **существующую** legacy-привязку `(deviceUuid, agreementKey)` в реестр как genesis-устройство epoch; пишет `KeyEpochPublicIdentity` из того же запроса | **Принят** |
+
+**Решение.** `migrate-legacy` — миграция, а не enrollment, и только для bootstrap epoch
+(`00000000-0000-4000-8000-000000000001`; именованные epoch создаются `POST epochs`/
+`unlock-complete`). Условия: FSM `active`/`active_new_epoch`/`recovering`/`not_initialized`
+(frozen — отказ); непустой legacy `deviceUuid`; agreement-ключ запроса совпадает с сохранённым
+`user_e2e_keys`-ключом после нормализации кодировки; epoch не имеет **ни одной другой** строки
+`user_device_keys`. `deviceUuid` результата — legacy id; строка сразу `Active`; identity-ключ
+epoch пишется из `signingPublicKeyBase64Url`, конфликт с уже сохранённым ключом — 409. Повтор
+идемпотентен, `Pending` повышается до `Active`, `Revoked` отклоняется. Approve-подпись не
+запрашивается.
+
+**Почему безопасно.** Запись не создаёт новое доверие: она переносит ту привязку, которую
+сервер уже использует для legacy-DM (`user_e2e_keys`), и сохраняет её `deviceUuid`. Genesis
+разрешён только при пустом реестре epoch, поэтому этим путём нельзя добавить второе или
+последующее устройство — для них остаются `pending` + подпись active-устройства. Уровень
+доверия к JWT у миграции тот же, что у legacy `PUT /api/auth/me/e2e-public-key`: украденный
+JWT уже сегодня может заменить опубликованный agreement-ключ (DoS/подмена адресации); новая
+операция не даёт доступа к ciphertext, не расшифровывает backup и не выдаёт D2D-материал.
+
+**Последствия.**
+
+- shell при первом unlock вызывает `ensure_registered_device`: пустой список epoch → миграция;
+  active-строка с теми же ключами → переиспользование; pending → ожидание approve; чужие
+  устройства → `Foreign` без записи.
+- Approve-UI показывает реестр; approve доступен только active-устройству и только для
+  `Pending`-строки; подпись строит ядро `flora_client_fscp::devices`.
+- key-backup heal, per-device ключи shell и D2D-восстановление остаются вне среза (P6-2v/P7-4);
+  до них все браузеры аккаунта разделяют legacy `deviceUuid` — это соответствует legacy-модели
+  «одно устройство на аккаунт».
+
+**Триггер пересмотра.** Shell переходит на per-device ключи (тогда genesis-миграция заменяется
+enrollment-ом с approve); либо появляется password-proof seam для heal/identity publication;
+либо security review требует genesis-подпись (тогда — новый canonical payload и versioned
+контракт, не правка текущего).

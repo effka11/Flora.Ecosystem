@@ -1224,3 +1224,116 @@
 - **P6-2u:** device-registry/epoch-identity prerequisite (heal/`PUT key-backup` с `epochIdentityPublicKeys` или `POST epochs`) и approve-UI на уже зарегистрированном устройстве; миграция легаси-устройства в `user_device_keys`.
 - **P6-2v:** target-side `GET recover-key`, открытие `DeviceToDeviceRecoveryEnvelope`, восстановление primary-epoch материала в `FscpLocalMaterial`, `unlock-complete` в FSM `recovering`, wipe старых ключей.
 - key-backup heal с паролем (blocked на proven-password seam: `ensure_key_backup_on_server` пишет только `missing`/`unreadable` при `authoritative_overwrite`, healthy backup → `unchanged`); stickers — каталог/UI по D-P6-2-1; collage сверх 4, voice/video-коллажи, DOM-to-image share export и media-origin signed URL — P6-4; FRC-V/FRC-I decode — P7-4; групповой голос/фото/видео; WebKit recording/video E2E; organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен; изменения волн P6-2s/P6-2t не закоммичены.**
+
+## Slice P6-2u — device registry migration + approve UI (2026-11-26)
+
+- **Вход:** HEAD `0ad5e27` (`p6-2t`), дерево чистое. Production cutover/G2/P4/P5 exit не
+  объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; UI approve поверх
+  уже зарегистрированного устройства, key-backup heal, D2D target-side и provisioning не
+  появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2u | legacy device migration + approve UI | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; target D2D/unlock-complete, key-backup heal, per-device shell keys, stickers/collages, provisioning — residual) | гейты ниже | static migrate-legacy route; legacy-binding preconditions; kernel ensure_registered_device; devices panel; E2E devices 3/3`
+
+### Решения (зафиксированы)
+
+- [`p6_2_decisions.md`](p6_2_decisions.md) **D-P6-2-3 — legacy device migration:** dedicated
+  `POST .../devices/migrate-legacy` переносит существующую `user_e2e_keys`-привязку в
+  `user_device_keys` как genesis-устройство epoch. Условия: FSM
+  `active`/`active_new_epoch`/`recovering`/`not_initialized`; непустой legacy `deviceUuid`;
+  agreement-ключ совпадает с сохранённым; epoch не имеет ни одной строки устройства. Approve-
+  подпись не запрашивается (это миграция, не enrollment); последующие устройства — `pending` +
+  подпись active-устройства. `PUT key-backup`+backfill и `POST epochs` отклонены (backup-
+  зависимость / destructive locked-only).
+- [`../security/e2e_security.md`](../security/e2e_security.md) §Devices — **errata-7**: контракт
+  тела, коды, идемпотентность, `KeyEpochPublicIdentity` из `signingPublicKeyBase64Url`, 409
+  после появления любой строки epoch.
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Contracts | `MigrateLegacyDeviceRequestDto` / `MigrateLegacyDeviceResponseDto` в `flora-messaging-contracts`; ручного mirror в TS нет (E2E-контракт shell↔API остаётся `Value` в клиентском ядре). |
+| Server repo | `migrate_legacy_device`: bootstrap-epoch guard, advisory lock на `(user, epoch)`, FSM-гейт (frozen/locked отказ), чтение `user_e2e_keys`, нормализация std/url-safe 32-byte ключей, проверка пустого реестра, `ensure_epoch_identity_tx`, вставка `Active`-строки с legacy `deviceUuid`, идемпотентный повтор/Pending→Active, `Revoked`→409. Добавлен `E2eEpochRepoError::InvalidRequest`. |
+| Server HTTP | Route `POST /api/messaging/e2e/epochs/{key_epoch_id}/devices/migrate-legacy`; 400/403/409/500 mapping; `MigrateLegacyDeviceError` в application. |
+| Kernel | `FscpDeviceApi::migrate_legacy_device`; `FscpEnrollmentState` (`Active`/`Pending`/`Revoked`/`Unknown`/`Foreign`); `FscpDeviceEnrollment`; `ensure_registered_device` (list → migrate only on an empty epoch → re-list and match by signing+agreement keys; foreign epoch never overwritten); `list_devices` отклоняет строки чужой epoch; `BOOTSTRAP_KEY_EPOCH_ID` реэкспортирован. |
+| Bridge | `BridgeE2eApi::migrate_legacy_device` по epoch-scoped пути; non-UUID epoch отклоняется до сети. |
+| Shell | `chat_devices` panel: state machine (off/enrolling/active/pending-self/revoked/foreign/unavailable), generation guard, refresh, approve (short-lived material duplicate), list rendered with `createElement`/`textContent`; panel clears on idle/shell lock; `ChatLabels` + `config_attr` расширены. |
+| View | `flora-chat-devices` section с `aria-labelledby`, `role=status`, `role=alert`, refresh-кнопкой; `data-flora-devices` phase; 14 i18n-ключей × 3 locale (233 keys). |
+| CSS | `.flora-chat__devices*` — inline flow, без absolute/новых grid-координат. |
+| E2E | Stub: in-memory device registry (`migrate-legacy`, `pending`, `approve`, list), `seedPendingDevice`; сценарий `devices`: unlock → миграция → текущее active-устройство → seeded pending → approve. |
+
+### Архитектурное решение
+
+- **Миграция, а не enrollment.** Genesis-строка берётся из уже существующей legacy-привязки
+  `(deviceUuid, agreementKey)`; новый `deviceUuid` не выдаётся, agree-подпись не подделывается.
+  Реестр пуст только у epoch, где ещё нет ни одного trusted-устройства, поэтому «вторым»
+  устройством этот путь не пользуется.
+- **Один источник ключей.** Pending/migrate payload собирается из тех же `FscpLocalMaterial`,
+  что подписывают сообщения; approve-подпись — Ed25519 над серверной canonical-строкой.
+- **Fail closed.** `NotRegistered` без server device id, `Protocol` при чужой epoch/невидимой
+  строке после миграции, `Foreign` вместо перезаписи чужого устройства; unknown status остаётся
+  строкой, а не превращается в `Active`.
+- **UI без second cache.** Панель не хранит ключи и bridge token: token читается из live-сессии
+  на каждый запрос, material дублируется только на время approve; при lock/idle панель
+  очищается и скрывается, late response отсекается generation-счётчиком.
+- **Общий legacy device id.** Все браузеры аккаунта разделяют legacy `deviceUuid` — это
+  соответствует legacy-модели «одно устройство на аккаунт»; per-device ключи shell — отдельный
+  срез (D-P6-2-3).
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14.
+- Публичный HTTP-контракт `flora-api` расширен одним маршрутом и двумя DTO; схема БД, FSCP
+  wire/эпохи/backup/franking/группы и векторы не менялись; `products/fscp/ts`/
+  `apps/web/lib/fscp` не тронуты.
+- `/flora-fscp-e2e` применён: менялся server-side реестр устройств и клиентская оркестрация, не
+  конверт, не эпохи, не backup и не ключи; D2D/unlock-complete не включались.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown -- -D warnings` | ok |
+| `cargo test --workspace` | **2703 passed, 0 failed, 7 ignored** (+11) |
+| `cargo test -p flora-client-fscp --lib` | **4** |
+| `cargo test -p flora-client-fscp --test devices` | **11** (+6: empty epoch migrates, active reused, pending self, foreign epoch, cross-epoch row, invisible row) |
+| `cargo test -p flora-messaging --lib` | **86** (+2: key normalization, invalid keys) |
+| `cargo test -p flora-messaging --test device_registry_pg` | 3 gated PG-теста добавлены (migrate + idempotent replay, foreign/malformed/FSM, `NotInitialized` genesis); без `FLORA_DEVICE_PG=1` — no-op; в этом окружении PG недоступен (`connect: PoolTimedOut`), прогон не получен |
+| `cargo test -p flora-tokens --test parity` | 6 (233 keys × 3 locale) |
+| `cargo test -p social-web-view --features messaging,leptos-ssr` | 45 |
+| `cargo test -p social-web-server -p social-messaging-server` | 62 + 6 |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | **70** |
+| `cargo run -p flora-contracts-schema -- check` / `generate --check` | 10 schemas / 18 artifacts |
+| `node tools/check_path_names.mjs` | 2 900 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 135 files, 0 broken |
+| `node tools/check_fscp_purity.mjs` | 0 violations |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+| `npm test` | 1 083/1 084 — known mobile RN-entry residual (`react-native/index.js` Flow `typeof` parse), unchanged |
+| Browser E2E | `bridge_e2e` **51 результатов: 48 ran зелёные, 3 WebKit skipped** (`voice`/`video`/`video-transcode`), лейбл `P6-2u-device-registry-approve-ui`; `devices` 3/3: chromium/firefox/webkit — миграция, одна active-строка с current-маркером, seeded pending → `Approve` → `Active`, invite-запрос `/approve` записан, axe 0; прежние сценарии без регрессий; chat artifact `488cce15c51d4401` 1 809 153 B raw / **577 728 B gzip** (`chat` ≤1.3 MB) |
+| a11y | `ax_smoke --spawn-shell --session --axe` 30/30 × 3, axe 0 |
+| Hydration | `hydration_e2e --g2-smoke` 3/3 движка, green |
+
+### Residual (P6-2 не закрыт)
+
+- **P6-2v:** target-side `GET recover-key`, открытие `DeviceToDeviceRecoveryEnvelope`,
+  восстановление primary-epoch материала в `FscpLocalMaterial`, `unlock-complete` в FSM
+  `recovering`, wipe старых ключей.
+- Per-device ключи shell (сейчас все браузеры делят legacy `deviceUuid`); key-backup heal с
+  паролем (blocked на proven-password seam); approve-токен не используется до P6-2v;
+  genesis-миграция наследует JWT-доверие legacy `user_e2e_keys` (украденный JWT может заменить
+  legacy-ключ и занять genesis до первого unlock; ciphertext при этом не раскрывается) — на
+  security sign-off, закрывается password-proof seam-ом вместе с heal.
+- Stickers — каталог/UI по D-P6-2-1; collage сверх 4, voice/video-коллажи, DOM-to-image share
+  export и media-origin signed URL — P6-4; FRC-V/FRC-I decode — P7-4; групповой голос/фото/видео;
+  WebKit recording/video E2E; organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA,
+  security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` —
+  pilot-фикстура; host-only `flora-client-web` nonce-test residual.
+- **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**

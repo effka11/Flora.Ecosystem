@@ -33,6 +33,8 @@ export const NOTIFICATION_LIKE = "44444444-4444-4444-8444-444444444444";
 export const NOTIFICATION_COMMENT = "55555555-5555-4555-8555-555555555555";
 export const NOTIFICATION_FOLLOW = "77777777-7777-4777-8777-777777777777";
 export const LIVE_NOTIFICATION = "88888888-8888-4888-8888-888888888888";
+/** FSCP bootstrap epoch (`FSCP_BOOTSTRAP_KEY_EPOCH_ID`). */
+export const BOOTSTRAP_EPOCH = "00000000-0000-4000-8000-000000000001";
 const FLORA_NAMESPACE_DNS_SCOPE = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
 const ACCESS_TOKEN = "p6-2d-access";
 const UNREAD = 3;
@@ -155,6 +157,8 @@ export function startStub() {
     mode: "fresh",
     e2e: "not_initialized",
     ownKey: null,
+    legacyDeviceUuid: null,
+    devices: [],
     sent: [],
     wires: [],
     voices: new Map(),
@@ -529,7 +533,102 @@ export function startStub() {
       ).length;
       state.ownKey = parsed.publicKeyBase64;
       state.e2e = "active";
-      json(response, 200, { message: "saved", deviceUuid: randomUUID() });
+      const deviceUuid = randomUUID();
+      state.legacyDeviceUuid = deviceUuid;
+      json(response, 200, { message: "saved", deviceUuid });
+      return;
+    }
+    const devicesRoute =
+      /^\/api\/messaging\/e2e\/epochs\/([0-9a-f-]{36})\/devices(\/.*)?$/.exec(
+        pathname,
+      );
+    if (devicesRoute) {
+      const epoch = devicesRoute[1];
+      const suffix = devicesRoute[2] ?? "";
+      const rows = state.devices.filter((row) => row.keyEpochId === epoch);
+      if (suffix === "" && request.method === "GET") {
+        json(response, 200, rows);
+        return;
+      }
+      if (suffix === "/migrate-legacy" && request.method === "POST") {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(body);
+        } catch {
+          parsed = null;
+        }
+        if (
+          !parsed ||
+          typeof parsed.signingPublicKeyBase64Url !== "string" ||
+          typeof parsed.agreementPublicKeyBase64Url !== "string"
+        ) {
+          json(response, 400, { error: "bad device keys" });
+          return;
+        }
+        if (rows.length > 0) {
+          json(response, 409, { error: "epoch already registered" });
+          return;
+        }
+        const deviceUuid = state.legacyDeviceUuid ?? randomUUID();
+        state.devices.push({
+          deviceUuid,
+          keyEpochId: epoch,
+          displayName: parsed.displayName ?? "",
+          signingPublicKeyBase64Url: parsed.signingPublicKeyBase64Url,
+          agreementPublicKeyBase64Url: parsed.agreementPublicKeyBase64Url,
+          status: "Active",
+          createdAt: "2026-11-26T10:00:00Z",
+        });
+        json(response, 200, { deviceUuid });
+        return;
+      }
+      if (suffix === "/pending" && request.method === "POST") {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(body);
+        } catch {
+          parsed = null;
+        }
+        if (
+          !parsed ||
+          typeof parsed.signingPublicKeyBase64Url !== "string" ||
+          typeof parsed.agreementPublicKeyBase64Url !== "string"
+        ) {
+          json(response, 400, { error: "bad device keys" });
+          return;
+        }
+        const deviceUuid = randomUUID();
+        state.devices.push({
+          deviceUuid,
+          keyEpochId: epoch,
+          displayName: parsed.displayName ?? "",
+          signingPublicKeyBase64Url: parsed.signingPublicKeyBase64Url,
+          agreementPublicKeyBase64Url: parsed.agreementPublicKeyBase64Url,
+          status: "Pending",
+          createdAt: "2026-11-26T10:00:00Z",
+        });
+        json(response, 200, { deviceUuid });
+        return;
+      }
+      const approve = /^\/([0-9a-f-]{36})\/approve$/.exec(suffix);
+      if (approve && request.method === "POST") {
+        const deviceUuid = approve[1];
+        const row = state.devices.find(
+          (entry) =>
+            entry.deviceUuid === deviceUuid && entry.keyEpochId === epoch,
+        );
+        if (!row) {
+          json(response, 404, { error: "unknown device" });
+          return;
+        }
+        row.status = "Active";
+        json(response, 200, {
+          deviceUuid,
+          trustedDeviceApprovalToken: "stub-approval-token",
+        });
+        return;
+      }
+      json(response, 404, { error: "unknown device route" });
       return;
     }
     const peerKey =
@@ -858,6 +957,20 @@ export function startStub() {
     server,
     requests,
     state,
+    /** Adds one pending device to the epoch, as another client would. */
+    seedPendingDevice: (displayName = "Test phone") => {
+      const deviceUuid = randomUUID();
+      state.devices.push({
+        deviceUuid,
+        keyEpochId: BOOTSTRAP_EPOCH,
+        displayName,
+        signingPublicKeyBase64Url: Buffer.alloc(32, 9).toString("base64url"),
+        agreementPublicKeyBase64Url: Buffer.alloc(32, 8).toString("base64url"),
+        status: "Pending",
+        createdAt: "2026-11-26T10:00:00Z",
+      });
+      return deviceUuid;
+    },
     reset: (mode = "fresh") => {
       reads.clear();
       requests.length = 0;
@@ -867,6 +980,8 @@ export function startStub() {
       state.e2e = mode === "backup" ? "active" : "not_initialized";
       state.ownKey =
         mode === "backup" ? Buffer.alloc(32, 7).toString("base64url") : null;
+      state.legacyDeviceUuid = null;
+      state.devices.length = 0;
       state.sent.length = 0;
       state.wires.length = 0;
       state.voices.clear();

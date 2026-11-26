@@ -23,8 +23,8 @@
 //! ([`ensure_key_backup_on_server`] with its ports, options and skip vocabulary) and the orchestrator
 //! [`sync_fscp_on_login`] with [`FscpSyncPorts`] / [`FscpSyncOnLoginOptions`] /
 //! [`FscpSyncOnLoginResult`]), the epoch check ([`check_fscp_epoch`]), and the device enrollment
-//! kernel ([`register_pending_device`] / [`list_devices`] / [`approve_pending_device`] over
-//! [`FscpDeviceApi`]).
+//! kernel ([`ensure_registered_device`] / [`register_pending_device`] / [`list_devices`] /
+//! [`approve_pending_device`] over [`FscpDeviceApi`]).
 //!
 //! # Boundaries
 //!
@@ -60,9 +60,9 @@ pub use bootstrap::{
     retry_pending_fscp_operation, sync_fscp_device_uuid,
 };
 pub use devices::{
-    FscpDeviceApi, FscpDeviceApproval, FscpDeviceEntry, FscpDeviceError, FscpDeviceStatus,
-    FscpPendingDevice, approve_pending_device, list_devices, parse_device_entries,
-    register_pending_device,
+    FscpDeviceApi, FscpDeviceApproval, FscpDeviceEnrollment, FscpDeviceEntry, FscpDeviceError,
+    FscpDeviceStatus, FscpEnrollmentState, FscpPendingDevice, approve_pending_device,
+    ensure_registered_device, list_devices, parse_device_entries, register_pending_device,
 };
 pub use epoch::{FscpClientEpoch, FscpEpochError, FscpEpochOutcome, check_fscp_epoch};
 pub use key_backup_bootstrap::{
@@ -101,3 +101,6 @@ pub use flora_client::{Clock, Rng, Telemetry, TransportError};
 pub use fscp_client::{
     FscpBootstrapResult, FscpBootstrapStatus, FscpPendingOperation, FscpTransportFailureClass,
 };
+// The legacy bootstrap epoch is the epoch of a v1 account: the shell device's signing key is the
+// epoch identity key, and the registry migration names that same epoch.
+pub use fscp_crypto::BOOTSTRAP_KEY_EPOCH_ID;

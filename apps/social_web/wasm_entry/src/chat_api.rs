@@ -223,6 +223,16 @@ impl<H: JsonHttp> E2eApi for BridgeE2eApi<'_, H> {
 }
 
 impl<H: JsonHttp> FscpDeviceApi for BridgeE2eApi<'_, H> {
+    async fn migrate_legacy_device(
+        &self,
+        key_epoch_id: &str,
+        payload: &Value,
+    ) -> Result<Value, TransportError> {
+        let devices = devices_path(key_epoch_id).map_err(|_| TransportError::Protocol)?;
+        self.send("POST", &format!("{devices}/migrate-legacy"), Some(payload))
+            .await
+    }
+
     async fn add_pending_device(
         &self,
         key_epoch_id: &str,
@@ -409,6 +419,10 @@ mod tests {
                 200,
                 r#"{"deviceUuid":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"}"#.to_string(),
             )),
+            Ok((
+                200,
+                r#"{"deviceUuid":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"}"#.to_string(),
+            )),
             Ok((200, "[]".to_string())),
             Ok((
                 200,
@@ -416,6 +430,11 @@ mod tests {
             )),
         ]);
         let api = BridgeE2eApi::new(&http, SHELL);
+        let migrated = block_on(
+            api.migrate_legacy_device(EPOCH, &serde_json::json!({ "displayName": "Shell" })),
+        )
+        .expect("migrate");
+        assert_eq!(migrated["deviceUuid"], DEVICE);
         let pending =
             block_on(api.add_pending_device(EPOCH, &serde_json::json!({ "displayName": "Shell" })))
                 .expect("pending");
@@ -429,15 +448,19 @@ mod tests {
         let calls = http.calls.borrow();
         assert_eq!(
             calls[0].1,
-            format!("{SHELL}/api/messaging/e2e/epochs/{EPOCH}/devices/pending")
+            format!("{SHELL}/api/messaging/e2e/epochs/{EPOCH}/devices/migrate-legacy")
         );
-        assert_eq!(calls[1].0, "GET");
         assert_eq!(
             calls[1].1,
+            format!("{SHELL}/api/messaging/e2e/epochs/{EPOCH}/devices/pending")
+        );
+        assert_eq!(calls[2].0, "GET");
+        assert_eq!(
+            calls[2].1,
             format!("{SHELL}/api/messaging/e2e/epochs/{EPOCH}/devices")
         );
         assert_eq!(
-            calls[2].1,
+            calls[3].1,
             format!("{SHELL}/api/messaging/e2e/epochs/{EPOCH}/devices/{DEVICE}/approve")
         );
     }
@@ -448,6 +471,11 @@ mod tests {
         let api = BridgeE2eApi::new(&http, SHELL);
         assert_eq!(
             block_on(api.list_devices("../../epochs")).unwrap_err(),
+            TransportError::Protocol
+        );
+        assert_eq!(
+            block_on(api.migrate_legacy_device("../../epochs", &serde_json::json!({})))
+                .unwrap_err(),
             TransportError::Protocol
         );
         assert_eq!(

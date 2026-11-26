@@ -772,6 +772,49 @@ a:hover { color: var(--flora-white-template); }
 }
 .flora-chat__unlock button:hover,
 .flora-chat__composer button:hover { border-color: var(--flora-white-template); }
+.flora-chat__devices {
+  margin-block: var(--flora-grid-step);
+  padding: var(--flora-grid-step);
+  border: 1px solid var(--flora-text-secondary);
+}
+.flora-chat__devices p { margin: 0 0 var(--flora-grid-step-fine); color: var(--flora-text-secondary); }
+.flora-chat__devices-list {
+  display: grid;
+  gap: var(--flora-grid-step-fine);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.flora-chat__device {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--flora-grid-step-fine);
+  padding: var(--flora-grid-step-fine);
+  border: 1px solid var(--flora-text-secondary);
+}
+.flora-chat__device-name { font-weight: 600; }
+.flora-chat__device-status { color: var(--flora-text-secondary); }
+.flora-chat__device-current { color: var(--flora-text-secondary); font-style: italic; }
+.flora-chat__device button {
+  padding: var(--flora-grid-step-fine) var(--flora-grid-step);
+  border: 1px solid var(--flora-accent);
+  background: transparent;
+  color: var(--flora-white-template);
+  font: inherit;
+  cursor: pointer;
+}
+.flora-chat__device button:hover { border-color: var(--flora-white-template); }
+.flora-chat__devices-refresh {
+  margin-block-start: var(--flora-grid-step-fine);
+  padding: var(--flora-grid-step-fine) var(--flora-grid-step);
+  border: 1px solid var(--flora-accent);
+  background: transparent;
+  color: var(--flora-white-template);
+  font: inherit;
+  cursor: pointer;
+}
+.flora-chat__devices-refresh:hover { border-color: var(--flora-white-template); }
 .flora-chat__composer {
   margin-block-start: var(--flora-grid-step);
   padding: var(--flora-grid-step);

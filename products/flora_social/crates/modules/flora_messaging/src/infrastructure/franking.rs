@@ -164,8 +164,10 @@ fn wrap_targets_from_rows(rows: Vec<WrapTargetRow>) -> Vec<FrankingWrapTargetDto
         .collect()
 }
 
-/// `user_e2e_keys.public_key_base64` — identity X25519; колонка принимает и std, и url-safe.
-fn agreement_key_to_base64url(stored: &str) -> Option<String> {
+/// 32-byte public key stored as `user_e2e_keys.public_key_base64` or a device key column;
+/// accepts both std and url-safe base64, with or without padding, and returns canonical
+/// unpadded base64url.
+pub(crate) fn normalize_public_key_32(stored: &str) -> Option<String> {
     let trimmed = stored.trim();
     if trimmed.is_empty() {
         return None;
@@ -180,6 +182,10 @@ fn agreement_key_to_base64url(stored: &str) -> Option<String> {
         return None;
     }
     Some(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn agreement_key_to_base64url(stored: &str) -> Option<String> {
+    normalize_public_key_32(stored)
 }
 
 fn wrap_targets_from_identity_rows(rows: Vec<WrapTargetRow>) -> Vec<FrankingWrapTargetDto> {

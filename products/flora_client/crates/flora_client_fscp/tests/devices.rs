@@ -12,8 +12,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use flora_client_fscp::{
-    FscpDeviceApi, FscpDeviceError, TransportError, approve_pending_device, list_devices,
-    register_pending_device,
+    FscpDeviceApi, FscpDeviceError, FscpEnrollmentState, TransportError, approve_pending_device,
+    ensure_registered_device, list_devices, register_pending_device,
 };
 use fscp_client::FscpLocalMaterial;
 use fscp_crypto::base64url;
@@ -73,11 +73,13 @@ fn identity(seed: u8, device: Option<&str>) -> FscpLocalMaterial {
 #[derive(Default)]
 struct FakeDeviceApi {
     pending: RefCell<Option<Value>>,
-    list: RefCell<Option<Value>>,
+    lists: RefCell<Vec<Value>>,
     approve: RefCell<Option<Value>>,
+    migrate: RefCell<Option<Value>>,
     pending_calls: RefCell<Vec<(String, Value)>>,
     list_calls: RefCell<Vec<String>>,
     approve_calls: RefCell<Vec<(String, String, Value)>>,
+    migrate_calls: RefCell<Vec<(String, Value)>>,
 }
 
 impl FakeDeviceApi {
@@ -89,7 +91,7 @@ impl FakeDeviceApi {
 
     fn with_list(value: Value) -> Self {
         let api = Self::default();
-        *api.list.borrow_mut() = Some(value);
+        api.lists.borrow_mut().push(value);
         api
     }
 
@@ -101,6 +103,17 @@ impl FakeDeviceApi {
 }
 
 impl FscpDeviceApi for FakeDeviceApi {
+    async fn migrate_legacy_device(
+        &self,
+        key_epoch_id: &str,
+        payload: &Value,
+    ) -> Result<Value, TransportError> {
+        self.migrate_calls
+            .borrow_mut()
+            .push((key_epoch_id.to_string(), payload.clone()));
+        self.migrate.borrow().clone().ok_or(TransportError::Network)
+    }
+
     async fn add_pending_device(
         &self,
         key_epoch_id: &str,
@@ -114,7 +127,11 @@ impl FscpDeviceApi for FakeDeviceApi {
 
     async fn list_devices(&self, key_epoch_id: &str) -> Result<Value, TransportError> {
         self.list_calls.borrow_mut().push(key_epoch_id.to_string());
-        self.list.borrow().clone().ok_or(TransportError::Network)
+        let mut lists = self.lists.borrow_mut();
+        if lists.is_empty() {
+            return Err(TransportError::Network);
+        }
+        Ok(lists.remove(0))
     }
 
     async fn approve_device(
@@ -250,5 +267,139 @@ fn transport_failures_surface_unchanged() {
     assert!(matches!(
         block_on(register_pending_device(&api, &material, EPOCH, "Shell")),
         Err(FscpDeviceError::Transport(TransportError::Network))
+    ));
+}
+
+fn device_row(material: &FscpLocalMaterial, device_uuid: &str, status: &str, epoch: &str) -> Value {
+    let signing =
+        Ed25519Keypair::from_secret_key_bytes(material.signing_private_key()).expect("signing key");
+    json!({
+        "deviceUuid": device_uuid,
+        "keyEpochId": epoch,
+        "displayName": "Shell",
+        "signingPublicKeyBase64Url": base64url::encode(signing.public_key().as_bytes()),
+        "agreementPublicKeyBase64Url": flora_client_fscp::agreement_public_key_base64_url(material),
+        "status": status,
+        "createdAt": "2026-11-26T10:00:00Z"
+    })
+}
+
+#[test]
+fn an_empty_epoch_migrates_the_legacy_binding() {
+    let material = identity(5, Some(NEW_DEVICE));
+    let api = FakeDeviceApi {
+        lists: RefCell::new(vec![
+            json!([]),
+            json!([device_row(&material, NEW_DEVICE, "Active", EPOCH)]),
+        ]),
+        migrate: RefCell::new(Some(json!({ "deviceUuid": NEW_DEVICE }))),
+        ..FakeDeviceApi::default()
+    };
+
+    let enrollment =
+        block_on(ensure_registered_device(&api, &material, EPOCH, "Shell")).expect("enrollment");
+
+    assert_eq!(enrollment.state, FscpEnrollmentState::Active);
+    assert_eq!(enrollment.device_uuid.as_deref(), Some(NEW_DEVICE));
+    assert_eq!(enrollment.devices.len(), 1);
+    assert_eq!(api.migrate_calls.borrow().len(), 1);
+    let calls = api.migrate_calls.borrow();
+    assert_eq!(calls[0].0, EPOCH);
+    assert_eq!(calls[0].1["displayName"], "Shell");
+    assert_eq!(
+        calls[0].1["agreementPublicKeyBase64Url"],
+        flora_client_fscp::agreement_public_key_base64_url(&material)
+    );
+    assert!(api.pending_calls.borrow().is_empty());
+}
+
+#[test]
+fn an_active_row_is_reused_without_a_write() {
+    let material = identity(6, Some(NEW_DEVICE));
+    let api = FakeDeviceApi {
+        lists: RefCell::new(vec![json!([device_row(
+            &material, NEW_DEVICE, "Active", EPOCH
+        )])]),
+        ..FakeDeviceApi::default()
+    };
+
+    let enrollment =
+        block_on(ensure_registered_device(&api, &material, EPOCH, "Shell")).expect("enrollment");
+
+    assert_eq!(enrollment.state, FscpEnrollmentState::Active);
+    assert_eq!(enrollment.device_uuid.as_deref(), Some(NEW_DEVICE));
+    assert!(api.migrate_calls.borrow().is_empty());
+    assert!(api.pending_calls.borrow().is_empty());
+}
+
+#[test]
+fn a_pending_self_is_reported_and_never_self_approved() {
+    let material = identity(7, Some(NEW_DEVICE));
+    let api = FakeDeviceApi {
+        lists: RefCell::new(vec![json!([device_row(
+            &material, NEW_DEVICE, "Pending", EPOCH
+        )])]),
+        ..FakeDeviceApi::default()
+    };
+
+    let enrollment =
+        block_on(ensure_registered_device(&api, &material, EPOCH, "Shell")).expect("enrollment");
+
+    assert_eq!(enrollment.state, FscpEnrollmentState::Pending);
+    assert!(api.migrate_calls.borrow().is_empty());
+    assert!(api.approve_calls.borrow().is_empty());
+}
+
+#[test]
+fn another_owner_of_the_epoch_is_never_overwritten() {
+    let material = identity(8, Some(NEW_DEVICE));
+    let other = identity(9, Some(APPROVER));
+    let api = FakeDeviceApi {
+        lists: RefCell::new(vec![json!([device_row(&other, APPROVER, "Active", EPOCH)])]),
+        ..FakeDeviceApi::default()
+    };
+
+    let enrollment =
+        block_on(ensure_registered_device(&api, &material, EPOCH, "Shell")).expect("enrollment");
+
+    assert_eq!(enrollment.state, FscpEnrollmentState::Foreign);
+    assert_eq!(enrollment.device_uuid, None);
+    assert!(api.migrate_calls.borrow().is_empty());
+    assert!(api.pending_calls.borrow().is_empty());
+}
+
+#[test]
+fn a_row_of_another_epoch_is_a_protocol_error() {
+    let material = identity(10, Some(NEW_DEVICE));
+    let other_epoch = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    let api = FakeDeviceApi {
+        lists: RefCell::new(vec![json!([device_row(
+            &material,
+            NEW_DEVICE,
+            "Active",
+            other_epoch
+        )])]),
+        ..FakeDeviceApi::default()
+    };
+
+    assert!(matches!(
+        block_on(ensure_registered_device(&api, &material, EPOCH, "Shell")),
+        Err(FscpDeviceError::Protocol)
+    ));
+    assert!(api.migrate_calls.borrow().is_empty());
+}
+
+#[test]
+fn an_accepted_migration_with_no_visible_row_fails_closed() {
+    let material = identity(11, Some(NEW_DEVICE));
+    let api = FakeDeviceApi {
+        lists: RefCell::new(vec![json!([]), json!([])]),
+        migrate: RefCell::new(Some(json!({ "deviceUuid": NEW_DEVICE }))),
+        ..FakeDeviceApi::default()
+    };
+
+    assert!(matches!(
+        block_on(ensure_registered_device(&api, &material, EPOCH, "Shell")),
+        Err(FscpDeviceError::Protocol)
     ));
 }

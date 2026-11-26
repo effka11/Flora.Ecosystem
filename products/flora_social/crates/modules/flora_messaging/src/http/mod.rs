@@ -215,6 +215,12 @@ pub fn protected_router(
             "/api/messaging/e2e/epochs/{key_epoch_id}/devices/pending",
             post(e2e::add_pending_device),
         )
+        // Errata-7: legacy registration migration; static segment wins over the DELETE
+        // `/devices/{device_uuid}` route and is only mounted for POST.
+        .route(
+            "/api/messaging/e2e/epochs/{key_epoch_id}/devices/migrate-legacy",
+            post(e2e::migrate_legacy_device),
+        )
         .route(
             "/api/messaging/e2e/epochs/{key_epoch_id}/devices",
             get(e2e::get_devices),

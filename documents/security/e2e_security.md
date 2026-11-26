@@ -1429,6 +1429,16 @@ flora.messaging.device-approve.v1 | userUuid | keyEpochId | newDeviceUuid | appr
 
 Хранение — `user_device_recovery_envelopes` (canonical JSON, TTL 15 минут, ленивое удаление истёкших). При `GET` статусы target/source и authority source по всем передаваемым epochs проверяются повторно: окно `POST → revoke → GET` закрыто. Replay: тот же `recoveryRequestId` с тем же телом — идемпотентный повтор, с другим телом — 409, новый `recoveryRequestId` замещает предыдущий конверт; конкурентные первые записи сериализуются transaction-scoped advisory lock. Коды ошибок: `messaging.e2e.devices.recover_key_envelope_invalid` (400), `messaging.e2e.devices.recover_key_signature_invalid` (400), `messaging.e2e.devices.not_allowed_in_current_account_state` (403). Typed-обёртки — `apiPostDeviceRecoveryEnvelope` / `apiGetDeviceRecoveryEnvelope` (`@flora/client-core/api/messaging`; GET возвращает `null` на 404).
 
+**Legacy migration (реализовано — errata-7).** Аккаунт, созданный legacy-клиентом, имеет ровно одну привязку `(deviceUuid, agreementPublicKey)` в `user_e2e_keys`, но не имеет строки `user_device_keys`, поэтому approve невозможен: approve-подпись должна дать другое **active**-устройство той же epoch. `POST /api/messaging/e2e/epochs/{keyEpochId}/devices/migrate-legacy` (только `keyEpochId` = bootstrap epoch `00000000-0000-4000-8000-000000000001`) переносит **существующую** привязку в реестр как genesis-устройство epoch:
+
+- тело — `{ "signingPublicKeyBase64Url", "agreementPublicKeyBase64Url", "displayName"? }`; оба ключа — 32 байта в std или url-safe base64, без padding или с ним (сервер нормализует в canonical unpadded base64url);
+- сервер требует: FSM `active`/`active_new_epoch`/`recovering`/`not_initialized` (`locked`/`frozen` — отказ); legacy-строку `user_e2e_keys` с непустым `deviceUuid`; побайтовое совпадение `agreementPublicKeyBase64Url` с сохранённым legacy-ключом; отсутствие в epoch **любых других** `user_device_keys`-строк;
+- `deviceUuid` результата — сохранённый legacy `deviceUuid` (новый id не выдаётся); строка вставляется сразу `Active`; при уже существующей строке с тем же `deviceUuid` ключи обязаны совпасть, `Pending` повышается до `Active`, `Revoked` отклоняется (409), повтор идемпотентен;
+- `KeyEpochPublicIdentity` пишется из `signingPublicKeyBase64Url`; если строка уже есть, ключ обязан совпасть (иначе 409);
+- approve-подпись не запрашивается: это миграция уже установленной legacy-привязки, а не enroll нового устройства. Любое последующее устройство проходит `pending` + Ed25519-approve active-устройства; `migrate-legacy` при наличии в epoch любой **другой** строки (`device_uuid` ≠ legacy `deviceUuid`) отвечает 409 и не может добавить устройство.
+
+Коды: 400 (`InvalidRequest`, негодная длина/кодировка ключа), 403 (нет legacy-привязки, ключ не совпал, FSM), 409 (epoch уже имеет устройства или сохранённый identity key конфликтует). Клиентское ядро (`flora_client_fscp::ensure_registered_device`) вызывает миграцию только когда список epoch пуст; epoch с чужими устройствами репортится как `Foreign` без записи.
+
 **Статус остальных операций:** `pending`/`devices`/`revoke` (включая POST-алиас) реализованы.
 
 ### Messages

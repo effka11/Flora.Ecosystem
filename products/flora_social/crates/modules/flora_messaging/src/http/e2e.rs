@@ -6,14 +6,14 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use flora_messaging_contracts::{
     AddPendingDeviceRequestDto, ApproveDeviceRequestDto, CreateEpochRequestDto,
-    PostDeviceRecoveryEnvelopeRequestDto, PutKeyBackupRequestDto, RecoveryBackupPayloadDto,
-    SetE2ePublicKeyRequestDto, UnlockCompleteRequestDto,
+    MigrateLegacyDeviceRequestDto, PostDeviceRecoveryEnvelopeRequestDto, PutKeyBackupRequestDto,
+    RecoveryBackupPayloadDto, SetE2ePublicKeyRequestDto, UnlockCompleteRequestDto,
 };
 
 use crate::application::{
     AddPendingDeviceError, ApproveDeviceError, CreateEpochError, GetE2ePublicKeyError,
-    PutKeyBackupError, PutRecoveryBackupError, RecoverKeyError, RevokeDeviceError,
-    SetE2ePublicKeyError, UnlockChallengeError, UnlockCompleteError,
+    MigrateLegacyDeviceError, PutKeyBackupError, PutRecoveryBackupError, RecoverKeyError,
+    RevokeDeviceError, SetE2ePublicKeyError, UnlockChallengeError, UnlockCompleteError,
 };
 use crate::http::{CurrentUser, MessagingState};
 
@@ -267,6 +267,46 @@ pub async fn add_pending_device(
         )
             .into_response(),
         Err(AddPendingDeviceError::Internal(e)) => crate::http::internal(e),
+    }
+}
+
+/// POST .../epochs/{keyEpochId}/devices/migrate-legacy (errata-7).
+pub async fn migrate_legacy_device(
+    State(state): State<MessagingState>,
+    Extension(user): Extension<CurrentUser>,
+    Path(key_epoch_id): Path<uuid::Uuid>,
+    Json(body): Json<MigrateLegacyDeviceRequestDto>,
+) -> Response {
+    match state
+        .epochs
+        .migrate_legacy_device(user.0, key_epoch_id, body)
+        .await
+    {
+        Ok(dto) => Json(dto).into_response(),
+        Err(MigrateLegacyDeviceError::AccountNotInRequiredState(msg)) => (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "code": "messaging.e2e.devices.not_allowed_in_current_account_state",
+                "error": msg
+            })),
+        )
+            .into_response(),
+        Err(MigrateLegacyDeviceError::InvalidRequest(msg)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
+        Err(MigrateLegacyDeviceError::Forbidden(msg)) => (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
+        Err(MigrateLegacyDeviceError::Conflict(msg)) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
+        Err(MigrateLegacyDeviceError::Internal(e)) => crate::http::internal(e),
     }
 }
 

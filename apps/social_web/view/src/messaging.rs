@@ -193,6 +193,34 @@ pub const LABEL_VIDEO_UNAVAILABLE_ATTR: &str = "data-flora-label-video-unavailab
 pub const LABEL_MORE_CONVERSATIONS_ATTR: &str = "data-flora-label-more-conversations";
 /// Thread older-page control.
 pub const LABEL_MORE_MESSAGES_ATTR: &str = "data-flora-label-more-messages";
+/// Trusted-devices section title.
+pub const LABEL_DEVICES_TITLE_ATTR: &str = "data-flora-label-devices-title";
+/// Trusted-devices section intro.
+pub const LABEL_DEVICES_INTRO_ATTR: &str = "data-flora-label-devices-intro";
+/// Trusted-devices reload control.
+pub const LABEL_DEVICES_REFRESH_ATTR: &str = "data-flora-label-devices-refresh";
+/// Trusted-devices empty list line.
+pub const LABEL_DEVICES_EMPTY_ATTR: &str = "data-flora-label-devices-empty";
+/// Device status `Active`.
+pub const LABEL_DEVICES_ACTIVE_ATTR: &str = "data-flora-label-devices-active";
+/// Device status `Pending`.
+pub const LABEL_DEVICES_PENDING_ATTR: &str = "data-flora-label-devices-pending";
+/// Device status `Revoked`.
+pub const LABEL_DEVICES_REVOKED_ATTR: &str = "data-flora-label-devices-revoked";
+/// Marker of the device that opened this page.
+pub const LABEL_DEVICES_CURRENT_ATTR: &str = "data-flora-label-devices-current";
+/// Approve control of a pending device.
+pub const LABEL_DEVICES_APPROVE_ATTR: &str = "data-flora-label-devices-approve";
+/// Approve control while the request runs.
+pub const LABEL_DEVICES_APPROVING_ATTR: &str = "data-flora-label-devices-approving";
+/// Approve success line.
+pub const LABEL_DEVICES_APPROVED_ATTR: &str = "data-flora-label-devices-approved";
+/// Device registry failure line.
+pub const LABEL_DEVICES_ERROR_ATTR: &str = "data-flora-label-devices-error";
+/// The page has no registered device row to show.
+pub const LABEL_DEVICES_UNAVAILABLE_ATTR: &str = "data-flora-label-devices-unavailable";
+/// This device is pending and cannot approve itself.
+pub const LABEL_DEVICES_PENDING_SELF_ATTR: &str = "data-flora-label-devices-pending-self";
 
 /// Conversation list container.
 pub const CONVERSATIONS_ID: &str = "flora-chat-conversations";
@@ -224,6 +252,35 @@ pub const UNLOCK_PASSWORD_ID: &str = "flora-chat-unlock-password";
 pub const UNLOCK_SUBMIT_ID: &str = "flora-chat-unlock-submit";
 /// Unlock error line.
 pub const UNLOCK_ERROR_ID: &str = "flora-chat-unlock-error";
+/// Trusted-devices section container.
+pub const DEVICES_ID: &str = "flora-chat-devices";
+/// Trusted-devices status line.
+pub const DEVICES_STATUS_ID: &str = "flora-chat-devices-status";
+/// Trusted-devices list.
+pub const DEVICES_LIST_ID: &str = "flora-chat-devices-list";
+/// Trusted-devices reload control.
+pub const DEVICES_REFRESH_ID: &str = "flora-chat-devices-refresh";
+/// Trusted-devices failure line.
+pub const DEVICES_ERROR_ID: &str = "flora-chat-devices-error";
+/// Hidden node carrying the trusted-devices labels.
+pub const DEVICES_LABELS_ID: &str = "flora-chat-devices-labels";
+
+/// Document attribute carrying the device-registry phase for tests/telemetry.
+pub const DEVICE_STATE_ATTR: &str = "data-flora-devices";
+/// No resolve or registry read has finished yet.
+pub const DEVICE_OFF: &str = "off";
+/// The entry is registering or reading the device list.
+pub const DEVICE_ENROLLING: &str = "enrolling";
+/// This device is registered and trusted.
+pub const DEVICE_ACTIVE: &str = "active";
+/// This device is registered but waits for an approve from another active one.
+pub const DEVICE_PENDING_SELF: &str = "pending-self";
+/// This device is revoked in the epoch.
+pub const DEVICE_REVOKED: &str = "revoked";
+/// The epoch lists other devices and none carries this device's keys.
+pub const DEVICE_FOREIGN: &str = "foreign";
+/// The registry could not be read.
+pub const DEVICE_UNAVAILABLE: &str = "unavailable";
 /// Locked-composer panel (replaced by the composer when keys open).
 pub const LOCKED_ID: &str = "flora-chat-locked";
 /// Composer form.
@@ -415,6 +472,34 @@ pub struct MessagingContent {
     pub more_conversations: String,
     /// Thread older-page control.
     pub more_messages: String,
+    /// Trusted-devices heading.
+    pub devices_title: String,
+    /// Trusted-devices explanation.
+    pub devices_intro: String,
+    /// Trusted-devices reload control.
+    pub devices_refresh: String,
+    /// Empty trusted-devices list.
+    pub devices_empty: String,
+    /// Device status `Active`.
+    pub devices_active: String,
+    /// Device status `Pending`.
+    pub devices_pending: String,
+    /// Device status `Revoked`.
+    pub devices_revoked: String,
+    /// Marker of the current device.
+    pub devices_current: String,
+    /// Approve control label.
+    pub devices_approve: String,
+    /// Approve control while the request runs.
+    pub devices_approving: String,
+    /// Approve success line.
+    pub devices_approved: String,
+    /// Registry failure line.
+    pub devices_error: String,
+    /// No registered device row for this page.
+    pub devices_unavailable: String,
+    /// This device is pending and cannot approve itself.
+    pub devices_pending_self: String,
     /// Preview text of an undecrypted FSCP message.
     pub locked_preview: String,
     /// Data-loading failure line.
@@ -510,6 +595,20 @@ impl MessagingContent {
             video_unavailable: message("messaging.chat.video.unavailable")?,
             more_conversations: message("messaging.chat.more_conversations")?,
             more_messages: message("messaging.chat.more_messages")?,
+            devices_title: message("messaging.chat.devices.title")?,
+            devices_intro: message("messaging.chat.devices.intro")?,
+            devices_refresh: message("messaging.chat.devices.refresh")?,
+            devices_empty: message("messaging.chat.devices.empty")?,
+            devices_active: message("messaging.chat.devices.status.active")?,
+            devices_pending: message("messaging.chat.devices.status.pending")?,
+            devices_revoked: message("messaging.chat.devices.status.revoked")?,
+            devices_current: message("messaging.chat.devices.current")?,
+            devices_approve: message("messaging.chat.devices.approve")?,
+            devices_approving: message("messaging.chat.devices.approving")?,
+            devices_approved: message("messaging.chat.devices.approved")?,
+            devices_error: message("messaging.chat.devices.error")?,
+            devices_unavailable: message("messaging.chat.devices.unavailable")?,
+            devices_pending_self: message("messaging.chat.devices.pending_self")?,
             locked_preview: message("messaging.chat.locked_preview")?,
             load_error: message("messaging.chat.load_error")?,
             retry: message("messaging.chat.retry")?,
@@ -603,6 +702,20 @@ pub fn body_html(content: MessagingContent) -> String {
     let video_pick_control = content.video_pick.clone();
     let more_conversations = content.more_conversations.clone();
     let more_messages = content.more_messages.clone();
+    let devices_title = content.devices_title.clone();
+    let devices_intro = content.devices_intro.clone();
+    let devices_refresh = content.devices_refresh.clone();
+    let devices_empty = content.devices_empty.clone();
+    let devices_active = content.devices_active.clone();
+    let devices_pending = content.devices_pending.clone();
+    let devices_revoked = content.devices_revoked.clone();
+    let devices_current = content.devices_current.clone();
+    let devices_approve = content.devices_approve.clone();
+    let devices_approving = content.devices_approving.clone();
+    let devices_approved = content.devices_approved.clone();
+    let devices_error = content.devices_error.clone();
+    let devices_unavailable = content.devices_unavailable.clone();
+    let devices_pending_self = content.devices_pending_self.clone();
     let load_error = content.load_error.clone();
     let retry = content.retry.clone();
     let noscript = content.noscript.clone();
@@ -697,6 +810,22 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-video-unsupported=video_unsupported
                 data-flora-label-video-unavailable=video_unavailable
             ></div>
+            <div id=DEVICES_LABELS_ID hidden=true
+                data-flora-label-devices-title=devices_title.clone()
+                data-flora-label-devices-intro=devices_intro.clone()
+                data-flora-label-devices-refresh=devices_refresh.clone()
+                data-flora-label-devices-empty=devices_empty.clone()
+                data-flora-label-devices-active=devices_active
+                data-flora-label-devices-pending=devices_pending
+                data-flora-label-devices-revoked=devices_revoked
+                data-flora-label-devices-current=devices_current
+                data-flora-label-devices-approve=devices_approve
+                data-flora-label-devices-approving=devices_approving
+                data-flora-label-devices-approved=devices_approved
+                data-flora-label-devices-error=devices_error.clone()
+                data-flora-label-devices-unavailable=devices_unavailable
+                data-flora-label-devices-pending-self=devices_pending_self
+            ></div>
             <h1 class="flora-page__title">{title}</h1>
             <p class="flora-page__intro">{description}</p>
             <p id=BRIDGE_STATUS_ID role="status" aria-live="polite">{waiting_label}</p>
@@ -723,6 +852,30 @@ pub fn body_html(content: MessagingContent) -> String {
                     <button id=UNLOCK_SUBMIT_ID type="submit">{unlock_submit}</button>
                 </form>
                 <p id=UNLOCK_ERROR_ID role="alert" hidden=true></p>
+            </section>
+            <section
+                id=DEVICES_ID
+                class="flora-chat__devices"
+                aria-labelledby="flora-chat-devices-title"
+                data-flora-devices=DEVICE_OFF
+                hidden=true
+            >
+                <h2 id="flora-chat-devices-title" class="flora-chat__heading">
+                    {devices_title}
+                </h2>
+                <p class="flora-chat__devices-intro">{devices_intro}</p>
+                <p id=DEVICES_STATUS_ID role="status" aria-live="polite">
+                    {devices_empty}
+                </p>
+                <ul id=DEVICES_LIST_ID class="flora-chat__devices-list"></ul>
+                <button
+                    id=DEVICES_REFRESH_ID
+                    type="button"
+                    class="flora-chat__devices-refresh"
+                >
+                    {devices_refresh}
+                </button>
+                <p id=DEVICES_ERROR_ID role="alert" hidden=true>{devices_error}</p>
             </section>
             <div class="flora-chat">
                 <section class="flora-chat__panel" aria-labelledby="flora-chat-list-title">
@@ -954,6 +1107,16 @@ mod tests {
         assert!(body.contains("data-flora-label-photo-preview-item="));
         assert!(body.contains("data-flora-label-video-preview="));
         assert!(body.contains("data-flora-label-video-load="));
+        assert!(body.contains("id=\"flora-chat-devices\""));
+        assert!(body.contains("data-flora-devices=\"off\""));
+        assert!(body.contains("id=\"flora-chat-devices-status\""));
+        assert!(body.contains("id=\"flora-chat-devices-list\""));
+        assert!(body.contains("id=\"flora-chat-devices-refresh\""));
+        assert!(body.contains("id=\"flora-chat-devices-error\""));
+        assert!(body.contains("aria-labelledby=\"flora-chat-devices-title\""));
+        assert!(body.contains("data-flora-label-devices-title="));
+        assert!(body.contains("data-flora-label-devices-approve="));
+        assert!(body.contains("data-flora-label-devices-pending-self="));
         assert!(body.contains("type=\"password\""));
         assert!(body.contains("<noscript>"));
         assert!(!body.contains("data-flora-payload"));

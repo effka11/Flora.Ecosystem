@@ -1655,3 +1655,64 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - **Границы:** новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Публичные HTTP-контракты `flora-api`, схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты; i18n/контрактные артефакты не менялись. `/flora-fscp-e2e` применён (wire/эпохи/backup не тронуты).
 - **Гейты:** `cargo fmt --all --check`; clippy workspace `-D warnings`; clippy `social-web-wasm-entry --features chat --target wasm32-unknown-unknown` `-D warnings`; `cargo test --workspace` — **2692 passed, 0 failed, 7 ignored** (+9); `flora-client-fscp --lib` **4**; `flora-client-fscp --test devices` **5** (pending payload = local public halves, approve signature проверяется относительно canonical, unregistered fail-closed без вызова сети, list/status/parser, transport propagation); `social-web-wasm-entry --features chat --lib` **70** (+2: epoch-scoped device URLs, non-UUID guard); `check_client_web_features` map exact (`fscp` wasm 89); `check_path_names` 2 898/0; `doc-lint` 135/0; `check_fscp_purity` 0 violations; `node --test` 178/178; validator 76; architecture-docs 76+0/29; `cargo deny` ok. `bridge_e2e` — **48 результатов: 45 ran зелёные, 3 WebKit skipped** (`voice`/`video`/`video-transcode`), лейбл `P6-2t-device-enrollment-kernel`, прежние сценарии без регрессий; новый chat artifact `1814f688ed042eb9` 1 766 047 B raw / **579 693 B gzip** (`chat` ≤1.3 MB).
 - **Residual:** **P6-2u** — device-registry/epoch-identity prerequisite (heal/`PUT key-backup` с companion keys или `POST epochs`), approve-UI на уже зарегистрированном устройстве; **P6-2v** — target-side `GET recover-key`, открытие D2D-конверта, восстановление primary-epoch материала, unlock-complete в `recovering`, wipe старых ключей; key-backup heal с паролем (blocked на proven-password seam: `ensure_key_backup_on_server` пишет только `missing`/`unreadable` при `authoritative_overwrite`). Stickers — каталог/UI по D-P6-2-1; collage сверх 4, voice/video-коллажи, DOM-to-image share export и media-origin signed URL — P6-4; FRC-V/FRC-I decode — P7-4; групповой голос/фото/видео; WebKit recording/video E2E; bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен; изменения волн P6-2s/P6-2t не закоммичены.** Evidence — [`p6_2_evidence.md`](p6_2_evidence.md).
+
+### Wave P6-2u — device registry migration + approve UI — 2026-11-26
+
+- **Модель:** runtime — `opencode/go/deepseek-v4.1-flash` (in-thread).
+- **Entry:** HEAD `0ad5e27` (`p6-2t`), дерево чистое. Production cutover/G2/P4/P5 exit не
+  объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; key-backup heal,
+  D2D target-side, per-device shell keys и provisioning не появлялись.
+- `P6-2u | legacy device migration + approve UI | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; target D2D/unlock-complete, key-backup heal, per-device shell keys, stickers/collages, provisioning — residual) | гейты ниже | static migrate-legacy route; legacy-binding preconditions; kernel ensure_registered_device; devices panel; E2E devices 3/3`
+- **Архитектурное решение:** записано в [`p6_2_decisions.md`](p6_2_decisions.md) **D-P6-2-3**:
+  genesis-устройство не enroll-ится, а **мигрируется** — серверный
+  `POST .../devices/migrate-legacy` (только bootstrap epoch) переносит существующую legacy-привязку
+  `(user_e2e_keys.deviceUuid, agreementKey)` в `user_device_keys` как `Active` только когда
+  epoch ещё не имеет ни одной строки устройства, agreement-ключ побайтово совпадает с
+  сохранённым legacy-ключом, а FSM допускает `active`/`active_new_epoch`/`recovering`/
+  `not_initialized`. Approve-подпись для genesis не запрашивается: это миграция уже
+  установленного доверия, а не новое устройство; любое последующее устройство по-прежнему
+  идёт через `pending` + Ed25519-подпись active-устройства. `PUT key-backup`-companion+backfill
+  и `POST epochs` отклонены (backup-зависимость / destructive locked-only). Клиентское ядро
+  `ensure_registered_device` мигрирует только пустую epoch, переиспользует active-строку по
+  паре signing+agreement ключей, pending репортит без self-approve, чужую epoch — `Foreign`
+  без записи. Shell-панель `chat_devices` показывает реестр, refresh и approve для `Pending`;
+  материал дублируется только на время approve, панель очищается на lock/idle, late response
+  отсекается generation-счётчиком. Все браузеры legacy-аккаунта делят один `deviceUuid` —
+  per-device ключи shell — отдельный срез.
+- **Границы:** новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14.
+  Публичный HTTP-контракт расширен одним маршрутом и двумя DTO в `flora-messaging-contracts`;
+  схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не менялись;
+  `products/fscp/ts`/`apps/web/lib/fscp` не тронуты; i18n 233 ключа × 3 locale. `/flora-fscp-e2e`
+  применён (server-side реестр устройств + клиентская оркестрация; конверт/эпохи/backup не
+  тронуты).
+- **Гейты:** `cargo fmt --all --check`; clippy workspace `-D warnings`; clippy
+  `social-web-wasm-entry --features chat --target wasm32-unknown-unknown` `-D warnings`;
+  `cargo test --workspace` — **2703 passed, 0 failed, 7 ignored** (+11);
+  `flora-client-fscp --test devices` **11** (+6); `flora-messaging --lib` **86** (+2);
+  `flora-messaging --test device_registry_pg` — 3 gated PG-теста (без `FLORA_DEVICE_PG=1` —
+  no-op; локальный PG в этом окружении недоступен — `connect: PoolTimedOut`);
+  `flora-tokens` parity 6 (233 × 3); `social-web-view` 45; `social-web-server` 62;
+  `social-messaging-server` 6; `social-web-wasm-entry --features chat --lib` 70; contracts
+  `check` 10 / `generate --check` 18; `check_path_names` 2 900/0; `doc-lint` 135/0;
+  `check_fscp_purity` 0; `check_client_web_features` map exact (`fscp` wasm 89);
+  `node --test` 178/178; validator 76; architecture-docs 76+0/29; `cargo deny` ok; typecheck ok;
+  lint 0 errors (30 pre-existing mobile warnings); `npm test` 1 083/1 084 — известный
+  mobile RN-entry residual (Flow `typeof` parse в `react-native/index.js`), не менялся.
+  Chat artifact `488cce15c51d4401` 1 809 153 B raw / **577 728 B gzip** (`chat` ≤1.3 MB).
+  `bridge_e2e` — **51 результат = 17 сценариев × 3**: 48 ran зелёные, WebKit `voice`/`video`/
+  `video-transcode` skipped; `devices` 3/3 (миграция, current-маркер, seeded pending → approve,
+  axe 0); прежние 16 сценариев без регрессий. `ax_smoke --spawn-shell --session --axe` 30/30 × 3,
+  axe 0; `hydration_e2e --g2-smoke` 3/3 движка, green. Evidence —
+  [`p6_2_evidence.md`](p6_2_evidence.md).
+- **Residual:** **P6-2v** — target-side `GET recover-key`, открытие D2D-конверта, восстановление
+  primary-epoch материала, `unlock-complete` в `recovering`, wipe старых ключей; per-device ключи
+  shell (сейчас все браузеры делят legacy `deviceUuid`); key-backup heal с паролем (blocked на
+  proven-password seam); approve-токен не используется до P6-2v; genesis-миграция наследует
+  JWT-доверие legacy `user_e2e_keys` (stolen-JWT может занять genesis до первого unlock, ciphertext
+  не раскрывается) — на security sign-off, закрывается password-proof seam-ом вместе с heal; stickers — каталог/UI по
+  D-P6-2-1; collage сверх 4, voice/video-коллажи, DOM-to-image share export и media-origin signed
+  URL — P6-4; FRC-V/FRC-I decode — P7-4; групповой голос/фото/видео; WebKit recording/video E2E;
+  organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day
+  canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only
+  `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен;
+  изменения волны не закоммичены.**

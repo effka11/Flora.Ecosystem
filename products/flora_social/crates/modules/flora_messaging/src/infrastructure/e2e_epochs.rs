@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use flora_messaging_contracts::{
     AddPendingDeviceRequestDto, CreateEpochRequestDto, DeviceKeyEntryDto, KeyBackupPayloadDto,
-    UnlockChallengeResponseDto, UnlockCompleteRequestDto,
+    MigrateLegacyDeviceRequestDto, UnlockChallengeResponseDto, UnlockCompleteRequestDto,
 };
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -15,6 +15,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use super::e2e::E2eAccountStateRow;
+use super::franking::normalize_public_key_32;
 
 const CHALLENGE_TTL_MINUTES: i64 = 15;
 
@@ -32,6 +33,8 @@ pub enum E2eEpochRepoError {
     ProofTokenInvalid(String),
     IdempotencyConflict(String),
     Conflict(String),
+    /// Malformed request input (400), e.g. a public key that is not 32 bytes.
+    InvalidRequest(String),
     Internal(String),
 }
 
@@ -656,6 +659,266 @@ pub async fn add_pending_device(
     Ok(device_uuid)
 }
 
+/// POST .../epochs/{keyEpochId}/devices/migrate-legacy — errata-7.
+///
+/// Records the account's **existing** legacy binding (`user_e2e_keys`: `(deviceUuid, agreementKey)`)
+/// as the epoch's genesis device. This is a migration, not an enrollment: it is allowed only while
+/// the epoch has no device rows, it never changes the legacy device id, and it requires the
+/// presented agreement key to match the stored binding byte-for-byte. The epoch identity index is
+/// written from the same request, exactly as `PUT key-backup` does for companion keys; every later
+/// device still needs `pending` + an active device's Ed25519 approve.
+///
+/// # Errors
+///
+/// [`E2eEpochRepoError::InvalidRequest`] for a malformed public key,
+/// [`E2eEpochRepoError::Forbidden`] when the account has no matching legacy binding,
+/// [`E2eEpochRepoError::Conflict`] when the epoch already lists devices or the stored identity
+/// differs, and [`E2eEpochRepoError::AccountNotInRequiredState`] for a forbidden FSM state.
+pub async fn migrate_legacy_device(
+    pool: &PgPool,
+    user_uuid: Uuid,
+    key_epoch_id: Uuid,
+    request: &MigrateLegacyDeviceRequestDto,
+) -> Result<Uuid, E2eEpochRepoError> {
+    // The legacy binding belongs to the v1 bootstrap epoch; named epochs are created through
+    // `POST epochs` / `unlock-complete`, never by migration.
+    if key_epoch_id != fscp_core::BOOTSTRAP_KEY_EPOCH_ID {
+        return Err(E2eEpochRepoError::InvalidRequest(
+            "Legacy migration is only available for the bootstrap key epoch.".into(),
+        ));
+    }
+    let (signing, agreement) = normalize_migrate_legacy_keys(request)?;
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+    // Competitive first inserts of one epoch's genesis row are serialized by an advisory lock:
+    // `FOR UPDATE` cannot lock a row that does not exist yet.
+    let lock_scope = format!("{user_uuid}:{key_epoch_id}:device-migrate");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(&lock_scope)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+
+    let state: Option<E2eAccountStateRow> = sqlx::query_as(
+        r#"
+        SELECT state, "freeze", updated_at
+        FROM flora_core.user_e2e_account_states
+        WHERE user_uuid = $1
+        "#,
+    )
+    .bind(user_uuid)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+
+    // NotInitialized is the state of an account whose device created a fresh identity and never
+    // uploaded a password backup; the legacy binding still proves the account's E2E identity.
+    let allowed = !state.as_ref().is_some_and(|s| s.freeze)
+        && matches!(
+            state.as_ref().map(|s| s.state.as_str()),
+            None | Some("NotInitialized")
+                | Some("Active")
+                | Some("ActiveNewEpoch")
+                | Some("Recovering")
+        );
+    if !allowed {
+        return Err(E2eEpochRepoError::AccountNotInRequiredState(
+            "Legacy device migration is only allowed when the account is not locked or frozen."
+                .into(),
+        ));
+    }
+
+    let legacy: Option<(Option<Uuid>, String)> = sqlx::query_as(
+        r#"
+        SELECT device_uuid, public_key_base64
+        FROM flora_core.user_e2e_keys
+        WHERE user_uuid = $1
+        "#,
+    )
+    .bind(user_uuid)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+
+    let Some((legacy_device_uuid, legacy_key)) = legacy else {
+        return Err(E2eEpochRepoError::Forbidden(
+            "This account has no legacy E2E key binding to migrate.".into(),
+        ));
+    };
+    let Some(legacy_device_uuid) = legacy_device_uuid else {
+        return Err(E2eEpochRepoError::Forbidden(
+            "This account's legacy E2E key binding carries no device id.".into(),
+        ));
+    };
+    if normalize_public_key_32(&legacy_key).as_deref() != Some(agreement.as_str()) {
+        return Err(E2eEpochRepoError::Forbidden(
+            "The request agreement key does not match the stored legacy E2E key.".into(),
+        ));
+    }
+
+    let rows: Vec<DeviceKeyDbRow> = sqlx::query_as(
+        r#"
+        SELECT device_uuid, key_epoch_id, display_name,
+               signing_public_key_base64url, agreement_public_key_base64url,
+               status, created_at, last_seen_at, revoked_at
+        FROM flora_core.user_device_keys
+        WHERE user_uuid = $1 AND key_epoch_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(user_uuid)
+    .bind(key_epoch_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+
+    let now = OffsetDateTime::now_utc();
+    if let Some(row) = rows
+        .iter()
+        .find(|row| row.device_uuid == legacy_device_uuid)
+    {
+        let stored_signing = normalize_public_key_32(&row.signing_public_key_base64url);
+        let stored_agreement = normalize_public_key_32(&row.agreement_public_key_base64url);
+        if stored_signing.as_deref() != Some(signing.as_str())
+            || stored_agreement.as_deref() != Some(agreement.as_str())
+        {
+            return Err(E2eEpochRepoError::Conflict(
+                "The legacy device registration carries different keys.".into(),
+            ));
+        }
+        if row.status == "Revoked" {
+            return Err(E2eEpochRepoError::Conflict(
+                "Revoked device cannot be migrated.".into(),
+            ));
+        }
+        ensure_epoch_identity_tx(&mut tx, user_uuid, key_epoch_id, &signing, now).await?;
+        if row.status != "Active" {
+            sqlx::query(
+                r#"
+                UPDATE flora_core.user_device_keys
+                SET status = 'Active', last_seen_at = $4
+                WHERE device_uuid = $1 AND user_uuid = $2 AND key_epoch_id = $3
+                "#,
+            )
+            .bind(legacy_device_uuid)
+            .bind(user_uuid)
+            .bind(key_epoch_id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+        return Ok(legacy_device_uuid);
+    }
+
+    if !rows.is_empty() {
+        return Err(E2eEpochRepoError::Conflict(
+            "The key epoch already has registered devices; register as pending and approve.".into(),
+        ));
+    }
+
+    ensure_epoch_identity_tx(&mut tx, user_uuid, key_epoch_id, &signing, now).await?;
+    sqlx::query(
+        r#"
+        INSERT INTO flora_core.user_device_keys
+            (device_uuid, user_uuid, key_epoch_id, display_name,
+             signing_public_key_base64url, agreement_public_key_base64url,
+             status, created_at, last_seen_at)
+        VALUES ($1, $2, $3, $4, $5, $6, 'Active', $7, $7)
+        "#,
+    )
+    .bind(legacy_device_uuid)
+    .bind(user_uuid)
+    .bind(key_epoch_id)
+    .bind(request.display_name.as_deref().unwrap_or(""))
+    .bind(&signing)
+    .bind(&agreement)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+    Ok(legacy_device_uuid)
+}
+
+/// Validates and canonicalises the two public keys of a legacy migration request.
+fn normalize_migrate_legacy_keys(
+    request: &MigrateLegacyDeviceRequestDto,
+) -> Result<(String, String), E2eEpochRepoError> {
+    let signing =
+        normalize_public_key_32(&request.signing_public_key_base64_url).ok_or_else(|| {
+            E2eEpochRepoError::InvalidRequest(
+                "signingPublicKeyBase64Url must be a 32-byte Ed25519 public key.".into(),
+            )
+        })?;
+    let agreement =
+        normalize_public_key_32(&request.agreement_public_key_base64_url).ok_or_else(|| {
+            E2eEpochRepoError::InvalidRequest(
+                "agreementPublicKeyBase64Url must be a 32-byte X25519 public key.".into(),
+            )
+        })?;
+    Ok((signing, agreement))
+}
+
+/// Inserts the epoch identity row or checks that the stored key matches the presented one.
+async fn ensure_epoch_identity_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_uuid: Uuid,
+    key_epoch_id: Uuid,
+    signing_public_key_base64url: &str,
+    now: OffsetDateTime,
+) -> Result<(), E2eEpochRepoError> {
+    let existing: Option<EpochIdentityDbRow> = sqlx::query_as(
+        r#"
+        SELECT key_epoch_id, epoch_account_identity_public_key_base64url
+        FROM flora_core.key_epoch_public_identities
+        WHERE user_uuid = $1 AND key_epoch_id = $2
+        "#,
+    )
+    .bind(user_uuid)
+    .bind(key_epoch_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+
+    if let Some(existing) = existing {
+        if normalize_public_key_32(&existing.epoch_account_identity_public_key_base64url).as_deref()
+            != Some(signing_public_key_base64url)
+        {
+            return Err(E2eEpochRepoError::Conflict(
+                "The epoch identity key differs from the stored one.".into(),
+            ));
+        }
+        return Ok(());
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO flora_core.key_epoch_public_identities
+            (user_uuid, key_epoch_id, epoch_account_identity_public_key_base64url,
+             created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $4)
+        "#,
+    )
+    .bind(user_uuid)
+    .bind(key_epoch_id)
+    .bind(signing_public_key_base64url)
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| E2eEpochRepoError::Internal(e.to_string()))?;
+    Ok(())
+}
+
 pub async fn fetch_devices(
     pool: &PgPool,
     user_uuid: Uuid,
@@ -1151,5 +1414,45 @@ impl From<DeviceKeyDbRow> for DeviceKeyEntryDto {
             last_seen_at: r.last_seen_at.map(format_utc),
             revoked_at: r.revoked_at.map(format_utc),
         }
+    }
+}
+
+#[cfg(test)]
+mod migrate_legacy_tests {
+    use super::*;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+
+    fn request(signing: &str, agreement: &str) -> MigrateLegacyDeviceRequestDto {
+        MigrateLegacyDeviceRequestDto {
+            signing_public_key_base64_url: signing.to_string(),
+            agreement_public_key_base64_url: agreement.to_string(),
+            display_name: Some("Shell".into()),
+        }
+    }
+
+    #[test]
+    fn std_and_url_safe_keys_normalize_to_one_canonical_form() {
+        let key = [7u8; 32];
+        let canonical = URL_SAFE_NO_PAD.encode(key);
+        let std = STANDARD.encode(key);
+        assert!(std.contains('='));
+        let (signing, agreement) =
+            normalize_migrate_legacy_keys(&request(&std, &std)).expect("normalised");
+        assert_eq!(signing, canonical);
+        assert_eq!(agreement, canonical);
+    }
+
+    #[test]
+    fn malformed_or_wrong_length_keys_are_invalid_requests() {
+        let short = URL_SAFE_NO_PAD.encode([1u8; 31]);
+        let garbage = "not base64!";
+        assert!(matches!(
+            normalize_migrate_legacy_keys(&request(&short, &URL_SAFE_NO_PAD.encode([2u8; 32]))),
+            Err(E2eEpochRepoError::InvalidRequest(_))
+        ));
+        assert!(matches!(
+            normalize_migrate_legacy_keys(&request(&URL_SAFE_NO_PAD.encode([2u8; 32]), garbage)),
+            Err(E2eEpochRepoError::InvalidRequest(_))
+        ));
     }
 }

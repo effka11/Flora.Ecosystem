@@ -68,16 +68,17 @@ pub mod core_profile {
 #[cfg(feature = "fscp")]
 pub mod fscp_profile {
     pub use flora_client_fscp::{
-        Clock, E2eApi, FSCP_PROFILE_STATE_KIND, FscpBootstrapError, FscpBootstrapResult,
-        FscpBootstrapStatus, FscpDeviceApi, FscpDeviceApproval, FscpDeviceEntry, FscpDeviceError,
-        FscpDeviceStatus, FscpE2eState, FscpKeyMaterialError, FscpKnownBackup, FscpLocalMaterial,
+        BOOTSTRAP_KEY_EPOCH_ID, Clock, E2eApi, FSCP_PROFILE_STATE_KIND, FscpBootstrapError,
+        FscpBootstrapResult, FscpBootstrapStatus, FscpDeviceApi, FscpDeviceApproval,
+        FscpDeviceEnrollment, FscpDeviceEntry, FscpDeviceError, FscpDeviceStatus, FscpE2eState,
+        FscpEnrollmentState, FscpKeyMaterialError, FscpKnownBackup, FscpLocalMaterial,
         FscpLocalMaterialError, FscpPendingDevice, FscpPendingOperation, FscpProfileRecord,
         FscpReadSnapshot, FscpResolveOptions, FscpResolveOutcome, FscpResolvePorts,
         FscpRetryOptions, FscpTransportFailureClass, KeyStorage, OwnerSerializer, Rng, Sleeper,
         TransportError, agreement_public_key_base64_url, approve_pending_device,
-        clear_fscp_material_for_user, list_devices, load_fscp_local_material,
-        local_material_self_check, parse_device_entries, persist_fscp_local_material,
-        register_pending_device, resolve_fscp_material_on_device,
+        clear_fscp_material_for_user, ensure_registered_device, list_devices,
+        load_fscp_local_material, local_material_self_check, parse_device_entries,
+        persist_fscp_local_material, register_pending_device, resolve_fscp_material_on_device,
     };
     pub use flora_client_fscp_state::{FSCP_STATE_KINDS, FscpStateKind};
     pub use fscp_client::{
