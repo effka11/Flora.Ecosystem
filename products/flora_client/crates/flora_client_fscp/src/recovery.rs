@@ -211,6 +211,7 @@ impl From<FscpDeviceError> for FscpRecoveryError {
             FscpDeviceError::Protocol => Self::Protocol,
             FscpDeviceError::NotRegistered => Self::NotRegistered,
             FscpDeviceError::Signing => Self::Signing,
+            FscpDeviceError::RandomSource => Self::RandomSource,
         }
     }
 }

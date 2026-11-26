@@ -360,6 +360,19 @@ pub(crate) fn device_panel_can_approve() -> bool {
     })
 }
 
+/// Swaps the open material after a profile rewrite (device-identity conversion).
+///
+/// A lock or logout that raced the write cleared the slot first; the converted profile is then
+/// already on disk and the next resolve opens it, so a closed slot stays closed here.
+pub(crate) fn replace_open_material(material: FscpLocalMaterial) {
+    FSCP.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_some() {
+            *slot = Some(material);
+        }
+    });
+}
+
 /// Localized labels the SSR page hands to the entry as `data-flora-label-*`.
 struct ChatLabels {
     locked_preview: String,
@@ -5802,6 +5815,7 @@ pub(crate) fn config_attr(document: &Document, attribute: &str) -> String {
         view::PHOTO_LABELS_ID,
         view::VIDEO_LABELS_ID,
         view::DEVICES_LABELS_ID,
+        view::DEVICES_CONVERT_LABELS_ID,
         view::RECOVERY_LABELS_ID,
     ] {
         if let Some(value) = document

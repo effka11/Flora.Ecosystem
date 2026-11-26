@@ -47,8 +47,9 @@
  *     control sends one message with both image blocks, and both bubbles open
  *     independently (`P6-2q`).
  *   - devices: the first shell login migrates the legacy binding into the key
- *     registry, the panel shows the current active device, and a pending device
- *     seeded by the stub is approved by it (`P6-2u`).
+ *     registry, the panel shows the current active device, the browser takes its
+ *     own per-device identity on request (`P6-2z`), and a pending device seeded by
+ *     the stub is approved by it (`P6-2u`).
  *   - recovery: a second browser without E2E material cannot open the old
  *     password backup, enrolls a pending identity, survives a reload, waits for
  *     the trusted device to approve it and to send the recovery key, then
@@ -1548,7 +1549,7 @@ async function runDevicesBrowser(
       timeout: 30000,
     });
     const frameHandle = await page.waitForSelector("#flora-messaging-frame");
-    const chat = await frameHandle.contentFrame();
+    let chat = await frameHandle.contentFrame();
     if (!chat) throw new Error("messaging iframe did not load");
     chat.on("console", (message) => {
       if (message.type() === "error")
@@ -1578,6 +1579,77 @@ async function runDevicesBrowser(
       (await chat
         .locator("#flora-chat-devices-list li .flora-chat__device-current")
         .count()) === 1;
+
+    // --- `P6-2z`: the legacy browser takes its own device identity on request.
+    checks.convertOffered =
+      (await chat.locator("#flora-chat-devices-convert").isVisible()) &&
+      (await chat.locator("#flora-chat-devices-convert-hint").isVisible());
+    const legacyUuid = stub.state.legacyDeviceUuid;
+    await chat.click("#flora-chat-devices-convert");
+    await chat.waitForFunction(
+      () =>
+        (
+          document.querySelector("#flora-chat-devices-error")?.textContent ?? ""
+        ).includes("own key"),
+      undefined,
+      { timeout: 30000 },
+    );
+    checks.converted = true;
+    checks.convertRequest =
+      stub.requests.some(
+        (entry) =>
+          entry.method === "POST" && entry.url.endsWith("/devices/pending"),
+      ) &&
+      stub.requests.some(
+        (entry) =>
+          entry.method === "POST" &&
+          entry.url.includes("/devices/") &&
+          entry.url.endsWith("/approve"),
+      );
+    await chat.waitForFunction(
+      () =>
+        document.querySelectorAll("#flora-chat-devices-list li").length === 2,
+      undefined,
+      { timeout: 30000 },
+    );
+    const convertedUuid = await chat
+      .locator("#flora-chat-devices-list li .flora-chat__device-current")
+      .evaluate((node) => node.closest("li")?.getAttribute("data-device"));
+    checks.convertedRow =
+      Boolean(convertedUuid) && convertedUuid !== legacyUuid;
+
+    // --- The converted profile survives a reload and stops offering the action.
+    await page.reload();
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 30000,
+    });
+    const reloadedHandle = await page.waitForSelector("#flora-messaging-frame");
+    const reloaded = await reloadedHandle.contentFrame();
+    if (!reloaded) throw new Error("messaging iframe did not load");
+    reloaded.on("console", (message) => {
+      if (message.type() === "error")
+        consoleErrors.push(`chat: ${message.text()}`);
+    });
+    await reloaded.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 30000,
+    });
+    await reloaded.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    await reloaded.waitForSelector(
+      '#flora-chat-devices[data-flora-devices="active"]',
+      { timeout: 30000 },
+    );
+    checks.convertPersisted = await reloaded
+      .locator("#flora-chat-devices-convert")
+      .isHidden();
+    checks.currentAfterReload =
+      (await reloaded
+        .locator(
+          `#flora-chat-devices-list li[data-device="${convertedUuid}"] .flora-chat__device-current`,
+        )
+        .count()) === 1;
+    chat = reloaded;
 
     const pending = stub.seedPendingDevice("Test phone");
     await chat.click("#flora-chat-devices-refresh");
@@ -1659,6 +1731,12 @@ async function runDevicesBrowser(
     checks.migrated &&
     checks.singleDevice &&
     checks.currentMarked &&
+    checks.convertOffered &&
+    checks.converted &&
+    checks.convertRequest &&
+    checks.convertedRow &&
+    checks.convertPersisted &&
+    checks.currentAfterReload &&
     checks.pendingRow &&
     checks.pendingName &&
     checks.approveButton &&
@@ -3972,7 +4050,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2y-trusted-device-recovery-target",
+      slice: "P6-2z-per-browser-device-identity",
       shellOrigin,
       messagingOrigin,
       server,

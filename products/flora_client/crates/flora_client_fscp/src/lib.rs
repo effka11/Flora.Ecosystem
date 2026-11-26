@@ -23,8 +23,9 @@
 //! ([`ensure_key_backup_on_server`] with its ports, options and skip vocabulary) and the orchestrator
 //! [`sync_fscp_on_login`] with [`FscpSyncPorts`] / [`FscpSyncOnLoginOptions`] /
 //! [`FscpSyncOnLoginResult`]), the epoch check ([`check_fscp_epoch`]), and the device enrollment
-//! kernel ([`ensure_registered_device`] / [`register_pending_device`] / [`list_devices`] /
-//! [`approve_pending_device`] over [`FscpDeviceApi`], and the device recovery slice
+//!   kernel ([`ensure_registered_device`] / [`register_pending_device`] / [`list_devices`] /
+//!   [`approve_pending_device`] / [`convert_legacy_device_identity`] over [`FscpDeviceApi`], and the
+//!   device recovery slice
 //! ([`deliver_recovery_envelope`] / [`open_recovered_material`] /
 //! [`build_unlock_complete_payload`] / [`complete_unlock_recovery`] over [`FscpRecoveryApi`]).
 //!
@@ -63,10 +64,10 @@ pub use bootstrap::{
     retry_pending_fscp_operation, sync_fscp_device_uuid,
 };
 pub use devices::{
-    FscpDeviceApi, FscpDeviceApproval, FscpDeviceEnrollment, FscpDeviceEntry, FscpDeviceError,
-    FscpDeviceStatus, FscpEnrollmentState, FscpPendingDevice, approve_pending_device,
-    device_signing_public_key_base64_url, ensure_registered_device, list_devices,
-    parse_device_entries, register_pending_device,
+    FscpDeviceApi, FscpDeviceApproval, FscpDeviceConversion, FscpDeviceEnrollment, FscpDeviceEntry,
+    FscpDeviceError, FscpDeviceStatus, FscpEnrollmentState, FscpPendingDevice,
+    approve_pending_device, convert_legacy_device_identity, device_signing_public_key_base64_url,
+    ensure_registered_device, list_devices, parse_device_entries, register_pending_device,
 };
 pub use epoch::{FscpClientEpoch, FscpEpochError, FscpEpochOutcome, check_fscp_epoch};
 pub use key_backup_bootstrap::{

@@ -12,8 +12,9 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use flora_client_fscp::{
-    FscpDeviceApi, FscpDeviceError, FscpEnrollmentState, TransportError, approve_pending_device,
-    ensure_registered_device, list_devices, register_pending_device,
+    FscpDeviceApi, FscpDeviceConversion, FscpDeviceError, FscpEnrollmentState, Rng, TransportError,
+    approve_pending_device, convert_legacy_device_identity, ensure_registered_device, list_devices,
+    register_pending_device,
 };
 use fscp_client::FscpLocalMaterial;
 use fscp_crypto::base64url;
@@ -64,6 +65,18 @@ fn identity(seed: u8, device: Option<&str>) -> FscpLocalMaterial {
         *signing.secret_key_bytes(),
         device.map(str::to_owned),
     )
+}
+
+/// Deterministic entropy for the device-keypair generation.
+struct CounterRng(u64);
+
+impl Rng for CounterRng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .rotate_left(17)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -400,6 +413,208 @@ fn an_accepted_migration_with_no_visible_row_fails_closed() {
 
     assert!(matches!(
         block_on(ensure_registered_device(&api, &material, EPOCH, "Shell")),
+        Err(FscpDeviceError::Protocol)
+    ));
+}
+
+#[test]
+fn conversion_registers_a_fresh_keypair_approved_by_the_epoch_row() {
+    // Legacy profile: epoch halves, the migrated genesis row carries the very same halves.
+    let material = identity(12, Some(APPROVER));
+    let api = FakeDeviceApi {
+        lists: RefCell::new(vec![json!([device_row(
+            &material, APPROVER, "Active", EPOCH
+        )])]),
+        pending: RefCell::new(Some(json!({ "deviceUuid": NEW_DEVICE }))),
+        approve: RefCell::new(Some(json!({ "deviceUuid": NEW_DEVICE }))),
+        ..FakeDeviceApi::default()
+    };
+    let mut rng = CounterRng(7);
+
+    let outcome = block_on(convert_legacy_device_identity(
+        &api, &material, OWNER, EPOCH, "Shell", &mut rng,
+    ))
+    .expect("conversion");
+
+    let FscpDeviceConversion::Converted {
+        material: converted,
+        device_uuid,
+    } = outcome
+    else {
+        panic!("expected a converted identity, got {outcome:?}");
+    };
+    assert_eq!(device_uuid, NEW_DEVICE);
+    assert_eq!(converted.device_uuid_from_server(), Some(NEW_DEVICE));
+    assert!(converted.device_keys().is_some());
+    // The epoch halves (messages, password backup) are untouched.
+    assert_eq!(
+        converted.agreement_private_key(),
+        material.agreement_private_key()
+    );
+    assert_eq!(
+        converted.signing_private_key(),
+        material.signing_private_key()
+    );
+    assert_ne!(
+        converted.device_signing_private_key(),
+        material.signing_private_key()
+    );
+
+    // The pending registration publishes the *new* device halves, not the epoch identity.
+    let pending_calls = api.pending_calls.borrow();
+    assert_eq!(pending_calls.len(), 1);
+    let device_signing =
+        Ed25519Keypair::from_secret_key_bytes(converted.device_signing_private_key())
+            .expect("device signing key");
+    assert_eq!(
+        pending_calls[0].1["signingPublicKeyBase64Url"],
+        base64url::encode(device_signing.public_key().as_bytes())
+    );
+    assert_eq!(pending_calls[0].1["displayName"], "Shell");
+    assert_ne!(
+        pending_calls[0].1["signingPublicKeyBase64Url"],
+        device_row(&material, APPROVER, "Active", EPOCH)["signingPublicKeyBase64Url"]
+    );
+
+    // The approve is signed by the *epoch* key of the active row over the server canonical line.
+    let approve_calls = api.approve_calls.borrow();
+    assert_eq!(approve_calls.len(), 1);
+    assert_eq!(approve_calls[0].0, EPOCH);
+    assert_eq!(approve_calls[0].1, NEW_DEVICE);
+    assert_eq!(approve_calls[0].2["approvingDeviceUuid"], APPROVER);
+    let canonical = format!(
+        "flora.messaging.device-approve.v1 | {OWNER} | {EPOCH} | {NEW_DEVICE} | {APPROVER}"
+    );
+    let signature = Ed25519Signature::from_slice(
+        &base64url::decode(
+            approve_calls[0].2["approvalSignatureBase64Url"]
+                .as_str()
+                .expect("signature"),
+        )
+        .expect("decode"),
+    )
+    .expect("signature shape");
+    let epoch_public =
+        Ed25519PublicKey::from_slice(&material.signing_private_key()[32..]).expect("public key");
+    verify_detached(&epoch_public, canonical.as_bytes(), &signature).expect("signature verifies");
+}
+
+#[test]
+fn conversion_migrates_an_empty_registry_before_enrolling() {
+    let material = identity(13, None);
+    let api = FakeDeviceApi {
+        lists: RefCell::new(vec![
+            json!([]),
+            json!([device_row(&material, APPROVER, "Active", EPOCH)]),
+        ]),
+        migrate: RefCell::new(Some(json!({ "deviceUuid": APPROVER }))),
+        pending: RefCell::new(Some(json!({ "deviceUuid": NEW_DEVICE }))),
+        approve: RefCell::new(Some(json!({ "deviceUuid": NEW_DEVICE }))),
+        ..FakeDeviceApi::default()
+    };
+    let mut rng = CounterRng(11);
+
+    let outcome = block_on(convert_legacy_device_identity(
+        &api, &material, OWNER, EPOCH, "Shell", &mut rng,
+    ))
+    .expect("conversion");
+
+    assert!(matches!(outcome, FscpDeviceConversion::Converted { .. }));
+    assert_eq!(api.migrate_calls.borrow().len(), 1);
+    assert_eq!(api.pending_calls.borrow().len(), 1);
+    assert_eq!(api.approve_calls.borrow().len(), 1);
+}
+
+#[test]
+fn a_profile_with_its_own_device_keys_is_not_converted() {
+    let epoch = identity(14, Some(APPROVER));
+    let material = identity(15, None)
+        .with_device_keys(fscp_client::FscpDeviceKeys::from_epoch_material(&epoch));
+    let api = FakeDeviceApi::default();
+    let mut rng = CounterRng(3);
+
+    let outcome = block_on(convert_legacy_device_identity(
+        &api, &material, OWNER, EPOCH, "Shell", &mut rng,
+    ))
+    .expect("no-op");
+
+    assert!(matches!(
+        outcome,
+        FscpDeviceConversion::AlreadyDeviceIdentity { device_uuid: None }
+    ));
+    assert!(api.list_calls.borrow().is_empty());
+    assert!(api.pending_calls.borrow().is_empty());
+    assert!(api.approve_calls.borrow().is_empty());
+}
+
+#[test]
+fn a_foreign_registry_is_not_converted() {
+    let material = identity(16, Some(APPROVER));
+    let other = identity(17, Some(NEW_DEVICE));
+    let api = FakeDeviceApi {
+        lists: RefCell::new(vec![json!([device_row(
+            &other, NEW_DEVICE, "Active", EPOCH
+        )])]),
+        pending: RefCell::new(Some(json!({ "deviceUuid": NEW_DEVICE }))),
+        approve: RefCell::new(Some(json!({ "deviceUuid": NEW_DEVICE }))),
+        ..FakeDeviceApi::default()
+    };
+    let mut rng = CounterRng(5);
+
+    let outcome = block_on(convert_legacy_device_identity(
+        &api, &material, OWNER, EPOCH, "Shell", &mut rng,
+    ))
+    .expect("no-op");
+
+    assert!(matches!(
+        outcome,
+        FscpDeviceConversion::NotEligible {
+            state: FscpEnrollmentState::Foreign
+        }
+    ));
+    assert!(api.pending_calls.borrow().is_empty());
+    assert!(api.approve_calls.borrow().is_empty());
+}
+
+#[test]
+fn a_pending_profile_never_converts_itself() {
+    let mut material = identity(18, Some(APPROVER));
+    material.set_pending_device_epoch(Some(EPOCH.to_string()));
+    let api = FakeDeviceApi::default();
+    let mut rng = CounterRng(9);
+
+    let outcome = block_on(convert_legacy_device_identity(
+        &api, &material, OWNER, EPOCH, "Shell", &mut rng,
+    ))
+    .expect("no-op");
+
+    assert!(matches!(
+        outcome,
+        FscpDeviceConversion::NotEligible {
+            state: FscpEnrollmentState::Pending
+        }
+    ));
+    assert!(api.list_calls.borrow().is_empty());
+    assert!(api.pending_calls.borrow().is_empty());
+}
+
+#[test]
+fn an_approve_response_for_another_row_is_a_protocol_error() {
+    let material = identity(19, Some(APPROVER));
+    let api = FakeDeviceApi {
+        lists: RefCell::new(vec![json!([device_row(
+            &material, APPROVER, "Active", EPOCH
+        )])]),
+        pending: RefCell::new(Some(json!({ "deviceUuid": NEW_DEVICE }))),
+        approve: RefCell::new(Some(json!({ "deviceUuid": APPROVER }))),
+        ..FakeDeviceApi::default()
+    };
+    let mut rng = CounterRng(13);
+
+    assert!(matches!(
+        block_on(convert_legacy_device_identity(
+            &api, &material, OWNER, EPOCH, "Shell", &mut rng,
+        )),
         Err(FscpDeviceError::Protocol)
     ));
 }

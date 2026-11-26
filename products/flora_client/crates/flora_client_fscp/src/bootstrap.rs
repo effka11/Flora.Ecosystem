@@ -386,10 +386,12 @@ pub enum FscpServerBundle<'a> {
 /// `finalizeWithServerPubkey`: reconcile `material` with the server-published agreement key.
 ///
 /// Derives the local public key and decodes the server key; a mismatch returns `key_mismatch`
-/// carrying both keys and persists nothing. On a match it records the server device id (falling
-/// back to the material's own) and persists, then — when still no device id is known — runs
-/// [`sync_fscp_device_uuid`]: a soft failure yields `registration_pending{sync_device_uuid}`,
-/// success yields `ready` with the freshly assigned id.
+/// carrying both keys and persists nothing. On a match it records the device id and persists, then
+/// — when still no device id is known — runs [`sync_fscp_device_uuid`]: a soft failure yields
+/// `registration_pending{sync_device_uuid}`, success yields `ready` with the freshly assigned id.
+/// A profile with its own device keypair keeps its stored registry id and only falls back to the
+/// bundle's id (the shared legacy binding) when it has none; a legacy profile takes the bundle's id
+/// first, exactly as the TS did.
 ///
 /// # Errors
 ///
@@ -417,8 +419,17 @@ where
         return Ok(key_mismatch_result(material, server_key));
     }
 
-    let device = read_bundle_device_uuid(server)
-        .or_else(|| material.device_uuid_from_server().map(str::to_owned));
+    let device = match material.device_keys() {
+        // The bundle names the account's shared legacy `user_e2e_keys` binding. A profile with its
+        // own device keypair has a separate registry row, and pointing its approvals and D2D
+        // signatures at the shared binding would attest another device, so its stored id wins.
+        Some(_) => material
+            .device_uuid_from_server()
+            .map(str::to_owned)
+            .or_else(|| read_bundle_device_uuid(server)),
+        None => read_bundle_device_uuid(server)
+            .or_else(|| material.device_uuid_from_server().map(str::to_owned)),
+    };
     let mut final_material = material.with_device_uuid_from_server(device);
     persist_fscp_local_material(storage, &owner_norm, &final_material)
         .await

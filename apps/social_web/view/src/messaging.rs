@@ -243,6 +243,14 @@ pub const LABEL_DEVICES_RECOVERY_CONFIRM_ATTR: &str = "data-flora-label-devices-
 pub const LABEL_DEVICES_RECOVERY_SENT_ATTR: &str = "data-flora-label-devices-recovery-sent";
 /// Recovery-delivery failure line.
 pub const LABEL_DEVICES_RECOVERY_ERROR_ATTR: &str = "data-flora-label-devices-recovery-error";
+/// Control that gives this browser its own device key.
+pub const LABEL_DEVICES_CONVERT_ATTR: &str = "data-flora-label-devices-convert";
+/// Conversion control while the request runs.
+pub const LABEL_DEVICES_CONVERTING_ATTR: &str = "data-flora-label-devices-converting";
+/// Why the conversion control is offered.
+pub const LABEL_DEVICES_CONVERT_HINT_ATTR: &str = "data-flora-label-devices-convert-hint";
+/// Conversion success line.
+pub const LABEL_DEVICES_CONVERTED_ATTR: &str = "data-flora-label-devices-converted";
 /// Target-side recovery block title control.
 pub const LABEL_RECOVERY_ACTION_ATTR: &str = "data-flora-label-recovery-action";
 /// Why the target-side recovery block is shown.
@@ -334,10 +342,16 @@ pub const DEVICES_STATUS_ID: &str = "flora-chat-devices-status";
 pub const DEVICES_LIST_ID: &str = "flora-chat-devices-list";
 /// Trusted-devices reload control.
 pub const DEVICES_REFRESH_ID: &str = "flora-chat-devices-refresh";
+/// Control that gives this browser its own device key (`P6-2z`).
+pub const DEVICES_CONVERT_ID: &str = "flora-chat-devices-convert";
+/// Explains why the conversion control is offered.
+pub const DEVICES_CONVERT_HINT_ID: &str = "flora-chat-devices-convert-hint";
 /// Trusted-devices failure line.
 pub const DEVICES_ERROR_ID: &str = "flora-chat-devices-error";
 /// Hidden node carrying the trusted-devices labels.
 pub const DEVICES_LABELS_ID: &str = "flora-chat-devices-labels";
+/// Hidden node carrying the per-browser identity labels.
+pub const DEVICES_CONVERT_LABELS_ID: &str = "flora-chat-devices-convert-labels";
 
 /// Document attribute carrying the device-registry phase for tests/telemetry.
 pub const DEVICE_STATE_ATTR: &str = "data-flora-devices";
@@ -590,6 +604,14 @@ pub struct MessagingContent {
     pub devices_recovery_sent: String,
     /// Recovery-delivery failure line.
     pub devices_recovery_error: String,
+    /// Control that gives this browser its own device key.
+    pub devices_convert: String,
+    /// Conversion control while the request runs.
+    pub devices_converting: String,
+    /// Why the conversion control is offered.
+    pub devices_convert_hint: String,
+    /// Conversion success line.
+    pub devices_converted: String,
     /// Start-recovery control label.
     pub recovery_action: String,
     /// Why the recovery block is shown.
@@ -747,6 +769,10 @@ impl MessagingContent {
             )?,
             devices_recovery_sent: i18n::template(locale, "messaging.chat.devices.recovery_sent")?,
             devices_recovery_error: message("messaging.chat.devices.recovery_error")?,
+            devices_convert: message("messaging.chat.devices.convert")?,
+            devices_converting: message("messaging.chat.devices.converting")?,
+            devices_convert_hint: message("messaging.chat.devices.convert_hint")?,
+            devices_converted: message("messaging.chat.devices.converted")?,
             recovery_action: message("messaging.chat.recovery.action")?,
             recovery_hint: message("messaging.chat.recovery.hint")?,
             recovery_starting: message("messaging.chat.recovery.starting")?,
@@ -879,6 +905,10 @@ pub fn body_html(content: MessagingContent) -> String {
     let devices_recovery_confirm = content.devices_recovery_confirm.clone();
     let devices_recovery_sent = content.devices_recovery_sent.clone();
     let devices_recovery_error = content.devices_recovery_error.clone();
+    let devices_convert = content.devices_convert.clone();
+    let devices_converting = content.devices_converting.clone();
+    let devices_convert_hint = content.devices_convert_hint.clone();
+    let devices_converted = content.devices_converted.clone();
     let recovery_action = content.recovery_action.clone();
     let recovery_hint = content.recovery_hint.clone();
     let recovery_starting = content.recovery_starting.clone();
@@ -1014,6 +1044,12 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-devices-recovery-sent=devices_recovery_sent
                 data-flora-label-devices-recovery-error=devices_recovery_error
             ></div>
+            <div id=DEVICES_CONVERT_LABELS_ID hidden=true
+                data-flora-label-devices-convert=devices_convert.clone()
+                data-flora-label-devices-converting=devices_converting
+                data-flora-label-devices-convert-hint=devices_convert_hint.clone()
+                data-flora-label-devices-converted=devices_converted
+            ></div>
             <div id=RECOVERY_LABELS_ID hidden=true
                 data-flora-label-recovery-action=recovery_action.clone()
                 data-flora-label-recovery-hint=recovery_hint
@@ -1094,6 +1130,17 @@ pub fn body_html(content: MessagingContent) -> String {
                     {devices_empty}
                 </p>
                 <ul id=DEVICES_LIST_ID class="flora-chat__devices-list"></ul>
+                <p id=DEVICES_CONVERT_HINT_ID class="flora-chat__devices-hint" hidden=true>
+                    {devices_convert_hint}
+                </p>
+                <button
+                    id=DEVICES_CONVERT_ID
+                    type="button"
+                    class="flora-chat__devices-convert"
+                    hidden=true
+                >
+                    {devices_convert}
+                </button>
                 <button
                     id=DEVICES_REFRESH_ID
                     type="button"
@@ -1338,6 +1385,12 @@ mod tests {
         assert!(body.contains("id=\"flora-chat-devices-status\""));
         assert!(body.contains("id=\"flora-chat-devices-list\""));
         assert!(body.contains("id=\"flora-chat-devices-refresh\""));
+        assert!(body.contains("id=\"flora-chat-devices-convert\""));
+        assert!(body.contains("id=\"flora-chat-devices-convert-hint\""));
+        assert!(body.contains("data-flora-label-devices-convert="));
+        assert!(body.contains("data-flora-label-devices-converting="));
+        assert!(body.contains("data-flora-label-devices-convert-hint="));
+        assert!(body.contains("data-flora-label-devices-converted="));
         assert!(body.contains("id=\"flora-chat-devices-error\""));
         assert!(body.contains("aria-labelledby=\"flora-chat-devices-title\""));
         assert!(body.contains("data-flora-label-devices-title="));

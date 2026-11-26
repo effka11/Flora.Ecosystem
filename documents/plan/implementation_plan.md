@@ -1926,3 +1926,54 @@ Append-only. Формат строки: `wave | part | model | subagent | status
   security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` —
   pilot-фикстура; host-only `flora-client-web` nonce-test residual. **P6-2 не закрыт;
   production chat cut не объявлен; изменения волны не закоммичены.**
+
+### Wave P6-2z — per-browser device identity — 2026-11-26
+
+- **Модель:** runtime — `opencode/go/deepseek-v4.1-flash` (in-thread).
+- **Entry:** HEAD `fd6a58c` (`p6-2y`), дерево чистое. Production cutover/G2/P4/P5 exit не
+  объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; push, heal,
+  повторный recovery и revoke genesis-строки не появлялись.
+- `P6-2z | per-browser device identity | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; push, heal, repeated recovery, genesis revoke — residual) | гейты ниже | explicit conversion; epoch-key approve; finalize keeps own registry id; panel control; E2E 3 engines`
+- **Архитектурное решение:** записано в [`p6_2_decisions.md`](p6_2_decisions.md) **D-P6-2-8**.
+  Legacy-аккаунт хранит одну привязку `user_e2e_keys`, поэтому все его браузеры предъявляют один
+  `deviceUuid`; genesis-строка переносится миграцией (D-P6-2-3). Панель устройств получила явное
+  действие «Use a separate key for this browser», пока открытый материал не несёт device-пары и
+  его строка `Active`: `convert_legacy_device_identity` генерирует свежую device-пару из
+  инжектированного RNG, регистрирует публичные половины `pending` и подтверждает строку
+  Ed25519-подписью epoch-ключа, который у браузера уже есть; epoch-половины (сообщения, password
+  backup) не меняются, профиль получает только device-половины и server-id новой строки.
+  Отдельно исправлен `finalize_with_server_pubkey`: server-bundle называет общую legacy-привязку,
+  поэтому профиль с device-парой сохраняет свой registry-id, а bundle-id берётся только при его
+  отсутствии (раньше каждый resolve затирал id восстановленного устройства — approve и D2D-подпись
+  после перезагрузки уходили в чужую строку). Автоматическая конверсия отклонена: она добавляла бы
+  вторую строку каждому аккаунту с одним браузером.
+- **Границы:** новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14.
+  Публичные HTTP-контракты, схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не
+  менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты; i18n 262 ключа × 3 locale.
+  `/flora-fscp-e2e` применён (wire не тронут; конверсия использует закреплённые pending/approve).
+- **Гейты:** `cargo fmt --all --check`; clippy workspace `-D warnings`; clippy
+  `social-web-wasm-entry --features chat --target wasm32-unknown-unknown` `-D warnings`;
+  `cargo test --workspace` — **2740 passed, 0 failed, 7 ignored** (+7);
+  `flora-client-fscp --test devices` **17** (+6), `--test bootstrap` **32** (+1), `--lib` 8;
+  `social-web-wasm-entry --features chat --lib` 75; `social-web-view --lib --all-features` 45;
+  `flora-tokens --test parity` 6 (262 × 3); contracts `check` 10 / `generate --check` 18;
+  `check_path_names` 2904/0; `doc-lint` 135/0; `check_fscp_purity` 0;
+  `check_client_web_features` map exact (`fscp` wasm 89); `node --test` 178/178; validator 76;
+  architecture-docs 76+0/29; `cargo deny` ok; typecheck ok; lint 0 errors (30 pre-existing mobile
+  warnings); `npm test` 1083/1084 — тот же pre-existing mobile RN-entry residual. Chat artifact
+  `9ba1a445d82494cc` 2 019 359 B wasm / **661 148 B gzip** (route-group 2 093 976 B raw /
+  675 440 B gzip; `chat` ≤1.3 MB, UI ≤0.7 MB, route group ≤2.0 MiB — headroom 3 176 B).
+  `bridge_e2e` на финальном артефакте: chromium full **18/18**, firefox full **18/18**, webkit
+  **15 ran + 3 skipped** (`voice`/`video`/`video-transcode`); `devices` — миграция, конверсия,
+  reload-персистентность, seeded pending → approve, recovery-конверт, axe 0, **3/3 движка**.
+  `ax_smoke --spawn-shell --session --axe` 30/30 × 3, axe 0; `hydration_e2e --g2-smoke` green.
+  Evidence — [`p6_2_evidence.md`](p6_2_evidence.md).
+- **Residual:** genesis-строку нельзя отозвать без потери legacy-привязки (продуктовое решение);
+  push-уведомление старому устройству (нет push-инфраструктуры; P6-4/P7); key-backup heal с
+  паролем (proven-password seam); repeated recovery уже-`recovered` epoch set (commitment 409) —
+  продуктовое решение/new epoch; stickers по D-P6-2-1; collage сверх 4, voice/video-коллажи,
+  DOM-to-image share export и media-origin signed URL — P6-4; FRC-V/FRC-I decode — P7-4;
+  групповой голос/фото/видео; WebKit recording/video E2E; organizer cache cleanup, messaging
+  DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы;
+  `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual.
+  **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**

@@ -32,16 +32,27 @@
 //! - Only a `Pending` row can be approved, and only while this device is
 //!   `Active`; the kernel additionally refuses to approve without a stored
 //!   server device id.
+//!
+//! # Per-browser identity (`P6-2z`)
+//!
+//! A legacy profile shares the account's original device binding with every other
+//! browser, so the registry cannot revoke one browser without the others. While the
+//! open material carries no device keypair and its row is `Active`, the panel offers
+//! [`convert_legacy_device_identity`]: the kernel registers a fresh device keypair,
+//! approves it with the epoch key this browser holds and persists the result under
+//! the same cross-tab gate. The action is explicit and repeatable after a failure;
+//! nothing is written before the click.
 
 use std::cell::{Cell, RefCell};
 
 use flora_client_web::fscp_profile::{
-    BOOTSTRAP_KEY_EPOCH_ID, DeliverRecoveryParams, FscpDeviceEnrollment, FscpDeviceEntry,
-    FscpDeviceError, FscpDeviceStatus, FscpEnrollmentState, FscpLocalMaterial,
-    FscpRecoveryDelivery, FscpRecoveryError, approve_pending_device, deliver_recovery_envelope,
-    ensure_registered_device, list_devices, recovery_payload_from_local_material,
+    BOOTSTRAP_KEY_EPOCH_ID, DeliverRecoveryParams, FscpDeviceConversion, FscpDeviceEnrollment,
+    FscpDeviceEntry, FscpDeviceError, FscpDeviceStatus, FscpEnrollmentState, FscpLocalMaterial,
+    FscpRecoveryDelivery, FscpRecoveryError, OwnerSerializer, approve_pending_device,
+    convert_legacy_device_identity, deliver_recovery_envelope, ensure_registered_device,
+    list_devices, persist_fscp_local_material, recovery_payload_from_local_material,
 };
-use flora_client_web::web::WebRng;
+use flora_client_web::web::{WebFscpKeyStorage, WebLocksExecutor, WebRng};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -53,7 +64,7 @@ use crate::chat::{device_fingerprint, fill_placeholders};
 use crate::chat_api::{BridgeE2eApi, JsonHttp};
 use crate::web_chat::{
     BridgeSnapshot, bridge_snapshot, config_attr, device_panel_can_approve, device_panel_material,
-    format_time, request,
+    format_time, messaging_profile_id, replace_open_material, request,
 };
 
 thread_local! {
@@ -65,6 +76,8 @@ thread_local! {
     static APPROVING: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The active device a recovery-envelope delivery is running for.
     static RECOVERING: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A device-identity conversion is running.
+    static CONVERTING: Cell<bool> = const { Cell::new(false) };
     /// Bumped on every unlock and every clear; a late response for an older
     /// generation never repaints.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
@@ -72,6 +85,8 @@ thread_local! {
     static LIST_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
     /// Reload listener of the panel.
     static REFRESH_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
+    /// Listener of the per-browser identity control.
+    static CONVERT_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
 }
 
 /// What the panel knows and shows.
@@ -91,6 +106,8 @@ struct Panel {
     approval_token: Option<String>,
     /// Device the stored approval token was issued for; the relay sends it only to that row.
     approval_token_device: Option<String>,
+    /// This browser still shares the account's original device binding.
+    can_convert: bool,
 }
 
 impl Panel {
@@ -106,6 +123,7 @@ impl Panel {
             confirm_recovery: None,
             approval_token: None,
             approval_token_device: None,
+            can_convert: false,
         }
     }
 
@@ -201,6 +219,14 @@ pub(crate) fn install(document: &Document) {
         let _ = button.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
         REFRESH_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
     }
+    if let Some(button) = document.get_element_by_id(view::DEVICES_CONVERT_ID) {
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+            request_convert(document.clone());
+        });
+        let _ = button.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        CONVERT_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
 }
 
 /// Registers this device in the epoch (legacy migration on first login) and
@@ -233,6 +259,7 @@ pub(crate) fn after_unlock(document: &Document, material: &FscpLocalMaterial) {
         panel.notice = None;
     });
     let material = duplicate(material);
+    let legacy = material.device_keys().is_none() && material.pending_device_epoch().is_none();
     let document = document.clone();
     render(&document);
     spawn_local(async move {
@@ -248,7 +275,7 @@ pub(crate) fn after_unlock(document: &Document, material: &FscpLocalMaterial) {
             return;
         }
         INFLIGHT.set(false);
-        apply_enrollment(&document, outcome);
+        apply_enrollment(&document, outcome, legacy);
     });
 }
 
@@ -256,6 +283,7 @@ pub(crate) fn after_unlock(document: &Document, material: &FscpLocalMaterial) {
 pub(crate) fn clear(document: &Document) {
     GENERATION.with(|value| value.update(|generation| generation.wrapping_add(1)));
     INFLIGHT.set(false);
+    CONVERTING.set(false);
     APPROVING.with(|slot| *slot.borrow_mut() = None);
     RECOVERING.with(|slot| *slot.borrow_mut() = None);
     PANEL.with(|slot| *slot.borrow_mut() = Panel::reset());
@@ -266,15 +294,21 @@ fn current(generation: u64) -> bool {
     GENERATION.with(Cell::get) == generation
 }
 
-fn apply_enrollment(document: &Document, outcome: Result<FscpDeviceEnrollment, FscpDeviceError>) {
+fn apply_enrollment(
+    document: &Document,
+    outcome: Result<FscpDeviceEnrollment, FscpDeviceError>,
+    legacy: bool,
+) {
     match outcome {
         Ok(enrollment) => {
+            let convertible = legacy && matches!(enrollment.state, FscpEnrollmentState::Active);
             PANEL.with(|slot| {
                 let mut panel = slot.borrow_mut();
                 panel.visible = true;
                 panel.enrollment = Some(enrollment.state.clone());
                 panel.current = enrollment.device_uuid;
                 panel.entries = enrollment.devices;
+                panel.can_convert = convertible;
                 panel.error = None;
                 panel.notice = None;
             });
@@ -336,6 +370,123 @@ fn request_refresh(document: Document) {
         }
         render(&document);
     });
+}
+
+/// What a conversion attempt ended with.
+enum ConversionState {
+    /// A device keypair was registered, approved and persisted.
+    Converted(Box<FscpLocalMaterial>, String),
+    /// The profile already carried a device identity (a race with another tab).
+    Already(Option<String>),
+    /// Nothing was written.
+    Failed,
+}
+
+/// Gives this browser its own device keypair and registry row (`P6-2z`).
+fn request_convert(document: Document) {
+    let Some(snapshot) = bridge_snapshot() else {
+        set_unavailable(&document);
+        return;
+    };
+    if CONVERTING.replace(true) {
+        return;
+    }
+    let Some(material) = device_panel_material() else {
+        CONVERTING.set(false);
+        set_unavailable(&document);
+        return;
+    };
+    let generation = GENERATION.with(Cell::get);
+    render(&document);
+    spawn_local(async move {
+        let epoch = BOOTSTRAP_KEY_EPOCH_ID.to_string();
+        let profile_id = messaging_profile_id(&snapshot.origin);
+        let outcome = {
+            let http = Http {
+                token: snapshot.token.clone(),
+            };
+            let api = BridgeE2eApi::new(&http, &snapshot.origin);
+            let mut rng = WebRng;
+            convert_legacy_device_identity(&api, &material, &snapshot.owner, &epoch, "", &mut rng)
+                .await
+        };
+        let state = match outcome {
+            Ok(FscpDeviceConversion::Converted {
+                material,
+                device_uuid,
+            }) => {
+                if persist_converted(&snapshot, &profile_id, &material).await {
+                    ConversionState::Converted(material, device_uuid)
+                } else {
+                    ConversionState::Failed
+                }
+            }
+            Ok(FscpDeviceConversion::AlreadyDeviceIdentity { device_uuid }) => {
+                ConversionState::Already(device_uuid)
+            }
+            _ => ConversionState::Failed,
+        };
+        CONVERTING.set(false);
+        if !current(generation) {
+            return;
+        }
+        let labels = labels();
+        match state {
+            ConversionState::Converted(material, device_uuid) => {
+                replace_open_material(*material);
+                PANEL.with(|slot| {
+                    let mut panel = slot.borrow_mut();
+                    panel.current = Some(device_uuid);
+                    panel.can_convert = false;
+                    panel.notice = Some(labels.devices_converted);
+                    panel.error = None;
+                });
+                render(&document);
+                request_refresh(document);
+            }
+            ConversionState::Already(device_uuid) => {
+                PANEL.with(|slot| {
+                    let mut panel = slot.borrow_mut();
+                    if device_uuid.is_some() {
+                        panel.current = device_uuid;
+                    }
+                    panel.can_convert = false;
+                    panel.notice = Some(labels.devices_converted);
+                    panel.error = None;
+                });
+                render(&document);
+                request_refresh(document);
+            }
+            ConversionState::Failed => {
+                PANEL.with(|slot| {
+                    slot.borrow_mut().error = Some(labels.devices_error);
+                });
+                render(&document);
+            }
+        }
+    });
+}
+
+/// Writes the converted profile under the cross-tab owner gate.
+async fn persist_converted(
+    snapshot: &BridgeSnapshot,
+    profile_id: &str,
+    material: &FscpLocalMaterial,
+) -> bool {
+    let owner = snapshot.owner.clone();
+    let storage_owner = owner.clone();
+    let profile_id = profile_id.to_string();
+    let material = material
+        .with_device_uuid_from_server(material.device_uuid_from_server().map(str::to_owned));
+    WebLocksExecutor
+        .run(&owner, move || async move {
+            let mut storage = WebFscpKeyStorage::open(&profile_id).await.map_err(|_| ())?;
+            persist_fscp_local_material(&mut storage, &storage_owner, &material)
+                .await
+                .map_err(|_| ())
+        })
+        .await
+        .is_ok()
 }
 
 /// Opens the approve confirmation of one pending row.
@@ -590,6 +741,9 @@ struct Labels {
     devices_recovery_confirm: String,
     devices_recovery_sent: String,
     devices_recovery_error: String,
+    devices_convert: String,
+    devices_converting: String,
+    devices_converted: String,
 }
 
 fn labels() -> Labels {
@@ -614,6 +768,9 @@ fn labels() -> Labels {
             devices_recovery_confirm: String::new(),
             devices_recovery_sent: String::new(),
             devices_recovery_error: String::new(),
+            devices_convert: String::new(),
+            devices_converting: String::new(),
+            devices_converted: String::new(),
         };
     };
     Labels {
@@ -636,6 +793,9 @@ fn labels() -> Labels {
         devices_recovery_confirm: config_attr(&document, view::LABEL_DEVICES_RECOVERY_CONFIRM_ATTR),
         devices_recovery_sent: config_attr(&document, view::LABEL_DEVICES_RECOVERY_SENT_ATTR),
         devices_recovery_error: config_attr(&document, view::LABEL_DEVICES_RECOVERY_ERROR_ATTR),
+        devices_convert: config_attr(&document, view::LABEL_DEVICES_CONVERT_ATTR),
+        devices_converting: config_attr(&document, view::LABEL_DEVICES_CONVERTING_ATTR),
+        devices_converted: config_attr(&document, view::LABEL_DEVICES_CONVERTED_ATTR),
     }
 }
 
@@ -654,6 +814,8 @@ fn render(document: &Document) {
         confirm_approve,
         confirm_recovery,
         is_active,
+        can_convert,
+        converting,
     ) = PANEL.with(|slot| {
         let panel = slot.borrow();
         let status = match panel.enrollment {
@@ -680,6 +842,8 @@ fn render(document: &Document) {
             panel.confirm_approve.clone(),
             panel.confirm_recovery.clone(),
             matches!(panel.enrollment, Some(FscpEnrollmentState::Active)),
+            panel.can_convert,
+            CONVERTING.with(Cell::get),
         )
     });
     let can_approve = is_active && current_uuid.is_some() && device_panel_can_approve();
@@ -702,6 +866,22 @@ fn render(document: &Document) {
             let _ = refresh.set_attribute("disabled", "");
         } else {
             let _ = refresh.remove_attribute("disabled");
+        }
+    }
+    let show_convert = visible && is_active && can_convert;
+    toggle_hidden(document, view::DEVICES_CONVERT_HINT_ID, !show_convert);
+    toggle_hidden(document, view::DEVICES_CONVERT_ID, !show_convert);
+    if let Some(button) = document.get_element_by_id(view::DEVICES_CONVERT_ID) {
+        let label = if converting {
+            &labels.devices_converting
+        } else {
+            &labels.devices_convert
+        };
+        button.set_text_content(Some(label));
+        if converting {
+            let _ = button.set_attribute("disabled", "");
+        } else {
+            let _ = button.remove_attribute("disabled");
         }
     }
     let Some(list) = document.get_element_by_id(view::DEVICES_LIST_ID) else {

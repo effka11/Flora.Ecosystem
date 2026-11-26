@@ -1441,6 +1441,8 @@ flora.messaging.device-approve.v1 | userUuid | keyEpochId | newDeviceUuid | appr
 
 Коды: 400 (`InvalidRequest`, негодная длина/кодировка ключа), 403 (нет legacy-привязки, ключ не совпал, FSM), 409 (epoch уже имеет устройства или сохранённый identity key конфликтует). Клиентское ядро (`flora_client_fscp::ensure_registered_device`) вызывает миграцию только когда список epoch пуст; epoch с чужими устройствами репортится как `Foreign` без записи.
 
+**Per-browser identity (errata-9, реализовано).** Genesis-строка несёт общий legacy-ключ, поэтому все браузеры legacy-аккаунта до конверсии предъявляют один `deviceUuid`. Браузер может получить собственный registry-id явным действием в панели устройств: `flora_client_fscp::convert_legacy_device_identity` генерирует свежую device-пару, регистрирует её через `pending` и подтверждает её epoch-ключом (подпись `device-approve.v1` от активной строки этой epoch). Approve-подпись по-прежнему обязательна — JWT один не делает устройство trusted; конверсия не меняет epoch-половины, поэтому сообщения и password backup остаются на прежних ключах. Профиль с device-парой хранит свой registry-id, и `finalize_with_server_pubkey` не перезаписывает его `deviceUuid` из server-bundle (bundle называет общую legacy-привязку); legacy-профиль по-прежнему берёт id из bundle. Genesis-строка остаётся `Active` и не отзывается автоматически: она — сохранённая legacy-привязка `user_e2e_keys`.
+
 **Статус остальных операций:** `pending`/`devices`/`revoke` (включая POST-алиас) реализованы.
 
 ### Messages

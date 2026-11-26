@@ -30,8 +30,8 @@ use flora_client_fscp::{
 };
 use fscp_client::{
     AgreementPublicKeyError, CreateKeyBackupParams, FscpBackupError, FscpBackupErrorKind,
-    KdfOverrides, KeyBackupPlaintext, KeyEpochBackupEntry, KeyEpochStatus, create_key_backup,
-    local_material_from_profile_record,
+    FscpDeviceKeys, KdfOverrides, KeyBackupPlaintext, KeyEpochBackupEntry, KeyEpochStatus,
+    create_key_backup, local_material_from_profile_record,
 };
 use fscp_crypto::CryptoError;
 use fscp_crypto::base64url;
@@ -788,6 +788,36 @@ fn finalize_takes_the_device_id_from_the_server_bundle_and_persists() {
         Some("dev-server")
     );
     assert_eq!(storage.writes(), 1);
+}
+
+#[test]
+fn a_profile_with_device_keys_keeps_its_own_registry_id() {
+    // The bundle carries the account's shared legacy binding; this profile already has its own
+    // registry row, so the bundle must not overwrite it.
+    let material = FscpLocalMaterial::new([0x11; 32], [0x22; 64], Some("dev-own".into()))
+        .with_device_keys(FscpDeviceKeys::new([0x33; 32], [0x44; 64]));
+    let local_key = agreement_public_key_base64_url(&material);
+    let server = json!({ "publicKeyBase64": &local_key, "deviceUuid": "dev-legacy" });
+    let api = FakeE2eApi::default();
+    let mut storage = FakeKeyStorage::default();
+
+    let result = block_on(finalize_with_server_pubkey(
+        &api,
+        &mut storage,
+        "owner-1",
+        material,
+        &server,
+    ))
+    .expect("finalize");
+
+    assert_eq!(result.status, FscpBootstrapStatus::Ready);
+    let stored = result.material.as_ref().expect("material");
+    assert_eq!(stored.device_uuid_from_server(), Some("dev-own"));
+    assert!(stored.device_keys().is_some());
+    assert_eq!(api.put_pubkey_calls(), 0);
+    let record = storage.stored("owner-1").expect("persisted");
+    assert_eq!(record.device_uuid_from_server.as_deref(), Some("dev-own"));
+    assert!(record.device_signing_private_b64.is_some());
 }
 
 #[test]

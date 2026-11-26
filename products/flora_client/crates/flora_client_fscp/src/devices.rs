@@ -37,16 +37,31 @@
 //!   through by name (`Pending` / `Active` / `Revoked`, anything else kept verbatim as unknown).
 //! - An epoch that already lists devices but none with this client's keys is reported as
 //!   [`FscpEnrollmentState::Foreign`]; the kernel never registers a duplicate or overwrites a row.
+//!
+//! # Per-browser identity
+//!
+//! A legacy account's browsers all present the same `user_e2e_keys` binding, so the registry
+//! cannot tell them apart and a revoke hits every browser at once. [`convert_legacy_device_identity`]
+//! upgrades one such profile: it keeps the epoch halves (messages and the password backup) and
+//! attaches a fresh device keypair, registered `pending` and approved by the epoch's active row —
+//! which signs with the same epoch signing key this profile holds. Any later device still needs a
+//! pending registration plus an active device's approve; the conversion only gives an already
+//! trusted browser its own registry row.
 
 use std::future::Future;
 
-use fscp_client::{DeviceApproveFields, FscpLocalMaterial, device_approve_canonical};
+use flora_client::Rng;
+use fscp_client::{
+    DeviceApproveFields, FscpDeviceKeys, FscpLocalMaterial, device_approve_canonical,
+};
 use fscp_crypto::base64url;
 use fscp_crypto::ed25519::Ed25519Keypair;
+use fscp_crypto::x25519::X25519Keypair;
 use serde_json::Value;
 
 use crate::TransportError;
 use crate::keys::device_agreement_public_key_base64_url;
+use crate::resolve::fill_from_rng;
 
 /// The device-registry calls of `e2e_security.md` §Devices.
 ///
@@ -116,6 +131,9 @@ pub enum FscpDeviceError {
     /// The stored signing key is not a valid Ed25519 secret.
     #[error("FSCP devices: signing key is invalid.")]
     Signing,
+    /// The host entropy source failed while generating a device keypair.
+    #[error("FSCP devices: random source failed.")]
+    RandomSource,
 }
 
 /// `status` of one `user_device_keys` row.
@@ -304,6 +322,30 @@ pub async fn approve_pending_device<A: FscpDeviceApi>(
         .filter(|value| !value.is_empty())
         .ok_or(FscpDeviceError::NotRegistered)?
         .to_ascii_lowercase();
+    approve_with_device(
+        api,
+        &approving_device_uuid,
+        material.device_signing_private_key(),
+        owner_user_uuid,
+        key_epoch_id,
+        new_device_uuid,
+    )
+    .await
+}
+
+/// Approves `new_device_uuid` with an explicit approving device id and signing key.
+///
+/// The conversion path knows the approving row from the server list, so it must not depend on the
+/// profile already carrying that id; every other caller goes through [`approve_pending_device`].
+async fn approve_with_device<A: FscpDeviceApi>(
+    api: &A,
+    approving_device_uuid: &str,
+    signing_private_key: &[u8; 64],
+    owner_user_uuid: &str,
+    key_epoch_id: &str,
+    new_device_uuid: &str,
+) -> Result<FscpDeviceApproval, FscpDeviceError> {
+    let approving_device_uuid = approving_device_uuid.trim().to_ascii_lowercase();
     let owner = owner_user_uuid.trim().to_ascii_lowercase();
     let key_epoch_id = key_epoch_id.trim().to_ascii_lowercase();
     let new_device_uuid = new_device_uuid.trim().to_ascii_lowercase();
@@ -313,7 +355,7 @@ pub async fn approve_pending_device<A: FscpDeviceApi>(
         &new_device_uuid,
         &approving_device_uuid,
     );
-    let signing = Ed25519Keypair::from_secret_key_bytes(material.device_signing_private_key())
+    let signing = Ed25519Keypair::from_secret_key_bytes(signing_private_key)
         .map_err(|_| FscpDeviceError::Signing)?;
     let signature = signing.sign_detached(canonical.as_bytes());
     let payload = serde_json::json!({
@@ -324,14 +366,135 @@ pub async fn approve_pending_device<A: FscpDeviceApi>(
         .approve_device(&key_epoch_id, &new_device_uuid, &payload)
         .await
         .map_err(FscpDeviceError::Transport)?;
+    let returned = required_string(&raw, "deviceUuid")?;
+    // The server echoes the path id. A mismatch would hand out a registry row other than the one
+    // this profile just registered, so it is a protocol fault, never a usable identity.
+    if !returned.eq_ignore_ascii_case(&new_device_uuid) {
+        return Err(FscpDeviceError::Protocol);
+    }
     let trusted_device_approval_token = raw
         .get("trustedDeviceApprovalToken")
         .and_then(Value::as_str)
         .map(str::to_owned);
     Ok(FscpDeviceApproval {
-        device_uuid: required_string(&raw, "deviceUuid")?,
+        device_uuid: new_device_uuid,
         trusted_device_approval_token,
     })
+}
+
+/// Outcome of [`convert_legacy_device_identity`].
+#[derive(Debug)]
+pub enum FscpDeviceConversion {
+    /// The profile already carries its own device keypair; nothing was read or written.
+    AlreadyDeviceIdentity {
+        /// Server id the profile already holds, when it is known.
+        device_uuid: Option<String>,
+    },
+    /// A fresh device keypair is now registered and approved for this profile.
+    Converted {
+        /// Material with the new device halves and the server id of the new row.
+        material: Box<FscpLocalMaterial>,
+        /// Registry id of the new active row.
+        device_uuid: String,
+    },
+    /// Nothing was written: the epoch has no active row carrying this profile's keys.
+    NotEligible {
+        /// State the registry reported instead.
+        state: FscpEnrollmentState,
+    },
+}
+
+/// Gives a legacy profile its own registry identity without touching the epoch halves.
+///
+/// The profile must currently match an **active** row (the migrated genesis device on a legacy
+/// account). The conversion generates a fresh device keypair, registers its public halves as
+/// `pending`, approves that row with the epoch signing key this profile holds, and returns the
+/// material that now carries the device halves and the server id of the new row. A profile that
+/// already has a device keypair, or is waiting for recovery, is reported without a write.
+///
+/// # Errors
+///
+/// [`FscpDeviceError::Signing`] when the local signing key is malformed,
+/// [`FscpDeviceError::RandomSource`] when the host entropy source fails,
+/// [`FscpDeviceError::Transport`] when a server call fails, and [`FscpDeviceError::Protocol`] when a
+/// response is unusable. A registry that is not convertible is an `Ok(NotEligible)`.
+pub async fn convert_legacy_device_identity<A, R>(
+    api: &A,
+    material: &FscpLocalMaterial,
+    owner_user_uuid: &str,
+    key_epoch_id: &str,
+    display_name: &str,
+    rng: &mut R,
+) -> Result<FscpDeviceConversion, FscpDeviceError>
+where
+    A: FscpDeviceApi,
+    R: Rng,
+{
+    if material.device_keys().is_some() {
+        return Ok(FscpDeviceConversion::AlreadyDeviceIdentity {
+            device_uuid: material.device_uuid_from_server().map(str::to_owned),
+        });
+    }
+    // A pending profile waits for a trusted device; it must not approve itself.
+    if material.pending_device_epoch().is_some() {
+        return Ok(FscpDeviceConversion::NotEligible {
+            state: FscpEnrollmentState::Pending,
+        });
+    }
+    let enrollment = ensure_registered_device(api, material, key_epoch_id, display_name).await?;
+    let FscpEnrollmentState::Active = enrollment.state else {
+        return Ok(FscpDeviceConversion::NotEligible {
+            state: enrollment.state,
+        });
+    };
+    let approving_device_uuid = enrollment
+        .device_uuid
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or(FscpDeviceError::NotRegistered)?
+        .to_ascii_lowercase();
+
+    let keys = generate_device_keys(rng)?;
+    let base = material
+        .with_device_uuid_from_server(material.device_uuid_from_server().map(str::to_owned));
+    let pending_material = base.with_device_keys(keys);
+    let pending =
+        register_pending_device(api, &pending_material, key_epoch_id, display_name).await?;
+    let new_device_uuid = pending.device_uuid.trim().to_ascii_lowercase();
+    if uuid::Uuid::parse_str(&new_device_uuid).is_err() {
+        return Err(FscpDeviceError::Protocol);
+    }
+    approve_with_device(
+        api,
+        &approving_device_uuid,
+        material.device_signing_private_key(),
+        owner_user_uuid,
+        key_epoch_id,
+        &new_device_uuid,
+    )
+    .await?;
+    Ok(FscpDeviceConversion::Converted {
+        material: Box::new(
+            pending_material.with_device_uuid_from_server(Some(new_device_uuid.clone())),
+        ),
+        device_uuid: new_device_uuid,
+    })
+}
+
+/// Fresh device keypair from the injected entropy source.
+fn generate_device_keys<R: Rng>(rng: &mut R) -> Result<FscpDeviceKeys, FscpDeviceError> {
+    let mut fill = |dst: &mut [u8]| {
+        fill_from_rng(rng, dst);
+        Ok(())
+    };
+    let agreement =
+        X25519Keypair::generate(&mut fill).map_err(|_| FscpDeviceError::RandomSource)?;
+    let signing = Ed25519Keypair::generate(&mut fill).map_err(|_| FscpDeviceError::RandomSource)?;
+    Ok(FscpDeviceKeys::new(
+        *agreement.secret_key().as_bytes(),
+        *signing.secret_key_bytes(),
+    ))
 }
 
 /// Ensures the local device has a registry row in `key_epoch_id`.
