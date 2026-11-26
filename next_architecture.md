@@ -2,7 +2,7 @@
 
 > **Статус: target rev 21.3 — product decision 2026-11-14; review closure 2026-11-14 + execution closure 2026-11-15 (docs-only, product scope/Stage 1/2A/2B/W9 не меняются; closure rev 21.3).** Языковая цель зафиксирована: **Web/Gov — Rust UI (Leptos); Mobile — native UI (Kotlin/Compose + Swift/SwiftUI) + Rust core; Desktop shell — не разрабатывается, зарезервирован (FGCE engine/bindings существуют); core везде Rust.** Hand-written TS/React UI не входит в target; Kotlin/Swift на Mobile — полноценный UI-слой, а не только host glue. WebView/Tauri Mobile UI не используются. Решение записано в [`ADR-22`](documents/adr/adr_22_platform_ui_substrates.md) (`accepted` 2026-11-14); [`ADR-19`](documents/adr/adr_19_rust_mobile_ui.md) — `superseded by ADR-22`; [`ADR-17`](documents/adr/adr_17_desktop_product_start.md) — `deferred/reserved by ADR-22`.
 >
-> **Accepted baseline:** ADR-00/01/05/06/07/08/16/18/20/21 + ADR-22/23. `committed-now` — accepted ADR + product decisions 2026-11-12/2026-11-14: Stage 1 product; Stage 2A full; Stage 2B Rust web UI (ADR-18); Mobile native UI + Rust core (ADR-22); W2d/chat; FCS-2 direction (ADR-21); BFF/cookies (ADR-06/07). ADR-16 rev 20 + ADR-20 — accepted 2026-11-12 (W0a record); их gates сохраняются. **ADR-10/11/14 — accepted 2026-11-22 (content; named sign-off pending).** `proposed` — ADR-03/04/09/12/13/15; они остаются target-входами и требуют acceptance/waiver до зависимой волны (W0a item 30). ADR-10 — waiver не допускается (status-matrix, committed-routes); замена — только superseding ADR с эквивалентной изоляцией. При расхождении с accepted ADR побеждает ADR; proposed ADR не выдаётся за accepted.
+> **Accepted baseline:** ADR-00/01/05/06/07/08/16/18/20/21 + ADR-22/23/26. `committed-now` — accepted ADR + product decisions 2026-11-12/2026-11-14: Stage 1 product; Stage 2A full; Stage 2B Rust web UI (ADR-18); Mobile native UI + Rust core (ADR-22); W2d/chat; FCS-2 direction (ADR-21); BFF/cookies (ADR-06/07). ADR-16 rev 20 + ADR-20 — accepted 2026-11-12 (W0a record); их gates сохраняются. **ADR-10/11/14 — accepted 2026-11-22 (content; named sign-off pending).** `proposed` — ADR-03/04/09/12/13/15; они остаются target-входами и требуют acceptance/waiver до зависимой волны (W0a item 30). ADR-10 — waiver не допускается (status-matrix, committed-routes); замена — только superseding ADR с эквивалентной изоляцией. При расхождении с accepted ADR побеждает ADR; proposed ADR не выдаётся за accepted.
 >
 > **Исполнение.** `committed` не означает «готово к исполнению»: W0b блокирован до закрытия W0a entry checklist (baseline item 11; именные подписи architect/security; ADR-10/04 gates). W0a record: product owner signed 2026-11-12; architect/security named confirmation pending. Rev 21.2 фиксирует UI-субстраты Web/Mobile, статус Desktop shell и уточняет upstream/token/FFI/backup границы; Rev 21.3 — execution + choices closure (replay-store, form token, TS fallback, cache policy, DPoP, service token, i18n SoT, ADR-23 accepted, kill switch); Stage 1/2A/2B scope, сервер, FSCP, contracts и security-модель сохраняются.
 >
@@ -100,7 +100,7 @@
 | CSP styles | Rust UI emits classes; dynamic values only via `flora-ui::style_props`; `style-src-attr 'none'`; inline `style` attributes запрещены; per-browser status — [`csp.md`](documents/security/csp.md). | §9.2.1; `csp.md` |
 | State rollback | `revision` защищает от stale write; native — trusted monotonic anchor (OS keystore/secure store); mobile native — OS counter; web — residual risk документирован; FSCP restore требует server epoch/sequence validation. | §8.3; `client_state_envelope.md` §6 |
 | FFI chat | `flora-client-ffi` собирается без `chat` для W9a; `chat` — feature, включается в W9c2. ABI additive; bridge schema versioned; critical kinds не теряются (durable state; coalesce into snapshot); `state.snapshot`/resync. | §8.1; W9a/W9c2; `ffi_abi.md` |
-| FCS-2 | FCS-2 (v2) — отдельная crypto-программа после target rev 21.3; target требует FCS-1 без изменений. MLS/key transparency — v2.1. | §8.4; ADR-21 |
+| FCS-2 | **FCS-2 — `P-FCS2` (ADR-21 + ADR-26).** FCS-1 retired: v1 write/read удаляются атомарно на `FCS2-G2`; v1-история/backup/media не читаются. MLS/key transparency — v2.1. | §8.4; ADR-21; ADR-26; `fscp_v2.md` |
 | Media signing | Ed25519 + `kid` ring primary; owner — media-owning module (`flora-content` general media, `flora-messaging` chat attachments); shared `media-signing-contracts` создаётся в `W2a1s`; `flora-api` — route only; native `POST /media/sign` для mobile/Desktop; media origin cookie-free. | `signed_urls.md`; pre-execution §5 |
 | SSE broker | Production >1 shell instance requires Redis pub/sub; reconnect replay — Redis-backed window или explicit `resync` budget; single instance — только dev/single-node с записанным риском. | §9.2 |
 | Mobile bridge | SoT — `artifacts/contracts/bridge`; generated Rust/TS/Kotlin/Swift; Rust-крейт `flora-client-bridge-contracts`; FFI command/event ABI — owner `flora-client-ffi`; hand-written DTO запрещены; critical kinds not lost; event may coalesce into `state.snapshot`; resync. | §5, §8.1; `ffi_abi.md` |
@@ -126,7 +126,7 @@
 | Bridge schema | SoT — `artifacts/contracts/bridge`; generated Rust/TS/Kotlin/Swift; `flora-client-bridge-contracts`; `flora-client-ffi`/native host — consumers; hand-written DTO запрещены; critical kinds not lost; event may coalesce into `state.snapshot`; resync — [`ffi_abi.md`](documents/security/ffi_abi.md). |
 | Hop budget | Callback selected; shell-prefetch not selected; shell→api ≤10 ms p95 co-located; TTFB/LCP includes hop; numbers — `budgets.md`. |
 | Gov Tier 1 | W8 start gate: Gov Tier 1 route list fixed and signed; **до подписи списка W8 не планируется и не оценивается**; W8 DoD = 0 hand-written production TS в `apps/gov` для signed list; W8 DoD не расширяется на Tier 3. |
-| FCS-2 scope | FCS-2 — отдельная программа после rev 21.3; target — FCS-1; ML-KEM/ML-DSA — feature `fcs2`, не Stage 2A/2B. |
+| FCS-2 scope | FCS-2 — отдельный этап `P-FCS2`; FCS-1 retired by ADR-26; ML-KEM/ML-DSA — FCS-2 core, не feature v1; v1 write/read cut атомарно на `FCS2-G2`. |
 | Entry contract | Production `wasm-entry` экспортирует только entry facade (`entry_abi_version`, `start`, `hydrate`, `on_sw_message`, `on_browser_event`); domain API exports — feature-gated. Mobile native не использует web-entry; его entry — native app + FFI. |
 | Contract ownership | `bff-contract` — browser behavior/policy; `shell-contract` — control-plane wire + SSE envelope + `UpstreamContext` + `RenderContext` + `/api/fscp/epoch-check` proxy route. Один owner на поле. |
 | No-JS auth | Shell делает proactive refresh перед проксированием любого запроса, включая POST; upstream 401 после мутации не replay-ится; CSRF stable per session. |
@@ -226,7 +226,7 @@
 26. **Envelope AEAD/nonce фиксированы (INV-26).** `aead` определяет длину nonce: AES-GCM 12, XChaCha20 24; AAD включает `account_id`/`profile_id`; AEAD/MAC — адаптеры; cross-profile/account swap отклоняются.
 27. **UI-субстрат — per platform (INV-27).** Web/Gov — Rust DOM (Leptos); Mobile — native Kotlin/Swift; Desktop — reserved, не разрабатывается. Доменная логика — Rust на всех.
 28. **TS/React UI уходит; Kotlin/Swift UI — target Mobile (INV-28).** В `apps/social_web`/`apps/gov_web` нет hand-written TS/React UI для committed route list; в `apps/mobile` нет TS/Expo после `W9d`, но Kotlin/Swift UI-экраны разрешены и обязательны. TS — generated bindings, JS loader/SW, browser adapters, tests, tooling.
-29. **Крипто-suite явный и гибридный (INV-29).** Wire/backup/media — только suite FCS-1/FCS-2; v2 — гибрид `X25519+ML-KEM-768`/`Ed25519+ML-DSA-65`; чистый PQ/классика запрещены; downgrade запрещён; `AES-256-GCM` — только web at-rest; смена suite — ADR.
+29. **Крипто-suite явный и гибридный (INV-29).** Wire/backup/media — FCS-2; FCS-1 retired by ADR-26; v2 — гибрид `X25519+ML-KEM-768`/`Ed25519+ML-DSA-65`; чистый PQ/классика запрещены; downgrade запрещён; `AES-256-GCM` — только web at-rest; смена suite — ADR.
 30. **Mobile UI↔core — один FFI transport и один UI bridge contract (INV-30).** UI не получает токены/ключи/raw state; bridge DTO генерируются; второй UI↔core contract запрещён; прямой HTTP с токенами из UI запрещён. Background ABI — отдельная схема (`bridge-background`) под тем же FFI transport; это explicit exception, не второй UI contract. Critical event kinds не теряются (durable state; coalesce into snapshot); `state.snapshot`/resync обязателен.
 31. **Desktop — reserved (INV-31).** `apps/social_desktop`/`apps/gov_desktop` (README-only), Desktop-крейты и волны не создаются; запуск — только new ADR after W7c/W9e; `desktop_track.md` — future reference, не план. FGCE engine и его bindings — существующий functional-продукт; INV-31 запрещает новые Desktop-крейты/волны, не существующий FGCE.
 32. **Token lifecycle — один владелец на платформу (INV-32).** Web: access/refresh только в `__Host-` cookies; refresh — shell/BFF; `flora-client` web не хранит и не обновляет токены. Native: `flora-client` core владеет токенами через OS secure store; UI/bridge токенов не видят; `TokenStore`/`SessionTransport`; второй refresh запрещён.
@@ -276,7 +276,7 @@
 | `TokenStore` / `SessionTransport` | Платформенные traits: web — cookie/shell, token-free; native — OS secure store | `token_lifecycle.md` |
 | `state.snapshot` | FFI command/event для resync после overflow/restart; несёт `generation` и полный state запрошенных kind | `ffi_abi.md` |
 | `media-signing-contracts` | Shared DTO sign request/response; создаётся `W2a1s`; owner — media-owning modules | `signed_urls.md`; §5 |
-| FCS-2 | Flora Crypto Suite v2: `X25519+ML-KEM-768`, `Ed25519+ML-DSA-65`, `XChaCha20-Poly1305`, `Argon2id`, 24-словная recovery | ADR-21; §8.4 |
+| FCS-2 | Flora Crypto Suite v2: `X25519+ML-KEM-768`, `Ed25519+ML-DSA-65`, `XChaCha20-Poly1305`, `Argon2id`, 24-словная recovery; единственный suite после ADR-26 | ADR-21; ADR-26; §8.4 |
 | M1 / M2 | Mobile native quality gates: M1 — shell + 2–3 native screens; M2 — full route list + chat + store | §7.2; `transition.md` |
 
 **Алиасы имён.**
@@ -311,7 +311,7 @@ Committed scope (не non-goals): Rust web UI — Stage 2B (ADR-18); Mobile nati
 | Rust в Next.js SSR | Stage 2A SSR — тонкий TS над generated contracts; `flora-client-http` — Stage 2B Rust shell. |
 | Привязка media URL к получателю | Signed URL — bearer-capability; привязка — shell-прокси/fetch+`Authorization`. |
 | Offline-first/CRDT | Вне committed scope; клиентское состояние — `ClientStateEnvelope` + migration. |
-| FCS-2 (v2 suite) | Отдельная crypto-программа после target rev 21.3 (ADR-21); target — FCS-1. |
+| FCS-2 (v2 suite) | `P-FCS2` (ADR-21 + ADR-26); FCS-1 retired; v1 не читается и не пишется после `FCS2-G2`. |
 
 ### 1.3. Naming
 
@@ -346,7 +346,7 @@ Committed scope (не non-goals): Rust web UI — Stage 2B (ADR-18); Mobile nati
 | --- | --- | --- |
 | Сервер | Rust (edition 2024), axum, sqlx, tokio, PostgreSQL `flora_core` | Ядро уже так; меняется судьба gRPC/protos и добавляется BFF. |
 | Клиентский домен | Rust: `fscp-client`, `fscp-crypto`, `flora-client`, `flora-client-request`, `flora-client-state`, `flora-client-fscp-state`, `flora-client-api-contracts`, `flora-client-bridge-contracts`, `flora-client-chat`, `flora-client-web` (wasm, web), `flora-client-http` (Stage 2B), `flora-client-native`, `flora-client-ffi` (Mobile) | Один домен для web/mobile; UI не входит. |
-| Криптография | `FCS-1` (v1 wire, frozen) — target rev 21.3. `FCS-2` (v2) — отдельная crypto-программа после rev 21.3 (ADR-21). | §8.4 |
+| Криптография | `FCS-2` — единственный suite (`P-FCS2`, ADR-21 + ADR-26). `FCS-1` retired; v1 wire/backup/media не читаются после `FCS2-G2`. Нормативная спека — `fscp_v2.md`. | §8.4 |
 | Web UI | Rust Leptos + wasm; `flora-ui` + `flora-tokens`; `apps/social_web/wasm_entry`/`apps/gov_web/wasm-entry` (shell, non-chat) + messaging origin `wasm-entry` (`chat`) | Stage 2B committed; Next.js/React — transitional до W7c/W8; DOM; JS — glue; shell и messaging origin — отдельные route groups/артефакты. |
 | Mobile UI | Kotlin/Compose + Swift/SwiftUI; `apps/social-mobile/android`/`ios`; `flora-tokens` (Kotlin/Swift codegen); native host glue | Committed ADR-22; W9a–W9e; M1/M2; no WebView/Tauri. |
 | Desktop UI | **Desktop shell не разрабатывается.** FGCE engine + bindings — существующий functional-продукт; FGT/FGUI — future reference | §4; `desktop_track.md` |
@@ -736,7 +736,7 @@ Mobile route group — native app module; wasm UI отсутствует. `flora
 
 ### 8.4. Крипто-стек FCS-2
 
-**Статус:** [`ADR-21`](documents/adr/adr_21_crypto_suite_pq_migration.md) (`accepted` 2026-11-11). `FCS-1` — текущий v1 wire и backup/media-форматы; не меняются. `FCS-2` входит major bump v2 и не является fallback для v1. FCS-2 — отдельная crypto-программа после target rev 21.3; MLS/key transparency/PQ ratchet — v2.1.
+**Статус:** [`ADR-21`](documents/adr/adr_21_crypto_suite_pq_migration.md) (`accepted` 2026-11-11) + [`ADR-26`](documents/adr/adr_26_fcs2_only_cutover.md) (`accepted` 2026-11-26). FCS-2 — единственный suite; FCS-1 retired, v1 write/read удаляются атомарно на `FCS2-G2`. Нормативная спека — [`fscp_v2.md`](documents/security/fscp_v2.md); v1 archive — [`fscp_v1_historical.md`](documents/security/fscp_v1_historical.md). MLS/key transparency/PQ ratchet — v2.1.
 
 | Область | `FCS-1` (v1, current) | `FCS-2` (v2, target) |
 | --- | --- | --- |

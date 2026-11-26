@@ -18,8 +18,9 @@
 //! [`BRIDGE_ABI_VERSION`] is the ABI this crate publishes; a UI built against another version is
 //! refused at handshake instead of downgraded (`ffi_abi.md` §1). [`BRIDGE_SCHEMA_VERSION`] marks
 //! the payload schema revision of the source artifact: version 2 adds the async FSCP command
-//! results and the host transport seam (`transport.request`/`transport.response`) without
-//! changing a v1 DTO, so the ABI version stays 1.
+//! results and the host transport seam (`transport.request`/`transport.response`), version 3 adds
+//! the local material lifecycle (status/clear/wipe and the optional sign-out wipe); neither changes
+//! an earlier DTO, so the ABI version stays 1.
 
 pub mod generated {
     include!("generated/bridge.rs");
@@ -31,15 +32,16 @@ pub use generated::{
     BridgeSessionStatus, BridgeStateKind, BridgeTransportOperation, BridgeTransportOutcome,
     BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
-    FscpEpochEventDto, FscpResolveRequest, FscpSyncOnLoginRequest, SessionStateDto,
-    SessionStateDtoChallengeError, StateSnapshotDto, StateSnapshotRequest,
+    FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
+    FscpSyncOnLoginRequest, SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError,
+    StateSnapshotDto, StateSnapshotRequest,
 };
 
 /// ABI version of the bridge command/event surface (`bridge_abi_version`).
 pub const BRIDGE_ABI_VERSION: u32 = 1;
 
 /// Revision of the bridge payload schema in `artifacts/contracts/bridge/bridge.schema.json`.
-pub const BRIDGE_SCHEMA_VERSION: u32 = 2;
+pub const BRIDGE_SCHEMA_VERSION: u32 = 3;
 
 #[cfg(test)]
 mod tests {
@@ -58,7 +60,7 @@ mod tests {
     #[test]
     fn the_published_abi_and_schema_versions_are_pinned() {
         assert_eq!(BRIDGE_ABI_VERSION, 1);
-        assert_eq!(BRIDGE_SCHEMA_VERSION, 2);
+        assert_eq!(BRIDGE_SCHEMA_VERSION, 3);
     }
 
     #[test]
@@ -130,6 +132,61 @@ mod tests {
                 .expect("the epoch event parses");
         assert_eq!(event.status, BridgeFscpEpochStatus::ReUnlockRequired);
         assert_eq!((event.epoch, event.sequence), (5, 0));
+    }
+
+    #[test]
+    fn the_material_surface_reports_existence_and_never_a_key() {
+        let request: FscpMaterialRequest =
+            serde_json::from_value(fixture("fscp_material_request.green.json"))
+                .expect("the material request parses");
+        assert_eq!(
+            request.owner_user_uuid.as_str(),
+            "4d0f1e2a-3b4c-4d5e-9f60-718293a4b5c6"
+        );
+        assert!(
+            serde_json::from_value::<FscpMaterialRequest>(fixture(
+                "fscp_material_request.red.empty_owner.json"
+            ))
+            .is_err(),
+            "a blank owner is refused"
+        );
+
+        let event: FscpMaterialEventDto =
+            serde_json::from_value(fixture("fscp_material_event.green.json"))
+                .expect("the material event parses");
+        assert_eq!(event.request_id, 61);
+        assert!(event.has_local_material);
+        assert!(event.has_device_pair);
+        assert_eq!(
+            event.device_uuid_from_server.as_deref().map(String::as_str),
+            Some("9f60213a-4b5c-4d6e-8f70-8192a3b4c5d6")
+        );
+        assert!(
+            serde_json::from_value::<FscpMaterialEventDto>(fixture(
+                "fscp_material_event.red.negative_request_id.json"
+            ))
+            .is_err(),
+            "request ids are non-negative"
+        );
+    }
+
+    #[test]
+    fn the_sign_out_payload_makes_the_wipe_explicit() {
+        let request: SessionSignOutRequest =
+            serde_json::from_value(fixture("session_sign_out_request.green.json"))
+                .expect("the sign-out payload parses");
+        assert!(request.wipe_local_material);
+        assert_eq!(
+            request.owner_user_uuid.as_deref().map(String::as_str),
+            Some("4d0f1e2a-3b4c-4d5e-9f60-718293a4b5c6")
+        );
+        assert!(
+            serde_json::from_value::<SessionSignOutRequest>(fixture(
+                "session_sign_out_request.red.missing_wipe_flag.json"
+            ))
+            .is_err(),
+            "the wipe switch is explicit"
+        );
     }
 
     #[test]

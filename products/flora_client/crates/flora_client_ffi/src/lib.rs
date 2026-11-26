@@ -1039,4 +1039,339 @@ mod tests {
             assert_eq!(replay[1].2["requestId"], 51);
         });
     }
+
+    const OWNER: &str = "4d0f1e2a-3b4c-4d5e-9f60-718293a4b5c6";
+    const MATERIAL_REQUEST_PAYLOAD: &[u8] =
+        br#"{"ownerUserUuid":"4d0f1e2a-3b4c-4d5e-9f60-718293a4b5c6"}"#;
+    const SIGN_OUT_WIPE_PAYLOAD: &[u8] = br#"{"wipeLocalMaterial":true,"ownerUserUuid":null}"#;
+
+    /// Answer a fresh account: the server reports no keys and no backup, so the resolve creates
+    /// and publishes a new identity — the store then holds real, decodable material.
+    fn fresh_account_response(request: &serde_json::Value) -> serde_json::Value {
+        let id = &request["transportId"];
+        match request["operation"].as_str().unwrap_or_default() {
+            "e2eState" => ok_response(
+                id,
+                200,
+                Some(r#"{"state":"not_initialized","freeze":false}"#),
+            ),
+            "keyBackup.get" | "userAgreementKey" => ok_response(id, 404, Some("null")),
+            "agreementKey.put" => ok_response(
+                id,
+                200,
+                Some(r#"{"deviceUuid":"9f60213a-4b5c-4d6e-8f70-8192a3b4c5d6"}"#),
+            ),
+            _ => ok_response(id, 200, Some("{}")),
+        }
+    }
+
+    /// Poll until `request_id` completed; the frames collected on the way are returned.
+    fn wait_for_completion(request_id: u64) -> Vec<(u32, u64, serde_json::Value)> {
+        let mut frames = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            frames.extend(poll_frames());
+            if completion_for(&frames, request_id).is_some() {
+                return frames;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "command {request_id} did not complete: {frames:?}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Write real profile material through the public resolve flow.
+    fn seed_material() {
+        let payload = serde_json::json!({
+            "ownerUserUuid": OWNER,
+            "accountPassword": null,
+            "preferBackupOverLocal": true,
+            "forceRestoreFromBackupOnLogin": false,
+        });
+        let text = serde_json::to_vec(&payload).expect("payload JSON");
+        assert_eq!(command(command_kind::FSCP_RESOLVE, 70, &text), FFI_OK);
+        let frames = drive_async(70, fresh_account_response);
+        let bootstrap = frames_of(&frames, event_kind::FSCP_BOOTSTRAP);
+        assert_eq!(
+            bootstrap[0]["bootstrap"]["status"], "ready",
+            "the fresh account resolve creates material: {bootstrap:?}"
+        );
+        assert_eq!(bootstrap[0]["bootstrap"]["hasLocalMaterial"], true);
+    }
+
+    /// Poll until a `transport.request` shows up; the frames collected on the way are returned.
+    fn wait_for_transport_request() -> Vec<(u32, u64, serde_json::Value)> {
+        let mut frames = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            frames.extend(poll_frames());
+            if frames
+                .iter()
+                .any(|(kind, _, _)| *kind == event_kind::TRANSPORT_REQUEST)
+            {
+                return frames;
+            }
+            assert!(Instant::now() < deadline, "no transport request appeared");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_material_status_reports_existence_without_keys() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            assert_eq!(
+                command(
+                    command_kind::FSCP_MATERIAL_STATUS,
+                    61,
+                    MATERIAL_REQUEST_PAYLOAD
+                ),
+                FFI_OK
+            );
+            let frames = wait_for_completion(61);
+            let events = frames_of(&frames, event_kind::FSCP_MATERIAL);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0]["requestId"], 61);
+            assert_eq!(events[0]["ownerNorm"], OWNER);
+            assert_eq!(events[0]["hasLocalMaterial"], false);
+            assert!(events[0]["deviceUuidFromServer"].is_null());
+            assert_eq!(events[0]["hasDevicePair"], false);
+            assert_eq!(
+                completion_for(&frames, 61).expect("completion")["status"],
+                "ok"
+            );
+
+            seed_material();
+            assert_eq!(
+                command(
+                    command_kind::FSCP_MATERIAL_STATUS,
+                    62,
+                    MATERIAL_REQUEST_PAYLOAD
+                ),
+                FFI_OK
+            );
+            let frames = wait_for_completion(62);
+            let events = frames_of(&frames, event_kind::FSCP_MATERIAL);
+            assert_eq!(events[0]["hasLocalMaterial"], true);
+            assert_eq!(
+                events[0]["deviceUuidFromServer"],
+                "9f60213a-4b5c-4d6e-8f70-8192a3b4c5d6"
+            );
+            assert_eq!(events[0]["hasDevicePair"], false);
+            let keys = events[0].as_object().expect("a JSON object");
+            let mut fields = keys.keys().map(String::as_str).collect::<Vec<_>>();
+            fields.sort_unstable();
+            assert_eq!(
+                fields,
+                vec![
+                    "deviceUuidFromServer",
+                    "hasDevicePair",
+                    "hasLocalMaterial",
+                    "ownerNorm",
+                    "requestId",
+                ],
+                "the status event carries no key material"
+            );
+        });
+    }
+
+    #[test]
+    fn clearing_one_profile_and_wiping_the_rest_complete_without_a_result_event() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            seed_material();
+
+            assert_eq!(
+                command(
+                    command_kind::FSCP_CLEAR_MATERIAL,
+                    71,
+                    MATERIAL_REQUEST_PAYLOAD
+                ),
+                FFI_OK
+            );
+            let frames = wait_for_completion(71);
+            assert_eq!(
+                completion_for(&frames, 71).expect("completion")["status"],
+                "ok"
+            );
+            assert!(
+                frames_of(&frames, event_kind::FSCP_MATERIAL).is_empty(),
+                "clear reports through its completion, not through a result event"
+            );
+
+            assert_eq!(
+                command(
+                    command_kind::FSCP_CLEAR_MATERIAL,
+                    72,
+                    MATERIAL_REQUEST_PAYLOAD
+                ),
+                FFI_OK
+            );
+            assert_eq!(
+                completion_for(&wait_for_completion(72), 72).expect("completion")["status"],
+                "ok",
+                "clearing an empty profile is idempotent"
+            );
+
+            assert_eq!(command(command_kind::FSCP_WIPE_MATERIAL, 73, b""), FFI_OK);
+            assert_eq!(
+                completion_for(&wait_for_completion(73), 73).expect("completion")["status"],
+                "ok"
+            );
+        });
+    }
+
+    #[test]
+    fn signing_out_with_wipe_erases_material_before_the_ack() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            seed_material();
+
+            assert_eq!(
+                command(command_kind::SESSION_SIGN_OUT, 75, SIGN_OUT_WIPE_PAYLOAD),
+                FFI_OK
+            );
+            let frames = wait_for_completion(75);
+            assert_eq!(
+                completion_for(&frames, 75).expect("completion")["status"],
+                "ok"
+            );
+            assert!(
+                frames
+                    .iter()
+                    .any(|(kind, _, payload)| *kind == event_kind::SESSION_STATE
+                        && payload["status"] == "anonymous"),
+                "the sign-out still reports the anonymous session"
+            );
+
+            assert_eq!(
+                command(
+                    command_kind::FSCP_MATERIAL_STATUS,
+                    76,
+                    MATERIAL_REQUEST_PAYLOAD
+                ),
+                FFI_OK
+            );
+            let frames = wait_for_completion(76);
+            assert_eq!(
+                frames_of(&frames, event_kind::FSCP_MATERIAL)[0]["hasLocalMaterial"],
+                false,
+                "the ack covers the erase"
+            );
+        });
+    }
+
+    #[test]
+    fn a_sign_out_without_payload_keeps_local_material() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            seed_material();
+
+            assert_eq!(command(command_kind::SESSION_SIGN_OUT, 77, b""), FFI_OK);
+            assert_eq!(
+                completion_for(&poll_frames(), 77).expect("completion")["status"],
+                "ok",
+                "the v1 sign-out completes inline"
+            );
+
+            assert_eq!(
+                command(
+                    command_kind::FSCP_MATERIAL_STATUS,
+                    78,
+                    MATERIAL_REQUEST_PAYLOAD
+                ),
+                FFI_OK
+            );
+            let frames = wait_for_completion(78);
+            assert_eq!(
+                frames_of(&frames, event_kind::FSCP_MATERIAL)[0]["hasLocalMaterial"],
+                true,
+                "material survives a sign-out that does not ask for a wipe"
+            );
+        });
+    }
+
+    #[test]
+    fn a_sign_out_with_wipe_cancels_an_in_flight_resolve_and_erases_after_it() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            seed_material();
+            assert_eq!(
+                command(command_kind::FSCP_RESOLVE, 90, RESOLVE_PAYLOAD),
+                FFI_OK
+            );
+            wait_for_transport_request();
+
+            assert_eq!(
+                command(command_kind::SESSION_SIGN_OUT, 91, SIGN_OUT_WIPE_PAYLOAD),
+                FFI_OK
+            );
+            let frames = wait_for_completion(91);
+            assert_eq!(
+                completion_for(&frames, 91).expect("completion")["status"],
+                "ok"
+            );
+            assert_eq!(
+                completion_for(&frames, 90).expect("the resolve was cancelled")["status"],
+                "cancelled"
+            );
+            assert!(
+                frames_of(&frames, event_kind::FSCP_BOOTSTRAP).is_empty(),
+                "a cancelled resolve produces no typed result"
+            );
+
+            assert_eq!(
+                command(
+                    command_kind::FSCP_MATERIAL_STATUS,
+                    92,
+                    MATERIAL_REQUEST_PAYLOAD
+                ),
+                FFI_OK
+            );
+            let frames = wait_for_completion(92);
+            assert_eq!(
+                frames_of(&frames, event_kind::FSCP_MATERIAL)[0]["hasLocalMaterial"],
+                false,
+                "the wipe still ran after the cancelled resolve"
+            );
+        });
+    }
+
+    #[test]
+    fn material_lifecycle_argument_errors_are_rejected() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+
+            assert_eq!(
+                command(command_kind::FSCP_MATERIAL_STATUS, 81, b"{}"),
+                FFI_OK
+            );
+            let frames = poll_frames();
+            let completion = completion_for(&frames, 81).expect("rejection completion");
+            assert_eq!(completion["status"], "rejected");
+            assert_eq!(completion["errorCode"], FFI_INVALID_ARGUMENT);
+
+            assert_eq!(
+                command(command_kind::FSCP_CLEAR_MATERIAL, 82, b"not json"),
+                FFI_OK
+            );
+            let frames = poll_frames();
+            assert_eq!(
+                completion_for(&frames, 82).expect("rejection completion")["status"],
+                "rejected"
+            );
+
+            let malformed_wipe = br#"{"wipeLocalMaterial":true}"#;
+            assert_eq!(
+                command(command_kind::SESSION_SIGN_OUT, 83, malformed_wipe),
+                FFI_OK
+            );
+            let frames = poll_frames();
+            let completion = completion_for(&frames, 83).expect("rejection completion");
+            assert_eq!(completion["status"], "rejected");
+            assert_eq!(completion["errorCode"], FFI_INVALID_ARGUMENT);
+        });
+    }
 }

@@ -43,13 +43,13 @@ use flora_client_bridge_contracts::{
     BridgeFscpEpochStatus, BridgeFscpFailureClass, BridgeFscpPendingOperation,
     BridgeTransportOperation, BridgeTransportOutcome, BridgeTransportRequestDto,
     BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError, FscpBootstrapEventDto,
-    FscpBootstrapResultDto, FscpCheckEpochRequest, FscpEpochEventDto, FscpResolveRequest,
-    FscpSyncOnLoginRequest,
+    FscpBootstrapResultDto, FscpCheckEpochRequest, FscpEpochEventDto, FscpMaterialEventDto,
+    FscpResolveRequest, FscpSyncOnLoginRequest,
 };
 use flora_client_native::{
     FscpClientEpoch, FscpEpochOutcome, FscpResolveOptions, FscpSyncOnLoginOptions,
     FscpTransportFailure, FscpTransportOperation, FscpTransportResponse, HostTransport,
-    NativeE2eApi, NativeFscpFacade,
+    NativeE2eApi, NativeFscpFacade, NativeProfileSummary, normalize_owner,
 };
 
 use crate::abi::{FFI_ASYNC_INFLIGHT_LIMIT, FFI_FSCP_ERROR, FFI_TRANSPORT_TIMEOUT_MS, event_kind};
@@ -62,6 +62,12 @@ pub(crate) enum AsyncJob {
     SyncOnLogin(FscpSyncOnLoginRequest),
     /// `fscp.checkEpoch`.
     CheckEpoch(FscpCheckEpochRequest),
+    /// `fscp.materialStatus`.
+    MaterialStatus { owner: String },
+    /// `fscp.clearMaterial`.
+    ClearMaterial { owner: String },
+    /// `fscp.wipeMaterial`, and the erase a `session.sign_out` payload requests.
+    WipeMaterial { owner: Option<String> },
 }
 
 struct Job {
@@ -190,6 +196,8 @@ fn worker(
 enum Completion {
     /// A typed result event plus an `ok` completion.
     Event { kind: u32, payload: String },
+    /// `ok` without a typed result event.
+    Done,
     /// The command failed before any typed outcome existed.
     Failed(String),
     /// `ffi_cancel` won over the result.
@@ -200,6 +208,13 @@ enum JobOutcome {
     Resolved(flora_client_native::FscpBootstrapResult),
     Synced(flora_client_native::FscpSyncOnLoginResult),
     Epoch(FscpEpochOutcome),
+    Material {
+        owner: String,
+        summary: Option<NativeProfileSummary>,
+        has_local_material: bool,
+    },
+    /// A local operation with nothing to report beyond the `ok` completion.
+    Done,
     Failed(String),
 }
 
@@ -248,6 +263,31 @@ fn run_job(slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobOutcome {
                 Err(error) => JobOutcome::Failed(format!("fscp.checkEpoch: {error}")),
             }
         }
+        AsyncJob::MaterialStatus { owner } => match block_on(facade.has_local_material(&owner)) {
+            Ok(has_local_material) => match facade.storage().summary(&owner) {
+                Ok(summary) => JobOutcome::Material {
+                    owner,
+                    summary,
+                    has_local_material,
+                },
+                Err(error) => JobOutcome::Failed(format!("fscp.materialStatus: {error}")),
+            },
+            Err(error) => JobOutcome::Failed(format!("fscp.materialStatus: {error}")),
+        },
+        AsyncJob::ClearMaterial { owner } => match block_on(facade.clear_local_material(&owner)) {
+            Ok(()) => JobOutcome::Done,
+            Err(error) => JobOutcome::Failed(format!("fscp.clearMaterial: {error}")),
+        },
+        AsyncJob::WipeMaterial { owner } => {
+            let cleared = match owner.as_deref() {
+                Some(owner) => block_on(facade.clear_local_material(owner)),
+                None => block_on(facade.clear_all_local_material()).map_err(Into::into),
+            };
+            match cleared {
+                Ok(()) => JobOutcome::Done,
+                Err(error) => JobOutcome::Failed(format!("material wipe: {error}")),
+            }
+        }
     };
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(facade);
     outcome
@@ -269,6 +309,15 @@ fn build_completion(request_id: u64, outcome: JobOutcome) -> Completion {
             Ok(event) => event_completion(event_kind::FSCP_EPOCH, &event),
             Err(error) => Completion::Failed(error),
         },
+        JobOutcome::Material {
+            owner,
+            summary,
+            has_local_material,
+        } => match material_event(request_id, &owner, summary.as_ref(), has_local_material) {
+            Ok(event) => event_completion(event_kind::FSCP_MATERIAL, &event),
+            Err(error) => Completion::Failed(error),
+        },
+        JobOutcome::Done => Completion::Done,
         JobOutcome::Failed(error) => Completion::Failed(error),
     }
 }
@@ -374,6 +423,33 @@ fn epoch_event(request_id: u64, verdict: FscpEpochOutcome) -> Result<FscpEpochEv
     })
 }
 
+/// Token-free profile status of one owner: existence and the server-assigned device id only.
+fn material_event(
+    request_id: u64,
+    owner: &str,
+    summary: Option<&NativeProfileSummary>,
+    has_local_material: bool,
+) -> Result<FscpMaterialEventDto, String> {
+    let owner_norm = summary
+        .map(|summary| summary.owner_norm.clone())
+        .unwrap_or_else(|| normalize_owner(owner));
+    Ok(FscpMaterialEventDto {
+        device_uuid_from_server: summary
+            .and_then(|summary| summary.device_uuid_from_server.as_deref())
+            .map(|uuid| {
+                uuid.try_into()
+                    .map_err(|_| "device uuid is off-contract".to_owned())
+            })
+            .transpose()?,
+        has_device_pair: summary.is_some_and(|summary| summary.has_device_pair),
+        has_local_material,
+        owner_norm: owner_norm
+            .try_into()
+            .map_err(|_| "owner is off-contract".to_owned())?,
+        request_id,
+    })
+}
+
 fn finish(request_id: u64, outcome: Completion) {
     let (event, completion) = match outcome {
         Completion::Event { kind, payload } => (
@@ -392,6 +468,15 @@ fn finish(request_id: u64, outcome: Completion) {
                 status: BridgeCommandStatus::Rejected,
                 error_code: Some(FFI_FSCP_ERROR),
                 error: CommandResultDtoError::try_from(truncate(&error, 256)).ok(),
+            },
+        ),
+        Completion::Done => (
+            None,
+            CommandResultDto {
+                request_id,
+                status: BridgeCommandStatus::Ok,
+                error_code: None,
+                error: None,
             },
         ),
         Completion::Cancelled => (

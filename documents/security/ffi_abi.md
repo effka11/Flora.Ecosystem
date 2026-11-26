@@ -37,12 +37,17 @@ int32_t ffi_cancel(uint64_t request_id);
 - `request_id` уникален на процесс; команда не блокирует UI-поток; duplicate `request_id` идемпотентен.
 - Null/overflow/alignment и переполнение очереди — явные коды.
 - Команды и события используют один `FFI_ABI` на крейт.
-- Синхронные команды (`bridge.handshake`, `state.snapshot`, `session.sign_out`, `bridge.ping`,
-  `transport.response`) исполняются в вызывающем потоке и не блокируют его.
-- Асинхронные команды (`fscp.resolve`, `fscp.syncOnLogin`, `fscp.checkEpoch`) валидируют payload,
+- Синхронные команды (`bridge.handshake`, `state.snapshot`, `bridge.ping`, `session.sign_out` без
+  payload, `transport.response`) исполняются в вызывающем потоке и не блокируют его.
+- Асинхронные команды (`fscp.resolve`, `fscp.syncOnLogin`, `fscp.checkEpoch`,
+  `fscp.materialStatus`, `fscp.clearMaterial`, `fscp.wipeMaterial`) валидируют payload,
   фиксируются как in-flight и исполняются одним worker-потоком: `ffi_command` возвращает
   `FFI_OK` до результата. Не более `FFI_ASYNC_INFLIGHT_LIMIT` (8) одновременно; следующая —
   `FFI_BACKPRESSURE`.
+- `session.sign_out` с payload `SessionSignOutRequest` исполняет стирание на worker-е и завершается
+  только после него (§2.2); без payload команда синхронна и материал не трогает. Повторный
+  `sign_out` идемпотентен: за сессией не остаётся скрытого состояния, а незавершённое стирание
+  возобновляется тем же `request_id`; `FFI_BACKPRESSURE` не меняет ни сессию, ни материал.
 - `ffi_cancel` завершает in-flight асинхронную команду статусом `cancelled` (без result-события);
   ожидание транспорта прерывается; результат, который успел появиться, отбрасывается.
   Завершённый `request_id` — no-op, неизвестный — `FFI_UNKNOWN_REQUEST`.
@@ -65,6 +70,29 @@ int32_t ffi_cancel(uint64_t request_id);
   В payload нет токенов, ключей и cookies; FFI отклоняет ответ с неизвестным `transportId`.
 - Ядро ждёт ответ не дольше `FFI_TRANSPORT_TIMEOUT_MS` (30 s); отсутствие ответа — transient
   transport failure, а не потеря состояния.
+
+### 2.2. Local material lifecycle
+
+Профиль FSCP живёт за фасадом (`flora-client-native`); bridge видит только token-free статус.
+Приватного материала (ключа, пароля, backup-тела) в payload нет ни в одну сторону.
+
+- `fscp.materialStatus` (payload — bridge `FscpMaterialRequest`): ответ — событие
+  `fscp.material` (`FscpMaterialEventDto`) непосредственно перед `command.completed`:
+  `requestId`, `ownerNorm`, `hasLocalMaterial`, `deviceUuidFromServer` (nullable),
+  `hasDevicePair`. Декодирование профиля важно: битый record — `rejected` + `FFI_FSCP_ERROR`, а не
+  `hasLocalMaterial: false`.
+- `fscp.clearMaterial` (`FscpMaterialRequest`): стирает профиль одного owner-а; идемпотентна;
+  результата кроме `command.completed` нет.
+- `fscp.wipeMaterial` (без payload): стирает все профили; также завершается только `command.completed`.
+- Все три — асинхронные: очередь и in-flight limit общие с `fscp.resolve`/`syncOnLogin`/`checkEpoch`;
+  `ffi_cancel` до начала исполнения даёт `cancelled` без стирания, отмена во время стирания —
+  `cancelled` после его завершения.
+- `session.sign_out` принимает **опциональный** `SessionSignOutRequest`: `wipeLocalMaterial`
+  стирает профиль `ownerUserUuid` или все профили при `null`; completion приходит только после
+  стирания (аналог web lock/logout wipe в P6-2h). Пустой payload — v1-поведение: сессия
+  очищается, материал остаётся.
+- Добавление additive: номера событий/команд v1–v2 не менялись, `FFI_ABI_VERSION` остаётся 1,
+  revision контракта — `BRIDGE_SCHEMA_VERSION = 3`.
 
 ## 3. Доставка и backpressure
 
@@ -95,6 +123,10 @@ int32_t ffi_cancel(uint64_t request_id);
 - Null/overflow/alignment; `BufferTooSmall` capacity boundaries.
 - command/cancel/backpressure/duplicate `request_id`; non-blocking UI.
 - async commands: resolve/syncOnLogin/checkEpoch через реальный `transport.request`/`transport.response`; transport failure → typed outcome; cancel in-flight → `cancelled` без result; in-flight limit → `FFI_BACKPRESSURE`; unknown `transportId` → `FFI_UNKNOWN_REQUEST`.
+- material lifecycle: status после реального resolve (созданный профиль) и на пустом store; clear одного
+  owner-а идемпотентен; wipe удаляет остальные; `sign_out` с `wipeLocalMaterial` — ack после стирания,
+  пустой payload материал сохраняет; битый payload и пустой owner — `rejected`/`FFI_INVALID_ARGUMENT`;
+  в статус-событии нет ключевых полей.
 - overflow critical → backpressure, no loss; overflow droppable → drop counters.
 - background/terminate/resume: critical state recoverable via snapshot; producer timeout; no UI-thread block.
 - snapshot after overflow/restart; generation mismatch → resync.

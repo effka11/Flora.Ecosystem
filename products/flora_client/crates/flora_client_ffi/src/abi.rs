@@ -80,8 +80,11 @@ pub mod event_kind {
     pub const FSCP_BOOTSTRAP: u32 = 7;
     /// `fscp.epoch`: verdict of `fscp.checkEpoch`; payload is the bridge `FscpEpochEventDto`.
     pub const FSCP_EPOCH: u32 = 8;
+    /// `fscp.material`: token-free profile status of `fscp.materialStatus`; payload is the bridge
+    /// `FscpMaterialEventDto`.
+    pub const FSCP_MATERIAL: u32 = 9;
     /// Number of defined event kinds.
-    pub const COUNT: u32 = 8;
+    pub const COUNT: u32 = 9;
 }
 
 /// Numeric command kinds.
@@ -90,8 +93,9 @@ pub mod command_kind {
     pub const BRIDGE_HANDSHAKE: u32 = 1;
     /// `state.snapshot`: payload is the bridge `StateSnapshotRequest` DTO.
     pub const STATE_SNAPSHOT: u32 = 2;
-    /// `session.sign_out`: no payload; clears the token-free session and cancels in-flight async
-    /// commands.
+    /// `session.sign_out`: the payload is optional; an empty body signs out without erasing local
+    /// material, a bridge `SessionSignOutRequest` wipes the named profile (or every profile) before
+    /// the completion. Either way the command cancels in-flight async commands.
     pub const SESSION_SIGN_OUT: u32 = 3;
     /// `bridge.ping`: no payload; a latency probe answered by `command.completed`.
     pub const BRIDGE_PING: u32 = 4;
@@ -104,6 +108,14 @@ pub mod command_kind {
     /// `transport.response`: payload is the bridge `BridgeTransportResponseDto`; answers one
     /// `transport.request` and never executes server work itself.
     pub const TRANSPORT_RESPONSE: u32 = 8;
+    /// `fscp.materialStatus`: payload is the bridge `FscpMaterialRequest`; asynchronous, answers
+    /// with the `fscp.material` event.
+    pub const FSCP_MATERIAL_STATUS: u32 = 9;
+    /// `fscp.clearMaterial`: payload is the bridge `FscpMaterialRequest`; asynchronous, erases the
+    /// stored profile of one owner.
+    pub const FSCP_CLEAR_MATERIAL: u32 = 10;
+    /// `fscp.wipeMaterial`: no payload; asynchronous, erases every stored profile.
+    pub const FSCP_WIPE_MATERIAL: u32 = 11;
 }
 
 /// One event frame header: a fixed `#[repr(C)]` prefix followed by `payload_len` UTF-8 JSON
@@ -210,7 +222,8 @@ mod tests {
         assert_eq!(event_mask(event_kind::METRICS_DROPPED), 1 << 4);
         assert_eq!(event_mask(event_kind::TRANSPORT_REQUEST), 1 << 5);
         assert_eq!(event_mask(event_kind::FSCP_EPOCH), 1 << 7);
-        assert_eq!(all_events_mask(), 0b1111_1111);
+        assert_eq!(event_mask(event_kind::FSCP_MATERIAL), 1 << 8);
+        assert_eq!(all_events_mask(), 0b1_1111_1111);
         assert_eq!(event_mask(0), 0);
         assert_eq!(event_mask(event_kind::COUNT + 1), 0);
     }
@@ -241,6 +254,22 @@ mod tests {
         );
         assert!(
             header.contains("FLORA_FFI_COMMAND_TRANSPORT_RESPONSE = 8"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_EVENT_FSCP_MATERIAL = 9"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_MATERIAL_STATUS = 9"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_CLEAR_MATERIAL = 10"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_WIPE_MATERIAL = 11"),
             "{header}"
         );
     }

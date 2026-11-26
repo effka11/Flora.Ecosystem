@@ -1,8 +1,10 @@
 # FSCP — Flora Secure Communication Protocol
 
-**Status:** Released  
-**Version:** 1.0  
+**Status:** Historical target — v1 retired by [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md); cutover at `FCS2-G2`.
+**Version:** 1.0
 **Date:** 2026-05-10 (spec freeze)
+
+> **FCS-2 normative:** [`fscp_v2.md`](fscp_v2.md). This file is the v1 historical reference; v1-read/rollback clauses are superseded. v1 runtime is removed atomically at `FCS2-G2`; after that no v1 wire is read or written. Historical archive — [`fscp_v1_historical.md`](fscp_v1_historical.md).
 
 ---
 
@@ -12,7 +14,7 @@ FSCP (Flora Secure Communication Protocol) — протокол защищённ
 
 Платформенный контур (key epochs, backup/recovery, FSM аккаунта, API messaging, freeze, rate limits) описан в [`e2e_security.md`](./e2e_security.md). FSCP **опирается** на него, но **владеет** каналом «сообщение ↔ доставка ↔ клиенты».
 
-Этот документ нормативен: реализация wire и клиентской криптографии сообщений **обязана** соответствовать описанным здесь правилам.
+Этот документ — **historical v1 reference**: он описывает замороженный wire и клиентскую криптографию v1; runtime v1 удаляется атомарно на `FCS2-G2` ([`ADR-26`](../adr/adr_26_fcs2_only_cutover.md)). Нормативная v2-спека — [`fscp_v2.md`](fscp_v2.md).
 
 **Смежные нормативные документы:**
 
@@ -211,7 +213,7 @@ fscp1:<base64url(UTF-8 JSON MessageEnvelope)>
 ```
 
 - `blocks[]` — упорядоченный список; `kind ∈ { text, voice, image, video }`. Неизвестный `kind` получатель **сохраняет** как placeholder-блок (не выбрасывает молча): без этого старый клиент показал бы сообщение нового типа как пустое (v1.0-errata-5, forward-compat).
-- Медиа-блоки (`voice`/`image`/`video`) **не** несут байты в plaintext: они содержат `assetUuid` и `encryption { algorithm: "aes-gcm", keyBase64Url, nonceBase64Url }`; сам ассет шифруется отдельным file key и грузится как encrypted object (см. [`e2e_security.md`](./e2e_security.md) §Размерные лимиты — attachment descriptor). `messageKey` беседы **не** переиспользуется как file key. **v2 target (ADR-21):** `XChaCha20-Poly1305` STREAM; v1 `AES-GCM` descriptor остаётся читаемым.
+- Медиа-блоки (`voice`/`image`/`video`) **не** несут байты в plaintext: они содержат `assetUuid` и `encryption { algorithm: "aes-gcm", keyBase64Url, nonceBase64Url }`; сам ассет шифруется отдельным file key и грузится как encrypted object (см. [`e2e_security.md`](./e2e_security.md) §Размерные лимиты — attachment descriptor). `messageKey` беседы **не** переиспользуется как file key. **v2 target (ADR-21/ADR-26):** `XChaCha20-Poly1305` STREAM; v1 `AES-GCM` descriptor retired and not readable.
 - `replyTo` опционален (денормализованный превью реплая).
 - **Read-compat:** получатель обязан принимать legacy-форму `{ "type": "text", "body": "…", "clientCreatedAt": "…" }` и нормализовать её в единственный `text`-блок. Отправитель v1.0-errata-1 пишет только блочную форму.
 - **Паддинг длины (v1.0-errata-5):** перед AEAD compact-JSON plaintext дополняется top-level полем `"pad": "00…0"` до фиксированных бакетов — шаг 256 Б до 4 КиБ, дальше шаг 1 КиБ (`padPlaintextJsonV1` / `fscpPlaintextBucketBytes` в `@flora/fscp`). Серверу и наблюдателю канала утекает только номер бакета, а не точная длина сообщения. Получатель игнорирует `pad` как неизвестное top-level поле — паддинг read-compatible со старыми читателями и **не** меняет байты конверта.
@@ -528,7 +530,7 @@ recipientInstallationUuid | previewKeyId | issuedAt | expiresAt
 
 ¹ v1 даёт **эфемерность на уровне RKE-обёртки** (компрометация приватного agreement-ключа получателя раскрывает все `messageKey`, зашифрованные на него, т.к. long-term agreement key переиспользуется). Настоящая forward secrecy между сообщениями появляется только с ratchet (v2). Это честное ограничение MVP.
 
-**Критерий включения ratchet (v2):** security review + transcript test vectors + обратная совместимость **чтения** v1 (старая история остаётся читаемой) + отдельная major-версия `messageEnvelopeVersion = 2`.
+**Критерий включения ratchet (v2):** security review + transcript test vectors + отдельная major-версия `messageEnvelopeVersion = 2`. Чтение v1 **не требуется**: v1 retired by ADR-26.
 
 ---
 
@@ -567,7 +569,7 @@ SK  = HKDF(DH1 ‖ DH2 ‖ DH3 ‖ DH4)  # root key начальной сесс�
 
 **Инварианты миграции v1→v2:**
 
-- старая история v1 остаётся читаемой (клиент выбирает путь по `keyEpochId`/`version`);
+- v1 retired by ADR-26: v1 history is not readable; клиент не выбирает v1-путь;
 - нельзя понижать версию беседы (см. [`e2e_security.md`](./e2e_security.md) §Rollback policy);
 - новые golden transcript-векторы (`documents/test-vectors/`, регенерация из эталонной реализации — руками не править, [`AGENTS.md`](../../AGENTS.md)).
 

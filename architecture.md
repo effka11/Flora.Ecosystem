@@ -63,7 +63,7 @@ flowchart TB
 
 - **Публичный HTTP-контракт заморожен:** пути, формы JSON, статус-коды, заголовки. Исключения оформляются явно (например, вывод legacy-маршрутов после консолидации клиента).
 - **Данные:** одна БД и схема `flora_core`; каждый модуль владеет своими таблицами и меняет их только сам. Прямое чтение/запись чужой БД запрещены.
-- **FSCP wire:** v1 и bootstrap-epoch заморожены; franking v1.1 реализован, эмиссия тега выключена по умолчанию — включение только после снятия заморозки wire ([`documents/security/franking.md`](documents/security/franking.md)). **Crypto suite:** `FCS-1` (v1) заморожен; `FCS-2` — целевой v2 ([`ADR-21`](documents/adr/adr_21_crypto_suite_pq_migration.md)); v1 байты не меняются.
+- **FSCP wire:** v1 retired by [`ADR-26`](documents/adr/adr_26_fcs2_only_cutover.md); v1 write/read удаляются атомарно на `FCS2-G2`. **Crypto suite:** `FCS-2` — единственный suite; нормативная спека — [`fscp_v2.md`](documents/security/fscp_v2.md) ([`ADR-21`](documents/adr/adr_21_crypto_suite_pq_migration.md)); v1 historical archive — [`fscp_v1_historical.md`](documents/security/fscp_v1_historical.md).
 - **Формулы** (FIRA и пр.) не меняются без golden-векторов; [`documents/test-vectors/**`](documents/test-vectors) и [`artifacts/contract-fixtures/**`](artifacts/contract-fixtures) руками не редактируются — только регенерация из эталонной реализации.
 - **Публичные порты** живут только в `*-contracts`; внутренние типы модуля наружу не экспортируются.
 
@@ -80,7 +80,7 @@ flowchart TB
 - **UIP** — DTO в `fira-contracts`; Users владеет персистенцией и маппит в `InterestProfile`.
 - **FSA** — kernel+contracts (анализ/индекс/BM25F/персонализация); мост FIRA→FSA — данные (`AffinitySnapshot`), не код.
 - **FPP** — kernel+contracts; таблицы `personhood_*` пишет только Verification (Social).
-- **FSCP scope:** wire + crypto + серверный валидатор + клиентский session FSM. Epochs/backup/devices — Messaging / [`documents/security/e2e_security.md`](documents/security/e2e_security.md). **Клиентский SoT сегодня — TypeScript** (`products/fscp/ts`); Rust-клиента сессии пока нет. **Crypto suite:** `FCS-1` (v1) frozen; `FCS-2` (v2) — [`ADR-21`](documents/adr/adr_21_crypto_suite_pq_migration.md).
+- **FSCP scope:** wire + crypto + серверный валидатор + клиентский session FSM. Epochs/backup/devices — Messaging / [`documents/security/e2e_security.md`](documents/security/e2e_security.md). **Клиентский SoT сегодня — TypeScript** (`products/fscp/ts`); Rust-клиента сессии пока нет. **Crypto suite:** `FCS-2` — единственный suite (`P-FCS2`, [`ADR-21`](documents/adr/adr_21_crypto_suite_pq_migration.md) + [`ADR-26`](documents/adr/adr_26_fcs2_only_cutover.md)); v1 retired.
 - **Flora.Client (target, rev 21)** — functional product: `flora-client-api-contracts` + `flora-client-bridge-contracts` + `flora-client-request` + `flora-client-state` + `flora-client-fscp-state`, `flora-client` (core), `flora-client-web` (wasm-bindgen-библиотека; профили `core`/`fscp`/`chat`), `flora-client-http` (Stage 2B Rust shell/SSR), `flora-client-native`, `flora-client-ffi` (Mobile UI path + background), `flora-client-chat`; core → api-contracts + request; request → api-contracts; state → external; fscp-state → state + `fscp-client`; chat → core + fscp + state + fscp-state; native → core + fscp (facade для FFI) + kernels; ffi → native + chat + fscp-state + bridge DTO; kernels — только адаптеры; без Social/apps. **Stage 2A — Rust-домен за переходным Next.js UI; Stage 2B — Leptos web UI + `flora-client-http` committed (ADR-18); Mobile — native UI + Rust core committed (ADR-22); `flora-client-host` удалён.**
 - **Desktop (reserved, ADR-22)** — not developed: reserved shells `apps/social_desktop` + `apps/gov_desktop` (README-only); Track B (`libs/ui-contracts`, `fgui`, `fgm`, `fgfx`, `fgt`, `a11y`, `ui-driver`, `fgce-adapter`, `text-adapter`, `canvas-ui`) не создаётся; web-target Track B не содержит; future ADR after W7c/W9e.
 - **FGCE scope:** растр + композиция + дерево боксов; текста, ввода, анимации и эффектов в ядре нет ([`products/fgce/docs/fgce.md`](products/fgce/docs/fgce.md)).
@@ -436,7 +436,7 @@ Rust-реализация обязана воспроизводить следу
 
 Сервер не расшифровывает — только структурная валидация `fscp1:base64url(JSON)`: версия=1, лимиты (конверт ≤200k символов, внутренний JSON ≤120k байт, тело ≤64 KB), bootstrap-epoch `00000000-0000-4000-8000-000000000001`, ровно 2 получателя (1:1 DM), `conversationUuid`/`agreementPublicKeyId` через UUID v5 (§4.2), RKE `x25519-hkdf-xchacha20poly1305` (ephemeral 32 B, salt 32 B, nonce 24 B), Ed25519 (pub 32 B, подпись 64 B), совпадение `encryptedForReceiver == encryptedForSender`.
 
-Реализация — [`fscp-core`](products/fscp/crates/fscp_core/src/lib.rs); паритет закреплён вектором `fscp-wire-validator-v1.json` (+22 негатива, точные строки ошибок) и тестами [`backend/tests/parity`](backend/tests/parity). Полный golden-транскрипт `fscp-message-transcript-v1.json` проходит клиентский путь на Rust (canonical JSON, Ed25519, RKE unwrap, расшифровка). Гибридный FSCP v2 (X25519 + ML-KEM-768) закреплён векторами заранее; в продакшн-крейты не входит.
+Реализация — [`fscp-core`](products/fscp/crates/fscp_core/src/lib.rs); паритет закреплён вектором `fscp-wire-validator-v1.json` (+22 негатива, точные строки ошибок) и тестами [`backend/tests/parity`](backend/tests/parity). Полный golden-транскрипт `fscp-message-transcript-v1.json` проходит клиентский путь на Rust (canonical JSON, Ed25519, RKE unwrap, расшифровка). Гибридный FCS-2 (X25519 + ML-KEM-768) — target `P-FCS2` ([`fscp_v2.md`](documents/security/fscp_v2.md)); v1 retired by ADR-26.
 
 ### 4.5. Rate limiting (fixed window, 429)
 
@@ -634,7 +634,7 @@ flowchart LR
 1. **Судьба protos** (`infrastructure/flora_grpc/protos/`) и `flora-grpc-bridge`: контракты будущих микросервисов или архив? До решения новые protos не добавляются.
 2. **Legacy-маршруты messaging**: вывод после консолидации веба на client-core либо сохранение как совместимость.
 3. **Активация FSCP franking**: включение эмиссии тега после снятия заморозки wire и проверки на golden-векторах.
-4. **FSCP v2 (PQ hybrid)**: активация X25519+ML-KEM-768 — отдельное решение с миграцией эпох и устройств.
+4. **FCS-2 (PQ hybrid)**: активация решена [`ADR-26`](documents/adr/adr_26_fcs2_only_cutover.md) — FCS-2 only, v1 retired; реализация — `P-FCS2`.
 
 ---
 

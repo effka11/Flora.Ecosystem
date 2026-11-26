@@ -29,8 +29,9 @@ use crate::generated::bridge_abi_version::BridgeAbiVersion;
 use crate::generated::bridge_contracts::{
     BridgeHandshake, BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
-    FscpEpochEventDto, FscpResolveRequest, FscpSyncOnLoginRequest, SessionStateDto,
-    StateSnapshotDto, StateSnapshotRequest,
+    FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
+    FscpSyncOnLoginRequest, SessionSignOutRequest, SessionStateDto, StateSnapshotDto,
+    StateSnapshotRequest,
 };
 use crate::generated::epoch_check::{FscpEpochCheckRequest, FscpEpochCheckResponse};
 use crate::generated::feed::{
@@ -165,6 +166,24 @@ pub const FSCP_EPOCH_EVENT_GREEN: &str =
 /// `FscpEpochEventDto` with an undeclared status; must be rejected.
 pub const FSCP_EPOCH_EVENT_UNKNOWN_STATUS: &str =
     "artifacts/contracts/bridge/fixtures/fscp_epoch_event.red.unknown_status.json";
+/// Valid `FscpMaterialRequest`.
+pub const FSCP_MATERIAL_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_material_request.green.json";
+/// `FscpMaterialRequest` with a blank owner; must be rejected.
+pub const FSCP_MATERIAL_REQUEST_EMPTY_OWNER: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_material_request.red.empty_owner.json";
+/// Valid `FscpMaterialEventDto`.
+pub const FSCP_MATERIAL_EVENT_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_material_event.green.json";
+/// `FscpMaterialEventDto` with a negative request id; must be rejected.
+pub const FSCP_MATERIAL_EVENT_NEGATIVE_REQUEST_ID: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_material_event.red.negative_request_id.json";
+/// Valid `SessionSignOutRequest`.
+pub const SESSION_SIGN_OUT_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_sign_out_request.green.json";
+/// `SessionSignOutRequest` without `wipeLocalMaterial`; must be rejected.
+pub const SESSION_SIGN_OUT_REQUEST_MISSING_WIPE_FLAG: &str =
+    "artifacts/contracts/bridge/fixtures/session_sign_out_request.red.missing_wipe_flag.json";
 /// Generated `FscpContractsManifest` schema.
 pub const FSCP_CONTRACTS_SCHEMA: &str = "artifacts/contracts/fscp-contracts.schema.json";
 
@@ -648,8 +667,8 @@ const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// The bridge command/event `$defs` objects and their sorted field allowlists (P7-1a).
 /// `BridgeHandshake` keeps the published envelope's snake_case fields; every other object is
 /// camelCase (`ffi_abi.md` §2, ADR-22). Version 2 adds the async FSCP surface and the host
-/// transport seam.
-const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 14] = [
+/// transport seam; version 3 adds the local material lifecycle.
+const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 17] = [
     ("BridgeHandshake", &["bridge_abi_version", "ui_build_id"]),
     (
         "BridgeTransportRequestDto",
@@ -694,6 +713,17 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 14] = [
         &["epoch", "requestId", "sequence", "status"],
     ),
     (
+        "FscpMaterialEventDto",
+        &[
+            "deviceUuidFromServer",
+            "hasDevicePair",
+            "hasLocalMaterial",
+            "ownerNorm",
+            "requestId",
+        ],
+    ),
+    ("FscpMaterialRequest", &["ownerUserUuid"]),
+    (
         "FscpResolveRequest",
         &[
             "accountPassword",
@@ -713,6 +743,10 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 14] = [
             "preferBackupOverLocal",
             "skipKeyBackupUpload",
         ],
+    ),
+    (
+        "SessionSignOutRequest",
+        &["ownerUserUuid", "wipeLocalMaterial"],
     ),
     (
         "SessionStateDto",
@@ -795,7 +829,7 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 10] = [
     ),
 ];
 /// Bridge counter fields: non-negative `uint64` inside the JS safe-integer range.
-const BRIDGE_COUNTERS: [(&str, &str); 15] = [
+const BRIDGE_COUNTERS: [(&str, &str); 16] = [
     ("BridgeTransportRequestDto", "transportId"),
     ("BridgeTransportResponseDto", "transportId"),
     ("CommandResultDto", "requestId"),
@@ -808,6 +842,7 @@ const BRIDGE_COUNTERS: [(&str, &str); 15] = [
     ("FscpEpochEventDto", "epoch"),
     ("FscpEpochEventDto", "requestId"),
     ("FscpEpochEventDto", "sequence"),
+    ("FscpMaterialEventDto", "requestId"),
     ("SessionStateDto", "expiresAtMs"),
     ("StateSnapshotDto", "generation"),
     ("StateSnapshotDto", "requestId"),
@@ -1294,10 +1329,11 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
 /// The bridge command/event contract stays a closed, additive surface: object DTOs are closed
 /// with explicit nulls, enums are closed, counters are JS-safe `uint64` and the snapshot
 /// request names its kinds (`ffi_abi.md` §1-§4, ADR-22). Version 2 adds the async FSCP commands
-/// and the host transport seam without touching a v1 kind, field or layout.
+/// and the host transport seam, version 3 the local material lifecycle, without touching an
+/// earlier kind, field or layout.
 fn assert_bridge_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(2) {
-        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 2");
+    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(3) {
+        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 3");
     }
     let defs = defs_of(BRIDGE_SCHEMA, schema)?;
     let mut inventory = BRIDGE_OBJECT_FIELDS
@@ -2290,6 +2326,9 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
         ("FscpBootstrapResultDto", FSCP_BOOTSTRAP_RESULT_GREEN),
         ("FscpBootstrapEventDto", FSCP_BOOTSTRAP_EVENT_GREEN),
         ("FscpEpochEventDto", FSCP_EPOCH_EVENT_GREEN),
+        ("FscpMaterialRequest", FSCP_MATERIAL_REQUEST_GREEN),
+        ("FscpMaterialEventDto", FSCP_MATERIAL_EVENT_GREEN),
+        ("SessionSignOutRequest", SESSION_SIGN_OUT_REQUEST_GREEN),
     ] {
         accept_instance(BRIDGE_SCHEMA, schema, definition, fixture)?;
     }
@@ -2308,6 +2347,9 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<FscpBootstrapResultDto>(FSCP_BOOTSTRAP_RESULT_GREEN)?;
     accept_fixture::<FscpBootstrapEventDto>(FSCP_BOOTSTRAP_EVENT_GREEN)?;
     accept_fixture::<FscpEpochEventDto>(FSCP_EPOCH_EVENT_GREEN)?;
+    accept_fixture::<FscpMaterialRequest>(FSCP_MATERIAL_REQUEST_GREEN)?;
+    accept_fixture::<FscpMaterialEventDto>(FSCP_MATERIAL_EVENT_GREEN)?;
+    accept_fixture::<SessionSignOutRequest>(SESSION_SIGN_OUT_REQUEST_GREEN)?;
 
     for (definition, fixture, why) in [
         (
@@ -2420,6 +2462,21 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             FSCP_EPOCH_EVENT_UNKNOWN_STATUS,
             "the epoch status vocabulary is closed",
         ),
+        (
+            "FscpMaterialRequest",
+            FSCP_MATERIAL_REQUEST_EMPTY_OWNER,
+            "a material request always names its owner",
+        ),
+        (
+            "FscpMaterialEventDto",
+            FSCP_MATERIAL_EVENT_NEGATIVE_REQUEST_ID,
+            "request ids are non-negative",
+        ),
+        (
+            "SessionSignOutRequest",
+            SESSION_SIGN_OUT_REQUEST_MISSING_WIPE_FLAG,
+            "the sign-out wipe switch is explicit",
+        ),
     ] {
         reject_instance(BRIDGE_SCHEMA, schema, definition, fixture, why)?;
     }
@@ -2449,6 +2506,18 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
         "request ids are non-negative",
     )?;
     reject_fixture::<DropCountersDto>(DROP_COUNTERS_NEGATIVE, "drop counters are non-negative")?;
+    reject_fixture::<FscpMaterialRequest>(
+        FSCP_MATERIAL_REQUEST_EMPTY_OWNER,
+        "a material request always names its owner",
+    )?;
+    reject_fixture::<FscpMaterialEventDto>(
+        FSCP_MATERIAL_EVENT_NEGATIVE_REQUEST_ID,
+        "request ids are non-negative",
+    )?;
+    reject_fixture::<SessionSignOutRequest>(
+        SESSION_SIGN_OUT_REQUEST_MISSING_WIPE_FLAG,
+        "the sign-out wipe switch is explicit",
+    )?;
     // `state_snapshot_request.red.empty_kinds.json` is rejected by the schema only: typify has
     // no `minItems` for a `Vec`, so the generated type accepts an empty list and the FFI
     // validates the request before executing it.

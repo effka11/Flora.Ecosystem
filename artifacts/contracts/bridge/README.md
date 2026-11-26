@@ -8,7 +8,7 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
 | File | Provenance | Notes |
 | --- | --- | --- |
 | `bridge_abi_version.schema.json` | hand-authored (JSON Schema 2020-12) | ABI **envelope only** (W0b) |
-| `bridge.schema.json` | hand-authored | command/event DTOs, `$defs` only (P7-1a; version 2 adds the async surface) |
+| `bridge.schema.json` | hand-authored | command/event DTOs, `$defs` only (P7-1a; version 2 adds the async surface, version 3 the material lifecycle) |
 | `fixtures/bridge_abi_version.green.json` | hand-authored | valid envelope |
 | `fixtures/bridge_abi_version.red.json` | hand-authored | invalid envelope |
 | `fixtures/bridge_handshake.*.json` | hand-authored | green handshake; red: blank build id, zero version, unknown field |
@@ -25,6 +25,9 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
 | `fixtures/fscp_bootstrap_result.*.json` | hand-authored | green token-free result; red: unknown status |
 | `fixtures/fscp_bootstrap_event.*.json` | hand-authored | green login-sync outcome; red: missing bootstrap |
 | `fixtures/fscp_epoch_event.*.json` | hand-authored | green verdict; red: unknown status |
+| `fixtures/fscp_material_request.*.json` | hand-authored | green owner query; red: blank owner |
+| `fixtures/fscp_material_event.*.json` | hand-authored | green token-free status; red: negative request id |
+| `fixtures/session_sign_out_request.*.json` | hand-authored | green sign-out wipe; red: missing wipe flag |
 
 ## Scope
 
@@ -50,6 +53,12 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
   `FscpBootstrapEventDto`/`FscpEpochEventDto` immediately before `command.completed`. Private key
   material never crosses: `hasLocalMaterial` reports existence, public keys are the published
   halves.
+- **Version 3 (local material lifecycle, additive).** `FscpMaterialRequest` is the payload of
+  `fscp.materialStatus` and `fscp.clearMaterial`; `FscpMaterialEventDto` is the token-free answer
+  (`hasLocalMaterial`, `deviceUuidFromServer`, `hasDevicePair`, normalized owner — never a key).
+  `SessionSignOutRequest` is the optional `session.sign_out` payload: `wipeLocalMaterial` erases
+  the named profile, or every stored profile when `ownerUserUuid` is null, and the completion
+  arrives only after the erase. An empty sign-out payload keeps the v1 behavior.
 - `SessionStateDto` is token-free: `expiresAtMs`, `requiresProfileCompletion` and
   `twoFactorEnabled` are non-null only for `authenticated`; `challengeError` is non-null only for
   `twoFactorPending`.

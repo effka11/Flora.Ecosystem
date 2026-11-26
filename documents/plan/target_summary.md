@@ -43,7 +43,7 @@
 | Wasm | Stage 2A — route family (feed/messages), один client-domain артефакт (`core`/`fscp`) на route family; Stage 2B — shell и messaging `wasm-entry` — отдельные route groups/артефакты; `flora-client-web` — библиотека; production entry exports only facade; domain exports feature-gated; Tier 1 feature set — W0a |
 | UI | Stage 1/2A — transitional Next.js/React; Stage 2B — Leptos committed; `flora-ui` + `flora-tokens`; JS — только glue; chat lists/organizer cache/mute/group preview — `flora-client-chat` (W2d committed); Stage 2A first consumer — `/feed` (`core`) + `/login` (auth/session); W2d — domain-only; production `/messages` — W7b2a2 |
 
-**Крипто (FCS-2, v2, [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md)).** v1 wire `FCS-1` заморожен; `FCS-2` — `X25519+ML-KEM-768`, `Ed25519+ML-DSA-65`, `XChaCha20-Poly1305`, `Argon2id`, 24-словная recovery, `XChaCha` media, sender keys/MLS для групп. v2 — отдельный major bump, не Stage 2A.
+**Крипто (FCS-2, v2, [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md) + [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md)).** `FCS-2` — `X25519+ML-KEM-768`, `Ed25519+ML-DSA-65`, `XChaCha20-Poly1305`, `Argon2id`, 24-словная recovery, `XChaCha` media, sender keys для групп (MLS — v2.1). FCS-2 — единственный suite после `FCS2-G2`; `FCS-1` retired, v1 write/read удаляются атомарно. Нормативная спека — [`fscp_v2.md`](../security/fscp_v2.md).
 
 **Stage 2B (committed by ADR-18)** — Leptos web UI:
 
@@ -98,7 +98,7 @@
 | Route list | Web Tier 1 signed в W0a; Tier 2 non-chat — после G2, не входит в W7c 0-TS DoD; Tier 3 Web — deferred; Gov Tier 1 — W8 start gate; Mobile route list — W9 start |
 | Rev 21.2: UI substrates | Web — Leptos; Mobile — native; Desktop shell — reserved; 0 TS; Kotlin/Swift UI — target Mobile; Next.js upstream — read-only |
 | Rev 20.1: auth/entry | Rust shell front-door; Next.js upstream `UpstreamContext` + `RenderContext`; production entry exports only facade; Mobile — native app + FFI |
-| Rev 20.1: state/crypto | DEK per kind + keyring meta per kind; FCS-1 only in Stage 2A/2B; ML-KEM/ML-DSA feature `fcs2` |
+| Rev 20.1: state/crypto | DEK per kind + keyring meta per kind; FCS-2 — отдельный `P-FCS2`; FCS-1 retired by ADR-26; ML-KEM/ML-DSA — FCS-2 core |
 | Rev 20.1: ownership/security | bff behavior vs shell wire; no-JS proactive refresh; CSP `style-src-attr 'none'` + TT; UI sub-budget; bridge logout; `flora-api` separate endpoint; FSCP epoch check |
 
 ## 3. Инварианты
@@ -119,7 +119,7 @@
 14. **Числа — только в источниках.** Бюджеты — `budgets.md`; оценки — `estimates.md`; LOC/import — `metrics.md`.
 15. **Desktop — reserved.** Не разрабатывается; reserved shells — `apps/social_desktop`/`apps/gov_desktop` (README-only); крейты/волны не создаются; запуск — new ADR after W7c/W9e.
 16. **Full web + Mobile — цена.** Web + Mobile — конверт; native ×2 требует rebaseline; числа — `estimates.md`; execution premise — ADR-20 §1.
-17. **Крипто-suite FCS-2.** Гибрид обязателен; downgrade запрещён; `AES-256-GCM` только web at-rest; v1 wire frozen; v2 major bump — ADR-21.
+17. **Крипто-suite FCS-2.** Гибрид обязателен; downgrade запрещён; `AES-256-GCM` только web at-rest; FCS-1 retired (v1 write/read cut на `FCS2-G2`); v2 — ADR-21 + ADR-26.
 18. **Route group.** Web deployment entry, обслуживаемый одним `wasm-entry`; Stage 2A — route family, Stage 2B — shell + messaging отдельные route groups; Mobile route group — native app module.
 19. **Token lifecycle — один владелец на платформу.** Web — `__Host-` cookies + shell refresh; `flora-client` web token-free; native — core + OS secure store; `TokenStore`/`SessionTransport`; второй refresh запрещён.
 20. **Next.js upstream — read-only.** `UpstreamContext` — только `GET`/`HEAD`/`OPTIONS`; мутации только shell; `RenderContext` — form-scoped single-use token; session CSRF не покидает shell; header strip.
@@ -177,4 +177,4 @@ Stage 1 + Stage 2A + Stage 2B + Mobile + W2d/chat — committed target; Desktop 
 | Legacy state migration | [`legacy_state_migration.md`](../security/legacy_state_migration.md) |
 | ADR-02 — superseded by ADR-19 → ADR-22 | [`ADR-02`](../adr/adr_02_mobile_ui.md) |
 | Media origin + signed URLs | [`signed_urls.md`](../media/signed_urls.md) |
-| Crypto suite FCS-2 | [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md) |
+| Crypto suite FCS-2 | [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md), [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md) |

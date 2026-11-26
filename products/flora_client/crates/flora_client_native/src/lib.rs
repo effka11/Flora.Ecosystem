@@ -46,7 +46,7 @@ pub use transport::{
 pub use flora_client_fscp::{
     FscpBackupSkipReason, FscpBootstrapResult, FscpBootstrapStatus, FscpClientEpoch,
     FscpEpochOutcome, FscpPendingOperation, FscpResolveOptions, FscpSyncOnLoginOptions,
-    FscpSyncOnLoginResult, FscpTransportFailureClass,
+    FscpSyncOnLoginResult, FscpTransportFailureClass, normalize_owner,
 };
 
 // The core surface the FFI is allowed to reach through this crate (no direct `flora-client`

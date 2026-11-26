@@ -1,6 +1,8 @@
 # FSCP-G v1 и FSCP-ORG v1 — групповые чаты и организатор чатов
 
-Статус: **draft → implemented (v1)**. Дата: 2026-08-02.
+Статус: **historical v1** (`draft → implemented (v1)`, 2026-08-02). v1 retired by [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md); runtime cutover — `FCS2-G2`.
+
+> **FCS-2:** групповой/органайзер v2 — [`fscp_v2.md`](fscp_v2.md) §12–13. v1 `fscpg1:`/`fscporg1:` не читаются и не пишутся после cutover; historical archive — [`fscp_v1_historical.md`](fscp_v1_historical.md).
 
 Две независимые спецификации поверх криптопримитивов FSCP v1
 ([`fscp.md`](fscp.md)). Замороженный DM-wire `fscp1:` **не изменяется**;
@@ -29,9 +31,9 @@
   (x25519-hkdf-xchacha20poly1305), завёрнутый на его agreement public
   key. MLS/sender-keys сознательно не используются — v1 наследует
   MVP-грейд FSCP (без Double Ratchet), безопасность соответствует DM v1.
-  **v2 note (ADR-21):** per-recipient RKE с `ML-KEM-768` не
-  масштабируется (≈1.2 KB на получателя, лимит 128); до включения PQ
-  группы переходят на sender keys/MLS, v1 остаётся per-recipient RKE.
+  **FCS-2 status (ADR-21/ADR-26):** per-recipient RKE с `ML-KEM-768` не
+  масштабируется (≈1.2 KB на получателя, лимит 128); группы v2 переходят
+  на sender keys (MLS — v2.1), v1 per-recipient RKE retired после cutover.
 - `conversationUuid` — **server-issued** UUID группы (в отличие от DM,
   где UUID детерминированно выводится из пары).
 - Лимит: `1..=128` записей `recipients` (совокупно с отправителем).

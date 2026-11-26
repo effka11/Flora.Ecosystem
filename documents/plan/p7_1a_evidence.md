@@ -268,3 +268,91 @@ Android/iOS cross-build — TS/маршруты/UI/host-инструменты �
 - **Bridge DTO codegen для Kotlin/Swift**, `bridge-background` schema — следующие срезы.
 - **`chat` feature surface** — W9c2; push/deep-link — P7-2; store packaging — W9d.
   **P7-1a не закрыт; P6-3a entry не объявлен; изменения волны не закоммичены.**
+
+## Slice P7-1a (fourth) — local material lifecycle — 2026-11-26
+
+- **Вход:** HEAD `866bb58` (`p7-1a`, third slice); рабочее дерево содержит незакоммиченные
+  FCS2-доки (`FCS2-0`/`FCS2-1`/`G0`) — они не тронуты. `P-FCS2` не исполнялся (директива
+  пользователя: вести P7 в обход FCS до готовности его спеки и плана). Production cutover/G2/P4/
+  P5/P6 exit не объявлялись; FSCP wire/эпохи/backup/franking/группы/БД не менялись;
+  `apps/*`/route table/nginx/CSP/i18n не менялись; chat feature не включалась; Kotlin/Swift glue
+  и cross-build не появлялись; adjacency не менялась.
+- **Модель:** runtime — `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P7-1a | W9a local material lifecycle (fourth) | opencode/go/deepseek-v4.1-flash (in-thread) |
+  done (agent part; host glue, cross-build, on-disk state store — residual) | гейты ниже |
+  bridge schema v3 (27 $defs, 44 fixtures); 3 async commands; fscp.material; sign_out wipe`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Bridge schema | `x-bridge-version: 3`: `FscpMaterialRequest` (owner query), `FscpMaterialEventDto` (token-free status), `SessionSignOutRequest` (optional wipe payload); 6 фикстур (3 green + 3 red). v1–v2 определения, номера и layouts не менялись. |
+| Generator | `flora-contracts-schema`: инвентарь bridge 14→17 объектов, 15→16 счётчиков, `x-bridge-version` 3; accept/reject-фикстуры; generated Rust перегенерирован (`generate --check` 19 артефактов). |
+| Contracts crate | `flora-client-bridge-contracts`: `BRIDGE_SCHEMA_VERSION = 3` (ABI остаётся 1); реэкспорт 3 DTO; 2 новых теста (material surface, sign-out payload). |
+| FFI ABI | событие 9 (`fscp.material`), команды 9–11 (`fscp.materialStatus`, `fscp.clearMaterial`, `fscp.wipeMaterial`), `event_kind::COUNT = 9`; C header и layout-тест обновлены. |
+| FFI runtime | `fscp.materialStatus`/`fscp.clearMaterial` — async команды (§2); `fscp.wipeMaterial` — без payload; `session.sign_out` принимает опциональный `SessionSignOutRequest`: отмена in-flight → wipe заданного/всех профилей на worker-е → `session.state` + generation → completion после стирания; пустой payload — прежнее поведение. |
+| FFI async engine | `AsyncJob::{MaterialStatus, ClearMaterial, WipeMaterial}`; `JobOutcome::{Material, Done}`; событие `fscp.material` строится только из `NativeProfileSummary` + `has_local_material`; при пустом профиле owner нормализуется через `normalize_owner` (реэкспорт native). |
+| Tests | FFI 32 → 38 (status пустого/заполненного store, clear/wipe, sign-out wipe ack, sign-out wipe при in-flight resolve, legacy sign-out, аргументные отказы); bridge contracts 13 → 15. |
+
+### Архитектурное решение
+
+- **D-P7-1a-8 — материальный слой без ключей на bridge.** `load`/`persist` сырого материала
+  в FFI не добавляются: это положило бы приватные ключи на UI-контракт (`ffi_abi.md` §6). Вместо
+  них — `materialStatus` (существование, server device id, `hasDevicePair`, нормализованный owner)
+  и явные `clear`/`wipe`; регистрация/восстановление по-прежнему пишут профиль внутри фасада.
+- **D-P7-1a-9 — стирание на worker-е, ack после стирания.** Facade принадлежит worker-потоку,
+  поэтому lifecycle-команды асинхронны; `session.sign_out` с wipe не может завершиться до
+  стирания — иначе ОС может убить процесс между ack и erase. In-flight отменяется до постановки
+  wipe в очередь, поэтому ранее запущенный resolve не воскресит материал после стирания
+  (worker сериален, отмена проверяется до и после job).
+- **D-P7-1a-10 — ABI остаётся 1.** Новые события/команды additive; сигнатура `ffi_command` и
+  layout не менялись, `BRIDGE_SCHEMA_VERSION = 3` версионирует только payload-контракт.
+
+### Границы
+
+- Новых крейтов нет (**79**); `tools/architecture.toml`/adjacency не менялись; FFI видит ядро
+  только через `flora-client-native`.
+- FSCP wire/эпохи/backup/franking/группы и векторы не менялись; `products/fscp/ts`/
+  `apps/web/lib/fscp` не тронуты; i18n не менялся; `apps/*`, route table, nginx, CSP не менялись.
+- Пароль остаётся входом resolve/sync и в событиях не появляется; `fscp.material` не содержит
+  приватного материала.
+- `/flora-fscp-e2e` не требовался (wire не тронут); `/apps-web-grid-placement` не требовался
+  (UI нет).
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test --workspace` | **2817 passed, 0 failed, 7 ignored** (+8) |
+| `cargo test -p flora-client-ffi` | **38** (ABI 4 + boundary/queue 18 + async 10 + material 6) |
+| `cargo test -p flora-client-bridge-contracts` | 15 |
+| `cargo run -p flora-contracts-schema -- check` | 11 схем well-formed; bridge green приняты, red отклонены |
+| `cargo run -p flora-contracts-schema -- generate --check` | 19 артефактов совпадают |
+| `pwsh ./tools/validate_architecture_rust.ps1` | passed (79 crates) |
+| `python tools/architecture_docs.py --check` | 79 existing + 0 planned; 29 decisions in sync |
+| `node tools/check_path_names.mjs` | ok (2976 paths; baseline 0) |
+| `node tools/doc_lint.mjs` | 141 files, 0 broken links, 32 legacy FIRA allowlisted, 0 numeric/cross-doc violations |
+| `cargo deny check` | advisories/bans/licenses/sources ok (duplicate-crate warnings pre-existing) |
+
+Не прогонялись (не затронуто): wasm32 `chat` clippy, `npm run ci`/typecheck (TS не менялся),
+`bridge_e2e`/`hydration_e2e` (маршрутов и UI нет), Android/iOS cross-build (нет NDK/Xcode на
+хосте) — residual W9a host.
+
+### Residual
+
+- **Kotlin/Swift generated DTO и host glue** (Expo native module / JNI / Swift поверх C ABI):
+  `transport.request` → HTTP → `transport.response`, keystore, handshake на живом хосте —
+  следующий срез W9a; codegen сегодня только Rust.
+- **Cross-build:** `cargo build -p flora-client-ffi --target aarch64-linux-android` /
+  `--target aarch64-apple-ios`, Gradle/Xcode — требуют NDK/Xcode/macOS; на Windows невыполнимы.
+- **Native on-disk state store:** `KeyStorage`/token seam сейчас in-process; файловый/secure-store
+  адаптер и `legacy_state_migration` §3 fixtures — host glue.
+- **Серверный backup при wipe не трогается:** wipe удаляет только локальные профили; судьба
+  server backup-а решается политикой resolve/backup, а не FFI-командой.
+- **Async transport latency** на `mobile-ref`, ASan/TSan-прогон C ABI, `native-bridge-allowlist`
+  job — host/budgets (`budgets.md` — bridge/FFI).
+- **Bridge DTO codegen для Kotlin/Swift**, `bridge-background` schema — следующие срезы.
+- **`chat` feature surface** — W9c2; push/deep-link — P7-2; store packaging — W9d.
+  **P7-1a не закрыт; P6-3a entry не объявлен; изменения волны не закоммичены.**

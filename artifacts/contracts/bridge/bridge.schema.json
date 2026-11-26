@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flora-bridge-contracts",
-  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged.",
-  "x-bridge-version": 2,
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged.",
+  "x-bridge-version": 3,
   "$defs": {
     "BridgeHandshake": {
       "title": "BridgeHandshake",
@@ -535,6 +535,74 @@
           "format": "uint64",
           "minimum": 0,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "FscpMaterialRequest": {
+      "title": "FscpMaterialRequest",
+      "description": "Payload of the fscp.materialStatus and fscp.clearMaterial commands: the owner whose local profile is queried or erased. The profile itself never crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ownerUserUuid"],
+      "properties": {
+        "ownerUserUuid": {
+          "description": "Owner account id; normalized inside the core.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      }
+    },
+    "FscpMaterialEventDto": {
+      "title": "FscpMaterialEventDto",
+      "description": "Payload of the fscp.material event, correlated with the fscp.materialStatus request_id. It reports existence and the server-assigned device id only; private key material never crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "ownerNorm", "hasLocalMaterial", "deviceUuidFromServer", "hasDevicePair"],
+      "properties": {
+        "requestId": {
+          "description": "request_id of the fscp.materialStatus command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ownerNorm": {
+          "description": "Normalized owner the profile is stored under.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "hasLocalMaterial": {
+          "description": "Working local material exists for the owner.",
+          "type": "boolean"
+        },
+        "deviceUuidFromServer": {
+          "description": "Server-assigned device id carried by the profile; null without one.",
+          "type": ["string", "null"],
+          "maxLength": 64
+        },
+        "hasDevicePair": {
+          "description": "The profile carries its own device key pair instead of the legacy shared pair.",
+          "type": "boolean"
+        }
+      }
+    },
+    "SessionSignOutRequest": {
+      "title": "SessionSignOutRequest",
+      "description": "Optional payload of the session.sign_out command. wipeLocalMaterial erases the FSCP profile of ownerUserUuid, or every stored profile when ownerUserUuid is null; the command completes only after the erase. An empty payload keeps the v1 behavior: sign out without erasing local material.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["wipeLocalMaterial", "ownerUserUuid"],
+      "properties": {
+        "wipeLocalMaterial": {
+          "description": "Erase local FSCP material as part of the sign-out.",
+          "type": "boolean"
+        },
+        "ownerUserUuid": {
+          "description": "Owner whose profile is erased; null erases every stored profile.",
+          "type": ["string", "null"],
+          "maxLength": 64
         }
       }
     }

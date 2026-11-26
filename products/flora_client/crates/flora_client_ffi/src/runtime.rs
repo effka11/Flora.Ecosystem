@@ -2,16 +2,17 @@
 //!
 //! One process-wide instance (`ffi_abi.md` §1–§4): `ffi_poll_events` is the only reader, the
 //! queue is bounded, critical state coalesces losslessly and droppable events follow a
-//! latest-wins policy with counters. Every command in this slice is synchronous and non-blocking;
-//! asynchronous transport commands arrive with a later W9a slice and reuse the same queue.
+//! latest-wins policy with counters. Async FSCP and material lifecycle commands are validated
+//! here and executed by the worker in [`crate::async_engine`]; they reuse the same queue.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use flora_client_bridge_contracts::{
     BridgeCommandStatus, BridgeHandshake, BridgeSessionStatus, BridgeTransportOutcome,
     BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError, DropCountersDto,
-    FscpCheckEpochRequest, FscpResolveRequest, FscpSyncOnLoginRequest, SessionStateDto,
-    SessionStateDtoChallengeError, StateSnapshotDto, StateSnapshotRequest,
+    FscpCheckEpochRequest, FscpMaterialRequest, FscpResolveRequest, FscpSyncOnLoginRequest,
+    SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError, StateSnapshotDto,
+    StateSnapshotRequest,
 };
 use flora_client_native::{NativeClock, SessionController, SessionState};
 
@@ -207,17 +208,7 @@ impl Runtime {
         }
         match kind {
             command_kind::STATE_SNAPSHOT => self.snapshot(request_id, text),
-            command_kind::SESSION_SIGN_OUT => {
-                for in_flight in self.async_in_flight.drain() {
-                    async_engine::cancel(in_flight);
-                }
-                self.session.sign_out();
-                self.generation = self.generation.saturating_add(1);
-                if !self.emit_session_state() {
-                    return FFI_BACKPRESSURE;
-                }
-                self.complete(request_id, BridgeCommandStatus::Ok, None, None)
-            }
+            command_kind::SESSION_SIGN_OUT => self.sign_out(request_id, text),
             command_kind::BRIDGE_PING => {
                 self.complete(request_id, BridgeCommandStatus::Ok, None, None)
             }
@@ -228,6 +219,15 @@ impl Runtime {
             command_kind::FSCP_CHECK_EPOCH => {
                 self.submit_async(request_id, payload, parse_check_epoch)
             }
+            command_kind::FSCP_MATERIAL_STATUS => {
+                self.submit_async(request_id, payload, parse_material_status)
+            }
+            command_kind::FSCP_CLEAR_MATERIAL => {
+                self.submit_async(request_id, payload, parse_clear_material)
+            }
+            command_kind::FSCP_WIPE_MATERIAL => {
+                self.submit_job(request_id, AsyncJob::WipeMaterial { owner: None })
+            }
             command_kind::TRANSPORT_RESPONSE => self.transport_response(request_id, payload),
             #[cfg(test)]
             crate::abi::test_command_kind::PANIC => panic!("ffi test panic"),
@@ -237,6 +237,69 @@ impl Runtime {
                 self.complete(request_id, BridgeCommandStatus::Ok, None, None)
             }
             _ => FFI_UNSUPPORTED_KIND,
+        }
+    }
+
+    /// `session.sign_out`: cancel in-flight work, clear the session and, when the optional payload
+    /// asks for it, erase local material on the worker before the completion.
+    fn sign_out(&mut self, request_id: u64, text: &str) -> i32 {
+        if self.async_in_flight.contains(&request_id) {
+            return FFI_OK;
+        }
+        let request = if text.trim().is_empty() {
+            None
+        } else {
+            match serde_json::from_str::<SessionSignOutRequest>(text) {
+                Ok(request) => Some(request),
+                Err(_) => {
+                    return self.complete(
+                        request_id,
+                        BridgeCommandStatus::Rejected,
+                        Some(FFI_INVALID_ARGUMENT),
+                        Some(
+                            "session.sign_out: payload does not match SessionSignOutRequest"
+                                .to_owned(),
+                        ),
+                    );
+                }
+            }
+        };
+        let wipe = request.and_then(|request| {
+            request
+                .wipe_local_material
+                .then(|| request.owner_user_uuid.map(String::from))
+        });
+        let has_wipe = wipe.is_some();
+        // Queue the wipe before touching anything else: a full worker channel then reports plain
+        // backpressure instead of a half-done sign-out. The worker is serial, so the wipe runs
+        // after every job queued before it.
+        if let Some(owner) = wipe {
+            let status = self.submit_job(request_id, AsyncJob::WipeMaterial { owner });
+            if status != FFI_OK {
+                return status;
+            }
+        }
+        // Cancel the other in-flight commands: a running resolve must not persist material after
+        // the wipe, and the wipe itself keeps its own request id.
+        let cancelled = self
+            .async_in_flight
+            .iter()
+            .copied()
+            .filter(|in_flight| *in_flight != request_id)
+            .collect::<Vec<_>>();
+        for in_flight in cancelled {
+            self.async_in_flight.remove(&in_flight);
+            async_engine::cancel(in_flight);
+        }
+        self.session.sign_out();
+        self.generation = self.generation.saturating_add(1);
+        if !self.emit_session_state() {
+            return FFI_BACKPRESSURE;
+        }
+        if has_wipe {
+            FFI_OK
+        } else {
+            self.complete(request_id, BridgeCommandStatus::Ok, None, None)
         }
     }
 
@@ -255,6 +318,11 @@ impl Runtime {
                 Some("payload does not match its async contract DTO".to_owned()),
             );
         };
+        self.submit_job(request_id, job)
+    }
+
+    /// Record one already validated job in flight and hand it to the worker.
+    fn submit_job(&mut self, request_id: u64, job: AsyncJob) -> i32 {
         if self.async_in_flight.contains(&request_id) {
             return FFI_OK;
         }
@@ -642,4 +710,20 @@ fn parse_check_epoch(payload: &[u8]) -> Option<AsyncJob> {
     serde_json::from_slice::<FscpCheckEpochRequest>(payload)
         .ok()
         .map(AsyncJob::CheckEpoch)
+}
+
+fn parse_material_status(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpMaterialRequest>(payload)
+        .ok()
+        .map(|request| AsyncJob::MaterialStatus {
+            owner: String::from(request.owner_user_uuid),
+        })
+}
+
+fn parse_clear_material(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpMaterialRequest>(payload)
+        .ok()
+        .map(|request| AsyncJob::ClearMaterial {
+            owner: String::from(request.owner_user_uuid),
+        })
 }

@@ -1192,6 +1192,213 @@ pub struct FscpEpochEventDto {
     pub sequence: u64,
     pub status: BridgeFscpEpochStatus,
 }
+///Payload of the fscp.material event, correlated with the fscp.materialStatus request_id. It reports existence and the server-assigned device id only; private key material never crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpMaterialEventDto {
+    ///Server-assigned device id carried by the profile; null without one.
+    #[serde(
+        rename = "deviceUuidFromServer",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub device_uuid_from_server: ::std::option::Option<
+        FscpMaterialEventDtoDeviceUuidFromServer,
+    >,
+    ///The profile carries its own device key pair instead of the legacy shared pair.
+    #[serde(rename = "hasDevicePair")]
+    pub has_device_pair: bool,
+    ///Working local material exists for the owner.
+    #[serde(rename = "hasLocalMaterial")]
+    pub has_local_material: bool,
+    ///Normalized owner the profile is stored under.
+    #[serde(rename = "ownerNorm")]
+    pub owner_norm: FscpMaterialEventDtoOwnerNorm,
+    ///request_id of the fscp.materialStatus command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+}
+///Server-assigned device id carried by the profile; null without one.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpMaterialEventDtoDeviceUuidFromServer(::std::string::String);
+impl ::std::ops::Deref for FscpMaterialEventDtoDeviceUuidFromServer {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpMaterialEventDtoDeviceUuidFromServer>
+for ::std::string::String {
+    fn from(value: FscpMaterialEventDtoDeviceUuidFromServer) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpMaterialEventDtoDeviceUuidFromServer {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpMaterialEventDtoDeviceUuidFromServer {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpMaterialEventDtoDeviceUuidFromServer {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpMaterialEventDtoDeviceUuidFromServer {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Normalized owner the profile is stored under.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpMaterialEventDtoOwnerNorm(::std::string::String);
+impl ::std::ops::Deref for FscpMaterialEventDtoOwnerNorm {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpMaterialEventDtoOwnerNorm> for ::std::string::String {
+    fn from(value: FscpMaterialEventDtoOwnerNorm) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpMaterialEventDtoOwnerNorm {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpMaterialEventDtoOwnerNorm {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpMaterialEventDtoOwnerNorm {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpMaterialEventDtoOwnerNorm {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Payload of the fscp.materialStatus and fscp.clearMaterial commands: the owner whose local profile is queried or erased. The profile itself never crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpMaterialRequest {
+    ///Owner account id; normalized inside the core.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: FscpMaterialRequestOwnerUserUuid,
+}
+///Owner account id; normalized inside the core.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpMaterialRequestOwnerUserUuid(::std::string::String);
+impl ::std::ops::Deref for FscpMaterialRequestOwnerUserUuid {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpMaterialRequestOwnerUserUuid> for ::std::string::String {
+    fn from(value: FscpMaterialRequestOwnerUserUuid) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpMaterialRequestOwnerUserUuid {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpMaterialRequestOwnerUserUuid {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpMaterialRequestOwnerUserUuid {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpMaterialRequestOwnerUserUuid {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///Payload of the fscp.resolve command (resolveFscpMaterialOnDevice). accountPassword is a user input to the core, never echoed back in any event; null means the caller cannot restore yet.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -1460,6 +1667,76 @@ for FscpSyncOnLoginRequestOwnerUserUuid {
     }
 }
 impl<'de> ::serde::Deserialize<'de> for FscpSyncOnLoginRequestOwnerUserUuid {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Optional payload of the session.sign_out command. wipeLocalMaterial erases the FSCP profile of ownerUserUuid, or every stored profile when ownerUserUuid is null; the command completes only after the erase. An empty payload keeps the v1 behavior: sign out without erasing local material.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSignOutRequest {
+    ///Owner whose profile is erased; null erases every stored profile.
+    #[serde(
+        rename = "ownerUserUuid",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub owner_user_uuid: ::std::option::Option<SessionSignOutRequestOwnerUserUuid>,
+    ///Erase local FSCP material as part of the sign-out.
+    #[serde(rename = "wipeLocalMaterial")]
+    pub wipe_local_material: bool,
+}
+///Owner whose profile is erased; null erases every stored profile.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SessionSignOutRequestOwnerUserUuid(::std::string::String);
+impl ::std::ops::Deref for SessionSignOutRequestOwnerUserUuid {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SessionSignOutRequestOwnerUserUuid> for ::std::string::String {
+    fn from(value: SessionSignOutRequestOwnerUserUuid) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SessionSignOutRequestOwnerUserUuid {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionSignOutRequestOwnerUserUuid {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for SessionSignOutRequestOwnerUserUuid {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SessionSignOutRequestOwnerUserUuid {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,

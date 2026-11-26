@@ -220,7 +220,7 @@ Recovery-фраза не хранится на сервере.
 - после нескольких серверных recovery-flow попыток нужен cooldown и security event;
 - локальные ошибки ввода слов клиент может ограничивать для UX, но не должен отправлять слова или позиции ошибок на сервер.
 
-**v2 target (ADR-21).** Новые recovery backup используют **24 слова / 256 бит**; 12-словные v1-backup остаются читаемыми, upgrade — при следующей ротации backup. 12 слов = 132 бита, то есть ~66 бит против Grover — недостаточно для новых долгоживущих backup.
+**FCS-2 (ADR-21/ADR-26).** Новые recovery backup используют **24 слова / 256 бит** (256 бит entropy + 8-битный checksum SHA-256; wordlist — BIP39 English, 2048 слов, id `flora-recovery-en-v2`; D10). 12-словные v1-backup **не читаются**: v1 retired, backup v1 отклоняется с `Не удалось расшифровать`. 12 слов = 132 бита, то есть ~66 бит против Grover — недостаточно для новых долгоживущих backup.
 
 ### Нормализация recovery-фразы
 
@@ -858,7 +858,7 @@ Production stack:
 | Random | WebCrypto secure random | Вся генерация ключей/nonce/word indexes только через CSPRNG |
 | Hash/fingerprint | SHA-256 / BLAKE2b | Только для fingerprint, не для password KDF |
 
-**FCS-2 (v2 target, [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md)).** Гибрид `X25519 + ML-KEM-768` для key agreement, гибрид `Ed25519 + ML-DSA-65` для подписей, `XChaCha20-Poly1305` для media, 24-словная recovery, `SHA-512`/`BLAKE3-512` для safety number. `FCS-1` v1 остаётся текущим; v1 backup/media читаются. AES-GCM на wire и в media v2 не используется. 24-словная recovery и `XChaCha` media используют новые `backupFormatVersion`/`recoveryFormatVersion`/media descriptor `version`; новые записи — только v2. `UserDeviceKey` v2 добавляет `mlKemEncapsulationKey` и `mlDsaPublicKey`; backup v2 содержит PQ private keys.
+**FCS-2 (v2 target, [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md) + [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md)).** Гибрид `X25519 + ML-KEM-768` для key agreement, гибрид `Ed25519 + ML-DSA-65` для подписей, `XChaCha20-Poly1305` для media, 24-словная recovery, `SHA-512` safety number. **FCS-2 — единственный suite после cutover; `FCS-1` retired.** v1 backup/media/история не читаются. Нормативная спека — [`fscp_v2.md`](fscp_v2.md). AES-GCM на wire и в media v2 не используется. 24-словная recovery и `XChaCha` media используют новые `backupFormatVersion`/`recoveryFormatVersion`/media descriptor `version`; новые записи — только v2. `UserDeviceKey` v2 добавляет `mlKemEncapsulationKey` и `mlDsaPublicKey`; backup v2 содержит PQ private keys.
 
 Для протокола v1 fallback на AES-GCM запрещён. Если в будущем нужен AES-GCM режим, он должен быть отдельной версией протокола с отдельными test vectors, nonce rules и migration policy. `AES-256-GCM` допускается только как at-rest примитив web `ClientStateEnvelope` (WebCrypto non-extractable); на wire и для media v2 — `XChaCha20-Poly1305`.
 
@@ -903,7 +903,7 @@ Device key pair
 - `E2E root key` не используется напрямую для сообщений;
 - сообщения шифруются conversation/session keys;
 - root key открывает backup conversation/session keys и epoch account identity material;
-- epoch account identity key генерируется как случайная Ed25519 key pair и хранится внутри encrypted backup конкретной `keyEpochId`; он не выводится детерминированно из root key;
+- epoch account identity key в FCS-2 — гибридная пара `Ed25519 + ML-DSA-65` и хранится внутри encrypted backup конкретной `keyEpochId`; он не выводится детерминированно из root key. Historical v1 — только Ed25519; v1 identity не читается после cutover;
 - новая key epoch создаёт новый root key и новый epoch account identity key; это должно вызывать key-change warning, потому что старая E2E identity не восстановлена;
 - device private keys хранятся локально и не копируются между устройствами;
 - при trusted-device approval новое устройство генерирует собственные device keys, а старое устройство передаёт E2E root, conversation material и wrapped epoch account identity material в envelope для нового device public key;
@@ -914,6 +914,8 @@ Device key pair
 Все бинарные поля в API передаются как base64url без padding.
 
 ### UserE2EKeyBackup
+
+> **FCS-2 (ADR-26):** нормативный v2-формат — [`fscp_v2.md`](fscp_v2.md) §10. JSON ниже — historical v1; v1 backup не принимается и не читается.
 
 ```json
 {
@@ -974,6 +976,8 @@ flora.messaging.key-backup.v1 | userUuid | backupRevision | backupKeyId | primar
 ```
 
 ### UserE2ERecoveryBackup
+
+> **FCS-2 (ADR-26):** нормативный v2-формат — [`fscp_v2.md`](fscp_v2.md) §10; 24 слова. JSON ниже — historical v1 (12 слов); v1 recovery не принимается.
 
 Recovery backup имеет тот же epoch-aware encrypted plaintext, но отдельный KDF salt, отдельный `recoveryRevision`, отдельный `recoveryKeyId`, более строгие KDF-параметры и AAD.
 
@@ -1779,7 +1783,7 @@ Race condition rule: если состав devices изменился между
 | Device display name | 100 символов |
 | Security event metadata | 8 KiB |
 
-Если нужны большие вложения, они не входят в plaintext `body`: файл шифруется отдельным file key, загружается как encrypted object storage payload, а сообщение содержит encrypted attachment descriptor. **Media v2 (ADR-21):** `XChaCha20-Poly1305` STREAM; v1 `AES-GCM` descriptors остаются читаемыми.
+Если нужны большие вложения, они не входят в plaintext `body`: файл шифруется отдельным file key, загружается как encrypted object storage payload, а сообщение содержит encrypted attachment descriptor. **Media v2 (ADR-21/ADR-26):** `XChaCha20-Poly1305` STREAM; v1 `AES-GCM` descriptors retired and not readable.
 
 ## Миграция и rollout
 
@@ -1827,13 +1831,14 @@ Rollback не должен требовать расшифровки E2E payload
 Разрешённый rollback:
 
 - временно отключить создание новых E2E conversations;
-- оставить чтение уже созданных encrypted messages;
-- оставить отправку сообщений только для клиентов, прошедших E2E capability check;
+- оставить чтение уже созданных **v2** encrypted messages; v1-сообщения не читаются;
+- оставить отправку сообщений только для клиентов, прошедших FCS-2 capability check;
 - включить maintenance banner и fallback UX «обновите клиент».
 
 Запрещённый rollback:
 
 - принимать plaintext `Content` от клиентов протокола v1;
+- возвращать v1 read/write или dual-read после cutover;
 - серверно расшифровывать или перешифровывать E2E payload;
 - понижать `e2eProtocolVersion` существующей conversation;
 - удалять key-change warnings ради совместимости.

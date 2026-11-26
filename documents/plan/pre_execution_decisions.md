@@ -170,7 +170,7 @@ flowchart LR
 | Contract ownership | bff = behavior/policy; shell = wire + SSE envelope + `UpstreamContext`; one owner per field | W0b/W2b1 |
 | No-JS auth | Proactive refresh before any request incl. POST; no replay after upstream 401; CSRF stable per session | W8 |
 | CSP/TT | Spike gates `style-src-attr 'none'` + TT on dynamic UI | W0a/G1 |
-| FCS split | W1a — FCS-1 only; ML-KEM/ML-DSA — feature `fcs2`, FCS-2 program | W1a |
+| FCS split | W1a — historical FCS-1 parity; FCS-2 — отдельный `P-FCS2` (ADR-26); FCS-1 retired; ML-KEM/ML-DSA — FCS-2 core | P-FCS2 |
 | UI wasm | Route-group cap 2.0 MB; UI sub-budget W0a; full-route-group spike W6b/W7b1 | W0a/G2 |
 | Logout/restore/isolation | `bridge:lock/logout`; FSCP epoch check or re-unlock; `flora-api` separate endpoint mandatory | Stage 2A/2B |
 | W2d closure | **Committed 2026-11-12:** W2d — domain-only; production chat surface + messaging origin — W7b2a2; Web `/messages` — Leptos UI W7b2a2; Mobile chat — native Kotlin/Swift UI + Rust core W9c2; no residual для committed route list | W0a/W7b2a2/`W2c1b-security`/`W2c1b-chat` |

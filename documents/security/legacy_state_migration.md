@@ -1,6 +1,6 @@
 # Legacy state migration — TS FSCP storage → `ClientStateEnvelope`
 
-**Статус:** normative; hard gate `W2c1a`. **Владелец:** FSCP owner + Flora.Client lead. **Со-подписант:** security owner. **Sign-off:** unsigned; W0a item 20/23; W0b blocked until signed.
+**Статус:** historical for v1 import; `ClientStateEnvelope` mechanics remain relevant for v2 state. **2026-11-26:** v1 FSCP retired by [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md); legacy v1 FSCP sources are **not imported** — они discard с data-loss acceptance ([`fcs2_decision_record.md`](../plan/fcs2_decision_record.md) §3). Hard gate `W2c1a` относится к historical v1-миграции и не является target `P-FCS2`. **Владелец:** FSCP owner + Flora.Client lead. **Со-подписант:** security owner.
 
 **Нормативная база:** [`client_state_envelope.md`](client_state_envelope.md) §2/§6/§7, [`next_architecture.md`](../../next_architecture.md) §8.2/§8.3, [`ADR-20`](../adr/adr_20_pre_execution_closure.md) §5, [`w0a_decision_record.md`](../plan/w0a_decision_record.md) items 17/20/23.
 
