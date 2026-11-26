@@ -68,6 +68,12 @@ pub const UNLOCK_READY: &str = "ready";
 pub const UNLOCK_DEGRADED: &str = "degraded";
 /// The account has E2E state and this device needs the password.
 pub const UNLOCK_NEEDS_PASSWORD: &str = "needs-password";
+/// This browser is registered pending and waits for a trusted device.
+pub const UNLOCK_PENDING: &str = "pending-approval";
+/// A trusted device approved this browser; the password finishes the recovery.
+pub const UNLOCK_RECOVERY: &str = "recovery";
+/// The account is in the `recovering` FSM; only trusted-device recovery proceeds.
+pub const UNLOCK_RECOVERING: &str = "recovering";
 /// The password did not open the key backup.
 pub const UNLOCK_WRONG_PASSWORD: &str = "wrong-password";
 /// The account has E2E state but no password backup to restore.
@@ -237,6 +243,40 @@ pub const LABEL_DEVICES_RECOVERY_CONFIRM_ATTR: &str = "data-flora-label-devices-
 pub const LABEL_DEVICES_RECOVERY_SENT_ATTR: &str = "data-flora-label-devices-recovery-sent";
 /// Recovery-delivery failure line.
 pub const LABEL_DEVICES_RECOVERY_ERROR_ATTR: &str = "data-flora-label-devices-recovery-error";
+/// Target-side recovery block title control.
+pub const LABEL_RECOVERY_ACTION_ATTR: &str = "data-flora-label-recovery-action";
+/// Why the target-side recovery block is shown.
+pub const LABEL_RECOVERY_HINT_ATTR: &str = "data-flora-label-recovery-hint";
+/// Status while the pending registration runs.
+pub const LABEL_RECOVERY_STARTING_ATTR: &str = "data-flora-label-recovery-starting";
+/// Waiting status with a `{fingerprint}` placeholder.
+pub const LABEL_RECOVERY_WAITING_ATTR: &str = "data-flora-label-recovery-waiting";
+/// Manual approval-check control.
+pub const LABEL_RECOVERY_CHECK_ATTR: &str = "data-flora-label-recovery-check";
+/// Status once a trusted device approved this browser.
+pub const LABEL_RECOVERY_APPROVED_ATTR: &str = "data-flora-label-recovery-approved";
+/// Submit label of the finish-recovery form.
+pub const LABEL_RECOVERY_FINISH_ATTR: &str = "data-flora-label-recovery-finish";
+/// Status while the recovery completion runs.
+pub const LABEL_RECOVERY_FINISHING_ATTR: &str = "data-flora-label-recovery-finishing";
+/// The account has no key backup to recover from.
+pub const LABEL_RECOVERY_NO_BACKUP_ATTR: &str = "data-flora-label-recovery-no-backup";
+/// The pending registry row was not approved.
+pub const LABEL_RECOVERY_REJECTED_ATTR: &str = "data-flora-label-recovery-rejected";
+/// The recovery key has not been delivered yet.
+pub const LABEL_RECOVERY_KEY_MISSING_ATTR: &str = "data-flora-label-recovery-key-missing";
+/// The recovery key failed verification.
+pub const LABEL_RECOVERY_KEY_REJECTED_ATTR: &str = "data-flora-label-recovery-key-rejected";
+/// The finish-recovery password is empty.
+pub const LABEL_RECOVERY_NO_PASSWORD_ATTR: &str = "data-flora-label-recovery-no-password";
+/// Recovery could not be started.
+pub const LABEL_RECOVERY_ERROR_ATTR: &str = "data-flora-label-recovery-error";
+/// Recovery could not be finished.
+pub const LABEL_RECOVERY_COMPLETE_ERROR_ATTR: &str = "data-flora-label-recovery-complete-error";
+/// Status of the `recovering` account FSM.
+pub const LABEL_RECOVERY_RECOVERING_ATTR: &str = "data-flora-label-recovery-recovering";
+/// Display name this browser registers under.
+pub const LABEL_RECOVERY_DEVICE_NAME_ATTR: &str = "data-flora-label-recovery-device-name";
 
 /// Conversation list container.
 pub const CONVERSATIONS_ID: &str = "flora-chat-conversations";
@@ -268,6 +308,24 @@ pub const UNLOCK_PASSWORD_ID: &str = "flora-chat-unlock-password";
 pub const UNLOCK_SUBMIT_ID: &str = "flora-chat-unlock-submit";
 /// Unlock error line.
 pub const UNLOCK_ERROR_ID: &str = "flora-chat-unlock-error";
+/// Target-side trusted-device recovery block inside the unlock panel.
+pub const RECOVERY_ID: &str = "flora-chat-recovery";
+/// Recovery block status line.
+pub const RECOVERY_STATUS_ID: &str = "flora-chat-recovery-status";
+/// Recovery block failure line.
+pub const RECOVERY_ERROR_ID: &str = "flora-chat-recovery-error";
+/// Recovery block start-enrollment control.
+pub const RECOVERY_START_ID: &str = "flora-chat-recovery-start";
+/// Recovery block manual approval-check control.
+pub const RECOVERY_CHECK_ID: &str = "flora-chat-recovery-check";
+/// Hidden node carrying the target-side recovery labels.
+pub const RECOVERY_LABELS_ID: &str = "flora-chat-recovery-labels";
+/// Action attribute of the recovery controls.
+pub const RECOVERY_ACTION_ATTR: &str = "data-recovery-action";
+/// Start-enrollment action of the recovery block.
+pub const RECOVERY_ACTION_START: &str = "start";
+/// Manual approval-check action of a waiting browser.
+pub const RECOVERY_ACTION_CHECK: &str = "check";
 /// Trusted-devices section container.
 pub const DEVICES_ID: &str = "flora-chat-devices";
 /// Trusted-devices status line.
@@ -532,6 +590,40 @@ pub struct MessagingContent {
     pub devices_recovery_sent: String,
     /// Recovery-delivery failure line.
     pub devices_recovery_error: String,
+    /// Start-recovery control label.
+    pub recovery_action: String,
+    /// Why the recovery block is shown.
+    pub recovery_hint: String,
+    /// Status while the pending registration runs.
+    pub recovery_starting: String,
+    /// Waiting status with a `{fingerprint}` placeholder.
+    pub recovery_waiting: String,
+    /// Manual approval-check control.
+    pub recovery_check: String,
+    /// Status once a trusted device approved this browser.
+    pub recovery_approved: String,
+    /// Submit label of the finish-recovery form.
+    pub recovery_finish: String,
+    /// Status while the recovery completion runs.
+    pub recovery_finishing: String,
+    /// The account has no key backup to recover from.
+    pub recovery_no_backup: String,
+    /// The pending registry row was not approved.
+    pub recovery_rejected: String,
+    /// The recovery key has not been delivered yet.
+    pub recovery_key_missing: String,
+    /// The recovery key failed verification.
+    pub recovery_key_rejected: String,
+    /// The finish-recovery password is empty.
+    pub recovery_no_password: String,
+    /// Recovery could not be started.
+    pub recovery_error: String,
+    /// Recovery could not be finished.
+    pub recovery_complete_error: String,
+    /// Status of the `recovering` account FSM.
+    pub recovery_recovering: String,
+    /// Display name this browser registers under.
+    pub recovery_device_name: String,
     /// Preview text of an undecrypted FSCP message.
     pub locked_preview: String,
     /// Data-loading failure line.
@@ -655,6 +747,23 @@ impl MessagingContent {
             )?,
             devices_recovery_sent: i18n::template(locale, "messaging.chat.devices.recovery_sent")?,
             devices_recovery_error: message("messaging.chat.devices.recovery_error")?,
+            recovery_action: message("messaging.chat.recovery.action")?,
+            recovery_hint: message("messaging.chat.recovery.hint")?,
+            recovery_starting: message("messaging.chat.recovery.starting")?,
+            recovery_waiting: i18n::template(locale, "messaging.chat.recovery.waiting")?,
+            recovery_check: message("messaging.chat.recovery.check")?,
+            recovery_approved: message("messaging.chat.recovery.approved")?,
+            recovery_finish: message("messaging.chat.recovery.finish")?,
+            recovery_finishing: message("messaging.chat.recovery.finishing")?,
+            recovery_no_backup: message("messaging.chat.recovery.no_backup")?,
+            recovery_rejected: message("messaging.chat.recovery.rejected")?,
+            recovery_key_missing: message("messaging.chat.recovery.key_missing")?,
+            recovery_key_rejected: message("messaging.chat.recovery.key_rejected")?,
+            recovery_no_password: message("messaging.chat.recovery.no_password")?,
+            recovery_error: message("messaging.chat.recovery.error")?,
+            recovery_complete_error: message("messaging.chat.recovery.complete_error")?,
+            recovery_recovering: message("messaging.chat.recovery.recovering")?,
+            recovery_device_name: message("messaging.chat.recovery.device_name")?,
             locked_preview: message("messaging.chat.locked_preview")?,
             load_error: message("messaging.chat.load_error")?,
             retry: message("messaging.chat.retry")?,
@@ -770,6 +879,23 @@ pub fn body_html(content: MessagingContent) -> String {
     let devices_recovery_confirm = content.devices_recovery_confirm.clone();
     let devices_recovery_sent = content.devices_recovery_sent.clone();
     let devices_recovery_error = content.devices_recovery_error.clone();
+    let recovery_action = content.recovery_action.clone();
+    let recovery_hint = content.recovery_hint.clone();
+    let recovery_starting = content.recovery_starting.clone();
+    let recovery_waiting = content.recovery_waiting.clone();
+    let recovery_check = content.recovery_check.clone();
+    let recovery_approved = content.recovery_approved.clone();
+    let recovery_finish = content.recovery_finish.clone();
+    let recovery_finishing = content.recovery_finishing.clone();
+    let recovery_no_backup = content.recovery_no_backup.clone();
+    let recovery_rejected = content.recovery_rejected.clone();
+    let recovery_key_missing = content.recovery_key_missing.clone();
+    let recovery_key_rejected = content.recovery_key_rejected.clone();
+    let recovery_no_password = content.recovery_no_password.clone();
+    let recovery_error = content.recovery_error.clone();
+    let recovery_complete_error = content.recovery_complete_error.clone();
+    let recovery_recovering = content.recovery_recovering.clone();
+    let recovery_device_name = content.recovery_device_name.clone();
     let load_error = content.load_error.clone();
     let retry = content.retry.clone();
     let noscript = content.noscript.clone();
@@ -888,6 +1014,25 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-devices-recovery-sent=devices_recovery_sent
                 data-flora-label-devices-recovery-error=devices_recovery_error
             ></div>
+            <div id=RECOVERY_LABELS_ID hidden=true
+                data-flora-label-recovery-action=recovery_action.clone()
+                data-flora-label-recovery-hint=recovery_hint
+                data-flora-label-recovery-starting=recovery_starting
+                data-flora-label-recovery-waiting=recovery_waiting
+                data-flora-label-recovery-check=recovery_check.clone()
+                data-flora-label-recovery-approved=recovery_approved
+                data-flora-label-recovery-finish=recovery_finish
+                data-flora-label-recovery-finishing=recovery_finishing
+                data-flora-label-recovery-no-backup=recovery_no_backup
+                data-flora-label-recovery-rejected=recovery_rejected
+                data-flora-label-recovery-key-missing=recovery_key_missing
+                data-flora-label-recovery-key-rejected=recovery_key_rejected
+                data-flora-label-recovery-no-password=recovery_no_password
+                data-flora-label-recovery-error=recovery_error
+                data-flora-label-recovery-complete-error=recovery_complete_error
+                data-flora-label-recovery-recovering=recovery_recovering
+                data-flora-label-recovery-device-name=recovery_device_name
+            ></div>
             <h1 class="flora-page__title">{title}</h1>
             <p class="flora-page__intro">{description}</p>
             <p id=BRIDGE_STATUS_ID role="status" aria-live="polite">{waiting_label}</p>
@@ -914,6 +1059,25 @@ pub fn body_html(content: MessagingContent) -> String {
                     <button id=UNLOCK_SUBMIT_ID type="submit">{unlock_submit}</button>
                 </form>
                 <p id=UNLOCK_ERROR_ID role="alert" hidden=true></p>
+                <div id=RECOVERY_ID class="flora-chat__recovery" hidden=true>
+                    <p id=RECOVERY_STATUS_ID role="status" aria-live="polite"></p>
+                    <button
+                        id=RECOVERY_START_ID
+                        type="button"
+                        data-recovery-action=RECOVERY_ACTION_START
+                    >
+                        {recovery_action}
+                    </button>
+                    <button
+                        id=RECOVERY_CHECK_ID
+                        type="button"
+                        data-recovery-action=RECOVERY_ACTION_CHECK
+                        hidden=true
+                    >
+                        {recovery_check}
+                    </button>
+                    <p id=RECOVERY_ERROR_ID role="alert" hidden=true></p>
+                </div>
             </section>
             <section
                 id=DEVICES_ID
@@ -1187,6 +1351,18 @@ mod tests {
         assert!(body.contains("data-flora-label-devices-recovery-confirm="));
         assert!(body.contains("data-flora-label-devices-recovery-sent="));
         assert!(body.contains("data-flora-label-devices-recovery-error="));
+        assert!(body.contains("id=\"flora-chat-recovery\""));
+        assert!(body.contains("id=\"flora-chat-recovery-status\""));
+        assert!(body.contains("id=\"flora-chat-recovery-error\""));
+        assert!(body.contains("id=\"flora-chat-recovery-start\""));
+        assert!(body.contains("data-recovery-action=\"start\""));
+        assert!(body.contains("data-recovery-action=\"check\""));
+        assert!(body.contains("id=\"flora-chat-recovery-labels\""));
+        assert!(body.contains("data-flora-label-recovery-action="));
+        assert!(body.contains("data-flora-label-recovery-waiting="));
+        assert!(body.contains("data-flora-label-recovery-approved="));
+        assert!(body.contains("data-flora-label-recovery-finish="));
+        assert!(body.contains("data-flora-label-recovery-device-name="));
         assert!(body.contains("type=\"password\""));
         assert!(body.contains("<noscript>"));
         assert!(!body.contains("data-flora-payload"));

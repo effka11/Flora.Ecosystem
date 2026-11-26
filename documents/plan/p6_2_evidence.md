@@ -1598,3 +1598,97 @@
   messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы;
   `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual.
   **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**
+
+## Slice P6-2y — target-side trusted-device recovery UX (2026-11-26)
+
+- **Вход:** HEAD `5591ef6` (`p6-2x`), дерево чистое. Production cutover/G2/P4/P5 exit не
+  объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; push, heal,
+  legacy→per-device conversion и provisioning не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2y | target-side recovery UX | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; push, legacy→per-device conversion, heal — residual) | гейты ниже | recovery-блок в unlock-панели; явный старт; polling 5 s + check; `recovery`-фаза; finish через password; `recovering`-FSM`
+
+### Решение
+
+Записано в [`p6_2_decisions.md`](p6_2_decisions.md) **D-P6-2-7**. Восстановление запускается
+явным действием, а не авто-enrollment: unlock-панель в `needs-password`/`wrong-password` (и в
+`recovering`-FSM, где форма пароля скрыта) показывает блок «Recover this browser» с объяснением.
+Старт читает backup-метаданные, регистрирует pending-идентичность (`begin_pending_enrollment`) и
+сразу пишет pending-профиль под cross-tab owner gate — повторный resolve возвращает
+`registration_pending`, и панель возобновляет ожидание. Ожидание опрашивает реестр раз в 5 с
+(один запрос в полёте) и даёт ручную проверку; `Active` открывает форму, submit которой идёт в
+`complete_pending_recovery` → `adopt_recovered_material` → запись профиля → обычное открытие
+сессии, `Revoked`/`Foreign` останавливает опрос и предлагает начать заново. Поздние ответы
+отбрасываются generation-счётчиком, pending-материал удаляется на lock/logout/idle.
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Kernel | `device_signing_public_key_base64_url` — публичная signing-половина device-пары (реестр, approve и fingerprint панели); `pending_enrollment_state` переиспользует её вместо локальной копии. |
+| Unlock-панель | `UNLOCK_PENDING`/`UNLOCK_RECOVERY`/`UNLOCK_RECOVERING`; `RegistrationPending` с pending-маркером больше не `Failed`; `recovering`-FSM показывает recovery-блок без формы; `needs-password`/`wrong-password` оставляют форму и добавляют блок. |
+| Recovery-блок (SSR) | `#flora-chat-recovery` — status, `Recover this browser`, `Check approval`, error; `RECOVERY_LABELS_ID` — 17 новых `data-flora-label-*`; блок внутри `#flora-chat-unlock`, CSS `.flora-chat__recovery` на токенах. |
+| Shell-адаптер | `chat_recovery`: старт/возобновление/опрос/завершение через `BridgeE2eApi`; HTTP только через bridge token; профиль пишется под `WebLocksExecutor`; fingerprint своего signing-ключа; submit формы перехватывается в `recovery`-фазе. |
+| Ошибки | отдельные строки для пустого пароля, отсутствующего конверта (`404`) и непригодного конверта (`MissingProof` или провал проверки); прочее — общая «could not be finished». |
+| i18n | 17 ключей `messaging.chat.recovery.*` × 3 locale (241 → 258); `flora-tokens-generate` перегенерировал `i18n_keys.rs`; parity-тест расширен (не ослаблен). |
+| E2E | stub: режим `recover` (metadata `primaryKeyEpochId`, FSM `recovering`), `unlock-complete/challenge`, `unlock-complete` (проверка proof/epoch-set, promote pending → Active), `beginRecovery()`; сценарий `recovery` — два контекста (source + target), реальный D2D-конверт и `unlock-complete`, перезагрузка через второй page того же контекста. |
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14.
+- Публичный HTTP-контракт, схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не
+  менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты; `cargo deny` без новых
+  зависимостей.
+- `/flora-fscp-e2e` применён: recovery использует закреплённые build/open конверта, canonical
+  `unlock-complete` и recovery-epoch status; wire не расширялся.
+- `recovery_completion_failure`/`pending_enrollment_decision` — host-testable политика в
+  `chat.rs`, DOM-адаптер в `chat_recovery` (wasm32).
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown -- -D warnings` | ok |
+| `cargo test --workspace` | **2 733 passed, 0 failed, 7 ignored** (+1 kernel helper) |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | **75** (+2 recovery policy) |
+| `cargo test -p flora-client-fscp --lib` | 8 (+1 device signing half) |
+| `cargo test -p flora-client-fscp --test recovery` / `--test resolve` / `--test devices` | 18 / 19 / 11 |
+| `cargo test -p social-web-view --lib --all-features` | 45 |
+| `cargo test -p flora-tokens --test parity` | 6 (258 keys × 3 locales) |
+| `cargo run -p flora-contracts-schema -- check` / `generate --check` | 10 schemas / 18 artifacts |
+| `node tools/check_path_names.mjs` | 2 904 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 135 files, 0 broken |
+| `node tools/check_fscp_purity.mjs` | 0 violations |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+| `npm test` | 1 083/1 084 — тот же pre-existing mobile RN-entry residual |
+| Chat artifact | `682778998382900b` 2 003 740 B wasm / **637 424 B gzip** (route-group total 2 079 221 B raw / 652 200 B gzip; `chat` ≤1.3 MB) |
+| Browser E2E | chromium full **18/18** и `restore`/`devices`/`recovery` × 3 движка на предыдущем артефакте `c1f3a71d7c57ea70`; после финального переноса waiting-строки в блок артефакт пересобран (`682778998382900b`) и `recovery` перепрогнан — **3/3 движка**; firefox full **18/18**, webkit full **15 ran + 3 skipped** (`voice`/`video`/`video-transcode`) на артефакте той же волны |
+| a11y | `ax_smoke --spawn-shell --session --axe` 30/30 × 3, axe 0; `bridge_e2e` axe: source и target frame 0 critical/serious |
+| Hydration | `hydration_e2e --g2-smoke` 3/3 engines, green |
+
+Сценарий `recovery` проверяет: `recovering`-состояние и видимый блок с подсказкой, отсутствие
+публикации собственного ключа, старт → `pending-approval` с fingerprint и `Check approval`,
+ровно один `POST .../devices/pending` и одну pending-строку после второго page, approve и
+`POST recover-key` с relayed-токеном на source-устройстве, переход в `recovery`-фазу, метку
+`Finish recovery`, `POST unlock-complete` с proof из конверта и одним recovered-эпохом, promote
+строки в `Active`, «Это устройство» в панели и открытый composer.
+
+### Residual
+
+- **P6-2z (product)** — push-уведомление на старое устройство (нет push-инфраструктуры; отложено
+  к P6-4/P7); конвертация legacy-профилей на per-device ключи (нужен self-approve-срез: создать
+  device-пару, pending, подписать approve своим же active-ключом) — отдельное решение.
+- Key-backup heal с паролем (proven-password seam); repeated recovery уже-`recovered` epoch set
+  (`409` commitment) — продуктовое решение/new epoch; stickers по D-P6-2-1; collage сверх 4,
+  voice/video-коллажи, DOM-to-image share export и media-origin signed URL — P6-4; FRC-V/FRC-I
+  decode — P7-4; групповой голос/фото/видео; WebKit recording/video E2E; organizer cache cleanup,
+  messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы;
+  `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual.
+  **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**

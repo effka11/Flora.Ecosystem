@@ -772,6 +772,15 @@ a:hover { color: var(--flora-white-template); }
 }
 .flora-chat__unlock button:hover,
 .flora-chat__composer button:hover { border-color: var(--flora-white-template); }
+.flora-chat__recovery {
+  margin-block-start: var(--flora-grid-step);
+  padding-block-start: var(--flora-grid-step-fine);
+  border-block-start: 1px dashed var(--flora-text-secondary);
+}
+.flora-chat__recovery[hidden] { display: none; }
+.flora-chat__recovery p { margin: 0 0 var(--flora-grid-step-fine); color: var(--flora-text-secondary); }
+.flora-chat__recovery button[hidden] { display: none; }
+.flora-chat__recovery p#flora-chat-recovery-error:not([hidden]) { color: var(--flora-signal); }
 .flora-chat__devices {
   margin-block: var(--flora-grid-step);
   padding: var(--flora-grid-step);

@@ -87,7 +87,7 @@ use serde_json::Value;
 
 use crate::devices::{
     FscpDeviceApi, FscpDeviceEntry, FscpDeviceError, FscpDeviceStatus, FscpEnrollmentState,
-    list_devices, register_pending_device,
+    device_signing_public_key_base64_url, list_devices, register_pending_device,
 };
 use crate::keys::normalize_owner;
 use crate::port::E2eApi;
@@ -1064,9 +1064,7 @@ pub async fn pending_enrollment_state<A: FscpDeviceApi>(
         .pending_device_epoch()
         .ok_or(FscpRecoveryError::Protocol)?;
     let devices = list_devices(api, epoch).await?;
-    let signing = Ed25519Keypair::from_secret_key_bytes(material.device_signing_private_key())
-        .map_err(|_| FscpRecoveryError::Signing)?;
-    let signing = base64url::encode(signing.public_key().as_bytes());
+    let signing = device_signing_public_key_base64_url(material)?;
     let agreement = crate::keys::device_agreement_public_key_base64_url(material);
     let row = devices.iter().find(|entry| {
         entry.signing_public_key_base64_url == signing

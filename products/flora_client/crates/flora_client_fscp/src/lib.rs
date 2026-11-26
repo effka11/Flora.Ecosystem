@@ -65,7 +65,8 @@ pub use bootstrap::{
 pub use devices::{
     FscpDeviceApi, FscpDeviceApproval, FscpDeviceEnrollment, FscpDeviceEntry, FscpDeviceError,
     FscpDeviceStatus, FscpEnrollmentState, FscpPendingDevice, approve_pending_device,
-    ensure_registered_device, list_devices, parse_device_entries, register_pending_device,
+    device_signing_public_key_base64_url, ensure_registered_device, list_devices,
+    parse_device_entries, register_pending_device,
 };
 pub use epoch::{FscpClientEpoch, FscpEpochError, FscpEpochOutcome, check_fscp_epoch};
 pub use key_backup_bootstrap::{

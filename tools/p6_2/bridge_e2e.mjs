@@ -49,6 +49,11 @@
  *   - devices: the first shell login migrates the legacy binding into the key
  *     registry, the panel shows the current active device, and a pending device
  *     seeded by the stub is approved by it (`P6-2u`).
+ *   - recovery: a second browser without E2E material cannot open the old
+ *     password backup, enrolls a pending identity, survives a reload, waits for
+ *     the trusted device to approve it and to send the recovery key, then
+ *     finishes `unlock-complete` with the new password and opens the chat
+ *     (`P6-2y`).
  *
  * Usage:
  *   cargo build -p social-web-server -p social-messaging-server
@@ -1674,6 +1679,292 @@ async function runDevicesBrowser(
   return {
     browser: browserName,
     scenario: "devices",
+    status: "ran",
+    passed,
+    checks,
+  };
+}
+
+/// Target-side trusted-device recovery (`P6-2y`): a second browser that cannot
+/// open the old password backup enrolls a pending identity, survives a reload,
+/// waits for the trusted device to approve it and to relay the recovery key,
+/// then finishes `unlock-complete` with the new password and opens the chat.
+async function runRecoveryBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset("fresh");
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "recovery", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  let sourceContext;
+  let targetContext;
+  try {
+    const routeShell = async (context) => {
+      await context.route(
+        (url) => url.href === `${shellOrigin}/messages`,
+        async (route) => {
+          const response = await route.fetch({
+            headers: { ...route.request().headers(), cookie: COOKIE },
+          });
+          await route.fulfill({ response });
+        },
+      );
+      await context.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      });
+    };
+    const openChat = async (page) => {
+      await page.goto(`${shellOrigin}/messages`);
+      await page.waitForSelector('main[data-flora-opener="connected"]', {
+        timeout: 30000,
+      });
+      const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+      const chat = await frameHandle.contentFrame();
+      if (!chat) throw new Error("messaging iframe did not load");
+      chat.on("console", (message) => {
+        if (message.type() === "error")
+          consoleErrors.push(`chat: ${message.text()}`);
+      });
+      return chat;
+    };
+
+    // --- Source device: publishes its key, migrates as the epoch genesis device
+    // and opens the registry panel.
+    sourceContext = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    await routeShell(sourceContext);
+    const sourcePage = await sourceContext.newPage();
+    sourcePage.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    const source = await openChat(sourcePage);
+    await source.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 30000,
+    });
+    await source.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    await source.waitForSelector(
+      '#flora-chat-devices[data-flora-devices="active"]',
+      { timeout: 30000 },
+    );
+    checks.sourceReady = true;
+    checks.sourceMigrated = stub.requests.some(
+      (entry) =>
+        entry.method === "POST" &&
+        entry.url.endsWith("/devices/migrate-legacy"),
+    );
+
+    // --- A verified password reset: the old backup stays wrapped with the old
+    // password, the FSM is `recovering`, and the metadata names the epoch.
+    stub.beginRecovery();
+
+    // --- Target device: nothing stored, cannot open the backup.
+    const requestsBeforeTarget = stub.requests.length;
+    targetContext = await browser.newContext({
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    await routeShell(targetContext);
+    const targetPage = await targetContext.newPage();
+    targetPage.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    let target = await openChat(targetPage);
+    await target.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 30000,
+    });
+    await target.waitForSelector('html[data-flora-unlock="recovering"]', {
+      timeout: 30000,
+    });
+    checks.recoveringState = true;
+    checks.recoveryOffered = await target
+      .locator("#flora-chat-recovery")
+      .isVisible();
+    checks.hint = (
+      (await target.locator("#flora-chat-recovery-status").textContent()) ?? ""
+    ).includes("Reset your password");
+    checks.noOwnKeyPublished = !stub.requests
+      .slice(requestsBeforeTarget)
+      .some((entry) => entry.url === "/api/auth/me/e2e-public-key");
+    checks.composerLocked = !(await target
+      .locator("#flora-chat-composer")
+      .isVisible());
+
+    await target.click("#flora-chat-recovery-start");
+    await target.waitForSelector('html[data-flora-unlock="pending-approval"]', {
+      timeout: 30000,
+    });
+    checks.pendingEnrollment = true;
+    checks.waitingStatus = (
+      (await target.locator("#flora-chat-recovery-status").textContent()) ?? ""
+    ).includes("Key fingerprint");
+    checks.checkButton = await target
+      .locator("#flora-chat-recovery-check")
+      .isVisible();
+    checks.pendingRegistered =
+      stub.requests.filter(
+        (entry) =>
+          entry.method === "POST" && entry.url.endsWith("/devices/pending"),
+      ).length === 1;
+    const pendingRow = stub.state.devices.find(
+      (row) => row.status === "Pending" && row.displayName === "New browser",
+    );
+    checks.pendingRow = Boolean(pendingRow);
+
+    // --- The pending identity is persisted: a second page of the same context
+    // resumes the wait instead of enrolling a second row.
+    const resumedPage = await targetContext.newPage();
+    resumedPage.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    target = await openChat(resumedPage);
+    await target.waitForSelector('html[data-flora-bridge="connected"]', {
+      timeout: 30000,
+    });
+    await target.waitForSelector('html[data-flora-unlock="pending-approval"]', {
+      timeout: 30000,
+    });
+    checks.resumedAfterReload = true;
+    checks.pendingNotDuplicated =
+      stub.state.devices.filter((row) => row.status === "Pending").length === 1;
+
+    // --- The trusted device approves the browser and relays the recovery key.
+    await source.click("#flora-chat-devices-refresh");
+    const rowSelector = `#flora-chat-devices-list li[data-device="${pendingRow.deviceUuid}"]`;
+    await source.waitForSelector(rowSelector, { timeout: 30000 });
+    const sourceRow = source.locator(rowSelector);
+    await sourceRow.locator("[data-device-approve]").click();
+    await sourceRow.locator("[data-device-approve-confirm]").click();
+    await source.waitForFunction(
+      (uuid) => {
+        const row = document.querySelector(
+          `#flora-chat-devices-list li[data-device="${uuid}"]`,
+        );
+        return row?.getAttribute("data-status") === "Active";
+      },
+      pendingRow.deviceUuid,
+      { timeout: 30000 },
+    );
+    checks.approved = true;
+    await sourceRow
+      .locator("[data-device-recovery-confirm]")
+      .waitFor({ timeout: 30000 });
+    await sourceRow.locator("[data-device-recovery-confirm]").click();
+    await source.waitForFunction(
+      () =>
+        (
+          document.querySelector("#flora-chat-devices-error")?.textContent ?? ""
+        ).includes("Recovery key sent"),
+      undefined,
+      { timeout: 30000 },
+    );
+    checks.recoveryDelivered =
+      typeof stub.state.recoveryEnvelopes.get(pendingRow.deviceUuid)
+        ?.trustedDeviceApprovalToken === "string";
+
+    // --- The target checks the approval, enters the new password and completes
+    // `unlock-complete`.
+    await target.click("#flora-chat-recovery-check");
+    await target.waitForSelector('html[data-flora-unlock="recovery"]', {
+      timeout: 30000,
+    });
+    checks.approvedPhase = true;
+    checks.finishForm = await target
+      .locator("#flora-chat-unlock-form")
+      .isVisible();
+    checks.finishLabel = (
+      (await target.locator("#flora-chat-unlock-submit").textContent()) ?? ""
+    ).includes("Finish recovery");
+    await target.fill("#flora-chat-unlock-password", "new account password");
+    await target.click("#flora-chat-unlock-submit");
+    await target.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 120000,
+    });
+    checks.finished = true;
+    const complete = stub.requests.find(
+      (entry) =>
+        entry.method === "POST" &&
+        entry.url === "/api/messaging/e2e/unlock-complete",
+    );
+    checks.completeRequest = Boolean(complete);
+    checks.completeProof =
+      complete?.unlockComplete?.proof === "stub-approval-token";
+    checks.completeBackup = complete?.unlockComplete?.recoveredEpochs === 1;
+    checks.targetActive =
+      stub.state.devices.find((row) => row.deviceUuid === pendingRow.deviceUuid)
+        ?.status === "Active";
+    await target.waitForSelector(
+      '#flora-chat-devices[data-flora-devices="active"]',
+      { timeout: 30000 },
+    );
+    checks.targetRegistry = true;
+    checks.targetCurrent =
+      (await target
+        .locator(
+          `#flora-chat-devices-list li[data-device="${pendingRow.deviceUuid}"] .flora-chat__device-current`,
+        )
+        .count()) === 1;
+    checks.targetComposer = await target
+      .locator("#flora-chat-composer")
+      .isVisible();
+
+    const axeSourceResult = await runAxeOn(source);
+    const axeTargetResult = await runAxeOn(target);
+    checks.axeSource = axeSourceResult;
+    checks.axeTarget = axeTargetResult;
+    checks.noConsoleErrors = unexpectedConsole(consoleErrors).length === 0;
+    checks.consoleErrors = consoleErrors;
+  } finally {
+    await targetContext?.close();
+    await sourceContext?.close();
+    await browser.close();
+  }
+  const passed =
+    checks.sourceReady &&
+    checks.sourceMigrated &&
+    checks.recoveringState &&
+    checks.recoveryOffered &&
+    checks.hint &&
+    checks.noOwnKeyPublished &&
+    checks.composerLocked &&
+    checks.pendingEnrollment &&
+    checks.waitingStatus &&
+    checks.checkButton &&
+    checks.pendingRegistered &&
+    checks.pendingRow &&
+    checks.resumedAfterReload &&
+    checks.pendingNotDuplicated &&
+    checks.approved &&
+    checks.recoveryDelivered &&
+    checks.approvedPhase &&
+    checks.finishForm &&
+    checks.finishLabel &&
+    checks.finished &&
+    checks.completeRequest &&
+    checks.completeProof &&
+    checks.completeBackup &&
+    checks.targetActive &&
+    checks.targetRegistry &&
+    checks.targetCurrent &&
+    checks.targetComposer &&
+    checks.axeSource?.available === true &&
+    checks.axeSource.critical === 0 &&
+    checks.axeSource.serious === 0 &&
+    checks.axeTarget?.available === true &&
+    checks.axeTarget.critical === 0 &&
+    checks.axeTarget.serious === 0 &&
+    checks.noConsoleErrors;
+  return {
+    browser: browserName,
+    scenario: "recovery",
     status: "ran",
     passed,
     checks,
@@ -3597,6 +3888,11 @@ async function main() {
             runDevicesBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
         [
+          "recovery",
+          () =>
+            runRecoveryBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
           "harness",
           () =>
             runHarnessBrowser(browserName, shellOrigin, messagingOrigin, stub),
@@ -3676,7 +3972,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2w-trusted-device-recovery-source",
+      slice: "P6-2y-trusted-device-recovery-target",
       shellOrigin,
       messagingOrigin,
       server,

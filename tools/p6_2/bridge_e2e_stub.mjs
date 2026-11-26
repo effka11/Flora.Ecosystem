@@ -160,6 +160,7 @@ export function startStub() {
     legacyDeviceUuid: null,
     devices: [],
     recoveryEnvelopes: new Map(),
+    resetRequestId: "88888888-8888-4888-8888-888888888888",
     sent: [],
     wires: [],
     voices: new Map(),
@@ -505,13 +506,82 @@ export function startStub() {
     }
     if (pathname === "/api/messaging/e2e/key-backup") {
       if (request.method === "GET") {
-        // No password backup in this evidence: the restore UI is exercised, the
-        // Argon2id open itself is covered by the FSCP kernel fixtures.
+        if (state.mode === "recover") {
+          // Recovery metadata only: the target cannot open the ciphertext, it
+          // needs the primary epoch id to enroll its pending identity.
+          json(response, 200, {
+            version: 1,
+            backupRevision: 1,
+            backupKeyId: "11111111-1111-4111-8111-111111111111",
+            userUuid: ALICE,
+            primaryKeyEpochId: BOOTSTRAP_EPOCH,
+            epochSetRevision: 1,
+            epochSetHashBase64Url: "c3R1Yi1lcG9jaC1zZXQtaGFzaA",
+            kdf: {
+              algorithm: "argon2id",
+              memoryKib: 65536,
+              iterations: 3,
+              parallelism: 1,
+            },
+            aead: { algorithm: "aes-256-gcm", nonceBase64Url: "c3R1Yg" },
+            ciphertextBase64Url: "c3R1Yg",
+          });
+          return;
+        }
+        // No openable password backup in this evidence: the restore UI is
+        // exercised, the Argon2id open itself is covered by the kernel fixtures.
         json(response, 404, { error: "Key backup not found." });
       } else {
         response.writeHead(204);
         response.end();
       }
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      pathname === "/api/messaging/e2e/unlock-complete/challenge"
+    ) {
+      json(response, 200, {
+        challengeId: randomUUID(),
+        resetRequestId: state.resetRequestId,
+        expiresAt: "2026-11-26T12:10:00Z",
+        canonicalPayloadPreview: "stub unlock-complete",
+      });
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      pathname === "/api/messaging/e2e/unlock-complete"
+    ) {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        parsed = null;
+      }
+      const row = state.devices.find(
+        (entry) =>
+          entry.signingPublicKeyBase64Url ===
+            parsed?.newDeviceSigningPublicKeyBase64Url &&
+          entry.agreementPublicKeyBase64Url ===
+            parsed?.newDeviceAgreementPublicKeyBase64Url,
+      );
+      entry.unlockComplete = {
+        row: row?.deviceUuid ?? null,
+        recoveredEpochs: Array.isArray(parsed?.recoveredKeyEpochIds)
+          ? parsed.recoveredKeyEpochIds.length
+          : 0,
+        epochSetHash: parsed?.keyBackup?.epochSetHashBase64Url ?? null,
+        proof: parsed?.trustedDeviceApprovalToken ?? null,
+      };
+      if (!row) {
+        json(response, 404, { error: "unknown recovery target" });
+        return;
+      }
+      row.status = "Active";
+      state.e2e = "active";
+      response.writeHead(204);
+      response.end();
       return;
     }
     if (
@@ -1035,13 +1105,27 @@ export function startStub() {
       });
       return deviceUuid;
     },
+    /**
+     * Switches the account into the `recovering` FSM with recovery metadata,
+     * as a verified password reset would: the next browser cannot open the old
+     * backup and has to enroll a pending device.
+     */
+    beginRecovery: () => {
+      state.mode = "recover";
+      state.e2e = "recovering";
+    },
     reset: (mode = "fresh") => {
       reads.clear();
       requests.length = 0;
       for (const stream of streams) stream.destroy();
       streams.clear();
       state.mode = mode;
-      state.e2e = mode === "backup" ? "active" : "not_initialized";
+      state.e2e =
+        mode === "backup"
+          ? "active"
+          : mode === "recover"
+            ? "recovering"
+            : "not_initialized";
       state.ownKey =
         mode === "backup" ? Buffer.alloc(32, 7).toString("base64url") : null;
       state.legacyDeviceUuid = null;

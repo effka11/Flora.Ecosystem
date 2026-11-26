@@ -412,6 +412,20 @@ fn pending_payload(
 }
 
 /// Public signing half of the *device* keypair (epoch identity for legacy material).
+///
+/// The registry registers and approves a device by this half, and the target-side
+/// recovery panel shows its fingerprint before the user waits for the approve.
+///
+/// # Errors
+///
+/// [`FscpDeviceError::Signing`] when the stored signing key is malformed.
+pub fn device_signing_public_key_base64_url(
+    material: &FscpLocalMaterial,
+) -> Result<String, FscpDeviceError> {
+    signing_public_key_base64url(material)
+}
+
+/// Public signing half of the *device* keypair (epoch identity for legacy material).
 fn signing_public_key_base64url(material: &FscpLocalMaterial) -> Result<String, FscpDeviceError> {
     let signing = Ed25519Keypair::from_secret_key_bytes(material.device_signing_private_key())
         .map_err(|_| FscpDeviceError::Signing)?;
@@ -516,6 +530,27 @@ mod tests {
         assert_eq!(
             FscpDeviceStatus::from_server("Rotating").as_str(),
             "Rotating"
+        );
+    }
+
+    #[test]
+    fn the_device_signing_half_follows_the_device_keypair() {
+        let epoch = identity(1);
+        let device = FscpDeviceKeys::new(
+            [2; 32],
+            *Ed25519Keypair::from_seed(&[3; 32]).secret_key_bytes(),
+        );
+        let material = epoch.with_device_keys(device);
+        let device_public = Ed25519Keypair::from_seed(&[3; 32]);
+        assert_eq!(
+            device_signing_public_key_base64_url(&material).expect("device signing half"),
+            base64url::encode(device_public.public_key().as_bytes())
+        );
+        let legacy = identity(4);
+        let legacy_public = Ed25519Keypair::from_seed(&[4; 32]);
+        assert_eq!(
+            device_signing_public_key_base64_url(&legacy).expect("legacy signing half"),
+            base64url::encode(legacy_public.public_key().as_bytes())
         );
     }
 

@@ -455,6 +455,10 @@ impl ChatLabels {
     }
 }
 
+/// Account FSM where the old password backup can never open, so only the
+/// trusted-device recovery (or the recovery phrase) can proceed.
+const E2E_STATE_RECOVERING: &str = "recovering";
+
 /// Debounce of a realtime repaint, milliseconds.
 const REALTIME_REFRESH_DEBOUNCE_MS: i32 = 250;
 
@@ -586,7 +590,7 @@ fn message_listener(peer: ShellPeer, document: Document) -> Closure<dyn FnMut(Me
             bridge::RemoteMessage::Ticket {
                 request, user_uuid, ..
             } => {
-                adopt_identity(user_uuid);
+                adopt_identity(&document, user_uuid);
                 spawn_exchange(peer.clone(), document.clone(), request);
             }
             bridge::RemoteMessage::Lock => {
@@ -850,7 +854,7 @@ fn with_decryptor<T>(run: impl FnOnce(Option<&dyn MessageDecryptor>) -> T) -> T 
 /// A changed account drops the open material: keys of the previous account must
 /// never leak into the next session. The sealed slot itself is not wiped here
 /// (it stays fail-closed on a cross-account read); `bridge:logout` clears it.
-fn adopt_identity(user_uuid: Option<String>) {
+fn adopt_identity(document: &Document, user_uuid: Option<String>) {
     let Some(user_uuid) = user_uuid else {
         return;
     };
@@ -871,12 +875,13 @@ fn adopt_identity(user_uuid: Option<String>) {
         clear_photos();
         clear_videos();
         clear_staged_photos();
+        crate::chat_recovery::clear(document);
         FSCP.with(|slot| *slot.borrow_mut() = None);
     }
 }
 
 /// Origin namespace of the sealed FSCP profile (`messaging.<host>.v1`).
-fn messaging_profile_id(shell_origin: &str) -> String {
+pub(crate) fn messaging_profile_id(shell_origin: &str) -> String {
     let host = shell_origin
         .split_once("://")
         .map_or(shell_origin, |(_, rest)| rest);
@@ -937,9 +942,21 @@ fn spawn_unlock(peer: ShellPeer, document: Document, password: Option<String>) {
 enum UnlockOutcome {
     Ready(FscpLocalMaterial),
     Degraded(FscpLocalMaterial),
-    NeedsPassword,
-    WrongPassword,
+    /// The backup exists but this device needs a password to open it. `recovering`
+    /// marks the server FSM where only the trusted-device flow can proceed.
+    NeedsPassword {
+        /// The account is in the `recovering` FSM.
+        recovering: bool,
+    },
+    /// The password did not open the backup; `recovering` as in `NeedsPassword`.
+    WrongPassword {
+        /// The account is in the `recovering` FSM.
+        recovering: bool,
+    },
     NoBackup,
+    /// This browser enrolled a pending device identity and waits for a trusted
+    /// device; the material carries the pending marker and the server row id.
+    PendingEnrollment(FscpLocalMaterial),
     Unavailable,
     Failed,
 }
@@ -983,6 +1000,14 @@ async fn resolve_material(
     let Ok(outcome) = outcome else {
         return UnlockOutcome::Failed;
     };
+    // The `recovering` FSM is the one state where the password backup can never
+    // open: the panel has to offer the trusted-device flow instead of a retry.
+    let recovering = outcome.reads.e2e_state.as_ref().is_some_and(|state| {
+        state
+            .state
+            .trim()
+            .eq_ignore_ascii_case(E2E_STATE_RECOVERING)
+    });
     let status = outcome.bootstrap.status;
     let material = outcome.bootstrap.material;
     match status {
@@ -990,12 +1015,19 @@ async fn resolve_material(
         FscpBootstrapStatus::TransientError => {
             material.map_or(UnlockOutcome::Failed, UnlockOutcome::Degraded)
         }
-        FscpBootstrapStatus::NeedsRestore => UnlockOutcome::NeedsPassword,
-        FscpBootstrapStatus::WrongPassword => UnlockOutcome::WrongPassword,
+        FscpBootstrapStatus::NeedsRestore => UnlockOutcome::NeedsPassword { recovering },
+        FscpBootstrapStatus::WrongPassword => UnlockOutcome::WrongPassword { recovering },
         FscpBootstrapStatus::BackupNotFound => UnlockOutcome::NoBackup,
+        FscpBootstrapStatus::RegistrationPending => match material {
+            // Only the recovery identity carries the pending marker; a failed
+            // publish is not a recovery and keeps the terminal failure.
+            Some(material) if material.pending_device_epoch().is_some() => {
+                UnlockOutcome::PendingEnrollment(material)
+            }
+            _ => UnlockOutcome::Failed,
+        },
         FscpBootstrapStatus::KeyMismatch
         | FscpBootstrapStatus::OrphanLocalProfile
-        | FscpBootstrapStatus::RegistrationPending
         | FscpBootstrapStatus::NotInitialized
         | _ => UnlockOutcome::Failed,
     }
@@ -1007,6 +1039,7 @@ fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: Unloc
     let keys_were_open = FSCP.with(|slot| slot.borrow().is_some());
     match outcome {
         UnlockOutcome::Ready(material) => {
+            crate::chat_recovery::clear(document);
             crate::chat_devices::after_unlock(document, &material);
             FSCP.with(|slot| *slot.borrow_mut() = Some(material));
             set_unlock_state(
@@ -1023,6 +1056,7 @@ fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: Unloc
             reload_open_conversation(document);
         }
         UnlockOutcome::Degraded(material) => {
+            crate::chat_recovery::clear(document);
             crate::chat_devices::after_unlock(document, &material);
             FSCP.with(|slot| *slot.borrow_mut() = Some(material));
             set_unlock_state(
@@ -1038,53 +1072,103 @@ fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: Unloc
             }
             reload_open_conversation(document);
         }
-        UnlockOutcome::NeedsPassword => {
+        UnlockOutcome::NeedsPassword { recovering } => {
+            if recovering {
+                // The old backup can never open with the new password; the
+                // recovery block owns the phase instead of the form.
+                crate::chat_recovery::offer(document, true);
+            } else {
+                set_unlock_state(
+                    document,
+                    view::UNLOCK_NEEDS_PASSWORD,
+                    &labels.unlock_needs,
+                    true,
+                    None,
+                    false,
+                );
+                crate::chat_recovery::offer(document, false);
+            }
+        }
+        UnlockOutcome::WrongPassword { recovering } => {
+            if recovering {
+                crate::chat_recovery::offer(document, true);
+            } else {
+                set_unlock_state(
+                    document,
+                    view::UNLOCK_WRONG_PASSWORD,
+                    &labels.unlock_needs,
+                    true,
+                    Some(&labels.unlock_wrong),
+                    false,
+                );
+                crate::chat_recovery::offer(document, false);
+            }
+        }
+        UnlockOutcome::NoBackup => {
+            crate::chat_recovery::clear(document);
             set_unlock_state(
                 document,
-                view::UNLOCK_NEEDS_PASSWORD,
-                &labels.unlock_needs,
-                true,
+                view::UNLOCK_NO_BACKUP,
+                &labels.unlock_no_backup,
+                false,
                 None,
                 false,
             );
         }
-        UnlockOutcome::WrongPassword => set_unlock_state(
-            document,
-            view::UNLOCK_WRONG_PASSWORD,
-            &labels.unlock_needs,
-            true,
-            Some(&labels.unlock_wrong),
-            false,
-        ),
-        UnlockOutcome::NoBackup => set_unlock_state(
-            document,
-            view::UNLOCK_NO_BACKUP,
-            &labels.unlock_no_backup,
-            false,
-            None,
-            false,
-        ),
-        UnlockOutcome::Unavailable => set_unlock_state(
-            document,
-            view::UNLOCK_UNAVAILABLE,
-            &labels.unlock_unavailable,
-            false,
-            None,
-            false,
-        ),
-        UnlockOutcome::Failed => set_unlock_state(
-            document,
-            view::UNLOCK_ERROR,
-            &labels.unlock_error,
-            false,
-            None,
-            false,
-        ),
+        UnlockOutcome::PendingEnrollment(material) => {
+            crate::chat_recovery::resume(document, material);
+        }
+        UnlockOutcome::Unavailable => {
+            crate::chat_recovery::clear(document);
+            set_unlock_state(
+                document,
+                view::UNLOCK_UNAVAILABLE,
+                &labels.unlock_unavailable,
+                false,
+                None,
+                false,
+            );
+        }
+        UnlockOutcome::Failed => {
+            crate::chat_recovery::clear(document);
+            set_unlock_state(
+                document,
+                view::UNLOCK_ERROR,
+                &labels.unlock_error,
+                false,
+                None,
+                false,
+            );
+        }
     }
 }
 
+/// Opens material restored by the target-side trusted-device recovery.
+///
+/// The recovered profile is already persisted by the recovery module; this is the
+/// same open path a fresh resolve takes, minus the resolve itself.
+pub(crate) fn open_recovered_material(document: &Document, material: FscpLocalMaterial) {
+    let labels = ChatLabels::from_main(document);
+    let keys_were_open = FSCP.with(|slot| slot.borrow().is_some());
+    crate::chat_recovery::clear(document);
+    crate::chat_devices::after_unlock(document, &material);
+    FSCP.with(|slot| *slot.borrow_mut() = Some(material));
+    set_unlock_state(
+        document,
+        view::UNLOCK_READY,
+        &labels.unlock_ready,
+        false,
+        None,
+        true,
+    );
+    if !keys_were_open {
+        schedule_idle(document);
+    }
+    reload_open_conversation(document);
+}
+
 /// Applies one unlock phase to the document and the unlock panel.
-fn set_unlock_state(
+pub(crate) fn set_unlock_state(
     document: &Document,
     state: &str,
     status: &str,
@@ -1502,6 +1586,7 @@ fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
     install_photo_listeners(peer, document);
     install_video_listeners(peer, document);
     crate::chat_devices::install(document);
+    crate::chat_recovery::install(document);
 }
 
 fn install_unlock_listener(peer: &ShellPeer, document: &Document) {
@@ -1525,6 +1610,12 @@ fn install_unlock_listener(peer: &ShellPeer, document: &Document) {
         } else {
             Some(password)
         };
+        // The trusted-device recovery owns the form while it waits for the
+        // password that finishes `unlock-complete`; every other submit is a
+        // normal resolve/restore.
+        if crate::chat_recovery::submit_password(&document, password.as_deref()) {
+            return;
+        }
         spawn_unlock(peer.clone(), document.clone(), password);
     });
     let _ = form.add_event_listener_with_callback("submit", closure.as_ref().unchecked_ref());
@@ -5518,6 +5609,7 @@ fn schedule_idle(document: &Document) {
 fn lock_keys(document: &Document) {
     cancel_voice_recording(document);
     crate::chat_devices::clear(document);
+    crate::chat_recovery::clear(document);
     FSCP.with(|slot| *slot.borrow_mut() = None);
     IDLE_LOCKED.set(true);
     bump_revision();
@@ -5654,6 +5746,7 @@ fn logout(document: &Document, peer: &ShellPeer) {
 /// Puts the unlock panel back into its initial waiting phase.
 fn reset_unlock(document: &Document) {
     IDLE_LOCKED.set(false);
+    crate::chat_recovery::clear(document);
     if let Some(window) = web_sys::window() {
         clear_idle_timer(&window);
     }
@@ -5709,6 +5802,7 @@ pub(crate) fn config_attr(document: &Document, attribute: &str) -> String {
         view::PHOTO_LABELS_ID,
         view::VIDEO_LABELS_ID,
         view::DEVICES_LABELS_ID,
+        view::RECOVERY_LABELS_ID,
     ] {
         if let Some(value) = document
             .get_element_by_id(id)

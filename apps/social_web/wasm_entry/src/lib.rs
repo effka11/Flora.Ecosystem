@@ -32,6 +32,8 @@ pub mod chat_crypto;
 pub mod chat_devices;
 #[cfg(feature = "chat")]
 pub mod chat_media;
+#[cfg(all(target_arch = "wasm32", feature = "chat"))]
+pub mod chat_recovery;
 pub mod entry;
 #[cfg(feature = "chat")]
 pub mod lifecycle;

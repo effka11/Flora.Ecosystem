@@ -1876,3 +1876,53 @@ Append-only. Формат строки: `wave | part | model | subagent | status
   canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only
   `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен;
   изменения волны не закоммичены.**
+
+### Wave P6-2y — target-side trusted-device recovery UX — 2026-11-26
+
+- **Модель:** runtime — `opencode/go/deepseek-v4.1-flash` (in-thread).
+- **Entry:** HEAD `5591ef6` (`p6-2x`), дерево чистое. Production cutover/G2/P4/P5 exit не
+  объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; push, heal,
+  legacy→per-device conversion и provisioning не появлялись.
+- `P6-2y | target-side recovery UX | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; push, legacy→per-device conversion, heal — residual) | гейты ниже | recovery-блок; явный старт; polling; `recovery`-фаза; finish через password; `recovering`-FSM`
+- **Архитектурное решение:** записано в [`p6_2_decisions.md`](p6_2_decisions.md) **D-P6-2-7**.
+  Unlock-панель в `needs-password`/`wrong-password` и в `recovering`-FSM показывает блок
+  «Recover this browser»; старт читает backup-метаданные, регистрирует pending-идентичность и
+  пишет pending-профиль под cross-tab owner gate, поэтому повторный resolve возобновляет
+  ожидание. Ожидание опрашивает реестр раз в 5 с (один запрос в полёте) плюс ручная проверка;
+  `Active` открывает форму, submit которой идёт в `complete_pending_recovery` →
+  `adopt_recovered_material` → запись профиля → открытие сессии; `Revoked`/`Foreign` останавливает
+  опрос и предлагает начать заново. Поздние ответы отбрасываются generation-счётчиком.
+- **Границы:** новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14.
+  Публичные HTTP-контракты, схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не
+  менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты; i18n 258 ключей × 3 locale.
+  `/flora-fscp-e2e` применён.
+- **Гейты:** `cargo fmt --all --check`; clippy workspace `-D warnings`; clippy
+  `social-web-wasm-entry --features chat --target wasm32-unknown-unknown` `-D warnings`;
+  `cargo test --workspace` — **2733 passed, 0 failed, 7 ignored** (+1); `social-web-wasm-entry
+  --features chat --lib` **75** (+2); `flora-client-fscp --lib` 8 (+1), `--test recovery` 18,
+  `--test resolve` 19, `--test devices` 11; `social-web-view --lib --all-features` 45;
+  `flora-tokens --test parity` 6 (258 × 3); contracts `check` 10 / `generate --check` 18;
+  `check_path_names` 2904/0; `doc-lint` 135/0; `check_fscp_purity` 0;
+  `check_client_web_features` map exact (`fscp` wasm 89); `node --test` 178/178; validator 76;
+  architecture-docs 76+0/29; `cargo deny` ok; typecheck ok; lint 0 errors (30 pre-existing mobile
+  warnings); `npm test` 1083/1084 — тот же pre-existing mobile RN-entry residual. Chat artifact
+  `682778998382900b` 2 003 740 B wasm / **637 424 B gzip** (route-group total 652 200 B gzip;
+  `chat` ≤1.3 MB). `bridge_e2e`: chromium full **18/18** и `restore`/`devices`/`recovery` × 3
+  движка на артефакте `c1f3a71d7c57ea70`; после финального переноса waiting-строки в блок
+  артефакт пересобран (`682778998382900b`) и `recovery` перепрогнан 3/3 движка; firefox full
+  **18/18** и webkit full **15 ran + 3 skipped** (`voice`/`video`/`video-transcode`) на
+  артефакте той же волны. Новый сценарий `recovery` (два контекста: source + target, реальный
+  D2D-конверт и `unlock-complete`) зелёный на 3 движках; axe source/target 0 critical/serious.
+  `ax_smoke --spawn-shell --session --axe`
+  30/30 × 3, axe 0; `hydration_e2e --g2-smoke` green. Evidence —
+  [`p6_2_evidence.md`](p6_2_evidence.md).
+- **Residual:** **P6-2z (product)** — push-уведомление на старое устройство (нет
+  push-инфраструктуры; P6-4/P7); конвертация legacy-профилей на per-device ключи (self-approve
+  срез — отдельное решение). Key-backup heal с паролем (proven-password seam); repeated
+  recovery уже-`recovered` epoch set (commitment 409) — продуктовое решение/new epoch; stickers
+  по D-P6-2-1; collage сверх 4, voice/video-коллажи, DOM-to-image share export и media-origin
+  signed URL — P6-4; FRC-V/FRC-I decode — P7-4; групповой голос/фото/видео; WebKit
+  recording/video E2E; organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA,
+  security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` —
+  pilot-фикстура; host-only `flora-client-web` nonce-test residual. **P6-2 не закрыт;
+  production chat cut не объявлен; изменения волны не закоммичены.**

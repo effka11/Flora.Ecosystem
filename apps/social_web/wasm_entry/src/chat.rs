@@ -28,6 +28,7 @@ use flora_client_api_contracts::{
     ConversationListItemDto, ConversationsPageDto, MessageItemDto, MessagesPageDto,
     PostConversationMessageRequest, SendMessageResultDto,
 };
+use flora_client_web::fscp_profile::{FscpEnrollmentState, FscpRecoveryError, TransportError};
 
 use crate::bridge;
 
@@ -917,6 +918,59 @@ fn plaintext(value: &Option<String>) -> Option<&str> {
         .filter(|text| !text.is_empty())
 }
 
+/// What one registry poll of the pending recovery identity means for the target panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingEnrollmentDecision {
+    /// The trusted device approved the row; the password can finish the recovery.
+    Approved,
+    /// No approve yet; keep polling.
+    Waiting,
+    /// The row is revoked or gone; the user has to enroll again.
+    Rejected,
+}
+
+/// Maps the registry state of the pending row onto the next panel step.
+#[must_use]
+pub fn pending_enrollment_decision(state: &FscpEnrollmentState) -> PendingEnrollmentDecision {
+    match state {
+        FscpEnrollmentState::Active => PendingEnrollmentDecision::Approved,
+        FscpEnrollmentState::Pending => PendingEnrollmentDecision::Waiting,
+        FscpEnrollmentState::Revoked
+        | FscpEnrollmentState::Foreign
+        | FscpEnrollmentState::Unknown(_) => PendingEnrollmentDecision::Rejected,
+    }
+}
+
+/// Which visible line a failed recovery completion shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryCompletionFailure {
+    /// The account password was blank.
+    NoPassword,
+    /// The D2D envelope is absent: the trusted device has not sent it yet.
+    KeyMissing,
+    /// The envelope failed verification.
+    KeyRejected,
+    /// Any other failure (transport, server state, backup build).
+    Other,
+}
+
+/// Maps a completion error onto the panel line without leaking kernel text.
+#[must_use]
+pub fn recovery_completion_failure(error: &FscpRecoveryError) -> RecoveryCompletionFailure {
+    match error {
+        FscpRecoveryError::NoPassword => RecoveryCompletionFailure::NoPassword,
+        FscpRecoveryError::Transport(TransportError::Status { status: 404 }) => {
+            RecoveryCompletionFailure::KeyMissing
+        }
+        // An envelope without a relayed approval token is not usable for
+        // `unlock-complete`; the trusted device must send a current one.
+        FscpRecoveryError::MissingProof | FscpRecoveryError::Envelope { .. } => {
+            RecoveryCompletionFailure::KeyRejected
+        }
+        _ => RecoveryCompletionFailure::Other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -925,6 +979,58 @@ mod tests {
     const CONVERSATION: &str = "11111111-1111-4111-8111-111111111111";
     const MESSAGE: &str = "77777777-7777-4777-8777-777777777777";
     const PEER: &str = "22222222-2222-4222-8222-222222222222";
+
+    #[test]
+    fn a_pending_recovery_row_maps_onto_the_next_panel_step() {
+        assert_eq!(
+            pending_enrollment_decision(&FscpEnrollmentState::Active),
+            PendingEnrollmentDecision::Approved
+        );
+        assert_eq!(
+            pending_enrollment_decision(&FscpEnrollmentState::Pending),
+            PendingEnrollmentDecision::Waiting
+        );
+        assert_eq!(
+            pending_enrollment_decision(&FscpEnrollmentState::Revoked),
+            PendingEnrollmentDecision::Rejected
+        );
+        assert_eq!(
+            pending_enrollment_decision(&FscpEnrollmentState::Foreign),
+            PendingEnrollmentDecision::Rejected
+        );
+        assert_eq!(
+            pending_enrollment_decision(&FscpEnrollmentState::Unknown("Rotating".to_owned())),
+            PendingEnrollmentDecision::Rejected
+        );
+    }
+
+    #[test]
+    fn a_failed_recovery_completion_maps_onto_one_line() {
+        assert_eq!(
+            recovery_completion_failure(&FscpRecoveryError::NoPassword),
+            RecoveryCompletionFailure::NoPassword
+        );
+        assert_eq!(
+            recovery_completion_failure(&FscpRecoveryError::MissingProof),
+            RecoveryCompletionFailure::KeyRejected
+        );
+        assert_eq!(
+            recovery_completion_failure(&FscpRecoveryError::Transport(TransportError::status(404))),
+            RecoveryCompletionFailure::KeyMissing
+        );
+        assert_eq!(
+            recovery_completion_failure(&FscpRecoveryError::Transport(TransportError::status(409))),
+            RecoveryCompletionFailure::Other
+        );
+        assert_eq!(
+            recovery_completion_failure(&FscpRecoveryError::Transport(TransportError::Network)),
+            RecoveryCompletionFailure::Other
+        );
+        assert_eq!(
+            recovery_completion_failure(&FscpRecoveryError::Protocol),
+            RecoveryCompletionFailure::Other
+        );
+    }
 
     fn conversation(
         display_name: &str,
