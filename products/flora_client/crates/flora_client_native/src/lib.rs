@@ -8,13 +8,14 @@
 //! native host is allowed to see (session controller, ports, token seam), composes the FSCP
 //! orchestration over native adapters ([`NativeFscpFacade`]), and supplies the platform adapters
 //! the core requires — a wall clock, an OS randomness source for jitter, a fail-closed CSPRNG for
-//! key material — plus a telemetry sink. Kernel adapters (`economy`, `personhood`, `frc`) are
-//! feature-gated modules and are deliberately absent from the base build.
+//! key material — plus a telemetry sink. The host transport seam ([`HostTransport`]) is the one
+//! I/O port the FFI host implements over HTTP. Kernel adapters (`economy`, `personhood`, `frc`)
+//! are feature-gated modules and are deliberately absent from the base build.
 //!
 //! ## Boundaries
 //!
-//! - **No I/O beyond the OS adapters.** No network, no HTTP client: the FFI host drives transport
-//!   in a later W9a slice.
+//! - **No network client here.** [`HostTransport`] is a port, not an implementation: the FFI host
+//!   owns URLs, credentials and timeouts (`ffi_abi.md` §2.1).
 //! - **No secrets in the UI path.** [`MemoryTokenStore`] keeps the pair in process memory only;
 //!   the OS keystore adapter is host glue and lands with W9a (`ffi_abi.md` §6).
 //! - **Only `flora-client` and the FSCP orchestration internally.** No Social, no apps
@@ -25,6 +26,7 @@ mod fscp;
 mod rng;
 mod telemetry;
 mod token_store;
+mod transport;
 
 pub use clock::NativeClock;
 pub use fscp::{
@@ -34,11 +36,23 @@ pub use fscp::{
 pub use rng::{NativeCryptoRng, NativeRng};
 pub use telemetry::{NativeTelemetry, NativeTelemetryCounters};
 pub use token_store::MemoryTokenStore;
+pub use transport::{
+    FscpTransportFailure, FscpTransportOperation, FscpTransportResponse, HostTransport,
+    NativeE2eApi,
+};
+
+// The FSCP outcome vocabulary the FFI host surface reports (bridge DTOs are built from these
+// strings). Types stay owned by `flora-client-fscp`; this is a re-export, not a new contract.
+pub use flora_client_fscp::{
+    FscpBackupSkipReason, FscpBootstrapResult, FscpBootstrapStatus, FscpClientEpoch,
+    FscpEpochOutcome, FscpPendingOperation, FscpResolveOptions, FscpSyncOnLoginOptions,
+    FscpSyncOnLoginResult, FscpTransportFailureClass,
+};
 
 // The core surface the FFI is allowed to reach through this crate (no direct `flora-client`
 // dependency exists in `flora-client-ffi`, `tools/architecture.toml` adjacency).
 pub use flora_client::{
     BearerSessionTransport, Clock, DisconnectReason, RefreshRefusal, RefreshResult, Rng,
     SessionController, SessionMeta, SessionState, SessionTokens, SessionTransport, Telemetry,
-    TelemetryEvent, TokenStore, TokenStoreError, TransportFailureClass,
+    TelemetryEvent, TokenStore, TokenStoreError, TransportError, TransportFailureClass,
 };

@@ -1,0 +1,657 @@
+//! Asynchronous FSCP command execution behind the FFI boundary.
+//!
+//! [`crate::runtime`] routes the async command kinds here; this module owns the one worker thread,
+//! the outbound host transport seam and the completion path back into the event queue
+//! (`ffi_abi.md` §2.1–§3).
+//!
+//! ## Why a worker thread
+//!
+//! A resolve or a login sync performs server calls, so executing it inline in `ffi_command` would
+//! block the caller — and `ffi_abi.md` §2 forbids running commands on the UI thread and forbids
+//! blocking it. `ffi_command` therefore validates the payload, records the request as in flight and
+//! returns; the worker executes the future and reports the outcome as events.
+//!
+//! ## Transport seam
+//!
+//! The core never touches the network: [`HostTransport`] is a port and this module implements it by
+//! emitting `transport.request` and waiting for the host's `transport.response` command.
+//! Operations are a closed table, so the payload carries no URL and no credential
+//! (`ffi_abi.md` §2.1). A host that never answers is bounded by [`FFI_TRANSPORT_TIMEOUT_MS`].
+//!
+//! ## Delivery
+//!
+//! Completion payloads are the bridge result DTOs (`FscpBootstrapEventDto`/`FscpEpochEventDto`)
+//! followed by `command.completed`. Both are recorded for an idempotent duplicate `request_id`, and
+//! both are emitted with bounded backpressure: if the host stops draining, the queue applies
+//! backpressure for a bounded time, after which the outcome stays replayable instead of being
+//! lost silently.
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::pin;
+use std::str::FromStr;
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
+
+use flora_client_bridge_contracts::{
+    BridgeCommandStatus, BridgeFscpBackupSkipReason, BridgeFscpBootstrapStatus,
+    BridgeFscpEpochStatus, BridgeFscpFailureClass, BridgeFscpPendingOperation,
+    BridgeTransportOperation, BridgeTransportOutcome, BridgeTransportRequestDto,
+    BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError, FscpBootstrapEventDto,
+    FscpBootstrapResultDto, FscpCheckEpochRequest, FscpEpochEventDto, FscpResolveRequest,
+    FscpSyncOnLoginRequest,
+};
+use flora_client_native::{
+    FscpClientEpoch, FscpEpochOutcome, FscpResolveOptions, FscpSyncOnLoginOptions,
+    FscpTransportFailure, FscpTransportOperation, FscpTransportResponse, HostTransport,
+    NativeE2eApi, NativeFscpFacade,
+};
+
+use crate::abi::{FFI_ASYNC_INFLIGHT_LIMIT, FFI_FSCP_ERROR, FFI_TRANSPORT_TIMEOUT_MS, event_kind};
+
+/// One accepted asynchronous command.
+pub(crate) enum AsyncJob {
+    /// `fscp.resolve`.
+    Resolve(FscpResolveRequest),
+    /// `fscp.syncOnLogin`.
+    SyncOnLogin(FscpSyncOnLoginRequest),
+    /// `fscp.checkEpoch`.
+    CheckEpoch(FscpCheckEpochRequest),
+}
+
+struct Job {
+    request_id: u64,
+    job: AsyncJob,
+}
+
+type Facade = NativeFscpFacade<NativeE2eApi<FfiTransport>>;
+
+/// Process-wide worker and its state.
+struct Engine {
+    pending: Arc<PendingTransports>,
+    /// The facade slot is owned by the worker; tests reach it to reset the in-process store.
+    #[cfg(test)]
+    facade: Arc<Mutex<Option<Facade>>>,
+    jobs: SyncSender<Job>,
+}
+
+static ENGINE: OnceLock<Engine> = OnceLock::new();
+
+thread_local! {
+    /// The command the worker is executing; the transport adapter reports cancellations through it.
+    #[allow(clippy::missing_const_for_thread_local)]
+    static CURRENT_REQUEST: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+fn engine() -> &'static Engine {
+    ENGINE.get_or_init(Engine::new)
+}
+
+impl Engine {
+    fn new() -> Self {
+        let pending = Arc::new(PendingTransports::default());
+        let facade = Arc::new(Mutex::new(Some(NativeFscpFacade::new(NativeE2eApi::new(
+            FfiTransport {
+                pending: Arc::clone(&pending),
+            },
+        )))));
+        let (jobs, receiver) = sync_channel(FFI_ASYNC_INFLIGHT_LIMIT);
+        let worker_pending = Arc::clone(&pending);
+        let worker_facade = Arc::clone(&facade);
+        let _ = thread::Builder::new()
+            .name("flora-ffi-worker".to_owned())
+            .spawn(move || worker(receiver, worker_pending, worker_facade));
+        Self {
+            pending,
+            #[cfg(test)]
+            facade,
+            jobs,
+        }
+    }
+
+    #[cfg(test)]
+    fn take_facade(&self) -> Option<Facade> {
+        self.facade
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    #[cfg(test)]
+    fn put_facade(&self, facade: Facade) {
+        *self.facade.lock().unwrap_or_else(PoisonError::into_inner) = Some(facade);
+    }
+}
+
+/// Queue one async command; `Err(())` when the worker channel is full.
+pub(crate) fn submit(request_id: u64, job: AsyncJob) -> Result<(), ()> {
+    match engine().jobs.try_send(Job { request_id, job }) {
+        Ok(()) => Ok(()),
+        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => Err(()),
+    }
+}
+
+/// Hand one host transport answer to the waiting command; `false` when nobody waits for it.
+pub(crate) fn deliver(response: BridgeTransportResponseDto) -> bool {
+    engine().pending.deliver(response)
+}
+
+/// Mark an in-flight command cancelled; the transport wait aborts and the outcome is discarded.
+pub(crate) fn cancel(request_id: u64) {
+    engine().pending.cancel(request_id);
+}
+
+/// Clear the test-only state: pending waits, cancellation marks and the in-process profile store.
+#[cfg(test)]
+pub(crate) fn reset_for_tests() {
+    let Some(engine) = ENGINE.get() else {
+        return;
+    };
+    engine.pending.reset();
+    let Some(mut facade) = engine.take_facade() else {
+        return;
+    };
+    let _ = block_on(facade.clear_all_local_material());
+    engine.put_facade(facade);
+}
+
+fn worker(
+    receiver: Receiver<Job>,
+    pending: Arc<PendingTransports>,
+    facade: Arc<Mutex<Option<Facade>>>,
+) {
+    while let Ok(job) = receiver.recv() {
+        let request_id = job.request_id;
+        if pending.is_cancelled(request_id) {
+            finish(request_id, Completion::Cancelled);
+            pending.forget(request_id);
+            continue;
+        }
+        CURRENT_REQUEST.with(|current| current.set(Some(request_id)));
+        let outcome = catch_unwind(AssertUnwindSafe(|| run_job(&facade, job.job)))
+            .unwrap_or_else(|_| JobOutcome::Failed("panic in an async command handler".to_owned()));
+        CURRENT_REQUEST.with(|current| current.set(None));
+        let completion = if pending.is_cancelled(request_id) {
+            Completion::Cancelled
+        } else {
+            build_completion(request_id, outcome)
+        };
+        finish(request_id, completion);
+        pending.forget(request_id);
+    }
+}
+
+/// What the worker reports back to the event queue.
+enum Completion {
+    /// A typed result event plus an `ok` completion.
+    Event { kind: u32, payload: String },
+    /// The command failed before any typed outcome existed.
+    Failed(String),
+    /// `ffi_cancel` won over the result.
+    Cancelled,
+}
+
+enum JobOutcome {
+    Resolved(flora_client_native::FscpBootstrapResult),
+    Synced(flora_client_native::FscpSyncOnLoginResult),
+    Epoch(FscpEpochOutcome),
+    Failed(String),
+}
+
+fn run_job(slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobOutcome {
+    let Some(mut facade) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+        return JobOutcome::Failed(
+            "native FSCP facade is unavailable after a failed command".to_owned(),
+        );
+    };
+    let outcome = match job {
+        AsyncJob::Resolve(request) => {
+            let options = FscpResolveOptions {
+                owner_user_uuid: request.owner_user_uuid.as_str(),
+                account_password: request.account_password.as_deref().map(String::as_str),
+                prefer_backup_over_local: request.prefer_backup_over_local,
+                force_restore_from_backup_on_login: request.force_restore_from_backup_on_login,
+                deadline: None,
+            };
+            match block_on(facade.resolve(options)) {
+                Ok(outcome) => JobOutcome::Resolved(outcome.bootstrap),
+                Err(error) => JobOutcome::Failed(format!("fscp.resolve: {error}")),
+            }
+        }
+        AsyncJob::SyncOnLogin(request) => {
+            let options = FscpSyncOnLoginOptions {
+                owner_user_uuid: request.owner_user_uuid.as_str(),
+                account_password: request.account_password.as_deref().map(String::as_str),
+                auto_publish_on_mismatch: request.auto_publish_on_mismatch,
+                prefer_backup_over_local: request.prefer_backup_over_local,
+                force_restore_from_backup_on_login: request.force_restore_from_backup_on_login,
+                skip_key_backup_upload: request.skip_key_backup_upload,
+                authoritative_overwrite: request.authoritative_overwrite,
+            };
+            match block_on(facade.sync_on_login(options)) {
+                Ok(result) => JobOutcome::Synced(result),
+                Err(error) => JobOutcome::Failed(format!("fscp.syncOnLogin: {error}")),
+            }
+        }
+        AsyncJob::CheckEpoch(request) => {
+            let applied = FscpClientEpoch {
+                epoch: request.last_epoch,
+                sequence: request.last_sequence,
+            };
+            match block_on(facade.check_epoch(applied)) {
+                Ok(verdict) => JobOutcome::Epoch(verdict),
+                Err(error) => JobOutcome::Failed(format!("fscp.checkEpoch: {error}")),
+            }
+        }
+    };
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(facade);
+    outcome
+}
+
+fn build_completion(request_id: u64, outcome: JobOutcome) -> Completion {
+    match outcome {
+        JobOutcome::Resolved(bootstrap) => match bootstrap_event(request_id, &bootstrap, None) {
+            Ok(event) => event_completion(event_kind::FSCP_BOOTSTRAP, &event),
+            Err(error) => Completion::Failed(error),
+        },
+        JobOutcome::Synced(result) => {
+            match bootstrap_event(request_id, &result.bootstrap, Some(&result)) {
+                Ok(event) => event_completion(event_kind::FSCP_BOOTSTRAP, &event),
+                Err(error) => Completion::Failed(error),
+            }
+        }
+        JobOutcome::Epoch(verdict) => match epoch_event(request_id, verdict) {
+            Ok(event) => event_completion(event_kind::FSCP_EPOCH, &event),
+            Err(error) => Completion::Failed(error),
+        },
+        JobOutcome::Failed(error) => Completion::Failed(error),
+    }
+}
+
+fn event_completion<T: serde::Serialize>(kind: u32, payload: &T) -> Completion {
+    match serde_json::to_string(payload) {
+        Ok(payload) => Completion::Event { kind, payload },
+        Err(error) => Completion::Failed(format!("result serialization failed: {error}")),
+    }
+}
+
+fn bootstrap_event(
+    request_id: u64,
+    bootstrap: &flora_client_native::FscpBootstrapResult,
+    sync: Option<&flora_client_native::FscpSyncOnLoginResult>,
+) -> Result<FscpBootstrapEventDto, String> {
+    let (backup_uploaded, backup_skipped_reason, attempts) = match sync {
+        Some(result) => (
+            Some(result.backup_uploaded),
+            match result.backup_skipped_reason {
+                Some(reason) => Some(parse_skip_reason(reason)?),
+                None => None,
+            },
+            Some(u64::from(result.attempts)),
+        ),
+        None => (None, None, None),
+    };
+    Ok(FscpBootstrapEventDto {
+        attempts,
+        backup_skipped_reason,
+        backup_uploaded,
+        bootstrap: bootstrap_dto(bootstrap)?,
+        request_id,
+    })
+}
+
+fn bootstrap_dto(
+    bootstrap: &flora_client_native::FscpBootstrapResult,
+) -> Result<FscpBootstrapResultDto, String> {
+    Ok(FscpBootstrapResultDto {
+        failure: bootstrap
+            .failure
+            .map(|failure| {
+                BridgeFscpFailureClass::from_str(failure.as_str())
+                    .map_err(|_| format!("unknown failure class {failure}"))
+            })
+            .transpose()?,
+        has_local_material: bootstrap.material.is_some(),
+        local_pub_key: bootstrap
+            .local_pub_key
+            .as_deref()
+            .map(|key| {
+                key.try_into()
+                    .map_err(|_| "local key is off-contract".to_owned())
+            })
+            .transpose()?,
+        pending_operation: bootstrap
+            .pending_operation
+            .map(|operation| {
+                BridgeFscpPendingOperation::from_str(operation.as_str())
+                    .map_err(|_| format!("unknown pending operation {operation}"))
+            })
+            .transpose()?,
+        server_pub_key: bootstrap
+            .server_pub_key
+            .as_deref()
+            .map(|key| {
+                key.try_into()
+                    .map_err(|_| "server key is off-contract".to_owned())
+            })
+            .transpose()?,
+        status: BridgeFscpBootstrapStatus::from_str(bootstrap.status.as_str())
+            .map_err(|_| format!("unknown bootstrap status {}", bootstrap.status))?,
+    })
+}
+
+fn parse_skip_reason(
+    reason: flora_client_native::FscpBackupSkipReason,
+) -> Result<BridgeFscpBackupSkipReason, String> {
+    BridgeFscpBackupSkipReason::from_str(reason.as_str())
+        .map_err(|_| format!("unknown backup skip reason {}", reason.as_str()))
+}
+
+fn epoch_event(request_id: u64, verdict: FscpEpochOutcome) -> Result<FscpEpochEventDto, String> {
+    let (status, epoch, sequence) = match verdict {
+        FscpEpochOutcome::Accepted { epoch, sequence } => {
+            (BridgeFscpEpochStatus::Accepted, epoch, sequence)
+        }
+        FscpEpochOutcome::ReUnlockRequired {
+            current_epoch,
+            current_sequence,
+        } => (
+            BridgeFscpEpochStatus::ReUnlockRequired,
+            current_epoch,
+            current_sequence,
+        ),
+    };
+    Ok(FscpEpochEventDto {
+        epoch,
+        request_id,
+        sequence,
+        status,
+    })
+}
+
+fn finish(request_id: u64, outcome: Completion) {
+    let (event, completion) = match outcome {
+        Completion::Event { kind, payload } => (
+            Some((kind, payload)),
+            CommandResultDto {
+                request_id,
+                status: BridgeCommandStatus::Ok,
+                error_code: None,
+                error: None,
+            },
+        ),
+        Completion::Failed(error) => (
+            None,
+            CommandResultDto {
+                request_id,
+                status: BridgeCommandStatus::Rejected,
+                error_code: Some(FFI_FSCP_ERROR),
+                error: CommandResultDtoError::try_from(truncate(&error, 256)).ok(),
+            },
+        ),
+        Completion::Cancelled => (
+            None,
+            CommandResultDto {
+                request_id,
+                status: BridgeCommandStatus::Cancelled,
+                error_code: None,
+                error: None,
+            },
+        ),
+    };
+    {
+        let mut runtime = crate::lock_runtime();
+        runtime.complete_async(
+            request_id,
+            event
+                .as_ref()
+                .map(|(kind, payload)| (*kind, payload.clone())),
+            completion.clone(),
+        );
+    }
+    if let Some((kind, payload)) = event
+        && !emit_blocking(kind, &payload)
+    {
+        return;
+    }
+    if let Ok(payload) = serde_json::to_string(&completion) {
+        emit_blocking(event_kind::COMMAND_COMPLETED, &payload);
+    }
+}
+
+fn truncate(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+/// Emit one critical event with bounded backpressure (2 s), then give up.
+///
+/// The caller keeps the outcome replayable through the completed-request window, so an
+/// undrained queue delays delivery instead of losing it silently (`ffi_abi.md` §3).
+fn emit_blocking(kind: u32, payload: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let queued = {
+            let mut runtime = crate::lock_runtime();
+            runtime.enqueue_event(kind, payload.to_owned())
+        };
+        if queued {
+            crate::notify_wake();
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// One queued transport call.
+enum PendingEntry {
+    Waiting,
+    Answered(BridgeTransportResponseDto),
+}
+
+#[derive(Default)]
+struct PendingState {
+    next_id: u64,
+    entries: HashMap<u64, PendingEntry>,
+    cancelled: HashSet<u64>,
+}
+
+/// State shared by the worker and the host-facing `transport.response` path.
+#[derive(Default)]
+struct PendingTransports {
+    state: Mutex<PendingState>,
+    ready: Condvar,
+}
+
+impl PendingTransports {
+    fn lock(&self) -> MutexGuard<'_, PendingState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn deliver(&self, response: BridgeTransportResponseDto) -> bool {
+        let mut state = self.lock();
+        let Some(entry) = state.entries.get_mut(&response.transport_id) else {
+            return false;
+        };
+        if matches!(entry, PendingEntry::Answered(_)) {
+            return false;
+        }
+        *entry = PendingEntry::Answered(response);
+        drop(state);
+        self.ready.notify_all();
+        true
+    }
+
+    fn cancel(&self, request_id: u64) {
+        let mut state = self.lock();
+        state.cancelled.insert(request_id);
+        drop(state);
+        self.ready.notify_all();
+    }
+
+    fn is_cancelled(&self, request_id: u64) -> bool {
+        self.lock().cancelled.contains(&request_id)
+    }
+
+    /// Drop the cancellation mark once the command completed; the completed window owns replay.
+    fn forget(&self, request_id: u64) {
+        self.lock().cancelled.remove(&request_id);
+    }
+
+    #[cfg(test)]
+    fn reset(&self) {
+        let mut state = self.lock();
+        state.entries.clear();
+        state.cancelled.clear();
+        drop(state);
+        self.ready.notify_all();
+    }
+
+    /// Ask the host to perform one call and wait for its answer.
+    fn call(
+        &self,
+        operation: FscpTransportOperation,
+        subject: Option<&str>,
+        body: Option<&serde_json::Value>,
+    ) -> Result<FscpTransportResponse, FscpTransportFailure> {
+        let request_id = CURRENT_REQUEST
+            .with(Cell::get)
+            .ok_or(FscpTransportFailure::Protocol)?;
+        let body = body
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| FscpTransportFailure::Protocol)?
+            .map(|text| text.try_into().map_err(|_| FscpTransportFailure::Protocol))
+            .transpose()?;
+        let subject = subject
+            .map(|owner| owner.try_into().map_err(|_| FscpTransportFailure::Protocol))
+            .transpose()?;
+        let transport_id = {
+            let mut state = self.lock();
+            let transport_id = state.next_id;
+            state.next_id = state.next_id.saturating_add(1);
+            state.entries.insert(transport_id, PendingEntry::Waiting);
+            transport_id
+        };
+        let request = BridgeTransportRequestDto {
+            body,
+            operation: bridge_operation(operation),
+            subject,
+            transport_id,
+        };
+        let payload =
+            serde_json::to_string(&request).map_err(|_| FscpTransportFailure::Protocol)?;
+        if !emit_blocking(event_kind::TRANSPORT_REQUEST, &payload) {
+            self.lock().entries.remove(&transport_id);
+            return Err(FscpTransportFailure::Timeout);
+        }
+        let deadline = Instant::now() + Duration::from_millis(FFI_TRANSPORT_TIMEOUT_MS);
+        let mut state = self.lock();
+        loop {
+            if state.cancelled.contains(&request_id) {
+                state.entries.remove(&transport_id);
+                return Err(FscpTransportFailure::Timeout);
+            }
+            let answered = match state.entries.get(&transport_id) {
+                Some(PendingEntry::Answered(response)) => Some(response.clone()),
+                Some(PendingEntry::Waiting) => None,
+                None => return Err(FscpTransportFailure::Protocol),
+            };
+            if let Some(response) = answered {
+                state.entries.remove(&transport_id);
+                return map_response(response);
+            }
+            if Instant::now() >= deadline {
+                state.entries.remove(&transport_id);
+                return Err(FscpTransportFailure::Timeout);
+            }
+            let (guard, _) = self
+                .ready
+                .wait_timeout(state, Duration::from_millis(200))
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+        }
+    }
+}
+
+fn map_response(
+    response: BridgeTransportResponseDto,
+) -> Result<FscpTransportResponse, FscpTransportFailure> {
+    match response.outcome {
+        BridgeTransportOutcome::Ok => {
+            let Some(status) = response.status else {
+                return Err(FscpTransportFailure::Protocol);
+            };
+            Ok(FscpTransportResponse {
+                status,
+                body: response.body.map(String::from),
+            })
+        }
+        BridgeTransportOutcome::Network => Err(FscpTransportFailure::Network),
+        BridgeTransportOutcome::Timeout => Err(FscpTransportFailure::Timeout),
+        BridgeTransportOutcome::Protocol => Err(FscpTransportFailure::Protocol),
+    }
+}
+
+fn bridge_operation(operation: FscpTransportOperation) -> BridgeTransportOperation {
+    match operation {
+        FscpTransportOperation::E2eState => BridgeTransportOperation::E2eState,
+        FscpTransportOperation::KeyBackupGet => BridgeTransportOperation::KeyBackupGet,
+        FscpTransportOperation::KeyBackupPut => BridgeTransportOperation::KeyBackupPut,
+        FscpTransportOperation::AgreementKeyPut => BridgeTransportOperation::AgreementKeyPut,
+        FscpTransportOperation::UserAgreementKey => BridgeTransportOperation::UserAgreementKey,
+        FscpTransportOperation::EpochCheck => BridgeTransportOperation::EpochCheck,
+    }
+}
+
+/// The [`HostTransport`] the facade drives: emit a request event, wait for the host answer.
+struct FfiTransport {
+    pending: Arc<PendingTransports>,
+}
+
+impl HostTransport for FfiTransport {
+    async fn request(
+        &self,
+        operation: FscpTransportOperation,
+        subject: Option<&str>,
+        body: Option<&serde_json::Value>,
+    ) -> Result<FscpTransportResponse, FscpTransportFailure> {
+        self.pending.call(operation, subject, body)
+    }
+}
+
+/// A waker that unparks the worker thread.
+///
+/// The composed futures never yield in practice — every side effect either completes or blocks
+/// inside `poll` — but a correct waker keeps the loop honest if a future starts returning
+/// `Pending`.
+struct ThreadWaker(Thread);
+
+impl Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => thread::park(),
+        }
+    }
+}

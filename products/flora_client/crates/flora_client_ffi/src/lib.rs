@@ -11,9 +11,15 @@
 //! - `ffi_poll_events` — the only reader of the bounded queue; a frame is a
 //!   [`FfiEnvelope`] header followed by UTF-8 JSON. `BufferTooSmall` reports the required size
 //!   and consumes nothing.
-//! - `ffi_command`/`ffi_cancel` — commands are synchronous and non-blocking in this slice;
-//!   completions arrive as `command.completed` events correlated by `request_id`, and a
-//!   duplicate `request_id` replays the recorded outcome instead of executing twice.
+//! - `ffi_command`/`ffi_cancel` — synchronous commands execute inline and non-blocking in the
+//!   caller; the async FSCP commands (`fscp.resolve`/`fscp.syncOnLogin`/`fscp.checkEpoch`) are
+//!   validated by the caller, recorded in flight and executed by one worker thread. Completions
+//!   arrive as `command.completed` events correlated by `request_id`; typed results arrive as the
+//!   `fscp.bootstrap`/`fscp.epoch` events immediately before that completion. A duplicate
+//!   `request_id` replays the recorded outcome instead of executing twice.
+//! - `transport.request`/`transport.response` — the host transport seam: the core names one
+//!   operation from a closed table (no URL, no credential), the host performs the HTTP call and
+//!   answers with `ffi_command(TRANSPORT_RESPONSE, …)`.
 //!
 //! ## Boundaries
 //!
@@ -26,14 +32,16 @@
 //! [`documents/security/ffi_abi.md`]: ../../../../documents/security/ffi_abi.md
 
 mod abi;
+mod async_engine;
 mod runtime;
 
 pub use abi::{
-    FFI_ABI_VERSION, FFI_BACKPRESSURE, FFI_BUFFER_TOO_SMALL, FFI_CRITICAL_QUEUE_LIMIT,
-    FFI_ENVELOPE_SIZE, FFI_ENVELOPE_VERSION, FFI_INVALID_ARGUMENT, FFI_MAX_PAYLOAD,
-    FFI_MAX_SUBSCRIPTIONS, FFI_NOT_HANDSHAKED, FFI_OK, FFI_PANIC, FFI_PAYLOAD_TOO_LARGE,
-    FFI_SUBSCRIPTION_LIMIT, FFI_UNKNOWN_REQUEST, FFI_UNSUPPORTED_ABI_VERSION, FFI_UNSUPPORTED_KIND,
-    FfiEnvelope, all_events_mask, command_kind, event_kind, event_mask,
+    FFI_ABI_VERSION, FFI_ASYNC_INFLIGHT_LIMIT, FFI_BACKPRESSURE, FFI_BUFFER_TOO_SMALL,
+    FFI_CRITICAL_QUEUE_LIMIT, FFI_ENVELOPE_SIZE, FFI_ENVELOPE_VERSION, FFI_FSCP_ERROR,
+    FFI_INVALID_ARGUMENT, FFI_MAX_PAYLOAD, FFI_MAX_SUBSCRIPTIONS, FFI_NOT_HANDSHAKED, FFI_OK,
+    FFI_PANIC, FFI_PAYLOAD_TOO_LARGE, FFI_SUBSCRIPTION_LIMIT, FFI_TRANSPORT_TIMEOUT_MS,
+    FFI_UNKNOWN_REQUEST, FFI_UNSUPPORTED_ABI_VERSION, FFI_UNSUPPORTED_KIND, FfiEnvelope,
+    all_events_mask, command_kind, event_kind, event_mask,
 };
 
 use std::ffi::c_void;
@@ -60,7 +68,7 @@ fn runtime() -> &'static Mutex<Runtime> {
     RUNTIME.get_or_init(|| Mutex::new(Runtime::new()))
 }
 
-fn lock_runtime() -> MutexGuard<'static, Runtime> {
+pub(crate) fn lock_runtime() -> MutexGuard<'static, Runtime> {
     runtime().lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -104,7 +112,7 @@ fn ensure_wake_thread() {
     });
 }
 
-fn notify_wake() {
+pub(crate) fn notify_wake() {
     if WAKE_STARTED.get().is_none() {
         return;
     }
@@ -222,8 +230,8 @@ pub unsafe extern "C" fn flora_ffi_command(
     result
 }
 
-/// Cancel a request; commands are synchronous in this slice, so a completed id is a no-op and
-/// an unknown id is `FFI_UNKNOWN_REQUEST`.
+/// Cancel a request: a completed id is a no-op, an in-flight async command completes as
+/// `cancelled`, an unknown id is `FFI_UNKNOWN_REQUEST`.
 #[unsafe(no_mangle)]
 pub extern "C" fn flora_ffi_cancel(request_id: u64) -> i32 {
     guard(|| lock_runtime().cancel(request_id))
@@ -234,6 +242,7 @@ mod tests {
     use super::*;
     use crate::abi::test_command_kind;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     fn scoped(body: impl FnOnce()) {
         static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -656,6 +665,378 @@ mod tests {
             handshake(1);
             assert_eq!(flora_ffi_cancel(1), FFI_OK);
             assert_eq!(flora_ffi_cancel(1), FFI_OK);
+        });
+    }
+
+    const RESOLVE_PAYLOAD: &[u8] = br#"{"ownerUserUuid":"4d0f1e2a-3b4c-4d5e-9f60-718293a4b5c6","accountPassword":null,"preferBackupOverLocal":true,"forceRestoreFromBackupOnLogin":false}"#;
+    const SYNC_PAYLOAD: &[u8] = br#"{"ownerUserUuid":"4d0f1e2a-3b4c-4d5e-9f60-718293a4b5c6","accountPassword":null,"autoPublishOnMismatch":true,"preferBackupOverLocal":true,"forceRestoreFromBackupOnLogin":false,"skipKeyBackupUpload":false,"authoritativeOverwrite":false}"#;
+    const EPOCH_PAYLOAD: &[u8] = br#"{"lastEpoch":3,"lastSequence":7}"#;
+
+    fn frames_of(frames: &[(u32, u64, serde_json::Value)], kind: u32) -> Vec<&serde_json::Value> {
+        frames
+            .iter()
+            .filter(|(frame_kind, _, _)| *frame_kind == kind)
+            .map(|(_, _, payload)| payload)
+            .collect()
+    }
+
+    fn completion_for(
+        frames: &[(u32, u64, serde_json::Value)],
+        request_id: u64,
+    ) -> Option<&serde_json::Value> {
+        frames_of(frames, event_kind::COMMAND_COMPLETED)
+            .into_iter()
+            .find(|payload| payload["requestId"].as_u64() == Some(request_id))
+    }
+
+    fn ok_response(
+        transport_id: &serde_json::Value,
+        status: u16,
+        body: Option<&str>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "transportId": transport_id,
+            "outcome": "ok",
+            "status": status,
+            "body": body,
+        })
+    }
+
+    fn server_response(request: &serde_json::Value) -> serde_json::Value {
+        let id = &request["transportId"];
+        match request["operation"].as_str().unwrap_or_default() {
+            "e2eState" => ok_response(id, 200, Some(r#"{"state":"ready","freeze":false}"#)),
+            "keyBackup.get" | "userAgreementKey" => ok_response(id, 404, Some("null")),
+            "epochCheck" => ok_response(
+                id,
+                200,
+                Some(r#"{"currentEpoch":0,"currentSequence":0,"reUnlockRequired":false}"#),
+            ),
+            _ => ok_response(id, 200, Some("{}")),
+        }
+    }
+
+    fn timeout_response(request: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "transportId": request["transportId"],
+            "outcome": "timeout",
+            "status": null,
+            "body": null,
+        })
+    }
+
+    fn stale_epoch_response(request: &serde_json::Value) -> serde_json::Value {
+        ok_response(
+            &request["transportId"],
+            200,
+            Some(r#"{"currentEpoch":5,"currentSequence":0,"reUnlockRequired":true}"#),
+        )
+    }
+
+    /// Play the host: answer every `transport.request` and wait for the command completion.
+    fn drive_async(
+        request_id: u64,
+        respond: fn(&serde_json::Value) -> serde_json::Value,
+    ) -> Vec<(u32, u64, serde_json::Value)> {
+        let mut frames = Vec::new();
+        let mut answered = std::collections::HashSet::new();
+        let mut response_request = 10_000_u64;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            for (kind, generation, payload) in poll_frames() {
+                if kind == event_kind::TRANSPORT_REQUEST {
+                    let transport_id = payload["transportId"].as_u64().expect("transport id");
+                    if answered.insert(transport_id) {
+                        let text = serde_json::to_vec(&respond(&payload)).expect("response JSON");
+                        assert_eq!(
+                            command(command_kind::TRANSPORT_RESPONSE, response_request, &text),
+                            FFI_OK
+                        );
+                        response_request += 1;
+                    }
+                }
+                frames.push((kind, generation, payload));
+            }
+            if completion_for(&frames, request_id).is_some() {
+                return frames;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "command {request_id} did not complete: {frames:?}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn an_async_resolve_goes_through_the_host_transport_seam() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            assert_eq!(
+                command(command_kind::FSCP_RESOLVE, 21, RESOLVE_PAYLOAD),
+                FFI_OK
+            );
+            let frames = drive_async(21, server_response);
+
+            let transports = frames_of(&frames, event_kind::TRANSPORT_REQUEST);
+            assert!(!transports.is_empty(), "the resolve talks to the server");
+            assert_eq!(transports[0]["operation"], "e2eState");
+            assert!(transports[0]["subject"].is_null());
+            assert!(transports[0]["body"].is_null());
+            assert!(
+                transports
+                    .iter()
+                    .all(|request| request.get("body").is_some()),
+                "no transport field smuggles a credential"
+            );
+
+            let bootstrap = frames_of(&frames, event_kind::FSCP_BOOTSTRAP);
+            assert_eq!(bootstrap.len(), 1);
+            assert_eq!(bootstrap[0]["requestId"], 21);
+            assert_eq!(bootstrap[0]["bootstrap"]["hasLocalMaterial"], false);
+            assert!(bootstrap[0]["backupUploaded"].is_null());
+            assert!(bootstrap[0]["attempts"].is_null());
+
+            let completion = completion_for(&frames, 21).expect("completion");
+            assert_eq!(completion["status"], "ok");
+            assert!(completion["errorCode"].is_null());
+        });
+    }
+
+    #[test]
+    fn an_async_login_sync_reports_the_backup_outcome() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            assert_eq!(
+                command(command_kind::FSCP_SYNC_ON_LOGIN, 22, SYNC_PAYLOAD),
+                FFI_OK
+            );
+            let frames = drive_async(22, server_response);
+            let bootstrap = frames_of(&frames, event_kind::FSCP_BOOTSTRAP);
+            assert_eq!(bootstrap.len(), 1);
+            assert_eq!(bootstrap[0]["requestId"], 22);
+            assert!(
+                bootstrap[0]["attempts"].as_u64().is_some(),
+                "a login sync reports its retried attempts: {:?}",
+                bootstrap[0]
+            );
+            assert!(bootstrap[0]["backupUploaded"].is_boolean());
+            assert_eq!(
+                completion_for(&frames, 22).expect("completion")["status"],
+                "ok"
+            );
+        });
+    }
+
+    #[test]
+    fn an_epoch_check_reports_a_typed_verdict() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            assert_eq!(
+                command(command_kind::FSCP_CHECK_EPOCH, 31, EPOCH_PAYLOAD),
+                FFI_OK
+            );
+            let frames = drive_async(31, stale_epoch_response);
+            let operations: Vec<&str> = frames_of(&frames, event_kind::TRANSPORT_REQUEST)
+                .iter()
+                .filter_map(|request| request["operation"].as_str())
+                .collect();
+            assert_eq!(operations, vec!["epochCheck"]);
+            let epoch = frames_of(&frames, event_kind::FSCP_EPOCH);
+            assert_eq!(epoch.len(), 1);
+            assert_eq!(epoch[0]["requestId"], 31);
+            assert_eq!(epoch[0]["status"], "reUnlockRequired");
+            assert_eq!(epoch[0]["epoch"], 5);
+            assert_eq!(epoch[0]["sequence"], 0);
+            assert_eq!(
+                completion_for(&frames, 31).expect("completion")["status"],
+                "ok"
+            );
+        });
+    }
+
+    #[test]
+    fn a_transport_failure_becomes_a_typed_transient_bootstrap() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            assert_eq!(
+                command(command_kind::FSCP_RESOLVE, 32, RESOLVE_PAYLOAD),
+                FFI_OK
+            );
+            let frames = drive_async(32, timeout_response);
+            let bootstrap = frames_of(&frames, event_kind::FSCP_BOOTSTRAP);
+            assert_eq!(bootstrap.len(), 1);
+            assert_eq!(bootstrap[0]["bootstrap"]["status"], "transient_error");
+            assert_eq!(bootstrap[0]["bootstrap"]["failure"], "transient");
+            assert_eq!(
+                completion_for(&frames, 32).expect("completion")["status"],
+                "ok"
+            );
+        });
+    }
+
+    #[test]
+    fn a_cancelled_async_command_completes_as_cancelled_without_a_result() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            assert_eq!(
+                command(command_kind::FSCP_RESOLVE, 33, RESOLVE_PAYLOAD),
+                FFI_OK
+            );
+            let mut frames = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                frames.extend(poll_frames());
+                if frames
+                    .iter()
+                    .any(|(kind, _, _)| *kind == event_kind::TRANSPORT_REQUEST)
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "no transport request appeared");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(flora_ffi_cancel(33), FFI_OK);
+            loop {
+                frames.extend(poll_frames());
+                if completion_for(&frames, 33).is_some() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "cancel did not complete: {frames:?}"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(frames_of(&frames, event_kind::FSCP_BOOTSTRAP).is_empty());
+            let completion = completion_for(&frames, 33).expect("completion");
+            assert_eq!(completion["status"], "cancelled");
+            assert!(completion["errorCode"].is_null());
+        });
+    }
+
+    #[test]
+    fn an_unmatched_transport_response_is_refused() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            let response = serde_json::json!({
+                "transportId": 4242,
+                "outcome": "ok",
+                "status": 200,
+                "body": "{}",
+            });
+            let text = serde_json::to_vec(&response).expect("JSON");
+            assert_eq!(
+                command(command_kind::TRANSPORT_RESPONSE, 500, &text),
+                FFI_UNKNOWN_REQUEST
+            );
+        });
+    }
+
+    #[test]
+    fn async_argument_and_shape_errors_are_rejected_explicitly() {
+        scoped(|| {
+            assert_eq!(
+                command(command_kind::FSCP_RESOLVE, 40, RESOLVE_PAYLOAD),
+                FFI_NOT_HANDSHAKED
+            );
+            assert_eq!(handshake(1), FFI_OK);
+            assert_eq!(command(command_kind::FSCP_RESOLVE, 41, b"not json"), FFI_OK);
+            let frames = poll_frames();
+            let completion = completion_for(&frames, 41).expect("rejection completion");
+            assert_eq!(completion["status"], "rejected");
+            assert_eq!(completion["errorCode"], FFI_INVALID_ARGUMENT);
+
+            let unknown_outcome =
+                br#"{"transportId":7,"outcome":"nope","status":null,"body":null}"#;
+            assert_eq!(
+                command(command_kind::TRANSPORT_RESPONSE, 42, unknown_outcome),
+                FFI_OK
+            );
+            let frames = poll_frames();
+            assert_eq!(
+                completion_for(&frames, 42).expect("rejection completion")["status"],
+                "rejected"
+            );
+
+            let missing_status = br#"{"transportId":8,"outcome":"ok","status":null,"body":null}"#;
+            assert_eq!(
+                command(command_kind::TRANSPORT_RESPONSE, 43, missing_status),
+                FFI_OK
+            );
+            let frames = poll_frames();
+            assert_eq!(
+                completion_for(&frames, 43).expect("rejection completion")["status"],
+                "rejected"
+            );
+        });
+    }
+
+    #[test]
+    fn the_inflight_limit_reports_backpressure_and_cancel_drains_it() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            for request_id in 101..=108 {
+                assert_eq!(
+                    command(command_kind::FSCP_RESOLVE, request_id, RESOLVE_PAYLOAD),
+                    FFI_OK
+                );
+            }
+            assert_eq!(
+                command(command_kind::FSCP_RESOLVE, 109, RESOLVE_PAYLOAD),
+                FFI_BACKPRESSURE
+            );
+            for request_id in 101..=108 {
+                assert_eq!(flora_ffi_cancel(request_id), FFI_OK);
+            }
+            let mut frames = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                frames.extend(poll_frames());
+                let completed = (101..=108)
+                    .filter(|request_id| completion_for(&frames, *request_id).is_some())
+                    .count();
+                if completed == 8 {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "only {completed} cancelled completions arrived"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            for request_id in 101..=108 {
+                assert_eq!(
+                    completion_for(&frames, request_id).expect("completion")["status"],
+                    "cancelled"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_completed_async_request_id_replays_its_result() {
+        scoped(|| {
+            assert_eq!(handshake(1), FFI_OK);
+            assert_eq!(
+                command(command_kind::FSCP_CHECK_EPOCH, 51, EPOCH_PAYLOAD),
+                FFI_OK
+            );
+            let first = drive_async(51, stale_epoch_response);
+            assert_eq!(frames_of(&first, event_kind::FSCP_EPOCH).len(), 1);
+
+            assert_eq!(
+                command(command_kind::FSCP_CHECK_EPOCH, 51, EPOCH_PAYLOAD),
+                FFI_OK
+            );
+            let replay = poll_frames();
+            let kinds: Vec<u32> = replay.iter().map(|(kind, _, _)| *kind).collect();
+            assert_eq!(
+                kinds,
+                vec![event_kind::FSCP_EPOCH, event_kind::COMMAND_COMPLETED]
+            );
+            assert_eq!(replay[0].2["requestId"], 51);
+            assert_eq!(replay[1].2["requestId"], 51);
         });
     }
 }

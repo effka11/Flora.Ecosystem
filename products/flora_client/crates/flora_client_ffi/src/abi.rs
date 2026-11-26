@@ -26,6 +26,14 @@ pub const FFI_CRITICAL_QUEUE_LIMIT: usize = 64;
 /// How many completed `request_id`s stay replayable for idempotent duplicates.
 pub const FFI_COMPLETED_LIMIT: usize = 4096;
 
+/// How many asynchronous commands may be in flight at once; the next one is
+/// [`FFI_BACKPRESSURE`].
+pub const FFI_ASYNC_INFLIGHT_LIMIT: usize = 8;
+
+/// How long one host transport call may stay unanswered before the core gives up with a
+/// `transient_error`. The host owns the HTTP timeout and should answer sooner.
+pub const FFI_TRANSPORT_TIMEOUT_MS: u64 = 30_000;
+
 /// Success.
 pub const FFI_OK: i32 = 0;
 /// Null pointer, invalid UTF-8 or malformed JSON.
@@ -48,6 +56,9 @@ pub const FFI_SUBSCRIPTION_LIMIT: i32 = -8;
 pub const FFI_BACKPRESSURE: i32 = -9;
 /// The UI was built against another ABI version; the handshake is refused, never downgraded.
 pub const FFI_UNSUPPORTED_ABI_VERSION: i32 = -10;
+/// An FSCP operation failed before producing a typed outcome (store fault, failed read, refused
+/// entropy); the diagnostic is for logs, the typed status arrives as a result event.
+pub const FFI_FSCP_ERROR: i32 = -11;
 
 /// Numeric event kinds; bit `kind - 1` is the subscription mask bit.
 pub mod event_kind {
@@ -61,8 +72,16 @@ pub mod event_kind {
     pub const COMMAND_COMPLETED: u32 = 4;
     /// `metrics.dropped`: droppable delivery counters (latest-wins).
     pub const METRICS_DROPPED: u32 = 5;
+    /// `transport.request`: the core asks the host to perform one server call; payload is the
+    /// bridge `BridgeTransportRequestDto`. Answered by a `transport.response` command.
+    pub const TRANSPORT_REQUEST: u32 = 6;
+    /// `fscp.bootstrap`: outcome of `fscp.resolve`/`fscp.syncOnLogin`; payload is the bridge
+    /// `FscpBootstrapEventDto`, correlated by `requestId`.
+    pub const FSCP_BOOTSTRAP: u32 = 7;
+    /// `fscp.epoch`: verdict of `fscp.checkEpoch`; payload is the bridge `FscpEpochEventDto`.
+    pub const FSCP_EPOCH: u32 = 8;
     /// Number of defined event kinds.
-    pub const COUNT: u32 = 5;
+    pub const COUNT: u32 = 8;
 }
 
 /// Numeric command kinds.
@@ -71,10 +90,20 @@ pub mod command_kind {
     pub const BRIDGE_HANDSHAKE: u32 = 1;
     /// `state.snapshot`: payload is the bridge `StateSnapshotRequest` DTO.
     pub const STATE_SNAPSHOT: u32 = 2;
-    /// `session.sign_out`: no payload; clears the token-free session.
+    /// `session.sign_out`: no payload; clears the token-free session and cancels in-flight async
+    /// commands.
     pub const SESSION_SIGN_OUT: u32 = 3;
     /// `bridge.ping`: no payload; a latency probe answered by `command.completed`.
     pub const BRIDGE_PING: u32 = 4;
+    /// `fscp.resolve`: payload is the bridge `FscpResolveRequest`; asynchronous.
+    pub const FSCP_RESOLVE: u32 = 5;
+    /// `fscp.syncOnLogin`: payload is the bridge `FscpSyncOnLoginRequest`; asynchronous.
+    pub const FSCP_SYNC_ON_LOGIN: u32 = 6;
+    /// `fscp.checkEpoch`: payload is the bridge `FscpCheckEpochRequest`; asynchronous.
+    pub const FSCP_CHECK_EPOCH: u32 = 7;
+    /// `transport.response`: payload is the bridge `BridgeTransportResponseDto`; answers one
+    /// `transport.request` and never executes server work itself.
+    pub const TRANSPORT_RESPONSE: u32 = 8;
 }
 
 /// One event frame header: a fixed `#[repr(C)]` prefix followed by `payload_len` UTF-8 JSON
@@ -179,9 +208,41 @@ mod tests {
     fn every_defined_kind_has_its_own_mask_bit() {
         assert_eq!(event_mask(event_kind::BRIDGE_READY), 1);
         assert_eq!(event_mask(event_kind::METRICS_DROPPED), 1 << 4);
-        assert_eq!(all_events_mask(), 0b1_1111);
+        assert_eq!(event_mask(event_kind::TRANSPORT_REQUEST), 1 << 5);
+        assert_eq!(event_mask(event_kind::FSCP_EPOCH), 1 << 7);
+        assert_eq!(all_events_mask(), 0b1111_1111);
         assert_eq!(event_mask(0), 0);
         assert_eq!(event_mask(event_kind::COUNT + 1), 0);
+    }
+
+    #[test]
+    fn the_header_publishes_the_async_surface() {
+        let header = include_str!("../include/flora_client_ffi.h");
+        assert!(
+            header.contains("FLORA_FFI_ASYNC_INFLIGHT_LIMIT 8"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_TRANSPORT_TIMEOUT_MS 30000"),
+            "{header}"
+        );
+        assert!(header.contains("FLORA_FFI_FSCP_ERROR = -11"), "{header}");
+        assert!(
+            header.contains("FLORA_FFI_EVENT_TRANSPORT_REQUEST = 6"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_EVENT_FSCP_EPOCH = 8"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_RESOLVE = 5"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_TRANSPORT_RESPONSE = 8"),
+            "{header}"
+        );
     }
 }
 

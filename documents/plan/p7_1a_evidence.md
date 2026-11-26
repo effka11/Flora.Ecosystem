@@ -176,3 +176,95 @@ Android/iOS cross-build — TS/маршруты/UI/host-инструменты �
   и `MemoryTokenStore` живут только процесс.
 - `chat` feature surface — W9c2; push/deep-link — P7-2; store packaging — W9d.
   **P7-1a не закрыт; P6-3a entry не объявлен; изменения волны не закоммичены.**
+
+## Slice P7-1a (third) — async FSCP commands + host transport seam — 2026-11-26
+
+- **Вход:** HEAD `a6ee228` (`p7-1a-2`), дерево чистое. Production cutover/G2/P4/P5/P6 exit не
+  объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire/эпохи/backup/БД/i18n не менялись;
+  chat feature не включалась; Kotlin/Swift glue и cross-build не появлялись; adjacency не менялась.
+- **Модель:** runtime — `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P7-1a | W9a async FSCP commands + host transport seam (third) |
+  opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; Kotlin/Swift glue, cross-build,
+  material lifecycle commands, latency — residual) | гейты ниже | bridge schema v2 (15 $defs,
+  19 fixtures); 3 async commands; transport.request/response; worker + bounded backpressure`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Bridge schema | `bridge.schema.json` → `x-bridge-version: 2`: 8 объектов и 7 enums async-поверхности (`BridgeTransportRequestDto`/`BridgeTransportResponseDto`, `FscpResolveRequest`/`FscpSyncOnLoginRequest`/`FscpCheckEpochRequest`, `FscpBootstrapResultDto`/`FscpBootstrapEventDto`/`FscpEpochEventDto`, `BridgeTransportOperation`/`Outcome`, `BridgeFscpBootstrapStatus`/`FailureClass`/`PendingOperation`/`BackupSkipReason`/`EpochStatus`). 19 новых фикстур. v1-определения, номера команд/событий и layouts не менялись. |
+| Generator | `flora-contracts-schema`: инвентарь bridge 6→14 объектов, 3→10 enums, 5→15 счётчиков; `x-bridge-version` 2; `assert_bridge_async_surface` (operation/outcome `$ref`, `status` nullable 100..=599, bootstrap/epoch-связи, запрет credential-подобных имён полей); 19 accept/reject-фикстур; generated Rust перегенерирован (`generate --check` 19 artifacts). |
+| Contracts crate | `flora-client-bridge-contracts`: `BRIDGE_SCHEMA_VERSION = 2` (ABI остаётся 1 — изменение additive), реэкспорт 15 новых DTO/enums, 4 новых теста (transport request/response, bootstrap event, epoch verdict). |
+| Native | `flora-client-native::transport`: `HostTransport` (закрытая таблица из 6 операций; `subject` только для peer-key; body — JSON-текст), `FscpTransportResponse`/`FscpTransportFailure`, `NativeE2eApi<T>` с parity-маппингом (`2xx` + пустое тело → `Null`, non-2xx → `TransportError::Status`, `404` peer-key → `None`, network/timeout/protocol → transport taxonomy). Реэкспорт FSCP outcome-словаря для FFI; `serde_json` — runtime-зависимость. 4 теста. |
+| FFI ABI | `abi.rs`/C header: события 6–8 (`transport.request`, `fscp.bootstrap`, `fscp.epoch`), команды 5–8 (`fscp.resolve`, `fscp.syncOnLogin`, `fscp.checkEpoch`, `transport.response`), `FFI_FSCP_ERROR = -11`, `FFI_ASYNC_INFLIGHT_LIMIT = 8`, `FFI_TRANSPORT_TIMEOUT_MS = 30_000`. |
+| FFI runtime | `runtime.rs`: async-команды валидируют payload и исполняются worker-ом (`ffi_command` не блокируется), in-flight set + limit → `FFI_BACKPRESSURE`, `transport.response` маршрутизируется к ожидающему вызову (неизвестный `transportId` → `FFI_UNKNOWN_REQUEST`), `ffi_cancel` → `cancelled` без результата, `session.sign_out` отменяет in-flight. Completed-replay расширен: result-событие + completion повторяются вместе. |
+| FFI async engine | `async_engine.rs`: один worker-поток (`flora-ffi-worker`) с `block_on` и honest waker; `FfiTransport` эмитит `transport.request` и ждёт `transport.response` (condvar, 200 ms-срезы, timeout 30 s, отмена по `request_id`); bounded emit 2 s → исход остаётся replayable; маппинг outcome-словаря в bridge DTO (без приватного материала: только `hasLocalMaterial`/публичные ключи). |
+| Tests | FFI 22 → 32: resolve/sync/epoch через реальный host-ответ, transport failure → `transient_error`, cancel in-flight без result-события, unmatched `transportId`, аргументные/shape-отказы, in-flight limit + cancel-дренаж, replay `requestId`. Native 6 → 10; bridge contracts 9 → 13. |
+
+### Архитектурное решение
+
+- **D-P7-1a-4 — транспорт = таблица операций, не URL.** Ядро называет `BridgeTransportOperation`,
+  host glue владеет origin/путём/авторизацией и HTTP-таймаутом. В payload нет токенов, ключей и
+  cookies; генератор отклоняет credential-подобные имена полей. Это сохраняет правило «FFI видит
+  ядро только через native» и не даёт ядру управлять произвольными сетевыми адресами.
+- **D-P7-1a-5 — асинхронные команды на одном worker-потоке.** `ffi_abi.md` §2 запрещает блокировать
+  UI-поток, поэтому `fscp.*` валидируются и ставятся в очередь, а исполняются worker-ом (FSCP-
+  оркестрация сериализована, `NativeOwnerGate` остаётся direct-run). Bounded in-flight (8) +
+  `FFI_BACKPRESSURE` вместо неограниченной очереди.
+- **D-P7-1a-6 — результат и completion replayable.** Типизированный исход приходит событием
+  (`fscp.bootstrap`/`fscp.epoch`) непосредственно перед `command.completed`; оба записываются в
+  completed-window. Отмена отбрасывает результат; при переполнении очереди исход не теряется
+  молча, а остаётся replayable по `request_id`.
+- **D-P7-1a-7 — ABI остаётся 1.** Новые события/команды additive: существующие номера, payload и
+  layouts не менялись, старый UI продолжает работать; revision схемы (`BRIDGE_SCHEMA_VERSION = 2`)
+  версионируется отдельно от ABI handshake.
+
+### Границы
+
+- Новых крейтов нет (**79**); `tools/architecture.toml`/adjacency не менялись — FFI по-прежнему
+  видит ядро только через `flora-client-native`.
+- Публичные HTTP-контракты, схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не
+  менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты; i18n не менялся; `apps/*`, route
+  table, nginx, CSP не менялись; chat feature не включалась.
+- Пароль — вход команды (`accountPassword`), никогда не появляется в событиях; приватный
+  материал не пересекает bridge (`hasLocalMaterial` вместо ключей).
+- `/flora-fscp-e2e` не требовался (wire не тронут); `/apps-web-grid-placement` не требовался (UI нет).
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test --workspace` | **2809 passed, 0 failed, 7 ignored** (+18) |
+| `cargo test -p flora-client-ffi` | **32** (ABI 4 + boundary/queue 18 + async 10) |
+| `cargo test -p flora-client-native` | 10 (6 unit + 4 transport) + 9 facade fixtures |
+| `cargo test -p flora-client-bridge-contracts` | 13 |
+| `cargo test -p flora-contracts-schema` | ok |
+| `cargo run -p flora-contracts-schema -- check` | 11 схем well-formed; bridge green приняты, red отклонены |
+| `cargo run -p flora-contracts-schema -- generate --check` | 19 артефактов совпадают |
+| `pwsh ./tools/validate_architecture_rust.ps1` | passed (79 crates) |
+| `python tools/architecture_docs.py --check` | 79 existing + 0 planned; 29 decisions in sync |
+| `node tools/check_path_names.mjs` | ok (2963 paths; baseline 0) |
+| `node tools/doc_lint.mjs` | 137 files, 0 broken links, 0 numeric/cross-doc violations |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+
+Не прогонялись (не затронуто): wasm32 `chat` clippy, `npm run ci`/typecheck (TS не менялся),
+`bridge_e2e`/`hydration_e2e` (маршрутов и UI нет), Android/iOS cross-build (нет NDK/Xcode на
+хосте) — residual W9a host.
+
+### Residual
+
+- **Kotlin/Swift generated DTO и host glue** (Expo native module / JNI / Swift поверх C ABI):
+  `transport.request` → HTTP → `transport.response`, keystore, handshake на живом хосте —
+  следующий срез W9a; codegen сегодня только Rust.
+- **Cross-build:** `cargo build -p flora-client-ffi --target aarch64-linux-android` /
+  `--target aarch64-apple-ios`, Gradle/Xcode — требуют NDK/Xcode/macOS; на Windows невыполнимы.
+- **Material lifecycle commands** (`fscp` load/persist/has/clear, logout wipe): FFI-поверхность
+  пока только resolve/syncOnLogin/checkEpoch; `session.sign_out` отменяет in-flight, но не стирает
+  локальный профиль — команда wipe и связка с logout — следующий срез.
+- **Async transport latency** на `mobile-ref`, ASan/TSan-прогон C ABI, `native-bridge-allowlist`
+  job — host/budgets (`budgets.md` — bridge/FFI).
+- **Bridge DTO codegen для Kotlin/Swift**, `bridge-background` schema — следующие срезы.
+- **`chat` feature surface** — W9c2; push/deep-link — P7-2; store packaging — W9d.
+  **P7-1a не закрыт; P6-3a entry не объявлен; изменения волны не закоммичены.**

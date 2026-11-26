@@ -5,21 +5,23 @@
 //! latest-wins policy with counters. Every command in this slice is synchronous and non-blocking;
 //! asynchronous transport commands arrive with a later W9a slice and reuse the same queue.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use flora_client_bridge_contracts::{
-    BridgeCommandStatus, BridgeHandshake, BridgeSessionStatus, CommandResultDto,
-    CommandResultDtoError, DropCountersDto, SessionStateDto, SessionStateDtoChallengeError,
-    StateSnapshotDto, StateSnapshotRequest,
+    BridgeCommandStatus, BridgeHandshake, BridgeSessionStatus, BridgeTransportOutcome,
+    BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError, DropCountersDto,
+    FscpCheckEpochRequest, FscpResolveRequest, FscpSyncOnLoginRequest, SessionStateDto,
+    SessionStateDtoChallengeError, StateSnapshotDto, StateSnapshotRequest,
 };
 use flora_client_native::{NativeClock, SessionController, SessionState};
 
 use crate::abi::{
-    FFI_BACKPRESSURE, FFI_COMPLETED_LIMIT, FFI_CRITICAL_QUEUE_LIMIT, FFI_ENVELOPE_VERSION,
-    FFI_INVALID_ARGUMENT, FFI_MAX_PAYLOAD, FFI_MAX_SUBSCRIPTIONS, FFI_NOT_HANDSHAKED, FFI_OK,
-    FFI_PANIC, FFI_PAYLOAD_TOO_LARGE, FFI_UNKNOWN_REQUEST, FFI_UNSUPPORTED_ABI_VERSION,
-    FFI_UNSUPPORTED_KIND, FfiEnvelope, command_kind, event_kind,
+    FFI_ASYNC_INFLIGHT_LIMIT, FFI_BACKPRESSURE, FFI_COMPLETED_LIMIT, FFI_CRITICAL_QUEUE_LIMIT,
+    FFI_ENVELOPE_VERSION, FFI_INVALID_ARGUMENT, FFI_MAX_PAYLOAD, FFI_MAX_SUBSCRIPTIONS,
+    FFI_NOT_HANDSHAKED, FFI_OK, FFI_PANIC, FFI_PAYLOAD_TOO_LARGE, FFI_UNKNOWN_REQUEST,
+    FFI_UNSUPPORTED_ABI_VERSION, FFI_UNSUPPORTED_KIND, FfiEnvelope, command_kind, event_kind,
 };
+use crate::async_engine::{self, AsyncJob};
 
 /// Payload schema version of every event kind in this ABI revision.
 const EVENT_PAYLOAD_VERSION: u32 = 1;
@@ -39,6 +41,15 @@ enum Completed {
     Result(CommandResultDto),
     /// A snapshot request; the duplicate is served with a fresh snapshot.
     Snapshot,
+    /// An async command: its typed result event and its completion, replayed in that order.
+    Async {
+        /// Result event kind (`fscp.bootstrap` / `fscp.epoch`).
+        event_kind: u32,
+        /// Serialized result event payload.
+        event_payload: String,
+        /// `command.completed` payload.
+        completion: CommandResultDto,
+    },
 }
 
 /// One live subscription: a wake-only callback and the mask it asked for.
@@ -61,6 +72,7 @@ pub(crate) struct Runtime {
     next_subscription: u64,
     completed: HashMap<u64, Completed>,
     completed_order: VecDeque<u64>,
+    async_in_flight: HashSet<u64>,
 }
 
 impl Runtime {
@@ -77,6 +89,7 @@ impl Runtime {
             next_subscription: 1,
             completed: HashMap::new(),
             completed_order: VecDeque::new(),
+            async_in_flight: HashSet::new(),
         }
     }
 
@@ -156,6 +169,23 @@ impl Runtime {
                         FFI_BACKPRESSURE
                     }
                 }
+                Completed::Async {
+                    event_kind,
+                    event_payload,
+                    completion,
+                } => {
+                    let event_queued = self.enqueue(event_kind, event_payload);
+                    let payload = match serde_json::to_string(&completion) {
+                        Ok(payload) => payload,
+                        Err(_) => return FFI_PANIC,
+                    };
+                    let completion_queued = self.enqueue(event_kind::COMMAND_COMPLETED, payload);
+                    if event_queued && completion_queued {
+                        FFI_OK
+                    } else {
+                        FFI_BACKPRESSURE
+                    }
+                }
                 Completed::Snapshot => {
                     if self.emit_snapshot(Some(request_id)) {
                         FFI_OK
@@ -178,6 +208,9 @@ impl Runtime {
         match kind {
             command_kind::STATE_SNAPSHOT => self.snapshot(request_id, text),
             command_kind::SESSION_SIGN_OUT => {
+                for in_flight in self.async_in_flight.drain() {
+                    async_engine::cancel(in_flight);
+                }
                 self.session.sign_out();
                 self.generation = self.generation.saturating_add(1);
                 if !self.emit_session_state() {
@@ -188,6 +221,14 @@ impl Runtime {
             command_kind::BRIDGE_PING => {
                 self.complete(request_id, BridgeCommandStatus::Ok, None, None)
             }
+            command_kind::FSCP_RESOLVE => self.submit_async(request_id, payload, parse_resolve),
+            command_kind::FSCP_SYNC_ON_LOGIN => {
+                self.submit_async(request_id, payload, parse_sync_on_login)
+            }
+            command_kind::FSCP_CHECK_EPOCH => {
+                self.submit_async(request_id, payload, parse_check_epoch)
+            }
+            command_kind::TRANSPORT_RESPONSE => self.transport_response(request_id, payload),
             #[cfg(test)]
             crate::abi::test_command_kind::PANIC => panic!("ffi test panic"),
             #[cfg(test)]
@@ -199,13 +240,108 @@ impl Runtime {
         }
     }
 
-    /// `ffi_cancel`: commands are synchronous in this slice, so only a completed id is a no-op.
-    pub(crate) fn cancel(&mut self, request_id: u64) -> i32 {
-        if self.completed.contains_key(&request_id) {
-            FFI_OK
+    /// Validate an async payload, record it in flight and hand it to the worker.
+    fn submit_async(
+        &mut self,
+        request_id: u64,
+        payload: &[u8],
+        parse: fn(&[u8]) -> Option<AsyncJob>,
+    ) -> i32 {
+        let Some(job) = parse(payload) else {
+            return self.complete(
+                request_id,
+                BridgeCommandStatus::Rejected,
+                Some(FFI_INVALID_ARGUMENT),
+                Some("payload does not match its async contract DTO".to_owned()),
+            );
+        };
+        if self.async_in_flight.contains(&request_id) {
+            return FFI_OK;
+        }
+        if self.async_in_flight.len() >= FFI_ASYNC_INFLIGHT_LIMIT {
+            return FFI_BACKPRESSURE;
+        }
+        match async_engine::submit(request_id, job) {
+            Ok(()) => {
+                self.async_in_flight.insert(request_id);
+                FFI_OK
+            }
+            Err(()) => FFI_BACKPRESSURE,
+        }
+    }
+
+    /// Route one host transport answer to the waiting async command.
+    fn transport_response(&mut self, request_id: u64, payload: &[u8]) -> i32 {
+        let response: BridgeTransportResponseDto = match serde_json::from_slice(payload) {
+            Ok(response) => response,
+            Err(_) => {
+                return self.complete(
+                    request_id,
+                    BridgeCommandStatus::Rejected,
+                    Some(FFI_INVALID_ARGUMENT),
+                    Some(
+                        "transport.response: payload does not match BridgeTransportResponseDto"
+                            .to_owned(),
+                    ),
+                );
+            }
+        };
+        let shaped = match response.outcome {
+            BridgeTransportOutcome::Ok => response.status.is_some(),
+            _ => response.status.is_none() && response.body.is_none(),
+        };
+        if !shaped {
+            return self.complete(
+                request_id,
+                BridgeCommandStatus::Rejected,
+                Some(FFI_INVALID_ARGUMENT),
+                Some("transport.response: status/body do not match the outcome".to_owned()),
+            );
+        }
+        if async_engine::deliver(response) {
+            self.complete(request_id, BridgeCommandStatus::Ok, None, None)
         } else {
             FFI_UNKNOWN_REQUEST
         }
+    }
+
+    /// Record the outcome of one async command for replay; the worker emits the events.
+    pub(crate) fn complete_async(
+        &mut self,
+        request_id: u64,
+        event: Option<(u32, String)>,
+        completion: CommandResultDto,
+    ) {
+        self.async_in_flight.remove(&request_id);
+        match event {
+            Some((event_kind, event_payload)) => self.record(
+                request_id,
+                Completed::Async {
+                    event_kind,
+                    event_payload,
+                    completion,
+                },
+            ),
+            None => self.record(request_id, Completed::Result(completion)),
+        }
+    }
+
+    /// Queue one critical event; `false` when the bounded queue is full.
+    pub(crate) fn enqueue_event(&mut self, kind: u32, payload: String) -> bool {
+        self.enqueue(kind, payload)
+    }
+
+    /// `ffi_cancel`: a completed id is a no-op, an in-flight async command gets a cancelled
+    /// completion, anything else is unknown.
+    pub(crate) fn cancel(&mut self, request_id: u64) -> i32 {
+        if self.completed.contains_key(&request_id) {
+            return FFI_OK;
+        }
+        if self.async_in_flight.contains(&request_id) {
+            async_engine::cancel(request_id);
+            return FFI_OK;
+        }
+        FFI_UNKNOWN_REQUEST
     }
 
     fn handshake(&mut self, request_id: u64, payload: &str) -> i32 {
@@ -482,6 +618,28 @@ impl Runtime {
     /// Reset for one isolated test; the wake thread and its static state are untouched.
     #[cfg(test)]
     pub(crate) fn reset_for_tests(&mut self) {
+        for in_flight in self.async_in_flight.drain() {
+            async_engine::cancel(in_flight);
+        }
+        async_engine::reset_for_tests();
         *self = Self::new();
     }
+}
+
+fn parse_resolve(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpResolveRequest>(payload)
+        .ok()
+        .map(AsyncJob::Resolve)
+}
+
+fn parse_sync_on_login(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpSyncOnLoginRequest>(payload)
+        .ok()
+        .map(AsyncJob::SyncOnLogin)
+}
+
+fn parse_check_epoch(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpCheckEpochRequest>(payload)
+        .ok()
+        .map(AsyncJob::CheckEpoch)
 }

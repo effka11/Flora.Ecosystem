@@ -27,8 +27,10 @@ use crate::generated::auth_contract::{
 use crate::generated::bff_policy::BffPolicy;
 use crate::generated::bridge_abi_version::BridgeAbiVersion;
 use crate::generated::bridge_contracts::{
-    BridgeHandshake, CommandResultDto, DropCountersDto, SessionStateDto, StateSnapshotDto,
-    StateSnapshotRequest,
+    BridgeHandshake, BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto,
+    DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
+    FscpEpochEventDto, FscpResolveRequest, FscpSyncOnLoginRequest, SessionStateDto,
+    StateSnapshotDto, StateSnapshotRequest,
 };
 use crate::generated::epoch_check::{FscpEpochCheckRequest, FscpEpochCheckResponse};
 use crate::generated::feed::{
@@ -106,6 +108,63 @@ pub const DROP_COUNTERS_GREEN: &str =
 /// `DropCountersDto` with a negative counter; must be rejected.
 pub const DROP_COUNTERS_NEGATIVE: &str =
     "artifacts/contracts/bridge/fixtures/drop_counters.red.negative.json";
+/// Valid `BridgeTransportRequestDto` (peer-key read).
+pub const BRIDGE_TRANSPORT_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_transport_request.green.json";
+/// `BridgeTransportRequestDto` with an undeclared operation; must be rejected.
+pub const BRIDGE_TRANSPORT_REQUEST_UNKNOWN_OPERATION: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_transport_request.red.unknown_operation.json";
+/// `BridgeTransportRequestDto` with a negative `transportId`; must be rejected.
+pub const BRIDGE_TRANSPORT_REQUEST_NEGATIVE_ID: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_transport_request.red.negative_id.json";
+/// Valid `BridgeTransportResponseDto`.
+pub const BRIDGE_TRANSPORT_RESPONSE_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_transport_response.green.json";
+/// `BridgeTransportResponseDto` with an undeclared outcome; must be rejected.
+pub const BRIDGE_TRANSPORT_RESPONSE_UNKNOWN_OUTCOME: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_transport_response.red.unknown_outcome.json";
+/// `BridgeTransportResponseDto` with an out-of-range HTTP status; must be rejected.
+pub const BRIDGE_TRANSPORT_RESPONSE_STATUS_OUT_OF_RANGE: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_transport_response.red.status_out_of_range.json";
+/// Valid `FscpResolveRequest`.
+pub const FSCP_RESOLVE_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_resolve_request.green.json";
+/// `FscpResolveRequest` with a blank owner; must be rejected.
+pub const FSCP_RESOLVE_REQUEST_EMPTY_OWNER: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_resolve_request.red.empty_owner.json";
+/// `FscpResolveRequest` with an undeclared field; must be rejected.
+pub const FSCP_RESOLVE_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_resolve_request.red.unknown_field.json";
+/// Valid `FscpSyncOnLoginRequest`.
+pub const FSCP_SYNC_ON_LOGIN_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_sync_on_login_request.green.json";
+/// `FscpSyncOnLoginRequest` without `authoritativeOverwrite`; must be rejected.
+pub const FSCP_SYNC_ON_LOGIN_REQUEST_MISSING_FLAG: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_sync_on_login_request.red.missing_flag.json";
+/// Valid `FscpCheckEpochRequest`.
+pub const FSCP_CHECK_EPOCH_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_check_epoch_request.green.json";
+/// `FscpCheckEpochRequest` with a negative epoch; must be rejected.
+pub const FSCP_CHECK_EPOCH_REQUEST_NEGATIVE_EPOCH: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_check_epoch_request.red.negative_epoch.json";
+/// Valid `FscpBootstrapResultDto`.
+pub const FSCP_BOOTSTRAP_RESULT_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_bootstrap_result.green.json";
+/// `FscpBootstrapResultDto` with an undeclared status; must be rejected.
+pub const FSCP_BOOTSTRAP_RESULT_UNKNOWN_STATUS: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_bootstrap_result.red.unknown_status.json";
+/// Valid `FscpBootstrapEventDto` (login sync outcome).
+pub const FSCP_BOOTSTRAP_EVENT_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_bootstrap_event.green.json";
+/// `FscpBootstrapEventDto` without `bootstrap`; must be rejected.
+pub const FSCP_BOOTSTRAP_EVENT_MISSING_BOOTSTRAP: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_bootstrap_event.red.missing_bootstrap.json";
+/// Valid `FscpEpochEventDto`.
+pub const FSCP_EPOCH_EVENT_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_epoch_event.green.json";
+/// `FscpEpochEventDto` with an undeclared status; must be rejected.
+pub const FSCP_EPOCH_EVENT_UNKNOWN_STATUS: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_epoch_event.red.unknown_status.json";
 /// Generated `FscpContractsManifest` schema.
 pub const FSCP_CONTRACTS_SCHEMA: &str = "artifacts/contracts/fscp-contracts.schema.json";
 
@@ -588,9 +647,18 @@ const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// The bridge command/event `$defs` objects and their sorted field allowlists (P7-1a).
 /// `BridgeHandshake` keeps the published envelope's snake_case fields; every other object is
-/// camelCase (`ffi_abi.md` §2, ADR-22).
-const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 6] = [
+/// camelCase (`ffi_abi.md` §2, ADR-22). Version 2 adds the async FSCP surface and the host
+/// transport seam.
+const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 14] = [
     ("BridgeHandshake", &["bridge_abi_version", "ui_build_id"]),
+    (
+        "BridgeTransportRequestDto",
+        &["body", "operation", "subject", "transportId"],
+    ),
+    (
+        "BridgeTransportResponseDto",
+        &["body", "outcome", "status", "transportId"],
+    ),
     (
         "CommandResultDto",
         &["error", "errorCode", "requestId", "status"],
@@ -598,6 +666,53 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 6] = [
     (
         "DropCountersDto",
         &["criticalCoalesced", "droppableDropped"],
+    ),
+    (
+        "FscpBootstrapEventDto",
+        &[
+            "attempts",
+            "backupSkippedReason",
+            "backupUploaded",
+            "bootstrap",
+            "requestId",
+        ],
+    ),
+    (
+        "FscpBootstrapResultDto",
+        &[
+            "failure",
+            "hasLocalMaterial",
+            "localPubKey",
+            "pendingOperation",
+            "serverPubKey",
+            "status",
+        ],
+    ),
+    ("FscpCheckEpochRequest", &["lastEpoch", "lastSequence"]),
+    (
+        "FscpEpochEventDto",
+        &["epoch", "requestId", "sequence", "status"],
+    ),
+    (
+        "FscpResolveRequest",
+        &[
+            "accountPassword",
+            "forceRestoreFromBackupOnLogin",
+            "ownerUserUuid",
+            "preferBackupOverLocal",
+        ],
+    ),
+    (
+        "FscpSyncOnLoginRequest",
+        &[
+            "accountPassword",
+            "authoritativeOverwrite",
+            "autoPublishOnMismatch",
+            "forceRestoreFromBackupOnLogin",
+            "ownerUserUuid",
+            "preferBackupOverLocal",
+            "skipKeyBackupUpload",
+        ],
     ),
     (
         "SessionStateDto",
@@ -616,21 +731,86 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 6] = [
     ("StateSnapshotRequest", &["kinds"]),
 ];
 /// The bridge command/event `$defs` enums and their closed vocabularies, in declaration order.
-const BRIDGE_ENUMS: [(&str, &[&str]); 3] = [
+const BRIDGE_ENUMS: [(&str, &[&str]); 10] = [
     ("BridgeCommandStatus", &["ok", "rejected", "cancelled"]),
+    (
+        "BridgeFscpBackupSkipReason",
+        &[
+            "not_ready",
+            "locked_or_frozen",
+            "unchanged",
+            "no_password",
+            "conflict",
+            "upload_error",
+            "not_authenticated",
+            "pubkey_mismatch",
+            "self_check_failed",
+            "malformed",
+            "kdf_failed",
+            "transient_error",
+        ],
+    ),
+    (
+        "BridgeFscpBootstrapStatus",
+        &[
+            "ready",
+            "not_initialized",
+            "needs_restore",
+            "wrong_password",
+            "backup_not_found",
+            "key_mismatch",
+            "orphan_local_profile",
+            "registration_pending",
+            "transient_error",
+        ],
+    ),
+    ("BridgeFscpEpochStatus", &["accepted", "reUnlockRequired"]),
+    (
+        "BridgeFscpFailureClass",
+        &["transient", "wrong_password", "not_found", "permanent"],
+    ),
+    (
+        "BridgeFscpPendingOperation",
+        &["publish", "sync_device_uuid"],
+    ),
     (
         "BridgeSessionStatus",
         &["anonymous", "twoFactorPending", "authenticated"],
     ),
     ("BridgeStateKind", &["session.state"]),
+    (
+        "BridgeTransportOperation",
+        &[
+            "e2eState",
+            "keyBackup.get",
+            "keyBackup.put",
+            "agreementKey.put",
+            "userAgreementKey",
+            "epochCheck",
+        ],
+    ),
+    (
+        "BridgeTransportOutcome",
+        &["ok", "network", "timeout", "protocol"],
+    ),
 ];
 /// Bridge counter fields: non-negative `uint64` inside the JS safe-integer range.
-const BRIDGE_COUNTERS: [(&str, &str); 5] = [
+const BRIDGE_COUNTERS: [(&str, &str); 15] = [
+    ("BridgeTransportRequestDto", "transportId"),
+    ("BridgeTransportResponseDto", "transportId"),
     ("CommandResultDto", "requestId"),
     ("DropCountersDto", "criticalCoalesced"),
     ("DropCountersDto", "droppableDropped"),
+    ("FscpBootstrapEventDto", "attempts"),
+    ("FscpBootstrapEventDto", "requestId"),
+    ("FscpCheckEpochRequest", "lastEpoch"),
+    ("FscpCheckEpochRequest", "lastSequence"),
+    ("FscpEpochEventDto", "epoch"),
+    ("FscpEpochEventDto", "requestId"),
+    ("FscpEpochEventDto", "sequence"),
     ("SessionStateDto", "expiresAtMs"),
     ("StateSnapshotDto", "generation"),
+    ("StateSnapshotDto", "requestId"),
 ];
 
 /// The media sign `$defs` inventory and the field allowlist of its objects, sorted.
@@ -1113,10 +1293,11 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
 
 /// The bridge command/event contract stays a closed, additive surface: object DTOs are closed
 /// with explicit nulls, enums are closed, counters are JS-safe `uint64` and the snapshot
-/// request names its kinds (`ffi_abi.md` §1-§4, ADR-22).
+/// request names its kinds (`ffi_abi.md` §1-§4, ADR-22). Version 2 adds the async FSCP commands
+/// and the host transport seam without touching a v1 kind, field or layout.
 fn assert_bridge_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(1) {
-        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 1");
+    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(2) {
+        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 2");
     }
     let defs = defs_of(BRIDGE_SCHEMA, schema)?;
     let mut inventory = BRIDGE_OBJECT_FIELDS
@@ -1226,6 +1407,79 @@ fn assert_bridge_contract(schema: &Value) -> Result<()> {
         bail!(
             "{BRIDGE_SCHEMA}: $defs.StateSnapshotDto.sessionState must allow SessionStateDto or null"
         );
+    }
+    assert_bridge_async_surface(defs)?;
+    Ok(())
+}
+
+/// The v2 async surface: the transport seam names its operations and outcomes, the FSCP results
+/// carry the frozen status vocabularies, and no event or result field may carry a credential
+/// (`ffi_abi.md` §6).
+fn assert_bridge_async_surface(defs: &serde_json::Map<String, Value>) -> Result<()> {
+    let operation = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "BridgeTransportRequestDto",
+        "operation",
+    )?;
+    if operation.get("$ref").and_then(Value::as_str) != Some("#/$defs/BridgeTransportOperation") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.BridgeTransportRequestDto.operation must reference BridgeTransportOperation"
+        );
+    }
+    let outcome = property_of(BRIDGE_SCHEMA, defs, "BridgeTransportResponseDto", "outcome")?;
+    if outcome.get("$ref").and_then(Value::as_str) != Some("#/$defs/BridgeTransportOutcome") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.BridgeTransportResponseDto.outcome must reference BridgeTransportOutcome"
+        );
+    }
+    let status = property_of(BRIDGE_SCHEMA, defs, "BridgeTransportResponseDto", "status")?;
+    if status.get("minimum").and_then(Value::as_u64) != Some(100)
+        || status.get("maximum").and_then(Value::as_u64) != Some(599)
+        || !declares_null(status)
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.BridgeTransportResponseDto.status must be a nullable 100..=599 integer"
+        );
+    }
+    let bootstrap = property_of(BRIDGE_SCHEMA, defs, "FscpBootstrapEventDto", "bootstrap")?;
+    if bootstrap.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpBootstrapResultDto") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpBootstrapEventDto.bootstrap must reference FscpBootstrapResultDto"
+        );
+    }
+    let skipped = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpBootstrapEventDto",
+        "backupSkippedReason",
+    )?;
+    if !declares_null(skipped) {
+        bail!("{BRIDGE_SCHEMA}: $defs.FscpBootstrapEventDto.backupSkippedReason must allow null");
+    }
+    let bootstrap_status = property_of(BRIDGE_SCHEMA, defs, "FscpBootstrapResultDto", "status")?;
+    if bootstrap_status.get("$ref").and_then(Value::as_str)
+        != Some("#/$defs/BridgeFscpBootstrapStatus")
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpBootstrapResultDto.status must reference BridgeFscpBootstrapStatus"
+        );
+    }
+    let epoch_status = property_of(BRIDGE_SCHEMA, defs, "FscpEpochEventDto", "status")?;
+    if epoch_status.get("$ref").and_then(Value::as_str) != Some("#/$defs/BridgeFscpEpochStatus") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpEpochEventDto.status must reference BridgeFscpEpochStatus"
+        );
+    }
+    for (name, fields) in BRIDGE_OBJECT_FIELDS {
+        for field in fields {
+            let lower = field.to_ascii_lowercase();
+            if lower.contains("token") || lower.contains("privatekey") || lower.contains("secret") {
+                bail!(
+                    "{BRIDGE_SCHEMA}: $defs.{name}.{field} looks like a credential; the bridge carries no tokens, keys or secrets (ffi_abi.md §6)"
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -2025,6 +2279,17 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
         ("StateSnapshotRequest", STATE_SNAPSHOT_REQUEST_GREEN),
         ("CommandResultDto", COMMAND_RESULT_GREEN),
         ("DropCountersDto", DROP_COUNTERS_GREEN),
+        ("BridgeTransportRequestDto", BRIDGE_TRANSPORT_REQUEST_GREEN),
+        (
+            "BridgeTransportResponseDto",
+            BRIDGE_TRANSPORT_RESPONSE_GREEN,
+        ),
+        ("FscpResolveRequest", FSCP_RESOLVE_REQUEST_GREEN),
+        ("FscpSyncOnLoginRequest", FSCP_SYNC_ON_LOGIN_REQUEST_GREEN),
+        ("FscpCheckEpochRequest", FSCP_CHECK_EPOCH_REQUEST_GREEN),
+        ("FscpBootstrapResultDto", FSCP_BOOTSTRAP_RESULT_GREEN),
+        ("FscpBootstrapEventDto", FSCP_BOOTSTRAP_EVENT_GREEN),
+        ("FscpEpochEventDto", FSCP_EPOCH_EVENT_GREEN),
     ] {
         accept_instance(BRIDGE_SCHEMA, schema, definition, fixture)?;
     }
@@ -2035,6 +2300,14 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<StateSnapshotRequest>(STATE_SNAPSHOT_REQUEST_GREEN)?;
     accept_fixture::<CommandResultDto>(COMMAND_RESULT_GREEN)?;
     accept_fixture::<DropCountersDto>(DROP_COUNTERS_GREEN)?;
+    accept_fixture::<BridgeTransportRequestDto>(BRIDGE_TRANSPORT_REQUEST_GREEN)?;
+    accept_fixture::<BridgeTransportResponseDto>(BRIDGE_TRANSPORT_RESPONSE_GREEN)?;
+    accept_fixture::<FscpResolveRequest>(FSCP_RESOLVE_REQUEST_GREEN)?;
+    accept_fixture::<FscpSyncOnLoginRequest>(FSCP_SYNC_ON_LOGIN_REQUEST_GREEN)?;
+    accept_fixture::<FscpCheckEpochRequest>(FSCP_CHECK_EPOCH_REQUEST_GREEN)?;
+    accept_fixture::<FscpBootstrapResultDto>(FSCP_BOOTSTRAP_RESULT_GREEN)?;
+    accept_fixture::<FscpBootstrapEventDto>(FSCP_BOOTSTRAP_EVENT_GREEN)?;
+    accept_fixture::<FscpEpochEventDto>(FSCP_EPOCH_EVENT_GREEN)?;
 
     for (definition, fixture, why) in [
         (
@@ -2091,6 +2364,61 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             "DropCountersDto",
             DROP_COUNTERS_NEGATIVE,
             "drop counters are non-negative",
+        ),
+        (
+            "BridgeTransportRequestDto",
+            BRIDGE_TRANSPORT_REQUEST_UNKNOWN_OPERATION,
+            "the transport operation vocabulary is closed",
+        ),
+        (
+            "BridgeTransportRequestDto",
+            BRIDGE_TRANSPORT_REQUEST_NEGATIVE_ID,
+            "transport ids are non-negative",
+        ),
+        (
+            "BridgeTransportResponseDto",
+            BRIDGE_TRANSPORT_RESPONSE_UNKNOWN_OUTCOME,
+            "the transport outcome vocabulary is closed",
+        ),
+        (
+            "BridgeTransportResponseDto",
+            BRIDGE_TRANSPORT_RESPONSE_STATUS_OUT_OF_RANGE,
+            "a HTTP status stays within 100..=599",
+        ),
+        (
+            "FscpResolveRequest",
+            FSCP_RESOLVE_REQUEST_EMPTY_OWNER,
+            "a resolve always names its owner",
+        ),
+        (
+            "FscpResolveRequest",
+            FSCP_RESOLVE_REQUEST_UNKNOWN_FIELD,
+            "the resolve request is closed",
+        ),
+        (
+            "FscpSyncOnLoginRequest",
+            FSCP_SYNC_ON_LOGIN_REQUEST_MISSING_FLAG,
+            "every login-sync switch is explicit",
+        ),
+        (
+            "FscpCheckEpochRequest",
+            FSCP_CHECK_EPOCH_REQUEST_NEGATIVE_EPOCH,
+            "epoch counters are non-negative",
+        ),
+        (
+            "FscpBootstrapResultDto",
+            FSCP_BOOTSTRAP_RESULT_UNKNOWN_STATUS,
+            "the bootstrap status vocabulary is closed",
+        ),
+        (
+            "FscpBootstrapEventDto",
+            FSCP_BOOTSTRAP_EVENT_MISSING_BOOTSTRAP,
+            "a bootstrap event always carries its outcome",
+        ),
+        (
+            "FscpEpochEventDto",
+            FSCP_EPOCH_EVENT_UNKNOWN_STATUS,
+            "the epoch status vocabulary is closed",
         ),
     ] {
         reject_instance(BRIDGE_SCHEMA, schema, definition, fixture, why)?;

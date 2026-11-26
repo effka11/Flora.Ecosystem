@@ -17,23 +17,29 @@
 //!
 //! [`BRIDGE_ABI_VERSION`] is the ABI this crate publishes; a UI built against another version is
 //! refused at handshake instead of downgraded (`ffi_abi.md` §1). [`BRIDGE_SCHEMA_VERSION`] marks
-//! the payload schema revision of the source artifact.
+//! the payload schema revision of the source artifact: version 2 adds the async FSCP command
+//! results and the host transport seam (`transport.request`/`transport.response`) without
+//! changing a v1 DTO, so the ABI version stays 1.
 
 pub mod generated {
     include!("generated/bridge.rs");
 }
 
 pub use generated::{
-    BridgeCommandStatus, BridgeHandshake, BridgeSessionStatus, BridgeStateKind, CommandResultDto,
-    CommandResultDtoError, DropCountersDto, SessionStateDto, SessionStateDtoChallengeError,
-    StateSnapshotDto, StateSnapshotRequest,
+    BridgeCommandStatus, BridgeFscpBackupSkipReason, BridgeFscpBootstrapStatus,
+    BridgeFscpEpochStatus, BridgeFscpFailureClass, BridgeFscpPendingOperation, BridgeHandshake,
+    BridgeSessionStatus, BridgeStateKind, BridgeTransportOperation, BridgeTransportOutcome,
+    BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError,
+    DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
+    FscpEpochEventDto, FscpResolveRequest, FscpSyncOnLoginRequest, SessionStateDto,
+    SessionStateDtoChallengeError, StateSnapshotDto, StateSnapshotRequest,
 };
 
 /// ABI version of the bridge command/event surface (`bridge_abi_version`).
 pub const BRIDGE_ABI_VERSION: u32 = 1;
 
 /// Revision of the bridge payload schema in `artifacts/contracts/bridge/bridge.schema.json`.
-pub const BRIDGE_SCHEMA_VERSION: u32 = 1;
+pub const BRIDGE_SCHEMA_VERSION: u32 = 2;
 
 #[cfg(test)]
 mod tests {
@@ -52,7 +58,78 @@ mod tests {
     #[test]
     fn the_published_abi_and_schema_versions_are_pinned() {
         assert_eq!(BRIDGE_ABI_VERSION, 1);
-        assert_eq!(BRIDGE_SCHEMA_VERSION, 1);
+        assert_eq!(BRIDGE_SCHEMA_VERSION, 2);
+    }
+
+    #[test]
+    fn a_transport_request_names_an_operation_and_carries_no_credential() {
+        let request: BridgeTransportRequestDto =
+            serde_json::from_value(fixture("bridge_transport_request.green.json"))
+                .expect("the transport request parses");
+        assert_eq!(request.transport_id, 11);
+        assert_eq!(
+            request.operation,
+            BridgeTransportOperation::UserAgreementKey
+        );
+        assert_eq!(
+            request.subject.as_deref().map(String::as_str),
+            Some("8b1c2d3e-4f50-4a6b-8c9d-0e1f2a3b4c5d")
+        );
+        assert!(request.body.is_none());
+        let unknown = fixture("bridge_transport_request.red.unknown_operation.json");
+        assert!(serde_json::from_value::<BridgeTransportRequestDto>(unknown).is_err());
+    }
+
+    #[test]
+    fn a_transport_response_reports_status_only_with_an_ok_outcome() {
+        let response: BridgeTransportResponseDto =
+            serde_json::from_value(fixture("bridge_transport_response.green.json"))
+                .expect("the transport response parses");
+        assert_eq!(response.outcome, BridgeTransportOutcome::Ok);
+        assert_eq!(response.status, Some(200));
+        assert!(response.body.is_some());
+        let unknown = fixture("bridge_transport_response.red.unknown_outcome.json");
+        assert!(serde_json::from_value::<BridgeTransportResponseDto>(unknown).is_err());
+    }
+
+    #[test]
+    fn the_fscp_requests_carry_no_result_and_the_events_carry_no_secret() {
+        let resolve: FscpResolveRequest =
+            serde_json::from_value(fixture("fscp_resolve_request.green.json"))
+                .expect("the resolve request parses");
+        assert!(resolve.account_password.is_none());
+        let sync: FscpSyncOnLoginRequest =
+            serde_json::from_value(fixture("fscp_sync_on_login_request.green.json"))
+                .expect("the login-sync request parses");
+        assert_eq!(
+            sync.account_password.as_deref().map(String::as_str),
+            Some("correct horse battery staple")
+        );
+        assert!(sync.authoritative_overwrite);
+
+        let event: FscpBootstrapEventDto =
+            serde_json::from_value(fixture("fscp_bootstrap_event.green.json"))
+                .expect("the bootstrap event parses");
+        assert_eq!(event.request_id, 21);
+        assert_eq!(
+            event.bootstrap.status,
+            BridgeFscpBootstrapStatus::RegistrationPending
+        );
+        assert!(event.bootstrap.has_local_material);
+        assert_eq!(event.attempts, Some(2));
+        assert_eq!(
+            event.backup_skipped_reason,
+            Some(BridgeFscpBackupSkipReason::NotReady)
+        );
+    }
+
+    #[test]
+    fn the_epoch_event_is_a_value_not_an_error() {
+        let event: FscpEpochEventDto =
+            serde_json::from_value(fixture("fscp_epoch_event.green.json"))
+                .expect("the epoch event parses");
+        assert_eq!(event.status, BridgeFscpEpochStatus::ReUnlockRequired);
+        assert_eq!((event.epoch, event.sequence), (5, 0));
     }
 
     #[test]

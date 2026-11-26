@@ -60,6 +60,357 @@ impl ::std::convert::TryFrom<::std::string::String> for BridgeCommandStatus {
         value.parse()
     }
 }
+///Why a login sync did not upload a key backup; the frozen strings of the TS SyncFscpOnLoginResult union.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum BridgeFscpBackupSkipReason {
+    #[serde(rename = "not_ready")]
+    NotReady,
+    #[serde(rename = "locked_or_frozen")]
+    LockedOrFrozen,
+    #[serde(rename = "unchanged")]
+    Unchanged,
+    #[serde(rename = "no_password")]
+    NoPassword,
+    #[serde(rename = "conflict")]
+    Conflict,
+    #[serde(rename = "upload_error")]
+    UploadError,
+    #[serde(rename = "not_authenticated")]
+    NotAuthenticated,
+    #[serde(rename = "pubkey_mismatch")]
+    PubkeyMismatch,
+    #[serde(rename = "self_check_failed")]
+    SelfCheckFailed,
+    #[serde(rename = "malformed")]
+    Malformed,
+    #[serde(rename = "kdf_failed")]
+    KdfFailed,
+    #[serde(rename = "transient_error")]
+    TransientError,
+}
+impl ::std::fmt::Display for BridgeFscpBackupSkipReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::NotReady => f.write_str("not_ready"),
+            Self::LockedOrFrozen => f.write_str("locked_or_frozen"),
+            Self::Unchanged => f.write_str("unchanged"),
+            Self::NoPassword => f.write_str("no_password"),
+            Self::Conflict => f.write_str("conflict"),
+            Self::UploadError => f.write_str("upload_error"),
+            Self::NotAuthenticated => f.write_str("not_authenticated"),
+            Self::PubkeyMismatch => f.write_str("pubkey_mismatch"),
+            Self::SelfCheckFailed => f.write_str("self_check_failed"),
+            Self::Malformed => f.write_str("malformed"),
+            Self::KdfFailed => f.write_str("kdf_failed"),
+            Self::TransientError => f.write_str("transient_error"),
+        }
+    }
+}
+impl ::std::str::FromStr for BridgeFscpBackupSkipReason {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "not_ready" => Ok(Self::NotReady),
+            "locked_or_frozen" => Ok(Self::LockedOrFrozen),
+            "unchanged" => Ok(Self::Unchanged),
+            "no_password" => Ok(Self::NoPassword),
+            "conflict" => Ok(Self::Conflict),
+            "upload_error" => Ok(Self::UploadError),
+            "not_authenticated" => Ok(Self::NotAuthenticated),
+            "pubkey_mismatch" => Ok(Self::PubkeyMismatch),
+            "self_check_failed" => Ok(Self::SelfCheckFailed),
+            "malformed" => Ok(Self::Malformed),
+            "kdf_failed" => Ok(Self::KdfFailed),
+            "transient_error" => Ok(Self::TransientError),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BridgeFscpBackupSkipReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BridgeFscpBackupSkipReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Terminal status of one FSCP resolve; the frozen strings of e2e_security.md (FscpBootstrapStatus).
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum BridgeFscpBootstrapStatus {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "not_initialized")]
+    NotInitialized,
+    #[serde(rename = "needs_restore")]
+    NeedsRestore,
+    #[serde(rename = "wrong_password")]
+    WrongPassword,
+    #[serde(rename = "backup_not_found")]
+    BackupNotFound,
+    #[serde(rename = "key_mismatch")]
+    KeyMismatch,
+    #[serde(rename = "orphan_local_profile")]
+    OrphanLocalProfile,
+    #[serde(rename = "registration_pending")]
+    RegistrationPending,
+    #[serde(rename = "transient_error")]
+    TransientError,
+}
+impl ::std::fmt::Display for BridgeFscpBootstrapStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Ready => f.write_str("ready"),
+            Self::NotInitialized => f.write_str("not_initialized"),
+            Self::NeedsRestore => f.write_str("needs_restore"),
+            Self::WrongPassword => f.write_str("wrong_password"),
+            Self::BackupNotFound => f.write_str("backup_not_found"),
+            Self::KeyMismatch => f.write_str("key_mismatch"),
+            Self::OrphanLocalProfile => f.write_str("orphan_local_profile"),
+            Self::RegistrationPending => f.write_str("registration_pending"),
+            Self::TransientError => f.write_str("transient_error"),
+        }
+    }
+}
+impl ::std::str::FromStr for BridgeFscpBootstrapStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "ready" => Ok(Self::Ready),
+            "not_initialized" => Ok(Self::NotInitialized),
+            "needs_restore" => Ok(Self::NeedsRestore),
+            "wrong_password" => Ok(Self::WrongPassword),
+            "backup_not_found" => Ok(Self::BackupNotFound),
+            "key_mismatch" => Ok(Self::KeyMismatch),
+            "orphan_local_profile" => Ok(Self::OrphanLocalProfile),
+            "registration_pending" => Ok(Self::RegistrationPending),
+            "transient_error" => Ok(Self::TransientError),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BridgeFscpBootstrapStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BridgeFscpBootstrapStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Server epoch verdict. reUnlockRequired is a value, not an error: the session must re-unlock and restore from the key backup.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum BridgeFscpEpochStatus {
+    #[serde(rename = "accepted")]
+    Accepted,
+    #[serde(rename = "reUnlockRequired")]
+    ReUnlockRequired,
+}
+impl ::std::fmt::Display for BridgeFscpEpochStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Accepted => f.write_str("accepted"),
+            Self::ReUnlockRequired => f.write_str("reUnlockRequired"),
+        }
+    }
+}
+impl ::std::str::FromStr for BridgeFscpEpochStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "accepted" => Ok(Self::Accepted),
+            "reUnlockRequired" => Ok(Self::ReUnlockRequired),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BridgeFscpEpochStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BridgeFscpEpochStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///How a restore/login-sync failure must be treated by the caller (FscpTransportFailureClass).
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum BridgeFscpFailureClass {
+    #[serde(rename = "transient")]
+    Transient,
+    #[serde(rename = "wrong_password")]
+    WrongPassword,
+    #[serde(rename = "not_found")]
+    NotFound,
+    #[serde(rename = "permanent")]
+    Permanent,
+}
+impl ::std::fmt::Display for BridgeFscpFailureClass {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Transient => f.write_str("transient"),
+            Self::WrongPassword => f.write_str("wrong_password"),
+            Self::NotFound => f.write_str("not_found"),
+            Self::Permanent => f.write_str("permanent"),
+        }
+    }
+}
+impl ::std::str::FromStr for BridgeFscpFailureClass {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "transient" => Ok(Self::Transient),
+            "wrong_password" => Ok(Self::WrongPassword),
+            "not_found" => Ok(Self::NotFound),
+            "permanent" => Ok(Self::Permanent),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BridgeFscpFailureClass {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BridgeFscpFailureClass {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Operation still owed to the server after a non-ready resolve.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum BridgeFscpPendingOperation {
+    #[serde(rename = "publish")]
+    Publish,
+    #[serde(rename = "sync_device_uuid")]
+    SyncDeviceUuid,
+}
+impl ::std::fmt::Display for BridgeFscpPendingOperation {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Publish => f.write_str("publish"),
+            Self::SyncDeviceUuid => f.write_str("sync_device_uuid"),
+        }
+    }
+}
+impl ::std::str::FromStr for BridgeFscpPendingOperation {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "publish" => Ok(Self::Publish),
+            "sync_device_uuid" => Ok(Self::SyncDeviceUuid),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BridgeFscpPendingOperation {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BridgeFscpPendingOperation {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///Handshake payload of the bridge.handshake command: the ABI version the UI was built against plus its build id. Same shape as artifacts/contracts/bridge/bridge_abi_version.schema.json; an incompatible version is refused, never downgraded.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -237,6 +588,336 @@ impl ::std::convert::TryFrom<::std::string::String> for BridgeStateKind {
         value.parse()
     }
 }
+///The closed operation table of the host transport seam. The core names an operation, never a URL: the host glue owns the base origin, the path and the authorization header (ffi_abi.md 2.1). Ops map to /api/messaging/e2e/state (GET), /api/messaging/e2e/key-backup (GET/PUT), /api/auth/me/e2e-public-key (PUT), /api/auth/users/{uuid}/e2e-public-key (GET) and /api/fscp/epoch-check (POST).
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum BridgeTransportOperation {
+    #[serde(rename = "e2eState")]
+    E2eState,
+    #[serde(rename = "keyBackup.get")]
+    KeyBackupGet,
+    #[serde(rename = "keyBackup.put")]
+    KeyBackupPut,
+    #[serde(rename = "agreementKey.put")]
+    AgreementKeyPut,
+    #[serde(rename = "userAgreementKey")]
+    UserAgreementKey,
+    #[serde(rename = "epochCheck")]
+    EpochCheck,
+}
+impl ::std::fmt::Display for BridgeTransportOperation {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::E2eState => f.write_str("e2eState"),
+            Self::KeyBackupGet => f.write_str("keyBackup.get"),
+            Self::KeyBackupPut => f.write_str("keyBackup.put"),
+            Self::AgreementKeyPut => f.write_str("agreementKey.put"),
+            Self::UserAgreementKey => f.write_str("userAgreementKey"),
+            Self::EpochCheck => f.write_str("epochCheck"),
+        }
+    }
+}
+impl ::std::str::FromStr for BridgeTransportOperation {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "e2eState" => Ok(Self::E2eState),
+            "keyBackup.get" => Ok(Self::KeyBackupGet),
+            "keyBackup.put" => Ok(Self::KeyBackupPut),
+            "agreementKey.put" => Ok(Self::AgreementKeyPut),
+            "userAgreementKey" => Ok(Self::UserAgreementKey),
+            "epochCheck" => Ok(Self::EpochCheck),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BridgeTransportOperation {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BridgeTransportOperation {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///How the host transport call ended. ok means an HTTP response was received (status/body are then non-null); network, timeout and protocol are transport-level failures where no response exists.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum BridgeTransportOutcome {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "network")]
+    Network,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "protocol")]
+    Protocol,
+}
+impl ::std::fmt::Display for BridgeTransportOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Ok => f.write_str("ok"),
+            Self::Network => f.write_str("network"),
+            Self::Timeout => f.write_str("timeout"),
+            Self::Protocol => f.write_str("protocol"),
+        }
+    }
+}
+impl ::std::str::FromStr for BridgeTransportOutcome {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "ok" => Ok(Self::Ok),
+            "network" => Ok(Self::Network),
+            "timeout" => Ok(Self::Timeout),
+            "protocol" => Ok(Self::Protocol),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BridgeTransportOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BridgeTransportOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Payload of the transport.request event: the core asks the host to perform one server call. body is the JSON text of the request body (null for GET); subject is the normalized owner uuid for userAgreementKey and null for own-account operations. The host attaches credentials; no token ever enters this payload.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeTransportRequestDto {
+    ///JSON text the host sends as the request body; null for GET operations.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub body: ::std::option::Option<BridgeTransportRequestDtoBody>,
+    pub operation: BridgeTransportOperation,
+    ///Owner uuid for userAgreementKey; null for own-account operations.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub subject: ::std::option::Option<BridgeTransportRequestDtoSubject>,
+    ///Process-unique id of this transport call; the host echoes it in transport.response.
+    #[serde(rename = "transportId")]
+    pub transport_id: u64,
+}
+///JSON text the host sends as the request body; null for GET operations.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct BridgeTransportRequestDtoBody(::std::string::String);
+impl ::std::ops::Deref for BridgeTransportRequestDtoBody {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<BridgeTransportRequestDtoBody> for ::std::string::String {
+    fn from(value: BridgeTransportRequestDtoBody) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for BridgeTransportRequestDtoBody {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for BridgeTransportRequestDtoBody {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 65536usize {
+            return Err("longer than 65536 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BridgeTransportRequestDtoBody {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for BridgeTransportRequestDtoBody {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Owner uuid for userAgreementKey; null for own-account operations.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct BridgeTransportRequestDtoSubject(::std::string::String);
+impl ::std::ops::Deref for BridgeTransportRequestDtoSubject {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<BridgeTransportRequestDtoSubject> for ::std::string::String {
+    fn from(value: BridgeTransportRequestDtoSubject) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for BridgeTransportRequestDtoSubject {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for BridgeTransportRequestDtoSubject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for BridgeTransportRequestDtoSubject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for BridgeTransportRequestDtoSubject {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Payload of the transport.response command: the host reports the outcome of one transport.request. status and body are non-null only for outcome ok; a transport-level failure carries no response.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeTransportResponseDto {
+    ///Response body text; null for transport-level failures and empty bodies.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub body: ::std::option::Option<BridgeTransportResponseDtoBody>,
+    pub outcome: BridgeTransportOutcome,
+    ///HTTP status of the response; null for transport-level failures.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub status: ::std::option::Option<u16>,
+    ///transportId of the transport.request this response answers.
+    #[serde(rename = "transportId")]
+    pub transport_id: u64,
+}
+///Response body text; null for transport-level failures and empty bodies.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct BridgeTransportResponseDtoBody(::std::string::String);
+impl ::std::ops::Deref for BridgeTransportResponseDtoBody {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<BridgeTransportResponseDtoBody> for ::std::string::String {
+    fn from(value: BridgeTransportResponseDtoBody) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for BridgeTransportResponseDtoBody {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for BridgeTransportResponseDtoBody {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 65536usize {
+            return Err("longer than 65536 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BridgeTransportResponseDtoBody {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for BridgeTransportResponseDtoBody {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///Payload of the command.completed event: the request_id, its outcome and, for a rejection, a stable machine code plus a short diagnostic. error is for logs, never for display.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -320,6 +1001,476 @@ pub struct DropCountersDto {
     ///How many droppable events were dropped by the latest/oldest policy.
     #[serde(rename = "droppableDropped")]
     pub droppable_dropped: u64,
+}
+///Payload of the fscp.bootstrap event, correlated with the fscp.resolve or fscp.syncOnLogin request_id. backupUploaded, backupSkippedReason and attempts are non-null only for syncOnLogin.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpBootstrapEventDto {
+    ///Retried attempts counted across a login sync; null for a plain resolve.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub attempts: ::std::option::Option<u64>,
+    ///Why no backup was uploaded; null for a plain resolve or a successful upload.
+    #[serde(
+        rename = "backupSkippedReason",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub backup_skipped_reason: ::std::option::Option<BridgeFscpBackupSkipReason>,
+    ///Whether a fresh backup was accepted; null for a plain resolve.
+    #[serde(
+        rename = "backupUploaded",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub backup_uploaded: ::std::option::Option<bool>,
+    pub bootstrap: FscpBootstrapResultDto,
+    ///request_id of the command that produced this outcome.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+}
+///Token-free outcome of one bootstrap resolve. Private key material never crosses the bridge: hasLocalMaterial reports existence only, and public keys are the published halves.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpBootstrapResultDto {
+    ///Failure class for wrong_password / backup_not_found / transient_error; null otherwise.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub failure: ::std::option::Option<BridgeFscpFailureClass>,
+    ///Working local material exists after the attempt (including transient_error).
+    #[serde(rename = "hasLocalMaterial")]
+    pub has_local_material: bool,
+    ///base64url agreement public key derived from the local material; null without material.
+    #[serde(
+        rename = "localPubKey",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub local_pub_key: ::std::option::Option<FscpBootstrapResultDtoLocalPubKey>,
+    ///Operation still owed to the server; null when nothing is pending.
+    #[serde(
+        rename = "pendingOperation",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub pending_operation: ::std::option::Option<BridgeFscpPendingOperation>,
+    ///Agreement public key published by the server; null when the account publishes none.
+    #[serde(
+        rename = "serverPubKey",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub server_pub_key: ::std::option::Option<FscpBootstrapResultDtoServerPubKey>,
+    pub status: BridgeFscpBootstrapStatus,
+}
+///base64url agreement public key derived from the local material; null without material.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpBootstrapResultDtoLocalPubKey(::std::string::String);
+impl ::std::ops::Deref for FscpBootstrapResultDtoLocalPubKey {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpBootstrapResultDtoLocalPubKey> for ::std::string::String {
+    fn from(value: FscpBootstrapResultDtoLocalPubKey) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpBootstrapResultDtoLocalPubKey {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpBootstrapResultDtoLocalPubKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpBootstrapResultDtoLocalPubKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpBootstrapResultDtoLocalPubKey {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Agreement public key published by the server; null when the account publishes none.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpBootstrapResultDtoServerPubKey(::std::string::String);
+impl ::std::ops::Deref for FscpBootstrapResultDtoServerPubKey {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpBootstrapResultDtoServerPubKey> for ::std::string::String {
+    fn from(value: FscpBootstrapResultDtoServerPubKey) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpBootstrapResultDtoServerPubKey {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpBootstrapResultDtoServerPubKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpBootstrapResultDtoServerPubKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpBootstrapResultDtoServerPubKey {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Payload of the fscp.checkEpoch command: the last server epoch and sequence this client applied (client_state_envelope.md 6).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpCheckEpochRequest {
+    ///Last server epoch applied by the client.
+    #[serde(rename = "lastEpoch")]
+    pub last_epoch: u64,
+    ///Last sequence applied inside that epoch.
+    #[serde(rename = "lastSequence")]
+    pub last_sequence: u64,
+}
+///Payload of the fscp.epoch event, correlated with the fscp.checkEpoch request_id. epoch and sequence are the current server values.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpEpochEventDto {
+    ///Current server epoch.
+    pub epoch: u64,
+    ///request_id of the fscp.checkEpoch command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+    ///Current server sequence inside that epoch.
+    pub sequence: u64,
+    pub status: BridgeFscpEpochStatus,
+}
+///Payload of the fscp.resolve command (resolveFscpMaterialOnDevice). accountPassword is a user input to the core, never echoed back in any event; null means the caller cannot restore yet.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpResolveRequest {
+    ///Account password when the caller has one; null means cannot restore yet.
+    #[serde(
+        rename = "accountPassword",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub account_password: ::std::option::Option<FscpResolveRequestAccountPassword>,
+    ///Always restore from the password backup, ignoring local storage (mobile login).
+    #[serde(rename = "forceRestoreFromBackupOnLogin")]
+    pub force_restore_from_backup_on_login: bool,
+    ///Owner account id; normalized inside the orchestration.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: FscpResolveRequestOwnerUserUuid,
+    ///Adopt the backup when the local keys are stale (mobile).
+    #[serde(rename = "preferBackupOverLocal")]
+    pub prefer_backup_over_local: bool,
+}
+///Account password when the caller has one; null means cannot restore yet.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpResolveRequestAccountPassword(::std::string::String);
+impl ::std::ops::Deref for FscpResolveRequestAccountPassword {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpResolveRequestAccountPassword> for ::std::string::String {
+    fn from(value: FscpResolveRequestAccountPassword) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpResolveRequestAccountPassword {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpResolveRequestAccountPassword {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 1024usize {
+            return Err("longer than 1024 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpResolveRequestAccountPassword {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpResolveRequestAccountPassword {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Owner account id; normalized inside the orchestration.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpResolveRequestOwnerUserUuid(::std::string::String);
+impl ::std::ops::Deref for FscpResolveRequestOwnerUserUuid {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpResolveRequestOwnerUserUuid> for ::std::string::String {
+    fn from(value: FscpResolveRequestOwnerUserUuid) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpResolveRequestOwnerUserUuid {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpResolveRequestOwnerUserUuid {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpResolveRequestOwnerUserUuid {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpResolveRequestOwnerUserUuid {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Payload of the fscp.syncOnLogin command (syncFscpOnLogin): resolve plus key-backup heal/create.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpSyncOnLoginRequest {
+    ///Account password when the caller has one; null means cannot restore yet.
+    #[serde(
+        rename = "accountPassword",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub account_password: ::std::option::Option<FscpSyncOnLoginRequestAccountPassword>,
+    ///Allow creating/overwriting the server backup; true only where the password was just proven current.
+    #[serde(rename = "authoritativeOverwrite")]
+    pub authoritative_overwrite: bool,
+    ///Publish the local key when the resolve reports key_mismatch.
+    #[serde(rename = "autoPublishOnMismatch")]
+    pub auto_publish_on_mismatch: bool,
+    ///Always restore from the password backup, ignoring local storage (mobile login).
+    #[serde(rename = "forceRestoreFromBackupOnLogin")]
+    pub force_restore_from_backup_on_login: bool,
+    ///Owner account id; normalized inside the orchestration.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: FscpSyncOnLoginRequestOwnerUserUuid,
+    ///Adopt the backup when the local keys are stale (mobile).
+    #[serde(rename = "preferBackupOverLocal")]
+    pub prefer_backup_over_local: bool,
+    ///Restore-only logins never push the backup.
+    #[serde(rename = "skipKeyBackupUpload")]
+    pub skip_key_backup_upload: bool,
+}
+///Account password when the caller has one; null means cannot restore yet.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpSyncOnLoginRequestAccountPassword(::std::string::String);
+impl ::std::ops::Deref for FscpSyncOnLoginRequestAccountPassword {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpSyncOnLoginRequestAccountPassword>
+for ::std::string::String {
+    fn from(value: FscpSyncOnLoginRequestAccountPassword) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpSyncOnLoginRequestAccountPassword {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpSyncOnLoginRequestAccountPassword {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 1024usize {
+            return Err("longer than 1024 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpSyncOnLoginRequestAccountPassword {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpSyncOnLoginRequestAccountPassword {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Owner account id; normalized inside the orchestration.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpSyncOnLoginRequestOwnerUserUuid(::std::string::String);
+impl ::std::ops::Deref for FscpSyncOnLoginRequestOwnerUserUuid {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpSyncOnLoginRequestOwnerUserUuid>
+for ::std::string::String {
+    fn from(value: FscpSyncOnLoginRequestOwnerUserUuid) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpSyncOnLoginRequestOwnerUserUuid {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpSyncOnLoginRequestOwnerUserUuid {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpSyncOnLoginRequestOwnerUserUuid {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpSyncOnLoginRequestOwnerUserUuid {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 ///Token-free session state delivered to the native UI (token_lifecycle.md 1). expiresAtMs, requiresProfileCompletion and twoFactorEnabled are non-null only for authenticated; challengeError is non-null only for twoFactorPending.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]

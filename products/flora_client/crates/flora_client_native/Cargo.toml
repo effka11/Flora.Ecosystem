@@ -18,6 +18,8 @@ flora-client = { path = "../flora_client", features = ["native-session"] }
 # ports are platform seams; this crate supplies storage, time, entropy and the owner gate.
 flora-client-fscp = { path = "../flora_client_fscp" }
 getrandom = { workspace = true }
+# The host transport seam passes request/response bodies as JSON values (`transport.rs`).
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

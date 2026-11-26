@@ -8,7 +8,7 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
 | File | Provenance | Notes |
 | --- | --- | --- |
 | `bridge_abi_version.schema.json` | hand-authored (JSON Schema 2020-12) | ABI **envelope only** (W0b) |
-| `bridge.schema.json` | hand-authored | command/event DTOs, `$defs` only (P7-1a) |
+| `bridge.schema.json` | hand-authored | command/event DTOs, `$defs` only (P7-1a; version 2 adds the async surface) |
 | `fixtures/bridge_abi_version.green.json` | hand-authored | valid envelope |
 | `fixtures/bridge_abi_version.red.json` | hand-authored | invalid envelope |
 | `fixtures/bridge_handshake.*.json` | hand-authored | green handshake; red: blank build id, zero version, unknown field |
@@ -17,6 +17,14 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
 | `fixtures/state_snapshot_request.*.json` | hand-authored | green request; red: empty list, unknown kind |
 | `fixtures/command_result.*.json` | hand-authored | green result; red: unknown status, negative request id |
 | `fixtures/drop_counters.*.json` | hand-authored | green counters; red: negative counter |
+| `fixtures/bridge_transport_request.*.json` | hand-authored | green peer-key read; red: unknown operation, negative transport id |
+| `fixtures/bridge_transport_response.*.json` | hand-authored | green answer; red: unknown outcome, status out of 100..=599 |
+| `fixtures/fscp_resolve_request.*.json` | hand-authored | green resolve; red: blank owner, unknown field |
+| `fixtures/fscp_sync_on_login_request.*.json` | hand-authored | green login sync; red: missing flag |
+| `fixtures/fscp_check_epoch_request.*.json` | hand-authored | green epoch check; red: negative epoch |
+| `fixtures/fscp_bootstrap_result.*.json` | hand-authored | green token-free result; red: unknown status |
+| `fixtures/fscp_bootstrap_event.*.json` | hand-authored | green login-sync outcome; red: missing bootstrap |
+| `fixtures/fscp_epoch_event.*.json` | hand-authored | green verdict; red: unknown status |
 
 ## Scope
 
@@ -28,6 +36,20 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
 - `BridgeHandshake` is field-for-field the published envelope (snake_case, frozen by the W0b
   fixtures); every other definition is camelCase and closed, with explicit nulls for absent
   values.
+- **Version 2 (async surface, additive):** v1 definitions, their fields, event/command numbers
+  and layouts are unchanged, so `BRIDGE_ABI_VERSION` stays 1; the schema revision is
+  `BRIDGE_SCHEMA_VERSION = 2`.
+- **Host transport seam.** `BridgeTransportRequestDto` (payload of `transport.request`) carries a
+  closed `BridgeTransportOperation` (no URL), the owner subject for peer reads and the JSON body
+  text; `BridgeTransportResponseDto` (payload of `transport.response`) carries the outcome
+  (`ok`/`network`/`timeout`/`protocol`), a nullable 100..=599 status and a nullable body. The host
+  glue owns origin, paths, credentials and the HTTP timeout; no transport field may carry a token,
+  key or secret (the generator rejects credential-looking field names).
+- **Async FSCP commands.** `FscpResolveRequest`/`FscpSyncOnLoginRequest`/`FscpCheckEpochRequest`
+  are inputs (`accountPassword` is a user input, never echoed back); typed outcomes arrive as
+  `FscpBootstrapEventDto`/`FscpEpochEventDto` immediately before `command.completed`. Private key
+  material never crosses: `hasLocalMaterial` reports existence, public keys are the published
+  halves.
 - `SessionStateDto` is token-free: `expiresAtMs`, `requiresProfileCompletion` and
   `twoFactorEnabled` are non-null only for `authenticated`; `challengeError` is non-null only for
   `twoFactorPending`.
@@ -35,7 +57,7 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
   ignores kinds it does not know.
 - `StateSnapshotDto.generation` is the critical-state generation; a gap tells the UI to resync.
   `requestId` is null for producer-initiated snapshots.
-- Counters (`DropCountersDto`, `StateSnapshotRequest`/`StateSnapshotDto` numbers) are `uint64`
+- Counters (`DropCountersDto`, transport ids, `requestId`, FSCP epoch/sequence) are `uint64`
   inside the JS safe-integer range.
 
 ## Codegen

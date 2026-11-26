@@ -15,6 +15,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 # `flora-client-native` (adjacency forbids a direct `flora-client` edge).
 flora-client-bridge-contracts = { path = "../flora_client_bridge_contracts" }
 flora-client-native = { path = "../flora_client_native" }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [features]

@@ -1382,6 +1382,7 @@ version = "0.15.0-alpha"
 dependencies = [
  "flora-client-bridge-contracts",
  "flora-client-native",
+ "serde",
  "serde_json",
 ]
 

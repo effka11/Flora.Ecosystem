@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flora-bridge-contracts",
-  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values.",
-  "x-bridge-version": 1,
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged.",
+  "x-bridge-version": 2,
   "$defs": {
     "BridgeHandshake": {
       "title": "BridgeHandshake",
@@ -182,6 +182,359 @@
           "description": "Short diagnostic of the rejection; null when the command succeeded or was cancelled.",
           "type": ["string", "null"],
           "maxLength": 256
+        }
+      }
+    },
+    "BridgeTransportOperation": {
+      "title": "BridgeTransportOperation",
+      "description": "The closed operation table of the host transport seam. The core names an operation, never a URL: the host glue owns the base origin, the path and the authorization header (ffi_abi.md 2.1). Ops map to /api/messaging/e2e/state (GET), /api/messaging/e2e/key-backup (GET/PUT), /api/auth/me/e2e-public-key (PUT), /api/auth/users/{uuid}/e2e-public-key (GET) and /api/fscp/epoch-check (POST).",
+      "type": "string",
+      "enum": [
+        "e2eState",
+        "keyBackup.get",
+        "keyBackup.put",
+        "agreementKey.put",
+        "userAgreementKey",
+        "epochCheck"
+      ]
+    },
+    "BridgeTransportOutcome": {
+      "title": "BridgeTransportOutcome",
+      "description": "How the host transport call ended. ok means an HTTP response was received (status/body are then non-null); network, timeout and protocol are transport-level failures where no response exists.",
+      "type": "string",
+      "enum": ["ok", "network", "timeout", "protocol"]
+    },
+    "BridgeFscpBootstrapStatus": {
+      "title": "BridgeFscpBootstrapStatus",
+      "description": "Terminal status of one FSCP resolve; the frozen strings of e2e_security.md (FscpBootstrapStatus).",
+      "type": "string",
+      "enum": [
+        "ready",
+        "not_initialized",
+        "needs_restore",
+        "wrong_password",
+        "backup_not_found",
+        "key_mismatch",
+        "orphan_local_profile",
+        "registration_pending",
+        "transient_error"
+      ]
+    },
+    "BridgeFscpPendingOperation": {
+      "title": "BridgeFscpPendingOperation",
+      "description": "Operation still owed to the server after a non-ready resolve.",
+      "type": "string",
+      "enum": ["publish", "sync_device_uuid"]
+    },
+    "BridgeFscpFailureClass": {
+      "title": "BridgeFscpFailureClass",
+      "description": "How a restore/login-sync failure must be treated by the caller (FscpTransportFailureClass).",
+      "type": "string",
+      "enum": ["transient", "wrong_password", "not_found", "permanent"]
+    },
+    "BridgeFscpBackupSkipReason": {
+      "title": "BridgeFscpBackupSkipReason",
+      "description": "Why a login sync did not upload a key backup; the frozen strings of the TS SyncFscpOnLoginResult union.",
+      "type": "string",
+      "enum": [
+        "not_ready",
+        "locked_or_frozen",
+        "unchanged",
+        "no_password",
+        "conflict",
+        "upload_error",
+        "not_authenticated",
+        "pubkey_mismatch",
+        "self_check_failed",
+        "malformed",
+        "kdf_failed",
+        "transient_error"
+      ]
+    },
+    "BridgeFscpEpochStatus": {
+      "title": "BridgeFscpEpochStatus",
+      "description": "Server epoch verdict. reUnlockRequired is a value, not an error: the session must re-unlock and restore from the key backup.",
+      "type": "string",
+      "enum": ["accepted", "reUnlockRequired"]
+    },
+    "BridgeTransportRequestDto": {
+      "title": "BridgeTransportRequestDto",
+      "description": "Payload of the transport.request event: the core asks the host to perform one server call. body is the JSON text of the request body (null for GET); subject is the normalized owner uuid for userAgreementKey and null for own-account operations. The host attaches credentials; no token ever enters this payload.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transportId", "operation", "subject", "body"],
+      "properties": {
+        "transportId": {
+          "description": "Process-unique id of this transport call; the host echoes it in transport.response.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "operation": {
+          "$ref": "#/$defs/BridgeTransportOperation"
+        },
+        "subject": {
+          "description": "Owner uuid for userAgreementKey; null for own-account operations.",
+          "type": ["string", "null"],
+          "maxLength": 64
+        },
+        "body": {
+          "description": "JSON text the host sends as the request body; null for GET operations.",
+          "type": ["string", "null"],
+          "maxLength": 65536
+        }
+      }
+    },
+    "BridgeTransportResponseDto": {
+      "title": "BridgeTransportResponseDto",
+      "description": "Payload of the transport.response command: the host reports the outcome of one transport.request. status and body are non-null only for outcome ok; a transport-level failure carries no response.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transportId", "outcome", "status", "body"],
+      "properties": {
+        "transportId": {
+          "description": "transportId of the transport.request this response answers.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outcome": {
+          "$ref": "#/$defs/BridgeTransportOutcome"
+        },
+        "status": {
+          "description": "HTTP status of the response; null for transport-level failures.",
+          "type": ["integer", "null"],
+          "format": "uint16",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "body": {
+          "description": "Response body text; null for transport-level failures and empty bodies.",
+          "type": ["string", "null"],
+          "maxLength": 65536
+        }
+      }
+    },
+    "FscpResolveRequest": {
+      "title": "FscpResolveRequest",
+      "description": "Payload of the fscp.resolve command (resolveFscpMaterialOnDevice). accountPassword is a user input to the core, never echoed back in any event; null means the caller cannot restore yet.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ownerUserUuid", "accountPassword", "preferBackupOverLocal", "forceRestoreFromBackupOnLogin"],
+      "properties": {
+        "ownerUserUuid": {
+          "description": "Owner account id; normalized inside the orchestration.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "accountPassword": {
+          "description": "Account password when the caller has one; null means cannot restore yet.",
+          "type": ["string", "null"],
+          "maxLength": 1024
+        },
+        "preferBackupOverLocal": {
+          "description": "Adopt the backup when the local keys are stale (mobile).",
+          "type": "boolean"
+        },
+        "forceRestoreFromBackupOnLogin": {
+          "description": "Always restore from the password backup, ignoring local storage (mobile login).",
+          "type": "boolean"
+        }
+      }
+    },
+    "FscpSyncOnLoginRequest": {
+      "title": "FscpSyncOnLoginRequest",
+      "description": "Payload of the fscp.syncOnLogin command (syncFscpOnLogin): resolve plus key-backup heal/create.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerUserUuid",
+        "accountPassword",
+        "autoPublishOnMismatch",
+        "preferBackupOverLocal",
+        "forceRestoreFromBackupOnLogin",
+        "skipKeyBackupUpload",
+        "authoritativeOverwrite"
+      ],
+      "properties": {
+        "ownerUserUuid": {
+          "description": "Owner account id; normalized inside the orchestration.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "accountPassword": {
+          "description": "Account password when the caller has one; null means cannot restore yet.",
+          "type": ["string", "null"],
+          "maxLength": 1024
+        },
+        "autoPublishOnMismatch": {
+          "description": "Publish the local key when the resolve reports key_mismatch.",
+          "type": "boolean"
+        },
+        "preferBackupOverLocal": {
+          "description": "Adopt the backup when the local keys are stale (mobile).",
+          "type": "boolean"
+        },
+        "forceRestoreFromBackupOnLogin": {
+          "description": "Always restore from the password backup, ignoring local storage (mobile login).",
+          "type": "boolean"
+        },
+        "skipKeyBackupUpload": {
+          "description": "Restore-only logins never push the backup.",
+          "type": "boolean"
+        },
+        "authoritativeOverwrite": {
+          "description": "Allow creating/overwriting the server backup; true only where the password was just proven current.",
+          "type": "boolean"
+        }
+      }
+    },
+    "FscpCheckEpochRequest": {
+      "title": "FscpCheckEpochRequest",
+      "description": "Payload of the fscp.checkEpoch command: the last server epoch and sequence this client applied (client_state_envelope.md 6).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lastEpoch", "lastSequence"],
+      "properties": {
+        "lastEpoch": {
+          "description": "Last server epoch applied by the client.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "lastSequence": {
+          "description": "Last sequence applied inside that epoch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "FscpBootstrapResultDto": {
+      "title": "FscpBootstrapResultDto",
+      "description": "Token-free outcome of one bootstrap resolve. Private key material never crosses the bridge: hasLocalMaterial reports existence only, and public keys are the published halves.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "hasLocalMaterial", "localPubKey", "serverPubKey", "pendingOperation", "failure"],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/BridgeFscpBootstrapStatus"
+        },
+        "hasLocalMaterial": {
+          "description": "Working local material exists after the attempt (including transient_error).",
+          "type": "boolean"
+        },
+        "localPubKey": {
+          "description": "base64url agreement public key derived from the local material; null without material.",
+          "type": ["string", "null"],
+          "maxLength": 64
+        },
+        "serverPubKey": {
+          "description": "Agreement public key published by the server; null when the account publishes none.",
+          "type": ["string", "null"],
+          "maxLength": 64
+        },
+        "pendingOperation": {
+          "description": "Operation still owed to the server; null when nothing is pending.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BridgeFscpPendingOperation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "failure": {
+          "description": "Failure class for wrong_password / backup_not_found / transient_error; null otherwise.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BridgeFscpFailureClass"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FscpBootstrapEventDto": {
+      "title": "FscpBootstrapEventDto",
+      "description": "Payload of the fscp.bootstrap event, correlated with the fscp.resolve or fscp.syncOnLogin request_id. backupUploaded, backupSkippedReason and attempts are non-null only for syncOnLogin.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "bootstrap", "backupUploaded", "backupSkippedReason", "attempts"],
+      "properties": {
+        "requestId": {
+          "description": "request_id of the command that produced this outcome.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "bootstrap": {
+          "$ref": "#/$defs/FscpBootstrapResultDto"
+        },
+        "backupUploaded": {
+          "description": "Whether a fresh backup was accepted; null for a plain resolve.",
+          "type": ["boolean", "null"]
+        },
+        "backupSkippedReason": {
+          "description": "Why no backup was uploaded; null for a plain resolve or a successful upload.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BridgeFscpBackupSkipReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attempts": {
+          "description": "Retried attempts counted across a login sync; null for a plain resolve.",
+          "type": ["integer", "null"],
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "FscpEpochEventDto": {
+      "title": "FscpEpochEventDto",
+      "description": "Payload of the fscp.epoch event, correlated with the fscp.checkEpoch request_id. epoch and sequence are the current server values.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "status", "epoch", "sequence"],
+      "properties": {
+        "requestId": {
+          "description": "request_id of the fscp.checkEpoch command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "$ref": "#/$defs/BridgeFscpEpochStatus"
+        },
+        "epoch": {
+          "description": "Current server epoch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sequence": {
+          "description": "Current server sequence inside that epoch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       }
     }

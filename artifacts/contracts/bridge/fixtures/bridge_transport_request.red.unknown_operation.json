@@ -1,0 +1,6 @@
+{
+  "transportId": 11,
+  "operation": "keyBackup.delete",
+  "subject": null,
+  "body": null
+}
