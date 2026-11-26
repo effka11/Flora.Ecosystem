@@ -34,6 +34,8 @@ pub mod chat_devices;
 pub mod chat_media;
 #[cfg(all(target_arch = "wasm32", feature = "chat"))]
 pub mod chat_recovery;
+#[cfg(feature = "chat")]
+pub mod chat_share;
 pub mod entry;
 #[cfg(feature = "chat")]
 pub mod lifecycle;
@@ -47,6 +49,9 @@ mod web;
 
 #[cfg(all(target_arch = "wasm32", feature = "chat"))]
 pub(crate) mod web_chat;
+
+#[cfg(all(target_arch = "wasm32", feature = "chat"))]
+pub(crate) mod web_share;
 
 #[cfg(all(target_arch = "wasm32", feature = "hydrate"))]
 pub use web::{entry_abi_version, hydrate, on_browser_event, on_sw_message, start};

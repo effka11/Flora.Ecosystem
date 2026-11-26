@@ -9,8 +9,8 @@
 | Топология | `script-src` | `connect-src` | `img-src` | `media-src` | `frame-src` | `frame-ancestors` | Примечание |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Shell same-origin | `'self' 'wasm-unsafe-eval'` | `'self'` | `'self' blob:` | `'self'` | `'none'` | `'none'` | базовая; `data:` для user content запрещён |
-| Shell + sandboxed messaging iframe | `'self' 'wasm-unsafe-eval'` | `'self'` | `'self' blob: https://media.<domain>` | `'self' https://media.<domain>` | `https://messaging.<domain>` | `'none'` | iframe `credentialless`; shell COEP `credentialless` |
-| Messaging origin | `'self' 'wasm-unsafe-eval'` | `'self' https://shell.<domain>` | `'self' blob: https://media.<domain>` | `'self' https://media.<domain>` | `'none'` | `https://shell.<domain>` | без refresh-cookie; собственный `wasm-entry` |
+| Shell + sandboxed messaging iframe | `'self' 'wasm-unsafe-eval'` | `'self'` | `'self' blob: https://media.<domain>` | `'self' https://media.<domain>` | `https://messaging.<domain> blob:` | `'none'` | iframe `credentialless`; shell COEP `credentialless`; `blob:` — Firefox-проверка download из sandboxed iframe (share export, P6-4) |
+| Messaging origin | `'self' 'wasm-unsafe-eval'` | `'self' https://shell.<domain>` | `'self' blob: https://media.<domain>` | `'self' https://media.<domain>` | `blob:` | `https://shell.<domain>` | без refresh-cookie; собственный `wasm-entry`; `blob:` в `frame-src` — только для Firefox-загрузки share-карточки (P6-4) |
 | Media origin | `'none'` | `'none'` | `'none'` | `'none'` | `'none'` | `'none'` | signed URL, inline allowlist, `nosniff`, `CORP`, `Referrer-Policy: no-referrer`; без cookies |
 
 Базовая строка «Shell same-origin» — только для страниц без user content; для страниц с user content — строка с `https://media.<domain>`.

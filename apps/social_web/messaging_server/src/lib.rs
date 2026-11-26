@@ -296,7 +296,9 @@ fn content_security_policy(nonce: &str, config: &MessagingConfig) -> String {
         format!("connect-src 'self' {}{media}", config.shell_origin),
         "worker-src 'self'".to_string(),
         "manifest-src 'self'".to_string(),
-        "frame-src 'none'".to_string(),
+        // Firefox routes a `download` anchor through the frame-src check; the
+        // share export hands the card over as a same-origin blob download.
+        "frame-src blob:".to_string(),
         format!("frame-ancestors {}", config.shell_origin),
         "form-action 'self'".to_string(),
         "base-uri 'none'".to_string(),

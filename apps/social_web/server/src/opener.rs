@@ -102,6 +102,9 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
     // other feature stays at the baseline deny.
     let permissions_policy =
         format!("camera=(), microphone=(self \"{origin}\"), geolocation=(), payment=(), usb=()");
+    // Firefox checks the sandboxed chat's anchor download against this top-level
+    // `frame-src`; `blob:` keeps the share export (P6-4) downloadable.
+    let frame_src = [origin.as_str(), "blob:"];
     let rendered = render_response_with_body_cache_and_frames(
         &page,
         &body,
@@ -110,7 +113,7 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
         PRIVATE_CACHE_CONTROL,
         COOKIE_VARY,
         FramePolicy {
-            frame_src: &[&origin],
+            frame_src: &frame_src,
             opener: OpenerPolicy::SameOriginAllowPopups,
             permissions_policy: Some(&permissions_policy),
         },
@@ -328,7 +331,7 @@ mod tests {
             .get(header::CONTENT_SECURITY_POLICY)
             .and_then(|value| value.to_str().ok())
             .expect("csp");
-        assert!(csp.contains("frame-src https://messaging.flora-s.net"));
+        assert!(csp.contains("frame-src https://messaging.flora-s.net blob:"));
         assert!(!csp.contains("frame-src 'none'"));
         assert!(csp.contains("frame-ancestors 'none'"));
         assert!(!csp.contains("unsafe-inline"));

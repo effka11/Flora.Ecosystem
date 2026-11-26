@@ -1781,3 +1781,89 @@ current-маркер на нём; reload → кнопка скрыта, current-
   sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура;
   host-only `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не
   объявлен; изменения волны не закоммичены.**
+
+## Slice P6-4a — message share export (2026-11-26)
+
+- **Вход:** HEAD `5e35ce6` (`p6-2z`), дерево чистое. Production cutover/G2/P4/P5 exit не
+  объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire/контракты/БД не менялись;
+  stickers, signed URL plaintext-медиа, voice/video-коллажи и share постов не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-4a | message share export | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part;
+  stickers, signed URL, voice/video collages, feed share — residual) | гейты ниже | canvas card
+  1080×1350; 4 photos on demand; fillText + taint probe; Firefox download allowance`
+
+### Решение
+
+Записано в [`p6_2_decisions.md`](p6_2_decisions.md) **D-P6-4-1**. Карточка рисуется из canvas-примитивов
+(`fillText`, cover-crop расшифрованных `Blob`), а не снимком DOM: текст сообщения остаётся данными,
+разметка не парсится, медиа не уходит на сервер. Кнопка `Share` есть у каждого читаемого сообщения;
+locked-плейсхолдер её не получает. Карточка: вордмарк, отправитель/дата, текст (до 14 строк с `…`),
+до 4 фото (fetch+decrypt через bridge, если фото ещё не открыто), строки voice/video с длительностью,
+футер. Цвета/шрифт — живые CSS-токены, hex не хардкодится. После draw — `getImageData(0,0,1,1)`
+как runtime taint-check. Экспорт один в полёте; смена чата/idle-lock/lock/logout сбрасывают его
+(generation-счётчик, временные blob URL отзываются). Download отдаётся как
+`application/octet-stream`, чтобы Firefox не считал PNG-блоб навигацией; sandbox iframe получил
+`allow-downloads`, top-level opener — `blob:` в `frame-src` (записано в
+[`csp.md`](../security/csp.md)).
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Kernel (host) | `chat_share` — normalise/wrap/hard-break, обрезка с `…`, media grid, cover-crop, безопасное имя файла; 7 unit-тестов. |
+| Canvas (wasm) | `web_share` — палитра/font из CSS, загрузка и декодирование фото, cover-crop draw, taint-probe, PNG-энкод, anchor-download, busy/generation/reset. |
+| Chat DOM | `render_thread` — `Share` с `aria-label`, делегированный клик по `[data-share]`, сброс на смену чата/lock/idle/logout. |
+| SSR/i18n | 5 ключей `messaging.chat.share*` × 3 locale (262 → 267), hidden-узел `flora-chat-share-labels`, статус `flora-chat-share-status`; `i18n_keys.rs` перегенерирован |
+| CSS | `.flora-chat__message-actions`, `.flora-chat__share`, `.flora-chat__share-status` на токенах |
+| Firefox | `sandbox` iframe: `allow-downloads`; opener CSP `frame-src … blob:`; download-блоб `application/octet-stream` |
+| E2E | Новый сценарий `share`: текстовая карточка, 7 замеров, фото-карточка с on-demand fetch, markup-looking payload без исполнения, axe. |
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14.
+- Публичные HTTP-контракты, схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не менялись;
+  `products/fscp/ts`/`apps/web/lib/fscp` не тронуты. i18n — аддитивные ключи.
+- `/flora-fscp-e2e` применён: wire не расширялся; share использует уже закреплённый media fetch.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown -- -D warnings` | ok |
+| `cargo test --workspace` | **2 740 passed, 0 failed, 7 ignored** |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | **82** (+7: wrap/hard-break/clip/grid/cover/filename/normalise) |
+| `cargo test -p social-web-view --lib --all-features` | 45 |
+| `cargo test -p flora-tokens --test parity` | 6 (267 keys × 3 locales) |
+| `node tools/check_path_names.mjs` | 2 906 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 135 files, 0 broken |
+| `node tools/check_fscp_purity.mjs` | 0 violations |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+| `npm test` | 1 083/1 084 — тот же pre-existing mobile RN-entry residual |
+| Chat artifact | `e6b31975ea77a887` 2 070 162 B wasm / **674 990 B gzip**; route group 2 150 604 B raw / **690 074 B gzip** (`chat` ≤1.3 MB, route group ≤2.0 MB) |
+| `bridge_e2e` (final artifact) | chromium full **19/19**; firefox full **19/19**; webkit **16 ran + 3 skipped** (`voice`/`video`/`video-transcode`); `share` **3/3 движка** |
+| Share budget | p95 **17 / 7 / 25 ms** (Chromium/Firefox/WebKit) при бюджете 300 ms; PNG 1080×1350, фото-карточка >8 KB, asset fetched on demand |
+| a11y | `ax_smoke --spawn-shell --session --axe` 30/30 × 3, axe 0; `bridge_e2e` axe 0 critical/serious |
+| Hydration | `hydration_e2e --g2-smoke` 3/3 движка, green |
+
+Сценарий `share` проверяет: `Share`/accessible name; скачанный PNG 1080×1350 и >10 KB; имя
+`flora-message-*`; 7 замеров и p95 ≤300 ms; фото-карточка скачивается без открытия bubble и
+делает ровно один `GET image-assets`; текст с `<img onerror=…>` рисуется буквально и не ставит
+sentinel; axe 0. Скриншоты карточек — `artifacts/p6_2/share-{text,photo,payload}-*.png`.
+
+### Residual
+
+- Stickers по D-P6-2-1; collage сверх 4; voice/video-коллажи; media-origin signed URL для
+  plaintext-медиа — P6-4; feed share ждёт реального post surface (сейчас `/feed` — фикстура).
+- FRC-V/FRC-I decode — P7-4; групповой голос/фото/видео; WebKit recording/video E2E;
+  key-backup heal (proven-password seam), repeated recovery, genesis revoke, push;
+  organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off,
+  30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура.
+  **P6-2/P6-4 не закрыты; production cutover не объявлен; изменения волны не закоммичены.**

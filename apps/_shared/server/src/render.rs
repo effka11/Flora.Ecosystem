@@ -712,7 +712,31 @@ a:hover { color: var(--flora-white-template); }
   border-color: var(--flora-accent);
 }
 .flora-chat__message-text { margin: 0; }
+.flora-chat__message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--flora-grid-step-fine);
+  margin-block-start: var(--flora-grid-step-fine);
+}
 .flora-chat__message-time { color: var(--flora-text-secondary); }
+.flora-chat__share {
+  margin-inline-start: auto;
+  padding: 0 var(--flora-grid-step-fine);
+  border: 1px solid var(--flora-text-secondary);
+  background: transparent;
+  color: var(--flora-text-secondary);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.flora-chat__share:hover,
+.flora-chat__share:focus-visible {
+  border-color: var(--flora-white-template);
+  color: var(--flora-white-template);
+}
+.flora-chat__share-status { margin-block: 0 var(--flora-grid-step-fine); color: var(--flora-text-secondary); }
+.flora-chat__share-status[data-flora-share-state="error"] { color: var(--flora-signal); }
 .flora-chat__error { margin-block: 0 var(--flora-grid-step-fine); color: var(--flora-signal); }
 .flora-chat__retry,
 .flora-chat__more {

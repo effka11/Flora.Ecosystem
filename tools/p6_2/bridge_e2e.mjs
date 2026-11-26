@@ -3443,6 +3443,257 @@ async function runPhotoBrowser(
 }
 
 /**
+ * Share export (`P6-4` early slice): a 1080×1350 PNG rendered from canvas.
+ *
+ * The text card, the photo card (fetched and decrypted on demand) and a
+ * markup-looking message are exported through the real download path; the
+ * taint probe inside the export and the untouched page sentinel stand in for
+ * the share-export taint test, and seven timed exports gate the p95 budget.
+ */
+async function runShareBrowser(
+  browserName,
+  shellOrigin,
+  messagingOrigin,
+  stub,
+) {
+  stub.reset("fresh");
+  mkdirSync(outDir, { recursive: true });
+  const { browser, error } = await launch(browserName);
+  if (error) return { browser: browserName, scenario: "share", ...error };
+  const checks = {};
+  const consoleErrors = [];
+  const ticketStatuses = [];
+  const samples = [];
+  try {
+    const context = await browser.newContext({
+      acceptDownloads: true,
+      extraHTTPHeaders: { "Accept-Language": "en" },
+    });
+    await context.route(
+      (url) => url.href === `${shellOrigin}/messages`,
+      async (route) => {
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie: COOKIE },
+        });
+        await route.fulfill({ response });
+      },
+    );
+    await context.route(`${shellOrigin}/api/bridge/ticket`, async (route) => {
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), cookie: COOKIE },
+      });
+      ticketStatuses.push(response.status());
+      await route.fulfill({ response });
+    });
+
+    const page = await context.newPage();
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.goto(`${shellOrigin}/messages`);
+    await page.waitForSelector('main[data-flora-opener="connected"]', {
+      timeout: 30000,
+    });
+    const frameHandle = await page.waitForSelector("#flora-messaging-frame");
+    const chat = await frameHandle.contentFrame();
+    if (!chat) throw new Error("messaging iframe did not load");
+    chat.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await chat.waitForSelector('html[data-flora-unlock="ready"]', {
+      timeout: 30000,
+    });
+    await chat
+      .locator(
+        `#flora-chat-conversations button[data-conversation="${BOB_CONVERSATION}"]`,
+      )
+      .click();
+    await chat.waitForSelector("#flora-chat-thread li", { timeout: 20000 });
+
+    // One text card through the real download path; the card carries the
+    // message, the peer name and the "You" sender label.
+    const textShare = chat.locator(
+      `#flora-chat-thread li[data-message="${MY_MESSAGE}"] [data-share]`,
+    );
+    await textShare.waitFor({ timeout: 20000 });
+    checks.shareLabel =
+      ((await textShare.textContent()) ?? "").trim() === "Share";
+    checks.shareAccessibleName =
+      (await textShare.getAttribute("aria-label")) === "Share message as image";
+
+    const downloadOnce = async (target) => {
+      const pending = page
+        .waitForEvent("download", { timeout: 30000 })
+        .catch((error) => ({ error }));
+      await target.click();
+      const result = await pending;
+      if (result.error) {
+        const status = await chat.evaluate(() => {
+          const element = document.querySelector("#flora-chat-share-status");
+          return element
+            ? {
+                text: element.textContent,
+                state: element.getAttribute("data-flora-share-state"),
+                hidden: element.hasAttribute("hidden"),
+                render: element.getAttribute("data-flora-share-render-ms"),
+              }
+            : null;
+        });
+        throw new Error(
+          `share download failed: ${JSON.stringify(status)} console=${JSON.stringify(consoleErrors)}`,
+        );
+      }
+      return result;
+    };
+    const first = await downloadOnce(textShare);
+    const textPath = path.join(outDir, `share-text-${browserName}.png`);
+    await first.saveAs(textPath);
+    const textPng = readFileSync(textPath);
+    checks.textPng = pngSize(textPng)?.join("x") === "1080x1350";
+    checks.textPngBytes = textPng.length > 10_000;
+    checks.downloadName = first
+      .suggestedFilename()
+      .startsWith("flora-message-");
+    await waitForShareState(chat, "saved");
+    checks.savedLabel =
+      (
+        (await chat.locator("#flora-chat-share-status").textContent()) ?? ""
+      ).trim() === "Image saved.";
+
+    // Seven timed exports; the card rendering (draw + PNG encode) is the
+    // budgeted part, the media fetch is reported separately.
+    for (let index = 0; index < 7; index += 1) {
+      await downloadOnce(textShare);
+      await waitForShareState(chat, "saved");
+      samples.push(
+        Number(
+          await chat
+            .locator("#flora-chat-share-status")
+            .getAttribute("data-flora-share-render-ms"),
+        ),
+      );
+    }
+    samples.sort((left, right) => left - right);
+    const p95 = samples[Math.ceil(samples.length * 0.95) - 1];
+    checks.shareSamples = samples;
+    checks.shareP95 = p95;
+    checks.shareBudget = Number.isFinite(p95) && p95 <= 300;
+
+    // A photo card fetches the ciphertext on demand (the bubble was never
+    // opened), decrypts it and paints it into the card.
+    const chooserPromise = page.waitForEvent("filechooser", { timeout: 20000 });
+    await chat.click("#flora-chat-composer-photo");
+    const chooser = await chooserPromise;
+    await chooser.setFiles({
+      name: "photo.png",
+      mimeType: "image/png",
+      buffer: PHOTO_PNG,
+    });
+    await chat.waitForSelector("#flora-chat-photo-stage:not([hidden])", {
+      timeout: 30000,
+    });
+    await chat.click("#flora-chat-photo-stage-send");
+    await waitFor(() => stub.state.sent.length === 1, 30000, "one sent photo");
+    await chat.waitForSelector("[data-photo]", { timeout: 30000 });
+    const photoRow = chat.locator("#flora-chat-thread li", {
+      has: chat.locator("[data-photo]"),
+    });
+    const photoShare = photoRow.locator("[data-share]");
+    await photoShare.waitFor({ timeout: 20000 });
+    const fetchesBefore = stub.requests.filter(
+      (entry) =>
+        entry.method === "GET" &&
+        entry.url.startsWith("/api/messaging/image-assets/"),
+    ).length;
+    const photoDownload = page.waitForEvent("download", { timeout: 30000 });
+    await photoShare.click();
+    const photoFile = await photoDownload;
+    const photoPath = path.join(outDir, `share-photo-${browserName}.png`);
+    await photoFile.saveAs(photoPath);
+    const photoPng = readFileSync(photoPath);
+    checks.photoPng = pngSize(photoPng)?.join("x") === "1080x1350";
+    checks.photoPngBytes = photoPng.length > 8_000;
+    const fetchesAfter = stub.requests.filter(
+      (entry) =>
+        entry.method === "GET" &&
+        entry.url.startsWith("/api/messaging/image-assets/"),
+    ).length;
+    checks.photoFetched = fetchesAfter > fetchesBefore;
+    checks.photoNotOpened =
+      (await chat.locator('[data-photo][data-state="ready"]').count()) === 0;
+
+    // A markup-looking message is data: it is drawn with fillText and must not
+    // execute on the page that produced the card.
+    const payload =
+      'SHARE-XSS <img src=x onerror="window.__floraShareSentinel=1">';
+    await chat.fill("#flora-chat-composer-text", payload);
+    await chat.click("#flora-chat-composer-send");
+    await chat.waitForFunction(
+      (text) =>
+        [...document.querySelectorAll("#flora-chat-thread li")].some((row) =>
+          (row.textContent ?? "").includes(text),
+        ),
+      payload,
+      { timeout: 30000 },
+    );
+    const payloadRow = chat.locator("#flora-chat-thread li", {
+      hasText: "SHARE-XSS",
+    });
+    const payloadDownload = page.waitForEvent("download", { timeout: 30000 });
+    await payloadRow.locator("[data-share]").click();
+    const payloadFile = await payloadDownload;
+    await payloadFile.saveAs(
+      path.join(outDir, `share-payload-${browserName}.png`),
+    );
+    checks.payloadLiteral = await chat.evaluate(
+      () => window.__floraShareSentinel === undefined,
+    );
+
+    checks.chatAxe = await runAxeOn(chat);
+    checks.console = unexpectedConsole(consoleErrors).length === 0;
+    checks.consoleErrors = consoleErrors.filter(
+      (text) => !/404 \(Not Found\)/.test(text),
+    );
+    checks.ticketStatuses = ticketStatuses.every((status) => status === 200);
+    await context.close();
+  } finally {
+    await browser?.close();
+  }
+  const passed = Object.entries(checks).every(
+    ([key, value]) =>
+      key === "consoleErrors" ||
+      key === "shareSamples" ||
+      key === "shareP95" ||
+      Boolean(value),
+  );
+  return {
+    browser: browserName,
+    scenario: "share",
+    status: "ran",
+    checks,
+    passed,
+  };
+}
+
+/** Waits for the share status line to reach `state`. */
+async function waitForShareState(chat, state) {
+  await chat.waitForFunction(
+    (value) =>
+      document
+        .querySelector("#flora-chat-share-status")
+        ?.getAttribute("data-flora-share-state") === value,
+    state,
+    { timeout: 30000 },
+  );
+}
+
+/** PNG IHDR width/height when the buffer is a PNG, else null. */
+function pngSize(buffer) {
+  if (buffer.length < 24 || buffer.readUInt32BE(0) !== 0x89504e47) return null;
+  return [buffer.readUInt32BE(16), buffer.readUInt32BE(20)];
+}
+
+/**
  * Collage: the multi-file picker stages both photos, the explicit stage control
  * uploads them and sends one message with two image blocks, and both cells open
  * independently through the bridge (`P6-2q`).
@@ -4014,6 +4265,11 @@ async function main() {
             runPhotoBrowser(browserName, shellOrigin, messagingOrigin, stub),
         ],
         [
+          "share",
+          () =>
+            runShareBrowser(browserName, shellOrigin, messagingOrigin, stub),
+        ],
+        [
           "collage",
           () =>
             runCollageBrowser(browserName, shellOrigin, messagingOrigin, stub),
@@ -4050,7 +4306,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2z-per-browser-device-identity",
+      slice: "P6-4-share-export",
       shellOrigin,
       messagingOrigin,
       server,

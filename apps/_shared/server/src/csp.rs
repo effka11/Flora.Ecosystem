@@ -116,8 +116,8 @@ fn build_policy(
 }
 
 /// Validates one CSP `frame-src` source: an absolute `http(s)` origin with a
-/// host and an optional numeric port. Scheme keywords, paths, wildcards and
-/// separators are rejected.
+/// host and an optional numeric port, or the `blob:` scheme keyword. Scheme
+/// keywords other than `blob:`, paths, wildcards and separators are rejected.
 #[must_use]
 pub fn frame_source(value: &str) -> Option<String> {
     let trimmed = value.trim().trim_end_matches('/');
@@ -127,6 +127,12 @@ pub fn frame_source(value: &str) -> Option<String> {
             .any(|ch| ch.is_control() || ch.is_whitespace())
     {
         return None;
+    }
+    // Firefox checks a sandboxed iframe's anchor download against the top-level
+    // `frame-src`; the chat share export hands the card over as a same-origin
+    // blob URL (P6-4).
+    if trimmed == "blob:" {
+        return Some("blob:".to_string());
     }
     let rest = trimmed
         .strip_prefix("http://")
@@ -193,6 +199,13 @@ mod tests {
         .expect("csp");
         assert!(csp.contains("frame-src https://messaging.flora-s.net"));
         assert!(csp.contains("frame-ancestors 'none'"));
+        let csp = content_security_policy_with_frames(
+            "0123456789abcdef",
+            None,
+            &["https://messaging.flora-s.net", "blob:"],
+        )
+        .expect("blob frames");
+        assert!(csp.contains("frame-src https://messaging.flora-s.net blob:"));
         let csp = content_security_policy_with_frames("0123456789abcdef", None, &[])
             .expect("empty frames");
         assert!(csp.contains("frame-src 'none'"));

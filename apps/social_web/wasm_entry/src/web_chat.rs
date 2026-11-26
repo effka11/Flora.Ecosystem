@@ -153,6 +153,8 @@ thread_local! {
     static LIST_MORE_CLICK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
     /// Thread older-page control listener.
     static THREAD_MORE_CLICK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// Delegated share-button listener of the thread.
+    static SHARE_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
     /// The thread has loaded a second (older) page; refreshes must keep its cursor.
     static THREAD_PAGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Abort handle of the current shell event stream.
@@ -308,8 +310,8 @@ struct VideoMedia {
 const VIDEO_MEDIA_CACHE: usize = 4;
 
 #[derive(Clone)]
-struct ShellPeer {
-    origin: String,
+pub(crate) struct ShellPeer {
+    pub(crate) origin: String,
     window: Window,
     exchange_url: String,
     unread_url: String,
@@ -417,6 +419,11 @@ struct ChatLabels {
     video_too_long: String,
     video_unsupported: String,
     video_unavailable: String,
+    share: String,
+    share_title: String,
+    share_working: String,
+    share_saved: String,
+    share_error: String,
 }
 
 impl ChatLabels {
@@ -464,6 +471,24 @@ impl ChatLabels {
             video_too_long: config_attr(document, view::LABEL_VIDEO_TOO_LONG_ATTR),
             video_unsupported: config_attr(document, view::LABEL_VIDEO_UNSUPPORTED_ATTR),
             video_unavailable: config_attr(document, view::LABEL_VIDEO_UNAVAILABLE_ATTR),
+            share: config_attr(document, view::LABEL_SHARE_ATTR),
+            share_title: config_attr(document, view::LABEL_SHARE_TITLE_ATTR),
+            share_working: config_attr(document, view::LABEL_SHARE_WORKING_ATTR),
+            share_saved: config_attr(document, view::LABEL_SHARE_SAVED_ATTR),
+            share_error: config_attr(document, view::LABEL_SHARE_ERROR_ATTR),
+        }
+    }
+
+    /// Labels the share card reuses from the thread and unlock chrome.
+    fn share_labels(&self) -> crate::web_share::ShareLabels {
+        crate::web_share::ShareLabels {
+            working: self.share_working.clone(),
+            saved: self.share_saved.clone(),
+            error: self.share_error.clone(),
+            photo: self.photo_preview.clone(),
+            voice: self.voice_preview.clone(),
+            video: self.video_preview.clone(),
+            you: self.sender_me.clone(),
         }
     }
 }
@@ -1593,6 +1618,39 @@ fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
         let _ = more.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
         THREAD_MORE_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
     }
+    if let Some(thread) = document.get_element_by_id(view::THREAD_ID) {
+        let peer = peer.clone();
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            let Some(target) = event.target() else {
+                return;
+            };
+            let Ok(target) = target.dyn_into::<web_sys::Element>() else {
+                return;
+            };
+            let Ok(Some(button)) = target.closest("[data-share]") else {
+                return;
+            };
+            let Some(message_uuid) = button.get_attribute("data-share") else {
+                return;
+            };
+            let Some(row) = THREAD_ROWS.with(|slot| {
+                slot.borrow()
+                    .iter()
+                    .find(|row| row.message_uuid == message_uuid)
+                    .cloned()
+            }) else {
+                return;
+            };
+            let Some(token) = TOKEN.with(|slot| slot.borrow().clone()) else {
+                return;
+            };
+            let labels = ChatLabels::from_main(&document);
+            crate::web_share::start_share(&peer, &document, &row, &token, &labels.share_labels());
+        });
+        let _ = thread.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        SHARE_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
     install_unlock_listener(peer, document);
     install_composer_listener(peer, document);
     install_voice_listeners(peer, document);
@@ -2579,7 +2637,7 @@ fn blob_from_chunks(chunks: &[Blob], mime: &str) -> Result<Blob, ()> {
     Blob::new_with_blob_sequence_and_options(&parts, &options).map_err(|_| ())
 }
 
-fn blob_from_bytes(bytes: &[u8], mime: &str) -> Result<Blob, ()> {
+pub(crate) fn blob_from_bytes(bytes: &[u8], mime: &str) -> Result<Blob, ()> {
     let parts = js_sys::Array::new();
     parts.push(&js_sys::Uint8Array::from(bytes));
     let options = BlobPropertyBag::new();
@@ -2664,7 +2722,7 @@ async fn fetch_voice_bytes(
 }
 
 /// Fetches one opaque asset (voice or photo) through the bridge.
-async fn fetch_asset_bytes(url: &str, token: &str) -> Result<Vec<u8>, VoiceFailure> {
+pub(crate) async fn fetch_asset_bytes(url: &str, token: &str) -> Result<Vec<u8>, VoiceFailure> {
     let window = web_sys::window().ok_or(VoiceFailure::Failed)?;
     let headers = Headers::new().map_err(|_| VoiceFailure::Failed)?;
     headers
@@ -2692,7 +2750,7 @@ async fn fetch_asset_bytes(url: &str, token: &str) -> Result<Vec<u8>, VoiceFailu
     Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }
 
-enum VoiceFailure {
+pub(crate) enum VoiceFailure {
     Unauthorized,
     Failed,
 }
@@ -3565,7 +3623,7 @@ fn photo_row(asset_uuid: &str) -> Option<chat::ImageMessage> {
 }
 
 /// Cached object URL of an already opened photo.
-fn cached_photo_url(asset_uuid: &str) -> Option<String> {
+pub(crate) fn cached_photo_url(asset_uuid: &str) -> Option<String> {
     PHOTO_MEDIA.with(|slot| {
         slot.borrow()
             .iter()
@@ -4774,6 +4832,7 @@ fn select_conversation(
     });
     mark_selected(&document, &uuid);
     set_peer_name(&document, &name);
+    crate::web_share::reset(&document);
     toggle_hidden(&document, view::THREAD_EMPTY_ID, true);
     hide_chat_error(&document);
     THREAD_ROWS.with(|slot| slot.borrow_mut().clear());
@@ -4903,7 +4962,21 @@ fn render_thread(
         if let Some(video) = &row.video {
             append_video_card(document, &item, video, labels);
         }
-        append_time(document, &item, "flora-chat__message-time", &row.at);
+        if let Some(actions) = create(document, "span", "flora-chat__message-actions") {
+            append_time(document, &actions, "flora-chat__message-time", &row.at);
+            // A locked row has no readable content; a card of the "encrypted
+            // message" placeholder would be misleading.
+            if row.text != labels.locked_preview
+                && let Some(share) = create(document, "button", "flora-chat__share")
+            {
+                let _ = share.set_attribute("type", "button");
+                let _ = share.set_attribute("data-share", &row.message_uuid);
+                let _ = share.set_attribute("aria-label", &labels.share_title);
+                share.set_text_content(Some(&labels.share));
+                let _ = actions.append_child(&share);
+            }
+            let _ = item.append_child(&actions);
+        }
         let _ = thread.append_child(&item);
     }
     toggle_hidden(document, view::THREAD_EMPTY_ID, !rows.is_empty());
@@ -4916,6 +4989,7 @@ fn render_thread(
 fn reset_thread(document: &Document) {
     SELECTED.with(|slot| *slot.borrow_mut() = None);
     SELECTED_PEER.with(|slot| *slot.borrow_mut() = None);
+    crate::web_share::reset(document);
     THREAD_ROWS.with(|slot| slot.borrow_mut().clear());
     THREAD_CURSOR.with(|slot| *slot.borrow_mut() = None);
     THREAD_PAGED.set(false);
@@ -5636,6 +5710,7 @@ fn lock_keys(document: &Document) {
     clear_photos();
     clear_videos();
     clear_photo_stage(document);
+    crate::web_share::reset(document);
     set_more_visible(document, view::CONVERSATIONS_MORE_ID, false);
     set_more_visible(document, view::THREAD_MORE_ID, false);
     for id in [view::CONVERSATIONS_ID, view::THREAD_ID] {
@@ -5687,7 +5762,7 @@ fn lock(document: &Document, peer: &ShellPeer) {
 /// A definitive rejection (`401`/`403`) means the shared shell session is gone:
 /// lock this surface, acknowledge it to the shell, and tell peer documents of
 /// the same origin so none keeps plaintext behind a dead session.
-fn end_session(document: &Document, peer: &ShellPeer) {
+pub(crate) fn end_session(document: &Document, peer: &ShellPeer) {
     announce(lifecycle::SESSION_ENDED);
     lock(document, peer);
 }
@@ -5717,6 +5792,7 @@ fn lock_surface(document: &Document) {
     hide_unread(document);
     clear_chat(document);
     clear_photo_stage(document);
+    crate::web_share::reset(document);
     reset_unlock(document);
     set_state(document, view::BRIDGE_LOCKED);
     set_status(document, peer_label(document, view::LABEL_LOCKED_ATTR));
@@ -5814,6 +5890,7 @@ pub(crate) fn config_attr(document: &Document, attribute: &str) -> String {
         view::VOICE_LABELS_ID,
         view::PHOTO_LABELS_ID,
         view::VIDEO_LABELS_ID,
+        view::SHARE_LABELS_ID,
         view::DEVICES_LABELS_ID,
         view::DEVICES_CONVERT_LABELS_ID,
         view::RECOVERY_LABELS_ID,
@@ -5869,7 +5946,7 @@ fn now() -> i64 {
 }
 
 /// Whether the bridge still runs the session the request started in.
-fn same_revision(revision: u64) -> bool {
+pub(crate) fn same_revision(revision: u64) -> bool {
     self::revision() == revision
 }
 
@@ -5879,7 +5956,7 @@ fn selection_is(uuid: &str) -> bool {
     SELECTED.with(|slot| slot.borrow().as_deref() == Some(uuid))
 }
 
-fn revision() -> u64 {
+pub(crate) fn revision() -> u64 {
     REVISION.with(std::cell::Cell::get)
 }
 

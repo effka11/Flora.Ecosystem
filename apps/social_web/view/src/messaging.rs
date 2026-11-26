@@ -195,6 +195,16 @@ pub const LABEL_VIDEO_TOO_LONG_ATTR: &str = "data-flora-label-video-too-long";
 pub const LABEL_VIDEO_UNSUPPORTED_ATTR: &str = "data-flora-label-video-unsupported";
 /// The video asset could not be fetched, decrypted or opened.
 pub const LABEL_VIDEO_UNAVAILABLE_ATTR: &str = "data-flora-label-video-unavailable";
+/// Share button text.
+pub const LABEL_SHARE_ATTR: &str = "data-flora-label-share";
+/// Accessible name of the share button.
+pub const LABEL_SHARE_TITLE_ATTR: &str = "data-flora-label-share-title";
+/// Share progress line while the card is drawn.
+pub const LABEL_SHARE_WORKING_ATTR: &str = "data-flora-label-share-working";
+/// Share success line.
+pub const LABEL_SHARE_SAVED_ATTR: &str = "data-flora-label-share-saved";
+/// Share failure line.
+pub const LABEL_SHARE_ERROR_ATTR: &str = "data-flora-label-share-error";
 /// Conversation-list page control.
 pub const LABEL_MORE_CONVERSATIONS_ATTR: &str = "data-flora-label-more-conversations";
 /// Thread older-page control.
@@ -415,6 +425,10 @@ pub const VOICE_LABELS_ID: &str = "flora-chat-voice-labels";
 pub const PHOTO_LABELS_ID: &str = "flora-chat-photo-labels";
 /// Hidden node carrying the video labels; separate for the same attribute cap.
 pub const VIDEO_LABELS_ID: &str = "flora-chat-video-labels";
+/// Hidden node carrying the share labels.
+pub const SHARE_LABELS_ID: &str = "flora-chat-share-labels";
+/// Share status line below the thread.
+pub const SHARE_STATUS_ID: &str = "flora-chat-share-status";
 /// Hidden node carrying the unlock/composer labels.
 ///
 /// Leptos/tachys caps one element at 26 attributes, so the chat labels are
@@ -556,6 +570,16 @@ pub struct MessagingContent {
     pub video_unsupported: String,
     /// The video asset could not be opened.
     pub video_unavailable: String,
+    /// Share button text.
+    pub share: String,
+    /// Accessible name of the share button.
+    pub share_title: String,
+    /// Share progress line.
+    pub share_working: String,
+    /// Share success line.
+    pub share_saved: String,
+    /// Share failure line.
+    pub share_error: String,
     /// Conversation-list page control.
     pub more_conversations: String,
     /// Thread older-page control.
@@ -739,6 +763,11 @@ impl MessagingContent {
             video_too_long: message("messaging.chat.video.too_long")?,
             video_unsupported: message("messaging.chat.video.unsupported")?,
             video_unavailable: message("messaging.chat.video.unavailable")?,
+            share: message("messaging.chat.share")?,
+            share_title: message("messaging.chat.share_title")?,
+            share_working: message("messaging.chat.share_working")?,
+            share_saved: message("messaging.chat.share_saved")?,
+            share_error: message("messaging.chat.share_error")?,
             more_conversations: message("messaging.chat.more_conversations")?,
             more_messages: message("messaging.chat.more_messages")?,
             devices_title: message("messaging.chat.devices.title")?,
@@ -881,6 +910,11 @@ pub fn body_html(content: MessagingContent) -> String {
     let video_unsupported = content.video_unsupported.clone();
     let video_unavailable = content.video_unavailable.clone();
     let video_pick_control = content.video_pick.clone();
+    let share = content.share.clone();
+    let share_title = content.share_title.clone();
+    let share_working = content.share_working.clone();
+    let share_saved = content.share_saved.clone();
+    let share_error = content.share_error.clone();
     let more_conversations = content.more_conversations.clone();
     let more_messages = content.more_messages.clone();
     let devices_title = content.devices_title.clone();
@@ -1019,6 +1053,13 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-video-too-long=video_too_long
                 data-flora-label-video-unsupported=video_unsupported
                 data-flora-label-video-unavailable=video_unavailable
+            ></div>
+            <div id=SHARE_LABELS_ID hidden=true
+                data-flora-label-share=share.clone()
+                data-flora-label-share-title=share_title.clone()
+                data-flora-label-share-working=share_working
+                data-flora-label-share-saved=share_saved
+                data-flora-label-share-error=share_error
             ></div>
             <div id=DEVICES_LABELS_ID hidden=true
                 data-flora-label-devices-title=devices_title.clone()
@@ -1177,6 +1218,13 @@ pub fn body_html(content: MessagingContent) -> String {
                     </button>
                     <p id=THREAD_EMPTY_ID class="flora-chat__empty">{select_conversation}</p>
                     <ol id=THREAD_ID class="flora-chat__messages" tabindex="0"></ol>
+                    <p
+                        id=SHARE_STATUS_ID
+                        class="flora-chat__share-status"
+                        role="status"
+                        aria-live="polite"
+                        hidden=true
+                    ></p>
                     <p id=CHAT_ERROR_ID class="flora-chat__error" role="alert" hidden=true>
                         {load_error.clone()}
                     </p>
