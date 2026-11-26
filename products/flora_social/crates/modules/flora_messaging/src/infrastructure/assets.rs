@@ -275,20 +275,76 @@ impl From<VideoAssetDbRow> for VideoAssetRow {
     }
 }
 
-#[allow(dead_code)]
-pub fn normalize_content_type(raw: Option<&str>, fallback: Option<&str>) -> String {
-    let pick = raw
-        .or(fallback)
-        .unwrap_or("application/octet-stream")
-        .split(';')
-        .next()
-        .unwrap_or("application/octet-stream")
-        .trim();
-    if pick.is_empty() {
-        "application/octet-stream".into()
-    } else {
-        pick.to_string()
+/// Kinds of opaque media the messaging module stores for chat bubbles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetMediaKind {
+    Image,
+    Voice,
+    Video,
+}
+
+/// Containers the server is willing to echo back in `X-Flora-*-Content-Type`.
+/// The payload stays opaque ciphertext; the list only keeps arbitrary or active
+/// types (`text/html`, `image/svg+xml`, …) from round-tripping.
+const IMAGE_MEDIA_TYPES: &[&str] = &[
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/avif",
+    "image/gif",
+    "image/x-flora-frc-i",
+];
+const VOICE_MEDIA_TYPES: &[&str] = &[
+    "audio/webm",
+    "audio/ogg",
+    "audio/mp4",
+    "audio/aac",
+    "audio/mpeg",
+    "audio/wav",
+    "audio/3gpp",
+    "audio/amr",
+];
+const VIDEO_MEDIA_TYPES: &[&str] = &["video/webm", "video/mp4", "video/quicktime", "video/3gpp"];
+
+/// Longest container declaration accepted from a client before it degrades to
+/// the opaque fallback.
+pub const ASSET_CONTENT_TYPE_MAX_CHARS: usize = 128;
+
+/// Type reported when the declaration is missing or not on the kind's list.
+pub const ASSET_FALLBACK_CONTENT_TYPE: &str = "application/octet-stream";
+
+fn allowed_media_types(kind: AssetMediaKind) -> &'static [&'static str] {
+    match kind {
+        AssetMediaKind::Image => IMAGE_MEDIA_TYPES,
+        AssetMediaKind::Voice => VOICE_MEDIA_TYPES,
+        AssetMediaKind::Video => VIDEO_MEDIA_TYPES,
     }
+}
+
+/// Picks the first declaration the kind allows, ignoring case and parameters.
+/// Anything else — including a missing declaration — becomes
+/// [`ASSET_FALLBACK_CONTENT_TYPE`].
+pub fn normalize_media_content_type(
+    kind: AssetMediaKind,
+    raw: Option<&str>,
+    fallback: Option<&str>,
+) -> String {
+    let allowed = allowed_media_types(kind);
+    raw.into_iter()
+        .chain(fallback)
+        .find_map(|candidate| {
+            let declared = declared_mime(candidate)?;
+            allowed.contains(&declared.as_str()).then_some(declared)
+        })
+        .unwrap_or_else(|| ASSET_FALLBACK_CONTENT_TYPE.to_string())
+}
+
+fn declared_mime(candidate: &str) -> Option<String> {
+    let trimmed = candidate.split(';').next()?.trim();
+    if trimmed.is_empty() || trimmed.len() > ASSET_CONTENT_TYPE_MAX_CHARS {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
 }
 
 // ── FSCP-G group opaque assets ──────────────────────────────────────────────
@@ -644,5 +700,79 @@ impl MessagingAssetRepo {
                 .map(|row| row.encrypted_bytes),
         };
         Ok(bytes.filter(|bytes| !bytes.is_empty()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_allow_listed_containers_survive_normalization() {
+        assert_eq!(
+            normalize_media_content_type(AssetMediaKind::Image, Some("IMAGE/PNG; q=1"), None),
+            "image/png"
+        );
+        assert_eq!(
+            normalize_media_content_type(AssetMediaKind::Image, Some("image/x-flora-frc-i"), None),
+            "image/x-flora-frc-i",
+            "native uploads FRC-I images through the same endpoint"
+        );
+        assert_eq!(
+            normalize_media_content_type(
+                AssetMediaKind::Voice,
+                None,
+                Some("audio/mp4; codecs=mp4a.40.5")
+            ),
+            "audio/mp4",
+            "HE-AAC asks for audio/mp4"
+        );
+        assert_eq!(
+            normalize_media_content_type(AssetMediaKind::Image, Some("text/html"), None),
+            ASSET_FALLBACK_CONTENT_TYPE
+        );
+        assert_eq!(
+            normalize_media_content_type(AssetMediaKind::Image, Some("image/svg+xml"), None),
+            ASSET_FALLBACK_CONTENT_TYPE,
+            "inline SVG is never echoed back"
+        );
+        assert_eq!(
+            normalize_media_content_type(
+                AssetMediaKind::Image,
+                Some("text/html"),
+                Some("image/webp")
+            ),
+            "image/webp",
+            "a rejected declaration falls through to the file part"
+        );
+        assert_eq!(
+            normalize_media_content_type(AssetMediaKind::Image, None, None),
+            ASSET_FALLBACK_CONTENT_TYPE
+        );
+    }
+
+    #[test]
+    fn a_kind_never_accepts_another_kinds_container() {
+        assert_eq!(
+            normalize_media_content_type(AssetMediaKind::Voice, Some("image/png"), None),
+            ASSET_FALLBACK_CONTENT_TYPE
+        );
+        assert_eq!(
+            normalize_media_content_type(AssetMediaKind::Video, Some("audio/webm"), None),
+            ASSET_FALLBACK_CONTENT_TYPE
+        );
+        assert_eq!(
+            normalize_media_content_type(AssetMediaKind::Image, Some("video/mp4"), None),
+            ASSET_FALLBACK_CONTENT_TYPE
+        );
+    }
+
+    #[test]
+    fn oversized_declarations_degrade_to_opaque_bytes() {
+        let long = format!("image/{}", "a".repeat(ASSET_CONTENT_TYPE_MAX_CHARS));
+        assert_eq!(
+            normalize_media_content_type(AssetMediaKind::Image, Some(&long), None),
+            ASSET_FALLBACK_CONTENT_TYPE
+        );
     }
 }

@@ -23,7 +23,7 @@
 
 use std::future::Future;
 
-use flora_client_web::fscp_profile::{E2eApi, TransportError};
+use flora_client_web::fscp_profile::{E2eApi, FscpDeviceApi, TransportError};
 use serde_json::Value;
 
 use crate::bridge;
@@ -61,6 +61,12 @@ pub enum ChatApiError {
     /// A path segment is not a UUID.
     #[error("chat user id is not a uuid")]
     InvalidUser,
+    /// A key epoch id is not a UUID.
+    #[error("chat key epoch id is not a uuid")]
+    InvalidEpoch,
+    /// A device id is not a UUID.
+    #[error("chat device id is not a uuid")]
+    InvalidDevice,
 }
 
 /// Shell proxy path of the E2E state.
@@ -216,6 +222,51 @@ impl<H: JsonHttp> E2eApi for BridgeE2eApi<'_, H> {
     }
 }
 
+impl<H: JsonHttp> FscpDeviceApi for BridgeE2eApi<'_, H> {
+    async fn add_pending_device(
+        &self,
+        key_epoch_id: &str,
+        payload: &Value,
+    ) -> Result<Value, TransportError> {
+        let devices = devices_path(key_epoch_id).map_err(|_| TransportError::Protocol)?;
+        self.send("POST", &format!("{devices}/pending"), Some(payload))
+            .await
+    }
+
+    async fn list_devices(&self, key_epoch_id: &str) -> Result<Value, TransportError> {
+        let devices = devices_path(key_epoch_id).map_err(|_| TransportError::Protocol)?;
+        self.send("GET", &devices, None).await
+    }
+
+    async fn approve_device(
+        &self,
+        key_epoch_id: &str,
+        device_uuid: &str,
+        payload: &Value,
+    ) -> Result<Value, TransportError> {
+        let devices = devices_path(key_epoch_id).map_err(|_| TransportError::Protocol)?;
+        let device = device_uuid.trim();
+        if !chat::is_uuid(device) {
+            return Err(TransportError::Protocol);
+        }
+        self.send(
+            "POST",
+            &format!("{devices}/{device}/approve"),
+            Some(payload),
+        )
+        .await
+    }
+}
+
+/// `.../epochs/{keyEpochId}/devices` path, validated as a UUID.
+fn devices_path(key_epoch_id: &str) -> Result<String, ChatApiError> {
+    let epoch = key_epoch_id.trim();
+    if !chat::is_uuid(epoch) {
+        return Err(ChatApiError::InvalidEpoch);
+    }
+    Ok(format!("/api/messaging/e2e/epochs/{epoch}/devices"))
+}
+
 fn base(shell_origin: &str) -> Result<String, ChatApiError> {
     bridge::origin_only(shell_origin).ok_or(ChatApiError::InvalidOrigin)
 }
@@ -345,6 +396,65 @@ mod tests {
         let api = BridgeE2eApi::new(&http, SHELL);
         let error = block_on(api.try_get_user_e2e_public_key("../../me")).expect_err("protocol");
         assert_eq!(error, TransportError::Protocol);
+        assert!(http.calls.borrow().is_empty());
+    }
+
+    const EPOCH: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const DEVICE: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+    #[test]
+    fn device_enrollment_calls_are_epoch_scoped() {
+        let http = FakeHttp::with(vec![
+            Ok((
+                200,
+                r#"{"deviceUuid":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"}"#.to_string(),
+            )),
+            Ok((200, "[]".to_string())),
+            Ok((
+                200,
+                r#"{"deviceUuid":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"}"#.to_string(),
+            )),
+        ]);
+        let api = BridgeE2eApi::new(&http, SHELL);
+        let pending =
+            block_on(api.add_pending_device(EPOCH, &serde_json::json!({ "displayName": "Shell" })))
+                .expect("pending");
+        assert_eq!(pending["deviceUuid"], DEVICE);
+        let devices = block_on(api.list_devices(EPOCH)).expect("list");
+        assert!(devices.as_array().expect("array").is_empty());
+        let approved =
+            block_on(api.approve_device(EPOCH, DEVICE, &serde_json::json!({}))).expect("approve");
+        assert_eq!(approved["deviceUuid"], DEVICE);
+
+        let calls = http.calls.borrow();
+        assert_eq!(
+            calls[0].1,
+            format!("{SHELL}/api/messaging/e2e/epochs/{EPOCH}/devices/pending")
+        );
+        assert_eq!(calls[1].0, "GET");
+        assert_eq!(
+            calls[1].1,
+            format!("{SHELL}/api/messaging/e2e/epochs/{EPOCH}/devices")
+        );
+        assert_eq!(
+            calls[2].1,
+            format!("{SHELL}/api/messaging/e2e/epochs/{EPOCH}/devices/{DEVICE}/approve")
+        );
+    }
+
+    #[test]
+    fn non_uuid_epochs_and_devices_never_reach_the_network() {
+        let http = FakeHttp::with(vec![]);
+        let api = BridgeE2eApi::new(&http, SHELL);
+        assert_eq!(
+            block_on(api.list_devices("../../epochs")).unwrap_err(),
+            TransportError::Protocol
+        );
+        assert_eq!(
+            block_on(api.approve_device(EPOCH, "../../device", &serde_json::json!({})))
+                .unwrap_err(),
+            TransportError::Protocol
+        );
         assert!(http.calls.borrow().is_empty());
     }
 

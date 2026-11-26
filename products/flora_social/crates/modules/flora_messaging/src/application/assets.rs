@@ -11,11 +11,11 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::infrastructure::{
-    GroupImageAssetRow, GroupVoiceAssetRow, ImageAssetRow, VideoAssetRow, VoiceAssetRow,
-    fetch_group_image_asset, fetch_group_voice_asset, fetch_image_asset, fetch_video_asset,
-    fetch_voice_asset, insert_group_image_asset, insert_group_voice_asset, insert_image_asset,
-    insert_video_asset, insert_voice_asset, is_active_group_member, is_message_participant,
-    normalize_content_type,
+    AssetMediaKind, GroupImageAssetRow, GroupVoiceAssetRow, ImageAssetRow, VideoAssetRow,
+    VoiceAssetRow, fetch_group_image_asset, fetch_group_voice_asset, fetch_image_asset,
+    fetch_video_asset, fetch_voice_asset, insert_group_image_asset, insert_group_voice_asset,
+    insert_image_asset, insert_video_asset, insert_voice_asset, is_active_group_member,
+    is_message_participant, normalize_media_content_type,
 };
 
 pub const MAX_MESSAGE_IMAGE_BYTES: usize = 5 * 1024 * 1024;
@@ -76,7 +76,8 @@ impl AssetService {
         self.ensure_receiver_exists(to_user_uuid).await?;
         self.ensure_can_send(sender_uuid, to_user_uuid).await?;
 
-        let stored_ct = normalize_content_type(content_type, file_content_type);
+        let stored_ct =
+            normalize_media_content_type(AssetMediaKind::Image, content_type, file_content_type);
         let asset_uuid = Uuid::now_v7();
         insert_image_asset(
             &self.pool,
@@ -122,7 +123,8 @@ impl AssetService {
         self.ensure_receiver_exists(to_user_uuid).await?;
         self.ensure_can_send(sender_uuid, to_user_uuid).await?;
 
-        let stored_ct = normalize_content_type(None, file_content_type);
+        let stored_ct =
+            normalize_media_content_type(AssetMediaKind::Voice, None, file_content_type);
         let asset_uuid = Uuid::now_v7();
         insert_voice_asset(
             &self.pool,
@@ -164,7 +166,8 @@ impl AssetService {
         self.ensure_receiver_exists(to_user_uuid).await?;
         self.ensure_can_send(sender_uuid, to_user_uuid).await?;
 
-        let stored_ct = normalize_content_type(content_type, file_content_type);
+        let stored_ct =
+            normalize_media_content_type(AssetMediaKind::Video, content_type, file_content_type);
         let asset_uuid = Uuid::now_v7();
         insert_video_asset(
             &self.pool,
@@ -203,7 +206,8 @@ impl AssetService {
         self.ensure_active_group_member(conversation_uuid, uploader_uuid)
             .await?;
 
-        let stored_ct = normalize_content_type(content_type, file_content_type);
+        let stored_ct =
+            normalize_media_content_type(AssetMediaKind::Image, content_type, file_content_type);
         let asset_uuid = Uuid::now_v7();
         insert_group_image_asset(
             &self.pool,
@@ -248,7 +252,8 @@ impl AssetService {
         self.ensure_active_group_member(conversation_uuid, uploader_uuid)
             .await?;
 
-        let stored_ct = normalize_content_type(None, file_content_type);
+        let stored_ct =
+            normalize_media_content_type(AssetMediaKind::Voice, None, file_content_type);
         let asset_uuid = Uuid::now_v7();
         insert_group_voice_asset(
             &self.pool,

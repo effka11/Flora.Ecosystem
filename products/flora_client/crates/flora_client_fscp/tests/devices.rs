@@ -1,0 +1,254 @@
+//! Device enrollment kernel (`src/devices.rs`) against a scriptable `FscpDeviceApi` fake.
+//!
+//! Every server call is captured, so the tests assert both the request shape and the Ed25519
+//! approve signature over the server's canonical line. `block_on` is the same hand-written executor
+//! the rest of this crate's tests use; each fake future completes on its first poll.
+
+use std::cell::RefCell;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
+use flora_client_fscp::{
+    FscpDeviceApi, FscpDeviceError, TransportError, approve_pending_device, list_devices,
+    register_pending_device,
+};
+use fscp_client::FscpLocalMaterial;
+use fscp_crypto::base64url;
+use fscp_crypto::ed25519::{Ed25519Keypair, Ed25519PublicKey, Ed25519Signature, verify_detached};
+use serde_json::{Value, json};
+
+// ---------------------------------------------------------------------------
+// Deterministic executor
+// ---------------------------------------------------------------------------
+
+struct ThreadWaker(Thread);
+
+impl Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+    let mut context = Context::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => thread::park(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const OWNER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const EPOCH: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const APPROVER: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const NEW_DEVICE: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+fn identity(seed: u8, device: Option<&str>) -> FscpLocalMaterial {
+    let signing = Ed25519Keypair::from_seed(&[seed; 32]);
+    FscpLocalMaterial::new(
+        [seed; 32],
+        *signing.secret_key_bytes(),
+        device.map(str::to_owned),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Fake server
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct FakeDeviceApi {
+    pending: RefCell<Option<Value>>,
+    list: RefCell<Option<Value>>,
+    approve: RefCell<Option<Value>>,
+    pending_calls: RefCell<Vec<(String, Value)>>,
+    list_calls: RefCell<Vec<String>>,
+    approve_calls: RefCell<Vec<(String, String, Value)>>,
+}
+
+impl FakeDeviceApi {
+    fn with_pending(value: Value) -> Self {
+        let api = Self::default();
+        *api.pending.borrow_mut() = Some(value);
+        api
+    }
+
+    fn with_list(value: Value) -> Self {
+        let api = Self::default();
+        *api.list.borrow_mut() = Some(value);
+        api
+    }
+
+    fn with_approve(value: Value) -> Self {
+        let api = Self::default();
+        *api.approve.borrow_mut() = Some(value);
+        api
+    }
+}
+
+impl FscpDeviceApi for FakeDeviceApi {
+    async fn add_pending_device(
+        &self,
+        key_epoch_id: &str,
+        payload: &Value,
+    ) -> Result<Value, TransportError> {
+        self.pending_calls
+            .borrow_mut()
+            .push((key_epoch_id.to_string(), payload.clone()));
+        self.pending.borrow().clone().ok_or(TransportError::Network)
+    }
+
+    async fn list_devices(&self, key_epoch_id: &str) -> Result<Value, TransportError> {
+        self.list_calls.borrow_mut().push(key_epoch_id.to_string());
+        self.list.borrow().clone().ok_or(TransportError::Network)
+    }
+
+    async fn approve_device(
+        &self,
+        key_epoch_id: &str,
+        device_uuid: &str,
+        payload: &Value,
+    ) -> Result<Value, TransportError> {
+        self.approve_calls.borrow_mut().push((
+            key_epoch_id.to_string(),
+            device_uuid.to_string(),
+            payload.clone(),
+        ));
+        self.approve.borrow().clone().ok_or(TransportError::Network)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pending_registration_publishes_the_local_public_keys() {
+    let material = identity(1, None);
+    let api = FakeDeviceApi::with_pending(json!({ "deviceUuid": NEW_DEVICE }));
+    let pending = block_on(register_pending_device(&api, &material, EPOCH, "Shell"))
+        .expect("pending registration");
+
+    assert_eq!(pending.device_uuid, NEW_DEVICE);
+    let calls = api.pending_calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, EPOCH);
+    let signing =
+        Ed25519Keypair::from_secret_key_bytes(material.signing_private_key()).expect("signing key");
+    assert_eq!(
+        calls[0].1["signingPublicKeyBase64Url"],
+        base64url::encode(signing.public_key().as_bytes())
+    );
+    assert_eq!(
+        calls[0].1["agreementPublicKeyBase64Url"],
+        flora_client_fscp::agreement_public_key_base64_url(&material)
+    );
+    assert_eq!(calls[0].1["displayName"], "Shell");
+}
+
+#[test]
+fn approve_signs_the_server_canonical_line() {
+    let material = identity(2, Some(APPROVER));
+    let api = FakeDeviceApi::with_approve(json!({
+        "deviceUuid": NEW_DEVICE,
+        "trustedDeviceApprovalToken": "approval-token",
+        "trustedDeviceApprovalTokenExpiresAt": "2026-11-26T11:00:00Z"
+    }));
+    let approval = block_on(approve_pending_device(
+        &api, &material, OWNER, EPOCH, NEW_DEVICE,
+    ))
+    .expect("approve");
+
+    assert_eq!(approval.device_uuid, NEW_DEVICE);
+    assert_eq!(
+        approval.trusted_device_approval_token.as_deref(),
+        Some("approval-token")
+    );
+    let calls = api.approve_calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, EPOCH);
+    assert_eq!(calls[0].1, NEW_DEVICE);
+    assert_eq!(calls[0].2["approvingDeviceUuid"], APPROVER);
+
+    let canonical = format!(
+        "flora.messaging.device-approve.v1 | {OWNER} | {EPOCH} | {NEW_DEVICE} | {APPROVER}"
+    );
+    let signature = calls[0].2["approvalSignatureBase64Url"]
+        .as_str()
+        .expect("signature");
+    let signature = Ed25519Signature::from_slice(&base64url::decode(signature).expect("decode"))
+        .expect("signature shape");
+    let public =
+        Ed25519PublicKey::from_slice(&material.signing_private_key()[32..]).expect("public key");
+    verify_detached(&public, canonical.as_bytes(), &signature).expect("signature verifies");
+}
+
+#[test]
+fn an_unregistered_device_cannot_approve_and_never_calls_the_server() {
+    let material = identity(3, None);
+    let api = FakeDeviceApi::with_approve(json!({ "deviceUuid": NEW_DEVICE }));
+    let error = block_on(approve_pending_device(
+        &api, &material, OWNER, EPOCH, NEW_DEVICE,
+    ))
+    .expect_err("unregistered");
+    assert!(matches!(error, FscpDeviceError::NotRegistered));
+    assert!(api.approve_calls.borrow().is_empty());
+}
+
+#[test]
+fn the_device_list_maps_statuses_and_rejects_incomplete_rows() {
+    let api = FakeDeviceApi::with_list(json!([
+        {
+            "deviceUuid": APPROVER,
+            "keyEpochId": EPOCH,
+            "displayName": "Old phone",
+            "signingPublicKeyBase64Url": "s",
+            "agreementPublicKeyBase64Url": "a",
+            "status": "Active",
+            "createdAt": "2026-11-20T10:00:00Z"
+        },
+        {
+            "deviceUuid": NEW_DEVICE,
+            "keyEpochId": EPOCH,
+            "signingPublicKeyBase64Url": "s",
+            "agreementPublicKeyBase64Url": "a",
+            "status": "Pending",
+            "createdAt": "2026-11-26T10:00:00Z"
+        }
+    ]));
+    let devices = block_on(list_devices(&api, EPOCH)).expect("list");
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].status.as_str(), "Active");
+    assert_eq!(devices[1].status.as_str(), "Pending");
+    assert_eq!(devices[1].display_name, "");
+
+    let incomplete = FakeDeviceApi::with_list(json!([{ "deviceUuid": APPROVER }]));
+    assert!(matches!(
+        block_on(list_devices(&incomplete, EPOCH)),
+        Err(FscpDeviceError::Protocol)
+    ));
+}
+
+#[test]
+fn transport_failures_surface_unchanged() {
+    let material = identity(4, None);
+    let api = FakeDeviceApi::default();
+    assert!(matches!(
+        block_on(register_pending_device(&api, &material, EPOCH, "Shell")),
+        Err(FscpDeviceError::Transport(TransportError::Network))
+    ));
+}

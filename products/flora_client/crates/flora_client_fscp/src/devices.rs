@@ -1,0 +1,420 @@
+//! Device enrollment — pending registration, device listing and trusted-device approve
+//! (`documents/security/e2e_security.md` §Devices).
+//!
+//! The server half of the flow exists in `flora-messaging`; this module is the I/O-free client
+//! orchestration the host adapters call. It owns no UI and no storage: the pending device's keys
+//! already live in [`FscpLocalMaterial`], the approve signature uses the local device signing key,
+//! and every server call travels through [`FscpDeviceApi`].
+//!
+//! # Why a separate port
+//!
+//! [`crate::E2eApi`] is the bootstrap/backup surface and is implemented by every existing adapter
+//! and fake. Device enrollment is a different concern with its own endpoints, so it gets its own
+//! port instead of widening the established trait for all implementors.
+//!
+//! # Security invariants
+//!
+//! - The approve request is signed with the *stored* device signing key over the server's canonical
+//!   `flora.messaging.device-approve.v1 | userUuid | keyEpochId | newDeviceUuid | approvingDeviceUuid`
+//!   line; a JWT alone never makes a device trusted.
+//! - The approving device must already carry a server-assigned id ([`FscpLocalMaterial::device_uuid_from_server`]);
+//!   without one the call fails closed instead of inventing an id.
+//! - A pending device's public keys are derived from the same [`FscpLocalMaterial`] the rest of the
+//!   client uses, so the registered keys cannot drift from the keys that later sign messages.
+//! - Device-list parsing is strict about the fields the kernel consumes and passes `status`
+//!   through by name (`Pending` / `Active` / `Revoked`, anything else kept verbatim as unknown).
+
+use std::future::Future;
+
+use fscp_client::{DeviceApproveFields, FscpLocalMaterial, device_approve_canonical};
+use fscp_crypto::base64url;
+use fscp_crypto::ed25519::Ed25519Keypair;
+use serde_json::Value;
+
+use crate::TransportError;
+use crate::keys::agreement_public_key_base64_url;
+
+/// The three device-registry calls of `e2e_security.md` §Devices.
+///
+/// Payloads stay [`Value`]: the server DTOs are generated in `flora-messaging-contracts`, but the
+/// client crate does not depend on Social contracts, and the shapes here are two flat objects.
+pub trait FscpDeviceApi {
+    /// `POST /api/messaging/e2e/epochs/{keyEpochId}/devices/pending`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TransportError`] when the call fails.
+    fn add_pending_device(
+        &self,
+        key_epoch_id: &str,
+        payload: &Value,
+    ) -> impl Future<Output = Result<Value, TransportError>>;
+
+    /// `GET /api/messaging/e2e/epochs/{keyEpochId}/devices`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TransportError`] when the call fails.
+    fn list_devices(
+        &self,
+        key_epoch_id: &str,
+    ) -> impl Future<Output = Result<Value, TransportError>>;
+
+    /// `POST /api/messaging/e2e/epochs/{keyEpochId}/devices/{deviceUuid}/approve`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TransportError`] when the call fails.
+    fn approve_device(
+        &self,
+        key_epoch_id: &str,
+        device_uuid: &str,
+        payload: &Value,
+    ) -> impl Future<Output = Result<Value, TransportError>>;
+}
+
+/// Failure of one enrollment step.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FscpDeviceError {
+    /// The server call failed (network, status, deadline).
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+    /// The server payload lacks a field the kernel consumes.
+    #[error("FSCP devices: malformed server payload.")]
+    Protocol,
+    /// The local material carries no server device id, so it cannot approve another device.
+    #[error("FSCP devices: this device has no server device id.")]
+    NotRegistered,
+    /// The stored signing key is not a valid Ed25519 secret.
+    #[error("FSCP devices: signing key is invalid.")]
+    Signing,
+}
+
+/// `status` of one `user_device_keys` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FscpDeviceStatus {
+    /// Registered, waiting for an active device of the same epoch to approve it.
+    Pending,
+    /// Trusted in this epoch.
+    Active,
+    /// Revoked; the server refuses it as an approve source or recovery target.
+    Revoked,
+    /// A status this client does not know (forward compatibility).
+    Unknown(String),
+}
+
+impl FscpDeviceStatus {
+    /// The server's literal status string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Active => "Active",
+            Self::Revoked => "Revoked",
+            Self::Unknown(value) => value,
+        }
+    }
+
+    fn from_server(value: &str) -> Self {
+        match value {
+            "Pending" => Self::Pending,
+            "Active" => Self::Active,
+            "Revoked" => Self::Revoked,
+            other => Self::Unknown(other.to_string()),
+        }
+    }
+}
+
+/// One entry of `GET .../epochs/{keyEpochId}/devices`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FscpDeviceEntry {
+    /// Server device id (UUID).
+    pub device_uuid: String,
+    /// Epoch the device is bound to.
+    pub key_epoch_id: String,
+    /// Human-readable label; empty when the client registered none.
+    pub display_name: String,
+    /// Ed25519 public key used by `device-approve` and D2D signatures.
+    pub signing_public_key_base64_url: String,
+    /// X25519 public key the D2D recovery envelope is encrypted to.
+    pub agreement_public_key_base64_url: String,
+    /// Trust status in this epoch.
+    pub status: FscpDeviceStatus,
+    /// Server `createdAt` string, passed through.
+    pub created_at: String,
+}
+
+/// Result of a successful pending registration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FscpPendingDevice {
+    /// Server id of the pending device; the target of the later approve.
+    pub device_uuid: String,
+}
+
+/// Result of a successful approve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FscpDeviceApproval {
+    /// The device that became active.
+    pub device_uuid: String,
+    /// Short-lived token `unlock-complete` needs when the account is `recovering`.
+    pub trusted_device_approval_token: Option<String>,
+}
+
+/// Registers this device's public keys as pending in `key_epoch_id`.
+///
+/// The caller supplies the material that will later sign messages; the public halves are derived
+/// here so registration cannot publish a key the client does not hold.
+///
+/// # Errors
+///
+/// [`FscpDeviceError::Signing`] when the stored signing key is malformed,
+/// [`FscpDeviceError::Transport`] when the server call fails, and
+/// [`FscpDeviceError::Protocol`] when the response has no `deviceUuid`.
+pub async fn register_pending_device<A: FscpDeviceApi>(
+    api: &A,
+    material: &FscpLocalMaterial,
+    key_epoch_id: &str,
+    display_name: &str,
+) -> Result<FscpPendingDevice, FscpDeviceError> {
+    let payload = pending_payload(material, display_name)?;
+    let raw = api
+        .add_pending_device(key_epoch_id.trim(), &payload)
+        .await
+        .map_err(FscpDeviceError::Transport)?;
+    Ok(FscpPendingDevice {
+        device_uuid: required_string(&raw, "deviceUuid")?,
+    })
+}
+
+/// Lists the devices bound to `key_epoch_id`.
+///
+/// # Errors
+///
+/// [`FscpDeviceError::Transport`] when the call fails and [`FscpDeviceError::Protocol`] when the
+/// payload is not a device array.
+pub async fn list_devices<A: FscpDeviceApi>(
+    api: &A,
+    key_epoch_id: &str,
+) -> Result<Vec<FscpDeviceEntry>, FscpDeviceError> {
+    let raw = api
+        .list_devices(key_epoch_id.trim())
+        .await
+        .map_err(FscpDeviceError::Transport)?;
+    parse_device_entries(&raw)
+}
+
+/// Approves `new_device_uuid` with this device's signing key.
+///
+/// The canonical line follows the server (`flora.messaging.device-approve.v1`, ids lowercased and
+/// trimmed) so an uppercase UUID from a UI cannot produce an unverifiable signature.
+///
+/// # Errors
+///
+/// [`FscpDeviceError::NotRegistered`] when the local material has no server device id,
+/// [`FscpDeviceError::Signing`] when the key is malformed, [`FscpDeviceError::Transport`] when the
+/// server call fails, and [`FscpDeviceError::Protocol`] when the response has no `deviceUuid`.
+pub async fn approve_pending_device<A: FscpDeviceApi>(
+    api: &A,
+    material: &FscpLocalMaterial,
+    owner_user_uuid: &str,
+    key_epoch_id: &str,
+    new_device_uuid: &str,
+) -> Result<FscpDeviceApproval, FscpDeviceError> {
+    let approving_device_uuid = material
+        .device_uuid_from_server()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or(FscpDeviceError::NotRegistered)?
+        .to_ascii_lowercase();
+    let owner = owner_user_uuid.trim().to_ascii_lowercase();
+    let key_epoch_id = key_epoch_id.trim().to_ascii_lowercase();
+    let new_device_uuid = new_device_uuid.trim().to_ascii_lowercase();
+    let canonical = approve_canonical(
+        &owner,
+        &key_epoch_id,
+        &new_device_uuid,
+        &approving_device_uuid,
+    );
+    let signing = Ed25519Keypair::from_secret_key_bytes(material.signing_private_key())
+        .map_err(|_| FscpDeviceError::Signing)?;
+    let signature = signing.sign_detached(canonical.as_bytes());
+    let payload = serde_json::json!({
+        "approvingDeviceUuid": approving_device_uuid,
+        "approvalSignatureBase64Url": base64url::encode(signature.as_bytes()),
+    });
+    let raw = api
+        .approve_device(&key_epoch_id, &new_device_uuid, &payload)
+        .await
+        .map_err(FscpDeviceError::Transport)?;
+    let trusted_device_approval_token = raw
+        .get("trustedDeviceApprovalToken")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(FscpDeviceApproval {
+        device_uuid: required_string(&raw, "deviceUuid")?,
+        trusted_device_approval_token,
+    })
+}
+
+/// Strict parse of `GET .../devices`: a JSON array of complete entries.
+///
+/// # Errors
+///
+/// [`FscpDeviceError::Protocol`] when the value is not an array or an entry lacks a consumed field.
+pub fn parse_device_entries(value: &Value) -> Result<Vec<FscpDeviceEntry>, FscpDeviceError> {
+    let entries = value.as_array().ok_or(FscpDeviceError::Protocol)?;
+    entries.iter().map(parse_device_entry).collect()
+}
+
+fn pending_payload(
+    material: &FscpLocalMaterial,
+    display_name: &str,
+) -> Result<Value, FscpDeviceError> {
+    let signing = Ed25519Keypair::from_secret_key_bytes(material.signing_private_key())
+        .map_err(|_| FscpDeviceError::Signing)?;
+    Ok(serde_json::json!({
+        "signingPublicKeyBase64Url": base64url::encode(signing.public_key().as_bytes()),
+        "agreementPublicKeyBase64Url": agreement_public_key_base64_url(material),
+        "displayName": display_name,
+    }))
+}
+
+fn approve_canonical(
+    owner_user_uuid: &str,
+    key_epoch_id: &str,
+    new_device_uuid: &str,
+    approving_device_uuid: &str,
+) -> String {
+    let owner = owner_user_uuid.trim().to_ascii_lowercase();
+    let epoch = key_epoch_id.trim().to_ascii_lowercase();
+    let new_device = new_device_uuid.trim().to_ascii_lowercase();
+    let approving = approving_device_uuid.trim().to_ascii_lowercase();
+    device_approve_canonical(&DeviceApproveFields {
+        user_uuid: &owner,
+        key_epoch_id: &epoch,
+        new_device_uuid: &new_device,
+        approving_device_uuid: &approving,
+    })
+}
+
+fn parse_device_entry(value: &Value) -> Result<FscpDeviceEntry, FscpDeviceError> {
+    let object = value.as_object().ok_or(FscpDeviceError::Protocol)?;
+    Ok(FscpDeviceEntry {
+        device_uuid: required_object_string(object, "deviceUuid")?,
+        key_epoch_id: required_object_string(object, "keyEpochId")?,
+        display_name: object
+            .get("displayName")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        signing_public_key_base64_url: required_object_string(object, "signingPublicKeyBase64Url")?,
+        agreement_public_key_base64_url: required_object_string(
+            object,
+            "agreementPublicKeyBase64Url",
+        )?,
+        status: FscpDeviceStatus::from_server(&required_object_string(object, "status")?),
+        created_at: required_object_string(object, "createdAt")?,
+    })
+}
+
+fn required_string(value: &Value, key: &str) -> Result<String, FscpDeviceError> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .ok_or(FscpDeviceError::Protocol)
+}
+
+fn required_object_string(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<String, FscpDeviceError> {
+    object
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .ok_or(FscpDeviceError::Protocol)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn identity(seed: u8) -> FscpLocalMaterial {
+        let signing = Ed25519Keypair::from_seed(&[seed; 32]);
+        FscpLocalMaterial::new([seed; 32], *signing.secret_key_bytes(), None)
+    }
+
+    #[test]
+    fn statuses_round_trip_and_unknown_is_kept() {
+        assert_eq!(FscpDeviceStatus::from_server("Pending").as_str(), "Pending");
+        assert_eq!(FscpDeviceStatus::from_server("Active").as_str(), "Active");
+        assert_eq!(FscpDeviceStatus::from_server("Revoked").as_str(), "Revoked");
+        assert_eq!(
+            FscpDeviceStatus::from_server("Rotating").as_str(),
+            "Rotating"
+        );
+    }
+
+    #[test]
+    fn devices_parse_only_complete_entries() {
+        let value = json!([{
+            "deviceUuid": "11111111-1111-4111-8111-111111111111",
+            "keyEpochId": "22222222-2222-4222-8222-222222222222",
+            "signingPublicKeyBase64Url": "sss",
+            "agreementPublicKeyBase64Url": "aaa",
+            "status": "Pending",
+            "createdAt": "2026-11-26T10:00:00Z"
+        }]);
+        let entry = parse_device_entries(&value).expect("one device");
+        assert_eq!(entry.len(), 1);
+        assert_eq!(entry[0].display_name, "");
+        assert_eq!(entry[0].status, FscpDeviceStatus::Pending);
+
+        assert!(matches!(
+            parse_device_entries(&json!({})),
+            Err(FscpDeviceError::Protocol)
+        ));
+        assert!(matches!(
+            parse_device_entries(&json!([{ "deviceUuid": "1" }])),
+            Err(FscpDeviceError::Protocol)
+        ));
+    }
+
+    #[test]
+    fn the_pending_payload_publishes_the_local_halves() {
+        let material = identity(7);
+        let payload = pending_payload(&material, "Phone").expect("payload");
+        let signing = Ed25519Keypair::from_secret_key_bytes(material.signing_private_key())
+            .expect("signing key");
+        assert_eq!(
+            payload["signingPublicKeyBase64Url"],
+            base64url::encode(signing.public_key().as_bytes())
+        );
+        assert_eq!(
+            payload["agreementPublicKeyBase64Url"],
+            agreement_public_key_base64_url(&material)
+        );
+        assert_eq!(payload["displayName"], "Phone");
+    }
+
+    #[test]
+    fn the_approve_canonical_lowercases_and_trims() {
+        let canonical = approve_canonical(
+            " AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA ",
+            " BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB ",
+            " CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC ",
+            " DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD ",
+        );
+        assert_eq!(
+            canonical,
+            "flora.messaging.device-approve.v1 | aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa | bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb | cccccccc-cccc-4ccc-8ccc-cccccccccccc | dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        );
+    }
+}

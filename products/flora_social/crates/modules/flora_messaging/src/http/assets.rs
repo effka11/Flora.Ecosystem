@@ -413,6 +413,22 @@ fn harden_private_blob_headers(headers: &mut HeaderMap) {
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    // ADR-10 media hardening: chat assets are ciphertext, never inline content.
+    // `attachment` keeps a mistaken navigation from rendering the blob, the
+    // sandboxed CSP is inert on a fetch body but holds if it is ever framed, and
+    // `no-referrer` keeps the asset URL out of outbound requests.
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; frame-ancestors 'none'"),
+    );
 }
 
 fn asset_err(err: AssetError) -> Response {
@@ -458,4 +474,93 @@ async fn parse_uuid_field(
 ) -> Result<Uuid, Response> {
     let text = field_text(field).await?;
     Uuid::parse_str(text.trim()).map_err(|_| bad_request(&format!("Некорректный {name}.")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opaque_media_blobs_are_attachments_with_a_sandboxed_policy() {
+        let response =
+            image_video_blob_response(vec![1, 2, 3], "image/jpeg", "X-Flora-Image-Content-Type");
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).expect("content type"),
+            "application/octet-stream",
+            "the body is ciphertext, never an inline image"
+        );
+        assert_eq!(
+            headers
+                .get("x-flora-image-content-type")
+                .expect("side header"),
+            "image/jpeg"
+        );
+        assert_eq!(
+            headers
+                .get(header::CONTENT_DISPOSITION)
+                .expect("disposition"),
+            "attachment"
+        );
+        assert_eq!(
+            headers.get(header::REFERRER_POLICY).expect("referrer"),
+            "no-referrer"
+        );
+        assert_eq!(
+            headers.get(header::CONTENT_SECURITY_POLICY).expect("csp"),
+            "sandbox; frame-ancestors 'none'"
+        );
+        assert_eq!(
+            headers
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .expect("nosniff"),
+            "nosniff"
+        );
+        assert_eq!(
+            headers.get(header::CACHE_CONTROL).expect("cache"),
+            "private, no-store, max-age=0"
+        );
+    }
+
+    #[test]
+    fn voice_blobs_keep_duration_and_container_in_side_headers() {
+        let response = voice_blob_response(vec![1], "audio/webm", 1_500);
+        let headers = response.headers();
+        assert_eq!(
+            headers
+                .get("x-flora-voice-content-type")
+                .expect("side header"),
+            "audio/webm"
+        );
+        assert_eq!(
+            headers.get("x-flora-voice-duration-ms").expect("duration"),
+            "1500"
+        );
+        assert_eq!(
+            headers
+                .get(header::CONTENT_DISPOSITION)
+                .expect("disposition"),
+            "attachment"
+        );
+    }
+
+    #[test]
+    fn an_invalid_container_header_is_dropped_instead_of_echoed() {
+        let response =
+            image_video_blob_response(vec![1], "bad\r\ntype", "X-Flora-Video-Content-Type");
+        assert!(
+            response
+                .headers()
+                .get("x-flora-video-content-type")
+                .is_none()
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .expect("content type"),
+            "application/octet-stream"
+        );
+    }
 }

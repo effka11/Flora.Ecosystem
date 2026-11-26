@@ -22,7 +22,9 @@
 //! [`OwnerSerializer`] gate), and the login-sync surface: the server backup
 //! ([`ensure_key_backup_on_server`] with its ports, options and skip vocabulary) and the orchestrator
 //! [`sync_fscp_on_login`] with [`FscpSyncPorts`] / [`FscpSyncOnLoginOptions`] /
-//! [`FscpSyncOnLoginResult`]), and the epoch check ([`check_fscp_epoch`]).
+//! [`FscpSyncOnLoginResult`]), the epoch check ([`check_fscp_epoch`]), and the device enrollment
+//! kernel ([`register_pending_device`] / [`list_devices`] / [`approve_pending_device`] over
+//! [`FscpDeviceApi`]).
 //!
 //! # Boundaries
 //!
@@ -42,6 +44,7 @@
 //!   and the writer of `fscp.*` state remains `flora-client-fscp-state`.
 
 mod bootstrap;
+mod devices;
 mod epoch;
 mod key_backup_bootstrap;
 mod keys;
@@ -55,6 +58,11 @@ pub use bootstrap::{
     finalize_restored_material, finalize_with_server_pubkey, publish_agreement_public_key,
     publish_local_key_confirmed, restore_failure_result, restore_from_password_backup,
     retry_pending_fscp_operation, sync_fscp_device_uuid,
+};
+pub use devices::{
+    FscpDeviceApi, FscpDeviceApproval, FscpDeviceEntry, FscpDeviceError, FscpDeviceStatus,
+    FscpPendingDevice, approve_pending_device, list_devices, parse_device_entries,
+    register_pending_device,
 };
 pub use epoch::{FscpClientEpoch, FscpEpochError, FscpEpochOutcome, check_fscp_epoch};
 pub use key_backup_bootstrap::{

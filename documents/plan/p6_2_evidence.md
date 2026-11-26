@@ -1111,3 +1111,116 @@
 
 - Stickers (нет wire-kind: frozen v1 hardening сводит `sticker` к `unknown`; нужен product/wire-решение), collage сверх 4, voice/video-коллажи с фото, media hardening/signed URL и DOM-to-image share export — P6-4; FRC-V/FRC-I decode в web shell (native-only codecs; parity — P7-4); HE-AAC transcode; групповой голос/фото/видео; WebKit recording/video E2E.
 - key-backup upload (heal) с паролем (blocked: нужен proven-password seam, bootstrap cut), bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**
+
+## Slice P6-2s — chat media hardening (2026-11-26)
+
+- **Вход:** HEAD `8ace83b` (`p6-2r`), дерево чистое. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; stickers/share export, bootstrap/approve/wipe, key-backup upload и provisioning не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2s | chat media hardening | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; stickers, media-origin signed URL, share export, bootstrap/approve/wipe, provisioning — residual) | гейты ниже | per-kind MIME allow-list; hardened blob headers; media E2E results now gate the run; 6 unit tests; E2E 45/48 green`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| MIME policy | `flora-messaging::infrastructure::assets` получил `AssetMediaKind` и `normalize_media_content_type`: регистр и параметры нормализуются, allow-list — по виду ассета (image: jpeg/png/webp/avif/gif/`x-flora-frc-i`; voice: webm/ogg/mp4/aac/mpeg/wav/3gpp/amr; video: webm/mp4/quicktime/3gpp). Чужой вид, отсутствующий или >128-символьный тип деградирует в `application/octet-stream`; значение больше не эхоится произвольно. |
+| Native parity | В allow-list сохранены `image/x-flora-frc-i` (mobile FRC-I) и HE-AAC `audio/mp4`, поэтому native-загрузки и legacy web не меняют поведение. |
+| Blob headers | `http::assets` на GET-ответах отдаёт `Content-Disposition: attachment`, `Content-Security-Policy: sandbox; frame-ancestors 'none'`, `Referrer-Policy: no-referrer` поверх прежних `application/octet-stream`, `nosniff`, `private, no-store, max-age=0`; `X-Flora-*-Content-Type` несёт только allow-listed контейнер. |
+| E2E harness | `bridge_e2e_stub.mjs` зеркалит новые заголовки; media-сценарии (`notify`/`voice`/`photo`/`collage`/`video`/`video-transcode`) теперь возвращают `status: "ran"`, поэтому их `passed` реально гейтит отчёт, а лейбл слайса — `P6-2s-chat-media-hardening`. |
+
+### Архитектурное решение
+
+- **Allow-list — единственный контроль метаданных ассета.** Сервер хранит и возвращает внутренний контейнер E2E-payload'а, но не расшифровывает его; поэтому политика применяется к декларируемому типу: активные (`text/html`, `image/svg+xml`) и чужие виду типы не пересекают границу. Деградация в `application/octet-stream` вместо `4xx` выбрана ради старых native-клиентов: неизвестный контейнер не ломает загрузку, но и не попадает в заголовки.
+- **Заголовки повторяют media byte-route.** `products/flora_social/src/media.rs` уже отдаёт attachment/`sandbox; frame-ancestors 'none'`/`no-referrer` для `msg_`-медиа; тот же policy применён к session/bridge-пути `/api/messaging/{image,voice,video}-assets`. Payload остаётся `application/octet-stream`, shell его не рендерит напрямую, а расшифровывает fetch'ем; клиент читает контейнер из wire-блока, а не из ответа, поэтому клиентских правок нет.
+- **Signed URL не вводится.** Chat-медиа — ciphertext за bridge; signed URL относится к media-origin для plaintext-медиа (`W7a3`/P6-4) и здесь дал бы bearer-ссылку на зашифрованный блоб без выгоды для расшифровки. Это записанный residual, а не забытая часть слайса.
+- **Честный E2E-гейт.** Media-сценарии раньше возвращали результат без `status`, и `report.passed` их игнорировал; теперь успешный media-прогон помечен `ran`, и падение любого проверяемого media-кейса валит `bridge_e2e`.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Публичные HTTP-контракты `flora-api` (формы DTO), схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты; i18n/контрактные артефакты не менялись.
+- `/flora-fscp-e2e` применён: менялись только метаданные и заголовки opaque-ассетов, не конверт, не эпохи, не ключи.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo test --workspace` | **2683 passed, 0 failed, 7 ignored** (+6) |
+| `cargo test -p flora-messaging --lib` | **84** (+6: allow-list/параметры/fallback, чужой вид, oversized, attachment/sandbox-заголовки, voice-заголовки, невалидный контейнер не эхоится) |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | 68 (без изменений) |
+| contracts `check` / `generate --check` | 10 schemas / 18 artifacts |
+| `node tools/check_path_names.mjs` | 2 895 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 134 files, 0 broken |
+| `node tools/check_fscp_purity.mjs` | 0 violations |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` / `npm run lint` | ok / 0 errors (30 pre-existing mobile warnings) |
+| `node tools/p6_2/bridge_e2e.mjs` | **48 результатов: 45 ran зелёные, 3 WebKit skipped** (`voice`/`video`/`video-transcode` — нет fake capture/MediaRecorder); media-сценарии 18 = 6 × 3: 15 ran зелёные (`notify`/`voice`/`photo`/`collage`/`video`/`video-transcode` в Chromium/Firefox; `photo`/`collage`/`notify` в WebKit); axe 0; console — только ожидаемые 404; chat artifact не менялся (`13e07b8e50e9eef6`, 565 677 B gzip) |
+
+### Residual (P6-2 не закрыт)
+
+- Stickers (нет wire-kind: frozen v1 hardening сводит `sticker` к `unknown`; нужен product/wire-решение), collage сверх 4, voice/video-коллажи с фото, DOM-to-image share export и media-origin signed URL для plaintext-медиа — P6-4; FRC-V/FRC-I decode в web shell (native-only codecs; parity — P7-4); HE-AAC transcode; групповой голос/фото/видео; WebKit recording/video E2E.
+- key-backup upload (heal) с паролем (blocked: нужен proven-password seam, bootstrap cut), bootstrap/approve/wipe, organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**
+
+## Slice P6-2t — device enrollment kernel (bootstrap slice 1) (2026-11-26)
+
+- **Вход:** HEAD `8ace83b` (`p6-2r`), поверх незакоммиченной волны `p6-2s`. Production cutover/G2/P4/P5 exit не объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; UI approve, bootstrap target-side, key-backup heal и provisioning не появлялись.
+- **Модель:** `opencode/go/deepseek-v4.1-flash` (in-thread).
+- `P6-2t | device enrollment kernel | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; approve UI, device-registry/epoch-identity migration, target D2D/unlock-complete, key-backup heal, wipe — residual) | гейты ниже | decisions recorded; FscpDeviceApi pending/list/approve; canonical Ed25519 approve; bridge adapter + UUID guards; 11 new tests`
+
+### Решения (зафиксированы)
+
+- [`p6_2_decisions.md`](p6_2_decisions.md) **D-P6-2-1 — stickers:** новый `sticker` kind запрещён frozen v1 (hardening → `unknown`), зарезервированный MIME отклонён; принят вариант «image-блок с прозрачным `image/webp` (fallback `image/png`) + клиентская подача», а до каталога — emoji/text. Wire/серверный allow-list/контракты не меняются.
+- [`p6_2_decisions.md`](p6_2_decisions.md) **D-P6-2-2 — bootstrap scope:** клиентской оркестрации approve/pending нет нигде (legacy TS содержит только API-обёртки); shell-устройство не в `user_device_keys`; `key_epoch_public_identities` создаётся только `POST epochs`/`PUT key-backup` с companion keys; `NoBackup` не даёт epoch id. Поэтому bootstrap разложен на P6-2t (ядро), P6-2u (реестр/эпоха + approve UI), P6-2v (target D2D/unlock-complete/wipe).
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Kernel | `flora-client-fscp::devices`: `FscpDeviceApi` (pending/list/approve), `FscpDeviceEntry`/`FscpDeviceStatus` со строгим разбором, `register_pending_device` (public-ключи из собственных `FscpLocalMaterial`), `approve_pending_device` (Ed25519 над canonical `flora.messaging.device-approve.v1 | userUuid | keyEpochId | newDeviceUuid | approvingDeviceUuid`, trim/lowercase UUID, `NotRegistered` без server id). |
+| Crate surface | `flora-client-web::fscp_profile` реэкспортирует новые типы/функции (single crate surface rule); новых зависимостей нет. |
+| Bridge adapter | `BridgeE2eApi` реализует `FscpDeviceApi` по путям `/api/messaging/e2e/epochs/{epoch}/devices[/pending|/{device}/approve]`; non-UUID epoch/device → `TransportError::Protocol` до сети. |
+| Tests | 4 unit (статусы, строгий parser, pending payload = local public halves, canonical trim/lowercase) + 5 integration (pending payload, approve-подпись проверяется `verify_detached` по canonical, unregistered fail-closed без вызова API, list/status/parser, transport propagation) + 2 wasm adapter (epoch-scoped URL, non-UUID guard). |
+
+### Архитектурное решение
+
+- **Отдельный порт, не расширение `E2eApi`.** `E2eApi` реализуют web-адаптер и пять test-fake'ов; добавление туда device-методов заставило бы править всех ради concern'а, который им не нужен. `FscpDeviceApi` — самостоятельный seam, реализуемый только теми хостами, которые включают enrollment.
+- **Подпись — единственный источник доверия.** Approve строится из stored device signing key и canonical-строки сервера; UUID нормализуются (trim/lowercase), чтобы UI с uppercase-ID не дал неверифицируемую подпись. JWT сам по себе устройство trusted не делает.
+- **Fail closed без server device id.** Устройство без `deviceUuidFromServer` не может approve: клиент не изобретает id и не пытается подписать «как будто» — возвращает `NotRegistered` и не ходит в сеть.
+- **Без UI в этом срезе.** Approve на незарегистрированном устройстве сервер отклонит; автопубликация нового ключа до approve сломала бы расшифровку у старого устройства; `NoBackup` не даёт epoch id. Кнопка без этих предусловий была бы нерабочей/небезопасной, поэтому срез — ядро и транспорт, а следующий начинается с миграции реестра/эпохи.
+- **Forward compatibility.** Неизвестный `status` устройства сохраняется строкой (`Unknown`), а не отбрасывается и не маппится в Active/Pending — будущий серверный статус не превратится в доверенное устройство.
+
+### Границы
+
+- Новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14. Публичные HTTP-контракты `flora-api`, схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не менялись; `products/fscp/ts`/`apps/web/lib/fscp` не тронуты; i18n/контрактные артефакты не менялись.
+- `/flora-fscp-e2e` применён: менялся только клиентский orchestration-слой, не конверт, не эпохи, не backup и не ключи.
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown -- -D warnings` | ok |
+| `cargo test --workspace` | **2692 passed, 0 failed, 7 ignored** (+9) |
+| `cargo test -p flora-client-fscp --lib` | **4** |
+| `cargo test -p flora-client-fscp --test devices` | **5** |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | **70** (+2) |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `node tools/check_path_names.mjs` | 2 898 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 135 files, 0 broken |
+| `node tools/check_fscp_purity.mjs` | 0 violations |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| Browser E2E | `bridge_e2e` **48 результатов: 45 ran зелёные, 3 WebKit skipped** (`voice`/`video`/`video-transcode`), лейбл `P6-2t-device-enrollment-kernel`; прежние сценарии без регрессий; chat artifact `1814f688ed042eb9` 1 766 047 B raw / **579 693 B gzip** (`chat` ≤1.3 MB) |
+
+### Residual (P6-2 не закрыт)
+
+- **P6-2u:** device-registry/epoch-identity prerequisite (heal/`PUT key-backup` с `epochIdentityPublicKeys` или `POST epochs`) и approve-UI на уже зарегистрированном устройстве; миграция легаси-устройства в `user_device_keys`.
+- **P6-2v:** target-side `GET recover-key`, открытие `DeviceToDeviceRecoveryEnvelope`, восстановление primary-epoch материала в `FscpLocalMaterial`, `unlock-complete` в FSM `recovering`, wipe старых ключей.
+- key-backup heal с паролем (blocked на proven-password seam: `ensure_key_backup_on_server` пишет только `missing`/`unreadable` при `authoritative_overwrite`, healthy backup → `unchanged`); stickers — каталог/UI по D-P6-2-1; collage сверх 4, voice/video-коллажи, DOM-to-image share export и media-origin signed URL — P6-4; FRC-V/FRC-I decode — P7-4; групповой голос/фото/видео; WebKit recording/video E2E; organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен; изменения волн P6-2s/P6-2t не закоммичены.**

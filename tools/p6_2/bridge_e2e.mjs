@@ -2476,7 +2476,13 @@ async function runNotifyBrowser(browserName, shellOrigin, stubOrigin, stub) {
   const passed = Object.entries(checks).every(
     ([key, value]) => key === "consoleErrors" || Boolean(value),
   );
-  return { browser: browserName, scenario: "notify", checks, passed };
+  return {
+    browser: browserName,
+    scenario: "notify",
+    status: "ran",
+    checks,
+    passed,
+  };
 }
 
 async function runVoiceBrowser(
@@ -2691,7 +2697,13 @@ async function runVoiceBrowser(
   const passed = Object.entries(checks).every(
     ([key, value]) => key === "consoleErrors" || Boolean(value),
   );
-  return { browser: browserName, scenario: "voice", checks, passed };
+  return {
+    browser: browserName,
+    scenario: "voice",
+    status: "ran",
+    checks,
+    passed,
+  };
 }
 
 /** 1×1 red PNG: the photo path only needs a decodable raster to exercise. */
@@ -2868,7 +2880,13 @@ async function runPhotoBrowser(
   const passed = Object.entries(checks).every(
     ([key, value]) => key === "consoleErrors" || Boolean(value),
   );
-  return { browser: browserName, scenario: "photo", checks, passed };
+  return {
+    browser: browserName,
+    scenario: "photo",
+    status: "ran",
+    checks,
+    passed,
+  };
 }
 
 /**
@@ -3074,7 +3092,13 @@ async function runCollageBrowser(
   const passed = Object.entries(checks).every(
     ([key, value]) => key === "consoleErrors" || Boolean(value),
   );
-  return { browser: browserName, scenario: "collage", checks, passed };
+  return {
+    browser: browserName,
+    scenario: "collage",
+    status: "ran",
+    checks,
+    passed,
+  };
 }
 
 /** Records a short WebM clip in the page context (canvas + MediaRecorder). */
@@ -3301,7 +3325,7 @@ async function runVideoBrowser(
   const passed = Object.entries(checks).every(
     ([key, value]) => key === "consoleErrors" || Boolean(value),
   );
-  return { browser: browserName, scenario, checks, passed };
+  return { browser: browserName, scenario, status: "ran", checks, passed };
 }
 
 async function main() {
@@ -3463,7 +3487,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2r-chat-live-meter",
+      slice: "P6-2t-device-enrollment-kernel",
       shellOrigin,
       messagingOrigin,
       server,

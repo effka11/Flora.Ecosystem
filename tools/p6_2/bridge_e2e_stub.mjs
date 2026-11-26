@@ -612,6 +612,10 @@ export function startStub() {
       response.writeHead(200, {
         "content-type": "application/octet-stream",
         "cache-control": "private, no-store",
+        "content-disposition": "attachment",
+        "content-security-policy": "sandbox; frame-ancestors 'none'",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
         "x-flora-voice-content-type": asset.contentType,
         "x-flora-voice-duration-ms": String(asset.durationMs),
       });
@@ -664,6 +668,10 @@ export function startStub() {
       response.writeHead(200, {
         "content-type": "application/octet-stream",
         "cache-control": "private, no-store",
+        "content-disposition": "attachment",
+        "content-security-policy": "sandbox; frame-ancestors 'none'",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
         "x-flora-image-content-type": asset.contentType,
       });
       response.end(asset.bytes);
@@ -726,6 +734,10 @@ export function startStub() {
       response.writeHead(200, {
         "content-type": "application/octet-stream",
         "cache-control": "private, no-store",
+        "content-disposition": "attachment",
+        "content-security-policy": "sandbox; frame-ancestors 'none'",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
         "x-flora-video-content-type": asset.contentType,
       });
       response.end(asset.bytes);
