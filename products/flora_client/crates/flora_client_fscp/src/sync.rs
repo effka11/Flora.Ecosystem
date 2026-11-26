@@ -537,9 +537,18 @@ fn classification_state(classification: &KeyBackupClassification) -> FscpBackupS
 ///
 /// The server writes an integer; a non-negative float is truncated like `Math.max(rev, 0)` would
 /// clamp it, and anything else (missing, negative, non-numeric) is `0`.
-fn read_backup_revision(raw: &Value) -> u64 {
-    ["backupRevision", "BackupRevision"]
-        .iter()
+pub(crate) fn read_backup_revision(raw: &Value) -> u64 {
+    read_revision(raw, &["backupRevision", "BackupRevision"])
+}
+
+/// `readNum(o, ["epochSetRevision", "EpochSetRevision"]) ?? 0`: the epoch-set revision, `0` when
+/// absent. Needed by the recovery flow, which builds the next password backup itself.
+pub(crate) fn read_epoch_set_revision(raw: &Value) -> u64 {
+    read_revision(raw, &["epochSetRevision", "EpochSetRevision"])
+}
+
+fn read_revision(raw: &Value, keys: &[&str]) -> u64 {
+    keys.iter()
         .find_map(|key| raw.get(*key).and_then(Value::as_number))
         .map_or(0, |number| {
             number
@@ -581,7 +590,7 @@ fn epoch_identity_public_keys_value(plaintext: &KeyBackupPlaintext) -> Value {
 /// The version nibble (`4`) and variant bits (`10`) are set on the 16 random bytes, then the value is
 /// formatted as the canonical lowercase `8-4-4-4-12` hyphenated form. Entropy comes only from the
 /// port — no `uuid` crate and no ambient randomness.
-fn uuid_v4_from_rng<R: Rng>(rng: &mut R) -> String {
+pub(crate) fn uuid_v4_from_rng<R: Rng>(rng: &mut R) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
 
     let mut bytes = [0_u8; 16];

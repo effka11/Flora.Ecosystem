@@ -24,7 +24,9 @@
 //! [`sync_fscp_on_login`] with [`FscpSyncPorts`] / [`FscpSyncOnLoginOptions`] /
 //! [`FscpSyncOnLoginResult`]), the epoch check ([`check_fscp_epoch`]), and the device enrollment
 //! kernel ([`ensure_registered_device`] / [`register_pending_device`] / [`list_devices`] /
-//! [`approve_pending_device`] over [`FscpDeviceApi`]).
+//! [`approve_pending_device`] over [`FscpDeviceApi`], and the device recovery slice
+//! ([`deliver_recovery_envelope`] / [`open_recovered_material`] /
+//! [`build_unlock_complete_payload`] / [`complete_unlock_recovery`] over [`FscpRecoveryApi`]).
 //!
 //! # Boundaries
 //!
@@ -49,6 +51,7 @@ mod epoch;
 mod key_backup_bootstrap;
 mod keys;
 mod port;
+mod recovery;
 mod resilience;
 mod resolve;
 mod sync;
@@ -77,6 +80,15 @@ pub use keys::{
     persist_fscp_local_material,
 };
 pub use port::{E2eApi, FSCP_PROFILE_STATE_KIND, KeyStorage, OwnerSerializer, Sleeper};
+pub use recovery::{
+    BuildUnlockCompleteParams, DeliverRecoveryParams, FscpRecoveredEpoch, FscpRecoveredMaterial,
+    FscpRecoveryApi, FscpRecoveryCompleted, FscpRecoveryDelivery, FscpRecoveryEnvelopeResponse,
+    FscpRecoveryError, FscpUnlockChallenge, FscpUnlockProof, FscpUnlockRecoveryOptions,
+    OpenRecoveredMaterialParams, UNLOCK_COMPLETE_CANONICAL_DOMAIN, UnlockCompleteCanonical,
+    build_unlock_complete_canonical, build_unlock_complete_payload, complete_unlock_recovery,
+    deliver_recovery_envelope, open_recovered_material, parse_recovery_envelope_response,
+    parse_unlock_challenge, recovery_payload_from_local_material,
+};
 pub use resilience::{
     FSCP_RESOLVE_DEADLINE_MS, FSCP_RETRY_ATTEMPTS, FSCP_RETRY_DELAYS_MS, FscpDeadline,
     FscpOperationError, FscpRetryContext, FscpRetryOptions, RetryAttemptObserver,

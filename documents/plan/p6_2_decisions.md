@@ -136,3 +136,55 @@ JWT уже сегодня может заменить опубликованны
 enrollment-ом с approve); либо появляется password-proof seam для heal/identity publication;
 либо security review требует genesis-подпись (тогда — новый canonical payload и versioned
 контракт, не правка текущего).
+
+## D-P6-2-4 — Device recovery kernel: commitment, device keys, wipe (2026-11-26)
+
+**Статус:** accepted.
+
+**Контекст (проверено в коде).** Серверные маршруты recovery полные: `POST/GET .../devices/{id}/recover-key`,
+`POST .../unlock-complete/challenge`, `POST .../unlock-complete`; D2D build/open закреплены golden-вектором;
+TS `signUnlockCompletePayload` задаёт canonical-подпись. Клиентской оркестрации не было ни в
+одном клиенте, и полный UI-путь упирается в три предусловия: у target-устройства есть `Pending`-строка
+(значит, нужен approve на уже доверенном устройстве и UX подтверждения), для `unlock-complete` нужен
+пароль, которым переупаковывается backup, а реестр устройств и epoch-материал в shell пока разделить
+нельзя (один `FscpLocalMaterial`). Поэтому срез — I/O-free ядро (target и source
+стороны) плюс bridge-адаптер, без UI и без включения в resolve.
+
+**Решения.**
+
+1. **Отдельный порт** `FscpRecoveryApi` (4 маршрута: get/post recover-key, challenge, unlock-complete),
+   как и `FscpDeviceApi` в `P6-2t`: recovery не расширяет `E2eApi`/`FscpDeviceApi` для всех адаптеров
+   и фейков.
+2. **Recovered-эпохи входят в новый password backup со `status: recovered`**, а не `active`.
+   Это единственный честный статус («восстановлена из бэкапа») и одновременно делает epoch-set
+   commitment действительно другим: сервер отклоняет успешный `unlock-complete` с неизменённым
+   `epochSetHash` (`409 epoch_set_hash_unchanged`). Переписывание тех же эпох как `active`
+   воспроизвело бы pre-recovery hash и было бы отклонено.
+3. **`newDeviceSigning/AgreementPublicKeyBase64Url` — ключи самого target-устройства**
+   (его pending-регистрация), а не восстановленные epoch-root'ы. В legacy single-key модели они
+   совпадают (agreement = epoch root, signing = epoch identity), в per-device модели — нет; ядро
+   принимает публичные половины явно, чтобы slice per-device ключей не менял контракт.
+4. **После `204` ядро перечитывает реестр** и привязывает восстановленный материал к новой
+   `Active`-строке с ключами устройства: сервер выдаёт новый `deviceUuid` и не возвращает его в теле.
+   Строка `Pending` при этом остаётся — поиск идёт только по `Active` с точным совпадением обоих ключей.
+5. **Wipe = перезапись профиля хостом.** Ядро не владеет хранилищем (нет `KeyStorage` в recovery-портах),
+   возвращает `FscpRecoveryCompleted { material, epochs, device_uuid }`; host пишет профиль поверх
+   pre-recovery identity (та же модель, что у resolve/`finalize`). Складские wipe'ы сверх профиля —
+   отдельный срез.
+6. **Source-сторона шифрует конверт на agreement-ключ target из реестра**, никогда из аргументов
+   вызова; `recovery_request_id` и соль/нонс берутся из injected `Rng`.
+
+**Почему безопасно.** Открытие возможно только ключом target-устройства и только после проверки
+source-подписи ключом из `Active`-строки реестра; envelope-поля сверяются с server-attested
+ids. Подписи `unlock-complete` строятся по canonical-строке сервера, публичные ключи сверяются
+с приватными (fail-closed). Пустой пароль и битые ключи устройства отклоняются до любого write.
+Сервер по-прежнему не видит plaintext и не расшифровывает backup.
+
+**Последствия.** Residual P6-2 сокращается до продуктового пути: approve/recovery UX на обоих
+устройствах (уведомление, fingerprint, подтверждение), per-device ключи shell, password-proof
+seam для heal, provisioning. `P6-2v` в плане закрыт как agent part.
+
+**Триггер пересмотра.** Появился UI-поток trusted-device recovery; либо shell переходит на
+per-device ключи (тогда `FscpLocalMaterial` дополняется device-ключом, а recovery возвращает оба
+комплекта); либо сервер меняет `unlock-complete` (возвращает `deviceUuid`/принимает неизменённый
+commitment) — тогда versioned-контракт и errata, не правка текущего.

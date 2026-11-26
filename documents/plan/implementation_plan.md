@@ -1716,3 +1716,61 @@ Append-only. Формат строки: `wave | part | model | subagent | status
   canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only
   `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен;
   изменения волны не закоммичены.**
+
+### Wave P6-2v — device recovery kernel (target + source) — 2026-11-26
+
+- **Модель:** runtime — `opencode/go/deepseek-v4.1-flash` (in-thread).
+- **Entry:** HEAD `ea06d6d` (`p6-2u`), дерево чистое. Production cutover/G2/P4/P5 exit не
+  объявлялись; `apps/web`/`apps/gov`/nginx/route table/FSCP wire не менялись; per-device ключи
+  shell, approve/recovery UI, key-backup heal и provisioning не появлялись.
+- `P6-2v | device recovery kernel (target + source) | opencode/go/deepseek-v4.1-flash (in-thread) | done (agent part; approve/recovery UI, per-device shell keys, key-backup heal, provisioning — residual) | гейты ниже | FscpRecoveryApi; D2D open/deliver; unlock-complete с recovered-commitment и canonical Ed25519; registry rebind; 12 integration + 2 adapter + 2 kernel unit tests`
+- **Архитектурное решение:** записано в [`p6_2_decisions.md`](p6_2_decisions.md) **D-P6-2-4**.
+  Recovery получает отдельный порт `FscpRecoveryApi` (GET/POST `recover-key`, `unlock-complete/challenge`,
+  `unlock-complete`) — как `FscpDeviceApi` в `P6-2t`, без расширения `E2eApi` для всех адаптеров.
+  Source-сторона (`deliver_recovery_envelope`) шифрует конверт на agreement-ключ target из
+  server-реестра (никогда из аргументов) и подписывает ключом доверенного устройства; entropy —
+  injected `Rng`. Target-сторона (`open_recovered_material`) открывает конверт только ключом
+  устройства, берёт signing-ключ source из `Active`-строки, сверяет envelope-ids с server-attested
+  и нормализует epoch identity к 64-байтному libsodium-виду. `build_unlock_complete_payload`
+  переупаковывает все recovered-эпохи в новый password backup со `status: recovered` — именно это
+  делает epoch-set commitment отличным от pre-recovery (сервер отклоняет неизменённый hash),
+  подписывает canonical `flora.messaging.unlock-complete.v1` каждой epoch identity и отдаёт ключи
+  самого target-устройства (legacy single-key: те же половины; per-device модель — отдельный срез).
+  После `204` ядро перечитывает реестр и привязывает материал к новой `Active`-строке: сервер
+  минтит новый `deviceUuid` и не возвращает его в теле. Wipe — перезапись профиля хостом; ядро
+  хранилищем не владеет.
+- **Границы:** новых крейтов нет (76); `tools/architecture.toml` не менялся; validator 76/14.
+  Generated: ничего нового (i18n/схемы/TS-артефакты не менялись). Публичные HTTP-контракты
+  `flora-api` (формы DTO), схема БД, FSCP wire/эпохи/backup/franking/группы и векторы не менялись;
+  `products/fscp/ts`/`apps/web/lib/fscp` не тронуты. `/flora-fscp-e2e` применён (wire/эпохи/backup
+  не тронуты; recovery использует уже закреплённые build/open и canonical строки).
+- **Гейты:** `cargo fmt --all --check`; clippy workspace `-D warnings`; clippy
+  `social-web-wasm-entry --features chat --target wasm32-unknown-unknown` `-D warnings`;
+  `cargo test --workspace` — **2717 passed, 0 failed, 7 ignored** (+14);
+  `flora-client-fscp --test recovery` **12** (golden-вектор open, statuses/registry, substituted
+  response, canonical+signatures+recovered-commitment, no-password, полная target-последовательность,
+  source round-trip, revoked target, malformed registry key, pending source); `flora-client-fscp --lib` 6 (2 новых
+  unit); `social-web-wasm-entry --features chat --lib` **72** (+2: epoch/device-scoped recovery
+  calls, non-UUID guard); contracts `check` 10 / `generate --check` 18; `check_path_names`
+  2 902/0; `doc-lint` 135/0; `check_fscp_purity` 0; `check_client_web_features` map exact
+  (`fscp` wasm 89); `node --test tools/*.test.mjs` 178/178; validator 76; architecture-docs
+  76+0/29; `cargo deny` ok; typecheck ok; lint 0 errors (30 pre-existing mobile warnings);
+  `npm test` 1 083/1 084 — известный mobile RN-entry residual (Flow `typeof` parse в
+  `react-native/index.js`), не менялся. Chat artifact `9636356feacff7f6` 1 808 418 B raw /
+  **577 742 B gzip** (`chat` ≤1.3 MB). `bridge_e2e` — по-движковые полные прогоны
+  (лейбл `P6-2v-device-recovery-kernel`): chromium **17/17**, firefox **17/17**, webkit
+  **14 ran + 3 skipped** (`voice`/`video`/`video-transcode`); одиночный 3-движковый прогон в одном
+  процессе стабильно упирается в 30-секундное ожидание unlock в `collage` (суммарный ресурсный
+  лимит харнесса; тот же сценарий и пары движков зелёные), зафиксировано как harness residual.
+  `ax_smoke --spawn-shell --session --axe` 30/30 × 3, axe 0; `hydration_e2e --g2-smoke` green.
+  Evidence — [`p6_2_evidence.md`](p6_2_evidence.md).
+- **Residual:** approve/recovery UI на обоих устройствах (уведомление, fingerprint, подтверждение
+  запроса, подтверждение отправки конверта) и включение recovery в resolve/unlock shell —
+  продуктовый срез; per-device ключи shell (сейчас все браузеры делят legacy `deviceUuid`);
+  key-backup heal с паролем (blocked на proven-password seam); stickers — каталог/UI по
+  D-P6-2-1; collage сверх 4, voice/video-коллажи, DOM-to-image share export и media-origin signed
+  URL — P6-4; FRC-V/FRC-I decode — P7-4; групповой голос/фото/видео; WebKit recording/video E2E;
+  organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security sign-off, 30-day
+  canary, G2/perf chat-страницы; `MeResponse` в `/profile` — pilot-фикстура; host-only
+  `flora-client-web` nonce-test residual. **P6-2 не закрыт; production chat cut не объявлен;
+  изменения волны не закоммичены.**

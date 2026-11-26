@@ -1337,3 +1337,82 @@
   security sign-off, 30-day canary, G2/perf chat-страницы; `MeResponse` в `/profile` —
   pilot-фикстура; host-only `flora-client-web` nonce-test residual.
 - **P6-2 не закрыт; production chat cut не объявлен; изменения волны не закоммичены.**
+
+
+## Wave P6-2v — device recovery kernel (target + source), 2026-11-26
+
+**Entry:** `ea06d6d` (`p6-2u`), clean tree. Model: `opencode/go/deepseek-v4.1-flash` (in-thread).
+
+### What changed
+
+- `products/flora_client/crates/flora_client_fscp/src/recovery.rs` — new I/O-free module:
+  `FscpRecoveryApi` port (GET/POST `recover-key`, `unlock-complete/challenge`, `unlock-complete`),
+  strict parsers of both server bodies, `open_recovered_material` (registry-attested source key,
+  D2D open, epoch decode, primary material), `build_unlock_complete_canonical`,
+  `recovery_payload_from_local_material`, `build_unlock_complete_payload` (recovered-status
+  password backup + per-epoch Ed25519 signatures + device keys), `deliver_recovery_envelope`
+  (source) and `complete_unlock_recovery` (target orchestration + registry rebind).
+- `src/sync.rs` — `uuid_v4_from_rng` and revision readers shared with recovery
+  (`read_backup_revision` / `read_epoch_set_revision`), no behaviour change.
+- `src/lib.rs`, `flora_client_web/src/lib.rs` — surface re-exports (single-crate surface rule).
+- `apps/social_web/wasm_entry/src/chat_api.rs` — `BridgeE2eApi` implements `FscpRecoveryApi`;
+  recovery paths are epoch/device-scoped with UUID guards; two host tests.
+- `tests/recovery.rs` — 12 integration tests against `fscp-d2d-recovery-v1.json` and a
+  three-port fake.
+- `tools/p6_2/bridge_e2e.mjs` — slice label only (`P6-2v-device-recovery-kernel`).
+- `documents/plan/p6_2_decisions.md` — D-P6-2-4; plan log entry added.
+
+### Boundaries
+
+- No new crates (76), `tools/architecture.toml` untouched, validator 76/14.
+- No generated artifacts changed (schemas/i18n/TS copies untouched).
+- Public HTTP contracts (DTO shapes), DB schema, FSCP wire, epochs, backup and vectors unchanged;
+  `products/fscp/ts` and `apps/web/lib/fscp` untouched.
+- `/flora-fscp-e2e` applied: recovery composes the frozen build/open and canonical lines; no
+  envelope field, epoch rule, franking, group or backup format changed.
+- Kernel owns no storage: the host overwrites the profile with the returned material (wipe of
+  the pre-recovery identity); `KeyStorage` stays out of the recovery ports.
+
+### Checks
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ok |
+| `cargo clippy -p social-web-wasm-entry --features chat --target wasm32-unknown-unknown -- -D warnings` | ok |
+| `cargo test --workspace` | **2717 passed, 0 failed, 7 ignored** (+14) |
+| `cargo test -p flora-client-fscp --test recovery` | **12** (golden-vector open, registry statuses, substituted response, canonical/signatures/recovered commitment, blank password/malformed device key, full target sequence, source round-trip, revoked target, malformed registry key, pending source) |
+| `cargo test -p flora-client-fscp --lib` | **6** (+2: canonical ordering, target-status predicate) |
+| `cargo test -p social-web-wasm-entry --features chat --lib` | **72** (+2) |
+| `cargo test -p flora-client-web` | 0 (surface-only crate) |
+| `cargo run -p flora-contracts-schema -- check` / `generate --check` | 10 schemas / 18 artifacts |
+| `node tools/check_path_names.mjs` | 2 902 paths, baseline 0 |
+| `node tools/doc_lint.mjs` | 135 files, 0 broken |
+| `node tools/check_fscp_purity.mjs` | 0 violations |
+| `node tools/check_client_web_features.mjs` | map exact (`fscp` wasm 89) |
+| `node --test tools/*.test.mjs` | 178/178 |
+| `pwsh tools/validate_architecture_rust.ps1` | 76 crates |
+| `python tools/architecture_docs.py --check` | 76 + 0 planned / 29 |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `npm run typecheck` | ok |
+| `npm run lint` | 0 errors (30 pre-existing mobile warnings) |
+| `npm test` | 1 083/1 084 — known mobile RN-entry residual (Flow `typeof` parse in `react-native/index.js`), unchanged |
+| Chat artifact | `9636356feacff7f6` 1 808 418 B raw / **577 742 B gzip** (`chat` ≤1.3 MB) |
+| Browser E2E | `bridge_e2e` per engine, label `P6-2v-device-recovery-kernel`: chromium **17/17**, firefox **17/17**, webkit **14 ran + 3 skipped** (`voice`/`video`/`video-transcode`); the single 3-engine invocation in one process reproducibly stalls at 30 s unlock wait in `collage` (harness resource limit; the same scenario alone and both engine pairs pass) |
+| a11y | `ax_smoke --spawn-shell --session --axe` 30/30 × 3, axe 0 |
+| Hydration | `hydration_e2e --g2-smoke` 3/3 engines, green |
+
+### Residual (P6-2 not closed)
+
+- Approve/recovery UI on both devices (notification, fingerprint, confirm the request, confirm the
+  envelope delivery) and wiring recovery into the shell resolve/unlock: product slice.
+- Per-device shell keys (all browsers still share the legacy `deviceUuid`); key-backup heal with
+  password (blocked on the proven-password seam); `unlock-complete` rejects a commitment that did
+  not change, so a repeated recovery of the already-`recovered` epoch set must go through a product
+  decision (new epoch or server errata), not a silent rewrite.
+- Stickers per D-P6-2-1; collage over 4, voice/video collages, DOM-to-image share export,
+  media-origin signed URL — P6-4; FRC-V/FRC-I decode — P7-4; group voice/photo/video; WebKit
+  recording/video E2E; organizer cache cleanup, messaging DNS/TLS/provisioning, Redis HA, security
+  sign-off, 30-day canary, G2/perf chat pages; `MeResponse` in `/profile` — pilot fixture;
+  host-only `flora-client-web` nonce-test residual.
+- **P6-2 not closed; production chat cut not declared; wave changes not committed.**

@@ -68,17 +68,24 @@ pub mod core_profile {
 #[cfg(feature = "fscp")]
 pub mod fscp_profile {
     pub use flora_client_fscp::{
-        BOOTSTRAP_KEY_EPOCH_ID, Clock, E2eApi, FSCP_PROFILE_STATE_KIND, FscpBootstrapError,
-        FscpBootstrapResult, FscpBootstrapStatus, FscpDeviceApi, FscpDeviceApproval,
-        FscpDeviceEnrollment, FscpDeviceEntry, FscpDeviceError, FscpDeviceStatus, FscpE2eState,
-        FscpEnrollmentState, FscpKeyMaterialError, FscpKnownBackup, FscpLocalMaterial,
-        FscpLocalMaterialError, FscpPendingDevice, FscpPendingOperation, FscpProfileRecord,
-        FscpReadSnapshot, FscpResolveOptions, FscpResolveOutcome, FscpResolvePorts,
-        FscpRetryOptions, FscpTransportFailureClass, KeyStorage, OwnerSerializer, Rng, Sleeper,
-        TransportError, agreement_public_key_base64_url, approve_pending_device,
-        clear_fscp_material_for_user, ensure_registered_device, list_devices,
-        load_fscp_local_material, local_material_self_check, parse_device_entries,
-        persist_fscp_local_material, register_pending_device, resolve_fscp_material_on_device,
+        BOOTSTRAP_KEY_EPOCH_ID, BuildUnlockCompleteParams, Clock, DeliverRecoveryParams, E2eApi,
+        FSCP_PROFILE_STATE_KIND, FscpBootstrapError, FscpBootstrapResult, FscpBootstrapStatus,
+        FscpDeviceApi, FscpDeviceApproval, FscpDeviceEnrollment, FscpDeviceEntry, FscpDeviceError,
+        FscpDeviceStatus, FscpE2eState, FscpEnrollmentState, FscpKeyMaterialError, FscpKnownBackup,
+        FscpLocalMaterial, FscpLocalMaterialError, FscpPendingDevice, FscpPendingOperation,
+        FscpProfileRecord, FscpReadSnapshot, FscpRecoveredEpoch, FscpRecoveredMaterial,
+        FscpRecoveryApi, FscpRecoveryCompleted, FscpRecoveryDelivery, FscpRecoveryEnvelopeResponse,
+        FscpRecoveryError, FscpResolveOptions, FscpResolveOutcome, FscpResolvePorts,
+        FscpRetryOptions, FscpTransportFailureClass, FscpUnlockChallenge, FscpUnlockProof,
+        FscpUnlockRecoveryOptions, KeyStorage, OpenRecoveredMaterialParams, OwnerSerializer, Rng,
+        Sleeper, TransportError, UNLOCK_COMPLETE_CANONICAL_DOMAIN, UnlockCompleteCanonical,
+        agreement_public_key_base64_url, approve_pending_device, build_unlock_complete_canonical,
+        build_unlock_complete_payload, clear_fscp_material_for_user, complete_unlock_recovery,
+        deliver_recovery_envelope, ensure_registered_device, list_devices,
+        load_fscp_local_material, local_material_self_check, open_recovered_material,
+        parse_device_entries, parse_recovery_envelope_response, parse_unlock_challenge,
+        persist_fscp_local_material, recovery_payload_from_local_material, register_pending_device,
+        resolve_fscp_material_on_device,
     };
     pub use flora_client_fscp_state::{FSCP_STATE_KINDS, FscpStateKind};
     pub use fscp_client::{

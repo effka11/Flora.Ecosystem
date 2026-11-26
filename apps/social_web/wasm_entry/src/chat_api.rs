@@ -23,7 +23,7 @@
 
 use std::future::Future;
 
-use flora_client_web::fscp_profile::{E2eApi, FscpDeviceApi, TransportError};
+use flora_client_web::fscp_profile::{E2eApi, FscpDeviceApi, FscpRecoveryApi, TransportError};
 use serde_json::Value;
 
 use crate::bridge;
@@ -38,6 +38,10 @@ pub const KEY_BACKUP_PATH: &str = "/api/messaging/e2e/key-backup";
 pub const EPOCH_CHECK_PATH: &str = "/api/fscp/epoch-check";
 /// `PUT /api/auth/me/e2e-public-key` (messaging-owned legacy route).
 pub const MY_PUBLIC_KEY_PATH: &str = "/api/auth/me/e2e-public-key";
+/// `POST /api/messaging/e2e/unlock-complete/challenge`.
+pub const UNLOCK_CHALLENGE_PATH: &str = "/api/messaging/e2e/unlock-complete/challenge";
+/// `POST /api/messaging/e2e/unlock-complete`.
+pub const UNLOCK_COMPLETE_PATH: &str = "/api/messaging/e2e/unlock-complete";
 
 /// The bridge-authorized JSON transport seam. One request, status and text
 /// body; `Err` is a transport failure (network/CORS/abort), never an HTTP
@@ -268,6 +272,35 @@ impl<H: JsonHttp> FscpDeviceApi for BridgeE2eApi<'_, H> {
     }
 }
 
+impl<H: JsonHttp> FscpRecoveryApi for BridgeE2eApi<'_, H> {
+    async fn get_recovery_envelope(
+        &self,
+        key_epoch_id: &str,
+        device_uuid: &str,
+    ) -> Result<Value, TransportError> {
+        let path = recovery_key_path(key_epoch_id, device_uuid)?;
+        self.send("GET", &path, None).await
+    }
+
+    async fn post_recovery_envelope(
+        &self,
+        key_epoch_id: &str,
+        device_uuid: &str,
+        payload: &Value,
+    ) -> Result<Value, TransportError> {
+        let path = recovery_key_path(key_epoch_id, device_uuid)?;
+        self.send("POST", &path, Some(payload)).await
+    }
+
+    async fn request_unlock_challenge(&self) -> Result<Value, TransportError> {
+        self.send("POST", UNLOCK_CHALLENGE_PATH, None).await
+    }
+
+    async fn unlock_complete(&self, payload: &Value) -> Result<Value, TransportError> {
+        self.send("POST", UNLOCK_COMPLETE_PATH, Some(payload)).await
+    }
+}
+
 /// `.../epochs/{keyEpochId}/devices` path, validated as a UUID.
 fn devices_path(key_epoch_id: &str) -> Result<String, ChatApiError> {
     let epoch = key_epoch_id.trim();
@@ -275,6 +308,16 @@ fn devices_path(key_epoch_id: &str) -> Result<String, ChatApiError> {
         return Err(ChatApiError::InvalidEpoch);
     }
     Ok(format!("/api/messaging/e2e/epochs/{epoch}/devices"))
+}
+
+/// `.../epochs/{keyEpochId}/devices/{deviceUuid}/recover-key`, both ids validated.
+fn recovery_key_path(key_epoch_id: &str, device_uuid: &str) -> Result<String, TransportError> {
+    let devices = devices_path(key_epoch_id).map_err(|_| TransportError::Protocol)?;
+    let device = device_uuid.trim();
+    if !chat::is_uuid(device) {
+        return Err(TransportError::Protocol);
+    }
+    Ok(format!("{devices}/{device}/recover-key"))
 }
 
 fn base(shell_origin: &str) -> Result<String, ChatApiError> {
@@ -481,6 +524,69 @@ mod tests {
         assert_eq!(
             block_on(api.approve_device(EPOCH, "../../device", &serde_json::json!({})))
                 .unwrap_err(),
+            TransportError::Protocol
+        );
+        assert!(http.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn recovery_calls_are_epoch_and_device_scoped() {
+        let http = FakeHttp::with(vec![
+            Ok((200, r#"{"envelope":{}}"#.to_string())),
+            Ok((200, r#"{"recoveryRequestId":"r"}"#.to_string())),
+            Ok((
+                200,
+                r#"{"challengeId":"c","resetRequestId":"r"}"#.to_string(),
+            )),
+            Ok((204, String::new())),
+        ]);
+        let api = BridgeE2eApi::new(&http, SHELL);
+        let envelope = block_on(api.get_recovery_envelope(EPOCH, DEVICE)).expect("get");
+        assert_eq!(envelope["envelope"], serde_json::json!({}));
+        let posted = block_on(api.post_recovery_envelope(
+            EPOCH,
+            DEVICE,
+            &serde_json::json!({ "envelope": {} }),
+        ))
+        .expect("post");
+        assert_eq!(posted["recoveryRequestId"], "r");
+        let challenge = block_on(api.request_unlock_challenge()).expect("challenge");
+        assert_eq!(challenge["challengeId"], "c");
+        block_on(api.unlock_complete(&serde_json::json!({}))).expect("complete");
+
+        let calls = http.calls.borrow();
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            format!("{SHELL}/api/messaging/e2e/epochs/{EPOCH}/devices/{DEVICE}/recover-key")
+        );
+        assert_eq!(calls[1].0, "POST");
+        assert_eq!(calls[1].1, calls[0].1);
+        assert_eq!(
+            calls[2].1,
+            format!("{SHELL}/api/messaging/e2e/unlock-complete/challenge")
+        );
+        assert_eq!(
+            calls[3].1,
+            format!("{SHELL}/api/messaging/e2e/unlock-complete")
+        );
+        assert_eq!(calls[3].2.as_deref(), Some("{}"));
+    }
+
+    #[test]
+    fn recovery_ids_are_validated_before_the_network() {
+        let http = FakeHttp::with(vec![]);
+        let api = BridgeE2eApi::new(&http, SHELL);
+        assert_eq!(
+            block_on(api.get_recovery_envelope("../../epochs", DEVICE)).unwrap_err(),
+            TransportError::Protocol
+        );
+        assert_eq!(
+            block_on(api.get_recovery_envelope(EPOCH, "../../device")).unwrap_err(),
+            TransportError::Protocol
+        );
+        assert_eq!(
+            block_on(api.post_recovery_envelope(EPOCH, "", &serde_json::json!({}))).unwrap_err(),
             TransportError::Protocol
         );
         assert!(http.calls.borrow().is_empty());

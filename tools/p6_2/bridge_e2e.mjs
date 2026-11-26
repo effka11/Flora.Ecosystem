@@ -3632,7 +3632,7 @@ async function main() {
       }
     }
     const report = {
-      slice: "P6-2u-device-registry-approve-ui",
+      slice: "P6-2v-device-recovery-kernel",
       shellOrigin,
       messagingOrigin,
       server,
