@@ -1,6 +1,6 @@
 # ADR-26 — FCS-2 only cutover: v1 write/read removal
 
-**Статус:** `accepted` (2026-11-26, user directive; signature-компонент waived по решению 2026-11-22, подтверждённому 2026-11-26).
+**Статус:** `accepted` (2026-11-26, user directive; signature-компонент waived по решению 2026-11-22, подтверждённому 2026-11-26); errata 2026-11-27 — §5 G1 row aligned with §2.2/D15 (M44).
 
 **Связи:** уточняет [`ADR-21`](adr_21_crypto_suite_pq_migration.md) и заменяет его v1-read clause; не отменяет остальные решения ADR-21. План — [`implementation_plan.md`](../plan/implementation_plan.md) §10A (`P-FCS2`); decision record — [`fcs2_decision_record.md`](../plan/fcs2_decision_record.md).
 
@@ -82,7 +82,7 @@
 | Гейт | Условие |
 | --- | --- |
 | `FCS2-G0` | ADR-26 + `fscp_v2.md` + decision record + sync документов + data-loss acceptance + error contract + historical archive |
-| `FCS2-G1` | crypto/vectors/clients/server/cleanup; KAT/negative/differential; no v1 runtime symbols |
+| `FCS2-G1` | crypto/vectors/clients/server/cleanup; KAT/negative/differential; no v1 symbols в v2-модулях; v1 runtime removal — `FCS2-G2`/`FCS2-7a` (errata 2026-11-27, D15) |
 | `FCS2-G2` | внешний аудит; canary; атомарный cutover; v1 code/validators/flags удалены; exact error E2E |
 
 ---

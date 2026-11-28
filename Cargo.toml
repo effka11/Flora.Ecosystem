@@ -204,6 +204,7 @@ chacha20poly1305 = { version = "0.10", default-features = false, features = ["al
 # keys and nonces are injected, so neither `getrandom` nor `rand` enters wasm.
 aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
 ml-kem = { version = "0.3.2", features = ["hazmat"] }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 lettre = { version = "0.11.19", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1-rustls-tls"] }
 tonic = { version = "0.13.1", features = ["transport"] }

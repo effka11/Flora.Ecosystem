@@ -1,0 +1,105 @@
+{
+  "harness": "tools/fscp_harness",
+  "purpose": "Independent test-only Python reference for FCS-2 (FCS-2 phase FCS2-2). Generates byte goldens before the Rust implementation.",
+  "independence": {
+    "noRustCode": "The harness imports no Rust crates and no production FCS-2 modules; it is pure Python plus OpenSSL/libsodium bindings for classical primitives.",
+    "pqImplementation": "Pure-Python ML-KEM-768 (kyber-py) and ML-DSA-65 (dilithium-py) implementations; pinned versions and upstream commits below.",
+    "noFfiScan": "self_test.py rejects ctypes/cffi/subprocess imports in harness modules.",
+    "testOnly": "Never link this harness into production, clients, servers or backup/recovery paths."
+  },
+  "python": "3.12.10",
+  "pqLibraries": {
+    "mlKem": {
+      "package": "kyber-py",
+      "version": "1.2.0",
+      "license": "MIT OR Apache-2.0",
+      "upstream": "https://github.com/GiacomoPope/kyber-py",
+      "upstreamCommit": "897923667b2fa80afcf910fc8c1825dddf54a97d",
+      "pypiWheel": "kyber_py-1.2.0-py3-none-any.whl",
+      "pypiWheelSha256": "517f4c8f5009f5b4dfb8f4bfd0f6d631bf56e0cad3f709282e6450e5d8eda6aa",
+      "fips": "FIPS 203 ML-KEM-768 (ek 1184 B, dk 2400 B, ct 1088 B, ss 32 B)"
+    },
+    "mlDsa": {
+      "package": "dilithium-py",
+      "version": "1.5.1",
+      "license": "MIT",
+      "upstream": "https://github.com/GiacomoPope/dilithium-py",
+      "upstreamCommit": "23cb5ee9dd7fa15d9e3c17527e7964c58f3cc549",
+      "pypiWheel": "dilithium_py-1.5.1-py3-none-any.whl",
+      "pypiWheelSha256": "21ab0cbd56e959d22b9dca59bd8af0e2a6f73703b14ad71d483ecf70438c73d7",
+      "fips": "FIPS 204 ML-DSA-65 (pk 1952 B, sk 4032 B, sig 3309 B)"
+    }
+  },
+  "classicalLibraries": {
+    "cryptography": {
+      "version": "48.0.0",
+      "license": "Apache-2.0 OR BSD-3-Clause",
+      "use": "X25519, Ed25519, HKDF-SHA-256, Argon2id"
+    },
+    "PyNaCl": {
+      "version": "1.6.2",
+      "license": "Apache-2.0",
+      "use": "XChaCha20-Poly1305 IETF (libsodium)"
+    }
+  },
+  "kat": {
+    "source": "NIST ACVP-Server sample vectors",
+    "license": "NIST public-domain test vectors",
+    "files": {
+      "kat/ml_kem_768.json": {
+        "keyGen": {
+          "prompt": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-KEM-keyGen-FIPS203/prompt.json",
+          "promptSha256": "3f9ce34f6c836c77958bad2729e837c3b213f44ac36c3065976e7acca6389523",
+          "expected": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-KEM-keyGen-FIPS203/expectedResults.json",
+          "expectedSha256": "a253d0ad91c95ebea5b409673defef0aa49d65d4ed72286399e2e798ddf073a4",
+          "tcId": "26"
+        },
+        "encapDecap": {
+          "prompt": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-KEM-encapDecap-FIPS203/prompt.json",
+          "promptSha256": "998e22dfb12efb14ce9fdff911ca634b13612819a1806f25da69adba7e16db91",
+          "expected": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-KEM-encapDecap-FIPS203/expectedResults.json",
+          "expectedSha256": "9089ec6ff2424da9f2782b89b2f831a329a3e28d6e5e24b802b78ff36ac61cdf"
+        }
+      },
+      "kat/ml_dsa_65.json": {
+        "keyGen": {
+          "prompt": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-DSA-keyGen-FIPS204/prompt.json",
+          "promptSha256": "43e81ad820e495dbcad086fe27c1008393a8c32100bbbff77c558c3f06dcefef",
+          "expected": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-DSA-keyGen-FIPS204/expectedResults.json",
+          "expectedSha256": "361f47ca19d592adcc66ff2cb591686ad785fea157b295648738bed6921a68df",
+          "tcId": "26"
+        },
+        "sigGen": {
+          "prompt": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-DSA-sigGen-FIPS204/prompt.json",
+          "promptSha256": "447749d72817b211160d243311ce32302f3023e59c355b0f70be2bd3e9e7830d",
+          "expected": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-DSA-sigGen-FIPS204/expectedResults.json",
+          "expectedSha256": "228d011bbe274aeb93e22eea1e0d57b78f43795cf6a64fb5ef1e626485a0bedb",
+          "tcId": "31"
+        },
+        "sigVer": {
+          "prompt": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-DSA-sigVer-FIPS204/prompt.json",
+          "promptSha256": "e2cba4589389756fa0bea1a7e6837138bf0a81f9d14234c9ee8f6d33caa1654e",
+          "expected": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-DSA-sigVer-FIPS204/expectedResults.json",
+          "expectedSha256": "e1d84ef1b2f35196278ab0b0ed6a46ec62cc03d2dfa92c564199e1999bfb8ea6",
+          "tcId": "31"
+        }
+      }
+    }
+  },
+  "commands": {
+    "selfTest": "python tools/fscp_harness/self_test.py",
+    "generateGoldens": "python tools/fscp_harness/generate_goldens.py",
+    "refetchKat": "python tools/fscp_harness/kat.py"
+  },
+  "goldens": [
+    "goldens/ids_v2.json",
+    "goldens/pqxdh_v2.json",
+    "goldens/device_bundle_v2.json",
+    "goldens/ratchet_v2.json",
+    "goldens/canonical_v2.json"
+  ],
+  "boundaries": {
+    "documentsTestVectors": "documents/test-vectors/** is not edited by this harness; those files are regenerate-only from the owning reference.",
+    "promotion": "Goldens are pre-implementation harness artifacts for the Vectors lane; promotion into documents/test-vectors/** happens through the owning regeneration path."
+  }
+}

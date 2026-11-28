@@ -48,7 +48,7 @@
 - **Stage 2A + Desktop** — 22–35 + 10–15 = **32–50** (historical; Desktop not a target).
 - **Target rev 21 (committed; rev 21 — product decision 2026-11-14)** — Stage 1 4–6 + Stage 2A 22–35 + Stage 2B 57–90 + Mobile 50–80 (конверт; rebaseline native ×2) + W2d 10–16 = **143–227 конверт**; Desktop — not developed. **Rev 20.5:** итог сохраняется как конверт; Stage 2A/2B суммы — pre-split до rebaseline W0a. **Rev 21:** Mobile native ×2 — rebaseline W0a; числа не выдаются за точные.
 
-**P-FCS2:** FCS-2 only — отдельный этап ([`implementation_plan.md`](implementation_plan.md) §10A); оценка `TBD` до реализации/аудита (спека — [`fscp_v2.md`](../security/fscp_v2.md)). В суммы target rev 21 не входит; числа не выдумываются. `FCS-1` retired by [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md).
+**P-FCS2:** FCS-2 only — отдельный этап ([`implementation_plan.md`](implementation_plan.md) §10A); оценка `TBD` до реализации/аудита (спека — [`fscp_v2.md`](../security/fscp_v2.md)). В суммы target rev 21 не входит; числа не выдумываются. `FCS-1` retired by [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md). Revision 10 adds D40–D48 scope (backup passphrase, normal v2 epoch rotation, bundle revision/update, backup merge/limits); estimate remains `TBD` — numbers not invented.
 
 `1b-shell` читается как Stage 2A (`W2a2+W2b2+W2c2`), не как отдельная волна. `1b-state/domain` (W2d) — committed 2026-11-12. W5a = W5a-min + W5a-full; Desktop — not developed (ADR-22). Stage 2B — committed продолжение Stage 2A (ADR-18); Mobile — native UI + Rust core (ADR-22); W2d — committed 2026-11-12. **W2a1s — внутри W2a1 2–3; отдельная строка не выделяется; W0a rebaseline, если server prerequisites выходят за конверт.**
 

@@ -1,0 +1,56 @@
+{
+  "vector": "fscp_v2_ratchet_kdf",
+  "spec": "documents/security/fscp_v2.md §5.1",
+  "provenance": {
+    "harness": "tools/fscp_harness",
+    "status": "independent test-only Python reference",
+    "pqLibraries": {
+      "mlKem": {
+        "package": "kyber-py",
+        "version": "1.2.0",
+        "license": "MIT OR Apache-2.0",
+        "upstream": "https://github.com/GiacomoPope/kyber-py",
+        "commit": "897923667b2fa80afcf910fc8c1825dddf54a97d"
+      },
+      "mlDsa": {
+        "package": "dilithium-py",
+        "version": "1.5.1",
+        "license": "MIT",
+        "upstream": "https://github.com/GiacomoPope/dilithium-py",
+        "commit": "23cb5ee9dd7fa15d9e3c17527e7964c58f3cc549"
+      }
+    },
+    "classicalLibraries": {
+      "cryptography": "48.0.0",
+      "PyNaCl": "1.6.2"
+    },
+    "kat": {
+      "source": "NIST ACVP-Server FIPS 203/204 sample vectors",
+      "files": [
+        "kat/ml_kem_768.json",
+        "kat/ml_dsa_65.json"
+      ]
+    }
+  },
+  "inputs": {
+    "rootKeyHex": "1111111111111111111111111111111111111111111111111111111111111111",
+    "dhOutHex": "2222222222222222222222222222222222222222222222222222222222222222",
+    "rekeyDhOutHex": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "initialKdf": {
+    "nextRootKeyHex": "c8c3242ba4b6ebd62b8706067059acf13bda03a83d6c95fa180b008bb96e75ad",
+    "chainKeyHex": "30ef75f439af2fabfb3b4d1d36da2cc4ac4ab3724f2f9b390213f8d124512500"
+  },
+  "chain": {
+    "messageKeysHex": [
+      "7efeb608dbbbe614f8b94c182c20318e815fafb0bc31feefdcd8998ddf337a8b",
+      "577d55711b8b93d4b1fdaa4b3a1db17ec61bdc24eb6cee8d15b7313b1db478b0",
+      "eddcfb60a4f979deeb6b82c3c8f2bc7994267ec8c3d478fe8c369d0f5df1d19a"
+    ],
+    "finalChainKeyHex": "0917f1189b8c077767d7d6b0e4014ee851337c4a5f5ce976472d911965b9638e"
+  },
+  "rekey": {
+    "nextRootKeyHex": "b509cc063e8947037ffade5353bbfe7617f3d954674c52e2b21024ba76c91279",
+    "chainKeyHex": "a062af4fbadc4ce78b877d0f611d686cfd2e02ee249021f85b3430d53ed6cb63"
+  }
+}

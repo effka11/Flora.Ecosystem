@@ -41,6 +41,7 @@ Findings with severity `unknown` go only under `### Unknowns` in the report (nev
 
 - Goal map row `partial` → at least `major` (usually `goal_insufficient` or `goal_uncovered`).
 - Goal map row `no` → `goal_uncovered` / `blocker`.
+- `contradiction` default is `blocker`; grade `major` when an artifact owner/path/dependency is ambiguous but the required work is unchanged, `minor` for cross-reference/bookkeeping drift that changes nothing that is built. Any de-escalation states the reason in `why`.
 - Escalate `risk_unaddressed` / `flora_skill_gap` to `blocker` when the change hits frozen HTTP/auth contracts or DB schema.
 - De-escalate to `minor` only for wording/order nits that do not affect DoD, goal closure, or boundaries — never for boundary/frozen/uncovered-goal holes.
 - De-escalate `approach_unjustified` to `minor` only when a single spec-prescribed path is obvious and only the one-line why is missing. Never de-escalate `approach_mismatch`.

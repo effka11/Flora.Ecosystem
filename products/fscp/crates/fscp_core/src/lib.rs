@@ -10,6 +10,9 @@ mod group;
 mod notification_preview;
 mod organizer;
 
+#[cfg(feature = "fcs2")]
+pub mod v2;
+
 use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::DecodePaddingMode;

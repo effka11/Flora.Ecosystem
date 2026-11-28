@@ -1,0 +1,76 @@
+# FCS-2 independent Python harness (`tools/fscp_harness`)
+
+Test-only reference implementation for FCS-2 (phase `FCS2-2`). It exists to:
+
+- pin and reproduce the FIPS 203/204 primitives with an implementation independent of Rust;
+- generate byte goldens **before** the Rust `fscp_core` / `fscp_crypto` / `fscp_client` implementation;
+- provide a differential oracle for the Rust implementation and the Vectors lane.
+
+This directory is not production code. It must never be linked into clients, servers, backup/recovery,
+or messaging paths. Fixed seeds in goldens are test vectors, not secrets.
+
+## Provenance
+
+| Component | Version | License | Source |
+| --- | --- | --- | --- |
+| ML-KEM-768 | `kyber-py` 1.2.0 | MIT OR Apache-2.0 | [`GiacomoPope/kyber-py`](https://github.com/GiacomoPope/kyber-py), commit `897923667b2fa80afcf910fc8c1825dddf54a97d` |
+| ML-DSA-65 | `dilithium-py` 1.5.1 | MIT | [`GiacomoPope/dilithium-py`](https://github.com/GiacomoPope/dilithium-py), commit `23cb5ee9dd7fa15d9e3c17527e7964c58f3cc549` |
+| X25519/Ed25519/HKDF/Argon2id | `cryptography` 48.0.0 | Apache-2.0 OR BSD-3-Clause | PyCA |
+| XChaCha20-Poly1305 | `PyNaCl` 1.6.2 | Apache-2.0 | libsodium |
+
+The PQ implementations are pure Python. The harness imports no Rust code and no production FCS-2
+module. `self_test.py` rejects `ctypes`/`cffi`/`subprocess` imports in harness modules.
+
+Machine-readable provenance, wheel hashes and NIST ACVP source hashes: [`provenance.json`](provenance.json).
+Pinned Python dependencies: [`requirements.txt`](requirements.txt).
+
+## KAT
+
+`kat/ml_kem_768.json` and `kat/ml_dsa_65.json` are minimal extracts from the NIST ACVP-Server
+sample vectors (FIPS 203 / FIPS 204). The full source URLs and SHA-256 hashes are recorded in the files
+and in `provenance.json`; `kat.py` re-fetches and re-pins them.
+
+The ACVP `ML-DSA-sigVer` sample contains invalid-signature cases only; valid verification is covered by
+the `sigGen` KAT in `self_test.py`.
+
+## Commands
+
+```sh
+python tools/fscp_harness/self_test.py
+python tools/fscp_harness/generate_goldens.py
+python tools/fscp_harness/kat.py        # only when re-pinning NIST vectors
+```
+
+`generate_goldens.py` runs the self-test first and refuses to write goldens if any check fails.
+
+## Goldens
+
+| File | Covers |
+| --- | --- |
+| `goldens/ids_v2.json` | `deviceKeyId` UUIDv5, DM `conversationUuid` UUIDv5, `sessionId` from a fixed transcript |
+| `goldens/pqxdh_v2.json` | full PQXDH with OPK and without OPK: DH1–DH4, `ss_x25519`, `ss_mlkem`, transcript, `sessionId`, root key, both sides |
+| `goldens/device_bundle_v2.json` | signed active `UserDeviceKey` v2: published bundle (OPK pool, `previewKey: null`) and envelope copy (empty pool); canonical preimage and SHA-256 |
+| `goldens/ratchet_v2.json` | `KDF_RK`, `KDF_CK`, three message keys, rekey |
+| `goldens/canonical_v2.json` | canonical JSON: UTF-16 key order, escaping, arrays, integers |
+
+`documents/test-vectors/**` remains regenerate-only and is not edited by this harness. These goldens are
+harness-owned pre-implementation artifacts for the Vectors lane; promotion goes through the owning
+regeneration path.
+
+## Covered by `self_test.py`
+
+- FIPS 203 ML-KEM-768 keyGen / Encaps / Decaps KAT, plus implicit rejection on a tampered ciphertext.
+- FIPS 204 ML-DSA-65 keyGen / deterministic sigGen / verify KAT, plus hedged signing with fixed `rnd`
+  and an invalid ACVP signature.
+- RFC 7748 X25519 (Alice/Bob/shared secret and all-zero rejection), RFC 8032 Ed25519,
+  RFC 5869 HKDF-SHA-256, SHA-256/SHA-512, RFC 9106 Argon2id, XChaCha20-Poly1305 regression vector.
+- FCS-2 canonical JSON, identifiers, PQXDH (with/without OPK), device-bundle signatures,
+  Double Ratchet KDF, and pinned library versions.
+
+## Not yet covered (next `FCS2-2` harness slices)
+
+- Full `MessageEnvelopeV2` body/recipient wrap and `fscp2:` wire golden.
+- Backup/recovery/unlock-complete, media STREAM, organizer, preview, franking, groups.
+- Negative corpus beyond the primitive-level implicit rejection and invalid signature cases.
+- The Rust implementation itself (`fscp_core` single hybrid verifier, `fscp_crypto`, `fscp_client`),
+  which consumes these goldens and must match them byte-for-byte.

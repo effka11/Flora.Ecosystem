@@ -10,11 +10,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+fcs2 = ["dep:ml-dsa"]
+
 [dependencies]
 base64 = { workspace = true }
 ed25519-dalek = { workspace = true }
 fscp-contracts = { workspace = true }
 hmac = { workspace = true }
+ml-dsa = { workspace = true, optional = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 time = { workspace = true }

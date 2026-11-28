@@ -47,6 +47,7 @@
 | 23 | W7c time-to-change/defect-rate | P6-5 | operator release measurement |
 | 24 | Mobile M1/M2, DPoP, device a11y, store | P7 | operator/device lab |
 | 25 | W9e supported residual consumer | P7-6 | record обязателен; signature waived |
+| 26 | **FCS2-G0** | P-FCS2 code start (`FCS2-2`) | **closed 2026-11-28** (revision 21): final independent panel — FCS-2 reviewer + security reviewer + architect (all approve; 0 blockers / 0 majors); reviewed state — revision 21 (M54–M56 security-panel errata, M57–M58 `e2e_security.md` sync; no new D, no new wire); evidence — `execution_record.md`; closure owner — FCS-2 program owner (product owner role, D47/D53); historical — closed 2026-11-27 at revision 13 (role-owner, D47), re-opened 2026-11-27 (D53) because revision 14 changed normative bytes without independent review, re-closed at revision 21; code starts at `FCS2-2`; `FCS2-G1/G2` open (G2 human-only: D50–D52, D12); signature waiver не заменяет review; имена/даты не выдумываются |
 
 ## 2. Применённые записи
 
@@ -78,6 +79,15 @@ state, if discovered, is accepted with a residual record before the wipe.
 
 P6-5: residual-topology acceptance recorded 2026-11-26 for the current residual list with no open
 P1/P2; production release stays with the operator.
+
+FCS2-G0: historical closure 2026-11-27 (role-owner, D47) after revision 13 and final FCSp/security/architect
+re-review; **re-opened 2026-11-27 (D53)** because revision 14 changed normative bytes after closure without
+independent review. **Closed 2026-11-28 (revision 21)** after the final independent panel (FCS-2 reviewer +
+security reviewer + architect; all approve; 0 blockers / 0 majors; M1–M8, M39–M58 verified; M54–M56
+security-panel errata and M57–M58 `e2e_security.md` sync; no new D, no new wire). The signature component is
+waived; the evidence component is not. Closure owner is the FCS-2 program owner (product owner role); closure
+date is recorded in `execution_record.md`. No named individual is invented here. Code starts at `FCS2-2`;
+`FCS2-G1/G2` remain open (G2 human-only: D50–D52, D12).
 ```
 
 **Что это меняет:** реализация P6-2/P6-3a/P6-3b/P6-5/P6-6 продолжается без ожидания production-
@@ -130,6 +140,17 @@ P1/P2; production release stays with the operator.
 - [ ] Read-only export/downgrade или data-loss acceptance (только data-loss).
 - [ ] Rollback N−1, one-writer/Web Locks, old-TS forced reload evidence.
 - [ ] 30-day canary после cut; W7c time-to-change/defect-rate; security review re-entry.
+
+### 4.6. FCS-2 cutover (`FCS2-G2`)
+
+- [ ] Release artifact built with `--features fcs2`; v1 absence probes on the artifact (`fscp1:`, v1 validators/readers/flags, `allowUnsignedLegacy`); server v1 send → `400 messaging.e2e.wire.unsupported_suite`.
+- [ ] Canary per D50 (`fcs2_decision_record.md`): `hash(accountUuid + canarySalt) % 100 < stage`; stages `1 → 10 → 50 → 100`; intermediate stage ≥24 h and ≥1,000 sessions or ≥10,000 messages; final ≥30 days and ≥10,000 sessions or ≥100,000 messages.
+- [ ] Exit: zero P1/P2 attributable to FCS-2; decrypt failure ≤0.01% overall, absolute cap 0.05%, 95% upper bound <0.05%; key-backup restore failure ≤0.01%, cap 0.05%; unlock failure ≤baseline +0.2 pp; exact error contract 100%; v1 send reject 100%.
+- [ ] Abort: wire-format divergence; decrypt failure cluster >0.10% for 5 min; any P1/P2; restore failure >0.10%; rollback/build-profile failure. Abort = stop widening, stay v2-only, fix forward (D12); no v1 fallback.
+- [ ] External audit per D51: independent auditor, scope list per D51 (franking receipt/server keys are post-G2, D68); no open Critical/High; Medium with owner/date + accepted residual; signed report.
+- [ ] Min supported client version + forced update policy applied to FCS-2 cutover; legacy client behavior recorded.
+- [ ] Group-data query: `SELECT (SELECT count(*) FROM flora_core.group_conversations) AS group_conversations, (SELECT count(*) FROM flora_core.group_messages) AS group_messages, (SELECT count(DISTINCT conversation_uuid) FROM flora_core.group_messages) AS groups_with_messages;` — expected `0/0/0`; if >0, record residual and make an explicit operator/communication decision, no silent deletion.
+- [ ] Initial-cutover no-wire-rollback policy D12 recorded with owner/date; production release/canary not declared by agent.
 
 ## 5. Что остаётся у оператора (wait-states)
 
