@@ -1,0 +1,390 @@
+//! HTTP conformance for the first W8 Gov shell slice.
+//!
+//! Covers the recorded route list, the no-JS civic bodies, the shell cache and
+//! security headers, the civic `404` and the per-route rollback flags.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::response::Response;
+use ed25519_dalek::SigningKey;
+use flora_shell::epoch_check::{
+    BoxFuture, EpochCheckResponse, EpochCheckUpstream, SessionStore, ShellState, UpstreamError,
+};
+use flora_shell::policy::ShellPolicy;
+use flora_shell::upstream_context::UpstreamKeyRing;
+use gov_web_server::content::{self, Block, CivicPage};
+use gov_web_server::{COMMITTED_ROUTES, RouteFlags, RouteStatus, app_with};
+use tower::util::ServiceExt;
+
+struct NoSessions;
+
+impl SessionStore for NoSessions {}
+
+struct NoUpstream;
+
+impl EpochCheckUpstream for NoUpstream {
+    fn check<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _body: &'a [u8],
+    ) -> BoxFuture<'a, Result<EpochCheckResponse, UpstreamError>> {
+        Box::pin(async { Err(UpstreamError::Unavailable) })
+    }
+}
+
+fn state() -> ShellState {
+    ShellState::new(
+        ShellPolicy::gov(),
+        Arc::new(NoSessions),
+        Arc::new(NoUpstream),
+        Arc::new(
+            UpstreamKeyRing::new("test-kid", SigningKey::from_bytes(&[9_u8; 32])).expect("ring"),
+        ),
+    )
+}
+
+fn router() -> axum::Router {
+    app_with(RouteFlags::all()).with_state(state())
+}
+
+async fn get(router: &axum::Router, uri: &str) -> Response {
+    router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response")
+}
+
+fn header_value<'a>(response: &'a Response, name: &str) -> &'a str {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+}
+
+async fn body_text(response: Response) -> String {
+    let bytes = axum::body::to_bytes(response.into_body(), 1_000_000)
+        .await
+        .expect("body");
+    String::from_utf8(bytes.to_vec()).expect("utf8")
+}
+
+/// Every visible text of a civic page: paragraphs, headings and list items.
+fn block_texts(page: &CivicPage) -> Vec<&'static str> {
+    let mut texts = Vec::new();
+    for block in page.blocks {
+        match block {
+            Block::Paragraph(text) | Block::Heading(text) => texts.push(*text),
+            Block::Unordered(items) | Block::Ordered(items) => texts.extend(items.iter().copied()),
+        }
+    }
+    texts
+}
+
+#[test]
+fn the_committed_route_list_matches_the_recorded_slice() {
+    let paths: Vec<&str> = COMMITTED_ROUTES.iter().map(|route| route.path).collect();
+    assert_eq!(
+        paths,
+        [
+            "/",
+            "/login",
+            "/circles",
+            "/constitution",
+            "/journal",
+            "/moderation",
+            "/overview",
+            "/proposals",
+            "/sortition",
+            "/treasury",
+        ]
+    );
+
+    let mut unique = paths.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), paths.len(), "route paths must be unique");
+
+    let groups: Vec<&str> = COMMITTED_ROUTES
+        .iter()
+        .map(|route| route.route_group)
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            "root", "login", "(civic)", "(civic)", "(civic)", "(civic)", "(civic)", "(civic)",
+            "(civic)", "(civic)",
+        ]
+    );
+
+    let mounted: Vec<&str> = COMMITTED_ROUTES
+        .iter()
+        .filter(|route| route.status == RouteStatus::Mounted)
+        .map(|route| route.path)
+        .collect();
+    assert_eq!(mounted, ["/", "/constitution", "/overview"]);
+
+    let remaining: Vec<&str> = COMMITTED_ROUTES
+        .iter()
+        .filter(|route| route.status == RouteStatus::RemainingNextJs)
+        .map(|route| route.path)
+        .collect();
+    assert_eq!(
+        remaining,
+        [
+            "/login",
+            "/circles",
+            "/journal",
+            "/moderation",
+            "/proposals",
+            "/sortition",
+            "/treasury",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn every_committed_route_is_mounted_exactly_when_the_table_says_so() {
+    let app = router();
+    for route in COMMITTED_ROUTES {
+        let response = get(&app, route.path).await;
+        match route.status {
+            RouteStatus::Mounted => assert_ne!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "{} is recorded as mounted",
+                route.path
+            ),
+            RouteStatus::RemainingNextJs => assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "{} is recorded as remaining",
+                route.path
+            ),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_entry_route_redirects_to_the_civic_landing() {
+    let response = get(&router(), content::ENTRY_PATH).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(header_value(&response, "location"), content::OVERVIEW_PATH);
+    assert_eq!(header_value(&response, "cache-control"), "no-store");
+    assert_eq!(header_value(&response, "vary"), "Cookie");
+}
+
+#[tokio::test]
+async fn overview_renders_the_civic_content_without_javascript() {
+    let response = get(&router(), content::OVERVIEW_PATH).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_value(&response, "content-type"),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(
+        header_value(&response, "cache-control"),
+        "public, max-age=60"
+    );
+    assert_eq!(header_value(&response, "vary"), "Accept-Language");
+    assert_eq!(header_value(&response, "content-language"), "ru");
+
+    let html = body_text(response).await;
+    assert!(html.contains("<html lang=\"ru\" dir=\"ltr\">"));
+    assert!(html.contains(&format!(
+        "<title>Flora Gov{}Обзор</title>",
+        content::TITLE_SEPARATOR
+    )));
+    assert!(html.contains("<link rel=\"canonical\" href=\"https://gov.flora-s.net/overview\">"));
+    assert!(html.contains("<meta name=\"robots\" content=\"index,follow\">"));
+    assert!(html.contains("<meta property=\"og:locale\" content=\"ru_RU\">"));
+    assert!(html.contains("id=\"flora-main\""));
+    assert!(html.contains("<h1 class=\"flora-page__title\">Обзор</h1>"));
+    assert!(html.contains(
+        "<a class=\"flora-nav-link\" href=\"/overview\" aria-current=\"page\">Обзор</a>"
+    ));
+    assert!(html.contains("<a class=\"flora-nav-link\" href=\"/constitution\">Конституция</a>"));
+    // Literal sentinels from the ported source page, not only the content module.
+    assert!(html.contains("Текст переписки сервер не видит."));
+    assert!(html.contains("Предложения, жребий, казна и круги появятся позже."));
+    for text in block_texts(&content::OVERVIEW) {
+        assert!(html.contains(text), "missing civic text: {text}");
+    }
+    assert!(!html.contains("<script"), "civic pages carry no script");
+    assert!(!html.contains(" style=\""));
+    assert!(!html.contains(" onclick="));
+}
+
+#[tokio::test]
+async fn constitution_renders_the_structured_civic_content() {
+    let response = get(&router(), content::CONSTITUTION_PATH).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_value(&response, "cache-control"),
+        "public, max-age=60"
+    );
+
+    let html = body_text(response).await;
+    assert!(html.contains(&format!(
+        "<title>Flora Gov{}Конституция</title>",
+        content::TITLE_SEPARATOR
+    )));
+    assert!(
+        html.contains("<link rel=\"canonical\" href=\"https://gov.flora-s.net/constitution\">")
+    );
+    assert!(html.contains(
+        "<a class=\"flora-nav-link\" href=\"/constitution\" aria-current=\"page\">Конституция</a>"
+    ));
+    assert!(html.contains("<h2>Жёсткие права</h2>"));
+    assert!(html.contains("<h2>Не-полномочия</h2>"));
+    assert!(html.contains("<h2>Идентичность</h2>"));
+    assert!(html.contains("<h2>Право на форк</h2>"));
+    assert_eq!(
+        html.matches("<li>").count(),
+        17,
+        "two nav items + seven hard rights + eight no-powers"
+    );
+    assert_eq!(html.matches("<ul>").count(), 1, "hard rights");
+    assert_eq!(html.matches("<ol>").count(), 1, "no-powers");
+    // Literal sentinels from the ported source page, not only the content module.
+    assert!(html.contains("Тайна переписки."));
+    assert!(html.contains("приватизировать код или данные"));
+    assert!(html.contains("Последний контур конституции это право на выход."));
+    for text in block_texts(&content::CONSTITUTION) {
+        assert!(html.contains(text), "missing civic text: {text}");
+    }
+    assert!(!html.contains("<script"));
+}
+
+#[tokio::test]
+async fn civic_pages_carry_the_shell_security_headers() {
+    for uri in [
+        content::OVERVIEW_PATH,
+        content::CONSTITUTION_PATH,
+        content::LOGIN_PATH,
+    ] {
+        let response = get(&router(), uri).await;
+        let csp = header_value(&response, "content-security-policy");
+        assert!(csp.contains("default-src 'self'"), "{uri}");
+        assert!(csp.contains("script-src 'self' 'nonce-"), "{uri}");
+        assert!(csp.contains("style-src-attr 'none'"), "{uri}");
+        assert!(csp.contains("frame-ancestors 'none'"), "{uri}");
+        assert!(csp.contains("form-action 'self'"), "{uri}");
+        assert_eq!(
+            header_value(&response, "x-content-type-options"),
+            "nosniff",
+            "{uri}"
+        );
+        assert_eq!(
+            header_value(&response, "referrer-policy"),
+            "strict-origin-when-cross-origin",
+            "{uri}"
+        );
+        assert_eq!(
+            header_value(&response, "cross-origin-opener-policy"),
+            "same-origin",
+            "{uri}"
+        );
+        assert!(
+            header_value(&response, "permissions-policy").contains("camera=()"),
+            "{uri}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unmounted_gov_routes_answer_a_civic_404() {
+    for uri in [
+        content::LOGIN_PATH,
+        "/circles",
+        "/journal",
+        "/moderation",
+        "/proposals",
+        "/sortition",
+        "/treasury",
+        "/no-such-page",
+    ] {
+        let response = get(&router(), uri).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(
+            header_value(&response, "cache-control"),
+            "no-store",
+            "{uri}"
+        );
+        assert!(
+            header_value(&response, "content-type").starts_with("text/html"),
+            "{uri}"
+        );
+        let html = body_text(response).await;
+        assert!(html.contains(content::NOT_FOUND_LABEL), "{uri}");
+        assert!(
+            html.contains("<meta name=\"robots\" content=\"noindex,nofollow\">"),
+            "{uri}"
+        );
+        assert!(!html.contains("rel=\"canonical\""), "{uri}");
+        assert!(html.contains("href=\"/overview\""), "{uri}");
+        assert!(html.contains("href=\"/constitution\""), "{uri}");
+        assert!(!html.contains("<script"), "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn the_rollback_flags_unmount_only_their_own_route() {
+    let without_overview = app_with(RouteFlags {
+        overview: false,
+        ..RouteFlags::all()
+    })
+    .with_state(state());
+    assert_eq!(
+        get(&without_overview, content::OVERVIEW_PATH)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&without_overview, content::CONSTITUTION_PATH)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let without_constitution = app_with(RouteFlags {
+        constitution: false,
+        ..RouteFlags::all()
+    })
+    .with_state(state());
+    assert_eq!(
+        get(&without_constitution, content::CONSTITUTION_PATH)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&without_constitution, content::OVERVIEW_PATH)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let without_root = app_with(RouteFlags {
+        root: false,
+        ..RouteFlags::all()
+    })
+    .with_state(state());
+    assert_eq!(
+        get(&without_root, content::ENTRY_PATH).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&without_root, content::OVERVIEW_PATH).await.status(),
+        StatusCode::OK
+    );
+}

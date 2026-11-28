@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# FCS-2 client core (PQXDH, session state, Double Ratchet).
+fcs2 = ["fscp-core/fcs2", "fscp-crypto/fcs2"]
+
 [dependencies]
 fscp-core = { workspace = true }
 fscp-crypto = { workspace = true }

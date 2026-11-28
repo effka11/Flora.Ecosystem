@@ -5,6 +5,24 @@ pub mod domain;
 pub mod http;
 pub mod infrastructure;
 
+// DPoP (P7-1): реализация порта `flora_auth_contracts::DpopProofVerifier` для
+// native public edge. `flora-api` создаёт один экземпляр на процесс и проверяет
+// proof в middleware; бизнес-логика остаётся в модуле Auth.
+pub use infrastructure::dpop::DpopVerifier;
+pub use infrastructure::jwt::JwtAccessTokenBindingResolver;
+
+/// Резолвер `cnf.jkt` для access-токена из `Authorization` (P7-1).
+///
+/// Единственная точка, где хост получает привязку токена без знания `JwtOptions`:
+/// конфигурация `Jwt:*` читается здесь, проверка подписи/срока — существующая
+/// JWT-верификация модуля.
+#[must_use]
+pub fn access_token_binding_resolver(
+    cfg: &flora_shared::config::FloraConfig,
+) -> Arc<dyn flora_auth_contracts::AccessTokenBindingResolver> {
+    Arc::new(JwtAccessTokenBindingResolver::from_config(cfg))
+}
+
 use std::sync::Arc;
 
 use flora_auth_contracts::PasswordResetHook;
@@ -16,6 +34,9 @@ use crate::application::account::AccountService;
 use crate::application::login::LoginService;
 use crate::application::password_reset::PasswordResetService;
 use crate::application::refresh::{RefreshService, ReplayConfig};
+use crate::application::refresh_binding::{
+    REFRESH_BINDING_CAPACITY, RefreshBindingGate, RefreshBindingStore, binding_ttl_seconds,
+};
 use crate::application::register::RegisterService;
 use crate::application::replay_cleanup::{ReplayCleanupConfig, spawn_replay_cleanup};
 use crate::application::security::SecurityService;
@@ -111,17 +132,26 @@ pub fn compose_with_replay(
             TotpResealConfig::default(),
         ));
     }
+    // Один стор привязок на модуль: привязка, поставленная при выдаче
+    // (login/register с DPoP-proof), должна действовать на ротациях.
+    let binding_store = Arc::new(RefreshBindingStore::new(
+        REFRESH_BINDING_CAPACITY,
+        binding_ttl_seconds(&jwt),
+    ));
+    let binding_gate = Arc::new(RefreshBindingGate::new(binding_store.clone(), repo.clone()));
     let refresh = Arc::new(RefreshService::with_replay(
         repo.clone(),
         jwt.clone(),
         profiles.clone(),
         replay,
+        binding_gate,
     ));
     let login = Arc::new(LoginService::new(
         repo.clone(),
         jwt.clone(),
         profiles.clone(),
         totp_at_rest,
+        binding_store.clone(),
     ));
     let password_reset = Arc::new(PasswordResetService::new(
         repo.clone(),
@@ -134,6 +164,7 @@ pub fn compose_with_replay(
         verification,
         profiles,
         provisioner,
+        binding_store,
     ));
     let account_directory = infrastructure::account_directory::as_directory(repo);
     AuthModule {

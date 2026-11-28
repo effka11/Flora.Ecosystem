@@ -6,11 +6,16 @@
 //! `JwtSecurityToken` пишет клеймы без outbound-маппинга, поэтому дубли идут с полными
 //! URI-именами схем (`.../nameidentifier`, `.../emailaddress`) — воспроизводим 1:1.
 //!
+//! DPoP (P7-1): у DPoP-bound токена появляется `cnf: { jkt }` (RFC 9449 §6) —
+//! **только** у привязанной выдачи, поэтому wire-набор unbound-токенов остаётся
+//! байт-в-байт прежним (замороженные векторы не регенерируются).
+//!
 //! Реализация на `hmac`+`sha2` (RustCrypto): без C-зависимостей — совместимо со статической
 //! сборкой musl; поверхность алгоритмов сужена до единственного используемого HS256.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use flora_auth_contracts::{AccessTokenBindingResolver, AccessTokenDpopBinding};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
@@ -86,7 +91,21 @@ pub enum JwtError {
 }
 
 /// Выпуск access-токена — байтовый аналог `CreateTokenPair` (тот же состав и порядок клеймов).
+///
+/// Unbound-выдача: `cnf` отсутствует, wire-байты совпадают с замороженным вектором.
 pub fn issue_access_token(options: &JwtOptions, claims: &AccessTokenClaims) -> String {
+    issue_access_token_with_cnf(options, claims, None)
+}
+
+/// Выпуск access-токена с DPoP-привязкой (`cnf.jkt`, RFC 9449 §6).
+///
+/// `cnf_jkt = Some(jkt)` добавляет последним клеймом `cnf: { jkt }`; `None` —
+/// прежний wire-набор без изменений.
+pub fn issue_access_token_with_cnf(
+    options: &JwtOptions,
+    claims: &AccessTokenClaims,
+    cnf_jkt: Option<&str>,
+) -> String {
     let header = r#"{"alg":"HS256","typ":"JWT"}"#;
 
     // serde_json с preserve_order сохраняет порядок вставки — как JwtPayload в .NET.
@@ -99,6 +118,11 @@ pub fn issue_access_token(options: &JwtOptions, claims: &AccessTokenClaims) -> S
     payload.insert("exp".into(), claims.expires_at.into());
     payload.insert("iss".into(), options.issuer.clone().into());
     payload.insert("aud".into(), options.audience.clone().into());
+    if let Some(jkt) = cnf_jkt {
+        let mut confirmation = serde_json::Map::new();
+        confirmation.insert("jkt".into(), jkt.into());
+        payload.insert("cnf".into(), serde_json::Value::Object(confirmation));
+    }
     let payload = serde_json::Value::Object(payload).to_string();
 
     let signing_input = format!(
@@ -118,6 +142,30 @@ pub fn validate_access_token(
     token: &str,
     now_unix: i64,
 ) -> Result<AccessTokenClaims, JwtError> {
+    validate_access_token_claims(options, token, now_unix).map(|(claims, _)| claims)
+}
+
+/// Валидация с извлечением DPoP-привязки (`cnf.jkt`, RFC 9449 §6).
+///
+/// `Bound` — токен валиден и несёт `cnf.jkt`; `Unbound` — валиден без привязки;
+/// `Err` — токен не подтверждается (тот же набор правил, что у [`validate_access_token`]).
+pub fn validate_access_token_binding(
+    options: &JwtOptions,
+    token: &str,
+    now_unix: i64,
+) -> Result<AccessTokenDpopBinding, JwtError> {
+    let (_, cnf_jkt) = validate_access_token_claims(options, token, now_unix)?;
+    Ok(match cnf_jkt {
+        Some(jkt) => AccessTokenDpopBinding::Bound { jkt },
+        None => AccessTokenDpopBinding::Unbound,
+    })
+}
+
+fn validate_access_token_claims(
+    options: &JwtOptions,
+    token: &str,
+    now_unix: i64,
+) -> Result<(AccessTokenClaims, Option<String>), JwtError> {
     let mut parts = token.split('.');
     let (Some(header_b64), Some(payload_b64), Some(signature_b64), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -168,12 +216,39 @@ pub fn validate_access_token(
         _ => return Err(JwtError::Audience),
     }
 
-    Ok(AccessTokenClaims {
-        sub: required_string(&payload, "sub")?,
-        email: required_string(&payload, "email")?,
-        jti: required_string(&payload, "jti")?,
-        expires_at,
-    })
+    Ok((
+        AccessTokenClaims {
+            sub: required_string(&payload, "sub")?,
+            email: required_string(&payload, "email")?,
+            jti: required_string(&payload, "jti")?,
+            expires_at,
+        },
+        confirmation_jkt(&payload)?,
+    ))
+}
+
+/// `cnf.jkt` из payload: отсутствие — `None`; присутствующий но битый `cnf` —
+/// `MissingClaim`, чтобы токен «с привязкой» нельзя было молча трактовать как unbound.
+fn confirmation_jkt(payload: &serde_json::Value) -> Result<Option<String>, JwtError> {
+    match payload.get("cnf") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Object(confirmation)) => {
+            let jkt = confirmation
+                .get("jkt")
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|jkt| !jkt.is_empty())
+                .ok_or(JwtError::MissingClaim("cnf.jkt"))?;
+            Ok(Some(jkt.to_string()))
+        }
+        Some(_) => Err(JwtError::MissingClaim("cnf.jkt")),
+    }
+}
+
+/// Тип токена в ответе login/refresh: привязанная выдача — `DPoP`, иначе `Bearer`.
+#[must_use]
+pub fn dpop_token_type(bound: bool) -> &'static str {
+    if bound { "DPoP" } else { "Bearer" }
 }
 
 fn sign(secret: &[u8], input: &[u8]) -> Vec<u8> {
@@ -193,6 +268,40 @@ fn as_unix_seconds(value: &serde_json::Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_f64().map(|f| f as i64))
 }
 
+/// Резолвер привязки `Authorization`-токена для native public edge (P7-1).
+///
+/// Переиспользует ту же JWT-верификацию, что и middleware продукта: подпись,
+/// issuer, audience, срок. Наружу отдаётся только результат [`AccessTokenDpopBinding`]
+/// — ни клеймы, ни секрет.
+pub struct JwtAccessTokenBindingResolver {
+    options: JwtOptions,
+}
+
+impl JwtAccessTokenBindingResolver {
+    #[must_use]
+    pub fn new(options: JwtOptions) -> Self {
+        Self { options }
+    }
+
+    /// Собрать резолвер из конфигурации (`Jwt:*`) — единственная точка, где
+    /// хост не должен знать структуру `JwtOptions`.
+    #[must_use]
+    pub fn from_config(cfg: &flora_shared::config::FloraConfig) -> Self {
+        Self::new(JwtOptions::from_config(cfg))
+    }
+}
+
+impl AccessTokenBindingResolver for JwtAccessTokenBindingResolver {
+    fn dpop_binding(&self, access_token: &str) -> Option<AccessTokenDpopBinding> {
+        validate_access_token_binding(
+            &self.options,
+            access_token,
+            crate::infrastructure::dpop::unix_now_seconds(),
+        )
+        .ok()
+    }
+}
+
 fn required_string(payload: &serde_json::Value, claim: &'static str) -> Result<String, JwtError> {
     payload
         .get(claim)
@@ -203,6 +312,8 @@ fn required_string(payload: &serde_json::Value, claim: &'static str) -> Result<S
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn options() -> JwtOptions {
@@ -326,6 +437,103 @@ mod tests {
             validate_access_token(&options(), &tampered, NOW),
             Err(JwtError::Signature),
         );
+    }
+
+    #[test]
+    fn unbound_issuance_is_byte_identical_to_the_frozen_wire_set() {
+        // Важно для замороженного вектора `jwt-hs256-v1`: без `cnf` байты прежние.
+        let claims = claims(NOW + 900);
+        assert_eq!(
+            issue_access_token(&options(), &claims),
+            issue_access_token_with_cnf(&options(), &claims, None),
+        );
+        let token = issue_access_token(&options(), &claims);
+        assert_eq!(
+            validate_access_token_binding(&options(), &token, NOW),
+            Ok(AccessTokenDpopBinding::Unbound)
+        );
+    }
+
+    #[test]
+    fn cnf_jkt_roundtrips_and_is_the_last_claim() {
+        let token = issue_access_token_with_cnf(&options(), &claims(NOW + 900), Some("jkt-device"));
+        let payload = decode_json_part(token.split('.').nth(1).unwrap()).unwrap();
+        let keys: Vec<&str> = payload
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys.last(), Some(&"cnf"));
+        assert_eq!(payload["cnf"]["jkt"], "jkt-device");
+
+        assert_eq!(
+            validate_access_token_binding(&options(), &token, NOW),
+            Ok(AccessTokenDpopBinding::Bound {
+                jkt: "jkt-device".into(),
+            })
+        );
+        // Клеймы для потребителей не меняются: `cnf` — отдельный канал.
+        assert_eq!(
+            validate_access_token(&options(), &token, NOW),
+            Ok(claims(NOW + 900))
+        );
+    }
+
+    #[test]
+    fn tampered_token_is_not_confirmed_by_the_resolver() {
+        let resolver = JwtAccessTokenBindingResolver::new(options());
+        let token = issue_access_token_with_cnf(&options(), &claims(NOW + 900), Some("jkt"));
+        assert_eq!(
+            resolver
+                .dpop_binding(&token)
+                .and_then(|binding| binding.jkt().map(str::to_string)),
+            Some("jkt".to_string())
+        );
+
+        assert!(resolver.dpop_binding("not-a-jwt").is_none());
+        let mut parts: Vec<String> = token.split('.').map(str::to_string).collect();
+        parts[2] = URL_SAFE_NO_PAD.encode([0_u8; 32]);
+        assert!(resolver.dpop_binding(&parts.join(".")).is_none());
+    }
+
+    #[test]
+    fn malformed_confirmation_rejects_the_token() {
+        let options = options();
+        for confirmation in [
+            json!("jkt"),
+            json!({}),
+            json!({ "jkt": "" }),
+            json!({ "jkt": 7 }),
+        ] {
+            let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+            let payload = json!({
+                "sub": "u",
+                "email": "e",
+                "jti": "j",
+                "exp": NOW + 900,
+                "iss": options.issuer,
+                "aud": options.audience,
+                "cnf": confirmation,
+            });
+            let payload = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
+            let signature = URL_SAFE_NO_PAD.encode(sign(
+                options.secret.as_bytes(),
+                format!("{header}.{payload}").as_bytes(),
+            ));
+            let token = format!("{header}.{payload}.{signature}");
+            assert_eq!(
+                validate_access_token_binding(&options, &token, NOW),
+                Err(JwtError::MissingClaim("cnf.jkt")),
+                "{token}"
+            );
+        }
+    }
+
+    #[test]
+    fn token_type_matches_the_issuance_binding() {
+        assert_eq!(dpop_token_type(true), "DPoP");
+        assert_eq!(dpop_token_type(false), "Bearer");
     }
 
     #[test]

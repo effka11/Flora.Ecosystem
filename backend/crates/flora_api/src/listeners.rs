@@ -8,6 +8,8 @@
 //!   internal paths are a local `404` instead of a gateway hop.
 //! - [`ListenerKind::Native`] — opt-in `Api:NativeListen` for mobile/desktop. The same
 //!   public API and gateway fallback, no CORS, and `/_internal/*` is absent (`404`).
+//!   Once the DPoP gate is on (`Api:Dpop:Enforced`), every authenticated native request
+//!   needs a valid proof (P7-1); before the gate the behavior is unchanged.
 //!
 //! The fabricator is pure: it takes the already-composed module router and applies
 //! middleware in the same order the host used before the split, so tests can cover the
@@ -23,6 +25,7 @@ use tower_http::cors::CorsLayer;
 use crate::access_log;
 use crate::client_ip::{ClientIpResolver, normalize_client_ip};
 use crate::client_version::{MinClientVersion, enforce_min_client_version};
+use crate::dpop::NativeDpopGate;
 use crate::proxy::{self, DotnetUpstream};
 use crate::rate_limit::{EpochCheckRateLimit, epoch_check_fixed_window};
 use crate::routes;
@@ -58,6 +61,8 @@ pub struct SurfaceInputs {
     pub upstream: Option<DotnetUpstream>,
     /// Shell service identity guard; `None` keeps the pre-partition behavior.
     pub service_guard: Option<ServiceGuard>,
+    /// DPoP gate for the native listener (P7-1); `None` — pre-gate behavior.
+    pub dpop: Option<NativeDpopGate>,
 }
 
 impl SurfaceInputs {
@@ -99,7 +104,15 @@ impl SurfaceInputs {
                 )),
                 None => router,
             },
-            ListenerKind::Native => router.layer(from_fn(forbid_internal_paths)),
+            // DPoP применяется после gateway-fallback: невалидный или отсутствующий
+            // proof не доходит ни до маршрута, ни до upstream; внутренние пути
+            // сначала получают свой `404`.
+            ListenerKind::Native => match &self.dpop {
+                Some(gate) => router
+                    .layer(from_fn_with_state(gate.clone(), crate::dpop::enforce_dpop))
+                    .layer(from_fn(forbid_internal_paths)),
+                None => router.layer(from_fn(forbid_internal_paths)),
+            },
         };
 
         router

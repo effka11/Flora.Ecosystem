@@ -15,6 +15,18 @@ use flora_shared::npgsql::NpgsqlConnectionString;
 use flora_verification_contracts::VerificationChallengePort;
 use sqlx::PgPool;
 
+// DPoP-гейт native public edge (P7-1). Хост (`flora-api`) монтирует проверку на
+// native listener-е, но по правилам зависимостей (`tools/architecture.toml`,
+// `api` → `product`/`shared`/`libs`) не импортирует крейты модуля Auth напрямую.
+// Реэкспорт — чистая композиция без бизнес-логики: порт и DTO принадлежат
+// `flora-auth-contracts`, реализация — `flora-auth`.
+pub use flora_auth::{DpopVerifier, access_token_binding_resolver};
+pub use flora_auth_contracts::{
+    AccessTokenBindingResolver, AccessTokenDpopBinding, DPOP_AUTHORIZATION_SCHEME,
+    DPOP_PROOF_HEADER, DpopEnforcement, DpopProofRequest, DpopProofVerifier, DpopVerificationError,
+    DpopVerifiedProof, VerifiedDpopJkt,
+};
+
 type SessionValidator = Arc<dyn flora_auth_contracts::AccessSessionValidator>;
 
 /// Результат композиции продукта: HTTP + фоновые хэндлы (Music workers, Verification gRPC).

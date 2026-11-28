@@ -82,6 +82,25 @@ Read-only routes без wasm для G1; зафиксированы web lead 2026
 
 Gov не входит в Tier 1/2 Web. Это отдельное приложение `apps/gov` с собственным route list, который фиксируется и подписывается на старте W8 после Social G2 (ADR-18/20). До этого Gov — announced, не committed-closed; **без signed route list W8 не планируется и не оценивается**; W8 DoD — `hand-written production TS в Gov = 0` для этого route list; public-sector a11y/no-JS/store-grade — отдельный риск W8, не Tier 3 Web.
 
+**2026-11-26 — W8 старт: route list записан, подпись waived.** Список зафиксирован по inventory floor `apps/gov/app/**/page.tsx` (10 маршрутов, срез 2026-11-26); ни один маршрут не выброшен. Signature component waived (user decision 2026-11-26): подписанты не изобретаются и не записываются. **Статус списка: `recorded; signature waived 2026-11-26`.** Machine-checked mirror — `apps/gov_web/server/src/routes.rs` (`COMMITTED_ROUTES`); тест фиксирует 10 путей, route group и mounted/remaining статусы.
+
+| Route | Route group | Источник (`apps/gov/app/**/page.tsx`) | Shell slice (2026-11-26) |
+| --- | --- | --- | --- |
+| `/` | root (entry) | `apps/gov/app/page.tsx` | **mounted** — entry redirect `303 /overview`, `no-store` + `Vary: Cookie`; rollback `SHELL_ROUTE_ROOT=off` |
+| `/login` | login | `apps/gov/app/login/page.tsx` | remaining — Next.js front door; no-JS auth ещё не в Rust-шелле |
+| `/circles` | `(civic)` | `apps/gov/app/(civic)/circles/page.tsx` | remaining — Next.js front door |
+| `/constitution` | `(civic)` | `apps/gov/app/(civic)/constitution/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_CONSTITUTION=off` |
+| `/journal` | `(civic)` | `apps/gov/app/(civic)/journal/page.tsx` | remaining — Next.js front door |
+| `/moderation` | `(civic)` | `apps/gov/app/(civic)/moderation/page.tsx` | remaining — Next.js front door |
+| `/overview` | `(civic)` | `apps/gov/app/(civic)/overview/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_OVERVIEW=off` |
+| `/proposals` | `(civic)` | `apps/gov/app/(civic)/proposals/page.tsx` | remaining — Next.js front door |
+| `/sortition` | `(civic)` | `apps/gov/app/(civic)/sortition/page.tsx` | remaining — Next.js front door |
+| `/treasury` | `(civic)` | `apps/gov/app/(civic)/treasury/page.tsx` | remaining — Next.js front door |
+
+**Shell slice P6-6 substep 1 (2026-11-26, agent):** `/`, `/overview`, `/constitution` смонтированы в `apps/gov_web/server` на общем shell (`flora-shell::render` + `ShellPolicy::gov()`): SSR-only civic-страницы без wasm-артефакта и без script-тега, текст портирован из `apps/gov/app/(civic)/**` (ru); 200 — `public, max-age=60` + `Vary: Accept-Language`, civic 404 — `no-store` + `noindex,nofollow` без canonical; CSP/COOP/Referrer-Policy/nosniff/Permissions-Policy — из общего render-пути. Не смонтированные Gov-пути отдают civic 404; при включённом front door router fallback заменяется Next.js upstream. Остаются: `/login` (no-JS auth: proactive refresh до POST, no replay после 401), шесть civic-маршрутов, Gov a11y/IME/SEO/Lighthouse parity. Gates: `cargo fmt -p gov-web-server -- --check`, `cargo clippy -p gov-web-server --all-targets -- -D warnings`, `cargo test -p gov-web-server` (6 unit + 1 binary smoke + 8 HTTP-conformance).
+
+**Header nav — slice decision.** Nav в этом срезе показывает только смонтированные маршруты (`/overview`, `/constitution`): ссылка на записанный, но не смонтированный `/moderation` вела бы в civic 404 во время dual-run. Исходный порядок `GOV_NAV_ITEMS` (`/overview`, `/moderation`) восстанавливается при closure — семантика исходной навигации не меняется.
+
 ## Mobile — committed routes (W9a gate)
 
 Mobile не входит в Web Tier 1/2/3. Это отдельное committed-приложение `apps/social-mobile` (current: `apps/mobile`) с нативным UI (Kotlin/Compose + Swift/SwiftUI) и Rust core `flora-client-ffi`. Список Mobile committed routes фиксируется и подписывается на старте `W9a` в этом разделе (product + Mobile owner); до подписи `W9d`/`W9e` не стартуют. Черновые группы экранов — `W9c1` (auth/tabs), `W9c2` (messages/chat), `W9c3` (feed/profile/settings); они не заменяют signed list. Chat — committed (`W9c2`); no TS/Expo residual после `W9d`/`W9e`.

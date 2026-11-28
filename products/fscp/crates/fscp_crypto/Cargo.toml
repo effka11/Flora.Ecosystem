@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# FCS-2 portable primitives (spec `documents/security/fscp_v2.md` §2, §4, §5).
+fcs2 = ["dep:ml-kem"]
+
 [dependencies]
 argon2 = { workspace = true }
 base64 = { workspace = true }
@@ -18,6 +23,7 @@ ed25519-dalek = { workspace = true }
 fscp-contracts = { workspace = true }
 fscp-core = { workspace = true }
 hkdf = { workspace = true }
+ml-kem = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

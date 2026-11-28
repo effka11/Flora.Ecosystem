@@ -5,7 +5,8 @@ Run:
 
 The test covers FIPS 203/204 KATs, RFC 7748/8032/5869/9106 vectors, XChaCha20-Poly1305,
 canonical JSON, FCS-2 identifiers, PQXDH (with and without OPK), device-bundle signatures,
-and Double Ratchet KDF. It must pass before ``generate_goldens.py`` is allowed to run.
+Double Ratchet KDF, the DM envelope v2 wire (§6/§8) and safety number v2 (§9). It must
+pass before ``generate_goldens.py`` is allowed to run.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import copy
 import re
 import sys
 from pathlib import Path
@@ -22,10 +24,12 @@ sys.path.insert(0, str(HERE))
 
 import canonical  # noqa: E402
 import device_bundle  # noqa: E402
+import envelope  # noqa: E402
 import ids  # noqa: E402
 import pqxdh  # noqa: E402
 import primitives  # noqa: E402
 import ratchet  # noqa: E402
+import safety_number  # noqa: E402
 
 CHECKS = 0
 
@@ -459,6 +463,680 @@ def test_ratchet() -> None:
     check(chain_key_2 != chain_key, "ratchet chain changed on rekey")
 
 
+def _uuid4(label: str) -> str:
+    return str(
+        __import__("uuid").UUID(
+            bytes=hashlib.sha256(label.encode("utf-8")).digest()[:16], version=4
+        )
+    )
+
+
+def _envelope_inputs() -> dict:
+    sender_user = "11111111-1111-4111-8111-111111111111"
+    sender_device = "22222222-2222-4222-8222-222222222222"
+    receiver_user = "33333333-3333-4333-8333-333333333333"
+    receiver_device = "44444444-4444-4444-8444-444444444444"
+    self_copy_device = "55555555-5555-4555-8555-555555555555"
+    epoch = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    receiver_epoch = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    receiver_session = ids.session_id(_seed("envelope receiver session"))
+    self_session = ids.session_id(_seed("envelope self-copy session"))
+    return {
+        "conversationUuid": ids.conversation_uuid_dm(sender_user, receiver_user),
+        "messageUuid": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+        "messageKeyId": "0192f3a4-5b6c-7abc-8def-23456789abcd",
+        "keyEpochId": epoch,
+        "receiverKeyEpochId": receiver_epoch,
+        "senderUserUuid": sender_user,
+        "senderDeviceUuid": sender_device,
+        "receiverUserUuid": receiver_user,
+        "receiverDeviceUuid": receiver_device,
+        "selfCopyDeviceUuid": self_copy_device,
+        "createdAt": "2026-11-27T12:34:56.789Z",
+        "plaintext": {
+            "type": "blocks",
+            "version": 2,
+            "blocks": [{"kind": "text", "body": "Flora FCS-2 harness message"}],
+            "clientCreatedAt": "2026-11-27T12:34:50.123Z",
+            "frankingKeyBase64Url": None,
+        },
+        "bodyKey": _seed("envelope body key"),
+        "bodyNonce": _seed("envelope body nonce")[:24],
+        "frankTag": None,
+        "senderSigningEd25519Seed": _seed("device signing ed25519"),
+        "senderSigningMlDsaSeed": _seed("device signing ml-dsa"),
+        "senderSigningMlDsaRnd": _seed("envelope sender signature rnd"),
+        "senderBundle": device_bundle.build_active_bundle(
+            **{**_bundle_inputs([]), "key_epoch_id": epoch}
+        ),
+        "recipients": [
+            {
+                "userUuid": receiver_user,
+                "deviceUuid": receiver_device,
+                "recipientDeviceKeyId": ids.device_key_id(
+                    receiver_user, receiver_device, receiver_epoch
+                ),
+                "sessionIdBase64Url": receiver_session,
+                "dhSeed": _seed("envelope receiver ratchet dh"),
+                "pn": 0,
+                "n": 0,
+                "chainKey": _seed("envelope receiver chain key"),
+                "keyNonce": _seed("envelope receiver key nonce")[:24],
+                "handshake": envelope.build_handshake(
+                    session_id=receiver_session,
+                    recipient_device_key_id=ids.device_key_id(
+                        receiver_user, receiver_device, receiver_epoch
+                    ),
+                    recipient_signed_pre_key_id=(
+                        "66666666-6666-4666-8666-666666666666"
+                    ),
+                    recipient_one_time_pre_key_id=(
+                        "77777777-7777-4777-8777-777777777777"
+                    ),
+                    ephemeral_seed=_seed("envelope receiver handshake ephemeral"),
+                    kem_seed=_kem_seed("envelope receiver handshake kem"),
+                    encaps_random=_seed("envelope receiver handshake encaps"),
+                ),
+            },
+            {
+                "userUuid": sender_user,
+                "deviceUuid": self_copy_device,
+                "recipientDeviceKeyId": ids.device_key_id(
+                    sender_user, self_copy_device, epoch
+                ),
+                "sessionIdBase64Url": self_session,
+                "dhSeed": _seed("envelope self-copy ratchet dh"),
+                "pn": 0,
+                "n": 0,
+                "chainKey": _seed("envelope self-copy chain key"),
+                "keyNonce": _seed("envelope self-copy key nonce")[:24],
+                "handshake": envelope.build_handshake(
+                    session_id=self_session,
+                    recipient_device_key_id=ids.device_key_id(
+                        sender_user, self_copy_device, epoch
+                    ),
+                    recipient_signed_pre_key_id=(
+                        "88888888-8888-4888-8888-888888888888"
+                    ),
+                    recipient_one_time_pre_key_id=None,
+                    ephemeral_seed=_seed("envelope self-copy handshake ephemeral"),
+                    kem_seed=_kem_seed("envelope self-copy handshake kem"),
+                    encaps_random=_seed("envelope self-copy handshake encaps"),
+                ),
+            },
+        ],
+    }
+
+
+def _envelope_policy() -> dict:
+    inputs = _envelope_inputs()
+    return {
+        "senderUserUuid": inputs["senderUserUuid"],
+        "senderDeviceUuid": inputs["senderDeviceUuid"],
+        "receiverUserUuid": inputs["receiverUserUuid"],
+        "senderDevices": [
+            {
+                "userUuid": inputs["senderUserUuid"],
+                "deviceUuid": inputs["senderDeviceUuid"],
+                "deviceKeyId": ids.device_key_id(
+                    inputs["senderUserUuid"],
+                    inputs["senderDeviceUuid"],
+                    inputs["keyEpochId"],
+                ),
+            },
+            {
+                "userUuid": inputs["senderUserUuid"],
+                "deviceUuid": inputs["selfCopyDeviceUuid"],
+                "deviceKeyId": ids.device_key_id(
+                    inputs["senderUserUuid"],
+                    inputs["selfCopyDeviceUuid"],
+                    inputs["keyEpochId"],
+                ),
+            },
+        ],
+        "receiverDevices": [
+            {
+                "userUuid": inputs["receiverUserUuid"],
+                "deviceUuid": inputs["receiverDeviceUuid"],
+                "deviceKeyId": ids.device_key_id(
+                    inputs["receiverUserUuid"],
+                    inputs["receiverDeviceUuid"],
+                    inputs["receiverKeyEpochId"],
+                ),
+            }
+        ],
+        "senderOtherEpochDevices": [],
+    }
+
+
+def _recipient_ref(device: dict) -> dict[str, str]:
+    return {
+        "userUuid": device["userUuid"],
+        "deviceUuid": device["deviceUuid"],
+        "deviceKeyId": device["deviceKeyId"],
+    }
+
+
+def _policy_devices(
+    label: str, user_uuid: str, epoch: str, count: int
+) -> list[dict[str, str]]:
+    devices: list[dict[str, str]] = []
+    for index in range(count):
+        device_uuid = _uuid4(f"{label} device {index}")
+        devices.append(
+            {
+                "userUuid": user_uuid,
+                "deviceUuid": device_uuid,
+                "deviceKeyId": ids.device_key_id(user_uuid, device_uuid, epoch),
+            }
+        )
+    return devices
+
+
+def _recipient_policy_cases() -> list[dict]:
+    sender_user = "11111111-1111-4111-8111-111111111111"
+    receiver_user = "33333333-3333-4333-8333-333333333333"
+    epoch = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    receiver_epoch = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    sender_devices = _policy_devices("policy sender", sender_user, epoch, 16)
+    receiver_devices = _policy_devices(
+        "policy receiver", receiver_user, receiver_epoch, 16
+    )
+    sender_device = sender_devices[0]["deviceUuid"]
+    old_epoch_device = _policy_devices(
+        "policy old epoch sender", sender_user, "99999999-9999-4999-8999-999999999999", 1
+    )[0]
+
+    def sorted_refs(devices: list[dict[str, str]]) -> list[dict[str, str]]:
+        refs = [_recipient_ref(device) for device in devices]
+        refs.sort(key=lambda ref: (ref["userUuid"], ref["deviceUuid"]))
+        return refs
+
+    base_policy = {
+        "senderUserUuid": sender_user,
+        "senderDeviceUuid": sender_device,
+        "receiverUserUuid": receiver_user,
+        "senderDevices": sender_devices,
+        "receiverDevices": receiver_devices,
+        "senderOtherEpochDevices": [],
+    }
+    valid31 = sorted_refs(sender_devices[1:] + receiver_devices)
+    valid32 = sorted_refs(sender_devices + receiver_devices)
+    missing_receiver = sorted_refs(sender_devices[1:] + receiver_devices[1:])
+    no_receiver_at_all = sorted_refs(sender_devices)
+    missing_self_copy = sorted_refs(
+        [sender_devices[0]] + sender_devices[2:] + receiver_devices
+    )
+    unsorted = list(valid31)
+    unsorted[0], unsorted[1] = unsorted[1], unsorted[0]
+    duplicate = valid31 + [valid31[0]]
+    foreign = list(valid31)
+    foreign[0] = {
+        "userUuid": _uuid4("policy stranger"),
+        "deviceUuid": _uuid4("policy stranger device"),
+        "deviceKeyId": _uuid4("policy stranger device key"),
+    }
+
+    over_sender = _policy_devices("policy over sender", sender_user, epoch, 17)
+    over_receiver = _policy_devices(
+        "policy over receiver", receiver_user, receiver_epoch, 17
+    )
+    over_policy = {
+        **base_policy,
+        "senderDeviceUuid": over_sender[0]["deviceUuid"],
+        "senderDevices": over_sender,
+        "receiverDevices": over_receiver,
+    }
+
+    self_user = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    self_epoch = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    self_devices = _policy_devices("policy self dm", self_user, self_epoch, 3)
+    self_policy = {
+        "senderUserUuid": self_user,
+        "senderDeviceUuid": self_devices[0]["deviceUuid"],
+        "receiverUserUuid": self_user,
+        "senderDevices": self_devices,
+        "receiverDevices": self_devices,
+        "senderOtherEpochDevices": [],
+    }
+
+    return [
+        {
+            "label": "32 recipients with the sending device",
+            "policy": base_policy,
+            "recipients": valid32,
+            "expected": "ok",
+        },
+        {
+            "label": "31 recipients without the sending device",
+            "policy": base_policy,
+            "recipients": valid31,
+            "expected": "ok",
+        },
+        {
+            "label": "no receiver recipient at all",
+            "policy": base_policy,
+            "recipients": no_receiver_at_all,
+            "expected": envelope.CODE_MALFORMED_ENVELOPE,
+        },
+        {
+            "label": "missing receiver device",
+            "policy": base_policy,
+            "recipients": missing_receiver,
+            "expected": envelope.CODE_RECIPIENTS_INCOMPLETE,
+        },
+        {
+            "label": "missing self-copy device",
+            "policy": base_policy,
+            "recipients": missing_self_copy,
+            "expected": envelope.CODE_RECIPIENTS_INCOMPLETE,
+        },
+        {
+            "label": "old-epoch sender device included",
+            "policy": {**base_policy, "senderOtherEpochDevices": [old_epoch_device]},
+            "recipients": sorted_refs(
+                sender_devices[1:] + receiver_devices + [old_epoch_device]
+            ),
+            "expected": envelope.CODE_RECIPIENTS_INCOMPLETE,
+        },
+        {
+            "label": "old-epoch sender device still active",
+            "policy": {**base_policy, "senderOtherEpochDevices": [old_epoch_device]},
+            "recipients": valid31,
+            "expected": envelope.CODE_RECIPIENTS_INCOMPLETE,
+        },
+        {
+            "label": "recipient budget exceeds 32",
+            "policy": over_policy,
+            "recipients": sorted_refs(over_sender + over_receiver),
+            "expected": envelope.CODE_RECIPIENTS_LIMIT_EXCEEDED,
+        },
+        {
+            "label": "duplicate recipient",
+            "policy": base_policy,
+            "recipients": duplicate,
+            "expected": envelope.CODE_MALFORMED_ENVELOPE,
+        },
+        {
+            "label": "foreign userUuid",
+            "policy": base_policy,
+            "recipients": foreign,
+            "expected": envelope.CODE_MALFORMED_ENVELOPE,
+        },
+        {
+            "label": "unsorted recipients",
+            "policy": base_policy,
+            "recipients": unsorted,
+            "expected": envelope.CODE_MALFORMED_ENVELOPE,
+        },
+        {
+            "label": "empty recipients",
+            "policy": base_policy,
+            "recipients": [],
+            "expected": envelope.CODE_MALFORMED_ENVELOPE,
+        },
+        {
+            "label": "self-DM without the sending device",
+            "policy": self_policy,
+            "recipients": sorted_refs(self_devices[1:]),
+            "expected": envelope.CODE_RECIPIENTS_INCOMPLETE,
+        },
+        {
+            "label": "self-DM with every device",
+            "policy": self_policy,
+            "recipients": sorted_refs(self_devices),
+            "expected": "ok",
+        },
+    ]
+
+
+def _safety_number_inputs() -> dict:
+    alice_user = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    alice_epoch = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    bob_user = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+    bob_epoch = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    alice_ed25519_seed = _seed("safety alice ed25519")
+    alice_ml_dsa_seed = _seed("safety alice ml-dsa")
+    bob_ed25519_seed = _seed("safety bob ed25519")
+    bob_ml_dsa_seed = _seed("safety bob ml-dsa")
+    return {
+        "conversationUuid": ids.conversation_uuid_dm(alice_user, bob_user),
+        "alice": {
+            "userUuid": alice_user,
+            "keyEpochId": alice_epoch,
+            "ed25519PublicKey": primitives.ed25519_public_key(alice_ed25519_seed),
+            "mlDsa65PublicKey": primitives.ml_dsa_65_keypair(alice_ml_dsa_seed)[0],
+        },
+        "bob": {
+            "userUuid": bob_user,
+            "keyEpochId": bob_epoch,
+            "ed25519PublicKey": primitives.ed25519_public_key(bob_ed25519_seed),
+            "mlDsa65PublicKey": primitives.ml_dsa_65_keypair(bob_ml_dsa_seed)[0],
+        },
+    }
+
+
+def test_envelope() -> None:
+    inputs = _envelope_inputs()
+    policy = _envelope_policy()
+    built = envelope.build_envelope(
+        conversation_uuid=inputs["conversationUuid"],
+        message_uuid=inputs["messageUuid"],
+        message_key_id=inputs["messageKeyId"],
+        key_epoch_id=inputs["keyEpochId"],
+        sender_user_uuid=inputs["senderUserUuid"],
+        sender_device_uuid=inputs["senderDeviceUuid"],
+        created_at=inputs["createdAt"],
+        plaintext=inputs["plaintext"],
+        body_key=inputs["bodyKey"],
+        body_nonce=inputs["bodyNonce"],
+        recipients=copy.deepcopy(inputs["recipients"]),
+        sender_signing_ed25519_seed=inputs["senderSigningEd25519Seed"],
+        sender_signing_ml_dsa_seed=inputs["senderSigningMlDsaSeed"],
+        sender_signing_ml_dsa_rnd=inputs["senderSigningMlDsaRnd"],
+        sender_device_key_bundle=inputs["senderBundle"],
+        policy=policy,
+        frank_tag=inputs["frankTag"],
+    )
+    check(built["wire"].startswith(envelope.WIRE_PREFIX), "envelope wire prefix")
+    envelope.verify_envelope(built["envelope"])
+    bundle = built["envelope"]["senderDeviceKeyBundle"]
+    bundle_mutations = [
+        ("bundle userUuid", "userUuid", _uuid4("mutated bundle user")),
+        ("bundle deviceUuid", "deviceUuid", _uuid4("mutated bundle device")),
+        ("bundle keyEpochId", "keyEpochId", _uuid4("mutated bundle epoch")),
+        (
+            "bundle signing key",
+            "signingEd25519PublicKeyBase64Url",
+            envelope._b64u(b"\x01" * 32),
+        ),
+    ]
+    for label, field, value in bundle_mutations:
+        mutated = copy.deepcopy(built["envelope"])
+        mutated["senderDeviceKeyBundle"][field] = value
+        try:
+            envelope.verify_envelope(mutated)
+        except envelope.EnvelopeError:
+            pass
+        else:
+            raise AssertionError(f"envelope accepted a {label} mutation")
+    mutated = copy.deepcopy(built["envelope"])
+    mutated["senderDeviceKeyBundle"]["oneTimePreKeys"] = [
+        {
+            "preKeyId": "77777777-7777-4777-8777-777777777777",
+            "dhPublicKeyBase64Url": envelope._b64u(b"\x02" * 32),
+            "mlKemPublicKeyBase64Url": envelope._b64u(b"\x03" * 1184),
+        }
+    ]
+    try:
+        envelope.verify_envelope(mutated)
+    except envelope.EnvelopeError:
+        pass
+    else:
+        raise AssertionError("envelope accepted a non-empty bundle oneTimePreKeys")
+    mutated = copy.deepcopy(built["envelope"])
+    mutated["senderDeviceKeyBundle"]["accountIdentity"].pop("signature")
+    try:
+        envelope.verify_envelope(mutated)
+    except envelope.EnvelopeError:
+        pass
+    else:
+        raise AssertionError("envelope accepted a bundle without accountIdentity.signature")
+
+    for case in envelope.padding_boundary_cases():
+        text = ids.b64u_decode(case["jsonBase64Url"]).decode("utf-8")
+        details = envelope.padding_details(text)
+        check(
+            details["step"] == case["step"]
+            and details["bucketBytes"] == case["bucketBytes"]
+            and details["padLength"] == case["padLength"],
+            f"padding boundary {case['utf8Bytes']}",
+        )
+        check(
+            envelope.pad_plaintext_json_v2(text).encode("utf-8")
+            == ids.b64u_decode(case["paddedBase64Url"]),
+            f"padding boundary bytes {case['utf8Bytes']}",
+        )
+    check(
+        built["details"]["padding"]["bucketBytes"] == 256,
+        "envelope padding bucket",
+    )
+    check(
+        len(built["details"]["bodyAad"].split(" | ")) == 10,
+        "body AAD field count",
+    )
+    check(
+        built["details"]["bodyAad"].endswith("FCS-2 | frank:-"),
+        "body AAD suite and frank field",
+    )
+    check(
+        len(built["details"]["recipients"][0]["recipientAad"].split(" | ")) == 15,
+        "recipient AAD field count",
+    )
+
+    decrypt_rng = {
+        "receivers": [
+            (
+                inputs["receiverUserUuid"],
+                inputs["receiverDeviceUuid"],
+                _seed("envelope receiver chain key"),
+            ),
+            (
+                inputs["senderUserUuid"],
+                inputs["selfCopyDeviceUuid"],
+                _seed("envelope self-copy chain key"),
+            ),
+        ]
+    }
+    for user_uuid, device_uuid, chain_key in decrypt_rng["receivers"]:
+        message_key, _ = ratchet.kdf_ck(chain_key)
+        opened = envelope.open_envelope(
+            built["envelope"],
+            user_uuid=user_uuid,
+            device_uuid=device_uuid,
+            message_key=message_key,
+        )
+        check(
+            opened["plaintextJson"] == built["details"]["plaintextJson"],
+            "envelope plaintext round-trip",
+        )
+        check(
+            opened["bodyKeyHex"] == inputs["bodyKey"].hex(),
+            "envelope body key round-trip",
+        )
+
+    tampered = copy.deepcopy(built["envelope"])
+    tampered["senderDeviceUuid"] = inputs["selfCopyDeviceUuid"]
+    message_key, _ = ratchet.kdf_ck(_seed("envelope receiver chain key"))
+    try:
+        envelope.open_envelope(
+            tampered,
+            user_uuid=inputs["receiverUserUuid"],
+            device_uuid=inputs["receiverDeviceUuid"],
+            message_key=message_key,
+        )
+    except envelope.EnvelopeError:
+        pass
+    else:
+        raise AssertionError("envelope accepted a tampered AAD field")
+
+    non_canonical = built["details"]["paddedPlaintext"][:-4] + '"}'
+    try:
+        envelope.validate_padded_plaintext_json_v2(non_canonical)
+    except envelope.EnvelopeError:
+        pass
+    else:
+        raise AssertionError("envelope accepted non-canonical padding")
+    non_zero_pad = built["details"]["paddedPlaintext"].replace(
+        '"pad":"0', '"pad":"1', 1
+    )
+    try:
+        envelope.validate_padded_plaintext_json_v2(non_zero_pad)
+    except envelope.EnvelopeError:
+        pass
+    else:
+        raise AssertionError("envelope accepted a non-zero pad value")
+
+    acknowledged = envelope.build_envelope(
+        conversation_uuid=inputs["conversationUuid"],
+        message_uuid=inputs["messageUuid"],
+        message_key_id=inputs["messageKeyId"],
+        key_epoch_id=inputs["keyEpochId"],
+        sender_user_uuid=inputs["senderUserUuid"],
+        sender_device_uuid=inputs["senderDeviceUuid"],
+        created_at=inputs["createdAt"],
+        plaintext=inputs["plaintext"],
+        body_key=inputs["bodyKey"],
+        body_nonce=inputs["bodyNonce"],
+        recipients=[
+            {**item, "handshake": None} for item in copy.deepcopy(inputs["recipients"])
+        ],
+        sender_signing_ed25519_seed=inputs["senderSigningEd25519Seed"],
+        sender_signing_ml_dsa_seed=inputs["senderSigningMlDsaSeed"],
+        sender_signing_ml_dsa_rnd=inputs["senderSigningMlDsaRnd"],
+        sender_device_key_bundle=None,
+        policy=policy,
+        frank_tag=inputs["frankTag"],
+    )
+    envelope.verify_envelope(acknowledged["envelope"])
+
+    version_mismatch = copy.deepcopy(built["envelope"])
+    version_mismatch["version"] = 1
+    try:
+        envelope.verify_envelope(version_mismatch)
+    except envelope.EnvelopeError:
+        pass
+    else:
+        raise AssertionError("envelope accepted version 1")
+    suite_mismatch = copy.deepcopy(built["envelope"])
+    suite_mismatch["cryptoSuite"] = "FCS-1"
+    try:
+        envelope.verify_envelope(suite_mismatch)
+    except envelope.EnvelopeError:
+        pass
+    else:
+        raise AssertionError("envelope accepted a non-FCS-2 suite")
+
+    targets = envelope.self_copy_targets(policy)
+    check(
+        {target["deviceUuid"] for target in targets}
+        == {inputs["selfCopyDeviceUuid"]},
+        "self-copy targets exclude the sending device",
+    )
+
+    for case in _recipient_policy_cases():
+        try:
+            envelope.check_recipient_policy(case["policy"], case["recipients"])
+        except envelope.EnvelopeError as error:
+            check(
+                case["expected"] == error.code,
+                f"recipient policy case {case['label']} expected "
+                f"{case['expected']}, got {error.code}",
+            )
+        else:
+            check(
+                case["expected"] == "ok",
+                f"recipient policy case {case['label']} should fail",
+            )
+
+
+def test_plaintext_rules() -> None:
+    positive = _envelope_inputs()["plaintext"]
+    envelope.validate_message_plaintext_v2(positive)
+    envelope.validate_message_plaintext_v2(
+        {
+            "type": "blocks",
+            "version": 2,
+            "blocks": [
+                {
+                    "kind": "image",
+                    "assetUuid": "66666666-6666-4666-8666-666666666666",
+                    "encryption": {},
+                }
+            ],
+            "clientCreatedAt": "2026-11-27T12:34:50.123Z",
+            "replyTo": {
+                "messageUuid": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+                "authorDisplayName": "Flora",
+                "preview": "hello",
+            },
+            "frankingKeyBase64Url": None,
+        }
+    )
+    for case in envelope.message_plaintext_negative_cases():
+        try:
+            envelope.validate_message_plaintext_v2(case["plaintext"])
+        except envelope.EnvelopeError as error:
+            check(
+                error.code == case["expected"],
+                f"plaintext case {case['label']} expected {case['expected']}, got {error.code}",
+            )
+        else:
+            raise AssertionError(f"plaintext case {case['label']} was accepted")
+
+
+def test_safety_number() -> None:
+    inputs = _safety_number_inputs()
+    identities = [inputs["alice"], inputs["bob"]]
+    forward = safety_number.safety_number_v2(inputs["conversationUuid"], identities)
+    reversed_result = safety_number.safety_number_v2(
+        inputs["conversationUuid"], list(reversed(identities))
+    )
+    check(
+        forward["preimage"] == reversed_result["preimage"],
+        "safety number preimage is order-independent",
+    )
+    check(
+        forward["safetyNumber"] == reversed_result["safetyNumber"],
+        "safety number is order-independent",
+    )
+    check(len(forward["safetyNumber"]) == 128, "safety number hex length")
+    check(
+        forward["safetyNumber"] == forward["safetyNumber"].lower(),
+        "safety number hex is lowercase",
+    )
+    check(
+        forward["preimage"].startswith("flora.fscp.v2.safety-number|"),
+        "safety number domain",
+    )
+    check(
+        forward["preimage"].count("|") == 9,
+        "safety number single-pipe separators",
+    )
+
+    epoch_swapped = [
+        {**inputs["alice"], "keyEpochId": inputs["bob"]["keyEpochId"]},
+        inputs["bob"],
+    ]
+    epoch_result = safety_number.safety_number_v2(
+        inputs["conversationUuid"], epoch_swapped
+    )
+    check(
+        epoch_result["safetyNumber"] != forward["safetyNumber"],
+        "safety number binds each identity epoch",
+    )
+
+    keys_swapped = [
+        {
+            **inputs["alice"],
+            "ed25519PublicKey": inputs["bob"]["ed25519PublicKey"],
+            "mlDsa65PublicKey": inputs["bob"]["mlDsa65PublicKey"],
+        },
+        {
+            **inputs["bob"],
+            "ed25519PublicKey": inputs["alice"]["ed25519PublicKey"],
+            "mlDsa65PublicKey": inputs["alice"]["mlDsa65PublicKey"],
+        },
+    ]
+    keys_result = safety_number.safety_number_v2(
+        inputs["conversationUuid"], keys_swapped
+    )
+    check(
+        keys_result["safetyNumber"] != forward["safetyNumber"],
+        "safety number binds keys to their user/epoch",
+    )
+
+
 def test_provenance() -> None:
     expected = {
         "kyber-py": "1.2.0",
@@ -499,6 +1177,9 @@ def main() -> None:
         test_pqxdh,
         test_device_bundle,
         test_ratchet,
+        test_envelope,
+        test_plaintext_rules,
+        test_safety_number,
         test_provenance,
     ]
     for test in tests:

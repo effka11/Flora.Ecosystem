@@ -24,6 +24,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use flora_auth::application::login::{LoginError, LoginService, SessionHints};
+use flora_auth::application::refresh_binding::RefreshBindingStore;
+use flora_auth::application::register::{RegisterService, RegisterVerifyError};
 use flora_auth::application::security::SecurityService;
 use flora_auth::application::totp_reseal::{ResealStats, TotpResealConfig, run_cycle};
 use flora_auth::infrastructure::auth_key_ring::AuthKeyRing;
@@ -34,13 +36,16 @@ use flora_auth::infrastructure::totp::current_totp_code;
 use flora_auth::infrastructure::totp_at_rest::TotpAtRest;
 use flora_shared::config::FloraConfig;
 use flora_shared::npgsql::NpgsqlConnectionString;
-use flora_users_contracts::{BoxFuture as UserBoxFuture, UserProfileReadQueries};
+use flora_users_contracts::{
+    BoxFuture as UserBoxFuture, UserProfileProvisioner, UserProfileReadQueries,
+};
 use flora_verification_contracts::{
-    BoxFuture, ChallengeBeginResult, ChallengeValidateResult, VerificationChallengePort,
+    BoxFuture, ChallengeBeginResult, ChallengeValidateResult, ChallengeValidateStatus,
+    VerificationChallengePort,
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 const KEY_LEN: usize = 32;
@@ -49,6 +54,12 @@ const PASSWORD: &str = "totp-pg-password";
 
 fn enabled() -> bool {
     std::env::var("FLORA_AUTH_TOTP_PG").ok().as_deref() == Some("1")
+}
+
+/// Skip-гейт DPoP-выдачи: тот же, что у соседей по файлу (`FLORA_AUTH_TOTP_PG`),
+/// плюс имя из ревью (`FLORA_AUTH_REPLAY_PG`).
+fn dpop_issuance_pg_enabled() -> bool {
+    enabled() || std::env::var("FLORA_AUTH_REPLAY_PG").ok().as_deref() == Some("1")
 }
 
 /// Argon2id дорогой (64 MiB × 4): хэш считается один раз на процесс.
@@ -519,6 +530,8 @@ async fn login_with_sealed_secret_and_no_key_ring_is_internal_without_lockout() 
         JwtOptions::from_config(&FloraConfig::default()),
         Arc::new(NoProfiles),
         Arc::new(TotpAtRest::plain()),
+        // DPoP-привязка к этому тесту отношения не имеет: пустой стор.
+        Arc::new(flora_auth::application::refresh_binding::RefreshBindingStore::default()),
     );
     let email = email_for(user_uuid);
     let error = login
@@ -550,4 +563,200 @@ async fn login_with_sealed_secret_and_no_key_ring_is_internal_without_lockout() 
     );
 
     cleanup(&pool, &[user_uuid]).await;
+}
+
+// --- DPoP-выдача: сбой привязки refresh-семейства не оставляет refresh-сессии (C4) ---
+
+/// Кодированный код принимается: register-путь должен дойти до привязки.
+struct AcceptingVerification;
+
+impl VerificationChallengePort for AcceptingVerification {
+    fn begin(
+        &self,
+        _kind: i32,
+        _target: &str,
+        _subject_user_uuid: Option<Uuid>,
+    ) -> BoxFuture<'_, Result<ChallengeBeginResult, String>> {
+        Box::pin(async { Err("begin не используется в C4-тесте".into()) })
+    }
+
+    fn validate(
+        &self,
+        _token: Uuid,
+        _code_plain: &str,
+    ) -> BoxFuture<'_, Result<ChallengeValidateResult, String>> {
+        Box::pin(async {
+            Ok(ChallengeValidateResult {
+                status: ChallengeValidateStatus::Success,
+                target: None,
+                subject_user_uuid: None,
+            })
+        })
+    }
+
+    fn cancel(&self, _token: Uuid) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// Профиль в C4-тесте не создаётся: привязка падает раньше `ensure_initial_profile`.
+struct NoProvisioner;
+
+impl UserProfileProvisioner for NoProvisioner {
+    fn ensure_initial_profile(
+        &self,
+        _user_uuid: Uuid,
+        _display_name: &str,
+        _username: &str,
+    ) -> UserBoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn forget_user(&self, _user_uuid: Uuid) -> UserBoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+async fn count_user_sessions(pool: &PgPool, user_uuid: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM flora_core.user_sessions WHERE user_uuid = $1")
+        .bind(user_uuid)
+        .fetch_one(pool)
+        .await
+        .expect("count user_sessions")
+}
+
+fn c4_hints() -> SessionHints {
+    SessionHints {
+        ip: "127.0.0.1".into(),
+        agent_hash: "c4-dpop-issuance".into(),
+    }
+}
+
+/// Invariant C4: если привязка refresh-семейства при DPoP-выдаче не может быть
+/// зафиксирована, выдача падает `Unavailable` и **не создаёт** строку
+/// `user_sessions` — погасить такой refresh нечем.
+#[tokio::test]
+async fn dpop_login_without_binding_capacity_leaves_no_refresh_session() {
+    if !dpop_issuance_pg_enabled() {
+        return;
+    }
+    let pool = connect().await;
+    let repo = Arc::new(AuthRepo::new(pool.clone()));
+    let user_uuid = insert_account(&pool, None, false).await;
+    seed_security_log(&pool, user_uuid).await;
+
+    let sessions_before = count_user_sessions(&pool, user_uuid).await;
+    assert_eq!(sessions_before, 0, "предусловие: у аккаунта нет сессий");
+
+    // Нулевая ёмкость ⇒ `verify_or_bind` всегда `Unavailable`.
+    let login = LoginService::new(
+        repo,
+        JwtOptions::from_config(&FloraConfig::default()),
+        Arc::new(NoProfiles),
+        Arc::new(TotpAtRest::plain()),
+        Arc::new(RefreshBindingStore::new(0, 86_400)),
+    );
+
+    let result = login
+        .login_with_dpop(
+            Some(&email_for(user_uuid)),
+            None,
+            PASSWORD,
+            None,
+            c4_hints(),
+            Some("jkt-c4-login"),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(LoginError::Unavailable(_))),
+        "ожидался LoginError::Unavailable, получено {result:?}"
+    );
+
+    assert_eq!(
+        count_user_sessions(&pool, user_uuid).await,
+        sessions_before,
+        "SELECT count(*) FROM flora_core.user_sessions WHERE user_uuid = $1 не должен вырасти"
+    );
+
+    cleanup(&pool, &[user_uuid]).await;
+}
+
+/// Тот же инвариант для подтверждения регистрации. Фиксирует и факт из ревью:
+/// аккаунт создаётся **до** привязки, поэтому после сбоя он существует, но без
+/// refresh-сессии и без выданных токенов.
+#[tokio::test]
+async fn dpop_registration_without_binding_capacity_leaves_no_refresh_session() {
+    if !dpop_issuance_pg_enabled() {
+        return;
+    }
+    let pool = connect().await;
+    let repo = Arc::new(AuthRepo::new(pool.clone()));
+    let verification_token = Uuid::now_v7();
+    let email = format!("c4-{verification_token}@dpop.test");
+    let username = format!("c4{}", &verification_token.simple().to_string()[..20]);
+    let now = OffsetDateTime::now_utc();
+    // CI-stub схема (`scripts/sql/ci_*.sql`) держит у `pending_registrations` только
+    // `expires_at`: register-путь там непроверяем. Пропускаем явно, а не тихо падаем.
+    let pending_columns: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns \
+         WHERE table_schema = 'flora_core' AND table_name = 'pending_registrations'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("pending_registrations columns");
+    if pending_columns < 6 {
+        eprintln!(
+            "skip: flora_core.pending_registrations — CI-stub схема ({pending_columns} колонок), \
+             register-путь проверяется только на живой flora_core"
+        );
+        return;
+    }
+    repo.insert_pending(
+        verification_token,
+        &email,
+        &username,
+        password_hash(),
+        now + Duration::hours(1),
+        now,
+    )
+    .await
+    .expect("insert pending registration");
+
+    let register = RegisterService::new(
+        repo,
+        JwtOptions::from_config(&FloraConfig::default()),
+        Arc::new(AcceptingVerification),
+        Arc::new(NoProfiles),
+        Arc::new(NoProvisioner),
+        Arc::new(RefreshBindingStore::new(0, 86_400)),
+    );
+
+    let result = register
+        .verify(
+            verification_token,
+            "123456",
+            c4_hints(),
+            Some("jkt-c4-register"),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(RegisterVerifyError::Unavailable(_))),
+        "ожидался RegisterVerifyError::Unavailable, получено {result:?}"
+    );
+
+    let account: Option<Uuid> =
+        sqlx::query_scalar("SELECT user_uuid FROM flora_core.user_accounts WHERE email = $1")
+            .bind(&email)
+            .fetch_optional(&pool)
+            .await
+            .expect("select account by email");
+    let account = account.expect("аккаунт создаётся до привязки (порядок в register.verify)");
+
+    assert_eq!(
+        count_user_sessions(&pool, account).await,
+        0,
+        "SELECT count(*) FROM flora_core.user_sessions WHERE user_uuid = $1 должен остаться нулём"
+    );
+
+    cleanup(&pool, &[account]).await;
 }

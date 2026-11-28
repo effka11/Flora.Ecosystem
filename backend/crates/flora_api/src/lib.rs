@@ -4,6 +4,7 @@
 pub mod access_log;
 pub mod client_ip;
 pub mod client_version;
+pub mod dpop;
 pub mod host_config;
 pub mod listeners;
 pub mod proxy;
@@ -72,6 +73,7 @@ pub async fn build_host(
         cors: cors_layer(cfg),
         upstream: proxy::DotnetUpstream::from_config(cfg),
         service_guard,
+        dpop: dpop::NativeDpopGate::from_config(cfg)?,
     };
 
     let router = inputs.build(ListenerKind::Shell);

@@ -203,8 +203,11 @@ chacha20poly1305 = { version = "0.10", default-features = false, features = ["al
 # is a separate opaque asset, the FSCP wire keeps its own AEAD. No ambient RNG:
 # keys and nonces are injected, so neither `getrandom` nor `rand` enters wasm.
 aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
-ml-kem = { version = "0.3.2", features = ["hazmat"] }
+ml-kem = { version = "0.3.2", default-features = false, features = ["alloc"] }
 ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
+# ES256 DPoP proof verification (P7-1) on the auth edge; server-side only.
+# Minimal feature set: arithmetic + ECDSA sign/verify + SHA-256; no pem/std.
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 lettre = { version = "0.11.19", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1-rustls-tls"] }
 tonic = { version = "0.13.1", features = ["transport"] }

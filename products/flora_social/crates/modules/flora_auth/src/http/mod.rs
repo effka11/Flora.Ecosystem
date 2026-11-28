@@ -10,6 +10,7 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
+use flora_auth_contracts::VerifiedDpopJkt;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -476,27 +477,44 @@ pub struct CancelRegistrationRequest {
 
 async fn refresh(
     State(state): State<PublicAuthState>,
+    dpop: Option<Extension<VerifiedDpopJkt>>,
     Json(body): Json<RefreshRequest>,
 ) -> Response {
     let token = body.refresh_token.unwrap_or_default();
-    match state.refresh.refresh(&token).await {
+    let dpop_jkt = dpop.as_ref().map(|Extension(jkt)| jkt.as_str());
+    match state.refresh.refresh_with_dpop(&token, dpop_jkt).await {
         Ok(resp) => Json(resp).into_response(),
-        Err(RefreshError::BadRequest(msg)) => (
+        Err(error) => refresh_error_response(error),
+    }
+}
+
+/// Отображение отказа refresh-сервиса в HTTP-ответ.
+///
+/// DPoP-отказы несут только стабильный machine-код (без пользовательского
+/// текста); `ServiceUnavailable` — 503 (retryable), `DpopBindingMismatch` — 401.
+fn refresh_error_response(error: RefreshError) -> Response {
+    match error {
+        RefreshError::BadRequest(msg) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": msg })),
         )
             .into_response(),
-        Err(RefreshError::Unauthorized(msg)) => (
+        RefreshError::Unauthorized(msg) => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": msg })),
         )
             .into_response(),
-        Err(RefreshError::ServiceUnavailable(msg)) => (
+        RefreshError::DpopBindingMismatch => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "auth.dpop.refresh_binding_mismatch" })),
+        )
+            .into_response(),
+        RefreshError::ServiceUnavailable(msg) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": msg })),
         )
             .into_response(),
-        Err(RefreshError::Internal(e)) => {
+        RefreshError::Internal(e) => {
             tracing::error!(
                 target: "flora_auth::refresh_outcome",
                 metric = "refresh_error",
@@ -517,18 +535,21 @@ async fn refresh(
 
 async fn login(
     State(state): State<PublicAuthState>,
+    dpop: Option<Extension<VerifiedDpopJkt>>,
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
     let hints = session_hints_from_headers(&headers);
+    let dpop_jkt = dpop.as_ref().map(|Extension(jkt)| jkt.as_str());
     match state
         .login
-        .login(
+        .login_with_dpop(
             body.email.as_deref(),
             body.phone.as_deref(),
             body.password.as_deref().unwrap_or(""),
             body.two_factor_code.as_deref(),
             hints,
+            dpop_jkt,
         )
         .await
     {
@@ -544,6 +565,11 @@ async fn login(
         )
             .into_response(),
         Err(LoginError::TwoFactor(challenge)) => Json(challenge).into_response(),
+        Err(LoginError::Unavailable(msg)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
         Err(LoginError::Internal(e)) => {
             tracing::error!(error = %e, "login failed");
             (
@@ -589,6 +615,7 @@ async fn register(
 
 async fn verify_registration(
     State(state): State<PublicAuthState>,
+    dpop: Option<Extension<VerifiedDpopJkt>>,
     headers: HeaderMap,
     Json(body): Json<VerifyRegistrationRequest>,
 ) -> Response {
@@ -604,9 +631,10 @@ async fn verify_registration(
             .into_response();
     };
     let hints = session_hints_from_headers(&headers);
+    let dpop_jkt = dpop.as_ref().map(|Extension(jkt)| jkt.as_str());
     match state
         .register
-        .verify(token, body.code.as_deref().unwrap_or(""), hints)
+        .verify(token, body.code.as_deref().unwrap_or(""), hints, dpop_jkt)
         .await
     {
         Ok(resp) => Json(resp).into_response(),
@@ -622,6 +650,11 @@ async fn verify_registration(
             .into_response(),
         Err(RegisterVerifyError::Unauthorized(msg)) => (
             StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
+        Err(RegisterVerifyError::Unavailable(msg)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": msg })),
         )
             .into_response(),
@@ -902,6 +935,31 @@ pub fn format_utc(dt: OffsetDateTime) -> String {
 mod tests {
     use super::*;
     use time::format_description::well_known::Rfc3339;
+
+    /// DPoP-отказы ротации: 401 для mismatch (семейство уже отозвано гейтом),
+    /// 503 для недоступного хранилища привязок (retryable).
+    #[test]
+    fn refresh_error_mapping_preserves_dpop_statuses() {
+        assert_eq!(
+            refresh_error_response(RefreshError::DpopBindingMismatch).status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            refresh_error_response(RefreshError::ServiceUnavailable(
+                "Refresh temporarily unavailable, retry."
+            ))
+            .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            refresh_error_response(RefreshError::BadRequest("x")).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            refresh_error_response(RefreshError::Unauthorized("x")).status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
 
     #[test]
     fn session_list_item_json_shape() {

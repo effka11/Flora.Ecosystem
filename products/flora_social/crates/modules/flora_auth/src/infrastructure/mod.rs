@@ -2,6 +2,7 @@
 
 pub mod account_directory;
 pub mod auth_key_ring;
+pub mod dpop;
 pub mod jwt;
 pub mod password;
 pub mod repo;

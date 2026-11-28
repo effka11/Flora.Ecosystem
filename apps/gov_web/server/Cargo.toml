@@ -1,6 +1,6 @@
 [package]
 name = "gov-web-server"
-description = "Thin Stage 2B shell binary for gov.* (uses apps/_shared/server)"
+description = "Gov Stage 2B shell for gov.*: committed route table + read-only civic SSR slice (W8 P6-6)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,5 +12,11 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+axum = { workspace = true }
 flora-shell = { path = "../../_shared/server" }
+render-contracts = { path = "../../../libs/render_contracts" }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+
+[dev-dependencies]
+ed25519-dalek = { workspace = true }
+tower = { workspace = true, features = ["util"] }

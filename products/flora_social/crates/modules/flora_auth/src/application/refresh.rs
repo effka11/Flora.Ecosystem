@@ -3,12 +3,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use flora_users_contracts::UserProfileReadQueries;
 use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
 
+use crate::application::refresh_binding::{
+    RefreshBindingError, RefreshBindingGate, RefreshFamilyRevoker,
+};
 use crate::application::replay_grant::{ReplayGrantV1, replay_aad};
 use crate::domain::refresh_machine::REFRESH_GRACE_SECONDS;
 use crate::http::{LoginResponse, format_utc};
 use crate::infrastructure::auth_key_ring::AuthKeyRing;
-use crate::infrastructure::jwt::{AccessTokenClaims, JwtOptions, issue_access_token};
+use crate::infrastructure::jwt::{
+    AccessTokenClaims, JwtOptions, dpop_token_type, issue_access_token_with_cnf,
+};
 use crate::infrastructure::repo::{AuthRepo, PreparedGrant, RefreshOutcome};
 use crate::infrastructure::tokens::{
     generate_jwt_id, generate_refresh_token, hash_refresh_token, refresh_token_session_id,
@@ -16,6 +22,9 @@ use crate::infrastructure::tokens::{
 
 const REPLAY_GRANT_VERSION: i32 = 1;
 const INVALID_REFRESH: &str = "Invalid or expired refresh token.";
+/// Привязка refresh-семейства недоступна (переполнение/fail closed) — 503: ротации нет,
+/// клиент повторяет запрос.
+pub(crate) const REFRESH_BINDING_UNAVAILABLE: &str = "Refresh temporarily unavailable, retry.";
 /// Префикс конфигурации replay-кольца.
 const REPLAY_KEY_RING_PREFIX: &str = "Auth:ReplayKeyRing";
 
@@ -27,6 +36,37 @@ pub enum RefreshError {
     /// Инстанс в drain-режиме (rollback): новая ротация недоступна, повторите
     /// запрос. Маппится в HTTP 503 (retryable). Replay в grace сюда не попадает.
     ServiceUnavailable(&'static str),
+    /// Предъявленный DPoP `jkt` не совпадает с привязкой refresh-семейства
+    /// (P7-1). Ротации нет; маппится в 401 со стабильным machine-кодом.
+    DpopBindingMismatch,
+}
+
+/// Отображение отказа привязки в ошибку refresh-сервиса.
+///
+/// `Mismatch` → 401 (`auth.dpop.refresh_binding_mismatch`); `Unavailable` → 503
+/// (retryable, отзыва нет). Семейство при `Mismatch` уже отозвано гейтом.
+fn binding_failure(error: RefreshBindingError) -> RefreshError {
+    match error {
+        RefreshBindingError::Mismatch => RefreshError::DpopBindingMismatch,
+        RefreshBindingError::Unavailable => {
+            RefreshError::ServiceUnavailable(REFRESH_BINDING_UNAVAILABLE)
+        }
+    }
+}
+
+/// Отзыв refresh-семейства силами модуля Auth (порт [`RefreshFamilyRevoker`]).
+impl RefreshFamilyRevoker for AuthRepo {
+    fn revoke_family(
+        &self,
+        family: Uuid,
+    ) -> flora_auth_contracts::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.revoke_session_by_id(family)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
+    }
 }
 
 /// Конфигурация retry-safe replay-протокола (plan §2). `None` в сервисе →
@@ -90,47 +130,71 @@ pub struct RefreshService {
     jwt: JwtOptions,
     profiles: Arc<dyn UserProfileReadQueries>,
     replay: Option<ReplayConfig>,
+    /// Привязка refresh-семейства к `jkt` (P7-1): проверка + отзыв при несовпадении.
+    binding: Arc<RefreshBindingGate>,
 }
 
 impl RefreshService {
-    /// Legacy-конструктор: replay-протокол выключен (revoke on reuse).
-    pub fn new(
-        repo: Arc<AuthRepo>,
-        jwt: JwtOptions,
-        profiles: Arc<dyn UserProfileReadQueries>,
-    ) -> Self {
-        Self {
-            repo,
-            jwt,
-            profiles,
-            replay: None,
-        }
-    }
-
     /// Конструктор с retry-safe replay-протоколом (feature-gated на уровне compose).
+    ///
+    /// `binding` — общий с выдачей (login/register) гейт привязки: стор создаётся
+    /// один раз в композиции, чтобы привязка, поставленная при выпуске, действовала
+    /// на ротации.
     pub fn with_replay(
         repo: Arc<AuthRepo>,
         jwt: JwtOptions,
         profiles: Arc<dyn UserProfileReadQueries>,
         replay: Option<ReplayConfig>,
+        binding: Arc<RefreshBindingGate>,
     ) -> Self {
         Self {
             repo,
             jwt,
             profiles,
             replay,
+            binding,
         }
     }
 
-    pub async fn refresh(&self, refresh_token: &str) -> Result<LoginResponse, RefreshError> {
+    /// Ротация с проверкой привязки refresh-семейства к `jkt` — единственный
+    /// вход refresh-сервиса (HTTP-слой вызывает только его).
+    ///
+    /// `dpop_jkt` — `Some` только когда native listener уже проверил proof и положил
+    /// `VerifiedDpopJkt` в extensions. `None` — shell/web-путь и pre-gate native:
+    /// связанное семейство получит отказ, несвязанное — прежнее поведение.
+    pub async fn refresh_with_dpop(
+        &self,
+        refresh_token: &str,
+        dpop_jkt: Option<&str>,
+    ) -> Result<LoginResponse, RefreshError> {
         match &self.replay {
-            Some(config) => self.refresh_replay_safe(refresh_token, config).await,
-            None => self.refresh_legacy(refresh_token).await,
+            Some(config) => {
+                self.refresh_replay_safe(refresh_token, dpop_jkt, config)
+                    .await
+            }
+            None => self.refresh_legacy(refresh_token, dpop_jkt).await,
         }
+    }
+
+    /// Проверить привязку семейства до любой ротации; mismatch отзывает семейство.
+    async fn verify_refresh_binding(
+        &self,
+        family: Uuid,
+        dpop_jkt: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Result<(), RefreshError> {
+        self.binding
+            .check(family, dpop_jkt, now)
+            .await
+            .map_err(binding_failure)
     }
 
     /// Прежняя одноразовая ротация: повтор потраченного токена отзывает сессию.
-    async fn refresh_legacy(&self, refresh_token: &str) -> Result<LoginResponse, RefreshError> {
+    async fn refresh_legacy(
+        &self,
+        refresh_token: &str,
+        dpop_jkt: Option<&str>,
+    ) -> Result<LoginResponse, RefreshError> {
         let token = refresh_token.trim();
         if token.is_empty() {
             return Err(RefreshError::BadRequest("Refresh token is required."));
@@ -170,6 +234,11 @@ impl RefreshService {
             }
             return Err(RefreshError::Unauthorized(INVALID_REFRESH));
         };
+
+        // Привязка семейства к ключу устройства проверяется до выпуска новой пары
+        // и до чтения профильных данных: отказ не тратит ни работу, ни ротацию.
+        self.verify_refresh_binding(session.session_id, dpop_jkt, now)
+            .await?;
 
         let identity = self
             .repo
@@ -222,7 +291,7 @@ impl RefreshService {
             return Err(RefreshError::Unauthorized(INVALID_REFRESH));
         }
 
-        let access_token = issue_access_token(
+        let access_token = issue_access_token_with_cnf(
             &self.jwt,
             &AccessTokenClaims {
                 sub: session.user_uuid.to_string(),
@@ -230,6 +299,7 @@ impl RefreshService {
                 jti: new_jwt_id,
                 expires_at: access_expires.unix_timestamp(),
             },
+            dpop_jkt,
         );
 
         let requires_profile = self
@@ -242,7 +312,7 @@ impl RefreshService {
             access_token,
             refresh_token: new_refresh,
             expires_at: format_utc(access_expires),
-            token_type: "Bearer".into(),
+            token_type: dpop_token_type(dpop_jkt.is_some()).into(),
             requires_profile_completion: requires_profile,
         };
         tracing::info!(
@@ -261,6 +331,7 @@ impl RefreshService {
     async fn refresh_replay_safe(
         &self,
         refresh_token: &str,
+        dpop_jkt: Option<&str>,
         config: &ReplayConfig,
     ) -> Result<LoginResponse, RefreshError> {
         let token = refresh_token.trim();
@@ -319,6 +390,11 @@ impl RefreshService {
         };
         let user_uuid = core.user_uuid;
 
+        // Привязка семейства к ключу устройства проверяется до сборки новой пары и
+        // до транзакции: отказ не оставляет потраченной ротации.
+        self.verify_refresh_binding(session_id, dpop_jkt, now)
+            .await?;
+
         let identity = self
             .repo
             .get_account_identity(user_uuid)
@@ -344,7 +420,7 @@ impl RefreshService {
         let refresh_expires = now + Duration::days(self.jwt.refresh_token_days);
         let access_expires = now + Duration::minutes(self.jwt.access_token_minutes);
         let new_rotation = core.rotation_id.saturating_add(1);
-        let access_token = issue_access_token(
+        let access_token = issue_access_token_with_cnf(
             &self.jwt,
             &AccessTokenClaims {
                 sub: user_uuid.to_string(),
@@ -352,12 +428,13 @@ impl RefreshService {
                 jti: new_jwt_id.clone(),
                 expires_at: access_expires.unix_timestamp(),
             },
+            dpop_jkt,
         );
         let response = LoginResponse {
             access_token,
             refresh_token: new_refresh.clone(),
             expires_at: format_utc(access_expires),
-            token_type: "Bearer".into(),
+            token_type: dpop_token_type(dpop_jkt.is_some()).into(),
             requires_profile_completion: requires_profile,
         };
 
@@ -489,6 +566,109 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use flora_shared::config::FloraConfig;
+
+    use crate::application::refresh_binding::{
+        RefreshBindingGate, RefreshBindingStore, RefreshFamilyRevoker,
+    };
+
+    const JKT_A: &str = "dibnthRjK92LVF9ALI7pjjahH2Xf-jkQ0SWk-N79vRA";
+    const JKT_B: &str = "cn-I_WNMClehiVp51i_0VpOENW1upEerA8sEam5hn-s";
+
+    /// Записывает отозванные семейства вместо чтения БД.
+    #[derive(Default)]
+    struct RecordingRevoker {
+        revoked: std::sync::Mutex<Vec<Uuid>>,
+    }
+
+    impl RecordingRevoker {
+        fn revoked(&self) -> Vec<Uuid> {
+            self.revoked.lock().expect("revoked").clone()
+        }
+    }
+
+    impl RefreshFamilyRevoker for RecordingRevoker {
+        fn revoke_family(
+            &self,
+            family: Uuid,
+        ) -> flora_auth_contracts::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async move {
+                self.revoked.lock().expect("revoked").push(family);
+                Ok(())
+            })
+        }
+    }
+
+    fn gate(store: RefreshBindingStore, revoker: Arc<RecordingRevoker>) -> RefreshBindingGate {
+        RefreshBindingGate::new(Arc::new(store), revoker)
+    }
+
+    /// Связанное семейство + refresh без proof: жёсткий отказ и отзыв семейства
+    /// (`token_lifecycle.md` §3: «reuse → revoke family»).
+    #[tokio::test]
+    async fn bound_family_without_proof_is_rejected_and_revoked() {
+        let store = RefreshBindingStore::new(8, 60);
+        let family = Uuid::now_v7();
+        assert_eq!(store.verify_or_bind(family, Some(JKT_A), 0), Ok(()));
+
+        let revoker = Arc::new(RecordingRevoker::default());
+        let gate = gate(store, revoker.clone());
+        let now = OffsetDateTime::from_unix_timestamp(1).expect("time");
+        assert_eq!(
+            gate.check(family, None, now).await,
+            Err(RefreshBindingError::Mismatch)
+        );
+        assert_eq!(revoker.revoked(), vec![family]);
+        assert!(matches!(
+            binding_failure(RefreshBindingError::Mismatch),
+            RefreshError::DpopBindingMismatch
+        ));
+    }
+
+    #[tokio::test]
+    async fn bound_family_with_a_foreign_key_is_rejected_and_revoked() {
+        let store = RefreshBindingStore::new(8, 60);
+        let family = Uuid::now_v7();
+        assert_eq!(store.verify_or_bind(family, Some(JKT_A), 0), Ok(()));
+
+        let revoker = Arc::new(RecordingRevoker::default());
+        let gate = gate(store, revoker.clone());
+        let now = OffsetDateTime::from_unix_timestamp(1).expect("time");
+        assert_eq!(
+            gate.check(family, Some(JKT_B), now).await,
+            Err(RefreshBindingError::Mismatch)
+        );
+        assert_eq!(revoker.revoked(), vec![family]);
+    }
+
+    #[tokio::test]
+    async fn matching_proof_keeps_the_family_and_does_not_revoke() {
+        let store = RefreshBindingStore::new(8, 60);
+        let family = Uuid::now_v7();
+        assert_eq!(store.verify_or_bind(family, Some(JKT_A), 0), Ok(()));
+
+        let revoker = Arc::new(RecordingRevoker::default());
+        let gate = gate(store, revoker.clone());
+        let now = OffsetDateTime::from_unix_timestamp(1).expect("time");
+        assert_eq!(gate.check(family, Some(JKT_A), now).await, Ok(()));
+        assert!(revoker.revoked().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unavailable_binding_store_maps_to_503_without_revoking() {
+        // Нулевая ёмкость — непригодное хранилище: fail closed, отзыва нет.
+        let revoker = Arc::new(RecordingRevoker::default());
+        let gate = gate(RefreshBindingStore::new(0, 60), revoker.clone());
+        let now = OffsetDateTime::from_unix_timestamp(1).expect("time");
+        assert_eq!(
+            gate.check(Uuid::now_v7(), Some(JKT_A), now).await,
+            Err(RefreshBindingError::Unavailable)
+        );
+        assert!(revoker.revoked().is_empty());
+        assert!(matches!(
+            binding_failure(RefreshBindingError::Unavailable),
+            RefreshError::ServiceUnavailable(_)
+        ));
+    }
 
     fn key_b64() -> String {
         STANDARD.encode([5_u8; 32])

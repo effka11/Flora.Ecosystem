@@ -96,7 +96,9 @@
     "goldens/pqxdh_v2.json",
     "goldens/device_bundle_v2.json",
     "goldens/ratchet_v2.json",
-    "goldens/canonical_v2.json"
+    "goldens/canonical_v2.json",
+    "goldens/envelope_v2.json",
+    "goldens/safety_number_v2.json"
   ],
   "boundaries": {
     "documentsTestVectors": "documents/test-vectors/** is not edited by this harness; those files are regenerate-only from the owning reference.",

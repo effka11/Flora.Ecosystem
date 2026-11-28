@@ -140,6 +140,257 @@ pub trait PasswordResetHook: Send + Sync {
     fn after_password_reset(&self, user_uuid: Uuid) -> BoxFuture<'_, Result<(), String>>;
 }
 
+/// Заголовок с DPoP proof (RFC 9449 §4.2).
+pub const DPOP_PROOF_HEADER: &str = "dpop";
+
+/// Схема `Authorization` для DPoP-bound access-токена (RFC 9449 §7.1).
+pub const DPOP_AUTHORIZATION_SCHEME: &str = "DPoP";
+
+/// Вход проверки DPoP proof.
+///
+/// `url` — полный URL запроса, присланный клиентом (сервер нормализует его до
+/// `scheme://host[:port]/path`: без query и fragment; нормализация — часть
+/// реализации порта). `access_token` — токен из `Authorization`, нужный только
+/// для `ath`; `expected_jkt` — контекст привязки (например, `jkt` refresh-семейства).
+///
+/// `Debug` редактирует proof и токен: структура попадает в логи и трассировку.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct DpopProofRequest {
+    /// Компактный JWS `header.payload.signature` из заголовка `DPoP`.
+    pub proof: String,
+    /// HTTP-метод запроса (`htm`).
+    pub method: String,
+    /// Полный URL запроса — источник `htu` (query/fragment отбрасываются).
+    pub url: String,
+    /// Access-токен из `Authorization`; `None` — анонимный DPoP-запрос.
+    pub access_token: Option<String>,
+    /// Ожидаемый `jkt`, если вызывающая сторона уже знает привязку.
+    pub expected_jkt: Option<String>,
+}
+
+impl DpopProofRequest {
+    pub fn new(
+        proof: impl Into<String>,
+        method: impl Into<String>,
+        url: impl Into<String>,
+    ) -> Self {
+        Self {
+            proof: proof.into(),
+            method: method.into(),
+            url: url.into(),
+            access_token: None,
+            expected_jkt: None,
+        }
+    }
+
+    pub fn with_access_token(mut self, access_token: Option<impl Into<String>>) -> Self {
+        self.access_token = access_token.map(Into::into);
+        self
+    }
+
+    pub fn with_expected_jkt(mut self, expected_jkt: Option<impl Into<String>>) -> Self {
+        self.expected_jkt = expected_jkt.map(Into::into);
+        self
+    }
+}
+
+impl std::fmt::Debug for DpopProofRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DpopProofRequest")
+            .field("proof", &REDACTED)
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field(
+                "access_token",
+                &self.access_token.as_ref().map(|_| REDACTED),
+            )
+            .field("expected_jkt", &self.expected_jkt)
+            .finish()
+    }
+}
+
+/// Замена значений, которые нельзя выводить в логи/ошибки.
+const REDACTED: &str = "<redacted>";
+
+/// Принятый proof: thumbprint ключа (`jkt`, RFC 7638) и одноразовый `jti`.
+///
+/// Приватные значения сюда не попадают: `jkt` — публичный thumbprint, `jti` —
+/// идентификатор proof, а не секрет.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DpopVerifiedProof {
+    pub jkt: String,
+    pub jti: String,
+}
+
+impl DpopVerifiedProof {
+    pub fn new(jkt: impl Into<String>, jti: impl Into<String>) -> Self {
+        Self {
+            jkt: jkt.into(),
+            jti: jti.into(),
+        }
+    }
+}
+
+/// Отказ проверки DPoP proof.
+///
+/// Стабильные machine-коды — единственный наблюдаемый контракт отказа: ни текст,
+/// ни значения proof/токена наружу не выходят (RFC 9449 §7.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DpopVerificationError {
+    /// Не JWS Compact из трёх частей / невалидный base64url или JSON.
+    Malformed,
+    /// `typ` заголовка не `dpop+jwt`.
+    UnsupportedType,
+    /// `alg` не `ES256` (включая `none`, HS*, RS*, ES384/512).
+    UnsupportedAlgorithm,
+    /// `jwk` не EC P-256 (в т.ч. симметричный `oct`, RSA, другая кривая).
+    UnsupportedCurve,
+    /// `jwk` без валидных `x`/`y`, с приватным материалом (`d`) или точка вне кривой.
+    InvalidPublicKey,
+    /// Подпись не проходит проверку ключом из `jwk`.
+    SignatureMismatch,
+    /// `htm` не равен методу запроса.
+    MethodMismatch,
+    /// `htu` не равен нормализованному URL запроса.
+    UrlMismatch,
+    /// `iat` вне окна с учётом допуска часов.
+    IssuedAtOutOfWindow,
+    /// `jti` отсутствует или пуст.
+    MissingJti,
+    /// `jti` длиннее предела (граница памяти replay-cache).
+    JtiTooLong,
+    /// Токен передан, но `ath` в proof отсутствует.
+    MissingAth,
+    /// `ath` не равен base64url(SHA-256(access token)).
+    AthMismatch,
+    /// `jkt` не совпадает с ожидаемой привязкой.
+    JktMismatch,
+    /// `jti` уже встречался для этого `jkt` (replay).
+    Replay,
+    /// Replay-cache недоступен или переполнен — fail closed.
+    CacheUnavailable,
+}
+
+impl DpopVerificationError {
+    /// Стабильный machine-код отказа (без пользовательского текста).
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Malformed => "auth.dpop.proof_malformed",
+            Self::UnsupportedType => "auth.dpop.proof_type_unsupported",
+            Self::UnsupportedAlgorithm => "auth.dpop.algorithm_unsupported",
+            Self::UnsupportedCurve => "auth.dpop.curve_unsupported",
+            Self::InvalidPublicKey => "auth.dpop.public_key_invalid",
+            Self::SignatureMismatch => "auth.dpop.signature_invalid",
+            Self::MethodMismatch => "auth.dpop.htm_mismatch",
+            Self::UrlMismatch => "auth.dpop.htu_mismatch",
+            Self::IssuedAtOutOfWindow => "auth.dpop.iat_out_of_window",
+            Self::MissingJti => "auth.dpop.jti_missing",
+            Self::JtiTooLong => "auth.dpop.jti_too_long",
+            Self::MissingAth => "auth.dpop.ath_missing",
+            Self::AthMismatch => "auth.dpop.ath_mismatch",
+            Self::JktMismatch => "auth.dpop.jkt_mismatch",
+            Self::Replay => "auth.dpop.proof_replayed",
+            Self::CacheUnavailable => "auth.dpop.replay_cache_unavailable",
+        }
+    }
+}
+
+/// Политика native public edge: до гейта (W9a) DPoP выключен, после — обязателен.
+///
+/// `enforced = false` — прежнее поведение: plain Bearer допускается и ограничивается
+/// rate-limit-ом. `enforced = true` — plain Bearer отклоняется, proof обязателен.
+/// Это config-гейт, а не runtime-флаг: wire v1 назад не откатывается.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct DpopEnforcement {
+    pub enforced: bool,
+}
+
+impl DpopEnforcement {
+    /// До гейта: поведение не меняется.
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self { enforced: false }
+    }
+
+    /// После гейта: proof обязателен, plain Bearer отклоняется.
+    #[must_use]
+    pub const fn enforced() -> Self {
+        Self { enforced: true }
+    }
+
+    #[must_use]
+    pub const fn is_enforced(&self) -> bool {
+        self.enforced
+    }
+}
+
+/// Привязка access-токена к ключу устройства (`cnf.jkt`, RFC 9449 §6).
+///
+/// Три состояния различимы намеренно: «токен не подтверждается здесь» — это
+/// `None` у резолвера (решение об отказе принимает слой аутентификации), «валиден
+/// без привязки» — [`Self::Unbound`], «валиден и привязан» — [`Self::Bound`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AccessTokenDpopBinding {
+    /// Токен выпущен DPoP-bound: в payload есть `cnf.jkt`.
+    Bound { jkt: String },
+    /// Токен без `cnf` (legacy/Bearer-выпуск).
+    Unbound,
+}
+
+impl AccessTokenDpopBinding {
+    #[must_use]
+    pub fn jkt(&self) -> Option<&str> {
+        match self {
+            Self::Bound { jkt } => Some(jkt),
+            Self::Unbound => None,
+        }
+    }
+}
+
+/// Узкий резолвер привязки access-токена.
+///
+/// Хост (`flora-api`) отдаёт токен из `Authorization` и получает `cnf.jkt`, не
+/// импортируя JWT-внутренности модуля Auth: проверка подписи/срока — существующая
+/// JWT-верификация.
+pub trait AccessTokenBindingResolver: Send + Sync {
+    /// `None` — токен не подтверждается здесь (подпись/срок/формат): отказ
+    /// отдаёт слой аутентификации, гейт не подменяет его своим кодом.
+    fn dpop_binding(&self, access_token: &str) -> Option<AccessTokenDpopBinding>;
+}
+
+/// Маркер принятого `jkt` в request extensions.
+///
+/// Middleware native listener-а кладёт его после успешной проверки; обработчики,
+/// которым нужна привязка (например refresh-семейство), читают её отсюда, не
+/// разбирая proof повторно.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedDpopJkt(pub String);
+
+impl VerifiedDpopJkt {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Порт проверки DPoP proof (RFC 9449, ES256).
+///
+/// Синхронный: проверка подписи — CPU-работа без I/O (replay-cache per-instance
+/// in-memory). Реализация живёт в `flora-auth`; `flora-api` знает только порт.
+pub trait DpopProofVerifier: Send + Sync {
+    fn verify_proof(
+        &self,
+        request: &DpopProofRequest,
+    ) -> Result<DpopVerifiedProof, DpopVerificationError>;
+}
+
 /// Порт проверки server-side сессии для JWT middleware продукта.
 ///
 /// Auth владеет таблицей сессий; flora-social знает только контракт и не читает
@@ -156,4 +407,59 @@ pub trait AccessSessionValidator: Send + Sync {
         user_uuid: Uuid,
         jwt_id: &str,
     ) -> BoxFuture<'_, Result<Option<Uuid>, String>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proof_request_debug_redacts_the_proof_and_the_token() {
+        let request = DpopProofRequest::new("header.payload.signature", "GET", "https://x/y")
+            .with_access_token(Some("secret-access-token"));
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("header.payload.signature"), "{debug}");
+        assert!(!debug.contains("secret-access-token"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
+        assert!(debug.contains("https://x/y"), "{debug}");
+        assert!(debug.contains("GET"), "{debug}");
+    }
+
+    #[test]
+    fn enforcement_default_is_the_pre_gate_policy() {
+        assert!(!DpopEnforcement::default().is_enforced());
+        assert!(!DpopEnforcement::disabled().is_enforced());
+        assert!(DpopEnforcement::enforced().is_enforced());
+        assert!(!DpopEnforcement { enforced: false }.is_enforced());
+    }
+
+    #[test]
+    fn every_verification_error_has_a_distinct_stable_code() {
+        let errors = [
+            DpopVerificationError::Malformed,
+            DpopVerificationError::UnsupportedType,
+            DpopVerificationError::UnsupportedAlgorithm,
+            DpopVerificationError::UnsupportedCurve,
+            DpopVerificationError::InvalidPublicKey,
+            DpopVerificationError::SignatureMismatch,
+            DpopVerificationError::MethodMismatch,
+            DpopVerificationError::UrlMismatch,
+            DpopVerificationError::IssuedAtOutOfWindow,
+            DpopVerificationError::MissingJti,
+            DpopVerificationError::JtiTooLong,
+            DpopVerificationError::MissingAth,
+            DpopVerificationError::AthMismatch,
+            DpopVerificationError::JktMismatch,
+            DpopVerificationError::Replay,
+            DpopVerificationError::CacheUnavailable,
+        ];
+        let mut codes: Vec<&str> = errors.iter().map(DpopVerificationError::code).collect();
+        let total = codes.len();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), total, "коды должны быть уникальны");
+        for code in codes {
+            assert!(code.starts_with("auth.dpop."), "{code}");
+        }
+    }
 }

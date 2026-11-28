@@ -142,6 +142,7 @@ fn inputs(
         cors,
         upstream: None,
         service_guard: guard,
+        dpop: None,
     }
 }
 

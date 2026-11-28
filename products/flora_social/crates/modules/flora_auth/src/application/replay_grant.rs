@@ -110,6 +110,22 @@ mod tests {
     }
 
     #[test]
+    fn dpop_bound_rotation_replays_with_the_same_token_type() {
+        // Retry-safe grace обязана возвращать ровно тот же ответ: DPoP-привязка
+        // не должна теряться на повторе (token_type — часть ответа).
+        let bound = LoginResponse {
+            token_type: "DPoP".into(),
+            ..response()
+        };
+        let grant = ReplayGrantV1::from_response(&bound);
+        let restored = ReplayGrantV1::decode(&grant.encode())
+            .unwrap()
+            .into_response();
+        assert_eq!(restored.token_type, "DPoP");
+        assert_eq!(restored.access_token, bound.access_token);
+    }
+
+    #[test]
     fn decode_rejects_wrong_version() {
         let mut grant = ReplayGrantV1::from_response(&response());
         grant.v = 99;

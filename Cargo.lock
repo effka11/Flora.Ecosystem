@@ -1283,6 +1283,7 @@ dependencies = [
  "flora-verification-contracts",
  "getrandom 0.3.4",
  "hmac 0.12.1",
+ "p256",
  "reqwest",
  "serde",
  "serde_json",
@@ -2158,6 +2159,7 @@ dependencies = [
  "fscp-contracts",
  "fscp-core",
  "hkdf 0.12.4",
+ "ml-kem",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2379,8 +2381,12 @@ name = "gov-web-server"
 version = "0.15.0-alpha"
 dependencies = [
  "anyhow",
+ "axum",
+ "ed25519-dalek",
  "flora-shell",
+ "render-contracts",
  "tokio",
+ "tower",
 ]
 
 [[package]]

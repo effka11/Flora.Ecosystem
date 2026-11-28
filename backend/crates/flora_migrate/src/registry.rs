@@ -10,7 +10,8 @@
 //! `sqlx::migrate!()`-Migrator, который регистрируется здесь.
 //!
 //! Сейчас зарегистрированы: users/content/music (§User Controls FIRA v1.1) и messaging
-//! (D2D recovery transport, e2e_security.md §Devices recover-key).
+//! (D2D recovery transport, e2e_security.md §Devices recover-key; FCS-2 v2 contracts,
+//! fscp_v2.md §3/§10).
 
 use sqlx::migrate::Migrator;
 
@@ -165,6 +166,38 @@ mod tests {
                 .iter()
                 .any(|m| m.description.contains("user device recovery envelopes")),
             "ожидается миграция user_device_recovery_envelopes"
+        );
+    }
+
+    #[test]
+    fn messaging_migrations_include_fscp_v2_contracts() {
+        let modules = registry();
+        let messaging = modules
+            .iter()
+            .find(|m| m.module == "messaging")
+            .expect("messaging в реестре");
+        let migrator = messaging.migrator.expect("мигратор messaging");
+        let migration = migrator
+            .iter()
+            .find(|m| m.description.contains("fscp v2 contracts"))
+            .expect("миграция fscp_v2_contracts");
+        let sql = migration.sql.as_ref();
+        for table in [
+            "user_e2e_key_epochs_v2",
+            "user_device_keys_v2",
+            "user_device_key_bundle_revisions_v2",
+            "user_device_pre_key_leases_v2",
+            "user_e2e_key_backups_v2",
+            "user_e2e_recovery_backups_v2",
+        ] {
+            assert!(sql.contains(table), "ожидается таблица {table}");
+        }
+        assert!(sql.contains("'available', 'reserved', 'consumed', 'discarded'"));
+        assert!(sql.contains("'active', 'locked', 'recovered', 'retired'"));
+        assert!(sql.contains("ux_user_e2e_key_epochs_v2_primary"));
+        assert!(
+            !sql.contains("UPDATE flora_core.user_"),
+            "миграция не мутирует v1-строки"
         );
     }
 

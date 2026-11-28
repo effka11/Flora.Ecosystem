@@ -30,6 +30,9 @@ pub mod random;
 pub mod rke;
 pub mod x25519;
 
+#[cfg(feature = "fcs2")]
+pub mod v2;
+
 mod error;
 mod notification_preview;
 

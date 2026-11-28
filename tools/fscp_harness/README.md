@@ -52,6 +52,8 @@ python tools/fscp_harness/kat.py        # only when re-pinning NIST vectors
 | `goldens/device_bundle_v2.json` | signed active `UserDeviceKey` v2: published bundle (OPK pool, `previewKey: null`) and envelope copy (empty pool); canonical preimage and SHA-256 |
 | `goldens/ratchet_v2.json` | `KDF_RK`, `KDF_CK`, three message keys, rekey |
 | `goldens/canonical_v2.json` | canonical JSON: UTF-16 key order, escaping, arrays, integers |
+| `goldens/envelope_v2.json` | full DM envelope v2: §6.2 padding (+ boundary/negative cases), §6.3 body/recipient AAD, body and recipient wraps, §6.4 canonical envelope and hybrid signature, `fscp2:` wire, §7.8/§7.8a recipient-policy cases, §10.1 ratchet-state shape, §6.2 plaintext negatives |
+| `goldens/safety_number_v2.json` | §9 safety number: preimage, SHA-512 hex, order independence, wrong-epoch and swapped-key negatives |
 
 `documents/test-vectors/**` remains regenerate-only and is not edited by this harness. These goldens are
 harness-owned pre-implementation artifacts for the Vectors lane; promotion goes through the owning
@@ -65,12 +67,12 @@ regeneration path.
 - RFC 7748 X25519 (Alice/Bob/shared secret and all-zero rejection), RFC 8032 Ed25519,
   RFC 5869 HKDF-SHA-256, SHA-256/SHA-512, RFC 9106 Argon2id, XChaCha20-Poly1305 regression vector.
 - FCS-2 canonical JSON, identifiers, PQXDH (with/without OPK), device-bundle signatures,
-  Double Ratchet KDF, and pinned library versions.
+  Double Ratchet KDF, DM envelope v2 (§6.2 padding/plaintext rules, §6.3 AAD, body and
+  recipient AEAD, §6.4 hybrid signature, `fscp2:` wire, §7.8/§7.8a recipient policy),
+  safety number v2 (§9), and pinned library versions.
 
-## Not yet covered (next `FCS2-2` harness slices)
+## Not yet covered (later `FCS2-2` harness slices)
 
-- Full `MessageEnvelopeV2` body/recipient wrap and `fscp2:` wire golden.
 - Backup/recovery/unlock-complete, media STREAM, organizer, preview, franking, groups.
-- Negative corpus beyond the primitive-level implicit rejection and invalid signature cases.
-- The Rust implementation itself (`fscp_core` single hybrid verifier, `fscp_crypto`, `fscp_client`),
-  which consumes these goldens and must match them byte-for-byte.
+- Persisted replay store and key-backup merge/prune policies (`FCS2-3b-1`/`3b-2`).
+- Server-side §7 validation sequence and registry binding (`FCS2-3a-2`).

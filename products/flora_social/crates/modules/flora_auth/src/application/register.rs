@@ -10,9 +10,13 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::application::login::SessionHints;
+use crate::application::refresh::REFRESH_BINDING_UNAVAILABLE;
+use crate::application::refresh_binding::{RefreshBindingError, RefreshBindingStore};
 use crate::domain::reserved_usernames;
 use crate::http::{LoginResponse, RegisterInitResponse, format_utc};
-use crate::infrastructure::jwt::{AccessTokenClaims, JwtOptions, issue_access_token};
+use crate::infrastructure::jwt::{
+    AccessTokenClaims, JwtOptions, dpop_token_type, issue_access_token_with_cnf,
+};
 use crate::infrastructure::password::{MAX_PASSWORD_BYTES, hash_password};
 use crate::infrastructure::repo::AuthRepo;
 use crate::infrastructure::tokens::{
@@ -32,6 +36,8 @@ pub enum RegisterVerifyError {
     Unauthorized(String),
     Conflict(&'static str),
     Internal(String),
+    /// DPoP-привязка не может быть зафиксирована (fail closed) — 503, retryable.
+    Unavailable(&'static str),
 }
 
 pub struct RegisterService {
@@ -40,6 +46,8 @@ pub struct RegisterService {
     verification: Arc<dyn VerificationChallengePort>,
     profiles: Arc<dyn UserProfileReadQueries>,
     provisioner: Arc<dyn UserProfileProvisioner>,
+    /// Привязка refresh-семейства к `jkt` (P7-1): общий стор с refresh-сервисом.
+    binding: Arc<RefreshBindingStore>,
 }
 
 impl RegisterService {
@@ -49,6 +57,7 @@ impl RegisterService {
         verification: Arc<dyn VerificationChallengePort>,
         profiles: Arc<dyn UserProfileReadQueries>,
         provisioner: Arc<dyn UserProfileProvisioner>,
+        binding: Arc<RefreshBindingStore>,
     ) -> Self {
         Self {
             repo,
@@ -56,7 +65,30 @@ impl RegisterService {
             verification,
             profiles,
             provisioner,
+            binding,
         }
+    }
+
+    /// Зафиксировать привязку семейства при DPoP-выдаче (см. `LoginService::bind_family`).
+    fn bind_family(
+        &self,
+        session_id: Uuid,
+        dpop_jkt: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Result<(), RegisterVerifyError> {
+        let Some(jkt) = dpop_jkt else {
+            return Ok(());
+        };
+        self.binding
+            .verify_or_bind(session_id, Some(jkt), now.unix_timestamp())
+            .map_err(|error| match error {
+                RefreshBindingError::Mismatch => RegisterVerifyError::Internal(
+                    "refresh binding rejected for a fresh session".into(),
+                ),
+                RefreshBindingError::Unavailable => {
+                    RegisterVerifyError::Unavailable(REFRESH_BINDING_UNAVAILABLE)
+                }
+            })
     }
 
     pub async fn begin(
@@ -147,11 +179,15 @@ impl RegisterService {
         })
     }
 
+    /// Подтверждение регистрации. `dpop_jkt` — `Some` только когда native listener
+    /// уже проверил token-endpoint proof: access-токен получает `cnf.jkt`, ответ —
+    /// `token_type: "DPoP"`. Иначе поведение прежнее (Bearer).
     pub async fn verify(
         &self,
         verification_token: Uuid,
         code_plain: &str,
         hints: SessionHints,
+        dpop_jkt: Option<&str>,
     ) -> Result<LoginResponse, RegisterVerifyError> {
         if code_plain.trim().is_empty() {
             return Err(RegisterVerifyError::BadRequest("Введите код из сообщения."));
@@ -239,6 +275,9 @@ impl RegisterService {
 
         let jwt_id = generate_jwt_id();
         let session_id = new_uuid();
+        // Привязка создаётся до записи сессии: неудача не оставляет сессию,
+        // чей refresh можно погасить без proof.
+        self.bind_family(session_id, dpop_jkt, now)?;
         let refresh_token = generate_refresh_token(session_id, self.jwt.secret.as_bytes());
         let access_expires = now + Duration::minutes(self.jwt.access_token_minutes);
         let refresh_expires = now + Duration::days(self.jwt.refresh_token_days);
@@ -271,7 +310,7 @@ impl RegisterService {
 
         let _ = self.verification.cancel(verification_token).await;
 
-        let access_token = issue_access_token(
+        let access_token = issue_access_token_with_cnf(
             &self.jwt,
             &AccessTokenClaims {
                 sub: user_uuid.to_string(),
@@ -279,6 +318,7 @@ impl RegisterService {
                 jti: jwt_id,
                 expires_at: access_expires.unix_timestamp(),
             },
+            dpop_jkt,
         );
 
         let requires_profile = self
@@ -291,7 +331,7 @@ impl RegisterService {
             access_token,
             refresh_token,
             expires_at: format_utc(access_expires),
-            token_type: "Bearer".into(),
+            token_type: dpop_token_type(dpop_jkt.is_some()).into(),
             requires_profile_completion: requires_profile,
         })
     }

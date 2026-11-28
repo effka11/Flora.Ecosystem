@@ -21,6 +21,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "fcs2")]
+pub mod v2;
+
 mod bootstrap_policy;
 mod canonical;
 mod conversation_session;

@@ -5,8 +5,12 @@ use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::application::refresh::REFRESH_BINDING_UNAVAILABLE;
+use crate::application::refresh_binding::{RefreshBindingError, RefreshBindingStore};
 use crate::http::{LoginResponse, TwoFactorChallengeResponse, format_utc};
-use crate::infrastructure::jwt::{AccessTokenClaims, JwtOptions, issue_access_token};
+use crate::infrastructure::jwt::{
+    AccessTokenClaims, JwtOptions, dpop_token_type, issue_access_token_with_cnf,
+};
 use crate::infrastructure::password::verify_password;
 use crate::infrastructure::repo::AuthRepo;
 use crate::infrastructure::tokens::{
@@ -33,6 +37,8 @@ pub enum LoginError {
     Unauthorized(String),
     TwoFactor(TwoFactorChallengeResponse),
     Internal(String),
+    /// DPoP-привязка не может быть зафиксирована (fail closed) — 503, retryable.
+    Unavailable(&'static str),
 }
 
 pub struct LoginService {
@@ -40,6 +46,8 @@ pub struct LoginService {
     jwt: JwtOptions,
     profiles: Arc<dyn UserProfileReadQueries>,
     totp: Arc<TotpAtRest>,
+    /// Привязка refresh-семейства к `jkt` (P7-1): общий стор с refresh-сервисом.
+    binding: Arc<RefreshBindingStore>,
 }
 
 impl LoginService {
@@ -48,15 +56,44 @@ impl LoginService {
         jwt: JwtOptions,
         profiles: Arc<dyn UserProfileReadQueries>,
         totp: Arc<TotpAtRest>,
+        binding: Arc<RefreshBindingStore>,
     ) -> Self {
         Self {
             repo,
             jwt,
             profiles,
             totp,
+            binding,
         }
     }
 
+    /// Зафиксировать привязку семейства при DPoP-выдаче.
+    ///
+    /// Без этого украденный refresh можно было бы погасить без proof до первой
+    /// proof-bearing ротации (`token_lifecycle.md` §3/§4).
+    fn bind_family(
+        &self,
+        session_id: Uuid,
+        dpop_jkt: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Result<(), LoginError> {
+        let Some(jkt) = dpop_jkt else {
+            return Ok(());
+        };
+        self.binding
+            .verify_or_bind(session_id, Some(jkt), now.unix_timestamp())
+            .map_err(|error| match error {
+                // Свежий `session_id` не может быть уже связан: это внутренняя ошибка.
+                RefreshBindingError::Mismatch => {
+                    LoginError::Internal("refresh binding rejected for a fresh session".into())
+                }
+                RefreshBindingError::Unavailable => {
+                    LoginError::Unavailable(REFRESH_BINDING_UNAVAILABLE)
+                }
+            })
+    }
+
+    /// Вход без DPoP-привязки (прежнее поведение web/shell-пути).
     pub async fn login(
         &self,
         email: Option<&str>,
@@ -64,6 +101,22 @@ impl LoginService {
         password: &str,
         two_factor_code: Option<&str>,
         hints: SessionHints,
+    ) -> Result<LoginResponse, LoginError> {
+        self.login_with_dpop(email, phone, password, two_factor_code, hints, None)
+            .await
+    }
+
+    /// Вход. `dpop_jkt` — `Some` только когда native listener уже проверил
+    /// token-endpoint proof (RFC 9449 §5): тогда access-токен получает `cnf.jkt`
+    /// и ответ возвращает `token_type: "DPoP"`.
+    pub async fn login_with_dpop(
+        &self,
+        email: Option<&str>,
+        phone: Option<&str>,
+        password: &str,
+        two_factor_code: Option<&str>,
+        hints: SessionHints,
+        dpop_jkt: Option<&str>,
     ) -> Result<LoginResponse, LoginError> {
         if password.trim().is_empty() {
             return Err(LoginError::BadRequest("Пароль обязателен."));
@@ -147,6 +200,9 @@ impl LoginService {
 
         let jwt_id = generate_jwt_id();
         let session_id = Uuid::now_v7();
+        // Привязка создаётся до записи сессии: неудача не оставляет сессию,
+        // чей refresh можно погасить без proof.
+        self.bind_family(session_id, dpop_jkt, now)?;
         let refresh_token = generate_refresh_token(session_id, self.jwt.secret.as_bytes());
         let access_expires = now + Duration::minutes(self.jwt.access_token_minutes);
         let refresh_expires = now + Duration::days(self.jwt.refresh_token_days);
@@ -186,7 +242,7 @@ impl LoginService {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| user.phone.clone());
 
-        let access_token = issue_access_token(
+        let access_token = issue_access_token_with_cnf(
             &self.jwt,
             &AccessTokenClaims {
                 sub: user.user_uuid.to_string(),
@@ -194,6 +250,7 @@ impl LoginService {
                 jti: jwt_id,
                 expires_at: access_expires.unix_timestamp(),
             },
+            dpop_jkt,
         );
 
         let requires_profile = self
@@ -206,7 +263,7 @@ impl LoginService {
             access_token,
             refresh_token,
             expires_at: format_utc(access_expires),
-            token_type: "Bearer".into(),
+            token_type: dpop_token_type(dpop_jkt.is_some()).into(),
             requires_profile_completion: requires_profile,
         })
     }
