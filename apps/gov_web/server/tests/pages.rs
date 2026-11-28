@@ -1,6 +1,6 @@
-//! HTTP conformance for the first W8 Gov shell slice.
+//! HTTP conformance for the W8 Gov shell.
 //!
-//! Covers the recorded route list, the no-JS civic bodies, the shell cache and
+//! Covers the recorded route floor, the no-JS civic bodies, the shell cache and
 //! security headers, the civic `404` and the per-route rollback flags.
 
 use std::sync::Arc;
@@ -90,7 +90,7 @@ fn block_texts(page: &CivicPage) -> Vec<&'static str> {
 }
 
 #[test]
-fn the_committed_route_list_matches_the_recorded_slice() {
+fn the_committed_route_floor_keeps_all_ten_paths() {
     let paths: Vec<&str> = COMMITTED_ROUTES.iter().map(|route| route.path).collect();
     assert_eq!(
         paths,
@@ -130,24 +130,16 @@ fn the_committed_route_list_matches_the_recorded_slice() {
         .filter(|route| route.status == RouteStatus::Mounted)
         .map(|route| route.path)
         .collect();
-    assert_eq!(mounted, ["/", "/constitution", "/overview"]);
+    assert_eq!(mounted, paths, "the whole floor is mounted, none dropped");
 
     let remaining: Vec<&str> = COMMITTED_ROUTES
         .iter()
         .filter(|route| route.status == RouteStatus::RemainingNextJs)
         .map(|route| route.path)
         .collect();
-    assert_eq!(
-        remaining,
-        [
-            "/login",
-            "/circles",
-            "/journal",
-            "/moderation",
-            "/proposals",
-            "/sortition",
-            "/treasury",
-        ]
+    assert!(
+        remaining.is_empty(),
+        "no Gov route stays on Next.js: {remaining:?}"
     );
 }
 
@@ -174,10 +166,10 @@ async fn every_committed_route_is_mounted_exactly_when_the_table_says_so() {
 }
 
 #[tokio::test]
-async fn the_entry_route_redirects_to_the_civic_landing() {
+async fn the_entry_route_redirects_to_the_auth_form() {
     let response = get(&router(), content::ENTRY_PATH).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(header_value(&response, "location"), content::OVERVIEW_PATH);
+    assert_eq!(header_value(&response, "location"), content::LOGIN_PATH);
     assert_eq!(header_value(&response, "cache-control"), "no-store");
     assert_eq!(header_value(&response, "vary"), "Cookie");
 }
@@ -211,7 +203,7 @@ async fn overview_renders_the_civic_content_without_javascript() {
     assert!(html.contains(
         "<a class=\"flora-nav-link\" href=\"/overview\" aria-current=\"page\">Обзор</a>"
     ));
-    assert!(html.contains("<a class=\"flora-nav-link\" href=\"/constitution\">Конституция</a>"));
+    assert!(html.contains("<a class=\"flora-nav-link\" href=\"/moderation\">Модерация</a>"));
     // Literal sentinels from the ported source page, not only the content module.
     assert!(html.contains("Текст переписки сервер не видит."));
     assert!(html.contains("Предложения, жребий, казна и круги появятся позже."));
@@ -240,9 +232,6 @@ async fn constitution_renders_the_structured_civic_content() {
     assert!(
         html.contains("<link rel=\"canonical\" href=\"https://gov.flora-s.net/constitution\">")
     );
-    assert!(html.contains(
-        "<a class=\"flora-nav-link\" href=\"/constitution\" aria-current=\"page\">Конституция</a>"
-    ));
     assert!(html.contains("<h2>Жёсткие права</h2>"));
     assert!(html.contains("<h2>Не-полномочия</h2>"));
     assert!(html.contains("<h2>Идентичность</h2>"));
@@ -265,13 +254,122 @@ async fn constitution_renders_the_structured_civic_content() {
 }
 
 #[tokio::test]
-async fn civic_pages_carry_the_shell_security_headers() {
-    for uri in [
-        content::OVERVIEW_PATH,
-        content::CONSTITUTION_PATH,
-        content::LOGIN_PATH,
+async fn the_remaining_civic_routes_render_ported_no_js_pages() {
+    let app = router();
+    for (page, sentinel) in [
+        (
+            &content::CIRCLES,
+            "Круг домена служит операционным органом тира T1+",
+        ),
+        (&content::JOURNAL, "append-only журнал с хеш-цепочкой"),
+        (&content::MODERATION, "Открытые заявки"),
+        (
+            &content::PROPOSALS,
+            "Предложение (RFC) проходит конвейер S0–S8",
+        ),
+        (
+            &content::SORTITION,
+            "Жребий входит в четыре канала легитимности",
+        ),
+        (
+            &content::TREASURY,
+            "Казна Commons оплачивает инфраструктуру",
+        ),
     ] {
-        let response = get(&router(), uri).await;
+        let response = get(&app, page.path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{}", page.path);
+        assert_eq!(
+            header_value(&response, "cache-control"),
+            "public, max-age=60",
+            "{}",
+            page.path
+        );
+        assert_eq!(
+            header_value(&response, "content-type"),
+            "text/html; charset=utf-8",
+            "{}",
+            page.path
+        );
+        let html = body_text(response).await;
+        assert!(
+            html.contains(&format!(
+                "<title>Flora Gov{}{}</title>",
+                content::TITLE_SEPARATOR,
+                page.label
+            )),
+            "{}",
+            page.path
+        );
+        assert!(
+            html.contains(&format!(
+                "<link rel=\"canonical\" href=\"https://gov.flora-s.net{}\">",
+                page.path
+            )),
+            "{}",
+            page.path
+        );
+        assert!(
+            html.contains(&format!(
+                "<h1 class=\"flora-page__title\">{}</h1>",
+                page.label
+            )),
+            "{}",
+            page.path
+        );
+        assert!(html.contains(sentinel), "{} missing {sentinel}", page.path);
+        for text in block_texts(page) {
+            assert!(
+                html.contains(text),
+                "{} missing civic text: {text}",
+                page.path
+            );
+        }
+        assert!(!html.contains("<script"), "{}", page.path);
+        assert!(!html.contains(" style=\""), "{}", page.path);
+        assert!(
+            html.contains("class=\"flora-nav-link\" href=\"/overview\""),
+            "{} carries the GOV_NAV_ITEMS tabs",
+            page.path
+        );
+        assert!(
+            html.contains("class=\"flora-nav-link\" href=\"/moderation\""),
+            "{} carries the GOV_NAV_ITEMS tabs",
+            page.path
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_active_header_tab_follows_the_source_nav() {
+    let overview = body_text(get(&router(), content::OVERVIEW_PATH).await).await;
+    assert!(overview.contains(
+        "<a class=\"flora-nav-link\" href=\"/overview\" aria-current=\"page\">Обзор</a>"
+    ));
+    let moderation = body_text(get(&router(), content::MODERATION_PATH).await).await;
+    assert!(moderation.contains(
+        "<a class=\"flora-nav-link\" href=\"/moderation\" aria-current=\"page\">Модерация</a>"
+    ));
+    for path in [
+        content::CONSTITUTION_PATH,
+        content::JOURNAL_PATH,
+        content::PROPOSALS_PATH,
+        content::SORTITION_PATH,
+        content::TREASURY_PATH,
+        content::CIRCLES_PATH,
+    ] {
+        let html = body_text(get(&router(), path).await).await;
+        assert!(
+            !html.contains("aria-current=\"page\">"),
+            "{path} is a shell page outside GOV_NAV_ITEMS"
+        );
+    }
+}
+
+#[tokio::test]
+async fn civic_pages_carry_the_shell_security_headers() {
+    for civic in content::CIVIC_PAGES {
+        let response = get(&router(), civic.path).await;
+        let uri = civic.path;
         let csp = header_value(&response, "content-security-policy");
         assert!(csp.contains("default-src 'self'"), "{uri}");
         assert!(csp.contains("script-src 'self' 'nonce-"), "{uri}");
@@ -301,16 +399,12 @@ async fn civic_pages_carry_the_shell_security_headers() {
 }
 
 #[tokio::test]
-async fn unmounted_gov_routes_answer_a_civic_404() {
+async fn paths_outside_the_floor_answer_a_civic_404() {
     for uri in [
-        content::LOGIN_PATH,
-        "/circles",
-        "/journal",
-        "/moderation",
-        "/proposals",
-        "/sortition",
-        "/treasury",
         "/no-such-page",
+        "/circles/archive",
+        "/login/help",
+        "/treasury/2025",
     ] {
         let response = get(&router(), uri).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
@@ -330,61 +424,82 @@ async fn unmounted_gov_routes_answer_a_civic_404() {
             "{uri}"
         );
         assert!(!html.contains("rel=\"canonical\""), "{uri}");
-        assert!(html.contains("href=\"/overview\""), "{uri}");
-        assert!(html.contains("href=\"/constitution\""), "{uri}");
+        for civic in content::CIVIC_PAGES {
+            assert!(
+                html.contains(&format!("href=\"{}\"", civic.path)),
+                "{uri} does not list {}",
+                civic.path
+            );
+        }
         assert!(!html.contains("<script"), "{uri}");
     }
 }
 
 #[tokio::test]
 async fn the_rollback_flags_unmount_only_their_own_route() {
-    let without_overview = app_with(RouteFlags {
-        overview: false,
-        ..RouteFlags::all()
-    })
-    .with_state(state());
-    assert_eq!(
-        get(&without_overview, content::OVERVIEW_PATH)
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        get(&without_overview, content::CONSTITUTION_PATH)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-
-    let without_constitution = app_with(RouteFlags {
-        constitution: false,
-        ..RouteFlags::all()
-    })
-    .with_state(state());
-    assert_eq!(
-        get(&without_constitution, content::CONSTITUTION_PATH)
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        get(&without_constitution, content::OVERVIEW_PATH)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-
-    let without_root = app_with(RouteFlags {
-        root: false,
-        ..RouteFlags::all()
-    })
-    .with_state(state());
-    assert_eq!(
-        get(&without_root, content::ENTRY_PATH).await.status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        get(&without_root, content::OVERVIEW_PATH).await.status(),
-        StatusCode::OK
-    );
+    // (flag, path, neighbour that must stay mounted)
+    type RollbackCase = (fn(&mut RouteFlags), &'static str, &'static str);
+    let cases: [RollbackCase; 10] = [
+        (|f| f.root = false, "/", content::LOGIN_PATH),
+        (
+            |f| f.login = false,
+            content::LOGIN_PATH,
+            content::OVERVIEW_PATH,
+        ),
+        (
+            |f| f.overview = false,
+            content::OVERVIEW_PATH,
+            content::CONSTITUTION_PATH,
+        ),
+        (
+            |f| f.constitution = false,
+            content::CONSTITUTION_PATH,
+            content::OVERVIEW_PATH,
+        ),
+        (
+            |f| f.moderation = false,
+            content::MODERATION_PATH,
+            content::OVERVIEW_PATH,
+        ),
+        (
+            |f| f.journal = false,
+            content::JOURNAL_PATH,
+            content::OVERVIEW_PATH,
+        ),
+        (
+            |f| f.proposals = false,
+            content::PROPOSALS_PATH,
+            content::OVERVIEW_PATH,
+        ),
+        (
+            |f| f.sortition = false,
+            content::SORTITION_PATH,
+            content::OVERVIEW_PATH,
+        ),
+        (
+            |f| f.treasury = false,
+            content::TREASURY_PATH,
+            content::OVERVIEW_PATH,
+        ),
+        (
+            |f| f.circles = false,
+            content::CIRCLES_PATH,
+            content::OVERVIEW_PATH,
+        ),
+    ];
+    for (disable, unmounted, mounted) in cases {
+        let mut flags = RouteFlags::all();
+        disable(&mut flags);
+        let app = app_with(flags).with_state(state());
+        assert_eq!(
+            get(&app, unmounted).await.status(),
+            StatusCode::NOT_FOUND,
+            "{unmounted} must be unmounted"
+        );
+        assert_ne!(
+            get(&app, mounted).await.status(),
+            StatusCode::NOT_FOUND,
+            "{mounted} must stay mounted when {unmounted} is rolled back"
+        );
+    }
 }

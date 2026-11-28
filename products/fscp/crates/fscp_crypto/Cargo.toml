@@ -13,7 +13,7 @@ workspace = true
 [features]
 default = []
 # FCS-2 portable primitives (spec `documents/security/fscp_v2.md` §2, §4, §5).
-fcs2 = ["dep:ml-kem"]
+fcs2 = ["dep:ml-kem", "fscp-core/fcs2"]
 
 [dependencies]
 argon2 = { workspace = true }
@@ -29,6 +29,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
+unicode-normalization = { workspace = true }
 uuid = { workspace = true }
 x25519-dalek = { workspace = true }
 zeroize = { workspace = true }

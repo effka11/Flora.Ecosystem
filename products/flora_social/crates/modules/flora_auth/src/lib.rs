@@ -10,6 +10,7 @@ pub mod infrastructure;
 // proof в middleware; бизнес-логика остаётся в модуле Auth.
 pub use infrastructure::dpop::DpopVerifier;
 pub use infrastructure::jwt::JwtAccessTokenBindingResolver;
+pub use infrastructure::step_up::HmacStepUpTokenVerifier;
 
 /// Резолвер `cnf.jkt` для access-токена из `Authorization` (P7-1).
 ///
@@ -21,6 +22,18 @@ pub fn access_token_binding_resolver(
     cfg: &flora_shared::config::FloraConfig,
 ) -> Arc<dyn flora_auth_contracts::AccessTokenBindingResolver> {
     Arc::new(JwtAccessTokenBindingResolver::from_config(cfg))
+}
+
+/// Порт проверки opaque `stepUpToken` (D29) для bootstrap `POST epochs`.
+///
+/// `None` — секрет не сконфигурирован; Messaging в этом случае обязан трактовать
+/// любой токен как отсутствующий (`step_up_required`), Auth-секрет в Messaging не
+/// передаётся.
+#[must_use]
+pub fn step_up_token_verifier(
+    cfg: &flora_shared::config::FloraConfig,
+) -> Option<Arc<dyn flora_auth_contracts::StepUpTokenVerifier>> {
+    HmacStepUpTokenVerifier::from_config(cfg).map(|verifier| Arc::new(verifier) as Arc<_>)
 }
 
 use std::sync::Arc;

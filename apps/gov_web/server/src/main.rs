@@ -1,4 +1,4 @@
-//! Thin `gov.*` shell binary (Stage 2B P4-2a scaffold; W8 P6-6 civic slice).
+//! Thin `gov.*` shell binary (Stage 2B P4-2a scaffold; W8 P6-6 full route floor).
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

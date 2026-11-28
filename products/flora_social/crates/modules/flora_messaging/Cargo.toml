@@ -10,6 +10,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# FCS-2 server path (`fscp_v2.md` §3.3/§7): v2 send validator + single-OPK lease.
+# Default profile keeps the v1 send/read code untouched (D15 activation later).
+fcs2 = ["fscp-core/fcs2"]
+
 [dependencies]
 axum = { workspace = true, features = ["multipart"] }
 base64 = { workspace = true }
@@ -42,6 +48,7 @@ flora-shared = { workspace = true }
 base64 = { workspace = true }
 ed25519-dalek = { workspace = true }
 http-body-util = { workspace = true }
+ml-dsa = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 serde_json = { workspace = true }
 sqlx = { workspace = true }

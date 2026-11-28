@@ -465,7 +465,14 @@ pub fn verify_dm_envelope_v2(wire: &str) -> Result<VerifiedDmEnvelopeV2, Envelop
     })
 }
 
-fn find_recipient<'a>(
+/// Locate this device's single recipient entry without decrypting.
+///
+/// Returns [`EnvelopeError::RecipientNotFound`] when no entry names this
+/// device, [`EnvelopeError::RecipientAmbiguous`] when several do, and
+/// [`EnvelopeError::HandshakeDeviceKeyMismatch`] when the handshake names
+/// another `deviceKeyId`. The replay probe uses it to read
+/// `(sessionId, dhPublic, n)` before any unwrap.
+pub fn recipient_entry_for_device_v2<'a>(
     envelope: &'a MessageEnvelopeV2,
     own: &OwnEnvelopeRecipientV2,
 ) -> Result<&'a RecipientV2, EnvelopeError> {
@@ -555,7 +562,7 @@ pub fn open_dm_envelope_with_message_key_v2(
     message_key: &MessageKey,
 ) -> Result<OpenedDmEnvelopeV2, EnvelopeError> {
     let envelope = parse_fscp2_wire_v2(wire)?;
-    let recipient = find_recipient(&envelope, own)?.clone();
+    let recipient = recipient_entry_for_device_v2(&envelope, own)?.clone();
     open_with_key(envelope, recipient, message_key)
 }
 
@@ -570,7 +577,7 @@ pub fn open_verified_dm_envelope_with_message_key_v2(
     own: &OwnEnvelopeRecipientV2,
     message_key: &MessageKey,
 ) -> Result<OpenedDmEnvelopeV2, EnvelopeError> {
-    let recipient = find_recipient(&verified.envelope, own)?.clone();
+    let recipient = recipient_entry_for_device_v2(&verified.envelope, own)?.clone();
     open_with_key(verified.envelope.clone(), recipient, message_key)
 }
 
@@ -624,7 +631,7 @@ fn open_parsed_dm_envelope_v2<R>(
 where
     R: SecureRandom + ?Sized,
 {
-    let recipient = find_recipient(&envelope, own)?.clone();
+    let recipient = recipient_entry_for_device_v2(&envelope, own)?.clone();
     let header = RatchetHeader {
         session_id: recipient.ratchet_header.session_id_base64_url.clone(),
         dh_public: X25519PublicKey::from_bytes(

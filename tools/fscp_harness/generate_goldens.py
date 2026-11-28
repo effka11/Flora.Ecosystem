@@ -17,12 +17,18 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import canonical  # noqa: E402
+import backup  # noqa: E402
+import d2d  # noqa: E402
 import device_bundle  # noqa: E402
 import envelope  # noqa: E402
 import ids  # noqa: E402
+import media  # noqa: E402
+import preview  # noqa: E402
 import pqxdh  # noqa: E402
+import primitives  # noqa: E402
 import ratchet  # noqa: E402
 import safety_number  # noqa: E402
+import secretstream  # noqa: E402
 import self_test  # noqa: E402
 
 
@@ -495,6 +501,452 @@ def generate_canonical() -> None:
     )
 
 
+def generate_backup() -> None:
+    scenario = self_test.backup_scenario()
+    record = scenario["backupRecord"]
+    recovery = scenario["recoveryRecord"]
+    epochs = scenario["epochs"]
+    commitment = backup.epoch_set_commitment(
+        record["primaryKeyEpochId"],
+        [
+            {
+                "keyEpochId": epoch["keyEpochId"],
+                "status": epoch["status"],
+                "accountIdentityEd25519PublicKeyBase64Url": epoch[
+                    "accountIdentityEd25519PublicKeyBase64Url"
+                ],
+                "accountIdentityMlDsa65PublicKeyBase64Url": epoch[
+                    "accountIdentityMlDsa65PublicKeyBase64Url"
+                ],
+            }
+            for epoch in epochs
+        ],
+    )
+    decomposed_passphrase = "backup passphra\u0065\u0301se — exact UTF-8, no NFC"
+    decomposed_key = backup.derive_backup_key(
+        decomposed_passphrase, scenario["backupKdf"]
+    )
+    account_password_key = backup.derive_backup_key(
+        self_test.ACCOUNT_PASSWORD_FIXTURE, scenario["backupKdf"]
+    )
+    swapped_hash = {
+        **record,
+        "epochSetHashBase64Url": _b64u(b"\x00" * 32),
+    }
+    swapped_revision = {**record, "backupRevision": record["backupRevision"] + 1}
+    _write(
+        "backup_v2.json",
+        {
+            "vector": "fscp_v2_backup",
+            "spec": "documents/security/fscp_v2.md §8, §10.1–§10.3, §17",
+            "provenance": _provenance(),
+            "kdfInputs": {
+                "backupPassphrase": self_test.BACKUP_PASSPHRASE,
+                "backupPassphraseBase64Url": _b64u(
+                    backup.backup_kdf_input(self_test.BACKUP_PASSPHRASE)
+                ),
+                "decomposedPassphraseBase64Url": _b64u(
+                    backup.backup_kdf_input(decomposed_passphrase)
+                ),
+                "accountPasswordFixtureBase64Url": _b64u(
+                    backup.backup_kdf_input(self_test.ACCOUNT_PASSWORD_FIXTURE)
+                ),
+                "backupKeyHex": _hex(scenario["backupKey"]),
+                "decomposedPassphraseKeyHex": _hex(decomposed_key),
+                "accountPasswordKeyHex": _hex(account_password_key),
+                "recoveryPhrase": scenario["recoveryPhrase"],
+                "normalizedRecoveryPhrase": scenario["normalizedPhrase"],
+                "recoveryKdfInputBase64Url": _b64u(
+                    backup.recovery_kdf_input(scenario["recoveryPhrase"])
+                ),
+                "recoveryKeyHex": _hex(scenario["recoveryKey"]),
+                "normalizationCases": [
+                    {
+                        "input": "  CAF\u00c9\t au\n LAIT ",
+                        "normalized": backup.normalize_recovery_phrase(
+                            "  CAF\u00c9\t au\n LAIT "
+                        ),
+                    },
+                    {
+                        "input": "cafe\u0301  AU lait",
+                        "normalized": backup.normalize_recovery_phrase("cafe\u0301  AU lait"),
+                    },
+                ],
+            },
+            "backup": {
+                "record": _wire(record),
+                "aad": backup.backup_aad(record),
+                "ciphertextBytes": len(ids.b64u_decode(record["ciphertextBase64Url"])),
+                "outerCanonicalBytes": len(canonical.canonical_json(record)),
+            },
+            "recovery": {
+                "record": _wire(recovery),
+                "aad": backup.recovery_aad(recovery),
+            },
+            "plaintext": {
+                "object": _wire(scenario["plaintext"]),
+                "canonicalBase64Url": _b64u(scenario["plaintextCanonical"]),
+                "canonicalSha256Hex": primitives.sha256(
+                    scenario["plaintextCanonical"]
+                ).hex(),
+            },
+            "epochSetCommitment": {
+                "object": commitment,
+                "canonicalBase64Url": _b64u(canonical.canonical_json(commitment)),
+                "hashBase64Url": record["epochSetHashBase64Url"],
+            },
+            "unlockComplete": {
+                "fields": scenario["unlockFields"],
+                "payload": scenario["unlockPayload"],
+                "payloadBase64Url": _b64u(
+                    scenario["unlockPayload"].encode("utf-8")
+                ),
+                "epochIdentityPublicKeys": scenario["unlockIdentities"],
+                "epochIdentityPublicKeysHashBase64Url": scenario[
+                    "unlockIdentityHash"
+                ],
+                "newDeviceKeyBundleCanonicalBase64Url": _b64u(
+                    canonical.canonical_json(scenario["newDeviceBundle"])
+                ),
+                "newDeviceKeyBundleHashBase64Url": scenario[
+                    "newDeviceBundleHash"
+                ],
+                "epochUnlockSignatures": scenario["unlockSignatures"],
+                "epochUnlockPublicKeys": {
+                    epoch: {
+                        "ed25519Base64Url": _b64u(
+                            scenario["identities"][epoch]["edPublic"]
+                        ),
+                        "mlDsa65Base64Url": _b64u(
+                            scenario["identities"][epoch]["mlPublic"]
+                        ),
+                    }
+                    for epoch in (self_test.EPOCH_A, self_test.EPOCH_B)
+                },
+            },
+            "limits": {
+                "maxBackupBytes": backup.MAX_BACKUP_BYTES,
+                "maxBackupPlaintextBytes": backup.MAX_BACKUP_PLAINTEXT_BYTES,
+                "maxBackupEpochBytes": backup.MAX_BACKUP_EPOCH_BYTES,
+                "maxSessionStateBytes": backup.MAX_SESSION_STATE_BYTES,
+                "maxSessionsPerEpoch": backup.MAX_SESSIONS_PER_EPOCH,
+                "maxSkippedKeys": backup.MAX_SKIPPED_KEYS,
+                "backupKdfMinimums": backup.BACKUP_KDF_MIN,
+                "recoveryKdfMinimums": backup.RECOVERY_KDF_MIN,
+            },
+            "negatives": [
+                {
+                    "label": "kdf below the v2 minimum",
+                    "expected": "kdf_not_allowed",
+                },
+                {
+                    "label": "aead downgrade",
+                    "expected": "kdf_not_allowed",
+                },
+                {
+                    "label": "backup revision swapped",
+                    "aad": backup.backup_aad(swapped_revision),
+                    "expected": "aad_mismatch",
+                },
+                {
+                    "label": "epochSetHash swapped",
+                    "aad": backup.backup_aad(swapped_hash),
+                    "expected": "aad_mismatch",
+                },
+                {
+                    "label": "unknown wordlist id",
+                    "expected": "wordlist_aad_mismatch",
+                },
+                {
+                    "label": "wrong wordlist wordsCount",
+                    "expected": "wordlist_aad_mismatch",
+                },
+                {
+                    "label": "v1 backup version",
+                    "expected": "key_backup.unsupported_version",
+                },
+                {
+                    "label": "recovery revision swapped",
+                    "aad": backup.recovery_aad(
+                        {**recovery, "recoveryRevision": recovery["recoveryRevision"] + 1}
+                    ),
+                    "expected": "aad_mismatch",
+                },
+            ],
+        },
+    )
+
+
+def generate_media() -> None:
+    scenario = self_test.media_scenario()
+    tiny = scenario["tiny"]
+    multi = scenario["multi"]
+    lengths = media.chunk_lengths(len(multi))
+    chunks = []
+    offset = secretstream.HEADER_BYTES
+    for length in lengths:
+        chunk = scenario["multiStream"][offset : offset + length + secretstream.ABYTES]
+        chunks.append(
+            {
+                "plaintextLength": length,
+                "ciphertextLength": len(chunk),
+                "sha256Hex": primitives.sha256(chunk).hex(),
+            }
+        )
+        offset += len(chunk)
+    block = media.media_encryption_block(
+        kind="image",
+        key=scenario["key"],
+        header=scenario["header"],
+        size=123456,
+    )
+    negative_blocks = []
+    for wrong in (65535, 65537, 0):
+        negative_blocks.append(
+            {
+                "label": f"chunkSize {wrong}",
+                "block": {**block, "chunkSize": wrong},
+                "expected": "malformed_plaintext",
+            }
+        )
+    for kind, cap in media.KIND_CAPS.items():
+        negative_blocks.append(
+            {
+                "label": f"{kind} stream over cap",
+                "block": {
+                    **block,
+                    "size": media.max_plaintext_size(cap) + 1,
+                },
+                "expected": "malformed_plaintext",
+            }
+        )
+    _write(
+        "media_v2.json",
+        {
+            "vector": "fscp_v2_media_plaintext",
+            "spec": "documents/security/fscp_v2.md §2, §11, §17",
+            "provenance": _provenance(),
+            "constants": {
+                "chunkSize": media.CHUNK_SIZE,
+                "headerBytes": media.HEADER_BYTES,
+                "chunkOverheadBytes": media.CHUNK_OVERHEAD,
+                "algorithm": media.ALGORITHM,
+                "encryptionVersion": media.ENCRYPTION_VERSION,
+            },
+            "keyBytesBase64Url": _b64u(scenario["key"]),
+            "headerBase64Url": _b64u(scenario["header"]),
+            "formula": "24 + size + 17 * max(1, ceil(size / 65536))",
+            "sizes": [
+                {
+                    "size": size,
+                    "chunks": media.chunk_count(size),
+                    "streamLength": media.stream_length(size),
+                }
+                for size in (0, 1, 65536, 65537, 131072, 150000)
+            ],
+            "kindLimits": media.kind_limits(),
+            "tiny": {
+                "plaintextBase64Url": _b64u(tiny),
+                "streamBase64Url": _b64u(scenario["tinyStream"]),
+                "streamLength": len(scenario["tinyStream"]),
+            },
+            "multiChunk": {
+                "plaintextRule": "byte = (index * 37 + 11) mod 256",
+                "plaintextLength": len(multi),
+                "streamLength": len(scenario["multiStream"]),
+                "streamSha256Hex": primitives.sha256(scenario["multiStream"]).hex(),
+                "chunks": chunks,
+            },
+            "encryptionBlock": {
+                "kind": "image",
+                "block": block,
+                "canonicalBase64Url": _b64u(canonical.canonical_json(block)),
+                "canonicalSha256Hex": primitives.sha256(
+                    canonical.canonical_json(block)
+                ).hex(),
+            },
+            "negativeBlocks": negative_blocks,
+            "streamLengthNegatives": media.stream_length_negative_cases(),
+        },
+    )
+
+
+def generate_preview() -> None:
+    inputs = self_test.preview_inputs()
+    cases = [
+        ("", "text"),
+        ("hi", "image"),
+        ("\U0001f600" * 40, "mixed"),
+        ("\U0001f600" * 80, "voice"),
+        ("\U0001f600" * 120, "video"),
+        ('quote " backslash \\ control \x01', "text"),
+    ]
+    bucket_cases = []
+    for text, kind in cases:
+        details = preview.preview_padding(text, kind)
+        bucket_cases.append(
+            {
+                "preview": text,
+                "kind": kind,
+                "utf8Length": details["utf8Length"],
+                "withOverhead": details["withOverhead"],
+                "bucket": details["bucket"],
+                "padLength": details["padLength"],
+                "canonicalWithoutPadBase64Url": _b64u(
+                    details["canonicalWithoutPad"].encode("utf-8")
+                ),
+                "paddedBase64Url": _b64u(details["padded"].encode("utf-8")),
+            }
+        )
+    _write(
+        "preview_v2.json",
+        {
+            "vector": "fscp_v2_preview_pad",
+            "spec": "documents/security/fscp_v2.md §8, §14, §17",
+            "provenance": _provenance(),
+            "padBuckets": list(preview.PAD_BUCKETS),
+            "padFieldOverhead": preview.PAD_FIELD_OVERHEAD,
+            "maxPreviewCodePoints": preview.MAX_PREVIEW_CODE_POINTS,
+            "wrapKeyBytes": preview.WRAP_KEY_BYTES,
+            "bucketCases": bucket_cases,
+            "plaintext": {
+                "note": (
+                    "The pad field is appended before the closing brace (same rule "
+                    "as §6.2 pad_plaintext_json_v2); JSON key order inside the "
+                    "encrypted plaintext is not otherwise constrained by §14."
+                ),
+                "examplePaddedBase64Url": bucket_cases[1]["paddedBase64Url"],
+            },
+            "envelope": _wire(inputs["envelope"]),
+            "aad": inputs["aad"],
+            "wire": {
+                "fixture": True,
+                "referencedWire": inputs["wire"],
+                "sha256Base64Url": preview.wire_sha256_base64url(inputs["wire"]),
+            },
+            "signature": {
+                "domain": preview.PREVIEW_SIGNATURE_DOMAIN,
+                "preimageBase64Url": _b64u(inputs["preimage"]),
+                "senderSigningPublicKey": {
+                    "ed25519Base64Url": _b64u(inputs["sender"]["edPublic"]),
+                    "mlDsa65Base64Url": _b64u(inputs["sender"]["mlPublic"]),
+                },
+                "senderSignature": inputs["signature"],
+            },
+            "wrap": {
+                "saltBase64Url": _b64u(inputs["salt"]),
+                "wrapKeyHex": _hex(inputs["wrapKey"]),
+                "x25519SharedBase64Url": _b64u(inputs["x25519Shared"]),
+                "mlKemSharedBase64Url": _b64u(inputs["mlKemShared"]),
+                "ikmOrder": "ss_x25519 ‖ ss_mlkem",
+                "aeadAad": "not pinned: §14 does not state the AEAD AAD separately from the HKDF info",
+            },
+            "negatives": [
+                {
+                    "label": "more than 120 code points",
+                    "preview": "a" * 121,
+                    "kind": "text",
+                    "expected": "malformed_plaintext",
+                },
+                {
+                    "label": "unknown kind",
+                    "preview": "ok",
+                    "kind": "sticker",
+                    "expected": "malformed_plaintext",
+                },
+                {
+                    "label": "non-zero pad",
+                    "paddedBase64Url": _b64u(
+                        preview.preview_padding("hello preview", "text")["padded"]
+                        .replace('"pad":"0', '"pad":"1', 1)
+                        .encode("utf-8")
+                    ),
+                    "expected": "malformed_plaintext",
+                },
+                {
+                    "label": "wire digest uses a non-fscp2 wire",
+                    "referencedWire": "fscp1:legacy",
+                    "expected": "malformed_plaintext",
+                },
+            ],
+        },
+    )
+
+
+def generate_d2d() -> None:
+    inputs = self_test.d2d_inputs()
+    plaintext_canonical = canonical.canonical_json(inputs["plaintext"])
+    _write(
+        "d2d_v2.json",
+        {
+            "vector": "fscp_v2_d2d_recovery",
+            "spec": "documents/security/fscp_v2.md §8, §10.4, §17",
+            "provenance": _provenance(),
+            "envelope": _wire(inputs["envelope"]),
+            "notes": {
+                "preimageFixture": (
+                    "ciphertextBase64Url in this envelope is a fixed placeholder: §10.4 "
+                    "does not state the AEAD AAD separately from the HKDF info, so the "
+                    "ciphertext and the signature over it are not pinned as wire bytes; "
+                    "the preimage pins the domain, canonicalization and field set."
+                ),
+            },
+            "aad": inputs["aad"],
+            "signature": {
+                "domain": d2d.D2D_SIGNATURE_DOMAIN,
+                "preimageBase64Url": _b64u(inputs["preimage"]),
+                "sourceSigningPublicKey": {
+                    "ed25519Base64Url": _b64u(inputs["source"]["edPublic"]),
+                    "mlDsa65Base64Url": _b64u(inputs["source"]["mlPublic"]),
+                },
+                "sourceDeviceSignature": inputs["signature"],
+            },
+            "target": {
+                "identityDhPublicKeyBase64Url": _b64u(inputs["targetDhPublic"]),
+                "signedPreKeyMlKemPublicKeyBase64Url": _b64u(
+                    inputs["targetMlKemPublic"]
+                ),
+            },
+            "wrap": {
+                "saltBase64Url": inputs["envelope"]["saltBase64Url"],
+                "wrapKeyHex": _hex(inputs["wrapKey"]),
+                "x25519SharedBase64Url": _b64u(inputs["x25519Shared"]),
+                "mlKemSharedBase64Url": _b64u(inputs["mlKemShared"]),
+                "ikmOrder": "ss_x25519 ‖ ss_mlkem",
+                "aeadAad": "not pinned: §10.4 does not state the AEAD AAD separately from the HKDF info",
+            },
+            "plaintext": {
+                "object": _wire(inputs["plaintext"]),
+                "canonicalBase64Url": _b64u(plaintext_canonical),
+                "canonicalSha256Hex": primitives.sha256(plaintext_canonical).hex(),
+            },
+            "limits": {
+                "maxEnvelopeBytes": d2d.MAX_D2D_ENVELOPE_BYTES,
+                "maxEpochPlaintextBytes": d2d.MAX_D2D_EPOCH_PLAINTEXT_BYTES,
+                "maxTransferredEpochs": d2d.MAX_TRANSFERRED_EPOCHS,
+                "maxStagedPlaintextBytes": d2d.MAX_STAGED_PLAINTEXT_BYTES,
+                "singleEnvelope": {
+                    "subsetCount": 1,
+                    "subsetIndex": 0,
+                    "subsetKeyEpochIdsEqualsTransferred": True,
+                },
+            },
+            "negatives": [
+                {"label": "subsetCount 2", "expected": "recover_key_envelope_invalid"},
+                {"label": "subsetIndex >= subsetCount", "expected": "recover_key_envelope_invalid"},
+                {"label": "subset differs from transferred", "expected": "recover_key_envelope_invalid"},
+                {"label": "empty epoch list", "expected": "recover_key_envelope_invalid"},
+                {"label": "unsorted epoch list", "expected": "recover_key_envelope_invalid"},
+                {"label": "duplicate epoch id", "expected": "recover_key_envelope_invalid"},
+                {"label": "more than 64 epochs", "expected": "recover_key_envelope_invalid"},
+                {"label": "plaintext epoch set mismatch", "expected": "envelope_rejected"},
+                {"label": "epoch plaintext over 2 MiB", "expected": "recover_key_envelope_too_large"},
+                {"label": "envelope over 4 MiB", "expected": "recover_key_envelope_too_large"},
+            ],
+        },
+    )
+
+
 def main() -> None:
     self_test.main()
     generate_ids()
@@ -504,6 +956,10 @@ def main() -> None:
     generate_canonical()
     generate_envelope()
     generate_safety_number()
+    generate_backup()
+    generate_media()
+    generate_preview()
+    generate_d2d()
 
 
 if __name__ == "__main__":

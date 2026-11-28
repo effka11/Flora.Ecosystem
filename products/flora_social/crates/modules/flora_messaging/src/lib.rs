@@ -77,6 +77,10 @@ pub fn router() -> axum::Router {
 /// `account_sanctions` — право записи санкции; его получает только Messaging,
 /// потому что закрытие franking-заявки и есть акт модерации.
 /// `account_status` — read-only статус для write-gate роутера.
+///
+/// `step_up` не передаётся: порт Auth должен вставить хост через
+/// [`compose_with_step_up`]; `compose` остаётся fail-closed для bootstrap step-up
+/// (D29): любой `POST epochs` из `active` получит `epochs.step_up_required`.
 #[allow(clippy::too_many_arguments)]
 pub fn compose(
     pool: PgPool,
@@ -94,6 +98,47 @@ pub fn compose(
     e2e_token_secret: Option<Vec<u8>>,
     franking_host: FrankingHostConfig,
     media_signing: Option<flora_shared::media_signing::MediaSigningHost>,
+) -> MessagingModule {
+    compose_with_step_up(
+        pool,
+        accounts,
+        profiles,
+        presence,
+        online_access,
+        messages_access,
+        account_sanctions,
+        account_status,
+        sent_notifier,
+        typing_notifier,
+        read_notifier,
+        preview_targets,
+        e2e_token_secret,
+        franking_host,
+        media_signing,
+        None,
+    )
+}
+
+/// Тот же `compose` с портом проверки `stepUpToken` (D29). Хост передаёт
+/// `flora_auth`-реализацию `StepUpTokenVerifier`; Messaging секрет Auth не знает.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_with_step_up(
+    pool: PgPool,
+    accounts: Arc<dyn AccountDirectory>,
+    profiles: Arc<dyn FeedAuthorProfiles>,
+    presence: Arc<dyn UserPresence>,
+    online_access: Arc<dyn OnlineStatusAccess>,
+    messages_access: Arc<dyn MessagesAccess>,
+    account_sanctions: Arc<dyn AccountSanctions>,
+    account_status: Arc<dyn AccountSanctionStatus>,
+    sent_notifier: Arc<dyn MessageSentNotifier>,
+    typing_notifier: Arc<dyn MessageTypingNotifier>,
+    read_notifier: Arc<dyn MessageReadNotifier>,
+    preview_targets: Arc<dyn PushPreviewTargetProvider>,
+    e2e_token_secret: Option<Vec<u8>>,
+    franking_host: FrankingHostConfig,
+    media_signing: Option<flora_shared::media_signing::MediaSigningHost>,
+    step_up: Option<Arc<dyn flora_auth_contracts::StepUpTokenVerifier>>,
 ) -> MessagingModule {
     let cleanup_pool = pool.clone();
     let repo = Arc::new(MessagingRepo::new(pool.clone()));
@@ -130,7 +175,7 @@ pub fn compose(
         account_sanctions,
     ));
     merge_reviewers_at_start(&franking, &franking_host.reviewer_user_uuids.join(","));
-    let conversations = Arc::new(ConversationService::new(
+    let conversations = ConversationService::new(
         repo.clone(),
         accounts.clone(),
         profiles.clone(),
@@ -142,7 +187,22 @@ pub fn compose(
         read_notifier,
         preview_targets,
         franking.clone(),
+    );
+    // FCS-2 (`fcs2` профиль): v2 send path и pre-key lease поверх тех же данных
+    // Messaging; default-профиль не содержит ни одного v2-чтения.
+    #[cfg(feature = "fcs2")]
+    let fscp_v2_store: Arc<dyn crate::application::fscp_v2::types::FscpV2Store> =
+        Arc::new(infrastructure::FscpV2PgStore::new(pool.clone()));
+    #[cfg(feature = "fcs2")]
+    let fscp_v2_send = Arc::new(crate::application::fscp_v2::FscpV2SendService::new(
+        fscp_v2_store.clone(),
+        messages_access.clone(),
+        franking.clone(),
     ));
+    #[cfg(feature = "fcs2")]
+    let conversations = Arc::new(conversations.with_fscp_v2(fscp_v2_send));
+    #[cfg(not(feature = "fcs2"))]
+    let conversations = Arc::new(conversations);
     // Errata-5: HMAC-подписанные proof-токены recovery/approve. None → fail-closed
     // (выдача отключена, unlock-complete отклоняет любые токены).
     let proof_tokens = Arc::new(E2eProofTokens::new(e2e_token_secret));
@@ -163,8 +223,8 @@ pub fn compose(
         ))
     });
     let e2e = Arc::new(E2eKeyBackupService::new(pool.clone(), proof_tokens.clone()));
-    let epochs = Arc::new(E2eEpochService::new(pool.clone(), proof_tokens));
-    let epoch_check = Arc::new(FscpEpochCheckService::new(pool));
+    let epochs = Arc::new(E2eEpochService::new(pool.clone(), proof_tokens.clone()));
+    let epoch_check = Arc::new(FscpEpochCheckService::new(pool.clone()));
     let groups = Arc::new(GroupService::new(
         group_repo,
         repo,
@@ -174,6 +234,10 @@ pub fn compose(
         e2e.clone(),
         sent_notifier,
     ));
+    #[cfg(feature = "fcs2")]
+    let step_up_gate = Arc::new(crate::application::fscp_v2::StepUpGate::new(step_up));
+    #[cfg(not(feature = "fcs2"))]
+    let _ = step_up;
     MessagingModule {
         router: http::protected_router(
             MessagingState {
@@ -185,6 +249,34 @@ pub fn compose(
                 epochs,
                 epoch_check,
                 franking,
+                #[cfg(feature = "fcs2")]
+                pre_key_lease: Arc::new(crate::application::fscp_v2::PreKeyLeaseService::new(
+                    fscp_v2_store.clone(),
+                )),
+                #[cfg(feature = "fcs2")]
+                fscp_v2_backup: Arc::new(crate::application::fscp_v2::FscpV2BackupService::new(
+                    fscp_v2_store.clone(),
+                    proof_tokens.clone(),
+                )),
+                #[cfg(feature = "fcs2")]
+                fscp_v2_epochs: Arc::new(crate::application::fscp_v2::FscpV2EpochService::new(
+                    fscp_v2_store.clone(),
+                    step_up_gate,
+                )),
+                #[cfg(feature = "fcs2")]
+                fscp_v2_unlock: Arc::new(crate::application::fscp_v2::FscpV2UnlockService::new(
+                    fscp_v2_store.clone(),
+                    proof_tokens.clone(),
+                )),
+                #[cfg(feature = "fcs2")]
+                fscp_v2_devices: Arc::new(crate::application::fscp_v2::FscpV2DeviceService::new(
+                    fscp_v2_store.clone(),
+                    proof_tokens,
+                )),
+                #[cfg(feature = "fcs2")]
+                fscp_v2_d2d: Arc::new(crate::application::fscp_v2::FscpV2D2dService::new(
+                    fscp_v2_store,
+                )),
             },
             account_status,
         ),

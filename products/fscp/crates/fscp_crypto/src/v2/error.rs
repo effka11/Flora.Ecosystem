@@ -36,4 +36,10 @@ pub enum V2CryptoError {
     /// XChaCha20-Poly1305 authentication failed (tag, AAD or plaintext mismatch).
     #[error("aead: authentication failed")]
     AeadAuthentication,
+    /// Argon2id parameters are absent, downgraded or rejected by the crate.
+    #[error("argon2id: {0}")]
+    KdfParameters(&'static str),
+    /// A secretstream chunk is malformed or failed authentication.
+    #[error("secretstream: {0}")]
+    SecretStream(&'static str),
 }

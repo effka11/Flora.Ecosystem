@@ -4,7 +4,7 @@
 //! verification delegates to the single `fscp_core` hybrid verifier and only
 //! wraps its message.
 
-use fscp_core::v2::{EnvelopeErrorV2, MessagePlaintextErrorV2, PlaintextPadErrorV2};
+use fscp_core::v2::{BackupErrorV2, EnvelopeErrorV2, MessagePlaintextErrorV2, PlaintextPadErrorV2};
 use fscp_crypto::v2::V2CryptoError;
 
 /// Failure of PQXDH derivation or bundle material selection (`fscp_v2.md` §4).
@@ -166,6 +166,223 @@ pub enum ReplayError {
     /// `createdAt` is not the exact §8 form.
     #[error(transparent)]
     Envelope(#[from] EnvelopeErrorV2),
+}
+
+/// Failure of key-backup/Recovery v2 build and seal (`fscp_v2.md` §10.1–§10.2).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BackupSealError {
+    /// The assembled plaintext violates §10.1 (shape, binding or a D62 limit).
+    #[error(transparent)]
+    Plaintext(#[from] BackupErrorV2),
+    /// A primitive rejected its input (KDF parameters or encryption).
+    #[error(transparent)]
+    Crypto(#[from] V2CryptoError),
+    /// A build input is missing or malformed.
+    #[error("backup seal: {0}")]
+    Malformed(&'static str),
+    /// A session record is filed under an epoch that is not its own-direction
+    /// epoch (§10.1: locally initiated ⇒ `initiatorKeyEpochId`, peer-initiated
+    /// ⇒ `responderKeyEpochId`).
+    #[error("backup seal: session {session} does not bind epoch {key_epoch_id}")]
+    SessionEpochMismatch {
+        /// Enclosing `keyEpochs[].keyEpochId`.
+        key_epoch_id: String,
+        /// `sessionIdBase64Url` of the offending record.
+        session: String,
+    },
+    /// The canonical outer record exceeds `FSCP_V2_MAX_BACKUP_BYTES` (§10.1).
+    #[error("backup seal: outer record exceeds 12 MiB")]
+    TooLarge,
+}
+
+/// Failure of key-backup/Recovery v2 open (`fscp_v2.md` §10.1–§10.2, §16).
+///
+/// [`Self::is_decrypt_failure`] is the UI classifier: a v1 backup, a wrong
+/// passphrase/phrase, a tampered record and a broken plaintext all map to the
+/// exact §16 text `Не удалось расшифровать`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BackupOpenError {
+    /// `version`/`backupFormatVersion` is not 2 (v1 records land here).
+    #[error("backup open: only version 2 is accepted")]
+    UnsupportedVersion,
+    /// KDF/AEAD metadata is absent, downgraded or below the §10 minimums.
+    #[error("backup open: kdf/aead metadata not allowed ({0})")]
+    KdfNotAllowed(&'static str),
+    /// AEAD authentication failed (wrong secret or tampered bytes).
+    #[error("backup open: authentication failed")]
+    Decrypt,
+    /// A field is missing, extra or malformed.
+    #[error("backup open: {0}")]
+    Malformed(&'static str),
+    /// The outer and plaintext `primaryKeyEpochId` disagree, or the record does
+    /// not belong to the epoch the caller is operating on.
+    #[error("backup open: primaryKeyEpochId mismatch")]
+    EpochMismatch,
+    /// A commitment/manifest field does not match the authenticated plaintext.
+    #[error("backup open: manifest mismatch ({0})")]
+    ManifestMismatch(&'static str),
+    /// The record belongs to another user.
+    #[error("backup open: record belongs to another user")]
+    UserMismatch,
+    /// The record revision differs from the one the caller expected.
+    #[error("backup open: expected revision {expected}, found {found}")]
+    RevisionMismatch {
+        /// Expected `backupRevision`/`recoveryRevision`.
+        expected: u64,
+        /// Revision in the record.
+        found: u64,
+    },
+    /// A §10.1/D62 limit is exceeded.
+    #[error("backup open: limit exceeded ({0})")]
+    Limit(&'static str),
+    /// A primitive rejected its input.
+    #[error(transparent)]
+    Crypto(#[from] V2CryptoError),
+}
+
+impl BackupOpenError {
+    /// Whether the UI must show the exact §16 decrypt text.
+    #[must_use]
+    pub fn is_decrypt_failure(&self) -> bool {
+        !matches!(
+            self,
+            Self::UserMismatch | Self::RevisionMismatch { .. } | Self::EpochMismatch
+        )
+    }
+}
+
+impl From<BackupErrorV2> for BackupOpenError {
+    fn from(error: BackupErrorV2) -> Self {
+        match error {
+            BackupErrorV2::UnsupportedVersion => Self::UnsupportedVersion,
+            BackupErrorV2::KdfNotAllowed(field) => Self::KdfNotAllowed(field),
+            BackupErrorV2::WordlistAadMismatch(field) => Self::ManifestMismatch(field),
+            BackupErrorV2::ManifestMismatch(field) => Self::ManifestMismatch(field),
+            BackupErrorV2::MalformedPlaintext(field) => Self::Malformed(field),
+            BackupErrorV2::TooLarge(field) => Self::Limit(field),
+            // `BackupErrorV2` is `#[non_exhaustive]`: an unknown future variant
+            // fails closed as a malformed record instead of being accepted.
+            _ => Self::Malformed("backup"),
+        }
+    }
+}
+
+/// Failure of the D22/D26/D35 revision pin, watermark and CAS decisions.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BackupSyncError {
+    /// A record revision is below the pinned client watermark (D22).
+    #[error("backup sync: {field} {found} is below the pinned {pinned}")]
+    RevisionBelowPin {
+        /// `backupRevision`/`recoveryRevision`/`epochSetRevision`.
+        field: &'static str,
+        /// Pinned value.
+        pinned: u64,
+        /// Observed value.
+        found: u64,
+    },
+    /// A record revision is below the server watermark (D26).
+    #[error("backup sync: revision {found} is below the server watermark {watermark}")]
+    RevisionBelowWatermark {
+        /// Server watermark.
+        watermark: u64,
+        /// Observed revision.
+        found: u64,
+    },
+    /// The record belongs to a primary epoch that is not the current one.
+    #[error("backup sync: record primary epoch is not the current primary epoch")]
+    EpochMismatch,
+    /// The write is not `stored + 1` (CAS, §10.1/§10.2).
+    #[error("backup sync: revision {candidate} is not stored({stored}) + 1")]
+    RevisionConflict {
+        /// Stored revision (`0` when none).
+        stored: u64,
+        /// Candidate revision.
+        candidate: u64,
+    },
+}
+
+/// Failure of the D44 merge of a local and a server backup plaintext.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BackupMergeError {
+    /// A plaintext is structurally malformed (limits are checked separately).
+    #[error(transparent)]
+    Plaintext(#[from] BackupErrorV2),
+    /// A field required for merge decisions is missing.
+    #[error("backup merge: {0}")]
+    Malformed(&'static str),
+    /// `primaryKeyEpochId` is not the authorized (current) primary epoch.
+    #[error("backup merge: primaryKeyEpochId is not the authorized primary epoch")]
+    EpochMismatch,
+    /// A duplicate `keyEpochId` carries different material (`merge_conflict`).
+    #[error("backup merge: epoch {key_epoch_id} conflicts on {field}")]
+    Conflict {
+        /// `keyEpochId` whose copies disagree.
+        key_epoch_id: String,
+        /// Offending field (`status`, `rootKeyBase64Url`, identity half).
+        field: &'static str,
+    },
+}
+
+/// Failure of the D62/D66 budget/prune planner.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BackupBudgetError {
+    /// The plaintext is structurally malformed.
+    #[error(transparent)]
+    Plaintext(#[from] BackupErrorV2),
+    /// A field required for pruning is missing or malformed.
+    #[error("backup budget: {0}")]
+    Malformed(&'static str),
+}
+
+/// Failure of the recovery phrase surface (`fscp_v2.md` §10.2).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum RecoveryPhraseError {
+    /// The phrase is empty after normalization.
+    #[error("recovery phrase: empty")]
+    Empty,
+    /// The phrase does not have 24 words.
+    #[error("recovery phrase: expected 24 words")]
+    WordCount,
+    /// A word is not in `flora-recovery-en-v2`.
+    #[error("recovery phrase: word `{0}` is not in the wordlist")]
+    UnknownWord(String),
+    /// The BIP39 checksum byte does not match the entropy.
+    #[error("recovery phrase: checksum mismatch")]
+    Checksum,
+    /// The entropy source failed.
+    #[error(transparent)]
+    Crypto(#[from] V2CryptoError),
+}
+
+/// Failure of the `unlock-complete.v2` assembly (§10.3).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum UnlockCompleteError {
+    /// The backup record or plaintext is malformed.
+    #[error(transparent)]
+    Backup(#[from] BackupOpenError),
+    /// The backup plaintext violates §10.1.
+    #[error(transparent)]
+    Plaintext(#[from] BackupErrorV2),
+    /// A field required for the payload is missing or malformed.
+    #[error("unlock-complete: {0}")]
+    Malformed(&'static str),
+    /// `recoveredKeyEpochIds` is empty or names an epoch absent from the backup.
+    #[error("unlock-complete: recovered epoch set is empty or not contained in the backup")]
+    RecoveredEpochs,
+    /// The signer refused or returned a malformed half.
+    #[error("unlock-complete: signer: {0}")]
+    Signer(String),
+    /// The claimed payload is not the one the outer `keyBackup` and the
+    /// plaintext produce (`manifest_mismatch` / `epoch_mismatch`).
+    #[error("unlock-complete: signed payload does not bind the outer keyBackup")]
+    BackupBinding,
 }
 
 /// Failure of the §10.1 ratchet-state JSON shape.

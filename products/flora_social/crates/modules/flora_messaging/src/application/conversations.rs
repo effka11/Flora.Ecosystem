@@ -53,6 +53,16 @@ pub enum SendMessageError {
     NotFound(String),
     Forbidden(String),
     SigningUnavailable,
+    /// FCS-2 отказ с точным §16-кодом и HTTP-статусом.
+    Rejected {
+        status: u16,
+        code: &'static str,
+        error: String,
+    },
+    /// Ошибка хранилища/внутренняя инварианта (500).
+    Internal(String),
+    /// FCS-2 §11 media ещё не подключён: v1-only asset arrays на v2 wire — fail-closed.
+    V2MediaNotSupported,
 }
 
 pub struct ConversationService {
@@ -67,6 +77,12 @@ pub struct ConversationService {
     read_notifier: Arc<dyn MessageReadNotifier>,
     preview_targets: Arc<dyn PushPreviewTargetProvider>,
     franking: Arc<FrankingService>,
+    /// FCS-2 send path (`fcs2` profile only); `None` — wiring не выполнен.
+    #[cfg(feature = "fcs2")]
+    fscp_v2: Option<Arc<crate::application::fscp_v2::FscpV2SendService>>,
+    /// Источник времени для v2 send; тесты подменяют его на фиксированный.
+    #[cfg(feature = "fcs2")]
+    fscp_v2_clock: fn() -> OffsetDateTime,
 }
 
 impl ConversationService {
@@ -96,7 +112,31 @@ impl ConversationService {
             read_notifier,
             preview_targets,
             franking,
+            #[cfg(feature = "fcs2")]
+            fscp_v2: None,
+            #[cfg(feature = "fcs2")]
+            fscp_v2_clock: OffsetDateTime::now_utc,
         }
+    }
+
+    /// Подключить FCS-2 send path (`fcs2` профиль). Без вызова v2 wire остаётся
+    /// нераспознанным и попадает в v1-ошибку — fail-closed, как и раньше.
+    #[cfg(feature = "fcs2")]
+    #[must_use]
+    pub fn with_fscp_v2(
+        mut self,
+        service: Arc<crate::application::fscp_v2::FscpV2SendService>,
+    ) -> Self {
+        self.fscp_v2 = Some(service);
+        self
+    }
+
+    /// Подменить время v2 send (тесты; прод — `OffsetDateTime::now_utc`).
+    #[cfg(feature = "fcs2")]
+    #[must_use]
+    pub fn with_fscp_v2_clock(mut self, clock: fn() -> OffsetDateTime) -> Self {
+        self.fscp_v2_clock = clock;
+        self
     }
 
     pub async fn push_preview_targets(
@@ -308,6 +348,24 @@ impl ConversationService {
             ));
         }
 
+        // FCS-2: v2 wire обслуживается отдельным §7-проходом; v1 путь не меняется.
+        #[cfg(feature = "fcs2")]
+        if request
+            .encrypted_for_receiver
+            .starts_with(fscp_core::v2::envelope::FSCP_V2_WIRE_PREFIX)
+        {
+            // §11 media v2 не подключён: v1-bindings на v2 wire молча терять нельзя.
+            if !request.voice_asset_uuids.is_empty()
+                || !request.image_asset_uuids.is_empty()
+                || !request.video_asset_uuids.is_empty()
+            {
+                return Err(SendMessageError::V2MediaNotSupported);
+            }
+            return self
+                .send_message_v2(sender_uuid, conversation_uuid, request)
+                .await;
+        }
+
         let receiver_uuid =
             fscp_core::try_extract_receiver(&request.encrypted_for_receiver, sender_uuid)
                 .map_err(SendMessageError::BadRequest)?;
@@ -461,6 +519,55 @@ impl ConversationService {
             message_uuid: result.message_uuid,
             created_at: format_utc(result.created_at),
             encrypted_for_me: result.encrypted_for_sender,
+        })
+    }
+
+    /// FCS-2 §7 send; `conversation_uuid` и `sender_uuid` — путь/аутентификация.
+    #[cfg(feature = "fcs2")]
+    async fn send_message_v2(
+        &self,
+        sender_uuid: Uuid,
+        conversation_uuid: Uuid,
+        request: PostConversationMessageRequest,
+    ) -> Result<SendMessageResultDto, SendMessageError> {
+        let Some(service) = self.fscp_v2.as_ref() else {
+            return Err(SendMessageError::Internal(
+                "FCS-2 send path не сконфигурирован".into(),
+            ));
+        };
+        let accepted = service
+            .send(
+                sender_uuid,
+                conversation_uuid,
+                &request.encrypted_for_receiver,
+                &request.encrypted_for_sender,
+                (self.fscp_v2_clock)(),
+            )
+            .await
+            .map_err(v2_send_error)?;
+
+        // Exact replay — stored result без повторного push (D37).
+        if !accepted.replayed {
+            self.sent_notifier
+                .notify(MessageSentContext {
+                    conversation_uuid,
+                    recipient_user_uuid: accepted.receiver_user_uuid,
+                    sender_user_uuid: sender_uuid,
+                    persisted_message_uuid: accepted.message_uuid,
+                    wire_message_uuid: accepted.wire_message_uuid,
+                    // v2 preview (§14) — отдельный substep; v1-preview валидатор
+                    // к v2 wire не применяется.
+                    encrypted_push_previews: Vec::new(),
+                    skip_push: false,
+                    kind: MessageConversationKind::Dm,
+                })
+                .await;
+        }
+
+        Ok(SendMessageResultDto {
+            message_uuid: accepted.message_uuid,
+            created_at: format_utc(accepted.created_at),
+            encrypted_for_me: accepted.encrypted_for_sender,
         })
     }
 
@@ -825,6 +932,23 @@ fn resolve_other_user(
 
 fn format_utc(dt: OffsetDateTime) -> String {
     format_utc_millis(dt).unwrap_or_default()
+}
+
+#[cfg(feature = "fcs2")]
+fn v2_send_error(reject: crate::application::fscp_v2::FscpV2SendReject) -> SendMessageError {
+    use crate::application::fscp_v2::FscpV2SendReject;
+    match reject {
+        FscpV2SendReject::Wire(code) => SendMessageError::Rejected {
+            status: code.http_status(),
+            code: code.as_str(),
+            error: code.as_str().to_string(),
+        },
+        FscpV2SendReject::RecipientForbidden => {
+            SendMessageError::Forbidden("Пользователь ограничил входящие сообщения.".into())
+        }
+        FscpV2SendReject::SigningUnavailable => SendMessageError::SigningUnavailable,
+        FscpV2SendReject::Internal(error) => SendMessageError::Internal(error),
+    }
 }
 
 /// Resolve online for viewer using Users hot-path flag + last_seen for text.

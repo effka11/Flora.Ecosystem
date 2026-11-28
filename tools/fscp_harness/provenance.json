@@ -39,7 +39,7 @@
     "PyNaCl": {
       "version": "1.6.2",
       "license": "Apache-2.0",
-      "use": "XChaCha20-Poly1305 IETF (libsodium)"
+      "use": "XChaCha20-Poly1305 IETF and secretstream cross-check oracle (libsodium); deterministic secretstream reference is pure Python"
     }
   },
   "kat": {
@@ -98,7 +98,11 @@
     "goldens/ratchet_v2.json",
     "goldens/canonical_v2.json",
     "goldens/envelope_v2.json",
-    "goldens/safety_number_v2.json"
+    "goldens/safety_number_v2.json",
+    "goldens/backup_v2.json",
+    "goldens/media_v2.json",
+    "goldens/preview_v2.json",
+    "goldens/d2d_v2.json"
   ],
   "boundaries": {
     "documentsTestVectors": "documents/test-vectors/** is not edited by this harness; those files are regenerate-only from the owning reference.",

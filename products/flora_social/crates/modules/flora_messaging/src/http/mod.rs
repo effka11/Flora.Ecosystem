@@ -2,7 +2,12 @@
 
 mod account_block;
 mod assets;
+// v1-обработчики этих путей заменяются v2 в `fcs2`-профиле (D15 activation позже);
+// сам код остаётся для default-профиля и pre-cutover сборки.
+#[cfg_attr(feature = "fcs2", allow(dead_code))]
 mod e2e;
+#[cfg(feature = "fcs2")]
+mod e2e_v2;
 mod franking;
 mod fscp_epoch_check;
 mod legacy;
@@ -17,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use flora_messaging_contracts::{
     AddChatFolderMemberRequest, AddGroupMemberRequest, CreateChatFolderRequest, CreateGroupRequest,
-    DeleteConversationOutcome, DeleteMessageOutcome, PatchGroupRequest,
+    DeleteConversationOutcome, DeleteMessageOutcome, FscpV2ErrorCode, PatchGroupRequest,
     PostConversationMessageRequest, PostGroupMessageRequest,
 };
 use flora_users_contracts::AccountSanctionStatus;
@@ -49,6 +54,18 @@ pub struct MessagingState {
     pub epochs: Arc<E2eEpochService>,
     pub epoch_check: Arc<FscpEpochCheckService>,
     pub franking: Arc<FrankingService>,
+    #[cfg(feature = "fcs2")]
+    pub pre_key_lease: Arc<crate::application::fscp_v2::PreKeyLeaseService>,
+    #[cfg(feature = "fcs2")]
+    pub fscp_v2_backup: Arc<crate::application::fscp_v2::FscpV2BackupService>,
+    #[cfg(feature = "fcs2")]
+    pub fscp_v2_epochs: Arc<crate::application::fscp_v2::FscpV2EpochService>,
+    #[cfg(feature = "fcs2")]
+    pub fscp_v2_unlock: Arc<crate::application::fscp_v2::FscpV2UnlockService>,
+    #[cfg(feature = "fcs2")]
+    pub fscp_v2_devices: Arc<crate::application::fscp_v2::FscpV2DeviceService>,
+    #[cfg(feature = "fcs2")]
+    pub fscp_v2_d2d: Arc<crate::application::fscp_v2::FscpV2D2dService>,
 }
 
 /// Write-gate вешается снаружи `with_state`, чтобы JWT-слой `flora-social`
@@ -175,22 +192,8 @@ pub fn protected_router(
         )
         .route("/api/messaging/e2e/state", get(e2e::get_e2e_state))
         .route(
-            "/api/messaging/e2e/key-backup",
-            get(e2e::get_key_backup)
-                .put(e2e::put_key_backup)
-                .post(e2e::put_key_backup),
-        )
-        .route(
             "/api/messaging/e2e/recovery-backups",
             get(e2e::get_recovery_backups),
-        )
-        .route(
-            "/api/messaging/e2e/recovery-backup/{recovery_key_id}",
-            get(e2e::get_recovery_backup),
-        )
-        .route(
-            "/api/messaging/e2e/recovery-backup",
-            put(e2e::put_recovery_backup),
         )
         .route("/api/messaging/e2e/lock", post(e2e::lock_e2e))
         // FSCP epoch check: shell-internal + native public; один сервис и один handler.
@@ -201,15 +204,6 @@ pub fn protected_router(
         .route(
             "/fscp/epoch-check",
             post(fscp_epoch_check::post_epoch_check),
-        )
-        .route("/api/messaging/e2e/epochs", post(e2e::create_epoch))
-        .route(
-            "/api/messaging/e2e/unlock-complete/challenge",
-            post(e2e::request_unlock_challenge),
-        )
-        .route(
-            "/api/messaging/e2e/unlock-complete",
-            post(e2e::unlock_complete),
         )
         .route(
             "/api/messaging/e2e/epochs/{key_epoch_id}/devices/pending",
@@ -229,21 +223,13 @@ pub fn protected_router(
             "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}",
             delete(e2e::revoke_device),
         )
-        .route(
-            "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/approve",
-            post(e2e::approve_device),
-        )
         // POST-алиас revoke — паритет с таблицей Devices в e2e_security.md.
         .route(
             "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/revoke",
             post(e2e::revoke_device),
         )
-        // D2D recovery transport: POST — source-устройство кладёт конверт,
-        // GET — target-устройство забирает (e2e_security.md §Devices recover-key).
-        .route(
-            "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/recover-key",
-            post(e2e::post_device_recovery_envelope).get(e2e::get_device_recovery_envelope),
-        )
+        // FCS-2 pre-key lease: `GET .../devices/{deviceId}/pre-key` монтируется
+        // ниже только в `fcs2`-профиле (§3.3/D63).
         // Legacy auth-prefixed public key (ImportedSocialController / FSCP bootstrap).
         .route(
             "/api/auth/me/e2e-public-key",
@@ -324,7 +310,82 @@ pub fn protected_router(
         .route(
             "/api/messaging/franking/reports/{report_uuid}/audit",
             get(franking::audit),
+        );
+    #[cfg(not(feature = "fcs2"))]
+    let router = router
+        .route(
+            "/api/messaging/e2e/key-backup",
+            get(e2e::get_key_backup)
+                .put(e2e::put_key_backup)
+                .post(e2e::put_key_backup),
         )
+        .route(
+            "/api/messaging/e2e/recovery-backup/{recovery_key_id}",
+            get(e2e::get_recovery_backup),
+        )
+        .route(
+            "/api/messaging/e2e/recovery-backup",
+            put(e2e::put_recovery_backup),
+        )
+        .route("/api/messaging/e2e/epochs", post(e2e::create_epoch))
+        .route(
+            "/api/messaging/e2e/unlock-complete/challenge",
+            post(e2e::request_unlock_challenge),
+        )
+        .route(
+            "/api/messaging/e2e/unlock-complete",
+            post(e2e::unlock_complete),
+        )
+        .route(
+            "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/approve",
+            post(e2e::approve_device),
+        )
+        .route(
+            "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/recover-key",
+            post(e2e::post_device_recovery_envelope).get(e2e::get_device_recovery_envelope),
+        );
+    #[cfg(feature = "fcs2")]
+    let router = router
+        .route(
+            "/api/messaging/e2e/key-backup",
+            get(e2e_v2::get_key_backup)
+                .put(e2e_v2::put_key_backup)
+                .post(e2e_v2::put_key_backup),
+        )
+        .route(
+            "/api/messaging/e2e/recovery-backup/{recovery_key_id}",
+            get(e2e_v2::get_recovery_backup),
+        )
+        .route(
+            "/api/messaging/e2e/recovery-backup",
+            put(e2e_v2::put_recovery_backup),
+        )
+        .route("/api/messaging/e2e/epochs", post(e2e_v2::create_epoch))
+        .route(
+            "/api/messaging/e2e/unlock-complete/challenge",
+            post(e2e::request_unlock_challenge),
+        )
+        .route(
+            "/api/messaging/e2e/unlock-complete",
+            post(e2e_v2::unlock_complete),
+        )
+        .route(
+            "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/approve",
+            post(e2e_v2::approve_device),
+        )
+        .route(
+            "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/recover-key",
+            post(e2e_v2::post_recovery_envelope).get(e2e_v2::get_recovery_envelope),
+        )
+        .route(
+            "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/bundle",
+            put(e2e_v2::put_device_bundle),
+        )
+        .route(
+            "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/pre-key",
+            get(e2e_v2::get_pre_key_lease),
+        );
+    let router = router
         .layer(DefaultBodyLimit::max(MESSAGING_BODY_LIMIT))
         .with_state(state);
     account_block::write_gate(router, account_status)
@@ -619,6 +680,27 @@ pub(crate) fn map_send_err(e: SendMessageError) -> Response {
             Json(signing_unavailable_body()),
         )
             .into_response(),
+        SendMessageError::Rejected {
+            status,
+            code,
+            error,
+        } => (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            Json(serde_json::json!({ "code": code, "error": error })),
+        )
+            .into_response(),
+        SendMessageError::Internal(msg) => internal(msg),
+        SendMessageError::V2MediaNotSupported => {
+            let code = FscpV2ErrorCode::WireMalformedEnvelope;
+            (
+                StatusCode::from_u16(code.http_status()).unwrap_or(StatusCode::BAD_REQUEST),
+                Json(serde_json::json!({
+                    "code": code.as_str(),
+                    "error": "FCS-2 media (§11) ещё не подключён: v1 asset arrays для v2 wire не принимаются."
+                })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -1089,7 +1171,14 @@ mod route_tests {
             pool.clone(),
         ))));
         let assets = Arc::new(AssetService::new(pool.clone(), accounts, messages_access));
-        let epochs = Arc::new(E2eEpochService::new(pool.clone(), tokens));
+        let epochs = Arc::new(E2eEpochService::new(pool.clone(), tokens.clone()));
+        #[cfg(feature = "fcs2")]
+        let fscp_v2_store: Arc<dyn crate::application::fscp_v2::types::FscpV2Store> =
+            Arc::new(crate::infrastructure::FscpV2PgStore::new(pool.clone()));
+        #[cfg(feature = "fcs2")]
+        let pre_key_lease = Arc::new(crate::application::fscp_v2::PreKeyLeaseService::new(
+            fscp_v2_store.clone(),
+        ));
         let epoch_check = Arc::new(FscpEpochCheckService::new(pool));
 
         MessagingState {
@@ -1101,6 +1190,32 @@ mod route_tests {
             epochs,
             epoch_check,
             franking,
+            #[cfg(feature = "fcs2")]
+            pre_key_lease,
+            #[cfg(feature = "fcs2")]
+            fscp_v2_backup: Arc::new(crate::application::fscp_v2::FscpV2BackupService::new(
+                fscp_v2_store.clone(),
+                tokens.clone(),
+            )),
+            #[cfg(feature = "fcs2")]
+            fscp_v2_epochs: Arc::new(crate::application::fscp_v2::FscpV2EpochService::new(
+                fscp_v2_store.clone(),
+                Arc::new(crate::application::fscp_v2::StepUpGate::new(None)),
+            )),
+            #[cfg(feature = "fcs2")]
+            fscp_v2_unlock: Arc::new(crate::application::fscp_v2::FscpV2UnlockService::new(
+                fscp_v2_store.clone(),
+                tokens,
+            )),
+            #[cfg(feature = "fcs2")]
+            fscp_v2_devices: Arc::new(crate::application::fscp_v2::FscpV2DeviceService::new(
+                fscp_v2_store.clone(),
+                Arc::new(crate::infrastructure::E2eProofTokens::disabled()),
+            )),
+            #[cfg(feature = "fcs2")]
+            fscp_v2_d2d: Arc::new(crate::application::fscp_v2::FscpV2D2dService::new(
+                fscp_v2_store,
+            )),
         }
     }
 
@@ -1139,6 +1254,48 @@ mod route_tests {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "POST {path}: handler достигнут"
             );
+        }
+    }
+
+    /// C1: §16-коды v2 send не теряются на HTTP-маппинге.
+    #[cfg(feature = "fcs2")]
+    #[tokio::test]
+    async fn rejected_send_errors_carry_section16_codes_and_statuses() {
+        use crate::application::SendMessageError;
+
+        for (error, status, code) in [
+            (
+                SendMessageError::Rejected {
+                    status: 409,
+                    code: "messaging.e2e.wire.message_uuid_conflict",
+                    error: "conflict".into(),
+                },
+                StatusCode::CONFLICT,
+                "messaging.e2e.wire.message_uuid_conflict",
+            ),
+            (
+                SendMessageError::Rejected {
+                    status: 400,
+                    code: "messaging.e2e.wire.envelope_too_large",
+                    error: "too large".into(),
+                },
+                StatusCode::BAD_REQUEST,
+                "messaging.e2e.wire.envelope_too_large",
+            ),
+            (
+                SendMessageError::V2MediaNotSupported,
+                StatusCode::BAD_REQUEST,
+                "messaging.e2e.wire.malformed_envelope",
+            ),
+        ] {
+            let response = super::map_send_err(error);
+            assert_eq!(response.status(), status);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+            assert_eq!(json["code"], code);
+            assert!(json["error"].is_string());
         }
     }
 }

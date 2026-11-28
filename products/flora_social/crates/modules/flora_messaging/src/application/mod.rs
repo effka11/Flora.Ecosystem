@@ -8,6 +8,8 @@ mod e2e;
 mod e2e_epochs;
 mod franking;
 mod fscp_epoch_check;
+#[cfg(feature = "fcs2")]
+pub mod fscp_v2;
 mod groups;
 mod media_signing;
 #[cfg(test)]
@@ -35,5 +37,11 @@ pub use franking::{
     signing_unavailable_body, tagged_ingest_action,
 };
 pub use fscp_epoch_check::{FscpEpochCheckError, FscpEpochCheckService};
+#[cfg(feature = "fcs2")]
+pub use fscp_v2::{
+    FscpV2BackupService, FscpV2D2dService, FscpV2DeviceService, FscpV2EpochService,
+    FscpV2LeaseReject, FscpV2LifecycleReject, FscpV2SendReject, FscpV2SendService,
+    FscpV2UnlockService, PreKeyLeaseService, StepUpGate,
+};
 pub use groups::{GroupDetailWithBlocksDto, GroupMemberWithBlockDto, GroupSendError, GroupService};
 pub use media_signing::{MessagingMediaSigning, MessagingMediaSigningRepository};

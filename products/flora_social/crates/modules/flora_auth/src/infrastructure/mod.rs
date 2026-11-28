@@ -7,6 +7,7 @@ pub mod jwt;
 pub mod password;
 pub mod repo;
 pub mod session_validator;
+pub mod step_up;
 pub mod tokens;
 pub mod totp;
 pub mod totp_at_rest;

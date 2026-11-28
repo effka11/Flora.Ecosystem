@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Gov route table and SSR handlers for the first W8 shell slice.
+//! Gov route table and SSR handlers for the W8 shell.
 //!
 //! The committed route list is recorded in
 //! [`documents/plan/committed_routes.md`](../../../../documents/plan/committed_routes.md)
@@ -7,9 +7,10 @@
 //! recorded path, its route group and its slice status, so a mounted or dropped
 //! route cannot go unnoticed.
 //!
-//! This slice mounts `/`, `/overview` and `/constitution` as read-only no-JS
-//! civic pages. `/login` and the remaining six civic routes stay on the
-//! Next.js front door during dual-run and answer a civic `404` here.
+//! This slice mounts the whole floor: `/` as the entry redirect to the auth
+//! form, `/login` as the shell-owned no-JS form, and the eight civic routes as
+//! read-only no-JS pages. Every mounted civic page is listed in the header nav
+//! slice or on the civic `404`; paths outside the floor answer the civic `404`.
 
 use axum::Router;
 use axum::extract::State;
@@ -20,7 +21,7 @@ use flora_shell::ShellState;
 use flora_shell::render::{render_error_response, render_response};
 
 use crate::content::{self, CivicPage};
-use crate::view;
+use crate::{login, view};
 
 /// Whether a committed route is served by this shell slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,12 +53,12 @@ pub const COMMITTED_ROUTES: &[CommittedRoute] = &[
     CommittedRoute {
         path: content::LOGIN_PATH,
         route_group: "login",
-        status: RouteStatus::RemainingNextJs,
+        status: RouteStatus::Mounted,
     },
     CommittedRoute {
-        path: "/circles",
+        path: content::CIRCLES_PATH,
         route_group: "(civic)",
-        status: RouteStatus::RemainingNextJs,
+        status: RouteStatus::Mounted,
     },
     CommittedRoute {
         path: content::CONSTITUTION_PATH,
@@ -65,14 +66,14 @@ pub const COMMITTED_ROUTES: &[CommittedRoute] = &[
         status: RouteStatus::Mounted,
     },
     CommittedRoute {
-        path: "/journal",
+        path: content::JOURNAL_PATH,
         route_group: "(civic)",
-        status: RouteStatus::RemainingNextJs,
+        status: RouteStatus::Mounted,
     },
     CommittedRoute {
-        path: "/moderation",
+        path: content::MODERATION_PATH,
         route_group: "(civic)",
-        status: RouteStatus::RemainingNextJs,
+        status: RouteStatus::Mounted,
     },
     CommittedRoute {
         path: content::OVERVIEW_PATH,
@@ -80,19 +81,19 @@ pub const COMMITTED_ROUTES: &[CommittedRoute] = &[
         status: RouteStatus::Mounted,
     },
     CommittedRoute {
-        path: "/proposals",
+        path: content::PROPOSALS_PATH,
         route_group: "(civic)",
-        status: RouteStatus::RemainingNextJs,
+        status: RouteStatus::Mounted,
     },
     CommittedRoute {
-        path: "/sortition",
+        path: content::SORTITION_PATH,
         route_group: "(civic)",
-        status: RouteStatus::RemainingNextJs,
+        status: RouteStatus::Mounted,
     },
     CommittedRoute {
-        path: "/treasury",
+        path: content::TREASURY_PATH,
         route_group: "(civic)",
-        status: RouteStatus::RemainingNextJs,
+        status: RouteStatus::Mounted,
     },
 ];
 
@@ -104,10 +105,24 @@ pub const COMMITTED_ROUTES: &[CommittedRoute] = &[
 pub struct RouteFlags {
     /// Mount the `/` entry redirect.
     pub root: bool,
+    /// Mount `/login`.
+    pub login: bool,
     /// Mount `/overview`.
     pub overview: bool,
     /// Mount `/constitution`.
     pub constitution: bool,
+    /// Mount `/moderation`.
+    pub moderation: bool,
+    /// Mount `/journal`.
+    pub journal: bool,
+    /// Mount `/proposals`.
+    pub proposals: bool,
+    /// Mount `/sortition`.
+    pub sortition: bool,
+    /// Mount `/treasury`.
+    pub treasury: bool,
+    /// Mount `/circles`.
+    pub circles: bool,
 }
 
 impl RouteFlags {
@@ -116,8 +131,15 @@ impl RouteFlags {
     pub fn from_env() -> Self {
         Self {
             root: !disabled("SHELL_ROUTE_ROOT"),
+            login: !disabled("SHELL_ROUTE_LOGIN"),
             overview: !disabled("SHELL_ROUTE_OVERVIEW"),
             constitution: !disabled("SHELL_ROUTE_CONSTITUTION"),
+            moderation: !disabled("SHELL_ROUTE_MODERATION"),
+            journal: !disabled("SHELL_ROUTE_JOURNAL"),
+            proposals: !disabled("SHELL_ROUTE_PROPOSALS"),
+            sortition: !disabled("SHELL_ROUTE_SORTITION"),
+            treasury: !disabled("SHELL_ROUTE_TREASURY"),
+            circles: !disabled("SHELL_ROUTE_CIRCLES"),
         }
     }
 
@@ -126,8 +148,15 @@ impl RouteFlags {
     pub const fn all() -> Self {
         Self {
             root: true,
+            login: true,
             overview: true,
             constitution: true,
+            moderation: true,
+            journal: true,
+            proposals: true,
+            sortition: true,
+            treasury: true,
+            circles: true,
         }
     }
 }
@@ -139,7 +168,7 @@ fn disabled(variable: &str) -> bool {
     })
 }
 
-/// The Gov shell slice; every other path answers the civic `404`.
+/// The Gov shell; every path outside the floor answers the civic `404`.
 pub fn app() -> Router<ShellState> {
     app_with(RouteFlags::from_env())
 }
@@ -150,17 +179,38 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
     if flags.root {
         router = router.route(content::ENTRY_PATH, get(entry));
     }
+    if flags.login {
+        router = router.route(content::LOGIN_PATH, get(login::show).post(login::submit));
+    }
     if flags.overview {
         router = router.route(content::OVERVIEW_PATH, get(overview));
     }
     if flags.constitution {
         router = router.route(content::CONSTITUTION_PATH, get(constitution));
     }
+    if flags.moderation {
+        router = router.route(content::MODERATION_PATH, get(moderation));
+    }
+    if flags.journal {
+        router = router.route(content::JOURNAL_PATH, get(journal));
+    }
+    if flags.proposals {
+        router = router.route(content::PROPOSALS_PATH, get(proposals));
+    }
+    if flags.sortition {
+        router = router.route(content::SORTITION_PATH, get(sortition));
+    }
+    if flags.treasury {
+        router = router.route(content::TREASURY_PATH, get(treasury));
+    }
+    if flags.circles {
+        router = router.route(content::CIRCLES_PATH, get(circles));
+    }
     router.fallback(not_found)
 }
 
-/// `/` is the entry, not a screen: it lands on the first civic page while
-/// `/login` is still served by Next.js. The redirect is never cached.
+/// `/` is the entry, not a screen: it points at the auth form, and the form
+/// bounces a live session to `/overview`. The redirect is never cached.
 async fn entry() -> Response {
     let mut response = StatusCode::SEE_OTHER.into_response();
     let headers = response.headers_mut();
@@ -181,9 +231,33 @@ async fn constitution(State(state): State<ShellState>) -> Response {
     civic(&state, &content::CONSTITUTION)
 }
 
-/// Renders an unmounted or unknown Gov path as a civic page instead of an empty
-/// shell `404`. The front door, when configured, replaces this fallback and owns
-/// the remaining Next.js routes.
+async fn moderation(State(state): State<ShellState>) -> Response {
+    civic(&state, &content::MODERATION)
+}
+
+async fn journal(State(state): State<ShellState>) -> Response {
+    civic(&state, &content::JOURNAL)
+}
+
+async fn proposals(State(state): State<ShellState>) -> Response {
+    civic(&state, &content::PROPOSALS)
+}
+
+async fn sortition(State(state): State<ShellState>) -> Response {
+    civic(&state, &content::SORTITION)
+}
+
+async fn treasury(State(state): State<ShellState>) -> Response {
+    civic(&state, &content::TREASURY)
+}
+
+async fn circles(State(state): State<ShellState>) -> Response {
+    civic(&state, &content::CIRCLES)
+}
+
+/// Renders an unknown Gov path as a civic page instead of an empty shell `404`.
+/// The front door, when configured, replaces this fallback and owns the
+/// residual Next.js routes.
 async fn not_found(State(state): State<ShellState>) -> Response {
     let Ok(page) = view::not_found() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -212,7 +286,14 @@ mod tests {
     fn route_flags_default_to_the_mounted_slice() {
         let all = RouteFlags::all();
         assert!(all.root);
+        assert!(all.login);
         assert!(all.overview);
         assert!(all.constitution);
+        assert!(all.moderation);
+        assert!(all.journal);
+        assert!(all.proposals);
+        assert!(all.sortition);
+        assert!(all.treasury);
+        assert!(all.circles);
     }
 }

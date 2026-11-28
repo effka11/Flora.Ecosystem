@@ -23,13 +23,18 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import canonical  # noqa: E402
+import backup  # noqa: E402
+import d2d  # noqa: E402
 import device_bundle  # noqa: E402
 import envelope  # noqa: E402
 import ids  # noqa: E402
-import pqxdh  # noqa: E402
+import media  # noqa: E402
+import preview  # noqa: E402
 import primitives  # noqa: E402
+import pqxdh  # noqa: E402
 import ratchet  # noqa: E402
 import safety_number  # noqa: E402
+import secretstream  # noqa: E402
 
 CHECKS = 0
 
@@ -1137,6 +1142,1161 @@ def test_safety_number() -> None:
     )
 
 
+def _identity_material(label: str) -> dict:
+    ed_seed = _seed(label + " ed25519")
+    ml_seed = _seed(label + " ml-dsa")
+    ml_public, ml_private = primitives.ml_dsa_65_keypair(ml_seed)
+    return {
+        "edSeed": ed_seed,
+        "edPublic": primitives.ed25519_public_key(ed_seed),
+        "mlSeed": ml_seed,
+        "mlPublic": ml_public,
+        "mlPrivate": ml_private,
+    }
+
+
+def _ratchet_state(
+    label: str, initiator_device: str, initiator_epoch: str, responder_epoch: str
+) -> dict:
+    root_key = _seed(label + " root")
+    dh_self_private = _seed(label + " dh self")
+    dh_peer_public = primitives.x25519_public_key(_seed(label + " dh peer"))
+    return backup.ratchet_state(
+        session_id=ids.session_id(_seed(label + " transcript")),
+        initiator_device_uuid=initiator_device,
+        initiator_key_epoch_id=initiator_epoch,
+        responder_key_epoch_id=responder_epoch,
+        root_key=root_key,
+        dh_self_private=dh_self_private,
+        dh_self_public=primitives.x25519_public_key(dh_self_private),
+        dh_peer_public=dh_peer_public,
+        send_chain_key=_seed(label + " send chain"),
+        recv_chain_key=None,
+        send_n=7,
+        recv_n=3,
+        pn=0,
+        skipped=[
+            {
+                "dhPublic": dh_peer_public,
+                "n": 4,
+                "messageKey": _seed(label + " skipped key"),
+            }
+        ],
+    )
+
+
+RECOVERY_WORDS = [
+    "abandon",
+    "ability",
+    "able",
+    "about",
+    "above",
+    "absent",
+    "absorb",
+    "abstract",
+    "absurd",
+    "abuse",
+    "access",
+    "accident",
+    "account",
+    "accuse",
+    "achieve",
+    "acid",
+    "acoustic",
+    "acquire",
+    "across",
+    "act",
+    "action",
+    "actor",
+    "actress",
+    "actual",
+]
+
+USER_UUID = "7d3a4c19-5b2e-4f60-9a81-2c6b4e8d1f03"
+DEVICE_UUID = "2f6c1b84-9d3e-4a57-8c21-5e7b0d9a4c62"
+NEW_DEVICE_UUID = "c4b8d2e6-1f37-4a95-8b60-3d2e7c1a9f54"
+PEER_USER_UUID = "3e9d7b21-6c04-4f8a-b5d3-1a8e2c6f9b07"
+PEER_DEVICE_UUID = "b7c2e9d4-8a15-4c63-9f70-2d5b1e8a4c36"
+EPOCH_A = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+EPOCH_B = "d4c3b2a1-f6e5-4b7a-9d8c-5c4b3a2f1e0d"
+BACKUP_KEY_ID = "5f0a9c2e-7b31-4d84-a6c5-8e2b1f7d3a90"
+RECOVERY_KEY_ID = "8c4e2a71-3f96-4b05-9d7a-6f1c8b3e2d40"
+RESET_REQUEST_ID = "1d9f3b6a-2c84-4e70-b5a1-9f7d3c2e8b46"
+CHALLENGE_ID = "6a2c8e14-9f73-4d0b-8c5e-1b4a7d9f2c38"
+PREVIEW_ID = "4e7a1c93-6d25-4b08-9f31-8a5c2e7d0b64"
+ISSUED_AT = "2026-11-27T12:34:56.789Z"
+EXPIRES_AT = "2026-11-27T12:44:56.789Z"
+BACKUP_PASSPHRASE = "backup passphra\u0301se — exact UTF-8, no NFC"
+ACCOUNT_PASSWORD_FIXTURE = "account-password-never-used-for-backup"
+
+_BACKUP_SCENARIO_CACHE: dict | None = None
+
+
+def backup_scenario() -> dict:
+    """Deterministic backup/recovery/unlock material shared with goldens."""
+
+    global _BACKUP_SCENARIO_CACHE
+    if _BACKUP_SCENARIO_CACHE is not None:
+        return _BACKUP_SCENARIO_CACHE
+
+    identity_a = _identity_material("epoch a identity")
+    identity_b = _identity_material("epoch b identity")
+
+    state_local = _ratchet_state(
+        "backup local session", DEVICE_UUID, EPOCH_A, EPOCH_B
+    )
+    state_peer = _ratchet_state(
+        "backup peer session", PEER_DEVICE_UUID, EPOCH_B, EPOCH_A
+    )
+    conversation = ids.conversation_uuid_dm(USER_UUID, PEER_USER_UUID)
+    local_session = backup.session_entry(
+        own_device_uuid=DEVICE_UUID,
+        conversation_uuid=conversation,
+        peer_user_uuid=PEER_USER_UUID,
+        peer_device_uuid=PEER_DEVICE_UUID,
+        session_id=state_local["sessionIdBase64Url"],
+        initiator_device_uuid=DEVICE_UUID,
+        initiator_key_epoch_id=EPOCH_A,
+        responder_key_epoch_id=EPOCH_B,
+        state=state_local,
+    )
+    peer_session = backup.session_entry(
+        own_device_uuid=DEVICE_UUID,
+        conversation_uuid=conversation,
+        peer_user_uuid=PEER_USER_UUID,
+        peer_device_uuid=PEER_DEVICE_UUID,
+        session_id=state_peer["sessionIdBase64Url"],
+        initiator_device_uuid=PEER_DEVICE_UUID,
+        initiator_key_epoch_id=EPOCH_B,
+        responder_key_epoch_id=EPOCH_A,
+        state=state_peer,
+    )
+
+    epochs = [
+        backup.epoch_entry(
+            key_epoch_id=EPOCH_A,
+            status="active",
+            root_key=_seed("epoch a root"),
+            account_identity_ed25519_private=identity_a["edSeed"],
+            account_identity_ml_dsa_private=identity_a["mlPrivate"],
+            account_identity_ed25519_public=identity_a["edPublic"],
+            account_identity_ml_dsa_public=identity_a["mlPublic"],
+            sessions=[local_session, peer_session],
+        ),
+        backup.epoch_entry(
+            key_epoch_id=EPOCH_B,
+            status="locked",
+            root_key=_seed("epoch b root"),
+            account_identity_ed25519_private=identity_b["edSeed"],
+            account_identity_ml_dsa_private=identity_b["mlPrivate"],
+            account_identity_ed25519_public=identity_b["edPublic"],
+            account_identity_ml_dsa_public=identity_b["mlPublic"],
+            sessions=[],
+        ),
+    ]
+    plaintext = backup.backup_plaintext(
+        primary_key_epoch_id=EPOCH_A, key_epochs=epochs
+    )
+
+    backup_salt = _seed("backup kdf salt")[: backup.SALT_BYTES]
+    recovery_salt = _seed("recovery kdf salt")[: backup.SALT_BYTES]
+    backup_kdf = {
+        "name": backup.KDF_NAME,
+        "memoryKiB": 65536,
+        "iterations": 3,
+        "parallelism": 1,
+        "saltBase64Url": ids.b64u(backup_salt),
+    }
+    recovery_kdf = {
+        "name": backup.KDF_NAME,
+        "memoryKiB": 65536,
+        "iterations": 4,
+        "parallelism": 1,
+        "saltBase64Url": ids.b64u(recovery_salt),
+    }
+    backup_key = backup.derive_backup_key(BACKUP_PASSPHRASE, backup_kdf)
+    backup_record = backup.build_backup_record(
+        plaintext=plaintext,
+        user_uuid=USER_UUID,
+        backup_key_id=BACKUP_KEY_ID,
+        backup_revision=3,
+        primary_key_epoch_id=EPOCH_A,
+        epoch_set_revision=2,
+        kdf=backup_kdf,
+        nonce=_seed("backup aead nonce")[:24],
+        created_at=ISSUED_AT,
+        updated_at=ISSUED_AT,
+        backup_key=backup_key,
+    )
+
+    messy_phrase = "  " + "\t".join(
+        word.upper() if index % 3 == 0 else word
+        for index, word in enumerate(RECOVERY_WORDS)
+    ).replace("  ", "  ") + "\n"
+    recovery_key = backup.derive_recovery_key(messy_phrase, {
+        "kdf": recovery_kdf,
+        "wordlist": {"id": backup.WORDLIST_ID, "wordsCount": 24},
+    })
+    recovery_record = backup.build_recovery_record(
+        plaintext=plaintext,
+        user_uuid=USER_UUID,
+        recovery_key_id=RECOVERY_KEY_ID,
+        recovery_revision=1,
+        primary_key_epoch_id=EPOCH_A,
+        epoch_set_revision=2,
+        kdf=recovery_kdf,
+        wordlist={"id": backup.WORDLIST_ID, "wordsCount": 24},
+        nonce=_seed("recovery aead nonce")[:24],
+        created_at=ISSUED_AT,
+        updated_at=ISSUED_AT,
+        recovery_key=recovery_key,
+    )
+
+    unlock_identities = backup.unlock_identity_keys(epochs)
+    unlock_identity_hash = backup.unlock_identity_keys_hash(unlock_identities)
+    new_bundle = device_bundle.build_active_bundle(
+        user_uuid=USER_UUID,
+        device_uuid=NEW_DEVICE_UUID,
+        key_epoch_id=EPOCH_A,
+        account_identity_ed25519_seed=identity_a["edSeed"],
+        account_identity_ml_dsa_seed=identity_a["mlSeed"],
+        device_signing_ed25519_seed=_seed("new device signing ed"),
+        device_signing_ml_dsa_seed=_seed("new device signing ml-dsa"),
+        identity_dh_seed=_seed("new device identity dh"),
+        signed_pre_key_id="e2b7c4d9-1a63-4f08-b5d2-7c9e3a1f6b48",
+        signed_pre_key_dh_seed=_seed("new device spk dh"),
+        signed_pre_key_ml_kem_seed=_kem_seed("new device spk ml-kem"),
+        one_time_pre_keys=[],
+        preview_key={
+            "keyId": "0f4c8a26-9d71-4b53-8e0a-2c6d1b7f9a35",
+            "dhSeed": _seed("new device preview dh"),
+            "mlKemSeed": _kem_seed("new device preview ml-kem"),
+        },
+        device_ml_dsa_rnd=_seed("new device rnd"),
+        account_ml_dsa_rnd=_seed("new device account rnd"),
+    )
+    new_bundle_hash = backup.new_device_key_bundle_hash(new_bundle)
+    unlock_fields = {
+        "userUuid": USER_UUID,
+        "resetRequestId": RESET_REQUEST_ID,
+        "challengeId": CHALLENGE_ID,
+        "backupKeyId": BACKUP_KEY_ID,
+        "backupRevision": backup_record["backupRevision"],
+        "primaryKeyEpochId": EPOCH_A,
+        "epochSetRevision": backup_record["epochSetRevision"],
+        "epochSetHashBase64Url": backup_record["epochSetHashBase64Url"],
+        "recoveredKeyEpochIds": [EPOCH_B, EPOCH_A],
+        "epochIdentityPublicKeysHashBase64Url": unlock_identity_hash,
+        "newDeviceKeyBundleHashBase64Url": new_bundle_hash,
+    }
+    payload = backup.unlock_payload(unlock_fields)
+    unlock_signatures = []
+    for epoch, identity in ((EPOCH_A, identity_a), (EPOCH_B, identity_b)):
+        signature = backup.sign_hybrid(
+            ed25519_seed=identity["edSeed"],
+            ml_dsa_seed=identity["mlSeed"],
+            ml_dsa_rnd=_seed("unlock signature rnd " + epoch),
+            message=payload.encode("utf-8"),
+        )
+        unlock_signatures.append(
+            {
+                "keyEpochId": epoch,
+                "ed25519Base64Url": signature["ed25519Base64Url"],
+                "mlDsa65Base64Url": signature["mlDsa65Base64Url"],
+            }
+        )
+
+    _BACKUP_SCENARIO_CACHE = {
+        "identities": {EPOCH_A: identity_a, EPOCH_B: identity_b},
+        "epochs": epochs,
+        "plaintext": plaintext,
+        "plaintextCanonical": canonical.canonical_json(plaintext),
+        "backupPassphrase": BACKUP_PASSPHRASE,
+        "backupKdf": backup_kdf,
+        "backupKey": backup_key,
+        "backupRecord": backup_record,
+        "recoveryPhrase": messy_phrase,
+        "normalizedPhrase": backup.normalize_recovery_phrase(messy_phrase),
+        "recoveryKdf": recovery_kdf,
+        "recoveryKey": recovery_key,
+        "recoveryRecord": recovery_record,
+        "unlockIdentities": unlock_identities,
+        "unlockIdentityHash": unlock_identity_hash,
+        "newDeviceBundle": new_bundle,
+        "newDeviceBundleHash": new_bundle_hash,
+        "unlockFields": unlock_fields,
+        "unlockPayload": payload,
+        "unlockSignatures": unlock_signatures,
+    }
+    return _BACKUP_SCENARIO_CACHE
+
+
+def media_scenario() -> dict:
+    key = _seed("media file key")
+    header = _seed("media header")[: secretstream.HEADER_BYTES]
+    tiny = b"fcs2 media stream fixture"
+    multi = bytes((index * 37 + 11) % 256 for index in range(media.CHUNK_SIZE + 33))
+    return {
+        "key": key,
+        "header": header,
+        "tiny": tiny,
+        "multi": multi,
+        "tinyStream": media.encrypt_stream(key, header, tiny),
+        "multiStream": media.encrypt_stream(key, header, multi),
+    }
+
+
+def preview_inputs() -> dict:
+    sender = _identity_material("preview sender")
+    preview_dh_seed = _seed("preview key dh")
+    preview_ml_kem_seed = _kem_seed("preview key ml-kem")
+    preview_ml_kem_public, _ = primitives.ml_kem_768_keypair(preview_ml_kem_seed)
+    ephemeral_seed = _seed("preview ephemeral")
+    encapsulation_m = _seed("preview encaps m")
+    x25519_shared = primitives.x25519_shared_secret(
+        ephemeral_seed, primitives.x25519_public_key(preview_dh_seed)
+    )
+    ml_kem_shared, kem_ciphertext = primitives.ml_kem_768_encaps(
+        preview_ml_kem_public, encapsulation_m
+    )
+    wire = "fscp2:" + ids.b64u(b"fcs2-preview-referenced-wire-fixture")
+    record = {
+        "previewId": PREVIEW_ID,
+        "wireMessageUuid": "9d2b6e41-7c83-4a05-8f16-3b5d9a2e7c04",
+        "wireSha256Base64Url": preview.wire_sha256_base64url(wire),
+        "conversationUuid": ids.conversation_uuid_dm(USER_UUID, PEER_USER_UUID),
+        "senderUserUuid": PEER_USER_UUID,
+        "recipientUserUuid": USER_UUID,
+        "recipientInstallationUuid": NEW_DEVICE_UUID,
+        "recipientPreviewKeyId": "0f4c8a26-9d71-4b53-8e0a-2c6d1b7f9a35",
+        "issuedAt": ISSUED_AT,
+        "expiresAt": EXPIRES_AT,
+    }
+    aad = preview.preview_aad(record)
+    salt = _seed("preview hkdf salt")
+    wrap = preview.wrap_key(
+        x25519_shared=x25519_shared,
+        ml_kem_shared=ml_kem_shared,
+        salt=salt,
+        aad=aad,
+    )
+    envelope = {
+        "version": 2,
+        "cryptoSuite": "FCS-2",
+        **record,
+        "ephemeralPublicKeyBase64Url": ids.b64u(
+            primitives.x25519_public_key(ephemeral_seed)
+        ),
+        "kemCiphertextBase64Url": ids.b64u(kem_ciphertext),
+        "saltBase64Url": ids.b64u(salt),
+        "ciphertextBase64Url": ids.b64u(bytes(range(64))),
+        "aead": {"name": "xchacha20-poly1305", "nonceBase64Url": ids.b64u(_seed("preview aead nonce")[:24])},
+        "senderSigningPublicKey": {
+            "ed25519Base64Url": ids.b64u(sender["edPublic"]),
+            "mlDsa65Base64Url": ids.b64u(sender["mlPublic"]),
+        },
+    }
+    preimage = preview.signature_preimage(envelope)
+    signature = backup.sign_hybrid(
+        ed25519_seed=sender["edSeed"],
+        ml_dsa_seed=sender["mlSeed"],
+        ml_dsa_rnd=_seed("preview signature rnd"),
+        message=preimage,
+    )
+    return {
+        "sender": sender,
+        "record": record,
+        "aad": aad,
+        "wire": wire,
+        "salt": salt,
+        "envelope": envelope,
+        "preimage": preimage,
+        "signature": signature,
+        "wrapKey": wrap,
+        "x25519Shared": x25519_shared,
+        "mlKemShared": ml_kem_shared,
+    }
+
+
+def d2d_inputs() -> dict:
+    scenario = backup_scenario()
+    source = _identity_material("d2d source signing")
+    target_dh_seed = _seed("d2d target identity dh")
+    target_ml_kem_seed = _kem_seed("d2d target signed pre-key")
+    target_ml_kem_public, _ = primitives.ml_kem_768_keypair(target_ml_kem_seed)
+    ephemeral_seed = _seed("d2d ephemeral")
+    x25519_shared = primitives.x25519_shared_secret(
+        ephemeral_seed, primitives.x25519_public_key(target_dh_seed)
+    )
+    ml_kem_shared, kem_ciphertext = primitives.ml_kem_768_encaps(
+        target_ml_kem_public, _seed("d2d encaps m")
+    )
+    transferred = [EPOCH_A, EPOCH_B]
+    envelope = {
+        "version": 2,
+        "recoveryRequestId": RESET_REQUEST_ID,
+        "userUuid": USER_UUID,
+        "sourceDeviceUuid": DEVICE_UUID,
+        "targetDeviceUuid": NEW_DEVICE_UUID,
+        "targetDeviceKeyId": ids.device_key_id(USER_UUID, NEW_DEVICE_UUID, EPOCH_A),
+        "transferredKeyEpochIds": transferred,
+        "subsetKeyEpochIds": list(transferred),
+        "subsetIndex": 0,
+        "subsetCount": 1,
+        "ephemeralPublicKeyBase64Url": ids.b64u(
+            primitives.x25519_public_key(ephemeral_seed)
+        ),
+        "kemCiphertextBase64Url": ids.b64u(kem_ciphertext),
+        "saltBase64Url": ids.b64u(_seed("d2d hkdf salt")),
+        "aead": {
+            "name": "xchacha20-poly1305",
+            "nonceBase64Url": ids.b64u(_seed("d2d aead nonce")[:24]),
+        },
+        "ciphertextBase64Url": ids.b64u(bytes(range(64))),
+        "sourceSigningPublicKey": {
+            "ed25519Base64Url": ids.b64u(source["edPublic"]),
+            "mlDsa65Base64Url": ids.b64u(source["mlPublic"]),
+        },
+    }
+    aad = d2d.d2d_aad(envelope)
+    preimage = d2d.signature_preimage(envelope)
+    signature = backup.sign_hybrid(
+        ed25519_seed=source["edSeed"],
+        ml_dsa_seed=source["mlSeed"],
+        ml_dsa_rnd=_seed("d2d signature rnd"),
+        message=preimage,
+    )
+    plaintext = d2d.key_epoch_plaintext(
+        [
+            {key: value for key, value in epoch.items() if key != "status"}
+            for epoch in scenario["epochs"]
+        ]
+    )
+    return {
+        "source": source,
+        "targetDhPublic": primitives.x25519_public_key(target_dh_seed),
+        "targetMlKemPublic": target_ml_kem_public,
+        "envelope": envelope,
+        "aad": aad,
+        "preimage": preimage,
+        "signature": signature,
+        "plaintext": plaintext,
+        "wrapKey": d2d.wrap_key(
+            x25519_shared=x25519_shared,
+            ml_kem_shared=ml_kem_shared,
+            salt=ids.b64u_decode(envelope["saltBase64Url"]),
+            aad=aad,
+        ),
+        "x25519Shared": x25519_shared,
+        "mlKemShared": ml_kem_shared,
+    }
+
+
+def test_secretstream_and_media() -> None:
+    from nacl import bindings
+
+    key = bytes(range(32))
+    header = bytes(range(24))
+    messages = [b"hello", b"", bytes(range(100))]
+    state = secretstream.State.init(key, header)
+    chunks = [
+        secretstream.push_chunk(
+            state,
+            message,
+            secretstream.TAG_FINAL if index == len(messages) - 1 else secretstream.TAG_MESSAGE,
+        )
+        for index, message in enumerate(messages)
+    ]
+    pull = bindings.crypto_secretstream_xchacha20poly1305_state()
+    bindings.crypto_secretstream_xchacha20poly1305_init_pull(pull, header, key)
+    for message, chunk in zip(messages, chunks, strict=True):
+        decrypted, tag = bindings.crypto_secretstream_xchacha20poly1305_pull(pull, chunk)
+        check(decrypted == message, "libsodium decrypts harness secretstream chunks")
+    push = bindings.crypto_secretstream_xchacha20poly1305_state()
+    push_header = bindings.crypto_secretstream_xchacha20poly1305_init_push(push, key)
+    ours = secretstream.State.init(key, push_header)
+    for index, message in enumerate(messages):
+        chunk = bindings.crypto_secretstream_xchacha20poly1305_push(
+            push,
+            message,
+            tag=(
+                bindings.crypto_secretstream_xchacha20poly1305_TAG_FINAL
+                if index == len(messages) - 1
+                else bindings.crypto_secretstream_xchacha20poly1305_TAG_MESSAGE
+            ),
+        )
+        decrypted, _tag = secretstream.pull_chunk(ours, chunk)
+        check(decrypted == message, "harness decrypts libsodium secretstream chunks")
+
+    poly_tag = secretstream.poly1305_mac(
+        bytes.fromhex(
+            "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b"
+        ),
+        b"Cryptographic Forum Research Group",
+    )
+    check(
+        poly_tag.hex() == "a8061dc1305136c6c22b8baf0c0127a9",
+        "Poly1305 RFC 8439 vector",
+    )
+
+    check(media.stream_length(0) == 41, "empty media stream is header + one tag chunk")
+    check(media.chunk_count(0) == 1, "empty media has one final chunk")
+    check(media.chunk_count(media.CHUNK_SIZE) == 1, "exact chunk size is one chunk")
+    check(media.chunk_count(media.CHUNK_SIZE + 1) == 2, "one byte over is two chunks")
+    check(
+        media.chunk_lengths(media.CHUNK_SIZE + 33) == [media.CHUNK_SIZE, 33],
+        "media chunk plan",
+    )
+    for size in (0, 1, 65536, 65537, 150000):
+        check(
+            media.stream_length(size)
+            == 24 + size + 17 * max(1, -(-size // media.CHUNK_SIZE)),
+            "media stream-length formula",
+        )
+    for kind, cap in media.KIND_CAPS.items():
+        maximum = media.max_plaintext_size(cap)
+        check(media.stream_length(maximum) <= cap, f"{kind} max size fits the cap")
+        check(
+            media.stream_length(maximum + 1) > cap,
+            f"{kind} max size + 1 exceeds the cap",
+        )
+
+    scenario = media_scenario()
+    check(
+        media.decrypt_stream(scenario["key"], scenario["tinyStream"], len(scenario["tiny"]))
+        == scenario["tiny"],
+        "tiny media stream roundtrip",
+    )
+    check(
+        media.decrypt_stream(scenario["key"], scenario["multiStream"], len(scenario["multi"]))
+        == scenario["multi"],
+        "multi-chunk media stream roundtrip",
+    )
+    check(
+        len(scenario["multiStream"]) == media.stream_length(len(scenario["multi"])),
+        "multi-chunk stream length",
+    )
+
+    tampered = bytearray(scenario["multiStream"])
+    tampered[-1] ^= 0x01
+    try:
+        media.decrypt_stream(scenario["key"], bytes(tampered), len(scenario["multi"]))
+        raise AssertionError("tampered final tag must be rejected")
+    except secretstream.SecretStreamError:
+        pass
+    try:
+        media.decrypt_stream(
+            scenario["key"], scenario["multiStream"][:-1], len(scenario["multi"])
+        )
+        raise AssertionError("truncated stream must be rejected")
+    except media.MediaError:
+        pass
+    try:
+        media.decrypt_stream(
+            scenario["key"], scenario["multiStream"], len(scenario["multi"]) + 1
+        )
+        raise AssertionError("size/stream-length mismatch must be rejected")
+    except media.MediaError:
+        pass
+
+    block = media.media_encryption_block(
+        kind="image",
+        key=scenario["key"],
+        header=scenario["header"],
+        size=123456,
+    )
+    check(
+        media.validate_encryption_block(block, "image") == 123456,
+        "valid media encryption block",
+    )
+    for wrong in (65535, 65537, 0):
+        mutated = dict(block)
+        mutated["chunkSize"] = wrong
+        try:
+            media.validate_encryption_block(mutated, "image")
+            raise AssertionError("chunkSize != 65536 must be rejected")
+        except media.MediaError:
+            pass
+    oversized = dict(block)
+    oversized["size"] = media.max_plaintext_size(media.KIND_CAPS["image"]) + 1
+    try:
+        media.validate_encryption_block(oversized, "image")
+        raise AssertionError("per-kind over-cap must be rejected")
+    except media.MediaError:
+        pass
+
+    state_message = secretstream.State.init(key, header)
+    final_as_message = secretstream.push_chunk(
+        state_message, b"missing final", secretstream.TAG_MESSAGE
+    )
+    try:
+        media.decrypt_stream(key, header + final_as_message, len(b"missing final"))
+        raise AssertionError("a stream without TAG_FINAL must be rejected")
+    except media.MediaError:
+        pass
+
+
+def test_backup_v2() -> None:
+    scenario = backup_scenario()
+    check(
+        backup.backup_kdf_input(BACKUP_PASSPHRASE) == BACKUP_PASSPHRASE.encode("utf-8"),
+        "backup KDF input is exact UTF-8",
+    )
+    decomposed = "backup passphra\u0065\u0301se — exact UTF-8, no NFC"
+    check(
+        backup.backup_kdf_input(decomposed) != backup.backup_kdf_input(BACKUP_PASSPHRASE),
+        "backup KDF input is not Unicode-normalized",
+    )
+    account_key = backup.derive_backup_key(
+        ACCOUNT_PASSWORD_FIXTURE, scenario["backupKdf"]
+    )
+    check(account_key != scenario["backupKey"], "account password never opens the backup")
+
+    check(
+        backup.normalize_recovery_phrase("  CAF\u00c9\t au\n LAIT ")
+        == "caf\u00e9 au lait",
+        "recovery phrase normalization order",
+    )
+    check(
+        backup.normalize_recovery_phrase("cafe\u0301  AU lait")
+        == backup.normalize_recovery_phrase("CAF\u00c9 Au   lait"),
+        "recovery phrase NFC step",
+    )
+    check(
+        len(scenario["normalizedPhrase"].split(" ")) == 24,
+        "recovery phrase keeps 24 words",
+    )
+    check(
+        backup.recovery_kdf_input(scenario["recoveryPhrase"])
+        == scenario["normalizedPhrase"].encode("utf-8"),
+        "recovery KDF input is the normalized phrase UTF-8",
+    )
+
+    record = scenario["backupRecord"]
+    aad = backup.backup_aad(record)
+    check(aad.startswith(backup.BACKUP_AAD_DOMAIN + " | "), "backup AAD domain")
+    check(aad.count(" | ") == 12, "backup AAD has 12 literal separators")
+    check(
+        record["epochSetHashBase64Url"]
+        == backup.epoch_set_hash(
+            record["primaryKeyEpochId"],
+            [
+                {
+                    "keyEpochId": epoch["keyEpochId"],
+                    "status": epoch["status"],
+                    "accountIdentityEd25519PublicKeyBase64Url": epoch[
+                        "accountIdentityEd25519PublicKeyBase64Url"
+                    ],
+                    "accountIdentityMlDsa65PublicKeyBase64Url": epoch[
+                        "accountIdentityMlDsa65PublicKeyBase64Url"
+                    ],
+                }
+                for epoch in scenario["epochs"]
+            ],
+        ),
+        "epochSetHash commitment",
+    )
+    reordered = backup.epoch_set_hash(
+        record["primaryKeyEpochId"],
+        list(reversed([
+            {
+                "keyEpochId": epoch["keyEpochId"],
+                "status": epoch["status"],
+                "accountIdentityEd25519PublicKeyBase64Url": epoch[
+                    "accountIdentityEd25519PublicKeyBase64Url"
+                ],
+                "accountIdentityMlDsa65PublicKeyBase64Url": epoch[
+                    "accountIdentityMlDsa65PublicKeyBase64Url"
+                ],
+            }
+            for epoch in scenario["epochs"]
+        ])),
+    )
+    check(
+        reordered == record["epochSetHashBase64Url"],
+        "epochSetHash sorts keyEpochs by keyEpochId",
+    )
+    mutated_epochs = [dict(epoch) for epoch in scenario["epochs"]]
+    mutated_epochs[1]["status"] = "retired"
+    check(
+        backup.epoch_set_hash(
+            record["primaryKeyEpochId"],
+            [
+                {
+                    "keyEpochId": epoch["keyEpochId"],
+                    "status": epoch["status"],
+                    "accountIdentityEd25519PublicKeyBase64Url": epoch[
+                        "accountIdentityEd25519PublicKeyBase64Url"
+                    ],
+                    "accountIdentityMlDsa65PublicKeyBase64Url": epoch[
+                        "accountIdentityMlDsa65PublicKeyBase64Url"
+                    ],
+                }
+                for epoch in mutated_epochs
+            ],
+        )
+        != record["epochSetHashBase64Url"],
+        "epochSetHash binds status",
+    )
+    try:
+        backup.epoch_set_commitment(
+            record["primaryKeyEpochId"], scenario["epochs"] + [scenario["epochs"][0]]
+        )
+        raise AssertionError("duplicate keyEpochId must be rejected")
+    except backup.BackupError:
+        pass
+
+    key = scenario["backupKey"]
+    nonce = ids.b64u_decode(record["aead"]["nonceBase64Url"])
+    plaintext = primitives.xchacha20poly1305_decrypt(
+        key,
+        nonce,
+        aad.encode("utf-8"),
+        ids.b64u_decode(record["ciphertextBase64Url"]),
+    )
+    check(plaintext == scenario["plaintextCanonical"], "backup plaintext bytes")
+    try:
+        primitives.xchacha20poly1305_decrypt(
+            key,
+            nonce,
+            (aad + " ").encode("utf-8"),
+            ids.b64u_decode(record["ciphertextBase64Url"]),
+        )
+        raise AssertionError("tampered backup AAD must fail decryption")
+    except Exception:
+        pass
+
+    recovery = scenario["recoveryRecord"]
+    recovery_aad = backup.recovery_aad(recovery)
+    check(
+        recovery_aad.startswith(backup.RECOVERY_AAD_DOMAIN + " | "),
+        "recovery AAD domain",
+    )
+    check(recovery_aad.count(" | ") == 14, "recovery AAD has 14 literal separators")
+    check(
+        "| " + backup.WORDLIST_ID + " | 24 |" in recovery_aad,
+        "recovery AAD contains the wordlist metadata",
+    )
+    recovered = primitives.xchacha20poly1305_decrypt(
+        scenario["recoveryKey"],
+        ids.b64u_decode(recovery["aead"]["nonceBase64Url"]),
+        recovery_aad.encode("utf-8"),
+        ids.b64u_decode(recovery["ciphertextBase64Url"]),
+    )
+    check(recovered == scenario["plaintextCanonical"], "recovery plaintext bytes")
+
+    wrong_wordlist = dict(recovery)
+    wrong_wordlist["wordlist"] = {"id": "flora-recovery-ru-v2", "wordsCount": 24}
+    try:
+        backup.recovery_aad(wrong_wordlist)
+        raise AssertionError("unknown wordlist id must be rejected")
+    except backup.BackupError:
+        pass
+    wrong_count = dict(recovery)
+    wrong_count["wordlist"] = {"id": backup.WORDLIST_ID, "wordsCount": 12}
+    try:
+        backup.validate_wordlist(wrong_count["wordlist"])
+        raise AssertionError("wrong wordsCount must be rejected")
+    except backup.BackupError:
+        pass
+
+    weak_kdf = dict(record)
+    weak_kdf["kdf"] = {**record["kdf"], "memoryKiB": 32768}
+    try:
+        backup.backup_aad(weak_kdf)
+        raise AssertionError("KDF below the v2 minimum must be rejected")
+    except backup.BackupError:
+        pass
+    downgraded = dict(record)
+    downgraded["aead"] = {**record["aead"], "name": "aes-gcm"}
+    try:
+        backup.backup_aad(downgraded)
+        raise AssertionError("aead downgrade must be rejected")
+    except backup.BackupError:
+        pass
+    wrong_version = {**record, "version": 1}
+    check(
+        backup.backup_aad(wrong_version) == aad,
+        "backup version is not part of the AAD (checked structurally by §10.3)",
+    )
+
+    oversized_session = {
+        "primaryKeyEpochId": EPOCH_A,
+        "keyEpochs": [
+            {
+                **scenario["epochs"][0],
+                "conversationSessions": [
+                    {
+                        **scenario["epochs"][0]["conversationSessions"][0],
+                        "ratchetStateBase64Url": "A" * (backup.MAX_SESSION_STATE_BYTES + 1),
+                    }
+                ],
+            }
+        ],
+    }
+    try:
+        backup.check_plaintext_limits(oversized_session)
+        raise AssertionError("session over 96 KiB encoded must be rejected")
+    except backup.BackupError:
+        pass
+    try:
+        backup.ratchet_state(
+            session_id=state_local_id(),
+            initiator_device_uuid=DEVICE_UUID,
+            initiator_key_epoch_id=EPOCH_A,
+            responder_key_epoch_id=EPOCH_B,
+            root_key=b"\x01" * 32,
+            dh_self_private=b"\x02" * 32,
+            dh_self_public=b"\x03" * 32,
+            dh_peer_public=None,
+            send_chain_key=None,
+            recv_chain_key=None,
+            send_n=0,
+            recv_n=0,
+            pn=0,
+            skipped=[
+                {"dhPublic": b"\x04" * 32, "n": index, "messageKey": b"\x05" * 32}
+                for index in range(backup.MAX_SKIPPED_KEYS + 1)
+            ],
+        )
+        raise AssertionError("513 skipped keys must be rejected")
+    except backup.BackupError:
+        pass
+
+    fields = scenario["unlockFields"]
+    payload = scenario["unlockPayload"]
+    check(payload.startswith(backup.UNLOCK_DOMAIN + " | "), "unlock payload domain")
+    check(payload.count(" | ") == 11, "unlock payload has 11 literal separators")
+    check(
+        payload.split(" | ")[9] == EPOCH_A + "," + EPOCH_B,
+        "recoveredKeyEpochIds are sorted and comma-joined",
+    )
+    check(
+        fields["epochIdentityPublicKeysHashBase64Url"]
+        == backup.unlock_identity_keys_hash(scenario["unlockIdentities"]),
+        "unlock identity keys hash",
+    )
+    check(
+        fields["newDeviceKeyBundleHashBase64Url"]
+        == scenario["newDeviceBundleHash"],
+        "new device bundle hash",
+    )
+    for epoch, signature in zip(
+        (EPOCH_A, EPOCH_B), scenario["unlockSignatures"], strict=True
+    ):
+        identity = scenario["identities"][epoch]
+        check(
+            backup.verify_hybrid(
+                ed25519_public=identity["edPublic"],
+                ml_dsa_public=identity["mlPublic"],
+                message=payload.encode("utf-8"),
+                signature=signature,
+            ),
+            "both unlock signature halves verify the same payload",
+        )
+    swapped = dict(fields)
+    swapped["backupRevision"] = fields["backupRevision"] + 1
+    check(
+        backup.unlock_payload(swapped) != payload,
+        "unlock payload binds backupRevision",
+    )
+    mismatched = dict(fields)
+    mismatched["epochSetHashBase64Url"] = ids.b64u(b"\x00" * 32)
+    check(
+        backup.unlock_payload(mismatched) != payload,
+        "unlock payload binds epochSetHash",
+    )
+
+
+def state_local_id() -> str:
+    return ids.session_id(_seed("backup local session transcript"))
+
+
+def test_preview_v2() -> None:
+    inputs = preview_inputs()
+    cases = [
+        ("", "text"),
+        ("hi", "image"),
+        ("\U0001f600" * 40, "mixed"),
+        ("\U0001f600" * 80, "voice"),
+        ("\U0001f600" * 120, "video"),
+        ('quote " backslash \\ control \x01', "text"),
+    ]
+    buckets = set()
+    for text, kind in cases:
+        details = preview.preview_padding(text, kind)
+        buckets.add(details["bucket"])
+        check(
+            details["bucket"] in preview.PAD_BUCKETS,
+            "preview bucket is one of 128/256/512/768",
+        )
+        check(
+            details["padLength"]
+            == details["bucket"] - details["utf8Length"] - preview.PAD_FIELD_OVERHEAD,
+            "preview pad length formula",
+        )
+        check(
+            len(details["padded"].encode("utf-8")) == details["bucket"],
+            "padded preview length equals the bucket",
+        )
+        parsed_text, parsed_kind = preview.parse_padded_preview(details["padded"])
+        check(parsed_text == text and parsed_kind == kind, "padded preview roundtrip")
+        check(
+            details["canonicalWithoutPad"]
+            == canonical.canonical_json_str({"kind": kind, "preview": text}),
+            "preview without pad is canonical JSON",
+        )
+    check(buckets == set(preview.PAD_BUCKETS), "all four preview buckets are exercised")
+
+    for wrong in ("a" * 121, "\U0001f600" * 121):
+        try:
+            preview.preview_padding(wrong, "text")
+            raise AssertionError("more than 120 code points must be rejected")
+        except preview.PreviewError:
+            pass
+    try:
+        preview.preview_padding("ok", "sticker")
+        raise AssertionError("unknown preview kind must be rejected")
+    except preview.PreviewError:
+        pass
+    details = preview.preview_padding("hello preview", "text")
+    tampered = details["padded"].replace('"pad":"0', '"pad":"1', 1)
+    try:
+        preview.validate_padded_preview(tampered, "hello preview", "text")
+        raise AssertionError("non-zero pad must be rejected")
+    except preview.PreviewError:
+        pass
+    try:
+        preview.validate_padded_preview(
+            details["padded"][:-3] + details["padded"][-2:], "hello preview", "text"
+        )
+        raise AssertionError("wrong pad length must be rejected")
+    except preview.PreviewError:
+        pass
+
+    aad = inputs["aad"]
+    check(aad.startswith(preview.PREVIEW_AAD_DOMAIN + " | "), "preview AAD domain")
+    check(aad.count(" | ") == 10, "preview AAD has 10 literal separators")
+    swapped = dict(inputs["record"])
+    swapped["expiresAt"], swapped["issuedAt"] = (
+        swapped["issuedAt"],
+        swapped["expiresAt"],
+    )
+    check(preview.preview_aad(swapped) != aad, "preview AAD binds issuedAt/expiresAt")
+    check(
+        preview.wire_sha256_base64url(inputs["wire"])
+        == ids.b64u(primitives.sha256(inputs["wire"].encode("utf-8"))),
+        "preview wire digest",
+    )
+    try:
+        preview.wire_sha256_base64url("fscp1:legacy")
+        raise AssertionError("a non-fscp2 wire must be rejected")
+    except preview.PreviewError:
+        pass
+
+    preimage = inputs["preimage"]
+    check(
+        preimage.startswith(preview.PREVIEW_SIGNATURE_DOMAIN.encode("utf-8") + b" | "),
+        "preview signature preimage",
+    )
+    check(
+        preimage
+        == preview.signature_preimage(inputs["envelope"]),
+        "preview preimage is canonical without senderSignature",
+    )
+    check(
+        backup.verify_hybrid(
+            ed25519_public=inputs["sender"]["edPublic"],
+            ml_dsa_public=inputs["sender"]["mlPublic"],
+            message=preimage,
+            signature=inputs["signature"],
+        ),
+        "preview both signature halves verify",
+    )
+    check(len(inputs["wrapKey"]) == preview.WRAP_KEY_BYTES, "preview wrap key length")
+    check(
+        preview.wrap_key(
+            x25519_shared=inputs["x25519Shared"],
+            ml_kem_shared=inputs["mlKemShared"],
+            salt=inputs["salt"],
+            aad=aad,
+        )
+        == inputs["wrapKey"],
+        "preview wrap key is deterministic",
+    )
+    check(
+        preview.wrap_key(
+            x25519_shared=inputs["mlKemShared"],
+            ml_kem_shared=inputs["x25519Shared"],
+            salt=inputs["salt"],
+            aad=aad,
+        )
+        != inputs["wrapKey"],
+        "preview KDF IKM order is classical then PQ",
+    )
+
+
+def test_d2d_v2() -> None:
+    inputs = d2d_inputs()
+    envelope = inputs["envelope"]
+    aad = inputs["aad"]
+    check(aad.startswith(d2d.D2D_AAD_DOMAIN + " | "), "D2D AAD domain")
+    check(aad.count(" | ") == 9, "D2D AAD has 9 literal separators")
+    check(
+        EPOCH_A + "," + EPOCH_B in aad,
+        "D2D AAD lists are comma-joined without spaces",
+    )
+    d2d.validate_epoch_lists(
+        envelope["transferredKeyEpochIds"],
+        envelope["subsetKeyEpochIds"],
+        envelope["subsetIndex"],
+        envelope["subsetCount"],
+    )
+    d2d.validate_plaintext_epoch_set(inputs["plaintext"], envelope["subsetKeyEpochIds"])
+
+    preimage = inputs["preimage"]
+    check(
+        preimage.startswith(d2d.D2D_SIGNATURE_DOMAIN.encode("utf-8") + b" | "),
+        "D2D signature preimage domain",
+    )
+    check(
+        backup.verify_hybrid(
+            ed25519_public=inputs["source"]["edPublic"],
+            ml_dsa_public=inputs["source"]["mlPublic"],
+            message=preimage,
+            signature=inputs["signature"],
+        ),
+        "D2D source signature verifies both halves",
+    )
+    check(len(inputs["wrapKey"]) == d2d.WRAP_KEY_BYTES, "D2D wrap key length")
+
+    for kwargs in (
+        {"count": 2, "index": 0, "subset": list(envelope["subsetKeyEpochIds"])},
+        {"count": 1, "index": 1, "subset": list(envelope["subsetKeyEpochIds"])},
+        {"count": 1, "index": 0, "subset": [EPOCH_A]},
+        {
+            "count": 1,
+            "index": 0,
+            "subset": list(reversed(envelope["subsetKeyEpochIds"])),
+        },
+        {"count": 1, "index": 0, "subset": [EPOCH_A, EPOCH_A]},
+        {"count": 1, "index": 0, "subset": []},
+    ):
+        try:
+            d2d.validate_epoch_lists(
+                envelope["transferredKeyEpochIds"],
+                kwargs["subset"],
+                kwargs["index"],
+                kwargs["count"],
+            )
+            raise AssertionError(f"invalid D2D subset accepted: {kwargs}")
+        except d2d.D2dError:
+            pass
+    try:
+        d2d.validate_epoch_lists(
+            [
+                f"00000000-0000-4000-8000-{index:012d}"
+                for index in range(d2d.MAX_TRANSFERRED_EPOCHS + 1)
+            ],
+            ["00000000-0000-4000-8000-000000000000"],
+            0,
+            1,
+        )
+        raise AssertionError("more than 64 transferred epochs must be rejected")
+    except d2d.D2dError:
+        pass
+
+    extra_epoch_plaintext = {
+        "keyEpochs": inputs["plaintext"]["keyEpochs"]
+        + [dict(inputs["plaintext"]["keyEpochs"][0], keyEpochId=EPOCH_B)]
+    }
+    try:
+        d2d.validate_plaintext_epoch_set(extra_epoch_plaintext, envelope["subsetKeyEpochIds"])
+        raise AssertionError("extra plaintext epoch must be rejected")
+    except d2d.D2dError:
+        pass
+    try:
+        d2d.validate_plaintext_epoch_set(
+            {"keyEpochs": inputs["plaintext"]["keyEpochs"][:1]},
+            envelope["subsetKeyEpochIds"],
+        )
+        raise AssertionError("missing plaintext epoch must be rejected")
+    except d2d.D2dError:
+        pass
+
+    oversized_epoch = {
+        "keyEpochId": EPOCH_A,
+        "rootKeyBase64Url": "A" * (d2d.MAX_D2D_EPOCH_PLAINTEXT_BYTES + 1),
+    }
+    try:
+        d2d.key_epoch_plaintext([oversized_epoch])
+        raise AssertionError("D2D epoch over 2 MiB must be rejected")
+    except d2d.D2dError:
+        pass
+    oversized_envelope = dict(envelope)
+    oversized_envelope["ciphertextBase64Url"] = "A" * (d2d.MAX_D2D_ENVELOPE_BYTES + 1)
+    try:
+        d2d.validate_envelope_limits(oversized_envelope)
+        raise AssertionError("D2D envelope over 4 MiB must be rejected")
+    except d2d.D2dError:
+        pass
+
+
+def test_determinism() -> None:
+    scenario = backup_scenario()
+    check(backup_scenario() is scenario, "backup scenario is built once per process")
+    again = backup.derive_backup_key(
+        scenario["backupPassphrase"], scenario["backupKdf"]
+    )
+    check(again == scenario["backupKey"], "backup Argon2id is deterministic")
+    check(
+        backup.epoch_set_hash(
+            scenario["backupRecord"]["primaryKeyEpochId"],
+            [
+                {
+                    "keyEpochId": epoch["keyEpochId"],
+                    "status": epoch["status"],
+                    "accountIdentityEd25519PublicKeyBase64Url": epoch[
+                        "accountIdentityEd25519PublicKeyBase64Url"
+                    ],
+                    "accountIdentityMlDsa65PublicKeyBase64Url": epoch[
+                        "accountIdentityMlDsa65PublicKeyBase64Url"
+                    ],
+                }
+                for epoch in scenario["epochs"]
+            ],
+        )
+        == scenario["backupRecord"]["epochSetHashBase64Url"],
+        "epochSetHash is deterministic",
+    )
+
+    media_inputs = media_scenario()
+    first = media.encrypt_stream(
+        media_inputs["key"], media_inputs["header"], media_inputs["tiny"]
+    )
+    second = media.encrypt_stream(
+        media_inputs["key"], media_inputs["header"], media_inputs["tiny"]
+    )
+    check(first == second, "media secretstream encryption is deterministic")
+
+    padding = preview.preview_padding("deterministic preview", "text")
+    check(
+        padding == preview.preview_padding("deterministic preview", "text"),
+        "preview padding is deterministic",
+    )
+    d2d_plaintext = d2d.key_epoch_plaintext(
+        [
+            {key: value for key, value in epoch.items() if key != "status"}
+            for epoch in scenario["epochs"]
+        ]
+    )
+    check(
+        canonical.canonical_json(d2d_plaintext)
+        == canonical.canonical_json(d2d.key_epoch_plaintext(list(d2d_plaintext["keyEpochs"]))),
+        "D2D plaintext canonicalization is deterministic",
+    )
+
+
 def test_provenance() -> None:
     expected = {
         "kyber-py": "1.2.0",
@@ -1180,6 +2340,11 @@ def main() -> None:
         test_envelope,
         test_plaintext_rules,
         test_safety_number,
+        test_secretstream_and_media,
+        test_backup_v2,
+        test_preview_v2,
+        test_d2d_v2,
+        test_determinism,
         test_provenance,
     ]
     for test in tests:

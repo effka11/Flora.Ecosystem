@@ -1,9 +1,11 @@
-//! Gov civic content for the first W8 shell slice.
+//! Gov civic content for the W8 shell.
 //!
 //! The text is ported verbatim from the existing Russian civic pages in
 //! `apps/gov/app/(civic)/**`, so the Rust shell and the Next.js front door serve
 //! the same content during dual-run. Gov is Russian-only today, so the pages
-//! carry no locale negotiation and no shared i18n catalog keys.
+//! carry no locale negotiation and no shared i18n catalog keys; the login
+//! wording mirrors the ru shell-auth catalog (`i18n/ru/common.json` `login.*`)
+//! without taking a dependency on the Social locale system.
 
 /// Separator between the brand and the page name in the document title.
 ///
@@ -24,7 +26,7 @@ pub const OG_LOCALE: &str = "ru_RU";
 /// Root entry path of the committed route list.
 pub const ENTRY_PATH: &str = "/";
 
-/// Login path: recorded in the committed list, still served by Next.js.
+/// Login path, mounted as the shell-owned no-JS auth form.
 pub const LOGIN_PATH: &str = "/login";
 
 /// `/overview` path.
@@ -33,9 +35,27 @@ pub const OVERVIEW_PATH: &str = "/overview";
 /// `/constitution` path.
 pub const CONSTITUTION_PATH: &str = "/constitution";
 
-/// Where the `/` entry redirect lands while `/login` is still served by
-/// Next.js during dual-run.
-pub const ENTRY_LOCATION: &str = OVERVIEW_PATH;
+/// `/circles` path.
+pub const CIRCLES_PATH: &str = "/circles";
+
+/// `/journal` path.
+pub const JOURNAL_PATH: &str = "/journal";
+
+/// `/moderation` path.
+pub const MODERATION_PATH: &str = "/moderation";
+
+/// `/proposals` path.
+pub const PROPOSALS_PATH: &str = "/proposals";
+
+/// `/sortition` path.
+pub const SORTITION_PATH: &str = "/sortition";
+
+/// `/treasury` path.
+pub const TREASURY_PATH: &str = "/treasury";
+
+/// Where the `/` entry redirect lands: the auth form, matching `apps/gov/app/page.tsx`
+/// (`redirect("/login")`); a live session is bounced on to `/overview` by the form.
+pub const ENTRY_LOCATION: &str = LOGIN_PATH;
 
 /// `id` of the `<main>` landmark; the skip link targets it.
 pub const MAIN_ID: &str = "flora-main";
@@ -55,6 +75,69 @@ pub const NOT_FOUND_DESCRIPTION: &str = "Запрошенная страница
 /// Intro of the civic 404 page, followed by the list of open sections.
 pub const NOT_FOUND_INTRO: &str = "Такой страницы на портале нет. Открытые разделы:";
 
+// ---------------------------------------------------------------------------
+// Shell-owned login form (`/login`)
+// ---------------------------------------------------------------------------
+
+/// `<h1>` and accessible name of the credential form.
+pub const LOGIN_LABEL: &str = "Вход";
+
+/// Meta description of the login page.
+pub const LOGIN_DESCRIPTION: &str = "Вход во Flora Gov";
+
+/// Intro above the credential form.
+pub const LOGIN_INTRO: &str = "Используйте адрес электронной почты или номер телефона.";
+
+/// Label of the identifier field.
+pub const LOGIN_IDENTIFIER_LABEL: &str = "Почта или телефон";
+
+/// Hint of the identifier field.
+pub const LOGIN_IDENTIFIER_HINT: &str = "Адрес электронной почты или номер телефона";
+
+/// Label of the password field.
+pub const LOGIN_PASSWORD_LABEL: &str = "Пароль";
+
+/// Label of the TOTP field on the two-factor challenge.
+pub const LOGIN_TWO_FACTOR_LABEL: &str = "Код двухфакторной проверки";
+
+/// Hint of the TOTP field.
+pub const LOGIN_TWO_FACTOR_HINT: &str = "Шестизначный код из приложения-аутентификатора";
+
+/// Submit label of the credential form.
+pub const LOGIN_SUBMIT_LABEL: &str = "Войти";
+
+/// Submit label of the two-factor challenge.
+pub const LOGIN_TWO_FACTOR_SUBMIT_LABEL: &str = "Подтвердить";
+
+/// Typed login failure shown above the form; the message never echoes input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginErrorKind {
+    /// Wrong identifier/password pair.
+    InvalidCredentials,
+    /// The submitted TOTP code was rejected.
+    InvalidTwoFactor,
+    /// The form token expired, was replayed or did not match the form.
+    FormExpired,
+    /// The anonymous per-IP limit stopped the attempt.
+    RateLimited,
+    /// The auth upstream or the form runtime is unavailable.
+    Unavailable,
+}
+
+impl LoginErrorKind {
+    /// User-facing Russian message (same wording as the shell-auth catalog).
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::InvalidCredentials => "Неверная почта, телефон или пароль.",
+            Self::InvalidTwoFactor => "Неверный код двухфакторной проверки.",
+            Self::FormExpired => "Форма устарела. Повторите попытку.",
+            Self::RateLimited => "Слишком много попыток входа. Подождите минуту и повторите.",
+            Self::Unavailable => "Вход временно недоступен. Повторите попытку позже.",
+        }
+    }
+}
+
 /// One body block of a civic page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Block {
@@ -68,7 +151,7 @@ pub enum Block {
     Ordered(&'static [&'static str]),
 }
 
-/// One read-only civic page served by the shell slice.
+/// One read-only civic page served by the shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CivicPage {
     /// Canonical route path.
@@ -177,13 +260,148 @@ pub static CONSTITUTION: CivicPage = CivicPage {
     ],
 };
 
-/// Civic pages mounted in this shell slice, in navigation order.
+/// `/moderation` — the civic moderation surface
+/// (`apps/gov/app/(civic)/moderation/page.tsx`).
 ///
-/// The header nav lists mounted routes only: a link to a recorded-but-unmounted
-/// route (the source `GOV_NAV_ITEMS` has `/moderation` right after `/overview`)
-/// would dead-end in the civic `404` during dual-run. Source nav order is
-/// restored when the remaining civic routes mount.
-pub static CIVIC_PAGES: [&CivicPage; 2] = [&OVERVIEW, &CONSTITUTION];
+/// The source page is a live signed-in queue (claims, disclosure, sanctions). The
+/// shell slice is read-only and no-JS, so it presents the same vocabulary —
+/// queues, categories, statuses, verification, disclosure and the account-block
+/// decision — without the live data plane.
+pub static MODERATION: CivicPage = CivicPage {
+    path: MODERATION_PATH,
+    label: "Модерация",
+    description: "Очереди модерации, категории жалоб и решение по блокировке аккаунта",
+    blocks: &[
+        Block::Paragraph(
+            "Жалобы на сообщения разбирают в очередях модерации. Решение по заявке может \
+             включать блокировку аккаунта.",
+        ),
+        Block::Heading("Очереди"),
+        Block::Unordered(&["Открытые заявки", "Ваши заявки", "Ваши закрытые заявки"]),
+        Block::Heading("Категории жалоб"),
+        Block::Unordered(&["Злоупотребление", "Угрозы", "Спам", "CSAM", "Другое"]),
+        Block::Heading("Статусы заявки"),
+        Block::Unordered(&[
+            "Открыта",
+            "Занята",
+            "Ожидает раскрытия",
+            "Закрыта",
+            "Отклонена",
+        ]),
+        Block::Heading("Верификация"),
+        Block::Unordered(&["Верифицируемая", "Неверифицируемая"]),
+        Block::Heading("Раскрытие"),
+        Block::Paragraph(
+            "Нет viewer-wrap на этот аккаунт. Запечатанное сообщение есть — ожидается раскрытие \
+             от жалобщика.",
+        ),
+        Block::Heading("Решение"),
+        Block::Unordered(&["Блокировка аккаунта", "Время", "Навсегда"]),
+    ],
+};
+
+/// `/journal` — the append-only transparency journal
+/// (`apps/gov/app/(civic)/journal/page.tsx`).
+pub static JOURNAL: CivicPage = CivicPage {
+    path: JOURNAL_PATH,
+    label: "Журнал",
+    description: "Все действия модерации слоёв L0–L4 и все события управления пишутся в \
+                  append-only журнал с хеш-цепочкой",
+    blocks: &[Block::Paragraph(
+        "Все действия модерации слоёв L0–L4 и все события управления пишутся в append-only \
+         журнал с хеш-цепочкой. Агрегаты (объёмы, категории, апелляции) открыты; выборочный \
+         аудит журнала это регулярная задача сортиционных жюри. Заголовок журнала периодически \
+         подписывают независимые наблюдатели (витнесс-косайнинг), и клиенты принимают журнал \
+         только при совпадении косайнов, чтобы исключить split-view. Хеш заголовка якорится во \
+         внешних независимых носителях: сговор витнессов может подделать будущее, но не прошлое \
+         глубже последнего якоря.",
+    )],
+};
+
+/// `/proposals` — the RFC pipeline (`apps/gov/app/(civic)/proposals/page.tsx`).
+pub static PROPOSALS: CivicPage = CivicPage {
+    path: PROPOSALS_PATH,
+    label: "Предложения",
+    description: "Предложение (RFC) проходит конвейер S0–S8",
+    blocks: &[Block::Paragraph(
+        "Предложение (RFC) проходит конвейер S0–S8: черновик по шаблону с ZK-залогом, триаж \
+         формы (не вкуса) сортиционным жюри, структурирование графа аргументов и карты влияния, \
+         анонимная делиберация, социократический consent gate, решение по классу обратимости \
+         (R0–R3), имплементация с конформансом и time-lock, затем авто-экспирация и сверка \
+         фактов с обещаниями. Подать черновик может любой верифицированный человек; круг и жюри \
+         не запрещают подачу, только классифицируют и триажируют.",
+    )],
+};
+
+/// `/sortition` — stratified jury selection
+/// (`apps/gov/app/(civic)/sortition/page.tsx`).
+pub static SORTITION: CivicPage = CivicPage {
+    path: SORTITION_PATH,
+    label: "Жребий",
+    description: "Жребий входит в четыре канала легитимности",
+    blocks: &[Block::Paragraph(
+        "Жребий входит в четыре канала легитимности: сортиционные жюри со стратификацией гасят \
+         лоббизм и окапывание элит. Жюри набирается из пула V2+ со стажем не менее 6 месяцев и \
+         живым присутствием; мандат действует на один кейс, частота службы не больше четырёх \
+         кейсов в год. Стратификация идёт по кластерам мнений, стажу и географии; состав заранее \
+         неизвестен, поэтому подкупать «нужных людей» бессмысленно. Выбытие в ходе кейса \
+         заменяется резервом той же страты.",
+    )],
+};
+
+/// `/treasury` — the Commons treasury (`apps/gov/app/(civic)/treasury/page.tsx`).
+pub static TREASURY: CivicPage = CivicPage {
+    path: TREASURY_PATH,
+    label: "Казна",
+    description: "Казна Commons оплачивает инфраструктуру, аудиты, юридическую защиту и \
+                  доступность",
+    blocks: &[Block::Paragraph(
+        "Казна Commons оплачивает инфраструктуру, аудиты, юридическую защиту и доступность так, \
+         чтобы деньги не конвертировались во власть. Донат не покупает вес, приоритет триажа или \
+         доступ: поступления смешиваются в общий пул, а бюджет проходит ту же двухключевую \
+         модель, что и прочие решения. Казна не вправе покупать или продавать governance-права, \
+         финансировать нарушение Слоя 0, скрывать категории расходов или брать долг с правом \
+         влияния кредитора. Параметры экономического слоя FEP (включая LIV) протокол задаёт \
+         отдельно; конвертация «деньги → власть» закрыта инвариантом.",
+    )],
+};
+
+/// `/circles` — domain circles (`apps/gov/app/(civic)/circles/page.tsx`).
+pub static CIRCLES: CivicPage = CivicPage {
+    path: CIRCLES_PATH,
+    label: "Круги",
+    description: "Круг домена служит операционным органом тира T1+ внутри домена компетенции",
+    blocks: &[Block::Paragraph(
+        "Круг домена служит операционным органом тира T1+ внутри домена компетенции \
+         (инженерия, безопасность протокола, политика модерации, продукт и интерфейс, \
+         инфраструктура, документация и локализация, сообщество). Он принимает обратимые \
+         решения R0/R1 своего домена процедурой согласия и связан с общим кругом двойной связью \
+         через двух разных представителей. Общий круг занимается межкоординацией, календарём и \
+         спорами о границах доменов и не может решать за домен. Кластеры живут своими локальными \
+         правилами, но глобальный пол Слоя 0 им не отменить.",
+    )],
+};
+
+/// Header navigation, in the source `GOV_NAV_ITEMS` order
+/// (`apps/gov/app/_shell/gov_navigation.ts`).
+///
+/// The source header carries the two live tabs only; the other civic routes are
+/// shell pages outside the header. Every entry is mounted, so no tab dead-ends.
+pub static CIVIC_NAV: [&CivicPage; 2] = [&OVERVIEW, &MODERATION];
+
+/// All mounted civic pages in the source `GOV_PAGE_ITEMS` order: the header
+/// tabs first, then the shell pages. Used by the civic `404` list so every
+/// mounted section stays reachable.
+pub static CIVIC_PAGES: [&CivicPage; 8] = [
+    &OVERVIEW,
+    &MODERATION,
+    &CONSTITUTION,
+    &JOURNAL,
+    &PROPOSALS,
+    &SORTITION,
+    &TREASURY,
+    &CIRCLES,
+];
 
 #[cfg(test)]
 mod tests {
@@ -198,17 +416,45 @@ mod tests {
         );
         assert!(TITLE_SEPARATOR.starts_with('\u{00A0}'));
         assert!(TITLE_SEPARATOR.ends_with('\u{00A0}'));
+        assert_eq!(
+            document_title(LOGIN_LABEL),
+            format!("Flora Gov{TITLE_SEPARATOR}Вход")
+        );
     }
 
     #[test]
     fn civic_pages_are_unique_and_navigable() {
-        assert_eq!(CIVIC_PAGES.len(), 2);
-        assert_eq!(CIVIC_PAGES[0].path, OVERVIEW_PATH);
-        assert_eq!(CIVIC_PAGES[1].path, CONSTITUTION_PATH);
-        assert_eq!(ENTRY_LOCATION, OVERVIEW_PATH);
+        assert_eq!(CIVIC_PAGES.len(), 8);
+        assert_eq!(CIVIC_NAV.len(), 2);
+        assert_eq!(CIVIC_NAV[0].path, OVERVIEW_PATH);
+        assert_eq!(CIVIC_NAV[1].path, MODERATION_PATH);
+        assert_eq!(ENTRY_LOCATION, LOGIN_PATH);
+        let mut paths: Vec<&str> = CIVIC_PAGES.iter().map(|page| page.path).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        assert_eq!(paths.len(), CIVIC_PAGES.len(), "civic paths must be unique");
         for page in CIVIC_PAGES {
             assert!(!page.description.is_empty());
             assert!(!page.blocks.is_empty());
         }
+    }
+
+    #[test]
+    fn login_errors_are_typed_and_distinct() {
+        let messages = [
+            LoginErrorKind::InvalidCredentials,
+            LoginErrorKind::InvalidTwoFactor,
+            LoginErrorKind::FormExpired,
+            LoginErrorKind::RateLimited,
+            LoginErrorKind::Unavailable,
+        ]
+        .map(LoginErrorKind::message);
+        for message in messages {
+            assert!(!message.is_empty());
+        }
+        let mut unique = messages.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), messages.len(), "each error has its own text");
     }
 }

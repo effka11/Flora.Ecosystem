@@ -455,6 +455,17 @@ mod envelope_golden {
             }]);
         });
 
+        assert_malformed(message.clone(), |envelope| {
+            envelope["senderDeviceKeyBundle"]
+                .as_object_mut()
+                .expect("sender bundle")
+                .remove("deviceSignature");
+        });
+
+        assert_malformed(message.clone(), |envelope| {
+            envelope["senderDeviceKeyBundle"]["previewKey"] = json!("not-an-object");
+        });
+
         assert_malformed(message, |envelope| {
             envelope["senderDeviceKeyBundle"]["accountIdentity"]
                 .as_object_mut()

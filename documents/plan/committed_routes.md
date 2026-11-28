@@ -84,22 +84,24 @@ Gov не входит в Tier 1/2 Web. Это отдельное приложе�
 
 **2026-11-26 — W8 старт: route list записан, подпись waived.** Список зафиксирован по inventory floor `apps/gov/app/**/page.tsx` (10 маршрутов, срез 2026-11-26); ни один маршрут не выброшен. Signature component waived (user decision 2026-11-26): подписанты не изобретаются и не записываются. **Статус списка: `recorded; signature waived 2026-11-26`.** Machine-checked mirror — `apps/gov_web/server/src/routes.rs` (`COMMITTED_ROUTES`); тест фиксирует 10 путей, route group и mounted/remaining статусы.
 
-| Route | Route group | Источник (`apps/gov/app/**/page.tsx`) | Shell slice (2026-11-26) |
+| Route | Route group | Источник (`apps/gov/app/**/page.tsx`) | Shell slice (2026-11-28) |
 | --- | --- | --- | --- |
-| `/` | root (entry) | `apps/gov/app/page.tsx` | **mounted** — entry redirect `303 /overview`, `no-store` + `Vary: Cookie`; rollback `SHELL_ROUTE_ROOT=off` |
-| `/login` | login | `apps/gov/app/login/page.tsx` | remaining — Next.js front door; no-JS auth ещё не в Rust-шелле |
-| `/circles` | `(civic)` | `apps/gov/app/(civic)/circles/page.tsx` | remaining — Next.js front door |
+| `/` | root (entry) | `apps/gov/app/page.tsx` | **mounted** — entry redirect `303 /login` (как source `redirect("/login")`), `no-store` + `Vary: Cookie`; rollback `SHELL_ROUTE_ROOT=off` |
+| `/login` | login | `apps/gov/app/login/page.tsx` | **mounted** — shell-owned SSR no-JS auth-форма (form-token, same-origin, session CSRF, honeypot, min-fill, rate-limit, single-use/idempotency), `__Host-` cookies, 2FA challenge, `303 /overview`; rollback `SHELL_ROUTE_LOGIN=off` |
+| `/circles` | `(civic)` | `apps/gov/app/(civic)/circles/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_CIRCLES=off` |
 | `/constitution` | `(civic)` | `apps/gov/app/(civic)/constitution/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_CONSTITUTION=off` |
-| `/journal` | `(civic)` | `apps/gov/app/(civic)/journal/page.tsx` | remaining — Next.js front door |
-| `/moderation` | `(civic)` | `apps/gov/app/(civic)/moderation/page.tsx` | remaining — Next.js front door |
+| `/journal` | `(civic)` | `apps/gov/app/(civic)/journal/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_JOURNAL=off` |
+| `/moderation` | `(civic)` | `apps/gov/app/(civic)/moderation/page.tsx` | **mounted** — SSR no-JS civic page: очереди/категории/статусы/раскрытие/блокировка; живая очередь и действия остаются в Next.js; rollback `SHELL_ROUTE_MODERATION=off` |
 | `/overview` | `(civic)` | `apps/gov/app/(civic)/overview/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_OVERVIEW=off` |
-| `/proposals` | `(civic)` | `apps/gov/app/(civic)/proposals/page.tsx` | remaining — Next.js front door |
-| `/sortition` | `(civic)` | `apps/gov/app/(civic)/sortition/page.tsx` | remaining — Next.js front door |
-| `/treasury` | `(civic)` | `apps/gov/app/(civic)/treasury/page.tsx` | remaining — Next.js front door |
+| `/proposals` | `(civic)` | `apps/gov/app/(civic)/proposals/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_PROPOSALS=off` |
+| `/sortition` | `(civic)` | `apps/gov/app/(civic)/sortition/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_SORTITION=off` |
+| `/treasury` | `(civic)` | `apps/gov/app/(civic)/treasury/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_TREASURY=off` |
 
 **Shell slice P6-6 substep 1 (2026-11-26, agent):** `/`, `/overview`, `/constitution` смонтированы в `apps/gov_web/server` на общем shell (`flora-shell::render` + `ShellPolicy::gov()`): SSR-only civic-страницы без wasm-артефакта и без script-тега, текст портирован из `apps/gov/app/(civic)/**` (ru); 200 — `public, max-age=60` + `Vary: Accept-Language`, civic 404 — `no-store` + `noindex,nofollow` без canonical; CSP/COOP/Referrer-Policy/nosniff/Permissions-Policy — из общего render-пути. Не смонтированные Gov-пути отдают civic 404; при включённом front door router fallback заменяется Next.js upstream. Остаются: `/login` (no-JS auth: proactive refresh до POST, no replay после 401), шесть civic-маршрутов, Gov a11y/IME/SEO/Lighthouse parity. Gates: `cargo fmt -p gov-web-server -- --check`, `cargo clippy -p gov-web-server --all-targets -- -D warnings`, `cargo test -p gov-web-server` (6 unit + 1 binary smoke + 8 HTTP-conformance).
 
-**Header nav — slice decision.** Nav в этом срезе показывает только смонтированные маршруты (`/overview`, `/constitution`): ссылка на записанный, но не смонтированный `/moderation` вела бы в civic 404 во время dual-run. Исходный порядок `GOV_NAV_ITEMS` (`/overview`, `/moderation`) восстанавливается при closure — семантика исходной навигации не меняется.
+**Shell slice P6-6 substep 2 (2026-11-28, agent):** весь floor (10/10) смонтирован в `apps/gov_web/server`. `/login` — shell-owned SSR no-JS форма на общих примитивах `flora-shell` (form-token TTL 60 min, same-origin, session CSRF, honeypot, min-fill, single-use/idempotency, anonymous per-IP limit), `__Host-` session+CSRF cookies, 2FA challenge, `303 /overview`, typed-ошибки на re-render, без script/hydration. `/circles`, `/journal`, `/moderation`, `/proposals`, `/sortition`, `/treasury` — SSR no-JS civic-страницы, текст портирован из `apps/gov/app/(civic)/**`; `/moderation` отдаёт статический словарь очередей/категорий/статусов/решения, живая очередь и действия остаются в Next.js. `/` ведёт на `/login` (как `apps/gov/app/page.tsx`), форма уводит живую сессию на `/overview`. Gates: `cargo fmt -p gov-web-server -- --check`, `cargo clippy -p gov-web-server --all-targets -- -D warnings`, `cargo test -p gov-web-server` (10 unit + 1 binary smoke + 8 login HTTP + 10 civic/route HTTP). **P6-6 не закрыт:** Gov a11y/IME/SEO/Lighthouse parity, живой data plane `/moderation`, session email gate, security review (no-JS auth/cookies/CSRF/refresh-replay) и production cutover остаются.
+
+**Header nav — slice decision.** Nav показывает исходные `GOV_NAV_ITEMS` (`/overview`, `/moderation`) в исходном порядке: все записанные маршруты смонтированы, вкладка не ведёт в 404. Остальные civic-страницы — shell-страницы вне шапки, как в `apps/gov/app/_shell/gov_navigation.ts`; civic 404 перечисляет все смонтированные разделы, чтобы маршрут без вкладки оставался достижимым. Civic 404 отдаётся только путям вне floor.
 
 ## Mobile — committed routes (W9a gate)
 

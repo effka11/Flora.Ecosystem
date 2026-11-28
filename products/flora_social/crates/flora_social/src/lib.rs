@@ -531,7 +531,7 @@ fn messaging_router(
         reviewer_user_uuids.push(s.to_string());
     }
     reviewer_user_uuids.extend(cfg.get_string_array("Messaging:FrankingReviewerUserUuids"));
-    let module = flora_messaging::compose(
+    let module = flora_messaging::compose_with_step_up(
         pool,
         accounts,
         profiles,
@@ -552,6 +552,7 @@ fn messaging_router(
             reviewer_user_uuids,
         },
         media_signing,
+        flora_auth::step_up_token_verifier(cfg),
     );
     let media_signing = module.media_signing.clone();
     (

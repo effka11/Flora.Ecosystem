@@ -5,7 +5,8 @@
 mod dm_envelope {
     use fscp_core::v2::{
         DeviceKeyRefV2, EnvelopeRecipientPolicyV2, SenderSignatureV2, SenderSigningPublicKeyV2,
-        decode_base64url_strict_v2, encode_base64url_v2, encode_fscp2_wire_v2, parse_fscp2_wire_v2,
+        canonical_json_v2_bytes, decode_base64url_strict_v2, encode_base64url_v2,
+        encode_fscp2_wire_v2, parse_fscp2_wire_v2,
     };
     use fscp_crypto::v2::{
         ChainKey, RootKey, SecureRandom, X25519Keypair, X25519PublicKey, X25519SecretKey,
@@ -23,7 +24,9 @@ mod dm_envelope {
     use crate::v2::error::{EnvelopeError, SafetyNumberError, StateBackupError};
     use crate::v2::pqxdh::PqxdhSessionContext;
     use crate::v2::ratchet::RatchetHeader;
-    use crate::v2::ratchet_backup::restore_session_from_ratchet_state_v2;
+    use crate::v2::ratchet_backup::{
+        FSCP_V2_MAX_SESSION_STATE_BYTES, restore_session_from_ratchet_state_v2,
+    };
     use crate::v2::replay::{
         DuplicateStatusV2, FreshnessV2, MessageReplayKeyV2, RatchetPositionStatusV2,
         classify_created_at_freshness_v2, classify_message_replay_v2,
@@ -352,6 +355,95 @@ mod dm_envelope {
     }
 
     #[test]
+    fn media_plaintext_round_trips_through_build_and_open() {
+        let golden = envelope_golden();
+        let section = &golden["message"];
+        let inputs = &section["inputs"];
+        let (policy, _, _) = golden_policy(inputs);
+        let mut recipients = golden_recipients(section);
+        for recipient in &mut recipients {
+            recipient.handshake = None;
+        }
+        let plaintext = json!({
+            "type": "blocks",
+            "version": 2,
+            "blocks": [
+                {"kind": "text", "body": "hello"},
+                {
+                    "kind": "image",
+                    "assetUuid": "66666666-6666-4666-8666-666666666666",
+                    "encryption": {"name": "frc-a-v1"},
+                },
+                {
+                    "kind": "voice",
+                    "assetUuid": "77777777-7777-4777-8777-777777777777",
+                    "encryption": {},
+                },
+            ],
+            "clientCreatedAt": "2026-11-27T12:34:50.123Z",
+            "frankingKeyBase64Url": null,
+        });
+        let chunks = random_chunks(inputs);
+        let chunk_refs: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
+        let mut rng = FixedRandom::new(&chunk_refs);
+        let input = DmEnvelopeInputV2 {
+            conversation_uuid: uuid(&inputs["conversationUuid"]),
+            key_epoch_id: uuid(&inputs["keyEpochId"]),
+            message_uuid: uuid(&inputs["messageUuid"]),
+            message_key_id: uuid(&inputs["messageKeyId"]),
+            sender_user_uuid: uuid(&inputs["senderUserUuid"]),
+            sender_device_uuid: uuid(&inputs["senderDeviceUuid"]),
+            created_at: inputs["createdAt"].as_str().expect("createdAt"),
+            plaintext: &plaintext,
+            recipients: &recipients,
+            sender_device_key_bundle: None,
+            frank_tag_base64_url: None,
+        };
+        let built = build_dm_envelope_v2(&mut rng, &StaticSigner, &input, &policy)
+            .expect("media envelope build");
+        let receiver = inputs["recipients"]
+            .as_array()
+            .expect("recipients")
+            .iter()
+            .find(|entry| entry["userUuid"] == inputs["receiverUserUuid"])
+            .expect("receiver entry");
+        let chain_key = ChainKey::from_bytes(bytes32(receiver, "chainKey"));
+        let (message_key, _) = kdf_ck(&chain_key).expect("message key");
+        let own = OwnEnvelopeRecipientV2 {
+            user_uuid: uuid(&receiver["userUuid"]),
+            device_uuid: uuid(&receiver["deviceUuid"]),
+            device_key_id: uuid(&receiver["recipientDeviceKeyId"]),
+        };
+        let opened = open_dm_envelope_with_message_key_v2(&built.wire, &own, &message_key)
+            .expect("media envelope open");
+        assert_eq!(
+            opened.plaintext_json,
+            serde_json::to_string(&plaintext).expect("plaintext")
+        );
+
+        let mut with_body = plaintext.clone();
+        with_body["blocks"][1]["body"] = json!("not allowed");
+        let mut rng = ZeroRandom;
+        let invalid = DmEnvelopeInputV2 {
+            conversation_uuid: uuid(&inputs["conversationUuid"]),
+            key_epoch_id: uuid(&inputs["keyEpochId"]),
+            message_uuid: uuid(&inputs["messageUuid"]),
+            message_key_id: uuid(&inputs["messageKeyId"]),
+            sender_user_uuid: uuid(&inputs["senderUserUuid"]),
+            sender_device_uuid: uuid(&inputs["senderDeviceUuid"]),
+            created_at: inputs["createdAt"].as_str().expect("createdAt"),
+            plaintext: &with_body,
+            recipients: &[],
+            sender_device_key_bundle: None,
+            frank_tag_base64_url: None,
+        };
+        let error = build_dm_envelope_v2(&mut rng, &StaticSigner, &invalid, &policy)
+            .expect_err("media block with body must be rejected");
+        assert_eq!(error.code(), "malformed_plaintext");
+        assert!(matches!(error, EnvelopeError::Plaintext(_)));
+    }
+
+    #[test]
     fn envelope_open_rejects_aad_and_padding_tampering() {
         let golden = envelope_golden();
         let section = &golden["message"];
@@ -539,25 +631,34 @@ mod dm_envelope {
         let body_nonce = bytes24(inputs, "bodyNonce");
         let body_aad = section["bodyAad"].as_str().expect("body aad");
 
-        let invalid_plaintext = golden["plaintextNegatives"][0]["plaintext"].clone();
-        let padded = fscp_core::v2::pad_plaintext_json_v2(
-            &serde_json::to_string(&invalid_plaintext).expect("plaintext json"),
-        )
-        .expect("padding");
-        let ciphertext = aead_encrypt_v2(
-            &body_key,
-            &body_nonce,
-            body_aad.as_bytes(),
-            padded.as_bytes(),
-        )
-        .expect("body encryption");
-        let mut tampered = section["envelope"].clone();
-        tampered["ciphertextBase64Url"] = json!(encode_base64url_v2(&ciphertext));
-        let wire = encode_fscp2_wire_v2(&tampered).expect("wire");
-        assert!(matches!(
-            open_dm_envelope_with_message_key_v2(&wire, &own, &message_key),
-            Err(EnvelopeError::Plaintext(_))
-        ));
+        let invalid_plaintexts = golden["plaintextNegatives"]
+            .as_array()
+            .expect("plaintext negatives");
+        for case in invalid_plaintexts {
+            let padded = fscp_core::v2::pad_plaintext_json_v2(
+                &serde_json::to_string(&case["plaintext"]).expect("plaintext json"),
+            )
+            .expect("padding");
+            let ciphertext = aead_encrypt_v2(
+                &body_key,
+                &body_nonce,
+                body_aad.as_bytes(),
+                padded.as_bytes(),
+            )
+            .expect("body encryption");
+            let mut tampered = section["envelope"].clone();
+            tampered["ciphertextBase64Url"] = json!(encode_base64url_v2(&ciphertext));
+            let wire = encode_fscp2_wire_v2(&tampered).expect("wire");
+            let error = open_dm_envelope_with_message_key_v2(&wire, &own, &message_key)
+                .expect_err("malformed plaintext must be rejected on open");
+            assert_eq!(
+                error.code(),
+                case["expected"].as_str().expect("expected"),
+                "open case `{}`",
+                case["label"].as_str().expect("label")
+            );
+            assert!(matches!(error, EnvelopeError::Plaintext(_)));
+        }
 
         let oversized_plaintext = json!({
             "type": "blocks",
@@ -785,20 +886,70 @@ mod dm_envelope {
         ));
 
         let base = restore_session_from_ratchet_state_v2(&state, own_device).expect("restore");
-        let parts = base.ratchet().export_parts_v2();
-        let ratchet = crate::v2::ratchet::RatchetState::from_parts_v2("a".repeat(80_000), parts)
-            .expect("oversized state parts");
-        let oversized = FscpV2SessionState::from_restored_ratchet(
-            ratchet,
+        let initiator_epoch = uuid(&state["initiatorKeyEpochId"]);
+        let responder_epoch = uuid(&state["responderKeyEpochId"]);
+        let empty_ratchet = crate::v2::ratchet::RatchetState::from_parts_v2(
+            String::new(),
+            base.ratchet().export_parts_v2(),
+        )
+        .expect("empty session id parts");
+        let empty_session = FscpV2SessionState::from_restored_ratchet(
+            empty_ratchet,
             own_device,
-            uuid(&state["initiatorKeyEpochId"]),
-            uuid(&state["responderKeyEpochId"]),
+            initiator_epoch,
+            responder_epoch,
             FscpV2SessionRole::Initiator,
         );
-        assert!(matches!(
-            oversized.ratchet_state_base64url_v2(),
-            Err(StateBackupError::TooLarge)
-        ));
+        let base_length =
+            canonical_json_v2_bytes(&empty_session.ratchet_state_json_v2().expect("empty state"))
+                .expect("canonical")
+                .len();
+        assert!(base_length < 73_729, "base state length {base_length}");
+
+        const ACCEPT_ENCODED: usize = 98_304;
+        const REJECT_ENCODED: usize = 98_306;
+        assert_eq!(FSCP_V2_MAX_SESSION_STATE_BYTES, ACCEPT_ENCODED);
+
+        for (decoded_length, encoded_length, accepted) in [
+            (73_728_usize, ACCEPT_ENCODED, true),
+            (73_729, REJECT_ENCODED, false),
+        ] {
+            let session_id_length = decoded_length - base_length;
+            let ratchet = crate::v2::ratchet::RatchetState::from_parts_v2(
+                "a".repeat(session_id_length),
+                base.ratchet().export_parts_v2(),
+            )
+            .expect("boundary state parts");
+            let session = FscpV2SessionState::from_restored_ratchet(
+                ratchet,
+                own_device,
+                initiator_epoch,
+                responder_epoch,
+                FscpV2SessionRole::Initiator,
+            );
+            let value = session
+                .ratchet_state_json_v2()
+                .expect("boundary state json");
+            let canonical = canonical_json_v2_bytes(&value).expect("canonical");
+            assert_eq!(canonical.len(), decoded_length);
+            assert_eq!(
+                encode_base64url_v2(&canonical).len(),
+                encoded_length,
+                "boundary encoded length"
+            );
+            if accepted {
+                let encoded = session
+                    .ratchet_state_base64url_v2()
+                    .expect("exactly 96 KiB must be accepted");
+                assert_eq!(encoded.len(), ACCEPT_ENCODED);
+                assert_eq!(encoded.len(), FSCP_V2_MAX_SESSION_STATE_BYTES);
+            } else {
+                assert!(matches!(
+                    session.ratchet_state_base64url_v2(),
+                    Err(StateBackupError::TooLarge)
+                ));
+            }
+        }
     }
 
     #[test]

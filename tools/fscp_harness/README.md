@@ -16,10 +16,12 @@ or messaging paths. Fixed seeds in goldens are test vectors, not secrets.
 | ML-KEM-768 | `kyber-py` 1.2.0 | MIT OR Apache-2.0 | [`GiacomoPope/kyber-py`](https://github.com/GiacomoPope/kyber-py), commit `897923667b2fa80afcf910fc8c1825dddf54a97d` |
 | ML-DSA-65 | `dilithium-py` 1.5.1 | MIT | [`GiacomoPope/dilithium-py`](https://github.com/GiacomoPope/dilithium-py), commit `23cb5ee9dd7fa15d9e3c17527e7964c58f3cc549` |
 | X25519/Ed25519/HKDF/Argon2id | `cryptography` 48.0.0 | Apache-2.0 OR BSD-3-Clause | PyCA |
-| XChaCha20-Poly1305 | `PyNaCl` 1.6.2 | Apache-2.0 | libsodium |
+| XChaCha20-Poly1305 / secretstream | `PyNaCl` 1.6.2 | Apache-2.0 | libsodium (cross-check oracle) |
 
 The PQ implementations are pure Python. The harness imports no Rust code and no production FCS-2
-module. `self_test.py` rejects `ctypes`/`cffi`/`subprocess` imports in harness modules.
+module. `self_test.py` rejects `ctypes`/`cffi`/`subprocess` imports in harness modules. The deterministic
+secretstream reference (`secretstream.py`) is pure Python and is cross-checked against libsodium in both
+directions by `self_test.py`.
 
 Machine-readable provenance, wheel hashes and NIST ACVP source hashes: [`provenance.json`](provenance.json).
 Pinned Python dependencies: [`requirements.txt`](requirements.txt).
@@ -54,6 +56,10 @@ python tools/fscp_harness/kat.py        # only when re-pinning NIST vectors
 | `goldens/canonical_v2.json` | canonical JSON: UTF-16 key order, escaping, arrays, integers |
 | `goldens/envelope_v2.json` | full DM envelope v2: §6.2 padding (+ boundary/negative cases), §6.3 body/recipient AAD, body and recipient wraps, §6.4 canonical envelope and hybrid signature, `fscp2:` wire, §7.8/§7.8a recipient-policy cases, §10.1 ratchet-state shape, §6.2 plaintext negatives |
 | `goldens/safety_number_v2.json` | §9 safety number: preimage, SHA-512 hex, order independence, wrong-epoch and swapped-key negatives |
+| `goldens/backup_v2.json` | §10.1/§10.2 backup and recovery: KDF input bytes, Argon2id keys, AAD with `kdf.*`/`aead.name` and `wordlist.*`, canonical plaintext, `epochSetHash` commitment, `unlock-complete.v2` payload/hashes/both-half signatures, D62 limits |
+| `goldens/media_v2.json` | §11 media STREAM: chunkSize 65536, stream-length formula and boundary sizes, per-kind caps/max sizes, byte-exact tiny stream, multi-chunk digests, encryption block, negatives |
+| `goldens/preview_v2.json` | §14 preview: pad buckets 128/256/512/768, padded text, AAD, referenced-wire digest, signature preimage, HKDF wrap key |
+| `goldens/d2d_v2.json` | §10.4 D2D recovery: AAD, source signature preimage, epoch material/plaintext epoch-set check, HKDF wrap key, envelope/epoch caps, single-envelope negatives |
 
 `documents/test-vectors/**` remains regenerate-only and is not edited by this harness. These goldens are
 harness-owned pre-implementation artifacts for the Vectors lane; promotion goes through the owning
@@ -69,10 +75,13 @@ regeneration path.
 - FCS-2 canonical JSON, identifiers, PQXDH (with/without OPK), device-bundle signatures,
   Double Ratchet KDF, DM envelope v2 (§6.2 padding/plaintext rules, §6.3 AAD, body and
   recipient AEAD, §6.4 hybrid signature, `fscp2:` wire, §7.8/§7.8a recipient policy),
-  safety number v2 (§9), and pinned library versions.
+  safety number v2 (§9), backup/recovery/unlock v2 (§10.1–§10.3), media STREAM framing and
+  secretstream chunk AEAD (§11, cross-checked with libsodium), preview pad/AAD/preimage
+  and wrap key (§14), D2D AAD/preimage/epoch-set/wrap key (§10.4), and pinned library
+  versions.
 
-## Not yet covered (later `FCS2-2` harness slices)
+## Not yet covered (later FCS2 harness slices)
 
-- Backup/recovery/unlock-complete, media STREAM, organizer, preview, franking, groups.
+- Organizer, franking, groups.
 - Persisted replay store and key-backup merge/prune policies (`FCS2-3b-1`/`3b-2`).
 - Server-side §7 validation sequence and registry binding (`FCS2-3a-2`).

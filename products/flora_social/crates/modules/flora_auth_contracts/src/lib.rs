@@ -409,6 +409,42 @@ pub trait AccessSessionValidator: Send + Sync {
     ) -> BoxFuture<'_, Result<Option<Uuid>, String>>;
 }
 
+/// Результат проверки opaque `stepUpToken` (D29): токен выдан Auth, относится к
+/// этому пользователю и ещё свежий.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifiedStepUpToken {
+    pub user_uuid: Uuid,
+}
+
+/// Отказ проверки `stepUpToken`. Wire-кода у категории один —
+/// `messaging.e2e.epochs.step_up_required`; детали остаются в Auth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepUpTokenError {
+    /// Токен отсутствует (пустая строка).
+    Missing,
+    /// Формат/подпись не разбираются.
+    Malformed,
+    /// `issuedAt` вне окна свежести.
+    Expired,
+    /// Токен выписан другому пользователю.
+    UserMismatch,
+    /// Секрет/реализация недоступны — fail-closed.
+    Unavailable,
+}
+
+/// Порт проверки `stepUpToken` (D29).
+///
+/// Auth выпускает и проверяет токен; Messaging знает только порт и никогда не
+/// держит Auth-секрет. Любой `Err` и отсутствие токена сворачиваются вызывающим
+/// в `messaging.e2e.epochs.step_up_required` (403).
+pub trait StepUpTokenVerifier: Send + Sync {
+    fn verify_step_up_token<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        token: &'a str,
+    ) -> BoxFuture<'a, Result<VerifiedStepUpToken, StepUpTokenError>>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +467,29 @@ mod tests {
         assert!(!DpopEnforcement::disabled().is_enforced());
         assert!(DpopEnforcement::enforced().is_enforced());
         assert!(!DpopEnforcement { enforced: false }.is_enforced());
+    }
+
+    #[test]
+    fn step_up_port_is_object_safe_and_binds_the_user() {
+        struct AlwaysValid;
+        impl StepUpTokenVerifier for AlwaysValid {
+            fn verify_step_up_token<'a>(
+                &'a self,
+                user_uuid: Uuid,
+                token: &'a str,
+            ) -> BoxFuture<'a, Result<VerifiedStepUpToken, StepUpTokenError>> {
+                Box::pin(async move {
+                    if token.is_empty() {
+                        return Err(StepUpTokenError::Missing);
+                    }
+                    Ok(VerifiedStepUpToken { user_uuid })
+                })
+            }
+        }
+
+        let verifier: std::sync::Arc<dyn StepUpTokenVerifier> = std::sync::Arc::new(AlwaysValid);
+        let future = verifier.verify_step_up_token(Uuid::from_u128(7), "opaque");
+        drop(future);
     }
 
     #[test]

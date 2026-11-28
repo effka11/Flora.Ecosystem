@@ -1,0 +1,2075 @@
+//! FCS2-3a-2b tests: backup/recovery, `POST epochs`, unlock-complete, device
+//! bundle/approve, D2D recovery v2 (`fscp_v2.md` §3.2–§3.7/§10).
+//!
+//! Все ветки — на in-memory `FakeStore` (без PostgreSQL). Подписи строятся
+//! тестовыми Ed25519/ML-DSA-65 ключами и проверяются теми же `fscp_core::v2`
+//! верификаторами, что и в production-пути.
+
+use std::sync::Arc;
+
+use flora_auth_contracts::{
+    BoxFuture as AuthBoxFuture, StepUpTokenError, StepUpTokenVerifier, VerifiedStepUpToken,
+};
+use flora_messaging_contracts::{
+    AeadParamsDto, ApproveDeviceV2RequestDto, CreateEpochV2RequestDto, DeviceKeyStatusV2,
+    EpochIdentityPublicKeyV2Dto, EpochSetManifestEntryV2Dto, EpochSetManifestV2Dto, EpochStatusV2,
+    EpochUnlockSignatureV2Dto, FscpV2ErrorCode, KdfParamsDto, KeyBackupV2Dto,
+    PostDeviceRecoveryEnvelopeRequestDto, PutKeyBackupV2RequestDto, RecoveryBackupV2Dto,
+    UnlockCompleteV2RequestDto, UserDeviceKeyV2Dto, WordlistInfoDto,
+};
+use fscp_core::v2::backup::{EpochSetEntryV2, epoch_set_hash_v2};
+use fscp_core::v2::bundle::{ACCOUNT_DEVICE_BINDING_DOMAIN, DEVICE_KEY_BUNDLE_DOMAIN};
+use fscp_core::v2::canonical::canonical_json_v2_bytes;
+use fscp_core::v2::d2d::{d2d_canonical_without_signature_v2, d2d_signature_preimage_v2};
+use fscp_core::v2::ids::{device_key_id_v2, encode_base64url_v2};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{
+    FakeState, FakeStore, RECEIVER, RECEIVER_DEVICE, RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH,
+    SENDER, SENDER_DEVICE, SENDER_DEVICE_KEY_ID, SENDER_EPOCH, block_on, now, record, seed_epoch,
+    store,
+};
+use crate::application::fscp_v2::backup::FscpV2BackupService;
+use crate::application::fscp_v2::d2d::FscpV2D2dService;
+use crate::application::fscp_v2::devices::{DEVICE_APPROVE_DOMAIN_V2, FscpV2DeviceService};
+use crate::application::fscp_v2::epochs::FscpV2EpochService;
+use crate::application::fscp_v2::error::FscpV2LifecycleReject;
+use crate::application::fscp_v2::step_up::StepUpGate;
+use crate::application::fscp_v2::types::{
+    FscpV2AccountState, FscpV2EpochIdentityWrite, FscpV2EpochRecord, FscpV2EpochWrite,
+    FscpV2EpochWriteOutcome, FscpV2GenesisDevice, FscpV2KeyBackupWrite, FscpV2LeaseKey,
+    FscpV2StateTransition, FscpV2Store, FscpV2StoredRecoveryBackup, FscpV2UnlockWrite,
+    FscpV2UnlockWriteOutcome,
+};
+use crate::application::fscp_v2::unlock::FscpV2UnlockService;
+use crate::infrastructure::E2eProofTokens;
+
+// ── Signing fixtures ────────────────────────────────────────────────────────
+
+struct TestSigner {
+    ed_seed: [u8; 32],
+    ml_seed: [u8; 32],
+}
+
+impl TestSigner {
+    fn from_seed(seed: u8) -> Self {
+        Self {
+            ed_seed: [seed; 32],
+            ml_seed: [seed ^ 0x5a; 32],
+        }
+    }
+
+    fn ed_public_b64(&self) -> String {
+        let key = ed25519_dalek::SigningKey::from_bytes(&self.ed_seed);
+        encode_base64url_v2(&key.verifying_key().to_bytes())
+    }
+
+    fn ml_public_b64(&self) -> String {
+        use ml_dsa::Keypair as _;
+        encode_base64url_v2(ml_key(self).verifying_key().encode().as_slice())
+    }
+}
+
+fn ml_key(signer: &TestSigner) -> ml_dsa::SigningKey<ml_dsa::MlDsa65> {
+    ml_dsa::SigningKey::from_seed(&ml_dsa::Seed::from(signer.ml_seed))
+}
+
+fn hybrid_sign(signer: &TestSigner, message: &[u8]) -> (String, String) {
+    let ed_key = ed25519_dalek::SigningKey::from_bytes(&signer.ed_seed);
+    let ed_signature = ed25519_dalek::Signer::sign(&ed_key, message);
+    let ml_signature = ml_dsa::Signer::try_sign(&ml_key(signer), message).expect("ml-dsa sign");
+    (
+        encode_base64url_v2(&ed_signature.to_bytes()),
+        encode_base64url_v2(ml_signature.encode().as_slice()),
+    )
+}
+
+fn key32(byte: u8) -> String {
+    encode_base64url_v2(&[byte; 32])
+}
+
+fn hash32(byte: u8) -> String {
+    encode_base64url_v2(&[byte; 32])
+}
+
+struct BundleSpec<'a> {
+    user_uuid: Uuid,
+    device_uuid: Uuid,
+    key_epoch_id: Uuid,
+    bundle_revision: u64,
+    signed_pre_key_id: Uuid,
+    device_signer: &'a TestSigner,
+    identity: Option<&'a TestSigner>,
+    pre_key_ids: Vec<Uuid>,
+}
+
+fn device_bundle(spec: &BundleSpec<'_>) -> Value {
+    let device_key_id = device_key_id_v2(&spec.user_uuid, &spec.device_uuid, &spec.key_epoch_id);
+    let mut bundle = json!({
+        "version": 2,
+        "bundleRevision": spec.bundle_revision,
+        "deviceKeyId": device_key_id.to_string(),
+        "userUuid": spec.user_uuid.to_string(),
+        "deviceUuid": spec.device_uuid.to_string(),
+        "keyEpochId": spec.key_epoch_id.to_string(),
+        "identityDhPublicKeyBase64Url": key32(0x11),
+        "signingEd25519PublicKeyBase64Url": spec.device_signer.ed_public_b64(),
+        "signingMlDsa65PublicKeyBase64Url": spec.device_signer.ml_public_b64(),
+        "signedPreKeyId": spec.signed_pre_key_id.to_string(),
+        "signedPreKeyDhPublicKeyBase64Url": key32(0x22),
+        "signedPreKeyMlKemPublicKeyBase64Url": encode_base64url_v2(&[0x33; 1184]),
+        "oneTimePreKeys": spec.pre_key_ids.iter().map(|pre_key_id| json!({
+            "preKeyId": pre_key_id.to_string(),
+            "dhPublicKeyBase64Url": key32(0x44),
+            "mlKemPublicKeyBase64Url": encode_base64url_v2(&[0x55; 1184]),
+        })).collect::<Vec<_>>(),
+        "previewKey": Value::Null,
+    });
+    if let Some(identity) = spec.identity {
+        bundle["accountIdentity"] = json!({
+            "ed25519PublicKeyBase64Url": identity.ed_public_b64(),
+            "mlDsa65PublicKeyBase64Url": identity.ml_public_b64(),
+        });
+    }
+    let mut preimage = bundle.clone();
+    let object = preimage.as_object_mut().expect("bundle object");
+    object.remove("deviceSignature");
+    if let Some(account) = object.get_mut("accountIdentity") {
+        account
+            .as_object_mut()
+            .expect("account identity")
+            .remove("signature");
+    }
+    let canonical = canonical_json_v2_bytes(&preimage).expect("bundle canonical");
+    let device_preimage = [
+        DEVICE_KEY_BUNDLE_DOMAIN.as_bytes(),
+        b" | ",
+        canonical.as_slice(),
+    ]
+    .concat();
+    let (ed25519, ml_dsa) = hybrid_sign(spec.device_signer, &device_preimage);
+    bundle["deviceSignature"] = json!({
+        "ed25519Base64Url": ed25519,
+        "mlDsa65Base64Url": ml_dsa,
+    });
+    if let Some(identity) = spec.identity {
+        let account_preimage = [
+            ACCOUNT_DEVICE_BINDING_DOMAIN.as_bytes(),
+            b" | ",
+            canonical.as_slice(),
+        ]
+        .concat();
+        let (ed25519, ml_dsa) = hybrid_sign(identity, &account_preimage);
+        bundle["accountIdentity"]["signature"] = json!({
+            "ed25519Base64Url": ed25519,
+            "mlDsa65Base64Url": ml_dsa,
+        });
+    }
+    bundle
+}
+
+fn bundle_dto(spec: &BundleSpec<'_>) -> UserDeviceKeyV2Dto {
+    serde_json::from_value(device_bundle(spec)).expect("bundle dto")
+}
+
+// ── Backup fixtures ─────────────────────────────────────────────────────────
+
+fn kdf(iterations: i32) -> KdfParamsDto {
+    KdfParamsDto {
+        name: "argon2id".into(),
+        memory_ki_b: 65536,
+        iterations,
+        parallelism: 1,
+        salt_base64_url: encode_base64url_v2(&[0x66; 16]),
+    }
+}
+
+fn aead() -> AeadParamsDto {
+    AeadParamsDto {
+        name: "xchacha20-poly1305".into(),
+        nonce_base64_url: encode_base64url_v2(&[0x77; 24]),
+    }
+}
+
+fn key_backup(primary: Uuid, revision: u64, epoch_revision: u64, hash: &str) -> KeyBackupV2Dto {
+    KeyBackupV2Dto {
+        version: 2,
+        backup_format_version: 2,
+        backup_revision: revision,
+        backup_key_id: Uuid::from_u128(0xbacc_aaaa_aaaa_aaaa_aaaa_aaaa_aaaa_aaaa),
+        user_uuid: SENDER,
+        primary_key_epoch_id: primary,
+        epoch_set_revision: epoch_revision,
+        epoch_set_hash_base64_url: hash.to_string(),
+        kdf: kdf(3),
+        aead: aead(),
+        ciphertext_base64_url: encode_base64url_v2(b"opaque-ciphertext"),
+        created_at: "2026-11-28T00:00:00.000Z".into(),
+        updated_at: "2026-11-28T00:00:00.000Z".into(),
+    }
+}
+
+fn manifest(
+    primary: Uuid,
+    epoch_revision: u64,
+    entries: &[(Uuid, EpochStatusV2, String, String)],
+) -> EpochSetManifestV2Dto {
+    EpochSetManifestV2Dto {
+        primary_key_epoch_id: primary,
+        epoch_set_revision: epoch_revision,
+        key_epochs: entries
+            .iter()
+            .map(
+                |(key_epoch_id, status, ed25519, ml_dsa65)| EpochSetManifestEntryV2Dto {
+                    key_epoch_id: *key_epoch_id,
+                    status: *status,
+                    account_identity_ed25519_public_key_base64_url: ed25519.clone(),
+                    account_identity_ml_dsa65_public_key_base64_url: ml_dsa65.clone(),
+                },
+            )
+            .collect(),
+    }
+}
+
+fn manifest_hash(primary: Uuid, entries: &[(Uuid, EpochStatusV2, String, String)]) -> String {
+    let ids: Vec<String> = entries.iter().map(|entry| entry.0.to_string()).collect();
+    let statuses: Vec<&'static str> = entries
+        .iter()
+        .map(|entry| match entry.1 {
+            EpochStatusV2::Active => "active",
+            EpochStatusV2::Locked => "locked",
+            EpochStatusV2::Recovered => "recovered",
+            EpochStatusV2::Retired => "retired",
+        })
+        .collect();
+    let commitment: Vec<EpochSetEntryV2<'_>> = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| EpochSetEntryV2 {
+            key_epoch_id: &ids[index],
+            status: statuses[index],
+            ed25519_public_key_base64_url: &entry.2,
+            ml_dsa65_public_key_base64_url: &entry.3,
+        })
+        .collect();
+    epoch_set_hash_v2(&primary.to_string(), &commitment).expect("manifest hash")
+}
+
+fn identity_entry(epoch: Uuid, identity: &TestSigner) -> (Uuid, EpochStatusV2, String, String) {
+    (
+        epoch,
+        EpochStatusV2::Active,
+        identity.ed_public_b64(),
+        identity.ml_public_b64(),
+    )
+}
+
+// ── Services ────────────────────────────────────────────────────────────────
+
+struct StubStepUp {
+    user_uuid: Uuid,
+    valid: bool,
+}
+
+impl StepUpTokenVerifier for StubStepUp {
+    fn verify_step_up_token<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        token: &'a str,
+    ) -> AuthBoxFuture<'a, Result<VerifiedStepUpToken, StepUpTokenError>> {
+        let user_uuid = self.user_uuid;
+        let valid = self.valid && token == "step-up-token";
+        Box::pin(async move {
+            if valid {
+                Ok(VerifiedStepUpToken { user_uuid })
+            } else {
+                Err(StepUpTokenError::Malformed)
+            }
+        })
+    }
+}
+
+fn tokens() -> Arc<E2eProofTokens> {
+    Arc::new(E2eProofTokens::disabled())
+}
+
+fn backup_service(store: Arc<FakeStore>) -> FscpV2BackupService {
+    FscpV2BackupService::new(store, tokens())
+}
+
+fn epoch_service(store: Arc<FakeStore>, user_uuid: Uuid, valid_token: bool) -> FscpV2EpochService {
+    FscpV2EpochService::new(
+        store,
+        Arc::new(StepUpGate::new(Some(Arc::new(StubStepUp {
+            user_uuid,
+            valid: valid_token,
+        })))),
+    )
+}
+
+fn device_service(store: Arc<FakeStore>) -> FscpV2DeviceService {
+    FscpV2DeviceService::new(store, tokens())
+}
+
+fn d2d_service(store: Arc<FakeStore>) -> FscpV2D2dService {
+    FscpV2D2dService::new(store)
+}
+
+fn unlock_service(store: Arc<FakeStore>) -> FscpV2UnlockService {
+    FscpV2UnlockService::new(store, tokens())
+}
+
+fn seed_primary(state: &mut FakeState, identity: &TestSigner) {
+    seed_epoch(
+        state,
+        SENDER,
+        FscpV2EpochRecord {
+            key_epoch_id: SENDER_EPOCH,
+            status: EpochStatusV2::Active,
+            is_primary: true,
+            ed25519_public_key_base64_url: identity.ed_public_b64(),
+            ml_dsa65_public_key_base64_url: identity.ml_public_b64(),
+            last_backup_revision: 0,
+            last_recovery_revision: 0,
+            updated_at: now(),
+        },
+    );
+}
+
+fn expect_code<T: std::fmt::Debug>(
+    result: Result<T, FscpV2LifecycleReject>,
+    code: FscpV2ErrorCode,
+) {
+    match result {
+        Err(reject) => assert_eq!(reject.code(), Some(code), "{reject:?}"),
+        Ok(value) => panic!("ожидался {code}, получено {value:?}"),
+    }
+}
+
+fn expect_status<T: std::fmt::Debug>(result: Result<T, FscpV2LifecycleReject>, status: u16) {
+    match result {
+        Err(reject) => assert_eq!(reject.status(), status, "{reject:?}"),
+        Ok(value) => panic!("ожидался статус {status}, получено {value:?}"),
+    }
+}
+
+// ── Backup / recovery ───────────────────────────────────────────────────────
+
+#[test]
+fn key_backup_cas_and_manifest_roundtrip() {
+    let identity = TestSigner::from_seed(1);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(
+        SENDER,
+        FscpV2AccountState {
+            state: "Active".into(),
+            freeze: false,
+        },
+    );
+    let service = backup_service(store(state));
+
+    let entries = vec![identity_entry(SENDER_EPOCH, &identity)];
+    let hash = manifest_hash(SENDER_EPOCH, &entries);
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(SENDER_EPOCH, 1, 1, &hash),
+        epoch_set_manifest: manifest(SENDER_EPOCH, 1, &entries),
+    };
+    block_on(service.put_key_backup(SENDER, request, now())).expect("first backup");
+
+    let stored = block_on(service.get_key_backup(SENDER)).expect("get");
+    assert_eq!(stored.key_backup.backup_revision, 1);
+    assert_eq!(stored.watermark.last_backup_revision, 1);
+
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(SENDER_EPOCH, 3, 1, &hash),
+        epoch_set_manifest: manifest(SENDER_EPOCH, 1, &entries),
+    };
+    expect_code(
+        block_on(service.put_key_backup(SENDER, request, now())),
+        FscpV2ErrorCode::KeyBackupRevisionConflict,
+    );
+
+    // Cosmetic bump запрещён: epochSetRevision вырос, hash тот же (§10.3).
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(SENDER_EPOCH, 2, 2, &hash),
+        epoch_set_manifest: manifest(SENDER_EPOCH, 2, &entries),
+    };
+    expect_code(
+        block_on(service.put_key_backup(SENDER, request, now())),
+        FscpV2ErrorCode::KeyBackupManifestMismatch,
+    );
+}
+
+#[test]
+fn key_backup_manifest_hash_mismatch_and_below_watermark() {
+    let identity = TestSigner::from_seed(2);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.epochs[0].last_backup_revision = 4;
+    let service = backup_service(store(state));
+
+    let entries = vec![identity_entry(SENDER_EPOCH, &identity)];
+
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(SENDER_EPOCH, 5, 1, &hash32(0xEE)),
+        epoch_set_manifest: manifest(SENDER_EPOCH, 1, &entries),
+    };
+    expect_code(
+        block_on(service.put_key_backup(SENDER, request, now())),
+        FscpV2ErrorCode::KeyBackupManifestMismatch,
+    );
+
+    let hash = manifest_hash(SENDER_EPOCH, &entries);
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(SENDER_EPOCH, 3, 1, &hash),
+        epoch_set_manifest: manifest(SENDER_EPOCH, 1, &entries),
+    };
+    expect_code(
+        block_on(service.put_key_backup(SENDER, request, now())),
+        FscpV2ErrorCode::KeyBackupRevisionBelowWatermark,
+    );
+
+    // Manifest без primary epoch не может покрывать plaintext (§10.3).
+    let locked_only = vec![identity_entry(RECEIVER_EPOCH, &identity)];
+    let hash = manifest_hash(SENDER_EPOCH, &locked_only);
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(SENDER_EPOCH, 5, 1, &hash),
+        epoch_set_manifest: manifest(SENDER_EPOCH, 1, &locked_only),
+    };
+    expect_code(
+        block_on(service.put_key_backup(SENDER, request, now())),
+        FscpV2ErrorCode::KeyBackupManifestMismatch,
+    );
+}
+
+#[test]
+fn key_backup_rejects_version_kdf_and_foreign_user() {
+    let identity = TestSigner::from_seed(3);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    let service = backup_service(store(state));
+    let entries = vec![identity_entry(SENDER_EPOCH, &identity)];
+    let hash = manifest_hash(SENDER_EPOCH, &entries);
+
+    let mut v1 = key_backup(SENDER_EPOCH, 1, 1, &hash);
+    v1.version = 1;
+    expect_code(
+        block_on(service.put_key_backup(
+            SENDER,
+            PutKeyBackupV2RequestDto {
+                key_backup: v1,
+                epoch_set_manifest: manifest(SENDER_EPOCH, 1, &entries),
+            },
+            now(),
+        )),
+        FscpV2ErrorCode::KeyBackupUnsupportedVersion,
+    );
+
+    let mut weak_kdf = key_backup(SENDER_EPOCH, 1, 1, &hash);
+    weak_kdf.kdf = kdf(2);
+    expect_code(
+        block_on(service.put_key_backup(
+            SENDER,
+            PutKeyBackupV2RequestDto {
+                key_backup: weak_kdf,
+                epoch_set_manifest: manifest(SENDER_EPOCH, 1, &entries),
+            },
+            now(),
+        )),
+        FscpV2ErrorCode::KeyBackupKdfNotAllowed,
+    );
+
+    let mut foreign = key_backup(SENDER_EPOCH, 1, 1, &hash);
+    foreign.user_uuid = RECEIVER;
+    expect_status(
+        block_on(service.put_key_backup(
+            SENDER,
+            PutKeyBackupV2RequestDto {
+                key_backup: foreign,
+                epoch_set_manifest: manifest(SENDER_EPOCH, 1, &entries),
+            },
+            now(),
+        )),
+        403,
+    );
+}
+
+#[test]
+fn key_backup_identity_conflict_and_epoch_mismatch() {
+    let identity = TestSigner::from_seed(4);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    let service = backup_service(store(state));
+
+    let other = TestSigner::from_seed(40);
+    let conflicting = vec![identity_entry(SENDER_EPOCH, &other)];
+    let hash = manifest_hash(SENDER_EPOCH, &conflicting);
+    expect_code(
+        block_on(service.put_key_backup(
+            SENDER,
+            PutKeyBackupV2RequestDto {
+                key_backup: key_backup(SENDER_EPOCH, 1, 1, &hash),
+                epoch_set_manifest: manifest(SENDER_EPOCH, 1, &conflicting),
+            },
+            now(),
+        )),
+        FscpV2ErrorCode::KeyBackupIdentityConflict,
+    );
+
+    let entries = vec![
+        identity_entry(SENDER_EPOCH, &identity),
+        identity_entry(RECEIVER_EPOCH, &identity),
+    ];
+    let hash = manifest_hash(RECEIVER_EPOCH, &entries);
+    let mut wrong_primary = key_backup(SENDER_EPOCH, 1, 1, &hash);
+    wrong_primary.primary_key_epoch_id = RECEIVER_EPOCH;
+    expect_code(
+        block_on(service.put_key_backup(
+            SENDER,
+            PutKeyBackupV2RequestDto {
+                key_backup: wrong_primary,
+                epoch_set_manifest: manifest(RECEIVER_EPOCH, 1, &entries),
+            },
+            now(),
+        )),
+        FscpV2ErrorCode::KeyBackupEpochMismatch,
+    );
+}
+
+#[test]
+fn key_backup_merge_conflict_for_duplicate_epoch_with_different_identity() {
+    let identity = TestSigner::from_seed(5);
+    let other = TestSigner::from_seed(50);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    let service = backup_service(store(state));
+
+    let entries = vec![
+        identity_entry(SENDER_EPOCH, &identity),
+        identity_entry(SENDER_EPOCH, &other),
+    ];
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(SENDER_EPOCH, 1, 1, &hash32(0x01)),
+        epoch_set_manifest: manifest(SENDER_EPOCH, 1, &entries),
+    };
+    expect_code(
+        block_on(service.put_key_backup(SENDER, request, now())),
+        FscpV2ErrorCode::KeyBackupMergeConflict,
+    );
+}
+
+fn recovery_backup_body(
+    recovery_key: Uuid,
+    revision: u64,
+    kdf_iterations: i32,
+) -> RecoveryBackupV2Dto {
+    RecoveryBackupV2Dto {
+        version: 2,
+        recovery_format_version: 2,
+        recovery_revision: revision,
+        recovery_key_id: recovery_key,
+        user_uuid: SENDER,
+        primary_key_epoch_id: SENDER_EPOCH,
+        epoch_set_revision: 1,
+        epoch_set_hash_base64_url: hash32(0x12),
+        wordlist: WordlistInfoDto {
+            id: "flora-recovery-en-v2".into(),
+            words_count: 24,
+        },
+        kdf: kdf(kdf_iterations),
+        aead: aead(),
+        ciphertext_base64_url: encode_base64url_v2(b"opaque-recovery"),
+        created_at: "2026-11-28T00:00:00.000Z".into(),
+        updated_at: "2026-11-28T00:00:00.000Z".into(),
+        used_at: None,
+    }
+}
+
+#[test]
+fn recovery_backup_rotation_and_not_found() {
+    let identity = TestSigner::from_seed(6);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(
+        SENDER,
+        FscpV2AccountState {
+            state: "Active".into(),
+            freeze: false,
+        },
+    );
+    let service = backup_service(store(state));
+
+    let recovery_key = Uuid::from_u128(0xdead_beef_0001);
+    let body = recovery_backup_body(recovery_key, 1, 4);
+    block_on(service.put_recovery_backup(SENDER, body.clone(), now())).expect("put");
+
+    let fetched = block_on(service.get_recovery_backup(SENDER, recovery_key)).expect("get");
+    assert_eq!(fetched.watermark.last_recovery_revision, 1);
+    assert_eq!(fetched.recovery_backup.recovery_key_id, recovery_key);
+
+    expect_code(
+        block_on(service.get_recovery_backup(SENDER, Uuid::from_u128(0x1))),
+        FscpV2ErrorCode::RecoveryBackupNotFound,
+    );
+
+    let mut replay = body;
+    replay.recovery_revision = 3;
+    expect_code(
+        block_on(service.put_recovery_backup(SENDER, replay, now())),
+        FscpV2ErrorCode::RecoveryBackupRevisionConflict,
+    );
+
+    let mut v1 = fetched.recovery_backup.clone();
+    v1.version = 1;
+    expect_code(
+        block_on(service.put_recovery_backup(SENDER, v1, now())),
+        FscpV2ErrorCode::RecoveryBackupUnsupportedVersion,
+    );
+}
+
+#[test]
+fn recovery_backup_kdf_minimum_is_four_iterations() {
+    let identity = TestSigner::from_seed(7);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    let service = backup_service(store(state));
+    let body = recovery_backup_body(Uuid::from_u128(0x7777), 1, 3);
+    expect_code(
+        block_on(service.put_recovery_backup(SENDER, body, now())),
+        FscpV2ErrorCode::RecoveryBackupKdfNotAllowed,
+    );
+}
+
+// ── POST epochs ─────────────────────────────────────────────────────────────
+
+const GENESIS_DEVICE: Uuid = uuid::uuid!("99990000-0000-4000-8000-000000000001");
+
+fn epoch_request(
+    identity: &TestSigner,
+    device_signer: &TestSigner,
+    epoch: Uuid,
+    idempotency_key: Uuid,
+) -> CreateEpochV2RequestDto {
+    let bundle = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: GENESIS_DEVICE,
+        key_epoch_id: epoch,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer,
+        identity: Some(identity),
+        pre_key_ids: Vec::new(),
+    });
+    let hash = manifest_hash(epoch, &[identity_entry(epoch, identity)]);
+    CreateEpochV2RequestDto {
+        idempotency_key,
+        ux_confirmation_id: Uuid::from_u128(0x1234),
+        account_recovery_session_id: None,
+        step_up_token: None,
+        new_key_epoch_id: epoch,
+        new_epoch_account_identity_public_key_base64_url: identity.ed_public_b64(),
+        new_epoch_account_identity_ml_dsa65_public_key_base64_url: identity.ml_public_b64(),
+        new_device_key_id: device_key_id_v2(&SENDER, &GENESIS_DEVICE, &epoch),
+        new_device_key_bundle: bundle,
+        key_backup: key_backup(epoch, 1, 1, &hash),
+    }
+}
+
+#[test]
+fn new_account_init_needs_no_step_up() {
+    let identity = TestSigner::from_seed(8);
+    let device = TestSigner::from_seed(80);
+    let store = store(FakeState::default());
+    let service = epoch_service(store.clone(), SENDER, false);
+    let epoch = Uuid::from_u128(0xaaaa_0000_0000_0002);
+    let request = epoch_request(&identity, &device, epoch, Uuid::from_u128(0x8001));
+    block_on(service.create_epoch(SENDER, request, now())).expect("init");
+
+    let epochs = block_on(store.epoch_records(SENDER)).expect("epochs");
+    assert_eq!(epochs.len(), 1);
+    assert!(epochs[0].is_primary);
+    assert_eq!(epochs[0].key_epoch_id, epoch);
+}
+
+#[test]
+fn bootstrap_from_active_requires_step_up() {
+    let identity = TestSigner::from_seed(9);
+    let device = TestSigner::from_seed(90);
+    let mut state = FakeState::default();
+    state.accounts.insert(
+        SENDER,
+        FscpV2AccountState {
+            state: "Active".into(),
+            freeze: false,
+        },
+    );
+    let store = store(state);
+    let epoch = Uuid::from_u128(0xaaaa_0000_0000_0003);
+    let request = epoch_request(&identity, &device, epoch, Uuid::from_u128(0x8002));
+
+    let no_gate = epoch_service(store.clone(), SENDER, false);
+    expect_code(
+        block_on(no_gate.create_epoch(SENDER, request.clone(), now())),
+        FscpV2ErrorCode::EpochsStepUpRequired,
+    );
+
+    let gate = epoch_service(store.clone(), SENDER, true);
+    let mut with_token = request.clone();
+    with_token.step_up_token = Some("step-up-token".into());
+    block_on(gate.create_epoch(SENDER, with_token, now())).expect("bootstrap");
+    assert_eq!(
+        block_on(store.epoch_records(SENDER)).expect("epochs").len(),
+        1
+    );
+
+    let mut replay = request;
+    replay.step_up_token = Some("step-up-token".into());
+    replay.idempotency_key = Uuid::from_u128(0x8003);
+    expect_code(
+        block_on(gate.create_epoch(SENDER, replay, now())),
+        FscpV2ErrorCode::EpochsNotAllowedInCurrentAccountState,
+    );
+}
+
+#[test]
+fn epoch_exact_replay_is_idempotent_and_different_body_conflicts() {
+    let identity = TestSigner::from_seed(10);
+    let device = TestSigner::from_seed(100);
+    let store = store(FakeState::default());
+    let service = epoch_service(store.clone(), SENDER, false);
+    let epoch = Uuid::from_u128(0xaaaa_0000_0000_0004);
+    let request = epoch_request(&identity, &device, epoch, Uuid::from_u128(0x8004));
+    block_on(service.create_epoch(SENDER, request.clone(), now())).expect("init");
+    block_on(service.create_epoch(SENDER, request, now())).expect("replay");
+
+    let other_identity = TestSigner::from_seed(11);
+    let _ = other_identity;
+    let different = epoch_request(
+        &identity,
+        &device,
+        Uuid::from_u128(0xaaaa_0000_0000_0005),
+        Uuid::from_u128(0x8004),
+    );
+    expect_code(
+        block_on(service.create_epoch(SENDER, different, now())),
+        FscpV2ErrorCode::EpochsNotAllowedInCurrentAccountState,
+    );
+}
+
+#[test]
+fn normal_rotation_locks_the_previous_epoch_and_revokes_its_devices() {
+    let old_identity = TestSigner::from_seed(12);
+    let new_identity = TestSigner::from_seed(13);
+    let device = TestSigner::from_seed(130);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &old_identity);
+    state.records.push(record(
+        SENDER,
+        SENDER_EPOCH,
+        SENDER_DEVICE,
+        SENDER_DEVICE_KEY_ID,
+        DeviceKeyStatusV2::Active,
+        1,
+        json!({
+            "signingEd25519PublicKeyBase64Url": old_identity.ed_public_b64(),
+            "signingMlDsa65PublicKeyBase64Url": old_identity.ml_public_b64(),
+        }),
+    ));
+    state.accounts.insert(
+        SENDER,
+        FscpV2AccountState {
+            state: "Locked".into(),
+            freeze: false,
+        },
+    );
+    let store = store(state);
+    let service = epoch_service(store.clone(), SENDER, false);
+    let epoch = Uuid::from_u128(0xaaaa_0000_0000_0006);
+    let mut request = epoch_request(&new_identity, &device, epoch, Uuid::from_u128(0x8005));
+    request.account_recovery_session_id = Some(Uuid::from_u128(0x5151));
+    block_on(service.create_epoch(SENDER, request, now())).expect("rotation");
+
+    let epochs = block_on(store.epoch_records(SENDER)).expect("epochs");
+    let previous = epochs
+        .iter()
+        .find(|epoch| epoch.key_epoch_id == SENDER_EPOCH)
+        .expect("previous epoch");
+    assert_eq!(previous.status, EpochStatusV2::Locked);
+    assert!(!previous.is_primary);
+    let new = epochs
+        .iter()
+        .find(|row| row.key_epoch_id == epoch)
+        .expect("new epoch");
+    assert!(new.is_primary);
+
+    let devices = block_on(store.device_records(SENDER, SENDER_DEVICE)).expect("devices");
+    assert_eq!(devices[0].status, DeviceKeyStatusV2::Revoked);
+}
+
+#[test]
+fn rotation_without_recovery_session_is_rejected() {
+    let identity = TestSigner::from_seed(14);
+    let device = TestSigner::from_seed(140);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(
+        SENDER,
+        FscpV2AccountState {
+            state: "Locked".into(),
+            freeze: false,
+        },
+    );
+    let store = store(state);
+    let service = epoch_service(store, SENDER, false);
+    let epoch = Uuid::from_u128(0xaaaa_0000_0000_0007);
+    let request = epoch_request(&identity, &device, epoch, Uuid::from_u128(0x8006));
+    expect_status(block_on(service.create_epoch(SENDER, request, now())), 400);
+}
+
+#[test]
+fn epoch_bundle_must_bind_to_the_requested_identity_and_revision() {
+    let identity = TestSigner::from_seed(15);
+    let device = TestSigner::from_seed(150);
+    let other = TestSigner::from_seed(151);
+    let store = store(FakeState::default());
+    let service = epoch_service(store, SENDER, false);
+    let epoch = Uuid::from_u128(0xaaaa_0000_0000_0008);
+
+    let mut request = epoch_request(&identity, &device, epoch, Uuid::from_u128(0x8007));
+    request.new_epoch_account_identity_public_key_base64_url = other.ed_public_b64();
+    expect_status(block_on(service.create_epoch(SENDER, request, now())), 400);
+
+    let mut request = epoch_request(&identity, &device, epoch, Uuid::from_u128(0x8008));
+    request.key_backup.backup_revision = 2;
+    expect_code(
+        block_on(service.create_epoch(SENDER, request, now())),
+        FscpV2ErrorCode::KeyBackupRevisionConflict,
+    );
+
+    let mut request = epoch_request(&identity, &device, epoch, Uuid::from_u128(0x8009));
+    request.key_backup.primary_key_epoch_id = SENDER_EPOCH;
+    expect_code(
+        block_on(service.create_epoch(SENDER, request, now())),
+        FscpV2ErrorCode::KeyBackupEpochMismatch,
+    );
+}
+
+// ── Devices: bundle + approve v2 ────────────────────────────────────────────
+
+const NEW_DEVICE: Uuid = uuid::uuid!("77770000-0000-4000-8000-000000000001");
+
+fn active_state() -> FscpV2AccountState {
+    FscpV2AccountState {
+        state: "Active".into(),
+        freeze: false,
+    }
+}
+
+fn seed_active_device(
+    state: &mut FakeState,
+    epoch: Uuid,
+    signer: &TestSigner,
+    identity: &TestSigner,
+) {
+    let bundle = device_bundle(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: SENDER_DEVICE,
+        key_epoch_id: epoch,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer: signer,
+        identity: Some(identity),
+        pre_key_ids: Vec::new(),
+    });
+    state.records.push(record(
+        SENDER,
+        epoch,
+        SENDER_DEVICE,
+        SENDER_DEVICE_KEY_ID,
+        DeviceKeyStatusV2::Active,
+        1,
+        bundle,
+    ));
+}
+
+fn approve_request(
+    approver: &TestSigner,
+    approving_device_uuid: Uuid,
+    new_device: &TestSigner,
+    new_device_uuid: Uuid,
+    epoch: Uuid,
+) -> ApproveDeviceV2RequestDto {
+    let new_device_key_id = device_key_id_v2(&SENDER, &new_device_uuid, &epoch);
+    let payload = [
+        DEVICE_APPROVE_DOMAIN_V2,
+        &SENDER.to_string(),
+        &epoch.to_string(),
+        &new_device_uuid.to_string(),
+        &approving_device_uuid.to_string(),
+        &new_device_key_id.to_string(),
+        &new_device.ed_public_b64(),
+        &new_device.ml_public_b64(),
+    ]
+    .join(" | ");
+    let (ed25519, ml_dsa) = hybrid_sign(approver, payload.as_bytes());
+    ApproveDeviceV2RequestDto {
+        approving_device_uuid,
+        approval_signature_base64_url: ed25519,
+        approval_ml_dsa65_signature_base64_url: ml_dsa,
+        new_device_key_id,
+        new_device_signing_ed25519_public_key_base64_url: new_device.ed_public_b64(),
+        new_device_signing_ml_dsa65_public_key_base64_url: new_device.ml_public_b64(),
+    }
+}
+
+#[test]
+fn pending_enrollment_writes_and_caps_at_sixteen() {
+    let identity = TestSigner::from_seed(20);
+    let device = TestSigner::from_seed(200);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    let store = store(state);
+    let service = device_service(store.clone());
+
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer: &device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, pending, now())).expect("enroll");
+
+    let records = block_on(store.device_records(SENDER, NEW_DEVICE)).expect("records");
+    assert_eq!(records[0].status, DeviceKeyStatusV2::Pending);
+
+    // Pending bundle нельзя обновить этим эндпоинтом (D42).
+    let updated = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 2,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer: &device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    expect_code(
+        block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, updated, now())),
+        FscpV2ErrorCode::DevicesBundleRevisionConflict,
+    );
+}
+
+#[test]
+fn pending_cap_rejects_the_seventeenth_device() {
+    let identity = TestSigner::from_seed(21);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    for index in 0..16_u128 {
+        let device_uuid = Uuid::from_u128(0x1000 + index);
+        state.records.push(record(
+            SENDER,
+            SENDER_EPOCH,
+            device_uuid,
+            Uuid::from_u128(0x2000 + index),
+            DeviceKeyStatusV2::Pending,
+            1,
+            json!({}),
+        ));
+        state
+            .pending_created
+            .insert((SENDER, SENDER_EPOCH, device_uuid), now());
+    }
+    let store = store(state);
+    let service = device_service(store);
+
+    let device = TestSigner::from_seed(210);
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer: &device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    expect_code(
+        block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, pending, now())),
+        FscpV2ErrorCode::DevicesPendingLimitExceeded,
+    );
+}
+
+#[test]
+fn stale_pending_devices_are_reaped_and_free_a_slot() {
+    let identity = TestSigner::from_seed(22);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    for index in 0..16_u128 {
+        let device_uuid = Uuid::from_u128(0x3000 + index);
+        state.records.push(record(
+            SENDER,
+            SENDER_EPOCH,
+            device_uuid,
+            Uuid::from_u128(0x4000 + index),
+            DeviceKeyStatusV2::Pending,
+            1,
+            json!({}),
+        ));
+        state.pending_created.insert(
+            (SENDER, SENDER_EPOCH, device_uuid),
+            now() - time::Duration::hours(25),
+        );
+    }
+    let store = store(state);
+    let service = device_service(store.clone());
+
+    let device = TestSigner::from_seed(220);
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer: &device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, pending, now()))
+        .expect("stale pending freed the slot");
+}
+
+#[test]
+fn approve_v2_then_active_bundle_publishes() {
+    let identity = TestSigner::from_seed(23);
+    let approver = TestSigner::from_seed(161);
+    let new_device = TestSigner::from_seed(162);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    seed_active_device(&mut state, SENDER_EPOCH, &approver, &identity);
+    let store = store(state);
+    let service = device_service(store.clone());
+
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x6666),
+        device_signer: &new_device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, pending, now())).expect("enroll");
+
+    let approve = approve_request(
+        &approver,
+        SENDER_DEVICE,
+        &new_device,
+        NEW_DEVICE,
+        SENDER_EPOCH,
+    );
+    block_on(service.approve(SENDER, SENDER_EPOCH, NEW_DEVICE, approve, now())).expect("approve");
+
+    // Active bundle после approve сохраняет revision 1 (§3.2).
+    let active = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x6666),
+        device_signer: &new_device,
+        identity: Some(&identity),
+        pre_key_ids: Vec::new(),
+    });
+    block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, active, now()))
+        .expect("activate");
+
+    let records = block_on(store.device_records(SENDER, NEW_DEVICE)).expect("records");
+    assert_eq!(records[0].status, DeviceKeyStatusV2::Active);
+    assert_eq!(records[0].bundle_revision, 1);
+}
+
+#[test]
+fn approve_v2_with_a_foreign_signature_is_rejected() {
+    let identity = TestSigner::from_seed(24);
+    let approver = TestSigner::from_seed(163);
+    let foreign = TestSigner::from_seed(164);
+    let new_device = TestSigner::from_seed(165);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    seed_active_device(&mut state, SENDER_EPOCH, &approver, &identity);
+    let store = store(state);
+    let service = device_service(store);
+
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x7777),
+        device_signer: &new_device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, pending, now())).expect("enroll");
+
+    let approve = approve_request(
+        &foreign,
+        SENDER_DEVICE,
+        &new_device,
+        NEW_DEVICE,
+        SENDER_EPOCH,
+    );
+    match block_on(service.approve(SENDER, SENDER_EPOCH, NEW_DEVICE, approve, now())) {
+        Err(reject) => {
+            assert_eq!(reject.status(), 400, "{reject:?}");
+            assert_eq!(
+                reject.code_str(),
+                Some("messaging.e2e.devices.approval_signature_invalid")
+            );
+        }
+        Ok(value) => panic!("ожидался отказ, получено {value:?}"),
+    }
+}
+
+#[test]
+fn active_bundle_requires_pending_and_approve() {
+    let identity = TestSigner::from_seed(25);
+    let new_device = TestSigner::from_seed(166);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    let store = store(state);
+    let service = device_service(store);
+
+    let active = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x8888),
+        device_signer: &new_device,
+        identity: Some(&identity),
+        pre_key_ids: Vec::new(),
+    });
+    expect_status(
+        block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, active, now())),
+        400,
+    );
+
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x8888),
+        device_signer: &new_device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, pending, now())).expect("enroll");
+
+    let active = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x8888),
+        device_signer: &new_device,
+        identity: Some(&identity),
+        pre_key_ids: Vec::new(),
+    });
+    expect_status(
+        block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, active, now())),
+        400,
+    );
+}
+
+#[test]
+fn active_bundle_update_requires_stored_plus_one_and_retains_the_previous() {
+    let identity = TestSigner::from_seed(26);
+    let device = TestSigner::from_seed(167);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    seed_active_device(&mut state, SENDER_EPOCH, &device, &identity);
+    let store = store(state);
+    let service = device_service(store.clone());
+
+    let updated = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: SENDER_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 2,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer: &device,
+        identity: Some(&identity),
+        pre_key_ids: vec![Uuid::from_u128(0x1234)],
+    });
+    block_on(service.put_bundle(SENDER, SENDER_EPOCH, SENDER_DEVICE, updated, now()))
+        .expect("update");
+
+    let retained = block_on(store.retained_bundle(
+        FscpV2LeaseKey {
+            user_uuid: SENDER,
+            key_epoch_id: SENDER_EPOCH,
+            device_uuid: SENDER_DEVICE,
+        },
+        1,
+    ))
+    .expect("retained");
+    assert!(
+        retained.is_some(),
+        "previous active revision retained (D42)"
+    );
+
+    // Revision +3 (пропуск) → conflict.
+    let skipped = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: SENDER_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 4,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer: &device,
+        identity: Some(&identity),
+        pre_key_ids: Vec::new(),
+    });
+    expect_code(
+        block_on(service.put_bundle(SENDER, SENDER_EPOCH, SENDER_DEVICE, skipped, now())),
+        FscpV2ErrorCode::DevicesBundleRevisionConflict,
+    );
+}
+
+#[test]
+fn active_bundle_update_cannot_rotate_the_signed_pre_key() {
+    let identity = TestSigner::from_seed(27);
+    let device = TestSigner::from_seed(168);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    seed_active_device(&mut state, SENDER_EPOCH, &device, &identity);
+    let store = store(state);
+    let service = device_service(store);
+
+    let rotated = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: SENDER_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 2,
+        signed_pre_key_id: Uuid::from_u128(0x9999),
+        device_signer: &device,
+        identity: Some(&identity),
+        pre_key_ids: Vec::new(),
+    });
+    expect_status(
+        block_on(service.put_bundle(SENDER, SENDER_EPOCH, SENDER_DEVICE, rotated, now())),
+        400,
+    );
+}
+
+// ── D2D recovery v2 ─────────────────────────────────────────────────────────
+
+fn d2d_sign(envelope: &mut Value, source: &TestSigner) {
+    let object = envelope.as_object().expect("envelope object");
+    let canonical = d2d_canonical_without_signature_v2(object).expect("canonical envelope");
+    let preimage = d2d_signature_preimage_v2(&canonical);
+    let (ed25519, ml_dsa) = hybrid_sign(source, &preimage);
+    envelope["sourceDeviceSignature"] = json!({
+        "ed25519Base64Url": ed25519,
+        "mlDsa65Base64Url": ml_dsa,
+    });
+}
+
+fn d2d_envelope(
+    source: &TestSigner,
+    target_device_key_id: Uuid,
+    epoch: Uuid,
+    subset_count: u32,
+) -> Value {
+    let mut envelope = json!({
+        "version": 2,
+        "recoveryRequestId": Uuid::from_u128(0x0d2d).to_string(),
+        "userUuid": SENDER.to_string(),
+        "sourceDeviceUuid": SENDER_DEVICE.to_string(),
+        "targetDeviceUuid": RECEIVER_DEVICE.to_string(),
+        "targetDeviceKeyId": target_device_key_id.to_string(),
+        "transferredKeyEpochIds": [epoch.to_string()],
+        "subsetKeyEpochIds": [epoch.to_string()],
+        "subsetIndex": 0,
+        "subsetCount": subset_count,
+        "ephemeralPublicKeyBase64Url": key32(0x01),
+        "kemCiphertextBase64Url": encode_base64url_v2(&[0x02; 1088]),
+        "saltBase64Url": key32(0x03),
+        "aead": { "name": "xchacha20-poly1305", "nonceBase64Url": encode_base64url_v2(&[0x04; 24]) },
+        "ciphertextBase64Url": encode_base64url_v2(&[0x05; 48]),
+        "sourceSigningPublicKey": {
+            "ed25519Base64Url": source.ed_public_b64(),
+            "mlDsa65Base64Url": source.ml_public_b64(),
+        },
+    });
+    let object = envelope.as_object().expect("envelope object");
+    let canonical = d2d_canonical_without_signature_v2(object).expect("canonical envelope");
+    let preimage = d2d_signature_preimage_v2(&canonical);
+    let (ed25519, ml_dsa) = hybrid_sign(source, &preimage);
+    envelope["sourceDeviceSignature"] = json!({
+        "ed25519Base64Url": ed25519,
+        "mlDsa65Base64Url": ml_dsa,
+    });
+    envelope
+}
+
+fn d2d_state(source: &TestSigner, target_signer: &TestSigner) -> FakeState {
+    let mut state = FakeState::default();
+    state.accounts.insert(SENDER, active_state());
+    state.records.push(record(
+        SENDER,
+        RECEIVER_EPOCH,
+        SENDER_DEVICE,
+        SENDER_DEVICE_KEY_ID,
+        DeviceKeyStatusV2::Active,
+        1,
+        json!({
+            "signingEd25519PublicKeyBase64Url": source.ed_public_b64(),
+            "signingMlDsa65PublicKeyBase64Url": source.ml_public_b64(),
+        }),
+    ));
+    state.records.push(record(
+        SENDER,
+        RECEIVER_EPOCH,
+        RECEIVER_DEVICE,
+        RECEIVER_DEVICE_KEY_ID,
+        DeviceKeyStatusV2::Pending,
+        1,
+        json!({}),
+    ));
+    let _ = target_signer;
+    state
+}
+
+#[test]
+fn d2d_single_envelope_is_stored_and_fetched() {
+    let source = TestSigner::from_seed(30);
+    let target = TestSigner::from_seed(31);
+    let store = store(d2d_state(&source, &target));
+    let service = d2d_service(store.clone());
+    let envelope = d2d_envelope(&source, RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH, 1);
+
+    let response = block_on(service.post_envelope(
+        SENDER,
+        RECEIVER_EPOCH,
+        RECEIVER_DEVICE,
+        PostDeviceRecoveryEnvelopeRequestDto {
+            envelope: envelope.clone(),
+            trusted_device_approval_token: None,
+        },
+    ))
+    .expect("post envelope");
+    assert_eq!(response.recovery_request_id, Uuid::from_u128(0x0d2d));
+
+    let fetched = block_on(service.get_envelope(SENDER, RECEIVER_EPOCH, RECEIVER_DEVICE))
+        .expect("get envelope");
+    assert_eq!(fetched.envelope, envelope);
+}
+
+#[test]
+fn d2d_subset_count_above_one_is_envelope_invalid() {
+    let source = TestSigner::from_seed(32);
+    let target = TestSigner::from_seed(33);
+    let store = store(d2d_state(&source, &target));
+    let service = d2d_service(store);
+    let envelope = d2d_envelope(&source, RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH, 2);
+    expect_code(
+        block_on(service.post_envelope(
+            SENDER,
+            RECEIVER_EPOCH,
+            RECEIVER_DEVICE,
+            PostDeviceRecoveryEnvelopeRequestDto {
+                envelope,
+                trusted_device_approval_token: None,
+            },
+        )),
+        FscpV2ErrorCode::DevicesRecoverKeyEnvelopeInvalid,
+    );
+}
+
+#[test]
+fn d2d_tampered_signature_is_envelope_invalid() {
+    let source = TestSigner::from_seed(34);
+    let target = TestSigner::from_seed(35);
+    let store = store(d2d_state(&source, &target));
+    let service = d2d_service(store);
+    let mut envelope = d2d_envelope(&source, RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH, 1);
+    envelope["recoveryRequestId"] = json!(Uuid::from_u128(0x0d2e).to_string());
+    expect_code(
+        block_on(service.post_envelope(
+            SENDER,
+            RECEIVER_EPOCH,
+            RECEIVER_DEVICE,
+            PostDeviceRecoveryEnvelopeRequestDto {
+                envelope,
+                trusted_device_approval_token: None,
+            },
+        )),
+        FscpV2ErrorCode::DevicesRecoverKeyEnvelopeInvalid,
+    );
+}
+
+#[test]
+fn d2d_target_key_id_must_match_the_registry() {
+    let source = TestSigner::from_seed(36);
+    let target = TestSigner::from_seed(37);
+    let store = store(d2d_state(&source, &target));
+    let service = d2d_service(store);
+    let envelope = d2d_envelope(&source, Uuid::from_u128(0xdead), RECEIVER_EPOCH, 1);
+    expect_code(
+        block_on(service.post_envelope(
+            SENDER,
+            RECEIVER_EPOCH,
+            RECEIVER_DEVICE,
+            PostDeviceRecoveryEnvelopeRequestDto {
+                envelope,
+                trusted_device_approval_token: None,
+            },
+        )),
+        FscpV2ErrorCode::DevicesRecoverKeyEnvelopeInvalid,
+    );
+}
+
+#[test]
+fn d2d_same_request_id_with_a_different_body_is_subset_conflict() {
+    let source = TestSigner::from_seed(38);
+    let target = TestSigner::from_seed(39);
+    let store = store(d2d_state(&source, &target));
+    let service = d2d_service(store);
+    let envelope = d2d_envelope(&source, RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH, 1);
+    block_on(service.post_envelope(
+        SENDER,
+        RECEIVER_EPOCH,
+        RECEIVER_DEVICE,
+        PostDeviceRecoveryEnvelopeRequestDto {
+            envelope: envelope.clone(),
+            trusted_device_approval_token: None,
+        },
+    ))
+    .expect("first post");
+
+    let mut other = envelope;
+    other["ciphertextBase64Url"] = json!(encode_base64url_v2(&[0x09; 48]));
+    d2d_sign(&mut other, &source);
+    expect_code(
+        block_on(service.post_envelope(
+            SENDER,
+            RECEIVER_EPOCH,
+            RECEIVER_DEVICE,
+            PostDeviceRecoveryEnvelopeRequestDto {
+                envelope: other,
+                trusted_device_approval_token: None,
+            },
+        )),
+        FscpV2ErrorCode::DevicesRecoverKeySubsetConflict,
+    );
+}
+
+// ── unlock-complete v2 ──────────────────────────────────────────────────────
+
+fn unlock_request(
+    identity: &TestSigner,
+    device_signer: &TestSigner,
+    backup_revision: u64,
+    idempotency_key: Uuid,
+) -> UnlockCompleteV2RequestDto {
+    let device_uuid = Uuid::from_u128(0x9999_0000_0000_0002);
+    let bundle = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer,
+        identity: Some(identity),
+        pre_key_ids: Vec::new(),
+    });
+    let mut request = UnlockCompleteV2RequestDto {
+        reset_request_id: Uuid::from_u128(0x5001),
+        idempotency_key,
+        challenge_id: Uuid::from_u128(0x5002),
+        recovered_key_epoch_ids: vec![SENDER_EPOCH],
+        epoch_identity_public_keys: vec![EpochIdentityPublicKeyV2Dto {
+            key_epoch_id: SENDER_EPOCH,
+            epoch_account_identity_public_key_base64_url: identity.ed_public_b64(),
+            epoch_account_identity_ml_dsa65_public_key_base64_url: identity.ml_public_b64(),
+        }],
+        epoch_unlock_signatures: vec![EpochUnlockSignatureV2Dto {
+            key_epoch_id: SENDER_EPOCH,
+            ed25519_base64_url: String::new(),
+            ml_dsa65_base64_url: String::new(),
+        }],
+        key_backup: key_backup(SENDER_EPOCH, backup_revision, 1, &hash32(0x31)),
+        new_device_key_id: device_key_id_v2(&SENDER, &device_uuid, &SENDER_EPOCH),
+        new_device_key_bundle: bundle,
+        recovery_unlock_token: None,
+        trusted_device_approval_token: None,
+    };
+    sign_unlock(identity, &mut request);
+    request
+}
+
+fn sign_unlock(identity: &TestSigner, request: &mut UnlockCompleteV2RequestDto) {
+    let identity_ids: Vec<String> = request
+        .epoch_identity_public_keys
+        .iter()
+        .map(|entry| entry.key_epoch_id.to_string())
+        .collect();
+    let identity_keys: Vec<fscp_core::v2::backup::UnlockIdentityKeyV2<'_>> = request
+        .epoch_identity_public_keys
+        .iter()
+        .zip(identity_ids.iter())
+        .map(
+            |(entry, key_epoch_id)| fscp_core::v2::backup::UnlockIdentityKeyV2 {
+                key_epoch_id,
+                ed25519_public_key_base64_url: &entry.epoch_account_identity_public_key_base64_url,
+                ml_dsa65_public_key_base64_url: &entry
+                    .epoch_account_identity_ml_dsa65_public_key_base64_url,
+            },
+        )
+        .collect();
+    let identity_hash =
+        fscp_core::v2::backup::unlock_identity_keys_hash_v2(&identity_keys).expect("identity hash");
+    let bundle_value = serde_json::to_value(&request.new_device_key_bundle).expect("bundle value");
+    let bundle_canonical = canonical_json_v2_bytes(&bundle_value).expect("bundle canonical");
+    let bundle_hash = fscp_core::v2::backup::new_device_key_bundle_hash_v2(&bundle_canonical);
+    let recovered_ids: Vec<String> = request
+        .recovered_key_epoch_ids
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let recovered: Vec<&str> = recovered_ids.iter().map(String::as_str).collect();
+    let user_uuid = SENDER.to_string();
+    let reset_request_id = request.reset_request_id.to_string();
+    let challenge_id = request.challenge_id.to_string();
+    let backup_key_id = request.key_backup.backup_key_id.to_string();
+    let primary_key_epoch_id = request.key_backup.primary_key_epoch_id.to_string();
+    let payload = fscp_core::v2::backup::unlock_complete_payload_v2(
+        &fscp_core::v2::backup::UnlockCompleteFieldsV2 {
+            user_uuid: &user_uuid,
+            reset_request_id: &reset_request_id,
+            challenge_id: &challenge_id,
+            backup_key_id: &backup_key_id,
+            backup_revision: request.key_backup.backup_revision,
+            primary_key_epoch_id: &primary_key_epoch_id,
+            epoch_set_revision: request.key_backup.epoch_set_revision,
+            epoch_set_hash_base64_url: &request.key_backup.epoch_set_hash_base64_url,
+            recovered_key_epoch_ids: &recovered,
+            epoch_identity_public_keys_hash_base64_url: &identity_hash,
+            new_device_key_bundle_hash_base64_url: &bundle_hash,
+        },
+    )
+    .expect("payload");
+    let (ed25519, ml_dsa) = hybrid_sign(identity, payload.as_bytes());
+    request.epoch_unlock_signatures = vec![EpochUnlockSignatureV2Dto {
+        key_epoch_id: SENDER_EPOCH,
+        ed25519_base64_url: ed25519,
+        ml_dsa65_base64_url: ml_dsa,
+    }];
+}
+
+#[test]
+fn unlock_complete_first_recovery_creates_the_identity_row() {
+    let identity = TestSigner::from_seed(40);
+    let device = TestSigner::from_seed(169);
+    let store = store(FakeState::default());
+    let service = unlock_service(store.clone());
+    let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9001));
+    block_on(service.unlock_complete(SENDER, request, now())).expect("first recovery");
+
+    let epochs = block_on(store.epoch_records(SENDER)).expect("epochs");
+    let created = epochs
+        .iter()
+        .find(|epoch| epoch.key_epoch_id == SENDER_EPOCH)
+        .expect("identity row created");
+    assert_eq!(
+        created.ed25519_public_key_base64_url,
+        identity.ed_public_b64()
+    );
+}
+
+#[test]
+fn unlock_complete_repeat_is_idempotent_and_conflicting_identity_is_rejected() {
+    let identity = TestSigner::from_seed(41);
+    let device = TestSigner::from_seed(170);
+    let store = store(FakeState::default());
+    let service = unlock_service(store.clone());
+    let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9002));
+    block_on(service.unlock_complete(SENDER, request.clone(), now())).expect("first");
+    block_on(service.unlock_complete(SENDER, request, now())).expect("replay");
+
+    let other = TestSigner::from_seed(171);
+    let conflicting = unlock_request(&other, &device, 2, Uuid::from_u128(0x9003));
+    expect_code(
+        block_on(service.unlock_complete(SENDER, conflicting, now())),
+        FscpV2ErrorCode::KeyBackupIdentityConflict,
+    );
+}
+
+#[test]
+fn unlock_complete_tampered_signature_is_rejected() {
+    let identity = TestSigner::from_seed(42);
+    let device = TestSigner::from_seed(172);
+    let store = store(FakeState::default());
+    let service = unlock_service(store);
+    let mut request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9004));
+    request.key_backup.backup_revision = 5;
+    match block_on(service.unlock_complete(SENDER, request, now())) {
+        Err(reject) => {
+            assert_eq!(
+                reject.code_str(),
+                Some("messaging.e2e.unlock_complete.signature_invalid"),
+                "{reject:?}"
+            );
+        }
+        Ok(value) => panic!("ожидался отказ, получено {value:?}"),
+    }
+}
+
+#[test]
+fn unlock_complete_set_sync_precedes_the_primary_cross_check() {
+    let identity = TestSigner::from_seed(43);
+    let device = TestSigner::from_seed(173);
+    let store = store(FakeState::default());
+    let service = unlock_service(store);
+    let mut request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9005));
+    // Наборы recoveredKeyEpochIds/identity/signatures разошлись → §10.3 требует
+    // синхронности до outer-проверок.
+    request.recovered_key_epoch_ids = vec![RECEIVER_EPOCH];
+    expect_code(
+        block_on(service.unlock_complete(SENDER, request, now())),
+        FscpV2ErrorCode::KeyBackupManifestMismatch,
+    );
+}
+
+// ── B2: recovery backup без primary epoch (§10.2/D33) ───────────────────────
+
+#[test]
+fn b2_recovery_backup_get_without_a_primary_epoch_serves_the_stored_record() {
+    let recovery_key = Uuid::from_u128(0xdeed_0001);
+    let body = recovery_backup_body(recovery_key, 1, 4);
+    let mut state = FakeState::default();
+    state.accounts.insert(
+        SENDER,
+        FscpV2AccountState {
+            state: "Recovering".into(),
+            freeze: false,
+        },
+    );
+    // First recovery после reset: epoch-строк ещё нет, но record уже загружен.
+    state.recovery_backups.insert(
+        SENDER,
+        FscpV2StoredRecoveryBackup {
+            primary_key_epoch_id: SENDER_EPOCH,
+            recovery_key_id: recovery_key,
+            recovery_revision: 1,
+            epoch_set_revision: 1,
+            epoch_set_hash_base64_url: hash32(0x12),
+            record_canonical_json: serde_json::to_string(&body).expect("recovery json"),
+            used_at: None,
+            updated_at: now(),
+        },
+    );
+    let service = backup_service(store(state));
+
+    let fetched =
+        block_on(service.get_recovery_backup(SENDER, recovery_key)).expect("get without primary");
+    assert_eq!(fetched.watermark.primary_key_epoch_id, SENDER_EPOCH);
+    assert_eq!(fetched.watermark.last_backup_revision, 0);
+    assert_eq!(fetched.watermark.last_recovery_revision, 0);
+    assert_eq!(fetched.recovery_backup.recovery_revision, 1);
+    assert_eq!(fetched.recovery_backup.recovery_key_id, recovery_key);
+}
+
+// ── B1: FSM аккаунта в той же транзакции (§3.5–§3.7; `e2e_security.md` FSM) ──
+
+fn epoch_write_fixture(epoch: Uuid, transition: Option<FscpV2StateTransition>) -> FscpV2EpochWrite {
+    FscpV2EpochWrite {
+        user_uuid: SENDER,
+        new_key_epoch_id: epoch,
+        new_identity: FscpV2EpochIdentityWrite {
+            key_epoch_id: epoch,
+            status: EpochStatusV2::Active,
+            ed25519_public_key_base64_url: hash32(0x61),
+            ml_dsa65_public_key_base64_url: hash32(0x62),
+        },
+        previous_primary: None,
+        backup: FscpV2KeyBackupWrite {
+            user_uuid: SENDER,
+            primary_key_epoch_id: epoch,
+            backup_key_id: Uuid::from_u128(0xbacc_0001),
+            backup_revision: 1,
+            epoch_set_revision: 1,
+            epoch_set_hash_base64_url: hash32(0x63),
+            record_canonical_json: "{}".into(),
+            identities: Vec::new(),
+            now: now(),
+        },
+        genesis_device: FscpV2GenesisDevice {
+            device_uuid: GENESIS_DEVICE,
+            device_key_id: Uuid::from_u128(0x6400),
+            bundle_canonical_json: "{}".into(),
+            bundle_revision: 1,
+        },
+        state_transition: transition,
+        idempotency_key: Uuid::from_u128(0x9501),
+        idempotency_body_hash: hex::encode([0xaa_u8; 32]),
+        now: now(),
+    }
+}
+
+fn unlock_write_fixture(transition: Option<FscpV2StateTransition>) -> FscpV2UnlockWrite {
+    FscpV2UnlockWrite {
+        user_uuid: SENDER,
+        backup: FscpV2KeyBackupWrite {
+            user_uuid: SENDER,
+            primary_key_epoch_id: SENDER_EPOCH,
+            backup_key_id: Uuid::from_u128(0xbacc_0002),
+            backup_revision: 1,
+            epoch_set_revision: 1,
+            epoch_set_hash_base64_url: hash32(0x64),
+            record_canonical_json: "{}".into(),
+            identities: Vec::new(),
+            now: now(),
+        },
+        identities: vec![FscpV2EpochIdentityWrite {
+            key_epoch_id: SENDER_EPOCH,
+            status: EpochStatusV2::Active,
+            ed25519_public_key_base64_url: hash32(0x65),
+            ml_dsa65_public_key_base64_url: hash32(0x66),
+        }],
+        state_transition: transition,
+        idempotency_key: Uuid::from_u128(0x9502),
+        idempotency_body_hash: hex::encode([0xbb_u8; 32]),
+        now: now(),
+    }
+}
+
+#[test]
+fn b1_epoch_state_cas_mismatch_writes_no_epoch_and_no_backup() {
+    let mut state = FakeState::default();
+    state.accounts.insert(SENDER, active_state());
+    let store = store(state);
+    let epoch = Uuid::from_u128(0xbbbb_0000_0000_0010);
+
+    let outcome = block_on(store.create_epoch(epoch_write_fixture(
+        epoch,
+        Some(FscpV2StateTransition {
+            from: Some("Locked".into()),
+            to: "ActiveNewEpoch",
+        }),
+    )))
+    .expect("store");
+
+    assert!(matches!(outcome, FscpV2EpochWriteOutcome::NotAllowed));
+    store.with(|state| {
+        assert!(state.epochs.is_empty(), "CAS miss leaves no epoch row");
+        assert!(state.key_backups.is_empty(), "CAS miss leaves no backup");
+        assert_eq!(
+            state.accounts.get(&SENDER).expect("state row").state,
+            "Active"
+        );
+    });
+}
+
+#[test]
+fn b1_unlock_state_cas_mismatch_writes_no_backup() {
+    let mut state = FakeState::default();
+    state.accounts.insert(SENDER, active_state());
+    let store = store(state);
+
+    let outcome = block_on(store.unlock_complete(unlock_write_fixture(Some(
+        FscpV2StateTransition {
+            from: Some("Recovering".into()),
+            to: "Active",
+        },
+    ))))
+    .expect("store");
+
+    assert!(matches!(outcome, FscpV2UnlockWriteOutcome::StateConflict));
+    store.with(|state| {
+        assert!(state.epochs.is_empty(), "CAS miss leaves no identity row");
+        assert!(state.key_backups.is_empty(), "CAS miss leaves no backup");
+        assert_eq!(
+            state.accounts.get(&SENDER).expect("state row").state,
+            "Active"
+        );
+    });
+}
+
+#[test]
+fn b1_init_not_initialized_to_active_unlocks_bundle_approve_and_key_backup() {
+    let identity = TestSigner::from_seed(48);
+    let genesis = TestSigner::from_seed(181);
+    let new_device = TestSigner::from_seed(182);
+    let store = store(FakeState::default());
+    let epoch = Uuid::from_u128(0xbbbb_0000_0000_0001);
+    let epochs = epoch_service(store.clone(), SENDER, false);
+    block_on(epochs.create_epoch(
+        SENDER,
+        epoch_request(&identity, &genesis, epoch, Uuid::from_u128(0x9401)),
+        now(),
+    ))
+    .expect("init");
+
+    let account = block_on(store.account_state(SENDER))
+        .expect("state")
+        .expect("row");
+    assert_eq!(
+        account.state, "Active",
+        "init: not_initialized -> active (D32)"
+    );
+
+    let devices = device_service(store.clone());
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: epoch,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x6666),
+        device_signer: &new_device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    block_on(devices.put_bundle(SENDER, epoch, NEW_DEVICE, pending, now()))
+        .expect("pending bundle");
+
+    let approve = approve_request(&genesis, GENESIS_DEVICE, &new_device, NEW_DEVICE, epoch);
+    block_on(devices.approve(SENDER, epoch, NEW_DEVICE, approve, now())).expect("approve");
+
+    let active = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: epoch,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x6666),
+        device_signer: &new_device,
+        identity: Some(&identity),
+        pre_key_ids: Vec::new(),
+    });
+    block_on(devices.put_bundle(SENDER, epoch, NEW_DEVICE, active, now())).expect("active bundle");
+
+    let entries = vec![identity_entry(epoch, &identity)];
+    let backup = backup_service(store.clone());
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(epoch, 2, 1, &manifest_hash(epoch, &entries)),
+        epoch_set_manifest: manifest(epoch, 1, &entries),
+    };
+    block_on(backup.put_key_backup(SENDER, request, now())).expect("key backup after init");
+
+    let stored = block_on(backup.get_key_backup(SENDER)).expect("get key backup");
+    assert_eq!(stored.key_backup.backup_revision, 2);
+    assert_eq!(stored.watermark.last_backup_revision, 2);
+}
+
+#[test]
+fn b1_rotation_locked_to_active_new_epoch_allows_device_and_backup_writes() {
+    let old_identity = TestSigner::from_seed(49);
+    let new_identity = TestSigner::from_seed(50);
+    let genesis = TestSigner::from_seed(183);
+    let new_device = TestSigner::from_seed(184);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &old_identity);
+    state.accounts.insert(
+        SENDER,
+        FscpV2AccountState {
+            state: "Locked".into(),
+            freeze: false,
+        },
+    );
+    let store = store(state);
+    let epoch = Uuid::from_u128(0xbbbb_0000_0000_0002);
+    let epochs = epoch_service(store.clone(), SENDER, false);
+    let mut request = epoch_request(&new_identity, &genesis, epoch, Uuid::from_u128(0x9402));
+    request.account_recovery_session_id = Some(Uuid::from_u128(0x5252));
+    block_on(epochs.create_epoch(SENDER, request, now())).expect("rotation");
+
+    let account = block_on(store.account_state(SENDER))
+        .expect("state")
+        .expect("row");
+    assert_eq!(
+        account.state, "ActiveNewEpoch",
+        "rotation: locked -> active_new_epoch (D41)"
+    );
+
+    let devices = device_service(store.clone());
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: epoch,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x6767),
+        device_signer: &new_device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    block_on(devices.put_bundle(SENDER, epoch, NEW_DEVICE, pending, now()))
+        .expect("pending in the new epoch");
+
+    let entries = vec![
+        (
+            SENDER_EPOCH,
+            EpochStatusV2::Locked,
+            old_identity.ed_public_b64(),
+            old_identity.ml_public_b64(),
+        ),
+        identity_entry(epoch, &new_identity),
+    ];
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(epoch, 2, 2, &manifest_hash(epoch, &entries)),
+        epoch_set_manifest: manifest(epoch, 2, &entries),
+    };
+    let backup = backup_service(store.clone());
+    block_on(backup.put_key_backup(SENDER, request, now())).expect("key backup after rotation");
+
+    let stored = block_on(backup.get_key_backup(SENDER)).expect("get key backup");
+    assert_eq!(stored.key_backup.primary_key_epoch_id, epoch);
+    assert_eq!(stored.watermark.last_backup_revision, 2);
+}
+
+// ── M1: active→active не меняет §3.2 security-поля (D54) ───────────────────
+
+#[test]
+fn m1_active_bundle_cannot_change_signing_keys_without_a_new_device() {
+    let identity = TestSigner::from_seed(51);
+    let device = TestSigner::from_seed(185);
+    let replacement = TestSigner::from_seed(186);
+    let other_identity = TestSigner::from_seed(187);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    let stored_bundle = device_bundle(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: SENDER_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer: &device,
+        identity: Some(&identity),
+        pre_key_ids: Vec::new(),
+    });
+    state.records.push(record(
+        SENDER,
+        SENDER_EPOCH,
+        SENDER_DEVICE,
+        SENDER_DEVICE_KEY_ID,
+        DeviceKeyStatusV2::Active,
+        1,
+        stored_bundle,
+    ));
+    let store = store(state);
+    let service = device_service(store.clone());
+
+    // Новые signing keys, тот же deviceUuid, revision + 1, без approve → 400.
+    let rotated = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: SENDER_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 2,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer: &replacement,
+        identity: Some(&identity),
+        pre_key_ids: Vec::new(),
+    });
+    expect_status(
+        block_on(service.put_bundle(SENDER, SENDER_EPOCH, SENDER_DEVICE, rotated, now())),
+        400,
+    );
+
+    // Account identity (обе половины) тоже не меняется без новой epoch/device.
+    let rebound = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: SENDER_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 2,
+        signed_pre_key_id: Uuid::from_u128(0x5555),
+        device_signer: &device,
+        identity: Some(&other_identity),
+        pre_key_ids: Vec::new(),
+    });
+    expect_code(
+        block_on(service.put_bundle(SENDER, SENDER_EPOCH, SENDER_DEVICE, rebound, now())),
+        FscpV2ErrorCode::KeyBackupIdentityConflict,
+    );
+
+    let records = block_on(store.device_records(SENDER, SENDER_DEVICE)).expect("records");
+    assert_eq!(
+        records[0].bundle_revision, 1,
+        "a key change without a new device/approve is never stored"
+    );
+}
+
+// ── m5: неизменный epochSetRevision ⇒ неизменный epochSetHash (§10.3) ──────
+
+#[test]
+fn m5_same_epoch_set_revision_must_keep_the_same_hash() {
+    let identity = TestSigner::from_seed(52);
+    let extra = TestSigner::from_seed(188);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    let service = backup_service(store(state));
+
+    let entries = vec![identity_entry(SENDER_EPOCH, &identity)];
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(SENDER_EPOCH, 1, 1, &manifest_hash(SENDER_EPOCH, &entries)),
+        epoch_set_manifest: manifest(SENDER_EPOCH, 1, &entries),
+    };
+    block_on(service.put_key_backup(SENDER, request, now())).expect("first backup");
+
+    // Тот же epochSetRevision, но другой epoch set: hash изменился без bump'а
+    // revision — session-only merge не переписывает epoch set (§10.3).
+    let other_epoch = Uuid::from_u128(0xcccc_0000_0000_0010);
+    let mut grew = entries.clone();
+    grew.push(identity_entry(other_epoch, &extra));
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(SENDER_EPOCH, 2, 1, &manifest_hash(SENDER_EPOCH, &grew)),
+        epoch_set_manifest: manifest(SENDER_EPOCH, 1, &grew),
+    };
+    expect_code(
+        block_on(service.put_key_backup(SENDER, request, now())),
+        FscpV2ErrorCode::KeyBackupManifestMismatch,
+    );
+}
+
+// ── D2D limits (D61/D65) ────────────────────────────────────────────────────
+
+#[test]
+fn d2d_envelope_above_the_four_mib_cap_is_too_large() {
+    let source = TestSigner::from_seed(53);
+    let target = TestSigner::from_seed(189);
+    let store = store(d2d_state(&source, &target));
+    let service = d2d_service(store);
+    let mut envelope = d2d_envelope(&source, RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH, 1);
+    // Outer canonical envelope ≤ 4 MiB проверяется сервером до подписи/registry;
+    // per-epoch plaintext ≤ 2 MiB — client-side (сервер ciphertext не видит).
+    envelope["ciphertextBase64Url"] = json!(encode_base64url_v2(&vec![0x05_u8; 4 * 1024 * 1024]));
+    expect_code(
+        block_on(service.post_envelope(
+            SENDER,
+            RECEIVER_EPOCH,
+            RECEIVER_DEVICE,
+            PostDeviceRecoveryEnvelopeRequestDto {
+                envelope,
+                trusted_device_approval_token: None,
+            },
+        )),
+        FscpV2ErrorCode::DevicesRecoverKeyEnvelopeTooLarge,
+    );
+}

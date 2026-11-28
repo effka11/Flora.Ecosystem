@@ -26,8 +26,14 @@
 //!   kernel ([`ensure_registered_device`] / [`register_pending_device`] / [`list_devices`] /
 //!   [`approve_pending_device`] / [`convert_legacy_device_identity`] over [`FscpDeviceApi`], and the
 //!   device recovery slice
-//! ([`deliver_recovery_envelope`] / [`open_recovered_material`] /
-//! [`build_unlock_complete_payload`] / [`complete_unlock_recovery`] over [`FscpRecoveryApi`]).
+//!   ([`deliver_recovery_envelope`] / [`open_recovered_material`] /
+//!   [`build_unlock_complete_payload`] / [`complete_unlock_recovery`] over [`FscpRecoveryApi`]).
+//!   The `fcs2` feature adds the FCS-2 delivery surface ([`v2`]): pending/active
+//!   device identity, pre-key lease verification, and the persisted replay and
+//!   outbox ports with their orchestration (`FCS2-3b-1`), and the backup /
+//!   recovery orchestration ([`v2_backup`]): the §10.3 routes, the sealed
+//!   revision pin/watermark and the D44/D62/D66 merge-prune-write flow
+//!   (`FCS2-3b-2`).
 //!
 //! # Boundaries
 //!
@@ -56,6 +62,10 @@ mod recovery;
 mod resilience;
 mod resolve;
 mod sync;
+#[cfg(feature = "fcs2")]
+pub mod v2;
+#[cfg(feature = "fcs2")]
+pub mod v2_backup;
 
 pub use bootstrap::{
     FscpBootstrapError, FscpPublishFailure, FscpPublishOutcome, FscpServerBundle, FscpSyncError,

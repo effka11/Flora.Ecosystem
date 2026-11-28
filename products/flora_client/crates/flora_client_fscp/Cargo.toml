@@ -10,6 +10,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# FCS-2 (`fscp_v2.md`) client delivery surface (`FCS2-3b-1`): device identity,
+# pre-key lease, replay/outbox ports and their orchestration. Default builds keep
+# the v1 profile untouched.
+fcs2 = ["fscp-client/fcs2"]
+
 [dependencies]
 # `next_architecture.md` §8.1: FSCP transport/orchestration. `fscp-client` is the I/O-free kernel;
 # the `flora-client` family owns the core ports and state. Every side effect is pulled through a
