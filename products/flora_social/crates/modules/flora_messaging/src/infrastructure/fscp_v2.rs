@@ -38,9 +38,9 @@ use crate::application::fscp_v2::types::{
     FscpV2EpochRecord, FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2Idempotency,
     FscpV2KeyBackupWrite, FscpV2LeaseKey, FscpV2LeaseRow, FscpV2PendingDevice,
     FscpV2PersistOutcome, FscpV2RecoveryBackupWrite, FscpV2ReserveLease, FscpV2ReserveOutcome,
-    FscpV2RetainedBundle, FscpV2StateTransition, FscpV2Store, FscpV2StoredD2dEnvelope,
-    FscpV2StoredKeyBackup, FscpV2StoredRecoveryBackup, FscpV2StoredSend, FscpV2UnlockWrite,
-    FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
+    FscpV2RetainedBundle, FscpV2StateTransition, FscpV2Store, FscpV2StoredApproval,
+    FscpV2StoredD2dEnvelope, FscpV2StoredKeyBackup, FscpV2StoredRecoveryBackup, FscpV2StoredSend,
+    FscpV2UnlockWrite, FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
 };
 use crate::application::fscp_v2::unlock::UNLOCK_V2_IDEMPOTENCY_SCOPE;
 use crate::infrastructure::e2e_epochs::E2eEpochRepoError;
@@ -1740,8 +1740,10 @@ impl FscpV2Store for FscpV2PgStore {
                         (user_uuid, key_epoch_id, device_uuid, device_key_id,
                          approving_device_uuid,
                          new_device_signing_ed25519_public_key_base64_url,
-                         new_device_signing_ml_dsa65_public_key_base64_url, created_at)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                         new_device_signing_ml_dsa65_public_key_base64_url,
+                         approval_signature_base64_url,
+                         approval_ml_dsa65_signature_base64_url, approved_at)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                     "#,
                 )
                 .bind(write.user_uuid)
@@ -1751,6 +1753,8 @@ impl FscpV2Store for FscpV2PgStore {
                 .bind(write.approving_device_uuid)
                 .bind(&write.new_device_signing_ed25519_public_key_base64_url)
                 .bind(&write.new_device_signing_ml_dsa65_public_key_base64_url)
+                .bind(&write.approval_signature_base64_url)
+                .bind(&write.approval_ml_dsa65_signature_base64_url)
                 .bind(write.now)
                 .execute(&mut *tx)
                 .await
@@ -1758,6 +1762,61 @@ impl FscpV2Store for FscpV2PgStore {
             }
             tx.commit().await.map_err(|e| e.to_string())?;
             Ok(FscpV2ApproveOutcome::Recorded)
+        })
+    }
+
+    fn device_approval<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredApproval>, String>> {
+        Box::pin(async move {
+            // Owner-scoped: another account's record is invisible (404 without an
+            // existence leak). With several epochs per device, the primary epoch
+            // wins (§3.7).
+            let row = sqlx::query(
+                r#"
+                SELECT a.key_epoch_id, a.device_key_id, a.approving_device_uuid,
+                       a.new_device_signing_ed25519_public_key_base64_url,
+                       a.new_device_signing_ml_dsa65_public_key_base64_url,
+                       a.approval_signature_base64_url,
+                       a.approval_ml_dsa65_signature_base64_url, a.approved_at
+                FROM flora_core.user_device_approvals_v2 a
+                LEFT JOIN flora_core.user_e2e_key_epochs_v2 e
+                  ON e.user_uuid = a.user_uuid AND e.key_epoch_id = a.key_epoch_id
+                WHERE a.user_uuid = $1 AND a.device_uuid = $2
+                ORDER BY COALESCE(e.is_primary, false) DESC, a.approved_at DESC
+                LIMIT 1
+                "#,
+            )
+            .bind(user_uuid)
+            .bind(device_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            row.map(|row| {
+                Ok(FscpV2StoredApproval {
+                    key_epoch_id: row.try_get("key_epoch_id").map_err(|e| e.to_string())?,
+                    device_key_id: row.try_get("device_key_id").map_err(|e| e.to_string())?,
+                    approving_device_uuid: row
+                        .try_get("approving_device_uuid")
+                        .map_err(|e| e.to_string())?,
+                    new_device_signing_ed25519_public_key_base64_url: row
+                        .try_get("new_device_signing_ed25519_public_key_base64_url")
+                        .map_err(|e| e.to_string())?,
+                    new_device_signing_ml_dsa65_public_key_base64_url: row
+                        .try_get("new_device_signing_ml_dsa65_public_key_base64_url")
+                        .map_err(|e| e.to_string())?,
+                    approval_signature_base64_url: row
+                        .try_get("approval_signature_base64_url")
+                        .map_err(|e| e.to_string())?,
+                    approval_ml_dsa65_signature_base64_url: row
+                        .try_get("approval_ml_dsa65_signature_base64_url")
+                        .map_err(|e| e.to_string())?,
+                    approved_at: row.try_get("approved_at").map_err(|e| e.to_string())?,
+                })
+            })
+            .transpose()
         })
     }
 

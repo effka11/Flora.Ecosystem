@@ -404,7 +404,10 @@ pub enum FscpV2DeviceBundleOutcome {
     IdentityConflict,
 }
 
-/// Approve v2 (D30): approve-запись active-устройства той же epoch.
+/// Approve v2 (D30): durable approve record of an active device of the same epoch.
+///
+/// Both halves of the approve signature are stored for the pending-target D2D
+/// wrap (§10.4/G1): the client reads them via `GET .../devices/{deviceId}/approve`.
 #[derive(Debug, Clone)]
 pub struct FscpV2ApproveWrite {
     pub user_uuid: Uuid,
@@ -414,7 +417,24 @@ pub struct FscpV2ApproveWrite {
     pub approving_device_uuid: Uuid,
     pub new_device_signing_ed25519_public_key_base64_url: String,
     pub new_device_signing_ml_dsa65_public_key_base64_url: String,
+    /// Ed25519 half of the approve signature (`ApproveDeviceV2RequestDto`).
+    pub approval_signature_base64_url: String,
+    /// ML-DSA-65 half of the approve signature.
+    pub approval_ml_dsa65_signature_base64_url: String,
     pub now: OffsetDateTime,
+}
+
+/// Read approve record (G1): one row for a device of the account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FscpV2StoredApproval {
+    pub key_epoch_id: Uuid,
+    pub device_key_id: Uuid,
+    pub approving_device_uuid: Uuid,
+    pub new_device_signing_ed25519_public_key_base64_url: String,
+    pub new_device_signing_ml_dsa65_public_key_base64_url: String,
+    pub approval_signature_base64_url: String,
+    pub approval_ml_dsa65_signature_base64_url: String,
+    pub approved_at: OffsetDateTime,
 }
 
 /// Итог approve v2.
@@ -617,6 +637,15 @@ pub trait FscpV2Store: Send + Sync {
         &'a self,
         write: FscpV2ApproveWrite,
     ) -> BoxFuture<'a, Result<FscpV2ApproveOutcome, String>>;
+
+    /// `GET .../devices/{deviceId}/approve` (G1): the current approve record of a
+    /// device of the account, owner-scoped. Prefers the primary epoch, then the
+    /// latest record.
+    fn device_approval<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredApproval>, String>>;
 
     // ── Device-to-device recovery v2 ────────────────────────────────────────
 

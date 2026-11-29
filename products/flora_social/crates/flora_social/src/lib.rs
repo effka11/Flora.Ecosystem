@@ -29,6 +29,44 @@ pub use flora_auth_contracts::{
 
 type SessionValidator = Arc<dyn flora_auth_contracts::AccessSessionValidator>;
 
+/// FCS2-4a: preview v2 pieces collected from Notifications (validator/store)
+/// and Messaging (read ports).
+///
+/// Compiled only under `fcs2`: the default profile has no preview routes and no
+/// port wiring. [`PreviewWiring::connect`] is the single wiring point; a partial
+/// set keeps the Notifications service fail-closed into the generic push.
+#[cfg(feature = "fcs2")]
+#[derive(Default)]
+struct PreviewWiring {
+    service: Option<Arc<flora_notifications::application::PreviewV2Service>>,
+    digest: Option<Arc<dyn flora_messaging_contracts::MessageWireDigestPort>>,
+    registry: Option<Arc<dyn flora_messaging_contracts::PreviewKeyRegistryPort>>,
+}
+
+#[cfg(feature = "fcs2")]
+impl PreviewWiring {
+    /// Attach the Messaging read ports to the Notifications preview service.
+    ///
+    /// Returns `true` only when all three pieces exist. The Notifications service
+    /// is constructed with noop ports, so anything short of a full set keeps the
+    /// §14.1 fallback: no preview delivered, generic push only.
+    fn connect(&self) -> bool {
+        let (Some(service), Some(digest), Some(registry)) =
+            (&self.service, &self.digest, &self.registry)
+        else {
+            if self.service.is_some() {
+                tracing::warn!(
+                    "flora-social: preview v2 ports are not wired — previews fail closed into generic push"
+                );
+            }
+            return false;
+        };
+        service.set_ports(Arc::clone(digest), Arc::clone(registry));
+        tracing::info!("flora-social: preview v2 ports wired");
+        true
+    }
+}
+
 /// Результат композиции продукта: HTTP + фоновые хэндлы (Music workers, Verification gRPC).
 pub struct ProductComposition {
     /// Public API shared by both listeners.
@@ -94,6 +132,9 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
     );
     background.extend(auth_workers);
 
+    #[cfg(feature = "fcs2")]
+    let mut preview_wiring = PreviewWiring::default();
+
     let (
         notifications_routes,
         message_sent_notifier,
@@ -109,6 +150,8 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
         account_directory.clone(),
         sessions.clone(),
         account_sanction_status.clone(),
+        #[cfg(feature = "fcs2")]
+        &mut preview_wiring,
     );
 
     let presence_service = pool
@@ -150,8 +193,15 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
         account_sanctions.clone(),
         account_sanction_status.clone(),
         media_signing.messaging.clone(),
+        #[cfg(feature = "fcs2")]
+        &mut preview_wiring,
     );
     background.extend(messaging_workers);
+
+    // FCS2-4a: both modules are built — attach the Messaging read ports to the
+    // Notifications preview validator. No-op in the default profile.
+    #[cfg(feature = "fcs2")]
+    preview_wiring.connect();
 
     let (economy_routes, economy_workers) = economy_composition(cfg);
     background.extend(economy_workers);
@@ -402,6 +452,7 @@ fn notifications_router(
     accounts: Option<Arc<dyn flora_auth_contracts::AccountDirectory>>,
     sessions: Option<SessionValidator>,
     account_sanction_status: Option<Arc<dyn flora_users_contracts::AccountSanctionStatus>>,
+    #[cfg(feature = "fcs2")] preview_wiring: &mut PreviewWiring,
 ) -> NotificationsRouterParts {
     let noop_msg: Arc<dyn flora_messaging_contracts::MessageSentNotifier> =
         Arc::new(flora_messaging_contracts::NoopMessageSentNotifier);
@@ -465,6 +516,12 @@ fn notifications_router(
         accounts,
         account_sanction_status.expect("account sanction status requires pool"),
     );
+    // FCS2-4a: expose the preview validator; `compose_product` attaches the
+    // Messaging read ports once both modules exist (`PreviewWiring::connect`).
+    #[cfg(feature = "fcs2")]
+    {
+        preview_wiring.service = Some(Arc::clone(&module.preview_v2));
+    }
     let router = axum::Router::new()
         .merge(with_jwt(cfg, sessions, module.protected_router))
         .merge(module.admin_router);
@@ -494,6 +551,7 @@ fn messaging_router(
     account_sanctions: Option<Arc<dyn flora_users_contracts::AccountSanctions>>,
     account_sanction_status: Option<Arc<dyn flora_users_contracts::AccountSanctionStatus>>,
     media_signing: Option<MediaSigningHost>,
+    #[cfg(feature = "fcs2")] preview_wiring: &mut PreviewWiring,
 ) -> (
     axum::Router,
     Vec<BackgroundHandle>,
@@ -555,6 +613,12 @@ fn messaging_router(
         flora_auth::step_up_token_verifier(cfg),
     );
     let media_signing = module.media_signing.clone();
+    // FCS2-4a: expose the Messaging read ports for `PreviewWiring::connect`.
+    #[cfg(feature = "fcs2")]
+    {
+        preview_wiring.digest = Some(Arc::clone(&module.message_wire_digest));
+        preview_wiring.registry = Some(Arc::clone(&module.preview_key_registry));
+    }
     (
         with_jwt(cfg, sessions, module.router),
         vec![module.asset_cleanup],
@@ -1008,3 +1072,13 @@ mod tests {
         assert_eq!(response.status(), http::StatusCode::NOT_FOUND);
     }
 }
+
+/// FCS2-4a: preview v2 port wiring seam (`fcs2` only).
+///
+/// Full `compose_product` needs a live database and `*:ServeNative=true`, so the
+/// composition itself is exercised via [`PreviewWiring`]: this suite proves the
+/// single wiring point attaches the Messaging read ports to the Notifications
+/// validator and that a partial set stays fail-closed (generic push).
+#[cfg(all(test, feature = "fcs2"))]
+#[path = "preview_wiring_tests.rs"]
+mod preview_wiring_tests;

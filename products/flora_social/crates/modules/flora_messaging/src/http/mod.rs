@@ -384,7 +384,15 @@ pub fn protected_router(
         .route(
             "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/pre-key",
             get(e2e_v2::get_pre_key_lease),
-        );
+        )
+        // G1: pending-target D2D read of the durable approve record (owner-scoped).
+        .route(
+            "/api/messaging/devices/{device_id}/approve",
+            get(e2e_v2::get_device_approval),
+        )
+        // §11 media v2 upload: exists only in the `fcs2` profile; the v1
+        // per-kind upload routes above stay untouched (D15 activation later).
+        .route("/api/messaging/media-assets", post(assets::upload_media_v2));
     let router = router
         .layer(DefaultBodyLimit::max(MESSAGING_BODY_LIMIT))
         .with_state(state);
@@ -1113,6 +1121,7 @@ mod route_tests {
         OnlineStatusAccess, UserPresence,
     };
     use tower::util::ServiceExt;
+    use uuid::Uuid;
 
     use super::{MessagingState, protected_router};
     use crate::application::test_ports::{
@@ -1257,6 +1266,27 @@ mod route_tests {
         }
     }
 
+    /// G1: `GET .../devices/{deviceId}/approve` is mounted only in the `fcs2` profile.
+    #[cfg(feature = "fcs2")]
+    #[tokio::test]
+    async fn approval_read_route_is_wired_in_the_fcs2_profile() {
+        let status: Arc<dyn AccountSanctionStatus> = Arc::new(StubSanctionStatus);
+        let router = protected_router(test_state(), status);
+        let path = "/api/messaging/devices/00000000-0000-4000-8000-0000000000d2/approve";
+
+        // Without `CurrentUser` the handler cannot pass the extractor, so 404 is excluded.
+        assert_eq!(
+            send(&router, Method::GET, path).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "GET {path}: handler reached"
+        );
+        assert_eq!(
+            send(&router, Method::POST, path).await,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "POST {path}: the route is registered for GET only"
+        );
+    }
+
     /// C1: §16-коды v2 send не теряются на HTTP-маппинге.
     #[cfg(feature = "fcs2")]
     #[tokio::test]
@@ -1297,5 +1327,148 @@ mod route_tests {
             assert_eq!(json["code"], code);
             assert!(json["error"].is_string());
         }
+    }
+    // ── FCS2-4a media v2 route (`fcs2` only) ─────────────────────────────────
+
+    #[cfg(feature = "fcs2")]
+    fn multipart_body(fields: &[(&str, &str)], file: &[u8]) -> (String, Vec<u8>) {
+        const BOUNDARY: &str = "fcs2-media-test-boundary";
+        let mut body = Vec::new();
+        for (name, value) in fields {
+            let part = format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            );
+            body.extend_from_slice(part.as_bytes());
+        }
+        let file_header = format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        );
+        body.extend_from_slice(file_header.as_bytes());
+        body.extend_from_slice(file);
+        body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+        (format!("multipart/form-data; boundary={BOUNDARY}"), body)
+    }
+
+    #[cfg(feature = "fcs2")]
+    async fn media_v2_status(router_items: &[(String, String)], file: &[u8]) -> StatusCode {
+        use super::CurrentUser;
+
+        let router = protected_router(test_state(), Arc::new(StubSanctionStatus));
+        let fields: Vec<(&str, &str)> = router_items
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let (content_type, body) = multipart_body(&fields, file);
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/messaging/media-assets")
+            .header("content-type", content_type)
+            .body(Body::from(body))
+            .expect("request");
+        request
+            .extensions_mut()
+            .insert(CurrentUser(Uuid::from_u128(0x0f1ce)));
+        router.oneshot(request).await.expect("response").status()
+    }
+
+    /// §11: a `chunkSize` other than 65536 is rejected before any storage call,
+    /// so the check is reachable without a database.
+    #[cfg(feature = "fcs2")]
+    #[tokio::test]
+    async fn media_v2_upload_rejects_bad_chunk_size_before_storage() {
+        let to_user = Uuid::from_u128(0xbeef).to_string();
+        for chunk_size in ["0", "65535", "65537"] {
+            let encryption = format!(
+                r#"{{"version":2,"algorithm":"xchacha20-poly1305-stream","chunkSize":{chunk_size},"size":10}}"#
+            );
+            let status = media_v2_status(
+                &[
+                    ("kind".to_string(), "image".to_string()),
+                    ("toUserUuid".to_string(), to_user.clone()),
+                    ("encryption".to_string(), encryption),
+                ],
+                &[0_u8; 51],
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "chunkSize {chunk_size} must be rejected"
+            );
+        }
+    }
+
+    /// §11 stream-length mismatch and over-cap are the existing asset-limit
+    /// errors, before any storage call.
+    #[cfg(feature = "fcs2")]
+    #[tokio::test]
+    async fn media_v2_upload_rejects_stream_length_mismatch_and_over_cap() {
+        let to_user = Uuid::from_u128(0xbeef).to_string();
+        let valid =
+            r#"{"version":2,"algorithm":"xchacha20-poly1305-stream","chunkSize":65536,"size":10}"#;
+        let status = media_v2_status(
+            &[
+                ("kind".to_string(), "image".to_string()),
+                ("toUserUuid".to_string(), to_user.clone()),
+                ("encryption".to_string(), valid.to_string()),
+            ],
+            &[0_u8; 50],
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "length mismatch");
+
+        let over_cap = r#"{"version":2,"algorithm":"xchacha20-poly1305-stream","chunkSize":65536,"size":5241497}"#;
+        let status = media_v2_status(
+            &[
+                ("kind".to_string(), "image".to_string()),
+                ("toUserUuid".to_string(), to_user),
+                ("encryption".to_string(), over_cap.to_string()),
+            ],
+            &vec![0_u8; 5_241_549],
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "over cap");
+    }
+
+    /// A fully valid framing passes validation and only fails at storage, which
+    /// proves the route reached the service with a lazy (unconnected) pool.
+    #[cfg(feature = "fcs2")]
+    #[tokio::test]
+    async fn media_v2_upload_reaches_storage_after_valid_framing() {
+        let to_user = Uuid::from_u128(0xbeef).to_string();
+        let encryption =
+            r#"{"version":2,"algorithm":"xchacha20-poly1305-stream","chunkSize":65536,"size":10}"#;
+        let status = media_v2_status(
+            &[
+                ("kind".to_string(), "image".to_string()),
+                ("toUserUuid".to_string(), to_user),
+                ("encryption".to_string(), encryption.to_string()),
+            ],
+            &[0_u8; 51],
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    /// Default profile (no `fcs2`): the v2 media route does not exist.
+    #[cfg(not(feature = "fcs2"))]
+    #[tokio::test]
+    async fn media_v2_upload_route_is_absent_without_fcs2() {
+        use super::CurrentUser;
+
+        let router = protected_router(test_state(), Arc::new(StubSanctionStatus));
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/messaging/media-assets")
+            .header("content-type", "multipart/form-data; boundary=x")
+            .body(Body::from("--x--\r\n"))
+            .expect("request");
+        request
+            .extensions_mut()
+            .insert(CurrentUser(Uuid::from_u128(0x0f1ce)));
+        assert_eq!(
+            router.oneshot(request).await.expect("response").status(),
+            StatusCode::NOT_FOUND
+        );
     }
 }

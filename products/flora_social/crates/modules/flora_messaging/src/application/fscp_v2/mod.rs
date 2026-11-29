@@ -17,6 +17,7 @@ pub mod devices;
 pub mod epochs;
 pub mod error;
 pub mod lease;
+pub mod media;
 pub mod registry;
 pub mod send;
 pub mod step_up;
@@ -27,13 +28,14 @@ pub mod unlock;
 
 pub use backup::FscpV2BackupService;
 pub use d2d::FscpV2D2dService;
-pub use devices::{DEVICE_APPROVE_DOMAIN_V2, FscpV2DeviceService};
+pub use devices::{DEVICE_APPROVE_DOMAIN_V2, DeviceApprovalV2ResponseDto, FscpV2DeviceService};
 pub use epochs::{EPOCHS_V2_IDEMPOTENCY_SCOPE, FscpV2EpochService};
 pub use error::{
     FscpV2LeaseReject, FscpV2LifecycleReject, FscpV2SendReject, reject_from_backup,
     reject_from_envelope,
 };
 pub use lease::PreKeyLeaseService;
+pub use media::{MediaV2Reject, MediaV2Upload, MediaV2Validated, validate_media_stream_v2};
 pub use send::{FSCP_V2_FRESHNESS_SECONDS, FscpV2Accepted, FscpV2SendService};
 pub use step_up::StepUpGate;
 pub use types::{

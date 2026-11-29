@@ -26,7 +26,7 @@ description: >-
 ```ts
 import { FLORA_TITLE_SEPARATOR } from "@/lib/floraDocumentTitle";
 
-// правильно
+// correct
 `Тяжёлые нарушения${FLORA_TITLE_SEPARATOR}в том числе …`
 aria-label={`Flora${FLORA_TITLE_SEPARATOR}вход`}
 ```

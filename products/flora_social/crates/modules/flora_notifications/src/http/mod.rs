@@ -1,6 +1,8 @@
 //! HTTP Notifications — inbox + push-token + SSE + admin broadcast (`Notifications:ServeNative`).
 
 mod account_block;
+#[cfg(feature = "fcs2")]
+mod preview_v2;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -99,6 +101,7 @@ impl Default for AdminBroadcastRateLimiter {
 pub fn protected_router(
     state: NotificationsState,
     account_status: Arc<dyn AccountSanctionStatus>,
+    #[cfg(feature = "fcs2")] preview_v2: Arc<crate::application::PreviewV2Service>,
 ) -> Router {
     let router = Router::new()
         .route(
@@ -118,8 +121,11 @@ pub fn protected_router(
                 .post(register_push_token)
                 .delete(unregister_push_token),
         )
-        .route("/api/auth/signals/stream", get(signals_stream))
-        .with_state(state);
+        .route("/api/auth/signals/stream", get(signals_stream));
+    let router = router.with_state(state);
+    // Preview v2 routes: exist only in the `fcs2` profile (D15 activation later).
+    #[cfg(feature = "fcs2")]
+    let router = router.merge(preview_v2::preview_v2_router(preview_v2));
     // Write-gate после with_state: JWT-слой flora-social снаружи, Extension<CurrentUser> уже есть.
     // Admin broadcast — без CurrentUser; gate на admin_router не вешаем.
     account_block::write_gate(router, account_status)

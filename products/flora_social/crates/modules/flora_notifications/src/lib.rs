@@ -59,6 +59,11 @@ pub struct NotificationsModule {
     pub user_notification_dispatcher: Arc<dyn UserNotificationDispatcher>,
     pub presence_publisher: Arc<dyn PresenceRealtimePublisher>,
     pub hub: Arc<UserRealtimeHub>,
+    /// §14 preview validator/store. The host attaches the Messaging read ports
+    /// with [`PreviewV2Service::set_ports`]; without them previews fail closed
+    /// into the generic push.
+    #[cfg(feature = "fcs2")]
+    pub preview_v2: Arc<crate::application::PreviewV2Service>,
 }
 
 /// Пустой роутер (ServeNative=false / нет пула) — gateway-fallback на .NET.
@@ -76,6 +81,10 @@ pub fn compose(
     let hub = Arc::new(UserRealtimeHub::new());
     let inbox_repo = Arc::new(InboxRepo::new(pool.clone()));
     let push_repo = Arc::new(PushTokenRepo::new(pool.clone()));
+    #[cfg(feature = "fcs2")]
+    let preview_v2 = Arc::new(crate::application::PreviewV2Service::new(Arc::new(
+        crate::infrastructure::PgPreviewV2Store::new(pool.clone()),
+    )));
     let client_platforms = Arc::new(ClientPlatformRepo::new(pool));
     let search_index = NotificationSearchIndex::new();
     let push_tokens = Arc::new(PushTokenService::new(
@@ -148,6 +157,8 @@ pub fn compose(
                 hub: Arc::clone(&hub),
             },
             account_status,
+            #[cfg(feature = "fcs2")]
+            Arc::clone(&preview_v2),
         ),
         admin_router: admin_router(AdminBroadcastState {
             inbox,
@@ -161,5 +172,7 @@ pub fn compose(
         user_notification_dispatcher,
         presence_publisher,
         hub,
+        #[cfg(feature = "fcs2")]
+        preview_v2,
     }
 }

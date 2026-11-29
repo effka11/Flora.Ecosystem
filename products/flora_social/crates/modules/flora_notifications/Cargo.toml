@@ -10,10 +10,17 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# FCS-2 preview v2 server validation (`fscp_v2.md` §14; task `FCS2-4a`).
+# Default profile keeps the v1 generic-push path untouched.
+fcs2 = ["dep:fscp-core", "fscp-core/fcs2"]
+
 [dependencies]
 axum = { workspace = true }
 base64 = { workspace = true }
 fsa-core = { workspace = true }
+fscp-core = { workspace = true, optional = true }
 flora-auth-contracts = { workspace = true }
 flora-messaging-contracts = { workspace = true }
 flora-notifications-contracts = { workspace = true }

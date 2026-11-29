@@ -1443,6 +1443,7 @@ flora.messaging.unlock-complete.v1 | userUuid | resetRequestId | challengeId | b
 | `GET` | `/api/messaging/e2e/epochs/{keyEpochId}/devices` | Список устройств, привязанных к данной key epoch |
 | `POST` | `/api/messaging/e2e/epochs/{keyEpochId}/devices/pending` | Создать pending device для этой epoch |
 | `POST` | `/api/messaging/e2e/epochs/{keyEpochId}/devices/{deviceId}/approve` | Подтвердить устройство в scope epoch |
+| `GET` | `/api/messaging/devices/{deviceId}/approve` | Approve-запись устройства (`approvingDeviceUuid`, `newDeviceKeyId`, обе signing halves, обе половины approve-подписи, `approvedAt`) для pending-target D2D (D30/§10.4); owner-scoped — записи нет или чужой аккаунт → `404 messaging.e2e.devices.approval_not_found`; read-only, FSM не проверяется |
 | `POST` | `/api/messaging/e2e/epochs/{keyEpochId}/devices/{deviceId}/revoke` | Отозвать устройство в scope epoch |
 | `POST` | `/api/messaging/e2e/epochs/{keyEpochId}/devices/{deviceId}/recover-key` | Передать E2E material выбранных epochs через trusted-device envelope (устройство идентифицируется в path; `transferredKeyEpochIds` в теле должны быть совместимы с authority source device в этих epochs) |
 | `GET` | `/api/messaging/e2e/epochs/{keyEpochId}/devices/{deviceId}/recover-key` | target-устройство забирает сохранённый `DeviceToDeviceRecoveryEnvelope` (404 — конверта нет или истёк TTL) |

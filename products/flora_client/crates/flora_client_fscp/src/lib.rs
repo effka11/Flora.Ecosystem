@@ -33,7 +33,10 @@
 //!   outbox ports with their orchestration (`FCS2-3b-1`), and the backup /
 //!   recovery orchestration ([`v2_backup`]): the §10.3 routes, the sealed
 //!   revision pin/watermark and the D44/D62/D66 merge-prune-write flow
-//!   (`FCS2-3b-2`).
+//!   (`FCS2-3b-2`), and the approve/D2D recovery orchestration ([`v2_d2d`]): the
+//!   device-registry and `recover-key` ports, the two-phase source flow with the
+//!   user-confirmed target fingerprint, the sealed envelope store and the
+//!   one-transaction apply (`FCS2-3b-3`).
 //!
 //! # Boundaries
 //!
@@ -66,6 +69,8 @@ mod sync;
 pub mod v2;
 #[cfg(feature = "fcs2")]
 pub mod v2_backup;
+#[cfg(feature = "fcs2")]
+pub mod v2_d2d;
 
 pub use bootstrap::{
     FscpBootstrapError, FscpPublishFailure, FscpPublishOutcome, FscpServerBundle, FscpSyncError,

@@ -14,6 +14,8 @@ mod devices;
 mod epochs;
 mod errors;
 mod limits;
+mod media;
+mod preview;
 mod recovery;
 
 pub use backup::*;
@@ -21,6 +23,8 @@ pub use devices::*;
 pub use epochs::*;
 pub use errors::*;
 pub use limits::*;
+pub use media::*;
+pub use preview::*;
 pub use recovery::*;
 
 #[cfg(test)]

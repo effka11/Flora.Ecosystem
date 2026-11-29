@@ -40,9 +40,9 @@ use crate::application::fscp_v2::types::{
     FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2Idempotency, FscpV2KeyBackupWrite,
     FscpV2LeaseKey, FscpV2LeaseRow, FscpV2PendingDevice, FscpV2PersistOutcome,
     FscpV2RecoveryBackupWrite, FscpV2ReserveLease, FscpV2ReserveOutcome, FscpV2RetainedBundle,
-    FscpV2StateTransition, FscpV2Store, FscpV2StoredD2dEnvelope, FscpV2StoredKeyBackup,
-    FscpV2StoredRecoveryBackup, FscpV2StoredSend, FscpV2UnlockWrite, FscpV2UnlockWriteOutcome,
-    FscpV2WriteOutcome,
+    FscpV2StateTransition, FscpV2Store, FscpV2StoredApproval, FscpV2StoredD2dEnvelope,
+    FscpV2StoredKeyBackup, FscpV2StoredRecoveryBackup, FscpV2StoredSend, FscpV2UnlockWrite,
+    FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
 };
 use crate::application::fscp_v2::unlock::UNLOCK_V2_IDEMPOTENCY_SCOPE;
 use crate::application::test_ports::{
@@ -1400,6 +1400,46 @@ impl FscpV2Store for FakeStore {
                 }
                 state.approvals.insert(key, write);
                 FscpV2ApproveOutcome::Recorded
+            }))
+        })
+    }
+
+    fn device_approval<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredApproval>, String>> {
+        Box::pin(async move {
+            Ok(self.with(|state| {
+                let primary = state
+                    .epochs
+                    .iter()
+                    .find(|epoch| {
+                        state.epoch_owners.get(&epoch.key_epoch_id) == Some(&user_uuid)
+                            && epoch.is_primary
+                    })
+                    .map(|epoch| epoch.key_epoch_id);
+                state
+                    .approvals
+                    .iter()
+                    .filter(|((user, _, device), _)| *user == user_uuid && *device == device_uuid)
+                    .max_by_key(|((_, epoch, _), write)| (primary == Some(*epoch), write.now))
+                    .map(|((_, epoch, _), write)| FscpV2StoredApproval {
+                        key_epoch_id: *epoch,
+                        device_key_id: write.device_key_id,
+                        approving_device_uuid: write.approving_device_uuid,
+                        new_device_signing_ed25519_public_key_base64_url: write
+                            .new_device_signing_ed25519_public_key_base64_url
+                            .clone(),
+                        new_device_signing_ml_dsa65_public_key_base64_url: write
+                            .new_device_signing_ml_dsa65_public_key_base64_url
+                            .clone(),
+                        approval_signature_base64_url: write.approval_signature_base64_url.clone(),
+                        approval_ml_dsa65_signature_base64_url: write
+                            .approval_ml_dsa65_signature_base64_url
+                            .clone(),
+                        approved_at: write.now,
+                    })
             }))
         })
     }

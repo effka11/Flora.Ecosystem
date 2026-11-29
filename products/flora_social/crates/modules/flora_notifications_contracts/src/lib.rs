@@ -3,12 +3,21 @@
 //! Realtime SSE payloads — паритет `RealtimeContracts.cs`. Чужим модулям разрешена
 //! зависимость только от этого crate (§2.3).
 
+pub mod preview_v2;
+
 use std::future::Future;
 use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
+
+pub use preview_v2::{
+    PREVIEW_V2_MAX_TTL_SECONDS, PREVIEW_V2_MAX_WIRE_BYTES, PREVIEW_V2_WIRE_PREFIX,
+    PendingPreviewsV2Dto, PreviewAeadV2Dto, PreviewEnvelopeV2Dto, PreviewHybridPublicKeyV2Dto,
+    PreviewHybridSignatureV2Dto, PreviewV2SubmitRequestDto, PreviewV2SubmitResultDto,
+    StoredPreviewV2Dto,
+};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 

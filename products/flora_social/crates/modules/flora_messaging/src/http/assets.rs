@@ -6,7 +6,12 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
+#[cfg(feature = "fcs2")]
+use flora_messaging_contracts::{MediaEncryptionDescriptorV2Dto, MediaKindV2Dto};
+
 use crate::application::AssetError;
+#[cfg(feature = "fcs2")]
+use crate::application::{MediaV2Upload, empty_media_message};
 use crate::http::{CurrentUser, MessagingState};
 
 pub async fn upload_image(
@@ -72,6 +77,38 @@ pub async fn upload_video(
                 input.content_type.as_deref(),
                 input.file_content_type.as_deref(),
                 &input.bytes,
+            )
+            .await
+        {
+            Ok(dto) => Json(dto).into_response(),
+            Err(e) => asset_err(e),
+        },
+        Err(resp) => resp,
+    }
+}
+
+/// §11 v2 media upload (`fcs2` profile only): opaque encrypted stream plus the
+/// server-visible `encryption` descriptor.
+#[cfg(feature = "fcs2")]
+pub async fn upload_media_v2(
+    State(state): State<MessagingState>,
+    Extension(user): Extension<CurrentUser>,
+    multipart: Multipart,
+) -> Response {
+    match parse_media_v2_upload(multipart).await {
+        Ok(input) => match state
+            .assets
+            .upload_media_v2(
+                user.0,
+                MediaV2Upload {
+                    kind: input.kind,
+                    to_user_uuid: input.to_user_uuid,
+                    descriptor: &input.descriptor,
+                    bytes: &input.bytes,
+                    duration_ms: input.duration_ms,
+                    content_type: input.content_type.as_deref(),
+                    file_content_type: input.file_content_type.as_deref(),
+                },
             )
             .await
         {
@@ -367,6 +404,86 @@ async fn parse_video_upload(user: Uuid, mut multipart: Multipart) -> Result<Uplo
         content_type,
         file_content_type,
         duration_ms,
+        bytes,
+    })
+}
+
+#[cfg(feature = "fcs2")]
+struct MediaV2UploadInput {
+    kind: MediaKindV2Dto,
+    to_user_uuid: Uuid,
+    descriptor: MediaEncryptionDescriptorV2Dto,
+    duration_ms: Option<i32>,
+    content_type: Option<String>,
+    file_content_type: Option<String>,
+    bytes: Vec<u8>,
+}
+
+#[cfg(feature = "fcs2")]
+async fn parse_media_v2_upload(mut multipart: Multipart) -> Result<MediaV2UploadInput, Response> {
+    let mut kind = None;
+    let mut to_user_uuid = None;
+    let mut descriptor = None;
+    let mut duration_ms = None;
+    let mut content_type = None;
+    let mut file_content_type = None;
+    let mut bytes = None;
+
+    while let Some(field) = multipart.next_field().await.map_err(multipart_bad)? {
+        match field.name().unwrap_or("") {
+            "kind" => {
+                let raw = field_text(field).await?;
+                kind = Some(match raw.trim() {
+                    "image" => MediaKindV2Dto::Image,
+                    "voice" => MediaKindV2Dto::Voice,
+                    "video" => MediaKindV2Dto::Video,
+                    _ => return Err(bad_request("Некорректный тип медиа.")),
+                });
+            }
+            "toUserUuid" => {
+                to_user_uuid = Some(parse_uuid_field(field, "toUserUuid").await?);
+            }
+            "encryption" => {
+                let raw = field_text(field).await?;
+                descriptor = Some(
+                    serde_json::from_str::<MediaEncryptionDescriptorV2Dto>(&raw)
+                        .map_err(|_| bad_request("Некорректный блок шифрования медиа."))?,
+                );
+            }
+            "durationMs" => {
+                let raw = field_text(field).await?;
+                duration_ms = Some(raw.trim().parse::<i32>().unwrap_or(0));
+            }
+            "contentType" => content_type = Some(field_text(field).await?),
+            "file" => {
+                file_content_type = field.content_type().map(|m| m.to_string());
+                bytes = Some(field_bytes(field).await?);
+            }
+            _ => {
+                let _ = field.bytes().await;
+            }
+        }
+    }
+
+    let Some(kind) = kind else {
+        return Err(bad_request("Тип медиа обязателен."));
+    };
+    let Some(to_user_uuid) = to_user_uuid else {
+        return Err(bad_request("toUserUuid обязателен."));
+    };
+    let Some(descriptor) = descriptor else {
+        return Err(bad_request("Блок шифрования медиа обязателен."));
+    };
+    let Some(bytes) = bytes else {
+        return Err(bad_request(empty_media_message(kind)));
+    };
+    Ok(MediaV2UploadInput {
+        kind,
+        to_user_uuid,
+        descriptor,
+        duration_ms,
+        content_type,
+        file_content_type,
         bytes,
     })
 }

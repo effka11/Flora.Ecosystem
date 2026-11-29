@@ -64,6 +64,31 @@ fn approval_signature_invalid(detail: impl Into<String>) -> FscpV2LifecycleRejec
     .detail(detail)
 }
 
+/// `404` with the stable §16/D70 code `messaging.e2e.devices.approval_not_found`:
+/// the request is always owner-scoped, so another account's record is never
+/// revealed.
+fn approval_not_found() -> FscpV2LifecycleReject {
+    FscpV2LifecycleReject::LegacyCode {
+        code: "messaging.e2e.devices.approval_not_found",
+        status: 404,
+    }
+}
+
+/// Response of `GET .../devices/{deviceId}/approve` (G1): the exact shape the
+/// pending-target D2D client adapter parses. Carries only public keys and the
+/// approve signature the server has already verified.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceApprovalV2ResponseDto {
+    pub approving_device_uuid: Uuid,
+    pub new_device_key_id: Uuid,
+    pub new_device_signing_ed25519_public_key_base64_url: String,
+    pub new_device_signing_ml_dsa65_public_key_base64_url: String,
+    pub approval_signature_base64_url: String,
+    pub approval_ml_dsa65_signature_base64_url: String,
+    pub approved_at: String,
+}
+
 /// Pending/approve/active-bundle v2 устройства.
 pub struct FscpV2DeviceService {
     store: Arc<dyn FscpV2Store>,
@@ -237,6 +262,35 @@ impl FscpV2DeviceService {
         }
     }
 
+    /// `GET .../devices/{deviceId}/approve` (G1). Authorization is account
+    /// ownership: the read is always scoped by `user_uuid`, so another account
+    /// gets `404` without an existence leak. FSM is not checked: this read-only
+    /// path is also needed during `active_new_epoch`/`recovering`.
+    pub async fn get_approval(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> Result<DeviceApprovalV2ResponseDto, FscpV2LifecycleReject> {
+        let stored = self
+            .store
+            .device_approval(user_uuid, device_uuid)
+            .await
+            .map_err(lifecycle_internal)?
+            .ok_or_else(approval_not_found)?;
+        Ok(DeviceApprovalV2ResponseDto {
+            approving_device_uuid: stored.approving_device_uuid,
+            new_device_key_id: stored.device_key_id,
+            new_device_signing_ed25519_public_key_base64_url: stored
+                .new_device_signing_ed25519_public_key_base64_url,
+            new_device_signing_ml_dsa65_public_key_base64_url: stored
+                .new_device_signing_ml_dsa65_public_key_base64_url,
+            approval_signature_base64_url: stored.approval_signature_base64_url,
+            approval_ml_dsa65_signature_base64_url: stored.approval_ml_dsa65_signature_base64_url,
+            approved_at: format_utc_millis(stored.approved_at)
+                .map_err(|error| lifecycle_internal(error.to_string()))?,
+        })
+    }
+
     /// `POST .../devices/{deviceId}/approve` v2 (D30).
     pub async fn approve(
         &self,
@@ -357,6 +411,10 @@ impl FscpV2DeviceService {
                     .clone(),
                 new_device_signing_ml_dsa65_public_key_base64_url: request
                     .new_device_signing_ml_dsa65_public_key_base64_url
+                    .clone(),
+                approval_signature_base64_url: request.approval_signature_base64_url.clone(),
+                approval_ml_dsa65_signature_base64_url: request
+                    .approval_ml_dsa65_signature_base64_url
                     .clone(),
                 now,
             })

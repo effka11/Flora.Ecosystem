@@ -17,6 +17,7 @@ use flora_messaging_contracts::{
     PostDeviceRecoveryEnvelopeRequestDto, PutKeyBackupV2RequestDto, RecoveryBackupV2Dto,
     UnlockCompleteV2RequestDto, UserDeviceKeyV2Dto, WordlistInfoDto,
 };
+use flora_shared::time_fmt::format_utc_millis;
 use fscp_core::v2::backup::{EpochSetEntryV2, epoch_set_hash_v2};
 use fscp_core::v2::bundle::{ACCOUNT_DEVICE_BINDING_DOMAIN, DEVICE_KEY_BUNDLE_DOMAIN};
 use fscp_core::v2::canonical::canonical_json_v2_bytes;
@@ -37,10 +38,10 @@ use crate::application::fscp_v2::epochs::FscpV2EpochService;
 use crate::application::fscp_v2::error::FscpV2LifecycleReject;
 use crate::application::fscp_v2::step_up::StepUpGate;
 use crate::application::fscp_v2::types::{
-    FscpV2AccountState, FscpV2EpochIdentityWrite, FscpV2EpochRecord, FscpV2EpochWrite,
-    FscpV2EpochWriteOutcome, FscpV2GenesisDevice, FscpV2KeyBackupWrite, FscpV2LeaseKey,
-    FscpV2StateTransition, FscpV2Store, FscpV2StoredRecoveryBackup, FscpV2UnlockWrite,
-    FscpV2UnlockWriteOutcome,
+    FscpV2AccountState, FscpV2ApproveWrite, FscpV2EpochIdentityWrite, FscpV2EpochRecord,
+    FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2GenesisDevice, FscpV2KeyBackupWrite,
+    FscpV2LeaseKey, FscpV2StateTransition, FscpV2Store, FscpV2StoredRecoveryBackup,
+    FscpV2UnlockWrite, FscpV2UnlockWriteOutcome,
 };
 use crate::application::fscp_v2::unlock::FscpV2UnlockService;
 use crate::infrastructure::E2eProofTokens;
@@ -2072,4 +2073,194 @@ fn d2d_envelope_above_the_four_mib_cap_is_too_large() {
         )),
         FscpV2ErrorCode::DevicesRecoverKeyEnvelopeTooLarge,
     );
+}
+
+// ── G1: approve record read (pending-target D2D) ───────────────────────────
+
+fn approved_new_device(
+    identity_seed: u8,
+    approver_seed: u8,
+    device_seed: u8,
+) -> (
+    Arc<FakeStore>,
+    FscpV2DeviceService,
+    ApproveDeviceV2RequestDto,
+) {
+    let identity = TestSigner::from_seed(identity_seed);
+    let approver = TestSigner::from_seed(approver_seed);
+    let new_device = TestSigner::from_seed(device_seed);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    seed_active_device(&mut state, SENDER_EPOCH, &approver, &identity);
+    let store = store(state);
+    let service = device_service(store.clone());
+
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x6969),
+        device_signer: &new_device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, pending, now())).expect("enroll");
+
+    let approve = approve_request(
+        &approver,
+        SENDER_DEVICE,
+        &new_device,
+        NEW_DEVICE,
+        SENDER_EPOCH,
+    );
+    block_on(service.approve(SENDER, SENDER_EPOCH, NEW_DEVICE, approve.clone(), now()))
+        .expect("approve");
+    (store, service, approve)
+}
+
+#[test]
+fn g1_approval_record_roundtrips_to_the_client_shape() {
+    let new_device = TestSigner::from_seed(193);
+    let (_store, service, approve) = approved_new_device(62, 192, 193);
+
+    let dto = block_on(service.get_approval(SENDER, NEW_DEVICE)).expect("get approval");
+    assert_eq!(dto.approving_device_uuid, SENDER_DEVICE);
+    assert_eq!(
+        dto.new_device_key_id,
+        device_key_id_v2(&SENDER, &NEW_DEVICE, &SENDER_EPOCH)
+    );
+    assert_eq!(
+        dto.new_device_signing_ed25519_public_key_base64_url,
+        new_device.ed_public_b64()
+    );
+    assert_eq!(
+        dto.new_device_signing_ml_dsa65_public_key_base64_url,
+        new_device.ml_public_b64()
+    );
+    assert_eq!(
+        dto.approval_signature_base64_url,
+        approve.approval_signature_base64_url
+    );
+    assert_eq!(
+        dto.approval_ml_dsa65_signature_base64_url,
+        approve.approval_ml_dsa65_signature_base64_url
+    );
+    assert_eq!(
+        dto.approved_at,
+        format_utc_millis(now()).expect("approvedAt format"),
+        "approved_at comes from the approve transaction time"
+    );
+
+    // Exact body shape for the client adapter (key order is irrelevant).
+    let json = serde_json::to_value(&dto).expect("approval json");
+    let mut keys: Vec<&str> = json
+        .as_object()
+        .expect("approval object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "approvalMlDsa65SignatureBase64Url",
+            "approvalSignatureBase64Url",
+            "approvedAt",
+            "approvingDeviceUuid",
+            "newDeviceKeyId",
+            "newDeviceSigningEd25519PublicKeyBase64Url",
+            "newDeviceSigningMlDsa65PublicKeyBase64Url",
+        ]
+    );
+
+    // POST approve stays idempotent and does not rewrite the record.
+    block_on(service.approve(SENDER, SENDER_EPOCH, NEW_DEVICE, approve, now())).expect("replay");
+    let replayed = block_on(service.get_approval(SENDER, NEW_DEVICE)).expect("get after replay");
+    assert_eq!(
+        serde_json::to_value(&replayed).expect("replayed json"),
+        json,
+        "approve replay keeps the first durable record"
+    );
+}
+
+#[test]
+fn g1_approval_read_is_scoped_to_the_account_owner() {
+    let (_store, service, _approve) = approved_new_device(63, 194, 195);
+
+    let foreign = Uuid::from_u128(0xdead_0100);
+    match block_on(service.get_approval(foreign, NEW_DEVICE)) {
+        Err(reject) => {
+            assert_eq!(reject.status(), 404, "{reject:?}");
+            assert_eq!(
+                reject.code_str(),
+                Some("messaging.e2e.devices.approval_not_found")
+            );
+        }
+        Ok(value) => panic!("expected 404, got {value:?}"),
+    }
+
+    // Known owner, unknown device: also 404 without a record.
+    match block_on(service.get_approval(SENDER, Uuid::from_u128(0xdead_0101))) {
+        Err(reject) => assert_eq!(reject.status(), 404, "{reject:?}"),
+        Ok(value) => panic!("expected 404, got {value:?}"),
+    }
+}
+
+#[test]
+fn g1_approval_read_prefers_the_primary_epoch() {
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &TestSigner::from_seed(64));
+    let stale_epoch = Uuid::from_u128(0xbbbb_0000_0000_0100);
+    seed_epoch(
+        &mut state,
+        SENDER,
+        FscpV2EpochRecord {
+            key_epoch_id: stale_epoch,
+            status: EpochStatusV2::Locked,
+            is_primary: false,
+            ed25519_public_key_base64_url: hash32(0x73),
+            ml_dsa65_public_key_base64_url: hash32(0x74),
+            last_backup_revision: 0,
+            last_recovery_revision: 0,
+            updated_at: now(),
+        },
+    );
+    let write = |epoch: Uuid,
+                 device_key_id: Uuid,
+                 signature_seed: u8,
+                 approved_at: time::OffsetDateTime| FscpV2ApproveWrite {
+        user_uuid: SENDER,
+        key_epoch_id: epoch,
+        device_uuid: NEW_DEVICE,
+        device_key_id,
+        approving_device_uuid: SENDER_DEVICE,
+        new_device_signing_ed25519_public_key_base64_url: hash32(0x75),
+        new_device_signing_ml_dsa65_public_key_base64_url: hash32(0x76),
+        approval_signature_base64_url: hash32(signature_seed),
+        approval_ml_dsa65_signature_base64_url: hash32(signature_seed + 1),
+        now: approved_at,
+    };
+    // The locked-epoch record is newer, but the primary epoch wins (§3.7).
+    state.approvals.insert(
+        (SENDER, stale_epoch, NEW_DEVICE),
+        write(
+            stale_epoch,
+            Uuid::from_u128(0x7501),
+            0x77,
+            now() + time::Duration::hours(1),
+        ),
+    );
+    state.approvals.insert(
+        (SENDER, SENDER_EPOCH, NEW_DEVICE),
+        write(SENDER_EPOCH, Uuid::from_u128(0x7601), 0x79, now()),
+    );
+    let store = store(state);
+
+    let approval = block_on(store.device_approval(SENDER, NEW_DEVICE))
+        .expect("read")
+        .expect("row");
+    assert_eq!(approval.key_epoch_id, SENDER_EPOCH);
+    assert_eq!(approval.device_key_id, Uuid::from_u128(0x7601));
 }

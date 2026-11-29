@@ -10,6 +10,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# FCS-2 server surfaces: v2 media upload (Messaging) and preview v2 validation
+# with its Messaging read ports (Notifications). Default profile compiles none
+# of these routes and leaves port wiring untouched.
+fcs2 = ["flora-messaging/fcs2", "flora-notifications/fcs2"]
+
 [dependencies]
 flora-shared = { workspace = true }
 flora-auth = { workspace = true }
@@ -36,6 +43,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+base64 = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tower = { workspace = true, features = ["util"] }

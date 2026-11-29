@@ -220,6 +220,24 @@ pub async fn approve_device(
     }
 }
 
+/// `GET .../devices/{deviceId}/approve` (G1): the approve record for the
+/// pending-target D2D. Owner-scoped read; another account gets `404` without an
+/// existence leak.
+pub async fn get_device_approval(
+    State(state): State<MessagingState>,
+    Extension(user): Extension<CurrentUser>,
+    Path(device_uuid): Path<Uuid>,
+) -> Response {
+    match state
+        .fscp_v2_devices
+        .get_approval(user.0, device_uuid)
+        .await
+    {
+        Ok(dto) => Json(dto).into_response(),
+        Err(reject) => lifecycle_reject(reject),
+    }
+}
+
 // ── D2D recovery v2 (§10.4) ─────────────────────────────────────────────────
 
 pub async fn post_recovery_envelope(

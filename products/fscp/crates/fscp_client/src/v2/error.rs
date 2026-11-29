@@ -405,3 +405,127 @@ pub enum StateBackupError {
     #[error("ratchet state backup: encoded state exceeds 96 KiB")]
     TooLarge,
 }
+
+/// Failure of an approve v2 record (§3.4, D30).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum DeviceApproveError {
+    /// A field is missing, non-canonical or malformed.
+    #[error("device approve: malformed `{0}`")]
+    Malformed(&'static str),
+    /// The hybrid approve signature did not verify.
+    #[error("device approve: signature rejected: {0}")]
+    SignatureRejected(String),
+    /// The approving device is not `active` in the target's epoch.
+    #[error("device approve: the approving device is not active in this epoch")]
+    ApproverNotActive,
+    /// The approving device is registered in another epoch.
+    #[error("device approve: the approving device belongs to another epoch")]
+    ApproverEpochMismatch,
+    /// A device cannot approve itself.
+    #[error("device approve: a device cannot approve itself")]
+    ApproverIsTarget,
+    /// The record names a device other than the registry binding provided.
+    #[error("device approve: record names another approving device")]
+    ApproverMismatch,
+    /// `newDeviceKeyId` is not the UUIDv5 derivation of user/device/epoch.
+    #[error("device approve: newDeviceKeyId does not match the UUIDv5 derivation")]
+    KeyIdDerivation,
+    /// The record does not cover the pending bundle's security fields.
+    #[error("device approve: record does not cover `{0}`")]
+    TargetMismatch(&'static str),
+    /// The host signer failed or returned a malformed half.
+    #[error("device approve: signer failed: {0}")]
+    Signer(String),
+}
+
+impl DeviceApproveError {
+    /// Stable client-facing reason code.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Signer(_) => "device_approve_signer_failed",
+            Self::Malformed(_) => "device_approve_malformed",
+            _ => "device_approve_rejected",
+        }
+    }
+}
+
+/// Failure of the §10.4 device-to-device recovery.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum D2dRecoveryError {
+    /// Device-to-device recovery does not apply; offer the recovery phrase.
+    #[error("d2d: recovery phrase only ({})", .0.code())]
+    RecoveryPhraseOnly(crate::v2::d2d::D2dRecoveryPhraseReasonV2),
+    /// Structural envelope rejection (`recover_key_envelope_invalid`, 400).
+    #[error("d2d: invalid envelope `{0}`")]
+    EnvelopeInvalid(&'static str),
+    /// Structural envelope rejection with a dynamic detail.
+    #[error("d2d: invalid envelope: {0}")]
+    EnvelopeInvalidOwned(String),
+    /// Envelope/epoch/staged plaintext above a cap (`recover_key_envelope_too_large`, 413).
+    #[error("d2d: too large `{0}`")]
+    EnvelopeTooLarge(&'static str),
+    /// Target-local `envelope_rejected` (ids, signature, unwrap, epoch set).
+    #[error("d2d: envelope_rejected ({0})")]
+    EnvelopeRejected(&'static str),
+    /// Target-local `envelope_rejected` with a dynamic detail.
+    #[error("d2d: envelope_rejected ({0})")]
+    EnvelopeRejectedOwned(String),
+    /// A `pending` target arrived without an approve record (§10.4).
+    #[error("d2d: a pending target requires an approve record")]
+    ApprovalRequired,
+    /// The build ran without the user's explicit confirmation (D30).
+    #[error("d2d: the user did not confirm the target fingerprint")]
+    ConfirmationRequired,
+    /// The confirmation does not match the verified target fingerprint.
+    #[error("d2d: the confirmed fingerprint does not match the target")]
+    FingerprintMismatch,
+    /// The target's approve record did not verify or did not cover its bundle.
+    #[error(transparent)]
+    Approve(#[from] DeviceApproveError),
+    /// A primitive rejected its input.
+    #[error(transparent)]
+    Crypto(#[from] V2CryptoError),
+    /// A build/open input is empty or malformed.
+    #[error("d2d: malformed `{0}`")]
+    Malformed(&'static str),
+    /// The host signer failed or returned a malformed half.
+    #[error("d2d: signer failed: {0}")]
+    Signer(String),
+}
+
+impl D2dRecoveryError {
+    /// The §16 code this failure maps to.
+    #[must_use]
+    pub fn code(&self) -> &str {
+        match self {
+            Self::RecoveryPhraseOnly(reason) => reason.code(),
+            Self::EnvelopeInvalid(_) | Self::EnvelopeInvalidOwned(_) => {
+                "messaging.e2e.devices.recover_key_envelope_invalid"
+            }
+            Self::EnvelopeTooLarge(_) => "messaging.e2e.devices.recover_key_envelope_too_large",
+            Self::EnvelopeRejected(_)
+            | Self::EnvelopeRejectedOwned(_)
+            | Self::ApprovalRequired
+            | Self::ConfirmationRequired
+            | Self::FingerprintMismatch
+            | Self::Approve(_)
+            | Self::Crypto(_)
+            | Self::Malformed(_)
+            | Self::Signer(_) => "envelope_rejected",
+        }
+    }
+}
+
+impl From<fscp_core::v2::D2dErrorV2> for D2dRecoveryError {
+    fn from(error: fscp_core::v2::D2dErrorV2) -> Self {
+        match error {
+            fscp_core::v2::D2dErrorV2::EnvelopeInvalid(detail) => Self::EnvelopeInvalid(detail),
+            fscp_core::v2::D2dErrorV2::EnvelopeTooLarge(detail) => Self::EnvelopeTooLarge(detail),
+            fscp_core::v2::D2dErrorV2::EnvelopeRejected(detail) => Self::EnvelopeRejected(detail),
+            _ => Self::EnvelopeInvalidOwned("D2D envelope".to_owned()),
+        }
+    }
+}

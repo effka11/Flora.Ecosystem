@@ -16,8 +16,12 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Пул без установленного соединения — конструирование репозиториев в БД не ходит.
+/// `acquire_timeout` is short: tests without Postgres must fail fast instead of
+/// waiting for the 30 s default timeout.
 pub(crate) fn lazy_pool() -> PgPool {
-    PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new())
+    PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(200))
+        .connect_lazy_with(PgConnectOptions::new())
 }
 
 pub(crate) struct StubAccounts;

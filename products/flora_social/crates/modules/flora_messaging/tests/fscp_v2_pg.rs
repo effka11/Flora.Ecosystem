@@ -48,6 +48,9 @@ const NEW_DEVICE_KEY: Uuid = uuid::uuid!("00000000-0000-4000-8000-0000000000f2")
 /// bundle обязан нести те же обе половины, иначе store отвечает `ApprovalMissing`.
 const APPROVED_ED25519_SEED: u8 = 51;
 const APPROVED_ML_DSA_SEED: u8 = 52;
+/// Both halves of the approve signature the store keeps for pending-target D2D (G1).
+const APPROVED_SIGNATURE_ED25519_SEED: u8 = 53;
+const APPROVED_SIGNATURE_ML_DSA_SEED: u8 = 54;
 
 fn enabled() -> bool {
     std::env::var("FLORA_FCS2_PG").ok().as_deref() == Some("1")
@@ -395,11 +398,73 @@ async fn device_bundle_requires_the_approval_row_before_going_active() {
             approving_device_uuid: GENESIS_DEVICE,
             new_device_signing_ed25519_public_key_base64_url: key(APPROVED_ED25519_SEED),
             new_device_signing_ml_dsa65_public_key_base64_url: key(APPROVED_ML_DSA_SEED),
+            approval_signature_base64_url: key(APPROVED_SIGNATURE_ED25519_SEED),
+            approval_ml_dsa65_signature_base64_url: key(APPROVED_SIGNATURE_ML_DSA_SEED),
             now,
         })
         .await
         .expect("approve");
     assert!(matches!(recorded, FscpV2ApproveOutcome::Recorded));
+
+    // G1: durable approve record is readable by the owner and carries both
+    // signature halves, the approved keys and `approvedAt`.
+    let approval = store
+        .device_approval(user, NEW_DEVICE)
+        .await
+        .expect("read approval")
+        .expect("approval row");
+    assert_eq!(approval.key_epoch_id, EPOCH);
+    assert_eq!(approval.device_key_id, NEW_DEVICE_KEY);
+    assert_eq!(approval.approving_device_uuid, GENESIS_DEVICE);
+    assert_eq!(
+        approval.new_device_signing_ed25519_public_key_base64_url,
+        key(APPROVED_ED25519_SEED)
+    );
+    assert_eq!(
+        approval.new_device_signing_ml_dsa65_public_key_base64_url,
+        key(APPROVED_ML_DSA_SEED)
+    );
+    assert_eq!(
+        approval.approval_signature_base64_url,
+        key(APPROVED_SIGNATURE_ED25519_SEED)
+    );
+    assert_eq!(
+        approval.approval_ml_dsa65_signature_base64_url,
+        key(APPROVED_SIGNATURE_ML_DSA_SEED)
+    );
+    // Postgres `timestamptz` is microsecond-precision: compare seconds, not nanos.
+    assert_eq!(approval.approved_at.unix_timestamp(), now.unix_timestamp());
+
+    let stored_signature: (String, String) = sqlx::query_as(
+        r#"
+        SELECT approval_signature_base64_url, approval_ml_dsa65_signature_base64_url
+        FROM flora_core.user_device_approvals_v2
+        WHERE user_uuid = $1 AND key_epoch_id = $2 AND device_uuid = $3
+        "#,
+    )
+    .bind(user)
+    .bind(EPOCH)
+    .bind(NEW_DEVICE)
+    .fetch_one(&pool)
+    .await
+    .expect("approval row columns");
+    assert_eq!(
+        stored_signature,
+        (
+            key(APPROVED_SIGNATURE_ED25519_SEED),
+            key(APPROVED_SIGNATURE_ML_DSA_SEED)
+        )
+    );
+
+    // Cross-account read is not scoped to the caller and returns no row.
+    assert!(
+        store
+            .device_approval(Uuid::now_v7(), NEW_DEVICE)
+            .await
+            .expect("foreign read")
+            .is_none(),
+        "no cross-account approval read"
+    );
 
     let written = store
         .put_device_bundle(FscpV2DeviceBundleWrite {

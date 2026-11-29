@@ -14,6 +14,12 @@ workspace = true
 name = "flora-api"
 path = "src/main.rs"
 
+[features]
+default = []
+# FCS-2 server surfaces (media v2 + preview v2 with wired ports); the default
+# profile keeps the v1/generic-push behavior identical.
+fcs2 = ["flora-social/fcs2"]
+
 # Правило §2.3: хост зависит только от flora-social и flora-shared.
 [dependencies]
 flora-shared = { workspace = true }

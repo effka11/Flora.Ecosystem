@@ -42,6 +42,11 @@ uuid = { workspace = true }
 [dev-dependencies]
 # Benchmark fixtures need the kernel's UUID type (`fscp-client` group/organizer params).
 uuid = { workspace = true }
+# Approve/D2D tests build real hybrid signatures and valid published bundles:
+# the kernel is verify-only, so the test module owns the ML-DSA-65 half and
+# reads the frozen §3.2/§8 domains from `fscp-core`. Test-only.
+ml-dsa = { workspace = true }
+fscp-core = { workspace = true, features = ["fcs2"] }
 
 [[bench]]
 name = "fscp_perf"

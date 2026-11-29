@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use flora_auth_contracts::AccountDirectory;
+#[cfg(feature = "fcs2")]
+use flora_messaging_contracts::{MediaKindV2Dto, UploadMediaAssetV2ResultDto};
 use flora_messaging_contracts::{
     UploadImageAssetResultDto, UploadVideoAssetResultDto, UploadVoiceAssetResultDto,
 };
@@ -10,6 +12,8 @@ use flora_users_contracts::MessagesAccess;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[cfg(feature = "fcs2")]
+use crate::application::fscp_v2::media::{MediaV2Upload, media_cap_v2, validate_media_stream_v2};
 use crate::infrastructure::{
     AssetMediaKind, GroupImageAssetRow, GroupVoiceAssetRow, ImageAssetRow, VideoAssetRow,
     VoiceAssetRow, fetch_group_image_asset, fetch_group_voice_asset, fetch_image_asset,
@@ -406,6 +410,105 @@ impl AssetService {
         }
         Ok(())
     }
+
+    /// §11 v2 media upload: the encrypted `header(24) || chunk…` stream plus the
+    /// server-visible `encryption` descriptor (`version`/`algorithm`/`chunkSize`/
+    /// `size`). The server stores the stream opaque and never sees the file key.
+    ///
+    /// The `size == decrypted plaintext length` rule is client-side; here the
+    /// declared `size` is only checked against the stream length formula and the
+    /// per-kind cap.
+    #[cfg(feature = "fcs2")]
+    pub async fn upload_media_v2(
+        &self,
+        sender_uuid: Uuid,
+        request: MediaV2Upload<'_>,
+    ) -> Result<UploadMediaAssetV2ResultDto, AssetError> {
+        // §11 revision 20: over-cap or mismatch → the existing asset-limit error.
+        let validated =
+            validate_media_stream_v2(request.kind, request.descriptor, request.bytes)
+                .map_err(|_| AssetError::BadRequest(media_limit_message(request.kind).into()))?;
+        if validated.size == 0 {
+            return Err(AssetError::BadRequest(
+                empty_media_message(request.kind).into(),
+            ));
+        }
+        validate_peer(
+            sender_uuid,
+            request.to_user_uuid,
+            request.bytes.len(),
+            media_cap_v2(request.kind),
+        )?;
+        let duration_ms = match request.kind {
+            MediaKindV2Dto::Voice => {
+                let duration_ms = request.duration_ms.unwrap_or(0);
+                if duration_ms <= 0 || duration_ms > MAX_VOICE_ASSET_DURATION_MS {
+                    return Err(AssetError::BadRequest(
+                        "Недопустимая длительность голосового сообщения.".into(),
+                    ));
+                }
+                duration_ms
+            }
+            MediaKindV2Dto::Image | MediaKindV2Dto::Video => {
+                request.duration_ms.unwrap_or(0).max(0)
+            }
+        };
+        self.ensure_receiver_exists(request.to_user_uuid).await?;
+        self.ensure_can_send(sender_uuid, request.to_user_uuid)
+            .await?;
+
+        let asset_uuid = Uuid::now_v7();
+        let stored_ct = normalize_media_content_type(
+            asset_media_kind(request.kind),
+            request.content_type,
+            request.file_content_type,
+        );
+        match request.kind {
+            MediaKindV2Dto::Image => {
+                insert_image_asset(
+                    &self.pool,
+                    asset_uuid,
+                    sender_uuid,
+                    request.to_user_uuid,
+                    &stored_ct,
+                    request.bytes,
+                )
+                .await
+            }
+            MediaKindV2Dto::Voice => {
+                insert_voice_asset(
+                    &self.pool,
+                    asset_uuid,
+                    sender_uuid,
+                    request.to_user_uuid,
+                    &stored_ct,
+                    duration_ms,
+                    request.bytes,
+                )
+                .await
+            }
+            MediaKindV2Dto::Video => {
+                insert_video_asset(
+                    &self.pool,
+                    asset_uuid,
+                    sender_uuid,
+                    request.to_user_uuid,
+                    &stored_ct,
+                    duration_ms,
+                    request.bytes,
+                )
+                .await
+            }
+        }
+        .map_err(AssetError::Internal)?;
+
+        Ok(UploadMediaAssetV2ResultDto {
+            media_asset_uuid: asset_uuid,
+            kind: request.kind,
+            size: u64::try_from(validated.size).unwrap_or(u64::MAX),
+            stream_length: u64::try_from(validated.stream_length).unwrap_or(u64::MAX),
+        })
+    }
 }
 
 trait AssetAccess {
@@ -510,6 +613,34 @@ fn validate_size(len: usize, max_bytes: usize, msg: &str) -> Result<(), AssetErr
         return Err(AssetError::BadRequest(msg.into()));
     }
     Ok(())
+}
+
+#[cfg(feature = "fcs2")]
+const fn asset_media_kind(kind: MediaKindV2Dto) -> AssetMediaKind {
+    match kind {
+        MediaKindV2Dto::Image => AssetMediaKind::Image,
+        MediaKindV2Dto::Voice => AssetMediaKind::Voice,
+        MediaKindV2Dto::Video => AssetMediaKind::Video,
+    }
+}
+
+/// Existing per-kind asset-limit error (§11: over-cap and framing mismatch share it).
+#[cfg(feature = "fcs2")]
+const fn media_limit_message(kind: MediaKindV2Dto) -> &'static str {
+    match kind {
+        MediaKindV2Dto::Image => "Фото слишком большое.",
+        MediaKindV2Dto::Voice => "Голосовое сообщение слишком большое.",
+        MediaKindV2Dto::Video => "Видео слишком большое.",
+    }
+}
+
+#[cfg(feature = "fcs2")]
+pub(crate) const fn empty_media_message(kind: MediaKindV2Dto) -> &'static str {
+    match kind {
+        MediaKindV2Dto::Image => "Файл фото пуст.",
+        MediaKindV2Dto::Voice => "Файл голосового сообщения пуст.",
+        MediaKindV2Dto::Video => "Файл видео пуст.",
+    }
 }
 
 async fn group_asset_can_read(

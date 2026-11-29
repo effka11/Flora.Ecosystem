@@ -55,7 +55,7 @@ description: Чат Messages (apps/web Flora) — сетка compose, стике
   --messages-sticker-center-col: 84.5;
 }
 
-/* anchorRow=38, центр 2×step на 84.5 */
+/* anchorRow=38, center 2×step at 84.5 */
 .messagesStickerButton {
   position: absolute;
   left: calc(

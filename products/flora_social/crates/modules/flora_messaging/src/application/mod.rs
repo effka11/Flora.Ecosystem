@@ -15,6 +15,8 @@ mod media_signing;
 #[cfg(test)]
 pub(crate) mod test_ports;
 
+#[cfg(feature = "fcs2")]
+pub(crate) use assets::empty_media_message;
 pub use assets::{AssetBlob, AssetError, AssetService};
 pub use chat_list::{ChatListError, ChatListService};
 pub use conversations::{
@@ -41,7 +43,8 @@ pub use fscp_epoch_check::{FscpEpochCheckError, FscpEpochCheckService};
 pub use fscp_v2::{
     FscpV2BackupService, FscpV2D2dService, FscpV2DeviceService, FscpV2EpochService,
     FscpV2LeaseReject, FscpV2LifecycleReject, FscpV2SendReject, FscpV2SendService,
-    FscpV2UnlockService, PreKeyLeaseService, StepUpGate,
+    FscpV2UnlockService, MediaV2Reject, MediaV2Upload, MediaV2Validated, PreKeyLeaseService,
+    StepUpGate, validate_media_stream_v2,
 };
 pub use groups::{GroupDetailWithBlocksDto, GroupMemberWithBlockDto, GroupSendError, GroupService};
 pub use media_signing::{MessagingMediaSigning, MessagingMediaSigningRepository};

@@ -58,7 +58,7 @@ description: Точное позиционирование apps/web по сет�
 
 **Запрещено:** в `top: calc((H - 11) * step)` для absolute внутри wrap, если border предка на **9** — визуально уедет на **2 клетки вверх**.
 
-**Обязательно в CSS:** комментарий `/* anchorRow=9, линия H–(H+1) */` рядом с формулой.
+**Обязательно в CSS:** комментарий `/* anchorRow=9, line H–(H+1) */` рядом с формулой.
 
 ## 5) Dashboard: линия **между** горизонталями `H` и `H+1` (страница)
 
@@ -68,7 +68,7 @@ description: Точное позиционирование apps/web по сет�
 
 ```css
 top: calc((H + 1 - var(--anchor-row)) * var(--flora-grid-step));
-/* между 28–29, anchor 9: (29 - 9) * step */
+/* between 28–29, anchor 9: (29 - 9) * step */
 ```
 
 Калибровка по факту (май 2026, «Моя музыка»):
@@ -104,7 +104,7 @@ top: calc((H + 1 - var(--anchor-row)) * var(--flora-grid-step));
 
 ```css
 left: calc((L.5 - var(--messages-compose-field-col) - 0.5) * var(--flora-grid-step));
-transform: translateY(-50%); /* только по Y */
+transform: translateY(-50%); /* Y only */
 ```
 
 | Подход | Результат на overlay (стикер 84–85) |
@@ -141,7 +141,7 @@ transform: translateY(-50%); /* только по Y */
 Как `.appRoot` / `.flowMiniDock` (`music.module.css`):
 
 ```css
-/* anchorRow=0 внутри dock */
+/* anchorRow=0 inside dock */
 .miniDock {
   position: fixed;
   left: calc(var(--flora-frame-left) - var(--flora-crop-x));
@@ -153,7 +153,7 @@ transform: translateY(-50%); /* только по Y */
 .miniDockChild {
   position: absolute;
   left: calc(Col * var(--flora-grid-step));
-  /* между 60–61: top: calc(61 * var(--flora-grid-step) - 1px); height: var(--flora-sPx-3); */
+  /* between 60–61: top: calc(61 * var(--flora-grid-step) - 1px); height: var(--flora-sPx-3); */
   pointer-events: auto;
 }
 ```
@@ -163,4 +163,4 @@ transform: translateY(-50%); /* только по Y */
 ### Проверка на overlay
 
 - Сверять **визуально** с линиями GRID (шаг = `--flora-grid-step`), не только координату `c15y`: `floor(y / step) === H` для **всей** полосы между линиями H и H+1 — hover на «центре» всё равно покажет **H**.
-- В CSS — комментарий: `/* anchorRow=…; между H–(H+1) → top (H+1)*step */`.
+- В CSS — комментарий: `/* anchorRow=…; between H–(H+1) → top (H+1)*step */`.

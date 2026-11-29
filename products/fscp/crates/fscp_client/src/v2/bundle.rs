@@ -19,6 +19,8 @@ use uuid::Uuid;
 
 use crate::v2::error::PqxdhError;
 
+const ED25519_PUBLIC_KEY_BYTES: usize = 32;
+
 /// One published one-time pre-key (public halves only).
 #[derive(Clone)]
 pub struct OneTimePreKeyPublicMaterial {
@@ -83,6 +85,8 @@ pub struct ActiveDeviceBundleV2 {
     signed_pre_key_id: String,
     signed_pre_key_dh_public_key: X25519PublicKey,
     signed_pre_key_ml_kem_public_key: MlKem768EncapsulationKey,
+    signing_ed25519_public_key: [u8; 32],
+    signing_ml_dsa_65_public_key: Vec<u8>,
     one_time_pre_keys: Vec<OneTimePreKeyPublicMaterial>,
 }
 
@@ -118,13 +122,19 @@ impl ActiveDeviceBundleV2 {
         )
         .map_err(|_| PqxdhError::BundleField("signedPreKeyMlKemPublicKeyBase64Url"))?;
 
-        one_time_pre_keys(bundle).map(|one_time_pre_keys| Self {
+        let signing_ed25519_public_key: [u8; ED25519_PUBLIC_KEY_BYTES] =
+            field_bytes::<ED25519_PUBLIC_KEY_BYTES>(bundle, "signingEd25519PublicKeyBase64Url")?;
+        let signing_ml_dsa_65_public_key =
+            field_bytes_vec(bundle, "signingMlDsa65PublicKeyBase64Url")?;
+        Ok(Self {
             verified,
             identity_dh_public_key,
             signed_pre_key_id,
             signed_pre_key_dh_public_key,
             signed_pre_key_ml_kem_public_key,
-            one_time_pre_keys,
+            signing_ed25519_public_key,
+            signing_ml_dsa_65_public_key,
+            one_time_pre_keys: one_time_pre_keys(bundle)?,
         })
     }
 
@@ -168,6 +178,21 @@ impl ActiveDeviceBundleV2 {
     #[must_use]
     pub fn identity_dh_public_key(&self) -> &X25519PublicKey {
         &self.identity_dh_public_key
+    }
+
+    /// `signingEd25519PublicKeyBase64Url` (device signing key, §3.2).
+    ///
+    /// This is the key that approves other devices (§3.4) and signs the D2D
+    /// recovery envelope (§10.4).
+    #[must_use]
+    pub fn signing_ed25519_public_key(&self) -> &[u8; ED25519_PUBLIC_KEY_BYTES] {
+        &self.signing_ed25519_public_key
+    }
+
+    /// `signingMlDsa65PublicKeyBase64Url` (device signing key, §3.2).
+    #[must_use]
+    pub fn signing_ml_dsa_65_public_key(&self) -> &[u8] {
+        &self.signing_ml_dsa_65_public_key
     }
 
     /// `signedPreKeyId`.
@@ -267,6 +292,11 @@ fn field_bytes<const N: usize>(value: &Value, field: &'static str) -> Result<[u8
     let raw = field_str(value, field)?;
     let bytes = decode_base64url_strict_v2(raw).map_err(|_| PqxdhError::BundleField(field))?;
     bytes.try_into().map_err(|_| PqxdhError::BundleField(field))
+}
+
+fn field_bytes_vec(value: &Value, field: &'static str) -> Result<Vec<u8>, PqxdhError> {
+    let raw = field_str(value, field)?;
+    decode_base64url_strict_v2(raw).map_err(|_| PqxdhError::BundleField(field))
 }
 
 fn field_uuid(value: &Value, field: &'static str) -> Result<String, PqxdhError> {

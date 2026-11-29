@@ -67,6 +67,15 @@ pub struct MessagingModule {
     pub asset_cleanup: tokio::task::JoinHandle<()>,
     /// Per-module media signer (`signed_urls.md` §3); `None` when not configured.
     pub media_signing: Option<Arc<MessagingMediaSigning>>,
+    /// §14 preview read port: digest/participants/signing keys of a stored wire
+    /// (no wire bytes). The host passes it to `flora-notifications`; default
+    /// `NoopMessageWireDigestPort` keeps previews fail-closed into generic push.
+    #[cfg(feature = "fcs2")]
+    pub message_wire_digest: Arc<dyn flora_messaging_contracts::MessageWireDigestPort>,
+    /// §14 device-registry read port: active `UserDeviceKey.previewKey` of a
+    /// recipient installation (`previewKey: null` → `Absent`, D39).
+    #[cfg(feature = "fcs2")]
+    pub preview_key_registry: Arc<dyn flora_messaging_contracts::PreviewKeyRegistryPort>,
 }
 
 /// Пустой роутер (ServeNative=false / нет пула) — gateway-fallback отдаёт в .NET.
@@ -238,6 +247,13 @@ pub fn compose_with_step_up(
     let step_up_gate = Arc::new(crate::application::fscp_v2::StepUpGate::new(step_up));
     #[cfg(not(feature = "fcs2"))]
     let _ = step_up;
+    #[cfg(feature = "fcs2")]
+    let message_wire_digest: Arc<dyn flora_messaging_contracts::MessageWireDigestPort> = Arc::new(
+        infrastructure::FscpV2MessageWireDigestPort::new(pool.clone()),
+    );
+    #[cfg(feature = "fcs2")]
+    let preview_key_registry: Arc<dyn flora_messaging_contracts::PreviewKeyRegistryPort> =
+        Arc::new(infrastructure::FscpV2PreviewKeyRegistry::new(pool.clone()));
     MessagingModule {
         router: http::protected_router(
             MessagingState {
@@ -298,6 +314,10 @@ pub fn compose_with_step_up(
                 }
             }
         }),
+        #[cfg(feature = "fcs2")]
+        message_wire_digest,
+        #[cfg(feature = "fcs2")]
+        preview_key_registry,
         media_signing,
     }
 }

@@ -41,16 +41,27 @@
 //!   and `epochSetRevision` rules (D44/D45);
 //! - [`backup_budget`] — the D62/D66 limits and the ordered prune policy;
 //! - [`recovery`] — the 24-word phrase, the one current recovery record
-//!   (D33) and the `unlock-complete.v2` payload with both halves (§10.2/§10.3).
+//!   (D33) and the `unlock-complete.v2` payload with both halves (§10.2/§10.3);
+//! - [`approve`] — approve v2: the §3.4 payload, the stored record, both-halves
+//!   verification against the approving device's registry binding and the
+//!   binding of an approve to a pending target (D30);
+//! - [`d2d`] — `DeviceToDeviceRecoveryEnvelopeV2` build/open (§10.4): one
+//!   envelope with whole epochs (D67), the 4 MiB / 2 MiB / 8 MiB caps
+//!   (D61/D65), source-side target verification with an explicit user
+//!   fingerprint confirmation, target-side signature verification against the
+//!   account-bound source bundle before any unwrap, and material for one atomic
+//!   apply.
 //!
 //! Storage, clocks, signing keys and transport are owned by the caller;
 //! randomness enters only through [`fscp_crypto::v2::SecureRandom`].
 
+pub mod approve;
 pub mod backup;
 pub mod backup_budget;
 pub mod backup_merge;
 pub mod backup_sync;
 pub mod bundle;
+pub mod d2d;
 pub mod device;
 pub mod envelope;
 pub mod identity;
@@ -71,12 +82,21 @@ mod error;
 #[cfg(test)]
 mod backup_tests;
 #[cfg(test)]
+mod d2d_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 #[path = "delivery_tests.rs"]
 mod delivery_tests;
 
+pub use approve::{
+    DEVICE_APPROVE_DOMAIN_V2, DeviceApproveApproverStatusV2, DeviceApproveApproverV2,
+    DeviceApproveHalvesV2, DeviceApproveInputV2, DeviceApprovePayloadV2,
+    DeviceApproveRecordContextV2, DeviceApproveRecordV2, DeviceApproveSignerV2,
+    DeviceApproveTargetV2, DeviceApproveVerifierV2, build_device_approve_v2,
+    check_approve_covers_pending_target_v2,
+};
 pub use backup::{
     BACKUP_FORMAT_VERSION_V2, BackupAccountIdentityKeysV2, BackupAeadMetadataV2,
     BackupEpochInputV2, BackupEpochStatusV2, BackupKdfMetadataV2, BackupOpenExpectationV2,
@@ -99,6 +119,15 @@ pub use bundle::{
     ActiveDeviceBundleV2, DeviceBundleExpectation, OneTimePreKeyPublicMaterial,
     PqxdhRecipientPublicMaterial,
 };
+pub use d2d::{
+    BuiltD2dRecoveryV2, D2D_RECOVERY_VERSION_V2, D2dBuildInputV2, D2dEpochInputV2,
+    D2dEpochMaterialV2, D2dRecoveryPhraseReasonV2, D2dRecoverySignerV2, D2dSealParamsV2,
+    D2dSignatureHalvesV2, D2dTargetApprovalV2, D2dTargetExpectationV2, D2dTargetFingerprintV2,
+    D2dTargetPrivateKeysV2, D2dTargetV2, D2dUserConfirmationV2, FSCP_V2_MAX_D2D_ENVELOPE_BYTES,
+    FSCP_V2_MAX_D2D_EPOCH_PLAINTEXT_BYTES, FSCP_V2_MAX_D2D_STAGED_PLAINTEXT_BYTES,
+    FSCP_V2_MAX_D2D_TRANSFERRED_EPOCHS, OpenedD2dRecoveryV2, build_d2d_recovery_v2,
+    open_d2d_recovery_v2, resolve_d2d_target_v2,
+};
 pub use device::{
     DeviceIdentityError, FSCP_V2_MAX_ONE_TIME_PREKEYS, PendingDeviceBundleFactsV2,
     PendingDeviceBundleV2, ReEnrollmentPlanV2, check_active_device_activation_v2,
@@ -114,8 +143,8 @@ pub use envelope::{
 // Parsed envelope types named by the host-side replay/storage helpers.
 pub use error::{
     BackupBudgetError, BackupMergeError, BackupOpenError, BackupSealError, BackupSyncError,
-    EnvelopeError, PqxdhError, RatchetError, RecoveryPhraseError, ReplayError, SafetyNumberError,
-    StateBackupError, UnlockCompleteError,
+    D2dRecoveryError, DeviceApproveError, EnvelopeError, PqxdhError, RatchetError,
+    RecoveryPhraseError, ReplayError, SafetyNumberError, StateBackupError, UnlockCompleteError,
 };
 pub use fscp_core::v2::{
     MessageEnvelopeV2, RecipientV2, canonical_json_v2_bytes, decode_base64url_strict_v2,

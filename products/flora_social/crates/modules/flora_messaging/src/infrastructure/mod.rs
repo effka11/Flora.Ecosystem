@@ -10,6 +10,8 @@ pub(crate) mod franking;
 mod fscp_epoch_watermarks;
 #[cfg(feature = "fcs2")]
 mod fscp_v2;
+#[cfg(feature = "fcs2")]
+mod fscp_v2_preview;
 mod groups;
 mod repo;
 
@@ -23,5 +25,7 @@ pub use franking::{FrankingRepo, InsertFrankReceipt, StoredFrankReceipt};
 pub use fscp_epoch_watermarks::{FscpEpochWatermarkError, advance_watermark_tx, load_watermark};
 #[cfg(feature = "fcs2")]
 pub use fscp_v2::FscpV2PgStore;
+#[cfg(feature = "fcs2")]
+pub use fscp_v2_preview::{FscpV2MessageWireDigestPort, FscpV2PreviewKeyRegistry};
 pub use groups::{GroupRepo, InsertMessageOutcome};
 pub use repo::MessagingRepo;
