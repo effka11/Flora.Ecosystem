@@ -349,10 +349,107 @@ Android/iOS cross-build — TS/маршруты/UI/host-инструменты �
   `--target aarch64-apple-ios`, Gradle/Xcode — требуют NDK/Xcode/macOS; на Windows невыполнимы.
 - **Native on-disk state store:** `KeyStorage`/token seam сейчас in-process; файловый/secure-store
   адаптер и `legacy_state_migration` §3 fixtures — host glue.
-- **Серверный backup при wipe не трогается:** wipe удаляет только локальные профили; судьба
-  server backup-а решается политикой resolve/backup, а не FFI-командой.
-- **Async transport latency** на `mobile-ref`, ASan/TSan-прогон C ABI, `native-bridge-allowlist`
-  job — host/budgets (`budgets.md` — bridge/FFI).
-- **Bridge DTO codegen для Kotlin/Swift**, `bridge-background` schema — следующие срезы.
+- **`chat` feature surface** — W9c2; push/deep-link — P7-2; store packaging — W9d.
+  **P7-1a не закрыт; P6-3a entry не объявлен; изменения волны не закоммичены.**
+
+## Slice P7-1a (fifth) — Expo native glue — 2026-11-30
+
+- **Вход:** HEAD `41d8d404` (`arch`, `fcs2-5a`); рабочее дерево содержит только правки среза
+  (`apps/mobile/package.json` — одна строка зависимости; новые каталоги
+  `apps/mobile/modules/flora_client_ffi/` и `apps/mobile/scripts/`; этот файл). Production
+  cutover/G2/P4/P5/P6 exit не объявлялись; FSCP wire/эпохи/backup/franking/группы/БД не менялись;
+  `apps/web`/`apps/gov`/route table/nginx/CSP/i18n не менялись; chat feature не включалась;
+  Rust-крейты, bridge schema, FFI ABI (`FFI_ABI_VERSION = 1`, события 1–9, команды 1–11) и
+  `include/flora_client_ffi.h` не менялись; adjacency и `tools/architecture.toml` не менялись.
+- **Модель:** runtime — Zed/Go `deepseek-v4.1-flash` (in-thread).
+- `P7-1a | W9a Expo native glue (fifth) | deepseek-v4.1-flash (in-thread) | done (agent part;
+  Gradle/Xcode-компиляция, cross-build и device parity — user-run в конце плана) | гейты ниже |
+  Expo-модуль flora_client_ffi (Kotlin JNI + Swift), типизированная TS-обёртка, 2 cross-build
+  скрипта, 19 JS-тестов обёртки`
+
+### Что сделано
+
+| Часть | Изменение |
+| --- | --- |
+| Модуль | `apps/mobile/modules/flora_client_ffi/` — `expo-module.config.json` (Android-модуль `expo.modules.floraclientffi.FloraClientFfiModule`, iOS `FloraClientFfiModule`), `package.json`, `flora_client_ffi.podspec`, `vitest.config.ts`, собственный `.gitignore`. |
+| Android Kotlin | `FloraClientFfiNative` (`System.loadLibrary("flora_client_ffi")` + JNI-шим, `external fun flora_ffi_abi_version/subscribe/unsubscribe/poll_events/command/cancel`), `FloraClientFfiFrames` (разбор конверта: 24-байтовый заголовок + UTF-8 JSON), `FloraClientFfiPoller` (фоновый поток: wake-callback + страховочный тик 250 мс, рост буфера по `FFI_BUFFER_TOO_SMALL`, `stop()` — unsubscribe первым), `FloraClientFfiModule` (`isAvailable`/`abiVersion`/`subscribe`/`unsubscribe`/`pollEvents`/`command`/`cancel`, событие `onFfiEvent`). |
+| JNI-шим | `android/src/main/cpp/flora_client_ffi_jni.c` + `CMakeLists.txt`: `RegisterNatives` пинит Kotlin-имена к ABI verbatim, символы `libflora_client_ffi.so` резолвятся `dlopen`/`dlsym` (модуль собирается до cross-build и деградирует в `isAvailable() === false`, а не в ошибку линковки), единственный wake-трамплин под мьютексом (release контекста не пересекается с колбэком). |
+| iOS Swift | `ios/FloraClientFfiModule.swift` (та же поверхность через C-заголовок; `Function("command")` передаёт уже сериализованный JSON как UTF-8), `ios/FloraClientFfiPoller.swift` (`NSCondition` + поток, `passRetained` на время подписки, порядок lock'ов wakeLock → condition), `ios/FloraClientFfiFrames.swift` (явное little-endian чтение: ABI пишет native-endian, все Apple-таргеты little-endian), `ios/FloraClientFfiBridge.h` (bridging header), podspec вендорит `ios/FloraClientFfi.xcframework` и `ios/include/**/*.h`. |
+| TS-обёртка | `src/bridge.ts` (без импорта Expo: `FFI_STATUS`/`EVENT_KIND`/`COMMAND_KIND`, DTO-типы с именами `flora-client-bridge-contracts` — `BridgeHandshake` в snake_case, остальные camelCase; `createFloraClientFfiBridge` — `abiVersion`/`subscribe`/`unsubscribe`/`pollEvents`/`command`/`cancel`/`handshake`/`setTransportHandler`/`onEvent`; request id монотонный и без переиспользования), `src/index.ts` (`requireOptionalNativeModule("FloraClientFfi")`, готовая обёртка + недоступная обёртка с внятной ошибкой). Токенов/ключей в типах нет. |
+| Transport seam | `transport.request` парсится в `BridgeTransportRequestDto`, вызывается JS-хендлер хоста, ответ уходит командой `transport.response`; форма ответа нормализуется (ok ⇒ status 100..599, network/timeout/protocol ⇒ null/status), без хендлера — сразу `timeout` вместо 30-секундного ожидания ядра. URL/креденшелов в команде нет (`ffi_abi.md` §2.1). |
+| Скрипты | `apps/mobile/scripts/build_flora_client_ffi_android.ps1` (rust targets + `cargo ndk … build -p flora-client-ffi --release`, копии в `jniLibs/<abi>/`, падает с инструкцией при отсутствии NDK/`cargo-ndk`/target), `build_flora_client_ffi_ios.sh` (device + simulator + `lipo` + `xcodebuild -create-xcframework`, падает без Xcode/cargo), `README.md` с точными командами пользователя. |
+| Wire-up | `apps/mobile/package.json`: `"flora-client-ffi": "file:./modules/flora_client_ffi"`. Metro/`app.config.ts` не менялись: модуль подхватывается Expo autolinking после `npm install`, нативных плагинов/разрешений он не требует. |
+| Harness | `src/bridge.test.ts` + `modules/flora_client_ffi/vitest.config.ts` — 19 тестов на фейковом нативном модуле (маски, коды, сериализация payload, handshake, cancel, валидация кадров, отказ подписки, seam happy/throw/timeout/bad-status, `dispose`). |
+
+### Архитектурное решение
+
+- **D-P7-1a-11 — JNI-шим, а не `RegisterNatives` из Rust.** Kotlin не умеет принимать C-указатели
+  на функции, а Rust-ядро экспортирует только `flora_ffi_*`. Шим держит имена Kotlin-методов
+  равными ABI (требование среза), резолвит символы лениво: библиотека собирается до cross-build,
+  а отсутствие `.so` даёт `isAvailable() === false`. Внешних зависимостей нет: только NDK
+  sysroot, pthread и dlopen.
+- **D-P7-1a-12 — reader один.** `ffi_poll_events` — единственный читатель (`ffi_abi.md` §1),
+  поэтому фоновый поток нативный, с wake-callback (только будит) и страховочным тиком; `pollEvents`
+  в JS — ручной дренаж для тестов и тулинга, а `subscribe` идемпотентен в рамках сессии.
+- **D-P7-1a-13 — seam отвечает обёртка.** JS-рантайм однопоточный, поэтому `transport.request`
+  приходит событием, обёртка зовёт хендлер хоста и отвечает `transport.response`; ответ
+  нормализуется до допустимой формы, иначе ядро отклонит его само. Хост владеет origin, путём,
+  авторизацией и таймаутом — в команде только `transportId`/`operation`/`subject`/`body`.
+- **D-P7-1a-14 — граница остаётся token-free.** TS-типы повторяют bridge DTO, ни одного поля
+  токена/ключа/cookie; `payload` остаётся JSON-текстом, чтобы обёртка не подменяла контракт
+  сериализацией. `accountPassword` — ввод пользователя для resolve/sync, не хранимый секрет.
+- **D-P7-1a-15 — request id.** Монотонный счётчик без переиспользования: ядро реплеит
+  завершённый `request_id` (окно 4096), поэтому wrap-around воскресил бы старое завершение;
+  граница — `Number.MAX_SAFE_INTEGER` (контракт держит все счётчики JS-safe).
+
+### Границы
+
+- Новых крейтов нет (**79**); Rust-код, bridge schema, C header и adjacency не менялись.
+- `apps/mobile/lib/**`, экраны, `app.config.ts`, `metro.config.js`, `apps/web`, `apps/gov`, i18n,
+  FSCP wire/эпохи/backup/franking/группы и БД не тронуты.
+- Корневой `.gitignore` игнорирует `**/ios/`; исходники iOS переоткрыты собственным
+  `.gitignore` модуля (`!ios/`, `!ios/**`), а `FloraClientFfi.xcframework`, скопированный
+  `ios/include/flora_client_ffi.h` и `android/src/main/jniLibs/` остаются игнорируемыми как
+  артефакты cross-build.
+- `/flora-fscp-e2e` не требовался (wire не тронут); `/apps-web-grid-placement` не требовался
+  (UI нет); `/apps-web-messages-chat` не требовался (чата нет).
+
+### Проверки
+
+| Команда | Результат |
+| --- | --- |
+| `cargo test -p flora-client-ffi` | **38 passed**, 0 failed (ABI 4 + boundary/queue 18 + async 10 + material 6) |
+| `cargo test -p flora-client-native --test fscp_facade` | **9 passed** (parity-фикстуры фасада) |
+| `cargo fmt --all --check` | ok |
+| `CARGO_INCREMENTAL=0 cargo clippy -p flora-client-ffi -p flora-client-native --all-targets -- -D warnings` | ok |
+| `node tools/check_path_names.mjs` | ok (3182 paths; baseline 0) |
+| `node tools/doc_lint.mjs` | 146 markdown files, 0 broken links, 32 legacy FIRA allowlisted, 0 numeric TTL, 0 cross-doc violations |
+| `pwsh ./tools/validate_architecture_rust.ps1` | passed (79 crates) |
+| `npx tsc --noEmit` (apps/mobile) | ok |
+| `npx vitest run --config modules/flora_client_ffi/vitest.config.ts` | **19 passed** |
+| `npx eslint modules/flora_client_ffi` | ok |
+| NDK clang `-fsyntax-only -Wall -Wextra -Werror` на JNI-шиме (aarch64/armv7/x86_64 android24) | ok |
+| `bash -n apps/mobile/scripts/build_flora_client_ffi_ios.sh`; `pwsh Get-Command -Syntax …android.ps1` | ok (синтаксис) |
+
+Не прогонялись (вне хоста/по правилу среза): Gradle/Kotlin-компиляция модуля и Swift/Xcode-
+компиляция; `cargo build --target aarch64-linux-android|aarch64-apple-ios`; device/эмулятор
+прогон `bridge.handshake` → `transport.request` → `transport.response`. Это **user-run шаг в
+конце плана**, дата не назначается.
+
+### Residual
+
+- **Cross-build и device parity — user-run в конце плана:** `build_flora_client_ffi_android.ps1`
+  + `npx expo run:android` (и `build_flora_client_ffi_ios.sh` + `expo run:ios` на macOS). Ни
+  Gradle, ни Xcode, ни эмулятор в этом срезе не запускались; Kotlin/Swift-код не компилировался.
+- **`npm install`** нужен, чтобы `file:`-зависимость появилась в `node_modules` (обновляет
+  lockfile — вне write zone среза).
+- **Native on-disk state store** (`KeyStorage`/token seam), `legacy_state_migration` §3 —
+  по-прежнему host glue; приложение живёт на in-process store.
+- **Latency/ASan** `mobile-ref` и C ABI (`budgets.md`), `native-bridge-allowlist` job — host/budgets.
+- **Kotlin/Swift codegen bridge DTO** — сегодня TS-типы повторяют `flora-client-bridge-contracts`
+  вручную (codegen только Rust); `bridge-background` schema — следующий срез.
+- **Один reader на процесс:** `subscribe` идемпотентен, вторая подписка без `unsubscribe`
+  возвращает текущий id; отдельные параллельные подписки с разными масками не поддержаны
+  (ABI допускает до 8, glue — одну).
 - **`chat` feature surface** — W9c2; push/deep-link — P7-2; store packaging — W9d.
   **P7-1a не закрыт; P6-3a entry не объявлен; изменения волны не закоммичены.**

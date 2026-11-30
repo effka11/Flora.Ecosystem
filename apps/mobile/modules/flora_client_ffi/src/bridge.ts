@@ -1,0 +1,626 @@
+/**
+ * Typed surface of the `flora-client-ffi` C ABI.
+ *
+ * Contract: `documents/security/ffi_abi.md` (envelope, command/event kinds, delivery policy) and
+ * `flora-client-bridge-contracts` (payload DTOs, `BRIDGE_ABI_VERSION = 1`,
+ * `BRIDGE_SCHEMA_VERSION = 3`). This file is plain TypeScript without Expo imports so the wrapper
+ * can be exercised with a fake native module; `index.ts` binds it to the real Expo module.
+ *
+ * Token-free by construction: the ABI never carries access tokens, keys, cookies or raw state to
+ * the UI, and no type below declares one. `accountPassword` in `FscpResolveRequest` /
+ * `FscpSyncOnLoginRequest` is the user's own input to the core, never a stored secret.
+ */
+
+/** Published ABI revision (`flora_ffi_abi_version`). */
+export const FFI_ABI_VERSION = 1;
+
+/** Fixed `#[repr(C)]` envelope prefix of every frame. */
+export const FFI_ENVELOPE_SIZE = 24;
+
+/** Maximum JSON payload of one command or event. */
+export const FFI_MAX_PAYLOAD = 64 * 1024;
+
+/** Mask of every defined event kind (`event_kind::COUNT = 9`). */
+export const ALL_EVENTS_MASK = 0x1ff;
+
+/** Return codes of the ABI (`flora_ffi_status`). */
+export const FFI_STATUS = {
+  ok: 0,
+  invalidArgument: -1,
+  bufferTooSmall: -2,
+  unsupportedKind: -3,
+  notHandshaked: -4,
+  unknownRequest: -5,
+  payloadTooLarge: -6,
+  panic: -7,
+  subscriptionLimit: -8,
+  backpressure: -9,
+  unsupportedAbiVersion: -10,
+  fscpError: -11,
+} as const;
+
+export type FfiStatus = (typeof FFI_STATUS)[keyof typeof FFI_STATUS];
+
+/** Numeric event kinds (`flora_ffi_event_kind`). Bit `kind - 1` is the subscription mask bit. */
+export const EVENT_KIND = {
+  bridgeReady: 1,
+  sessionState: 2,
+  stateSnapshot: 3,
+  commandCompleted: 4,
+  metricsDropped: 5,
+  transportRequest: 6,
+  fscpBootstrap: 7,
+  fscpEpoch: 8,
+  fscpMaterial: 9,
+} as const;
+
+export type FfiEventKind = (typeof EVENT_KIND)[keyof typeof EVENT_KIND];
+
+/** Numeric command kinds (`flora_ffi_command_kind`). */
+export const COMMAND_KIND = {
+  bridgeHandshake: 1,
+  stateSnapshot: 2,
+  sessionSignOut: 3,
+  bridgePing: 4,
+  fscpResolve: 5,
+  fscpSyncOnLogin: 6,
+  fscpCheckEpoch: 7,
+  transportResponse: 8,
+  fscpMaterialStatus: 9,
+  fscpClearMaterial: 10,
+  fscpWipeMaterial: 11,
+} as const;
+
+export type FfiCommandKind = (typeof COMMAND_KIND)[keyof typeof COMMAND_KIND];
+
+/** Subscription bit of one event kind; `0` for an undefined kind. */
+export function eventMask(kind: number): number {
+  return kind >= 1 && kind <= EVENT_KIND.fscpMaterial ? 1 << (kind - 1) : 0;
+}
+
+const FFI_STATUS_VALUES: readonly number[] = Object.values(FFI_STATUS);
+
+/** Narrow a raw native return code; an unknown code is a bug, not a silent `undefined`. */
+export function asFfiStatus(code: number): FfiStatus {
+  if (!FFI_STATUS_VALUES.includes(code)) {
+    throw new Error(`flora-client-ffi: unknown FFI status ${code}`);
+  }
+  return code as FfiStatus;
+}
+
+export type BridgeSessionStatus = "anonymous" | "twoFactorPending" | "authenticated";
+
+export type BridgeCommandStatus = "ok" | "rejected" | "cancelled";
+
+export type BridgeStateKind = "session.state";
+
+export type BridgeTransportOperation =
+  | "e2eState"
+  | "keyBackup.get"
+  | "keyBackup.put"
+  | "agreementKey.put"
+  | "userAgreementKey"
+  | "epochCheck";
+
+export type BridgeTransportOutcome = "ok" | "network" | "timeout" | "protocol";
+
+export type BridgeFscpBootstrapStatus =
+  | "ready"
+  | "not_initialized"
+  | "needs_restore"
+  | "wrong_password"
+  | "backup_not_found"
+  | "key_mismatch"
+  | "orphan_local_profile"
+  | "registration_pending"
+  | "transient_error";
+
+export type BridgeFscpBackupSkipReason =
+  | "not_ready"
+  | "locked_or_frozen"
+  | "unchanged"
+  | "no_password"
+  | "conflict"
+  | "upload_error"
+  | "not_authenticated"
+  | "pubkey_mismatch"
+  | "self_check_failed"
+  | "malformed"
+  | "kdf_failed"
+  | "transient_error";
+
+export type BridgeFscpEpochStatus = "accepted" | "reUnlockRequired";
+
+export type BridgeFscpFailureClass = "transient" | "wrong_password" | "not_found" | "permanent";
+
+export type BridgeFscpPendingOperation = "publish" | "sync_device_uuid";
+
+/** `BridgeHandshake` — keeps the published snake_case envelope (`bridge_abi_version`). */
+export type BridgeHandshake = {
+  bridge_abi_version: number;
+  ui_build_id: string;
+};
+
+/** `BridgeTransportRequestDto` — an operation name, never a URL or a credential. */
+export type BridgeTransportRequestDto = {
+  transportId: number;
+  operation: BridgeTransportOperation;
+  subject: string | null;
+  body: string | null;
+};
+
+/** `BridgeTransportResponseDto` — `ok` needs `status`, the failure outcomes carry neither field. */
+export type BridgeTransportResponseDto = {
+  transportId: number;
+  outcome: BridgeTransportOutcome;
+  status: number | null;
+  body: string | null;
+};
+
+/** `CommandResultDto` — completion of one command, correlated by `requestId`. */
+export type CommandResultDto = {
+  requestId: number;
+  status: BridgeCommandStatus;
+  errorCode: number | null;
+  error: string | null;
+};
+
+/** `DropCountersDto` — lossless critical coalescing and droppable drops. */
+export type DropCountersDto = {
+  criticalCoalesced: number;
+  droppableDropped: number;
+};
+
+/** `SessionStateDto` — token-free session state (expiry time only, never the token). */
+export type SessionStateDto = {
+  status: BridgeSessionStatus;
+  expiresAtMs: number | null;
+  requiresProfileCompletion: boolean | null;
+  twoFactorEnabled: boolean | null;
+  challengeError: string | null;
+};
+
+/** `StateSnapshotRequest` — the state kinds the UI asks for after a gap. */
+export type StateSnapshotRequest = {
+  kinds: BridgeStateKind[];
+};
+
+/** `StateSnapshotDto` — full state at `generation`; a newer generation replaces local state. */
+export type StateSnapshotDto = {
+  requestId: number | null;
+  generation: number;
+  sessionState: SessionStateDto | null;
+  dropCounters: DropCountersDto;
+};
+
+/** `SessionSignOutRequest` — an optional explicit local-material wipe. */
+export type SessionSignOutRequest = {
+  wipeLocalMaterial: boolean;
+  ownerUserUuid: string | null;
+};
+
+/** `FscpResolveRequest` — token-free; `accountPassword` is the user's input only. */
+export type FscpResolveRequest = {
+  ownerUserUuid: string;
+  accountPassword: string | null;
+  forceRestoreFromBackupOnLogin: boolean;
+  preferBackupOverLocal: boolean;
+};
+
+/** `FscpSyncOnLoginRequest` — resolve plus key-backup heal/create. */
+export type FscpSyncOnLoginRequest = {
+  ownerUserUuid: string;
+  accountPassword: string | null;
+  authoritativeOverwrite: boolean;
+  autoPublishOnMismatch: boolean;
+  forceRestoreFromBackupOnLogin: boolean;
+  preferBackupOverLocal: boolean;
+  skipKeyBackupUpload: boolean;
+};
+
+/** `FscpCheckEpochRequest` — the last server epoch and sequence this client applied. */
+export type FscpCheckEpochRequest = {
+  lastEpoch: number;
+  lastSequence: number;
+};
+
+/** `FscpBootstrapResultDto` — existence and published halves only, never private material. */
+export type FscpBootstrapResultDto = {
+  status: BridgeFscpBootstrapStatus;
+  hasLocalMaterial: boolean;
+  failure: BridgeFscpFailureClass | null;
+  localPubKey: string | null;
+  serverPubKey: string | null;
+  pendingOperation: BridgeFscpPendingOperation | null;
+};
+
+/** `FscpBootstrapEventDto` — outcome of `fscp.resolve` / `fscp.syncOnLogin`. */
+export type FscpBootstrapEventDto = {
+  requestId: number;
+  bootstrap: FscpBootstrapResultDto;
+  attempts: number | null;
+  backupUploaded: boolean | null;
+  backupSkippedReason: BridgeFscpBackupSkipReason | null;
+};
+
+/** `FscpEpochEventDto` — verdict of `fscp.checkEpoch`. */
+export type FscpEpochEventDto = {
+  requestId: number;
+  status: BridgeFscpEpochStatus;
+  epoch: number;
+  sequence: number;
+};
+
+/** `FscpMaterialRequest` — the owner whose local profile is queried or erased. */
+export type FscpMaterialRequest = {
+  ownerUserUuid: string;
+};
+
+/** `FscpMaterialEventDto` — token-free profile status, never a key. */
+export type FscpMaterialEventDto = {
+  requestId: number;
+  ownerNorm: string;
+  hasLocalMaterial: boolean;
+  deviceUuidFromServer: string | null;
+  hasDevicePair: boolean;
+};
+
+/** Payload type per event kind, mirroring the numeric ABI numbering. */
+export type BridgeEventPayloads = {
+  // 1 bridge.ready
+  1: BridgeHandshake;
+  // 2 session.state
+  2: SessionStateDto;
+  // 3 state.snapshot
+  3: StateSnapshotDto;
+  // 4 command.completed
+  4: CommandResultDto;
+  // 5 metrics.dropped
+  5: DropCountersDto;
+  // 6 transport.request
+  6: BridgeTransportRequestDto;
+  // 7 fscp.bootstrap
+  7: FscpBootstrapEventDto;
+  // 8 fscp.epoch
+  8: FscpEpochEventDto;
+  // 9 fscp.material
+  9: FscpMaterialEventDto;
+};
+
+/** One drained frame: the ABI envelope header plus the UTF-8 JSON payload it carries. */
+export type FloraClientFfiFrame = {
+  kind: number;
+  generation: number;
+  payloadVersion: number;
+  payload: string;
+};
+
+/**
+ * Native module contract implemented by `FloraClientFfiNative.kt` / `FloraClientFfiModule.swift`.
+ *
+ * `pollEvents` is a manual drain of the same queue the background poll loop reads; use it before
+ * `subscribe` or after `unsubscribe` (see `documents/security/ffi_abi.md` §1 — `poll_events` is
+ * the only reader, so a single active reader per session keeps delivery deterministic).
+ */
+export type FloraClientFfiNativeModule = {
+  isAvailable(): boolean;
+  abiVersion(): number;
+  subscribe(kindMask: number): number;
+  unsubscribe(subscriptionId: number): void;
+  pollEvents(): FloraClientFfiFrame[];
+  command(kind: number, requestId: number, payload: string | null): number;
+  cancel(requestId: number): number;
+  addListener(
+    event: "onFfiEvent",
+    listener: (payload: { events: FloraClientFfiFrame[] }) => void,
+  ): { remove(): void };
+};
+
+/** Result of submitting one command: the correlated id and the immediate ABI status. */
+export type FloraClientFfiCommandTicket = {
+  requestId: number;
+  status: FfiStatus;
+};
+
+/**
+ * Host transport seam (`ffi_abi.md` §2.1): the handler performs the HTTP call the core named and
+ * answers with a `BridgeTransportResponseDto`. Returning `null` (or throwing) is answered as
+ * `protocol`, which the core treats as a typed transient failure.
+ */
+export type FloraClientFfiTransportHandler = (
+  request: BridgeTransportRequestDto,
+) => BridgeTransportResponseDto | null | Promise<BridgeTransportResponseDto | null>;
+
+export type FloraClientFfiBridge = {
+  abiVersion(): number;
+  subscribe(kinds?: readonly FfiEventKind[]): number;
+  unsubscribe(subscriptionId: number): void;
+  pollEvents(): FloraClientFfiFrame[];
+  command(kind: FfiCommandKind, payload?: unknown, requestId?: number): FloraClientFfiCommandTicket;
+  cancel(requestId: number): FfiStatus;
+  handshake(uiBuildId: string): FloraClientFfiCommandTicket;
+  setTransportHandler(handler: FloraClientFfiTransportHandler | null): void;
+  onEvent(listener: (frame: FloraClientFfiFrame) => void): () => void;
+  dispose(): void;
+};
+
+const ALL_EVENT_KINDS: readonly FfiEventKind[] = [
+  EVENT_KIND.bridgeReady,
+  EVENT_KIND.sessionState,
+  EVENT_KIND.stateSnapshot,
+  EVENT_KIND.commandCompleted,
+  EVENT_KIND.metricsDropped,
+  EVENT_KIND.transportRequest,
+  EVENT_KIND.fscpBootstrap,
+  EVENT_KIND.fscpEpoch,
+  EVENT_KIND.fscpMaterial,
+];
+
+/** Decode one frame payload into its contract DTO; throws on malformed JSON. */
+export function decodeBridgeEvent<K extends FfiEventKind>(
+  frame: FloraClientFfiFrame & { kind: K },
+): BridgeEventPayloads[K] {
+  return JSON.parse(frame.payload) as BridgeEventPayloads[K];
+}
+
+function isFrame(value: unknown): value is FloraClientFfiFrame {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const frame = value as Partial<FloraClientFfiFrame>;
+  return (
+    typeof frame.kind === "number" &&
+    Number.isInteger(frame.kind) &&
+    frame.kind >= 1 &&
+    frame.kind <= EVENT_KIND.fscpMaterial &&
+    typeof frame.generation === "number" &&
+    Number.isSafeInteger(frame.generation) &&
+    typeof frame.payloadVersion === "number" &&
+    Number.isInteger(frame.payloadVersion) &&
+    typeof frame.payload === "string"
+  );
+}
+
+function assertFrame(value: unknown): FloraClientFfiFrame {
+  if (!isFrame(value)) {
+    throw new Error("flora-client-ffi: the native module returned a malformed event frame");
+  }
+  return value;
+}
+
+function serializePayload(payload: unknown): string | null {
+  if (payload === undefined || payload === null) {
+    return null;
+  }
+  // A string is passed through as already serialized JSON; everything else is encoded here.
+  return typeof payload === "string" ? payload : JSON.stringify(payload);
+}
+
+function isTransportRequest(value: unknown): value is BridgeTransportRequestDto {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const request = value as Partial<BridgeTransportRequestDto>;
+  return typeof request.transportId === "number" && Number.isSafeInteger(request.transportId);
+}
+
+/**
+ * Shape the handler answer exactly as `BridgeTransportResponseDto` allows: `ok` carries a status
+ * in 100..=599, the failure outcomes carry neither status nor body, anything else becomes
+ * `protocol`. The core refuses a malformed response, so the wrapper never sends one.
+ */
+function shapeTransportResponse(
+  transportId: number,
+  candidate: BridgeTransportResponseDto | null,
+): BridgeTransportResponseDto {
+  const protocol = (): BridgeTransportResponseDto => ({
+    transportId,
+    outcome: "protocol",
+    status: null,
+    body: null,
+  });
+  if (candidate === null) {
+    return protocol();
+  }
+  if (candidate.outcome === "ok") {
+    const status = candidate.status;
+    if (typeof status !== "number" || !Number.isInteger(status) || status < 100 || status > 599) {
+      return protocol();
+    }
+    return {
+      transportId,
+      outcome: "ok",
+      status,
+      body: typeof candidate.body === "string" ? candidate.body : null,
+    };
+  }
+  if (candidate.outcome === "network" || candidate.outcome === "timeout" || candidate.outcome === "protocol") {
+    return { transportId, outcome: candidate.outcome, status: null, body: null };
+  }
+  return protocol();
+}
+
+/**
+ * Bind the typed surface to a native module implementation.
+ *
+ * Request ids are allocated monotonically and never reused: the core replays a completed
+ * `request_id` instead of re-executing it, so a wrap-around would resurrect a stale completion.
+ */
+export function createFloraClientFfiBridge(native: FloraClientFfiNativeModule): FloraClientFfiBridge {
+  const listeners = new Set<(frame: FloraClientFfiFrame) => void>();
+  let transportHandler: FloraClientFfiTransportHandler | null = null;
+  let nextRequestId = 1;
+  let subscription: { remove(): void } | null = null;
+  let activeSubscriptionId: number | null = null;
+
+  const dropListener = (): void => {
+    if (subscription !== null) {
+      subscription.remove();
+      subscription = null;
+    }
+  };
+
+  const allocateRequestId = (): number => {
+    if (nextRequestId > Number.MAX_SAFE_INTEGER) {
+      throw new Error("flora-client-ffi: the request id space is exhausted");
+    }
+    const id = nextRequestId;
+    nextRequestId = id + 1;
+    return id;
+  };
+
+  const command = (
+    kind: FfiCommandKind,
+    payload?: unknown,
+    requestId?: number,
+  ): FloraClientFfiCommandTicket => {
+    const id = requestId ?? allocateRequestId();
+    if (!Number.isSafeInteger(id) || id < 0) {
+      throw new Error(`flora-client-ffi: request id ${id} is not a non-negative safe integer`);
+    }
+    if (requestId !== undefined) {
+      nextRequestId = Math.max(nextRequestId, id + 1);
+    }
+    return { requestId: id, status: asFfiStatus(native.command(kind, id, serializePayload(payload))) };
+  };
+
+  const answerTransport = async (frame: FloraClientFfiFrame): Promise<void> => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(frame.payload);
+    } catch {
+      // A malformed request cannot be correlated; the core gives up after its transport timeout.
+      return;
+    }
+    if (!isTransportRequest(parsed)) {
+      return;
+    }
+    const request = parsed;
+    const handler = transportHandler;
+    if (handler === null) {
+      // No host transport configured: answer at once instead of letting the core wait 30 s.
+      command(COMMAND_KIND.transportResponse, {
+        transportId: request.transportId,
+        outcome: "timeout",
+        status: null,
+        body: null,
+      } satisfies BridgeTransportResponseDto);
+      return;
+    }
+    let answer: BridgeTransportResponseDto | null = null;
+    try {
+      answer = await handler(request);
+    } catch {
+      answer = null;
+    }
+    command(
+      COMMAND_KIND.transportResponse,
+      shapeTransportResponse(request.transportId, answer),
+    );
+  };
+
+  const handleBatch = (payload: { events?: FloraClientFfiFrame[] }): void => {
+    const frames = payload?.events;
+    if (!Array.isArray(frames)) {
+      return;
+    }
+    for (const raw of frames) {
+      if (!isFrame(raw)) {
+        continue;
+      }
+      for (const listener of listeners) {
+        listener(raw);
+      }
+      if (raw.kind === EVENT_KIND.transportRequest) {
+        void answerTransport(raw);
+      }
+    }
+  };
+
+  const subscribe = (kinds: readonly FfiEventKind[] = ALL_EVENT_KINDS): number => {
+    const mask = kinds.reduce((accumulator, kind) => accumulator | eventMask(kind), 0);
+    if (mask === 0) {
+      throw new Error("flora-client-ffi: an empty subscription mask is refused");
+    }
+    if (subscription === null) {
+      subscription = native.addListener("onFfiEvent", handleBatch);
+    }
+    let id = 0;
+    try {
+      id = native.subscribe(mask);
+    } catch (error) {
+      dropListener();
+      throw error;
+    }
+    if (id <= 0) {
+      dropListener();
+      throw new Error("flora-client-ffi: the core refused the subscription");
+    }
+    activeSubscriptionId = id;
+    return id;
+  };
+
+  const unsubscribe = (subscriptionId: number): void => {
+    native.unsubscribe(subscriptionId);
+    if (activeSubscriptionId === subscriptionId) {
+      activeSubscriptionId = null;
+    }
+    dropListener();
+  };
+
+  return {
+    abiVersion: () => native.abiVersion(),
+    subscribe,
+    unsubscribe,
+    pollEvents: () => native.pollEvents().map(assertFrame),
+    command,
+    cancel: (requestId: number) => asFfiStatus(native.cancel(requestId)),
+    handshake: (uiBuildId: string) =>
+      command(COMMAND_KIND.bridgeHandshake, {
+        bridge_abi_version: FFI_ABI_VERSION,
+        ui_build_id: uiBuildId,
+      } satisfies BridgeHandshake),
+    setTransportHandler: (handler) => {
+      transportHandler = handler;
+    },
+    onEvent: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    dispose: () => {
+      if (activeSubscriptionId !== null) {
+        // Teardown must not throw: the native module may already be gone with its runtime.
+        try {
+          native.unsubscribe(activeSubscriptionId);
+        } catch {
+          // ignore: the process is tearing the bridge down
+        }
+        activeSubscriptionId = null;
+      }
+      listeners.clear();
+      transportHandler = null;
+      dropListener();
+    },
+  };
+}
+
+/** Bridge for a build without the native module: every call fails with the same explanation. */
+export function createUnavailableFloraClientFfiBridge(reason: string): FloraClientFfiBridge {
+  const fail = (): never => {
+    throw new Error(`flora-client-ffi is unavailable: ${reason}`);
+  };
+  return {
+    abiVersion: fail,
+    subscribe: fail,
+    unsubscribe: fail,
+    pollEvents: fail,
+    command: fail,
+    cancel: fail,
+    handshake: fail,
+    setTransportHandler: fail,
+    onEvent: fail,
+    dispose: () => undefined,
+  };
+}

@@ -217,6 +217,108 @@ export function dryRunProductionImport(input_json: string): Promise<string>;
 export function fscp_abi_version(): number;
 
 /**
+ * Public projection of the bootstrap key-backup plaintext of the stored profile.
+ *
+ * The projection carries the epoch ids, the status, the epoch account identity public key and the
+ * conversation-backup count. The two private halves of the plaintext stay in Rust: the sealed
+ * backup entries build the plaintext themselves.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`]
+ * and the storage codes of the sealed store.
+ */
+export function fscp_bootstrap_key_backup_plaintext(params_json: string): Promise<string>;
+
+/**
+ * Build a signed v1 DM wire from the stored profile of `ownerUserUuid`.
+ *
+ * Exactly one of `messageBody` (one text block) and `messagePayload` (a raw plaintext object:
+ * blocks, reply, media) must be set. Material and the sender agreement key stay in Rust: the
+ * caller passes ids only, and the receiver publishes the agreement public key it is addressed to.
+ * `senderUserUuid` is normally the stored owner; it is the id the envelope claims and signs, so a
+ * caller that passes another account writes a self-signed inconsistency and the receiver rejects
+ * it at its own sender pin.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] for a malformed id, key or timestamp and for
+ * a `messageBody`/`messagePayload` pair that is not exactly one of the two,
+ * [`FscpFacadeErrorCode::ProfileNotStored`] when this namespace holds no profile,
+ * [`FscpFacadeErrorCode::InvalidSessionState`] when the stored record does not decode,
+ * [`FscpFacadeErrorCode::SigningKeyUnavailable`] and
+ * [`FscpFacadeErrorCode::EnvelopeBuildFailed`].
+ */
+export function fscp_build_dm_envelope(params_json: string): Promise<string>;
+
+/**
+ * Build one signed group wire from the stored profile of `ownerUserUuid`.
+ *
+ * The sender always receives a self-copy recipient row; the caller supplies the other members'
+ * agreement public keys. Exactly one of `messageBody` and `messagePayload` must be set.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`],
+ * [`FscpFacadeErrorCode::InvalidBuildInput`] when the roster exceeds the v1 limit,
+ * [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * [`FscpFacadeErrorCode::SigningKeyUnavailable`] and
+ * [`FscpFacadeErrorCode::EnvelopeBuildFailed`].
+ */
+export function fscp_build_group_envelope(params_json: string): Promise<string>;
+
+/**
+ * Build one signed organizer wire from the stored profile of `ownerUserUuid`.
+ *
+ * `revision` is the caller's `current + 1`; `updatedAt` and `nowMs` are injected because the
+ * facade reads no ambient clock.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidBuildInput`] for a revision below 1, a state over the v1
+ * entity limit or a state that is not `chat-organizer` v1,
+ * [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * [`FscpFacadeErrorCode::SigningKeyUnavailable`] and
+ * [`FscpFacadeErrorCode::EnvelopeBuildFailed`].
+ */
+export function fscp_build_organizer_envelope(params_json: string): Promise<string>;
+
+/**
+ * Seal the stored profile into a password backup and return the payload JSON.
+ *
+ * Rust reads the material: the caller passes no key. The plaintext is the bootstrap key-backup
+ * plaintext of that material, so a password backup always describes the profile that is on this
+ * device, and the AAD user id is the normalised owner.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`] when this namespace holds no profile,
+ * [`FscpFacadeErrorCode::InvalidSessionState`] when the stored record does not decode,
+ * [`FscpFacadeErrorCode::BackupBuildFailed`] when the kernel refuses the KDF parameters or the
+ * AEAD, and the storage codes of the sealed store.
+ */
+export function fscp_create_key_backup(params_json: string): Promise<string>;
+
+/**
+ * Seal the stored profile into a recovery-phrase backup and return the payload JSON.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * [`FscpFacadeErrorCode::BackupBuildFailed`] and the storage codes of the sealed store.
+ */
+export function fscp_create_recovery_backup(params_json: string): Promise<string>;
+
+/**
+ * `conversationUuid` of the 1:1 conversation of two users, in either order.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] when an id is not a UUID.
+ */
+export function fscp_dm_conversation_uuid(owner_user_uuid: string, peer_user_uuid: string): string;
+
+/**
  * Import the opaque serialized session state into an in-memory handle.
  *
  * # Errors
@@ -225,6 +327,21 @@ export function fscp_abi_version(): number;
  * record (bad JSON, non-canonical base64url, unexpected key length, partial device keys).
  */
 export function fscp_import_session_state(serialized: string): FscpSessionState;
+
+/**
+ * Whether the payload is a `fscp1:` DM wire.
+ */
+export function fscp_is_dm_wire(payload?: string | null): boolean;
+
+/**
+ * Whether the payload is a `fscpg1:` group wire.
+ */
+export function fscp_is_group_wire(payload?: string | null): boolean;
+
+/**
+ * Whether the payload is a `fscporg1:` organizer wire.
+ */
+export function fscp_is_organizer_wire(payload?: string | null): boolean;
 
 /**
  * Open one DM envelope from a serialized session state (one-shot variant of
@@ -238,9 +355,170 @@ export function fscp_import_session_state(serialized: string): FscpSessionState;
 export function fscp_open_dm_envelope(wire: string, session_state: string, viewer_user_uuid: string, expected_sender_user_uuid: string, expected_sender_device_uuid: string | null | undefined, allow_unsigned_legacy: boolean): string;
 
 /**
+ * Open one DM wire with the stored profile and no sender pin.
+ *
+ * This entry exists for the chat-list preview and the thread warm-up: both decrypt a wire that the
+ * list endpoint already bound to a conversation, and neither renders a message. Thread rendering
+ * keeps the pinned [`FscpSessionState::open`], which rejects a sender that differs from the
+ * caller's expectation.
+ *
+ * The result is `{ "plaintextJson": …, "envelopeJson": … }`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * the storage codes of the sealed store and the decrypt categories of the wire.
+ */
+export function fscp_open_dm_envelope_unpinned(params_json: string): Promise<string>;
+
+/**
+ * Open one group wire addressed to `viewerUserUuid`.
+ *
+ * The result mirrors `FscpGroupDecryptedMessage`: `plaintext`, `conversationUuid`, `messageUuid`,
+ * `senderUserUuid` and `createdAt`.
+ *
+ * v1 group wires authenticate the sender key embedded in the wire, not the account binding: the
+ * caller must check `senderUserUuid` against the roster it trusts. The build side binds the sender
+ * to the stored owner, so a profile cannot mint a wire attributed to another member.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * the storage codes of the sealed store and the decrypt categories of the wire.
+ */
+export function fscp_open_group_envelope(params_json: string): Promise<string>;
+
+/**
+ * Open one organizer wire owned by `ownerUserUuid`.
+ *
+ * `createdAtMs` and `clientUpdatedAt` are the deterministic defaults for a state that omits those
+ * fields; the facade reads no ambient clock.
+ *
+ * The result is `{ "state": …, "revision": n, "updatedAt": … }`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * the storage codes of the sealed store and the decrypt categories of the wire.
+ */
+export function fscp_open_organizer_envelope(params_json: string): Promise<string>;
+
+/**
+ * Preview text of one message plaintext (`plaintextToPreview`).
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::MalformedPlaintext`] when the JSON is not a message plaintext.
+ */
+export function fscp_plaintext_preview(plaintext_json: string): string;
+
+/**
+ * Remove the stored profile of `ownerUserUuid`; an owner that is empty after normalisation is a
+ * silent no-op, exactly like `clearFscpMaterialForUser`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object and the storage
+ * codes of the sealed store.
+ */
+export function fscp_profile_clear(params_json: string): Promise<void>;
+
+/**
+ * Public summary of the profile stored for `ownerUserUuid`, or `null`.
+ *
+ * The summary carries the ids and the public halves only: the profile record and every private
+ * key stay inside the sealed store.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object,
+ * [`FscpFacadeErrorCode::InvalidOwner`] for an empty owner,
+ * [`FscpFacadeErrorCode::InvalidSessionState`] when the stored record does not decode, and the
+ * storage codes of the sealed store.
+ */
+export function fscp_profile_load(params_json: string): Promise<string | undefined>;
+
+/**
+ * Validate one profile record and seal it into the store for `ownerUserUuid`.
+ *
+ * The write is all-or-nothing: the record is decoded and its material derived before anything is
+ * sealed, the stored envelope is authenticated before the revision is bumped, and a foreign or
+ * corrupt stored profile is refused instead of overwritten. The result is `{ "revision": n }`.
+ *
+ * The record carries no account id, so `ownerUserUuid` is the binding: the store seals the record
+ * under that owner's AAD, and a read for another owner cannot authenticate.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidSessionState`] when `recordJson` is not a decodable profile
+ * record, [`FscpFacadeErrorCode::InvalidOwner`] for an empty owner,
+ * [`FscpFacadeErrorCode::ForeignSealedState`] when the stored profile belongs to another owner,
+ * and [`FscpFacadeErrorCode::SealedStateUnavailable`] when the sealed writer cannot run.
+ */
+export function fscp_profile_persist(params_json: string): Promise<string>;
+
+/**
+ * Generate one 12-word recovery phrase from the platform entropy source.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::RandomUnavailable`] when the entropy source fails.
+ */
+export function fscp_recovery_phrase_generate(): string;
+
+/**
+ * Normalise a recovery phrase (lowercase, single spaces, trimmed).
+ */
+export function fscp_recovery_phrase_normalize(input: string): string;
+
+/**
+ * Validate a recovery phrase the way `validateRecoveryPhrase` does.
+ *
+ * The result is data, not an error: `null` means the phrase is well-formed, and a string is the
+ * exact UI message of the kernel for the first problem (empty input, wrong word count, a word
+ * outside the wordlist). The message is rendered by the caller, so it crosses the boundary as a
+ * value and never as a thrown code.
+ */
+export function fscp_recovery_phrase_validate(input: string): string | undefined;
+
+/**
  * Fresh replay/freshness store for [`FscpSessionState::open_gated`].
  */
 export function fscp_replay_gate_new(): FscpReplayGate;
+
+/**
+ * Decode and authenticate a password backup, then restore it into the sealed store.
+ *
+ * The backup payload is opened first and the store is written last, so a wrong password, a
+ * tampered body or a plaintext that is not restorable material leaves the stored profile exactly
+ * as it was. The key material never leaves Rust: the result is the same public summary
+ * [`fscp_profile_load`] returns plus the revision the sealed store wrote.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidBackupPayload`] when `payloadJson` is not a key-backup
+ * payload, [`FscpFacadeErrorCode::BackupAuthFailed`] for a wrong password or a tampered body,
+ * [`FscpFacadeErrorCode::BackupKdfFailed`] when Argon2id cannot run here,
+ * [`FscpFacadeErrorCode::BackupMalformed`] when the authenticated plaintext is not restorable,
+ * [`FscpFacadeErrorCode::InvalidOwner`] for an empty owner, and the sealed-store codes.
+ */
+export function fscp_restore_key_backup(params_json: string): Promise<string>;
+
+/**
+ * Decode and authenticate a recovery backup, then restore it into the sealed store.
+ *
+ * Same pipeline as [`fscp_restore_key_backup`] with the recovery phrase as the key material: the
+ * payload is opened before the store is written, so a wrong phrase leaves the stored profile
+ * untouched, and only the public summary plus the revision crosses back to JavaScript.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidBackupPayload`], [`FscpFacadeErrorCode::BackupAuthFailed`]
+ * for a wrong phrase or a tampered body, [`FscpFacadeErrorCode::BackupKdfFailed`],
+ * [`FscpFacadeErrorCode::BackupMalformed`] for a plaintext that is not restorable,
+ * [`FscpFacadeErrorCode::InvalidOwner`] and the sealed-store codes.
+ */
+export function fscp_restore_recovery_backup(params_json: string): Promise<string>;
 
 /**
  * Safety number v1 (lowercase hex SHA-256) of two epoch identity public keys.
@@ -335,9 +613,31 @@ export interface InitOutput {
     readonly applyShadowImport: (a: number, b: number) => any;
     readonly dryRunProductionImport: (a: number, b: number) => any;
     readonly fscp_abi_version: () => number;
+    readonly fscp_bootstrap_key_backup_plaintext: (a: number, b: number) => any;
+    readonly fscp_build_dm_envelope: (a: number, b: number) => any;
+    readonly fscp_build_group_envelope: (a: number, b: number) => any;
+    readonly fscp_build_organizer_envelope: (a: number, b: number) => any;
+    readonly fscp_create_key_backup: (a: number, b: number) => any;
+    readonly fscp_create_recovery_backup: (a: number, b: number) => any;
+    readonly fscp_dm_conversation_uuid: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly fscp_import_session_state: (a: number, b: number) => [number, number, number];
+    readonly fscp_is_dm_wire: (a: number, b: number) => number;
+    readonly fscp_is_group_wire: (a: number, b: number) => number;
+    readonly fscp_is_organizer_wire: (a: number, b: number) => number;
     readonly fscp_open_dm_envelope: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
+    readonly fscp_open_dm_envelope_unpinned: (a: number, b: number) => any;
+    readonly fscp_open_group_envelope: (a: number, b: number) => any;
+    readonly fscp_open_organizer_envelope: (a: number, b: number) => any;
+    readonly fscp_plaintext_preview: (a: number, b: number) => [number, number, number, number];
+    readonly fscp_profile_clear: (a: number, b: number) => any;
+    readonly fscp_profile_load: (a: number, b: number) => any;
+    readonly fscp_profile_persist: (a: number, b: number) => any;
+    readonly fscp_recovery_phrase_generate: () => [number, number, number, number];
+    readonly fscp_recovery_phrase_normalize: (a: number, b: number) => [number, number];
+    readonly fscp_recovery_phrase_validate: (a: number, b: number) => [number, number];
     readonly fscp_replay_gate_new: () => number;
+    readonly fscp_restore_key_backup: (a: number, b: number) => any;
+    readonly fscp_restore_recovery_backup: (a: number, b: number) => any;
     readonly fscp_safety_number: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly fscp_safety_number_v2: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number, number, number];
     readonly fscpreplaygate_checkReplay: (a: number, b: number, c: number) => [number, number, number];
@@ -358,6 +658,7 @@ export interface InitOutput {
     readonly stateStoreSelfCheck: () => any;
     readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___js_sys_522d0c86e3e17450___Function_fn_wasm_bindgen_3f09ff2c0132503b___JsValue_____wasm_bindgen_3f09ff2c0132503b___sys__Undefined___js_sys_522d0c86e3e17450___Function_fn_wasm_bindgen_3f09ff2c0132503b___JsValue_____wasm_bindgen_3f09ff2c0132503b___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
+    readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__wasm_bindgen_3f09ff2c0132503b___JsValue__true_: (a: number, b: number, c: any) => any;
     readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke_______true_: (a: number, b: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

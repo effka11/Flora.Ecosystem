@@ -448,6 +448,174 @@ export function fscp_abi_version() {
 }
 
 /**
+ * Public projection of the bootstrap key-backup plaintext of the stored profile.
+ *
+ * The projection carries the epoch ids, the status, the epoch account identity public key and the
+ * conversation-backup count. The two private halves of the plaintext stay in Rust: the sealed
+ * backup entries build the plaintext themselves.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`]
+ * and the storage codes of the sealed store.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_bootstrap_key_backup_plaintext(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_bootstrap_key_backup_plaintext(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Build a signed v1 DM wire from the stored profile of `ownerUserUuid`.
+ *
+ * Exactly one of `messageBody` (one text block) and `messagePayload` (a raw plaintext object:
+ * blocks, reply, media) must be set. Material and the sender agreement key stay in Rust: the
+ * caller passes ids only, and the receiver publishes the agreement public key it is addressed to.
+ * `senderUserUuid` is normally the stored owner; it is the id the envelope claims and signs, so a
+ * caller that passes another account writes a self-signed inconsistency and the receiver rejects
+ * it at its own sender pin.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] for a malformed id, key or timestamp and for
+ * a `messageBody`/`messagePayload` pair that is not exactly one of the two,
+ * [`FscpFacadeErrorCode::ProfileNotStored`] when this namespace holds no profile,
+ * [`FscpFacadeErrorCode::InvalidSessionState`] when the stored record does not decode,
+ * [`FscpFacadeErrorCode::SigningKeyUnavailable`] and
+ * [`FscpFacadeErrorCode::EnvelopeBuildFailed`].
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_build_dm_envelope(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_build_dm_envelope(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Build one signed group wire from the stored profile of `ownerUserUuid`.
+ *
+ * The sender always receives a self-copy recipient row; the caller supplies the other members'
+ * agreement public keys. Exactly one of `messageBody` and `messagePayload` must be set.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`],
+ * [`FscpFacadeErrorCode::InvalidBuildInput`] when the roster exceeds the v1 limit,
+ * [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * [`FscpFacadeErrorCode::SigningKeyUnavailable`] and
+ * [`FscpFacadeErrorCode::EnvelopeBuildFailed`].
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_build_group_envelope(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_build_group_envelope(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Build one signed organizer wire from the stored profile of `ownerUserUuid`.
+ *
+ * `revision` is the caller's `current + 1`; `updatedAt` and `nowMs` are injected because the
+ * facade reads no ambient clock.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidBuildInput`] for a revision below 1, a state over the v1
+ * entity limit or a state that is not `chat-organizer` v1,
+ * [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * [`FscpFacadeErrorCode::SigningKeyUnavailable`] and
+ * [`FscpFacadeErrorCode::EnvelopeBuildFailed`].
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_build_organizer_envelope(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_build_organizer_envelope(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Seal the stored profile into a password backup and return the payload JSON.
+ *
+ * Rust reads the material: the caller passes no key. The plaintext is the bootstrap key-backup
+ * plaintext of that material, so a password backup always describes the profile that is on this
+ * device, and the AAD user id is the normalised owner.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`] when this namespace holds no profile,
+ * [`FscpFacadeErrorCode::InvalidSessionState`] when the stored record does not decode,
+ * [`FscpFacadeErrorCode::BackupBuildFailed`] when the kernel refuses the KDF parameters or the
+ * AEAD, and the storage codes of the sealed store.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_create_key_backup(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_create_key_backup(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Seal the stored profile into a recovery-phrase backup and return the payload JSON.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * [`FscpFacadeErrorCode::BackupBuildFailed`] and the storage codes of the sealed store.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_create_recovery_backup(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_create_recovery_backup(ptr0, len0);
+    return ret;
+}
+
+/**
+ * `conversationUuid` of the 1:1 conversation of two users, in either order.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] when an id is not a UUID.
+ * @param {string} owner_user_uuid
+ * @param {string} peer_user_uuid
+ * @returns {string}
+ */
+export function fscp_dm_conversation_uuid(owner_user_uuid, peer_user_uuid) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(owner_user_uuid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(peer_user_uuid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.fscp_dm_conversation_uuid(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
  * Import the opaque serialized session state into an in-memory handle.
  *
  * # Errors
@@ -465,6 +633,42 @@ export function fscp_import_session_state(serialized) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return FscpSessionState.__wrap(ret[0]);
+}
+
+/**
+ * Whether the payload is a `fscp1:` DM wire.
+ * @param {string | null} [payload]
+ * @returns {boolean}
+ */
+export function fscp_is_dm_wire(payload) {
+    var ptr0 = isLikeNone(payload) ? 0 : passStringToWasm0(payload, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_is_dm_wire(ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * Whether the payload is a `fscpg1:` group wire.
+ * @param {string | null} [payload]
+ * @returns {boolean}
+ */
+export function fscp_is_group_wire(payload) {
+    var ptr0 = isLikeNone(payload) ? 0 : passStringToWasm0(payload, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_is_group_wire(ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * Whether the payload is a `fscporg1:` organizer wire.
+ * @param {string | null} [payload]
+ * @returns {boolean}
+ */
+export function fscp_is_organizer_wire(payload) {
+    var ptr0 = isLikeNone(payload) ? 0 : passStringToWasm0(payload, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_is_organizer_wire(ptr0, len0);
+    return ret !== 0;
 }
 
 /**
@@ -513,12 +717,295 @@ export function fscp_open_dm_envelope(wire, session_state, viewer_user_uuid, exp
 }
 
 /**
+ * Open one DM wire with the stored profile and no sender pin.
+ *
+ * This entry exists for the chat-list preview and the thread warm-up: both decrypt a wire that the
+ * list endpoint already bound to a conversation, and neither renders a message. Thread rendering
+ * keeps the pinned [`FscpSessionState::open`], which rejects a sender that differs from the
+ * caller's expectation.
+ *
+ * The result is `{ "plaintextJson": …, "envelopeJson": … }`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * the storage codes of the sealed store and the decrypt categories of the wire.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_open_dm_envelope_unpinned(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_open_dm_envelope_unpinned(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Open one group wire addressed to `viewerUserUuid`.
+ *
+ * The result mirrors `FscpGroupDecryptedMessage`: `plaintext`, `conversationUuid`, `messageUuid`,
+ * `senderUserUuid` and `createdAt`.
+ *
+ * v1 group wires authenticate the sender key embedded in the wire, not the account binding: the
+ * caller must check `senderUserUuid` against the roster it trusts. The build side binds the sender
+ * to the stored owner, so a profile cannot mint a wire attributed to another member.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * the storage codes of the sealed store and the decrypt categories of the wire.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_open_group_envelope(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_open_group_envelope(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Open one organizer wire owned by `ownerUserUuid`.
+ *
+ * `createdAtMs` and `clientUpdatedAt` are the deterministic defaults for a state that omits those
+ * fields; the facade reads no ambient clock.
+ *
+ * The result is `{ "state": …, "revision": n, "updatedAt": … }`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+ * the storage codes of the sealed store and the decrypt categories of the wire.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_open_organizer_envelope(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_open_organizer_envelope(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Preview text of one message plaintext (`plaintextToPreview`).
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::MalformedPlaintext`] when the JSON is not a message plaintext.
+ * @param {string} plaintext_json
+ * @returns {string}
+ */
+export function fscp_plaintext_preview(plaintext_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(plaintext_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscp_plaintext_preview(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Remove the stored profile of `ownerUserUuid`; an owner that is empty after normalisation is a
+ * silent no-op, exactly like `clearFscpMaterialForUser`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object and the storage
+ * codes of the sealed store.
+ * @param {string} params_json
+ * @returns {Promise<void>}
+ */
+export function fscp_profile_clear(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_profile_clear(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Public summary of the profile stored for `ownerUserUuid`, or `null`.
+ *
+ * The summary carries the ids and the public halves only: the profile record and every private
+ * key stay inside the sealed store.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object,
+ * [`FscpFacadeErrorCode::InvalidOwner`] for an empty owner,
+ * [`FscpFacadeErrorCode::InvalidSessionState`] when the stored record does not decode, and the
+ * storage codes of the sealed store.
+ * @param {string} params_json
+ * @returns {Promise<string | undefined>}
+ */
+export function fscp_profile_load(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_profile_load(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Validate one profile record and seal it into the store for `ownerUserUuid`.
+ *
+ * The write is all-or-nothing: the record is decoded and its material derived before anything is
+ * sealed, the stored envelope is authenticated before the revision is bumped, and a foreign or
+ * corrupt stored profile is refused instead of overwritten. The result is `{ "revision": n }`.
+ *
+ * The record carries no account id, so `ownerUserUuid` is the binding: the store seals the record
+ * under that owner's AAD, and a read for another owner cannot authenticate.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidSessionState`] when `recordJson` is not a decodable profile
+ * record, [`FscpFacadeErrorCode::InvalidOwner`] for an empty owner,
+ * [`FscpFacadeErrorCode::ForeignSealedState`] when the stored profile belongs to another owner,
+ * and [`FscpFacadeErrorCode::SealedStateUnavailable`] when the sealed writer cannot run.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_profile_persist(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_profile_persist(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Generate one 12-word recovery phrase from the platform entropy source.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::RandomUnavailable`] when the entropy source fails.
+ * @returns {string}
+ */
+export function fscp_recovery_phrase_generate() {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ret = wasm.fscp_recovery_phrase_generate();
+        var ptr1 = ret[0];
+        var len1 = ret[1];
+        if (ret[3]) {
+            ptr1 = 0; len1 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred2_0 = ptr1;
+        deferred2_1 = len1;
+        return getStringFromWasm0(ptr1, len1);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Normalise a recovery phrase (lowercase, single spaces, trimmed).
+ * @param {string} input
+ * @returns {string}
+ */
+export function fscp_recovery_phrase_normalize(input) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(input, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscp_recovery_phrase_normalize(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Validate a recovery phrase the way `validateRecoveryPhrase` does.
+ *
+ * The result is data, not an error: `null` means the phrase is well-formed, and a string is the
+ * exact UI message of the kernel for the first problem (empty input, wrong word count, a word
+ * outside the wordlist). The message is rendered by the caller, so it crosses the boundary as a
+ * value and never as a thrown code.
+ * @param {string} input
+ * @returns {string | undefined}
+ */
+export function fscp_recovery_phrase_validate(input) {
+    const ptr0 = passStringToWasm0(input, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_recovery_phrase_validate(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getStringFromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
  * Fresh replay/freshness store for [`FscpSessionState::open_gated`].
  * @returns {FscpReplayGate}
  */
 export function fscp_replay_gate_new() {
     const ret = wasm.fscp_replay_gate_new();
     return FscpReplayGate.__wrap(ret);
+}
+
+/**
+ * Decode and authenticate a password backup, then restore it into the sealed store.
+ *
+ * The backup payload is opened first and the store is written last, so a wrong password, a
+ * tampered body or a plaintext that is not restorable material leaves the stored profile exactly
+ * as it was. The key material never leaves Rust: the result is the same public summary
+ * [`fscp_profile_load`] returns plus the revision the sealed store wrote.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidBackupPayload`] when `payloadJson` is not a key-backup
+ * payload, [`FscpFacadeErrorCode::BackupAuthFailed`] for a wrong password or a tampered body,
+ * [`FscpFacadeErrorCode::BackupKdfFailed`] when Argon2id cannot run here,
+ * [`FscpFacadeErrorCode::BackupMalformed`] when the authenticated plaintext is not restorable,
+ * [`FscpFacadeErrorCode::InvalidOwner`] for an empty owner, and the sealed-store codes.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_restore_key_backup(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_restore_key_backup(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Decode and authenticate a recovery backup, then restore it into the sealed store.
+ *
+ * Same pipeline as [`fscp_restore_key_backup`] with the recovery phrase as the key material: the
+ * payload is opened before the store is written, so a wrong phrase leaves the stored profile
+ * untouched, and only the public summary plus the revision crosses back to JavaScript.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidBackupPayload`], [`FscpFacadeErrorCode::BackupAuthFailed`]
+ * for a wrong phrase or a tampered body, [`FscpFacadeErrorCode::BackupKdfFailed`],
+ * [`FscpFacadeErrorCode::BackupMalformed`] for a plaintext that is not restorable,
+ * [`FscpFacadeErrorCode::InvalidOwner`] and the sealed-store codes.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_restore_recovery_backup(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_restore_recovery_backup(ptr0, len0);
+    return ret;
 }
 
 /**
@@ -727,6 +1214,11 @@ function __wbg_get_imports() {
             const ret = arg0 === null;
             return ret;
         },
+        __wbg___wbindgen_is_object_a27215656b807791: function(arg0) {
+            const val = arg0;
+            const ret = typeof(val) === 'object' && val !== null;
+            return ret;
+        },
         __wbg___wbindgen_is_undefined_c05833b95a3cf397: function(arg0) {
             const ret = arg0 === undefined;
             return ret;
@@ -749,6 +1241,10 @@ function __wbg_get_imports() {
             const ret = arg0.body;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
+        __wbg_call_8a2dd23819f8a60a: function() { return handleError(function (arg0, arg1) {
+            const ret = arg0.call(arg1);
+            return ret;
+        }, arguments); },
         __wbg_call_a6e5c5dce5018821: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.call(arg1, arg2);
             return ret;
@@ -801,6 +1297,10 @@ function __wbg_get_imports() {
             const ret = arg0.getReader();
             return ret;
         },
+        __wbg_get_78f252d074a84d0b: function() { return handleError(function (arg0, arg1) {
+            const ret = Reflect.get(arg0, arg1);
+            return ret;
+        }, arguments); },
         __wbg_get_cefddcaffca4fbb7: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.get(arg1);
             return ret;
@@ -864,6 +1364,10 @@ function __wbg_get_imports() {
         __wbg_log_d267660666346fb3: function(arg0) {
             console.log(arg0);
         },
+        __wbg_navigator_99621db14b3f1099: function(arg0) {
+            const ret = arg0.navigator;
+            return ret;
+        },
         __wbg_new_0d809930cd1354c6: function() { return handleError(function () {
             const ret = new Headers();
             return ret;
@@ -871,6 +1375,24 @@ function __wbg_get_imports() {
         __wbg_new_32b398fb48b6d94a: function() {
             const ret = new Array();
             return ret;
+        },
+        __wbg_new_aec3e25493d729fe: function(arg0, arg1) {
+            try {
+                var state0 = {a: arg0, b: arg1};
+                var cb0 = (arg0, arg1) => {
+                    const a = state0.a;
+                    state0.a = 0;
+                    try {
+                        return wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___js_sys_522d0c86e3e17450___Function_fn_wasm_bindgen_3f09ff2c0132503b___JsValue_____wasm_bindgen_3f09ff2c0132503b___sys__Undefined___js_sys_522d0c86e3e17450___Function_fn_wasm_bindgen_3f09ff2c0132503b___JsValue_____wasm_bindgen_3f09ff2c0132503b___sys__Undefined_______true_(a, state0.b, arg0, arg1);
+                    } finally {
+                        state0.a = a;
+                    }
+                };
+                const ret = new Promise(cb0);
+                return ret;
+            } finally {
+                state0.a = 0;
+            }
         },
         __wbg_new_cd45aabdf6073e84: function(arg0) {
             const ret = new Uint8Array(arg0);
@@ -1031,21 +1553,26 @@ function __wbg_get_imports() {
             return ret;
         }, arguments); },
         __wbindgen_cast_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 162, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 261, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 6, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 3, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__wasm_bindgen_3f09ff2c0132503b___JsValue__true_);
+            return ret;
+        },
+        __wbindgen_cast_0000000000000003: function(arg0, arg1) {
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 8, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke_______true_);
             return ret;
         },
-        __wbindgen_cast_0000000000000003: function(arg0) {
+        __wbindgen_cast_0000000000000004: function(arg0) {
             // Cast intrinsic for `F64 -> Externref`.
             const ret = arg0;
             return ret;
         },
-        __wbindgen_cast_0000000000000004: function(arg0, arg1) {
+        __wbindgen_cast_0000000000000005: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
             return ret;
@@ -1068,6 +1595,11 @@ function __wbg_get_imports() {
 
 function wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke_______true_(arg0, arg1) {
     wasm.wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke_______true_(arg0, arg1);
+}
+
+function wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__wasm_bindgen_3f09ff2c0132503b___JsValue__true_(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__wasm_bindgen_3f09ff2c0132503b___JsValue__true_(arg0, arg1, arg2);
+    return ret;
 }
 
 function wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_(arg0, arg1, arg2) {

@@ -20,22 +20,55 @@
 //! | [`fscp_safety_number_v2`] | function | safety number v2 (`fcs2`: SHA-512, 128 lowercase hex, both identity/epoch pairs) |
 //! | [`fscp_replay_gate_new`] | function | replay/freshness store handle for the gated read |
 //! | [`FscpReplayGate`] | handle | `checkReplay`, `storedPlaintext`, `recordRatchetPosition`, `version` |
+//! | [`fscp_profile_load`] | function | public summary of the sealed profile, or `undefined` (the TS facade maps it to `null`) |
+//! | [`fscp_profile_persist`] | function | validate one profile record and seal it into the store |
+//! | [`fscp_profile_clear`] | function | clear the stored profile of one owner |
+//! | [`fscp_create_key_backup`] / [`fscp_restore_key_backup`] | functions | sealed password backup of the stored profile, and its restore |
+//! | [`fscp_bootstrap_key_backup_plaintext`] | function | public projection of the bootstrap backup plaintext |
+//! | [`fscp_create_recovery_backup`] / [`fscp_restore_recovery_backup`] | functions | sealed recovery-phrase backup, and its restore |
+//! | [`fscp_recovery_phrase_generate`] / [`fscp_recovery_phrase_normalize`] / [`fscp_recovery_phrase_validate`] | functions | recovery-phrase helpers |
+//! | [`fscp_build_dm_envelope`] | function | key-free DM build from the stored profile (`messageBody` xor `messagePayload`) |
+//! | [`fscp_open_dm_envelope_unpinned`] | function | unpinned DM read for list preview / thread warm |
+//! | [`fscp_build_group_envelope`] / [`fscp_open_group_envelope`] / [`fscp_is_group_wire`] | functions | FSCP-G v1 group wire |
+//! | [`fscp_build_organizer_envelope`] / [`fscp_open_organizer_envelope`] / [`fscp_is_organizer_wire`] | functions | FSCP-ORG v1 organizer wire |
+//! | [`fscp_plaintext_preview`] | function | preview text of one message plaintext |
+//! | [`fscp_dm_conversation_uuid`] | function | `conversationUuid` of a 1:1 conversation |
+//! | [`fscp_is_dm_wire`] | function | `fscp1:` wire guard |
 //!
 //! # ABI rules
 //!
-//! - **Key material travels only JS→wasm.** [`fscp_import_session_state`] accepts the serialized
-//!   `FscpProfileRecord` the host has already unsealed; no call returns key bytes, a key field or a
+//! - **Key material travels only JS→wasm.** [`fscp_import_session_state`] and
+//!   [`fscp_profile_persist`] accept the serialized `FscpProfileRecord` the host has already
+//!   unsealed, which is the only import direction; no call returns key bytes, a key field or a
 //!   state blob to JavaScript. The handle is a wasm-bindgen pointer with methods and no getters, and
 //!   its `Debug` is redacted. [`FscpSessionState::persist_session_state`] serializes the record
 //!   inside Rust, seals it through [`WebFscpKeyStorage`] (a non-extractable AES-256-GCM DEK that
 //!   never leaves WebCrypto) and hands the JS callback the sealed `ClientStateEnvelope` only.
+//! - **The store-backed entries read the store, not JavaScript.** They take
+//!   `(ownerUserUuid, profileId)` plus ids and plaintext; Rust loads the sealed profile, derives
+//!   every key and returns JSON. [`fscp_profile_persist`] is the import-side writer that stores a
+//!   record the host already unsealed, exactly like [`fscp_import_session_state`]. The two restore
+//!   entries decrypt the backup *inside* Rust, rebuild the profile and persist it, so the backup
+//!   plaintext never crosses the boundary either: they return the public summary plus a revision.
 //! - **Errors are stable numbers.** Every fallible export maps its failure onto a
 //!   [`FscpFacadeErrorCode`] discriminant and throws it as a JS number, so no Rust, libsodium or
 //!   localised message crosses the boundary and the caller can branch on the code.
-//! - **No crypto here.** Wire assembly, decryption, signature verification, RKE unwrap and the
-//!   safety-number hash stay in `fscp-client` / `fscp-crypto`; this module routes bytes, injects the
-//!   platform entropy source and maps categories. The at-rest AEAD is the adapter's in
+//! - **No crypto here.** Wire assembly, decryption, signature verification, RKE unwrap, Argon2id
+//!   and the safety-number hash stay in `fscp-client` / `fscp-crypto`; this module routes bytes,
+//!   injects the platform entropy source and maps categories. The at-rest AEAD is the adapter's in
 //!   [`super::state`], and the key is a `CryptoKey` handle this module never inspects.
+//!
+//! # Transport-free slice (`W2c1b-security`, ABI 3)
+//!
+//! The entries from [`fscp_profile_load`] down give the TypeScript layer a transport-free Rust path
+//! for profile material, password/recovery backups, the recovery-phrase helpers, the
+//! DM/group/organizer wires and the plaintext preview, all over the sealed store. Switching the
+//! `@flora/client-core/fscp` subpath itself and rewiring its consumers is the next step
+//! (`documents/plan/p6_3a_inventory.md` §5.3 step 3); this module only publishes the operations. The DM
+//! builder accepts one plaintext source — `messageBody` for a single text block or
+//! `messagePayload` for a raw object (blocks, reply, media) — and a text-only call produces the same
+//! bytes as the handle method. [`fscp_open_dm_envelope_unpinned`] serves the list preview and
+//! the thread warm-up only: thread rendering keeps the pinned read, which checks the sender.
 //!
 //! # FCS-2 gate
 //!
@@ -59,9 +92,10 @@
 //!
 //! Two web-surface constraints shape the module:
 //!
-//! - **No preview surface.** A web device publishes `previewKey: null` and receives a generic
-//!   push (`fscp_v2.md` §14, D28/D39), so this module exposes no preview entry and stores no
-//!   preview key. `tools/fscp_harness/goldens/device_bundle_v2.json` is the wire form the web
+//! - **No preview-key surface.** A web device publishes `previewKey: null` and receives a generic
+//!   push (`fscp_v2.md` §14, D28/D39), so this module stores no preview key and no server-preview
+//!   path; [`fscp_plaintext_preview`] is the local text preview of one already-decrypted plaintext.
+//!   `tools/fscp_harness/goldens/device_bundle_v2.json` is the wire form the web
 //!   device publishes.
 //! - **No plaintext key storage.** The only persistence is [`FscpSessionState::persist_session_state`],
 //!   which seals the profile through [`WebFscpKeyStorage`]; nothing here reads or writes
@@ -75,24 +109,44 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 
-use flora_client_fscp::{FscpLocalMaterial, FscpProfileRecord, normalize_owner};
+use flora_client_fscp::{
+    FscpKeyMaterialError, FscpLocalMaterial, FscpProfileRecord, KeyBackupPlaintext, KeyStorage,
+    OwnerSerializer, bootstrap_plaintext_from_local_material, clear_fscp_material_for_user,
+    device_agreement_public_key_base64_url, device_signing_public_key_base64_url,
+    load_fscp_local_material, normalize_owner, restore_local_material_from_backup_plaintext,
+};
 use flora_client_state::ClientStateEnvelope;
 #[cfg(feature = "fcs2")]
 use fscp_client::v2::{
     SafetyNumberError, SafetyNumberIdentityV2, SafetyNumberV2, safety_number_v2,
 };
 use fscp_client::{
-    BuildFscpWireEnvelopeParams, DecryptFscpWireEnvelopeParams, EnvelopeBuildError,
-    FscpDecryptFailureCategory, FscpWireClock, SafetyNumberInputV1, build_fscp_wire_envelope,
-    compute_safety_number_v1, decode_agreement_public_key_bytes,
-    decrypt_fscp_wire_envelope_detailed, local_material_from_profile_record,
+    BuildFscpGroupWireEnvelopeParams, BuildFscpOrganizerWireEnvelopeParams,
+    BuildFscpWireEnvelopeParams, CreateKeyBackupParams, CreateRecoveryBackupParams,
+    DecryptFscpGroupWireEnvelopeParams, DecryptFscpOrganizerWireEnvelopeParams,
+    DecryptFscpWireEnvelopeParams, EnvelopeBuildError, FscpBackupError, FscpBackupErrorKind,
+    FscpDecryptFailureCategory, FscpGroupRecipientInput, FscpOrganizerNormalizeFallback,
+    FscpWireClock, GroupEnvelopeBuildError, KdfOverrides, OrganizerEnvelopeBuildError,
+    RecoveryBackupPayload, SafetyNumberInputV1, agreement_public_key_base64_url,
+    build_fscp_group_wire_envelope, build_fscp_organizer_wire_envelope, build_fscp_wire_envelope,
+    compute_safety_number_v1, create_key_backup, create_recovery_backup,
+    decode_agreement_public_key_bytes, decrypt_fscp_group_wire_envelope,
+    decrypt_fscp_organizer_wire_envelope, decrypt_fscp_wire_envelope_detailed, decrypt_key_backup,
+    decrypt_recovery_backup, dm_conversation_uuid, generate_recovery_phrase,
+    is_fscp_group_wire_payload, is_fscp_organizer_wire_payload, is_fscp_wire_payload,
+    local_material_from_profile_record, normalize_fscp_message_plaintext,
+    normalize_recovery_phrase, parse_key_backup_payload, plaintext_to_preview,
+    profile_record_from_local_material, validate_recovery_phrase,
 };
+use fscp_crypto::BOOTSTRAP_KEY_EPOCH_ID;
 use fscp_crypto::base64url;
+use fscp_crypto::ed25519::Ed25519Keypair;
 use fscp_crypto::random::SecureRandom;
+use serde_json::{Map, Value};
 use uuid::Uuid;
 use wasm_bindgen::JsValue;
 
-use super::fscp::{WebFscpKeyStorage, WebFscpStorageError, WebSecureRandom};
+use super::fscp::{WebFscpKeyStorage, WebFscpStorageError, WebLocksExecutor, WebSecureRandom};
 
 /// ABI version of the FSCP JS facade.
 ///
@@ -101,8 +155,13 @@ use super::fscp::{WebFscpKeyStorage, WebFscpStorageError, WebSecureRandom};
 /// module that reports anything else.
 ///
 /// v2 adds the send path, sealed persistence, the gated read and the replay-gate handle, and
-/// extends the frozen code table to 21.
-pub const FSCP_FACADE_ABI_VERSION: u32 = 2;
+/// extends the frozen code table to 22.
+///
+/// v3 adds the transport-free profile surface: the sealed-profile load/persist/clear trio, the
+/// password and recovery-phrase backups, the recovery-phrase helpers, the key-free DM builder and
+/// the unpinned DM read, group and organizer wires, the plaintext preview, the DM conversation id
+/// and the three wire guards. It extends the frozen code table to 32.
+pub const FSCP_FACADE_ABI_VERSION: u32 = 3;
 
 /// Stable failure codes of the FSCP facade.
 ///
@@ -157,6 +216,28 @@ pub enum FscpFacadeErrorCode {
     /// A v2 safety-number identity is not a UUID pair, a 32-byte Ed25519 key and a 1952-byte
     /// ML-DSA-65 key, or both identities carry the same signing keys.
     InvalidSafetyNumberV2Input = 22,
+    /// No sealed profile is stored for the owner in this origin namespace.
+    ProfileNotStored = 23,
+    /// The backup payload JSON is not a parseable key or recovery backup payload.
+    InvalidBackupPayload = 24,
+    /// Backup AEAD authentication failed: a wrong password/phrase or a tampered body, which the
+    /// design makes indistinguishable.
+    BackupAuthFailed = 25,
+    /// The payload authenticated but its structure, plaintext or epoch-set commitment is wrong.
+    BackupMalformed = 26,
+    /// Argon2id could not run with the payload's parameters on this device.
+    BackupKdfFailed = 27,
+    /// The kernel refused to build the sealed backup (entropy, KDF parameters, AEAD or the
+    /// plaintext serialization).
+    BackupBuildFailed = 28,
+    /// The platform entropy source failed.
+    RandomUnavailable = 29,
+    /// A group roster, an organizer state or an organizer revision violates its v1 contract.
+    InvalidBuildInput = 30,
+    /// The params JSON is not the expected camelCase object.
+    InvalidParams = 31,
+    /// The authenticated backup belongs to another account than the requested owner.
+    BackupOwnerMismatch = 32,
 }
 
 impl FscpFacadeErrorCode {
@@ -276,13 +357,15 @@ fn open_dm(
 /// Explicit inputs of the v1 DM builder.
 ///
 /// Every field is caller-supplied: the facade reads no ambient clock and generates no ids, so the
-/// wire it signs is reproducible from the same arguments.
+/// wire it signs is reproducible from the same arguments. `body` and `payload` are exclusive: a
+/// text body becomes one text block, a payload is sealed as-is (blocks, reply, media).
 #[derive(Clone)]
 struct DmEnvelopeInput<'a> {
     sender_user_uuid: &'a str,
     receiver_user_uuid: &'a str,
     receiver_agreement_public_key_base64_url: &'a str,
-    body: &'a str,
+    body: Option<&'a str>,
+    payload: Option<&'a Value>,
     message_uuid: &'a str,
     message_key_id: &'a str,
     created_at: &'a str,
@@ -305,6 +388,11 @@ where
     if created_at.is_empty() {
         return Err(FscpFacadeErrorCode::InvalidEnvelopeInput);
     }
+    // Exactly one plaintext source: a text body or a caller-built payload, never both and never
+    // neither. The kernel would silently prefer the payload, so the facade refuses the ambiguity.
+    if input.body.is_some() == input.payload.is_some() {
+        return Err(FscpFacadeErrorCode::InvalidEnvelopeInput);
+    }
     let receiver_agreement_public_key =
         decode_agreement_public_key_bytes(input.receiver_agreement_public_key_base64_url)
             .map_err(|_| FscpFacadeErrorCode::InvalidEnvelopeInput)?;
@@ -322,8 +410,8 @@ where
             sender_agreement_private_key: *material.agreement_private_key(),
             sender_signing_private_key: material.signing_private_key().to_vec(),
             receiver_agreement_public_key,
-            message_body: Some(input.body.to_owned()),
-            message_payload: None,
+            message_body: input.body.map(str::to_owned),
+            message_payload: input.payload.cloned(),
             // Franking stays off until its three-step activation (`documents/security/franking.md`
             // activation section); enabling it changes the wire.
             emit_frank_tag: false,
@@ -467,9 +555,16 @@ impl FscpStateSealer for WebFscpKeyStorage {
         owner_norm: &str,
         record: &FscpProfileRecord,
     ) -> Result<ClientStateEnvelope, FscpFacadeErrorCode> {
-        self.seal_profile_record(owner_norm, record)
+        // Read/decide/write must be exclusive across documents: a persist and a restore of the same
+        // owner in two tabs would otherwise race the revision and lose one write.
+        let executor = WebLocksExecutor;
+        executor
+            .run(owner_norm, || async {
+                self.seal_profile_record(owner_norm, record)
+                    .await
+                    .map_err(|error| storage_code(&error))
+            })
             .await
-            .map_err(|error| storage_code(&error))
     }
 }
 
@@ -597,7 +692,8 @@ impl FscpSessionState {
                 sender_user_uuid,
                 receiver_user_uuid,
                 receiver_agreement_public_key_base64_url,
-                body,
+                body: Some(body),
+                payload: None,
                 message_uuid,
                 message_key_id,
                 created_at,
@@ -1159,6 +1255,1377 @@ pub fn fscp_replay_gate_new() -> FscpReplayGate {
     FscpReplayGate::new()
 }
 
+// ── Transport-free profile surface (ABI 3) ───────────────────────────────────
+//
+// Every entry below is pure with respect to the transport: it reads the sealed profile through the
+// `KeyStorage` port, builds or opens bytes with the kernel and returns JSON. No entry of this block
+// returns a private key, and none opens a key from JavaScript.
+
+/// Sealed-profile store the transport-free entries read and write.
+///
+/// [`WebFscpKeyStorage`] is the browser implementation (IndexedDB plus a non-extractable DEK); the
+/// host tests inject an in-memory double, so the entry logic — owner normalisation, fail-closed
+/// ordering and the JSON it returns — runs without a browser.
+trait FacadeStore: KeyStorage {
+    /// Map one store failure onto the frozen facade code.
+    fn error_code(error: &Self::Error) -> FscpFacadeErrorCode;
+}
+
+impl FacadeStore for WebFscpKeyStorage {
+    fn error_code(error: &WebFscpStorageError) -> FscpFacadeErrorCode {
+        storage_code(error)
+    }
+}
+
+/// Map one backup-kernel failure onto the frozen facade code.
+fn backup_code(error: &FscpBackupError) -> FscpFacadeErrorCode {
+    match error.kind() {
+        FscpBackupErrorKind::AeadAuthFailed => FscpFacadeErrorCode::BackupAuthFailed,
+        FscpBackupErrorKind::KdfFailed => FscpFacadeErrorCode::BackupKdfFailed,
+        // `FscpBackupErrorKind` is non-exhaustive: a future structural rejection keeps the
+        // structural code instead of inventing one here.
+        _ => FscpFacadeErrorCode::BackupMalformed,
+    }
+}
+
+/// Map a group-build rejection onto the frozen facade code.
+fn group_build_code(error: &GroupEnvelopeBuildError) -> FscpFacadeErrorCode {
+    match error {
+        GroupEnvelopeBuildError::SigningKeyTooShort => FscpFacadeErrorCode::SigningKeyUnavailable,
+        GroupEnvelopeBuildError::TooManyMembers { .. } => FscpFacadeErrorCode::InvalidBuildInput,
+        _ => FscpFacadeErrorCode::EnvelopeBuildFailed,
+    }
+}
+
+/// Map an organizer-build rejection onto the frozen facade code.
+fn organizer_build_code(error: &OrganizerEnvelopeBuildError) -> FscpFacadeErrorCode {
+    match error {
+        OrganizerEnvelopeBuildError::SigningKeyTooShort => {
+            FscpFacadeErrorCode::SigningKeyUnavailable
+        }
+        OrganizerEnvelopeBuildError::RevisionMustBePositive
+        | OrganizerEnvelopeBuildError::TooManyEntities { .. }
+        | OrganizerEnvelopeBuildError::State(_) => FscpFacadeErrorCode::InvalidBuildInput,
+        _ => FscpFacadeErrorCode::EnvelopeBuildFailed,
+    }
+}
+
+/// Parse one params object; any other JSON is [`FscpFacadeErrorCode::InvalidParams`].
+fn params_object(raw: &str) -> Result<Map<String, Value>, FscpFacadeErrorCode> {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(FscpFacadeErrorCode::InvalidParams),
+    }
+}
+
+/// Reject a params key this entry does not read, so a typo cannot silently take a default.
+fn reject_unknown_fields(
+    map: &Map<String, Value>,
+    allowed: &[&str],
+) -> Result<(), FscpFacadeErrorCode> {
+    if map.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(FscpFacadeErrorCode::InvalidParams);
+    }
+    Ok(())
+}
+
+fn required_str<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+) -> Result<&'a str, FscpFacadeErrorCode> {
+    map.get(key)
+        .and_then(Value::as_str)
+        .ok_or(FscpFacadeErrorCode::InvalidParams)
+}
+
+fn optional_str<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a str>, FscpFacadeErrorCode> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.as_str())),
+        Some(_) => Err(FscpFacadeErrorCode::InvalidParams),
+    }
+}
+
+fn required_u64(map: &Map<String, Value>, key: &str) -> Result<u64, FscpFacadeErrorCode> {
+    map.get(key)
+        .and_then(Value::as_u64)
+        .ok_or(FscpFacadeErrorCode::InvalidParams)
+}
+
+fn optional_u64(map: &Map<String, Value>, key: &str) -> Result<Option<u64>, FscpFacadeErrorCode> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or(FscpFacadeErrorCode::InvalidParams),
+    }
+}
+
+fn required_i64(map: &Map<String, Value>, key: &str) -> Result<i64, FscpFacadeErrorCode> {
+    map.get(key)
+        .and_then(Value::as_i64)
+        .ok_or(FscpFacadeErrorCode::InvalidParams)
+}
+
+fn optional_bool(map: &Map<String, Value>, key: &str) -> Result<Option<bool>, FscpFacadeErrorCode> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(FscpFacadeErrorCode::InvalidParams),
+    }
+}
+
+/// `(ownerUserUuid, profileId)` — the account and the origin namespace every store entry carries.
+struct StoreParams<'a> {
+    owner_user_uuid: &'a str,
+    profile_id: &'a str,
+}
+
+fn parse_store_params<'a>(
+    map: &'a Map<String, Value>,
+) -> Result<StoreParams<'a>, FscpFacadeErrorCode> {
+    Ok(StoreParams {
+        owner_user_uuid: required_str(map, "ownerUserUuid")?,
+        profile_id: required_str(map, "profileId")?,
+    })
+}
+
+/// The owner id the store and the envelope AAD are keyed by.
+fn owner_norm(owner_user_uuid: &str) -> Result<String, FscpFacadeErrorCode> {
+    let normalized = normalize_owner(owner_user_uuid);
+    if normalized.is_empty() {
+        return Err(FscpFacadeErrorCode::InvalidOwner);
+    }
+    Ok(normalized)
+}
+
+/// Open the sealed-profile store of one origin namespace.
+async fn open_store(profile_id: &str) -> Result<WebFscpKeyStorage, FscpFacadeErrorCode> {
+    WebFscpKeyStorage::open(profile_id)
+        .await
+        .map_err(|error| storage_code(&error))
+}
+
+/// Read the stored profile material, `None` when this namespace never stored one.
+async fn load_optional_material<S>(
+    storage: &S,
+    owner_norm: &str,
+) -> Result<Option<FscpLocalMaterial>, FscpFacadeErrorCode>
+where
+    S: FacadeStore,
+{
+    match load_fscp_local_material(storage, owner_norm).await {
+        Ok(material) => Ok(material),
+        Err(FscpKeyMaterialError::Storage(error)) => Err(S::error_code(&error)),
+        Err(FscpKeyMaterialError::EmptyOwner) => Err(FscpFacadeErrorCode::InvalidOwner),
+        // The record authenticated but is not decodable local material.
+        Err(_) => Err(FscpFacadeErrorCode::InvalidSessionState),
+    }
+}
+
+/// Read the stored profile material or fail closed with [`FscpFacadeErrorCode::ProfileNotStored`].
+async fn load_material<S>(
+    storage: &S,
+    owner_norm: &str,
+) -> Result<FscpLocalMaterial, FscpFacadeErrorCode>
+where
+    S: FacadeStore,
+{
+    load_optional_material(storage, owner_norm)
+        .await?
+        .ok_or(FscpFacadeErrorCode::ProfileNotStored)
+}
+
+/// Public projection of one stored profile: ids and public halves only.
+fn profile_summary_value(
+    owner_norm: &str,
+    material: &FscpLocalMaterial,
+) -> Result<Value, FscpFacadeErrorCode> {
+    let signing = Ed25519Keypair::from_secret_key_bytes(material.signing_private_key())
+        .map_err(|_| FscpFacadeErrorCode::InvalidSessionState)?;
+    let device_signing = device_signing_public_key_base64_url(material)
+        .map_err(|_| FscpFacadeErrorCode::InvalidSessionState)?;
+    Ok(serde_json::json!({
+        "ownerUserUuid": owner_norm,
+        "deviceKeyId": material.device_uuid_from_server(),
+        "keyEpochId": BOOTSTRAP_KEY_EPOCH_ID,
+        "agreementPublicKeyBase64Url": agreement_public_key_base64_url(material),
+        "deviceAgreementPublicKeyBase64Url": device_agreement_public_key_base64_url(material),
+        "signingPublicKeyBase64Url": base64url::encode(signing.public_key().as_bytes()),
+        "deviceSigningPublicKeyBase64Url": device_signing,
+        "hasDeviceHalves": material.device_keys().is_some(),
+    }))
+}
+
+/// Summary JSON of one material; the transport-free entries return exactly this object.
+fn profile_summary_json(
+    owner_norm: &str,
+    material: &FscpLocalMaterial,
+) -> Result<String, FscpFacadeErrorCode> {
+    profile_summary_value(owner_norm, material).map(|value| value.to_string())
+}
+
+/// Summary JSON of the stored profile, `None` when nothing is stored.
+async fn profile_summary<S>(
+    storage: &S,
+    owner_user_uuid: &str,
+) -> Result<Option<String>, FscpFacadeErrorCode>
+where
+    S: FacadeStore,
+{
+    let owner_norm = owner_norm(owner_user_uuid)?;
+    let Some(material) = load_optional_material(storage, &owner_norm).await? else {
+        return Ok(None);
+    };
+    profile_summary_json(&owner_norm, &material).map(Some)
+}
+
+/// Validate one serialized profile record, seal it through `sealer` and return the revision.
+async fn persist_profile_json<S>(
+    record_json: &str,
+    owner_user_uuid: &str,
+    sealer: &mut S,
+) -> Result<String, FscpFacadeErrorCode>
+where
+    S: FscpStateSealer,
+{
+    // `FscpSessionState::parse` is the validation the write depends on: the blob must decode into
+    // a profile record and derive usable material before anything is sealed or stored.
+    let state = FscpSessionState::parse(record_json)?;
+    let (sealed_json, revision) = persist_sealed_record(&state, owner_user_uuid, sealer).await?;
+    // The sealed envelope is the store's copy; the caller receives the revision only.
+    drop(sealed_json);
+    Ok(serde_json::json!({ "revision": revision }).to_string())
+}
+
+/// Clear the stored profile of `owner_user_uuid`; an empty owner is a silent no-op.
+///
+/// The check-and-remove window runs under the per-owner gate: a persist or restore in another tab
+/// must not interleave with the wipe. The adapter's `KeyStorage::clear_profile` stays gate-free so
+/// callers that already hold the serializer do not re-enter it.
+async fn clear_profile<S>(storage: &mut S, owner_user_uuid: &str) -> Result<(), FscpFacadeErrorCode>
+where
+    S: FacadeStore,
+{
+    let executor = WebLocksExecutor;
+    executor
+        .run(owner_user_uuid, || async {
+            match clear_fscp_material_for_user(storage, owner_user_uuid).await {
+                Ok(()) => Ok(()),
+                Err(FscpKeyMaterialError::Storage(error)) => Err(S::error_code(&error)),
+                Err(_) => Err(FscpFacadeErrorCode::InvalidOwner),
+            }
+        })
+        .await
+}
+
+/// KDF override object of a backup payload (`{ memoryKiB?, iterations? }`).
+fn parse_kdf(map: &Map<String, Value>) -> Result<Option<KdfOverrides>, FscpFacadeErrorCode> {
+    match map.get("kdf") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(kdf)) => {
+            reject_unknown_fields(kdf, &["memoryKiB", "iterations"])?;
+            Ok(Some(KdfOverrides {
+                memory_kib: optional_u64(kdf, "memoryKiB")?,
+                iterations: optional_u64(kdf, "iterations")?,
+            }))
+        }
+        Some(_) => Err(FscpFacadeErrorCode::InvalidParams),
+    }
+}
+
+/// Inputs of the sealed password backup.
+struct KeyBackupParams<'a> {
+    password: &'a str,
+    backup_revision: u64,
+    epoch_set_revision: u64,
+    backup_key_id: &'a str,
+    kdf: Option<KdfOverrides>,
+}
+
+fn parse_key_backup_params<'a>(
+    map: &'a Map<String, Value>,
+) -> Result<KeyBackupParams<'a>, FscpFacadeErrorCode> {
+    reject_unknown_fields(
+        map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "password",
+            "backupRevision",
+            "epochSetRevision",
+            "backupKeyId",
+            "kdf",
+        ],
+    )?;
+    Ok(KeyBackupParams {
+        password: required_str(map, "password")?,
+        backup_revision: required_u64(map, "backupRevision")?,
+        epoch_set_revision: required_u64(map, "epochSetRevision")?,
+        backup_key_id: required_str(map, "backupKeyId")?,
+        kdf: parse_kdf(map)?,
+    })
+}
+
+/// Seal the bootstrap plaintext of the stored profile under `password`.
+fn sealed_key_backup_json<R>(
+    owner_norm: &str,
+    params: &KeyBackupParams<'_>,
+    material: &FscpLocalMaterial,
+    rng: &mut R,
+) -> Result<String, FscpFacadeErrorCode>
+where
+    R: SecureRandom + ?Sized,
+{
+    let plaintext = bootstrap_plaintext_from_local_material(material);
+    let payload = create_key_backup(
+        rng,
+        &CreateKeyBackupParams {
+            user_uuid: owner_norm,
+            password: params.password,
+            plaintext: &plaintext,
+            backup_revision: params.backup_revision,
+            epoch_set_revision: params.epoch_set_revision,
+            backup_key_id: params.backup_key_id,
+            kdf: params.kdf,
+        },
+    )
+    .map_err(|_| FscpFacadeErrorCode::BackupBuildFailed)?;
+    serde_json::to_string(&payload).map_err(|_| FscpFacadeErrorCode::SessionStateSerialization)
+}
+
+/// Inputs of the sealed recovery backup.
+struct RecoveryBackupParams<'a> {
+    recovery_phrase: &'a str,
+    recovery_revision: u64,
+    epoch_set_revision: u64,
+    recovery_key_id: &'a str,
+    wordlist_id: Option<&'a str>,
+    words_count: Option<u64>,
+    kdf: Option<KdfOverrides>,
+}
+
+fn parse_recovery_backup_params<'a>(
+    map: &'a Map<String, Value>,
+) -> Result<RecoveryBackupParams<'a>, FscpFacadeErrorCode> {
+    reject_unknown_fields(
+        map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "recoveryPhrase",
+            "recoveryRevision",
+            "epochSetRevision",
+            "recoveryKeyId",
+            "wordlistId",
+            "wordsCount",
+            "kdf",
+        ],
+    )?;
+    Ok(RecoveryBackupParams {
+        recovery_phrase: required_str(map, "recoveryPhrase")?,
+        recovery_revision: required_u64(map, "recoveryRevision")?,
+        epoch_set_revision: required_u64(map, "epochSetRevision")?,
+        recovery_key_id: required_str(map, "recoveryKeyId")?,
+        wordlist_id: optional_str(map, "wordlistId")?,
+        words_count: optional_u64(map, "wordsCount")?,
+        kdf: parse_kdf(map)?,
+    })
+}
+
+/// Seal the bootstrap plaintext of the stored profile under `recovery_phrase`.
+fn sealed_recovery_backup_json<R>(
+    owner_norm: &str,
+    params: &RecoveryBackupParams<'_>,
+    material: &FscpLocalMaterial,
+    rng: &mut R,
+) -> Result<String, FscpFacadeErrorCode>
+where
+    R: SecureRandom + ?Sized,
+{
+    let plaintext = bootstrap_plaintext_from_local_material(material);
+    let payload = create_recovery_backup(
+        rng,
+        &CreateRecoveryBackupParams {
+            user_uuid: owner_norm,
+            recovery_phrase: params.recovery_phrase,
+            plaintext: &plaintext,
+            recovery_revision: params.recovery_revision,
+            epoch_set_revision: params.epoch_set_revision,
+            recovery_key_id: params.recovery_key_id,
+            wordlist_id: params.wordlist_id,
+            words_count: params.words_count,
+            kdf: params.kdf,
+        },
+    )
+    .map_err(|_| FscpFacadeErrorCode::BackupBuildFailed)?;
+    serde_json::to_string(&payload).map_err(|_| FscpFacadeErrorCode::SessionStateSerialization)
+}
+
+/// Decode and authenticate one password backup; nothing is written here.
+///
+/// The plaintext is the user's own key material, so it stays in Rust: the restore entries hand it
+/// straight to the record writer and never return it.
+fn decrypt_key_backup_payload(
+    payload_json: &str,
+    password: &str,
+    expected_owner_norm: &str,
+) -> Result<KeyBackupPlaintext, FscpFacadeErrorCode> {
+    let value: Value = serde_json::from_str(payload_json)
+        .map_err(|_| FscpFacadeErrorCode::InvalidBackupPayload)?;
+    let payload =
+        parse_key_backup_payload(&value).map_err(|_| FscpFacadeErrorCode::InvalidBackupPayload)?;
+    // `userUuid` is part of the AEAD AAD, so a payload that authenticates names its account; the
+    // comparison runs first and fails closed: a payload naming another account is refused before
+    // the KDF, while a body tampered under the same owner still fails authentication (25).
+    if normalize_owner(&payload.user_uuid) != expected_owner_norm {
+        return Err(FscpFacadeErrorCode::BackupOwnerMismatch);
+    }
+    decrypt_key_backup(&payload, password).map_err(|error| backup_code(&error))
+}
+
+/// Decode and authenticate one recovery backup; nothing is written here.
+fn decrypt_recovery_backup_payload(
+    payload_json: &str,
+    recovery_phrase: &str,
+    expected_owner_norm: &str,
+) -> Result<KeyBackupPlaintext, FscpFacadeErrorCode> {
+    let payload: RecoveryBackupPayload = serde_json::from_str(payload_json)
+        .map_err(|_| FscpFacadeErrorCode::InvalidBackupPayload)?;
+    if normalize_owner(&payload.user_uuid) != expected_owner_norm {
+        return Err(FscpFacadeErrorCode::BackupOwnerMismatch);
+    }
+    decrypt_recovery_backup(&payload, recovery_phrase).map_err(|error| backup_code(&error))
+}
+
+/// Restore one authenticated backup plaintext into the sealed store.
+///
+/// The pipeline is decrypt → restore → persist: the caller has already authenticated the payload,
+/// the material is rebuilt inside Rust, and the sealed writer is the last step, so a failed restore
+/// never reaches the store. The record is encoded with the same
+/// `profile_record_from_local_material` that `persist_fscp_local_material` writes, and the sealed
+/// writer is the same one that call reaches (`KeyStorage::set_profile` → `seal_profile_record`),
+/// which is why the revision is available to return.
+async fn restore_into_store<S>(
+    owner_user_uuid: &str,
+    plaintext: &KeyBackupPlaintext,
+    sealer: &mut S,
+) -> Result<String, FscpFacadeErrorCode>
+where
+    S: FscpStateSealer,
+{
+    let owner_norm = owner_norm(owner_user_uuid)?;
+    let material = restore_local_material_from_backup_plaintext(plaintext)
+        .map_err(|_| FscpFacadeErrorCode::BackupMalformed)?;
+    let record = profile_record_from_local_material(&material);
+    let envelope = sealer.seal_profile(&owner_norm, &record).await?;
+    let mut summary = profile_summary_value(&owner_norm, &material)?;
+    if let Value::Object(fields) = &mut summary {
+        fields.insert("revision".to_owned(), Value::from(envelope.revision));
+    }
+    Ok(summary.to_string())
+}
+
+/// Public projection of the bootstrap key-backup plaintext of one material.
+///
+/// The two private halves of the plaintext stay in Rust: the sealed backup entries
+/// ([`fscp_create_key_backup`], [`fscp_create_recovery_backup`]) build the plaintext themselves, so
+/// no caller needs the secret fields to produce a backup.
+fn bootstrap_summary_json(material: &FscpLocalMaterial) -> Result<String, FscpFacadeErrorCode> {
+    let plaintext = bootstrap_plaintext_from_local_material(material);
+    let key_epochs: Vec<Value> = plaintext
+        .key_epochs
+        .iter()
+        .map(|epoch| {
+            serde_json::json!({
+                "keyEpochId": epoch.key_epoch_id,
+                "status": epoch.status,
+                "epochAccountIdentityPublicKeyBase64Url":
+                    epoch.epoch_account_identity_public_key_base64_url,
+                "conversationKeyBackupCount": epoch.conversation_key_backups.len(),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "primaryKeyEpochId": plaintext.primary_key_epoch_id,
+        "keyEpochs": key_epochs,
+    })
+    .to_string())
+}
+
+/// Generate one recovery phrase from `rng`.
+fn recovery_phrase_from_rng<R>(rng: &mut R) -> Result<String, FscpFacadeErrorCode>
+where
+    R: SecureRandom + ?Sized,
+{
+    generate_recovery_phrase(rng).map_err(|_| FscpFacadeErrorCode::RandomUnavailable)
+}
+
+/// Preview text of one serialized message plaintext.
+fn plaintext_preview_json(plaintext_json: &str) -> Result<String, FscpFacadeErrorCode> {
+    let value: Value = serde_json::from_str(plaintext_json)
+        .map_err(|_| FscpFacadeErrorCode::MalformedPlaintext)?;
+    let plaintext = normalize_fscp_message_plaintext(&value)
+        .map_err(|_| FscpFacadeErrorCode::MalformedPlaintext)?;
+    Ok(plaintext_to_preview(&plaintext))
+}
+
+/// `conversationUuid` of a 1:1 conversation.
+///
+/// The derivation is the kernel's: this delegates to `fscp_client::dm_conversation_uuid`, the
+/// `fscp_core` function `fscp_client::envelope` calls, so no second formula exists here.
+fn dm_conversation_uuid_value(
+    owner_user_uuid: &str,
+    peer_user_uuid: &str,
+) -> Result<String, FscpFacadeErrorCode> {
+    let owner = parse_wire_uuid(owner_user_uuid)?;
+    let peer = parse_wire_uuid(peer_user_uuid)?;
+    Ok(dm_conversation_uuid(&owner, &peer).to_string())
+}
+
+/// Inputs of the key-free DM builder.
+struct DmBuildParams<'a> {
+    sender_user_uuid: &'a str,
+    receiver_user_uuid: &'a str,
+    receiver_agreement_public_key_base64_url: &'a str,
+    message_body: Option<&'a str>,
+    message_payload: Option<Value>,
+    message_uuid: &'a str,
+    message_key_id: &'a str,
+    created_at: &'a str,
+}
+
+fn parse_dm_build_params(
+    map: &Map<String, Value>,
+) -> Result<DmBuildParams<'_>, FscpFacadeErrorCode> {
+    reject_unknown_fields(
+        map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "senderUserUuid",
+            "receiverUserUuid",
+            "receiverAgreementPublicKeyBase64Url",
+            "messageBody",
+            "messagePayload",
+            "messageUuid",
+            "messageKeyId",
+            "createdAt",
+        ],
+    )?;
+    let message_body = optional_str(map, "messageBody")?;
+    let message_payload = parse_message_payload(map)?;
+    if message_body.is_some() == message_payload.is_some() {
+        return Err(FscpFacadeErrorCode::InvalidEnvelopeInput);
+    }
+    Ok(DmBuildParams {
+        sender_user_uuid: required_str(map, "senderUserUuid")?,
+        receiver_user_uuid: required_str(map, "receiverUserUuid")?,
+        receiver_agreement_public_key_base64_url: required_str(
+            map,
+            "receiverAgreementPublicKeyBase64Url",
+        )?,
+        message_body,
+        message_payload,
+        message_uuid: required_str(map, "messageUuid")?,
+        message_key_id: required_str(map, "messageKeyId")?,
+        created_at: required_str(map, "createdAt")?,
+    })
+}
+
+/// Read the optional `messagePayload` object; a non-object is a build input error.
+fn parse_message_payload(map: &Map<String, Value>) -> Result<Option<Value>, FscpFacadeErrorCode> {
+    match map.get("messagePayload") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value @ Value::Object(_)) => Ok(Some(value.clone())),
+        Some(_) => Err(FscpFacadeErrorCode::InvalidEnvelopeInput),
+    }
+}
+
+/// Inputs of the unpinned DM read.
+struct DmOpenParams<'a> {
+    wire: &'a str,
+    viewer_user_uuid: &'a str,
+    allow_unsigned_legacy: bool,
+}
+
+fn parse_dm_open_params(map: &Map<String, Value>) -> Result<DmOpenParams<'_>, FscpFacadeErrorCode> {
+    reject_unknown_fields(
+        map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "wire",
+            "viewerUserUuid",
+            "allowUnsignedLegacy",
+        ],
+    )?;
+    Ok(DmOpenParams {
+        wire: required_str(map, "wire")?,
+        viewer_user_uuid: required_str(map, "viewerUserUuid")?,
+        allow_unsigned_legacy: optional_bool(map, "allowUnsignedLegacy")?.unwrap_or(false),
+    })
+}
+
+/// Open one DM wire without a sender pin and return the plaintext and the parsed envelope.
+fn open_dm_unpinned_json(
+    material: &FscpLocalMaterial,
+    params: &DmOpenParams<'_>,
+) -> Result<String, FscpFacadeErrorCode> {
+    let opened = decrypt_fscp_wire_envelope_detailed(&DecryptFscpWireEnvelopeParams {
+        wire: params.wire,
+        viewer_user_uuid: params.viewer_user_uuid,
+        agreement_private_key: material.agreement_private_key(),
+        allow_unsigned_legacy: params.allow_unsigned_legacy,
+    })
+    .map_err(|error| decrypt_code(error.category()))?;
+    let plaintext_json = serde_json::to_string(&opened.plaintext)
+        .map_err(|_| FscpFacadeErrorCode::MalformedPlaintext)?;
+    let envelope_json = serde_json::to_string(&opened.envelope)
+        .map_err(|_| FscpFacadeErrorCode::MalformedEnvelope)?;
+    Ok(serde_json::json!({
+        "plaintextJson": plaintext_json,
+        "envelopeJson": envelope_json,
+    })
+    .to_string())
+}
+
+/// Wire inputs of the group builder; the store is opened by the export, not by the build.
+struct GroupWireParams<'a> {
+    conversation_uuid: &'a str,
+    sender_user_uuid: &'a str,
+    recipients: Vec<FscpGroupRecipientInput>,
+    message_body: Option<&'a str>,
+    message_payload: Option<Value>,
+    message_uuid: &'a str,
+    message_key_id: &'a str,
+    created_at: &'a str,
+}
+
+fn parse_group_wire_params(
+    map: &Map<String, Value>,
+) -> Result<GroupWireParams<'_>, FscpFacadeErrorCode> {
+    reject_unknown_fields(
+        map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "conversationUuid",
+            "senderUserUuid",
+            "recipients",
+            "messageBody",
+            "messagePayload",
+            "messageUuid",
+            "messageKeyId",
+            "createdAt",
+        ],
+    )?;
+    let message_body = optional_str(map, "messageBody")?;
+    let message_payload = parse_message_payload(map)?;
+    if message_body.is_some() == message_payload.is_some() {
+        return Err(FscpFacadeErrorCode::InvalidEnvelopeInput);
+    }
+    let Some(Value::Array(rows)) = map.get("recipients") else {
+        return Err(FscpFacadeErrorCode::InvalidParams);
+    };
+    let mut recipients = Vec::with_capacity(rows.len());
+    for row in rows {
+        let row = row.as_object().ok_or(FscpFacadeErrorCode::InvalidParams)?;
+        reject_unknown_fields(row, &["userUuid", "agreementPublicKeyBase64Url"])?;
+        recipients.push(FscpGroupRecipientInput {
+            user_uuid: parse_wire_uuid(required_str(row, "userUuid")?)?,
+            agreement_public_key: decode_agreement_public_key_bytes(required_str(
+                row,
+                "agreementPublicKeyBase64Url",
+            )?)
+            .map_err(|_| FscpFacadeErrorCode::InvalidEnvelopeInput)?,
+        });
+    }
+    Ok(GroupWireParams {
+        conversation_uuid: required_str(map, "conversationUuid")?,
+        sender_user_uuid: required_str(map, "senderUserUuid")?,
+        recipients,
+        message_body,
+        message_payload,
+        message_uuid: required_str(map, "messageUuid")?,
+        message_key_id: required_str(map, "messageKeyId")?,
+        created_at: required_str(map, "createdAt")?,
+    })
+}
+
+/// Build one group wire with the member material of the caller's profile.
+fn build_group_wire<R>(
+    rng: &mut R,
+    owner_norm: &str,
+    material: &FscpLocalMaterial,
+    params: &GroupWireParams<'_>,
+) -> Result<String, FscpFacadeErrorCode>
+where
+    R: SecureRandom + ?Sized,
+{
+    if params.created_at.trim().is_empty() {
+        return Err(FscpFacadeErrorCode::InvalidEnvelopeInput);
+    }
+    // The stored material signs as its owner: a caller must not attribute the wire to another
+    // member, because the v1 group read verifies the embedded sender key, not the account binding.
+    if parse_wire_uuid(params.sender_user_uuid)? != parse_wire_uuid(owner_norm)? {
+        return Err(FscpFacadeErrorCode::InvalidBuildInput);
+    }
+    build_fscp_group_wire_envelope(
+        rng,
+        &FscpWireClock {
+            message_uuid: parse_wire_uuid(params.message_uuid)?,
+            message_key_id: parse_wire_uuid(params.message_key_id)?,
+            created_at: params.created_at.trim().to_owned(),
+        },
+        &BuildFscpGroupWireEnvelopeParams {
+            conversation_uuid: parse_wire_uuid(params.conversation_uuid)?,
+            sender_user_uuid: parse_wire_uuid(params.sender_user_uuid)?,
+            sender_agreement_private_key: *material.agreement_private_key(),
+            sender_signing_private_key: material.signing_private_key().to_vec(),
+            recipients: params.recipients.clone(),
+            message_body: params.message_body.map(str::to_owned),
+            message_payload: params.message_payload.clone(),
+        },
+    )
+    .map_err(|error| group_build_code(&error))
+}
+
+/// Open one group wire addressed to the viewer.
+fn open_group_wire_json(
+    material: &FscpLocalMaterial,
+    wire: &str,
+    viewer_user_uuid: &str,
+) -> Result<String, FscpFacadeErrorCode> {
+    let opened = decrypt_fscp_group_wire_envelope(&DecryptFscpGroupWireEnvelopeParams {
+        wire,
+        viewer_user_uuid,
+        agreement_private_key: material.agreement_private_key(),
+    })
+    .map_err(|error| decrypt_code(error.category()))?;
+    Ok(serde_json::json!({
+        "plaintext": opened.plaintext,
+        "conversationUuid": opened.conversation_uuid,
+        "messageUuid": opened.message_uuid,
+        "senderUserUuid": opened.sender_user_uuid,
+        "createdAt": opened.created_at,
+    })
+    .to_string())
+}
+
+/// Wire inputs of the organizer builder.
+struct OrganizerWireParams<'a> {
+    revision: u64,
+    state: Value,
+    updated_at: &'a str,
+    now_ms: i64,
+}
+
+fn parse_organizer_wire_params(
+    map: &Map<String, Value>,
+) -> Result<OrganizerWireParams<'_>, FscpFacadeErrorCode> {
+    reject_unknown_fields(
+        map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "revision",
+            "state",
+            "updatedAt",
+            "nowMs",
+        ],
+    )?;
+    let Some(state @ Value::Object(_)) = map.get("state") else {
+        return Err(FscpFacadeErrorCode::InvalidParams);
+    };
+    Ok(OrganizerWireParams {
+        revision: required_u64(map, "revision")?,
+        state: state.clone(),
+        updated_at: required_str(map, "updatedAt")?,
+        now_ms: required_i64(map, "nowMs")?,
+    })
+}
+
+/// Build one organizer wire over the owner's stored material.
+fn build_organizer_wire<R>(
+    rng: &mut R,
+    owner_norm: &str,
+    material: &FscpLocalMaterial,
+    params: &OrganizerWireParams<'_>,
+) -> Result<String, FscpFacadeErrorCode>
+where
+    R: SecureRandom + ?Sized,
+{
+    if params.updated_at.trim().is_empty() {
+        return Err(FscpFacadeErrorCode::InvalidEnvelopeInput);
+    }
+    build_fscp_organizer_wire_envelope(
+        rng,
+        &BuildFscpOrganizerWireEnvelopeParams {
+            owner_user_uuid: parse_wire_uuid(owner_norm)?,
+            owner_agreement_private_key: *material.agreement_private_key(),
+            owner_signing_private_key: material.signing_private_key(),
+            revision: params.revision,
+            state: &params.state,
+            updated_at: params.updated_at.trim(),
+            now_ms: params.now_ms,
+        },
+    )
+    .map_err(|error| organizer_build_code(&error))
+}
+
+/// Inputs of the organizer read.
+struct OrganizerOpenParams<'a> {
+    wire: &'a str,
+    created_at_ms: i64,
+    client_updated_at: &'a str,
+}
+
+fn parse_organizer_open_params(
+    map: &Map<String, Value>,
+) -> Result<OrganizerOpenParams<'_>, FscpFacadeErrorCode> {
+    reject_unknown_fields(
+        map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "wire",
+            "createdAtMs",
+            "clientUpdatedAt",
+        ],
+    )?;
+    Ok(OrganizerOpenParams {
+        wire: required_str(map, "wire")?,
+        created_at_ms: required_i64(map, "createdAtMs")?,
+        client_updated_at: required_str(map, "clientUpdatedAt")?,
+    })
+}
+
+/// Open one organizer wire owned by the caller.
+fn open_organizer_wire_json(
+    owner_norm: &str,
+    material: &FscpLocalMaterial,
+    params: &OrganizerOpenParams<'_>,
+) -> Result<String, FscpFacadeErrorCode> {
+    let opened = decrypt_fscp_organizer_wire_envelope(&DecryptFscpOrganizerWireEnvelopeParams {
+        wire: params.wire,
+        owner_user_uuid: owner_norm,
+        agreement_private_key: material.agreement_private_key(),
+        normalize_fallback: FscpOrganizerNormalizeFallback {
+            created_at_ms: params.created_at_ms,
+            client_updated_at: params.client_updated_at,
+        },
+    })
+    .map_err(|error| decrypt_code(error.category()))?;
+    Ok(serde_json::json!({
+        "state": opened.state,
+        "revision": opened.revision,
+        "updatedAt": opened.updated_at,
+    })
+    .to_string())
+}
+
+/// Public summary of the profile stored for `ownerUserUuid`, or `null`.
+///
+/// The summary carries the ids and the public halves only: the profile record and every private
+/// key stay inside the sealed store.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object,
+/// [`FscpFacadeErrorCode::InvalidOwner`] for an empty owner,
+/// [`FscpFacadeErrorCode::InvalidSessionState`] when the stored record does not decode, and the
+/// storage codes of the sealed store.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_profile_load(params_json: String) -> Result<Option<String>, JsValue> {
+    profile_load_params(&params_json).await.map_err(js_error)
+}
+
+async fn profile_load_params(raw: &str) -> Result<Option<String>, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    reject_unknown_fields(&map, &["ownerUserUuid", "profileId"])?;
+    let params = parse_store_params(&map)?;
+    let storage = open_store(params.profile_id).await?;
+    profile_summary(&storage, params.owner_user_uuid).await
+}
+
+/// Validate one profile record and seal it into the store for `ownerUserUuid`.
+///
+/// The write is all-or-nothing: the record is decoded and its material derived before anything is
+/// sealed, the stored envelope is authenticated before the revision is bumped, and a foreign or
+/// corrupt stored profile is refused instead of overwritten. The result is `{ "revision": n }`.
+///
+/// The record carries no account id, so `ownerUserUuid` is the binding: the store seals the record
+/// under that owner's AAD, and a read for another owner cannot authenticate.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::InvalidSessionState`] when `recordJson` is not a decodable profile
+/// record, [`FscpFacadeErrorCode::InvalidOwner`] for an empty owner,
+/// [`FscpFacadeErrorCode::ForeignSealedState`] when the stored profile belongs to another owner,
+/// and [`FscpFacadeErrorCode::SealedStateUnavailable`] when the sealed writer cannot run.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_profile_persist(params_json: String) -> Result<String, JsValue> {
+    profile_persist_params(&params_json).await.map_err(js_error)
+}
+
+async fn profile_persist_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    reject_unknown_fields(&map, &["ownerUserUuid", "profileId", "recordJson"])?;
+    let params = parse_store_params(&map)?;
+    let record_json = required_str(&map, "recordJson")?;
+    let mut storage = open_store(params.profile_id).await?;
+    persist_profile_json(record_json, params.owner_user_uuid, &mut storage).await
+}
+
+/// Remove the stored profile of `ownerUserUuid`; an owner that is empty after normalisation is a
+/// silent no-op, exactly like `clearFscpMaterialForUser`.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object and the storage
+/// codes of the sealed store.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_profile_clear(params_json: String) -> Result<(), JsValue> {
+    profile_clear_params(&params_json).await.map_err(js_error)
+}
+
+async fn profile_clear_params(raw: &str) -> Result<(), FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    reject_unknown_fields(&map, &["ownerUserUuid", "profileId"])?;
+    let params = parse_store_params(&map)?;
+    let mut storage = open_store(params.profile_id).await?;
+    clear_profile(&mut storage, params.owner_user_uuid).await
+}
+
+/// Seal the stored profile into a password backup and return the payload JSON.
+///
+/// Rust reads the material: the caller passes no key. The plaintext is the bootstrap key-backup
+/// plaintext of that material, so a password backup always describes the profile that is on this
+/// device, and the AAD user id is the normalised owner.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::ProfileNotStored`] when this namespace holds no profile,
+/// [`FscpFacadeErrorCode::InvalidSessionState`] when the stored record does not decode,
+/// [`FscpFacadeErrorCode::BackupBuildFailed`] when the kernel refuses the KDF parameters or the
+/// AEAD, and the storage codes of the sealed store.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_create_key_backup(params_json: String) -> Result<String, JsValue> {
+    create_key_backup_params(&params_json)
+        .await
+        .map_err(js_error)
+}
+
+async fn create_key_backup_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    let store = parse_store_params(&map)?;
+    let params = parse_key_backup_params(&map)?;
+    let owner_norm = owner_norm(store.owner_user_uuid)?;
+    let storage = open_store(store.profile_id).await?;
+    let material = load_material(&storage, &owner_norm).await?;
+    sealed_key_backup_json(&owner_norm, &params, &material, &mut WebSecureRandom)
+}
+
+/// Decode and authenticate a password backup, then restore it into the sealed store.
+///
+/// The backup payload is opened first and the store is written last, so a wrong password, a
+/// tampered body or a plaintext that is not restorable material leaves the stored profile exactly
+/// as it was. The key material never leaves Rust: the result is the same public summary
+/// [`fscp_profile_load`] returns plus the revision the sealed store wrote.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::InvalidBackupPayload`] when `payloadJson` is not a key-backup
+/// payload, [`FscpFacadeErrorCode::BackupAuthFailed`] for a wrong password or a tampered body,
+/// [`FscpFacadeErrorCode::BackupKdfFailed`] when Argon2id cannot run here,
+/// [`FscpFacadeErrorCode::BackupMalformed`] when the authenticated plaintext is not restorable,
+/// [`FscpFacadeErrorCode::InvalidOwner`] for an empty owner, and the sealed-store codes.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_restore_key_backup(params_json: String) -> Result<String, JsValue> {
+    restore_key_backup_params(&params_json)
+        .await
+        .map_err(js_error)
+}
+
+async fn restore_key_backup_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    reject_unknown_fields(
+        &map,
+        &["ownerUserUuid", "profileId", "payloadJson", "password"],
+    )?;
+    let store = parse_store_params(&map)?;
+    let payload_json = required_str(&map, "payloadJson")?;
+    let password = required_str(&map, "password")?;
+    let owner_norm = owner_norm(store.owner_user_uuid)?;
+    // Authenticate before the store is even opened: a failed restore cannot have written anything.
+    let plaintext = decrypt_key_backup_payload(payload_json, password, &owner_norm)?;
+    let mut storage = open_store(store.profile_id).await?;
+    restore_into_store(store.owner_user_uuid, &plaintext, &mut storage).await
+}
+
+/// Public projection of the bootstrap key-backup plaintext of the stored profile.
+///
+/// The projection carries the epoch ids, the status, the epoch account identity public key and the
+/// conversation-backup count. The two private halves of the plaintext stay in Rust: the sealed
+/// backup entries build the plaintext themselves.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`]
+/// and the storage codes of the sealed store.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_bootstrap_key_backup_plaintext(params_json: String) -> Result<String, JsValue> {
+    bootstrap_plaintext_params(&params_json)
+        .await
+        .map_err(js_error)
+}
+
+async fn bootstrap_plaintext_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    reject_unknown_fields(&map, &["ownerUserUuid", "profileId"])?;
+    let params = parse_store_params(&map)?;
+    let owner_norm = owner_norm(params.owner_user_uuid)?;
+    let storage = open_store(params.profile_id).await?;
+    let material = load_material(&storage, &owner_norm).await?;
+    bootstrap_summary_json(&material)
+}
+
+/// Seal the stored profile into a recovery-phrase backup and return the payload JSON.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+/// [`FscpFacadeErrorCode::BackupBuildFailed`] and the storage codes of the sealed store.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_create_recovery_backup(params_json: String) -> Result<String, JsValue> {
+    create_recovery_backup_params(&params_json)
+        .await
+        .map_err(js_error)
+}
+
+async fn create_recovery_backup_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    let store = parse_store_params(&map)?;
+    let params = parse_recovery_backup_params(&map)?;
+    let owner_norm = owner_norm(store.owner_user_uuid)?;
+    let storage = open_store(store.profile_id).await?;
+    let material = load_material(&storage, &owner_norm).await?;
+    sealed_recovery_backup_json(&owner_norm, &params, &material, &mut WebSecureRandom)
+}
+
+/// Decode and authenticate a recovery backup, then restore it into the sealed store.
+///
+/// Same pipeline as [`fscp_restore_key_backup`] with the recovery phrase as the key material: the
+/// payload is opened before the store is written, so a wrong phrase leaves the stored profile
+/// untouched, and only the public summary plus the revision crosses back to JavaScript.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::InvalidBackupPayload`], [`FscpFacadeErrorCode::BackupAuthFailed`]
+/// for a wrong phrase or a tampered body, [`FscpFacadeErrorCode::BackupKdfFailed`],
+/// [`FscpFacadeErrorCode::BackupMalformed`] for a plaintext that is not restorable,
+/// [`FscpFacadeErrorCode::InvalidOwner`] and the sealed-store codes.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_restore_recovery_backup(params_json: String) -> Result<String, JsValue> {
+    restore_recovery_backup_params(&params_json)
+        .await
+        .map_err(js_error)
+}
+
+async fn restore_recovery_backup_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    reject_unknown_fields(
+        &map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "payloadJson",
+            "recoveryPhrase",
+        ],
+    )?;
+    let store = parse_store_params(&map)?;
+    let payload_json = required_str(&map, "payloadJson")?;
+    let recovery_phrase = required_str(&map, "recoveryPhrase")?;
+    let owner_norm = owner_norm(store.owner_user_uuid)?;
+    // Authenticate before the store is even opened: a failed restore cannot have written anything.
+    let plaintext = decrypt_recovery_backup_payload(payload_json, recovery_phrase, &owner_norm)?;
+    let mut storage = open_store(store.profile_id).await?;
+    restore_into_store(store.owner_user_uuid, &plaintext, &mut storage).await
+}
+
+/// Generate one 12-word recovery phrase from the platform entropy source.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::RandomUnavailable`] when the entropy source fails.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn fscp_recovery_phrase_generate() -> Result<String, JsValue> {
+    recovery_phrase_from_rng(&mut WebSecureRandom).map_err(js_error)
+}
+
+/// Normalise a recovery phrase (lowercase, single spaces, trimmed).
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+#[must_use]
+pub fn fscp_recovery_phrase_normalize(input: &str) -> String {
+    normalize_recovery_phrase(input)
+}
+
+/// Validate a recovery phrase the way `validateRecoveryPhrase` does.
+///
+/// The result is data, not an error: `null` means the phrase is well-formed, and a string is the
+/// exact UI message of the kernel for the first problem (empty input, wrong word count, a word
+/// outside the wordlist). The message is rendered by the caller, so it crosses the boundary as a
+/// value and never as a thrown code.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+#[must_use]
+pub fn fscp_recovery_phrase_validate(input: &str) -> Option<String> {
+    validate_recovery_phrase(input)
+}
+
+/// Build a signed v1 DM wire from the stored profile of `ownerUserUuid`.
+///
+/// Exactly one of `messageBody` (one text block) and `messagePayload` (a raw plaintext object:
+/// blocks, reply, media) must be set. Material and the sender agreement key stay in Rust: the
+/// caller passes ids only, and the receiver publishes the agreement public key it is addressed to.
+/// `senderUserUuid` must be the stored owner: it is the id the envelope claims and signs, so the
+/// facade refuses any other account with [`FscpFacadeErrorCode::InvalidBuildInput`] instead of
+/// writing a self-signed inconsistency.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] for a malformed id, key or timestamp,
+/// [`FscpFacadeErrorCode::InvalidBuildInput`] when the sender is not the stored owner, and for
+/// a `messageBody`/`messagePayload` pair that is not exactly one of the two,
+/// [`FscpFacadeErrorCode::ProfileNotStored`] when this namespace holds no profile,
+/// [`FscpFacadeErrorCode::InvalidSessionState`] when the stored record does not decode,
+/// [`FscpFacadeErrorCode::SigningKeyUnavailable`] and
+/// [`FscpFacadeErrorCode::EnvelopeBuildFailed`].
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_build_dm_envelope(params_json: String) -> Result<String, JsValue> {
+    build_dm_params(&params_json).await.map_err(js_error)
+}
+
+async fn build_dm_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    let store = parse_store_params(&map)?;
+    let params = parse_dm_build_params(&map)?;
+    let owner_norm = owner_norm(store.owner_user_uuid)?;
+    // The stored material signs as its owner: the DM read pins the expected sender id, but the
+    // build must not be able to attribute the wire to another account in the first place.
+    if parse_wire_uuid(params.sender_user_uuid)? != parse_wire_uuid(&owner_norm)? {
+        return Err(FscpFacadeErrorCode::InvalidBuildInput);
+    }
+    let storage = open_store(store.profile_id).await?;
+    let material = load_material(&storage, &owner_norm).await?;
+    build_dm_wire(
+        &mut WebSecureRandom,
+        &material,
+        &DmEnvelopeInput {
+            sender_user_uuid: params.sender_user_uuid,
+            receiver_user_uuid: params.receiver_user_uuid,
+            receiver_agreement_public_key_base64_url: params
+                .receiver_agreement_public_key_base64_url,
+            body: params.message_body,
+            payload: params.message_payload.as_ref(),
+            message_uuid: params.message_uuid,
+            message_key_id: params.message_key_id,
+            created_at: params.created_at,
+        },
+    )
+}
+
+/// Open one DM wire with the stored profile and no sender pin.
+///
+/// This entry exists for the chat-list preview and the thread warm-up: both decrypt a wire that the
+/// list endpoint already bound to a conversation, and neither renders a message. Thread rendering
+/// keeps the pinned [`FscpSessionState::open`], which rejects a sender that differs from the
+/// caller's expectation.
+///
+/// The result is `{ "plaintextJson": …, "envelopeJson": … }`.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+/// the storage codes of the sealed store and the decrypt categories of the wire.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_open_dm_envelope_unpinned(params_json: String) -> Result<String, JsValue> {
+    open_dm_unpinned_params(&params_json)
+        .await
+        .map_err(js_error)
+}
+
+async fn open_dm_unpinned_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    let store = parse_store_params(&map)?;
+    let params = parse_dm_open_params(&map)?;
+    let owner_norm = owner_norm(store.owner_user_uuid)?;
+    let storage = open_store(store.profile_id).await?;
+    let material = load_material(&storage, &owner_norm).await?;
+    open_dm_unpinned_json(&material, &params)
+}
+
+/// Build one signed group wire from the stored profile of `ownerUserUuid`.
+///
+/// The sender always receives a self-copy recipient row; the caller supplies the other members'
+/// agreement public keys. Exactly one of `messageBody` and `messagePayload` must be set.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`],
+/// [`FscpFacadeErrorCode::InvalidBuildInput`] when the roster exceeds the v1 limit,
+/// [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+/// [`FscpFacadeErrorCode::SigningKeyUnavailable`] and
+/// [`FscpFacadeErrorCode::EnvelopeBuildFailed`].
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_build_group_envelope(params_json: String) -> Result<String, JsValue> {
+    build_group_params(&params_json).await.map_err(js_error)
+}
+
+async fn build_group_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    let store = parse_store_params(&map)?;
+    let params = parse_group_wire_params(&map)?;
+    let owner_norm = owner_norm(store.owner_user_uuid)?;
+    let storage = open_store(store.profile_id).await?;
+    let material = load_material(&storage, &owner_norm).await?;
+    build_group_wire(&mut WebSecureRandom, &owner_norm, &material, &params)
+}
+
+/// Open one group wire addressed to `viewerUserUuid`.
+///
+/// The result mirrors `FscpGroupDecryptedMessage`: `plaintext`, `conversationUuid`, `messageUuid`,
+/// `senderUserUuid` and `createdAt`.
+///
+/// v1 group wires authenticate the sender key embedded in the wire, not the account binding: the
+/// caller must check `senderUserUuid` against the roster it trusts. The build side binds the sender
+/// to the stored owner, so a profile cannot mint a wire attributed to another member.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+/// the storage codes of the sealed store and the decrypt categories of the wire.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_open_group_envelope(params_json: String) -> Result<String, JsValue> {
+    open_group_params(&params_json).await.map_err(js_error)
+}
+
+async fn open_group_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    reject_unknown_fields(
+        &map,
+        &["ownerUserUuid", "profileId", "wire", "viewerUserUuid"],
+    )?;
+    let params = parse_store_params(&map)?;
+    let wire = required_str(&map, "wire")?;
+    let viewer = required_str(&map, "viewerUserUuid")?;
+    let owner_norm = owner_norm(params.owner_user_uuid)?;
+    let storage = open_store(params.profile_id).await?;
+    let material = load_material(&storage, &owner_norm).await?;
+    open_group_wire_json(&material, wire, viewer)
+}
+
+/// Build one signed organizer wire from the stored profile of `ownerUserUuid`.
+///
+/// `revision` is the caller's `current + 1`; `updatedAt` and `nowMs` are injected because the
+/// facade reads no ambient clock.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::InvalidBuildInput`] for a revision below 1, a state over the v1
+/// entity limit or a state that is not `chat-organizer` v1,
+/// [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+/// [`FscpFacadeErrorCode::SigningKeyUnavailable`] and
+/// [`FscpFacadeErrorCode::EnvelopeBuildFailed`].
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_build_organizer_envelope(params_json: String) -> Result<String, JsValue> {
+    build_organizer_params(&params_json).await.map_err(js_error)
+}
+
+async fn build_organizer_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    let store = parse_store_params(&map)?;
+    let params = parse_organizer_wire_params(&map)?;
+    let owner_norm = owner_norm(store.owner_user_uuid)?;
+    let storage = open_store(store.profile_id).await?;
+    let material = load_material(&storage, &owner_norm).await?;
+    build_organizer_wire(&mut WebSecureRandom, &owner_norm, &material, &params)
+}
+
+/// Open one organizer wire owned by `ownerUserUuid`.
+///
+/// `createdAtMs` and `clientUpdatedAt` are the deterministic defaults for a state that omits those
+/// fields; the facade reads no ambient clock.
+///
+/// The result is `{ "state": …, "revision": n, "updatedAt": … }`.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::ProfileNotStored`], [`FscpFacadeErrorCode::InvalidSessionState`],
+/// the storage codes of the sealed store and the decrypt categories of the wire.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_open_organizer_envelope(params_json: String) -> Result<String, JsValue> {
+    open_organizer_params(&params_json).await.map_err(js_error)
+}
+
+async fn open_organizer_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    let store = parse_store_params(&map)?;
+    let params = parse_organizer_open_params(&map)?;
+    let owner_norm = owner_norm(store.owner_user_uuid)?;
+    let storage = open_store(store.profile_id).await?;
+    let material = load_material(&storage, &owner_norm).await?;
+    open_organizer_wire_json(&owner_norm, &material, &params)
+}
+
+/// Preview text of one message plaintext (`plaintextToPreview`).
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::MalformedPlaintext`] when the JSON is not a message plaintext.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn fscp_plaintext_preview(plaintext_json: &str) -> Result<String, JsValue> {
+    plaintext_preview_json(plaintext_json).map_err(js_error)
+}
+
+/// `conversationUuid` of the 1:1 conversation of two users, in either order.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] when an id is not a UUID.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn fscp_dm_conversation_uuid(
+    owner_user_uuid: &str,
+    peer_user_uuid: &str,
+) -> Result<String, JsValue> {
+    dm_conversation_uuid_value(owner_user_uuid, peer_user_uuid).map_err(js_error)
+}
+
+/// Whether the payload is a `fscp1:` DM wire.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+#[must_use]
+pub fn fscp_is_dm_wire(payload: Option<String>) -> bool {
+    is_fscp_wire_payload(payload.as_deref())
+}
+
+/// Whether the payload is a `fscpg1:` group wire.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+#[must_use]
+pub fn fscp_is_group_wire(payload: Option<String>) -> bool {
+    is_fscp_group_wire_payload(payload.as_deref())
+}
+
+/// Whether the payload is a `fscporg1:` organizer wire.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+#[must_use]
+pub fn fscp_is_organizer_wire(payload: Option<String>) -> bool {
+    is_fscp_organizer_wire_payload(payload.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1169,6 +2636,7 @@ mod tests {
     use std::task::{Context, Poll, Wake, Waker};
     use std::thread::{self, Thread};
 
+    use flora_client_fscp::FscpDeviceKeys;
     use flora_client_state::{
         Aead, AeadAdapter, EnvelopeHeader, StateError, StateKind, open as open_state,
         seal as seal_state,
@@ -1447,7 +2915,7 @@ mod tests {
     #[test]
     fn abi_version_is_pinned() {
         assert_eq!(fscp_abi_version(), FSCP_FACADE_ABI_VERSION);
-        assert_eq!(fscp_abi_version(), 2);
+        assert_eq!(fscp_abi_version(), 3);
     }
 
     #[test]
@@ -1479,6 +2947,28 @@ mod tests {
         for (variant, code) in frozen {
             assert_eq!(variant.code(), code, "{variant:?}");
         }
+    }
+
+    #[test]
+    fn transport_free_error_codes_are_frozen_twenty_three_through_thirty_two() {
+        let frozen = [
+            (FscpFacadeErrorCode::ProfileNotStored, 23),
+            (FscpFacadeErrorCode::InvalidBackupPayload, 24),
+            (FscpFacadeErrorCode::BackupAuthFailed, 25),
+            (FscpFacadeErrorCode::BackupMalformed, 26),
+            (FscpFacadeErrorCode::BackupKdfFailed, 27),
+            (FscpFacadeErrorCode::BackupBuildFailed, 28),
+            (FscpFacadeErrorCode::RandomUnavailable, 29),
+            (FscpFacadeErrorCode::InvalidBuildInput, 30),
+            (FscpFacadeErrorCode::InvalidParams, 31),
+            (FscpFacadeErrorCode::BackupOwnerMismatch, 32),
+        ];
+        for (variant, code) in frozen {
+            assert_eq!(variant.code(), code, "{variant:?}");
+        }
+        // The table stays contiguous: codes 1..=22 are pinned by the test above, and a new entry
+        // must extend the run instead of reusing a number.
+        assert_eq!(FscpFacadeErrorCode::BackupOwnerMismatch.code(), 32);
     }
 
     #[test]
@@ -2013,24 +3503,50 @@ mod tests {
     #[test]
     fn the_wasm_exports_are_the_expected_set() {
         let code = production_code();
-        let mut actual: Vec<&str> = code
-            .match_indices("pub fn fscp_")
-            .map(|(at, _)| {
-                let rest = &code[at + "pub fn ".len()..];
+        // Both entry shapes are scanned: a transport-free entry is `async` because it awaits the
+        // sealed store, so matching only `pub fn` would let an unlisted export slip through.
+        let mut actual: Vec<&str> = Vec::new();
+        for prefix in ["pub fn ", "pub async fn "] {
+            for (at, _) in code.match_indices(prefix) {
+                let rest = &code[at + prefix.len()..];
                 let end = rest
                     .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                     .expect("fn name end");
-                &rest[..end]
-            })
-            .collect();
+                if rest[..end].starts_with("fscp_") {
+                    actual.push(&rest[..end]);
+                }
+            }
+        }
         actual.sort_unstable();
         // The source set is feature-independent; the `fcs2` entry must carry its gate, which the
         // window check below proves for the profile that does not compile it.
         let mut expected = vec![
             "fscp_abi_version",
+            "fscp_bootstrap_key_backup_plaintext",
+            "fscp_build_dm_envelope",
+            "fscp_build_group_envelope",
+            "fscp_build_organizer_envelope",
+            "fscp_create_key_backup",
+            "fscp_create_recovery_backup",
+            "fscp_dm_conversation_uuid",
             "fscp_import_session_state",
+            "fscp_is_dm_wire",
+            "fscp_is_group_wire",
+            "fscp_is_organizer_wire",
             "fscp_open_dm_envelope",
+            "fscp_open_dm_envelope_unpinned",
+            "fscp_open_group_envelope",
+            "fscp_open_organizer_envelope",
+            "fscp_plaintext_preview",
+            "fscp_profile_clear",
+            "fscp_profile_load",
+            "fscp_profile_persist",
+            "fscp_recovery_phrase_generate",
+            "fscp_recovery_phrase_normalize",
+            "fscp_recovery_phrase_validate",
             "fscp_replay_gate_new",
+            "fscp_restore_key_backup",
+            "fscp_restore_recovery_backup",
             "fscp_safety_number",
             "fscp_safety_number_v2",
         ];
@@ -2049,6 +3565,26 @@ mod tests {
             gate_window.contains("#[cfg(feature = \"fcs2\")]"),
             "the v2 export must stay behind the fcs2 feature"
         );
+
+        // A name in the source is not an ABI: every export must carry the wasm-bindgen attribute
+        // in the attribute block immediately above it, or the JS artifact silently lacks it. Three
+        // lines cover the attribute, an optional `#[must_use]` and the `fcs2` gate; a longer window
+        // would accept the attribute of a neighbouring export.
+        for name in &expected {
+            let needle = format!("fn {name}(");
+            let at = code
+                .find(&needle)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let window = code[..at]
+                .rsplit('\n')
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                window.contains("wasm_bindgen"),
+                "{name} must be exported to JS"
+            );
+        }
     }
 
     /// Web devices publish `previewKey: null` (`fscp_v2.md` §14, D28/D39) and receive a generic
@@ -2104,7 +3640,8 @@ mod tests {
             sender_user_uuid: SENDER,
             receiver_user_uuid: RECEIVER,
             receiver_agreement_public_key_base64_url: &receiver_key,
-            body: "golden",
+            body: Some("golden"),
+            payload: None,
             message_uuid: MESSAGE,
             message_key_id: MESSAGE_KEY,
             created_at: CREATED_AT,
@@ -2133,7 +3670,8 @@ mod tests {
                 sender_user_uuid: SENDER,
                 receiver_user_uuid: RECEIVER,
                 receiver_agreement_public_key_base64_url: &receiver_key,
-                body: "sent by the facade",
+                body: Some("sent by the facade"),
+                payload: None,
                 message_uuid: MESSAGE,
                 message_key_id: MESSAGE_KEY,
                 created_at: CREATED_AT,
@@ -2165,7 +3703,8 @@ mod tests {
             sender_user_uuid: SENDER,
             receiver_user_uuid: RECEIVER,
             receiver_agreement_public_key_base64_url: &receiver_key,
-            body: "body",
+            body: Some("body"),
+            payload: None,
             message_uuid: MESSAGE,
             message_key_id: MESSAGE_KEY,
             created_at: CREATED_AT,
@@ -2547,5 +4086,1372 @@ mod tests {
         let debug = format!("{gate:?}");
         assert!(!debug.contains("secret"), "{debug}");
         assert!(debug.contains("stored: 1"), "{debug}");
+    }
+
+    // ── Transport-free profile surface (ABI 3) ───────────────────────────────
+
+    /// Server device id the profile summary reports.
+    const DEVICE_UUID: &str = "77777777-7777-4777-8777-777777777777";
+    /// Server-issued group id (a group is not derived from a user pair).
+    const GROUP_CONVERSATION: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+    /// In-memory profile store: one record per normalised owner, like the sealed store.
+    ///
+    /// It is also the sealed writer, so a restore test can persist through it and read the result
+    /// back through `profile_summary` without IndexedDB.
+    struct MemoryStore {
+        records: RefCell<BTreeMap<String, FscpProfileRecord>>,
+        revision: RefCell<u64>,
+        fail: bool,
+    }
+
+    impl MemoryStore {
+        fn new() -> Self {
+            Self {
+                records: RefCell::new(BTreeMap::new()),
+                revision: RefCell::new(0),
+                fail: false,
+            }
+        }
+
+        fn failing() -> Self {
+            Self {
+                fail: true,
+                ..Self::new()
+            }
+        }
+
+        fn len(&self) -> usize {
+            self.records.borrow().len()
+        }
+
+        fn revision(&self) -> u64 {
+            *self.revision.borrow()
+        }
+    }
+
+    #[derive(Debug)]
+    struct MemoryStoreError;
+
+    impl fmt::Display for MemoryStoreError {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("memory store failed")
+        }
+    }
+
+    impl std::error::Error for MemoryStoreError {}
+
+    impl KeyStorage for MemoryStore {
+        type Error = MemoryStoreError;
+
+        async fn get_profile(
+            &self,
+            owner_norm: &str,
+        ) -> Result<Option<FscpProfileRecord>, Self::Error> {
+            if self.fail {
+                return Err(MemoryStoreError);
+            }
+            Ok(self.records.borrow().get(owner_norm).cloned())
+        }
+
+        async fn set_profile(
+            &mut self,
+            owner_norm: &str,
+            record: &FscpProfileRecord,
+        ) -> Result<(), Self::Error> {
+            if self.fail {
+                return Err(MemoryStoreError);
+            }
+            self.records
+                .borrow_mut()
+                .insert(owner_norm.to_owned(), record.clone());
+            Ok(())
+        }
+
+        async fn clear_profile(&mut self, owner_norm: &str) -> Result<(), Self::Error> {
+            if self.fail {
+                return Err(MemoryStoreError);
+            }
+            self.records.borrow_mut().remove(owner_norm);
+            Ok(())
+        }
+
+        async fn clear_all_profiles(&mut self) -> Result<(), Self::Error> {
+            if self.fail {
+                return Err(MemoryStoreError);
+            }
+            self.records.borrow_mut().clear();
+            Ok(())
+        }
+    }
+
+    impl FacadeStore for MemoryStore {
+        fn error_code(_error: &MemoryStoreError) -> FscpFacadeErrorCode {
+            FscpFacadeErrorCode::SealedStateUnavailable
+        }
+    }
+
+    /// Sealed writer of the double: the real envelope format, the record lands back in the map.
+    impl FscpStateSealer for MemoryStore {
+        async fn seal_profile(
+            &mut self,
+            owner_norm: &str,
+            record: &FscpProfileRecord,
+        ) -> Result<ClientStateEnvelope, FscpFacadeErrorCode> {
+            if self.fail {
+                return Err(FscpFacadeErrorCode::SealedStateUnavailable);
+            }
+            let revision = self.revision().saturating_add(1);
+            let nonce = [0x31_u8; 12];
+            let plaintext = serde_json::to_vec(record)
+                .map_err(|_| FscpFacadeErrorCode::SessionStateSerialization)?;
+            let header = EnvelopeHeader {
+                kind: StateKind::FscpProfile,
+                revision,
+                key_id: "fscp-profile-dek-v1",
+                aead: Aead::Aes256Gcm,
+                nonce: &nonce,
+                account_id: owner_norm,
+                profile_id: PROFILE_ID,
+            };
+            let key = TestKey(vec![0x5a, 0x11, 0x03, 0x77]);
+            let envelope = seal_state(&XorAead, &key, &header, &plaintext)
+                .await
+                .map_err(|error| match error {
+                    StateError::Adapter(_) => FscpFacadeErrorCode::SealedStateUnavailable,
+                    StateError::Envelope(_) => FscpFacadeErrorCode::SessionStateSerialization,
+                })?;
+            self.records
+                .borrow_mut()
+                .insert(owner_norm.to_owned(), record.clone());
+            *self.revision.borrow_mut() = revision;
+            Ok(envelope)
+        }
+    }
+
+    /// A stored record for `material`, bound to an optional server device id.
+    fn record_for(material: &FscpLocalMaterial, device_uuid: Option<&str>) -> FscpProfileRecord {
+        let bound = material.with_device_uuid_from_server(device_uuid.map(str::to_owned));
+        profile_record_from_local_material(&bound)
+    }
+
+    /// A store holding `material` under `owner`.
+    fn stored(owner: &str, material: &FscpLocalMaterial) -> MemoryStore {
+        let mut store = MemoryStore::new();
+        block_on(store.set_profile(owner, &record_for(material, None))).expect("stored profile");
+        store
+    }
+
+    /// Assert the private halves of `record` never appear in `json`.
+    ///
+    /// A 32-byte base64url token on its own proves nothing — every X25519 and Ed25519 *public* key
+    /// is 32 bytes and the summary exists to publish them — so the check pins the secret values
+    /// themselves: the epoch agreement scalar, the epoch signing secret and both device halves.
+    fn assert_no_profile_secrets(json: &str, record: &FscpProfileRecord) {
+        for secret in [
+            record.agreement_private_b64.as_str(),
+            record.signing_private_b64.as_str(),
+        ] {
+            assert!(!json.contains(secret), "epoch key material leaked: {json}");
+        }
+        for secret in [
+            record.device_agreement_private_b64.as_deref(),
+            record.device_signing_private_b64.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            assert!(!json.contains(secret), "device key material leaked: {json}");
+        }
+    }
+
+    fn signing_public_base64_url(material: &FscpLocalMaterial) -> String {
+        let keypair = Ed25519Keypair::from_secret_key_bytes(material.signing_private_key())
+            .expect("signing keypair");
+        base64url::encode(keypair.public_key().as_bytes())
+    }
+
+    #[test]
+    fn the_profile_summary_publishes_only_public_halves() {
+        let device = material(201);
+        let profile = material(202).with_device_keys(FscpDeviceKeys::new(
+            *device.agreement_private_key(),
+            *device.signing_private_key(),
+        ));
+        let record = record_for(&profile, Some(DEVICE_UUID));
+        let mut store = MemoryStore::new();
+        block_on(store.set_profile(SENDER, &record)).expect("stored profile");
+
+        // A padded, uppercase owner resolves to the same profile and is normalised in the output.
+        let padded = format!("  {}  ", SENDER.to_uppercase());
+        let json = block_on(profile_summary(&store, &padded))
+            .expect("summary")
+            .expect("stored profile");
+        let value: Value = serde_json::from_str(&json).expect("summary json");
+
+        assert_eq!(value["ownerUserUuid"], SENDER);
+        assert_eq!(value["deviceKeyId"], DEVICE_UUID);
+        assert_eq!(value["keyEpochId"], BOOTSTRAP_KEY_EPOCH_ID.to_string());
+        assert_eq!(
+            value["agreementPublicKeyBase64Url"],
+            agreement_public_key_base64_url(&profile)
+        );
+        assert_eq!(
+            value["deviceAgreementPublicKeyBase64Url"],
+            device_agreement_public_key_base64_url(&profile)
+        );
+        assert_eq!(
+            value["signingPublicKeyBase64Url"],
+            signing_public_base64_url(&profile)
+        );
+        assert_eq!(
+            value["deviceSigningPublicKeyBase64Url"],
+            device_signing_public_key_base64_url(&profile).expect("device signing key")
+        );
+        assert_eq!(value["hasDeviceHalves"], true);
+        // The device halves differ from the epoch halves in this fixture, so the two fields above
+        // are not the same value by accident.
+        assert_ne!(
+            value["deviceAgreementPublicKeyBase64Url"],
+            value["agreementPublicKeyBase64Url"]
+        );
+        assert_no_profile_secrets(&json, &record);
+
+        // A legacy profile without device halves reports so and echoes no device id.
+        let legacy = material(203);
+        let legacy_record = record_for(&legacy, None);
+        let mut legacy_store = MemoryStore::new();
+        block_on(legacy_store.set_profile(SENDER, &legacy_record)).expect("stored profile");
+        let legacy_json = block_on(profile_summary(&legacy_store, SENDER))
+            .expect("summary")
+            .expect("stored profile");
+        let legacy_value: Value = serde_json::from_str(&legacy_json).expect("summary json");
+        assert_eq!(legacy_value["hasDeviceHalves"], false);
+        assert_eq!(legacy_value["deviceKeyId"], Value::Null);
+        assert_no_profile_secrets(&legacy_json, &legacy_record);
+    }
+
+    #[test]
+    fn a_missing_or_corrupt_profile_fails_closed() {
+        let empty = MemoryStore::new();
+        assert!(
+            block_on(profile_summary(&empty, SENDER))
+                .expect("a missing profile is not an error")
+                .is_none()
+        );
+        assert_eq!(
+            block_on(load_material(&empty, SENDER)).err(),
+            Some(FscpFacadeErrorCode::ProfileNotStored)
+        );
+
+        // An authenticated record that does not decode into material is a corrupt profile.
+        let broken = FscpProfileRecord {
+            agreement_private_b64: "AAAA".to_owned(),
+            signing_private_b64: "AAAA".to_owned(),
+            device_uuid_from_server: None,
+            device_agreement_private_b64: None,
+            device_signing_private_b64: None,
+            pending_device_epoch: None,
+        };
+        let mut store = MemoryStore::new();
+        block_on(store.set_profile(SENDER, &broken)).expect("stored profile");
+        assert_eq!(
+            block_on(profile_summary(&store, SENDER)).err(),
+            Some(FscpFacadeErrorCode::InvalidSessionState)
+        );
+
+        // A failing store keeps its own code instead of being read as a missing profile.
+        let mut failing = MemoryStore::failing();
+        assert_eq!(
+            block_on(clear_profile(&mut failing, SENDER)).err(),
+            Some(FscpFacadeErrorCode::SealedStateUnavailable)
+        );
+        assert_eq!(
+            block_on(profile_summary(&MemoryStore::failing(), SENDER)).err(),
+            Some(FscpFacadeErrorCode::SealedStateUnavailable)
+        );
+    }
+
+    #[test]
+    fn profile_persist_seals_the_record_and_reports_the_revision() {
+        let profile = material(204);
+        let record = record_for(&profile, None);
+        let record_json = serialize(&profile);
+        let mut sealer = RecordingSealer::new();
+
+        let first = block_on(persist_profile_json(&record_json, SENDER, &mut sealer))
+            .expect("first persist");
+        assert_eq!(first, "{\"revision\":1}");
+        assert_no_profile_secrets(&first, &record);
+        let second = block_on(persist_profile_json(&record_json, SENDER, &mut sealer))
+            .expect("second persist");
+        assert_eq!(second, "{\"revision\":2}");
+        assert_eq!(sealer.sealed_records.borrow().len(), 2);
+    }
+
+    #[test]
+    fn profile_persist_validates_before_any_write() {
+        for blob in ["", "{}", "not json", "[]"] {
+            let mut sealer = RecordingSealer::new();
+            assert_eq!(
+                block_on(persist_profile_json(blob, SENDER, &mut sealer)).err(),
+                Some(FscpFacadeErrorCode::InvalidSessionState),
+                "{blob:?}"
+            );
+            assert!(
+                sealer.sealed_records.borrow().is_empty(),
+                "a rejected record must not be sealed"
+            );
+        }
+
+        let profile = material(205);
+        let record_json = serialize(&profile);
+        assert_eq!(
+            block_on(persist_profile_json(
+                &record_json,
+                "   ",
+                &mut RecordingSealer::new()
+            ))
+            .err(),
+            Some(FscpFacadeErrorCode::InvalidOwner)
+        );
+        let mut foreign = RecordingSealer::with_foreign_profile();
+        assert_eq!(
+            block_on(persist_profile_json(&record_json, SENDER, &mut foreign)).err(),
+            Some(FscpFacadeErrorCode::ForeignSealedState)
+        );
+        assert!(foreign.sealed_records.borrow().is_empty());
+    }
+
+    #[test]
+    fn profile_clear_follows_the_empty_owner_no_op_rule() {
+        let profile = material(206);
+        let mut store = stored(SENDER, &profile);
+
+        block_on(clear_profile(&mut store, "   ")).expect("an empty owner clears nothing");
+        assert_eq!(store.len(), 1);
+
+        block_on(clear_profile(&mut store, &SENDER.to_uppercase())).expect("cleared");
+        assert_eq!(store.len(), 0);
+    }
+
+    #[test]
+    fn the_password_backup_restores_the_stored_profile() {
+        let profile = material(207);
+        let record = record_for(&profile, None);
+        let params = KeyBackupParams {
+            password: "correct horse battery",
+            backup_revision: 1,
+            epoch_set_revision: 1,
+            backup_key_id: "88888888-8888-4888-8888-888888888888",
+            kdf: None,
+        };
+
+        let payload_json = sealed_key_backup_json(SENDER, &params, &profile, &mut CounterRng(9))
+            .expect("sealed backup");
+        assert_no_profile_secrets(&payload_json, &record);
+        let payload: Value = serde_json::from_str(&payload_json).expect("payload json");
+        assert_eq!(payload["version"], 1);
+        assert_eq!(payload["backupRevision"], 1);
+        assert_eq!(
+            payload["backupKeyId"],
+            "88888888-8888-4888-8888-888888888888"
+        );
+        assert_eq!(payload["userUuid"], SENDER);
+        assert_eq!(
+            payload["primaryKeyEpochId"],
+            BOOTSTRAP_KEY_EPOCH_ID.to_string()
+        );
+        assert!(
+            payload["ciphertextBase64Url"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "the sealed body is not empty"
+        );
+
+        // The origin holds another profile first; the restore replaces it after a clear.
+        let mut store = stored(SENDER, &material(209));
+        block_on(clear_profile(&mut store, SENDER)).expect("cleared");
+        assert!(
+            block_on(profile_summary(&store, SENDER))
+                .expect("load")
+                .is_none()
+        );
+
+        let plaintext = decrypt_key_backup_payload(&payload_json, "correct horse battery", SENDER)
+            .expect("authenticated backup");
+        let restored =
+            block_on(restore_into_store(SENDER, &plaintext, &mut store)).expect("restored");
+        assert_no_profile_secrets(&restored, &record);
+        let value: Value = serde_json::from_str(&restored).expect("restore json");
+        assert_eq!(value["ownerUserUuid"], SENDER);
+        assert_eq!(value["revision"], 1);
+        assert_eq!(
+            value["agreementPublicKeyBase64Url"],
+            agreement_public_key_base64_url(&profile)
+        );
+        assert_eq!(
+            value["signingPublicKeyBase64Url"],
+            signing_public_base64_url(&profile)
+        );
+        assert_eq!(store.revision(), 1);
+
+        // `fscp_profile_load` reads the restored profile back with the same public keys.
+        let loaded = block_on(profile_summary(&store, SENDER))
+            .expect("load")
+            .expect("restored profile");
+        let loaded: Value = serde_json::from_str(&loaded).expect("load json");
+        assert_eq!(
+            loaded["agreementPublicKeyBase64Url"],
+            value["agreementPublicKeyBase64Url"]
+        );
+        assert_eq!(
+            loaded["signingPublicKeyBase64Url"],
+            value["signingPublicKeyBase64Url"]
+        );
+        assert_eq!(loaded["hasDeviceHalves"], false);
+    }
+
+    #[test]
+    fn a_restore_refuses_a_backup_of_another_account() {
+        let profile = material(212);
+        let params = KeyBackupParams {
+            password: "correct horse battery",
+            backup_revision: 1,
+            epoch_set_revision: 1,
+            backup_key_id: "88888888-8888-4888-8888-888888888888",
+            kdf: None,
+        };
+        let payload_json = sealed_key_backup_json(SENDER, &params, &profile, &mut CounterRng(12))
+            .expect("sealed backup");
+
+        // The store belongs to another account; the authenticated payload names SENDER, so the
+        // restore must refuse before it touches the store.
+        let store = stored(RECEIVER, &material(213));
+        let before = block_on(profile_summary(&store, RECEIVER)).expect("load");
+        assert_eq!(
+            decrypt_key_backup_payload(&payload_json, "correct horse battery", RECEIVER).err(),
+            Some(FscpFacadeErrorCode::BackupOwnerMismatch)
+        );
+        let after = block_on(profile_summary(&store, RECEIVER)).expect("load");
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_wrong_password_leaves_the_stored_profile_untouched() {
+        let profile = material(208);
+        let params = KeyBackupParams {
+            password: "correct horse battery",
+            backup_revision: 1,
+            epoch_set_revision: 1,
+            backup_key_id: "88888888-8888-4888-8888-888888888888",
+            kdf: None,
+        };
+        let payload_json = sealed_key_backup_json(SENDER, &params, &profile, &mut CounterRng(10))
+            .expect("sealed backup");
+
+        let store = stored(SENDER, &material(210));
+        let before = block_on(profile_summary(&store, SENDER))
+            .expect("load")
+            .expect("stored profile");
+
+        assert_eq!(
+            decrypt_key_backup_payload(&payload_json, "wrong password", SENDER).err(),
+            Some(FscpFacadeErrorCode::BackupAuthFailed)
+        );
+        assert_eq!(store.revision(), 0, "a failed auth never seals");
+        assert_eq!(
+            block_on(profile_summary(&store, SENDER)).expect("load"),
+            Some(before),
+            "the pre-restore profile must survive a failed restore"
+        );
+
+        // After a clear the same failure leaves the origin empty instead of writing a profile.
+        let mut empty = MemoryStore::new();
+        block_on(clear_profile(&mut empty, SENDER)).expect("cleared");
+        assert_eq!(
+            decrypt_key_backup_payload(&payload_json, "wrong password", SENDER).err(),
+            Some(FscpFacadeErrorCode::BackupAuthFailed)
+        );
+        assert!(
+            block_on(profile_summary(&empty, SENDER))
+                .expect("load")
+                .is_none()
+        );
+        assert_eq!(empty.revision(), 0);
+
+        for broken in ["not json", "{}", "[]"] {
+            assert_eq!(
+                decrypt_key_backup_payload(broken, "correct horse battery", SENDER).err(),
+                Some(FscpFacadeErrorCode::InvalidBackupPayload),
+                "{broken:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_recovery_backup_restores_the_stored_profile() {
+        let profile = material(211);
+        let record = record_for(&profile, None);
+        let phrase = recovery_phrase_from_rng(&mut CounterRng(11)).expect("phrase");
+        let params = RecoveryBackupParams {
+            recovery_phrase: &phrase,
+            recovery_revision: 1,
+            epoch_set_revision: 1,
+            recovery_key_id: "99999999-9999-4999-8999-999999999999",
+            wordlist_id: None,
+            words_count: None,
+            kdf: None,
+        };
+        let payload_json =
+            sealed_recovery_backup_json(SENDER, &params, &profile, &mut CounterRng(12))
+                .expect("sealed backup");
+        assert_no_profile_secrets(&payload_json, &record);
+        let payload: Value = serde_json::from_str(&payload_json).expect("payload json");
+        assert_eq!(payload["recoveryRevision"], 1);
+        assert_eq!(
+            payload["recoveryKeyId"],
+            "99999999-9999-4999-8999-999999999999"
+        );
+        assert_eq!(payload["wordlist"]["wordsCount"], 12);
+
+        // The phrase is trimmed on both sides, exactly like the kernel's `recoveryPhrase.trim()`.
+        let padded = format!("  {phrase}  ");
+        let mut store = stored(SENDER, &material(212));
+        block_on(clear_profile(&mut store, SENDER)).expect("cleared");
+        let plaintext = decrypt_recovery_backup_payload(&payload_json, &padded, SENDER)
+            .expect("authenticated backup");
+        let restored =
+            block_on(restore_into_store(SENDER, &plaintext, &mut store)).expect("restored");
+        assert_no_profile_secrets(&restored, &record);
+        let value: Value = serde_json::from_str(&restored).expect("restore json");
+        assert_eq!(
+            value["agreementPublicKeyBase64Url"],
+            agreement_public_key_base64_url(&profile)
+        );
+        assert_eq!(
+            value["signingPublicKeyBase64Url"],
+            signing_public_base64_url(&profile)
+        );
+
+        let loaded = block_on(profile_summary(&store, SENDER))
+            .expect("load")
+            .expect("restored profile");
+        let loaded: Value = serde_json::from_str(&loaded).expect("load json");
+        assert_eq!(
+            loaded["signingPublicKeyBase64Url"],
+            signing_public_base64_url(&profile)
+        );
+
+        assert_eq!(
+            decrypt_recovery_backup_payload(&payload_json, "abandon abandon abandon", SENDER).err(),
+            Some(FscpFacadeErrorCode::BackupAuthFailed)
+        );
+        assert_eq!(
+            decrypt_recovery_backup_payload("{}", &phrase, SENDER).err(),
+            Some(FscpFacadeErrorCode::InvalidBackupPayload)
+        );
+    }
+
+    #[test]
+    fn a_restore_refuses_plaintext_without_the_primary_epoch() {
+        let mut store = stored(SENDER, &material(213));
+        let before = block_on(profile_summary(&store, SENDER)).expect("load");
+        let plaintext = KeyBackupPlaintext {
+            primary_key_epoch_id: "00000000-0000-4000-8000-0000000000ff".to_owned(),
+            key_epochs: Vec::new(),
+        };
+
+        assert_eq!(
+            block_on(restore_into_store(SENDER, &plaintext, &mut store)).err(),
+            Some(FscpFacadeErrorCode::BackupMalformed)
+        );
+        assert_eq!(store.revision(), 0, "a refused restore never seals");
+        assert_eq!(
+            block_on(profile_summary(&store, SENDER)).expect("load"),
+            before
+        );
+    }
+
+    #[test]
+    fn the_bootstrap_summary_carries_no_private_half() {
+        let profile = material(209);
+        let record = record_for(&profile, None);
+
+        let json = bootstrap_summary_json(&profile).expect("summary");
+        let value: Value = serde_json::from_str(&json).expect("summary json");
+        assert_eq!(
+            value["primaryKeyEpochId"],
+            BOOTSTRAP_KEY_EPOCH_ID.to_string()
+        );
+        assert_eq!(
+            value["keyEpochs"][0]["keyEpochId"],
+            BOOTSTRAP_KEY_EPOCH_ID.to_string()
+        );
+        assert_eq!(value["keyEpochs"][0]["status"], "active");
+        assert_eq!(value["keyEpochs"][0]["conversationKeyBackupCount"], 0);
+        assert_eq!(
+            value["keyEpochs"][0]["epochAccountIdentityPublicKeyBase64Url"],
+            signing_public_base64_url(&profile)
+        );
+        assert_no_profile_secrets(&json, &record);
+        assert!(
+            !json.contains("rootKeyBase64Url")
+                && !json.contains("epochAccountIdentityPrivateKeyBase64Url"),
+            "the projection must not name the private fields: {json}"
+        );
+    }
+
+    #[test]
+    fn the_recovery_phrase_helpers_roundtrip() {
+        let phrase = recovery_phrase_from_rng(&mut CounterRng(13)).expect("phrase");
+        let messy = format!("  {}  ", phrase.to_uppercase());
+
+        assert_eq!(fscp_recovery_phrase_normalize(&messy), phrase);
+        assert_eq!(
+            fscp_recovery_phrase_normalize("  Abandon   ABLE "),
+            "abandon able"
+        );
+        // `null` means well-formed; a string is the kernel's UI message.
+        assert_eq!(fscp_recovery_phrase_validate(&messy), None);
+        assert_eq!(
+            fscp_recovery_phrase_validate(""),
+            Some("Введите ключ-фразу.".to_owned())
+        );
+        assert!(fscp_recovery_phrase_validate("abandon abandon").is_some());
+        assert!(fscp_recovery_phrase_validate(&phrase.replacen(' ', " zzzz ", 1)).is_some());
+    }
+
+    #[test]
+    fn the_key_free_builder_keeps_the_frozen_text_wire_and_seals_a_payload() {
+        let sender = material(91);
+        let receiver = material(92);
+        let receiver_key = base64url::encode(&derive_agreement_public_key_bytes(&receiver));
+        let text = DmEnvelopeInput {
+            sender_user_uuid: SENDER,
+            receiver_user_uuid: RECEIVER,
+            receiver_agreement_public_key_base64_url: &receiver_key,
+            body: Some("golden"),
+            payload: None,
+            message_uuid: MESSAGE,
+            message_key_id: MESSAGE_KEY,
+            created_at: CREATED_AT,
+        };
+
+        // Text-only regression: the payload-aware builder must not move the frozen v1 bytes.
+        assert_eq!(
+            build_dm_wire(&mut CounterRng(7), &sender, &text).expect("text wire"),
+            GOLDEN_V1_WIRE
+        );
+
+        let payload = serde_json::json!({
+            "type": "blocks",
+            "version": 1,
+            "blocks": [{ "kind": "text", "body": "payload body" }],
+            "clientCreatedAt": CREATED_AT,
+            "replyTo": {
+                "messageUuid": MESSAGE,
+                "authorDisplayName": "Peer",
+                "preview": "earlier",
+            },
+        });
+        let with_payload = DmEnvelopeInput {
+            body: None,
+            payload: Some(&payload),
+            ..text.clone()
+        };
+        let wire = build_dm_wire(&mut CounterRng(7), &sender, &with_payload).expect("payload wire");
+        assert_ne!(wire, GOLDEN_V1_WIRE, "a payload is not the text-only wire");
+
+        let opened = open_dm_unpinned_json(
+            &receiver,
+            &DmOpenParams {
+                wire: &wire,
+                viewer_user_uuid: RECEIVER,
+                allow_unsigned_legacy: false,
+            },
+        )
+        .expect("opened");
+        let opened: Value = serde_json::from_str(&opened).expect("opened json");
+        let plaintext: Value =
+            serde_json::from_str(opened["plaintextJson"].as_str().expect("plaintext"))
+                .expect("plaintext json");
+        assert_eq!(plaintext, payload);
+        let envelope: Value =
+            serde_json::from_str(opened["envelopeJson"].as_str().expect("envelope"))
+                .expect("envelope json");
+        assert_eq!(envelope["messageUuid"], MESSAGE);
+        assert_eq!(envelope["senderUserUuid"], SENDER);
+        assert_eq!(
+            envelope["conversationUuid"],
+            dm_conversation_uuid_value(SENDER, RECEIVER).expect("conversation id")
+        );
+
+        // Exactly one plaintext source.
+        let both = DmEnvelopeInput {
+            body: Some("golden"),
+            payload: Some(&payload),
+            ..text.clone()
+        };
+        assert_eq!(
+            build_dm_wire(&mut CounterRng(7), &sender, &both).err(),
+            Some(FscpFacadeErrorCode::InvalidEnvelopeInput)
+        );
+        let neither = DmEnvelopeInput {
+            body: None,
+            payload: None,
+            ..text.clone()
+        };
+        assert_eq!(
+            build_dm_wire(&mut CounterRng(7), &sender, &neither).err(),
+            Some(FscpFacadeErrorCode::InvalidEnvelopeInput)
+        );
+    }
+
+    #[test]
+    fn the_unpinned_open_rejects_an_unknown_wire() {
+        let profile = material(212);
+        let params = DmOpenParams {
+            wire: "not a wire",
+            viewer_user_uuid: RECEIVER,
+            allow_unsigned_legacy: false,
+        };
+
+        assert_eq!(
+            open_dm_unpinned_json(&profile, &params).err(),
+            Some(FscpFacadeErrorCode::NotFscpWire)
+        );
+    }
+
+    #[test]
+    fn the_group_wire_roundtrips() {
+        let sender = material(213);
+        let receiver = material(214);
+        let params = GroupWireParams {
+            conversation_uuid: GROUP_CONVERSATION,
+            sender_user_uuid: SENDER,
+            recipients: vec![FscpGroupRecipientInput {
+                user_uuid: Uuid::parse_str(RECEIVER).expect("receiver uuid"),
+                agreement_public_key: derive_agreement_public_key_bytes(&receiver),
+            }],
+            message_body: Some("group hello"),
+            message_payload: None,
+            message_uuid: MESSAGE,
+            message_key_id: MESSAGE_KEY,
+            created_at: CREATED_AT,
+        };
+
+        let wire =
+            build_group_wire(&mut CounterRng(17), SENDER, &sender, &params).expect("group wire");
+        assert!(wire.starts_with("fscpg1:"), "group wire prefix");
+        assert_ne!(wire, GOLDEN_V1_WIRE);
+
+        let opened = open_group_wire_json(&receiver, &wire, RECEIVER).expect("opened");
+        let value: Value = serde_json::from_str(&opened).expect("opened json");
+        assert_eq!(value["plaintext"]["blocks"][0]["body"], "group hello");
+        assert_eq!(value["conversationUuid"], GROUP_CONVERSATION);
+        assert_eq!(value["messageUuid"], MESSAGE);
+        assert_eq!(value["senderUserUuid"], SENDER);
+        assert_eq!(value["createdAt"], CREATED_AT);
+
+        assert_eq!(
+            open_group_wire_json(&receiver, "fscp1:not a group", RECEIVER).err(),
+            Some(FscpFacadeErrorCode::NotFscpWire)
+        );
+        // A viewer outside the roster has no recipient row.
+        assert_eq!(
+            open_group_wire_json(&receiver, &wire, OTHER_SENDER).err(),
+            Some(FscpFacadeErrorCode::NoRecipientEntry)
+        );
+    }
+
+    #[test]
+    fn the_group_builder_rejects_an_oversized_roster() {
+        let sender = material(215);
+        let key = derive_agreement_public_key_bytes(&material(216));
+        let recipients: Vec<FscpGroupRecipientInput> = (0..128_u128)
+            .map(|index| FscpGroupRecipientInput {
+                user_uuid: Uuid::from_u128(index + 1),
+                agreement_public_key: key,
+            })
+            .collect();
+        let params = GroupWireParams {
+            conversation_uuid: GROUP_CONVERSATION,
+            sender_user_uuid: SENDER,
+            recipients,
+            message_body: Some("too many"),
+            message_payload: None,
+            message_uuid: MESSAGE,
+            message_key_id: MESSAGE_KEY,
+            created_at: CREATED_AT,
+        };
+
+        assert_eq!(
+            build_group_wire(&mut CounterRng(18), SENDER, &sender, &params).err(),
+            Some(FscpFacadeErrorCode::InvalidBuildInput)
+        );
+    }
+
+    #[test]
+    fn the_organizer_wire_roundtrips() {
+        let owner = material(217);
+        let state = serde_json::json!({
+            "type": "chat-organizer",
+            "version": 1,
+            "entities": [],
+            "archivedByPeer": {},
+            "mutedByPeer": {},
+            "archivedByConversation": {},
+            "mutedByConversation": {},
+            "clientUpdatedAt": CREATED_AT,
+        });
+        let params = OrganizerWireParams {
+            revision: 1,
+            state: state.clone(),
+            updated_at: CREATED_AT,
+            now_ms: 0,
+        };
+
+        let wire = build_organizer_wire(&mut CounterRng(19), SENDER, &owner, &params)
+            .expect("organizer wire");
+        assert!(wire.starts_with("fscporg1:"), "organizer wire prefix");
+
+        let open_params = OrganizerOpenParams {
+            wire: &wire,
+            created_at_ms: 0,
+            client_updated_at: CREATED_AT,
+        };
+        let opened = open_organizer_wire_json(SENDER, &owner, &open_params).expect("opened");
+        let value: Value = serde_json::from_str(&opened).expect("opened json");
+        assert_eq!(value["revision"], 1);
+        assert_eq!(value["updatedAt"], CREATED_AT);
+        assert_eq!(value["state"], state);
+
+        // The blob belongs to its owner: another account has no row for it.
+        assert_eq!(
+            open_organizer_wire_json(RECEIVER, &owner, &open_params).err(),
+            Some(FscpFacadeErrorCode::NoRecipientEntry)
+        );
+        assert_eq!(
+            build_organizer_wire(
+                &mut CounterRng(19),
+                SENDER,
+                &owner,
+                &OrganizerWireParams {
+                    revision: 0,
+                    ..params
+                }
+            )
+            .err(),
+            Some(FscpFacadeErrorCode::InvalidBuildInput)
+        );
+    }
+
+    #[test]
+    fn the_organizer_builder_rejects_an_oversized_state() {
+        let owner = material(218);
+        let entities: Vec<Value> = (0..65)
+            .map(|index| {
+                serde_json::json!({
+                    "id": format!("fld_{index}"),
+                    "kind": "folder",
+                    "label": "Folder",
+                    "memberPeerUuids": [],
+                    "memberConversationUuids": [],
+                    "createdAtMs": 0,
+                })
+            })
+            .collect();
+        let params = OrganizerWireParams {
+            revision: 1,
+            state: serde_json::json!({
+                "type": "chat-organizer",
+                "version": 1,
+                "entities": entities,
+                "archivedByPeer": {},
+                "mutedByPeer": {},
+                "archivedByConversation": {},
+                "mutedByConversation": {},
+                "clientUpdatedAt": CREATED_AT,
+            }),
+            updated_at: CREATED_AT,
+            now_ms: 0,
+        };
+
+        assert_eq!(
+            build_organizer_wire(&mut CounterRng(20), SENDER, &owner, &params).err(),
+            Some(FscpFacadeErrorCode::InvalidBuildInput)
+        );
+    }
+
+    #[test]
+    fn the_preview_and_the_wire_guards_are_frozen() {
+        let plaintext = serde_json::json!({
+            "type": "blocks",
+            "version": 1,
+            "blocks": [
+                { "kind": "text", "body": " hello " },
+                { "kind": "text", "body": "world" },
+            ],
+        });
+        assert_eq!(
+            plaintext_preview_json(&plaintext.to_string()).expect("preview"),
+            "hello · world"
+        );
+        for broken in ["not json", "{}", "[]"] {
+            assert_eq!(
+                plaintext_preview_json(broken).err(),
+                Some(FscpFacadeErrorCode::MalformedPlaintext),
+                "{broken:?}"
+            );
+        }
+
+        assert!(fscp_is_dm_wire(Some("fscp1:abc".to_owned())));
+        assert!(!fscp_is_dm_wire(Some("fscpg1:abc".to_owned())));
+        assert!(!fscp_is_dm_wire(None));
+        assert!(!fscp_is_dm_wire(Some(String::new())));
+
+        assert!(fscp_is_group_wire(Some("fscpg1:abc".to_owned())));
+        assert!(!fscp_is_group_wire(Some("fscp1:abc".to_owned())));
+        assert!(!fscp_is_group_wire(None));
+
+        assert!(fscp_is_organizer_wire(Some("fscporg1:abc".to_owned())));
+        assert!(!fscp_is_organizer_wire(Some("fscpg1:abc".to_owned())));
+        assert!(!fscp_is_organizer_wire(None));
+    }
+
+    #[test]
+    fn the_dm_conversation_uuid_matches_the_kernel_derivation() {
+        let forward = dm_conversation_uuid_value(SENDER, RECEIVER).expect("conversation id");
+        let reversed = dm_conversation_uuid_value(RECEIVER, SENDER).expect("conversation id");
+        assert_eq!(forward, reversed);
+        // The frozen v1 wire carries the value `fscp_core::dm_conversation_uuid` produced, so this
+        // pins the mirror to the kernel instead of to itself.
+        assert_eq!(forward, "52abff2c-0064-5740-8062-e4d72a7f6c5f");
+        let encoded = GOLDEN_V1_WIRE
+            .strip_prefix("fscp1:")
+            .expect("frozen wire prefix");
+        let wire: Value = serde_json::from_slice(&base64url::decode(encoded).expect("base64"))
+            .expect("wire json");
+        assert_eq!(wire["conversationUuid"], forward);
+
+        assert_eq!(
+            dm_conversation_uuid_value("nope", RECEIVER).err(),
+            Some(FscpFacadeErrorCode::InvalidEnvelopeInput)
+        );
+    }
+
+    #[test]
+    fn the_params_parsers_are_strict() {
+        for raw in ["", "not json", "[]", "null"] {
+            assert_eq!(
+                params_object(raw).err(),
+                Some(FscpFacadeErrorCode::InvalidParams),
+                "{raw:?}"
+            );
+        }
+
+        let map = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\"}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_store_params(&map).expect("store").profile_id,
+            PROFILE_ID
+        );
+        assert_eq!(
+            reject_unknown_fields(&map, &["ownerUserUuid"]).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+        let missing =
+            params_object(&format!("{{\"ownerUserUuid\":\"{SENDER}\"}}")).expect("params");
+        assert_eq!(
+            parse_store_params(&missing).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+
+        let dm_ok = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"senderUserUuid\":\"{SENDER}\",\"receiverUserUuid\":\"{RECEIVER}\",\
+             \"receiverAgreementPublicKeyBase64Url\":\"{DH_PUBLIC}\",\
+             \"messageBody\":\"hi\",\"messageUuid\":\"{MESSAGE}\",\
+             \"messageKeyId\":\"{MESSAGE_KEY}\",\"createdAt\":\"{CREATED_AT}\"}}"
+        ))
+        .expect("params");
+        let parsed = parse_dm_build_params(&dm_ok).expect("dm build params");
+        assert_eq!(parsed.sender_user_uuid, SENDER);
+        assert_eq!(parsed.receiver_user_uuid, RECEIVER);
+        assert_eq!(parsed.message_body, Some("hi"));
+        assert!(parsed.message_payload.is_none());
+
+        let group_ok = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"conversationUuid\":\"{GROUP_CONVERSATION}\",\"senderUserUuid\":\"{SENDER}\",\
+             \"recipients\":[{{\"userUuid\":\"{RECEIVER}\",\
+             \"agreementPublicKeyBase64Url\":\"{DH_PUBLIC}\"}}],\
+             \"messageBody\":\"hi\",\"messageUuid\":\"{MESSAGE}\",\
+             \"messageKeyId\":\"{MESSAGE_KEY}\",\"createdAt\":\"{CREATED_AT}\"}}"
+        ))
+        .expect("params");
+        let parsed = parse_group_wire_params(&group_ok).expect("group wire params");
+        assert_eq!(parsed.conversation_uuid, GROUP_CONVERSATION);
+        assert_eq!(parsed.message_body, Some("hi"));
+        assert_eq!(parsed.recipients.len(), 1);
+        assert_eq!(
+            parsed.recipients[0].user_uuid,
+            Uuid::parse_str(RECEIVER).expect("receiver uuid")
+        );
+
+        // Both plaintext sources is a build-input error, not a shape error.
+        let both = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"senderUserUuid\":\"{SENDER}\",\"receiverUserUuid\":\"{RECEIVER}\",\
+             \"receiverAgreementPublicKeyBase64Url\":\"{DH_PUBLIC}\",\
+             \"messageBody\":\"hi\",\"messagePayload\":{{\"type\":\"blocks\"}},\
+             \"messageUuid\":\"{MESSAGE}\",\"messageKeyId\":\"{MESSAGE_KEY}\",\
+             \"createdAt\":\"{CREATED_AT}\"}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_dm_build_params(&both).err(),
+            Some(FscpFacadeErrorCode::InvalidEnvelopeInput)
+        );
+        let message_payload = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"senderUserUuid\":\"{SENDER}\",\"receiverUserUuid\":\"{RECEIVER}\",\
+             \"receiverAgreementPublicKeyBase64Url\":\"{DH_PUBLIC}\",\n             \"messagePayload\":[1,2],\n             \"messageUuid\":\"{MESSAGE}\",\"messageKeyId\":\"{MESSAGE_KEY}\",\
+             \"createdAt\":\"{CREATED_AT}\"}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_dm_build_params(&message_payload).err(),
+            Some(FscpFacadeErrorCode::InvalidEnvelopeInput)
+        );
+
+        // KDF overrides are read strictly: an unknown key is a shape error.
+        let kdf = params_object("{\"kdf\":{\"memoryKiB\":1024,\"iterations\":1}}").expect("params");
+        let overrides = parse_kdf(&kdf).expect("kdf").expect("present");
+        assert_eq!(overrides.memory_kib, Some(1024));
+        assert_eq!(overrides.iterations, Some(1));
+        let bad_kdf = params_object("{\"kdf\":{\"memory\":1}}").expect("params");
+        assert_eq!(
+            parse_kdf(&bad_kdf).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+
+        // A recipient row carries exactly the two fields and a 32-byte key.
+        let group = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"conversationUuid\":\"{GROUP_CONVERSATION}\",\"senderUserUuid\":\"{SENDER}\",\n             \"recipients\":[{{\"userUuid\":\"{RECEIVER}\",\
+             \"agreementPublicKeyBase64Url\":\"{DH_PUBLIC}\",\"extra\":1}}],\n             \"messageBody\":\"hi\",\"messageUuid\":\"{MESSAGE}\",\
+             \"messageKeyId\":\"{MESSAGE_KEY}\",\"createdAt\":\"{CREATED_AT}\"}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_group_wire_params(&group).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+        let short_key = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"conversationUuid\":\"{GROUP_CONVERSATION}\",\"senderUserUuid\":\"{SENDER}\",\n             \"recipients\":[{{\"userUuid\":\"{RECEIVER}\",\n             \"agreementPublicKeyBase64Url\":\"AAAA\"}}],\n             \"messageBody\":\"hi\",\"messageUuid\":\"{MESSAGE}\",\
+             \"messageKeyId\":\"{MESSAGE_KEY}\",\"createdAt\":\"{CREATED_AT}\"}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_group_wire_params(&short_key).err(),
+            Some(FscpFacadeErrorCode::InvalidEnvelopeInput)
+        );
+
+        // Every remaining params parser reads its camelCase field set strictly.
+        let backup = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"password\":\"pw\",\"backupRevision\":7,\"epochSetRevision\":3,\
+             \"backupKeyId\":\"backup-key\"}}"
+        ))
+        .expect("params");
+        let parsed = parse_key_backup_params(&backup).expect("key backup params");
+        assert_eq!(parsed.password, "pw");
+        assert_eq!(parsed.backup_revision, 7);
+        assert_eq!(parsed.epoch_set_revision, 3);
+        assert_eq!(parsed.backup_key_id, "backup-key");
+        let backup_typo = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"password\":\"pw\",\"backupRevisions\":7,\"epochSetRevision\":3,\
+             \"backupKeyId\":\"backup-key\"}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_key_backup_params(&backup_typo).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+
+        let recovery = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"recoveryPhrase\":\"abandon able\",\"recoveryRevision\":2,\
+             \"epochSetRevision\":3,\"recoveryKeyId\":\"recovery-key\"}}"
+        ))
+        .expect("params");
+        let parsed = parse_recovery_backup_params(&recovery).expect("recovery params");
+        assert_eq!(parsed.recovery_revision, 2);
+        assert_eq!(parsed.recovery_key_id, "recovery-key");
+        assert_eq!(parsed.wordlist_id, None);
+        let recovery_typo = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"recoveryPhrase\":\"abandon able\",\"recoveryRevisionn\":2,\
+             \"epochSetRevision\":3,\"recoveryKeyId\":\"recovery-key\"}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_recovery_backup_params(&recovery_typo).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+
+        let dm_open = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"wire\":\"fscp1:AAAA\",\"viewerUserUuid\":\"{RECEIVER}\"}}"
+        ))
+        .expect("params");
+        let parsed = parse_dm_open_params(&dm_open).expect("dm open params");
+        assert_eq!(parsed.viewer_user_uuid, RECEIVER);
+        assert!(!parsed.allow_unsigned_legacy);
+        let dm_open_typo = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"wire\":\"fscp1:AAAA\",\"viewerUserUuid\":\"{RECEIVER}\",\
+             \"allowUnsignedLegacyy\":true}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_dm_open_params(&dm_open_typo).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+
+        let organizer = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"revision\":4,\"state\":{{\"revision\":4}},\"updatedAt\":\"{CREATED_AT}\",\
+             \"nowMs\":1700000000000}}"
+        ))
+        .expect("params");
+        let parsed = parse_organizer_wire_params(&organizer).expect("organizer wire params");
+        assert_eq!(parsed.revision, 4);
+        assert_eq!(parsed.now_ms, 1_700_000_000_000);
+        let organizer_typo = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"revision\":4,\"state\":{{\"revision\":4}},\"updatedAt\":\"{CREATED_AT}\",\
+             \"nowMS\":1700000000000}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_organizer_wire_params(&organizer_typo).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+
+        let organizer_open = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"wire\":\"fscporg1:AAAA\",\"createdAtMs\":1700000000000,\
+             \"clientUpdatedAt\":\"{CREATED_AT}\"}}"
+        ))
+        .expect("params");
+        let parsed = parse_organizer_open_params(&organizer_open).expect("organizer open params");
+        assert_eq!(parsed.created_at_ms, 1_700_000_000_000);
+        assert_eq!(parsed.client_updated_at, CREATED_AT);
+        let organizer_open_typo = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"wire\":\"fscporg1:AAAA\",\"createdAtMS\":1700000000000,\
+             \"clientUpdatedAt\":\"{CREATED_AT}\"}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_organizer_open_params(&organizer_open_typo).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+    }
+
+    #[test]
+    fn every_entrypoint_rejects_an_unknown_field() {
+        // Every fixture carries all required fields, so `InvalidParams` can only come from the
+        // camelCase allow-list. Each entrypoint validates the allow-list before it touches the
+        // sealed store, which keeps this on the host without IndexedDB.
+        let store = format!("\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\"");
+        let dm = format!(
+            "{store},\"senderUserUuid\":\"{SENDER}\",\"receiverUserUuid\":\"{RECEIVER}\",\
+             \"receiverAgreementPublicKeyBase64Url\":\"{DH_PUBLIC}\",\"messageBody\":\"hi\",\
+             \"messageUuid\":\"{MESSAGE}\",\"messageKeyId\":\"{MESSAGE_KEY}\",\
+             \"createdAt\":\"{CREATED_AT}\""
+        );
+        let group = format!(
+            "{store},\"conversationUuid\":\"{GROUP_CONVERSATION}\",\
+             \"senderUserUuid\":\"{SENDER}\",\"recipients\":[],\"messageBody\":\"hi\",\
+             \"messageUuid\":\"{MESSAGE}\",\"messageKeyId\":\"{MESSAGE_KEY}\",\
+             \"createdAt\":\"{CREATED_AT}\""
+        );
+        let organizer = format!(
+            "{store},\"revision\":1,\"state\":{{}},\"updatedAt\":\"{CREATED_AT}\",\
+             \"nowMs\":1700000000000"
+        );
+        let cases: Vec<(&str, String)> = vec![
+            ("profile_load", format!("{{{store}}}")),
+            (
+                "profile_persist",
+                format!("{{{store},\"recordJson\":\"{{}}\"}}"),
+            ),
+            ("profile_clear", format!("{{{store}}}")),
+            (
+                "create_key_backup",
+                format!(
+                    "{{{store},\"password\":\"pw\",\"backupRevision\":1,\
+                     \"epochSetRevision\":1,\"backupKeyId\":\"k\"}}"
+                ),
+            ),
+            (
+                "restore_key_backup",
+                format!("{{{store},\"payloadJson\":\"{{}}\",\"password\":\"pw\"}}"),
+            ),
+            ("bootstrap_plaintext", format!("{{{store}}}")),
+            (
+                "create_recovery_backup",
+                format!(
+                    "{{{store},\"recoveryPhrase\":\"abandon able\",\
+                     \"recoveryRevision\":1,\"epochSetRevision\":1,\"recoveryKeyId\":\"k\"}}"
+                ),
+            ),
+            (
+                "restore_recovery_backup",
+                format!(
+                    "{{{store},\"payloadJson\":\"{{}}\",\
+                     \"recoveryPhrase\":\"abandon able\"}}"
+                ),
+            ),
+            ("build_dm", format!("{{{dm}}}")),
+            (
+                "open_dm_unpinned",
+                format!("{{{store},\"wire\":\"fscp1:AAAA\",\"viewerUserUuid\":\"{RECEIVER}\"}}"),
+            ),
+            ("build_group", format!("{{{group}}}")),
+            (
+                "open_group",
+                format!("{{{store},\"wire\":\"fscpg1:AAAA\",\"viewerUserUuid\":\"{RECEIVER}\"}}"),
+            ),
+            ("build_organizer", format!("{{{organizer}}}")),
+            (
+                "open_organizer",
+                format!(
+                    "{{{store},\"wire\":\"fscporg1:AAAA\",\"createdAtMs\":1700000000000,\
+                     \"clientUpdatedAt\":\"{CREATED_AT}\"}}"
+                ),
+            ),
+        ];
+
+        let with_extra = |body: &str| format!("{},\"extra\":1}}", &body[..body.len() - 1]);
+
+        macro_rules! rejects {
+            ($call:expr) => {{
+                assert_eq!(
+                    block_on($call).err(),
+                    Some(FscpFacadeErrorCode::InvalidParams),
+                    stringify!($call)
+                );
+            }};
+        }
+        for (name, body) in &cases {
+            let raw = with_extra(body);
+            match *name {
+                "profile_load" => rejects!(profile_load_params(&raw)),
+                "profile_persist" => rejects!(profile_persist_params(&raw)),
+                "profile_clear" => rejects!(profile_clear_params(&raw)),
+                "create_key_backup" => rejects!(create_key_backup_params(&raw)),
+                "restore_key_backup" => rejects!(restore_key_backup_params(&raw)),
+                "bootstrap_plaintext" => rejects!(bootstrap_plaintext_params(&raw)),
+                "create_recovery_backup" => rejects!(create_recovery_backup_params(&raw)),
+                "restore_recovery_backup" => rejects!(restore_recovery_backup_params(&raw)),
+                "build_dm" => rejects!(build_dm_params(&raw)),
+                "open_dm_unpinned" => rejects!(open_dm_unpinned_params(&raw)),
+                "build_group" => rejects!(build_group_params(&raw)),
+                "open_group" => rejects!(open_group_params(&raw)),
+                "build_organizer" => rejects!(build_organizer_params(&raw)),
+                "open_organizer" => rejects!(open_organizer_params(&raw)),
+                other => panic!("unhandled entrypoint {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_builders_bind_the_sender_to_the_stored_owner() {
+        let material = material(218);
+        let foreign_dm = format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"senderUserUuid\":\"{RECEIVER}\",\"receiverUserUuid\":\"{SENDER}\",\
+             \"receiverAgreementPublicKeyBase64Url\":\"{DH_PUBLIC}\",\"messageBody\":\"hi\",\
+             \"messageUuid\":\"{MESSAGE}\",\"messageKeyId\":\"{MESSAGE_KEY}\",\
+             \"createdAt\":\"{CREATED_AT}\"}}"
+        );
+        // The check runs before the store opens, so the host can exercise the public entrypoint.
+        assert_eq!(
+            block_on(build_dm_params(&foreign_dm)).err(),
+            Some(FscpFacadeErrorCode::InvalidBuildInput)
+        );
+
+        let group_params = GroupWireParams {
+            conversation_uuid: GROUP_CONVERSATION,
+            sender_user_uuid: RECEIVER,
+            recipients: Vec::new(),
+            message_body: Some("group hello"),
+            message_payload: None,
+            message_uuid: MESSAGE,
+            message_key_id: MESSAGE_KEY,
+            created_at: CREATED_AT,
+        };
+        assert_eq!(
+            build_group_wire(&mut CounterRng(22), SENDER, &material, &group_params).err(),
+            Some(FscpFacadeErrorCode::InvalidBuildInput)
+        );
+    }
+
+    #[test]
+    fn the_public_restore_entrypoints_refuse_a_foreign_owner() {
+        let profile = material(216);
+        let key_params = KeyBackupParams {
+            password: "correct horse battery",
+            backup_revision: 1,
+            epoch_set_revision: 1,
+            backup_key_id: "88888888-8888-4888-8888-888888888888",
+            kdf: None,
+        };
+        let key_payload =
+            sealed_key_backup_json(SENDER, &key_params, &profile, &mut CounterRng(19))
+                .expect("sealed backup");
+        let restore_key = format!(
+            "{{\"ownerUserUuid\":\"{RECEIVER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"payloadJson\":{},\"password\":\"correct horse battery\"}}",
+            serde_json::to_string(&key_payload).expect("payload string")
+        );
+        // The owner check runs before the store is opened, so the host can exercise the public
+        // entrypoint itself; a foreign payload must never reach a write.
+        assert_eq!(
+            block_on(restore_key_backup_params(&restore_key)).err(),
+            Some(FscpFacadeErrorCode::BackupOwnerMismatch)
+        );
+
+        let phrase = recovery_phrase_from_rng(&mut CounterRng(20)).expect("phrase");
+        let recovery_params = RecoveryBackupParams {
+            recovery_phrase: &phrase,
+            recovery_revision: 1,
+            epoch_set_revision: 1,
+            recovery_key_id: "99999999-9999-4999-8999-999999999999",
+            wordlist_id: None,
+            words_count: None,
+            kdf: None,
+        };
+        let recovery_payload =
+            sealed_recovery_backup_json(SENDER, &recovery_params, &profile, &mut CounterRng(21))
+                .expect("sealed recovery backup");
+        let restore_recovery = format!(
+            "{{\"ownerUserUuid\":\"{RECEIVER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"payloadJson\":{},\"recoveryPhrase\":\"{phrase}\"}}",
+            serde_json::to_string(&recovery_payload).expect("payload string")
+        );
+        assert_eq!(
+            block_on(restore_recovery_backup_params(&restore_recovery)).err(),
+            Some(FscpFacadeErrorCode::BackupOwnerMismatch)
+        );
     }
 }

@@ -277,6 +277,9 @@ impl KeyStorage for WebFscpKeyStorage {
         owner_norm: &str,
         record: &FscpProfileRecord,
     ) -> Result<(), Self::Error> {
+        // Gate-free by contract: the `OwnerSerializer` is held by the caller (resolve, recovery,
+        // device conversion, the facade's own sealer). Taking the per-owner Web Lock here would
+        // re-enter a non-reentrant lock and deadlock those callers.
         self.seal_profile_record(owner_norm, record)
             .await
             .map(|_| ())
@@ -284,7 +287,8 @@ impl KeyStorage for WebFscpKeyStorage {
 
     async fn clear_profile(&mut self, owner_norm: &str) -> Result<(), Self::Error> {
         // Only a profile that authenticates for this owner may be removed; a foreign or
-        // unreadable envelope stays untouched (fail closed).
+        // unreadable envelope stays untouched (fail closed). Gate-free by contract: the caller owns
+        // the per-owner `OwnerSerializer`, so taking the Web Lock here would re-enter it.
         if self.read_record(owner_norm).await?.is_some() {
             self.store.remove(FSCP_PROFILE_KIND).await?;
         }

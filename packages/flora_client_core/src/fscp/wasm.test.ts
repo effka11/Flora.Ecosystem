@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -10,7 +14,11 @@ import {
   FscpFacadeError,
   fscpDecryptErrorText,
   initFscpFacade,
+  type FscpFacade,
+  type FscpKeyBackupPayload,
   type FscpOpenedPlaintext,
+  type FscpProfileRef,
+  type FscpRecoveryBackupPayload,
   type FscpReplayIdentity,
   type FscpSessionState,
   type FscpWasmGlue,
@@ -33,6 +41,120 @@ const IDENTITY: FscpReplayIdentity = {
   dhPublicBase64Url: "Wg8lBhcfAbWkQ5bYZUVBnYqRVNbkOkFXEfoV95IiNIc",
   ratchetN: 0,
 };
+
+/** Store-backed entries carry the account and the origin namespace. */
+const PROFILE_REF: FscpProfileRef = {
+  ownerUserUuid: "11111111-1111-4111-8111-111111111111",
+  profileId: "messaging.chat.flora-s.net.v1",
+};
+
+const EPOCH_ID = "00000000-0000-4000-8000-000000000001";
+const CREATED_AT_FIXTURE = "2026-11-29T12:00:00.000Z";
+
+/** Sealed password backup as the Rust facade returns it (ciphertext and a header only). */
+const KEY_BACKUP_PAYLOAD: FscpKeyBackupPayload = {
+  version: 1,
+  backupRevision: 1,
+  backupKeyId: "88888888-8888-4888-8888-888888888888",
+  userUuid: PROFILE_REF.ownerUserUuid,
+  primaryKeyEpochId: EPOCH_ID,
+  epochSetRevision: 1,
+  epochSetHashBase64Url: "epoch-set-hash",
+  kdf: {
+    name: "argon2id",
+    memoryKiB: 65536,
+    iterations: 3,
+    parallelism: 1,
+    saltBase64Url: "salt",
+  },
+  aead: { name: "xchacha20-poly1305", nonceBase64Url: "nonce" },
+  ciphertextBase64Url: "ciphertext",
+};
+
+/** Sealed recovery backup as the Rust facade returns it. */
+const RECOVERY_BACKUP_PAYLOAD: FscpRecoveryBackupPayload = {
+  version: 1,
+  recoveryRevision: 1,
+  recoveryKeyId: "99999999-9999-4999-8999-999999999999",
+  userUuid: PROFILE_REF.ownerUserUuid,
+  primaryKeyEpochId: EPOCH_ID,
+  epochSetRevision: 1,
+  epochSetHashBase64Url: "epoch-set-hash",
+  wordlist: { id: "flora-recovery-en-v1", wordsCount: 12 },
+  kdf: {
+    name: "argon2id",
+    memoryKiB: 65536,
+    iterations: 4,
+    parallelism: 1,
+    saltBase64Url: "salt",
+  },
+  aead: { name: "xchacha20-poly1305", nonceBase64Url: "nonce" },
+  ciphertextBase64Url: "ciphertext",
+};
+
+/** Restore result: the public profile summary plus the revision the sealed store wrote. */
+const RESTORE_RESULT = JSON.stringify({
+  ownerUserUuid: PROFILE_REF.ownerUserUuid,
+  deviceKeyId: null,
+  keyEpochId: EPOCH_ID,
+  agreementPublicKeyBase64Url: "agreement-public",
+  deviceAgreementPublicKeyBase64Url: "device-agreement-public",
+  signingPublicKeyBase64Url: "signing-public",
+  deviceSigningPublicKeyBase64Url: "device-signing-public",
+  hasDeviceHalves: false,
+  revision: 1,
+});
+
+/** Public projection of the bootstrap backup plaintext. */
+const BOOTSTRAP_SUMMARY = JSON.stringify({
+  primaryKeyEpochId: EPOCH_ID,
+  keyEpochs: [
+    {
+      keyEpochId: EPOCH_ID,
+      status: "active",
+      epochAccountIdentityPublicKeyBase64Url: "signing-public",
+      conversationKeyBackupCount: 0,
+    },
+  ],
+});
+
+/** Public fields of an opened DM envelope. */
+const DM_ENVELOPE = JSON.stringify({
+  version: 1,
+  messageUuid: "44444444-4444-4444-8444-444444444444",
+  conversationUuid: "52abff2c-0064-5740-8062-e4d72a7f6c5f",
+  keyEpochId: EPOCH_ID,
+  senderUserUuid: "11111111-1111-4111-8111-111111111111",
+  senderDeviceUuid: "00000000-0000-4000-8000-000000000002",
+  messageKeyId: "55555555-5555-4555-8555-555555555555",
+  createdAt: CREATED_AT_FIXTURE,
+  ciphertextBase64Url: "ciphertext",
+  aead: { name: "xchacha20-poly1305", nonceBase64Url: "nonce" },
+  recipients: [],
+});
+
+const GROUP_OPENED = JSON.stringify({
+  plaintext: JSON.parse(PLAINTEXT_FIXTURE),
+  conversationUuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  messageUuid: "44444444-4444-4444-8444-444444444444",
+  senderUserUuid: "11111111-1111-4111-8111-111111111111",
+  createdAt: CREATED_AT_FIXTURE,
+});
+
+const ORGANIZER_OPENED = JSON.stringify({
+  state: {
+    type: "chat-organizer",
+    version: 1,
+    entities: [],
+    archivedByPeer: {},
+    mutedByPeer: {},
+    archivedByConversation: {},
+    mutedByConversation: {},
+    clientUpdatedAt: CREATED_AT_FIXTURE,
+  },
+  revision: 1,
+  updatedAt: CREATED_AT_FIXTURE,
+});
 
 type StateCalls = {
   open: unknown[][];
@@ -109,12 +231,48 @@ function fakeGate(
 function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
   return {
     default: async () => undefined,
-    fscp_abi_version: () => 2,
+    fscp_abi_version: () => 3,
     fscp_import_session_state: () => fakeState().state,
     fscp_open_dm_envelope: () => PLAINTEXT_FIXTURE,
     fscp_safety_number: () => "hex",
     fscp_safety_number_v2: () => "hex",
     fscp_replay_gate_new: () => fakeGate().gate,
+    fscp_profile_load: async () =>
+      JSON.stringify({
+        ownerUserUuid: PROFILE_REF.ownerUserUuid,
+        deviceKeyId: null,
+        keyEpochId: EPOCH_ID,
+        agreementPublicKeyBase64Url: "agreement-public",
+        deviceAgreementPublicKeyBase64Url: "device-agreement-public",
+        signingPublicKeyBase64Url: "signing-public",
+        deviceSigningPublicKeyBase64Url: "device-signing-public",
+        hasDeviceHalves: false,
+      }),
+    fscp_profile_persist: async () => JSON.stringify({ revision: 1 }),
+    fscp_profile_clear: async () => undefined,
+    fscp_create_key_backup: async () => JSON.stringify(KEY_BACKUP_PAYLOAD),
+    fscp_restore_key_backup: async () => RESTORE_RESULT,
+    fscp_bootstrap_key_backup_plaintext: async () => BOOTSTRAP_SUMMARY,
+    fscp_create_recovery_backup: async () => JSON.stringify(RECOVERY_BACKUP_PAYLOAD),
+    fscp_restore_recovery_backup: async () => RESTORE_RESULT,
+    fscp_recovery_phrase_generate: () => "abandon ability able about above absent",
+    fscp_recovery_phrase_normalize: (input: string) => input.trim().toLowerCase(),
+    fscp_recovery_phrase_validate: () => null,
+    fscp_build_dm_envelope: async () => FSCP_GOLDEN_DM_WIRE_V1,
+    fscp_open_dm_envelope_unpinned: async () =>
+      JSON.stringify({ plaintextJson: PLAINTEXT_FIXTURE, envelopeJson: DM_ENVELOPE }),
+    fscp_build_group_envelope: async () => "fscpg1:group",
+    fscp_open_group_envelope: async () => GROUP_OPENED,
+    fscp_is_group_wire: (payload?: string | null) =>
+      typeof payload === "string" && payload.startsWith("fscpg1:"),
+    fscp_build_organizer_envelope: async () => "fscporg1:organizer",
+    fscp_open_organizer_envelope: async () => ORGANIZER_OPENED,
+    fscp_is_organizer_wire: (payload?: string | null) =>
+      typeof payload === "string" && payload.startsWith("fscporg1:"),
+    fscp_plaintext_preview: () => "preview text",
+    fscp_dm_conversation_uuid: () => "52abff2c-0064-5740-8062-e4d72a7f6c5f",
+    fscp_is_dm_wire: (payload?: string | null) =>
+      typeof payload === "string" && payload.startsWith("fscp1:"),
     FscpSessionState: function FscpSessionState() {},
     FscpReplayGate: function FscpReplayGate() {},
     ...overrides,
@@ -122,14 +280,14 @@ function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
 }
 
 describe("initFscpFacade", () => {
-  it("loads the fscp artifact path and checks ABI v2", async () => {
+  it("loads the fscp artifact path and checks ABI v3", async () => {
     const loadModule = vi.fn(async () => glue());
     const facade = await initFscpFacade({ loadModule });
 
     expect(loadModule).toHaveBeenCalledWith(FSCP_WASM_MODULE_PATH);
     expect(FSCP_WASM_MODULE_PATH).toBe("/flora-client/fscp/flora_client_web.js");
-    expect(FSCP_FACADE_ABI_VERSION).toBe(2);
-    expect(facade.fscpAbiVersion()).toBe(2);
+    expect(FSCP_FACADE_ABI_VERSION).toBe(3);
+    expect(facade.fscpAbiVersion()).toBe(3);
   });
 
   it("rejects an artifact that is not the fscp profile", async () => {
@@ -162,7 +320,7 @@ describe("initFscpFacade", () => {
 
   it("rejects an unsupported ABI", async () => {
     await expect(
-      initFscpFacade({ loadModule: async () => glue({ fscp_abi_version: () => 3 }) }),
+      initFscpFacade({ loadModule: async () => glue({ fscp_abi_version: () => 4 }) }),
     ).rejects.toMatchObject({ name: "FscpFacadeError", code: null });
   });
 });
@@ -176,12 +334,34 @@ describe("session state", () => {
 
     expect(facade.importSessionState("profile-record")).toBe(state);
     expect(Object.keys(facade).sort()).toEqual([
+      "bootstrapKeyBackupPlaintext",
       "buildDmEnvelope",
+      "buildDmWire",
+      "buildGroupWire",
+      "buildOrganizerWire",
+      "createKeyBackup",
+      "createRecoveryBackup",
       "createReplayGate",
+      "dmConversationUuid",
       "fscpAbiVersion",
       "importSessionState",
+      "isDmWire",
+      "isGroupWire",
+      "isOrganizerWire",
       "openDmEnvelope",
+      "openDmEnvelopeUnpinned",
+      "openGroupWire",
+      "openOrganizerWire",
       "persistSessionState",
+      "plaintextPreview",
+      "profileClear",
+      "profileLoad",
+      "profilePersist",
+      "recoveryPhraseGenerate",
+      "recoveryPhraseNormalize",
+      "recoveryPhraseValidate",
+      "restoreKeyBackup",
+      "restoreRecoveryBackup",
       "safetyNumber",
       "safetyNumberV2",
     ]);
@@ -219,7 +399,7 @@ describe("session state", () => {
 });
 
 describe("error codes and verdicts", () => {
-  it("mirrors the frozen Rust codes 1..=22", () => {
+  it("mirrors the frozen Rust codes 1..=32", () => {
     expect(FSCP_FACADE_ERROR_CODES).toEqual({
       invalidSessionState: 1,
       sessionStateSerialization: 2,
@@ -243,9 +423,20 @@ describe("error codes and verdicts", () => {
       invalidReplayIdentity: 20,
       invalidOwner: 21,
       invalidSafetyNumberV2Input: 22,
+      profileNotStored: 23,
+      invalidBackupPayload: 24,
+      backupAuthFailed: 25,
+      backupMalformed: 26,
+      backupKdfFailed: 27,
+      backupBuildFailed: 28,
+      randomUnavailable: 29,
+      invalidBuildInput: 30,
+      invalidParams: 31,
+      backupOwnerMismatch: 32,
     });
     expect(Object.values(FSCP_FACADE_ERROR_CODES).sort((a, b) => a - b)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 29, 30, 31, 32,
     ]);
   });
 
@@ -837,6 +1028,703 @@ describe("fscpDecryptErrorText", () => {
       expect(fscpDecryptErrorText((error as FscpFacadeError).code)).toBe(
         FSCP_DECRYPT_ERROR_TEXT,
       );
+    }
+  });
+});
+
+describe("profile surface", () => {
+  it("forwards the profile ref and parses the summary", async () => {
+    const load = vi.fn(async () => glue().fscp_profile_load(JSON.stringify(PROFILE_REF)));
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_profile_load: load }),
+    });
+
+    const summary = await facade.profileLoad(PROFILE_REF);
+
+    expect(load).toHaveBeenCalledWith(JSON.stringify(PROFILE_REF));
+    expect(summary).toEqual({
+      ownerUserUuid: PROFILE_REF.ownerUserUuid,
+      deviceKeyId: null,
+      keyEpochId: EPOCH_ID,
+      agreementPublicKeyBase64Url: "agreement-public",
+      deviceAgreementPublicKeyBase64Url: "device-agreement-public",
+      signingPublicKeyBase64Url: "signing-public",
+      deviceSigningPublicKeyBase64Url: "device-signing-public",
+      hasDeviceHalves: false,
+    });
+    // The summary is public-only: no field of it can carry a private half.
+    expect(JSON.stringify(summary)).not.toMatch(/private/i);
+  });
+
+  it("returns null when the origin stored no profile", async () => {
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_profile_load: async () => null }),
+    });
+
+    await expect(facade.profileLoad(PROFILE_REF)).resolves.toBeNull();
+  });
+
+  it("rejects a summary without the hasDeviceHalves boolean", async () => {
+    const facade = await initFscpFacade({
+      loadModule: async () =>
+        glue({
+          fscp_profile_load: async () =>
+            JSON.stringify({
+              ownerUserUuid: PROFILE_REF.ownerUserUuid,
+              deviceKeyId: null,
+              keyEpochId: EPOCH_ID,
+              agreementPublicKeyBase64Url: "agreement-public",
+              deviceAgreementPublicKeyBase64Url: "device-agreement-public",
+              signingPublicKeyBase64Url: "signing-public",
+              deviceSigningPublicKeyBase64Url: "device-signing-public",
+            }),
+        }),
+    });
+
+    await expect(facade.profileLoad(PROFILE_REF)).rejects.toMatchObject({
+      name: "FscpFacadeError",
+    });
+  });
+
+  it("persists through the facade and parses the revision", async () => {
+    const persist = vi.fn(async () => JSON.stringify({ revision: 2 }));
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_profile_persist: persist }),
+    });
+
+    const result = await facade.profilePersist({ ...PROFILE_REF, recordJson: "{}" });
+
+    expect(result).toEqual({ revision: 2 });
+    expect(persist).toHaveBeenCalledWith(JSON.stringify({ ...PROFILE_REF, recordJson: "{}" }));
+  });
+
+  it("clears the profile of the account", async () => {
+    const clear = vi.fn(async () => undefined);
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_profile_clear: clear }),
+    });
+
+    await expect(facade.profileClear(PROFILE_REF)).resolves.toBeUndefined();
+    expect(clear).toHaveBeenCalledWith(JSON.stringify(PROFILE_REF));
+  });
+});
+
+describe("key backup", () => {
+  it("forwards the revision fields and parses the sealed payload", async () => {
+    const create = vi.fn(async () => JSON.stringify(KEY_BACKUP_PAYLOAD));
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_create_key_backup: create }),
+    });
+    const params = {
+      ...PROFILE_REF,
+      password: "correct horse",
+      backupRevision: 1,
+      epochSetRevision: 1,
+      backupKeyId: "88888888-8888-4888-8888-888888888888",
+      kdf: { memoryKiB: 65536, iterations: 3 },
+    };
+
+    const payload = await facade.createKeyBackup(params);
+
+    expect(create).toHaveBeenCalledWith(JSON.stringify(params));
+    expect(payload).toEqual(KEY_BACKUP_PAYLOAD);
+  });
+
+  it("restores a password backup into the store and returns the summary", async () => {
+    const restore = vi.fn(async () => RESTORE_RESULT);
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_restore_key_backup: restore }),
+    });
+    const params = {
+      ...PROFILE_REF,
+      payload: KEY_BACKUP_PAYLOAD,
+      password: "correct horse",
+    };
+
+    const result = await facade.restoreKeyBackup(params);
+
+    // Rust receives the payload as JSON inside the params object; the wrapper never opens it.
+    expect(restore).toHaveBeenCalledWith(
+      JSON.stringify({
+        ...PROFILE_REF,
+        payloadJson: JSON.stringify(KEY_BACKUP_PAYLOAD),
+        password: "correct horse",
+      }),
+    );
+    expect(result.revision).toBe(1);
+    expect(result.agreementPublicKeyBase64Url).toBe("agreement-public");
+    expect(result.hasDeviceHalves).toBe(false);
+    // The result is the public summary only: no field of it can carry a private half.
+    expect(JSON.stringify(result)).not.toMatch(/private/i);
+  });
+
+  it("parses the public projection of the bootstrap plaintext", async () => {
+    const facade = await initFscpFacade({ loadModule: async () => glue() });
+
+    const summary = await facade.bootstrapKeyBackupPlaintext(PROFILE_REF);
+
+    expect(summary.primaryKeyEpochId).toBe(EPOCH_ID);
+    expect(summary.keyEpochs[0]).toEqual({
+      keyEpochId: EPOCH_ID,
+      status: "active",
+      epochAccountIdentityPublicKeyBase64Url: "signing-public",
+      conversationKeyBackupCount: 0,
+    });
+  });
+
+  it("rejects a bootstrap projection without the keyEpochs array", async () => {
+    const facade = await initFscpFacade({
+      loadModule: async () =>
+        glue({
+          fscp_bootstrap_key_backup_plaintext: async () =>
+            JSON.stringify({ primaryKeyEpochId: EPOCH_ID }),
+        }),
+    });
+
+    await expect(facade.bootstrapKeyBackupPlaintext(PROFILE_REF)).rejects.toMatchObject({
+      name: "FscpFacadeError",
+    });
+  });
+});
+
+describe("recovery backup and phrase", () => {
+  it("forwards the recovery revision and wordlist and parses the payload", async () => {
+    const create = vi.fn(async () => JSON.stringify(RECOVERY_BACKUP_PAYLOAD));
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_create_recovery_backup: create }),
+    });
+    const params = {
+      ...PROFILE_REF,
+      recoveryPhrase: "abandon ability able",
+      recoveryRevision: 1,
+      epochSetRevision: 1,
+      recoveryKeyId: "99999999-9999-4999-8999-999999999999",
+      wordlistId: "flora-recovery-en-v1",
+    };
+
+    const payload = await facade.createRecoveryBackup(params);
+
+    expect(create).toHaveBeenCalledWith(JSON.stringify(params));
+    expect(payload.recoveryRevision).toBe(1);
+    expect(payload.wordlist.wordsCount).toBe(12);
+  });
+
+  it("restores a recovery backup into the store with the phrase", async () => {
+    const restore = vi.fn(async () => RESTORE_RESULT);
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_restore_recovery_backup: restore }),
+    });
+    const params = {
+      ...PROFILE_REF,
+      payload: RECOVERY_BACKUP_PAYLOAD,
+      recoveryPhrase: " abandon ability able ",
+    };
+
+    const result = await facade.restoreRecoveryBackup(params);
+
+    expect(restore).toHaveBeenCalledWith(
+      JSON.stringify({
+        ...PROFILE_REF,
+        payloadJson: JSON.stringify(RECOVERY_BACKUP_PAYLOAD),
+        recoveryPhrase: " abandon ability able ",
+      }),
+    );
+    expect(result.revision).toBe(1);
+    expect(result.signingPublicKeyBase64Url).toBe("signing-public");
+    expect(JSON.stringify(result)).not.toMatch(/private/i);
+  });
+
+  it("forwards the phrase helpers and keeps the verdict nullable", async () => {
+    const generate = vi.fn(() => "abandon ability able");
+    const normalize = vi.fn((input: string) => input.trim().toLowerCase());
+    const validate = vi.fn((input: string) => (input.length === 0 ? "Введите ключ-фразу." : null));
+    const facade = await initFscpFacade({
+      loadModule: async () =>
+        glue({
+          fscp_recovery_phrase_generate: generate,
+          fscp_recovery_phrase_normalize: normalize,
+          fscp_recovery_phrase_validate: validate,
+        }),
+    });
+
+    expect(facade.recoveryPhraseGenerate()).toBe("abandon ability able");
+    expect(facade.recoveryPhraseNormalize("  Abandon  ABLE ")).toBe("abandon  able");
+    expect(facade.recoveryPhraseValidate("abandon ability able")).toBeNull();
+    expect(facade.recoveryPhraseValidate("")).toBe("Введите ключ-фразу.");
+    expect(generate).toHaveBeenCalledTimes(1);
+
+    // The wasm boundary reports an absent verdict as `undefined`; the wrapper keeps `null`.
+    const partial = await initFscpFacade({
+      loadModule: async () => glue({ fscp_recovery_phrase_validate: () => undefined }),
+    });
+    expect(partial.recoveryPhraseValidate("abandon ability able")).toBeNull();
+  });
+});
+
+describe("dm builder and unpinned read", () => {
+  const textParams = {
+    ...PROFILE_REF,
+    senderUserUuid: PROFILE_REF.ownerUserUuid,
+    receiverUserUuid: "22222222-2222-4222-8222-222222222222",
+    receiverAgreementPublicKeyBase64Url: "receiver-agreement-public",
+    messageBody: "golden",
+    messageUuid: "44444444-4444-4444-8444-444444444444",
+    messageKeyId: "55555555-5555-4555-8555-555555555555",
+    createdAt: CREATED_AT_FIXTURE,
+  };
+
+  it("forwards a text-only build and returns the frozen wire", async () => {
+    const build = vi.fn(async () => FSCP_GOLDEN_DM_WIRE_V1);
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_build_dm_envelope: build }),
+    });
+
+    const wire = await facade.buildDmWire(textParams);
+
+    expect(build).toHaveBeenCalledWith(JSON.stringify(textParams));
+    expect(wire).toBe(FSCP_GOLDEN_DM_WIRE_V1);
+  });
+
+  it("forwards a payload build unchanged", async () => {
+    const build = vi.fn(async () => FSCP_GOLDEN_DM_WIRE_V1);
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_build_dm_envelope: build }),
+    });
+    const params = {
+      ...PROFILE_REF,
+      senderUserUuid: PROFILE_REF.ownerUserUuid,
+      receiverUserUuid: "22222222-2222-4222-8222-222222222222",
+      receiverAgreementPublicKeyBase64Url: "receiver-agreement-public",
+      messagePayload: JSON.parse(PLAINTEXT_FIXTURE) as Record<string, unknown>,
+      messageUuid: "44444444-4444-4444-8444-444444444444",
+      messageKeyId: "55555555-5555-4555-8555-555555555555",
+      createdAt: CREATED_AT_FIXTURE,
+    };
+
+    await facade.buildDmWire(params);
+
+    expect(build).toHaveBeenCalledWith(JSON.stringify(params));
+  });
+
+  it("rejects a build that returns a wire of another family", async () => {
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_build_dm_envelope: async () => "fscpg1:group" }),
+    });
+
+    await expect(facade.buildDmWire(textParams)).rejects.toMatchObject({
+      code: FSCP_FACADE_ERROR_CODES.notFscpWire,
+    });
+  });
+
+  it("rejects a group build that returns a DM wire", async () => {
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_build_group_envelope: async () => "fscp1:dm" }),
+    });
+
+    await expect(
+      facade.buildGroupWire({
+        ...PROFILE_REF,
+        conversationUuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        senderUserUuid: PROFILE_REF.ownerUserUuid,
+        recipients: [],
+        messageBody: "group hello",
+        messageUuid: "44444444-4444-4444-8444-444444444444",
+        messageKeyId: "55555555-5555-4555-8555-555555555555",
+        createdAt: CREATED_AT_FIXTURE,
+      }),
+    ).rejects.toMatchObject({ code: FSCP_FACADE_ERROR_CODES.notFscpWire });
+  });
+
+  it("rejects an organizer build that returns a group wire", async () => {
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_build_organizer_envelope: async () => "fscpg1:group" }),
+    });
+
+    await expect(
+      facade.buildOrganizerWire({
+        ...PROFILE_REF,
+        revision: 1,
+        state: { revision: 1 },
+        updatedAt: CREATED_AT_FIXTURE,
+        nowMs: 1,
+      }),
+    ).rejects.toMatchObject({ code: FSCP_FACADE_ERROR_CODES.notFscpWire });
+  });
+
+  it("parses the unpinned read and keeps both halves of the result", async () => {
+    const facade = await initFscpFacade({ loadModule: async () => glue() });
+
+    const result = await facade.openDmEnvelopeUnpinned({
+      ...PROFILE_REF,
+      wire: "fscp1:wire",
+      viewerUserUuid: "22222222-2222-4222-8222-222222222222",
+    });
+
+    expect(result.plaintext).toEqual(JSON.parse(PLAINTEXT_FIXTURE));
+    expect(result.envelope.messageUuid).toBe("44444444-4444-4444-8444-444444444444");
+    expect(result.envelope.conversationUuid).toBe("52abff2c-0064-5740-8062-e4d72a7f6c5f");
+    expect(result.envelope.senderUserUuid).toBe(PROFILE_REF.ownerUserUuid);
+  });
+
+  it("rejects an opened envelope without the recipients array", async () => {
+    const envelope = JSON.parse(DM_ENVELOPE) as Record<string, unknown>;
+    delete envelope.recipients;
+    const facade = await initFscpFacade({
+      loadModule: async () =>
+        glue({
+          fscp_open_dm_envelope_unpinned: async () =>
+            JSON.stringify({
+              plaintextJson: PLAINTEXT_FIXTURE,
+              envelopeJson: JSON.stringify(envelope),
+            }),
+        }),
+    });
+
+    await expect(
+      facade.openDmEnvelopeUnpinned({
+        ...PROFILE_REF,
+        wire: "fscp1:wire",
+        viewerUserUuid: "22222222-2222-4222-8222-222222222222",
+      }),
+    ).rejects.toMatchObject({ name: "FscpFacadeError" });
+  });
+
+  it("derives the conversation id through the facade", async () => {
+    const conversation = vi.fn(() => "52abff2c-0064-5740-8062-e4d72a7f6c5f");
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_dm_conversation_uuid: conversation }),
+    });
+
+    expect(facade.dmConversationUuid(PROFILE_REF.ownerUserUuid, "peer")).toBe(
+      "52abff2c-0064-5740-8062-e4d72a7f6c5f",
+    );
+    expect(conversation).toHaveBeenCalledWith(PROFILE_REF.ownerUserUuid, "peer");
+  });
+});
+
+describe("group and organizer wires", () => {
+  it("forwards the roster and returns the group wire", async () => {
+    const build = vi.fn(async () => "fscpg1:group");
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_build_group_envelope: build }),
+    });
+    const params = {
+      ...PROFILE_REF,
+      conversationUuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      senderUserUuid: PROFILE_REF.ownerUserUuid,
+      recipients: [
+        {
+          userUuid: "22222222-2222-4222-8222-222222222222",
+          agreementPublicKeyBase64Url: "receiver-agreement-public",
+        },
+      ],
+      messageBody: "group hello",
+      messageUuid: "44444444-4444-4444-8444-444444444444",
+      messageKeyId: "55555555-5555-4555-8555-555555555555",
+      createdAt: CREATED_AT_FIXTURE,
+    };
+
+    await expect(facade.buildGroupWire(params)).resolves.toBe("fscpg1:group");
+    expect(build).toHaveBeenCalledWith(JSON.stringify(params));
+  });
+
+  it("opens a group wire and keeps the signed metadata", async () => {
+    const facade = await initFscpFacade({ loadModule: async () => glue() });
+
+    const opened = await facade.openGroupWire({
+      ...PROFILE_REF,
+      wire: "fscpg1:group",
+      viewerUserUuid: "22222222-2222-4222-8222-222222222222",
+    });
+
+    expect(opened.conversationUuid).toBe("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    expect(opened.senderUserUuid).toBe(PROFILE_REF.ownerUserUuid);
+    expect(opened.plaintext).toEqual(JSON.parse(PLAINTEXT_FIXTURE));
+  });
+
+  it("classifies the group wire without touching the store", async () => {
+    const facade = await initFscpFacade({ loadModule: async () => glue() });
+
+    expect(facade.isGroupWire("fscpg1:group")).toBe(true);
+    expect(facade.isGroupWire("fscp1:dm")).toBe(false);
+    expect(facade.isGroupWire(null)).toBe(false);
+    expect(facade.isGroupWire(undefined)).toBe(false);
+  });
+
+  it("forwards the organizer revision and parses the opened state", async () => {
+    const build = vi.fn(async () => "fscporg1:organizer");
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_build_organizer_envelope: build }),
+    });
+    const params = {
+      ...PROFILE_REF,
+      revision: 2,
+      state: {
+        type: "chat-organizer",
+        version: 1,
+        entities: [],
+        archivedByPeer: {},
+        mutedByPeer: {},
+        archivedByConversation: {},
+        mutedByConversation: {},
+        clientUpdatedAt: CREATED_AT_FIXTURE,
+      },
+      updatedAt: CREATED_AT_FIXTURE,
+      nowMs: 1_700_000_000_000,
+    };
+
+    await expect(facade.buildOrganizerWire(params)).resolves.toBe("fscporg1:organizer");
+    expect(build).toHaveBeenCalledWith(JSON.stringify(params));
+
+    const opened = await facade.openOrganizerWire({
+      ...PROFILE_REF,
+      wire: "fscporg1:organizer",
+      createdAtMs: 0,
+      clientUpdatedAt: CREATED_AT_FIXTURE,
+    });
+    expect(opened.revision).toBe(1);
+    expect(opened.state.type).toBe("chat-organizer");
+    expect(opened.updatedAt).toBe(CREATED_AT_FIXTURE);
+  });
+
+  it("rejects an organizer state without its normalized fields", async () => {
+    const state = JSON.parse(ORGANIZER_OPENED) as { state: Record<string, unknown> };
+    delete state.state.entities;
+    const facade = await initFscpFacade({
+      loadModule: async () =>
+        glue({ fscp_open_organizer_envelope: async () => JSON.stringify(state) }),
+    });
+
+    await expect(
+      facade.openOrganizerWire({
+        ...PROFILE_REF,
+        wire: "fscporg1:wire",
+        createdAtMs: 1,
+        clientUpdatedAt: CREATED_AT_FIXTURE,
+      }),
+    ).rejects.toMatchObject({ name: "FscpFacadeError" });
+  });
+
+  it("classifies the organizer wire without touching the store", async () => {
+    const facade = await initFscpFacade({ loadModule: async () => glue() });
+
+    expect(facade.isOrganizerWire("fscporg1:organizer")).toBe(true);
+    expect(facade.isOrganizerWire("fscpg1:group")).toBe(false);
+    expect(facade.isOrganizerWire(null)).toBe(false);
+    expect(facade.isOrganizerWire(undefined)).toBe(false);
+  });
+
+  it("classifies the dm wire without touching the store", async () => {
+    const facade = await initFscpFacade({ loadModule: async () => glue() });
+
+    expect(facade.isDmWire("fscp1:dm")).toBe(true);
+    expect(facade.isDmWire("fscpg1:group")).toBe(false);
+    expect(facade.isDmWire("")).toBe(false);
+    expect(facade.isDmWire(null)).toBe(false);
+    expect(facade.isDmWire(undefined)).toBe(false);
+  });
+
+  it("forwards the preview text", async () => {
+    const preview = vi.fn(() => "hello · world");
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_plaintext_preview: preview }),
+    });
+    const plaintext = JSON.parse(PLAINTEXT_FIXTURE) as FscpOpenedPlaintext;
+
+    expect(facade.plaintextPreview(plaintext)).toBe("hello · world");
+    expect(preview).toHaveBeenCalledWith(PLAINTEXT_FIXTURE);
+  });
+});
+
+describe("transport-free error codes", () => {
+  type NewCodeCase = Readonly<{
+    name: keyof typeof FSCP_FACADE_ERROR_CODES;
+    patch: Partial<FscpWasmGlue>;
+    invoke: (facade: FscpFacade) => unknown;
+  }>;
+
+  const NEW_CODE_CASES: readonly NewCodeCase[] = [
+    {
+      name: "profileNotStored",
+      patch: {
+        fscp_profile_load: async () => {
+          throw FSCP_FACADE_ERROR_CODES.profileNotStored;
+        },
+      },
+      invoke: (facade) => facade.profileLoad(PROFILE_REF),
+    },
+    {
+      name: "invalidBackupPayload",
+      patch: {
+        fscp_restore_key_backup: async () => {
+          throw FSCP_FACADE_ERROR_CODES.invalidBackupPayload;
+        },
+      },
+      invoke: (facade) =>
+        facade.restoreKeyBackup({ ...PROFILE_REF, payload: KEY_BACKUP_PAYLOAD, password: "password" }),
+    },
+    {
+      name: "backupAuthFailed",
+      patch: {
+        fscp_restore_recovery_backup: async () => {
+          throw FSCP_FACADE_ERROR_CODES.backupAuthFailed;
+        },
+      },
+      invoke: (facade) =>
+        facade.restoreRecoveryBackup({
+          ...PROFILE_REF,
+          payload: RECOVERY_BACKUP_PAYLOAD,
+          recoveryPhrase: "abandon ability able",
+        }),
+    },
+    {
+      name: "backupMalformed",
+      patch: {
+        fscp_restore_key_backup: async () => {
+          throw FSCP_FACADE_ERROR_CODES.backupMalformed;
+        },
+      },
+      invoke: (facade) =>
+        facade.restoreKeyBackup({ ...PROFILE_REF, payload: KEY_BACKUP_PAYLOAD, password: "password" }),
+    },
+    {
+      name: "backupKdfFailed",
+      patch: {
+        fscp_restore_key_backup: async () => {
+          throw FSCP_FACADE_ERROR_CODES.backupKdfFailed;
+        },
+      },
+      invoke: (facade) =>
+        facade.restoreKeyBackup({ ...PROFILE_REF, payload: KEY_BACKUP_PAYLOAD, password: "password" }),
+    },
+    {
+      name: "backupBuildFailed",
+      patch: {
+        fscp_create_key_backup: async () => {
+          throw FSCP_FACADE_ERROR_CODES.backupBuildFailed;
+        },
+      },
+      invoke: (facade) =>
+        facade.createKeyBackup({
+          ...PROFILE_REF,
+          password: "password",
+          backupRevision: 1,
+          epochSetRevision: 1,
+          backupKeyId: "88888888-8888-4888-8888-888888888888",
+        }),
+    },
+    {
+      name: "randomUnavailable",
+      patch: {
+        fscp_recovery_phrase_generate: () => {
+          throw FSCP_FACADE_ERROR_CODES.randomUnavailable;
+        },
+      },
+      invoke: (facade) => facade.recoveryPhraseGenerate(),
+    },
+    {
+      name: "invalidBuildInput",
+      patch: {
+        fscp_build_group_envelope: async () => {
+          throw FSCP_FACADE_ERROR_CODES.invalidBuildInput;
+        },
+      },
+      invoke: (facade) =>
+        facade.buildGroupWire({
+          ...PROFILE_REF,
+          conversationUuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          senderUserUuid: PROFILE_REF.ownerUserUuid,
+          recipients: [],
+          messageBody: "group hello",
+          messageUuid: "44444444-4444-4444-8444-444444444444",
+          messageKeyId: "55555555-5555-4555-8555-555555555555",
+          createdAt: CREATED_AT_FIXTURE,
+        }),
+    },
+    {
+      name: "invalidParams",
+      patch: {
+        fscp_profile_persist: async () => {
+          throw FSCP_FACADE_ERROR_CODES.invalidParams;
+        },
+      },
+      invoke: (facade) => facade.profilePersist({ ...PROFILE_REF, recordJson: "{}" }),
+    },
+    {
+      name: "backupOwnerMismatch",
+      patch: {
+        fscp_restore_key_backup: async () => {
+          throw FSCP_FACADE_ERROR_CODES.backupOwnerMismatch;
+        },
+      },
+      invoke: (facade) =>
+        facade.restoreKeyBackup({ ...PROFILE_REF, payloadJson: "{}", password: "pw" }),
+    },
+  ];
+
+  it.each(NEW_CODE_CASES)("maps $name onto its typed code", async ({ name, patch, invoke }) => {
+    const facade = await initFscpFacade({ loadModule: async () => glue(patch) });
+
+    await expect((async () => invoke(facade))()).rejects.toMatchObject({
+      name: "FscpFacadeError",
+      code: FSCP_FACADE_ERROR_CODES[name],
+    });
+  });
+});
+
+describe("the checked-in artifact matches this wrapper", () => {
+  const artifactDir = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    "../../../../apps/web/public/flora-client/fscp",
+  );
+  const declarations = readFileSync(resolve(artifactDir, "flora_client_web.d.ts"), "utf8");
+  const glue = readFileSync(resolve(artifactDir, "flora_client_web.js"), "utf8");
+  const binary = readFileSync(resolve(artifactDir, "flora_client_web_bg.wasm"));
+
+  const EXPORTED = [
+    "fscp_abi_version",
+    "fscp_bootstrap_key_backup_plaintext",
+    "fscp_build_dm_envelope",
+    "fscp_build_group_envelope",
+    "fscp_build_organizer_envelope",
+    "fscp_create_key_backup",
+    "fscp_create_recovery_backup",
+    "fscp_dm_conversation_uuid",
+    "fscp_import_session_state",
+    "fscp_is_dm_wire",
+    "fscp_is_group_wire",
+    "fscp_is_organizer_wire",
+    "fscp_open_dm_envelope",
+    "fscp_open_dm_envelope_unpinned",
+    "fscp_open_group_envelope",
+    "fscp_open_organizer_envelope",
+    "fscp_plaintext_preview",
+    "fscp_profile_clear",
+    "fscp_profile_load",
+    "fscp_profile_persist",
+    "fscp_recovery_phrase_generate",
+    "fscp_recovery_phrase_normalize",
+    "fscp_recovery_phrase_validate",
+    "fscp_replay_gate_new",
+    "fscp_restore_key_backup",
+    "fscp_restore_recovery_backup",
+    "fscp_safety_number",
+    "fscp_safety_number_v2",
+  ] as const;
+
+  it("declares every export the wrapper calls", () => {
+    for (const name of EXPORTED) {
+      expect(declarations, name).toContain(name);
+      expect(glue, name).toContain(name);
+      expect(binary.includes(Buffer.from(name)), name).toBe(true);
+    }
+  });
+
+  it("contains no export that returns backup plaintext", () => {
+    for (const removed of ["fscp_decrypt_key_backup", "fscp_decrypt_recovery_backup"]) {
+      expect(declarations).not.toContain(removed);
+      expect(glue).not.toContain(removed);
+      expect(binary.includes(Buffer.from(removed))).toBe(false);
     }
   });
 });

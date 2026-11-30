@@ -90,6 +90,8 @@ pub use bootstrap_policy::{
     decode_agreement_public_key_bytes, has_decrypt_material, should_prefer_backup_over_local,
 };
 pub use canonical::{V1_WIRE_KEYS, compare_code_units};
+// The DM conversation id derivation is owned by `fscp_core`; re-exported so web/native
+// adapters import it instead of mirroring the three-line formula.
 pub use conversation_session::{
     FSCP_DECRYPT_COMPROMISE_THRESHOLD, FSCP_PROTOCOL_VERSION, FscpDecryptFailureImpact,
     FscpDecryptFailureOutcome, FscpDeviceBindingStatus, FscpInboundDecryptOutcome,
@@ -152,6 +154,7 @@ pub use franking_disclosure::{
     review_franking_complaint_disclosure_v1,
     review_franking_complaint_disclosure_v1_from_base64_url, review_franking_complaint_record_v1,
 };
+pub use fscp_core::dm_conversation_uuid;
 pub use group::{
     BuildFscpGroupWireEnvelopeParams, DecryptFscpGroupWireEnvelopeParams,
     FscpGroupDecryptedMessage, FscpGroupEnvelopeWire, FscpGroupRecipientInput,

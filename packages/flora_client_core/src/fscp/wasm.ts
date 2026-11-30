@@ -1,12 +1,21 @@
 /**
- * Wasm-backed FSCP facade, ABI v2: read/decrypt, send, sealed persistence, the FCS-2 replay gate
- * and the FCS-2 safety number.
+ * Wasm-backed FSCP facade, ABI v3: read/decrypt, send, sealed persistence, the FCS-2 replay gate
+ * and safety number, plus the transport-free profile surface.
  *
  * `@flora/client-core/fscp` re-exported the TypeScript SoT and the browser artifact exposed no FSCP
  * export (`documents/plan/p6_3a_inventory.md` §4). This module is the thin typed wrapper over the
  * `flora-client-web` `fscp` profile: it loads the wasm module and forwards calls. Wire assembly,
- * decryption, signature verification, RKE unwrap, the safety-number hash and the at-rest sealing all
- * live in Rust; there is no TypeScript crypto and no TypeScript fallback in this path.
+ * decryption, signature verification, RKE unwrap, the safety-number hash, Argon2id and the at-rest
+ * sealing all live in Rust; there is no TypeScript crypto and no TypeScript fallback in this path.
+ *
+ * # Transport-free slice
+ *
+ * From `profileLoad` down the facade works from the sealed profile store: the caller passes
+ * `(ownerUserUuid, profileId)` and ids, Rust reads the profile and derives every key. `profilePersist`
+ * and `importSessionState` accept a record the host already unsealed, and the two restore entries
+ * write the store from an authenticated backup; no method returns key bytes, a key field or a raw
+ * state blob. The backup entries seal on the create side and decrypt-then-persist on the restore
+ * side, so the backup plaintext stays in Rust too.
  *
  * # Artifact
  *
@@ -43,12 +52,12 @@
  *
  * [`FscpFacade.safetyNumberV2`] hashes both `(userUuid, keyEpochId, Ed25519, ML-DSA-65)` identity
  * pairs (`fscp_v2.md` §9) and returns 128 lowercase hex characters. It is compiled into the
- * artifact only with `fcs2`. A web device publishes `previewKey: null` and has no preview surface
- * here (D28/D39).
+ * artifact only with `fcs2`. A web device publishes `previewKey: null` and has no preview-key
+ * surface here (D28/D39); `plaintextPreview` only renders the text of a plaintext it is given.
  */
 
 /** ABI version the wrappers understand (`fscp_abi_version` in the Rust facade). */
-export const FSCP_FACADE_ABI_VERSION = 2;
+export const FSCP_FACADE_ABI_VERSION = 3;
 
 /** Stable numeric failure codes thrown by the Rust facade. */
 export const FSCP_FACADE_ERROR_CODES = Object.freeze({
@@ -99,6 +108,29 @@ export const FSCP_FACADE_ERROR_CODES = Object.freeze({
    * ML-DSA-65 key, or both identities carry the same signing keys.
    */
   invalidSafetyNumberV2Input: 22,
+  /** No sealed profile is stored for the owner in this origin namespace. */
+  profileNotStored: 23,
+  /** The backup payload JSON is not a parseable key or recovery backup payload. */
+  invalidBackupPayload: 24,
+  /**
+   * Backup AEAD authentication failed: a wrong password/phrase or a tampered body, which the
+   * design makes indistinguishable.
+   */
+  backupAuthFailed: 25,
+  /** The payload authenticated but its structure, plaintext or epoch-set commitment is wrong. */
+  backupMalformed: 26,
+  /** Argon2id could not run with the payload's parameters on this device. */
+  backupKdfFailed: 27,
+  /** The kernel refused to build the sealed backup (entropy, KDF parameters, AEAD or JSON). */
+  backupBuildFailed: 28,
+  /** The platform entropy source failed. */
+  randomUnavailable: 29,
+  /** A group roster, an organizer state or an organizer revision violates its v1 contract. */
+  invalidBuildInput: 30,
+  /** The params JSON is not the expected camelCase object. */
+  invalidParams: 31,
+  /** The authenticated backup belongs to another account than the requested owner. */
+  backupOwnerMismatch: 32,
 } as const);
 
 /** Union of the known stable codes; a newer wasm build may report a number outside it. */
@@ -395,6 +427,294 @@ export type SafetyNumberV2Params = {
   second: SafetyNumberV2Identity;
 };
 
+/** Account and origin namespace every store-backed facade entry carries. */
+export type FscpProfileRef = {
+  /** Account whose sealed profile is used; normalised by the facade. */
+  ownerUserUuid: string;
+  /** Origin namespace of the sealed store (`messaging.<host>.v1`). */
+  profileId: string;
+};
+
+/**
+ * Public summary of one stored profile.
+ *
+ * Ids and public halves only: the profile record and every private key stay in Rust.
+ * `deviceKeyId` is the server device id the profile is bound to, or `null` for a profile that was
+ * never registered; `hasDeviceHalves` reports whether the profile carries a device keypair that
+ * differs from the epoch halves.
+ */
+export type FscpProfileSummary = Readonly<{
+  ownerUserUuid: string;
+  deviceKeyId: string | null;
+  keyEpochId: string;
+  agreementPublicKeyBase64Url: string;
+  deviceAgreementPublicKeyBase64Url: string;
+  signingPublicKeyBase64Url: string;
+  deviceSigningPublicKeyBase64Url: string;
+  hasDeviceHalves: boolean;
+}>;
+
+/** Parameters of {@link FscpFacade.profilePersist}. */
+export type FscpProfilePersistParams = FscpProfileRef & {
+  /** Serialized `FscpProfileRecord`; the facade validates it before sealing anything. */
+  recordJson: string;
+};
+
+/** Result of {@link FscpFacade.profilePersist}: the revision the store wrote. */
+export type FscpProfilePersistResult = Readonly<{ revision: number }>;
+
+/** Argon2id cost override of a backup payload. */
+export type FscpBackupKdfOverrides = Readonly<{
+  memoryKiB?: number;
+  iterations?: number;
+}>;
+
+/** KDF parameters carried by a sealed backup payload. */
+export type FscpBackupKdfParams = Readonly<{
+  name: string;
+  memoryKiB: number;
+  iterations: number;
+  parallelism: number;
+  saltBase64Url: string;
+}>;
+
+/** AEAD parameters carried by a sealed backup payload. */
+export type FscpBackupAead = Readonly<{ name: string; nonceBase64Url: string }>;
+
+/** Sealed password backup (`KeyBackupPayload`): ciphertext and a public header only. */
+export type FscpKeyBackupPayload = Readonly<{
+  version: number;
+  backupRevision: number;
+  backupKeyId: string;
+  userUuid: string;
+  primaryKeyEpochId: string;
+  epochSetRevision: number;
+  epochSetHashBase64Url: string;
+  kdf: FscpBackupKdfParams;
+  aead: FscpBackupAead;
+  ciphertextBase64Url: string;
+}>;
+
+/** Sealed recovery-phrase backup (`RecoveryBackupPayload`). */
+export type FscpRecoveryBackupPayload = Readonly<{
+  version: number;
+  recoveryRevision: number;
+  recoveryKeyId: string;
+  userUuid: string;
+  primaryKeyEpochId: string;
+  epochSetRevision: number;
+  epochSetHashBase64Url: string;
+  wordlist: Readonly<{ id: string; wordsCount: number }>;
+  kdf: FscpBackupKdfParams;
+  aead: FscpBackupAead;
+  ciphertextBase64Url: string;
+}>;
+
+/** Status of one epoch of a decrypted backup. */
+export type FscpKeyEpochStatus = "active" | "locked" | "recovered" | "retired";
+
+/**
+ * Public projection of the bootstrap backup plaintext of the stored profile.
+ *
+ * The projection carries the epoch ids, the status, the epoch account identity public key and the
+ * conversation-backup count. The two private halves stay in Rust, which is why a backup is built by
+ * {@link FscpFacade.createKeyBackup} rather than from this value.
+ */
+export type FscpBootstrapPlaintextSummary = Readonly<{
+  primaryKeyEpochId: string;
+  keyEpochs: readonly Readonly<{
+    keyEpochId: string;
+    status: FscpKeyEpochStatus;
+    epochAccountIdentityPublicKeyBase64Url: string;
+    conversationKeyBackupCount: number;
+  }>[];
+}>;
+
+/** Parameters of {@link FscpFacade.createKeyBackup}. */
+export type CreateFscpKeyBackupParams = FscpProfileRef & {
+  password: string;
+  /** Monotonically increasing revision; pass 1 for the first backup. */
+  backupRevision: number;
+  epochSetRevision: number;
+  /** Stable uuid of this backup key, generated and persisted by the caller. */
+  backupKeyId: string;
+  kdf?: FscpBackupKdfOverrides;
+};
+
+/** Parameters of {@link FscpFacade.restoreKeyBackup}. */
+export type RestoreFscpKeyBackupParams = FscpProfileRef & {
+  /** Sealed backup payload, as stored on the server. */
+  payload: FscpKeyBackupPayload;
+  password: string;
+};
+
+/** Result of a restore: the public profile summary plus the revision the sealed store wrote. */
+export type FscpProfileRestoreResult = Readonly<FscpProfileSummary & { revision: number }>;
+
+/** Parameters of {@link FscpFacade.createRecoveryBackup}. */
+export type CreateFscpRecoveryBackupParams = FscpProfileRef & {
+  /** The 12-word phrase, joined with spaces. */
+  recoveryPhrase: string;
+  recoveryRevision: number;
+  epochSetRevision: number;
+  /** Stable uuid of this recovery key, generated and persisted by the caller. */
+  recoveryKeyId: string;
+  wordlistId?: string;
+  wordsCount?: number;
+  kdf?: FscpBackupKdfOverrides;
+};
+
+/** Parameters of {@link FscpFacade.restoreRecoveryBackup}. */
+export type RestoreFscpRecoveryBackupParams = FscpProfileRef & {
+  /** Sealed backup payload, as stored on the server. */
+  payload: FscpRecoveryBackupPayload;
+  recoveryPhrase: string;
+};
+
+/** Raw plaintext object a message may carry instead of a text body (blocks, reply, media). */
+export type FscpMessagePayload = Readonly<Record<string, unknown>>;
+
+/** Parameters of {@link FscpFacade.buildDmWire}. */
+export type BuildFscpDmWireParams = FscpProfileRef & {
+  senderUserUuid: string;
+  receiverUserUuid: string;
+  /** Receiver's published X25519 agreement public key, unpadded base64url. */
+  receiverAgreementPublicKeyBase64Url: string;
+  /** One text block; exactly one of `messageBody` and `messagePayload` must be set. */
+  messageBody?: string;
+  /** Raw plaintext object; exactly one of `messageBody` and `messagePayload` must be set. */
+  messagePayload?: FscpMessagePayload;
+  messageUuid: string;
+  messageKeyId: string;
+  /** RFC3339 UTC timestamp; the facade reads no ambient clock. */
+  createdAt: string;
+};
+
+/** One recipient of a group wire: the member and its agreement public key. */
+export type FscpGroupRecipientRef = Readonly<{
+  userUuid: string;
+  agreementPublicKeyBase64Url: string;
+}>;
+
+/** Parameters of {@link FscpFacade.buildGroupWire}. */
+export type BuildFscpGroupWireParams = FscpProfileRef & {
+  /** Server-issued group conversation id (never derived from a user pair). */
+  conversationUuid: string;
+  senderUserUuid: string;
+  /** Other active members; the sender always receives a self-copy row. */
+  recipients: readonly FscpGroupRecipientRef[];
+  /** One text block; exactly one of `messageBody` and `messagePayload` must be set. */
+  messageBody?: string;
+  /** Raw plaintext object; exactly one of `messageBody` and `messagePayload` must be set. */
+  messagePayload?: FscpMessagePayload;
+  messageUuid: string;
+  messageKeyId: string;
+  createdAt: string;
+};
+
+/** Parameters of {@link FscpFacade.openDmEnvelopeUnpinned}. */
+export type OpenFscpDmUnpinnedParams = FscpProfileRef & {
+  /** `fscp1:` wire of the incoming DM. */
+  wire: string;
+  /** Viewing account; the recipient row of this user selects the RKE. */
+  viewerUserUuid: string;
+  /** Read pre-signing archives; defaults to `false`. */
+  allowUnsignedLegacy?: boolean;
+};
+
+/** Parsed `fscp1:` envelope of an opened DM (public fields only). */
+export type FscpDmEnvelopeWire = Readonly<{
+  version: number;
+  messageUuid: string;
+  conversationUuid: string;
+  keyEpochId: string;
+  senderUserUuid: string;
+  senderDeviceUuid: string;
+  messageKeyId: string;
+  createdAt: string;
+  ciphertextBase64Url: string;
+  aead: Readonly<{ name: string; nonceBase64Url: string }>;
+  recipients: readonly unknown[];
+  senderSigningPublicKeyBase64Url?: string;
+  frankTagBase64Url?: string;
+  senderSignatureBase64Url?: string;
+}>;
+
+/**
+ * Result of {@link FscpFacade.openDmEnvelopeUnpinned}.
+ *
+ * The entry has no sender pin and exists for the chat-list preview and the thread warm-up; thread
+ * rendering uses the pinned `openDmEnvelope`, which rejects a sender the caller did not expect.
+ */
+export type FscpUnpinnedDm = Readonly<{
+  plaintext: FscpOpenedPlaintext;
+  envelope: FscpDmEnvelopeWire;
+}>;
+
+/** Parameters of {@link FscpFacade.openGroupWire}. */
+export type OpenFscpGroupWireParams = FscpProfileRef & {
+  wire: string;
+  viewerUserUuid: string;
+};
+
+/** Result of {@link FscpFacade.openGroupWire}: the plaintext plus the signed envelope metadata. */
+export type FscpGroupOpenedMessage = Readonly<{
+  plaintext: FscpOpenedPlaintext;
+  conversationUuid: string;
+  messageUuid: string;
+  senderUserUuid: string;
+  createdAt: string;
+}>;
+
+/** Decrypted FSCP-ORG v1 state (`chat-organizer`). */
+export type FscpOrganizerState = Readonly<{
+  type: string;
+  version: number;
+  entities: readonly Readonly<{
+    id: string;
+    kind: "folder" | "group";
+    label: string;
+    icon?: string;
+    avatarUri?: string | null;
+    memberPeerUuids: readonly string[];
+    memberConversationUuids: readonly string[];
+    createdAtMs: number;
+  }>[];
+  archivedByPeer: Readonly<Record<string, boolean>>;
+  mutedByPeer: Readonly<Record<string, boolean>>;
+  archivedByConversation: Readonly<Record<string, boolean>>;
+  mutedByConversation: Readonly<Record<string, boolean>>;
+  clientUpdatedAt: string;
+}>;
+
+/** Parameters of {@link FscpFacade.buildOrganizerWire}. */
+export type BuildFscpOrganizerWireParams = FscpProfileRef & {
+  /** Caller-assigned revision, normally `current + 1`; at least 1. */
+  revision: number;
+  /** Raw organizer state; the kernel normalises it before sealing. */
+  state: FscpOrganizerState;
+  /** `updatedAt` bound by the body AAD and the signature; the facade reads no ambient clock. */
+  updatedAt: string;
+  /** Instant in milliseconds for the normalisation fallback. */
+  nowMs: number;
+};
+
+/** Parameters of {@link FscpFacade.openOrganizerWire}. */
+export type OpenFscpOrganizerWireParams = FscpProfileRef & {
+  wire: string;
+  /** `createdAtMs` default for a state that omits it. */
+  createdAtMs: number;
+  /** `clientUpdatedAt` default for a state that omits it. */
+  clientUpdatedAt: string;
+};
+
+/** Result of {@link FscpFacade.openOrganizerWire}. */
+export type FscpOrganizerOpenedState = Readonly<{
+  state: FscpOrganizerState;
+  revision: number;
+  updatedAt: string;
+}>;
+
 /** Typed FSCP facade over one instantiated wasm module. */
 export type FscpFacade = {
   /** ABI version reported by the module (already checked against {@link FSCP_FACADE_ABI_VERSION}). */
@@ -418,6 +738,78 @@ export type FscpFacade = {
    * {@link initFscpFacade} before this method can be reached.
    */
   safetyNumberV2(params: SafetyNumberV2Params): string;
+
+  /** Public summary of the stored profile, or `null` when this origin never stored one. */
+  profileLoad(params: FscpProfileRef): Promise<FscpProfileSummary | null>;
+  /**
+   * Validate one profile record and seal it into the store.
+   *
+   * A corrupt or foreign record fails closed and nothing is written; the resolved revision is the
+   * one the sealed envelope carries.
+   */
+  profilePersist(params: FscpProfilePersistParams): Promise<FscpProfilePersistResult>;
+  /** Clear the stored profile of one owner; an empty owner is a silent no-op. */
+  profileClear(params: FscpProfileRef): Promise<void>;
+  /** Seal the stored profile into a password backup; Rust reads the material. */
+  createKeyBackup(params: CreateFscpKeyBackupParams): Promise<FscpKeyBackupPayload>;
+  /**
+   * Decrypt a password backup and restore it into the sealed store.
+   *
+   * The payload is authenticated before the store is written, so a wrong password leaves the
+   * stored profile exactly as it was. The key material never leaves Rust: the result is the public
+   * summary plus the revision.
+   */
+  restoreKeyBackup(params: RestoreFscpKeyBackupParams): Promise<FscpProfileRestoreResult>;
+  /** Public projection of the bootstrap backup plaintext of the stored profile. */
+  bootstrapKeyBackupPlaintext(params: FscpProfileRef): Promise<FscpBootstrapPlaintextSummary>;
+  /** Seal the stored profile into a recovery-phrase backup; Rust reads the material. */
+  createRecoveryBackup(params: CreateFscpRecoveryBackupParams): Promise<FscpRecoveryBackupPayload>;
+  /** Decrypt a recovery backup and restore it into the sealed store; same guarantees as the password restore. */
+  restoreRecoveryBackup(
+    params: RestoreFscpRecoveryBackupParams,
+  ): Promise<FscpProfileRestoreResult>;
+  /** Generate one 12-word recovery phrase from the platform entropy source. */
+  recoveryPhraseGenerate(): string;
+  /** Normalise a recovery phrase (trim, lowercase, single spaces). */
+  recoveryPhraseNormalize(input: string): string;
+  /**
+   * `validateRecoveryPhrase` parity: `null` when the phrase is well-formed, otherwise the exact UI
+   * message for the first problem.
+   */
+  recoveryPhraseValidate(input: string): string | null;
+  /**
+   * Build a signed v1 DM wire from the stored profile.
+   *
+   * Exactly one of `messageBody` and `messagePayload` must be set, and `senderUserUuid` must be the
+   * stored owner (Rust signs with the owner's material). A text-only call produces the same wire
+   * as {@link FscpSessionState.buildDmEnvelope}, without the caller ever holding the key.
+   */
+  buildDmWire(params: BuildFscpDmWireParams): Promise<string>;
+  /**
+   * Open one DM wire without a sender pin, for the list preview and the thread warm-up.
+   *
+   * Thread rendering must keep the pinned `openDmEnvelope`, which rejects a sender the caller did
+   * not expect.
+   */
+  openDmEnvelopeUnpinned(params: OpenFscpDmUnpinnedParams): Promise<FscpUnpinnedDm>;
+  /** Build one signed `fscpg1:` group wire from the stored profile; `senderUserUuid` must be the owner. */
+  buildGroupWire(params: BuildFscpGroupWireParams): Promise<string>;
+  /** Open one `fscpg1:` group wire addressed to the viewer. */
+  openGroupWire(params: OpenFscpGroupWireParams): Promise<FscpGroupOpenedMessage>;
+  /** Whether the payload is a `fscpg1:` group wire. */
+  isGroupWire(payload: string | null | undefined): boolean;
+  /** Build one signed `fscporg1:` organizer wire from the stored profile. */
+  buildOrganizerWire(params: BuildFscpOrganizerWireParams): Promise<string>;
+  /** Open one `fscporg1:` organizer wire owned by the account. */
+  openOrganizerWire(params: OpenFscpOrganizerWireParams): Promise<FscpOrganizerOpenedState>;
+  /** Whether the payload is a `fscporg1:` organizer wire. */
+  isOrganizerWire(payload: string | null | undefined): boolean;
+  /** Preview text of one message plaintext (`plaintextToPreview`). */
+  plaintextPreview(plaintext: FscpOpenedPlaintext | FscpMessagePayload): string;
+  /** `conversationUuid` of the 1:1 conversation of two users, in either order. */
+  dmConversationUuid(ownerUserUuid: string, peerUserUuid: string): string;
+  /** Whether the payload is a `fscp1:` DM wire. */
+  isDmWire(payload: string | null | undefined): boolean;
 };
 
 /**
@@ -463,6 +855,28 @@ export type FscpWasmGlue = {
   ): string;
   /** Fresh replay/freshness store for the gated read. */
   fscp_replay_gate_new(): FscpWasmReplayGate;
+  fscp_profile_load(paramsJson: string): Promise<string | null>;
+  fscp_profile_persist(paramsJson: string): Promise<string>;
+  fscp_profile_clear(paramsJson: string): Promise<void>;
+  fscp_create_key_backup(paramsJson: string): Promise<string>;
+  fscp_restore_key_backup(paramsJson: string): Promise<string>;
+  fscp_bootstrap_key_backup_plaintext(paramsJson: string): Promise<string>;
+  fscp_create_recovery_backup(paramsJson: string): Promise<string>;
+  fscp_restore_recovery_backup(paramsJson: string): Promise<string>;
+  fscp_recovery_phrase_generate(): string;
+  fscp_recovery_phrase_normalize(input: string): string;
+  fscp_recovery_phrase_validate(input: string): string | null | undefined;
+  fscp_build_dm_envelope(paramsJson: string): Promise<string>;
+  fscp_open_dm_envelope_unpinned(paramsJson: string): Promise<string>;
+  fscp_build_group_envelope(paramsJson: string): Promise<string>;
+  fscp_open_group_envelope(paramsJson: string): Promise<string>;
+  fscp_is_group_wire(payload?: string | null): boolean;
+  fscp_build_organizer_envelope(paramsJson: string): Promise<string>;
+  fscp_open_organizer_envelope(paramsJson: string): Promise<string>;
+  fscp_is_organizer_wire(payload?: string | null): boolean;
+  fscp_plaintext_preview(plaintextJson: string): string;
+  fscp_dm_conversation_uuid(ownerUserUuid: string, peerUserUuid: string): string;
+  fscp_is_dm_wire(payload?: string | null): boolean;
   FscpSessionState: unknown;
   FscpReplayGate: unknown;
 };
@@ -632,6 +1046,117 @@ function createFacade(glue: FscpWasmGlue): FscpFacade {
           params.second.mlDsa65PublicKey,
         ),
       ),
+    profileLoad: (params) =>
+      guardedAsync(async () => {
+        const raw = await glue.fscp_profile_load(JSON.stringify(params));
+        return raw === null || raw === undefined ? null : parseProfileSummary(raw);
+      }),
+    profilePersist: (params) =>
+      guardedAsync(async () =>
+        parsePersistResult(await glue.fscp_profile_persist(JSON.stringify(params))),
+      ),
+    profileClear: (params) =>
+      guardedAsync(async () => {
+        await glue.fscp_profile_clear(JSON.stringify(params));
+      }),
+    createKeyBackup: (params) =>
+      guardedAsync(async () =>
+        parseKeyBackupPayload(await glue.fscp_create_key_backup(JSON.stringify(params))),
+      ),
+    restoreKeyBackup: (params) =>
+      guardedAsync(async () =>
+        parseRestoreResult(
+          await glue.fscp_restore_key_backup(
+            JSON.stringify({
+              ownerUserUuid: params.ownerUserUuid,
+              profileId: params.profileId,
+              payloadJson: JSON.stringify(params.payload),
+              password: params.password,
+            }),
+          ),
+        ),
+      ),
+    bootstrapKeyBackupPlaintext: (params) =>
+      guardedAsync(async () =>
+        parseBootstrapSummary(
+          await glue.fscp_bootstrap_key_backup_plaintext(JSON.stringify(params)),
+        ),
+      ),
+    createRecoveryBackup: (params) =>
+      guardedAsync(async () =>
+        parseRecoveryBackupPayload(
+          await glue.fscp_create_recovery_backup(JSON.stringify(params)),
+        ),
+      ),
+    restoreRecoveryBackup: (params) =>
+      guardedAsync(async () =>
+        parseRestoreResult(
+          await glue.fscp_restore_recovery_backup(
+            JSON.stringify({
+              ownerUserUuid: params.ownerUserUuid,
+              profileId: params.profileId,
+              payloadJson: JSON.stringify(params.payload),
+              recoveryPhrase: params.recoveryPhrase,
+            }),
+          ),
+        ),
+      ),
+    recoveryPhraseGenerate: () => guarded(() => glue.fscp_recovery_phrase_generate()),
+    recoveryPhraseNormalize: (input) => glue.fscp_recovery_phrase_normalize(input),
+    recoveryPhraseValidate: (input) => {
+      const verdict = glue.fscp_recovery_phrase_validate(input);
+      return verdict === null || verdict === undefined ? null : verdict;
+    },
+    buildDmWire: (params) =>
+      guardedAsync(async () => {
+        const wire = await glue.fscp_build_dm_envelope(JSON.stringify(params));
+        if (!wire.startsWith("fscp1:")) {
+          throw new FscpFacadeError(
+            "FSCP facade returned a wire that is not fscp1",
+            FSCP_FACADE_ERROR_CODES.notFscpWire,
+          );
+        }
+        return wire;
+      }),
+    openDmEnvelopeUnpinned: (params) =>
+      guardedAsync(async () =>
+        parseUnpinnedDm(await glue.fscp_open_dm_envelope_unpinned(JSON.stringify(params))),
+      ),
+    buildGroupWire: (params) =>
+      guardedAsync(async () => {
+        const wire = await glue.fscp_build_group_envelope(JSON.stringify(params));
+        if (!wire.startsWith("fscpg1:")) {
+          throw new FscpFacadeError(
+            "FSCP facade returned a wire that is not fscpg1",
+            FSCP_FACADE_ERROR_CODES.notFscpWire,
+          );
+        }
+        return wire;
+      }),
+    openGroupWire: (params) =>
+      guardedAsync(async () => parseGroupOpened(await glue.fscp_open_group_envelope(JSON.stringify(params)))),
+    isGroupWire: (payload) => glue.fscp_is_group_wire(payload ?? null),
+    buildOrganizerWire: (params) =>
+      guardedAsync(async () => {
+        const wire = await glue.fscp_build_organizer_envelope(JSON.stringify(params));
+        if (!wire.startsWith("fscporg1:")) {
+          throw new FscpFacadeError(
+            "FSCP facade returned a wire that is not fscporg1",
+            FSCP_FACADE_ERROR_CODES.notFscpWire,
+          );
+        }
+        return wire;
+      }),
+    openOrganizerWire: (params) =>
+      guardedAsync(async () =>
+        parseOrganizerOpened(await glue.fscp_open_organizer_envelope(JSON.stringify(params))),
+      ),
+    isOrganizerWire: (payload) => glue.fscp_is_organizer_wire(payload ?? null),
+    plaintextPreview: (plaintext) =>
+      guarded(() => glue.fscp_plaintext_preview(JSON.stringify(plaintext))),
+    dmConversationUuid: (ownerUserUuid, peerUserUuid) =>
+      guarded(() => glue.fscp_dm_conversation_uuid(ownerUserUuid, peerUserUuid)),
+    isDmWire: (payload) => glue.fscp_is_dm_wire(payload ?? null),
   };
 }
 
@@ -729,6 +1254,273 @@ function parseGatedPlaintext(raw: string): FscpGatedPlaintext {
   return { verdict: name, verdictCode: code, plaintext };
 }
 
+/** Parse JSON returned by an entry; a non-JSON body is a facade failure. */
+function parseJsonRecord(raw: string, what: string): Record<string, unknown> {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new FscpFacadeError(`FSCP facade returned non-JSON ${what}`, null);
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new FscpFacadeError(`FSCP facade returned a non-object ${what}`, null);
+  }
+  return value as Record<string, unknown>;
+}
+
+function requiredString(record: Record<string, unknown>, key: string, what: string): string {
+  const value = record[key];
+  if (typeof value !== "string") {
+    throw new FscpFacadeError(`FSCP facade returned ${what} without ${key}`, null);
+  }
+  return value;
+}
+
+function requiredNumber(record: Record<string, unknown>, key: string, what: string): number {
+  const value = record[key];
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new FscpFacadeError(`FSCP facade returned ${what} without ${key}`, null);
+  }
+  return value;
+}
+
+function requiredRecord(
+  record: Record<string, unknown>,
+  key: string,
+  what: string,
+): Record<string, unknown> {
+  const value = record[key];
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new FscpFacadeError(`FSCP facade returned ${what} without ${key}`, null);
+  }
+  return value as Record<string, unknown>;
+}
+
+function requiredArray(
+  record: Record<string, unknown>,
+  key: string,
+  what: string,
+): readonly unknown[] {
+  const value = record[key];
+  if (!Array.isArray(value)) {
+    throw new FscpFacadeError(`FSCP facade returned ${what} without ${key}`, null);
+  }
+  return value;
+}
+
+function parsePersistResult(raw: string): FscpProfilePersistResult {
+  const record = parseJsonRecord(raw, "persist result");
+  return { revision: requiredNumber(record, "revision", "persist result") };
+}
+
+function parseProfileSummary(raw: string): FscpProfileSummary {
+  return parseProfileSummaryRecord(parseJsonRecord(raw, "profile summary"));
+}
+
+function parseProfileSummaryRecord(record: Record<string, unknown>): FscpProfileSummary {
+  const deviceKeyId = record.deviceKeyId;
+  if (deviceKeyId !== null && typeof deviceKeyId !== "string") {
+    throw new FscpFacadeError("FSCP facade returned an unexpected deviceKeyId", null);
+  }
+  const hasDeviceHalves = record.hasDeviceHalves;
+  if (typeof hasDeviceHalves !== "boolean") {
+    throw new FscpFacadeError("FSCP facade returned an unexpected hasDeviceHalves", null);
+  }
+  return {
+    ownerUserUuid: requiredString(record, "ownerUserUuid", "profile summary"),
+    deviceKeyId: deviceKeyId ?? null,
+    keyEpochId: requiredString(record, "keyEpochId", "profile summary"),
+    agreementPublicKeyBase64Url: requiredString(
+      record,
+      "agreementPublicKeyBase64Url",
+      "profile summary",
+    ),
+    deviceAgreementPublicKeyBase64Url: requiredString(
+      record,
+      "deviceAgreementPublicKeyBase64Url",
+      "profile summary",
+    ),
+    signingPublicKeyBase64Url: requiredString(record, "signingPublicKeyBase64Url", "profile summary"),
+    deviceSigningPublicKeyBase64Url: requiredString(
+      record,
+      "deviceSigningPublicKeyBase64Url",
+      "profile summary",
+    ),
+    hasDeviceHalves,
+  };
+}
+
+/** Restore result: the public profile summary plus the revision the sealed store wrote. */
+function parseRestoreResult(raw: string): FscpProfileRestoreResult {
+  const what = "restore result";
+  const record = parseJsonRecord(raw, what);
+  return {
+    ...parseProfileSummaryRecord(record),
+    revision: requiredNumber(record, "revision", what),
+  };
+}
+
+function parseKdfParams(record: Record<string, unknown>, what: string): FscpBackupKdfParams {
+  const kdf = requiredRecord(record, "kdf", what);
+  return {
+    name: requiredString(kdf, "name", what),
+    memoryKiB: requiredNumber(kdf, "memoryKiB", what),
+    iterations: requiredNumber(kdf, "iterations", what),
+    parallelism: requiredNumber(kdf, "parallelism", what),
+    saltBase64Url: requiredString(kdf, "saltBase64Url", what),
+  };
+}
+
+function parseBackupAead(record: Record<string, unknown>, what: string): FscpBackupAead {
+  const aead = requiredRecord(record, "aead", what);
+  return {
+    name: requiredString(aead, "name", what),
+    nonceBase64Url: requiredString(aead, "nonceBase64Url", what),
+  };
+}
+
+function parseKeyBackupPayload(raw: string): FscpKeyBackupPayload {
+  const what = "key backup payload";
+  const record = parseJsonRecord(raw, what);
+  return {
+    version: requiredNumber(record, "version", what),
+    backupRevision: requiredNumber(record, "backupRevision", what),
+    backupKeyId: requiredString(record, "backupKeyId", what),
+    userUuid: requiredString(record, "userUuid", what),
+    primaryKeyEpochId: requiredString(record, "primaryKeyEpochId", what),
+    epochSetRevision: requiredNumber(record, "epochSetRevision", what),
+    epochSetHashBase64Url: requiredString(record, "epochSetHashBase64Url", what),
+    kdf: parseKdfParams(record, what),
+    aead: parseBackupAead(record, what),
+    ciphertextBase64Url: requiredString(record, "ciphertextBase64Url", what),
+  };
+}
+
+function parseRecoveryBackupPayload(raw: string): FscpRecoveryBackupPayload {
+  const what = "recovery backup payload";
+  const record = parseJsonRecord(raw, what);
+  const wordlist = requiredRecord(record, "wordlist", what);
+  return {
+    version: requiredNumber(record, "version", what),
+    recoveryRevision: requiredNumber(record, "recoveryRevision", what),
+    recoveryKeyId: requiredString(record, "recoveryKeyId", what),
+    userUuid: requiredString(record, "userUuid", what),
+    primaryKeyEpochId: requiredString(record, "primaryKeyEpochId", what),
+    epochSetRevision: requiredNumber(record, "epochSetRevision", what),
+    epochSetHashBase64Url: requiredString(record, "epochSetHashBase64Url", what),
+    wordlist: {
+      id: requiredString(wordlist, "id", what),
+      wordsCount: requiredNumber(wordlist, "wordsCount", what),
+    },
+    kdf: parseKdfParams(record, what),
+    aead: parseBackupAead(record, what),
+    ciphertextBase64Url: requiredString(record, "ciphertextBase64Url", what),
+  };
+}
+
+function parseBootstrapSummary(raw: string): FscpBootstrapPlaintextSummary {
+  const what = "bootstrap backup summary";
+  const record = parseJsonRecord(raw, what);
+  const epochs = requiredArray(record, "keyEpochs", what).map((entry) => {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new FscpFacadeError("FSCP facade returned a non-object key epoch", null);
+    }
+    const epoch = entry as Record<string, unknown>;
+    return {
+      keyEpochId: requiredString(epoch, "keyEpochId", what),
+      status: requiredString(epoch, "status", what) as FscpKeyEpochStatus,
+      epochAccountIdentityPublicKeyBase64Url: requiredString(
+        epoch,
+        "epochAccountIdentityPublicKeyBase64Url",
+        what,
+      ),
+      conversationKeyBackupCount: requiredNumber(epoch, "conversationKeyBackupCount", what),
+    };
+  });
+  return { primaryKeyEpochId: requiredString(record, "primaryKeyEpochId", what), keyEpochs: epochs };
+}
+
+function parseUnpinnedDm(raw: string): FscpUnpinnedDm {
+  const record = parseJsonRecord(raw, "unpinned DM");
+  const plaintextRaw = requiredString(record, "plaintextJson", "unpinned DM");
+  const envelopeRaw = requiredString(record, "envelopeJson", "unpinned DM");
+  const envelope = parseJsonRecord(envelopeRaw, "DM envelope");
+  return {
+    plaintext: parsePlaintext(plaintextRaw),
+    envelope: {
+      version: requiredNumber(envelope, "version", "DM envelope"),
+      messageUuid: requiredString(envelope, "messageUuid", "DM envelope"),
+      conversationUuid: requiredString(envelope, "conversationUuid", "DM envelope"),
+      keyEpochId: requiredString(envelope, "keyEpochId", "DM envelope"),
+      senderUserUuid: requiredString(envelope, "senderUserUuid", "DM envelope"),
+      senderDeviceUuid: requiredString(envelope, "senderDeviceUuid", "DM envelope"),
+      messageKeyId: requiredString(envelope, "messageKeyId", "DM envelope"),
+      createdAt: requiredString(envelope, "createdAt", "DM envelope"),
+      ciphertextBase64Url: requiredString(envelope, "ciphertextBase64Url", "DM envelope"),
+      aead: parseBackupAead(envelope, "DM envelope"),
+      recipients: requiredArray(envelope, "recipients", "DM envelope"),
+      ...(typeof envelope.senderSigningPublicKeyBase64Url === "string"
+        ? { senderSigningPublicKeyBase64Url: envelope.senderSigningPublicKeyBase64Url }
+        : {}),
+      ...(typeof envelope.frankTagBase64Url === "string"
+        ? { frankTagBase64Url: envelope.frankTagBase64Url }
+        : {}),
+      ...(typeof envelope.senderSignatureBase64Url === "string"
+        ? { senderSignatureBase64Url: envelope.senderSignatureBase64Url }
+        : {}),
+    },
+  };
+}
+
+function parseGroupOpened(raw: string): FscpGroupOpenedMessage {
+  const what = "group message";
+  const record = parseJsonRecord(raw, what);
+  const plaintext = record.plaintext;
+  if (typeof plaintext !== "object" || plaintext === null) {
+    throw new FscpFacadeError(`FSCP facade returned ${what} without plaintext`, null);
+  }
+  return {
+    plaintext: parsePlaintextValue(plaintext),
+    conversationUuid: requiredString(record, "conversationUuid", what),
+    messageUuid: requiredString(record, "messageUuid", what),
+    senderUserUuid: requiredString(record, "senderUserUuid", what),
+    createdAt: requiredString(record, "createdAt", what),
+  };
+}
+
+function parseOrganizerOpened(raw: string): FscpOrganizerOpenedState {
+  const what = "organizer state";
+  const record = parseJsonRecord(raw, what);
+  const state = parseOrganizerState(requiredRecord(record, "state", what));
+  return {
+    state,
+    revision: requiredNumber(record, "revision", what),
+    updatedAt: requiredString(record, "updatedAt", what),
+  };
+}
+
+/** Shape check of the normalized v1 organizer state the kernel seals and returns. */
+function parseOrganizerState(state: Record<string, unknown>): FscpOrganizerState {
+  const what = "organizer state";
+  if (
+    typeof state.type !== "string" ||
+    typeof state.version !== "number" ||
+    typeof state.clientUpdatedAt !== "string" ||
+    !Array.isArray(state.entities)
+  ) {
+    throw new FscpFacadeError(`FSCP facade returned an unexpected ${what}`, null);
+  }
+  for (const key of [
+    "archivedByPeer",
+    "mutedByPeer",
+    "archivedByConversation",
+    "mutedByConversation",
+  ]) {
+    requiredRecord(state, key, what);
+  }
+  return state as unknown as FscpOrganizerState;
+}
+
 /** Runtime check that the loaded module is the `fscp` wasm-bindgen profile. */
 function assertFscpWasmGlue(module: unknown): FscpWasmGlue {
   if (typeof module !== "object" || module === null) {
@@ -745,6 +1537,28 @@ function assertFscpWasmGlue(module: unknown): FscpWasmGlue {
     typeof candidate.fscp_open_dm_envelope === "function" &&
     typeof candidate.fscp_safety_number === "function" &&
     typeof candidate.fscp_replay_gate_new === "function" &&
+    typeof candidate.fscp_profile_load === "function" &&
+    typeof candidate.fscp_profile_persist === "function" &&
+    typeof candidate.fscp_profile_clear === "function" &&
+    typeof candidate.fscp_create_key_backup === "function" &&
+    typeof candidate.fscp_restore_key_backup === "function" &&
+    typeof candidate.fscp_bootstrap_key_backup_plaintext === "function" &&
+    typeof candidate.fscp_create_recovery_backup === "function" &&
+    typeof candidate.fscp_restore_recovery_backup === "function" &&
+    typeof candidate.fscp_recovery_phrase_generate === "function" &&
+    typeof candidate.fscp_recovery_phrase_normalize === "function" &&
+    typeof candidate.fscp_recovery_phrase_validate === "function" &&
+    typeof candidate.fscp_build_dm_envelope === "function" &&
+    typeof candidate.fscp_open_dm_envelope_unpinned === "function" &&
+    typeof candidate.fscp_build_group_envelope === "function" &&
+    typeof candidate.fscp_open_group_envelope === "function" &&
+    typeof candidate.fscp_is_group_wire === "function" &&
+    typeof candidate.fscp_build_organizer_envelope === "function" &&
+    typeof candidate.fscp_open_organizer_envelope === "function" &&
+    typeof candidate.fscp_is_organizer_wire === "function" &&
+    typeof candidate.fscp_plaintext_preview === "function" &&
+    typeof candidate.fscp_dm_conversation_uuid === "function" &&
+    typeof candidate.fscp_is_dm_wire === "function" &&
     typeof candidate.FscpSessionState === "function" &&
     typeof candidate.FscpReplayGate === "function";
   if (!shape) {
