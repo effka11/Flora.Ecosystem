@@ -23,6 +23,9 @@
 //!   stored profile that does not authenticate for the current owner is a foreign profile:
 //!   the adapter fails closed instead of wiping or overwriting it. Signing out clears it
 //!   through `KeyStorage::clear_all_profiles`.
+//! - [`WebFscpKeyStorage::seal_profile_record`] returns the sealed envelope it wrote, so a
+//!   caller that must hand the state to another store receives ciphertext and a header only:
+//!   the DEK stays inside WebCrypto and the profile never leaves this module in plaintext.
 //!
 //! # Cross-tab note
 //!
@@ -38,7 +41,9 @@ use std::future::Future;
 
 use flora_client::Rng;
 use flora_client_fscp::{FscpProfileRecord, KeyStorage, OwnerSerializer, Sleeper};
-use flora_client_state::{Aead, EnvelopeHeader, StateKind, StateStore, open, seal};
+use flora_client_state::{
+    Aead, ClientStateEnvelope, EnvelopeHeader, StateError, StateKind, StateStore, open, seal,
+};
 use fscp_crypto::CryptoError;
 use fscp_crypto::random::SecureRandom;
 use wasm_bindgen::{JsCast, JsValue};
@@ -169,13 +174,16 @@ impl WebFscpKeyStorage {
         Ok(Some(key))
     }
 
-    async fn read_record(
+    async fn read_envelope(&self) -> Result<Option<ClientStateEnvelope>, WebFscpStorageError> {
+        self.store.read(FSCP_PROFILE_KIND).await.map_err(Into::into)
+    }
+
+    /// Authenticate one stored envelope for `owner_norm` and decode the profile inside it.
+    async fn open_record(
         &self,
+        envelope: &ClientStateEnvelope,
         owner_norm: &str,
-    ) -> Result<Option<FscpProfileRecord>, WebFscpStorageError> {
-        let Some(envelope) = self.store.read(FSCP_PROFILE_KIND).await? else {
-            return Ok(None);
-        };
+    ) -> Result<FscpProfileRecord, WebFscpStorageError> {
         let Some(key) = self.dek(false).await? else {
             return Err(WebFscpStorageError::Unreadable);
         };
@@ -183,15 +191,74 @@ impl WebFscpKeyStorage {
             &WebCryptoAead,
             &key,
             FSCP_PROFILE_KIND,
-            &envelope,
+            envelope,
             owner_norm,
             &self.profile_id,
         )
         .await
         .map_err(|_| WebFscpStorageError::Unreadable)?;
-        serde_json::from_slice(&plaintext)
-            .map(Some)
-            .map_err(|_| WebFscpStorageError::Corrupt)
+        serde_json::from_slice(&plaintext).map_err(|_| WebFscpStorageError::Corrupt)
+    }
+
+    async fn read_record(
+        &self,
+        owner_norm: &str,
+    ) -> Result<Option<FscpProfileRecord>, WebFscpStorageError> {
+        let Some(envelope) = self.read_envelope().await? else {
+            return Ok(None);
+        };
+        self.open_record(&envelope, owner_norm).await.map(Some)
+    }
+
+    /// Seal `record` for `owner_norm` at the next revision and persist it.
+    ///
+    /// The stored envelope is authenticated before the revision is bumped, so a profile that does
+    /// not decrypt for this owner — another account, another origin namespace, a lost DEK,
+    /// tampering — is refused instead of overwritten. The returned envelope carries the header and
+    /// ciphertext only: its nonce/key id are public and the DEK never leaves WebCrypto.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpStorageError::Unreadable`] when the stored envelope does not authenticate for this
+    /// owner, [`WebFscpStorageError::Corrupt`] when it is not a profile record or cannot be
+    /// serialised, [`WebFscpStorageError::Platform`] when IndexedDB is unavailable or a request
+    /// fails, and [`WebFscpStorageError::Crypto`] when WebCrypto refuses key generation or the AEAD.
+    pub async fn seal_profile_record(
+        &mut self,
+        owner_norm: &str,
+        record: &FscpProfileRecord,
+    ) -> Result<ClientStateEnvelope, WebFscpStorageError> {
+        let stored = self.read_envelope().await?;
+        let revision = match &stored {
+            Some(envelope) => {
+                self.open_record(envelope, owner_norm).await?;
+                envelope.revision.saturating_add(1)
+            }
+            None => 1,
+        };
+        let key = self
+            .dek(true)
+            .await?
+            .ok_or(WebFscpStorageError::Unreadable)?;
+        let plaintext = serde_json::to_vec(record).map_err(|_| WebFscpStorageError::Corrupt)?;
+        let nonce = fresh_nonce();
+        let header = EnvelopeHeader {
+            kind: FSCP_PROFILE_KIND,
+            revision,
+            key_id: FSCP_PROFILE_DEK_ID,
+            aead: Aead::Aes256Gcm,
+            nonce: &nonce,
+            account_id: owner_norm,
+            profile_id: &self.profile_id,
+        };
+        let envelope = seal(&WebCryptoAead, &key, &header, &plaintext)
+            .await
+            .map_err(|error| match error {
+                StateError::Adapter(inner) => WebFscpStorageError::Crypto(inner),
+                StateError::Envelope(_) => WebFscpStorageError::Corrupt,
+            })?;
+        self.store.write(envelope.clone()).await?;
+        Ok(envelope)
     }
 }
 
@@ -210,31 +277,9 @@ impl KeyStorage for WebFscpKeyStorage {
         owner_norm: &str,
         record: &FscpProfileRecord,
     ) -> Result<(), Self::Error> {
-        let revision = self
-            .store
-            .read(FSCP_PROFILE_KIND)
-            .await?
-            .map_or(1, |envelope| envelope.revision.saturating_add(1));
-        let key = self
-            .dek(true)
-            .await?
-            .ok_or(WebFscpStorageError::Unreadable)?;
-        let plaintext = serde_json::to_vec(record).map_err(|_| WebFscpStorageError::Corrupt)?;
-        let nonce = fresh_nonce();
-        let header = EnvelopeHeader {
-            kind: FSCP_PROFILE_KIND,
-            revision,
-            key_id: FSCP_PROFILE_DEK_ID,
-            aead: Aead::Aes256Gcm,
-            nonce: &nonce,
-            account_id: owner_norm,
-            profile_id: &self.profile_id,
-        };
-        let envelope = seal(&WebCryptoAead, &key, &header, &plaintext)
+        self.seal_profile_record(owner_norm, record)
             .await
-            .map_err(|_| WebFscpStorageError::Unreadable)?;
-        self.store.write(envelope).await?;
-        Ok(())
+            .map(|_| ())
     }
 
     async fn clear_profile(&mut self, owner_norm: &str) -> Result<(), Self::Error> {

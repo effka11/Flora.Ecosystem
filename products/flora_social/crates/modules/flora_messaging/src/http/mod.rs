@@ -1363,6 +1363,15 @@ mod route_tests {
                 "messaging.e2e.wire.envelope_too_large",
             ),
             (
+                SendMessageError::Rejected {
+                    status: 400,
+                    code: "messaging.e2e.wire.unsupported_suite",
+                    error: "only fscp2 is accepted".into(),
+                },
+                StatusCode::BAD_REQUEST,
+                "messaging.e2e.wire.unsupported_suite",
+            ),
+            (
                 SendMessageError::V2MediaNotSupported,
                 StatusCode::BAD_REQUEST,
                 "messaging.e2e.wire.malformed_envelope",

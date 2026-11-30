@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * Build the `flora-client-web` wasm artifact the browser loads from `public/flora_client/`.
+ * Build the `flora-client-web` wasm artifact the browser loads from `public/flora-client/`.
  *
  * Not part of `predev`/`prebuild`: the runtime treats the artifact as optional and falls back to
  * the legacy TS transport when it is absent (see `lib/realtime_wasm.ts`), so a checkout without a
@@ -13,6 +13,12 @@ import { fileURLToPath } from "node:url";
  *   cargo install wasm-bindgen-cli --version 0.2.126 --locked
  *
  * Usage: `tsx ./scripts/build_flora_client_wasm.ts [core|fscp]` (default `core`).
+ *
+ * Layout: the default `core` profile keeps `public/flora-client/flora_client_web.*` — the file the
+ * realtime loader asks for — and other profiles are written to `public/flora-client/<profile>/`.
+ * One directory per profile means a non-default build can never overwrite the served `core`
+ * artifact, and each facade points at its own path: the FSCP facade loads
+ * `/flora-client/fscp/flora_client_web.js` (`@flora/client-core/fscp/wasm`).
  */
 
 const profile = process.argv[2] === "fscp" ? "fscp" : "core";
@@ -54,7 +60,10 @@ const source = join(
   "flora_client_web.wasm",
 );
 
-const outputDirectory = join(webRoot, "public", "flora-client");
+const outputDirectory =
+  profile === "core"
+    ? join(webRoot, "public", "flora-client")
+    : join(webRoot, "public", "flora-client", profile);
 mkdirSync(outputDirectory, { recursive: true });
 
 const bindgen = spawnSync(

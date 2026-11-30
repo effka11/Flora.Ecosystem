@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
-//! Wasm FSCP facade, slice 1: opaque session state and the read/decrypt path.
+//! Wasm FSCP facade: the opaque session handle, the DM send/open path, sealed persistence and the
+//! FCS-2 replay gate.
 //!
 //! The browser artifact needs a JS surface for the FSCP kernel: `packages/flora_client_core/src/fscp`
 //! re-exported the TypeScript SoT and `flora-client-web` exposed no FSCP export at all
@@ -11,43 +12,69 @@
 //! | [`fscp_abi_version`] | function | ABI version the JS wrappers pin |
 //! | [`fscp_import_session_state`] | function | parse the serialized profile into an opaque [`FscpSessionState`] |
 //! | [`FscpSessionState::open`] | method | open one DM envelope addressed to the account |
+//! | [`FscpSessionState::build_dm_envelope`] | method | build a signed v1 DM wire from the imported state |
+//! | [`FscpSessionState::persist_session_state`] | method | seal the profile; the JS callback receives ciphertext only |
+//! | [`FscpSessionState::open_gated`] | method | gated read: a replay/freshness store is consulted before any decrypt |
 //! | [`fscp_open_dm_envelope`] | function | one-shot open from a serialized state |
 //! | [`fscp_safety_number`] | function | safety number v1 (lowercase hex) |
+//! | [`fscp_replay_gate_new`] | function | replay/freshness store handle for the gated read |
+//! | [`FscpReplayGate`] | handle | `checkReplay`, `storedPlaintext`, `recordRatchetPosition`, `version` |
 //!
 //! # ABI rules
 //!
 //! - **Key material travels only JS→wasm.** [`fscp_import_session_state`] accepts the serialized
-//!   `FscpProfileRecord` the host has already unsealed for the read path; no ABI v1 call returns key
-//!   bytes, a key field or a state blob to JavaScript. The handle is a wasm-bindgen pointer with no
-//!   getters and a redacted `Debug`. **Persistence is not part of ABI v1:** slice 2 adds a sealed
-//!   `persistSessionState` writer whose JS callback receives only ciphertext, so the record never
-//!   crosses back in plaintext.
+//!   `FscpProfileRecord` the host has already unsealed; no call returns key bytes, a key field or a
+//!   state blob to JavaScript. The handle is a wasm-bindgen pointer with methods and no getters, and
+//!   its `Debug` is redacted. [`FscpSessionState::persist_session_state`] serializes the record
+//!   inside Rust, seals it through [`WebFscpKeyStorage`] (a non-extractable AES-256-GCM DEK that
+//!   never leaves WebCrypto) and hands the JS callback the sealed `ClientStateEnvelope` only.
 //! - **Errors are stable numbers.** Every fallible export maps its failure onto a
 //!   [`FscpFacadeErrorCode`] discriminant and throws it as a JS number, so no Rust, libsodium or
 //!   localised message crosses the boundary and the caller can branch on the code.
-//! - **No crypto here.** Decryption, signature verification, RKE unwrap and the safety-number hash
-//!   stay in `fscp-client` / `fscp-crypto`; this module only routes bytes and maps categories.
+//! - **No crypto here.** Wire assembly, decryption, signature verification, RKE unwrap and the
+//!   safety-number hash stay in `fscp-client` / `fscp-crypto`; this module routes bytes, injects the
+//!   platform entropy source and maps categories. The at-rest AEAD is the adapter's in
+//!   [`super::state`], and the key is a `CryptoKey` handle this module never inspects.
 //!
-//! Sending, backup/device flows, key material lifecycle and app wiring are later slices: the read
-//! path is stateless (v1 DM decryption mutates no ratchet state).
+//! # FCS-2 gate
+//!
+//! [`FscpReplayGate`] is the facade's replay/freshness store: the two §5.3/§6.5 duplicate keys, the
+//! three verdicts and the stored result of an accepted message. [`FscpSessionState::open_gated`]
+//! consults it **before** decrypting, refuses to run without it, and returns the stored verdict for
+//! an exact duplicate without touching the store or the wire. The v1 entry
+//! ([`FscpSessionState::open`]) is unchanged: the facade has no dual-read, and nothing in
+//! `/messages` calls the gated entry yet — wiring the v2 parse and the send path belongs to
+//! `FCS2-5a`, which also owns the `fcs2` feature of this crate
+//! (`documents/plan/implementation_plan.md` `FCS2-5a`, review item R40).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::future::Future;
 
-use flora_client_fscp::{FscpLocalMaterial, FscpProfileRecord};
+use flora_client_fscp::{FscpLocalMaterial, FscpProfileRecord, normalize_owner};
+use flora_client_state::ClientStateEnvelope;
 use fscp_client::{
-    DecryptFscpWireEnvelopeParams, FscpDecryptFailureCategory, SafetyNumberInputV1,
-    compute_safety_number_v1, decrypt_fscp_wire_envelope_detailed,
-    local_material_from_profile_record,
+    BuildFscpWireEnvelopeParams, DecryptFscpWireEnvelopeParams, EnvelopeBuildError,
+    FscpDecryptFailureCategory, FscpWireClock, SafetyNumberInputV1, build_fscp_wire_envelope,
+    compute_safety_number_v1, decode_agreement_public_key_bytes,
+    decrypt_fscp_wire_envelope_detailed, local_material_from_profile_record,
 };
 use fscp_crypto::base64url;
+use fscp_crypto::random::SecureRandom;
+use uuid::Uuid;
 use wasm_bindgen::JsValue;
+
+use super::fscp::{WebFscpKeyStorage, WebFscpStorageError, WebSecureRandom};
 
 /// ABI version of the FSCP JS facade.
 ///
 /// Bumped whenever an export changes shape incompatibly; the TS wrappers
 /// (`packages/flora_client_core/src/fscp/wasm.ts`) pin the same number and refuse to load a
 /// module that reports anything else.
-pub const FSCP_FACADE_ABI_VERSION: u32 = 1;
+///
+/// v2 adds the send path, sealed persistence, the gated read and the replay-gate handle, and
+/// extends the frozen code table to 21.
+pub const FSCP_FACADE_ABI_VERSION: u32 = 2;
 
 /// Stable failure codes of the FSCP facade.
 ///
@@ -59,7 +86,7 @@ pub const FSCP_FACADE_ABI_VERSION: u32 = 1;
 pub enum FscpFacadeErrorCode {
     /// The serialized session state is not a decodable profile record.
     InvalidSessionState = 1,
-    /// Reserved for the slice 2 sealed persistence writer: the state could not be serialized.
+    /// The sealed envelope (or the profile record) could not be serialized.
     SessionStateSerialization = 2,
     /// The wire does not start with `fscp1:`.
     NotFscpWire = 3,
@@ -81,6 +108,24 @@ pub enum FscpFacadeErrorCode {
     SenderMismatch = 11,
     /// A safety-number identity key is not 32 bytes of unpadded base64url.
     InvalidSafetyNumberInput = 12,
+    /// A build input is not a UUID, a 32-byte agreement key or a non-empty timestamp.
+    InvalidEnvelopeInput = 13,
+    /// The imported material carries no usable Ed25519 signing seed.
+    SigningKeyUnavailable = 14,
+    /// The kernel refused to assemble the wire (entropy, RKE or serialization).
+    EnvelopeBuildFailed = 15,
+    /// The sealed writer could not run (IndexedDB, WebCrypto or envelope format).
+    SealedStateUnavailable = 16,
+    /// The stored sealed profile does not authenticate for this owner: refuse, never overwrite.
+    ForeignSealedState = 17,
+    /// The gated read was called without a replay/freshness store.
+    ReplayStoreRequired = 18,
+    /// A `messageUuid` is stored with different ratchet coordinates.
+    ReplayIdentityConflict = 19,
+    /// The replay identity is not the expected five-field JSON object.
+    InvalidReplayIdentity = 20,
+    /// The owner id is empty after normalisation.
+    InvalidOwner = 21,
 }
 
 impl FscpFacadeErrorCode {
@@ -90,6 +135,13 @@ impl FscpFacadeErrorCode {
         self as u32
     }
 }
+
+/// Verdict of the inbound replay gate: not seen before, continue.
+pub const FSCP_REPLAY_VERDICT_FRESH: u32 = 0;
+/// Verdict of the inbound replay gate: exact duplicate with a stored result.
+pub const FSCP_REPLAY_VERDICT_EXACT_STORED_REPLAY: u32 = 1;
+/// Verdict of the inbound replay gate: position already consumed, no stored result.
+pub const FSCP_REPLAY_VERDICT_DUPLICATE_WITHOUT_STORED_RESULT: u32 = 2;
 
 /// Map a decryption failure category onto the frozen facade code.
 fn decrypt_code(category: FscpDecryptFailureCategory) -> FscpFacadeErrorCode {
@@ -105,6 +157,28 @@ fn decrypt_code(category: FscpDecryptFailureCategory) -> FscpFacadeErrorCode {
         // `FscpDecryptFailureCategory` is non-exhaustive: a category this facade does not know yet
         // is a malformed envelope for the caller.
         _ => FscpFacadeErrorCode::MalformedEnvelope,
+    }
+}
+
+/// Map a wire-build failure onto the frozen facade code.
+fn build_code(error: &EnvelopeBuildError) -> FscpFacadeErrorCode {
+    match error {
+        // A parsed profile record always carries a 64-byte signing key, so this arm is defensive:
+        // it exists so a material without a seed fails closed instead of signing with another key.
+        EnvelopeBuildError::SigningKeyTooShort => FscpFacadeErrorCode::SigningKeyUnavailable,
+        _ => FscpFacadeErrorCode::EnvelopeBuildFailed,
+    }
+}
+
+/// Map a sealed-store failure onto the frozen facade code.
+fn storage_code(error: &WebFscpStorageError) -> FscpFacadeErrorCode {
+    match error {
+        WebFscpStorageError::Unreadable | WebFscpStorageError::Corrupt => {
+            FscpFacadeErrorCode::ForeignSealedState
+        }
+        WebFscpStorageError::State(_)
+        | WebFscpStorageError::Platform(_)
+        | WebFscpStorageError::Crypto(_) => FscpFacadeErrorCode::SealedStateUnavailable,
     }
 }
 
@@ -125,42 +199,106 @@ fn decode_identity_key(value: &str) -> Result<[u8; 32], FscpFacadeErrorCode> {
     <[u8; 32]>::try_from(bytes).map_err(|_| FscpFacadeErrorCode::InvalidSafetyNumberInput)
 }
 
-/// Parse the serialized state into device material.
-fn parse_session_state(serialized: &str) -> Result<FscpLocalMaterial, FscpFacadeErrorCode> {
-    let record: FscpProfileRecord =
-        serde_json::from_str(serialized).map_err(|_| FscpFacadeErrorCode::InvalidSessionState)?;
-    local_material_from_profile_record(&record)
-        .map_err(|_| FscpFacadeErrorCode::InvalidSessionState)
+/// Parse a wire id; the caller supplies ids, the facade never guesses them.
+fn parse_wire_uuid(value: &str) -> Result<Uuid, FscpFacadeErrorCode> {
+    Uuid::parse_str(value.trim()).map_err(|_| FscpFacadeErrorCode::InvalidEnvelopeInput)
+}
+
+/// Read context of one inbound DM: who views it and which sender the caller pins.
+struct InboundDm<'a> {
+    wire: &'a str,
+    viewer_user_uuid: &'a str,
+    expected_sender_user_uuid: &'a str,
+    expected_sender_device_uuid: Option<&'a str>,
+    allow_unsigned_legacy: bool,
 }
 
 /// Open one DM envelope and verify the sender context.
 fn open_dm(
     material: &FscpLocalMaterial,
-    wire: &str,
-    viewer_user_uuid: &str,
-    expected_sender_user_uuid: &str,
-    expected_sender_device_uuid: Option<&str>,
-    allow_unsigned_legacy: bool,
+    inbound: &InboundDm<'_>,
 ) -> Result<String, FscpFacadeErrorCode> {
     let opened = decrypt_fscp_wire_envelope_detailed(&DecryptFscpWireEnvelopeParams {
-        wire,
-        viewer_user_uuid,
+        wire: inbound.wire,
+        viewer_user_uuid: inbound.viewer_user_uuid,
         agreement_private_key: material.agreement_private_key(),
-        allow_unsigned_legacy,
+        allow_unsigned_legacy: inbound.allow_unsigned_legacy,
     })
     .map_err(|error| decrypt_code(error.category()))?;
 
     let envelope = &opened.envelope;
-    if !same_principal(&envelope.sender_user_uuid, expected_sender_user_uuid) {
+    if !same_principal(
+        &envelope.sender_user_uuid,
+        inbound.expected_sender_user_uuid,
+    ) {
         return Err(FscpFacadeErrorCode::SenderMismatch);
     }
-    if let Some(expected_device) = expected_sender_device_uuid
+    if let Some(expected_device) = inbound.expected_sender_device_uuid
         && !same_principal(&envelope.sender_device_uuid, expected_device)
     {
         return Err(FscpFacadeErrorCode::SenderMismatch);
     }
 
     serde_json::to_string(&opened.plaintext).map_err(|_| FscpFacadeErrorCode::MalformedPlaintext)
+}
+
+/// Explicit inputs of the v1 DM builder.
+///
+/// Every field is caller-supplied: the facade reads no ambient clock and generates no ids, so the
+/// wire it signs is reproducible from the same arguments.
+#[derive(Clone)]
+struct DmEnvelopeInput<'a> {
+    sender_user_uuid: &'a str,
+    receiver_user_uuid: &'a str,
+    receiver_agreement_public_key_base64_url: &'a str,
+    body: &'a str,
+    message_uuid: &'a str,
+    message_key_id: &'a str,
+    created_at: &'a str,
+}
+
+/// Build a signed v1 DM wire with the kernel builder.
+///
+/// The entropy source is injected, so the same material and inputs produce the same wire only when
+/// the caller also passes a deterministic source (tests do; the browser export uses
+/// [`WebSecureRandom`]).
+fn build_dm_wire<R>(
+    rng: &mut R,
+    material: &FscpLocalMaterial,
+    input: &DmEnvelopeInput<'_>,
+) -> Result<String, FscpFacadeErrorCode>
+where
+    R: SecureRandom + ?Sized,
+{
+    let created_at = input.created_at.trim();
+    if created_at.is_empty() {
+        return Err(FscpFacadeErrorCode::InvalidEnvelopeInput);
+    }
+    let receiver_agreement_public_key =
+        decode_agreement_public_key_bytes(input.receiver_agreement_public_key_base64_url)
+            .map_err(|_| FscpFacadeErrorCode::InvalidEnvelopeInput)?;
+
+    build_fscp_wire_envelope(
+        rng,
+        &FscpWireClock {
+            message_uuid: parse_wire_uuid(input.message_uuid)?,
+            message_key_id: parse_wire_uuid(input.message_key_id)?,
+            created_at: created_at.to_owned(),
+        },
+        &BuildFscpWireEnvelopeParams {
+            sender_user_uuid: parse_wire_uuid(input.sender_user_uuid)?,
+            receiver_user_uuid: parse_wire_uuid(input.receiver_user_uuid)?,
+            sender_agreement_private_key: *material.agreement_private_key(),
+            sender_signing_private_key: material.signing_private_key().to_vec(),
+            receiver_agreement_public_key,
+            message_body: Some(input.body.to_owned()),
+            message_payload: None,
+            // Franking stays off until its three-step activation (`documents/security/franking.md`
+            // activation section); enabling it changes the wire.
+            emit_frank_tag: false,
+        },
+    )
+    .map_err(|error| build_code(&error))
 }
 
 /// Safety number v1 from base64url identity public keys.
@@ -178,19 +316,80 @@ fn safety_number_hex(
     }))
 }
 
+/// Sealed writer the facade persists the profile through.
+///
+/// Implemented by [`WebFscpKeyStorage`] in the browser: it owns the revision (`client_state_envelope.md`
+/// §2), the non-extractable DEK and the IndexedDB slot. Tests inject a double, so the sealing contract
+/// — record in, sealed envelope out, nothing else — runs without WebCrypto.
+pub trait FscpStateSealer {
+    /// Seal `record` for `owner_norm` and persist it, returning the sealed envelope.
+    fn seal_profile(
+        &mut self,
+        owner_norm: &str,
+        record: &FscpProfileRecord,
+    ) -> impl Future<Output = Result<ClientStateEnvelope, FscpFacadeErrorCode>>;
+}
+
+impl FscpStateSealer for WebFscpKeyStorage {
+    async fn seal_profile(
+        &mut self,
+        owner_norm: &str,
+        record: &FscpProfileRecord,
+    ) -> Result<ClientStateEnvelope, FscpFacadeErrorCode> {
+        self.seal_profile_record(owner_norm, record)
+            .await
+            .map_err(|error| storage_code(&error))
+    }
+}
+
+/// Seal the handle's profile and serialize the result for the host.
+///
+/// The record is the only plaintext input and the sealed envelope is the only output: the caller
+/// receives a header (`kind`/`revision`/`keyId`/`aead`/`nonce`) and ciphertext.
+async fn persist_sealed_record<S>(
+    state: &FscpSessionState,
+    owner_user_uuid: &str,
+    sealer: &mut S,
+) -> Result<(String, u64), FscpFacadeErrorCode>
+where
+    S: FscpStateSealer,
+{
+    let owner_norm = normalize_owner(owner_user_uuid);
+    if owner_norm.is_empty() {
+        return Err(FscpFacadeErrorCode::InvalidOwner);
+    }
+    let envelope = sealer.seal_profile(&owner_norm, &state.record).await?;
+    let sealed_json = serde_json::to_string(&envelope)
+        .map_err(|_| FscpFacadeErrorCode::SessionStateSerialization)?;
+    Ok((sealed_json, envelope.revision))
+}
+
 /// In-memory FSCP session state imported from its opaque serialized form.
 ///
-/// The handle holds zeroizing key material inside Rust; JavaScript receives a wasm-bindgen pointer
-/// with one method and no fields. Key material travels only from the host into wasm; ABI v1 never
-/// serializes the state back (persistence is slice 2, sealed).
+/// The handle holds zeroizing key material and the profile record inside Rust; JavaScript receives a
+/// wasm-bindgen pointer with methods and no fields. Key material travels only from the host into
+/// wasm, and the only way state leaves this handle is the sealed envelope of
+/// [`Self::persist_session_state`].
 #[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
 pub struct FscpSessionState {
+    record: FscpProfileRecord,
     material: FscpLocalMaterial,
 }
 
 impl fmt::Debug for FscpSessionState {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("FscpSessionState(<redacted>)")
+    }
+}
+
+impl FscpSessionState {
+    /// Parse the serialized profile record and derive its key material.
+    fn parse(serialized: &str) -> Result<Self, FscpFacadeErrorCode> {
+        let record: FscpProfileRecord = serde_json::from_str(serialized)
+            .map_err(|_| FscpFacadeErrorCode::InvalidSessionState)?;
+        let material = local_material_from_profile_record(&record)
+            .map_err(|_| FscpFacadeErrorCode::InvalidSessionState)?;
+        Ok(Self { record, material })
     }
 }
 
@@ -220,14 +419,489 @@ impl FscpSessionState {
     ) -> Result<String, JsValue> {
         open_dm(
             &self.material,
-            wire,
-            viewer_user_uuid,
-            expected_sender_user_uuid,
-            expected_sender_device_uuid.as_deref(),
-            allow_unsigned_legacy,
+            &InboundDm {
+                wire,
+                viewer_user_uuid,
+                expected_sender_user_uuid,
+                expected_sender_device_uuid: expected_sender_device_uuid.as_deref(),
+                allow_unsigned_legacy,
+            },
         )
         .map_err(js_error)
     }
+
+    /// Build a signed v1 DM wire from this state, the two ids and the plaintext body.
+    ///
+    /// The receiver's agreement public key is an input: the caller reads the published
+    /// `UserE2ePublicKey` and passes it as unpadded base64url, so the facade never derives another
+    /// account's key. `message_uuid`, `message_key_id` and `created_at` are inputs as well — the
+    /// facade reads no ambient clock and generates no ids.
+    ///
+    /// # Errors
+    ///
+    /// Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] for a malformed id, key or timestamp,
+    /// [`FscpFacadeErrorCode::SigningKeyUnavailable`] when the material has no signing seed, and
+    /// [`FscpFacadeErrorCode::EnvelopeBuildFailed`] when the kernel refuses the inputs.
+    #[allow(clippy::too_many_arguments)]
+    // The wire inputs stay explicit: a JSON bag would move them behind a parse the caller
+    // already validated, and the frozen v1 builder takes each one separately.
+    #[cfg_attr(
+        feature = "bindings",
+        wasm_bindgen::prelude::wasm_bindgen(js_name = buildDmEnvelope)
+    )]
+    pub fn build_dm_envelope(
+        &self,
+        sender_user_uuid: &str,
+        receiver_user_uuid: &str,
+        receiver_agreement_public_key_base64_url: &str,
+        body: &str,
+        message_uuid: &str,
+        message_key_id: &str,
+        created_at: &str,
+    ) -> Result<String, JsValue> {
+        build_dm_wire(
+            &mut WebSecureRandom,
+            &self.material,
+            &DmEnvelopeInput {
+                sender_user_uuid,
+                receiver_user_uuid,
+                receiver_agreement_public_key_base64_url,
+                body,
+                message_uuid,
+                message_key_id,
+                created_at,
+            },
+        )
+        .map_err(js_error)
+    }
+
+    /// Seal the imported profile with the origin's profile DEK and hand the ciphertext to JS.
+    ///
+    /// `on_sealed(sealedEnvelopeJson)` receives the `ClientStateEnvelope` of the profile kind: the
+    /// header plus AES-256-GCM ciphertext, never the DEK, the record or any base64 key. The
+    /// revision is read from the stored envelope through [`WebFscpKeyStorage`], so a second call
+    /// re-seals at a higher revision, and a stored profile that does not authenticate for
+    /// `owner_user_uuid` is refused with [`FscpFacadeErrorCode::ForeignSealedState`] instead of
+    /// being overwritten. The promise resolves with the revision it wrote.
+    ///
+    /// # Errors
+    ///
+    /// Throws [`FscpFacadeErrorCode::InvalidOwner`] for an empty owner,
+    /// [`FscpFacadeErrorCode::ForeignSealedState`] for a foreign or corrupt stored profile,
+    /// [`FscpFacadeErrorCode::SealedStateUnavailable`] when the sealed writer cannot run, and
+    /// [`FscpFacadeErrorCode::SessionStateSerialization`] when the envelope cannot be serialized.
+    #[cfg_attr(
+        feature = "bindings",
+        wasm_bindgen::prelude::wasm_bindgen(js_name = persistSessionState)
+    )]
+    pub async fn persist_session_state(
+        &self,
+        owner_user_uuid: String,
+        profile_id: String,
+        on_sealed: js_sys::Function,
+    ) -> Result<u32, JsValue> {
+        let mut storage = WebFscpKeyStorage::open(&profile_id)
+            .await
+            .map_err(|error| js_error(storage_code(&error)))?;
+        let (sealed_json, revision) = persist_sealed_record(self, &owner_user_uuid, &mut storage)
+            .await
+            .map_err(js_error)?;
+        on_sealed
+            .call1(&JsValue::NULL, &JsValue::from_str(&sealed_json))
+            .map_err(|_| js_error(FscpFacadeErrorCode::SealedStateUnavailable))?;
+        Ok(u32::try_from(revision).unwrap_or(u32::MAX))
+    }
+
+    /// Gated read of one DM envelope: consult the replay store before any decrypt.
+    ///
+    /// The gate is mandatory: a call without it throws
+    /// [`FscpFacadeErrorCode::ReplayStoreRequired`] and never touches the wire. A fresh wire is
+    /// decrypted and its result recorded; an exact duplicate returns the stored plaintext without
+    /// decrypting and without mutating the gate; a position-only duplicate returns the duplicate
+    /// verdict with no plaintext. The result is the verdict JSON
+    /// (`{"verdict":"fresh"|"exact_stored_replay"|"duplicate_without_stored_result","plaintext":…}`).
+    ///
+    /// `replay_identity_json` is the caller's parse of the two §5.3/§6.5 duplicate keys
+    /// (`senderDeviceUuid`, `messageUuid`, `sessionId`, `dhPublicBase64Url`, `ratchetN`). Deriving
+    /// them from a v2 envelope needs the `fcs2` kernel and is `FCS2-5a` wiring; the entry itself is
+    /// the pure gate surface and is not on any production read path.
+    ///
+    /// # Errors
+    ///
+    /// Throws [`FscpFacadeErrorCode::ReplayStoreRequired`] without a store or identity,
+    /// [`FscpFacadeErrorCode::InvalidReplayIdentity`] for a malformed identity,
+    /// [`FscpFacadeErrorCode::ReplayIdentityConflict`] when the `messageUuid` is stored with other
+    /// coordinates, and the open codes of a fresh wire.
+    #[allow(clippy::too_many_arguments)]
+    // Same reason as the builder: the open context mirrors the v1 entry argument for argument,
+    // and the gate is a handle the caller must pass to reach the decrypt at all.
+    #[cfg_attr(
+        feature = "bindings",
+        wasm_bindgen::prelude::wasm_bindgen(js_name = openDmEnvelopeGated)
+    )]
+    pub fn open_gated(
+        &self,
+        wire: &str,
+        viewer_user_uuid: &str,
+        expected_sender_user_uuid: &str,
+        expected_sender_device_uuid: Option<String>,
+        allow_unsigned_legacy: bool,
+        replay_identity_json: Option<String>,
+        gate: &mut FscpReplayGate,
+    ) -> Result<String, JsValue> {
+        open_dm_gated(
+            &self.material,
+            gate,
+            replay_identity_json.as_deref(),
+            &InboundDm {
+                wire,
+                viewer_user_uuid,
+                expected_sender_user_uuid,
+                expected_sender_device_uuid: expected_sender_device_uuid.as_deref(),
+                allow_unsigned_legacy,
+            },
+        )
+        .map_err(js_error)
+    }
+}
+
+/// `(senderDeviceUuid, messageUuid)` duplicate key of §5.3.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct MessageReplayKey {
+    sender_device_uuid: String,
+    message_uuid: String,
+}
+
+/// `(sessionId, dhPublic, n)` consumed-position key of §6.5.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct RatchetPosition {
+    session_id: String,
+    dh_public: [u8; 32],
+    n: u32,
+}
+
+/// Both replay keys of one inbound wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReplayIdentity {
+    message: MessageReplayKey,
+    position: RatchetPosition,
+}
+
+/// Stored result of the first accepted wire.
+#[derive(Clone, PartialEq, Eq)]
+struct StoredVerdict {
+    position: RatchetPosition,
+    plaintext_json: String,
+}
+
+impl fmt::Debug for StoredVerdict {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StoredVerdict")
+            .field("position", &self.position)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Replay classification of one identity against the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReplayVerdict {
+    Fresh,
+    ExactStoredReplay { plaintext_json: String },
+    DuplicateWithoutStoredResult,
+}
+
+impl ReplayVerdict {
+    /// Frozen numeric vocabulary thrown across the boundary.
+    const fn code(&self) -> u32 {
+        match self {
+            Self::Fresh => FSCP_REPLAY_VERDICT_FRESH,
+            Self::ExactStoredReplay { .. } => FSCP_REPLAY_VERDICT_EXACT_STORED_REPLAY,
+            Self::DuplicateWithoutStoredResult => {
+                FSCP_REPLAY_VERDICT_DUPLICATE_WITHOUT_STORED_RESULT
+            }
+        }
+    }
+
+    /// Verdict name carried in the gate result JSON.
+    const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::ExactStoredReplay { .. } => "exact_stored_replay",
+            Self::DuplicateWithoutStoredResult => "duplicate_without_stored_result",
+        }
+    }
+}
+
+/// Names of the replay-identity JSON object; extra or missing fields fail closed.
+const REPLAY_IDENTITY_FIELDS: [&str; 5] = [
+    "senderDeviceUuid",
+    "messageUuid",
+    "sessionId",
+    "dhPublicBase64Url",
+    "ratchetN",
+];
+
+/// Longest accepted `sessionId`, in bytes.
+const MAX_SESSION_ID_BYTES: usize = 128;
+
+/// Parse the caller's replay identity.
+///
+/// The object is exactly the two duplicate keys of the spec: the uuids are canonicalised, the
+/// ratchet public key must decode to 32 bytes of unpadded base64url and the session id must be a
+/// non-empty token. Anything else is [`FscpFacadeErrorCode::InvalidReplayIdentity`].
+fn parse_replay_identity(json: &str) -> Result<ReplayIdentity, FscpFacadeErrorCode> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| FscpFacadeErrorCode::InvalidReplayIdentity)?;
+    let object = value
+        .as_object()
+        .ok_or(FscpFacadeErrorCode::InvalidReplayIdentity)?;
+    if object.len() != REPLAY_IDENTITY_FIELDS.len()
+        || !REPLAY_IDENTITY_FIELDS
+            .iter()
+            .all(|field| object.contains_key(*field))
+    {
+        return Err(FscpFacadeErrorCode::InvalidReplayIdentity);
+    }
+
+    let field = |name: &str| -> Result<&str, FscpFacadeErrorCode> {
+        object
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .ok_or(FscpFacadeErrorCode::InvalidReplayIdentity)
+    };
+    let canonical_uuid = |name: &str| -> Result<String, FscpFacadeErrorCode> {
+        Uuid::parse_str(field(name)?.trim())
+            .map(|uuid| uuid.to_string())
+            .map_err(|_| FscpFacadeErrorCode::InvalidReplayIdentity)
+    };
+
+    let session_id = field("sessionId")?.trim();
+    if session_id.is_empty() || session_id.len() > MAX_SESSION_ID_BYTES {
+        return Err(FscpFacadeErrorCode::InvalidReplayIdentity);
+    }
+    let dh_public = base64url::decode(field("dhPublicBase64Url")?.trim())
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .ok_or(FscpFacadeErrorCode::InvalidReplayIdentity)?;
+    let n = object
+        .get("ratchetN")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or(FscpFacadeErrorCode::InvalidReplayIdentity)?;
+
+    Ok(ReplayIdentity {
+        message: MessageReplayKey {
+            sender_device_uuid: canonical_uuid("senderDeviceUuid")?,
+            message_uuid: canonical_uuid("messageUuid")?,
+        },
+        position: RatchetPosition {
+            session_id: session_id.to_owned(),
+            dh_public,
+            n,
+        },
+    })
+}
+
+/// In-memory replay/freshness store of the FCS-2 inbound gate.
+///
+/// The store keeps the two §5.3/§6.5 duplicate keys and the result of the first accepted message.
+/// Classification mirrors `fscp_client::v2::replay::classify_inbound_replay_v2` — a stored
+/// `messageUuid` wins over a consumed position, a stored result with different coordinates is a
+/// conflict, and a consumed position without a stored result is a silent drop (D37). The kernel
+/// owner of that rule is the replay module above; `FCS2-5a` replaces this facade-local bookkeeping
+/// with `FscpV2ReplayStore` + `gate_inbound_dm_v2` when the `fcs2` feature reaches this crate.
+///
+/// The store is in memory and process-local: a caller that needs durability persists the verdicts
+/// itself (the kernel's port contract), which is part of the same `FCS2-5a` wiring.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+#[derive(Default)]
+pub struct FscpReplayGate {
+    stored: BTreeMap<MessageReplayKey, StoredVerdict>,
+    positions: BTreeSet<RatchetPosition>,
+    version: u32,
+}
+
+impl fmt::Debug for FscpReplayGate {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FscpReplayGate")
+            .field("stored", &self.stored.len())
+            .field("positions", &self.positions.len())
+            .field("version", &self.version)
+            .finish()
+    }
+}
+
+impl FscpReplayGate {
+    /// An empty store: every wire is fresh until it is recorded.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Classify one identity without mutating the store.
+    fn classify(&self, identity: &ReplayIdentity) -> Result<ReplayVerdict, FscpFacadeErrorCode> {
+        if let Some(stored) = self.stored.get(&identity.message) {
+            if stored.position != identity.position {
+                return Err(FscpFacadeErrorCode::ReplayIdentityConflict);
+            }
+            return Ok(ReplayVerdict::ExactStoredReplay {
+                plaintext_json: stored.plaintext_json.clone(),
+            });
+        }
+        if self.positions.contains(&identity.position) {
+            return Ok(ReplayVerdict::DuplicateWithoutStoredResult);
+        }
+        Ok(ReplayVerdict::Fresh)
+    }
+
+    /// Record an accepted message: its stored plaintext and its consumed position.
+    fn record(&mut self, identity: &ReplayIdentity, plaintext_json: &str) {
+        self.stored.insert(
+            identity.message.clone(),
+            StoredVerdict {
+                position: identity.position.clone(),
+                plaintext_json: plaintext_json.to_owned(),
+            },
+        );
+        self.positions.insert(identity.position.clone());
+        self.bump();
+    }
+
+    /// Consume a position without a stored result (kernel `put_ratchet_position`).
+    fn record_position(&mut self, identity: &ReplayIdentity) {
+        self.positions.insert(identity.position.clone());
+        self.bump();
+    }
+
+    /// Parse and classify one replay identity, without crossing the JS boundary.
+    fn classify_json(
+        &self,
+        replay_identity_json: &str,
+    ) -> Result<ReplayVerdict, FscpFacadeErrorCode> {
+        let identity = parse_replay_identity(replay_identity_json)?;
+        self.classify(&identity)
+    }
+
+    /// Stored plaintext JSON of an exact replay, without crossing the JS boundary.
+    fn stored_plaintext_json(
+        &self,
+        replay_identity_json: &str,
+    ) -> Result<Option<String>, FscpFacadeErrorCode> {
+        match self.classify_json(replay_identity_json)? {
+            ReplayVerdict::ExactStoredReplay { plaintext_json } => Ok(Some(plaintext_json)),
+            ReplayVerdict::Fresh | ReplayVerdict::DuplicateWithoutStoredResult => Ok(None),
+        }
+    }
+
+    /// Advance the mutation counter read by [`Self::version`].
+    fn bump(&mut self) {
+        self.version = self.version.saturating_add(1);
+    }
+}
+
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+impl FscpReplayGate {
+    /// Classify one identity: `0` fresh, `1` exact stored replay, `2` position-only duplicate.
+    ///
+    /// A pure read: the store is not mutated, so a caller can ask before deciding to decrypt.
+    ///
+    /// # Errors
+    ///
+    /// Throws [`FscpFacadeErrorCode::InvalidReplayIdentity`] for a malformed object and
+    /// [`FscpFacadeErrorCode::ReplayIdentityConflict`] when the `messageUuid` is stored with other
+    /// ratchet coordinates.
+    #[cfg_attr(
+        feature = "bindings",
+        wasm_bindgen::prelude::wasm_bindgen(js_name = checkReplay)
+    )]
+    pub fn check_replay(&self, replay_identity_json: &str) -> Result<u32, JsValue> {
+        self.classify_json(replay_identity_json)
+            .map(|verdict| verdict.code())
+            .map_err(js_error)
+    }
+
+    /// Stored plaintext JSON of an exact replay, or `null` when nothing is stored.
+    ///
+    /// # Errors
+    ///
+    /// Throws the same codes as [`Self::check_replay`]; a stored `messageUuid` with different
+    /// coordinates is a conflict, never an empty result.
+    #[cfg_attr(
+        feature = "bindings",
+        wasm_bindgen::prelude::wasm_bindgen(js_name = storedPlaintext)
+    )]
+    pub fn stored_plaintext(&self, replay_identity_json: &str) -> Result<Option<String>, JsValue> {
+        self.stored_plaintext_json(replay_identity_json)
+            .map_err(js_error)
+    }
+
+    /// Mark `(sessionId, dhPublic, n)` consumed without storing a plaintext.
+    ///
+    /// # Errors
+    ///
+    /// Throws [`FscpFacadeErrorCode::InvalidReplayIdentity`] for a malformed object.
+    #[cfg_attr(
+        feature = "bindings",
+        wasm_bindgen::prelude::wasm_bindgen(js_name = recordRatchetPosition)
+    )]
+    pub fn record_ratchet_position(&mut self, replay_identity_json: &str) -> Result<(), JsValue> {
+        let identity = parse_replay_identity(replay_identity_json).map_err(js_error)?;
+        self.record_position(&identity);
+        Ok(())
+    }
+
+    /// Mutation counter: bumped by every recorded verdict and never by a duplicate read.
+    #[cfg_attr(
+        feature = "bindings",
+        wasm_bindgen::prelude::wasm_bindgen(js_name = version)
+    )]
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+}
+
+/// Build the gate result JSON.
+fn gate_result_json(
+    verdict: &ReplayVerdict,
+    plaintext_json: Option<&str>,
+) -> Result<String, FscpFacadeErrorCode> {
+    let plaintext = match plaintext_json {
+        Some(raw) => serde_json::from_str::<serde_json::Value>(raw)
+            .map_err(|_| FscpFacadeErrorCode::MalformedPlaintext)?,
+        None => serde_json::Value::Null,
+    };
+    Ok(serde_json::json!({
+        "verdict": verdict.as_str(),
+        "verdictCode": verdict.code(),
+        "plaintext": plaintext,
+    })
+    .to_string())
+}
+
+/// Gate one inbound DM before any decrypt.
+fn open_dm_gated(
+    material: &FscpLocalMaterial,
+    gate: &mut FscpReplayGate,
+    replay_identity_json: Option<&str>,
+    inbound: &InboundDm<'_>,
+) -> Result<String, FscpFacadeErrorCode> {
+    let replay_identity_json =
+        replay_identity_json.ok_or(FscpFacadeErrorCode::ReplayStoreRequired)?;
+    let identity = parse_replay_identity(replay_identity_json)?;
+    let verdict = gate.classify(&identity)?;
+
+    let plaintext_json = match &verdict {
+        ReplayVerdict::Fresh => {
+            let plaintext = open_dm(material, inbound)?;
+            gate.record(&identity, &plaintext);
+            Some(plaintext)
+        }
+        ReplayVerdict::ExactStoredReplay { plaintext_json } => Some(plaintext_json.clone()),
+        ReplayVerdict::DuplicateWithoutStoredResult => None,
+    };
+    gate_result_json(&verdict, plaintext_json.as_deref())
 }
 
 /// ABI version of the FSCP JS facade.
@@ -245,9 +919,7 @@ pub fn fscp_abi_version() -> u32 {
 /// record (bad JSON, non-canonical base64url, unexpected key length, partial device keys).
 #[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn fscp_import_session_state(serialized: &str) -> Result<FscpSessionState, JsValue> {
-    parse_session_state(serialized)
-        .map(|material| FscpSessionState { material })
-        .map_err(js_error)
+    FscpSessionState::parse(serialized).map_err(js_error)
 }
 
 /// Open one DM envelope from a serialized session state (one-shot variant of
@@ -266,14 +938,16 @@ pub fn fscp_open_dm_envelope(
     expected_sender_device_uuid: Option<String>,
     allow_unsigned_legacy: bool,
 ) -> Result<String, JsValue> {
-    let material = parse_session_state(session_state).map_err(js_error)?;
+    let state = FscpSessionState::parse(session_state).map_err(js_error)?;
     open_dm(
-        &material,
-        wire,
-        viewer_user_uuid,
-        expected_sender_user_uuid,
-        expected_sender_device_uuid.as_deref(),
-        allow_unsigned_legacy,
+        &state.material,
+        &InboundDm {
+            wire,
+            viewer_user_uuid,
+            expected_sender_user_uuid,
+            expected_sender_device_uuid: expected_sender_device_uuid.as_deref(),
+            allow_unsigned_legacy,
+        },
     )
     .map_err(js_error)
 }
@@ -303,17 +977,33 @@ pub fn fscp_safety_number(
     .map_err(js_error)
 }
 
+/// Fresh replay/freshness store for [`FscpSessionState::open_gated`].
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+#[must_use]
+pub fn fscp_replay_gate_new() -> FscpReplayGate {
+    FscpReplayGate::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use std::cell::RefCell;
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread::{self, Thread};
+
+    use flora_client_state::{
+        Aead, AeadAdapter, EnvelopeHeader, StateError, StateKind, open as open_state,
+        seal as seal_state,
+    };
     use fscp_client::{
-        BuildFscpWireEnvelopeParams, FscpWireClock, build_fscp_wire_envelope,
-        create_initial_fscp_identity, derive_agreement_public_key_bytes,
+        FscpWireClock, build_fscp_wire_envelope, create_initial_fscp_identity,
+        derive_agreement_public_key_bytes, local_material_from_profile_record,
         profile_record_from_local_material,
     };
     use fscp_crypto::CryptoError;
-    use fscp_crypto::random::SecureRandom;
     use uuid::Uuid;
 
     const SENDER: &str = "11111111-1111-4111-8111-111111111111";
@@ -322,6 +1012,13 @@ mod tests {
     const MESSAGE: &str = "44444444-4444-4444-8444-444444444444";
     const MESSAGE_KEY: &str = "55555555-5555-4555-8555-555555555555";
     const CREATED_AT: &str = "2026-11-29T12:00:00.000Z";
+    const OWNER: &str = SENDER;
+    const PROFILE_ID: &str = "messaging.chat.flora-s.net.v1";
+    const DH_PUBLIC: &str = "Wg8lBhcfAbWkQ5bYZUVBnYqRVNbkOkFXEfoV95IiNIc";
+    const SESSION_ID: &str = "66666666-6666-4666-8666-666666666666";
+
+    /// Frozen v1 DM wire: this facade builder, counter RNG, the ids above and body "golden".
+    const GOLDEN_V1_WIRE: &str = "fscp1:eyJ2ZXJzaW9uIjoxLCJtZXNzYWdlVXVpZCI6IjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTQ0NDQ0NDQ0NDQ0NCIsImNvbnZlcnNhdGlvblV1aWQiOiI1MmFiZmYyYy0wMDY0LTU3NDAtODA2Mi1lNGQ3MmE3ZjZjNWYiLCJrZXlFcG9jaElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwic2VuZGVyVXNlclV1aWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJzZW5kZXJEZXZpY2VVdWlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwibWVzc2FnZUtleUlkIjoiNTU1NTU1NTUtNTU1NS00NTU1LTg1NTUtNTU1NTU1NTU1NTU1IiwiY3JlYXRlZEF0IjoiMjAyNi0xMS0yOVQxMjowMDowMC4wMDBaIiwiY2lwaGVydGV4dEJhc2U2NFVybCI6IldKY1BEVFRQbEJiR25FN3dlbmZaa04wRFRrNVk0WVItOG4wQTBabFo3UEtjWm1qZ3hhMDI0VVd1YldISlVBRExGNDFlX1YyLWhVQmZUMkRlUlRuWkduYUJHSkkxYTdVaDdNUVNGdk40d3VkLTBRcGtFREljalNvcTdlWmxOZlQ2LW1WclFfZE13cUNidkNiaWNQWE9BVVVFd0o5N3hHU0RMSnFHZmhPRXlfMVNISWR1TU5RV0ctaUlUZnBpMUJFcWxDcGxaTGpwSDN5YjVLVHU5RDVGbjhNQWQ3U3l3UzdMVjdvTTItWUoyQ1c5TmI0V2xMOVVJTjFmTGlyQmVJTlB5YXJ1ck1lRjdGREZlSlBSdlYzX2FMc1J5ODEzWGJkVVdZN0piQjR3N2tKWlVZQkNjOVJ2bFVNOGlPWEFIb3NUTVViN2ZSbXgwUG83bEROOWhMYlVMRS1LSTBzeDYyWmg0eWViNm5lZ3hFcyIsImFlYWQiOnsibmFtZSI6InhjaGFjaGEyMC1wb2x5MTMwNSIsIm5vbmNlQmFzZTY0VXJsIjoicGdzZEV4bGI1R2g5bHlBaUxPaGdvRkpLZEY0TkhGckwifSwicmVjaXBpZW50cyI6W3sidXNlclV1aWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJkZXZpY2VVdWlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicmVjaXBpZW50S2V5RW52ZWxvcGUiOnsidmVyc2lvbiI6MSwiYWxnb3JpdGhtIjoieDI1NTE5LWhrZGYteGNoYWNoYTIwcG9seTEzMDUiLCJlcGhlbWVyYWxQdWJsaWNLZXlCYXNlNjRVcmwiOiJJN0NNbWtlQlFUa2hNLTZGNGNwQjZtTGN6c2FmdFJGdG9IRTRBYlJiaEhVIiwicmVjaXBpZW50QWdyZWVtZW50UHVibGljS2V5SWQiOiI0NDYxODg0MC0zMWMzLTU0YWItOWRhMS1iMmYwMDFhYjEwZDAiLCJwcmVLZXlJZCI6bnVsbCwic2FsdEJhc2U2NFVybCI6ImJpQkJ3ZmdWQXlFR3JlNWNKY2d6a0F5d2R2ZGFwNWFhX0VXMXNLblNuLXciLCJhZWFkIjp7Im5hbWUiOiJ4Y2hhY2hhMjAtcG9seTEzMDUiLCJub25jZUJhc2U2NFVybCI6IkhwV3VVblN0QXlBVnBRVXh2ZUFYRVl6VkxyVEdvY1hzIn0sImNpcGhlcnRleHRCYXNlNjRVcmwiOiJFQXM5SWEtSFo3T1VlRkE2cTdkT2ZhZW5oY0llaEoydmg0dnNBcy1sRGd2SklUVlduNmhsdU5pOHN5NWRKNi1wIn19LHsidXNlclV1aWQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJkZXZpY2VVdWlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicmVjaXBpZW50S2V5RW52ZWxvcGUiOnsidmVyc2lvbiI6MSwiYWxnb3JpdGhtIjoieDI1NTE5LWhrZGYteGNoYWNoYTIwcG9seTEzMDUiLCJlcGhlbWVyYWxQdWJsaWNLZXlCYXNlNjRVcmwiOiJyOHZwSENZcUlGTTdtRzVxWVo5ejQ3aG5RdnVyMVFqM2dySmNScUFrY1RZIiwicmVjaXBpZW50QWdyZWVtZW50UHVibGljS2V5SWQiOiIzNmE1MzlmNy00NTA3LTVmYWMtOTZjNy1kODJhNmQ5OTY4MjYiLCJwcmVLZXlJZCI6bnVsbCwic2FsdEJhc2U2NFVybCI6InJ3TzlvVjFDV0FaajdCMWZ3SGFsWEVPNzgxZzIxeUVqTlBqdDNnTDlKamMiLCJhZWFkIjp7Im5hbWUiOiJ4Y2hhY2hhMjAtcG9seTEzMDUiLCJub25jZUJhc2U2NFVybCI6IjU2NEtIcUo4NEhvUkVhb2w5Nkh4UjFsVE9WcEl4RENyIn0sImNpcGhlcnRleHRCYXNlNjRVcmwiOiJBSFNOVno5eEctSVZsSVFpQ2stMUlYUF80ajkwb2d4XzQ4VGpBLXB4aGd1blVRck9lSUtSVTU4ZWlaLVV1empzIn19XSwic2VuZGVyU2lnbmluZ1B1YmxpY0tleUJhc2U2NFVybCI6Inp6Vkhmck55SEI4Ylp4Z1k2WDdmUDVya1dDeVllcVFBVjdIQ2pBUUNLeVEiLCJzZW5kZXJTaWduYXR1cmVCYXNlNjRVcmwiOiJpU0JtVUktTzNuUzNwYU1KR09CVURJYXBxeGRicXV0TWJKZ2VKTUlkQ25ocHcxMjd0ZkdFdkN5N2M4ZXBqaEVnNzQzVXctTEtsZGYxTnlpWWtoU1lCdyJ9";
 
     /// Deterministic byte source: the tests need distinct keys, not entropy.
     struct CounterRng(u64);
@@ -370,14 +1067,216 @@ mod tests {
         .expect("wire")
     }
 
-    #[test]
-    fn abi_version_is_pinned() {
-        assert_eq!(fscp_abi_version(), FSCP_FACADE_ABI_VERSION);
-        assert_eq!(fscp_abi_version(), 1);
+    fn inbound<'a>(
+        wire: &'a str,
+        expected_sender: &'a str,
+        allow_unsigned_legacy: bool,
+    ) -> InboundDm<'a> {
+        InboundDm {
+            wire,
+            viewer_user_uuid: RECEIVER,
+            expected_sender_user_uuid: expected_sender,
+            expected_sender_device_uuid: None,
+            allow_unsigned_legacy,
+        }
+    }
+
+    fn replay_identity(sender_device: &str, message: &str, n: u32) -> String {
+        format!(
+            "{{\"senderDeviceUuid\":\"{sender_device}\",\"messageUuid\":\"{message}\",\
+             \"sessionId\":\"{SESSION_ID}\",\"dhPublicBase64Url\":\"{DH_PUBLIC}\",\
+             \"ratchetN\":{n}}}"
+        )
+    }
+
+    /// Hand-written executor: the crate is async-only through its ports (no async runtime).
+    struct ThreadWaker(Thread);
+
+    impl Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = pin!(future);
+        let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+        let mut context = Context::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => thread::park(),
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct TestAeadError;
+
+    impl fmt::Display for TestAeadError {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("aead authentication failed")
+        }
+    }
+
+    impl std::error::Error for TestAeadError {}
+
+    /// Deterministic reversible AEAD double: XOR with the key plus an 8-byte tag over
+    /// `aad || nonce || plaintext`. The envelope format, AAD and revision rule are the real ones.
+    struct XorAead;
+
+    #[derive(Clone)]
+    struct TestKey(Vec<u8>);
+
+    fn tag(aad: &[u8], nonce: &[u8], body: &[u8]) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in aad.iter().chain(nonce).chain(body) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    impl AeadAdapter for XorAead {
+        type Key = TestKey;
+        type Error = TestAeadError;
+
+        async fn seal(
+            &self,
+            key: &Self::Key,
+            nonce: &[u8],
+            aad: &[u8],
+            plaintext: &[u8],
+        ) -> Result<Vec<u8>, Self::Error> {
+            let mut out: Vec<u8> = plaintext
+                .iter()
+                .enumerate()
+                .map(|(index, byte)| byte ^ key.0[index % key.0.len()])
+                .collect();
+            out.extend_from_slice(&tag(aad, nonce, plaintext).to_be_bytes());
+            Ok(out)
+        }
+
+        async fn open(
+            &self,
+            key: &Self::Key,
+            nonce: &[u8],
+            aad: &[u8],
+            ciphertext: &[u8],
+        ) -> Result<Vec<u8>, Self::Error> {
+            let (body, tag_bytes) =
+                ciphertext.split_at(ciphertext.len().checked_sub(8).ok_or(TestAeadError)?);
+            let plaintext: Vec<u8> = body
+                .iter()
+                .enumerate()
+                .map(|(index, byte)| byte ^ key.0[index % key.0.len()])
+                .collect();
+            if tag(aad, nonce, &plaintext).to_be_bytes() != tag_bytes {
+                return Err(TestAeadError);
+            }
+            Ok(plaintext)
+        }
+    }
+
+    /// Sealer that runs the real envelope format over the AEAD double and keeps the revision the
+    /// way `WebFscpKeyStorage` does: read the stored envelope, authenticate it, bump, seal.
+    struct RecordingSealer {
+        key: TestKey,
+        stored: RefCell<Option<ClientStateEnvelope>>,
+        sealed_records: RefCell<Vec<FscpProfileRecord>>,
+        foreign: bool,
+    }
+
+    impl RecordingSealer {
+        fn new() -> Self {
+            Self {
+                key: TestKey(vec![0x5a, 0x11, 0x03, 0x77]),
+                stored: RefCell::new(None),
+                sealed_records: RefCell::new(Vec::new()),
+                foreign: false,
+            }
+        }
+
+        fn with_foreign_profile() -> Self {
+            Self {
+                foreign: true,
+                ..Self::new()
+            }
+        }
+
+        fn revision(&self) -> u64 {
+            self.stored
+                .borrow()
+                .as_ref()
+                .map_or(0, |envelope| envelope.revision)
+        }
+    }
+
+    impl FscpStateSealer for RecordingSealer {
+        async fn seal_profile(
+            &mut self,
+            owner_norm: &str,
+            record: &FscpProfileRecord,
+        ) -> Result<ClientStateEnvelope, FscpFacadeErrorCode> {
+            if self.foreign {
+                return Err(FscpFacadeErrorCode::ForeignSealedState);
+            }
+            let revision = self.revision().saturating_add(1);
+            let nonce = [0x31_u8; 12];
+            let plaintext = serde_json::to_vec(record)
+                .map_err(|_| FscpFacadeErrorCode::SessionStateSerialization)?;
+            let header = EnvelopeHeader {
+                kind: StateKind::FscpProfile,
+                revision,
+                key_id: "fscp-profile-dek-v1",
+                aead: Aead::Aes256Gcm,
+                nonce: &nonce,
+                account_id: owner_norm,
+                profile_id: PROFILE_ID,
+            };
+            let envelope = seal_state(&XorAead, &self.key, &header, &plaintext)
+                .await
+                .map_err(|error| match error {
+                    StateError::Adapter(_) => FscpFacadeErrorCode::SealedStateUnavailable,
+                    StateError::Envelope(_) => FscpFacadeErrorCode::SessionStateSerialization,
+                })?;
+            self.sealed_records.borrow_mut().push(record.clone());
+            *self.stored.borrow_mut() = Some(envelope.clone());
+            Ok(envelope)
+        }
+    }
+
+    fn open_sealed(
+        key: &TestKey,
+        envelope: &ClientStateEnvelope,
+        owner_norm: &str,
+    ) -> Result<Vec<u8>, FscpFacadeErrorCode> {
+        block_on(open_state(
+            &XorAead,
+            key,
+            StateKind::FscpProfile,
+            envelope,
+            owner_norm,
+            PROFILE_ID,
+        ))
+        .map_err(|error| match error {
+            StateError::Adapter(_) => FscpFacadeErrorCode::ForeignSealedState,
+            StateError::Envelope(_) => FscpFacadeErrorCode::SealedStateUnavailable,
+        })
     }
 
     #[test]
-    fn error_codes_are_frozen_one_through_twelve() {
+    fn abi_version_is_pinned() {
+        assert_eq!(fscp_abi_version(), FSCP_FACADE_ABI_VERSION);
+        assert_eq!(fscp_abi_version(), 2);
+    }
+
+    #[test]
+    fn error_codes_are_frozen_one_through_twenty_one() {
         let frozen = [
             (FscpFacadeErrorCode::InvalidSessionState, 1),
             (FscpFacadeErrorCode::SessionStateSerialization, 2),
@@ -391,10 +1290,37 @@ mod tests {
             (FscpFacadeErrorCode::MalformedPlaintext, 10),
             (FscpFacadeErrorCode::SenderMismatch, 11),
             (FscpFacadeErrorCode::InvalidSafetyNumberInput, 12),
+            (FscpFacadeErrorCode::InvalidEnvelopeInput, 13),
+            (FscpFacadeErrorCode::SigningKeyUnavailable, 14),
+            (FscpFacadeErrorCode::EnvelopeBuildFailed, 15),
+            (FscpFacadeErrorCode::SealedStateUnavailable, 16),
+            (FscpFacadeErrorCode::ForeignSealedState, 17),
+            (FscpFacadeErrorCode::ReplayStoreRequired, 18),
+            (FscpFacadeErrorCode::ReplayIdentityConflict, 19),
+            (FscpFacadeErrorCode::InvalidReplayIdentity, 20),
+            (FscpFacadeErrorCode::InvalidOwner, 21),
         ];
         for (variant, code) in frozen {
             assert_eq!(variant.code(), code, "{variant:?}");
         }
+    }
+
+    #[test]
+    fn storage_failures_map_onto_two_codes() {
+        assert_eq!(
+            storage_code(&WebFscpStorageError::Unreadable),
+            FscpFacadeErrorCode::ForeignSealedState
+        );
+        assert_eq!(
+            storage_code(&WebFscpStorageError::Corrupt),
+            FscpFacadeErrorCode::ForeignSealedState
+        );
+        assert_eq!(
+            storage_code(&WebFscpStorageError::Platform(
+                super::super::state_db::StateDbError::Unavailable
+            )),
+            FscpFacadeErrorCode::SealedStateUnavailable
+        );
     }
 
     #[test]
@@ -410,7 +1336,7 @@ mod tests {
         for blob in ["", "{}", "not json", "[1,2,3]"] {
             assert!(
                 matches!(
-                    parse_session_state(blob),
+                    FscpSessionState::parse(blob),
                     Err(FscpFacadeErrorCode::InvalidSessionState)
                 ),
                 "{blob:?}"
@@ -424,7 +1350,7 @@ mod tests {
         let receiver = material(32);
         let wire = dm_wire(&sender, &receiver, "hello facade");
 
-        let state = fscp_import_session_state(&serialize(&receiver)).expect("state");
+        let state = FscpSessionState::parse(&serialize(&receiver)).expect("state");
         let plaintext_json = state
             .open(&wire, RECEIVER, SENDER, None, false)
             .expect("opened");
@@ -459,10 +1385,17 @@ mod tests {
         let sender = material(51);
         let receiver = material(52);
         let wire = dm_wire(&sender, &receiver, "private");
-        let state = fscp_import_session_state(&serialize(&material(53))).expect("state");
+        let state = FscpSessionState::parse(&serialize(&material(53))).expect("state");
 
+        let wrong_viewer = InboundDm {
+            wire: &wire,
+            viewer_user_uuid: OTHER_SENDER,
+            expected_sender_user_uuid: SENDER,
+            expected_sender_device_uuid: None,
+            allow_unsigned_legacy: false,
+        };
         assert_eq!(
-            open_dm(&state.material, &wire, OTHER_SENDER, SENDER, None, false),
+            open_dm(&state.material, &wrong_viewer),
             Err(FscpFacadeErrorCode::NoRecipientEntry)
         );
     }
@@ -472,32 +1405,32 @@ mod tests {
         let sender = material(61);
         let receiver = material(62);
         let wire = dm_wire(&sender, &receiver, "who sent this");
-        let state = fscp_import_session_state(&serialize(&receiver)).expect("state");
+        let state = FscpSessionState::parse(&serialize(&receiver)).expect("state");
 
         assert_eq!(
-            open_dm(&state.material, &wire, RECEIVER, OTHER_SENDER, None, false),
+            open_dm(&state.material, &inbound(&wire, OTHER_SENDER, false)),
             Err(FscpFacadeErrorCode::SenderMismatch)
         );
+        let pinned_device = InboundDm {
+            wire: &wire,
+            viewer_user_uuid: RECEIVER,
+            expected_sender_user_uuid: SENDER,
+            expected_sender_device_uuid: Some(OTHER_SENDER),
+            allow_unsigned_legacy: false,
+        };
         assert_eq!(
-            open_dm(
-                &state.material,
-                &wire,
-                RECEIVER,
-                SENDER,
-                Some(OTHER_SENDER),
-                false
-            ),
+            open_dm(&state.material, &pinned_device),
             Err(FscpFacadeErrorCode::SenderMismatch)
         );
+        let missing_device = InboundDm {
+            wire: &wire,
+            viewer_user_uuid: RECEIVER,
+            expected_sender_user_uuid: SENDER,
+            expected_sender_device_uuid: Some("77777777-7777-4777-8777-777777777777"),
+            allow_unsigned_legacy: false,
+        };
         assert_eq!(
-            open_dm(
-                &state.material,
-                &wire,
-                RECEIVER,
-                SENDER,
-                Some("66666666-6666-4666-8666-666666666666"),
-                false
-            ),
+            open_dm(&state.material, &missing_device),
             Err(FscpFacadeErrorCode::SenderMismatch)
         );
     }
@@ -507,10 +1440,10 @@ mod tests {
         let sender = material(71);
         let receiver = material(72);
         let wire = dm_wire(&sender, &receiver, "tamper me");
-        let state = fscp_import_session_state(&serialize(&receiver)).expect("state");
+        let state = FscpSessionState::parse(&serialize(&receiver)).expect("state");
 
         assert_eq!(
-            open_dm(&state.material, "not-fscp", RECEIVER, SENDER, None, false),
+            open_dm(&state.material, &inbound("not-fscp", SENDER, false)),
             Err(FscpFacadeErrorCode::NotFscpWire)
         );
 
@@ -518,7 +1451,7 @@ mod tests {
         let last = bytes.len() - 2;
         bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
         let tampered = String::from_utf8(bytes).expect("utf8");
-        let code = open_dm(&state.material, &tampered, RECEIVER, SENDER, None, false)
+        let code = open_dm(&state.material, &inbound(&tampered, SENDER, false))
             .expect_err("tampered wire must fail");
         assert!(matches!(
             code,
@@ -574,5 +1507,473 @@ mod tests {
                 "{key:?}"
             );
         }
+    }
+
+    #[test]
+    fn build_errors_map_onto_frozen_codes() {
+        assert_eq!(
+            build_code(&EnvelopeBuildError::SigningKeyTooShort),
+            FscpFacadeErrorCode::SigningKeyUnavailable
+        );
+        assert_eq!(
+            build_code(&EnvelopeBuildError::Serialize(
+                serde_json::from_str::<serde_json::Value>("not json").expect_err("invalid json")
+            )),
+            FscpFacadeErrorCode::EnvelopeBuildFailed
+        );
+    }
+
+    #[test]
+    fn the_builder_produces_the_frozen_v1_wire() {
+        let sender = material(91);
+        let receiver = material(92);
+        let receiver_key = base64url::encode(&derive_agreement_public_key_bytes(&receiver));
+        let input = DmEnvelopeInput {
+            sender_user_uuid: SENDER,
+            receiver_user_uuid: RECEIVER,
+            receiver_agreement_public_key_base64_url: &receiver_key,
+            body: "golden",
+            message_uuid: MESSAGE,
+            message_key_id: MESSAGE_KEY,
+            created_at: CREATED_AT,
+        };
+
+        let first = build_dm_wire(&mut CounterRng(7), &sender, &input).expect("wire");
+        let second = build_dm_wire(&mut CounterRng(7), &sender, &input).expect("wire");
+
+        assert_eq!(first, second, "the same inputs and entropy must repeat");
+        assert!(first.starts_with("fscp1:"), "v1 wire prefix");
+        assert_eq!(first.len(), 3002, "the padded v1 wire is byte-stable");
+        // Provenance: produced by this builder with the counter RNG above. A change in the frozen
+        // v1 bytes fails here as well as in the kernel vectors.
+        assert_eq!(first, GOLDEN_V1_WIRE);
+    }
+
+    #[test]
+    fn a_built_wire_opens_through_the_facade() {
+        let sender = material(93);
+        let receiver = material(94);
+        let receiver_key = base64url::encode(&derive_agreement_public_key_bytes(&receiver));
+        let wire = build_dm_wire(
+            &mut CounterRng(7),
+            &sender,
+            &DmEnvelopeInput {
+                sender_user_uuid: SENDER,
+                receiver_user_uuid: RECEIVER,
+                receiver_agreement_public_key_base64_url: &receiver_key,
+                body: "sent by the facade",
+                message_uuid: MESSAGE,
+                message_key_id: MESSAGE_KEY,
+                created_at: CREATED_AT,
+            },
+        )
+        .expect("wire");
+        let state = FscpSessionState::parse(&serialize(&receiver)).expect("state");
+
+        let plaintext_json = state
+            .open(&wire, RECEIVER, SENDER, None, false)
+            .expect("opened");
+        let plaintext: serde_json::Value =
+            serde_json::from_str(&plaintext_json).expect("plaintext json");
+        assert_eq!(plaintext["blocks"][0]["body"], "sent by the facade");
+        assert_eq!(plaintext["clientCreatedAt"], CREATED_AT);
+        let envelope = local_material_from_profile_record(&state.record).expect("material");
+        assert_eq!(
+            *envelope.agreement_private_key(),
+            *receiver.agreement_private_key()
+        );
+    }
+
+    #[test]
+    fn the_builder_rejects_malformed_inputs() {
+        let sender = material(95);
+        let receiver = material(96);
+        let receiver_key = base64url::encode(&derive_agreement_public_key_bytes(&receiver));
+        let valid = DmEnvelopeInput {
+            sender_user_uuid: SENDER,
+            receiver_user_uuid: RECEIVER,
+            receiver_agreement_public_key_base64_url: &receiver_key,
+            body: "body",
+            message_uuid: MESSAGE,
+            message_key_id: MESSAGE_KEY,
+            created_at: CREATED_AT,
+        };
+
+        let cases: [(&str, DmEnvelopeInput<'_>); 5] = [
+            (
+                "sender",
+                DmEnvelopeInput {
+                    sender_user_uuid: "not-a-uuid",
+                    ..valid.clone()
+                },
+            ),
+            (
+                "receiver",
+                DmEnvelopeInput {
+                    receiver_user_uuid: "",
+                    ..valid.clone()
+                },
+            ),
+            (
+                "message",
+                DmEnvelopeInput {
+                    message_uuid: "4444",
+                    ..valid.clone()
+                },
+            ),
+            (
+                "key",
+                DmEnvelopeInput {
+                    message_key_id: "5555",
+                    ..valid.clone()
+                },
+            ),
+            (
+                "created_at",
+                DmEnvelopeInput {
+                    created_at: "   ",
+                    ..valid.clone()
+                },
+            ),
+        ];
+        for (case, input) in cases {
+            assert_eq!(
+                build_dm_wire(&mut CounterRng(3), &sender, &input),
+                Err(FscpFacadeErrorCode::InvalidEnvelopeInput),
+                "{case}"
+            );
+        }
+
+        let bad_key = DmEnvelopeInput {
+            receiver_agreement_public_key_base64_url: "AAAA",
+            ..valid
+        };
+        assert_eq!(
+            build_dm_wire(&mut CounterRng(3), &sender, &bad_key),
+            Err(FscpFacadeErrorCode::InvalidEnvelopeInput)
+        );
+    }
+
+    #[test]
+    fn persist_hands_only_the_sealed_envelope_to_the_callback_path() {
+        let receiver = material(101);
+        let state = FscpSessionState::parse(&serialize(&receiver)).expect("state");
+        let mut sealer = RecordingSealer::new();
+
+        let (first, first_revision) =
+            block_on(persist_sealed_record(&state, OWNER, &mut sealer)).expect("first persist");
+        assert_eq!(first_revision, 1);
+
+        let envelope: ClientStateEnvelope = serde_json::from_str(&first).expect("envelope json");
+        assert_eq!(envelope.kind, StateKind::FscpProfile);
+        assert_eq!(envelope.revision, 1);
+        assert_eq!(envelope.aead, Aead::Aes256Gcm);
+        assert_eq!(envelope.key_id, "fscp-profile-dek-v1");
+        assert_eq!(envelope.nonce.len(), Aead::Aes256Gcm.nonce_len());
+        assert!(!envelope.ciphertext.is_empty());
+
+        // No key material or plaintext record may cross the boundary: the payload carries the
+        // envelope header and ciphertext only.
+        for secret in [
+            state.record.agreement_private_b64.as_str(),
+            state.record.signing_private_b64.as_str(),
+        ] {
+            assert!(
+                !first.contains(secret),
+                "the sealed payload must not carry key material"
+            );
+        }
+        let record_json = serde_json::to_string(&state.record).expect("record json");
+        assert!(!first.contains(&record_json));
+        assert!(!first.contains("agreementPrivateB64"));
+        assert!(!first.contains("signingPrivateB64"));
+
+        // The payload is the sealed record: it opens through the adapter, for this owner only.
+        let opened = open_sealed(&sealer.key, &envelope, OWNER).expect("opens for the owner");
+        assert_eq!(
+            serde_json::from_slice::<FscpProfileRecord>(&opened).expect("record"),
+            state.record
+        );
+        assert_eq!(
+            open_sealed(&sealer.key, &envelope, RECEIVER),
+            Err(FscpFacadeErrorCode::ForeignSealedState)
+        );
+
+        let (second, second_revision) =
+            block_on(persist_sealed_record(&state, OWNER, &mut sealer)).expect("second persist");
+        assert_eq!(second_revision, 2, "a second persist re-seals higher");
+        let resealed: ClientStateEnvelope = serde_json::from_str(&second).expect("envelope json");
+        assert_eq!(resealed.revision, 2);
+        assert_eq!(sealer.sealed_records.borrow().len(), 2);
+    }
+
+    #[test]
+    fn persist_refuses_an_empty_owner_and_a_foreign_profile() {
+        let state = FscpSessionState::parse(&serialize(&material(102))).expect("state");
+
+        let mut sealer = RecordingSealer::new();
+        assert_eq!(
+            block_on(persist_sealed_record(&state, "   ", &mut sealer)),
+            Err(FscpFacadeErrorCode::InvalidOwner)
+        );
+
+        let mut foreign = RecordingSealer::with_foreign_profile();
+        assert_eq!(
+            block_on(persist_sealed_record(&state, OWNER, &mut foreign)),
+            Err(FscpFacadeErrorCode::ForeignSealedState)
+        );
+        assert!(
+            foreign.sealed_records.borrow().is_empty(),
+            "a foreign profile is never overwritten"
+        );
+    }
+
+    #[test]
+    fn the_owner_is_normalised_before_sealing() {
+        let state = FscpSessionState::parse(&serialize(&material(103))).expect("state");
+        let mut sealer = RecordingSealer::new();
+
+        let (_, revision) = block_on(persist_sealed_record(&state, "  ABCD-ef ", &mut sealer))
+            .expect("persist with a padded owner");
+
+        assert_eq!(revision, 1);
+        let envelope = sealer.stored.borrow().clone().expect("stored envelope");
+        assert!(
+            open_sealed(&sealer.key, &envelope, "abcd-ef").is_ok(),
+            "the envelope binds the normalised owner"
+        );
+        assert_eq!(
+            open_sealed(&sealer.key, &envelope, "  ABCD-ef "),
+            Err(FscpFacadeErrorCode::ForeignSealedState),
+            "the raw owner is not the AAD"
+        );
+    }
+
+    #[test]
+    fn replay_verdicts_are_frozen() {
+        assert_eq!(FSCP_REPLAY_VERDICT_FRESH, 0);
+        assert_eq!(FSCP_REPLAY_VERDICT_EXACT_STORED_REPLAY, 1);
+        assert_eq!(FSCP_REPLAY_VERDICT_DUPLICATE_WITHOUT_STORED_RESULT, 2);
+        assert_eq!(ReplayVerdict::Fresh.code(), 0);
+        assert_eq!(
+            ReplayVerdict::DuplicateWithoutStoredResult.code(),
+            FSCP_REPLAY_VERDICT_DUPLICATE_WITHOUT_STORED_RESULT
+        );
+    }
+
+    #[test]
+    fn the_gated_read_refuses_to_run_without_a_store() {
+        let sender = material(111);
+        let receiver = material(112);
+        let wire = dm_wire(&sender, &receiver, "gated");
+        let state = FscpSessionState::parse(&serialize(&receiver)).expect("state");
+        let mut gate = FscpReplayGate::new();
+
+        assert_eq!(
+            open_dm_gated(
+                &state.material,
+                &mut gate,
+                None,
+                &inbound(&wire, SENDER, false)
+            ),
+            Err(FscpFacadeErrorCode::ReplayStoreRequired)
+        );
+        assert_eq!(gate.version(), 0, "a refused call mutates nothing");
+    }
+
+    #[test]
+    fn a_fresh_wire_is_decrypted_and_recorded() {
+        let sender = material(113);
+        let receiver = material(114);
+        let wire = dm_wire(&sender, &receiver, "first delivery");
+        let state = FscpSessionState::parse(&serialize(&receiver)).expect("state");
+        let mut gate = FscpReplayGate::new();
+        let identity = replay_identity(OTHER_SENDER, MESSAGE, 0);
+
+        assert_eq!(
+            gate.classify_json(&identity).expect("check"),
+            ReplayVerdict::Fresh
+        );
+        assert_eq!(gate.version(), 0, "a check never mutates");
+
+        let result = open_dm_gated(
+            &state.material,
+            &mut gate,
+            Some(&identity),
+            &inbound(&wire, SENDER, false),
+        )
+        .expect("fresh read");
+        let value: serde_json::Value = serde_json::from_str(&result).expect("verdict json");
+        assert_eq!(value["verdict"], "fresh");
+        assert_eq!(value["verdictCode"], 0);
+        assert_eq!(value["plaintext"]["blocks"][0]["body"], "first delivery");
+
+        assert_eq!(gate.version(), 1, "the accepted result is recorded");
+        assert_eq!(
+            gate.classify_json(&identity).expect("check"),
+            ReplayVerdict::ExactStoredReplay {
+                plaintext_json: serde_json::to_string(&serde_json::json!({
+                    "type": "blocks",
+                    "version": 1,
+                    "blocks": [{ "kind": "text", "body": "first delivery" }],
+                    "clientCreatedAt": CREATED_AT,
+                }))
+                .expect("plaintext json"),
+            }
+        );
+        assert_eq!(
+            gate.stored_plaintext_json(&identity).expect("stored"),
+            Some(
+                serde_json::to_string(&serde_json::json!({
+                    "type": "blocks",
+                    "version": 1,
+                    "blocks": [{ "kind": "text", "body": "first delivery" }],
+                    "clientCreatedAt": CREATED_AT,
+                }))
+                .expect("plaintext json")
+            )
+        );
+    }
+
+    #[test]
+    fn a_duplicate_returns_the_stored_verdict_without_decrypting() {
+        let sender = material(115);
+        let receiver = material(116);
+        let wire = dm_wire(&sender, &receiver, "delivered once");
+        let state = FscpSessionState::parse(&serialize(&receiver)).expect("state");
+        let mut gate = FscpReplayGate::new();
+        let identity = replay_identity(OTHER_SENDER, MESSAGE, 0);
+
+        let first = open_dm_gated(
+            &state.material,
+            &mut gate,
+            Some(&identity),
+            &inbound(&wire, SENDER, false),
+        )
+        .expect("first delivery");
+        assert_eq!(gate.version(), 1);
+
+        // A replay carries a wire that no longer decrypts: returning the stored plaintext proves
+        // the decrypt step was skipped, and the unchanged version proves nothing was recorded.
+        let mut bytes = wire.into_bytes();
+        let last = bytes.len() - 2;
+        bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(bytes).expect("utf8");
+        let second = open_dm_gated(
+            &state.material,
+            &mut gate,
+            Some(&identity),
+            &inbound(&tampered, OTHER_SENDER, false),
+        )
+        .expect("replay");
+
+        let replay: serde_json::Value = serde_json::from_str(&second).expect("verdict json");
+        assert_eq!(replay["verdict"], "exact_stored_replay");
+        assert_eq!(replay["verdictCode"], 1);
+        assert_eq!(gate.version(), 1, "a duplicate mutates nothing");
+        assert_eq!(
+            replay["plaintext"],
+            serde_json::from_str::<serde_json::Value>(&first).expect("first verdict")["plaintext"],
+            "the stored verdict is the plaintext returned"
+        );
+    }
+
+    #[test]
+    fn a_position_only_duplicate_is_dropped_without_a_plaintext() {
+        let sender = material(117);
+        let receiver = material(118);
+        let wire = dm_wire(&sender, &receiver, "consumed position");
+        let state = FscpSessionState::parse(&serialize(&receiver)).expect("state");
+        let mut gate = FscpReplayGate::new();
+        let identity = replay_identity(OTHER_SENDER, MESSAGE, 7);
+
+        gate.record_ratchet_position(&identity).expect("position");
+        assert_eq!(gate.version(), 1);
+        assert_eq!(
+            gate.classify_json(&identity).expect("check"),
+            ReplayVerdict::DuplicateWithoutStoredResult
+        );
+        assert_eq!(gate.stored_plaintext_json(&identity).expect("stored"), None);
+
+        let result = open_dm_gated(
+            &state.material,
+            &mut gate,
+            Some(&identity),
+            &inbound(&wire, SENDER, false),
+        )
+        .expect("duplicate");
+        let value: serde_json::Value = serde_json::from_str(&result).expect("verdict json");
+        assert_eq!(value["verdict"], "duplicate_without_stored_result");
+        assert_eq!(value["plaintext"], serde_json::Value::Null);
+        assert_eq!(gate.version(), 1, "a duplicate mutates nothing");
+    }
+
+    #[test]
+    fn a_message_uuid_with_other_coordinates_is_a_conflict() {
+        let gate = {
+            let mut gate = FscpReplayGate::new();
+            gate.record(
+                &parse_replay_identity(&replay_identity(OTHER_SENDER, MESSAGE, 1))
+                    .expect("identity"),
+                "{\"type\":\"blocks\",\"version\":1,\"blocks\":[]}",
+            );
+            gate
+        };
+
+        assert_eq!(
+            gate.classify_json(&replay_identity(OTHER_SENDER, MESSAGE, 2)),
+            Err(FscpFacadeErrorCode::ReplayIdentityConflict)
+        );
+        assert_eq!(
+            gate.stored_plaintext_json(&replay_identity(OTHER_SENDER, MESSAGE, 2)),
+            Err(FscpFacadeErrorCode::ReplayIdentityConflict)
+        );
+    }
+
+    #[test]
+    fn a_malformed_replay_identity_is_rejected() {
+        let gate = FscpReplayGate::new();
+        for identity in [
+            String::new(),
+            "{}".to_owned(),
+            "not json".to_owned(),
+            format!(
+                "{{\"senderDeviceUuid\":\"{OTHER_SENDER}\",\"messageUuid\":\"{MESSAGE}\",\"sessionId\":\"{SESSION_ID}\",\"dhPublicBase64Url\":\"{DH_PUBLIC}\"}}"
+            ),
+            format!(
+                "{{\"senderDeviceUuid\":\"{OTHER_SENDER}\",\"messageUuid\":\"{MESSAGE}\",\"sessionId\":\"{SESSION_ID}\",\"dhPublicBase64Url\":\"{DH_PUBLIC}\",\"ratchetN\":0,\"extra\":1}}"
+            ),
+            format!(
+                "{{\"senderDeviceUuid\":\"nope\",\"messageUuid\":\"{MESSAGE}\",\"sessionId\":\"{SESSION_ID}\",\"dhPublicBase64Url\":\"{DH_PUBLIC}\",\"ratchetN\":0}}"
+            ),
+            format!(
+                "{{\"senderDeviceUuid\":\"{OTHER_SENDER}\",\"messageUuid\":\"{MESSAGE}\",\"sessionId\":\"  \",\"dhPublicBase64Url\":\"{DH_PUBLIC}\",\"ratchetN\":0}}"
+            ),
+            format!(
+                "{{\"senderDeviceUuid\":\"{OTHER_SENDER}\",\"messageUuid\":\"{MESSAGE}\",\"sessionId\":\"{SESSION_ID}\",\"dhPublicBase64Url\":\"AAAA\",\"ratchetN\":0}}"
+            ),
+            format!(
+                "{{\"senderDeviceUuid\":\"{OTHER_SENDER}\",\"messageUuid\":\"{MESSAGE}\",\"sessionId\":\"{SESSION_ID}\",\"dhPublicBase64Url\":\"{DH_PUBLIC}\",\"ratchetN\":-1}}"
+            ),
+        ] {
+            assert_eq!(
+                gate.classify_json(&identity),
+                Err(FscpFacadeErrorCode::InvalidReplayIdentity),
+                "{identity}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_gate_debug_is_redacted() {
+        let mut gate = FscpReplayGate::new();
+        gate.record(
+            &parse_replay_identity(&replay_identity(OTHER_SENDER, MESSAGE, 0)).expect("identity"),
+            "{\"type\":\"blocks\",\"version\":1,\"blocks\":[{\"kind\":\"text\",\"body\":\"secret\"}]}",
+        );
+
+        let debug = format!("{gate:?}");
+        assert!(!debug.contains("secret"), "{debug}");
+        assert!(debug.contains("stored: 1"), "{debug}");
     }
 }

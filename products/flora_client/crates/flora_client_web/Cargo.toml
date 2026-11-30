@@ -60,6 +60,11 @@ fscp-crypto = { path = "../../../fscp/crates/fscp_crypto", optional = true }
 js-sys = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
+# The `fscp` facade parses the caller's explicit wire ids (`buildDmEnvelope`); the type must be
+# nameable on the host as well, because the crate's profile checks build `fscp` for `x86_64`.
+# Optional and enabled by `fscp`, so `default` and `core` stay free of it; the target-specific
+# entry below adds the `js` randomness backend `uuid` requires on `wasm32-unknown-unknown`.
+uuid = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 wasm-bindgen-futures = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = [

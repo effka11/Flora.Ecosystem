@@ -19,9 +19,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::cursor::{decode_cursor, encode_cursor};
-use crate::application::franking::{
-    FrankingService, TaggedIngest, build_insert_receipt, tagged_ingest_action,
-};
+use crate::application::franking::FrankingService;
+#[cfg(not(feature = "fcs2"))]
+use crate::application::franking::{TaggedIngest, build_insert_receipt, tagged_ingest_action};
 use crate::infrastructure::MessagingRepo;
 
 /// Элемент списка диалогов плюс аддитивный ключ `otherAccountBlocked`.
@@ -63,6 +63,19 @@ pub enum SendMessageError {
     Internal(String),
     /// FCS-2 §11 media ещё не подключён: v1-only asset arrays на v2 wire — fail-closed.
     V2MediaNotSupported,
+}
+
+/// §16 rejection of a non-`fscp2:` wire in the `fcs2` profile (`FCS2-5a`).
+///
+/// The default profile never calls it: v1/unknown wires keep the v1 path until
+/// `FCS2-7a`. The code mirrors `FscpV2ErrorCode::WireUnsupportedSuite`.
+#[cfg(feature = "fcs2")]
+fn unsupported_v2_suite() -> SendMessageError {
+    SendMessageError::Rejected {
+        status: 400,
+        code: "messaging.e2e.wire.unsupported_suite",
+        error: "The FCS-2 send path accepts only fscp2: wire.".into(),
+    }
 }
 
 pub struct ConversationService {
@@ -348,12 +361,17 @@ impl ConversationService {
             ));
         }
 
-        // FCS-2: v2 wire обслуживается отдельным §7-проходом; v1 путь не меняется.
+        // FCS-2: v2 wire обслуживается отдельным §7-проходом; v1 путь не меняется
+        // в default-профиле. В `fcs2`-профиле v1/unknown suite отклоняется точным
+        // §16-кодом: смешивать v1-конверты с v2-store нельзя (FCS2-5a).
         #[cfg(feature = "fcs2")]
-        if request
-            .encrypted_for_receiver
-            .starts_with(fscp_core::v2::envelope::FSCP_V2_WIRE_PREFIX)
         {
+            if !request
+                .encrypted_for_receiver
+                .starts_with(fscp_core::v2::envelope::FSCP_V2_WIRE_PREFIX)
+            {
+                return Err(unsupported_v2_suite());
+            }
             // §11 media v2 не подключён: v1-bindings на v2 wire молча терять нельзя.
             if !request.voice_asset_uuids.is_empty()
                 || !request.image_asset_uuids.is_empty()
@@ -366,160 +384,169 @@ impl ConversationService {
                 .await;
         }
 
-        let receiver_uuid =
-            fscp_core::try_extract_receiver(&request.encrypted_for_receiver, sender_uuid)
-                .map_err(SendMessageError::BadRequest)?;
-
-        let expected_conv = dm_conversation_uuid(&sender_uuid, &receiver_uuid);
-        if expected_conv != conversation_uuid {
-            return Err(SendMessageError::BadRequest(
-                "conversationUuid в пути не совпадает с участниками FSCP wire.".into(),
-            ));
-        }
-
-        fscp_core::try_validate_dual_wire(
-            &request.encrypted_for_receiver,
-            &request.encrypted_for_sender,
-            sender_uuid,
-            receiver_uuid,
-        )
-        .map_err(SendMessageError::BadRequest)?;
-
-        // Errata-5 (defense-in-depth): после замороженного валидатора формы —
-        // криптопроверка Ed25519-подписи конверта. Содержимое по-прежнему
-        // не расшифровывается (§4.4), отклоняется только порченый/подделанный конверт.
-        fscp_core::verify_envelope_signature(&request.encrypted_for_receiver)
-            .map_err(SendMessageError::BadRequest)?;
-        let wire_message_uuid = fscp_core::extract_message_uuid(&request.encrypted_for_receiver)
-            .map_err(SendMessageError::BadRequest)?;
-        let frank_tag = fscp_core::extract_frank_tag(&request.encrypted_for_receiver)
-            .map_err(SendMessageError::BadRequest)?;
-        if tagged_ingest_action(frank_tag.is_some(), self.franking.signer().is_some())
-            == TaggedIngest::FailClosed
+        // The v1 send path is retained for the default profile; the `fcs2`
+        // profile is v2-only and never reaches it (FCS2-5a, D15).
+        #[cfg(not(feature = "fcs2"))]
         {
-            return Err(SendMessageError::SigningUnavailable);
-        }
+            let receiver_uuid =
+                fscp_core::try_extract_receiver(&request.encrypted_for_receiver, sender_uuid)
+                    .map_err(SendMessageError::BadRequest)?;
 
-        // Device revocation policy (FSCP.md §Device revocation, golden
-        // fscp-revoked-device-v1.json): wire от отозванного senderDeviceUuid
-        // отклоняется. Bootstrap sentinel v1 не имеет bindings — без запроса к БД.
-        let sender_device = fscp_core::extract_sender_device_uuid(&request.encrypted_for_receiver)
-            .map_err(SendMessageError::BadRequest)?;
-        if sender_device != fscp_core::BOOTSTRAP_DEVICE_UUID
-            && self
-                .repo
-                .is_sender_device_revoked(sender_uuid, sender_device)
-                .await
-                .map_err(SendMessageError::BadRequest)?
-        {
-            return Err(SendMessageError::Forbidden(
-                fscp_core::REVOKED_SENDER_DEVICE_ERROR.into(),
-            ));
-        }
-
-        let receiver_exists = self
-            .accounts
-            .get_public(receiver_uuid)
-            .await
-            .map_err(SendMessageError::BadRequest)?;
-        if receiver_exists.is_none() {
-            return Err(SendMessageError::NotFound("Получатель не найден.".into()));
-        }
-
-        let can_send = self
-            .messages_access
-            .can_send_messages(sender_uuid, receiver_uuid)
-            .await
-            .map_err(SendMessageError::BadRequest)?;
-        if !can_send {
-            return Err(SendMessageError::Forbidden(
-                "Пользователь ограничил входящие сообщения.".into(),
-            ));
-        }
-
-        // Push preview — advisory. Повреждённый/stale target не блокирует message;
-        // Notifications повторно сверит installation+key с актуальным token.
-        let mut encrypted_push_previews = Vec::new();
-        let mut seen_preview_targets = std::collections::HashSet::new();
-        for candidate in request.encrypted_push_previews.iter().take(8) {
-            match fscp_core::try_validate_notification_preview(
-                &candidate.envelope,
-                &request.encrypted_for_receiver,
-                receiver_uuid,
-            ) {
-                Ok(summary)
-                    if summary.recipient_installation_uuid == candidate.installation_uuid
-                        && summary.preview_key_id == candidate.preview_key_id
-                        && summary.conversation_uuid == conversation_uuid
-                        && summary.wire_message_uuid == wire_message_uuid
-                        && summary.is_fresh_at(time::OffsetDateTime::now_utc())
-                        && seen_preview_targets
-                            .insert((candidate.installation_uuid, candidate.preview_key_id)) =>
-                {
-                    encrypted_push_previews.push(candidate.clone());
-                }
-                Ok(_) | Err(_) => {
-                    tracing::warn!(
-                        sender = %sender_uuid,
-                        recipient = %receiver_uuid,
-                        installation = %candidate.installation_uuid,
-                        "dropped invalid encrypted push preview"
-                    );
-                }
+            let expected_conv = dm_conversation_uuid(&sender_uuid, &receiver_uuid);
+            if expected_conv != conversation_uuid {
+                return Err(SendMessageError::BadRequest(
+                    "conversationUuid в пути не совпадает с участниками FSCP wire.".into(),
+                ));
             }
-        }
 
-        let voice_uuids = dedupe_uuids(request.voice_asset_uuids);
-        let image_uuids = dedupe_uuids(request.image_asset_uuids);
-        let video_uuids = dedupe_uuids(request.video_asset_uuids);
-
-        let frank_receipt = match (frank_tag, self.franking.signer()) {
-            (Some(tag), Some(signer)) => Some(build_insert_receipt(
-                signer.as_ref(),
-                Uuid::nil(),
-                wire_message_uuid,
-                conversation_uuid,
-                sender_uuid,
-                receiver_uuid,
-                tag,
-                OffsetDateTime::now_utc(),
-            )),
-            _ => None,
-        };
-
-        let result = self
-            .repo
-            .send_message(
-                sender_uuid,
-                receiver_uuid,
+            fscp_core::try_validate_dual_wire(
                 &request.encrypted_for_receiver,
                 &request.encrypted_for_sender,
-                &voice_uuids,
-                &image_uuids,
-                &video_uuids,
-                frank_receipt.as_ref(),
+                sender_uuid,
+                receiver_uuid,
             )
-            .await
             .map_err(SendMessageError::BadRequest)?;
 
-        self.sent_notifier
-            .notify(MessageSentContext {
-                conversation_uuid,
-                recipient_user_uuid: receiver_uuid,
-                sender_user_uuid: sender_uuid,
-                persisted_message_uuid: result.message_uuid,
-                wire_message_uuid,
-                encrypted_push_previews,
-                skip_push: false,
-                kind: MessageConversationKind::Dm,
-            })
-            .await;
+            // Errata-5 (defense-in-depth): после замороженного валидатора формы —
+            // криптопроверка Ed25519-подписи конверта. Содержимое по-прежнему
+            // не расшифровывается (§4.4), отклоняется только порченый/подделанный конверт.
+            fscp_core::verify_envelope_signature(&request.encrypted_for_receiver)
+                .map_err(SendMessageError::BadRequest)?;
+            let wire_message_uuid =
+                fscp_core::extract_message_uuid(&request.encrypted_for_receiver)
+                    .map_err(SendMessageError::BadRequest)?;
+            let frank_tag = fscp_core::extract_frank_tag(&request.encrypted_for_receiver)
+                .map_err(SendMessageError::BadRequest)?;
+            if tagged_ingest_action(frank_tag.is_some(), self.franking.signer().is_some())
+                == TaggedIngest::FailClosed
+            {
+                return Err(SendMessageError::SigningUnavailable);
+            }
 
-        Ok(SendMessageResultDto {
-            message_uuid: result.message_uuid,
-            created_at: format_utc(result.created_at),
-            encrypted_for_me: result.encrypted_for_sender,
-        })
+            // Device revocation policy (FSCP.md §Device revocation, golden
+            // fscp-revoked-device-v1.json): wire от отозванного senderDeviceUuid
+            // отклоняется. Bootstrap sentinel v1 не имеет bindings — без запроса к БД.
+            let sender_device =
+                fscp_core::extract_sender_device_uuid(&request.encrypted_for_receiver)
+                    .map_err(SendMessageError::BadRequest)?;
+            if sender_device != fscp_core::BOOTSTRAP_DEVICE_UUID
+                && self
+                    .repo
+                    .is_sender_device_revoked(sender_uuid, sender_device)
+                    .await
+                    .map_err(SendMessageError::BadRequest)?
+            {
+                return Err(SendMessageError::Forbidden(
+                    fscp_core::REVOKED_SENDER_DEVICE_ERROR.into(),
+                ));
+            }
+
+            let receiver_exists = self
+                .accounts
+                .get_public(receiver_uuid)
+                .await
+                .map_err(SendMessageError::BadRequest)?;
+            if receiver_exists.is_none() {
+                return Err(SendMessageError::NotFound("Получатель не найден.".into()));
+            }
+
+            let can_send = self
+                .messages_access
+                .can_send_messages(sender_uuid, receiver_uuid)
+                .await
+                .map_err(SendMessageError::BadRequest)?;
+            if !can_send {
+                return Err(SendMessageError::Forbidden(
+                    "Пользователь ограничил входящие сообщения.".into(),
+                ));
+            }
+
+            // Push preview — advisory. Повреждённый/stale target не блокирует message;
+            // Notifications повторно сверит installation+key с актуальным token.
+            let mut encrypted_push_previews = Vec::new();
+            let mut seen_preview_targets = std::collections::HashSet::new();
+            for candidate in request.encrypted_push_previews.iter().take(8) {
+                match fscp_core::try_validate_notification_preview(
+                    &candidate.envelope,
+                    &request.encrypted_for_receiver,
+                    receiver_uuid,
+                ) {
+                    Ok(summary)
+                        if summary.recipient_installation_uuid == candidate.installation_uuid
+                            && summary.preview_key_id == candidate.preview_key_id
+                            && summary.conversation_uuid == conversation_uuid
+                            && summary.wire_message_uuid == wire_message_uuid
+                            && summary.is_fresh_at(time::OffsetDateTime::now_utc())
+                            && seen_preview_targets.insert((
+                                candidate.installation_uuid,
+                                candidate.preview_key_id,
+                            )) =>
+                    {
+                        encrypted_push_previews.push(candidate.clone());
+                    }
+                    Ok(_) | Err(_) => {
+                        tracing::warn!(
+                            sender = %sender_uuid,
+                            recipient = %receiver_uuid,
+                            installation = %candidate.installation_uuid,
+                            "dropped invalid encrypted push preview"
+                        );
+                    }
+                }
+            }
+
+            let voice_uuids = dedupe_uuids(request.voice_asset_uuids);
+            let image_uuids = dedupe_uuids(request.image_asset_uuids);
+            let video_uuids = dedupe_uuids(request.video_asset_uuids);
+
+            let frank_receipt = match (frank_tag, self.franking.signer()) {
+                (Some(tag), Some(signer)) => Some(build_insert_receipt(
+                    signer.as_ref(),
+                    Uuid::nil(),
+                    wire_message_uuid,
+                    conversation_uuid,
+                    sender_uuid,
+                    receiver_uuid,
+                    tag,
+                    OffsetDateTime::now_utc(),
+                )),
+                _ => None,
+            };
+
+            let result = self
+                .repo
+                .send_message(
+                    sender_uuid,
+                    receiver_uuid,
+                    &request.encrypted_for_receiver,
+                    &request.encrypted_for_sender,
+                    &voice_uuids,
+                    &image_uuids,
+                    &video_uuids,
+                    frank_receipt.as_ref(),
+                )
+                .await
+                .map_err(SendMessageError::BadRequest)?;
+
+            self.sent_notifier
+                .notify(MessageSentContext {
+                    conversation_uuid,
+                    recipient_user_uuid: receiver_uuid,
+                    sender_user_uuid: sender_uuid,
+                    persisted_message_uuid: result.message_uuid,
+                    wire_message_uuid,
+                    encrypted_push_previews,
+                    skip_push: false,
+                    kind: MessageConversationKind::Dm,
+                })
+                .await;
+
+            Ok(SendMessageResultDto {
+                message_uuid: result.message_uuid,
+                created_at: format_utc(result.created_at),
+                encrypted_for_me: result.encrypted_for_sender,
+            })
+        }
     }
 
     /// FCS-2 §7 send; `conversation_uuid` и `sender_uuid` — путь/аутентификация.
@@ -898,6 +925,7 @@ fn truncate_preview(content: Option<&str>) -> Option<String> {
     }
 }
 
+#[cfg(not(feature = "fcs2"))]
 fn dedupe_uuids(uuids: Vec<Uuid>) -> Vec<Uuid> {
     let mut out = Vec::new();
     for u in uuids {
@@ -1013,5 +1041,25 @@ mod tests {
         assert!(json["items"].is_array());
         assert!(json["nextCursor"].is_null());
         assert_eq!(json["hasMore"], serde_json::json!(false));
+    }
+
+    /// FCS2-5a: the `fcs2` profile accepts only `fscp2:` wire; the exact §16 code
+    /// reaches the HTTP mapping. The default profile never calls this helper.
+    #[cfg(feature = "fcs2")]
+    #[test]
+    fn fcs2_profile_rejects_a_non_v2_wire_with_the_exact_code() {
+        let reject = unsupported_v2_suite();
+        match reject {
+            SendMessageError::Rejected {
+                status,
+                code,
+                error,
+            } => {
+                assert_eq!(status, 400);
+                assert_eq!(code, "messaging.e2e.wire.unsupported_suite");
+                assert!(!error.is_empty());
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
     }
 }
