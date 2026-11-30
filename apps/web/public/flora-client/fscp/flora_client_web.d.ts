@@ -256,6 +256,23 @@ export function fscp_replay_gate_new(): FscpReplayGate;
 export function fscp_safety_number(key_epoch_id: string, conversation_uuid: string, identity_public_key_a: string, identity_public_key_b: string): string;
 
 /**
+ * Safety number v2 (lowercase hex SHA-512, 128 characters) of both identity/epoch pairs.
+ *
+ * Each participant contributes `(userUuid, keyEpochId, Ed25519 public key, ML-DSA-65 public key)`.
+ * `keyEpochId` is the epoch identity used in this 1:1 session, so the two sides may differ and
+ * still compute the same number; the participant order does not matter (the kernel orders the
+ * identities by public key). Available only with the `fcs2` feature; the value is frozen by
+ * `tools/fscp_harness/goldens/safety_number_v2.json`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidSafetyNumberV2Input`] when an id is not a UUID, a key is
+ * not unpadded base64url, an Ed25519 key is not 32 bytes, an ML-DSA-65 key is not 1952 bytes, or
+ * both identities carry the same signing keys.
+ */
+export function fscp_safety_number_v2(conversation_uuid: string, user_uuid_a: string, key_epoch_id_a: string, ed25519_public_key_a: string, ml_dsa65_public_key_a: string, user_uuid_b: string, key_epoch_id_b: string, ed25519_public_key_b: string, ml_dsa65_public_key_b: string): string;
+
+/**
  * Build the shadow import plan from the driver's JSON and return it as JSON.
  *
  * Input is the same payload `applyShadowImport` takes; output is the planner's
@@ -322,6 +339,7 @@ export interface InitOutput {
     readonly fscp_open_dm_envelope: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
     readonly fscp_replay_gate_new: () => number;
     readonly fscp_safety_number: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
+    readonly fscp_safety_number_v2: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number, number, number];
     readonly fscpreplaygate_checkReplay: (a: number, b: number, c: number) => [number, number, number];
     readonly fscpreplaygate_recordRatchetPosition: (a: number, b: number, c: number) => [number, number];
     readonly fscpreplaygate_storedPlaintext: (a: number, b: number, c: number) => [number, number, number, number];

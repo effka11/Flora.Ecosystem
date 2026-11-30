@@ -62,6 +62,7 @@ const VALID = {
     "dep:thiserror",
     "dep:uuid",
   ],
+  fcs2: ["fscp", "fscp-client/fcs2"],
 };
 
 function withTemporaryTree(build, run) {
@@ -75,19 +76,21 @@ function withTemporaryTree(build, run) {
 }
 
 describe("EXPECTED_FEATURES", () => {
-  test("names exactly the opt-in bindings feature and the three P1-5 profiles", () => {
+  test("names exactly the opt-in bindings feature and the P1-5 profiles", () => {
     assert.deepEqual(Object.keys(EXPECTED_FEATURES).sort(), [
       "bindings",
       "core",
       "default",
+      "fcs2",
       "fscp",
     ]);
   });
 
-  test("keeps default empty, bindings behind core and fscp including core", () => {
+  test("keeps default empty, bindings behind core and fscp/fcs2 chained", () => {
     assert.deepEqual(EXPECTED_FEATURES.default, []);
     assert.deepEqual(EXPECTED_FEATURES.bindings, ["core"]);
     assert.ok(EXPECTED_FEATURES.fscp.includes("core"));
+    assert.deepEqual(EXPECTED_FEATURES.fcs2, ["fscp", "fscp-client/fcs2"]);
     assert.ok(!Object.hasOwn(EXPECTED_FEATURES, "chat"));
   });
 });
@@ -103,6 +106,7 @@ describe("checkFeatureMap", () => {
         fscp: [...VALID.fscp].reverse(),
         core: [...VALID.core].reverse(),
         bindings: [...VALID.bindings].reverse(),
+        fcs2: [...VALID.fcs2].reverse(),
         default: [],
       }),
       [],
@@ -302,14 +306,15 @@ describe("findWasmEntryPaths", () => {
 });
 
 describe("BUILD_PROFILES", () => {
-  test("builds the three profiles in order", () => {
+  test("builds the profiles in order", () => {
     assert.deepEqual(
       BUILD_PROFILES.map((profile) => profile.label),
-      ["no-default-features", "core", "fscp"],
+      ["no-default-features", "core", "fscp", "fcs2"],
     );
     assert.deepEqual(BUILD_PROFILES[0].args, ["--no-default-features"]);
     assert.deepEqual(BUILD_PROFILES[1].args, ["--features", "core"]);
     assert.deepEqual(BUILD_PROFILES[2].args, ["--features", "fscp"]);
+    assert.deepEqual(BUILD_PROFILES[3].args, ["--features", "fscp,fcs2"]);
   });
 });
 
@@ -317,11 +322,12 @@ describe("WASM_PROFILES", () => {
   test("builds every profile for wasm in order", () => {
     assert.deepEqual(
       WASM_PROFILES.map((profile) => profile.label),
-      ["default", "core", "fscp"],
+      ["default", "core", "fscp", "fcs2"],
     );
     assert.deepEqual(WASM_PROFILES[0].args, ["--no-default-features"]);
     assert.deepEqual(WASM_PROFILES[1].args, ["--features", "core"]);
     assert.deepEqual(WASM_PROFILES[2].args, ["--features", "fscp"]);
+    assert.deepEqual(WASM_PROFILES[3].args, ["--features", "fscp,fcs2"]);
     assert.equal(WASM_TARGET, "wasm32-unknown-unknown");
   });
 });

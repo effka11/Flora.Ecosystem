@@ -188,20 +188,27 @@ fn registry_is_account_bound(registry: &OrganizerOwnerRegistryV2) -> bool {
         .all(|device| account_identity_matches(registry, device))
 }
 
+/// Golden fixtures shared by the organizer v2 unit tests and the crate's HTTP
+/// route tests. Integration tests keep their own copy: they link the crate as a
+/// library and cannot see `#[cfg(test)]` items.
 #[cfg(test)]
-mod tests {
-    use flora_chat_organizer_contracts::BoxFuture;
-    use fscp_core::v2::encode_base64url_v2;
+pub(crate) mod test_support {
+    use flora_chat_organizer_contracts::{
+        BoxFuture, OrganizerDeviceKeysV2, OrganizerDeviceRegistryPort, OrganizerOwnerRegistryV2,
+    };
     use serde_json::Value;
+    use uuid::Uuid;
 
-    use super::*;
+    use super::OrganizerV2Service;
 
-    const GOLDEN: &str = include_str!(concat!(
+    pub(crate) const GOLDEN: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../../../tools/fscp_harness/goldens/organizer_v2.json"
     ));
 
-    struct StaticRegistry(Option<OrganizerOwnerRegistryV2>);
+    /// Registry snapshot of the golden owner, or `None` for "owner has no v2
+    /// primary epoch".
+    pub(crate) struct StaticRegistry(pub(crate) Option<OrganizerOwnerRegistryV2>);
 
     impl OrganizerDeviceRegistryPort for StaticRegistry {
         fn owner_primary_registry(
@@ -213,11 +220,24 @@ mod tests {
         }
     }
 
-    fn golden() -> Value {
+    /// Fails the test when consulted: proves a wire never reached the v2
+    /// validator (a `fscporg1:` put must stay on the v1 path).
+    pub(crate) struct PanicRegistry;
+
+    impl OrganizerDeviceRegistryPort for PanicRegistry {
+        fn owner_primary_registry(
+            &self,
+            _owner_user_uuid: Uuid,
+        ) -> BoxFuture<'_, Result<Option<OrganizerOwnerRegistryV2>, String>> {
+            Box::pin(async { panic!("v2 device registry must not be consulted") })
+        }
+    }
+
+    pub(crate) fn golden() -> Value {
         serde_json::from_str(GOLDEN).expect("organizer golden")
     }
 
-    fn string(value: &Value, pointer: &str) -> String {
+    pub(crate) fn string(value: &Value, pointer: &str) -> String {
         value
             .pointer(pointer)
             .and_then(Value::as_str)
@@ -225,11 +245,31 @@ mod tests {
             .to_string()
     }
 
-    fn uuid(value: &Value, pointer: &str) -> Uuid {
+    pub(crate) fn uuid(value: &Value, pointer: &str) -> Uuid {
         Uuid::parse_str(&string(value, pointer)).expect("uuid")
     }
 
-    fn registry_from_golden(golden: &Value) -> OrganizerOwnerRegistryV2 {
+    /// Wire of the named harness negative case.
+    pub(crate) fn negative_wire(label: &str) -> String {
+        golden()["negatives"]
+            .as_array()
+            .expect("negatives")
+            .iter()
+            .find(|case| case["label"] == label)
+            .and_then(|case| case["wire"].as_str())
+            .unwrap_or_else(|| panic!("negative case {label}"))
+            .to_string()
+    }
+
+    pub(crate) fn golden_wire(golden: &Value) -> String {
+        string(golden, "/wire")
+    }
+
+    pub(crate) fn service(registry: Option<OrganizerOwnerRegistryV2>) -> OrganizerV2Service {
+        OrganizerV2Service::new(std::sync::Arc::new(StaticRegistry(registry)))
+    }
+
+    pub(crate) fn registry_from_golden(golden: &Value) -> OrganizerOwnerRegistryV2 {
         let devices = golden["registry"]["activeDevices"]
             .as_array()
             .expect("activeDevices")
@@ -280,14 +320,16 @@ mod tests {
             active_devices: devices,
         }
     }
+}
 
-    fn service(registry: Option<OrganizerOwnerRegistryV2>) -> OrganizerV2Service {
-        OrganizerV2Service::new(Arc::new(StaticRegistry(registry)))
-    }
+#[cfg(test)]
+mod tests {
+    use fscp_core::v2::encode_base64url_v2;
 
-    fn golden_wire(golden: &Value) -> String {
-        string(golden, "/wire")
-    }
+    use super::test_support::{
+        golden, golden_wire, negative_wire, registry_from_golden, service, uuid,
+    };
+    use super::*;
 
     #[tokio::test]
     async fn matching_registry_accepts_the_golden_wire() {
@@ -408,15 +450,9 @@ mod tests {
     #[tokio::test]
     async fn tampered_signature_is_rejected() {
         let golden = golden();
-        let tampered = golden["negatives"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["label"] == "tampered ed25519 signature half")
-            .and_then(|case| case["wire"].as_str())
-            .expect("tampered wire");
+        let tampered = negative_wire("tampered ed25519 signature half");
         let error = service(Some(registry_from_golden(&golden)))
-            .validate(uuid(&golden, "/inputs/ownerUserUuid"), tampered)
+            .validate(uuid(&golden, "/inputs/ownerUserUuid"), &tampered)
             .await
             .expect_err("bad signature");
         assert_eq!(error, OrganizerV2Reject::SignatureInvalid);

@@ -11,6 +11,7 @@ export const fscp_import_session_state: (a: number, b: number) => [number, numbe
 export const fscp_open_dm_envelope: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
 export const fscp_replay_gate_new: () => number;
 export const fscp_safety_number: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
+export const fscp_safety_number_v2: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number, number, number];
 export const fscpreplaygate_checkReplay: (a: number, b: number, c: number) => [number, number, number];
 export const fscpreplaygate_recordRatchetPosition: (a: number, b: number, c: number) => [number, number];
 export const fscpreplaygate_storedPlaintext: (a: number, b: number, c: number) => [number, number, number, number];

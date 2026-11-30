@@ -42,6 +42,11 @@ fscp = [
   "dep:uuid",
   "dep:thiserror",
 ]
+# FCS-2 web path (`documents/plan/implementation_plan.md` `FCS2-5a`). Passthrough only: the v2
+# kernel stays in `fscp-client`, which enables `fscp-core/fcs2` and `fscp-crypto/fcs2`. Layered on
+# `fscp`, so `--features fscp` keeps the ABI-2 v1 surface and `--features fscp,fcs2` adds the v2
+# exports; `default`/`core` stay untouched.
+fcs2 = ["fscp", "fscp-client/fcs2"]
 
 [dependencies]
 # Optional domain crates selected by the profile. `flora-client-api-contracts` is not a direct

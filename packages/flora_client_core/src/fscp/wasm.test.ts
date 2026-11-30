@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  FSCP_DECRYPT_ERROR_CODES,
+  FSCP_DECRYPT_ERROR_TEXT,
   FSCP_FACADE_ABI_VERSION,
   FSCP_FACADE_ERROR_CODES,
   FSCP_REPLAY_VERDICTS,
   FSCP_WASM_MODULE_PATH,
   FscpFacadeError,
+  fscpDecryptErrorText,
   initFscpFacade,
   type FscpOpenedPlaintext,
   type FscpReplayIdentity,
@@ -110,6 +113,7 @@ function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
     fscp_import_session_state: () => fakeState().state,
     fscp_open_dm_envelope: () => PLAINTEXT_FIXTURE,
     fscp_safety_number: () => "hex",
+    fscp_safety_number_v2: () => "hex",
     fscp_replay_gate_new: () => fakeGate().gate,
     FscpSessionState: function FscpSessionState() {},
     FscpReplayGate: function FscpReplayGate() {},
@@ -146,6 +150,16 @@ describe("initFscpFacade", () => {
     ).rejects.toMatchObject({ name: "FscpFacadeError", code: null });
   });
 
+  it("rejects a fscp artifact built without the fcs2 feature", async () => {
+    const withoutV2 = glue();
+    const candidate = { ...withoutV2 } as Record<string, unknown>;
+    delete candidate.fscp_safety_number_v2;
+
+    await expect(
+      initFscpFacade({ loadModule: async () => candidate as unknown as FscpWasmGlue }),
+    ).rejects.toThrowError(/fcs2/);
+  });
+
   it("rejects an unsupported ABI", async () => {
     await expect(
       initFscpFacade({ loadModule: async () => glue({ fscp_abi_version: () => 3 }) }),
@@ -169,6 +183,7 @@ describe("session state", () => {
       "openDmEnvelope",
       "persistSessionState",
       "safetyNumber",
+      "safetyNumberV2",
     ]);
     expect(Object.keys(state).sort()).toEqual([
       "buildDmEnvelope",
@@ -204,7 +219,7 @@ describe("session state", () => {
 });
 
 describe("error codes and verdicts", () => {
-  it("mirrors the frozen Rust codes 1..=21", () => {
+  it("mirrors the frozen Rust codes 1..=22", () => {
     expect(FSCP_FACADE_ERROR_CODES).toEqual({
       invalidSessionState: 1,
       sessionStateSerialization: 2,
@@ -227,9 +242,10 @@ describe("error codes and verdicts", () => {
       replayIdentityConflict: 19,
       invalidReplayIdentity: 20,
       invalidOwner: 21,
+      invalidSafetyNumberV2Input: 22,
     });
     expect(Object.values(FSCP_FACADE_ERROR_CODES).sort((a, b) => a - b)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
     ]);
   });
 
@@ -685,5 +701,142 @@ describe("safetyNumber", () => {
 
     expect(hex).toBe("00677d");
     expect(safety).toHaveBeenCalledWith("epoch", "conversation", "key-a", "key-b");
+  });
+});
+
+describe("safetyNumberV2", () => {
+  it("forwards both identity pairs in ABI order and returns the hex", async () => {
+    const safety = vi.fn(() => "7b02f9");
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_safety_number_v2: safety }),
+    });
+
+    const hex = facade.safetyNumberV2({
+      conversationUuid: "835f0ab8-b549-5557-8220-1624a95ea516",
+      first: {
+        userUuid: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        keyEpochId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        ed25519PublicKey: "ed-a",
+        mlDsa65PublicKey: "ml-a",
+      },
+      second: {
+        userUuid: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        keyEpochId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+        ed25519PublicKey: "ed-b",
+        mlDsa65PublicKey: "ml-b",
+      },
+    });
+
+    expect(hex).toBe("7b02f9");
+    expect(safety).toHaveBeenCalledWith(
+      "835f0ab8-b549-5557-8220-1624a95ea516",
+      "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "ed-a",
+      "ml-a",
+      "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      "ed-b",
+      "ml-b",
+    );
+  });
+
+  it("maps a rejected identity onto the v2 safety code", async () => {
+    const facade = await initFscpFacade({
+      loadModule: async () =>
+        glue({
+          fscp_safety_number_v2: () => {
+            throw FSCP_FACADE_ERROR_CODES.invalidSafetyNumberV2Input;
+          },
+        }),
+    });
+
+    try {
+      facade.safetyNumberV2({
+        conversationUuid: "conversation",
+        first: { userUuid: "a", keyEpochId: "e", ed25519PublicKey: "k", mlDsa65PublicKey: "m" },
+        second: { userUuid: "b", keyEpochId: "e", ed25519PublicKey: "k", mlDsa65PublicKey: "m" },
+      });
+      throw new Error("expected the facade to reject the identities");
+    } catch (error) {
+      expect(error).toBeInstanceOf(FscpFacadeError);
+      expect((error as FscpFacadeError).code).toBe(
+        FSCP_FACADE_ERROR_CODES.invalidSafetyNumberV2Input,
+      );
+    }
+  });
+});
+
+describe("fscpDecryptErrorText", () => {
+  const DECRYPT_CODES = [
+    FSCP_FACADE_ERROR_CODES.notFscpWire,
+    FSCP_FACADE_ERROR_CODES.malformedEnvelope,
+    FSCP_FACADE_ERROR_CODES.signatureMissing,
+    FSCP_FACADE_ERROR_CODES.signatureInvalid,
+    FSCP_FACADE_ERROR_CODES.noRecipientEntry,
+    FSCP_FACADE_ERROR_CODES.rkeUnwrapFailed,
+    FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
+    FSCP_FACADE_ERROR_CODES.malformedPlaintext,
+    FSCP_FACADE_ERROR_CODES.senderMismatch,
+  ] as const;
+
+  it("returns the exact canonical text, with no em dash, brackets or period", () => {
+    expect(FSCP_DECRYPT_ERROR_TEXT).toBe("Не удалось расшифровать");
+    expect(FSCP_DECRYPT_ERROR_TEXT.includes("\u2014")).toBe(false);
+    expect(FSCP_DECRYPT_ERROR_TEXT.startsWith("[")).toBe(false);
+    expect(FSCP_DECRYPT_ERROR_TEXT.endsWith(".")).toBe(false);
+    expect(FSCP_DECRYPT_ERROR_TEXT).toHaveLength(23);
+  });
+
+  it("maps every decrypt-class code to the canonical text", () => {
+    expect(FSCP_DECRYPT_ERROR_CODES).toEqual([...DECRYPT_CODES]);
+    for (const code of DECRYPT_CODES) {
+      expect(fscpDecryptErrorText(code)).toBe("Не удалось расшифровать");
+    }
+  });
+
+  it("leaves non-decrypt codes to their typed flows", () => {
+    const typed = [
+      FSCP_FACADE_ERROR_CODES.invalidSessionState,
+      FSCP_FACADE_ERROR_CODES.sessionStateSerialization,
+      FSCP_FACADE_ERROR_CODES.invalidSafetyNumberInput,
+      FSCP_FACADE_ERROR_CODES.invalidEnvelopeInput,
+      FSCP_FACADE_ERROR_CODES.signingKeyUnavailable,
+      FSCP_FACADE_ERROR_CODES.envelopeBuildFailed,
+      FSCP_FACADE_ERROR_CODES.sealedStateUnavailable,
+      FSCP_FACADE_ERROR_CODES.foreignSealedState,
+      FSCP_FACADE_ERROR_CODES.replayStoreRequired,
+      FSCP_FACADE_ERROR_CODES.replayIdentityConflict,
+      FSCP_FACADE_ERROR_CODES.invalidReplayIdentity,
+      FSCP_FACADE_ERROR_CODES.invalidOwner,
+      FSCP_FACADE_ERROR_CODES.invalidSafetyNumberV2Input,
+    ];
+    for (const code of typed) {
+      expect(fscpDecryptErrorText(code)).toBeNull();
+    }
+    expect(fscpDecryptErrorText(null)).toBeNull();
+    expect(fscpDecryptErrorText(undefined)).toBeNull();
+    expect(fscpDecryptErrorText(999)).toBeNull();
+  });
+
+  it("accepts the code of a FscpFacadeError as-is", async () => {
+    const facade = await initFscpFacade({
+      loadModule: async () =>
+        glue({
+          fscp_import_session_state: () => {
+            throw FSCP_FACADE_ERROR_CODES.signatureInvalid;
+          },
+        }),
+    });
+
+    try {
+      facade.importSessionState("{}");
+      throw new Error("expected the facade to reject the state");
+    } catch (error) {
+      expect(error).toBeInstanceOf(FscpFacadeError);
+      expect(fscpDecryptErrorText((error as FscpFacadeError).code)).toBe(
+        FSCP_DECRYPT_ERROR_TEXT,
+      );
+    }
   });
 });

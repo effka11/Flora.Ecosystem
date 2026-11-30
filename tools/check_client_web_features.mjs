@@ -63,6 +63,8 @@ export const EXPECTED_FEATURES = Object.freeze({
     "dep:thiserror",
     "dep:uuid",
   ]),
+  // FCS2-5a: the v2 web path is a passthrough layered on `fscp`.
+  fcs2: Object.freeze(["fscp", "fscp-client/fcs2"]),
 });
 
 /** Profiles built by the gate on the host, in order. */
@@ -73,6 +75,7 @@ export const BUILD_PROFILES = Object.freeze([
   }),
   Object.freeze({ label: "core", args: ["--features", "core"] }),
   Object.freeze({ label: "fscp", args: ["--features", "fscp"] }),
+  Object.freeze({ label: "fcs2", args: ["--features", "fscp,fcs2"] }),
 ]);
 
 /** Profiles additionally built for `wasm32-unknown-unknown`, in order. */
@@ -80,6 +83,7 @@ export const WASM_PROFILES = Object.freeze([
   Object.freeze({ label: "default", args: ["--no-default-features"] }),
   Object.freeze({ label: "core", args: ["--features", "core"] }),
   Object.freeze({ label: "fscp", args: ["--features", "fscp"] }),
+  Object.freeze({ label: "fcs2", args: ["--features", "fscp,fcs2"] }),
 ]);
 
 /**
@@ -263,7 +267,7 @@ export function checkFeatureMap(features, expected = EXPECTED_FEATURES) {
     );
   }
 
-  for (const name of ["bindings", "core", "fscp"]) {
+  for (const name of ["bindings", "core", "fscp", "fcs2"]) {
     if (!sameList(actual[name], expected[name])) {
       problems.push(
         `feature \`${name}\` must be [${list(expected[name])}]; got [${list(actual[name])}]`,
@@ -546,8 +550,9 @@ function profileMap({
   bindings = [...EXPECTED_FEATURES.bindings],
   core = [...EXPECTED_FEATURES.core],
   fscp = [...EXPECTED_FEATURES.fscp],
+  fcs2 = [...EXPECTED_FEATURES.fcs2],
 } = {}) {
-  const map = { default: defaultFeatures, bindings, core, fscp };
+  const map = { default: defaultFeatures, bindings, core, fscp, fcs2 };
   if (withChat) map.chat = [];
   return map;
 }
@@ -873,7 +878,7 @@ function runCli(argv) {
     }
 
     console.log(
-      `client-web-features: feature map exact (default, bindings, core, fscp); ` +
+      `client-web-features: feature map exact (default, bindings, core, fscp, fcs2); ` +
         `route-group entry [${wasmEntries.join(", ")}]; ` +
         `${BUILD_PROFILES.length} profiles built (host); ` +
         `${WASM_PROFILES.length} built for ${WASM_TARGET} with no FSCP crate and no ` +

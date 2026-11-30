@@ -17,6 +17,7 @@
 //! | [`FscpSessionState::open_gated`] | method | gated read: a replay/freshness store is consulted before any decrypt |
 //! | [`fscp_open_dm_envelope`] | function | one-shot open from a serialized state |
 //! | [`fscp_safety_number`] | function | safety number v1 (lowercase hex) |
+//! | [`fscp_safety_number_v2`] | function | safety number v2 (`fcs2`: SHA-512, 128 lowercase hex, both identity/epoch pairs) |
 //! | [`fscp_replay_gate_new`] | function | replay/freshness store handle for the gated read |
 //! | [`FscpReplayGate`] | handle | `checkReplay`, `storedPlaintext`, `recordRatchetPosition`, `version` |
 //!
@@ -46,6 +47,29 @@
 //! `/messages` calls the gated entry yet — wiring the v2 parse and the send path belongs to
 //! `FCS2-5a`, which also owns the `fcs2` feature of this crate
 //! (`documents/plan/implementation_plan.md` `FCS2-5a`, review item R40).
+//!
+//! # FCS-2 v2 surface (`fcs2`)
+//!
+//! The crate's `fcs2` feature is a passthrough to `fscp-client/fcs2` (which enables
+//! `fscp-core/fcs2` and `fscp-crypto/fcs2`), so the v2 kernel compiles into the artifact without
+//! touching the v1 paths. Only the safety number v2 crosses the boundary here: it covers both
+//! `(userUuid, keyEpochId, Ed25519, ML-DSA-65)` identity pairs of `fscp_v2.md` §9, and
+//! [`fscp_safety_number_v2`] is compiled only with `fcs2`. The v2 envelope read/send entries stay
+//! out of this module until the `/messages` rewire.
+//!
+//! Two web-surface constraints shape the module:
+//!
+//! - **No preview surface.** A web device publishes `previewKey: null` and receives a generic
+//!   push (`fscp_v2.md` §14, D28/D39), so this module exposes no preview entry and stores no
+//!   preview key. `tools/fscp_harness/goldens/device_bundle_v2.json` is the wire form the web
+//!   device publishes.
+//! - **No plaintext key storage.** The only persistence is [`FscpSessionState::persist_session_state`],
+//!   which seals the profile through [`WebFscpKeyStorage`]; nothing here reads or writes
+//!   `localStorage`/`sessionStorage`, and no entry returns key bytes or a state blob (D38).
+//!
+//! The exact user-facing decrypt-failure text is owned by the TS layer
+//! (`fscpDecryptErrorText` in `packages/flora_client_core/src/fscp/wasm.ts`): Rust throws the
+//! numeric code and never a localised string (`fscp_v2.md` §16).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -53,6 +77,10 @@ use std::future::Future;
 
 use flora_client_fscp::{FscpLocalMaterial, FscpProfileRecord, normalize_owner};
 use flora_client_state::ClientStateEnvelope;
+#[cfg(feature = "fcs2")]
+use fscp_client::v2::{
+    SafetyNumberError, SafetyNumberIdentityV2, SafetyNumberV2, safety_number_v2,
+};
 use fscp_client::{
     BuildFscpWireEnvelopeParams, DecryptFscpWireEnvelopeParams, EnvelopeBuildError,
     FscpDecryptFailureCategory, FscpWireClock, SafetyNumberInputV1, build_fscp_wire_envelope,
@@ -126,6 +154,9 @@ pub enum FscpFacadeErrorCode {
     InvalidReplayIdentity = 20,
     /// The owner id is empty after normalisation.
     InvalidOwner = 21,
+    /// A v2 safety-number identity is not a UUID pair, a 32-byte Ed25519 key and a 1952-byte
+    /// ML-DSA-65 key, or both identities carry the same signing keys.
+    InvalidSafetyNumberV2Input = 22,
 }
 
 impl FscpFacadeErrorCode {
@@ -314,6 +345,106 @@ fn safety_number_hex(
         identity_public_key_a: decode_identity_key(identity_public_key_a)?,
         identity_public_key_b: decode_identity_key(identity_public_key_b)?,
     }))
+}
+
+/// Parse one UUID of the v2 safety-number inputs.
+#[cfg(feature = "fcs2")]
+fn parse_safety_uuid(value: &str) -> Result<Uuid, FscpFacadeErrorCode> {
+    Uuid::parse_str(value.trim()).map_err(|_| FscpFacadeErrorCode::InvalidSafetyNumberV2Input)
+}
+
+/// Decode one ML-DSA-65 identity public key of the v2 safety-number preimage.
+///
+/// The length rule stays in the kernel ([`SafetyNumberError::MlDsaKeyLength`]); this helper only
+/// rejects what is not unpadded base64url.
+#[cfg(feature = "fcs2")]
+fn decode_ml_dsa65_identity_key(value: &str) -> Result<Vec<u8>, FscpFacadeErrorCode> {
+    base64url::decode(value.trim()).map_err(|_| FscpFacadeErrorCode::InvalidSafetyNumberV2Input)
+}
+
+/// Map a kernel safety-number rejection onto the frozen facade code.
+#[cfg(feature = "fcs2")]
+fn safety_number_v2_code(error: SafetyNumberError) -> FscpFacadeErrorCode {
+    match error {
+        SafetyNumberError::MlDsaKeyLength | SafetyNumberError::IdenticalSigningKeys => {
+            FscpFacadeErrorCode::InvalidSafetyNumberV2Input
+        }
+        // `SafetyNumberError` is non-exhaustive: a future rejection of the same input family
+        // keeps the same code instead of inventing a new one here.
+        _ => FscpFacadeErrorCode::InvalidSafetyNumberV2Input,
+    }
+}
+
+/// Safety number v2 over both identity/epoch pairs (`fscp_v2.md` §9).
+///
+/// The facade takes the pairs from the caller and only routes bytes: the preimage, its key ordering
+/// and the SHA-512 stay in [`fscp_client::v2::safety_number_v2`]. Argument order is irrelevant — the
+/// kernel orders the identities by Ed25519 key memcmp, then by ML-DSA-65 key memcmp.
+#[cfg(feature = "fcs2")]
+#[allow(clippy::too_many_arguments)]
+// The nine scalars are the wire of this entry: one conversation id plus two identity pairs.
+// A JSON bag would move the parse back into Rust for no gain, and the TS wrapper already
+// validates nothing it cannot read.
+fn safety_number_v2_value(
+    conversation_uuid: &str,
+    user_uuid_a: &str,
+    key_epoch_id_a: &str,
+    ed25519_public_key_a: &str,
+    ml_dsa65_public_key_a: &str,
+    user_uuid_b: &str,
+    key_epoch_id_b: &str,
+    ed25519_public_key_b: &str,
+    ml_dsa65_public_key_b: &str,
+) -> Result<SafetyNumberV2, FscpFacadeErrorCode> {
+    let first = SafetyNumberIdentityV2 {
+        user_uuid: parse_safety_uuid(user_uuid_a)?,
+        key_epoch_id: parse_safety_uuid(key_epoch_id_a)?,
+        ed25519_public_key: decode_identity_key(ed25519_public_key_a)
+            .map_err(|_| FscpFacadeErrorCode::InvalidSafetyNumberV2Input)?,
+        ml_dsa_65_public_key: decode_ml_dsa65_identity_key(ml_dsa65_public_key_a)?,
+    };
+    let second = SafetyNumberIdentityV2 {
+        user_uuid: parse_safety_uuid(user_uuid_b)?,
+        key_epoch_id: parse_safety_uuid(key_epoch_id_b)?,
+        ed25519_public_key: decode_identity_key(ed25519_public_key_b)
+            .map_err(|_| FscpFacadeErrorCode::InvalidSafetyNumberV2Input)?,
+        ml_dsa_65_public_key: decode_ml_dsa65_identity_key(ml_dsa65_public_key_b)?,
+    };
+    safety_number_v2(&parse_safety_uuid(conversation_uuid)?, &first, &second)
+        .map_err(safety_number_v2_code)
+}
+
+/// State of a stored v2 safety-number verification re-checked against the current number.
+///
+/// The number binds both `(userUuid, keyEpochId, Ed25519, ML-DSA-65)` pairs, so an account identity
+/// or epoch change (`fscp_v2.md` §9: a new identity/epoch resets the verified state) surfaces as a
+/// different number. Comparing only the Ed25519 halves would miss the epoch change; the host
+/// therefore compares the numbers.
+#[cfg(feature = "fcs2")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SafetyNumberVerificationV2 {
+    /// The current number equals the verified one: keep the verified state.
+    Verified,
+    /// The number changed: reset the verified state and show the key-change warning.
+    KeyChanged,
+}
+
+/// Re-check a stored v2 safety-number verification.
+///
+/// Pure and host-side: the facade stores no verified state, so the caller passes the number it
+/// stored when the user marked the conversation verified and the number it just computed. An
+/// empty stored value is not a verification and must be handled by the caller before this call.
+#[cfg(feature = "fcs2")]
+#[must_use]
+pub fn safety_number_v2_verification(
+    verified_hex: &str,
+    current_hex: &str,
+) -> SafetyNumberVerificationV2 {
+    if verified_hex.trim() == current_hex.trim() {
+        SafetyNumberVerificationV2::Verified
+    } else {
+        SafetyNumberVerificationV2::KeyChanged
+    }
 }
 
 /// Sealed writer the facade persists the profile through.
@@ -977,6 +1108,50 @@ pub fn fscp_safety_number(
     .map_err(js_error)
 }
 
+/// Safety number v2 (lowercase hex SHA-512, 128 characters) of both identity/epoch pairs.
+///
+/// Each participant contributes `(userUuid, keyEpochId, Ed25519 public key, ML-DSA-65 public key)`.
+/// `keyEpochId` is the epoch identity used in this 1:1 session, so the two sides may differ and
+/// still compute the same number; the participant order does not matter (the kernel orders the
+/// identities by public key). Available only with the `fcs2` feature; the value is frozen by
+/// `tools/fscp_harness/goldens/safety_number_v2.json`.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::InvalidSafetyNumberV2Input`] when an id is not a UUID, a key is
+/// not unpadded base64url, an Ed25519 key is not 32 bytes, an ML-DSA-65 key is not 1952 bytes, or
+/// both identities carry the same signing keys.
+#[cfg(feature = "fcs2")]
+#[allow(clippy::too_many_arguments)]
+// Same reason as the builder: the two identity pairs are the wire of this entry, and the TS
+// wrapper forwards the caller's strings unchanged.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn fscp_safety_number_v2(
+    conversation_uuid: &str,
+    user_uuid_a: &str,
+    key_epoch_id_a: &str,
+    ed25519_public_key_a: &str,
+    ml_dsa65_public_key_a: &str,
+    user_uuid_b: &str,
+    key_epoch_id_b: &str,
+    ed25519_public_key_b: &str,
+    ml_dsa65_public_key_b: &str,
+) -> Result<String, JsValue> {
+    safety_number_v2_value(
+        conversation_uuid,
+        user_uuid_a,
+        key_epoch_id_a,
+        ed25519_public_key_a,
+        ml_dsa65_public_key_a,
+        user_uuid_b,
+        key_epoch_id_b,
+        ed25519_public_key_b,
+        ml_dsa65_public_key_b,
+    )
+    .map(|value| value.as_str().to_owned())
+    .map_err(js_error)
+}
+
 /// Fresh replay/freshness store for [`FscpSessionState::open_gated`].
 #[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
 #[must_use]
@@ -1276,7 +1451,7 @@ mod tests {
     }
 
     #[test]
-    fn error_codes_are_frozen_one_through_twenty_one() {
+    fn error_codes_are_frozen_one_through_twenty_two() {
         let frozen = [
             (FscpFacadeErrorCode::InvalidSessionState, 1),
             (FscpFacadeErrorCode::SessionStateSerialization, 2),
@@ -1299,6 +1474,7 @@ mod tests {
             (FscpFacadeErrorCode::ReplayIdentityConflict, 19),
             (FscpFacadeErrorCode::InvalidReplayIdentity, 20),
             (FscpFacadeErrorCode::InvalidOwner, 21),
+            (FscpFacadeErrorCode::InvalidSafetyNumberV2Input, 22),
         ];
         for (variant, code) in frozen {
             assert_eq!(variant.code(), code, "{variant:?}");
@@ -1507,6 +1683,402 @@ mod tests {
                 "{key:?}"
             );
         }
+    }
+
+    /// Harness golden of the v2 safety number: both identity pairs, the preimage and the
+    /// negative preimages (`tools/fscp_harness/goldens/safety_number_v2.json`).
+    #[cfg(feature = "fcs2")]
+    fn safety_number_v2_golden() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../../../tools/fscp_harness/goldens/safety_number_v2.json"
+        ))
+        .expect("safety number v2 golden")
+    }
+
+    /// One golden identity as the nine facade arguments expect it.
+    #[cfg(feature = "fcs2")]
+    fn golden_identity(identity: &serde_json::Value) -> [String; 4] {
+        [
+            identity["userUuid"].as_str().expect("userUuid").to_owned(),
+            identity["keyEpochId"]
+                .as_str()
+                .expect("keyEpochId")
+                .to_owned(),
+            identity["ed25519PublicKey"]
+                .as_str()
+                .expect("ed25519PublicKey")
+                .to_owned(),
+            identity["mlDsa65PublicKey"]
+                .as_str()
+                .expect("mlDsa65PublicKey")
+                .to_owned(),
+        ]
+    }
+
+    /// Call the facade entry from a conversation id and two `[user, epoch, ed25519, ml-dsa]`
+    /// tuples, which is exactly the wasm argument order.
+    #[cfg(feature = "fcs2")]
+    fn safety_number_v2_entry(
+        conversation: &str,
+        first: &[String; 4],
+        second: &[String; 4],
+    ) -> String {
+        fscp_safety_number_v2(
+            conversation,
+            &first[0],
+            &first[1],
+            &first[2],
+            &first[3],
+            &second[0],
+            &second[1],
+            &second[2],
+            &second[3],
+        )
+        .expect("safety number v2")
+    }
+
+    #[cfg(feature = "fcs2")]
+    #[test]
+    fn safety_number_v2_matches_the_harness_golden() {
+        let golden = safety_number_v2_golden();
+        let inputs = &golden["inputs"];
+        let identities = inputs["identities"].as_array().expect("identities");
+        let first = golden_identity(&identities[0]);
+        let second = golden_identity(&identities[1]);
+        let conversation = inputs["conversationUuid"]
+            .as_str()
+            .expect("conversationUuid");
+
+        let hex = safety_number_v2_entry(conversation, &first, &second);
+
+        assert_eq!(hex, golden["safetyNumber"].as_str().expect("safetyNumber"));
+        assert_eq!(hex.len(), fscp_client::v2::SAFETY_NUMBER_HEX_CHARS_V2);
+        assert_eq!(hex.len(), 128);
+        assert!(
+            hex.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "{hex}"
+        );
+
+        // The kernel's preimage is the §9 line: domain, conversation, then both pairs in key
+        // order. The facade must not add, drop or reorder a field on the way across the boundary.
+        let value = safety_number_v2_value(
+            conversation,
+            &first[0],
+            &first[1],
+            &first[2],
+            &first[3],
+            &second[0],
+            &second[1],
+            &second[2],
+            &second[3],
+        )
+        .expect("safety number value");
+        assert_eq!(
+            value.preimage(),
+            golden["preimage"].as_str().expect("preimage")
+        );
+        assert!(value.preimage().starts_with("flora.fscp.v2.safety-number|"));
+        assert_eq!(value.preimage().split('|').count(), 10);
+        assert_eq!(value.as_str(), hex);
+    }
+
+    #[cfg(feature = "fcs2")]
+    #[test]
+    fn safety_number_v2_is_independent_of_participant_order_and_epochs() {
+        let golden = safety_number_v2_golden();
+        let inputs = &golden["inputs"];
+        let identities = inputs["identities"].as_array().expect("identities");
+        let first = golden_identity(&identities[0]);
+        let second = golden_identity(&identities[1]);
+        let conversation = inputs["conversationUuid"]
+            .as_str()
+            .expect("conversationUuid");
+
+        let forward = safety_number_v2_entry(conversation, &first, &second);
+        let reversed = safety_number_v2_entry(conversation, &second, &first);
+
+        assert_eq!(reversed, forward);
+        assert_eq!(
+            reversed,
+            golden["reversed"]["safetyNumber"]
+                .as_str()
+                .expect("reversed safety number")
+        );
+        // Two different epochs: each side keeps its own `keyEpochId` and both still agree.
+        assert_ne!(first[1], second[1]);
+    }
+
+    #[cfg(feature = "fcs2")]
+    #[test]
+    fn safety_number_v2_binds_both_identity_pairs() {
+        let golden = safety_number_v2_golden();
+        let inputs = &golden["inputs"];
+        let identities = inputs["identities"].as_array().expect("identities");
+        let conversation = inputs["conversationUuid"]
+            .as_str()
+            .expect("conversationUuid");
+        let positive = safety_number_v2_entry(
+            conversation,
+            &golden_identity(&identities[0]),
+            &golden_identity(&identities[1]),
+        );
+
+        // Negative 1: one epoch for both participants. The Epoch travels with its own keys, and
+        // the golden pins the resulting number, so an epoch-only change is visible.
+        let one_epoch = &golden["negatives"]["oneEpochForBoth"]["identities"];
+        let one_epoch = one_epoch.as_array().expect("one-epoch identities");
+        let one_epoch_hex = safety_number_v2_entry(
+            conversation,
+            &golden_identity(&one_epoch[0]),
+            &golden_identity(&one_epoch[1]),
+        );
+        assert_eq!(
+            one_epoch_hex,
+            golden["negatives"]["oneEpochForBoth"]["safetyNumber"]
+                .as_str()
+                .expect("one-epoch safety number")
+        );
+        assert_ne!(one_epoch_hex, positive);
+
+        // Negative 2: keys swapped across identities. Both identity pairs are in the number, so
+        // moving an ML-DSA-65 half alone already changes it.
+        let swapped = &golden["negatives"]["keysSwappedAcrossIdentities"]["identities"];
+        let swapped = swapped.as_array().expect("swapped identities");
+        let swapped_hex = safety_number_v2_entry(
+            conversation,
+            &golden_identity(&swapped[0]),
+            &golden_identity(&swapped[1]),
+        );
+        assert_eq!(
+            swapped_hex,
+            golden["negatives"]["keysSwappedAcrossIdentities"]["safetyNumber"]
+                .as_str()
+                .expect("swapped safety number")
+        );
+        assert_ne!(swapped_hex, positive);
+
+        // Negative 3: an ML-DSA-65 half alone (the Ed25519 halves stay apart) must not collide
+        // with the positive value.
+        let mut ml_dsa_changed = golden_identity(&identities[1]);
+        ml_dsa_changed[3] = golden_identity(&identities[0])[3].clone();
+        let ml_dsa_hex = safety_number_v2_entry(
+            conversation,
+            &golden_identity(&identities[0]),
+            &ml_dsa_changed,
+        );
+        assert_ne!(ml_dsa_hex, positive);
+    }
+
+    #[cfg(feature = "fcs2")]
+    #[test]
+    fn safety_number_v2_rejects_malformed_identities() {
+        let golden = safety_number_v2_golden();
+        let identities = golden["inputs"]["identities"]
+            .as_array()
+            .expect("identities");
+        let first = golden_identity(&identities[0]);
+        let second = golden_identity(&identities[1]);
+        let conversation = golden["inputs"]["conversationUuid"]
+            .as_str()
+            .expect("conversationUuid")
+            .to_owned();
+
+        let broken = [
+            // Not a UUID.
+            ("conversation", "not-a-uuid".to_owned(), 0, 0),
+            ("user", "nope".to_owned(), 0, 0),
+            ("epoch", "nope".to_owned(), 0, 1),
+            // Not base64url.
+            ("ed25519", "not base64url!".to_owned(), 0, 2),
+            ("ml-dsa base64", "%%%".to_owned(), 0, 3),
+            // Wrong lengths: the kernel checks the ML-DSA-65 key, the facade the Ed25519 key.
+            ("ed25519 length", "AAAA".to_owned(), 1, 2),
+            ("ml-dsa length", "AAAA".to_owned(), 1, 3),
+        ];
+        for (label, value, identity_index, field) in broken {
+            let mut pair = [first.clone(), second.clone()];
+            let conversation_candidate = if label == "conversation" {
+                value.clone()
+            } else {
+                conversation.clone()
+            };
+            pair[identity_index][field] = value;
+            let result = safety_number_v2_value(
+                &conversation_candidate,
+                &pair[0][0],
+                &pair[0][1],
+                &pair[0][2],
+                &pair[0][3],
+                &pair[1][0],
+                &pair[1][1],
+                &pair[1][2],
+                &pair[1][3],
+            );
+            assert_eq!(
+                result.err(),
+                Some(FscpFacadeErrorCode::InvalidSafetyNumberV2Input),
+                "{label}"
+            );
+        }
+
+        // Identical signing keys make the ordering ambiguous.
+        let identical = safety_number_v2_value(
+            &conversation,
+            &first[0],
+            &first[1],
+            &first[2],
+            &first[3],
+            &first[0],
+            &first[1],
+            &first[2],
+            &first[3],
+        );
+        assert_eq!(
+            identical.err(),
+            Some(FscpFacadeErrorCode::InvalidSafetyNumberV2Input)
+        );
+    }
+
+    #[cfg(feature = "fcs2")]
+    #[test]
+    fn safety_number_v2_verification_resets_on_a_changed_number() {
+        let golden = safety_number_v2_golden();
+        let current = golden["safetyNumber"].as_str().expect("safetyNumber");
+        let changed = golden["negatives"]["oneEpochForBoth"]["safetyNumber"]
+            .as_str()
+            .expect("negative");
+
+        assert_eq!(
+            safety_number_v2_verification(current, current),
+            SafetyNumberVerificationV2::Verified
+        );
+        assert_eq!(
+            safety_number_v2_verification(&format!(" {current}\n"), current),
+            SafetyNumberVerificationV2::Verified
+        );
+        assert_eq!(
+            safety_number_v2_verification(current, changed),
+            SafetyNumberVerificationV2::KeyChanged
+        );
+        assert_eq!(
+            safety_number_v2_verification(current, &current[..127]),
+            SafetyNumberVerificationV2::KeyChanged
+        );
+    }
+
+    /// Production half of this module (everything above the test module).
+    ///
+    /// The web-surface invariants are read from the source itself: no plaintext key store, no
+    /// preview key, and an export list that cannot quietly grow a state or key getter.
+    fn production_source() -> &'static str {
+        include_str!("fscp_facade.rs")
+            .split("\n#[cfg(test)]")
+            .next()
+            .expect("production source")
+    }
+
+    /// Production source without its comment lines, so a doc sentence that names a banned sink
+    /// does not count as a use of it.
+    fn production_code() -> String {
+        production_source()
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_module_has_no_plaintext_key_storage_and_no_preview_surface() {
+        let source = production_source();
+        // Guard the split: the test module must not be part of the scanned text.
+        assert!(!source.contains("safety_number_v2_golden"));
+        let code = production_code();
+        for token in [
+            "localStorage",
+            "local_storage",
+            "sessionStorage",
+            "session_storage",
+            "previewKey",
+            "preview_key",
+            "fscpnp2:",
+        ] {
+            assert!(
+                !code.contains(token),
+                "the facade code must not carry {token}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_wasm_exports_are_the_expected_set() {
+        let code = production_code();
+        let mut actual: Vec<&str> = code
+            .match_indices("pub fn fscp_")
+            .map(|(at, _)| {
+                let rest = &code[at + "pub fn ".len()..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .expect("fn name end");
+                &rest[..end]
+            })
+            .collect();
+        actual.sort_unstable();
+        // The source set is feature-independent; the `fcs2` entry must carry its gate, which the
+        // window check below proves for the profile that does not compile it.
+        let mut expected = vec![
+            "fscp_abi_version",
+            "fscp_import_session_state",
+            "fscp_open_dm_envelope",
+            "fscp_replay_gate_new",
+            "fscp_safety_number",
+            "fscp_safety_number_v2",
+        ];
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+
+        let at = code
+            .find("pub fn fscp_safety_number_v2")
+            .expect("the v2 export is part of the source");
+        let gate_window = code[..at]
+            .rsplit('\n')
+            .take(12)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            gate_window.contains("#[cfg(feature = \"fcs2\")]"),
+            "the v2 export must stay behind the fcs2 feature"
+        );
+    }
+
+    /// Web devices publish `previewKey: null` (`fscp_v2.md` §14, D28/D39) and receive a generic
+    /// push; the harness golden is the wire form, not a vector this crate invents.
+    #[cfg(feature = "fcs2")]
+    #[test]
+    fn a_web_device_bundle_publishes_a_null_preview_key() {
+        let golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../../tools/fscp_harness/goldens/device_bundle_v2.json"
+        ))
+        .expect("device bundle v2 golden");
+
+        for section in ["publishedActiveBundle", "envelopeCopyBundle"] {
+            let bundle = &golden[section];
+            assert!(bundle.is_object(), "{section}");
+            assert!(
+                bundle.get("previewKey").is_some(),
+                "{section} must carry the previewKey field"
+            );
+            assert_eq!(bundle["previewKey"], serde_json::Value::Null, "{section}");
+        }
+        assert_eq!(golden["verification"]["previewKey"], "null");
+        // The envelope copy never carries a pre-key pool either; the pool stays server-side.
+        assert_eq!(
+            golden["envelopeCopyBundle"]["oneTimePreKeys"]
+                .as_array()
+                .expect("oneTimePreKeys")
+                .len(),
+            0
+        );
     }
 
     #[test]

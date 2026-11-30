@@ -12,7 +12,11 @@ import { fileURLToPath } from "node:url";
  *
  *   cargo install wasm-bindgen-cli --version 0.2.126 --locked
  *
- * Usage: `tsx ./scripts/build_flora_client_wasm.ts [core|fscp]` (default `core`).
+ * Usage: `tsx ./scripts/build_flora_client_wasm.ts [core|fscp] [fcs2]` (default `core`).
+ *
+ * `fcs2` is the only additive feature a profile may carry (`FCS2-5a`): the `fscp` artifact is
+ * rebuilt with `--features fscp,fcs2` and keeps its directory and path, so the facade URL does not
+ * change and the default `core` artifact stays byte-identical.
  *
  * Layout: the default `core` profile keeps `public/flora-client/flora_client_web.*` — the file the
  * realtime loader asks for — and other profiles are written to `public/flora-client/<profile>/`.
@@ -22,6 +26,19 @@ import { fileURLToPath } from "node:url";
  */
 
 const profile = process.argv[2] === "fscp" ? "fscp" : "core";
+
+/** Features a profile build may add on top of the profile name; `fcs2` is the only one. */
+const ADDITIVE_FEATURES = ["fcs2"];
+
+const requested = process.argv.slice(3);
+const unknown = requested.filter((feature) => !ADDITIVE_FEATURES.includes(feature));
+if (unknown.length > 0) {
+  process.stderr.write(
+    `unknown feature(s): ${unknown.join(", ")}; usage: build_flora_client_wasm.ts [core|fscp] [fcs2]\n`,
+  );
+  process.exit(2);
+}
+const features = [profile, ...requested, "bindings"].join(",");
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, "..");
@@ -37,7 +54,7 @@ const build = spawnSync(
     "wasm32-unknown-unknown",
     "--release",
     "--features",
-    `${profile},bindings`,
+    features,
   ],
   { cwd: repoRoot, encoding: "utf8", stdio: "inherit", shell: process.platform === "win32" },
 );

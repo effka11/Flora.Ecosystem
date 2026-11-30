@@ -414,6 +414,17 @@ jobs:
         run: >-
           cargo test -p flora-messaging --features fcs2 --test fscp_v2_pg --locked --
           --nocapture --test-threads=1
+      # Organizer v2 route suite: `204`/`409` are the `stored + 1` CAS over the
+      # real `OrganizerRepo` (`user_chat_organizer_blobs` comes from the module
+      # migration above). Same env gate; the whole package runs so the
+      # `fcs2`-only HTTP route tests run too.
+      - name: Test FCS-2 v2 organizer routes against PostgreSQL
+        env:
+          FLORA_FCS2_PG: "1"
+          FLORA_FCS2_PG_URL: ${{ env.FLORA_CI_PG_CONNECTION }}
+        run: >-
+          cargo test -p flora-chat-organizer --features fcs2 --locked --
+          --nocapture --test-threads=1
       - name: Test Auth replay against PostgreSQL
         env:
           FLORA_AUTH_REPLAY_PG: "1"

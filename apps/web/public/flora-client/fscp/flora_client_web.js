@@ -565,6 +565,68 @@ export function fscp_safety_number(key_epoch_id, conversation_uuid, identity_pub
 }
 
 /**
+ * Safety number v2 (lowercase hex SHA-512, 128 characters) of both identity/epoch pairs.
+ *
+ * Each participant contributes `(userUuid, keyEpochId, Ed25519 public key, ML-DSA-65 public key)`.
+ * `keyEpochId` is the epoch identity used in this 1:1 session, so the two sides may differ and
+ * still compute the same number; the participant order does not matter (the kernel orders the
+ * identities by public key). Available only with the `fcs2` feature; the value is frozen by
+ * `tools/fscp_harness/goldens/safety_number_v2.json`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidSafetyNumberV2Input`] when an id is not a UUID, a key is
+ * not unpadded base64url, an Ed25519 key is not 32 bytes, an ML-DSA-65 key is not 1952 bytes, or
+ * both identities carry the same signing keys.
+ * @param {string} conversation_uuid
+ * @param {string} user_uuid_a
+ * @param {string} key_epoch_id_a
+ * @param {string} ed25519_public_key_a
+ * @param {string} ml_dsa65_public_key_a
+ * @param {string} user_uuid_b
+ * @param {string} key_epoch_id_b
+ * @param {string} ed25519_public_key_b
+ * @param {string} ml_dsa65_public_key_b
+ * @returns {string}
+ */
+export function fscp_safety_number_v2(conversation_uuid, user_uuid_a, key_epoch_id_a, ed25519_public_key_a, ml_dsa65_public_key_a, user_uuid_b, key_epoch_id_b, ed25519_public_key_b, ml_dsa65_public_key_b) {
+    let deferred11_0;
+    let deferred11_1;
+    try {
+        const ptr0 = passStringToWasm0(conversation_uuid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(user_uuid_a, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(key_epoch_id_a, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(ed25519_public_key_a, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ptr4 = passStringToWasm0(ml_dsa65_public_key_a, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len4 = WASM_VECTOR_LEN;
+        const ptr5 = passStringToWasm0(user_uuid_b, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len5 = WASM_VECTOR_LEN;
+        const ptr6 = passStringToWasm0(key_epoch_id_b, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len6 = WASM_VECTOR_LEN;
+        const ptr7 = passStringToWasm0(ed25519_public_key_b, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len7 = WASM_VECTOR_LEN;
+        const ptr8 = passStringToWasm0(ml_dsa65_public_key_b, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len8 = WASM_VECTOR_LEN;
+        const ret = wasm.fscp_safety_number_v2(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8);
+        var ptr10 = ret[0];
+        var len10 = ret[1];
+        if (ret[3]) {
+            ptr10 = 0; len10 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred11_0 = ptr10;
+        deferred11_1 = len10;
+        return getStringFromWasm0(ptr10, len10);
+    } finally {
+        wasm.__wbindgen_free(deferred11_0, deferred11_1, 1);
+    }
+}
+
+/**
  * Build the shadow import plan from the driver's JSON and return it as JSON.
  *
  * Input is the same payload `applyShadowImport` takes; output is the planner's
@@ -969,7 +1031,7 @@ function __wbg_get_imports() {
             return ret;
         }, arguments); },
         __wbindgen_cast_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 161, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 162, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },

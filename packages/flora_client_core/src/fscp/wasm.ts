@@ -1,5 +1,6 @@
 /**
- * Wasm-backed FSCP facade, ABI v2: read/decrypt, send, sealed persistence and the FCS-2 replay gate.
+ * Wasm-backed FSCP facade, ABI v2: read/decrypt, send, sealed persistence, the FCS-2 replay gate
+ * and the FCS-2 safety number.
  *
  * `@flora/client-core/fscp` re-exported the TypeScript SoT and the browser artifact exposed no FSCP
  * export (`documents/plan/p6_3a_inventory.md` §4). This module is the thin typed wrapper over the
@@ -12,9 +13,9 @@
  * The `fscp` artifact is served from `apps/web/public/flora-client/fscp/`, so the default URL is
  * `/flora-client/fscp/flora_client_web.js`. The profile subdirectory is deliberate: the `core`
  * artifact stays at `/flora-client/flora_client_web.js` untouched, and a facade can never load it by
- * accident. Build it with
- * `tsx ./scripts/build_flora_client_wasm.ts fscp`; `initFscpFacade` rejects an artifact that does
- * not expose the `fscp` exports.
+ * accident. Build it with `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2` (the FCS-2 surface
+ * needs the crate's `fcs2` feature); `initFscpFacade` rejects an artifact that does not expose the
+ * `fscp` exports or that was built without `fcs2`.
  *
  * # Errors
  *
@@ -22,6 +23,8 @@
  * [`FscpFacadeError`] with `code` set. The numbers are frozen and mirrored by
  * [`FSCP_FACADE_ERROR_CODES`] (source of truth: `FscpFacadeErrorCode` in
  * `flora_client_web/src/web/fscp_facade.rs`). Loading/ABI failures carry `code: null`.
+ *
+ * The user-facing text of a decrypt failure is [`FSCP_DECRYPT_ERROR_TEXT`]; Rust never returns it.
  *
  * # Sealed persistence
  *
@@ -35,6 +38,13 @@
  * an exact duplicate returns the stored plaintext without decrypting, and a position-only duplicate
  * returns no plaintext. The gated entry is not on any production read path yet — wiring the v2
  * envelope parse and the send path belongs to `FCS2-5a`.
+ *
+ * # FCS-2 safety number
+ *
+ * [`FscpFacade.safetyNumberV2`] hashes both `(userUuid, keyEpochId, Ed25519, ML-DSA-65)` identity
+ * pairs (`fscp_v2.md` §9) and returns 128 lowercase hex characters. It is compiled into the
+ * artifact only with `fcs2`. A web device publishes `previewKey: null` and has no preview surface
+ * here (D28/D39).
  */
 
 /** ABI version the wrappers understand (`fscp_abi_version` in the Rust facade). */
@@ -84,11 +94,56 @@ export const FSCP_FACADE_ERROR_CODES = Object.freeze({
   invalidReplayIdentity: 20,
   /** The owner id is empty after normalisation. */
   invalidOwner: 21,
+  /**
+   * A v2 safety-number identity is not a UUID pair, a 32-byte Ed25519 key and a 1952-byte
+   * ML-DSA-65 key, or both identities carry the same signing keys.
+   */
+  invalidSafetyNumberV2Input: 22,
 } as const);
 
 /** Union of the known stable codes; a newer wasm build may report a number outside it. */
 export type FscpFacadeErrorCode =
   (typeof FSCP_FACADE_ERROR_CODES)[keyof typeof FSCP_FACADE_ERROR_CODES];
+
+/**
+ * Exact user-facing text of every decrypt-class failure (`fscp_v2.md` §16).
+ *
+ * This constant is the single canonical copy on the client: the Rust facade throws a numeric code
+ * and never a localised string. Call {@link fscpDecryptErrorText} instead of comparing against this
+ * string, so a non-decrypt code is never shown as a decrypt failure.
+ */
+export const FSCP_DECRYPT_ERROR_TEXT = "Не удалось расшифровать";
+
+/**
+ * Facade codes that are a decrypt-class failure.
+ *
+ * The read path rejects the wire before or during decryption and the user can do nothing but see
+ * the canonical text (`fscp_v2.md` §16: v1 wire, unknown suite, missing key, signature mismatch and
+ * a ratchet failure all end there). Build, sealed-storage, replay-store, owner and safety-number
+ * codes keep their typed flows and are absent here.
+ */
+export const FSCP_DECRYPT_ERROR_CODES: readonly number[] = Object.freeze([
+  FSCP_FACADE_ERROR_CODES.notFscpWire,
+  FSCP_FACADE_ERROR_CODES.malformedEnvelope,
+  FSCP_FACADE_ERROR_CODES.signatureMissing,
+  FSCP_FACADE_ERROR_CODES.signatureInvalid,
+  FSCP_FACADE_ERROR_CODES.noRecipientEntry,
+  FSCP_FACADE_ERROR_CODES.rkeUnwrapFailed,
+  FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
+  FSCP_FACADE_ERROR_CODES.malformedPlaintext,
+  FSCP_FACADE_ERROR_CODES.senderMismatch,
+]);
+
+/**
+ * UI text for a facade failure, or `null` when the code belongs to a typed flow.
+ *
+ * `null` covers a load/ABI failure (`code: null`), a build/storage/replay/owner/safety-number code
+ * and any code newer than this wrapper; those flows own their own messaging.
+ */
+export function fscpDecryptErrorText(code: number | null | undefined): string | null {
+  if (typeof code !== "number") return null;
+  return FSCP_DECRYPT_ERROR_CODES.includes(code) ? FSCP_DECRYPT_ERROR_TEXT : null;
+}
 
 /** Numeric replay verdicts (`FSCP_REPLAY_VERDICT_*` in the Rust facade). */
 export const FSCP_REPLAY_VERDICTS = Object.freeze({
@@ -313,6 +368,33 @@ export type SafetyNumberParams = {
   identityPublicKeyB: string;
 };
 
+/**
+ * One participant of the v2 safety number (`fscp_v2.md` §9).
+ *
+ * The epoch identity used in this 1:1 session travels with its own keys, so the two participants
+ * may carry different `keyEpochId` values and still compute the same number.
+ */
+export type SafetyNumberV2Identity = {
+  /** Account `userUuid`. */
+  userUuid: string;
+  /** Epoch identity used in this session. */
+  keyEpochId: string;
+  /** Account identity Ed25519 public key, unpadded base64url (32 bytes). */
+  ed25519PublicKey: string;
+  /** Account identity ML-DSA-65 public key, unpadded base64url (1952 bytes). */
+  mlDsa65PublicKey: string;
+};
+
+/** Parameters of {@link FscpFacade.safetyNumberV2}. */
+export type SafetyNumberV2Params = {
+  /** Conversation the 1:1 session belongs to. */
+  conversationUuid: string;
+  /** First participant identity; the argument order does not affect the number. */
+  first: SafetyNumberV2Identity;
+  /** Second participant identity. */
+  second: SafetyNumberV2Identity;
+};
+
 /** Typed FSCP facade over one instantiated wasm module. */
 export type FscpFacade = {
   /** ABI version reported by the module (already checked against {@link FSCP_FACADE_ABI_VERSION}). */
@@ -329,6 +411,13 @@ export type FscpFacade = {
   createReplayGate(): FscpReplayGate;
   /** Safety number v1: lowercase hex SHA-256, participant order independent. */
   safetyNumber(params: SafetyNumberParams): string;
+  /**
+   * Safety number v2 (`fcs2`): lowercase hex SHA-512, 128 characters, both identity/epoch pairs.
+   *
+   * The artifact must be the `fscp,fcs2` build; a `fscp`-only artifact is rejected by
+   * {@link initFscpFacade} before this method can be reached.
+   */
+  safetyNumberV2(params: SafetyNumberV2Params): string;
 };
 
 /**
@@ -355,6 +444,22 @@ export type FscpWasmGlue = {
     conversationUuid: string,
     identityPublicKeyA: string,
     identityPublicKeyB: string,
+  ): string;
+  /**
+   * Safety number v2, nine scalars in ABI order: the conversation id, then the first identity
+   * (`userUuid`, `keyEpochId`, Ed25519, ML-DSA-65) and the second one. Present only in the
+   * `fscp,fcs2` artifact.
+   */
+  fscp_safety_number_v2(
+    conversationUuid: string,
+    userUuidA: string,
+    keyEpochIdA: string,
+    ed25519PublicKeyA: string,
+    mlDsa65PublicKeyA: string,
+    userUuidB: string,
+    keyEpochIdB: string,
+    ed25519PublicKeyB: string,
+    mlDsa65PublicKeyB: string,
   ): string;
   /** Fresh replay/freshness store for the gated read. */
   fscp_replay_gate_new(): FscpWasmReplayGate;
@@ -513,6 +618,20 @@ function createFacade(glue: FscpWasmGlue): FscpFacade {
           params.identityPublicKeyB,
         ),
       ),
+    safetyNumberV2: (params) =>
+      guarded(() =>
+        glue.fscp_safety_number_v2(
+          params.conversationUuid,
+          params.first.userUuid,
+          params.first.keyEpochId,
+          params.first.ed25519PublicKey,
+          params.first.mlDsa65PublicKey,
+          params.second.userUuid,
+          params.second.keyEpochId,
+          params.second.ed25519PublicKey,
+          params.second.mlDsa65PublicKey,
+        ),
+      ),
   };
 }
 
@@ -631,6 +750,13 @@ function assertFscpWasmGlue(module: unknown): FscpWasmGlue {
   if (!shape) {
     throw new FscpFacadeError(
       "flora-client-web: the artifact at the configured path is not the FSCP profile",
+      null,
+    );
+  }
+  if (typeof candidate.fscp_safety_number_v2 !== "function") {
+    throw new FscpFacadeError(
+      "flora-client-web: the FSCP artifact was built without the `fcs2` feature; " +
+        "rebuild it with `--features fscp,fcs2`",
       null,
     );
   }
