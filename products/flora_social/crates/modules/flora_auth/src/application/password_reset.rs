@@ -21,6 +21,10 @@ use crate::infrastructure::repo::AuthRepo;
 
 const CHALLENGE_TTL_MINUTES: i64 = 15;
 const GRANT_TTL_MINUTES: i64 = 10;
+/// Fresh account-recovery window after a completed v1 reset (`fscp_v2.md` §3.7):
+/// the same completion token becomes `accountRecoverySessionId` for `POST epochs`
+/// while the account is `locked`.
+const ACCOUNT_RECOVERY_SESSION_TTL_MINUTES: i64 = 15;
 const SYNTHETIC_LATENCY: Duration = Duration::from_millis(80);
 
 #[derive(Debug)]
@@ -302,7 +306,11 @@ impl PasswordResetService {
         let now = OffsetDateTime::now_utc();
         let user_uuid = self
             .repo
-            .consume_password_reset_grant(completion_token, now)
+            .promote_password_reset_grant_to_recovery_session(
+                completion_token,
+                now + time::Duration::minutes(ACCOUNT_RECOVERY_SESSION_TTL_MINUTES),
+                now,
+            )
             .await
             .map_err(|e| PasswordResetCompleteError::Internal(e.to_string()))?;
 
@@ -347,7 +355,7 @@ impl PasswordResetService {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHALLENGE_TTL_MINUTES, GRANT_TTL_MINUTES};
+    use super::{ACCOUNT_RECOVERY_SESSION_TTL_MINUTES, CHALLENGE_TTL_MINUTES, GRANT_TTL_MINUTES};
     use crate::http::PasswordResetStartResponse;
     use crate::http::rate_limit::FixedWindowLimiter;
     use std::time::Duration;
@@ -366,6 +374,14 @@ mod tests {
     fn grant_ttl_is_ten_minutes() {
         assert_eq!(GRANT_TTL_MINUTES, 10);
         assert_eq!(CHALLENGE_TTL_MINUTES, 15);
+    }
+
+    #[test]
+    fn account_recovery_session_outlives_the_one_shot_grant() {
+        assert_eq!(ACCOUNT_RECOVERY_SESSION_TTL_MINUTES, 15);
+        const {
+            assert!(ACCOUNT_RECOVERY_SESSION_TTL_MINUTES >= GRANT_TTL_MINUTES);
+        }
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod epochs;
 pub mod error;
 pub mod lease;
 pub mod media;
+pub mod recovery_gate;
 pub mod registry;
 pub mod send;
 pub mod step_up;
@@ -36,6 +37,7 @@ pub use error::{
 };
 pub use lease::PreKeyLeaseService;
 pub use media::{MediaV2Reject, MediaV2Upload, MediaV2Validated, validate_media_stream_v2};
+pub use recovery_gate::RecoverySessionGate;
 pub use send::{FSCP_V2_FRESHNESS_SECONDS, FscpV2Accepted, FscpV2SendService};
 pub use step_up::StepUpGate;
 pub use types::{

@@ -1,4 +1,8 @@
 //! HTTP `/api/chat-organizer` — FSCP-ORG opaque blob (ChatOrganizer:ServeNative).
+//!
+//! The route is shared by both wire versions: a `fscporg2:` put is validated by
+//! the §13 service (only compiled under `fcs2`), everything else keeps the v1
+//! path. Get returns the stored wire untouched; the server never decrypts it.
 
 mod account_block;
 
@@ -15,7 +19,11 @@ use uuid::Uuid;
 
 use crate::application::{OrganizerService, PutOrganizerError};
 
-/// ~256 KiB — выше MAX_ORGANIZER_WIRE_CHARS (~200k) из fscp-core.
+/// ~256 KiB (v1) / ~512 KiB (`fcs2`): above `MAX_ORGANIZER_WIRE_CHARS` (~200k)
+/// of the v1 validator and the §7 300 000-char v2 wire budget.
+#[cfg(feature = "fcs2")]
+const ORGANIZER_BODY_LIMIT: usize = 512 * 1024;
+#[cfg(not(feature = "fcs2"))]
 const ORGANIZER_BODY_LIMIT: usize = 256 * 1024;
 
 #[derive(Clone)]
@@ -23,7 +31,7 @@ pub struct OrganizerState {
     pub organizer: Arc<OrganizerService>,
 }
 
-/// Пользователь из JWT (внедряет flora-social middleware).
+/// User from JWT (injected by the flora-social middleware).
 #[derive(Clone, Copy, Debug)]
 pub struct CurrentUser(pub Uuid);
 
@@ -71,6 +79,12 @@ async fn put_blob(
         )
             .into_response(),
         Err(PutOrganizerError::Internal(e)) => internal(e),
+        #[cfg(feature = "fcs2")]
+        Err(PutOrganizerError::Unavailable(msg)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
     }
 }
 

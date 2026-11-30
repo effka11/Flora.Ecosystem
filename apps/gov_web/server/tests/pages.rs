@@ -89,6 +89,449 @@ fn block_texts(page: &CivicPage) -> Vec<&'static str> {
     texts
 }
 
+/// One HTML route of the Gov floor with its expected document head.
+struct HtmlRoute {
+    path: &'static str,
+    title: String,
+    h1: &'static str,
+    description: &'static str,
+    canonical: Option<String>,
+    robots: &'static str,
+    current_tab: Option<&'static str>,
+}
+
+fn html_routes() -> Vec<HtmlRoute> {
+    let mut routes: Vec<HtmlRoute> = content::CIVIC_PAGES
+        .iter()
+        .map(|page| HtmlRoute {
+            path: page.path,
+            title: page.title(),
+            h1: page.label,
+            description: page.description,
+            canonical: Some(format!("https://gov.flora-s.net{}", page.path)),
+            robots: "index,follow",
+            current_tab: content::CIVIC_NAV
+                .iter()
+                .find(|nav| nav.path == page.path)
+                .map(|nav| nav.path),
+        })
+        .collect();
+    routes.push(HtmlRoute {
+        path: content::LOGIN_PATH,
+        title: content::document_title(content::LOGIN_LABEL),
+        h1: content::LOGIN_LABEL,
+        description: content::LOGIN_DESCRIPTION,
+        canonical: None,
+        robots: "noindex,nofollow",
+        current_tab: None,
+    });
+    routes
+}
+
+fn between<'a>(html: &'a str, open: &str, close: &str) -> &'a str {
+    let start = html.find(open).unwrap_or_else(|| panic!("missing {open}")) + open.len();
+    let end = html[start..]
+        .find(close)
+        .unwrap_or_else(|| panic!("missing {close}"))
+        + start;
+    &html[start..end]
+}
+
+/// Attribute value from a single rendered start tag.
+fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let marker = format!(" {name}=\"");
+    let start = tag.find(&marker)? + marker.len();
+    let end = tag[start..].find('"')? + start;
+    Some(&tag[start..end])
+}
+
+/// Every `<tag ...>` start tag in the document.
+fn start_tags<'a>(html: &'a str, tag: &str) -> Vec<&'a str> {
+    let mut tags = Vec::new();
+    let mut rest = html;
+    while let Some(index) = find_start_tag(rest, tag) {
+        let after = &rest[index..];
+        let Some(end) = after.find('>') else { break };
+        tags.push(&after[..=end]);
+        rest = &after[end + 1..];
+    }
+    tags
+}
+
+/// Offset of the next `<tag` that is the start of a tag and not a prefix of a
+/// longer name (`<a` must not match `<article`).
+fn find_start_tag(html: &str, tag: &str) -> Option<usize> {
+    let open = format!("<{tag}");
+    let mut offset = 0;
+    while let Some(index) = html[offset..].find(&open) {
+        let at = offset + index;
+        let boundary = html[at + open.len()..].chars().next();
+        if matches!(boundary, Some('>') | Some(' ') | Some('\t') | Some('\n')) {
+            return Some(at);
+        }
+        offset = at + open.len();
+    }
+    None
+}
+
+/// Visible text of every `<tag ...>...</tag>` pair, markup stripped.
+fn inner_texts(html: &str, tag: &str) -> Vec<String> {
+    let close = format!("</{tag}>");
+    let mut texts = Vec::new();
+    let mut rest = html;
+    while let Some(index) = find_start_tag(rest, tag) {
+        let after_open = &rest[index..];
+        let Some(start) = after_open.find('>') else {
+            break;
+        };
+        let after = &after_open[start + 1..];
+        let Some(end) = after.find(&close) else { break };
+        let fragment = &after[..end];
+        let mut text = String::new();
+        let mut in_tag = false;
+        for ch in fragment.chars() {
+            match ch {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => text.push(ch),
+                _ => {}
+            }
+        }
+        texts.push(text.trim().to_string());
+        rest = &after[end + close.len()..];
+    }
+    texts
+}
+
+/// Handlers a no-JS document must never carry: they would intercept keys and
+/// composition events before the browser's native IME handling.
+const KEY_HANDLERS: [&str; 9] = [
+    " onkeydown=",
+    " onkeyup=",
+    " onkeypress=",
+    " oninput=",
+    " onbeforeinput=",
+    " oncompositionstart=",
+    " oncompositionend=",
+    " oncompositionupdate=",
+    " onpaste=",
+];
+
+fn assert_no_script_surface(uri: &str, html: &str) {
+    assert!(!html.contains("<script"), "{uri} carries a script");
+    assert!(
+        !html.contains("data-flora-payload"),
+        "{uri} carries a hydration payload"
+    );
+    assert!(
+        !html.contains("contenteditable"),
+        "{uri} carries a scripted editor surface"
+    );
+    for handler in KEY_HANDLERS {
+        assert!(
+            !html.contains(handler),
+            "{uri} intercepts input through {handler}"
+        );
+    }
+}
+
+/// Per-route a11y and SEO contract of a Gov document.
+fn assert_document_contract(route: &HtmlRoute, html: &str) {
+    let uri = route.path;
+    assert!(html.starts_with("<!DOCTYPE html>"), "{uri}");
+    assert!(html.contains("<html lang=\"ru\" dir=\"ltr\">"), "{uri}");
+
+    assert_eq!(html.matches("<title>").count(), 1, "{uri}");
+    assert_eq!(between(html, "<title>", "</title>"), route.title, "{uri}");
+    assert!(
+        !route.title.trim().is_empty() && route.title.contains(content::TITLE_SEPARATOR),
+        "{uri} title keeps the Gov separator"
+    );
+
+    assert!(
+        html.contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"),
+        "{uri} viewport"
+    );
+    assert!(
+        html.contains(&format!(
+            "<meta name=\"description\" content=\"{}\">",
+            route.description
+        )),
+        "{uri} description"
+    );
+    assert!(
+        html.contains(&format!(
+            "<meta name=\"robots\" content=\"{}\">",
+            route.robots
+        )),
+        "{uri} robots"
+    );
+    assert!(
+        html.contains(&format!(
+            "<meta property=\"og:title\" content=\"{}\">",
+            route.title
+        )),
+        "{uri} og:title"
+    );
+    assert!(
+        html.contains(&format!(
+            "<meta property=\"og:description\" content=\"{}\">",
+            route.description
+        )),
+        "{uri} og:description"
+    );
+    match &route.canonical {
+        Some(canonical) => {
+            assert!(
+                html.contains(&format!("<link rel=\"canonical\" href=\"{canonical}\">")),
+                "{uri} canonical"
+            );
+            assert!(
+                html.contains(&format!(
+                    "<meta property=\"og:url\" content=\"{canonical}\">"
+                )),
+                "{uri} og:url"
+            );
+        }
+        None => assert!(
+            !html.contains("rel=\"canonical\""),
+            "{uri} is not canonical"
+        ),
+    }
+
+    assert_eq!(html.matches("<h1").count(), 1, "{uri} has one <h1>");
+    assert_eq!(inner_texts(html, "h1")[0], route.h1, "{uri} <h1> text");
+    if route.path == content::LOGIN_PATH {
+        // The auth screen has no civic chrome (Next.js source parity): the
+        // responsive form is the document, framed by main and footer only.
+        assert_eq!(html.matches("<header ").count(), 0, "{uri} has no banner");
+        assert_eq!(html.matches("<nav ").count(), 0, "{uri} has no navigation");
+        assert_eq!(html.matches("<main ").count(), 1, "{uri} has one <main>");
+        assert_eq!(
+            html.matches("<footer ").count(),
+            1,
+            "{uri} has one <footer>"
+        );
+    } else {
+        for landmark in ["header", "nav", "main", "footer"] {
+            assert_eq!(
+                html.matches(&format!("<{landmark} ")).count(),
+                1,
+                "{uri} has one <{landmark}> landmark"
+            );
+        }
+        assert!(
+            html.contains(&format!("<nav aria-label=\"{}\">", content::NAV_LABEL)),
+            "{uri} navigation has an accessible name"
+        );
+    }
+    assert!(
+        html.contains(&format!(
+            "<main class=\"flora-page\" id=\"{}\" tabindex=\"-1\">",
+            content::MAIN_ID
+        )),
+        "{uri} main is the skip target"
+    );
+
+    let skip = format!(
+        "<a class=\"flora-skip-link\" href=\"#{}\">{}</a>",
+        content::MAIN_ID,
+        content::SKIP_LABEL
+    );
+    assert!(html.contains(&skip), "{uri} skip link");
+    let skip_at = html.find(&skip).expect("skip link");
+    if route.path != content::LOGIN_PATH {
+        assert!(
+            skip_at < html.find("<header ").expect("header"),
+            "{uri} skip link comes before the banner"
+        );
+    }
+    assert!(
+        skip_at < html.find("<main ").expect("main"),
+        "{uri} skip link comes before the skip target"
+    );
+    assert!(
+        html.find("<main ").expect("main") < html.find("<footer ").expect("footer"),
+        "{uri} footer closes the reading order"
+    );
+    assert_eq!(
+        html.matches("tabindex").count(),
+        1,
+        "{uri} tabindex appears only on <main>"
+    );
+    assert!(!html.contains("autofocus"), "{uri} has no autofocus");
+
+    match route.current_tab {
+        Some(tab) => {
+            assert_eq!(
+                html.matches(&format!("href=\"{tab}\" aria-current=\"page\">"))
+                    .count(),
+                1,
+                "{uri}"
+            );
+            assert!(
+                html.contains(&format!("href=\"{tab}\" aria-current=\"page\">")),
+                "{uri} marks the current tab"
+            );
+            for nav in content::CIVIC_NAV {
+                if nav.path != tab {
+                    assert!(
+                        !html.contains(&format!("href=\"{}\" aria-current=\"page\">", nav.path)),
+                        "{uri} marks only one tab"
+                    );
+                }
+            }
+        }
+        None => assert!(
+            !html.contains("aria-current=\"page\">"),
+            "{uri} has no current tab"
+        ),
+    }
+
+    assert_no_script_surface(uri, html);
+}
+
+#[tokio::test]
+async fn every_html_route_has_one_h1_landmarks_and_a_skip_target() {
+    let app = router();
+    let routes = html_routes();
+    assert_eq!(routes.len(), 9, "eight civic pages plus /login");
+    for route in &routes {
+        let response = get(&app, route.path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{}", route.path);
+        let html = body_text(response).await;
+        assert_document_contract(route, &html);
+    }
+}
+
+#[tokio::test]
+async fn document_titles_are_unique_across_the_floor() {
+    let app = router();
+    let mut titles = Vec::new();
+    for route in html_routes() {
+        let html = body_text(get(&app, route.path).await).await;
+        titles.push(between(&html, "<title>", "</title>").to_string());
+    }
+    let not_found = body_text(get(&app, "/no-such-page").await).await;
+    titles.push(between(&not_found, "<title>", "</title>").to_string());
+    assert_eq!(titles.len(), 10, "nine documents plus the civic 404");
+    let mut unique = titles.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), titles.len(), "duplicate titles: {titles:?}");
+    assert!(
+        !titles.iter().any(|title| title.contains('\u{2014}')),
+        "the long dash is not the Gov title separator"
+    );
+}
+
+#[tokio::test]
+async fn every_document_has_named_links_and_buttons() {
+    let app = router();
+    for route in html_routes() {
+        let html = body_text(get(&app, route.path).await).await;
+        for text in inner_texts(&html, "a") {
+            assert!(!text.is_empty(), "{} has an empty link", route.path);
+        }
+        for text in inner_texts(&html, "button") {
+            assert!(!text.is_empty(), "{} has an empty button", route.path);
+        }
+        let minimum_links = if route.path == content::LOGIN_PATH {
+            1
+        } else {
+            4
+        };
+        assert!(
+            inner_texts(&html, "a").len() >= minimum_links,
+            "{} keeps its skip and content links",
+            route.path
+        );
+    }
+    let not_found = body_text(get(&app, "/no-such-page").await).await;
+    for text in inner_texts(&not_found, "a") {
+        assert!(!text.is_empty(), "the 404 has an empty link");
+    }
+}
+
+#[tokio::test]
+async fn the_no_js_document_carries_every_civic_text_and_labelled_field() {
+    let app = router();
+    for page in content::CIVIC_PAGES {
+        let html = body_text(get(&app, page.path).await).await;
+        for text in block_texts(page) {
+            assert!(
+                html.contains(text),
+                "{} is missing its SSR text: {text}",
+                page.path
+            );
+        }
+        for tab in content::CIVIC_NAV {
+            assert!(
+                html.contains(&format!("href=\"{}\"", tab.path)),
+                "{} is missing the {} tab",
+                page.path,
+                tab.path
+            );
+        }
+    }
+
+    let login = body_text(get(&app, content::LOGIN_PATH).await).await;
+    for id in ["login-identifier", "login-password"] {
+        assert!(
+            login.contains(&format!("<label for=\"{id}\">")),
+            "the login field {id} has a label"
+        );
+        assert!(
+            start_tags(&login, "input")
+                .iter()
+                .any(|tag| attr_value(tag, "id") == Some(id)),
+            "the label for {id} targets a rendered input"
+        );
+    }
+    let labels: Vec<&str> = start_tags(&login, "label")
+        .iter()
+        .filter_map(|tag| attr_value(tag, "for"))
+        .collect();
+    let inputs: Vec<&str> = start_tags(&login, "input")
+        .iter()
+        .filter(|tag| attr_value(tag, "type") != Some("hidden"))
+        .filter_map(|tag| attr_value(tag, "id"))
+        .collect();
+    assert_eq!(
+        labels, inputs,
+        "every visible input is labelled and every label targets an input"
+    );
+    assert!(
+        login.contains("<form class=\"flora-ui-form\" method=\"post\" action=\"/login\""),
+        "the no-JS form posts to its own route"
+    );
+    assert!(
+        login.contains("enctype=\"application/x-www-form-urlencoded\""),
+        "a browser can submit the form without script"
+    );
+    assert!(
+        login.contains("<input type=\"text\" id=\"login-identifier\" name=\"identifier\""),
+        "free text uses a native input"
+    );
+    assert!(
+        login.contains("<input type=\"password\" id=\"login-password\" name=\"password\""),
+        "the password uses a native input"
+    );
+}
+
+#[tokio::test]
+async fn the_entry_route_is_a_redirect_and_not_a_document() {
+    let response = get(&router(), content::ENTRY_PATH).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(header_value(&response, "location"), content::LOGIN_PATH);
+    assert!(
+        header_value(&response, "content-type").is_empty(),
+        "the entry route renders no document"
+    );
+    let html = body_text(response).await;
+    assert!(html.is_empty(), "the entry redirect carries no body");
+}
+
 #[test]
 fn the_committed_route_floor_keeps_all_ten_paths() {
     let paths: Vec<&str> = COMMITTED_ROUTES.iter().map(|route| route.path).collect();

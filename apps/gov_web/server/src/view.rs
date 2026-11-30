@@ -15,6 +15,15 @@ use render_contracts::{Direction, Element, HeadTag, Page, RenderError, Tag};
 
 use crate::content::{self, Block, CivicPage, LoginErrorKind};
 
+/// `id` of the typed login failure; the fields reference it as a description.
+const LOGIN_ERROR_ID: &str = "login-error";
+
+/// `id` of the identifier hint paragraph.
+const LOGIN_IDENTIFIER_HINT_ID: &str = "login-identifier-hint";
+
+/// `id` of the TOTP hint paragraph.
+const LOGIN_TWO_FACTOR_HINT_ID: &str = "login-two-factor-hint";
+
 /// Render-time state of the shell-owned `/login` form.
 ///
 /// The single-use token and the CSRF value are render state: they are not part
@@ -160,6 +169,7 @@ fn login_article(form: &LoginForm<'_>) -> Result<Element, RenderError> {
         article = article.child(
             Element::new(Tag::Paragraph)
                 .class("flora-form__error")?
+                .attr("id", LOGIN_ERROR_ID)?
                 .attr("role", "alert")?
                 .text(error.message()),
         );
@@ -169,6 +179,11 @@ fn login_article(form: &LoginForm<'_>) -> Result<Element, RenderError> {
 }
 
 fn login_form(form: &LoginForm<'_>) -> Result<Element, RenderError> {
+    // Only the typed failure that names a field marks it invalid; form-level
+    // failures (expired token, rate limit, upstream) stay on the alert.
+    let credentials_invalid = form.error == Some(LoginErrorKind::InvalidCredentials);
+    let code_invalid = form.error == Some(LoginErrorKind::InvalidTwoFactor);
+    let has_error = form.error.is_some();
     let mut element = Element::new(Tag::Form)
         .class("flora-ui-form")?
         .attr("method", FORM_METHOD_POST)?
@@ -189,42 +204,49 @@ fn login_form(form: &LoginForm<'_>) -> Result<Element, RenderError> {
             "login-identifier",
             content::LOGIN_IDENTIFIER_LABEL,
         )?)
-        .child(
+        .child(described(
             input("text", "login-identifier", "identifier")?
                 .attr("autocomplete", "username")?
-                .attr("aria-describedby", "login-identifier-hint")?
                 .attr("required", "")?,
-        )
+            Some(LOGIN_IDENTIFIER_HINT_ID),
+            has_error,
+            credentials_invalid,
+        )?)
         .child(
             Element::new(Tag::Paragraph)
-                .attr("id", "login-identifier-hint")?
+                .attr("id", LOGIN_IDENTIFIER_HINT_ID)?
                 .text(content::LOGIN_IDENTIFIER_HINT),
         )
         .child(field_label(
             "login-password",
             content::LOGIN_PASSWORD_LABEL,
         )?)
-        .child(
+        .child(described(
             input("password", "login-password", "password")?
                 .attr("autocomplete", "current-password")?
                 .attr("required", "")?,
-        );
+            None,
+            has_error,
+            credentials_invalid,
+        )?);
     if form.two_factor {
         element = element
             .child(field_label(
                 "login-two-factor",
                 content::LOGIN_TWO_FACTOR_LABEL,
             )?)
-            .child(
+            .child(described(
                 input("text", "login-two-factor", "two_factor_code")?
                     .attr("inputmode", "numeric")?
                     .attr("autocomplete", "one-time-code")?
-                    .attr("aria-describedby", "login-two-factor-hint")?
                     .attr("required", "")?,
-            )
+                Some(LOGIN_TWO_FACTOR_HINT_ID),
+                has_error,
+                code_invalid,
+            )?)
             .child(
                 Element::new(Tag::Paragraph)
-                    .attr("id", "login-two-factor-hint")?
+                    .attr("id", LOGIN_TWO_FACTOR_HINT_ID)?
                     .text(content::LOGIN_TWO_FACTOR_HINT),
             );
     }
@@ -245,6 +267,31 @@ fn hidden_input(name: &str, value: &str) -> Result<Element, RenderError> {
         .attr("type", "hidden")?
         .attr("name", name)?
         .attr("value", value)
+}
+
+/// Wires the field's accessible description: the hint (when the field has one)
+/// plus the typed failure summary, and `aria-invalid` when the failure names
+/// this field.
+fn described(
+    mut field: Element,
+    hint_id: Option<&str>,
+    has_error: bool,
+    invalid: bool,
+) -> Result<Element, RenderError> {
+    let mut ids: Vec<&str> = Vec::new();
+    if let Some(hint_id) = hint_id {
+        ids.push(hint_id);
+    }
+    if has_error {
+        ids.push(LOGIN_ERROR_ID);
+    }
+    if !ids.is_empty() {
+        field = field.attr("aria-describedby", ids.join(" "))?;
+    }
+    if invalid {
+        field = field.attr("aria-invalid", "true")?;
+    }
+    Ok(field)
 }
 
 fn input(kind: &str, id: &str, name: &str) -> Result<Element, RenderError> {
@@ -413,9 +460,90 @@ mod tests {
         assert!(html.contains("role=\"alert\""));
         assert!(!html.contains("<script"));
         assert!(
-            !html.contains("<ul class=\"flora-nav-list\""),
-            "login has no civic tabs"
+            !html.contains("<ul class=\"flora-nav-list\">"),
+            "login carries no civic tabs"
         );
+        assert!(
+            !html.contains("aria-current=\"page\">"),
+            "login is not a civic section"
+        );
+    }
+
+    #[test]
+    fn login_page_keeps_the_main_and_footer_landmarks_without_civic_chrome() {
+        let form = LoginForm {
+            form_id: "login",
+            form_token: "token-1",
+            csrf_token: "csrf-1",
+            two_factor: false,
+            error: None,
+        };
+        let html = html(&login_page(&form).expect("page"));
+        assert_eq!(html.matches("<h1").count(), 1, "one top-level heading");
+        assert_eq!(html.matches("<header ").count(), 0, "no banner landmark");
+        assert_eq!(html.matches("<nav ").count(), 0, "no navigation landmark");
+        assert_eq!(html.matches("<main ").count(), 1, "main landmark");
+        assert_eq!(html.matches("<footer ").count(), 1, "contentinfo landmark");
+        let skip = html.find("class=\"flora-skip-link\"").expect("skip link");
+        let main = html.find("<main ").expect("main");
+        assert!(skip < main, "the skip link comes before the skip target");
+        assert!(html.contains("<main class=\"flora-page\" id=\"flora-main\" tabindex=\"-1\">"));
+        assert_eq!(html.matches("tabindex").count(), 1, "no positive tabindex");
+        assert!(!html.contains("autofocus"));
+    }
+
+    #[test]
+    fn login_errors_describe_themselves_and_mark_the_named_field() {
+        let credentials = LoginForm {
+            form_id: "login",
+            form_token: "token-1",
+            csrf_token: "csrf-1",
+            two_factor: false,
+            error: Some(LoginErrorKind::InvalidCredentials),
+        };
+        let credentials_html = html(&login_page(&credentials).expect("page"));
+        assert!(
+            credentials_html
+                .contains("<p class=\"flora-form__error\" id=\"login-error\" role=\"alert\">"),
+            "the failure summary is addressable and announced"
+        );
+        assert!(credentials_html.contains(
+            "id=\"login-identifier\" name=\"identifier\" autocomplete=\"username\" required=\"\" aria-describedby=\"login-identifier-hint login-error\" aria-invalid=\"true\""
+        ));
+        assert!(credentials_html.contains(
+            "id=\"login-password\" name=\"password\" autocomplete=\"current-password\" required=\"\" aria-describedby=\"login-error\" aria-invalid=\"true\""
+        ));
+
+        let code = LoginForm {
+            form_id: "login-two-factor",
+            form_token: "token-2",
+            csrf_token: "csrf-1",
+            two_factor: true,
+            error: Some(LoginErrorKind::InvalidTwoFactor),
+        };
+        let code_html = html(&login_page(&code).expect("page"));
+        assert!(code_html.contains(
+            "name=\"two_factor_code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" required=\"\" aria-describedby=\"login-two-factor-hint login-error\" aria-invalid=\"true\""
+        ));
+        assert!(
+            !code_html.contains("name=\"identifier\" autocomplete=\"username\" required=\"\" aria-describedby=\"login-identifier-hint login-error\" aria-invalid=\"true\""),
+            "a rejected code does not mark the credentials invalid"
+        );
+
+        let limited = LoginForm {
+            form_id: "login",
+            form_token: "token-3",
+            csrf_token: "csrf-1",
+            two_factor: false,
+            error: Some(LoginErrorKind::RateLimited),
+        };
+        let limited_html = html(&login_page(&limited).expect("page"));
+        assert!(limited_html.contains("id=\"login-error\""));
+        assert!(
+            !limited_html.contains("aria-invalid"),
+            "form-level failures do not invalidate the fields"
+        );
+        assert!(limited_html.contains("aria-describedby=\"login-error\""));
     }
 
     #[test]

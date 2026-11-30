@@ -2186,6 +2186,99 @@
   min-width: 0;
 }
 
+/*
+ * Staged media: an auto-filling grid of 4×step tiles.
+ * Columns follow the available width, so more than four photos wrap instead of
+ * one long horizontal strip; the stage scrolls inside a two-row window and the
+ * composer height is measured from the real element height (no px literals).
+ */
+.messagesComposeStageWrap {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  width: 100%;
+  min-width: 0;
+}
+
+.messagesComposeStage {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, calc(4 * var(--flora-grid-step)));
+  gap: calc(2 * var(--flora-grid-step-fine));
+  width: 100%;
+  min-width: 0;
+  /* Two rows of 4×step tiles plus the gap between them. */
+  max-height: calc(8 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  box-sizing: border-box;
+  outline: none;
+}
+
+.messagesComposeStageBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--flora-grid-step);
+  min-width: 0;
+}
+
+.messagesComposeStageSummary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--messages-field-placeholder);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-12));
+  letter-spacing: 0.02em;
+}
+
+.messagesComposeStageClear {
+  flex-shrink: 0;
+  min-height: calc(3 * var(--flora-grid-step-fine));
+  padding: 0 calc(2 * var(--flora-grid-step-fine));
+  border: none;
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: transparent;
+  color: var(--flora-gray);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-12));
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+.messagesComposeStageClear:hover {
+  color: var(--flora-gray-hover);
+  background: var(--flora-secondary-hover-bg);
+}
+
+.messagesComposeStageClear:focus-visible {
+  outline: 1px solid var(--flora-green-light);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.messagesComposeVoiceItem {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.messagesComposeVoiceGlyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--flora-green-light);
+}
+
+.messagesComposeImageRemove:focus-visible,
+.messagesComposeVideoDownload:focus-visible {
+  outline: 1px solid var(--flora-green-light);
+  outline-offset: -1px;
+}
+
 .messagesComposeBlocks {
   flex: 1 1 0%;
   min-width: 0;

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { floraNewUuid } from "@/lib/flora_uuid";
 import { mergeMessageImageFiles, type MergeMessageImagesResult } from "@/lib/message_images";
+import { MAX_MESSAGE_VIDEOS } from "@/lib/message_videos";
 import {
   cancelMessageImagePrepare,
   scheduleMessageImagePrepare,
@@ -10,6 +11,7 @@ import {
   scheduleMessageVideoPrepare,
 } from "@/lib/message_video_send_prepare";
 import { cancelVoicePrepare, scheduleVoiceTranscode } from "@/lib/voice_send_prepare";
+import { MAX_STAGED_VOICES } from "@/lib/message_stage";
 import type { DraftVoiceBlock } from "./message_blocks";
 import type { RecordedVoiceDraft } from "./use_voice_recorder";
 
@@ -21,6 +23,8 @@ export type DraftImage = {
   /** URL маленького превью (появляется после подготовки); пусто — ещё готовится. */
   objectUrl: string;
   preparing: boolean;
+  /** Prepared JPEG/PNG/WebP size; 0 while preparation is still running. */
+  sizeBytes: number;
 };
 
 export type DraftVideo = {
@@ -32,9 +36,15 @@ export type DraftVideo = {
   width: number;
   height: number;
   preparing: boolean;
+  sizeBytes: number;
 };
 
-function makeVoiceBlock(voice: RecordedVoiceDraft): DraftVoiceBlock {
+/** Voice take in the shared attachment stage. */
+export type DraftVoice = DraftVoiceBlock & {
+  sizeBytes: number;
+};
+
+function makeVoiceBlock(voice: RecordedVoiceDraft): DraftVoice {
   return {
     id: floraNewUuid(),
     kind: "voice",
@@ -43,6 +53,7 @@ function makeVoiceBlock(voice: RecordedVoiceDraft): DraftVoiceBlock {
     durationMs: voice.durationMs,
     waveform: voice.waveform,
     contentType: voice.contentType,
+    sizeBytes: voice.blob.size,
   };
 }
 
@@ -53,16 +64,19 @@ export function useMessageComposeDraft() {
   const imagesRef = useRef<DraftImage[]>([]);
   const [videos, setVideos] = useState<DraftVideo[]>([]);
   const videosRef = useRef<DraftVideo[]>([]);
-  const [voice, setVoice] = useState<DraftVoiceBlock | null>(null);
-  const voiceRef = useRef<DraftVoiceBlock | null>(null);
+  const [voices, setVoices] = useState<DraftVoice[]>([]);
+  const voicesRef = useRef<DraftVoice[]>([]);
 
   imagesRef.current = images;
   videosRef.current = videos;
-  voiceRef.current = voice;
+  voicesRef.current = voices;
 
   useEffect(
     () => () => {
-      if (voiceRef.current) URL.revokeObjectURL(voiceRef.current.objectUrl);
+      for (const voice of voicesRef.current) {
+        cancelVoicePrepare(voice.id);
+        URL.revokeObjectURL(voice.objectUrl);
+      }
       for (const image of imagesRef.current) {
         if (image.objectUrl) URL.revokeObjectURL(image.objectUrl);
       }
@@ -71,34 +85,45 @@ export function useMessageComposeDraft() {
     [],
   );
 
-  const clearVoice = useCallback(() => {
-    setVoice((prev) => {
-      if (prev) {
-        cancelVoicePrepare(prev.id);
-        URL.revokeObjectURL(prev.objectUrl);
-      }
-      return null;
-    });
-  }, []);
-
-  const setVoiceFromRecording = useCallback((recorded: RecordedVoiceDraft) => {
-    setVoice((prev) => {
-      if (prev) {
-        cancelVoicePrepare(prev.id);
-        URL.revokeObjectURL(prev.objectUrl);
-      }
-      const block = makeVoiceBlock(recorded);
-      void scheduleVoiceTranscode(block.id, block.blob);
-      return block;
-    });
-  }, []);
-
   const openVoiceMode = useCallback(() => {
     setMode("voice");
   }, []);
 
   const openTextMode = useCallback(() => {
     setMode("text");
+  }, []);
+
+  const clearVoices = useCallback(() => {
+    setVoices((prev) => {
+      for (const voice of prev) {
+        cancelVoicePrepare(voice.id);
+        URL.revokeObjectURL(voice.objectUrl);
+      }
+      return [];
+    });
+  }, []);
+
+  const addVoiceFromRecording = useCallback((recorded: RecordedVoiceDraft): DraftVoice | null => {
+    if (voicesRef.current.length >= MAX_STAGED_VOICES) {
+      setMode("text");
+      return null;
+    }
+    const block = makeVoiceBlock(recorded);
+    void scheduleVoiceTranscode(block.id, block.blob).catch(() => undefined);
+    setVoices((prev) => [...prev, block]);
+    setMode("text");
+    return block;
+  }, []);
+
+  const removeVoiceAt = useCallback((index: number) => {
+    setVoices((prev) => {
+      const removed = prev[index];
+      if (removed) {
+        cancelVoicePrepare(removed.id);
+        URL.revokeObjectURL(removed.objectUrl);
+      }
+      return prev.filter((_, i) => i !== index);
+    });
   }, []);
 
   const mergeImages = useCallback((files: FileList | File[]): MergeMessageImagesResult => {
@@ -122,6 +147,7 @@ export function useMessageComposeDraft() {
         sourceFile: file,
         objectUrl: "",
         preparing: true,
+        sizeBytes: 0,
       };
       void scheduleMessageImagePrepare(id, file)
         .then((prepared) => {
@@ -134,7 +160,14 @@ export function useMessageComposeDraft() {
             }
             if (item.objectUrl) URL.revokeObjectURL(item.objectUrl);
             return current.map((image) =>
-              image.id === id ? { ...image, objectUrl: previewUrl, preparing: false } : image,
+              image.id === id
+                ? {
+                    ...image,
+                    objectUrl: previewUrl,
+                    preparing: false,
+                    sizeBytes: prepared.blob.size,
+                  }
+                : image,
             );
           });
         })
@@ -181,6 +214,7 @@ export function useMessageComposeDraft() {
   }, []);
 
   const addVideoFromFile = useCallback((file: File) => {
+    if (videosRef.current.length >= MAX_MESSAGE_VIDEOS) return;
     const id = floraNewUuid();
     const objectUrl = URL.createObjectURL(file);
     const placeholder: DraftVideo = {
@@ -192,15 +226,10 @@ export function useMessageComposeDraft() {
       width: 0,
       height: 0,
       preparing: true,
+      sizeBytes: file.size,
     };
 
-    setVideos((prev) => {
-      for (const video of prev) {
-        cancelMessageVideoPrepare(video.id);
-        URL.revokeObjectURL(video.objectUrl);
-      }
-      return [placeholder];
-    });
+    setVideos((prev) => [...prev, placeholder]);
 
     void scheduleMessageVideoPrepare(id, file)
       .then((prepared) => {
@@ -218,6 +247,7 @@ export function useMessageComposeDraft() {
                   width: prepared.width,
                   height: prepared.height,
                   preparing: false,
+                  sizeBytes: prepared.blob.size,
                 }
               : video,
           );
@@ -255,14 +285,14 @@ export function useMessageComposeDraft() {
 
   const reset = useCallback(() => {
     setText("");
-    clearVoice();
+    clearVoices();
     clearImages();
     clearVideos();
     setMode("text");
-  }, [clearVoice, clearImages, clearVideos]);
+  }, [clearVoices, clearImages, clearVideos]);
 
   const canSend =
-    mode === "text" ? text.trim().length > 0 || images.length > 0 || videos.length > 0 : voice !== null;
+    text.trim().length > 0 || images.length > 0 || videos.length > 0 || voices.length > 0;
 
   const mediaPreparing =
     images.some((image) => image.preparing) || videos.some((video) => video.preparing);
@@ -279,10 +309,11 @@ export function useMessageComposeDraft() {
     addVideoFromFile,
     removeVideoAt,
     clearVideos,
+    voices,
+    addVoiceFromRecording,
+    removeVoiceAt,
+    clearVoices,
     mediaPreparing,
-    voice,
-    setVoiceFromRecording,
-    clearVoice,
     openVoiceMode,
     openTextMode,
     reset,

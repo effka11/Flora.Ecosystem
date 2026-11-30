@@ -57,8 +57,10 @@ python tools/fscp_harness/kat.py        # only when re-pinning NIST vectors
 | `goldens/envelope_v2.json` | full DM envelope v2: §6.2 padding (+ boundary/negative cases), §6.3 body/recipient AAD, body and recipient wraps, §6.4 canonical envelope and hybrid signature, `fscp2:` wire, §7.8/§7.8a recipient-policy cases, §10.1 ratchet-state shape, §6.2 plaintext negatives |
 | `goldens/safety_number_v2.json` | §9 safety number: preimage, SHA-512 hex, order independence, wrong-epoch and swapped-key negatives |
 | `goldens/backup_v2.json` | §10.1/§10.2 backup and recovery: KDF input bytes, Argon2id keys, AAD with `kdf.*`/`aead.name` and `wordlist.*`, canonical plaintext, `epochSetHash` commitment, `unlock-complete.v2` payload/hashes/both-half signatures, D62 limits |
+| `goldens/normal_epoch_rotation_v2.json` | §3.7 normal v2 epoch rotation (D41): the new active genesis `UserDeviceKey` v2 (both signatures, deterministic ML-DSA-65) rebuilt from pinned seeds, the single-epoch backup plaintext/`epochSetHash`/record at revision 1, the D45 `epochSetManifest`, the exact `POST .../epochs` body (no `stepUpToken`, no v1 fields), the expected server effects and the FSM/refusal table |
 | `goldens/media_v2.json` | §11 media STREAM: chunkSize 65536, stream-length formula and boundary sizes, per-kind caps/max sizes, byte-exact tiny stream, multi-chunk digests, encryption block, negatives |
 | `goldens/preview_v2.json` | §14 preview: pad buckets 128/256/512/768, padded text, AAD, referenced-wire digest, signature preimage, HKDF wrap key |
+| `goldens/organizer_v2.json` | §13 organizer v2: canonical unsigned envelope, body/key AAD lines, hybrid-signature preimage, `fscporg2:` wire, per-device wrap inputs, registry snapshot, owner bundles, server/client case tables, negatives (unsorted recipients, duplicate device, wrong lengths, wrong owner, revision 0, 17 recipients, bad signature) |
 | `goldens/d2d_v2.json` | §10.4 D2D recovery: AAD, source signature preimage, epoch material/plaintext epoch-set check, HKDF wrap key, envelope/epoch caps, single-envelope negatives |
 
 `documents/test-vectors/**` remains regenerate-only and is not edited by this harness. These goldens are
@@ -75,13 +77,15 @@ regeneration path.
 - FCS-2 canonical JSON, identifiers, PQXDH (with/without OPK), device-bundle signatures,
   Double Ratchet KDF, DM envelope v2 (§6.2 padding/plaintext rules, §6.3 AAD, body and
   recipient AEAD, §6.4 hybrid signature, `fscp2:` wire, §7.8/§7.8a recipient policy),
-  safety number v2 (§9), backup/recovery/unlock v2 (§10.1–§10.3), media STREAM framing and
+  safety number v2 (§9), backup/recovery/unlock v2 (§10.1–§10.3), normal epoch rotation (§3.7),
+  media STREAM framing and
   secretstream chunk AEAD (§11, cross-checked with libsodium), preview pad/AAD/preimage
-  and wrap key (§14), D2D AAD/preimage/epoch-set/wrap key (§10.4), and pinned library
+  and wrap key (§14), organizer wire/AAD/preimage/wrap key and its negatives (§13),
+  D2D AAD/preimage/epoch-set/wrap key (§10.4), and pinned library
   versions.
 
 ## Not yet covered (later FCS2 harness slices)
 
-- Organizer, franking, groups.
+- Franking and groups (`4c-franking` is post-G2, D68; groups are v2.1, D17).
 - Persisted replay store and key-backup merge/prune policies (`FCS2-3b-1`/`3b-2`).
 - Server-side §7 validation sequence and registry binding (`FCS2-3a-2`).

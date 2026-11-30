@@ -5,7 +5,7 @@
  * MP4/MOV всегда перекодируются; WebM ≤ 25 МБ уходит как есть.
  */
 
-export const MAX_MESSAGE_VIDEOS = 1;
+export const MAX_MESSAGE_VIDEOS = 3;
 /** Лимит исходника до сжатия. */
 export const MAX_MESSAGE_VIDEO_SOURCE_BYTES = 100 * 1024 * 1024;
 /** До этого размера отправляем оригинал — после AES-GCM влезает в серверный лимит 36 МиБ. */

@@ -100,8 +100,10 @@
     "goldens/envelope_v2.json",
     "goldens/safety_number_v2.json",
     "goldens/backup_v2.json",
+    "goldens/normal_epoch_rotation_v2.json",
     "goldens/media_v2.json",
     "goldens/preview_v2.json",
+    "goldens/organizer_v2.json",
     "goldens/d2d_v2.json"
   ],
   "boundaries": {

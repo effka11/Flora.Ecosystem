@@ -71,6 +71,8 @@ pub mod v2;
 pub mod v2_backup;
 #[cfg(feature = "fcs2")]
 pub mod v2_d2d;
+#[cfg(feature = "fcs2")]
+pub mod v2_rotation;
 
 pub use bootstrap::{
     FscpBootstrapError, FscpPublishFailure, FscpPublishOutcome, FscpServerBundle, FscpSyncError,

@@ -445,6 +445,40 @@ pub trait StepUpTokenVerifier: Send + Sync {
     ) -> BoxFuture<'a, Result<VerifiedStepUpToken, StepUpTokenError>>;
 }
 
+/// An accepted fresh account-recovery session (§3.7, the D29 analogue for `locked`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifiedAccountRecoverySession {
+    pub user_uuid: Uuid,
+}
+
+/// Verdict of an account-recovery session check.
+///
+/// Details stay in Auth; Messaging folds `Invalid`/`Expired` into the typed
+/// `403 epochs.step_up_required` (a fresh Auth recovery proof is required) and
+/// `Unavailable` into `503` (port/store unreachable, fail-closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountRecoverySessionError {
+    /// The session is unknown or was issued to another user.
+    Invalid,
+    /// The session expired (fresh recovery is no longer confirmed).
+    Expired,
+    /// The store/implementation is unavailable — fail-closed.
+    Unavailable,
+}
+
+/// Port that checks a fresh account-recovery session (§3.7).
+///
+/// Auth issues the session in the v1 account-recovery flow (email OTP → password
+/// reset complete) and owns its store; Messaging knows only the port and checks
+/// `(userUuid, sessionId)` **before** the `locked`/`active_new_epoch` FSM branch.
+pub trait AccountRecoverySessionVerifier: Send + Sync {
+    fn verify_account_recovery_session<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        session_id: Uuid,
+    ) -> BoxFuture<'a, Result<VerifiedAccountRecoverySession, AccountRecoverySessionError>>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,6 +523,32 @@ mod tests {
 
         let verifier: std::sync::Arc<dyn StepUpTokenVerifier> = std::sync::Arc::new(AlwaysValid);
         let future = verifier.verify_step_up_token(Uuid::from_u128(7), "opaque");
+        drop(future);
+    }
+
+    #[test]
+    fn account_recovery_session_port_is_object_safe_and_binds_the_user() {
+        struct AlwaysValid;
+        impl AccountRecoverySessionVerifier for AlwaysValid {
+            fn verify_account_recovery_session<'a>(
+                &'a self,
+                user_uuid: Uuid,
+                session_id: Uuid,
+            ) -> BoxFuture<'a, Result<VerifiedAccountRecoverySession, AccountRecoverySessionError>>
+            {
+                Box::pin(async move {
+                    if session_id.is_nil() {
+                        return Err(AccountRecoverySessionError::Invalid);
+                    }
+                    Ok(VerifiedAccountRecoverySession { user_uuid })
+                })
+            }
+        }
+
+        let verifier: std::sync::Arc<dyn AccountRecoverySessionVerifier> =
+            std::sync::Arc::new(AlwaysValid);
+        let future =
+            verifier.verify_account_recovery_session(Uuid::from_u128(7), Uuid::from_u128(8));
         drop(future);
     }
 

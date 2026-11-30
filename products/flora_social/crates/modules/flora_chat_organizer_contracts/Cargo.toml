@@ -13,3 +13,4 @@ workspace = true
 [dependencies]
 flora-shared = { workspace = true }
 serde = { workspace = true }
+uuid = { workspace = true }

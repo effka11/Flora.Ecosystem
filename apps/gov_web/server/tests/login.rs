@@ -31,6 +31,7 @@ use tower::util::ServiceExt;
 struct StubAuth {
     outcome: LoginOutcome,
     calls: AtomicU32,
+    refreshes: AtomicU32,
 }
 
 impl StubAuth {
@@ -38,11 +39,16 @@ impl StubAuth {
         Self {
             outcome,
             calls: AtomicU32::new(0),
+            refreshes: AtomicU32::new(0),
         }
     }
 
     fn calls(&self) -> u32 {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    fn refresh_calls(&self) -> u32 {
+        self.refreshes.load(Ordering::SeqCst)
     }
 }
 
@@ -69,6 +75,7 @@ impl AuthUpstream for StubAuth {
         &'a self,
         _request: &'a flora_client_api_contracts::RefreshRequest,
     ) -> FormFuture<'a, Result<flora_shell::RefreshOutcome, AuthUpstreamError>> {
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(flora_shell::RefreshOutcome::Rejected) })
     }
 
@@ -259,6 +266,8 @@ async fn the_get_form_carries_security_fields_and_no_script() {
     let csrf_cookie = cookie_header_value(response.headers(), "__Host-flora_csrf")
         .expect("csrf cookie")
         .to_string();
+    assert!(csrf_cookie.starts_with("__Host-flora_csrf="));
+    assert!(csrf_cookie.contains("Path=/"));
     assert!(csrf_cookie.contains("Secure"));
     assert!(csrf_cookie.contains("SameSite=Strict"));
     assert!(
@@ -301,6 +310,7 @@ async fn the_get_form_carries_security_fields_and_no_script() {
     assert!(body.contains("<form"));
     assert!(body.contains("action=\"/login\""));
     assert!(body.contains("method=\"post\""));
+    assert!(body.contains("enctype=\"application/x-www-form-urlencoded\""));
     assert!(body.contains("name=\"identifier\""));
     assert!(body.contains("name=\"password\""));
     assert!(!body.contains("name=\"two_factor_code\""));
@@ -311,9 +321,13 @@ async fn the_get_form_carries_security_fields_and_no_script() {
         content::TITLE_SEPARATOR
     )));
     assert!(!body.contains("<script"));
+    assert!(
+        !body.contains(" onkeydown=") && !body.contains(" oncompositionstart="),
+        "no key or IME handler is installed before the native form"
+    );
     assert!(!body.contains("data-flora-payload"), "no hydration payload");
     assert!(
-        !body.contains("<ul class=\"flora-nav-list\""),
+        !body.contains("<ul class=\"flora-nav-list\">"),
         "login is not a civic screen"
     );
 }
@@ -355,11 +369,21 @@ async fn a_successful_post_issues_shell_cookies_and_redirects_to_overview() {
     let session_cookie = cookie_header_value(response.headers(), "__Host-flora_refresh")
         .expect("session cookie")
         .to_string();
+    assert!(session_cookie.starts_with("__Host-flora_refresh="));
+    assert!(session_cookie.contains("Path=/"));
     assert!(session_cookie.contains("HttpOnly"));
     assert!(session_cookie.contains("Secure"));
     assert!(session_cookie.contains("SameSite=Strict"));
+    assert!(session_cookie.contains("Max-Age="));
     assert!(!session_cookie.contains("Domain="));
-    assert!(cookie_value(response.headers(), "__Host-flora_csrf").is_some());
+    let csrf_refresh = cookie_header_value(response.headers(), "__Host-flora_csrf")
+        .expect("rotated csrf cookie")
+        .to_string();
+    assert!(csrf_refresh.contains("Path=/"));
+    assert!(csrf_refresh.contains("Secure"));
+    assert!(csrf_refresh.contains("SameSite=Strict"));
+    assert!(!csrf_refresh.contains("HttpOnly"));
+    assert!(!csrf_refresh.contains("Domain="));
     let session = cookie_value(response.headers(), "__Host-flora_refresh").expect("session id");
     let tokens = sessions.tokens(session).expect("server-side session");
     assert_eq!(tokens.access_token, "access-token");
@@ -396,11 +420,28 @@ async fn a_wrong_password_re_renders_with_a_fresh_token_and_is_not_replayed() {
     let rerendered = body_string(response).await;
     assert!(rerendered.contains("role=\"alert\""));
     assert!(rerendered.contains(content::LoginErrorKind::InvalidCredentials.message()));
+    assert!(
+        rerendered.contains("<p class=\"flora-form__error\" id=\"login-error\" role=\"alert\">"),
+        "the failure summary is an addressable alert"
+    );
+    assert!(
+        rerendered.contains(
+            "name=\"identifier\" autocomplete=\"username\" required=\"\" aria-describedby=\"login-identifier-hint login-error\" aria-invalid=\"true\""
+        ),
+        "the rejected credentials are described and marked invalid"
+    );
+    assert!(
+        rerendered.contains(
+            "name=\"password\" autocomplete=\"current-password\" required=\"\" aria-describedby=\"login-error\" aria-invalid=\"true\""
+        ),
+        "the password field is described by the alert"
+    );
     assert_ne!(hidden(&rerendered, "__flora_form_token"), token);
 
     // A replay of the consumed token answers the cached 401: the upstream is not
     // called a second time (no replay after a rejected mutation).
     let replay = app
+        .clone()
         .oneshot(request("POST", form, Some(&cookie)))
         .await
         .expect("replay");
@@ -408,6 +449,21 @@ async fn a_wrong_password_re_renders_with_a_fresh_token_and_is_not_replayed() {
     let replayed = body_string(replay).await;
     assert!(replayed.contains(content::LoginErrorKind::InvalidCredentials.message()));
     assert_eq!(auth.calls(), 1, "a consumed token is never forwarded again");
+
+    // The re-rendered token is a new admission: the user can retry once with it.
+    let retry = app
+        .oneshot(request(
+            "POST",
+            form_body(
+                &rerendered,
+                &[("identifier", "alice@example.com"), ("password", "wrong")],
+            ),
+            Some(&cookie),
+        ))
+        .await
+        .expect("retry");
+    assert_eq!(retry.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(auth.calls(), 2, "the rotated token is accepted once");
 }
 
 #[tokio::test]
@@ -431,6 +487,14 @@ async fn a_two_factor_challenge_opens_the_code_field_and_completes() {
     let challenge = body_string(response).await;
     assert!(challenge.contains("name=\"two_factor_code\""));
     assert!(challenge.contains("name=\"__flora_form_id\" value=\"login-two-factor\""));
+    assert!(
+        challenge.contains("aria-describedby=\"login-two-factor-hint\""),
+        "the code field is described by its hint"
+    );
+    assert!(
+        !challenge.contains("aria-invalid"),
+        "an untouched challenge marks no field invalid"
+    );
     assert!(challenge.contains("<button type=\"submit\">Подтвердить</button>"));
 
     let complete = app
@@ -566,6 +630,145 @@ async fn a_live_session_bounces_from_the_form_to_overview() {
             .get(header::CACHE_CONTROL)
             .and_then(|v| v.to_str().ok()),
         Some("no-store")
+    );
+}
+
+#[tokio::test]
+async fn the_no_js_form_submits_once_without_script_or_a_session_refresh() {
+    let (state, _, auth) = state(success());
+    let app = app(state);
+    let (body, csrf) = get_login(&app).await;
+
+    // The served document is a plain browser form: no script, no key or IME
+    // handlers, native inputs. Free text keeps the browser's composition path.
+    assert!(!body.contains("<script"));
+    for handler in [
+        " onkeydown=",
+        " onkeyup=",
+        " oninput=",
+        " onbeforeinput=",
+        " oncompositionstart=",
+        " oncompositionend=",
+        " onpaste=",
+    ] {
+        assert!(!body.contains(handler), "the SSR form installs {handler}");
+    }
+    assert!(!body.contains("contenteditable"));
+    let identifier = body.find("id=\"login-identifier\"").expect("identifier");
+    let password = body.find("id=\"login-password\"").expect("password");
+    let submit = body.find("<button type=\"submit\">").expect("submit");
+    assert!(
+        identifier < password && password < submit,
+        "the tab order follows the reading order"
+    );
+
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            form_body(
+                &body,
+                &[("identifier", "alice@example.com"), ("password", "secret")],
+            ),
+            Some(&format!("__Host-flora_csrf={csrf}")),
+        ))
+        .await
+        .expect("post");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(auth.calls(), 1, "the no-JS form reaches the auth upstream");
+    assert_eq!(
+        auth.refresh_calls(),
+        0,
+        "the anonymous login POST has no access token, so nothing is refreshed"
+    );
+}
+
+#[tokio::test]
+async fn a_consumed_success_token_is_not_replayed_and_issues_no_second_session() {
+    let (state, _, auth) = state(success());
+    let app = app(state);
+    let (body, csrf) = get_login(&app).await;
+    let cookie = format!("__Host-flora_csrf={csrf}");
+    let form = form_body(
+        &body,
+        &[("identifier", "alice@example.com"), ("password", "secret")],
+    );
+    let first = app
+        .clone()
+        .oneshot(request("POST", form.clone(), Some(&cookie)))
+        .await
+        .expect("first");
+    assert_eq!(first.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        first
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .into_iter()
+            .count(),
+        2
+    );
+
+    let replay = app
+        .oneshot(request("POST", form, Some(&cookie)))
+        .await
+        .expect("replay");
+    assert_eq!(replay.status(), StatusCode::SEE_OTHER, "cached outcome");
+    assert_eq!(
+        replay
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .into_iter()
+            .count(),
+        0,
+        "a replay mints no second session"
+    );
+    assert_eq!(
+        replay
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        auth.calls(),
+        1,
+        "a consumed token never reaches the upstream"
+    );
+}
+
+#[tokio::test]
+async fn a_live_session_post_is_bounced_without_refresh_or_upstream() {
+    let (state, sessions, auth) = state(success());
+    let session_id = sessions.insert_new(flora_shell::SessionTokens {
+        access_token: "seeded".to_string(),
+        refresh_token: "seeded-refresh".to_string(),
+        expires_at: flora_shell::service_jwt::unix_now() + 600,
+    });
+    let response = app(state)
+        .oneshot(request(
+            "POST",
+            "identifier=alice%40example.com&password=secret".to_string(),
+            Some(&format!("__Host-flora_refresh={session_id}")),
+        ))
+        .await
+        .expect("post");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some(content::OVERVIEW_PATH)
+    );
+    assert_eq!(
+        auth.calls(),
+        0,
+        "a signed-in POST never reaches the upstream"
+    );
+    assert_eq!(
+        auth.refresh_calls(),
+        0,
+        "the signed-in login POST is not an authenticated mutation"
     );
 }
 

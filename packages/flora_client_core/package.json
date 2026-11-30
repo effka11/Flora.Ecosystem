@@ -35,6 +35,11 @@
       "import": "./src/fscp/index.ts",
       "default": "./src/fscp/index.ts"
     },
+    "./fscp/wasm": {
+      "types": "./src/fscp/wasm.ts",
+      "import": "./src/fscp/wasm.ts",
+      "default": "./src/fscp/wasm.ts"
+    },
     "./frc_i": {
       "types": "./src/frc_i/index.ts",
       "import": "./src/frc_i/index.ts",

@@ -452,9 +452,21 @@ impl SecureRandom for WebSecureRandom {
 mod tests {
     use super::*;
 
+    // Width is a frozen property of the adapter's AEAD choice; `fresh_nonce` itself needs the
+    // browser CSPRNG, so its behaviour is checked only under wasm32 below.
     #[test]
-    fn nonce_is_twelve_bytes() {
-        assert_eq!(fresh_nonce().len(), Aead::Aes256Gcm.nonce_len());
+    fn aes_gcm_nonce_width_is_pinned() {
+        assert_eq!(Aead::Aes256Gcm.nonce_len(), 12);
+    }
+
+    // `fresh_nonce` draws from `crypto.getRandomValues`; the imported static is wasm-only.
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn fresh_nonces_are_twelve_bytes_and_distinct() {
+        let first = fresh_nonce();
+        let second = fresh_nonce();
+        assert_eq!(first.len(), Aead::Aes256Gcm.nonce_len());
+        assert_ne!(first, second, "two platform nonces must differ");
     }
 
     #[test]

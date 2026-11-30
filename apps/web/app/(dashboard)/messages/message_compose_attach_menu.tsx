@@ -18,7 +18,7 @@ const COMPOSE_ATTACH_MENU_PANEL_ATTR = "data-flora-compose-attach-menu-panel";
 
 const CLOSE_ANIM_MS = floraDurationMs(1) + 50;
 
-export type ComposeAttachKind = "file" | "photo" | "video" | "music";
+export type ComposeAttachKind = "file" | "photo" | "video" | "music" | "voice";
 
 type AttachMenuItem = {
   id: ComposeAttachKind;
@@ -30,7 +30,8 @@ type AttachMenuItem = {
 
 const ATTACH_ITEMS: readonly AttachMenuItem[] = [
   { id: "photo", label: "Фото", accept: "image/jpeg,image/png,image/webp", multiple: true, Icon: IconPhoto },
-  { id: "video", label: "Видео", accept: "video/*", Icon: IconVideo },
+  { id: "video", label: "Видео", accept: "video/*", multiple: true, Icon: IconVideo },
+  { id: "voice", label: "Голосовое", accept: null, Icon: IconMic },
   { id: "music", label: "Музыка", accept: "audio/*", Icon: IconMusic },
 ];
 
@@ -48,6 +49,7 @@ const iconProps = {
 function IconPhoto() { return <svg {...iconProps}><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.5" fill="currentColor" stroke="none"/><path d="M4 16l4.5-4.5 3 3L14 12l6 6"/></svg>; }
 function IconVideo() { return <svg {...iconProps}><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3v-4z"/></svg>; }
 function IconMusic() { return <svg {...iconProps}><path d="M9 18V6l10-2v12"/><circle cx="7"  cy="18" r="2.5" fill="currentColor" stroke="none"/><circle cx="17" cy="16" r="2.5" fill="currentColor" stroke="none"/></svg>; }
+function IconMic() { return <svg {...iconProps}><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>; }
 
 type AttachMenuTriggerVariant = "plus" | "paperclip";
 
@@ -63,6 +65,8 @@ type MessageComposeAttachMenuProps = {
   panelPlacement?: "above" | "below";
   onOpenChange?: (open: boolean) => void;
   onPick?: (kind: ComposeAttachKind, files: FileList) => void;
+  /** Non-file action: the composer starts recording a voice message. */
+  onPickVoice?: () => void;
 };
 
 function AttachMenuTriggerGlyph({
@@ -104,6 +108,7 @@ export function MessageComposeAttachMenu({
   panelPlacement = "below",
   onOpenChange,
   onPick,
+  onPickVoice,
 }: MessageComposeAttachMenuProps) {
   const [open, setOpen] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
@@ -188,9 +193,16 @@ export function MessageComposeAttachMenu({
   const handleActivate = useCallback(
     (item: AttachMenuItem) => {
       if (disabled) return;
-      if (item.accept) openFilePicker(item.id);
+      if (item.accept) {
+        openFilePicker(item.id);
+        return;
+      }
+      if (item.id === "voice") {
+        onPickVoice?.();
+        requestClose();
+      }
     },
-    [disabled, openFilePicker],
+    [disabled, onPickVoice, openFilePicker, requestClose],
   );
 
   const handleFiles = useCallback(

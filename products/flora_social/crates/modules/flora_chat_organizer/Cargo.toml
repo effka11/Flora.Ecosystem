@@ -10,6 +10,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# FCS-2 organizer v2 (`fscp_v2.md` §13): strict `fscporg2:` validation with the
+# owner device-registry port. The default profile keeps the v1 blob path
+# byte-identical (D15 activation later).
+fcs2 = ["fscp-core/fcs2"]
+
 [dependencies]
 axum = { workspace = true }
 flora-chat-organizer-contracts = { workspace = true }

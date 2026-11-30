@@ -12,10 +12,15 @@ workspace = true
 
 [features]
 default = []
-# FCS-2 server surfaces: v2 media upload (Messaging) and preview v2 validation
-# with its Messaging read ports (Notifications). Default profile compiles none
-# of these routes and leaves port wiring untouched.
-fcs2 = ["flora-messaging/fcs2", "flora-notifications/fcs2"]
+# FCS-2 server surfaces: v2 media upload (Messaging), preview v2 validation
+# with its Messaging read ports (Notifications) and organizer v2 validation
+# (Chat Organizer). Default profile compiles none of these routes and leaves
+# port wiring untouched.
+fcs2 = [
+    "flora-messaging/fcs2",
+    "flora-notifications/fcs2",
+    "flora-chat-organizer/fcs2",
+]
 
 [dependencies]
 flora-shared = { workspace = true }
@@ -26,6 +31,7 @@ flora-content = { workspace = true }
 flora-messaging = { workspace = true }
 flora-messaging-contracts = { workspace = true }
 flora-chat-organizer = { workspace = true }
+flora-chat-organizer-contracts = { workspace = true }
 flora-music = { workspace = true }
 flora-notifications = { workspace = true }
 flora-notifications-contracts = { workspace = true }

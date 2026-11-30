@@ -26,6 +26,7 @@ hmac = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 flora-auth-contracts = { workspace = true }
+flora-chat-organizer-contracts = { workspace = true }
 flora-messaging-contracts = { workspace = true }
 flora-shared = { workspace = true }
 flora-users-contracts = { workspace = true }

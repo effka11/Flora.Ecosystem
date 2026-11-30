@@ -1399,7 +1399,7 @@ fn vec_base64url(
 }
 
 /// Reject duplicate object keys and non-canonical numbers before serde parses.
-fn check_strict_json_text(text: &str) -> Result<(), EnvelopeErrorV2> {
+pub(super) fn check_strict_json_text(text: &str) -> Result<(), EnvelopeErrorV2> {
     let mut scanner = StrictJsonScanner::new(text);
     scanner.skip_whitespace();
     scanner.parse_value()?;

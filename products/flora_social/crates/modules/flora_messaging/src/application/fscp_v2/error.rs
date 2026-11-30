@@ -125,6 +125,8 @@ pub enum FscpV2LifecycleReject {
     Forbidden(String),
     /// `404` без §16-кода (`recovery_backup.not_found` имеет отдельный код).
     NotFound(String),
+    /// `503`: the Auth port or its store is unreachable — fail-closed, no §16 code.
+    Unavailable(String),
     /// Ошибка хранилища/внутренняя инварианта.
     Internal(String),
 }
@@ -138,6 +140,7 @@ impl FscpV2LifecycleReject {
             | Self::BadRequest(_)
             | Self::Forbidden(_)
             | Self::NotFound(_)
+            | Self::Unavailable(_)
             | Self::Internal(_) => None,
         }
     }
@@ -148,9 +151,11 @@ impl FscpV2LifecycleReject {
         match self {
             Self::Code(code) | Self::CodeWithDetail(code, _) => Some(code.as_str()),
             Self::LegacyCode { code, .. } => Some(code),
-            Self::BadRequest(_) | Self::Forbidden(_) | Self::NotFound(_) | Self::Internal(_) => {
-                None
-            }
+            Self::BadRequest(_)
+            | Self::Forbidden(_)
+            | Self::NotFound(_)
+            | Self::Unavailable(_)
+            | Self::Internal(_) => None,
         }
     }
 
@@ -162,6 +167,7 @@ impl FscpV2LifecycleReject {
             Self::BadRequest(_) => 400,
             Self::Forbidden(_) => 403,
             Self::NotFound(_) => 404,
+            Self::Unavailable(_) => 503,
             Self::Internal(_) => 500,
         }
     }
@@ -176,6 +182,7 @@ impl FscpV2LifecycleReject {
             Self::BadRequest(detail)
             | Self::Forbidden(detail)
             | Self::NotFound(detail)
+            | Self::Unavailable(detail)
             | Self::Internal(detail) => Some(detail.clone()),
         }
     }

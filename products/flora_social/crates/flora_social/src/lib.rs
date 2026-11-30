@@ -67,6 +67,36 @@ impl PreviewWiring {
     }
 }
 
+/// FCS2-4c: organizer v2 needs the owner device registry owned by Messaging.
+///
+/// Compiled only under `fcs2`: the default profile has no organizer v2 route
+/// branch and no port. [`OrganizerWiring::registry`] is the single wiring
+/// point; without it the organizer keeps the noop port and answers `503` for
+/// `fscporg2:` writes (fail closed) instead of storing an unchecked envelope.
+#[cfg(feature = "fcs2")]
+#[derive(Default)]
+struct OrganizerWiring {
+    registry: Option<Arc<dyn flora_chat_organizer_contracts::OrganizerDeviceRegistryPort>>,
+}
+
+#[cfg(feature = "fcs2")]
+impl OrganizerWiring {
+    /// Registry port collected from Messaging, if that module was composed.
+    fn registry(
+        &self,
+    ) -> Option<Arc<dyn flora_chat_organizer_contracts::OrganizerDeviceRegistryPort>> {
+        match &self.registry {
+            Some(registry) => Some(Arc::clone(registry)),
+            None => {
+                tracing::warn!(
+                    "flora-social: organizer v2 device registry is not wired — fscporg2 writes fail closed"
+                );
+                None
+            }
+        }
+    }
+}
+
 /// Результат композиции продукта: HTTP + фоновые хэндлы (Music workers, Verification gRPC).
 pub struct ProductComposition {
     /// Public API shared by both listeners.
@@ -134,6 +164,8 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
 
     #[cfg(feature = "fcs2")]
     let mut preview_wiring = PreviewWiring::default();
+    #[cfg(feature = "fcs2")]
+    let mut organizer_wiring = OrganizerWiring::default();
 
     let (
         notifications_routes,
@@ -195,6 +227,8 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
         media_signing.messaging.clone(),
         #[cfg(feature = "fcs2")]
         &mut preview_wiring,
+        #[cfg(feature = "fcs2")]
+        &mut organizer_wiring,
     );
     background.extend(messaging_workers);
 
@@ -218,6 +252,8 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
             pool.clone(),
             sessions.clone(),
             account_sanction_status.clone(),
+            #[cfg(feature = "fcs2")]
+            &organizer_wiring,
         ))
         .merge(music_router(
             cfg,
@@ -390,6 +426,7 @@ fn chat_organizer_router(
     pool: Option<PgPool>,
     sessions: Option<SessionValidator>,
     account_sanction_status: Option<Arc<dyn flora_users_contracts::AccountSanctionStatus>>,
+    #[cfg(feature = "fcs2")] organizer_wiring: &OrganizerWiring,
 ) -> axum::Router {
     if cfg.get_bool("ChatOrganizer:ServeNative") != Some(true) {
         return flora_chat_organizer::router();
@@ -400,10 +437,20 @@ fn chat_organizer_router(
         );
         return flora_chat_organizer::router();
     };
-    let module = flora_chat_organizer::compose(
-        pool,
-        account_sanction_status.expect("account sanction status requires pool"),
-    );
+    let account_status = account_sanction_status.expect("account sanction status requires pool");
+    // FCS2-4c: with Messaging composed the organizer validates `fscporg2:`
+    // against the real owner device registry; otherwise the noop port keeps
+    // that surface fail-closed (`503`). The v1 path is identical in both cases.
+    #[cfg(feature = "fcs2")]
+    let module = match organizer_wiring.registry() {
+        Some(registry) => {
+            tracing::info!("flora-social: organizer v2 device registry wired");
+            flora_chat_organizer::compose_with_registry(pool, account_status, registry)
+        }
+        None => flora_chat_organizer::compose(pool, account_status),
+    };
+    #[cfg(not(feature = "fcs2"))]
+    let module = flora_chat_organizer::compose(pool, account_status);
     with_jwt(cfg, sessions, module.router)
 }
 
@@ -552,6 +599,7 @@ fn messaging_router(
     account_sanction_status: Option<Arc<dyn flora_users_contracts::AccountSanctionStatus>>,
     media_signing: Option<MediaSigningHost>,
     #[cfg(feature = "fcs2")] preview_wiring: &mut PreviewWiring,
+    #[cfg(feature = "fcs2")] organizer_wiring: &mut OrganizerWiring,
 ) -> (
     axum::Router,
     Vec<BackgroundHandle>,
@@ -589,6 +637,9 @@ fn messaging_router(
         reviewer_user_uuids.push(s.to_string());
     }
     reviewer_user_uuids.extend(cfg.get_string_array("Messaging:FrankingReviewerUserUuids"));
+    // Fresh account-recovery session (§3.7): Auth owns the store; the verifier
+    // borrows the same pool before composition consumes it.
+    let recovery_session = flora_auth::account_recovery_session_verifier(pool.clone());
     let module = flora_messaging::compose_with_step_up(
         pool,
         accounts,
@@ -611,6 +662,7 @@ fn messaging_router(
         },
         media_signing,
         flora_auth::step_up_token_verifier(cfg),
+        Some(recovery_session),
     );
     let media_signing = module.media_signing.clone();
     // FCS2-4a: expose the Messaging read ports for `PreviewWiring::connect`.
@@ -618,6 +670,8 @@ fn messaging_router(
     {
         preview_wiring.digest = Some(Arc::clone(&module.message_wire_digest));
         preview_wiring.registry = Some(Arc::clone(&module.preview_key_registry));
+        // FCS2-4c: the organizer validates `fscporg2:` against this registry.
+        organizer_wiring.registry = Some(Arc::clone(&module.organizer_device_registry));
     }
     (
         with_jwt(cfg, sessions, module.router),

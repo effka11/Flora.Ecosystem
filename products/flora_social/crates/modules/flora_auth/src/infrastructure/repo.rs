@@ -1657,8 +1657,8 @@ impl AuthRepo {
         sqlx::query(
             r#"
             INSERT INTO flora_core.password_reset_grants (
-                completion_token, user_uuid, expires_at, created_at
-            ) VALUES ($1, $2, $3, $4)
+                completion_token, user_uuid, expires_at, created_at, purpose
+            ) VALUES ($1, $2, $3, $4, 'password_reset')
             "#,
         )
         .bind(completion_token)
@@ -1670,22 +1670,57 @@ impl AuthRepo {
         Ok(())
     }
 
-    /// Atomically consume a grant. Returns user_uuid if consumed.
-    pub async fn consume_password_reset_grant(
+    /// Atomically turn a one-shot password-reset grant into a fresh account
+    /// recovery session (§3.7).
+    ///
+    /// The row keeps its token, so the client that completed the recovery can
+    /// present it as `accountRecoverySessionId`; the purpose change makes the
+    /// token unusable for another password change and scopes it to the recovery
+    /// verifier.
+    pub async fn promote_password_reset_grant_to_recovery_session(
         &self,
         completion_token: Uuid,
+        recovery_expires_at: OffsetDateTime,
         now: OffsetDateTime,
     ) -> Result<Option<Uuid>, sqlx::Error> {
         sqlx::query_scalar(
             r#"
-            DELETE FROM flora_core.password_reset_grants
+            UPDATE flora_core.password_reset_grants
+            SET purpose = 'account_recovery', expires_at = $2
             WHERE completion_token = $1
-              AND expires_at > $2
+              AND purpose = 'password_reset'
+              AND expires_at > $3
             RETURNING user_uuid
             "#,
         )
         .bind(completion_token)
+        .bind(recovery_expires_at)
         .bind(now)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Read an account-recovery session's expiry for `(session_id, user_uuid)`.
+    ///
+    /// `None` covers an unknown token and a token minted for another account;
+    /// the caller reports `Expired` when the returned instant is not in the
+    /// future.
+    pub async fn get_account_recovery_session(
+        &self,
+        session_id: Uuid,
+        user_uuid: Uuid,
+    ) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"
+            SELECT expires_at
+            FROM flora_core.password_reset_grants
+            WHERE completion_token = $1
+              AND user_uuid = $2
+              AND purpose = 'account_recovery'
+            "#,
+        )
+        .bind(session_id)
+        .bind(user_uuid)
         .fetch_optional(&self.pool)
         .await
     }

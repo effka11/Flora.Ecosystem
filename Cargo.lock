@@ -1332,6 +1332,7 @@ version = "0.15.0-alpha"
 dependencies = [
  "flora-shared",
  "serde",
+ "uuid",
 ]
 
 [[package]]
@@ -1403,6 +1404,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.18",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1622,6 +1624,7 @@ dependencies = [
  "ed25519-dalek",
  "flora-auth",
  "flora-auth-contracts",
+ "flora-chat-organizer-contracts",
  "flora-messaging-contracts",
  "flora-shared",
  "flora-users-contracts",
@@ -1831,6 +1834,7 @@ dependencies = [
  "flora-auth",
  "flora-auth-contracts",
  "flora-chat-organizer",
+ "flora-chat-organizer-contracts",
  "flora-content",
  "flora-economy",
  "flora-messaging",

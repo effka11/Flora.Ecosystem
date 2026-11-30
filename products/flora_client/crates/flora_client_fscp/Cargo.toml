@@ -32,6 +32,7 @@ flora-client-fscp-state = { path = "../flora_client_fscp_state" }
 # the epoch check is the client half of `client_state_envelope.md` §6 and must not hand-mirror the
 # wire DTO (`next_architecture.md` §5).
 flora-client-api-contracts = { path = "../flora_client_api_contracts" }
+zeroize = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

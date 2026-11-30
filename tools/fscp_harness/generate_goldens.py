@@ -23,6 +23,7 @@ import device_bundle  # noqa: E402
 import envelope  # noqa: E402
 import ids  # noqa: E402
 import media  # noqa: E402
+import organizer  # noqa: E402
 import preview  # noqa: E402
 import pqxdh  # noqa: E402
 import primitives  # noqa: E402
@@ -947,6 +948,345 @@ def generate_d2d() -> None:
     )
 
 
+def generate_normal_epoch_rotation() -> None:
+    scenario = self_test.rotation_scenario()
+    request = scenario["request"]
+    record = scenario["backupRecord"]
+    bundle = scenario["publishableBundle"]
+    state_machine = [
+        {
+            "accountState": "locked",
+            "hasV2Primary": True,
+            "expected": "create one new primary epoch",
+            "http": 204,
+            "code": None,
+        },
+        {
+            "accountState": "locked",
+            "hasV2Primary": True,
+            "repeat": "same idempotencyKey + identical body",
+            "expected": "idempotent replay, stored result",
+            "http": 204,
+            "code": None,
+        },
+        {
+            "accountState": "locked",
+            "hasV2Primary": True,
+            "repeat": "different body or idempotencyKey",
+            "expected": "refused",
+            "http": 409,
+            "code": "messaging.e2e.epochs.not_allowed_in_current_account_state",
+        },
+        {
+            "accountState": "active_new_epoch",
+            "hasV2Primary": True,
+            "expected": "refused (one epoch per lock transition)",
+            "http": 409,
+            "code": "messaging.e2e.epochs.not_allowed_in_current_account_state",
+        },
+        {
+            "accountState": "active",
+            "hasV2Primary": True,
+            "expected": "refused",
+            "http": 409,
+            "code": "messaging.e2e.epochs.not_allowed_in_current_account_state",
+        },
+        {
+            "accountState": "recovering",
+            "hasV2Primary": True,
+            "expected": "refused",
+            "http": 409,
+            "code": "messaging.e2e.epochs.not_allowed_in_current_account_state",
+        },
+        {
+            "accountState": "frozen",
+            "hasV2Primary": True,
+            "expected": "refused",
+            "http": 409,
+            "code": "messaging.e2e.epochs.not_allowed_in_current_account_state",
+        },
+        {
+            "accountState": "locked",
+            "hasV2Primary": True,
+            "request": "accountRecoverySessionId missing/nil",
+            "expected": "refused before any write",
+            "http": 400,
+            "code": None,
+        },
+    ]
+    _write(
+        "normal_epoch_rotation_v2.json",
+        {
+            "vector": "fscp_v2_normal_epoch_rotation",
+            "spec": "documents/security/fscp_v2.md §3.7, §10.1, §10.3, §16, §17; D18/D21/D29/D41/D46",
+            "provenance": _provenance(),
+            "inputs": {
+                "userUuid": self_test.USER_UUID,
+                "previousPrimaryKeyEpochId": self_test.EPOCH_A,
+                "newKeyEpochId": self_test.ROTATED_EPOCH,
+                "newDeviceUuid": self_test.ROTATION_DEVICE_UUID,
+                "newDeviceKeyId": scenario["deviceKeyId"],
+                "newSignedPreKeyId": self_test.ROTATION_SIGNED_PRE_KEY_ID,
+                "newOneTimePreKeyId": self_test.ROTATION_ONE_TIME_PRE_KEY_ID,
+                "backupKeyId": self_test.ROTATION_BACKUP_KEY_ID,
+                "backupPassphrase": self_test.BACKUP_PASSPHRASE,
+                "idempotencyKey": self_test.ROTATION_IDEMPOTENCY_KEY,
+                "uxConfirmationId": self_test.ROTATION_UX_CONFIRMATION_ID,
+                "accountRecoverySessionId": self_test.ROTATION_RECOVERY_SESSION_ID,
+                "issuedAt": self_test.ISSUED_AT,
+            },
+            "newEpochIdentity": {
+                "accountIdentityEd25519PublicKeyBase64Url": _b64u(
+                    scenario["identity"]["edPublic"]
+                ),
+                "accountIdentityMlDsa65PublicKeyBase64Url": _b64u(
+                    scenario["identity"]["mlPublic"]
+                ),
+            },
+            "bundleSeeds": scenario["seeds"],
+            "newDeviceKeyBundle": bundle,
+            "bundlePreimages": {
+                "unsignedBundleCanonicalBase64Url": _b64u(
+                    scenario["unsignedBundleCanonical"]
+                ),
+                "deviceSignaturePreimageBase64Url": _b64u(
+                    scenario["devicePreimage"]
+                ),
+                "accountBindingPreimageBase64Url": _b64u(
+                    scenario["accountPreimage"]
+                ),
+            },
+            "keyBackup": {
+                "record": record,
+                "aad": backup.backup_aad(record),
+                "plaintext": scenario["plaintext"],
+                "plaintextCanonicalBase64Url": _b64u(
+                    scenario["plaintextCanonical"]
+                ),
+                "plaintextCanonicalSha256Hex": primitives.sha256(
+                    scenario["plaintextCanonical"]
+                ).hex(),
+                "epochSetCommitment": scenario["epochSetCommitment"],
+                "epochSetHashBase64Url": record["epochSetHashBase64Url"],
+                "epochSetManifest": scenario["epochSetManifest"],
+                "epochSetManifestCanonicalBase64Url": _b64u(
+                    canonical.canonical_json(scenario["epochSetManifest"])
+                ),
+                "outerCanonicalBytes": len(canonical.canonical_json(record)),
+            },
+            "request": {
+                "object": request,
+                "canonicalBase64Url": _b64u(
+                    canonical.canonical_json(request)
+                ),
+                "fieldSet": sorted(request.keys()),
+            },
+            "effects": {
+                "previousEpochStatus": "locked",
+                "previousEpochIsPrimary": False,
+                "previousDevices": "revoked",
+                "newEpochStatus": "active",
+                "newEpochIsPrimary": True,
+                "newDeviceStatus": "active",
+                "newDeviceIsGenesis": True,
+                "newDeviceBundleRevision": 1,
+                "backupRevision": 1,
+                "epochSetRevision": 1,
+                "watermark": {"lastBackupRevision": 1, "lastRecoveryRevision": 0},
+                "accountStateTransition": "locked -> active_new_epoch",
+                "previousBackup": "opaque, not rewritten",
+                "previousHistory": "unreadable (new backup carries only the new epoch)",
+            },
+            "stateMachine": state_machine,
+            "negatives": [
+                {
+                    "label": "newKeyEpochId swapped in the request only",
+                    "expected": "newDeviceKeyBundle.keyEpochId != newKeyEpochId",
+                },
+                {
+                    "label": "pre-rotation backup reused",
+                    "expected": "messaging.e2e.key_backup.epoch_mismatch",
+                },
+                {
+                    "label": "backupRevision 2 on a new epoch",
+                    "expected": "messaging.e2e.key_backup.revision_conflict",
+                },
+                {
+                    "label": "epochSetRevision 0",
+                    "expected": "messaging.e2e.key_backup.revision_conflict",
+                },
+                {
+                    "label": "request carries stepUpToken",
+                    "expected": "field not in the v2 DTO (D46)",
+                },
+                {
+                    "label": "request carries v1 identity fields",
+                    "expected": "field not in the v2 DTO",
+                },
+            ],
+        },
+    )
+
+
+def generate_organizer() -> None:
+    scenario = self_test.organizer_scenario()
+    envelope_object = scenario["envelope"]
+    by_device = {
+        entry["deviceUuid"]: entry for entry in scenario["recipients"]
+    }
+    device_rows = []
+    for device in scenario["devices"]:
+        entry = by_device[device["deviceUuid"]]
+        device_rows.append(
+            {
+                "label": device["label"],
+                "deviceUuid": device["deviceUuid"],
+                "deviceKeyId": device["deviceKeyId"],
+                "signedPreKeyDhPublicKeyBase64Url": device["bundle"][
+                    "signedPreKeyDhPublicKeyBase64Url"
+                ],
+                "signedPreKeyMlKemPublicKeyBase64Url": device["bundle"][
+                    "signedPreKeyMlKemPublicKeyBase64Url"
+                ],
+                "recipient": {
+                    key: entry[key] for key in organizer.RECIPIENT_KEYS
+                },
+                "keyAad": entry["wrap"]["keyAad"],
+                "wrapInputs": {
+                    "saltBase64Url": entry["saltBase64Url"],
+                    "x25519SharedBase64Url": entry["wrap"][
+                        "x25519SharedBase64Url"
+                    ],
+                    "mlKemSharedBase64Url": entry["wrap"][
+                        "mlKemSharedBase64Url"
+                    ],
+                    "wrapKeyHex": entry["wrap"]["wrapKeyHex"],
+                    "ikmOrder": "ss_x25519 \u2016 ss_mlkem",
+                },
+            }
+        )
+    signer = scenario["signer"]
+    owner_bundles = [
+        {
+            "deviceUuid": device["deviceUuid"],
+            "bundle": device["bundle"],
+        }
+        for device in (signer, scenario["devices"][1])
+    ]
+    _write(
+        "organizer_v2.json",
+        {
+            "vector": "fscp_v2_organizer",
+            "vectors": [
+                "fscp_v2_organizer",
+                "fscp_v2_organizer_server",
+                "fscp_v2_organizer_client_verify",
+            ],
+            "spec": "documents/security/fscp_v2.md \u00a78, \u00a713, \u00a717",
+            "provenance": _provenance(),
+            "constants": {
+                "wirePrefix": organizer.WIRE_PREFIX,
+                "cryptoSuite": organizer.CRYPTO_SUITE,
+                "aeadName": organizer.AEAD_NAME,
+                "stateAadDomain": organizer.STATE_AAD_DOMAIN,
+                "keyAadDomain": organizer.KEY_AAD_DOMAIN,
+                "signatureDomain": organizer.SIGNATURE_DOMAIN,
+                "stateKeyBytes": organizer.STATE_KEY_BYTES,
+                "ephemeralPublicKeyBytes": organizer.EPHEMERAL_PUBLIC_KEY_BYTES,
+                "kemCiphertextBytes": organizer.KEM_CIPHERTEXT_BYTES,
+                "saltBytes": organizer.SALT_BYTES,
+                "aeadNonceBytes": organizer.AEAD_NONCE_BYTES,
+                "wrappedStateKeyBytes": organizer.WRAPPED_STATE_KEY_BYTES,
+                "maxRecipients": organizer.MAX_RECIPIENTS,
+                "maxWireChars": organizer.MAX_WIRE_CHARS,
+                "maxInnerBytes": organizer.MAX_INNER_BYTES,
+                "minBodyCipherBytes": organizer.MIN_BODY_CIPHER_BYTES,
+                "maxBodyCipherBytes": organizer.MAX_BODY_CIPHER_BYTES,
+                "maxStateEntities": organizer.MAX_STATE_ENTITIES,
+            },
+            "inputs": {
+                "ownerUserUuid": scenario["owner"],
+                "keyEpochId": scenario["keyEpochId"],
+                "revision": scenario["revision"],
+                "updatedAt": scenario["updatedAt"],
+                "signingDeviceUuid": signer["deviceUuid"],
+                "stateKeyHex": scenario["stateKey"].hex(),
+            },
+            "epochAccountIdentity": {
+                "ed25519PublicKeyBase64Url": _b64u(
+                    scenario["identity"]["edPublic"]
+                ),
+                "mlDsa65PublicKeyBase64Url": _b64u(
+                    scenario["identity"]["mlPublic"]
+                ),
+            },
+            "ownerBundles": owner_bundles,
+            "registry": scenario["registry"],
+            "state": {
+                "plaintext": scenario["state"],
+                "canonicalBase64Url": _b64u(scenario["stateCanonical"]),
+                "padding": envelope.padding_details(
+                    scenario["stateCanonical"].decode("utf-8")
+                ),
+                "paddedBase64Url": _b64u(scenario["statePadded"].encode("utf-8")),
+            },
+            "body": {
+                "aad": scenario["bodyAad"],
+                "nonceBase64Url": _b64u(scenario["bodyNonce"]),
+                "ciphertextBase64Url": _b64u(scenario["bodyCiphertext"]),
+                "ciphertextBytes": len(scenario["bodyCiphertext"]),
+            },
+            "devices": device_rows,
+            "envelope": envelope_object,
+            "unsignedCanonicalBase64Url": _b64u(
+                organizer.canonical_without_signature(envelope_object)
+            ),
+            "signature": {
+                "domain": organizer.SIGNATURE_DOMAIN,
+                "preimageBase64Url": _b64u(
+                    organizer.signature_preimage(envelope_object)
+                ),
+                "senderSigningPublicKey": envelope_object["senderSigningPublicKey"],
+                "senderSignature": envelope_object["senderSignature"],
+            },
+            "wire": scenario["wire"],
+            "serverCases": scenario["serverCases"],
+            "clientCases": scenario["clientCases"],
+            "negatives": scenario["negatives"],
+            "notes": {
+                "serverRules": (
+                    "\u00a713: prefix/base64url/JSON, version 2, cryptoSuite FCS-2, owner == "
+                    "authenticated user, keyEpochId == current primary epoch, revision == "
+                    "stored + 1 (409), recipients == active owner devices in canonical "
+                    "(deviceUuid, recipientDeviceKeyId) lowercase order, recipientDeviceKeyId "
+                    "derived from device/epoch, key lengths, senderSigningPublicKey == "
+                    "registry, hybrid signature, \u2264 16 recipients. Payload is never decrypted."
+                ),
+                "clientRules": (
+                    "\u00a713: both senderSignature halves against the account-bound owner "
+                    "bundle, body/key AAD, recipientDeviceKeyId, revision and recipients[] "
+                    "before applying any state; failure keeps the local state."
+                ),
+                "recipientOrder": (
+                    "recipients[] is sorted by (deviceUuid, recipientDeviceKeyId) in "
+                    "lowercase UUID string order before signing; an unsorted array is rejected."
+                ),
+                "specVectorNames": (
+                    "fscp_v2_organizer \u2014 wire/AAD/preimage; fscp_v2_organizer_server \u2014 "
+                    "serverCases; fscp_v2_organizer_client_verify \u2014 clientCases; the "
+                    "`tampered ed25519 signature half` negative is the \u00a717 "
+                    "`organizer_client_signature_invalid` case."
+                ),
+                "keyWrap": (
+                    "wrapKey = HKDF-SHA-256(salt 32 B, ss_x25519 \u2016 ss_mlkem, "
+                    "info=key AAD, L=32); the state key is wrapped with XChaCha20-Poly1305 "
+                    "using the same key AAD line."
+                ),
+            },
+        },
+    )
+
+
 def main() -> None:
     self_test.main()
     generate_ids()
@@ -957,9 +1297,11 @@ def main() -> None:
     generate_envelope()
     generate_safety_number()
     generate_backup()
+    generate_normal_epoch_rotation()
     generate_media()
     generate_preview()
     generate_d2d()
+    generate_organizer()
 
 
 if __name__ == "__main__":

@@ -791,3 +791,369 @@ async fn d2d_single_envelope_replay_conflicts_and_keeps_one_slot() {
 
     cleanup(&pool, user).await;
 }
+
+// ── Normal v2 epoch rotation (§3.7, D41; `FCS2-3a-3`) ──────────────────────
+
+const EPOCH_ROTATED: Uuid = uuid::uuid!("00000000-0000-4000-8000-0000000000e3");
+
+fn rotation_write(
+    user: Uuid,
+    previous: Uuid,
+    new_epoch: Uuid,
+    transition: FscpV2StateTransition,
+) -> FscpV2EpochWrite {
+    let mut write = epoch_write(
+        user,
+        new_epoch,
+        identity(new_epoch, EpochStatusV2::Active, 91),
+    );
+    write.previous_primary = Some(previous);
+    write.state_transition = Some(transition);
+    write.idempotency_body_hash = "cc".repeat(32);
+    write
+}
+
+#[tokio::test]
+async fn normal_rotation_locks_the_previous_primary_and_starts_the_new_epoch_at_revision_one() {
+    if !enabled() {
+        eprintln!("skip: set FLORA_FCS2_PG=1");
+        return;
+    }
+    let pool = connect().await;
+    let user = Uuid::now_v7();
+    cleanup(&pool, user).await;
+    set_state(&pool, user, "Locked", false).await;
+    let store = FscpV2PgStore::new(pool.clone());
+
+    // Old v2 primary epoch with a backup watermark of 2 and a pending device.
+    let created = store
+        .create_epoch(epoch_write(
+            user,
+            EPOCH,
+            identity(EPOCH, EpochStatusV2::Active, 71),
+        ))
+        .await
+        .expect("old primary");
+    assert!(matches!(created, FscpV2EpochWriteOutcome::Created));
+    let written = store
+        .put_key_backup(key_backup_write(user, EPOCH, 2, 1, Vec::new()))
+        .await
+        .expect("old backup");
+    assert!(matches!(written, FscpV2WriteOutcome::Written));
+    let now = OffsetDateTime::now_utc();
+    let pending = store
+        .put_device_bundle(FscpV2DeviceBundleWrite {
+            user_uuid: user,
+            key_epoch_id: EPOCH,
+            device_uuid: NEW_DEVICE,
+            device_key_id: NEW_DEVICE_KEY,
+            bundle_revision: 1,
+            bundle_canonical_json: r#"{"deviceUuid":"old-pending"}"#.into(),
+            account_identity: None,
+            active: false,
+            reap: Vec::new(),
+            now,
+        })
+        .await
+        .expect("old pending device");
+    assert!(matches!(pending, FscpV2DeviceBundleOutcome::Written));
+
+    let rotation = rotation_write(
+        user,
+        EPOCH,
+        EPOCH_ROTATED,
+        FscpV2StateTransition {
+            from: Some("Locked".into()),
+            to: "ActiveNewEpoch",
+        },
+    );
+    let idempotency_key = rotation.idempotency_key;
+    let outcome = store
+        .create_epoch(rotation.clone())
+        .await
+        .expect("rotation");
+    assert!(matches!(outcome, FscpV2EpochWriteOutcome::Created));
+
+    // Old epoch: locked, no longer primary, its watermark untouched.
+    let (old_status, old_primary, old_watermark): (String, bool, i64) = sqlx::query_as(
+        r#"
+        SELECT status, is_primary, last_backup_revision
+        FROM flora_core.user_e2e_key_epochs_v2
+        WHERE user_uuid = $1 AND key_epoch_id = $2
+        "#,
+    )
+    .bind(user)
+    .bind(EPOCH)
+    .fetch_one(&pool)
+    .await
+    .expect("old epoch row");
+    assert_eq!(
+        (old_status.as_str(), old_primary, old_watermark),
+        ("locked", false, 2)
+    );
+
+    // New epoch: active primary, watermark/revision start at 1, recovery at 0.
+    let (new_status, new_primary, new_watermark, new_recovery): (String, bool, i64, i64) =
+        sqlx::query_as(
+            r#"
+            SELECT status, is_primary, last_backup_revision, last_recovery_revision
+            FROM flora_core.user_e2e_key_epochs_v2
+            WHERE user_uuid = $1 AND key_epoch_id = $2
+            "#,
+        )
+        .bind(user)
+        .bind(EPOCH_ROTATED)
+        .fetch_one(&pool)
+        .await
+        .expect("new epoch row");
+    assert_eq!(
+        (
+            new_status.as_str(),
+            new_primary,
+            new_watermark,
+            new_recovery
+        ),
+        ("active", true, 1, 0)
+    );
+
+    // Old-epoch devices are revoked in the same transaction; the genesis device
+    // of the new epoch is active.
+    let old_device: String = sqlx::query_scalar(
+        r#"
+        SELECT status
+        FROM flora_core.user_device_keys_v2
+        WHERE user_uuid = $1 AND key_epoch_id = $2 AND device_uuid = $3
+        "#,
+    )
+    .bind(user)
+    .bind(EPOCH)
+    .bind(NEW_DEVICE)
+    .fetch_one(&pool)
+    .await
+    .expect("old device row");
+    assert_eq!(old_device, "revoked");
+    let (genesis_status, genesis_revision): (String, i64) = sqlx::query_as(
+        r#"
+        SELECT status, bundle_revision
+        FROM flora_core.user_device_keys_v2
+        WHERE user_uuid = $1 AND key_epoch_id = $2 AND device_uuid = $3
+        "#,
+    )
+    .bind(user)
+    .bind(EPOCH_ROTATED)
+    .bind(GENESIS_DEVICE)
+    .fetch_one(&pool)
+    .await
+    .expect("genesis row");
+    assert_eq!((genesis_status.as_str(), genesis_revision), ("active", 1));
+
+    // Both backups stay: the previous record is opaque and not rewritten; the new
+    // epoch's record starts at revision 1 with its own commitment.
+    let backups: Vec<(Uuid, i64, i64)> = sqlx::query_as(
+        r#"
+        SELECT primary_key_epoch_id, backup_revision, epoch_set_revision
+        FROM flora_core.user_e2e_key_backups_v2
+        WHERE user_uuid = $1
+        ORDER BY primary_key_epoch_id
+        "#,
+    )
+    .bind(user)
+    .fetch_all(&pool)
+    .await
+    .expect("backup rows");
+    assert_eq!(backups.len(), 2);
+    let old_backup = backups
+        .iter()
+        .find(|(epoch, _, _)| *epoch == EPOCH)
+        .expect("old backup");
+    assert_eq!((old_backup.1, old_backup.2), (2, 1));
+    let new_backup = backups
+        .iter()
+        .find(|(epoch, _, _)| *epoch == EPOCH_ROTATED)
+        .expect("new backup");
+    assert_eq!((new_backup.1, new_backup.2), (1, 1));
+
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM flora_core.user_e2e_account_states WHERE user_uuid = $1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .expect("state");
+    assert_eq!(state, "ActiveNewEpoch", "locked -> active_new_epoch");
+
+    // Exact replay is idempotent; a second rotation is refused by the state CAS.
+    let replay = store.create_epoch(rotation).await.expect("exact replay");
+    assert!(matches!(replay, FscpV2EpochWriteOutcome::Idempotent));
+    let idempotency: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM flora_core.user_e2e_idempotency_records WHERE idempotency_key = $1",
+    )
+    .bind(idempotency_key)
+    .fetch_one(&pool)
+    .await
+    .expect("idempotency");
+    assert_eq!(idempotency, 1);
+
+    let mut second = rotation_write(
+        user,
+        EPOCH_ROTATED,
+        Uuid::now_v7(),
+        FscpV2StateTransition {
+            from: Some("Locked".into()),
+            to: "ActiveNewEpoch",
+        },
+    );
+    second.idempotency_key = Uuid::now_v7();
+    let refused = store.create_epoch(second).await.expect("second rotation");
+    assert!(matches!(refused, FscpV2EpochWriteOutcome::NotAllowed));
+
+    cleanup(&pool, user).await;
+}
+
+#[tokio::test]
+async fn normal_rotation_cas_miss_rolls_back_the_lock_and_the_revocation() {
+    if !enabled() {
+        eprintln!("skip: set FLORA_FCS2_PG=1");
+        return;
+    }
+    let pool = connect().await;
+    let user = Uuid::now_v7();
+    cleanup(&pool, user).await;
+    set_state(&pool, user, "Active", false).await;
+    let store = FscpV2PgStore::new(pool.clone());
+
+    // Old primary epoch with a pending device; the account is `Active`, not
+    // `Locked`, so the transition CAS must reject the rotation after the store
+    // already locked the epoch and revoked its devices — the transaction must
+    // roll both back.
+    let created = store
+        .create_epoch(epoch_write(
+            user,
+            EPOCH,
+            identity(EPOCH, EpochStatusV2::Active, 81),
+        ))
+        .await
+        .expect("old primary");
+    assert!(matches!(created, FscpV2EpochWriteOutcome::Created));
+    let now = OffsetDateTime::now_utc();
+    let pending = store
+        .put_device_bundle(FscpV2DeviceBundleWrite {
+            user_uuid: user,
+            key_epoch_id: EPOCH,
+            device_uuid: NEW_DEVICE,
+            device_key_id: NEW_DEVICE_KEY,
+            bundle_revision: 1,
+            bundle_canonical_json: r#"{"deviceUuid":"old-pending"}"#.into(),
+            account_identity: None,
+            active: false,
+            reap: Vec::new(),
+            now,
+        })
+        .await
+        .expect("pending device");
+    assert!(matches!(pending, FscpV2DeviceBundleOutcome::Written));
+
+    let outcome = store
+        .create_epoch(rotation_write(
+            user,
+            EPOCH,
+            EPOCH_ROTATED,
+            FscpV2StateTransition {
+                from: Some("Locked".into()),
+                to: "ActiveNewEpoch",
+            },
+        ))
+        .await
+        .expect("rotation");
+    assert!(matches!(outcome, FscpV2EpochWriteOutcome::NotAllowed));
+
+    let (status, is_primary): (String, bool) = sqlx::query_as(
+        r#"
+        SELECT status, is_primary
+        FROM flora_core.user_e2e_key_epochs_v2
+        WHERE user_uuid = $1 AND key_epoch_id = $2
+        "#,
+    )
+    .bind(user)
+    .bind(EPOCH)
+    .fetch_one(&pool)
+    .await
+    .expect("old epoch row");
+    assert_eq!(
+        (status.as_str(), is_primary),
+        ("active", true),
+        "the rolled-back lock leaves the old epoch active and primary"
+    );
+
+    let device: String = sqlx::query_scalar(
+        r#"
+        SELECT status
+        FROM flora_core.user_device_keys_v2
+        WHERE user_uuid = $1 AND key_epoch_id = $2 AND device_uuid = $3
+        "#,
+    )
+    .bind(user)
+    .bind(EPOCH)
+    .bind(NEW_DEVICE)
+    .fetch_one(&pool)
+    .await
+    .expect("device row");
+    assert_eq!(
+        device, "pending",
+        "the rolled-back revoke leaves the device"
+    );
+
+    let epochs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM flora_core.user_e2e_key_epochs_v2 WHERE user_uuid = $1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .expect("epoch count");
+    assert_eq!(epochs, 1, "no new epoch row");
+    let new_devices: i64 = sqlx::query_scalar(
+        r#"
+        SELECT count(*)
+        FROM flora_core.user_device_keys_v2
+        WHERE user_uuid = $1 AND key_epoch_id = $2
+        "#,
+    )
+    .bind(user)
+    .bind(EPOCH_ROTATED)
+    .fetch_one(&pool)
+    .await
+    .expect("new devices");
+    assert_eq!(new_devices, 0, "no genesis device");
+    let backups: i64 = sqlx::query_scalar(
+        r#"
+        SELECT count(*)
+        FROM flora_core.user_e2e_key_backups_v2
+        WHERE user_uuid = $1 AND primary_key_epoch_id = $2
+        "#,
+    )
+    .bind(user)
+    .bind(EPOCH_ROTATED)
+    .fetch_one(&pool)
+    .await
+    .expect("backups");
+    assert_eq!(backups, 0, "no new backup row");
+    let idempotency: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM flora_core.user_e2e_idempotency_records WHERE user_uuid = $1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .expect("idempotency");
+    assert_eq!(idempotency, 0, "no idempotency record");
+
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM flora_core.user_e2e_account_states WHERE user_uuid = $1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .expect("state");
+    assert_eq!(state, "Active");
+
+    cleanup(&pool, user).await;
+}

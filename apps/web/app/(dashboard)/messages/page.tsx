@@ -28,6 +28,7 @@ import {
   isFscpWirePayload,
   type FscpImageBlock,
   type FscpVideoBlock,
+  type FscpVoiceBlock,
   type FscpMessageBlock,
   type FscpMessagePlaintext,
 } from "@/lib/fscp";
@@ -46,6 +47,18 @@ import {
   MAX_MESSAGE_IMAGE_BYTES,
   messageImageAttachError,
 } from "@/lib/message_images";
+import {
+  buildOutgoingMessageBlocks,
+  formatMediaDuration,
+  formatMediaSize,
+  hasStagedSendContent,
+  isStagedSendBlocked,
+  stagedMediaMetaLabel,
+  stagedMediaOrdinal,
+  stagedMediaOverflowMessage,
+  stagedMediaSummary,
+  type StagedMediaKind,
+} from "@/lib/message_stage";
 import { encodeImageBlobToFrc } from "@/lib/frc_image_source";
 import {
   markMessageImageSendFinished,
@@ -57,7 +70,7 @@ import {
   markMessageVideoSendStarted,
   scheduleMessageVideoPrepare,
 } from "@/lib/message_video_send_prepare";
-import { messageVideoAttachError, triggerVideoBlobDownload } from "@/lib/message_videos";
+import { MAX_MESSAGE_VIDEOS, messageVideoAttachError, triggerVideoBlobDownload } from "@/lib/message_videos";
 import { conversationsCache } from "@/lib/dashboard_preload";
 import {
   getConversationThread,
@@ -128,8 +141,8 @@ import {
 } from "./message_blocks";
 import { attachReplyToPayload, replyDraftFromMessage, type MessageReplyDraft } from "./message_reply";
 import { MusicTrackKindIcon } from "@/app/(dashboard)/music/music_track_kind_icon";
-import { useMessageComposeDraft } from "./use_message_compose_draft";
-import { useVoiceRecorder } from "./use_voice_recorder";
+import { useMessageComposeDraft, type DraftVoice } from "./use_message_compose_draft";
+import { useVoiceRecorder, type RecordedVoiceDraft } from "./use_voice_recorder";
 import { buildInlineComposeWaveform } from "./voice_waveform";
 import {
   CHAT_INSERT_LIFT_MS,
@@ -188,7 +201,7 @@ import {
   getPendingVoiceBlob,
   registerPendingVoiceBlob,
 } from "./pending_voice_outgoing";
-import { VOICE_HE_AAC_CONTENT_TYPE } from "@/lib/voice_transcode";
+
 import {
   markVoiceSendFinished,
   markVoiceSendStarted,
@@ -413,12 +426,6 @@ function messagesChatOpenAnimClassName(
   return "";
 }
 
-function formatVoiceComposeDuration(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const minutes = Math.floor(total / 60);
-  const seconds = total % 60;
-  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
-}
 
 // function formatRailUnreadCount(n: number): string {
 //   if (n <= 0) return "";
@@ -570,6 +577,77 @@ function localVoiceBlobForAsset(assetUuid: string): Blob | undefined {
   return getPendingVoiceBlob(assetUuid) ?? devGetVoiceBlob(assetUuid);
 }
 
+function voiceBlockFor(
+  voice: DraftVoice,
+  assetUuid: string,
+  contentType: string,
+  encryption: FscpVoiceBlock["encryption"],
+): FscpVoiceBlock {
+  return {
+    kind: "voice",
+    assetUuid,
+    durationMs: voice.durationMs,
+    waveform: voice.waveform,
+    contentType,
+    encryption,
+  };
+}
+
+async function prepareVoiceForSend(voice: DraftVoice) {
+  markVoiceSendStarted(voice.id);
+  const prepared = await awaitPreparedVoiceWithFallback(
+    scheduleVoiceTranscode(voice.id, voice.blob),
+    { blob: voice.blob, contentType: voice.contentType },
+  );
+  if (prepared.blob.size > VOICE_MAX_UPLOAD_BYTES) {
+    throw new Error("Голосовое слишком большое для отправки.");
+  }
+  return prepared;
+}
+
+async function uploadDirectVoiceBlock(voice: DraftVoice, peerUuid: string): Promise<FscpVoiceBlock> {
+  try {
+    const prepared = await prepareVoiceForSend(voice);
+    const encrypted = await encryptVoiceBlob(prepared.blob);
+    const uploaded = await apiUploadMessageVoiceAsset({
+      toUserUuid: peerUuid,
+      encryptedBlob: encrypted.encryptedBlob,
+      durationMs: voice.durationMs,
+    });
+    registerPendingVoiceBlob(uploaded.voiceAssetUuid, prepared.blob);
+    return voiceBlockFor(voice, uploaded.voiceAssetUuid, prepared.contentType, {
+      algorithm: "aes-gcm",
+      keyBase64Url: encrypted.keyBase64Url,
+      nonceBase64Url: encrypted.nonceBase64Url,
+    });
+  } finally {
+    markVoiceSendFinished(voice.id);
+  }
+}
+
+async function uploadGroupVoiceBlock(
+  voice: DraftVoice,
+  conversationUuid: string,
+): Promise<FscpVoiceBlock> {
+  try {
+    const prepared = await prepareVoiceForSend(voice);
+    const encrypted = await encryptVoiceBlob(prepared.blob);
+    const uploaded = await apiUploadGroupVoiceAsset({
+      conversationUuid,
+      encryptedBlob: encrypted.encryptedBlob,
+      durationMs: voice.durationMs,
+    });
+    registerPendingVoiceBlob(uploaded.voiceAssetUuid, prepared.blob);
+    return voiceBlockFor(voice, uploaded.voiceAssetUuid, prepared.contentType, {
+      algorithm: "aes-gcm",
+      keyBase64Url: encrypted.keyBase64Url,
+      nonceBase64Url: encrypted.nonceBase64Url,
+    });
+  } finally {
+    markVoiceSendFinished(voice.id);
+  }
+}
+
 function MessagesChatInner() {
   const { isClient, hasToken } = useProtectedPage();
   const { me, fscpMaterial, fscpBootstrapLoading, fscpBootstrapError, fscpStatus, fscpFailure, openFscpUnlock } =
@@ -667,11 +745,69 @@ function MessagesChatInner() {
   const [panelAnimEpoch, setPanelAnimEpoch] = useState(0);
   const [panelTransition, setPanelTransition] = useState<MessagesPanelTransition>(null);
   const panelTransitionClearRef = useRef<number | null>(null);
-  const voiceRecorder = useVoiceRecorder(compose.setVoiceFromRecording);
+  /** «Stop and send»: the take is staged first, the send fires from the stage effect below. */
+  const sendVoiceAfterRecordingRef = useRef(false);
+  /** Draft voice created by a stop-and-send take; the send waits until it is in the stage. */
+  const autoSendVoiceIdRef = useRef<string | null>(null);
+
+  const handleRecordedVoice = useCallback(
+    (recorded: RecordedVoiceDraft) => {
+      const staged = compose.addVoiceFromRecording(recorded);
+      if (!staged) {
+        sendVoiceAfterRecordingRef.current = false;
+        return;
+      }
+      if (sendVoiceAfterRecordingRef.current) {
+        sendVoiceAfterRecordingRef.current = false;
+        autoSendVoiceIdRef.current = staged.id;
+      }
+    },
+    [compose],
+  );
+
+  const voiceRecorder = useVoiceRecorder(handleRecordedVoice);
   const composeInputRef = useRef<HTMLTextAreaElement | null>(null);
   const composeSurfaceRef = useRef<HTMLDivElement | null>(null);
   const composeAttachStripsRef = useRef<HTMLDivElement | null>(null);
-  const sendVoiceAfterRecordingRef = useRef(false);
+
+  const focusAfterStagedRemoval = useCallback((removedOrdinal: number) => {
+    window.requestAnimationFrame(() => {
+      const stage = composeAttachStripsRef.current;
+      const buttons = stage
+        ? Array.from(stage.querySelectorAll<HTMLButtonElement>("[data-staged-remove]"))
+        : [];
+      if (buttons.length > 0) {
+        buttons[Math.min(removedOrdinal, buttons.length - 1)]?.focus();
+        return;
+      }
+      composeInputRef.current?.focus();
+    });
+  }, []);
+
+  const removeStagedItem = useCallback(
+    (kind: StagedMediaKind, index: number) => {
+      const ordinal = stagedMediaOrdinal(
+        {
+          images: compose.images.length,
+          videos: compose.videos.length,
+          voices: compose.voices.length,
+        },
+        { kind, index },
+      );
+      if (kind === "image") compose.removeImageAt(index);
+      else if (kind === "video") compose.removeVideoAt(index);
+      else compose.removeVoiceAt(index);
+      focusAfterStagedRemoval(ordinal);
+    },
+    [compose, focusAfterStagedRemoval],
+  );
+
+  const clearStagedMedia = useCallback(() => {
+    compose.clearImages();
+    compose.clearVideos();
+    compose.clearVoices();
+    composeInputRef.current?.focus();
+  }, [compose]);
   const [composeExtraRows, setComposeExtraRows] = useState(0);
   /** Фактическая высота полосы вложений; 0 — полосы нет. */
   const [composeStripsHeight, setComposeStripsHeight] = useState(0);
@@ -821,10 +957,16 @@ function MessagesChatInner() {
   }, [compose.mode, compose.text]);
 
   const composeExtraHeight = composeExtraRows * composeTextLineHeightPx();
+  const composeHasStagedMedia =
+    compose.images.length > 0 || compose.videos.length > 0 || compose.voices.length > 0;
+  const composeStageCounts = {
+    images: compose.images.length,
+    videos: compose.videos.length,
+    voices: compose.voices.length,
+  };
   const composeStripCount =
     compose.mode === "text"
-      ? (replyTo ? 1 : 0) +
-        (compose.images.length > 0 || compose.videos.length > 0 ? 1 : 0)
+      ? (replyTo ? 1 : 0) + (composeHasStagedMedia ? 1 : 0)
       : 0;
   /*
    * Полоса вложений — часть border-box поля, её высоту нельзя выводить из
@@ -2808,315 +2950,26 @@ function MessagesChatInner() {
         return;
       }
       if (isGroup || kind !== "video") return;
-      const file = files[0];
-      if (!file) return;
-      const attachError = messageVideoAttachError(file);
-      if (attachError) {
-        setThreadError(attachError);
+      // Video is multi-select; a pick that does not fit the remaining room is rejected as a
+      // whole so the user is told why nothing was staged instead of losing files silently.
+      const room = MAX_MESSAGE_VIDEOS - compose.videos.length;
+      if (room <= 0 || files.length > room) {
+        setThreadError(`Не более ${MAX_MESSAGE_VIDEOS} видео в одном сообщении.`);
         return;
       }
+      const selected = Array.from(files);
+      for (const file of selected) {
+        const attachError = messageVideoAttachError(file);
+        if (attachError) {
+          setThreadError(attachError);
+          return;
+        }
+      }
       setThreadError(null);
-      compose.addVideoFromFile(file);
+      for (const file of selected) compose.addVideoFromFile(file);
     },
     [compose, selectedTarget],
   );
-
-  const sendVoiceMessageOptimistic = useCallback(async () => {
-    if (!selectedOtherUuid || compose.mode !== "voice" || !compose.voice) return;
-    const myUuid = me?.userUuid;
-    if (!myUuid) {
-      setThreadError("Профиль не загружен. Обновите страницу.");
-      return;
-    }
-
-    const voice = compose.voice;
-    if (voice.durationMs > VOICE_MAX_DURATION_MS) {
-      setThreadError("Голосовое длиннее 30 минут.");
-      return;
-    }
-
-    const peerUuid = selectedOtherUuid;
-    const viewerNorm = myUuid.trim().toLowerCase();
-    const activeReply = replyTo;
-    const optimisticMessageUuid = floraNewUuid();
-    const tempAssetUuid = voice.id;
-    const e2ePeerHint =
-      "Отправка только с end-to-end шифрованием (FSCP). У собеседника нет ключа на сервере  -  пусть он один раз войдёт в свой аккаунт.";
-
-    const optimisticVoicePayload = plaintextFromBlocks([
-      {
-        kind: "voice",
-        assetUuid: tempAssetUuid,
-        durationMs: voice.durationMs,
-        waveform: voice.waveform,
-        contentType: voice.contentType,
-        encryption: { algorithm: "aes-gcm", keyBase64Url: "pending", nonceBase64Url: "pending" },
-      },
-    ]);
-    const optimisticPayload = activeReply
-      ? attachReplyToPayload(optimisticVoicePayload, activeReply)
-      : optimisticVoicePayload;
-
-    registerPendingVoiceBlob(tempAssetUuid, voice.blob);
-    markVoiceSendStarted(tempAssetUuid);
-    const preparedVoicePromise = awaitPreparedVoiceWithFallback(
-      scheduleVoiceTranscode(tempAssetUuid, voice.blob),
-      { blob: voice.blob, contentType: voice.contentType },
-    );
-
-    const optimisticRow: MessageThreadItemDto = {
-      messageUuid: optimisticMessageUuid,
-      content: null,
-      encryptedForMe: devPlaintextWire(optimisticPayload),
-      createdAt: new Date().toISOString(),
-      isFromMe: true,
-      sendStatus: "sending",
-    };
-
-    resetComposeUiAfterSend();
-    setThreadError(null);
-    setDecryptedById((prev) => ({ ...prev, [optimisticMessageUuid]: optimisticPayload }));
-    pendingInsertLiftRef.current = true;
-    setThreadMessages((prev) => [...prev, optimisticRow]);
-
-    const removeOptimistic = () => {
-      if (selectedOtherUuidRef.current !== peerUuid) return;
-      setThreadMessages((prev) => prev.filter((m) => m.messageUuid !== optimisticMessageUuid));
-      setDecryptedById((prev) => {
-        const next = { ...prev };
-        delete next[optimisticMessageUuid];
-        return next;
-      });
-    };
-
-    try {
-      if (isDevLocalOfflineSession()) {
-        let voiceBlob: Blob;
-        let voiceContentType: string;
-        try {
-          const prepared = await preparedVoicePromise;
-          voiceBlob = prepared.blob;
-          voiceContentType = prepared.contentType;
-        } catch (voiceTranscodeError) {
-          console.error("voice prepare failed", voiceTranscodeError);
-          voiceBlob = voice.blob;
-          voiceContentType = voice.contentType.trim() || voice.blob.type || "audio/webm";
-        }
-
-        if (voiceBlob.size > VOICE_MAX_UPLOAD_BYTES) {
-          throw new Error("Голосовое слишком большое для отправки.");
-        }
-
-        devRegisterVoiceBlob(tempAssetUuid, voiceBlob);
-        const devVoicePayload = plaintextFromBlocks([
-          {
-            kind: "voice",
-            assetUuid: tempAssetUuid,
-            durationMs: voice.durationMs,
-            waveform: voice.waveform,
-            contentType: voiceContentType,
-            encryption: { algorithm: "aes-gcm", keyBase64Url: "demo", nonceBase64Url: "demo" },
-          },
-        ]);
-        const finalPayload = activeReply ? attachReplyToPayload(devVoicePayload, activeReply) : devVoicePayload;
-        const sent = devDemoAppendOutgoingMessage(peerUuid, finalPayload);
-        const devWire = devPlaintextWire(finalPayload);
-        const realRow: MessageThreadItemDto = {
-          messageUuid: sent.messageUuid,
-          content: null,
-          encryptedForMe: devWire,
-          createdAt: sent.createdAt,
-          isFromMe: true,
-          isRead: false,
-        };
-        if (selectedOtherUuidRef.current === peerUuid) {
-          setDecryptedById((prev) => ({ ...prev, [sent.messageUuid]: finalPayload }));
-          noteOptimisticUuidReplace(
-            prevSeenMessageIdsRef.current,
-            optimisticMessageUuid,
-            sent.messageUuid,
-          );
-          setThreadMessages((prev) => replaceOptimisticOutgoing(prev, optimisticMessageUuid, realRow));
-          setDecryptedById((prev) => dropDecryptedIds(prev, [optimisticMessageUuid]));
-          setThreadFetchedForViewerNorm(viewerNorm);
-        }
-        applyOutgoingToList(peerUuid, devWire, sent.createdAt, finalPayload);
-        await refreshConversationList();
-        return;
-      }
-
-      if (!fscpMaterial) {
-        if (fscpBootstrapLoading) {
-          throw new Error("Ключ шифрования ещё загружается. Подождите секунду или обновите страницу.");
-        }
-        if (fscpBootstrapError) {
-          throw new Error(`FSCP: ${fscpBootstrapError}`);
-        }
-        throw new Error("Ключ шифрования недоступен. Обновите страницу.");
-      }
-
-      const peerPublicKeyPromise = (async () => {
-        try {
-          const peer = await apiGetUserE2ePublicKey(peerUuid);
-          const peerPublicKey = peer.publicKeyBase64.trim();
-          if (peerPublicKey.length === 0) {
-            throw new Error(e2ePeerHint);
-          }
-          return peerPublicKey;
-        } catch (err) {
-          if (err instanceof ApiRequestError && err.status === 404) {
-            throw new Error(e2ePeerHint);
-          }
-          throw err;
-        }
-      })();
-
-      let voiceBlob: Blob;
-      let voiceContentType: string;
-      let peerPublicKey: string;
-
-      const prepared = await preparedVoicePromise;
-      voiceBlob = prepared.blob;
-      voiceContentType = prepared.contentType;
-
-      try {
-        peerPublicKey = await peerPublicKeyPromise;
-      } catch (err) {
-        if (err instanceof ApiRequestError && err.status === 404) {
-          throw new Error(e2ePeerHint);
-        }
-        if (err instanceof Error && err.message === e2ePeerHint) {
-          throw err;
-        }
-        throw err;
-      }
-
-      if (voiceBlob.size > VOICE_MAX_UPLOAD_BYTES) {
-        throw new Error("Голосовое слишком большое для отправки.");
-      }
-
-      const encrypted = await encryptVoiceBlob(voiceBlob);
-      const uploaded = await apiUploadMessageVoiceAsset({
-        toUserUuid: peerUuid,
-        encryptedBlob: encrypted.encryptedBlob,
-        durationMs: voice.durationMs,
-      });
-      registerPendingVoiceBlob(uploaded.voiceAssetUuid, voiceBlob);
-
-      const sentVoicePayload = plaintextFromBlocks([
-        {
-          kind: "voice",
-          assetUuid: uploaded.voiceAssetUuid,
-          durationMs: voice.durationMs,
-          waveform: voice.waveform,
-          contentType: voiceContentType,
-          encryption: {
-            algorithm: "aes-gcm",
-            keyBase64Url: encrypted.keyBase64Url,
-            nonceBase64Url: encrypted.nonceBase64Url,
-          },
-        },
-      ]);
-      const finalPayload = activeReply ? attachReplyToPayload(sentVoicePayload, activeReply) : sentVoicePayload;
-
-      const peerPub = fromBase64Flexible(peerPublicKey);
-      const wire = await buildFscpWireEnvelope({
-        senderUserUuid: myUuid,
-        receiverUserUuid: peerUuid,
-        senderAgreementPrivateKey: fscpMaterial.agreementPrivateKey,
-        senderSigningPrivateKey: fscpMaterial.signingPrivateKey,
-        receiverAgreementPublicKey: peerPub,
-        messagePayload: finalPayload,
-      });
-      const encryptedPushPreviews = await buildWebEncryptedPushPreviews({
-        wire,
-        recipientUserUuid: peerUuid,
-        signingPrivateKey: fscpMaterial.signingPrivateKey,
-        plaintext: finalPayload,
-      });
-
-      const sent = await msgSendMessageToUser(myUuid, peerUuid, wire, {
-        voiceAssetUuids: [uploaded.voiceAssetUuid],
-        encryptedPushPreviews,
-      });
-
-      const realRow: MessageThreadItemDto = {
-        messageUuid: sent.messageUuid,
-        content: null,
-        encryptedForMe: wire,
-        createdAt: sent.createdAt,
-        isFromMe: true,
-        isRead: false,
-      };
-
-      applyOutgoingToList(peerUuid, sent.encryptedForMe || wire, sent.createdAt, finalPayload);
-
-      if (selectedOtherUuid === peerUuid) {
-        pendingOutgoingRef.current = realRow;
-        setDecryptedById((prev) => ({ ...prev, [sent.messageUuid]: finalPayload }));
-        try {
-          invalidateConversationThread(viewerNorm, peerUuid);
-          let rows = (await getConversationThread(viewerNorm, peerUuid)).items.map(toMessageDto);
-          if (!rows.some((r) => r.messageUuid === sent.messageUuid)) {
-            await new Promise((r) => setTimeout(r, 450));
-            invalidateConversationThread(viewerNorm, peerUuid);
-            rows = (await getConversationThread(viewerNorm, peerUuid)).items.map(toMessageDto);
-          }
-          noteOptimisticUuidReplace(
-            prevSeenMessageIdsRef.current,
-            optimisticMessageUuid,
-            realRow.messageUuid,
-          );
-          setThreadMessages(replaceOptimisticOutgoing(rows, optimisticMessageUuid, realRow));
-          setDecryptedById((prev) => dropDecryptedIds(prev, [optimisticMessageUuid]));
-          setThreadFetchedForViewerNorm(viewerNorm);
-        } catch {
-          noteOptimisticUuidReplace(
-            prevSeenMessageIdsRef.current,
-            optimisticMessageUuid,
-            realRow.messageUuid,
-          );
-          setThreadMessages((prev) => replaceOptimisticOutgoing(prev, optimisticMessageUuid, realRow));
-          setDecryptedById((prev) => dropDecryptedIds(prev, [optimisticMessageUuid]));
-          setThreadFetchedForViewerNorm(viewerNorm);
-        } finally {
-          pendingOutgoingRef.current = null;
-          clearPendingVoiceBlob(uploaded.voiceAssetUuid);
-        }
-      } else {
-        clearPendingVoiceBlob(uploaded.voiceAssetUuid);
-      }
-
-      void conversationsCache
-        .refresh()
-        .then(applyConversationPage)
-        .catch(() => {});
-    } catch (e) {
-      removeOptimistic();
-      setThreadError(
-        e instanceof ApiRequestError
-          ? e.message
-          : e instanceof Error
-            ? e.message
-            : "Не удалось отправить голосовое сообщение."
-      );
-    } finally {
-      markVoiceSendFinished(tempAssetUuid);
-      clearPendingVoiceBlob(tempAssetUuid);
-    }
-  }, [
-    applyConversationPage,
-    applyOutgoingToList,
-    compose,
-    fscpBootstrapError,
-    fscpBootstrapLoading,
-    fscpMaterial,
-    me?.userUuid,
-    refreshConversationList,
-    replyTo,
-    resetComposeUiAfterSend,
-    selectedOtherUuid,
-  ]);
 
   const resolveGroupMemberUuids = useCallback(async (): Promise<string[] | null> => {
     if (!selectedGroupUuid) return null;
@@ -3140,188 +2993,18 @@ function MessagesChatInner() {
     }
   }, [selectedGroupChat?.members, selectedGroupUuid]);
 
-  const sendGroupVoiceMessageOptimistic = useCallback(async () => {
-    if (
-      selectedTarget?.kind !== "groupChat" ||
-      !selectedGroupUuid ||
-      compose.mode !== "voice" ||
-      !compose.voice
-    ) {
-      return;
-    }
-    const myUuid = me?.userUuid?.trim();
-    if (!myUuid) {
-      setThreadError("Профиль не загружен. Обновите страницу.");
-      return;
-    }
-    const voice = compose.voice;
-    if (voice.durationMs > VOICE_MAX_DURATION_MS) {
-      setThreadError("Голосовое длиннее 30 минут.");
-      return;
-    }
-    if (fscpBootstrapLoading) {
-      setThreadError("Ключи шифрования ещё загружаются…");
-      return;
-    }
-    if (!fscpMaterial) {
-      setThreadError(
-        fscpBootstrapError
-          ? `FSCP: ${fscpBootstrapError}`
-          : "Нужно разблокировать ключи шифрования, чтобы писать в группу.",
-      );
-      if (fscpStatusNeedsPassword(fscpStatus)) openFscpUnlock();
-      return;
-    }
-    const memberUuids = await resolveGroupMemberUuids();
-    if (!memberUuids || memberUuids.length < 2) return;
-
-    const groupUuid = selectedGroupUuid;
-    const optimisticMessageUuid = floraNewUuid();
-    const tempAssetUuid = voice.id;
-    const optimisticVoicePayload = plaintextFromBlocks([
-      {
-        kind: "voice",
-        assetUuid: tempAssetUuid,
-        durationMs: voice.durationMs,
-        waveform: voice.waveform,
-        contentType: voice.contentType,
-        encryption: { algorithm: "aes-gcm", keyBase64Url: "pending", nonceBase64Url: "pending" },
-      },
-    ]);
-    registerPendingVoiceBlob(tempAssetUuid, voice.blob);
-    markVoiceSendStarted(tempAssetUuid);
-    const preparedVoicePromise = awaitPreparedVoiceWithFallback(
-      scheduleVoiceTranscode(tempAssetUuid, voice.blob),
-      { blob: voice.blob, contentType: voice.contentType },
-    );
-
-    const pendingRow: MessageThreadItemDto = {
-      messageUuid: optimisticMessageUuid,
-      content: null,
-      encryptedForMe: null,
-      createdAt: new Date().toISOString(),
-      isFromMe: true,
-      senderUserUuid: myUuid,
-      sendStatus: "sending",
-    };
-    pendingInsertLiftRef.current = true;
-    pendingOutgoingRef.current = pendingRow;
-    setThreadMessages((prev) => [...prev, pendingRow]);
-    setDecryptedById((prev) => ({ ...prev, [optimisticMessageUuid]: optimisticVoicePayload }));
-    resetComposeUiAfterSend();
-    setThreadError(null);
-
-    const removeOptimistic = () => {
-      setThreadMessages((prev) => prev.filter((m) => m.messageUuid !== optimisticMessageUuid));
-      setDecryptedById((prev) => {
-        const next = { ...prev };
-        delete next[optimisticMessageUuid];
-        return next;
-      });
-      pendingOutgoingRef.current = null;
-    };
-
-    try {
-      const prepared = await preparedVoicePromise;
-      if (prepared.blob.size > VOICE_MAX_UPLOAD_BYTES) {
-        throw new Error("Голосовое слишком большое для отправки.");
-      }
-      const encrypted = await encryptVoiceBlob(prepared.blob);
-      const uploaded = await apiUploadGroupVoiceAsset({
-        conversationUuid: groupUuid,
-        encryptedBlob: encrypted.encryptedBlob,
-        durationMs: voice.durationMs,
-      });
-      registerPendingVoiceBlob(uploaded.voiceAssetUuid, prepared.blob);
-      const finalPayload = plaintextFromBlocks([
-        {
-          kind: "voice",
-          assetUuid: uploaded.voiceAssetUuid,
-          durationMs: voice.durationMs,
-          waveform: voice.waveform,
-          contentType: prepared.contentType,
-          encryption: {
-            algorithm: "aes-gcm",
-            keyBase64Url: encrypted.keyBase64Url,
-            nonceBase64Url: encrypted.nonceBase64Url,
-          },
-        },
-      ]);
-      const wire = await buildGroupBlocksMessageWire({
-        conversationUuid: groupUuid,
-        senderUserUuid: myUuid,
-        material: fscpMaterial,
-        memberUserUuids: memberUuids,
-        blocks: finalPayload.blocks,
-      });
-      const sent = await apiSendGroupMessage(groupUuid, wire, {
-        voiceAssetUuids: [uploaded.voiceAssetUuid],
-      });
-      const realRow: MessageThreadItemDto = {
-        messageUuid: sent.messageUuid,
-        content: null,
-        encryptedForMe: sent.encryptedWire,
-        createdAt: sent.createdAt,
-        isFromMe: true,
-        senderUserUuid: myUuid,
-      };
-      pendingOutgoingRef.current = realRow;
-      setDecryptedById((prev) => ({ ...prev, [sent.messageUuid]: finalPayload }));
-      invalidateGroupConversationThread(myUuid.toLowerCase(), groupUuid);
-      const page = await getGroupConversationThread(myUuid.toLowerCase(), groupUuid);
-      noteOptimisticUuidReplace(
-        prevSeenMessageIdsRef.current,
-        optimisticMessageUuid,
-        sent.messageUuid,
-      );
-      setThreadMessages(groupApiMessagesToThread(page.items));
-      setDecryptedById((prev) => dropDecryptedIds(prev, [optimisticMessageUuid]));
-      pendingOutgoingRef.current = null;
-      clearPendingVoiceBlob(uploaded.voiceAssetUuid);
-      void refreshGroups();
-    } catch (e) {
-      removeOptimistic();
-      setThreadError(
-        e instanceof ApiRequestError
-          ? e.message
-          : e instanceof Error
-            ? e.message
-            : "Не удалось отправить голосовое сообщение.",
-      );
-    } finally {
-      markVoiceSendFinished(tempAssetUuid);
-      clearPendingVoiceBlob(tempAssetUuid);
-    }
-  }, [
-    compose,
-    fscpBootstrapError,
-    fscpBootstrapLoading,
-    fscpMaterial,
-    fscpStatus,
-    me?.userUuid,
-    openFscpUnlock,
-    refreshGroups,
-    resetComposeUiAfterSend,
-    resolveGroupMemberUuids,
-    selectedGroupUuid,
-    selectedTarget?.kind,
-  ]);
-
   const handleSend = useCallback(async () => {
     if (selectedTarget?.kind === "groupChat" && selectedGroupUuid && groupChatMe) {
-      if (compose.mode === "voice") {
-        void sendGroupVoiceMessageOptimistic();
-        return;
-      }
       if (!compose.canSend) return;
-      if (sending) return;
+      if (sending || compose.mediaPreparing) return;
       const textBody = compose.text.trim();
       const pendingImages = compose.images;
+      const pendingVoices = compose.voices;
       if (compose.videos.length > 0) {
         setThreadError("Видео в групповых чатах пока не поддерживается.");
         return;
       }
-      if (!textBody && pendingImages.length === 0) return;
+      if (!textBody && pendingImages.length === 0 && pendingVoices.length === 0) return;
       const myUuid = me?.userUuid?.trim();
       if (!myUuid) {
         setThreadError("Профиль не загружен. Обновите страницу.");
@@ -3357,6 +3040,16 @@ function MessagesChatInner() {
           encryption: { algorithm: "aes-gcm", keyBase64Url: "pending", nonceBase64Url: "pending" },
         });
       }
+      for (const voice of pendingVoices) {
+        optimisticBlocks.push({
+          kind: "voice",
+          assetUuid: voice.id,
+          durationMs: voice.durationMs,
+          waveform: voice.waveform,
+          contentType: voice.contentType,
+          encryption: { algorithm: "aes-gcm", keyBase64Url: "pending", nonceBase64Url: "pending" },
+        });
+      }
       const optimisticPayload = plaintextFromBlocks(
         optimisticBlocks.length > 0 ? optimisticBlocks : [{ kind: "text", body: textBody }],
       );
@@ -3377,6 +3070,7 @@ function MessagesChatInner() {
       try {
         const blocks: FscpMessageBlock[] = [];
         const imageAssetUuids: string[] = [];
+        const voiceAssetUuids: string[] = [];
         if (textBody) blocks.push({ kind: "text", body: textBody });
         if (pendingImages.length > 0) {
           for (const imageId of imageSendIds) markMessageImageSendStarted(imageId);
@@ -3415,6 +3109,11 @@ function MessagesChatInner() {
             for (const imageId of imageSendIds) markMessageImageSendFinished(imageId);
           }
         }
+        for (const voice of pendingVoices) {
+          const voiceBlock = await uploadGroupVoiceBlock(voice, selectedGroupUuid);
+          voiceAssetUuids.push(voiceBlock.assetUuid);
+          blocks.push(voiceBlock);
+        }
         const wire =
           blocks.length === 1 && blocks[0]?.kind === "text"
             ? await buildGroupTextMessageWire({
@@ -3433,6 +3132,7 @@ function MessagesChatInner() {
               });
         const sent = await apiSendGroupMessage(selectedGroupUuid, wire, {
           imageAssetUuids: imageAssetUuids.length > 0 ? imageAssetUuids : undefined,
+          voiceAssetUuids: voiceAssetUuids.length > 0 ? voiceAssetUuids : undefined,
         });
         const finalPayload = plaintextFromBlocks(blocks);
         const realRow: MessageThreadItemDto = {
@@ -3469,12 +3169,8 @@ function MessagesChatInner() {
     }
 
     if (!selectedOtherUuid || !compose.canSend) return;
+    if (sending || compose.mediaPreparing) return;
     typingEmitterRef.current?.stop();
-    if (compose.mode === "voice") {
-      void sendVoiceMessageOptimistic();
-      return;
-    }
-    if (sending) return;
 
     const myUuid = me?.userUuid;
     if (!myUuid) {
@@ -3485,7 +3181,15 @@ function MessagesChatInner() {
     const textBody = compose.text.trim();
     const pendingImages = compose.images;
     const pendingVideos = compose.videos;
-    if (!textBody && pendingImages.length === 0 && pendingVideos.length === 0) return;
+    const pendingVoices = compose.voices;
+    if (
+      !textBody &&
+      pendingImages.length === 0 &&
+      pendingVideos.length === 0 &&
+      pendingVoices.length === 0
+    ) {
+      return;
+    }
 
     setSending(true);
     setThreadError(null);
@@ -3499,6 +3203,7 @@ function MessagesChatInner() {
       let messagePayload: FscpMessagePlaintext;
       let imageAssetUuids: string[] = [];
       let videoAssetUuids: string[] = [];
+      const voiceAssetUuids: string[] = [];
 
       const blocks: FscpMessageBlock[] = [];
       if (textBody) blocks.push({ kind: "text", body: textBody });
@@ -3541,6 +3246,17 @@ function MessagesChatInner() {
               encryption: { algorithm: "aes-gcm", keyBase64Url: "demo", nonceBase64Url: "demo" },
             });
           }
+          for (const voice of pendingVoices) {
+            devRegisterVoiceBlob(voice.id, voice.blob);
+            blocks.push({
+              kind: "voice",
+              assetUuid: voice.id,
+              durationMs: voice.durationMs,
+              waveform: voice.waveform,
+              contentType: voice.contentType,
+              encryption: { algorithm: "aes-gcm", keyBase64Url: "demo", nonceBase64Url: "demo" },
+            });
+          }
         } catch (prepareError) {
           setThreadError(
             prepareError instanceof Error
@@ -3556,8 +3272,6 @@ function MessagesChatInner() {
           blocks.length === 1 && blocks[0]?.kind === "text"
             ? messagePlaintextFromText(textBody)
             : plaintextFromBlocks(blocks);
-      } else if (pendingImages.length === 0 && pendingVideos.length === 0) {
-        messagePayload = messagePlaintextFromText(textBody);
       } else {
         messagePayload = plaintextFromBlocks(blocks);
       }
@@ -3629,7 +3343,7 @@ function MessagesChatInner() {
         ]);
         peerPublicKey = resolvedPeerPublicKey;
 
-        if (pendingImages.length > 0 || pendingVideos.length > 0) {
+        if (pendingImages.length > 0 || pendingVideos.length > 0 || pendingVoices.length > 0) {
           const preparedImages = preparedMedia.slice(0, pendingImages.length) as Awaited<
             ReturnType<typeof scheduleMessageImagePrepare>
           >[];
@@ -3637,8 +3351,9 @@ function MessagesChatInner() {
             ReturnType<typeof scheduleMessageVideoPrepare>
           >[];
 
-          const blocks: FscpMessageBlock[] = [];
-          if (textBody) blocks.push({ kind: "text", body: textBody });
+          const uploadedImages: FscpImageBlock[] = [];
+          const uploadedVideos: FscpVideoBlock[] = [];
+          const uploadedVoices: FscpVoiceBlock[] = [];
           for (let index = 0; index < pendingImages.length; index += 1) {
             const prepared = preparedImages[index];
             if (!prepared) continue;
@@ -3653,7 +3368,7 @@ function MessagesChatInner() {
               contentType: friBlob.type,
             });
             imageAssetUuids.push(frcUploaded.imageAssetUuid);
-            blocks.push({
+            uploadedImages.push({
               kind: "image",
               assetUuid: frcUploaded.imageAssetUuid,
               contentType: friBlob.type,
@@ -3675,7 +3390,7 @@ function MessagesChatInner() {
               durationMs: prepared.durationMs,
             });
             videoAssetUuids.push(uploaded.videoAssetUuid);
-            blocks.push({
+            uploadedVideos.push({
               kind: "video",
               assetUuid: uploaded.videoAssetUuid,
               contentType: prepared.contentType,
@@ -3689,7 +3404,21 @@ function MessagesChatInner() {
               },
             });
           }
-          messagePayload = plaintextFromBlocks(blocks);
+          for (const voice of pendingVoices) {
+            const voiceBlock = await uploadDirectVoiceBlock(voice, selectedOtherUuid);
+            voiceAssetUuids.push(voiceBlock.assetUuid);
+            uploadedVoices.push(voiceBlock);
+          }
+          const outgoingBlocks = buildOutgoingMessageBlocks({
+            text: textBody,
+            images: uploadedImages,
+            videos: uploadedVideos,
+            voices: uploadedVoices,
+          });
+          messagePayload =
+            outgoingBlocks.length === 1 && outgoingBlocks[0]?.kind === "text"
+              ? messagePlaintextFromText(textBody)
+              : plaintextFromBlocks(outgoingBlocks);
         }
       } catch (prepareError) {
         if (prepareError instanceof Error && prepareError.message === e2ePeerHint) {
@@ -3743,6 +3472,7 @@ function MessagesChatInner() {
       const sent = await msgSendMessageToUser(myUuid, selectedOtherUuid, wire, {
         imageAssetUuids,
         videoAssetUuids,
+        voiceAssetUuids: voiceAssetUuids.length > 0 ? voiceAssetUuids : undefined,
         encryptedPushPreviews,
       });
       const viewerNorm = myUuid.trim().toLowerCase();
@@ -3841,30 +3571,42 @@ function MessagesChatInner() {
     selectedTarget,
     groupChatMe,
     resolveGroupMemberUuids,
-    sendGroupVoiceMessageOptimistic,
-    sendVoiceMessageOptimistic,
     sending,
   ]);
 
   useEffect(() => {
-    if (!sendVoiceAfterRecordingRef.current || voiceRecorder.recording || !compose.voice) return;
-    sendVoiceAfterRecordingRef.current = false;
+    const stagedVoiceId = autoSendVoiceIdRef.current;
+    if (!stagedVoiceId) return;
+    if (!compose.voices.some((voice) => voice.id === stagedVoiceId)) return;
+    autoSendVoiceIdRef.current = null;
+    if (sending || voiceRecorder.recording || compose.mediaPreparing) return;
     void handleSend();
-  }, [compose.voice, handleSend, voiceRecorder.recording]);
+  }, [compose.mediaPreparing, compose.voices, handleSend, sending, voiceRecorder.recording]);
 
   const startVoiceRecording = useCallback(() => {
-    if (sending || threadLoading) return;
+    if (sending || threadLoading || compose.mediaPreparing) return;
+    const overflow = stagedMediaOverflowMessage("voice", composeStageCounts);
+    if (overflow) {
+      setThreadError(overflow);
+      return;
+    }
     requestCloseStickerPanel();
     prefetchVoiceTranscodeEngine();
-    compose.clearVoice();
     compose.openVoiceMode();
     void voiceRecorder.start();
-  }, [compose, requestCloseStickerPanel, sending, threadLoading, voiceRecorder]);
+  }, [
+    compose,
+    composeStageCounts,
+    requestCloseStickerPanel,
+    sending,
+    threadLoading,
+    voiceRecorder,
+  ]);
 
   const discardVoiceRecording = useCallback(() => {
     sendVoiceAfterRecordingRef.current = false;
+    autoSendVoiceIdRef.current = null;
     voiceRecorder.cancel();
-    compose.clearVoice();
     compose.openTextMode();
   }, [compose, voiceRecorder]);
 
@@ -3918,13 +3660,13 @@ function MessagesChatInner() {
     if (stickerPanelRendered) requestCloseStickerPanel();
   }, [isGroupChatOpen, stickerPanelRendered, requestCloseStickerPanel]);
 
-  const voiceComposeActive = compose.mode === "voice" || voiceRecorder.recording || compose.voice !== null;
-  const voiceComposeSource = voiceRecorder.recording ? voiceRecorder.liveWaveform : compose.voice?.waveform ?? [];
+  const voiceComposeActive = voiceRecorder.recording;
+  const voiceComposeSource = voiceRecorder.liveWaveform;
   const voiceComposeBars = useMemo(
     () => buildInlineComposeWaveform(voiceComposeSource, voiceRecorder.recording),
     [voiceComposeSource, voiceRecorder.recording],
   );
-  const voiceComposeDurationMs = voiceRecorder.recording ? voiceRecorder.recordingMs : compose.voice?.durationMs ?? 0;
+  const voiceComposeDurationMs = voiceRecorder.recording ? voiceRecorder.recordingMs : 0;
 
   return (
     <>
@@ -4984,80 +4726,156 @@ function MessagesChatInner() {
                     voiceComposeActive ? styles.messagesComposeFieldRecording : ""
                   }`}
                 >
-                  {!voiceComposeActive &&
-                  (replyTo || compose.images.length > 0 || compose.videos.length > 0) ? (
+                  {!voiceComposeActive && (replyTo || composeHasStagedMedia) ? (
                     <div ref={composeAttachStripsRef} className={styles.messagesComposeAttachStrips}>
                       {replyTo ? (
                         <MessageComposeReplyBar reply={replyTo} onDismiss={() => setReplyTo(null)} />
                       ) : null}
-                      {compose.images.length > 0 || compose.videos.length > 0 ? (
-                        <div className={styles.messagesComposeImageStrip}>
-                          {compose.images.map((image, index) => (
-                            <div key={image.id} className={styles.messagesComposeImageItem}>
-                              {image.objectUrl ? (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img
-                                  className={styles.messagesComposeImageThumb}
-                                  src={image.objectUrl}
-                                  alt=""
-                                  decoding="async"
+                      {composeHasStagedMedia ? (
+                        <div className={styles.messagesComposeStageWrap}>
+                          <div
+                            className={styles.messagesComposeStage}
+                            role="group"
+                            aria-label={stagedMediaSummary(composeStageCounts)}
+                            aria-busy={compose.mediaPreparing}
+                            data-staged-media=""
+                            onKeyDown={(event) => {
+                              if (event.key !== "Escape") return;
+                              // Escape dismisses the stage; it must never send the message.
+                              event.preventDefault();
+                              event.stopPropagation();
+                              clearStagedMedia();
+                            }}
+                          >
+                            {compose.images.map((image, index) => (
+                              <div
+                                key={image.id}
+                                className={styles.messagesComposeImageItem}
+                                data-staged-kind="image"
+                              >
+                                {image.objectUrl ? (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img
+                                    className={styles.messagesComposeImageThumb}
+                                    src={image.objectUrl}
+                                    alt=""
+                                    decoding="async"
+                                  />
+                                ) : (
+                                  <span className={styles.messagesComposeImagePending} aria-hidden />
+                                )}
+                                {image.preparing ? (
+                                  <span className={styles.messagesComposeVideoBadge}>Сжатие…</span>
+                                ) : image.sizeBytes > 0 ? (
+                                  <span className={styles.messagesComposeVideoBadge}>
+                                    {formatMediaSize(image.sizeBytes)}
+                                  </span>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  data-staged-remove=""
+                                  className={styles.messagesComposeImageRemove}
+                                  aria-label={`Убрать фото ${index + 1}: ${stagedMediaMetaLabel("image", { sizeBytes: image.sizeBytes })}`}
+                                  onClick={() => removeStagedItem("image", index)}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ))}
+                            {compose.videos.map((video, index) => (
+                              <div
+                                key={video.id}
+                                className={styles.messagesComposeImageItem}
+                                data-staged-kind="video"
+                              >
+                                <video
+                                  className={styles.messagesComposeVideoThumb}
+                                  src={video.objectUrl}
+                                  muted
+                                  playsInline
+                                  preload="metadata"
                                 />
-                              ) : (
-                                <span className={styles.messagesComposeImagePending} aria-hidden />
-                              )}
-                              {image.preparing ? (
-                                <span className={styles.messagesComposeVideoBadge}>Сжатие…</span>
-                              ) : null}
-                              <button
-                                type="button"
-                                className={styles.messagesComposeImageRemove}
-                                aria-label="Убрать фото"
-                                onClick={() => compose.removeImageAt(index)}
+                                {video.preparing ? (
+                                  <span className={styles.messagesComposeVideoBadge}>Сжатие…</span>
+                                ) : (
+                                  <span className={styles.messagesComposeVideoBadge}>
+                                    {formatMediaDuration(video.durationMs)}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  className={styles.messagesComposeVideoDownload}
+                                  aria-label={`Скачать видео ${index + 1}`}
+                                  onClick={() =>
+                                    triggerVideoBlobDownload(
+                                      video.objectUrl,
+                                      video.contentType,
+                                      "flora-video-draft",
+                                    )
+                                  }
+                                >
+                                  ↓
+                                </button>
+                                <button
+                                  type="button"
+                                  data-staged-remove=""
+                                  className={styles.messagesComposeImageRemove}
+                                  aria-label={`Убрать видео ${index + 1}: ${stagedMediaMetaLabel("video", { durationMs: video.durationMs, sizeBytes: video.sizeBytes })}`}
+                                  onClick={() => removeStagedItem("video", index)}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ))}
+                            {compose.voices.map((voice, index) => (
+                              <div
+                                key={voice.id}
+                                className={`${styles.messagesComposeImageItem} ${styles.messagesComposeVoiceItem}`}
+                                data-staged-kind="voice"
                               >
-                                ×
-                              </button>
-                            </div>
-                          ))}
-                          {compose.videos.map((video, index) => (
-                            <div key={video.id} className={styles.messagesComposeImageItem}>
-                              <video
-                                className={styles.messagesComposeVideoThumb}
-                                src={video.objectUrl}
-                                muted
-                                playsInline
-                                preload="metadata"
-                              />
-                              {video.preparing ? (
-                                <span className={styles.messagesComposeVideoBadge}>Сжатие…</span>
-                              ) : (
-                                <span className={styles.messagesComposeVideoBadge}>
-                                  {formatVoiceComposeDuration(video.durationMs)}
+                                <span className={styles.messagesComposeVoiceGlyph} aria-hidden>
+                                  <svg
+                                    width="var(--flora-sPx-22)"
+                                    height="var(--flora-sPx-22)"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="1.6"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  >
+                                    <rect x="9" y="3" width="6" height="11" rx="3" />
+                                    <path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6" />
+                                  </svg>
                                 </span>
-                              )}
-                              <button
-                                type="button"
-                                className={styles.messagesComposeVideoDownload}
-                                aria-label="Скачать видео"
-                                onClick={() =>
-                                  triggerVideoBlobDownload(
-                                    video.objectUrl,
-                                    video.contentType,
-                                    "flora-video-draft",
-                                  )
-                                }
-                              >
-                                ↓
-                              </button>
-                              <button
-                                type="button"
-                                className={styles.messagesComposeImageRemove}
-                                aria-label="Убрать видео"
-                                onClick={() => compose.removeVideoAt(index)}
-                              >
-                                ×
-                              </button>
-                            </div>
-                          ))}
+                                <span className={styles.messagesComposeVideoBadge}>
+                                  {formatMediaDuration(voice.durationMs)}
+                                </span>
+                                <button
+                                  type="button"
+                                  data-staged-remove=""
+                                  className={styles.messagesComposeImageRemove}
+                                  aria-label={`Убрать голосовое ${index + 1}: ${stagedMediaMetaLabel("voice", { durationMs: voice.durationMs, sizeBytes: voice.sizeBytes })}`}
+                                  onClick={() => removeStagedItem("voice", index)}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                          <div className={styles.messagesComposeStageBar}>
+                            <span className={styles.messagesComposeStageSummary}>
+                              {stagedMediaSummary(composeStageCounts)}
+                            </span>
+                            <button
+                              type="button"
+                              className={styles.messagesComposeStageClear}
+                              aria-label="Убрать все вложения"
+                              onClick={clearStagedMedia}
+                            >
+                              Очистить
+                            </button>
+                          </div>
                         </div>
                       ) : null}
                     </div>
@@ -5093,6 +4911,7 @@ function MessagesChatInner() {
                     disabled={composeMediaDisabled}
                     closeNonce={composeAttachMenuCloseNonce}
                     onPick={handleAttachPick}
+                    onPickVoice={startVoiceRecording}
                     onOpenChange={(open) => {
                       setComposeAttachMenuOpen(open);
                       if (open && stickerPanelRendered) requestCloseStickerPanel();
@@ -5103,7 +4922,7 @@ function MessagesChatInner() {
                 {voiceComposeActive ? (
                   <div className={styles.messagesVoiceInlineCard} role="status" aria-label="Запись голосового сообщения">
                     <span className={styles.messagesVoiceInlineDuration}>
-                      {formatVoiceComposeDuration(voiceComposeDurationMs)}
+                      {formatMediaDuration(voiceComposeDurationMs)}
                     </span>
                     <div className={styles.messagesVoiceInlineWave} aria-hidden>
                       {voiceComposeBars.map((level, index) => (
@@ -5190,7 +5009,7 @@ function MessagesChatInner() {
                         type="button"
                         className={styles.messagesComposeSend}
                         aria-label={voiceRecorder.recording ? "Остановить и отправить голосовое" : "Отправить голосовое"}
-                        disabled={sending || threadLoading || (!voiceRecorder.recording && !compose.voice)}
+                        disabled={sending || threadLoading}
                         onClick={sendVoiceCompose}
                       >
                         <svg width="var(--flora-sPx-20)" height="var(--flora-sPx-20)" viewBox="0 0 24 24" fill="none" aria-hidden>
@@ -5225,7 +5044,11 @@ function MessagesChatInner() {
                       type="button"
                       className={styles.messagesComposeSend}
                       aria-label="Отправить"
-                      disabled={sending || threadLoading}
+                      disabled={isStagedSendBlocked({
+                        sending: sending || threadLoading,
+                        recording: voiceRecorder.recording,
+                        mediaPreparing: compose.mediaPreparing,
+                      })}
                       onClick={() => void handleSend()}
                     >
                       <svg width="var(--flora-sPx-20)" height="var(--flora-sPx-20)" viewBox="0 0 24 24" fill="none" aria-hidden>

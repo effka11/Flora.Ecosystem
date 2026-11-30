@@ -93,3 +93,8 @@ web-sys = { workspace = true, optional = true, features = [
 # enables the `js` backend. Gated on `fscp` so the `core` profile stays free of `uuid`.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 uuid = { workspace = true, features = ["js"], optional = true }
+
+[dev-dependencies]
+# Host tests of the `fscp` facade build envelope vectors: `fscp-client` takes ids as `Uuid`.
+# Test-only; the wasm-target dependency above is what the artifact links.
+uuid = { workspace = true }

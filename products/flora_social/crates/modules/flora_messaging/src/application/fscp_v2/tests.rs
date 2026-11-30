@@ -976,6 +976,21 @@ impl FscpV2Store for FakeStore {
                         updated_at: write.now,
                     },
                 );
+                // The PG store reads the epoch identity from the epoch row; the
+                // fake keeps it in its own map, so the insert must mirror it.
+                state.identities.insert(
+                    (write.user_uuid, write.new_key_epoch_id),
+                    FscpV2EpochIdentity {
+                        ed25519_public_key_base64_url: write
+                            .new_identity
+                            .ed25519_public_key_base64_url
+                            .clone(),
+                        ml_dsa65_public_key_base64_url: write
+                            .new_identity
+                            .ml_dsa65_public_key_base64_url
+                            .clone(),
+                    },
+                );
                 state.records.push(FscpV2DeviceRecord {
                     user_uuid: write.user_uuid,
                     key_epoch_id: write.new_key_epoch_id,

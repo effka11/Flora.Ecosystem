@@ -10,6 +10,7 @@ pub mod infrastructure;
 // proof в middleware; бизнес-логика остаётся в модуле Auth.
 pub use infrastructure::dpop::DpopVerifier;
 pub use infrastructure::jwt::JwtAccessTokenBindingResolver;
+pub use infrastructure::recovery_session::PgAccountRecoverySessionVerifier;
 pub use infrastructure::step_up::HmacStepUpTokenVerifier;
 
 /// Резолвер `cnf.jkt` для access-токена из `Authorization` (P7-1).
@@ -34,6 +35,21 @@ pub fn step_up_token_verifier(
     cfg: &flora_shared::config::FloraConfig,
 ) -> Option<Arc<dyn flora_auth_contracts::StepUpTokenVerifier>> {
     HmacStepUpTokenVerifier::from_config(cfg).map(|verifier| Arc::new(verifier) as Arc<_>)
+}
+
+/// Fresh account-recovery session verifier port (§3.7, D41) for the `locked`
+/// `POST epochs` recovery paths.
+///
+/// Auth owns the store (the one-shot password-reset grant promoted to
+/// `account_recovery` by the v1 recovery flow); Messaging checks only
+/// `(userUuid, sessionId)`.
+#[must_use]
+pub fn account_recovery_session_verifier(
+    pool: PgPool,
+) -> Arc<dyn flora_auth_contracts::AccountRecoverySessionVerifier> {
+    Arc::new(PgAccountRecoverySessionVerifier::new(Arc::new(
+        AuthRepo::new(pool),
+    )))
 }
 
 use std::sync::Arc;

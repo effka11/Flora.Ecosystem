@@ -18,12 +18,17 @@ use crate::{KeyBackupV2Dto, UserDeviceKeyV2Dto};
 ///
 /// Отдельных signature-полей запроса нет (D46): обязательны `deviceSignature` и
 /// `accountIdentity.signature` нового active `newDeviceKeyBundle`.
+///
+/// `deny_unknown_fields` is required: unknown fields (the v1 identity fields
+/// `newDeviceSigningPublicKeyBase64Url`/`newDeviceAgreementPublicKeyBase64Url`,
+/// extra signature fields and anything else) are rejected with `400` instead of
+/// being ignored (D46, `e2e_security.md` §Create epoch).
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateEpochV2RequestDto {
     pub idempotency_key: Uuid,
     pub ux_confirmation_id: Uuid,
-    /// Fresh recovery session (cutover из `locked`/`active_new_epoch`, normal rotation).
+    /// Fresh recovery session (cutover from `locked`/`active_new_epoch`, normal rotation).
     #[serde(default)]
     pub account_recovery_session_id: Option<Uuid>,
     /// Opaque Auth-issued step-up proof (D29); messaging его не выпускает и не

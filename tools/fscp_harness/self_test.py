@@ -5,8 +5,10 @@ Run:
 
 The test covers FIPS 203/204 KATs, RFC 7748/8032/5869/9106 vectors, XChaCha20-Poly1305,
 canonical JSON, FCS-2 identifiers, PQXDH (with and without OPK), device-bundle signatures,
-Double Ratchet KDF, the DM envelope v2 wire (§6/§8) and safety number v2 (§9). It must
-pass before ``generate_goldens.py`` is allowed to run.
+Double Ratchet KDF, the DM envelope v2 wire (§6/§8), safety number v2 (§9), backup and
+normal epoch rotation (§3.7/§10), media STREAM (§11), preview v2 (§14), D2D recovery
+(§10.4) and the organizer v2 wire/AAD/preimage/wrap (§13). It must pass before
+``generate_goldens.py`` is allowed to run.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ import device_bundle  # noqa: E402
 import envelope  # noqa: E402
 import ids  # noqa: E402
 import media  # noqa: E402
+import organizer  # noqa: E402
 import preview  # noqa: E402
 import primitives  # noqa: E402
 import pqxdh  # noqa: E402
@@ -1221,9 +1224,19 @@ EPOCH_A = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
 EPOCH_B = "d4c3b2a1-f6e5-4b7a-9d8c-5c4b3a2f1e0d"
 BACKUP_KEY_ID = "5f0a9c2e-7b31-4d84-a6c5-8e2b1f7d3a90"
 RECOVERY_KEY_ID = "8c4e2a71-3f96-4b05-9d7a-6f1c8b3e2d40"
+ROTATED_EPOCH = "e2d1f0a9-4b3c-4d5e-8f70-1a2b3c4d5e6f"
+ROTATION_DEVICE_UUID = "9a7b6c5d-4e3f-4a2b-8c1d-0e9f8a7b6c5d"
+ROTATION_SIGNED_PRE_KEY_ID = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a"
+ROTATION_ONE_TIME_PRE_KEY_ID = "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+ROTATION_BACKUP_KEY_ID = "a9b8c7d6-e5f4-4a3b-8c2d-1e0f9a8b7c6d"
+ROTATION_IDEMPOTENCY_KEY = "b1c2d3e4-f506-4a17-8b28-9c3d4e5f6a7b"
+ROTATION_UX_CONFIRMATION_ID = "c2d3e4f5-0617-4a28-8b39-0c4d5e6f7a8b"
+ROTATION_RECOVERY_SESSION_ID = "d3e4f506-1728-4a39-8b4a-1d5e6f7a8b9c"
 RESET_REQUEST_ID = "1d9f3b6a-2c84-4e70-b5a1-9f7d3c2e8b46"
 CHALLENGE_ID = "6a2c8e14-9f73-4d0b-8c5e-1b4a7d9f2c38"
 PREVIEW_ID = "4e7a1c93-6d25-4b08-9f31-8a5c2e7d0b64"
+ORGANIZER_THIRD_DEVICE_UUID = "5b8f2c71-3a49-4d06-8e72-9c1f4b6d2a58"
+ORGANIZER_REVISION = 3
 ISSUED_AT = "2026-11-27T12:34:56.789Z"
 EXPIRES_AT = "2026-11-27T12:44:56.789Z"
 BACKUP_PASSPHRASE = "backup passphra\u0301se — exact UTF-8, no NFC"
@@ -1429,6 +1442,308 @@ def backup_scenario() -> dict:
         "unlockSignatures": unlock_signatures,
     }
     return _BACKUP_SCENARIO_CACHE
+
+
+# ---------------------------------------------------------------------------
+# Normal v2 epoch rotation (§3.7, D41)
+# ---------------------------------------------------------------------------
+
+_ROTATION_SCENARIO_CACHE: dict | None = None
+
+
+def rotation_scenario() -> dict:
+    """Deterministic normal-rotation material shared with goldens.
+
+    A v2 account in `locked` after fresh account recovery creates one new v2
+    primary epoch: new epoch identity, one active genesis device, a v2 key
+    backup that carries only the new epoch (old history becomes unreadable) and
+    the §3.7 `POST .../epochs` body.
+
+    The ML-DSA-65 halves are signed deterministically (`rnd = 0^32`), matching
+    the Rust `ml-dsa` `Signer` implementation, so the Rust builder reproduces
+    these exact bytes.
+    """
+
+    global _ROTATION_SCENARIO_CACHE
+    if _ROTATION_SCENARIO_CACHE is not None:
+        return _ROTATION_SCENARIO_CACHE
+
+    identity = _identity_material("rotation new epoch identity")
+    seeds = {
+        "accountIdentityEd25519SeedHex": identity["edSeed"].hex(),
+        "accountIdentityMlDsaSeedHex": identity["mlSeed"].hex(),
+        "deviceSigningEd25519SeedHex": _seed("rotation device signing ed").hex(),
+        "deviceSigningMlDsaSeedHex": _seed("rotation device signing ml-dsa").hex(),
+        "identityDhSeedHex": _seed("rotation device identity dh").hex(),
+        "signedPreKeyDhSeedHex": _seed("rotation spk dh").hex(),
+        "signedPreKeyMlKemSeedHex": _kem_seed("rotation spk ml-kem").hex(),
+        "oneTimePreKeys": [
+            {
+                "preKeyId": ROTATION_ONE_TIME_PRE_KEY_ID,
+                "dhSeedHex": _seed("rotation opk dh").hex(),
+                "mlKemSeedHex": _kem_seed("rotation opk ml-kem").hex(),
+            }
+        ],
+    }
+
+    bundle = device_bundle.build_active_bundle(
+        user_uuid=USER_UUID,
+        device_uuid=ROTATION_DEVICE_UUID,
+        key_epoch_id=ROTATED_EPOCH,
+        account_identity_ed25519_seed=identity["edSeed"],
+        account_identity_ml_dsa_seed=identity["mlSeed"],
+        device_signing_ed25519_seed=_seed("rotation device signing ed"),
+        device_signing_ml_dsa_seed=_seed("rotation device signing ml-dsa"),
+        identity_dh_seed=_seed("rotation device identity dh"),
+        signed_pre_key_id=ROTATION_SIGNED_PRE_KEY_ID,
+        signed_pre_key_dh_seed=_seed("rotation spk dh"),
+        signed_pre_key_ml_kem_seed=_kem_seed("rotation spk ml-kem"),
+        one_time_pre_keys=[
+            {
+                "preKeyId": ROTATION_ONE_TIME_PRE_KEY_ID,
+                "dhSeed": _seed("rotation opk dh"),
+                "mlKemSeed": _kem_seed("rotation opk ml-kem"),
+            }
+        ],
+        preview_key=None,
+        bundle_revision=1,
+        device_ml_dsa_rnd=None,
+        account_ml_dsa_rnd=None,
+    )
+
+    epoch = backup.epoch_entry(
+        key_epoch_id=ROTATED_EPOCH,
+        status="active",
+        root_key=_seed("rotation epoch root"),
+        account_identity_ed25519_private=identity["edSeed"],
+        account_identity_ml_dsa_private=identity["mlPrivate"],
+        account_identity_ed25519_public=identity["edPublic"],
+        account_identity_ml_dsa_public=identity["mlPublic"],
+        sessions=[],
+    )
+    plaintext = backup.backup_plaintext(
+        primary_key_epoch_id=ROTATED_EPOCH, key_epochs=[epoch]
+    )
+
+    kdf = {
+        "name": backup.KDF_NAME,
+        "memoryKiB": 65536,
+        "iterations": 3,
+        "parallelism": 1,
+        "saltBase64Url": ids.b64u(_seed("rotation backup kdf salt")[: backup.SALT_BYTES]),
+    }
+    backup_key = backup.derive_backup_key(BACKUP_PASSPHRASE, kdf)
+    record = backup.build_backup_record(
+        plaintext=plaintext,
+        user_uuid=USER_UUID,
+        backup_key_id=ROTATION_BACKUP_KEY_ID,
+        backup_revision=1,
+        primary_key_epoch_id=ROTATED_EPOCH,
+        epoch_set_revision=1,
+        kdf=kdf,
+        nonce=_seed("rotation backup aead nonce")[:24],
+        created_at=ISSUED_AT,
+        updated_at=ISSUED_AT,
+        backup_key=backup_key,
+    )
+
+    commitment = backup.epoch_set_commitment(
+        ROTATED_EPOCH,
+        [
+            {
+                "keyEpochId": epoch["keyEpochId"],
+                "status": epoch["status"],
+                "accountIdentityEd25519PublicKeyBase64Url": epoch[
+                    "accountIdentityEd25519PublicKeyBase64Url"
+                ],
+                "accountIdentityMlDsa65PublicKeyBase64Url": epoch[
+                    "accountIdentityMlDsa65PublicKeyBase64Url"
+                ],
+            }
+        ],
+    )
+    manifest = {
+        "primaryKeyEpochId": ROTATED_EPOCH,
+        "epochSetRevision": record["epochSetRevision"],
+        "keyEpochs": commitment["keyEpochs"],
+    }
+
+    device_key_id = ids.device_key_id(
+        USER_UUID, ROTATION_DEVICE_UUID, ROTATED_EPOCH
+    )
+    request = {
+        "idempotencyKey": ROTATION_IDEMPOTENCY_KEY,
+        "uxConfirmationId": ROTATION_UX_CONFIRMATION_ID,
+        "accountRecoverySessionId": ROTATION_RECOVERY_SESSION_ID,
+        "newKeyEpochId": ROTATED_EPOCH,
+        "newEpochAccountIdentityPublicKeyBase64Url": ids.b64u(identity["edPublic"]),
+        "newEpochAccountIdentityMlDsa65PublicKeyBase64Url": ids.b64u(
+            identity["mlPublic"]
+        ),
+        "newDeviceKeyId": device_key_id,
+        "newDeviceKeyBundle": bundle,
+        "keyBackup": record,
+    }
+
+    unsigned_bundle = device_bundle.bundle_preimage_object(bundle)
+    _ROTATION_SCENARIO_CACHE = {
+        "identity": identity,
+        "seeds": seeds,
+        "publishableBundle": bundle,
+        "unsignedBundleCanonical": canonical.canonical_json(unsigned_bundle),
+        "devicePreimage": device_bundle.signature_preimage(
+            device_bundle.DEVICE_KEY_BUNDLE_DOMAIN, bundle
+        ),
+        "accountPreimage": device_bundle.signature_preimage(
+            device_bundle.ACCOUNT_DEVICE_BINDING_DOMAIN, bundle
+        ),
+        "plaintext": plaintext,
+        "plaintextCanonical": canonical.canonical_json(plaintext),
+        "backupKdf": kdf,
+        "backupKey": backup_key,
+        "backupRecord": record,
+        "epochSetCommitment": commitment,
+        "epochSetManifest": manifest,
+        "request": request,
+        "deviceKeyId": device_key_id,
+    }
+    return _ROTATION_SCENARIO_CACHE
+
+
+def test_epoch_rotation() -> None:
+    scenario = rotation_scenario()
+    request = scenario["request"]
+    bundle = request["newDeviceKeyBundle"]
+    record = request["keyBackup"]
+    identity = scenario["identity"]
+
+    device_bundle.verify_active_bundle(
+        bundle,
+        expected_account_identity_ed25519_public=identity["edPublic"],
+        expected_account_identity_ml_dsa_public=identity["mlPublic"],
+    )
+    check(bundle["keyEpochId"] == ROTATED_EPOCH, "rotation bundle epoch")
+    check(bundle["bundleRevision"] == 1, "rotation bundle revision starts at 1")
+    check(
+        bundle["deviceKeyId"]
+        == ids.device_key_id(USER_UUID, ROTATION_DEVICE_UUID, ROTATED_EPOCH),
+        "rotation deviceKeyId derivation",
+    )
+    check(record["backupRevision"] == 1, "rotation backupRevision starts at 1")
+    check(record["epochSetRevision"] == 1, "rotation epochSetRevision starts at 1")
+    check(
+        record["primaryKeyEpochId"] == ROTATED_EPOCH,
+        "rotation backup primary epoch",
+    )
+    check(
+        record["kdf"]["memoryKiB"] >= backup.BACKUP_KDF_MIN["memoryKiB"]
+        and record["kdf"]["iterations"] >= backup.BACKUP_KDF_MIN["iterations"],
+        "rotation backup KDF minimums",
+    )
+
+    # The new backup carries only the new epoch: the previous epoch private
+    # keys are absent, so the old history is unreadable after rotation.
+    epochs = scenario["plaintext"]["keyEpochs"]
+    check(len(epochs) == 1, "rotation backup has one epoch")
+    check(epochs[0]["keyEpochId"] == ROTATED_EPOCH, "rotation backup new epoch")
+    check(
+        epochs[0]["conversationSessions"] == [],
+        "rotation backup starts without sessions",
+    )
+    for item in epochs:
+        check(
+            item["keyEpochId"] not in (EPOCH_A, EPOCH_B),
+            "previous epoch key material is not carried into the new backup",
+        )
+
+    # epochSetHash is the §10.1 commitment over the new epoch only and differs
+    # from the pre-rotation commitment.
+    check(
+        record["epochSetHashBase64Url"]
+        == backup.epoch_set_hash(ROTATED_EPOCH, scenario["epochSetCommitment"]["keyEpochs"]),
+        "rotation epochSetHash commitment",
+    )
+    old_record = backup_scenario()["backupRecord"]
+    check(
+        record["epochSetHashBase64Url"] != old_record["epochSetHashBase64Url"],
+        "rotation changes the epoch-set commitment",
+    )
+
+    # AAD and sealed plaintext open with the passphrase.
+    aad = backup.backup_aad(record)
+    check(aad.startswith(backup.BACKUP_AAD_DOMAIN + " | "), "rotation backup AAD domain")
+    check(aad.count(" | ") == 12, "rotation backup AAD field count")
+    opened = primitives.xchacha20poly1305_decrypt(
+        scenario["backupKey"],
+        ids.b64u_decode(record["aead"]["nonceBase64Url"]),
+        aad.encode("utf-8"),
+        ids.b64u_decode(record["ciphertextBase64Url"]),
+    )
+    check(
+        opened == scenario["plaintextCanonical"],
+        "rotation backup plaintext is exact",
+    )
+
+    # The D45 manifest covers the whole plaintext and binds the record.
+    manifest = scenario["epochSetManifest"]
+    check(
+        [entry["keyEpochId"] for entry in manifest["keyEpochs"]]
+        == [ROTATED_EPOCH],
+        "rotation manifest covers the new epoch",
+    )
+    check(
+        manifest["primaryKeyEpochId"] == record["primaryKeyEpochId"]
+        and manifest["epochSetRevision"] == record["epochSetRevision"],
+        "rotation manifest binds the record",
+    )
+
+    # The request field set is exact (§3.7/D46): no step-up token and no v1
+    # identity fields.
+    check(
+        set(request)
+        == {
+            "idempotencyKey",
+            "uxConfirmationId",
+            "accountRecoverySessionId",
+            "newKeyEpochId",
+            "newEpochAccountIdentityPublicKeyBase64Url",
+            "newEpochAccountIdentityMlDsa65PublicKeyBase64Url",
+            "newDeviceKeyId",
+            "newDeviceKeyBundle",
+            "keyBackup",
+        },
+        "rotation request field set",
+    )
+    for v1_field in (
+        "stepUpToken",
+        "newDeviceSigningPublicKeyBase64Url",
+        "newDeviceAgreementPublicKeyBase64Url",
+        "newDeviceKeyBundleHashBase64Url",
+    ):
+        check(v1_field not in request, f"rotation request carries no {v1_field}")
+
+    # Negatives the Rust server must reproduce.
+    mismatched = copy.deepcopy(request)
+    mismatched["newKeyEpochId"] = EPOCH_B
+    try:
+        device_bundle.verify_active_bundle(
+            mismatched["newDeviceKeyBundle"],
+            expected_account_identity_ed25519_public=identity["edPublic"],
+            expected_account_identity_ml_dsa_public=identity["mlPublic"],
+        )
+    except device_bundle.BundleError:
+        pass
+    else:
+        # The bundle itself still verifies; the *binding* to the request epoch
+        # is what the server must reject (keyEpochId != newKeyEpochId).
+        check(
+            mismatched["newDeviceKeyBundle"]["keyEpochId"] != mismatched["newKeyEpochId"],
+            "request/bundle epoch mismatch is observable",
+        )
+    check(
+        old_record["primaryKeyEpochId"] != ROTATED_EPOCH,
+        "a pre-rotation backup is for another primary epoch (server epoch_mismatch)",
+    )
 
 
 def media_scenario() -> dict:
@@ -2242,6 +2557,556 @@ def test_d2d_v2() -> None:
         pass
 
 
+_ORGANIZER_SCENARIO_CACHE: dict | None = None
+
+
+def organizer_state_plaintext() -> dict:
+    """Pinned organizer state v2 plaintext (v1 `FscpOrganizerStatePlaintext` shape)."""
+
+    return {
+        "type": "chat-organizer",
+        "version": 2,
+        "entities": [
+            {
+                "id": "folders-work",
+                "kind": "folder",
+                "label": "Work",
+                "icon": "briefcase",
+                "avatarUri": None,
+                "memberPeerUuids": [PEER_USER_UUID],
+                "memberConversationUuids": [],
+                "createdAtMs": 1790000000000,
+            },
+            {
+                "id": "groups-projects",
+                "kind": "group",
+                "label": "Projects",
+                "icon": "layers",
+                "avatarUri": None,
+                "memberPeerUuids": [],
+                "memberConversationUuids": [],
+                "createdAtMs": 1790000001000,
+            },
+        ],
+        "archivedByPeer": {PEER_USER_UUID: True},
+        "mutedByPeer": {},
+        "archivedByConversation": {},
+        "mutedByConversation": {
+            ids.conversation_uuid_dm(USER_UUID, PEER_USER_UUID): True
+        },
+        "clientUpdatedAt": ISSUED_AT,
+    }
+
+
+def organizer_scenario() -> dict:
+    """Deterministic organizer v2 material shared with goldens."""
+
+    global _ORGANIZER_SCENARIO_CACHE
+    if _ORGANIZER_SCENARIO_CACHE is not None:
+        return _ORGANIZER_SCENARIO_CACHE
+
+    owner = USER_UUID
+    epoch = EPOCH_A
+    revision = ORGANIZER_REVISION
+    updated_at = ISSUED_AT
+    identity = _identity_material("organizer account identity")
+    device_specs = [
+        ("organizer device current", DEVICE_UUID),
+        ("organizer device new", NEW_DEVICE_UUID),
+        ("organizer device third", ORGANIZER_THIRD_DEVICE_UUID),
+    ]
+    devices = []
+    for label, device_uuid in device_specs:
+        signing = _identity_material(label + " signing")
+        bundle = device_bundle.build_active_bundle(
+            user_uuid=owner,
+            device_uuid=device_uuid,
+            key_epoch_id=epoch,
+            account_identity_ed25519_seed=identity["edSeed"],
+            account_identity_ml_dsa_seed=identity["mlSeed"],
+            device_signing_ed25519_seed=signing["edSeed"],
+            device_signing_ml_dsa_seed=signing["mlSeed"],
+            identity_dh_seed=_seed(label + " identity dh"),
+            signed_pre_key_id=_uuid4(label + " signed pre-key id"),
+            signed_pre_key_dh_seed=_seed(label + " signed pre-key dh"),
+            signed_pre_key_ml_kem_seed=_kem_seed(label + " signed pre-key ml-kem"),
+            one_time_pre_keys=[],
+            preview_key=None,
+            device_ml_dsa_rnd=_seed(label + " device signature rnd"),
+            account_ml_dsa_rnd=_seed(label + " account signature rnd"),
+        )
+        devices.append(
+            {
+                "label": label,
+                "deviceUuid": device_uuid,
+                "deviceKeyId": bundle["deviceKeyId"],
+                "bundle": bundle,
+                "signing": signing,
+                "signedPreKeyDhPublic": ids.b64u_decode(
+                    bundle["signedPreKeyDhPublicKeyBase64Url"]
+                ),
+                "signedPreKeyMlKemPublic": ids.b64u_decode(
+                    bundle["signedPreKeyMlKemPublicKeyBase64Url"]
+                ),
+                "ephemeralSeed": _seed(label + " organizer ephemeral"),
+                "encapsulationM": _seed(label + " organizer encaps m"),
+                "salt": _seed(label + " organizer hkdf salt"),
+                "nonce": _seed(label + " organizer key nonce")[
+                    : organizer.AEAD_NONCE_BYTES
+                ],
+            }
+        )
+
+    state = organizer_state_plaintext()
+    organizer.validate_state_plaintext(state)
+    state_canonical = canonical.canonical_json(state)
+    state_padded = envelope.pad_plaintext_json_v2(state_canonical.decode("utf-8"))
+    state_key = _seed("organizer state key")
+    body_nonce = _seed("organizer body nonce")[: organizer.AEAD_NONCE_BYTES]
+    body_aad = organizer.state_aad(
+        owner_user_uuid=owner,
+        key_epoch_id=epoch,
+        revision=revision,
+        updated_at=updated_at,
+    )
+    body_ciphertext = organizer.encrypt_state(
+        state_key=state_key,
+        nonce=body_nonce,
+        aad=body_aad,
+        padded_plaintext=state_padded,
+    )
+    # Deliberately unsorted input: `build_recipients` sorts before signing.
+    recipients = organizer.build_recipients(
+        owner_user_uuid=owner,
+        key_epoch_id=epoch,
+        revision=revision,
+        state_key=state_key,
+        devices=list(reversed(devices)),
+    )
+    signer = devices[0]
+    envelope_object = organizer.build_envelope(
+        owner_user_uuid=owner,
+        key_epoch_id=epoch,
+        revision=revision,
+        updated_at=updated_at,
+        recipients=recipients,
+        body_ciphertext=body_ciphertext,
+        body_nonce=body_nonce,
+        signing_ed25519_seed=signer["signing"]["edSeed"],
+        signing_ml_dsa_seed=signer["signing"]["mlSeed"],
+        ml_dsa_rnd=_seed("organizer envelope signature rnd"),
+    )
+    organizer.verify_signature(envelope_object)
+    wire = organizer.encode_wire(envelope_object)
+
+    registry = {
+        "ownerUserUuid": owner,
+        "keyEpochId": epoch,
+        "epochAccountIdentityEd25519PublicKeyBase64Url": ids.b64u(identity["edPublic"]),
+        "epochAccountIdentityMlDsa65PublicKeyBase64Url": ids.b64u(identity["mlPublic"]),
+        "activeDevices": [
+            {
+                "deviceUuid": device["deviceUuid"],
+                "deviceKeyId": device["deviceKeyId"],
+                "signedPreKeyDhPublicKeyBase64Url": device["bundle"][
+                    "signedPreKeyDhPublicKeyBase64Url"
+                ],
+                "signedPreKeyMlKemPublicKeyBase64Url": device["bundle"][
+                    "signedPreKeyMlKemPublicKeyBase64Url"
+                ],
+                "signingEd25519PublicKeyBase64Url": device["bundle"][
+                    "signingEd25519PublicKeyBase64Url"
+                ],
+                "signingMlDsa65PublicKeyBase64Url": device["bundle"][
+                    "signingMlDsa65PublicKeyBase64Url"
+                ],
+                "accountIdentityEd25519PublicKeyBase64Url": device["bundle"][
+                    "accountIdentity"
+                ]["ed25519PublicKeyBase64Url"],
+                "accountIdentityMlDsa65PublicKeyBase64Url": device["bundle"][
+                    "accountIdentity"
+                ]["mlDsa65PublicKeyBase64Url"],
+            }
+            for device in devices
+        ],
+    }
+
+    def raw_wire(value: dict) -> str:
+        return organizer.WIRE_PREFIX + ids.b64u(canonical.canonical_json(value))
+
+    def resign(mutated: dict) -> str:
+        preimage = organizer.signature_preimage(mutated)
+        mutated["senderSignature"] = {
+            "ed25519Base64Url": ids.b64u(
+                primitives.ed25519_sign(signer["signing"]["edSeed"], preimage)
+            ),
+            "mlDsa65Base64Url": ids.b64u(
+                primitives.ml_dsa_65_sign(
+                    signer["signing"]["mlPrivate"],
+                    preimage,
+                    rnd=_seed("organizer envelope signature rnd"),
+                )
+            ),
+        }
+        return raw_wire(mutated)
+
+    def mutated_envelope() -> dict:
+        return copy.deepcopy(envelope_object)
+
+    def negative(
+        label: str, rule: str, mutate: Any = None, wire_value: str | None = None
+    ) -> dict:
+        return {
+            "label": label,
+            "expectedRule": rule,
+            "wire": wire_value if wire_value is not None else (
+                resign(mutate(mutated_envelope())) if mutate else wire
+            ),
+        }
+
+    unsorted = mutated_envelope()
+    unsorted["recipients"][0], unsorted["recipients"][1] = (
+        unsorted["recipients"][1],
+        unsorted["recipients"][0],
+    )
+
+    def duplicate_device(value: dict) -> dict:
+        value["recipients"].append(copy.deepcopy(value["recipients"][0]))
+        return value
+
+    def shorten(field: str, length: int) -> Any:
+        def mutate(value: dict) -> dict:
+            value["recipients"][0][field] = ids.b64u(
+                ids.b64u_decode(value["recipients"][0][field])[:length]
+            )
+            return value
+
+        return mutate
+
+    def shorten_nonce(length: int) -> Any:
+        def mutate(value: dict) -> dict:
+            value["recipients"][0]["keyAead"]["nonceBase64Url"] = ids.b64u(
+                _seed("organizer key nonce truncated")[:length]
+            )
+            return value
+
+        return mutate
+
+    def shorten_body_nonce(value: dict) -> dict:
+        value["aead"]["nonceBase64Url"] = ids.b64u(
+            _seed("organizer body nonce truncated")[:23]
+        )
+        return value
+
+    def swap_device_key_ids(value: dict) -> dict:
+        first, second = value["recipients"][0], value["recipients"][1]
+        first["recipientDeviceKeyId"], second["recipientDeviceKeyId"] = (
+            second["recipientDeviceKeyId"],
+            first["recipientDeviceKeyId"],
+        )
+        return value
+
+    bad_signature = mutated_envelope()
+    ed25519_signature = ids.b64u_decode(
+        bad_signature["senderSignature"]["ed25519Base64Url"]
+    )
+    bad_signature["senderSignature"]["ed25519Base64Url"] = ids.b64u(
+        bytes([ed25519_signature[0] ^ 0x01]) + ed25519_signature[1:]
+    )
+
+    tampered_revision = mutated_envelope()
+    tampered_revision["revision"] = revision + 1
+
+    wrong_owner = mutated_envelope()
+    wrong_owner["ownerUserUuid"] = PEER_USER_UUID
+
+    tampered_body = mutated_envelope()
+    body_bytes = ids.b64u_decode(tampered_body["ciphertextBase64Url"])
+    tampered_body["ciphertextBase64Url"] = ids.b64u(
+        bytes([body_bytes[0] ^ 0x01]) + body_bytes[1:]
+    )
+
+    scenario = {
+        "owner": owner,
+        "keyEpochId": epoch,
+        "revision": revision,
+        "updatedAt": updated_at,
+        "identity": identity,
+        "devices": devices,
+        "signer": signer,
+        "state": state,
+        "stateCanonical": state_canonical,
+        "statePadded": state_padded,
+        "stateKey": state_key,
+        "bodyNonce": body_nonce,
+        "bodyAad": body_aad,
+        "bodyCiphertext": body_ciphertext,
+        "recipients": recipients,
+        "envelope": envelope_object,
+        "wire": wire,
+        "registry": registry,
+        "negatives": [
+            {"label": "unsorted recipients", "expectedRule": "recipients_order", "wire": resign(unsorted)},
+            negative("duplicate deviceUuid", "recipients_duplicate", duplicate_device),
+            negative("ephemeralPublicKey 31 B", "key_length", shorten("ephemeralPublicKeyBase64Url", 31)),
+            negative("kemCiphertext 1087 B", "key_length", shorten("kemCiphertextBase64Url", 1087)),
+            negative("salt 31 B", "key_length", shorten("saltBase64Url", 31)),
+            negative("key nonce 23 B", "key_length", shorten_nonce(23)),
+            negative("wrappedStateKey 47 B", "key_length", shorten("wrappedStateKeyBase64Url", 47)),
+            negative("body nonce 23 B", "key_length", shorten_body_nonce),
+            {
+                "label": "revision 0",
+                "expectedRule": "revision",
+                "wire": resign({**mutated_envelope(), "revision": 0}),
+            },
+            {
+                "label": "wrong owner",
+                "expectedRule": "recipient_device_key_id",
+                "wire": resign(wrong_owner),
+            },
+            negative("swapped recipientDeviceKeyId", "recipient_device_key_id", swap_device_key_ids),
+            {
+                "label": "17 recipients",
+                "expectedRule": "recipients_limit",
+                "construction": "clone the first entry with a fresh deviceUuid 16 times",
+                "recipientCount": 17,
+            },
+            {
+                "label": "tampered ed25519 signature half",
+                "expectedRule": "signature",
+                "wire": raw_wire(bad_signature),
+            },
+            {
+                "label": "tampered revision without re-signing",
+                "expectedRule": "signature",
+                "wire": raw_wire(tampered_revision),
+            },
+            {
+                "label": "tampered body ciphertext without re-signing",
+                "expectedRule": "signature",
+                "wire": raw_wire(tampered_body),
+            },
+        ],
+        "serverCases": [
+            {"label": "matching registry and next revision", "expected": "accepted"},
+            {
+                "label": "authenticated user is not the owner",
+                "authenticatedUserUuid": PEER_USER_UUID,
+                "expected": "owner_mismatch",
+            },
+            {
+                "label": "wire epoch is not the current primary epoch",
+                "registryKeyEpochId": EPOCH_B,
+                "expected": "epoch_mismatch",
+            },
+            {
+                "label": "owner has no v2 primary epoch",
+                "registry": "absent",
+                "expected": "registry_unavailable",
+            },
+            {
+                "label": "revision equals the stored revision",
+                "storedRevision": revision,
+                "expected": "revision_conflict",
+            },
+            {
+                "label": "revision skips a value",
+                "storedRevision": revision - 2,
+                "expected": "revision_conflict",
+            },
+            {
+                "label": "registry is missing an active device",
+                "dropDeviceUuid": NEW_DEVICE_UUID,
+                "expected": "recipients_mismatch",
+            },
+            {
+                "label": "registry has an extra active device",
+                "addDevice": "organizer extra device",
+                "expected": "recipients_mismatch",
+            },
+            {
+                "label": "signing key is not a registry key",
+                "signingKeyDeviceUuid": NEW_DEVICE_UUID,
+                "expected": "sender_key_mismatch",
+            },
+        ],
+        "clientCases": [
+            {"label": "account-bound owner bundle", "expected": "accepted"},
+            {
+                "label": "owner bundle belongs to another device",
+                "bundleDeviceUuid": NEW_DEVICE_UUID,
+                "expected": "sender_key_mismatch",
+            },
+            {
+                "label": "owner bundle belongs to another epoch",
+                "expectedKeyEpochId": EPOCH_B,
+                "expected": "epoch_mismatch",
+            },
+            {
+                "label": "owner bundle belongs to another user",
+                "expectedOwnerUuid": PEER_USER_UUID,
+                "expected": "owner_mismatch",
+            },
+            {
+                "label": "local device is not a recipient",
+                "localDeviceUuid": PEER_DEVICE_UUID,
+                "expected": "no_recipient_entry",
+            },
+            {
+                "label": "cached revision equals the envelope revision",
+                "cachedRevision": revision,
+                "expected": "revision_rollback",
+            },
+            {
+                "label": "cached revision is ahead of the envelope",
+                "cachedRevision": revision + 1,
+                "expected": "revision_rollback",
+            },
+        ],
+    }
+    _ORGANIZER_SCENARIO_CACHE = scenario
+    return scenario
+
+
+def test_organizer_v2() -> None:
+    scenario = organizer_scenario()
+    check(organizer_scenario() is scenario, "organizer scenario is built once per process")
+    check(organizer.MAX_RECIPIENTS == 16, "organizer recipients limit is 16")
+
+    aad = scenario["bodyAad"]
+    check(aad.startswith(organizer.STATE_AAD_DOMAIN + " | "), "organizer body AAD domain")
+    check(aad.count(" | ") == 4, "organizer body AAD has 4 literal separators")
+    swapped = organizer.state_aad(
+        owner_user_uuid=scenario["owner"],
+        key_epoch_id=scenario["keyEpochId"],
+        revision=scenario["revision"] + 1,
+        updated_at=scenario["updatedAt"],
+    )
+    check(swapped != aad, "organizer body AAD binds revision")
+
+    first_wrap = scenario["recipients"][0]["wrap"]
+    key_aad = first_wrap["keyAad"]
+    check(
+        key_aad.startswith(organizer.KEY_AAD_DOMAIN + " | "),
+        "organizer key AAD domain",
+    )
+    check(key_aad.count(" | ") == 5, "organizer key AAD has 5 literal separators")
+    other_key_aad = organizer.key_aad(
+        owner_user_uuid=scenario["owner"],
+        key_epoch_id=scenario["keyEpochId"],
+        revision=scenario["revision"],
+        recipient_device_uuid=scenario["recipients"][1]["deviceUuid"],
+        recipient_device_key_id=scenario["recipients"][1]["recipientDeviceKeyId"],
+    )
+    check(key_aad != other_key_aad, "organizer key AAD binds the device")
+
+    device_order = [
+        (entry["deviceUuid"], entry["recipientDeviceKeyId"])
+        for entry in scenario["recipients"]
+    ]
+    check(device_order == sorted(device_order), "organizer recipients are sorted")
+    check(
+        all(
+            entry["recipientDeviceKeyId"]
+            == organizer.recipient_device_key_id(
+                scenario["owner"], entry["deviceUuid"], scenario["keyEpochId"]
+            )
+            for entry in scenario["recipients"]
+        ),
+        "organizer recipientDeviceKeyId derivation",
+    )
+
+    preimage = organizer.signature_preimage(scenario["envelope"])
+    check(
+        preimage.startswith(organizer.SIGNATURE_DOMAIN.encode("utf-8") + b" | "),
+        "organizer signature preimage domain",
+    )
+    organizer.verify_signature(scenario["envelope"])
+
+    wrap = first_wrap
+    check(
+        organizer.wrap_key(
+            x25519_shared=ids.b64u_decode(wrap["x25519SharedBase64Url"]),
+            ml_kem_shared=ids.b64u_decode(wrap["mlKemSharedBase64Url"]),
+            salt=ids.b64u_decode(scenario["recipients"][0]["saltBase64Url"]),
+            aad=wrap["keyAad"],
+        ).hex()
+        == wrap["wrapKeyHex"],
+        "organizer wrap key is deterministic",
+    )
+    check(
+        organizer.wrap_key(
+            x25519_shared=ids.b64u_decode(wrap["mlKemSharedBase64Url"]),
+            ml_kem_shared=ids.b64u_decode(wrap["x25519SharedBase64Url"]),
+            salt=ids.b64u_decode(scenario["recipients"][0]["saltBase64Url"]),
+            aad=wrap["keyAad"],
+        ).hex()
+        != wrap["wrapKeyHex"],
+        "organizer KDF IKM order is classical then PQ",
+    )
+
+    parsed = organizer.parse_wire(scenario["wire"])
+    check(parsed["revision"] == scenario["revision"], "organizer wire revision")
+    check(
+        len(parsed["recipients"]) == len(scenario["devices"]),
+        "organizer wire keeps every active device",
+    )
+    check(
+        organizer.encode_wire(scenario["envelope"]) == scenario["wire"],
+        "organizer wire re-encodes byte-for-byte",
+    )
+    check(
+        envelope.validate_padded_plaintext_json_v2(scenario["statePadded"])
+        == scenario["stateCanonical"].decode("utf-8"),
+        "organizer state plaintext roundtrip",
+    )
+    decrypted = primitives.xchacha20poly1305_decrypt(
+        scenario["stateKey"],
+        scenario["bodyNonce"],
+        scenario["bodyAad"].encode("utf-8"),
+        scenario["bodyCiphertext"],
+    )
+    check(
+        decrypted == scenario["statePadded"].encode("utf-8"),
+        "organizer body AEAD opens with the state key and body AAD",
+    )
+
+    for case in scenario["negatives"]:
+        if "wire" not in case:
+            continue
+        rule = None
+        try:
+            organizer.verify_wire(case["wire"])
+        except organizer.OrganizerError as error:
+            rule = error.rule
+        check(
+            rule == case["expectedRule"],
+            f"organizer negative rule: {case['label']} -> {rule}",
+        )
+
+    seventeen = copy.deepcopy(scenario["envelope"])
+    template = seventeen["recipients"][0]
+    seventeen["recipients"] = []
+    for index in range(17):
+        entry = copy.deepcopy(template)
+        device_uuid = _uuid4(f"organizer overflow device {index}")
+        entry["deviceUuid"] = device_uuid
+        entry["recipientDeviceKeyId"] = organizer.recipient_device_key_id(
+            scenario["owner"], device_uuid, scenario["keyEpochId"]
+        )
+        seventeen["recipients"].append(entry)
+    try:
+        organizer.validate_envelope(seventeen)
+        raise AssertionError("organizer 17 recipients must be rejected")
+    except organizer.OrganizerError as error:
+        check(error.rule == "recipients_limit", "organizer 17 recipients limit rule")
+
+    for case in scenario["serverCases"]:
+        check(isinstance(case["expected"], str), f"server case label: {case['label']}")
+    for case in scenario["clientCases"]:
+        check(isinstance(case["expected"], str), f"client case label: {case['label']}")
+
+
 def test_determinism() -> None:
     scenario = backup_scenario()
     check(backup_scenario() is scenario, "backup scenario is built once per process")
@@ -2342,8 +3207,10 @@ def main() -> None:
         test_safety_number,
         test_secretstream_and_media,
         test_backup_v2,
+        test_epoch_rotation,
         test_preview_v2,
         test_d2d_v2,
+        test_organizer_v2,
         test_determinism,
         test_provenance,
     ]

@@ -8,7 +8,8 @@
 use std::sync::Arc;
 
 use flora_auth_contracts::{
-    BoxFuture as AuthBoxFuture, StepUpTokenError, StepUpTokenVerifier, VerifiedStepUpToken,
+    AccountRecoverySessionError, AccountRecoverySessionVerifier, BoxFuture as AuthBoxFuture,
+    StepUpTokenError, StepUpTokenVerifier, VerifiedAccountRecoverySession, VerifiedStepUpToken,
 };
 use flora_messaging_contracts::{
     AeadParamsDto, ApproveDeviceV2RequestDto, CreateEpochV2RequestDto, DeviceKeyStatusV2,
@@ -36,6 +37,7 @@ use crate::application::fscp_v2::d2d::FscpV2D2dService;
 use crate::application::fscp_v2::devices::{DEVICE_APPROVE_DOMAIN_V2, FscpV2DeviceService};
 use crate::application::fscp_v2::epochs::FscpV2EpochService;
 use crate::application::fscp_v2::error::FscpV2LifecycleReject;
+use crate::application::fscp_v2::recovery_gate::RecoverySessionGate;
 use crate::application::fscp_v2::step_up::StepUpGate;
 use crate::application::fscp_v2::types::{
     FscpV2AccountState, FscpV2ApproveWrite, FscpV2EpochIdentityWrite, FscpV2EpochRecord,
@@ -295,6 +297,36 @@ fn tokens() -> Arc<E2eProofTokens> {
     Arc::new(E2eProofTokens::disabled())
 }
 
+/// Auth-owned recovery session stub: valid for the configured session id,
+/// otherwise the configured verdict.
+struct StubRecoverySession {
+    session_id: Uuid,
+    verdict: Result<VerifiedAccountRecoverySession, AccountRecoverySessionError>,
+}
+
+impl AccountRecoverySessionVerifier for StubRecoverySession {
+    fn verify_account_recovery_session<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        session_id: Uuid,
+    ) -> AuthBoxFuture<'a, Result<VerifiedAccountRecoverySession, AccountRecoverySessionError>>
+    {
+        let verdict = if session_id == self.session_id {
+            self.verdict
+        } else {
+            Err(AccountRecoverySessionError::Invalid)
+        };
+        Box::pin(async move { verdict })
+    }
+}
+
+fn recovery_for(user_uuid: Uuid, session_id: Uuid) -> RecoverySessionGate {
+    RecoverySessionGate::new(Some(Arc::new(StubRecoverySession {
+        session_id,
+        verdict: Ok(VerifiedAccountRecoverySession { user_uuid }),
+    })))
+}
+
 fn backup_service(store: Arc<FakeStore>) -> FscpV2BackupService {
     FscpV2BackupService::new(store, tokens())
 }
@@ -306,6 +338,24 @@ fn epoch_service(store: Arc<FakeStore>, user_uuid: Uuid, valid_token: bool) -> F
             user_uuid,
             valid: valid_token,
         })))),
+        // The v1 recovery flow hands the client a real session id; the default
+        // stub accepts the one the fixtures use.
+        Arc::new(recovery_for(user_uuid, Uuid::from_u128(0x5151))),
+    )
+}
+
+fn epoch_service_with_recovery(
+    store: Arc<FakeStore>,
+    user_uuid: Uuid,
+    recovery: RecoverySessionGate,
+) -> FscpV2EpochService {
+    FscpV2EpochService::new(
+        store,
+        Arc::new(StepUpGate::new(Some(Arc::new(StubStepUp {
+            user_uuid,
+            valid: false,
+        })))),
+        Arc::new(recovery),
     )
 }
 
@@ -854,6 +904,527 @@ fn epoch_bundle_must_bind_to_the_requested_identity_and_revision() {
     expect_code(
         block_on(service.create_epoch(SENDER, request, now())),
         FscpV2ErrorCode::KeyBackupEpochMismatch,
+    );
+}
+
+// ── Normal v2 epoch rotation (§3.7, D41) — golden `FCS2-3a-3` ────────────────
+
+/// Independent-harness vector: new epoch identity, active genesis bundle, v2
+/// backup at revision 1 and the exact `POST .../epochs` body.
+const ROTATION_GOLDEN: &str = include_str!(
+    "../../../../../../../../tools/fscp_harness/goldens/normal_epoch_rotation_v2.json"
+);
+
+fn rotation_golden() -> Value {
+    serde_json::from_str(ROTATION_GOLDEN).expect("rotation golden")
+}
+
+fn golden_uuid(golden: &Value, pointer: &str) -> Uuid {
+    golden
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("golden {pointer}"))
+        .parse()
+        .expect("golden uuid")
+}
+
+fn golden_rotation_request(golden: &Value) -> CreateEpochV2RequestDto {
+    serde_json::from_value(golden["request"]["object"].clone()).expect("rotation request dto")
+}
+
+/// Account `locked` after fresh recovery with an old v2 primary epoch, one
+/// active old device and a pre-rotation backup watermark.
+fn locked_with_previous_primary(golden: &Value) -> (FakeState, Uuid, Uuid, Uuid) {
+    let user = golden_uuid(golden, "/inputs/userUuid");
+    let previous = golden_uuid(golden, "/inputs/previousPrimaryKeyEpochId");
+    let new_epoch = golden_uuid(golden, "/inputs/newKeyEpochId");
+    let old_identity = TestSigner::from_seed(31);
+    let mut state = FakeState::default();
+    seed_epoch(
+        &mut state,
+        user,
+        FscpV2EpochRecord {
+            key_epoch_id: previous,
+            status: EpochStatusV2::Active,
+            is_primary: true,
+            ed25519_public_key_base64_url: old_identity.ed_public_b64(),
+            ml_dsa65_public_key_base64_url: old_identity.ml_public_b64(),
+            last_backup_revision: 3,
+            last_recovery_revision: 2,
+            updated_at: now(),
+        },
+    );
+    state.records.push(record(
+        user,
+        previous,
+        SENDER_DEVICE,
+        SENDER_DEVICE_KEY_ID,
+        DeviceKeyStatusV2::Active,
+        1,
+        json!({ "deviceUuid": SENDER_DEVICE.to_string() }),
+    ));
+    state.accounts.insert(
+        user,
+        FscpV2AccountState {
+            state: "Locked".into(),
+            freeze: false,
+        },
+    );
+    (state, user, previous, new_epoch)
+}
+
+#[test]
+fn golden_normal_rotation_locks_the_old_epoch_and_starts_the_new_one_at_revision_one() {
+    let golden = rotation_golden();
+    let request = golden_rotation_request(&golden);
+    let (state, user, previous, new_epoch) = locked_with_previous_primary(&golden);
+    let store = store(state);
+    let service = epoch_service_with_recovery(
+        store.clone(),
+        user,
+        recovery_for(
+            user,
+            request.account_recovery_session_id.expect("golden session"),
+        ),
+    );
+
+    block_on(service.create_epoch(user, request.clone(), now())).expect("normal rotation");
+
+    // Old primary → locked/not primary; its devices → revoked in the same write.
+    let epochs = block_on(store.epoch_records(user)).expect("epochs");
+    let old = epochs
+        .iter()
+        .find(|epoch| epoch.key_epoch_id == previous)
+        .expect("previous epoch");
+    assert_eq!(old.status, EpochStatusV2::Locked);
+    assert!(!old.is_primary);
+    assert_eq!(
+        old.last_backup_revision, 3,
+        "old watermark is not rewritten"
+    );
+    let new = epochs
+        .iter()
+        .find(|epoch| epoch.key_epoch_id == new_epoch)
+        .expect("new epoch");
+    assert_eq!(new.status, EpochStatusV2::Active);
+    assert!(new.is_primary);
+    assert_eq!(
+        new.last_backup_revision, 1,
+        "new epoch watermark starts at 1"
+    );
+    assert_eq!(new.last_recovery_revision, 0);
+
+    let old_devices = block_on(store.device_records(user, SENDER_DEVICE)).expect("old devices");
+    assert_eq!(old_devices[0].status, DeviceKeyStatusV2::Revoked);
+    assert!(
+        block_on(store.active_devices(user, previous))
+            .expect("old active")
+            .is_empty(),
+        "no active device remains in the old epoch"
+    );
+
+    // The genesis device of the new epoch is active with `bundleRevision = 1`.
+    let genesis =
+        block_on(store.device_records(user, golden_uuid(&golden, "/inputs/newDeviceUuid")))
+            .expect("genesis");
+    assert_eq!(genesis.len(), 1);
+    assert_eq!(genesis[0].status, DeviceKeyStatusV2::Active);
+    assert_eq!(genesis[0].key_epoch_id, new_epoch);
+    assert_eq!(genesis[0].bundle_revision, 1);
+    assert_eq!(
+        genesis[0].device_key_id,
+        golden_uuid(&golden, "/inputs/newDeviceKeyId")
+    );
+
+    // New backup at revision 1 with the golden commitment; the identity row is
+    // the new epoch hybrid identity (both halves) — no v1 identity upgrade.
+    let backup = block_on(store.key_backup(user))
+        .expect("key backup")
+        .expect("stored backup");
+    assert_eq!(backup.primary_key_epoch_id, new_epoch);
+    assert_eq!(backup.backup_revision, 1);
+    assert_eq!(backup.epoch_set_revision, 1);
+    assert_eq!(
+        backup.epoch_set_hash_base64_url,
+        golden["keyBackup"]["record"]["epochSetHashBase64Url"]
+            .as_str()
+            .expect("golden hash")
+    );
+    let identity = block_on(store.epoch_identity(user, new_epoch))
+        .expect("identity")
+        .expect("new identity");
+    assert_eq!(
+        identity.ed25519_public_key_base64_url,
+        golden["newEpochIdentity"]["accountIdentityEd25519PublicKeyBase64Url"]
+            .as_str()
+            .expect("ed25519")
+    );
+    assert_eq!(
+        identity.ml_dsa65_public_key_base64_url,
+        golden["newEpochIdentity"]["accountIdentityMlDsa65PublicKeyBase64Url"]
+            .as_str()
+            .expect("ml-dsa")
+    );
+
+    // `locked -> active_new_epoch`, one epoch per lock transition.
+    let account = block_on(store.account_state(user))
+        .expect("account state")
+        .expect("row");
+    assert_eq!(account.state, "ActiveNewEpoch");
+
+    // Exact replay returns the stored result; a different idempotency key or a
+    // second rotation is `409`.
+    block_on(service.create_epoch(user, request.clone(), now())).expect("exact replay");
+    let mut repeat = request;
+    repeat.idempotency_key = Uuid::from_u128(0x9001);
+    expect_code(
+        block_on(service.create_epoch(user, repeat, now())),
+        FscpV2ErrorCode::EpochsNotAllowedInCurrentAccountState,
+    );
+}
+
+#[test]
+fn golden_normal_rotation_is_refused_outside_locked_with_a_primary_epoch() {
+    for state_name in [
+        "Active",
+        "ActiveNewEpoch",
+        "Recovering",
+        "Rotating",
+        "Frozen",
+    ] {
+        let golden = rotation_golden();
+        let request = golden_rotation_request(&golden);
+        let (mut state, user, _, _) = locked_with_previous_primary(&golden);
+        state.accounts.insert(
+            user,
+            FscpV2AccountState {
+                state: state_name.into(),
+                freeze: state_name == "Frozen",
+            },
+        );
+        let service = epoch_service(store(state), user, false);
+        expect_code(
+            block_on(service.create_epoch(user, request, now())),
+            FscpV2ErrorCode::EpochsNotAllowedInCurrentAccountState,
+        );
+    }
+}
+
+#[test]
+fn golden_normal_rotation_requires_fresh_recovery_not_a_step_up_token() {
+    let golden = rotation_golden();
+
+    let (state, user, previous, _) = locked_with_previous_primary(&golden);
+    let fake_store = store(state);
+    let service = epoch_service(fake_store.clone(), user, false);
+    let mut request = golden_rotation_request(&golden);
+    let session_id = request.account_recovery_session_id.expect("golden session");
+    request.account_recovery_session_id = None;
+    expect_status(
+        block_on(service.create_epoch(user, request.clone(), now())),
+        400,
+    );
+
+    request.account_recovery_session_id = Some(Uuid::nil());
+    expect_status(
+        block_on(service.create_epoch(user, request.clone(), now())),
+        400,
+    );
+
+    // A step-up token never substitutes for the recovery session (§3.5/D29).
+    request.account_recovery_session_id = None;
+    request.step_up_token = Some("step-up-token".into());
+    expect_status(block_on(service.create_epoch(user, request, now())), 400);
+
+    // None of the three refusals wrote anything.
+    let epochs = block_on(fake_store.epoch_records(user)).expect("epochs");
+    assert_eq!(epochs.len(), 1);
+    assert_eq!(epochs[0].key_epoch_id, previous);
+    assert!(epochs[0].is_primary);
+    assert!(
+        block_on(fake_store.key_backup(user))
+            .expect("backup")
+            .is_none()
+    );
+
+    // The locked path ignores the step-up token when the recovery session is
+    // present (the fresh recovery is the required factor).
+    let (state, user, _, _) = locked_with_previous_primary(&golden);
+    let service = epoch_service_with_recovery(store(state), user, recovery_for(user, session_id));
+    let mut request = golden_rotation_request(&golden);
+    request.step_up_token = Some("step-up-token".into());
+    block_on(service.create_epoch(user, request, now())).expect("recovery session is the factor");
+}
+
+#[test]
+fn golden_normal_rotation_rejects_unknown_expired_or_foreign_recovery_sessions() {
+    let golden = rotation_golden();
+
+    for error in [
+        AccountRecoverySessionError::Invalid,
+        AccountRecoverySessionError::Expired,
+    ] {
+        let (state, user, previous, _) = locked_with_previous_primary(&golden);
+        let store = store(state);
+        let request = golden_rotation_request(&golden);
+        let session_id = request.account_recovery_session_id.expect("golden session");
+        // The verifier answers for the exact id, so the request is otherwise
+        // fully valid: only the Auth verdict can reject it.
+        let service = epoch_service_with_recovery(
+            store.clone(),
+            user,
+            RecoverySessionGate::new(Some(Arc::new(StubRecoverySession {
+                session_id,
+                verdict: Err(error),
+            }))),
+        );
+        let reject = block_on(service.create_epoch(user, request, now()))
+            .expect_err("recovery verdict must reject");
+        assert_eq!(
+            reject.code(),
+            Some(FscpV2ErrorCode::EpochsStepUpRequired),
+            "{error:?}"
+        );
+        assert_eq!(reject.status(), 403);
+
+        // No write of any kind: the old epoch stays the only primary and its
+        // device stays active; no backup/genesis row appears.
+        let epochs = block_on(store.epoch_records(user)).expect("epochs");
+        assert_eq!(epochs.len(), 1);
+        assert_eq!(epochs[0].key_epoch_id, previous);
+        assert!(epochs[0].is_primary);
+        assert_eq!(epochs[0].status, EpochStatusV2::Active);
+        assert!(block_on(store.key_backup(user)).expect("backup").is_none());
+        let devices = block_on(store.device_records(user, SENDER_DEVICE)).expect("devices");
+        assert_eq!(devices[0].status, DeviceKeyStatusV2::Active);
+    }
+
+    // A session of another account: the verifier resolves a different user (or,
+    // equivalently, the store has no row for this pair) — both must be refused.
+    let (state, user, previous, _) = locked_with_previous_primary(&golden);
+    let store = store(state);
+    let request = golden_rotation_request(&golden);
+    let session_id = request.account_recovery_session_id.expect("golden session");
+    let service = epoch_service_with_recovery(
+        store.clone(),
+        user,
+        RecoverySessionGate::new(Some(Arc::new(StubRecoverySession {
+            session_id,
+            verdict: Ok(VerifiedAccountRecoverySession {
+                user_uuid: Uuid::from_u128(0x5151),
+            }),
+        }))),
+    );
+    let reject = block_on(service.create_epoch(user, request, now())).expect_err("foreign session");
+    assert_eq!(reject.code(), Some(FscpV2ErrorCode::EpochsStepUpRequired));
+    assert_eq!(reject.status(), 403);
+
+    // The refusal happens before the write: the old primary, its device and the
+    // absent new backup are untouched.
+    let epochs = block_on(store.epoch_records(user)).expect("epochs");
+    assert_eq!(epochs.len(), 1);
+    assert_eq!(epochs[0].key_epoch_id, previous);
+    assert!(epochs[0].is_primary);
+    assert!(block_on(store.key_backup(user)).expect("backup").is_none());
+    let devices = block_on(store.device_records(user, SENDER_DEVICE)).expect("devices");
+    assert_eq!(devices[0].status, DeviceKeyStatusV2::Active);
+}
+
+#[test]
+fn golden_normal_rotation_without_a_recovery_verifier_is_service_unavailable() {
+    let golden = rotation_golden();
+    let (state, user, previous, _) = locked_with_previous_primary(&golden);
+    let store = store(state);
+    let request = golden_rotation_request(&golden);
+    let service = epoch_service_with_recovery(store.clone(), user, RecoverySessionGate::new(None));
+    let reject = block_on(service.create_epoch(user, request, now())).expect_err("no verifier");
+    assert_eq!(reject.status(), 503);
+    assert_eq!(reject.code(), None, "no §16 code for an Auth outage");
+
+    let epochs = block_on(store.epoch_records(user)).expect("epochs");
+    assert_eq!(epochs.len(), 1);
+    assert_eq!(epochs[0].key_epoch_id, previous);
+    assert!(epochs[0].is_primary);
+}
+
+#[test]
+fn golden_normal_rotation_rejects_epoch_set_revision_two() {
+    let golden = rotation_golden();
+    let (state, user, _, _) = locked_with_previous_primary(&golden);
+    let store = store(state);
+    let request = golden_rotation_request(&golden);
+    let service = epoch_service_with_recovery(
+        store,
+        user,
+        recovery_for(
+            user,
+            request.account_recovery_session_id.expect("golden session"),
+        ),
+    );
+    let mut request = request;
+    request.key_backup.epoch_set_revision = 2;
+    expect_code(
+        block_on(service.create_epoch(user, request, now())),
+        FscpV2ErrorCode::KeyBackupRevisionConflict,
+    );
+}
+
+#[test]
+fn golden_normal_rotation_request_carries_no_v1_identity_fields() {
+    let golden = rotation_golden();
+    let object = golden["request"]["object"]
+        .as_object()
+        .expect("request object");
+    let mut fields: Vec<&str> = object.keys().map(String::as_str).collect();
+    fields.sort_unstable();
+    assert_eq!(
+        fields,
+        [
+            "accountRecoverySessionId",
+            "idempotencyKey",
+            "keyBackup",
+            "newDeviceKeyBundle",
+            "newDeviceKeyId",
+            "newEpochAccountIdentityMlDsa65PublicKeyBase64Url",
+            "newEpochAccountIdentityPublicKeyBase64Url",
+            "newKeyEpochId",
+            "uxConfirmationId",
+        ]
+    );
+    for v1_field in [
+        "stepUpToken",
+        "newDeviceSigningPublicKeyBase64Url",
+        "newDeviceAgreementPublicKeyBase64Url",
+        "newDeviceKeyBundleHashBase64Url",
+    ] {
+        assert!(
+            !object.contains_key(v1_field),
+            "the v2 request carries no {v1_field}"
+        );
+    }
+    // The v2 DTO rejects nothing silently, but every accepted field is the v2
+    // one; the bundle identity is the new epoch identity (both halves).
+    let request = golden_rotation_request(&golden);
+    assert_eq!(
+        request.new_epoch_account_identity_public_key_base64_url,
+        golden["newEpochIdentity"]["accountIdentityEd25519PublicKeyBase64Url"]
+            .as_str()
+            .expect("ed25519")
+    );
+    assert_eq!(
+        request.new_epoch_account_identity_ml_dsa65_public_key_base64_url,
+        golden["newEpochIdentity"]["accountIdentityMlDsa65PublicKeyBase64Url"]
+            .as_str()
+            .expect("ml-dsa")
+    );
+}
+
+#[test]
+fn golden_normal_rotation_rejects_a_pre_rotation_backup_or_revision() {
+    let golden = rotation_golden();
+
+    let (state, user, previous, _) = locked_with_previous_primary(&golden);
+    let service = epoch_service(store(state), user, false);
+    let mut request = golden_rotation_request(&golden);
+    request.key_backup.primary_key_epoch_id = previous;
+    expect_code(
+        block_on(service.create_epoch(user, request, now())),
+        FscpV2ErrorCode::KeyBackupEpochMismatch,
+    );
+
+    let (state, user, _, _) = locked_with_previous_primary(&golden);
+    let service = epoch_service(store(state), user, false);
+    let mut request = golden_rotation_request(&golden);
+    request.key_backup.backup_revision = 2;
+    expect_code(
+        block_on(service.create_epoch(user, request, now())),
+        FscpV2ErrorCode::KeyBackupRevisionConflict,
+    );
+
+    let (state, user, _, _) = locked_with_previous_primary(&golden);
+    let service = epoch_service(store(state), user, false);
+    let mut request = golden_rotation_request(&golden);
+    request.key_backup.epoch_set_revision = 0;
+    expect_code(
+        block_on(service.create_epoch(user, request, now())),
+        FscpV2ErrorCode::KeyBackupRevisionConflict,
+    );
+
+    // A bundle signed for another epoch fails both signatures and the binding.
+    let (state, user, previous, _) = locked_with_previous_primary(&golden);
+    let service = epoch_service(store(state), user, false);
+    let mut request = golden_rotation_request(&golden);
+    request.new_device_key_bundle.key_epoch_id = previous;
+    expect_status(block_on(service.create_epoch(user, request, now())), 400);
+}
+
+#[test]
+fn golden_normal_rotation_cas_miss_writes_nothing() {
+    // The service saw `Locked`; a concurrent request already moved the account.
+    // The store CAS rejects the transition and no epoch/backup/device is written
+    // (the PG transaction additionally rolls the old-epoch lock/revoke back).
+    let golden = rotation_golden();
+    let (state, user, previous, new_epoch) = locked_with_previous_primary(&golden);
+    let store = store(state);
+    let request = golden_rotation_request(&golden);
+    let write = FscpV2EpochWrite {
+        user_uuid: user,
+        new_key_epoch_id: new_epoch,
+        new_identity: FscpV2EpochIdentityWrite {
+            key_epoch_id: new_epoch,
+            status: EpochStatusV2::Active,
+            ed25519_public_key_base64_url: request
+                .new_epoch_account_identity_public_key_base64_url
+                .clone(),
+            ml_dsa65_public_key_base64_url: request
+                .new_epoch_account_identity_ml_dsa65_public_key_base64_url
+                .clone(),
+        },
+        previous_primary: Some(previous),
+        backup: FscpV2KeyBackupWrite {
+            user_uuid: user,
+            primary_key_epoch_id: new_epoch,
+            backup_key_id: request.key_backup.backup_key_id,
+            backup_revision: 1,
+            epoch_set_revision: 1,
+            epoch_set_hash_base64_url: request.key_backup.epoch_set_hash_base64_url.clone(),
+            record_canonical_json: String::new(),
+            identities: Vec::new(),
+            now: now(),
+        },
+        genesis_device: FscpV2GenesisDevice {
+            device_uuid: request.new_device_key_bundle.device_uuid,
+            device_key_id: request.new_device_key_bundle.device_key_id,
+            bundle_canonical_json: String::new(),
+            bundle_revision: 1,
+        },
+        // The account is no longer `Locked`.
+        state_transition: Some(FscpV2StateTransition {
+            from: Some("Active".into()),
+            to: "ActiveNewEpoch",
+        }),
+        idempotency_key: request.idempotency_key,
+        idempotency_body_hash: hash32(0xAA),
+        now: now(),
+    };
+    let outcome = block_on(store.create_epoch(write)).expect("store write");
+    assert!(matches!(outcome, FscpV2EpochWriteOutcome::NotAllowed));
+
+    let epochs = block_on(store.epoch_records(user)).expect("epochs");
+    assert_eq!(epochs.len(), 1, "no new epoch row");
+    assert!(epochs[0].is_primary, "the old epoch stays primary");
+    assert_eq!(epochs[0].status, EpochStatusV2::Active);
+    assert!(block_on(store.key_backup(user)).expect("backup").is_none());
+    assert!(
+        block_on(store.device_records(user, request.new_device_key_bundle.device_uuid))
+            .expect("genesis")
+            .is_empty()
+    );
+    let old_devices = block_on(store.device_records(user, SENDER_DEVICE)).expect("old");
+    assert_eq!(
+        old_devices[0].status,
+        DeviceKeyStatusV2::Active,
+        "a rejected rotation does not revoke the old devices"
     );
 }
 
@@ -1898,7 +2469,7 @@ fn b1_rotation_locked_to_active_new_epoch_allows_device_and_backup_writes() {
     let epoch = Uuid::from_u128(0xbbbb_0000_0000_0002);
     let epochs = epoch_service(store.clone(), SENDER, false);
     let mut request = epoch_request(&new_identity, &genesis, epoch, Uuid::from_u128(0x9402));
-    request.account_recovery_session_id = Some(Uuid::from_u128(0x5252));
+    request.account_recovery_session_id = Some(Uuid::from_u128(0x5151));
     block_on(epochs.create_epoch(SENDER, request, now())).expect("rotation");
 
     let account = block_on(store.account_state(SENDER))

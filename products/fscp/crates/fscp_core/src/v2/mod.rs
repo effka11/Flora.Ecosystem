@@ -4,8 +4,9 @@
 //! FCS-2 identifiers, the single hybrid signature verifier, active
 //! `UserDeviceKey` v2 bundle verification, the DM AAD/preimage builders, the
 //! §6.2 plaintext padding and the §6/§7.8/§8 envelope structure and validation,
-//! plus the §10 backup/recovery/unlock builders, §11 media framing, §14 preview
-//! pad/AAD/preimage and §10.4 D2D AAD/preimage/epoch-set checks.
+//! plus the §10 backup/recovery/unlock builders, §11 media framing, §13 organizer
+//! wire/AAD/preimage, §14 preview pad/AAD/preimage and §10.4 D2D
+//! AAD/preimage/epoch-set checks.
 //! This module is additive; the v1 wire validator above remains frozen and
 //! unchanged.
 
@@ -18,6 +19,7 @@ pub mod envelope;
 pub mod hybrid_signature;
 pub mod ids;
 pub mod media;
+pub mod organizer;
 pub mod plaintext;
 pub mod preview;
 
@@ -77,6 +79,17 @@ pub use media::{
     MediaErrorV2, MediaKindV2, media_chunk_count_v2, media_chunk_lengths_v2,
     media_max_plaintext_size_v2, media_stream_length_v2, validate_media_encryption_block_v2,
 };
+pub use organizer::{
+    ORGANIZER_BODY_AAD_DOMAIN_V2, ORGANIZER_KEY_ENVELOPE_AAD_DOMAIN_V2,
+    ORGANIZER_SIGNATURE_DOMAIN_V2, ORGANIZER_V2_MAX_BODY_CIPHER_BYTES, ORGANIZER_V2_MAX_RECIPIENTS,
+    ORGANIZER_V2_MIN_BODY_CIPHER_BYTES, ORGANIZER_V2_SALT_BYTES, ORGANIZER_V2_STATE_KEY_BYTES,
+    ORGANIZER_V2_WIRE_PREFIX, ORGANIZER_V2_WRAPPED_STATE_KEY_BYTES, OrganizerBodyAadInputV2,
+    OrganizerEnvelopeV2, OrganizerKeyEnvelopeAadInputV2, OrganizerRecipientV2,
+    OrganizerWireErrorV2, encode_fscporg2_wire_v2, is_organizer_v2_wire, organizer_body_aad_v2,
+    organizer_canonical_without_signature_v2, organizer_envelope_body_aad_v2,
+    organizer_envelope_key_aad_v2, organizer_key_envelope_aad_v2, organizer_signature_preimage_v2,
+    parse_fscporg2_wire_v2, validate_organizer_envelope_v2, verify_organizer_signature_v2,
+};
 pub use plaintext::{
     FSCP_V2_MAX_TEXT_BYTES, FSCP_V2_PLAINTEXT_KINDS, MessagePlaintextErrorV2,
     PAD_FIELD_OVERHEAD_BYTES_V2, PAD_LARGE_STEP_V2, PAD_SMALL_LIMIT_BYTES_V2, PAD_SMALL_STEP_V2,
@@ -113,3 +126,7 @@ mod preview_tests;
 #[cfg(test)]
 #[path = "d2d_tests.rs"]
 mod d2d_tests;
+
+#[cfg(test)]
+#[path = "organizer_tests.rs"]
+mod organizer_tests;

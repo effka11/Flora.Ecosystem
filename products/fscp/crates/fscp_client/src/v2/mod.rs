@@ -10,6 +10,10 @@
 //!   (§3.2/§3.4, D30);
 //! - [`identity`] — account identity public halves, cached/registry comparison
 //!   and the identity-rebind rejection (D54);
+//! - [`organizer`] — organizer v2 verification before any state is applied:
+//!   both hybrid signature halves against the account-bound owner bundle, the
+//!   body/key AAD lines, `recipientDeviceKeyId`, the monotonic `revision` and
+//!   the `recipients[]` set, plus the pure revoke/approve re-wrap plan (§13);
 //! - [`prekeys`] — single-OPK lease request/response verification (D43/D55/D63)
 //!   and lease-failure re-lease/fallback;
 //! - [`retention`] — reserved/consumed OPK and signed pre-key private-half
@@ -50,7 +54,11 @@
 //!   (D61/D65), source-side target verification with an explicit user
 //!   fingerprint confirmation, target-side signature verification against the
 //!   account-bound source bundle before any unwrap, and material for one atomic
-//!   apply.
+//!   apply;
+//! - [`epoch_rotation`] — normal v2 epoch rotation after cutover (§3.7, D41):
+//!   the new active genesis bundle with both hybrid signatures, the single-epoch
+//!   backup plaintext that drops the old history, the exact `POST .../epochs`
+//!   body, the local reset plan and the §16 refusal classification.
 //!
 //! Storage, clocks, signing keys and transport are owned by the caller;
 //! randomness enters only through [`fscp_crypto::v2::SecureRandom`].
@@ -64,7 +72,9 @@ pub mod bundle;
 pub mod d2d;
 pub mod device;
 pub mod envelope;
+pub mod epoch_rotation;
 pub mod identity;
+pub mod organizer;
 pub mod outbound;
 pub mod peer_sessions;
 pub mod pqxdh;
@@ -89,6 +99,14 @@ mod tests;
 #[cfg(test)]
 #[path = "delivery_tests.rs"]
 mod delivery_tests;
+
+#[cfg(test)]
+#[path = "epoch_rotation_tests.rs"]
+mod epoch_rotation_tests;
+
+#[cfg(test)]
+#[path = "organizer_tests.rs"]
+mod organizer_tests;
 
 pub use approve::{
     DEVICE_APPROVE_DOMAIN_V2, DeviceApproveApproverStatusV2, DeviceApproveApproverV2,
@@ -141,19 +159,33 @@ pub use envelope::{
     recipient_entry_for_device_v2, verify_dm_envelope_v2,
 };
 // Parsed envelope types named by the host-side replay/storage helpers.
+pub use epoch_rotation::{
+    EpochRotationResetV2, EpochRotationSignerV2, FSCP_V2_ROTATION_BACKUP_REVISION,
+    FSCP_V2_ROTATION_EPOCH_SET_REVISION, RotationBackupInputV2, RotationDevicePublicKeysV2,
+    RotationOneTimePreKeyV2, RotationPlanV2, RotationPreviewKeyV2, RotationSignatureHalvesV2,
+    VerifiedRotationV2, build_rotation_backup_plaintext_v2, build_rotation_device_bundle_v2,
+    build_rotation_request_v2, classify_epoch_rotation_code_v2, rotation_reset_plan_v2,
+    validate_rotation_plan_v2,
+};
 pub use error::{
     BackupBudgetError, BackupMergeError, BackupOpenError, BackupSealError, BackupSyncError,
-    D2dRecoveryError, DeviceApproveError, EnvelopeError, PqxdhError, RatchetError,
-    RecoveryPhraseError, ReplayError, SafetyNumberError, StateBackupError, UnlockCompleteError,
+    D2dRecoveryError, DeviceApproveError, EnvelopeError, EpochRotationErrorV2,
+    EpochRotationRejectV2, PqxdhError, RatchetError, RecoveryPhraseError, ReplayError,
+    SafetyNumberError, StateBackupError, UnlockCompleteError,
 };
 pub use fscp_core::v2::{
     MessageEnvelopeV2, RecipientV2, canonical_json_v2_bytes, decode_base64url_strict_v2,
-    encode_base64url_v2,
+    device_key_id_v2, encode_base64url_v2,
 };
 pub use identity::{
     AccountIdentityPublicV2, IdentityBindingVerdictV2, IdentityVerdictActionV2,
     SenderBundleCheckV2, SenderBundleError, SenderBundleVerdictV2, check_sender_device_bundle_v2,
     classify_account_identity_binding_v2, identity_verdict_action_v2,
+};
+pub use organizer::{
+    OrganizerRewrapPlanV2, OrganizerStateKeyWrapV2, OrganizerVerificationContextV2,
+    OrganizerVerifyErrorV2, PlannedOrganizerRecipientV2, VerifiedOrganizerEnvelopeV2,
+    plan_organizer_state_key_rewrap_v2, verify_organizer_envelope_v2,
 };
 pub use outbound::{
     OutboundError, PersistedOutboundSendV2, SendAttemptOutcomeV2, SendRetryActionV2, retry_wire_v2,

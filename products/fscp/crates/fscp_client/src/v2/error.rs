@@ -6,6 +6,7 @@
 
 use fscp_core::v2::{BackupErrorV2, EnvelopeErrorV2, MessagePlaintextErrorV2, PlaintextPadErrorV2};
 use fscp_crypto::v2::V2CryptoError;
+use uuid::Uuid;
 
 /// Failure of PQXDH derivation or bundle material selection (`fscp_v2.md` §4).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -527,5 +528,81 @@ impl From<fscp_core::v2::D2dErrorV2> for D2dRecoveryError {
             fscp_core::v2::D2dErrorV2::EnvelopeRejected(detail) => Self::EnvelopeRejected(detail),
             _ => Self::EnvelopeInvalidOwned("D2D envelope".to_owned()),
         }
+    }
+}
+
+/// Failure of the local normal-rotation plan, bundle or request (`§3.7`, D41).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum EpochRotationErrorV2 {
+    /// A required id is nil or a field is structurally broken.
+    #[error("epoch rotation: malformed `{0}`")]
+    Malformed(&'static str),
+    /// A `locked` rotation needs the fresh account-recovery session (D29).
+    #[error("epoch rotation: accountRecoverySessionId is required")]
+    RecoverySessionRequired,
+    /// The new active bundle failed the single §3.2 verifier.
+    #[error("epoch rotation: bundle rejected: {0}")]
+    BundleRejected(String),
+    /// The bundle does not bind the request's epoch, identity or device.
+    #[error("epoch rotation: {0}")]
+    Binding(&'static str),
+    /// The backup outer record is not a valid v2 record.
+    #[error(transparent)]
+    Backup(#[from] BackupOpenError),
+    /// The new epoch backup must start at `backupRevision = 1` (§3.7/D41).
+    #[error("epoch rotation: backupRevision {0} is not the first revision")]
+    BackupRevisionNotInitial(u64),
+    /// The new epoch backup must start at `epochSetRevision = 1`.
+    #[error("epoch rotation: epochSetRevision {0} is not the first revision")]
+    EpochSetRevisionNotInitial(u64),
+    /// `epochSetHashBase64Url` does not match the plaintext epoch set.
+    #[error("epoch rotation: epochSetHash does not match the plaintext")]
+    EpochSetHashMismatch,
+    /// A plaintext carrying a previous epoch would keep the old history readable.
+    #[error("epoch rotation: the new backup still carries the previous epoch {0}")]
+    PreviousEpochInBackup(Uuid),
+    /// `keyEpochs` is not exactly one active epoch without sessions.
+    #[error("epoch rotation: the new backup must carry exactly one active epoch")]
+    BackupEpochSet,
+    /// The plaintext is structurally invalid for §10.1.
+    #[error(transparent)]
+    Plaintext(#[from] BackupErrorV2),
+    /// The plaintext could not be built or sealed.
+    #[error(transparent)]
+    Seal(#[from] BackupSealError),
+    /// The host signer failed or returned a malformed half.
+    #[error("epoch rotation: signer failed: {0}")]
+    Signer(String),
+}
+
+/// §16 verdict of one `POST .../epochs` refusal, as mapped by the host adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EpochRotationRejectV2 {
+    /// `409 epochs.not_allowed_in_current_account_state`: terminal, no local change.
+    NotAllowed,
+    /// `403 epochs.step_up_required`.
+    StepUpRequired,
+    /// `409 key_backup.revision_conflict`.
+    RevisionConflict,
+    /// `409 key_backup.epoch_mismatch`.
+    EpochMismatch,
+    /// `409 key_backup.identity_conflict`.
+    IdentityConflict,
+    /// `400 key_backup.unsupported_version`.
+    UnsupportedVersion,
+    /// `400 key_backup.kdf_not_allowed`.
+    KdfNotAllowed,
+    /// A code this client version does not know.
+    Unknown,
+}
+
+impl EpochRotationRejectV2 {
+    /// Whether the refusal leaves the account in the same state, so the exact
+    /// same request may be retried after the operator resolves the cause.
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::NotAllowed)
     }
 }

@@ -76,6 +76,12 @@ pub struct MessagingModule {
     /// recipient installation (`previewKey: null` → `Absent`, D39).
     #[cfg(feature = "fcs2")]
     pub preview_key_registry: Arc<dyn flora_messaging_contracts::PreviewKeyRegistryPort>,
+    /// §13 owner device-registry read port for organizer v2 validation. The
+    /// organizer module never reads these tables; the host composes
+    /// `flora-chat-organizer` with this port.
+    #[cfg(feature = "fcs2")]
+    pub organizer_device_registry:
+        Arc<dyn flora_chat_organizer_contracts::OrganizerDeviceRegistryPort>,
 }
 
 /// Пустой роутер (ServeNative=false / нет пула) — gateway-fallback отдаёт в .NET.
@@ -125,11 +131,13 @@ pub fn compose(
         franking_host,
         media_signing,
         None,
+        None,
     )
 }
 
-/// Тот же `compose` с портом проверки `stepUpToken` (D29). Хост передаёт
-/// `flora_auth`-реализацию `StepUpTokenVerifier`; Messaging секрет Auth не знает.
+/// The same `compose` with the `stepUpToken` verifier port (D29) and the fresh
+/// account-recovery session port (§3.7/D41). The host passes the `flora_auth`
+/// implementations; Messaging knows neither Auth's secret nor its store.
 #[allow(clippy::too_many_arguments)]
 pub fn compose_with_step_up(
     pool: PgPool,
@@ -148,6 +156,7 @@ pub fn compose_with_step_up(
     franking_host: FrankingHostConfig,
     media_signing: Option<flora_shared::media_signing::MediaSigningHost>,
     step_up: Option<Arc<dyn flora_auth_contracts::StepUpTokenVerifier>>,
+    recovery_session: Option<Arc<dyn flora_auth_contracts::AccountRecoverySessionVerifier>>,
 ) -> MessagingModule {
     let cleanup_pool = pool.clone();
     let repo = Arc::new(MessagingRepo::new(pool.clone()));
@@ -245,8 +254,14 @@ pub fn compose_with_step_up(
     ));
     #[cfg(feature = "fcs2")]
     let step_up_gate = Arc::new(crate::application::fscp_v2::StepUpGate::new(step_up));
+    #[cfg(feature = "fcs2")]
+    let recovery_gate = Arc::new(crate::application::fscp_v2::RecoverySessionGate::new(
+        recovery_session,
+    ));
     #[cfg(not(feature = "fcs2"))]
     let _ = step_up;
+    #[cfg(not(feature = "fcs2"))]
+    let _ = recovery_session;
     #[cfg(feature = "fcs2")]
     let message_wire_digest: Arc<dyn flora_messaging_contracts::MessageWireDigestPort> = Arc::new(
         infrastructure::FscpV2MessageWireDigestPort::new(pool.clone()),
@@ -254,6 +269,10 @@ pub fn compose_with_step_up(
     #[cfg(feature = "fcs2")]
     let preview_key_registry: Arc<dyn flora_messaging_contracts::PreviewKeyRegistryPort> =
         Arc::new(infrastructure::FscpV2PreviewKeyRegistry::new(pool.clone()));
+    #[cfg(feature = "fcs2")]
+    let organizer_device_registry: Arc<
+        dyn flora_chat_organizer_contracts::OrganizerDeviceRegistryPort,
+    > = Arc::new(infrastructure::FscpV2OrganizerDeviceRegistry::new(pool));
     MessagingModule {
         router: http::protected_router(
             MessagingState {
@@ -278,6 +297,7 @@ pub fn compose_with_step_up(
                 fscp_v2_epochs: Arc::new(crate::application::fscp_v2::FscpV2EpochService::new(
                     fscp_v2_store.clone(),
                     step_up_gate,
+                    recovery_gate,
                 )),
                 #[cfg(feature = "fcs2")]
                 fscp_v2_unlock: Arc::new(crate::application::fscp_v2::FscpV2UnlockService::new(
@@ -318,6 +338,8 @@ pub fn compose_with_step_up(
         message_wire_digest,
         #[cfg(feature = "fcs2")]
         preview_key_registry,
+        #[cfg(feature = "fcs2")]
+        organizer_device_registry,
         media_signing,
     }
 }

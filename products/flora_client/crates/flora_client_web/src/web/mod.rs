@@ -26,7 +26,8 @@
 //!
 //! The adapters are Rust API for the later `wasm-entry` composition (Stage 2B, P4). Only the
 //! facade functions are exported across the wasm boundary: [`SignalsCore`], the state self-checks,
-//! `planShadowImport`/`applyShadowImport` and `dryRunProductionImport`.
+//! `planShadowImport`/`applyShadowImport`, `dryRunProductionImport` and the `fscp` facade
+//! ([`fscp_facade`]: ABI version, opaque session state, DM open, safety number).
 //!
 //! # Deliberately absent
 //!
@@ -42,6 +43,8 @@ pub mod clock;
 pub mod facade;
 #[cfg(feature = "fscp")]
 pub mod fscp;
+#[cfg(feature = "fscp")]
+pub mod fscp_facade;
 #[cfg(all(feature = "bindings", feature = "fscp"))]
 pub mod production_import;
 pub mod rng;
@@ -66,6 +69,11 @@ pub use facade::{CoreInitError, SignalsCore};
 pub use fscp::{
     FSCP_PROFILE_DEK_ID, FSCP_PROFILE_KIND, SerialExecutor, WebFscpKeyStorage, WebFscpStorageError,
     WebLocksExecutor, WebSecureRandom, WebSleeper, lock_name, profile_dek_slot,
+};
+#[cfg(feature = "fscp")]
+pub use fscp_facade::{
+    FSCP_FACADE_ABI_VERSION, FscpFacadeErrorCode, FscpSessionState, fscp_abi_version,
+    fscp_import_session_state, fscp_open_dm_envelope, fscp_safety_number,
 };
 #[cfg(all(feature = "bindings", feature = "fscp"))]
 pub use production_import::dry_run_production_import_facade;

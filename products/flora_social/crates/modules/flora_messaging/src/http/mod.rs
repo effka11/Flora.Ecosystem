@@ -1210,6 +1210,7 @@ mod route_tests {
             fscp_v2_epochs: Arc::new(crate::application::fscp_v2::FscpV2EpochService::new(
                 fscp_v2_store.clone(),
                 Arc::new(crate::application::fscp_v2::StepUpGate::new(None)),
+                Arc::new(crate::application::fscp_v2::RecoverySessionGate::new(None)),
             )),
             #[cfg(feature = "fcs2")]
             fscp_v2_unlock: Arc::new(crate::application::fscp_v2::FscpV2UnlockService::new(
@@ -1285,6 +1286,55 @@ mod route_tests {
             StatusCode::METHOD_NOT_ALLOWED,
             "POST {path}: the route is registered for GET only"
         );
+    }
+
+    /// C3 (D46): a v1 field set on the v2 `POST .../epochs` route is rejected by
+    /// the JSON extractor as `400` before any account/DB access.
+    #[cfg(feature = "fcs2")]
+    #[tokio::test]
+    async fn create_epoch_route_rejects_v1_fields_with_400() {
+        let status: Arc<dyn AccountSanctionStatus> = Arc::new(StubSanctionStatus);
+        let router = protected_router(test_state(), status);
+
+        let mut request = rotation_golden_request();
+        request["newDeviceSigningPublicKeyBase64Url"] = serde_json::json!("v1-signing-key");
+        request["newDeviceAgreementPublicKeyBase64Url"] = serde_json::json!("v1-agreement-key");
+        let body = serde_json::to_vec(&request).expect("body");
+
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/messaging/e2e/epochs")
+                    .header("content-type", "application/json")
+                    .extension(super::CurrentUser(Uuid::now_v7()))
+                    .body(Body::from(body))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// The vector's exact v2 field set deserializes (the same body the golden
+    /// test posts at the application layer), so the 400 above is caused by the
+    /// v1 fields alone.
+    #[cfg(feature = "fcs2")]
+    #[test]
+    fn rotation_golden_request_is_a_valid_v2_body() {
+        let request = rotation_golden_request();
+        serde_json::from_value::<flora_messaging_contracts::CreateEpochV2RequestDto>(request)
+            .expect("golden request is the v2 field set");
+    }
+
+    #[cfg(feature = "fcs2")]
+    fn rotation_golden_request() -> serde_json::Value {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../../tools/fscp_harness/goldens/normal_epoch_rotation_v2.json");
+        let raw =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let golden: serde_json::Value = serde_json::from_str(&raw).expect("rotation golden");
+        golden["request"]["object"].clone()
     }
 
     /// C1: §16-коды v2 send не теряются на HTTP-маппинге.

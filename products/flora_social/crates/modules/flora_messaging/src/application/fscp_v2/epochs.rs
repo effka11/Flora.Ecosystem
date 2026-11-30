@@ -29,6 +29,7 @@ use uuid::Uuid;
 use crate::application::fscp_v2::error::{
     FscpV2LifecycleReject, epochs_not_allowed, lifecycle_internal, reject_from_backup,
 };
+use crate::application::fscp_v2::recovery_gate::RecoverySessionGate;
 use crate::application::fscp_v2::step_up::StepUpGate;
 use crate::application::fscp_v2::types::{
     FscpV2EpochIdentityWrite, FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2GenesisDevice,
@@ -42,11 +43,20 @@ pub const EPOCHS_V2_IDEMPOTENCY_SCOPE: &str = "fscp-v2-epochs";
 pub struct FscpV2EpochService {
     store: Arc<dyn FscpV2Store>,
     step_up: Arc<StepUpGate>,
+    recovery: Arc<RecoverySessionGate>,
 }
 
 impl FscpV2EpochService {
-    pub fn new(store: Arc<dyn FscpV2Store>, step_up: Arc<StepUpGate>) -> Self {
-        Self { store, step_up }
+    pub fn new(
+        store: Arc<dyn FscpV2Store>,
+        step_up: Arc<StepUpGate>,
+        recovery: Arc<RecoverySessionGate>,
+    ) -> Self {
+        Self {
+            store,
+            step_up,
+            recovery,
+        }
     }
 
     /// Полный §3.5–§3.7 проход. `now` — серверное время (в тестах фиксировано).
@@ -120,7 +130,7 @@ impl FscpV2EpochService {
             FscpV2Idempotency::NotSeen => {}
         }
 
-        // 5. Сценарий по account FSM + существующей v2 primary.
+        // 5. Account FSM and the existing v2 primary decide the branch.
         let state = self
             .store
             .account_state(user_uuid)
@@ -150,18 +160,28 @@ impl FscpV2EpochService {
             return Err(epochs_not_allowed());
         }
 
+        // 6. Fresh Auth proof for the recovery paths, **before** the FSM branch and
+        // before any write (§3.5/§3.7, D29/D41): a non-nil id is not a proof — the
+        // Auth-owned verifier decides `Invalid`/`Expired`/`Unavailable`.
+        let needs_recovery = matches!(
+            (previous_primary.is_some(), state_name),
+            (true, "Locked") | (false, "Locked" | "ActiveNewEpoch")
+        );
+        if needs_recovery {
+            let session_id = request
+                .account_recovery_session_id
+                .filter(|id| !id.is_nil())
+                .ok_or_else(|| {
+                    FscpV2LifecycleReject::BadRequest(
+                        "accountRecoverySessionId is required for the recovery paths.".into(),
+                    )
+                })?;
+            self.recovery.require(user_uuid, session_id).await?;
+        }
+
         match (previous_primary, state_name) {
             // Normal v2 rotation (§3.7, D41): fresh account recovery.
-            (Some(_), "Locked") => {
-                if request
-                    .account_recovery_session_id
-                    .is_none_or(|id| id.is_nil())
-                {
-                    return Err(FscpV2LifecycleReject::BadRequest(
-                        "accountRecoverySessionId is required for a locked v2 rotation.".into(),
-                    ));
-                }
-            }
+            (Some(_), "Locked") => {}
             (Some(_), "Recovering" | "Frozen" | "Rotating") => {
                 return Err(epochs_not_allowed());
             }
@@ -176,17 +196,9 @@ impl FscpV2EpochService {
                     .await
                     .map_err(FscpV2LifecycleReject::Code)?;
             }
-            // Cutover bootstrap из `locked`/`active_new_epoch`: fresh recovery.
-            (None, "Locked" | "ActiveNewEpoch") => {
-                if request
-                    .account_recovery_session_id
-                    .is_none_or(|id| id.is_nil())
-                {
-                    return Err(FscpV2LifecycleReject::BadRequest(
-                        "accountRecoverySessionId is required for a locked bootstrap.".into(),
-                    ));
-                }
-            }
+            // Cutover bootstrap from `locked`/`active_new_epoch`: fresh recovery
+            // (checked above, before the branch).
+            (None, "Locked" | "ActiveNewEpoch") => {}
             // New v2 account init (D32): без step-up и recovery session.
             (None, "NotInitialized") => {}
             (None, "Recovering" | "Frozen" | "Rotating") => return Err(epochs_not_allowed()),
@@ -294,8 +306,9 @@ fn validate_backup_header(
             "keyBackup.backupKeyId must not be nil.".into(),
         ));
     }
-    // Новая v2 primary epoch: watermark 0, первая revision — 1 (D26/D35/D45).
-    if key_backup.backup_revision != 1 || key_backup.epoch_set_revision == 0 {
+    // A new v2 primary epoch starts at watermark 0, `backupRevision` 1
+    // (D26/D35/D45) and `epochSetRevision` 1 (§3.7/D41).
+    if key_backup.backup_revision != 1 || key_backup.epoch_set_revision != 1 {
         return Err(FscpV2LifecycleReject::Code(
             FscpV2ErrorCode::KeyBackupRevisionConflict,
         ));

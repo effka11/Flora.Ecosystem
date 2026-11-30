@@ -547,6 +547,36 @@ fn create_epoch_v2_covers_cutover_and_new_account() {
 }
 
 #[test]
+fn create_epoch_v2_rejects_unknown_and_v1_fields() {
+    let base = json!({
+        "idempotencyKey": uuid(15),
+        "uxConfirmationId": uuid(17),
+        "newKeyEpochId": uuid(4),
+        "newEpochAccountIdentityPublicKeyBase64Url": "identity-ed25519",
+        "newEpochAccountIdentityMlDsa65PublicKeyBase64Url": "identity-ml-dsa65",
+        "newDeviceKeyId": uuid(3),
+        "newDeviceKeyBundle": active_bundle(),
+        "keyBackup": key_backup(),
+    });
+    assert!(serde_json::from_value::<CreateEpochV2RequestDto>(base.clone()).is_ok());
+
+    for field in [
+        "newDeviceSigningPublicKeyBase64Url",
+        "newDeviceAgreementPublicKeyBase64Url",
+        "newDeviceKeyBundleHashBase64Url",
+        "deviceSignature",
+        "unexpectedField",
+    ] {
+        let mut body = base.clone();
+        body[field] = json!("v1-value");
+        assert!(
+            serde_json::from_value::<CreateEpochV2RequestDto>(body).is_err(),
+            "{field} must be rejected, not ignored (D46)"
+        );
+    }
+}
+
+#[test]
 fn d2d_recovery_envelope_v2_single_envelope_fields() {
     let envelope = DeviceToDeviceRecoveryEnvelopeV2Dto {
         version: 2,

@@ -5,6 +5,7 @@ pub mod auth_key_ring;
 pub mod dpop;
 pub mod jwt;
 pub mod password;
+pub mod recovery_session;
 pub mod repo;
 pub mod session_validator;
 pub mod step_up;
