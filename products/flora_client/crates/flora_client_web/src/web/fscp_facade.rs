@@ -34,6 +34,11 @@
 //! | [`fscp_plaintext_preview`] | function | preview text of one message plaintext |
 //! | [`fscp_dm_conversation_uuid`] | function | `conversationUuid` of a 1:1 conversation |
 //! | [`fscp_is_dm_wire`] | function | `fscp1:` wire guard |
+//! | [`fscp_transport_set`] | function | store the host transport callback (`bindings` only) |
+//! | [`fscp_resolve_material`] | function | full device resolve over the host transport; public status JSON |
+//! | [`fscp_sync_on_login`] | function | resolve, then heal/create the server backup; public status JSON |
+//! | [`fscp_ensure_key_backup`] | function | create/heal the server password backup from the stored profile |
+//! | [`fscp_check_epoch`] | function | `POST` the FSCP epoch check and return the answer envelope |
 //!
 //! # ABI rules
 //!
@@ -90,6 +95,23 @@
 //! [`fscp_safety_number_v2`] is compiled only with `fcs2`. The v2 envelope read/send entries stay
 //! out of this module until the `/messages` rewire.
 //!
+//! # Transport-bound orchestration (ABI 4)
+//!
+//! [`fscp_resolve_material`], [`fscp_sync_on_login`], [`fscp_ensure_key_backup`] and
+//! [`fscp_check_epoch`] drive the real `flora-client-fscp` orchestration over the single JS
+//! transport seam of [`super::fscp_transport`]. The host owns the origin, the path, the access token,
+//! CSRF and the timeout; Rust sends one operation name plus a JSON payload and receives one JSON
+//! envelope. No entry of this block returns a private key, a state blob or a backup plaintext: the
+//! material is read from the sealed store, used inside Rust and reported only as a public
+//! projection (`status`, `failureClass`, device/epoch ids, public halves, read flags).
+//!
+//! A missing host callback is [`FscpFacadeErrorCode::TransportNotConfigured`] and it is checked
+//! before the entry parses params or opens the sealed store; an answer that is not the frozen
+//! envelope is [`FscpFacadeErrorCode::TransportResponseInvalid`] and can only be detected after the
+//! exchange. A server-side failure stays the soft terminal status the
+//! orchestration reports, exactly like the TS `catch`
+//! ([`flora_client_fscp::restore_failure_result`]), so the caller never has to parse a message.
+//!
 //! Two web-surface constraints shape the module:
 //!
 //! - **No preview-key surface.** A web device publishes `previewKey: null` and receives a generic
@@ -110,10 +132,15 @@ use std::fmt;
 use std::future::Future;
 
 use flora_client_fscp::{
-    FscpKeyMaterialError, FscpLocalMaterial, FscpProfileRecord, KeyBackupPlaintext, KeyStorage,
-    OwnerSerializer, bootstrap_plaintext_from_local_material, clear_fscp_material_for_user,
-    device_agreement_public_key_base64_url, device_signing_public_key_base64_url,
-    load_fscp_local_material, normalize_owner, restore_local_material_from_backup_plaintext,
+    Clock, E2eApi, FscpBootstrapError, FscpBootstrapResult, FscpEnsureError, FscpEnsureOptions,
+    FscpEnsureOutcome, FscpEnsurePorts, FscpKeyMaterialError, FscpLocalMaterial, FscpProfileRecord,
+    FscpReadSnapshot, FscpResolveOptions, FscpResolvePorts, FscpRetryOptions,
+    FscpSyncOnLoginOptions, FscpSyncPorts, KeyBackupPlaintext, KeyStorage, OwnerSerializer, Rng,
+    Sleeper, TransportError, bootstrap_plaintext_from_local_material, clear_fscp_material_for_user,
+    create_fscp_deadline, device_agreement_public_key_base64_url,
+    device_signing_public_key_base64_url, ensure_key_backup_on_server, load_fscp_local_material,
+    normalize_owner, resolve_fscp_material_on_device, restore_failure_result,
+    restore_local_material_from_backup_plaintext, sync_fscp_on_login,
 };
 use flora_client_state::ClientStateEnvelope;
 #[cfg(feature = "fcs2")]
@@ -146,7 +173,12 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 use wasm_bindgen::JsValue;
 
-use super::fscp::{WebFscpKeyStorage, WebFscpStorageError, WebLocksExecutor, WebSecureRandom};
+use super::clock::WebClock;
+use super::fscp::{
+    WebFscpKeyStorage, WebFscpStorageError, WebLocksExecutor, WebSecureRandom, WebSleeper,
+};
+use super::fscp_transport::{JsTransport, WebE2eApi};
+use super::rng::WebRng;
 
 /// ABI version of the FSCP JS facade.
 ///
@@ -161,7 +193,11 @@ use super::fscp::{WebFscpKeyStorage, WebFscpStorageError, WebLocksExecutor, WebS
 /// password and recovery-phrase backups, the recovery-phrase helpers, the key-free DM builder and
 /// the unpinned DM read, group and organizer wires, the plaintext preview, the DM conversation id
 /// and the three wire guards. It extends the frozen code table to 32.
-pub const FSCP_FACADE_ABI_VERSION: u32 = 3;
+///
+/// v4 adds the transport seam: the host callback setter and the four orchestration entries
+/// (resolve, login sync, key-backup ensure and the epoch check) that drive
+/// `flora-client-fscp` over it. It extends the frozen code table to 35.
+pub const FSCP_FACADE_ABI_VERSION: u32 = 4;
 
 /// Stable failure codes of the FSCP facade.
 ///
@@ -238,6 +274,18 @@ pub enum FscpFacadeErrorCode {
     InvalidParams = 31,
     /// The authenticated backup belongs to another account than the requested owner.
     BackupOwnerMismatch = 32,
+    /// The host never configured the JS transport (`fscp_transport_set`), or this artifact was
+    /// built without the `bindings` seam. Every transport-bound entry fails closed with it before
+    /// it reads the sealed store.
+    TransportNotConfigured = 33,
+    /// The host answered something that is not the frozen response envelope (non-JSON text, a
+    /// missing `ok`, an unknown error name, a status outside `u16`) or threw/rejected instead of
+    /// answering. A host-integration fault, never folded into a soft status.
+    TransportResponseInvalid = 34,
+    /// The orchestration reported a hard failure the caller must handle: a publish, an ensure or a
+    /// retry-pending transport error, or a malformed server key. The TS layer rejects its promise at
+    /// these points; it is never a soft `transient_error` status.
+    OrchestrationFailed = 35,
 }
 
 impl FscpFacadeErrorCode {
@@ -2626,6 +2674,606 @@ pub fn fscp_is_organizer_wire(payload: Option<String>) -> bool {
     is_fscp_organizer_wire_payload(payload.as_deref())
 }
 
+// ── Transport-bound orchestration (ABI 4) ────────────────────────────────────
+//
+// Every entry below drives the `flora-client-fscp` orchestration over the one JS transport seam
+// (`super::fscp_transport`). Rust reads the sealed profile, decides, publishes and uploads; the
+// caller receives public status JSON only.
+
+/// Inputs of [`fscp_resolve_material`].
+struct ResolveMaterialParams {
+    owner_user_uuid: String,
+    profile_id: String,
+    account_password: Option<String>,
+    prefer_backup_over_local: bool,
+    force_restore_from_backup_on_login: bool,
+}
+
+/// Account password of a transport entry: trimmed, and an empty secret is "no password" (the TS
+/// `password.trim()` rule the orchestration applies to the login sync).
+fn account_password(map: &Map<String, Value>) -> Result<Option<String>, FscpFacadeErrorCode> {
+    Ok(optional_str(map, "accountPassword")?
+        .map(str::trim)
+        .filter(|password| !password.is_empty())
+        .map(str::to_owned))
+}
+
+fn parse_resolve_material_params(
+    map: &Map<String, Value>,
+) -> Result<ResolveMaterialParams, FscpFacadeErrorCode> {
+    reject_unknown_fields(
+        map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "accountPassword",
+            "preferBackupOverLocal",
+            "forceRestoreFromBackupOnLogin",
+        ],
+    )?;
+    Ok(ResolveMaterialParams {
+        owner_user_uuid: required_str(map, "ownerUserUuid")?.to_owned(),
+        profile_id: required_str(map, "profileId")?.to_owned(),
+        account_password: account_password(map)?,
+        prefer_backup_over_local: optional_bool(map, "preferBackupOverLocal")?.unwrap_or(false),
+        force_restore_from_backup_on_login: optional_bool(map, "forceRestoreFromBackupOnLogin")?
+            .unwrap_or(false),
+    })
+}
+
+/// Inputs of [`fscp_sync_on_login`].
+struct SyncOnLoginParams {
+    owner_user_uuid: String,
+    profile_id: String,
+    account_password: Option<String>,
+    auto_publish_on_mismatch: bool,
+    prefer_backup_over_local: bool,
+    force_restore_from_backup_on_login: bool,
+    skip_key_backup_upload: bool,
+    authoritative_overwrite: bool,
+}
+
+fn parse_sync_on_login_params(
+    map: &Map<String, Value>,
+) -> Result<SyncOnLoginParams, FscpFacadeErrorCode> {
+    reject_unknown_fields(
+        map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "accountPassword",
+            "autoPublishOnMismatch",
+            "preferBackupOverLocal",
+            "forceRestoreFromBackupOnLogin",
+            "skipKeyBackupUpload",
+            "authoritativeOverwrite",
+        ],
+    )?;
+    Ok(SyncOnLoginParams {
+        owner_user_uuid: required_str(map, "ownerUserUuid")?.to_owned(),
+        profile_id: required_str(map, "profileId")?.to_owned(),
+        account_password: account_password(map)?,
+        // The TS default: a `key_mismatch` may be auto-published when the caller allows it.
+        auto_publish_on_mismatch: optional_bool(map, "autoPublishOnMismatch")?.unwrap_or(true),
+        prefer_backup_over_local: optional_bool(map, "preferBackupOverLocal")?.unwrap_or(false),
+        force_restore_from_backup_on_login: optional_bool(map, "forceRestoreFromBackupOnLogin")?
+            .unwrap_or(false),
+        skip_key_backup_upload: optional_bool(map, "skipKeyBackupUpload")?.unwrap_or(false),
+        authoritative_overwrite: optional_bool(map, "authoritativeOverwrite")?.unwrap_or(false),
+    })
+}
+
+/// Inputs of [`fscp_ensure_key_backup`].
+struct EnsureKeyBackupParams {
+    owner_user_uuid: String,
+    profile_id: String,
+    account_password: Option<String>,
+    authoritative_overwrite: bool,
+}
+
+fn parse_ensure_key_backup_params(
+    map: &Map<String, Value>,
+) -> Result<EnsureKeyBackupParams, FscpFacadeErrorCode> {
+    reject_unknown_fields(
+        map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "accountPassword",
+            "authoritativeOverwrite",
+        ],
+    )?;
+    Ok(EnsureKeyBackupParams {
+        owner_user_uuid: required_str(map, "ownerUserUuid")?.to_owned(),
+        profile_id: required_str(map, "profileId")?.to_owned(),
+        account_password: account_password(map)?,
+        // True only where the password was just proven current (`e2e_security.md` §570); a plain
+        // session or an inline unlock passes false, so the entry cannot clobber a newer backup.
+        authoritative_overwrite: optional_bool(map, "authoritativeOverwrite")?.unwrap_or(false),
+    })
+}
+
+/// Server backup revision the resolve read, when it read one.
+///
+/// `flora-client-fscp` keeps its own reader crate-private, so this public projection repeats its
+/// two-key lookup (`backupRevision`, then `BackupRevision`) and reports nothing when the payload
+/// carries neither. The value is a server revision, not key material.
+fn read_backup_revision(read: &FscpReadSnapshot) -> Option<u64> {
+    let raw = read.backup.as_ref()?.raw()?;
+    ["backupRevision", "BackupRevision"]
+        .iter()
+        .find_map(|key| raw.get(*key).and_then(Value::as_u64))
+}
+
+/// Public projection of one bootstrap result.
+///
+/// Ids and public halves only: the material stays in Rust and the record is dropped with the
+/// result. `reason` is the operation the server still owes (`publish` / `sync_device_uuid`), and
+/// `read` is present only when the caller has a read snapshot (the resolve).
+fn bootstrap_projection_value(
+    bootstrap: &FscpBootstrapResult,
+    read: Option<&FscpReadSnapshot>,
+) -> Result<Value, FscpFacadeErrorCode> {
+    let mut map = Map::new();
+    map.insert(
+        "status".to_owned(),
+        Value::String(bootstrap.status.as_str().to_owned()),
+    );
+    if let Some(pending) = bootstrap.pending_operation {
+        map.insert(
+            "reason".to_owned(),
+            Value::String(pending.as_str().to_owned()),
+        );
+    }
+    if let Some(failure) = bootstrap.failure {
+        map.insert(
+            "failureClass".to_owned(),
+            Value::String(failure.as_str().to_owned()),
+        );
+    }
+    map.insert(
+        "hasLocalMaterial".to_owned(),
+        Value::Bool(bootstrap.material.is_some()),
+    );
+    if let Some(material) = bootstrap.material.as_ref() {
+        let signing = Ed25519Keypair::from_secret_key_bytes(material.signing_private_key())
+            .map_err(|_| FscpFacadeErrorCode::InvalidSessionState)?;
+        map.insert(
+            "deviceKeyId".to_owned(),
+            material
+                .device_uuid_from_server()
+                .map_or(Value::Null, |id| Value::String(id.to_owned())),
+        );
+        map.insert(
+            "keyEpochId".to_owned(),
+            Value::String(BOOTSTRAP_KEY_EPOCH_ID.to_string()),
+        );
+        map.insert(
+            "agreementPublicKeyBase64Url".to_owned(),
+            Value::String(agreement_public_key_base64_url(material)),
+        );
+        map.insert(
+            "signingPublicKeyBase64Url".to_owned(),
+            Value::String(base64url::encode(signing.public_key().as_bytes())),
+        );
+    }
+    if let Some(read) = read {
+        if let Some(revision) = read_backup_revision(read) {
+            map.insert("backupRevision".to_owned(), Value::Number(revision.into()));
+        }
+        map.insert(
+            "read".to_owned(),
+            serde_json::json!({
+                "e2eState": read.e2e_state.is_some(),
+                "backup": read.backup.is_some(),
+            }),
+        );
+    }
+    Ok(Value::Object(map))
+}
+
+/// Whether a hard orchestration failure is a local fault (sealed store or entropy) rather than a
+/// server-side one.
+fn is_local_fault<E>(error: &FscpBootstrapError<E>) -> bool {
+    matches!(
+        error,
+        FscpBootstrapError::Storage(_) | FscpBootstrapError::RandomSource(_)
+    )
+}
+
+/// Map a local orchestration fault onto its frozen facade code.
+fn bootstrap_code<S>(error: &FscpBootstrapError<S::Error>) -> FscpFacadeErrorCode
+where
+    S: FacadeStore,
+{
+    match error {
+        FscpBootstrapError::Storage(FscpKeyMaterialError::Storage(error)) => S::error_code(error),
+        FscpBootstrapError::Storage(FscpKeyMaterialError::EmptyOwner) => {
+            FscpFacadeErrorCode::InvalidOwner
+        }
+        FscpBootstrapError::Storage(FscpKeyMaterialError::Material(_)) => {
+            FscpFacadeErrorCode::InvalidSessionState
+        }
+        FscpBootstrapError::RandomSource(_) => FscpFacadeErrorCode::RandomUnavailable,
+        FscpBootstrapError::Build(_) => FscpFacadeErrorCode::BackupBuildFailed,
+        FscpBootstrapError::Operation(_) | FscpBootstrapError::MalformedServerPublicKey(_) => {
+            FscpFacadeErrorCode::OrchestrationFailed
+        }
+        // `FscpBootstrapError` is non-exhaustive: a hard fault this profile cannot classify is
+        // reported as the sealed-store seam instead of inventing a code.
+        _ => FscpFacadeErrorCode::SealedStateUnavailable,
+    }
+}
+
+/// Drive one resolve and return its public projection.
+async fn resolve_material_json<S, T, C, Sl, R>(
+    storage: &mut S,
+    api: &WebE2eApi<T>,
+    clock: &C,
+    sleeper: &Sl,
+    rng: &mut R,
+    input: &ResolveMaterialParams,
+) -> Result<String, FscpFacadeErrorCode>
+where
+    S: FacadeStore,
+    T: JsTransport,
+    C: Clock,
+    Sl: Sleeper,
+    R: Rng,
+{
+    let serializer = WebLocksExecutor;
+    let retry = FscpRetryOptions::default();
+    let outcome = resolve_fscp_material_on_device(
+        FscpResolvePorts {
+            api,
+            storage,
+            serializer: &serializer,
+            clock,
+            sleeper,
+            rng,
+            retry_options: &retry,
+            observer: &(),
+        },
+        FscpResolveOptions {
+            owner_user_uuid: &input.owner_user_uuid,
+            account_password: input.account_password.as_deref(),
+            prefer_backup_over_local: input.prefer_backup_over_local,
+            force_restore_from_backup_on_login: input.force_restore_from_backup_on_login,
+            // The default budget starts inside the owner gate, as the TS does.
+            deadline: None,
+        },
+    )
+    .await;
+
+    if api.took_invalid_response() {
+        return Err(FscpFacadeErrorCode::TransportResponseInvalid);
+    }
+    let value = match outcome {
+        Ok(outcome) => bootstrap_projection_value(&outcome.bootstrap, Some(&outcome.reads))?,
+        Err(error) if is_local_fault(&error) => return Err(bootstrap_code::<S>(&error)),
+        // The resolve folds every server-side fault into a soft status itself; this arm only keeps
+        // the contract if a new hard, non-local variant ever appears.
+        Err(error) => {
+            let bootstrap = restore_failure_result(&error, None, None);
+            bootstrap_projection_value(&bootstrap, None)?
+        }
+    };
+    Ok(value.to_string())
+}
+
+/// Drive one login sync and return its public projection.
+async fn sync_on_login_json<S, T, C, Sl, R>(
+    storage: &mut S,
+    api: &WebE2eApi<T>,
+    clock: &C,
+    sleeper: &Sl,
+    rng: &mut R,
+    input: &SyncOnLoginParams,
+) -> Result<String, FscpFacadeErrorCode>
+where
+    S: FacadeStore,
+    T: JsTransport,
+    C: Clock,
+    Sl: Sleeper,
+    R: Rng,
+{
+    let serializer = WebLocksExecutor;
+    let retry = FscpRetryOptions::default();
+    let result = sync_fscp_on_login(
+        FscpSyncPorts {
+            api,
+            storage,
+            serializer: &serializer,
+            clock,
+            sleeper,
+            rng,
+            retry_options: &retry,
+            observer: &(),
+        },
+        FscpSyncOnLoginOptions {
+            owner_user_uuid: &input.owner_user_uuid,
+            account_password: input.account_password.as_deref(),
+            auto_publish_on_mismatch: input.auto_publish_on_mismatch,
+            prefer_backup_over_local: input.prefer_backup_over_local,
+            force_restore_from_backup_on_login: input.force_restore_from_backup_on_login,
+            skip_key_backup_upload: input.skip_key_backup_upload,
+            authoritative_overwrite: input.authoritative_overwrite,
+        },
+    )
+    .await;
+
+    if api.took_invalid_response() {
+        return Err(FscpFacadeErrorCode::TransportResponseInvalid);
+    }
+    let (bootstrap, uploaded, skipped) = match result {
+        Ok(result) => (
+            result.bootstrap,
+            result.backup_uploaded,
+            result.backup_skipped_reason,
+        ),
+        Err(error) => return Err(bootstrap_code::<S>(&error)),
+    };
+
+    let mut map = Map::new();
+    map.insert(
+        "bootstrap".to_owned(),
+        bootstrap_projection_value(&bootstrap, None)?,
+    );
+    map.insert("backupUploaded".to_owned(), Value::Bool(uploaded));
+    if let Some(reason) = skipped {
+        map.insert(
+            "skipReason".to_owned(),
+            Value::String(reason.as_str().to_owned()),
+        );
+    }
+    Ok(Value::Object(map).to_string())
+}
+
+/// Create or heal the server password backup from the stored profile.
+async fn ensure_key_backup_json<S, T, C, Sl, R>(
+    storage: &S,
+    api: &WebE2eApi<T>,
+    clock: &C,
+    sleeper: &Sl,
+    rng: &mut R,
+    input: &EnsureKeyBackupParams,
+) -> Result<String, FscpFacadeErrorCode>
+where
+    S: FacadeStore,
+    T: JsTransport,
+    C: Clock,
+    Sl: Sleeper,
+    R: Rng,
+{
+    let owner = owner_norm(&input.owner_user_uuid)?;
+    let material = load_material(storage, &owner).await?;
+    let retry = FscpRetryOptions::default();
+    let deadline = create_fscp_deadline(clock);
+    let outcome = ensure_key_backup_on_server(
+        FscpEnsurePorts {
+            api,
+            sleeper,
+            rng,
+            retry_options: &retry,
+            observer: &(),
+        },
+        FscpEnsureOptions {
+            owner_user_uuid: &owner,
+            // The blank value is the ensure's own "no password" guard.
+            account_password: input.account_password.as_deref().unwrap_or(""),
+            material: &material,
+            // The caller owns the proof: only a call made right after a login or at registration
+            // passes true (`e2e_security.md` section 570); a live session or inline unlock leaves it
+            // false, so a newer backup read as `unreadable` is never overwritten.
+            authoritative_overwrite: input.authoritative_overwrite,
+            known_e2e_state: None,
+            known_backup: None,
+        },
+        deadline,
+    )
+    .await;
+
+    if api.took_invalid_response() {
+        return Err(FscpFacadeErrorCode::TransportResponseInvalid);
+    }
+    let (uploaded, skipped) = match outcome {
+        Ok(FscpEnsureOutcome::Uploaded) => (true, None),
+        Ok(FscpEnsureOutcome::Skipped(reason)) => (false, Some(reason)),
+        // A build refusal is a local fault the caller can act on (entropy, KDF parameters, AEAD),
+        // so it keeps its own code instead of becoming a skip.
+        Err(FscpEnsureError::Build(_)) => return Err(FscpFacadeErrorCode::BackupBuildFailed),
+        // A transport or server-key fault is not a domain skip: the TS entry rejects its promise
+        // here, so the caller retries or reports it.
+        Err(FscpEnsureError::Operation(_) | FscpEnsureError::MalformedServerPublicKey(_)) => {
+            return Err(FscpFacadeErrorCode::OrchestrationFailed);
+        }
+        // Non-exhaustive: a future variant is a hard failure the caller must handle.
+        Err(_) => return Err(FscpFacadeErrorCode::OrchestrationFailed),
+    };
+
+    // `backupRevision` is deliberately absent: `FscpEnsureOutcome` carries no revision, and the
+    // entry does not re-read the server after the write.
+    let mut map = Map::new();
+    map.insert("uploaded".to_owned(), Value::Bool(uploaded));
+    if let Some(reason) = skipped {
+        map.insert(
+            "skipReason".to_owned(),
+            Value::String(reason.as_str().to_owned()),
+        );
+    }
+    Ok(Value::Object(map).to_string())
+}
+
+/// Drive one epoch check and return the transport envelope of its answer.
+///
+/// The success answer is `{"ok": true, "body": <server body>}`; a transport failure is reported
+/// with the same envelope the host uses (`network` / `deadline` / `protocol` / `{"status": n}`),
+/// because the caller treats "unknown" as a reason to skip the check rather than an error and the
+/// frozen code table has no transport code. A malformed host answer stays code 34.
+async fn check_epoch_json<T: JsTransport>(
+    api: &WebE2eApi<T>,
+    payload: &Value,
+) -> Result<String, FscpFacadeErrorCode> {
+    match api.check_fscp_epoch(payload).await {
+        Ok(body) => Ok(serde_json::json!({ "ok": true, "body": body }).to_string()),
+        Err(_) if api.took_invalid_response() => Err(FscpFacadeErrorCode::TransportResponseInvalid),
+        Err(error) => Ok(transport_failure_json(&error)),
+    }
+}
+
+/// The host envelope of one transport failure.
+fn transport_failure_json(error: &TransportError) -> String {
+    let envelope = match error {
+        TransportError::Network => serde_json::json!({ "ok": false, "error": "network" }),
+        TransportError::Deadline => serde_json::json!({ "ok": false, "error": "deadline" }),
+        TransportError::Protocol => serde_json::json!({ "ok": false, "error": "protocol" }),
+        TransportError::Status { status } => {
+            serde_json::json!({ "ok": false, "error": { "status": status } })
+        }
+        // Non-exhaustive: an unknown transport cause is unclassified, never retried.
+        _ => serde_json::json!({ "ok": false, "error": "protocol" }),
+    };
+    envelope.to_string()
+}
+
+/// Store the host transport callback of this JS realm (`setTransport` in the TS wrapper).
+///
+/// The host callback takes the request JSON string and resolves with the response JSON string; see
+/// [`super::fscp_transport`] for the frozen envelope. Called once at app start.
+#[cfg(feature = "bindings")]
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn fscp_transport_set(callback: js_sys::Function) {
+    super::fscp_transport::set_transport(callback);
+}
+
+/// Resolve what this device should do about the account's E2E keys, over the host transport.
+///
+/// Runs the full `flora-client-fscp` resolve with the sealed store, the per-owner Web Lock, the
+/// platform clock/RNG and the default retry budget. The material stays in Rust: the result is the
+/// public projection (status, failure class, device/epoch ids, public halves, read flags); no key
+/// bytes and no state blob cross the boundary.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::TransportNotConfigured`] when the host never configured the seam
+/// (before the store is opened), [`FscpFacadeErrorCode::InvalidParams`] for a malformed params
+/// object, [`FscpFacadeErrorCode::TransportResponseInvalid`] when the host answered garbage, and the
+/// sealed-store / entropy codes of a local fault.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_resolve_material(params_json: String) -> Result<String, JsValue> {
+    resolve_material_params(&params_json)
+        .await
+        .map_err(js_error)
+}
+
+async fn resolve_material_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let api = super::fscp_transport::configured_api()
+        .ok_or(FscpFacadeErrorCode::TransportNotConfigured)?;
+    let map = params_object(raw)?;
+    let input = parse_resolve_material_params(&map)?;
+    let mut storage = open_store(&input.profile_id).await?;
+    let clock = WebClock;
+    let sleeper = WebSleeper;
+    let mut rng = WebRng;
+    resolve_material_json(&mut storage, &api, &clock, &sleeper, &mut rng, &input).await
+}
+
+/// Resolve the device material, then heal or create the server password backup.
+///
+/// This is `syncFscpOnLogin`: the resolve followed by the ensure under one budget. The ensure's own
+/// failures stay the soft `backupUploaded: false` + skip reason the TS catches; a publish or
+/// retry-pending fault is awaited outside that catch in the kernel and therefore throws
+/// [`FscpFacadeErrorCode::OrchestrationFailed`], exactly like the TS promise rejects.
+///
+/// # Errors
+///
+/// Throws the same codes as [`fscp_resolve_material`], plus
+/// [`FscpFacadeErrorCode::OrchestrationFailed`] for a hard publish/retry-pending failure.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_sync_on_login(params_json: String) -> Result<String, JsValue> {
+    sync_on_login_params(&params_json).await.map_err(js_error)
+}
+
+async fn sync_on_login_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let api = super::fscp_transport::configured_api()
+        .ok_or(FscpFacadeErrorCode::TransportNotConfigured)?;
+    let map = params_object(raw)?;
+    let input = parse_sync_on_login_params(&map)?;
+    let mut storage = open_store(&input.profile_id).await?;
+    let clock = WebClock;
+    let sleeper = WebSleeper;
+    let mut rng = WebRng;
+    sync_on_login_json(&mut storage, &api, &clock, &sleeper, &mut rng, &input).await
+}
+
+/// Create or heal the server password backup from the material stored on this device.
+///
+/// The entry reads the sealed profile, confirms the server-published agreement key is this
+/// device's, and writes only when the password and the authority guards pass — the ordered checks
+/// of `ensure_key_backup_on_server`. `authoritativeOverwrite` is `true` only where the password was
+/// just proven current (`e2e_security.md` §570). The result is `{uploaded, skipReason?}`.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::BackupBuildFailed`] for a local build refusal and
+/// [`FscpFacadeErrorCode::OrchestrationFailed`] for a transport or server-key fault (the TS entry
+/// rejects its promise at that point), plus [`FscpFacadeErrorCode::ProfileNotStored`] when the
+/// namespace holds no profile and the seam / sealed-store codes described on
+/// [`fscp_resolve_material`].
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_ensure_key_backup(params_json: String) -> Result<String, JsValue> {
+    ensure_key_backup_params(&params_json)
+        .await
+        .map_err(js_error)
+}
+
+async fn ensure_key_backup_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let api = super::fscp_transport::configured_api()
+        .ok_or(FscpFacadeErrorCode::TransportNotConfigured)?;
+    let map = params_object(raw)?;
+    let input = parse_ensure_key_backup_params(&map)?;
+    let storage = open_store(&input.profile_id).await?;
+    let clock = WebClock;
+    let sleeper = WebSleeper;
+    let mut rng = WebRng;
+    ensure_key_backup_json(&storage, &api, &clock, &sleeper, &mut rng, &input).await
+}
+
+/// `POST` the FSCP epoch check and return the answer envelope.
+///
+/// The only transport entry that needs no stored profile: `ownerUserUuid` and `profileId` are part
+/// of the uniform params shape (and are validated as such), while the host owns the route, the
+/// session and the CSRF token. The success answer is `{"ok": true, "body": <server body>}`; a
+/// transport failure is reported with the same envelope the host uses, so the caller can skip the
+/// check on an unknown answer.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::TransportNotConfigured`] when the host never configured the seam,
+/// [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object and
+/// [`FscpFacadeErrorCode::TransportResponseInvalid`] when the host answered garbage.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_check_epoch(params_json: String) -> Result<String, JsValue> {
+    check_epoch_params(&params_json).await.map_err(js_error)
+}
+
+async fn check_epoch_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let api = super::fscp_transport::configured_api()
+        .ok_or(FscpFacadeErrorCode::TransportNotConfigured)?;
+    let map = params_object(raw)?;
+    let payload = parse_check_epoch_params(&map)?;
+    check_epoch_json(&api, payload).await
+}
+
+/// Shape of the epoch-check params: the profile reference is carried for the uniform wrapper and
+/// the host owns the authentication of the route.
+fn parse_check_epoch_params(map: &Map<String, Value>) -> Result<&Value, FscpFacadeErrorCode> {
+    reject_unknown_fields(map, &["ownerUserUuid", "profileId", "payload"])?;
+    required_str(map, "ownerUserUuid")?;
+    required_str(map, "profileId")?;
+    map.get("payload").ok_or(FscpFacadeErrorCode::InvalidParams)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2915,7 +3563,7 @@ mod tests {
     #[test]
     fn abi_version_is_pinned() {
         assert_eq!(fscp_abi_version(), FSCP_FACADE_ABI_VERSION);
-        assert_eq!(fscp_abi_version(), 3);
+        assert_eq!(fscp_abi_version(), 4);
     }
 
     #[test]
@@ -2969,6 +3617,13 @@ mod tests {
         // The table stays contiguous: codes 1..=22 are pinned by the test above, and a new entry
         // must extend the run instead of reusing a number.
         assert_eq!(FscpFacadeErrorCode::BackupOwnerMismatch.code(), 32);
+    }
+
+    #[test]
+    fn the_transport_seam_codes_are_frozen_thirty_three_through_thirty_five() {
+        assert_eq!(FscpFacadeErrorCode::TransportNotConfigured.code(), 33);
+        assert_eq!(FscpFacadeErrorCode::TransportResponseInvalid.code(), 34);
+        assert_eq!(FscpFacadeErrorCode::OrchestrationFailed.code(), 35);
     }
 
     #[test]
@@ -3526,9 +4181,11 @@ mod tests {
             "fscp_build_dm_envelope",
             "fscp_build_group_envelope",
             "fscp_build_organizer_envelope",
+            "fscp_check_epoch",
             "fscp_create_key_backup",
             "fscp_create_recovery_backup",
             "fscp_dm_conversation_uuid",
+            "fscp_ensure_key_backup",
             "fscp_import_session_state",
             "fscp_is_dm_wire",
             "fscp_is_group_wire",
@@ -3545,10 +4202,13 @@ mod tests {
             "fscp_recovery_phrase_normalize",
             "fscp_recovery_phrase_validate",
             "fscp_replay_gate_new",
+            "fscp_resolve_material",
             "fscp_restore_key_backup",
             "fscp_restore_recovery_backup",
             "fscp_safety_number",
             "fscp_safety_number_v2",
+            "fscp_sync_on_login",
+            "fscp_transport_set",
         ];
         expected.sort_unstable();
         assert_eq!(actual, expected);
@@ -5267,6 +5927,118 @@ mod tests {
     }
 
     #[test]
+    fn the_orchestration_params_keep_their_defaults_and_allow_lists() {
+        let resolve = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"accountPassword\":\"  pw  \"}}"
+        ))
+        .expect("params");
+        let parsed = parse_resolve_material_params(&resolve).expect("resolve params");
+        assert_eq!(parsed.owner_user_uuid, SENDER);
+        assert_eq!(parsed.account_password.as_deref(), Some("pw"));
+        assert!(!parsed.prefer_backup_over_local);
+        assert!(!parsed.force_restore_from_backup_on_login);
+
+        // A blank password means "cannot restore yet" and never reaches the orchestration as a secret.
+        let blank = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"accountPassword\":\"   \"}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_resolve_material_params(&blank)
+                .expect("blank")
+                .account_password,
+            None
+        );
+
+        let resolve_typo = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"preferBackupOverLocall\":true}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_resolve_material_params(&resolve_typo).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+
+        let sync = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\"}}"
+        ))
+        .expect("params");
+        let parsed = parse_sync_on_login_params(&sync).expect("sync params");
+        assert!(parsed.auto_publish_on_mismatch);
+        assert!(!parsed.prefer_backup_over_local);
+        assert!(!parsed.force_restore_from_backup_on_login);
+        assert!(!parsed.skip_key_backup_upload);
+        assert!(!parsed.authoritative_overwrite);
+        let sync_typo = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"authoritativeOverwrites\":true}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_sync_on_login_params(&sync_typo).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+
+        let ensure = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",
+             \"accountPassword\":\"pw\"}}"
+        ))
+        .expect("params");
+        let parsed = parse_ensure_key_backup_params(&ensure).expect("ensure params");
+        assert_eq!(parsed.account_password.as_deref(), Some("pw"));
+        assert!(!parsed.authoritative_overwrite);
+        let ensure_authoritative = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",
+             \"accountPassword\":\"pw\",\"authoritativeOverwrite\":true}}"
+        ))
+        .expect("params");
+        assert!(
+            parse_ensure_key_backup_params(&ensure_authoritative)
+                .expect("authoritative")
+                .authoritative_overwrite
+        );
+        let ensure_typo = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",
+             \"accountPasswords\":\"pw\"}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_ensure_key_backup_params(&ensure_typo).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+
+        let epoch = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",
+             \"payload\":{{\"lastEpoch\":1}}}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_check_epoch_params(&epoch).expect("epoch payload"),
+            &serde_json::json!({ "lastEpoch": 1 })
+        );
+        let epoch_missing = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\"}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_check_epoch_params(&epoch_missing).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+        let epoch_typo = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",
+             \"payload\":{{\"lastEpoch\":1}},\"ownerUserUuidX\":1}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_check_epoch_params(&epoch_typo).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+    }
+
+    #[test]
     fn every_entrypoint_rejects_an_unknown_field() {
         // Every fixture carries all required fields, so `InvalidParams` can only come from the
         // camelCase allow-list. Each entrypoint validates the allow-list before it touches the
@@ -5452,6 +6224,591 @@ mod tests {
         assert_eq!(
             block_on(restore_recovery_backup_params(&restore_recovery)).err(),
             Some(FscpFacadeErrorCode::BackupOwnerMismatch)
+        );
+    }
+
+    // ── Transport-bound orchestration (ABI 4) ───────────────────────────────
+
+    /// Host double of the transport seam: answers by operation, remembers every request.
+    ///
+    /// `putMyE2ePublicKey` publishes the key it receives, so the follow-up peer read of the
+    /// ensure returns what this device just wrote — the exchange a real shell performs.
+    struct ScriptedHost {
+        state: RefCell<ScriptedState>,
+        requests: RefCell<Vec<Value>>,
+    }
+
+    struct ScriptedState {
+        e2e_state: Value,
+        backup: Option<Value>,
+        backup_put_status: u16,
+        peer_key: Option<String>,
+        device_uuid: String,
+        epoch_body: Value,
+    }
+
+    impl ScriptedHost {
+        fn new(e2e_state: Value) -> Self {
+            Self {
+                state: RefCell::new(ScriptedState {
+                    e2e_state,
+                    backup: None,
+                    backup_put_status: 200,
+                    peer_key: None,
+                    device_uuid: DEVICE_UUID.to_owned(),
+                    epoch_body: serde_json::json!({
+                        "currentEpoch": 1,
+                        "currentSequence": 2,
+                        "reUnlockRequired": false,
+                    }),
+                }),
+                requests: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn with_backup(self, backup: Value) -> Self {
+            self.state.borrow_mut().backup = Some(backup);
+            self
+        }
+
+        fn with_peer_key(self, key: String) -> Self {
+            self.state.borrow_mut().peer_key = Some(key);
+            self
+        }
+
+        fn with_backup_put_status(self, status: u16) -> Self {
+            self.state.borrow_mut().backup_put_status = status;
+            self
+        }
+
+        fn ops(&self) -> Vec<String> {
+            self.requests
+                .borrow()
+                .iter()
+                .filter_map(|request| request["op"].as_str().map(str::to_owned))
+                .collect()
+        }
+
+        fn requests_json(&self) -> String {
+            serde_json::to_string(&*self.requests.borrow()).expect("request log")
+        }
+    }
+
+    impl JsTransport for ScriptedHost {
+        async fn send(&self, request_json: String) -> String {
+            let request: Value = serde_json::from_str(&request_json).expect("request envelope");
+            let op = request["op"].as_str().expect("op").to_owned();
+            self.requests.borrow_mut().push(request.clone());
+            let mut state = self.state.borrow_mut();
+            match op.as_str() {
+                "getE2eState" => ok_envelope(state.e2e_state.clone()),
+                "getKeyBackup" => match state.backup.clone() {
+                    Some(body) => ok_envelope(body),
+                    None => status_envelope(404),
+                },
+                "tryGetUserE2ePublicKey" => match state.peer_key.clone() {
+                    Some(key) => ok_envelope(serde_json::json!({ "publicKeyBase64": key })),
+                    None => status_envelope(404),
+                },
+                "putMyE2ePublicKey" => {
+                    state.peer_key = request["payload"]["publicKeyBase64"]
+                        .as_str()
+                        .map(str::to_owned);
+                    let device_uuid = state.device_uuid.clone();
+                    ok_envelope(serde_json::json!({ "deviceUuid": device_uuid }))
+                }
+                "putKeyBackup" => {
+                    if state.backup_put_status == 200 {
+                        ok_envelope(serde_json::json!({}))
+                    } else {
+                        status_envelope(state.backup_put_status)
+                    }
+                }
+                "checkEpoch" => ok_envelope(state.epoch_body.clone()),
+                other => panic!("unexpected transport operation {other}"),
+            }
+        }
+    }
+
+    /// Response envelope of a successful exchange.
+    fn ok_envelope(body: Value) -> String {
+        serde_json::json!({ "ok": true, "body": body }).to_string()
+    }
+
+    /// Response envelope of a `404`-class answer.
+    fn status_envelope(status: u16) -> String {
+        serde_json::json!({ "ok": false, "error": { "status": status } }).to_string()
+    }
+
+    /// Timer double of the orchestration tests: the retry backoff completes at once.
+    struct NoSleep;
+
+    impl Sleeper for NoSleep {
+        async fn sleep(&self, _duration_ms: u64) {}
+    }
+
+    /// Wall clock double: a fixed reading, so the shared budget never expires.
+    struct TestClock;
+
+    impl Clock for TestClock {
+        fn now_ms(&self) -> u64 {
+            1_000_000
+        }
+    }
+
+    /// Deterministic entropy for the identity creation and the retry jitter.
+    struct TestRng(u64);
+
+    impl Rng for TestRng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+    }
+
+    /// A resolve of a brand-new account: `not_initialized`, no backup, no published key.
+    fn fresh_resolve_params(password: Option<&str>) -> ResolveMaterialParams {
+        ResolveMaterialParams {
+            // A padded, uppercase owner proves the orchestration normalises it.
+            owner_user_uuid: format!("  {}  ", SENDER.to_uppercase()),
+            profile_id: PROFILE_ID.to_owned(),
+            account_password: password.map(str::to_owned),
+            prefer_backup_over_local: false,
+            force_restore_from_backup_on_login: false,
+        }
+    }
+
+    #[test]
+    fn a_missing_transport_fails_closed_before_params_or_store() {
+        // An invalid params object still yields code 33: the seam check is the first statement of
+        // every entry, so nothing is parsed, opened or sent without a host.
+        let failures = [
+            block_on(resolve_material_params("{}")).err(),
+            block_on(sync_on_login_params("{}")).err(),
+            block_on(ensure_key_backup_params("{}")).err(),
+            block_on(check_epoch_params("{}")).err(),
+        ];
+        for failure in failures {
+            assert_eq!(failure, Some(FscpFacadeErrorCode::TransportNotConfigured));
+        }
+    }
+
+    #[test]
+    fn the_resolve_entry_projects_the_material_without_secrets() {
+        let host = ScriptedHost::new(serde_json::json!({ "state": "not_initialized" }));
+        let api = WebE2eApi::new(host);
+        let mut store = MemoryStore::new();
+        let input = fresh_resolve_params(None);
+
+        let json = block_on(resolve_material_json(
+            &mut store,
+            &api,
+            &TestClock,
+            &NoSleep,
+            &mut TestRng(11),
+            &input,
+        ))
+        .expect("resolve");
+        let value: Value = serde_json::from_str(&json).expect("projection json");
+
+        assert_eq!(value["status"], "ready");
+        assert_eq!(value["hasLocalMaterial"], true);
+        assert_eq!(value["deviceKeyId"], DEVICE_UUID);
+        assert_eq!(value["keyEpochId"], BOOTSTRAP_KEY_EPOCH_ID.to_string());
+        assert_eq!(
+            value["read"],
+            serde_json::json!({ "e2eState": true, "backup": true })
+        );
+        assert!(value.get("reason").is_none());
+        assert!(value.get("failureClass").is_none());
+
+        // The orchestration published the new identity, so the request sequence is its own.
+        assert_eq!(
+            api.transport().ops(),
+            [
+                "getE2eState",
+                "tryGetUserE2ePublicKey",
+                "getKeyBackup",
+                "putMyE2ePublicKey",
+            ]
+        );
+
+        // The stored profile is the one the projection describes, and no private half leaks.
+        let record = store
+            .records
+            .borrow()
+            .get(SENDER)
+            .cloned()
+            .expect("stored profile");
+        let stored = local_material_from_profile_record(&record).expect("stored material");
+        assert_eq!(
+            value["agreementPublicKeyBase64Url"],
+            agreement_public_key_base64_url(&stored)
+        );
+        assert_eq!(
+            value["signingPublicKeyBase64Url"],
+            signing_public_base64_url(&stored)
+        );
+        assert_no_profile_secrets(&json, &record);
+        assert_no_profile_secrets(&api.transport().requests_json(), &record);
+    }
+
+    #[test]
+    fn a_wrong_password_backup_is_a_soft_result() {
+        // A well-formed backup of another password: the AEAD tag fails, which is the one case that
+        // justifies asking the password again — a status, never a panic.
+        let profile = material(217);
+        let payload = create_key_backup(
+            &mut CounterRng(23),
+            &CreateKeyBackupParams {
+                user_uuid: SENDER,
+                password: "correct horse battery",
+                plaintext: &bootstrap_plaintext_from_local_material(&profile),
+                backup_revision: 3,
+                epoch_set_revision: 1,
+                backup_key_id: "88888888-8888-4888-8888-888888888888",
+                kdf: Some(KdfOverrides {
+                    memory_kib: Some(256),
+                    iterations: Some(1),
+                }),
+            },
+        )
+        .expect("sealed backup");
+        let backup = serde_json::to_value(&payload).expect("payload value");
+
+        let host = ScriptedHost::new(serde_json::json!({ "state": "ready" })).with_backup(backup);
+        let api = WebE2eApi::new(host);
+        let mut store = MemoryStore::new();
+        let input = fresh_resolve_params(Some("wrong password"));
+
+        let json = block_on(resolve_material_json(
+            &mut store,
+            &api,
+            &TestClock,
+            &NoSleep,
+            &mut TestRng(12),
+            &input,
+        ))
+        .expect("a wrong password is a soft result");
+        let value: Value = serde_json::from_str(&json).expect("projection json");
+
+        assert_eq!(value["status"], "wrong_password");
+        assert_eq!(value["failureClass"], "wrong_password");
+        assert_eq!(value["hasLocalMaterial"], false);
+        assert!(value.get("deviceKeyId").is_none());
+        assert_eq!(
+            value["read"],
+            serde_json::json!({ "e2eState": true, "backup": true })
+        );
+        assert_eq!(value["backupRevision"], 3);
+        // Nothing was stored and the backup was read exactly once.
+        assert_eq!(store.len(), 0);
+        assert_eq!(
+            api.transport().ops(),
+            ["getE2eState", "tryGetUserE2ePublicKey", "getKeyBackup"]
+        );
+    }
+
+    #[test]
+    fn the_sync_entry_uploads_the_backup_without_leaking_material() {
+        let host = ScriptedHost::new(serde_json::json!({ "state": "not_initialized" }));
+        let api = WebE2eApi::new(host);
+        let mut store = MemoryStore::new();
+        let input = SyncOnLoginParams {
+            owner_user_uuid: SENDER.to_owned(),
+            profile_id: PROFILE_ID.to_owned(),
+            account_password: Some("correct horse battery".to_owned()),
+            auto_publish_on_mismatch: true,
+            prefer_backup_over_local: false,
+            force_restore_from_backup_on_login: false,
+            skip_key_backup_upload: false,
+            authoritative_overwrite: true,
+        };
+
+        let json = block_on(sync_on_login_json(
+            &mut store,
+            &api,
+            &TestClock,
+            &NoSleep,
+            &mut TestRng(13),
+            &input,
+        ))
+        .expect("sync");
+        let value: Value = serde_json::from_str(&json).expect("sync json");
+
+        assert_eq!(value["bootstrap"]["status"], "ready");
+        assert_eq!(value["bootstrap"]["hasLocalMaterial"], true);
+        assert_eq!(value["bootstrap"]["deviceKeyId"], DEVICE_UUID);
+        assert_eq!(value["backupUploaded"], true);
+        assert!(value.get("skipReason").is_none());
+        // The sync returns no read snapshot, so the projection carries no `read` flags.
+        assert!(value["bootstrap"].get("read").is_none());
+
+        // The resolve published, the ensure read the peer key back and wrote the backup.
+        assert_eq!(
+            api.transport().ops(),
+            [
+                "getE2eState",
+                "tryGetUserE2ePublicKey",
+                "getKeyBackup",
+                "putMyE2ePublicKey",
+                "tryGetUserE2ePublicKey",
+                "putKeyBackup",
+            ]
+        );
+
+        let record = store
+            .records
+            .borrow()
+            .get(SENDER)
+            .cloned()
+            .expect("stored profile");
+        assert_no_profile_secrets(&json, &record);
+        assert_no_profile_secrets(&api.transport().requests_json(), &record);
+    }
+
+    #[test]
+    fn the_sync_entry_folds_a_host_garbage_answer_into_the_seam_code() {
+        struct GarbageHost;
+
+        impl JsTransport for GarbageHost {
+            async fn send(&self, _request_json: String) -> String {
+                "not json".to_owned()
+            }
+        }
+
+        let api = WebE2eApi::new(GarbageHost);
+        let mut store = MemoryStore::new();
+        let input = SyncOnLoginParams {
+            owner_user_uuid: SENDER.to_owned(),
+            profile_id: PROFILE_ID.to_owned(),
+            account_password: None,
+            auto_publish_on_mismatch: true,
+            prefer_backup_over_local: false,
+            force_restore_from_backup_on_login: false,
+            skip_key_backup_upload: false,
+            authoritative_overwrite: false,
+        };
+
+        assert_eq!(
+            block_on(sync_on_login_json(
+                &mut store,
+                &api,
+                &TestClock,
+                &NoSleep,
+                &mut TestRng(15),
+                &input,
+            ))
+            .err(),
+            Some(FscpFacadeErrorCode::TransportResponseInvalid)
+        );
+    }
+
+    #[test]
+    fn the_ensure_entry_reports_the_upload_outcome() {
+        let profile = material(218);
+        let mut store = MemoryStore::new();
+        block_on(store.set_profile(SENDER, &record_for(&profile, Some(DEVICE_UUID))))
+            .expect("stored profile");
+        let host = ScriptedHost::new(serde_json::json!({ "state": "ready" }))
+            .with_peer_key(agreement_public_key_base64_url(&profile));
+        let api = WebE2eApi::new(host);
+        let input = EnsureKeyBackupParams {
+            owner_user_uuid: format!("  {}  ", SENDER.to_uppercase()),
+            profile_id: PROFILE_ID.to_owned(),
+            account_password: Some("correct horse battery".to_owned()),
+            authoritative_overwrite: true,
+        };
+
+        let json = block_on(ensure_key_backup_json(
+            &store,
+            &api,
+            &TestClock,
+            &NoSleep,
+            &mut TestRng(14),
+            &input,
+        ))
+        .expect("ensure");
+        assert_eq!(json, "{\"uploaded\":true}");
+        assert_eq!(
+            api.transport().ops(),
+            [
+                "getE2eState",
+                "getKeyBackup",
+                "tryGetUserE2ePublicKey",
+                "putKeyBackup",
+            ]
+        );
+
+        let record = record_for(&profile, Some(DEVICE_UUID));
+        let requests = api.transport().requests_json();
+        assert!(requests.contains("epochIdentityPublicKeys"), "{requests}");
+        assert_no_profile_secrets(&requests, &record);
+        assert_no_profile_secrets(&json, &record);
+    }
+
+    #[test]
+    fn the_ensure_entry_reports_a_conflict_as_a_skip() {
+        let profile = material(219);
+        let mut store = MemoryStore::new();
+        block_on(store.set_profile(SENDER, &record_for(&profile, Some(DEVICE_UUID))))
+            .expect("stored profile");
+        let host = ScriptedHost::new(serde_json::json!({ "state": "ready" }))
+            .with_peer_key(agreement_public_key_base64_url(&profile))
+            .with_backup_put_status(409);
+        let api = WebE2eApi::new(host);
+        let input = EnsureKeyBackupParams {
+            owner_user_uuid: SENDER.to_owned(),
+            profile_id: PROFILE_ID.to_owned(),
+            account_password: Some("correct horse battery".to_owned()),
+            authoritative_overwrite: true,
+        };
+
+        let json = block_on(ensure_key_backup_json(
+            &store,
+            &api,
+            &TestClock,
+            &NoSleep,
+            &mut TestRng(16),
+            &input,
+        ))
+        .expect("ensure");
+        assert_eq!(json, "{\"uploaded\":false,\"skipReason\":\"conflict\"}");
+    }
+
+    #[test]
+    fn the_ensure_entry_reports_a_transport_fault_as_a_hard_failure() {
+        struct FailingHost;
+
+        impl JsTransport for FailingHost {
+            async fn send(&self, _request_json: String) -> String {
+                serde_json::json!({ "ok": false, "error": "network" }).to_string()
+            }
+        }
+
+        let profile = material(220);
+        let mut store = MemoryStore::new();
+        block_on(store.set_profile(SENDER, &record_for(&profile, Some(DEVICE_UUID))))
+            .expect("stored profile");
+        let api = WebE2eApi::new(FailingHost);
+        let input = EnsureKeyBackupParams {
+            owner_user_uuid: SENDER.to_owned(),
+            profile_id: PROFILE_ID.to_owned(),
+            account_password: Some("correct horse battery".to_owned()),
+            authoritative_overwrite: true,
+        };
+
+        // The TS entry rejects its promise on a transport fault; the facade keeps that contract
+        // instead of reporting a soft skip.
+        assert_eq!(
+            block_on(ensure_key_backup_json(
+                &store,
+                &api,
+                &TestClock,
+                &NoSleep,
+                &mut TestRng(17),
+                &input,
+            ))
+            .err(),
+            Some(FscpFacadeErrorCode::OrchestrationFailed)
+        );
+    }
+
+    #[test]
+    fn the_epoch_check_entry_returns_the_answer_envelope() {
+        let host = ScriptedHost::new(serde_json::json!({ "state": "ready" }));
+        let api = WebE2eApi::new(host);
+        let body = block_on(check_epoch_json(
+            &api,
+            &serde_json::json!({ "lastEpoch": 1 }),
+        ))
+        .expect("epoch answer");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).expect("envelope"),
+            serde_json::json!({
+                "ok": true,
+                "body": {
+                    "currentEpoch": 1,
+                    "currentSequence": 2,
+                    "reUnlockRequired": false,
+                },
+            })
+        );
+        assert_eq!(api.transport().ops(), ["checkEpoch"]);
+        assert_eq!(
+            api.transport().requests.borrow()[0]["payload"],
+            serde_json::json!({ "lastEpoch": 1 })
+        );
+
+        // A transport failure is reported with the host envelope instead of being thrown: the
+        // caller treats "unknown" as a reason to skip the check.
+        struct NetworkHost;
+
+        impl JsTransport for NetworkHost {
+            async fn send(&self, _request_json: String) -> String {
+                serde_json::json!({ "ok": false, "error": "network" }).to_string()
+            }
+        }
+
+        let failing = WebE2eApi::new(NetworkHost);
+        let body =
+            block_on(check_epoch_json(&failing, &serde_json::json!({}))).expect("failure envelope");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).expect("envelope"),
+            serde_json::json!({ "ok": false, "error": "network" })
+        );
+
+        // Every transport class keeps its own name in the answer envelope.
+        struct ClassHost(&'static str);
+
+        impl JsTransport for ClassHost {
+            async fn send(&self, _request_json: String) -> String {
+                serde_json::json!({ "ok": false, "error": self.0 }).to_string()
+            }
+        }
+
+        for class in ["deadline", "protocol"] {
+            let host = WebE2eApi::new(ClassHost(class));
+            let body =
+                block_on(check_epoch_json(&host, &serde_json::json!({}))).expect("class envelope");
+            assert_eq!(
+                serde_json::from_str::<Value>(&body).expect("envelope"),
+                serde_json::json!({ "ok": false, "error": class })
+            );
+        }
+
+        struct StatusHost;
+
+        impl JsTransport for StatusHost {
+            async fn send(&self, _request_json: String) -> String {
+                serde_json::json!({ "ok": false, "error": { "status": 503 } }).to_string()
+            }
+        }
+
+        let status = WebE2eApi::new(StatusHost);
+        let body =
+            block_on(check_epoch_json(&status, &serde_json::json!({}))).expect("status envelope");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).expect("envelope"),
+            serde_json::json!({ "ok": false, "error": { "status": 503 } })
+        );
+
+        // A host answer that is not the envelope is the seam code, not a status.
+        struct GarbageHost;
+
+        impl JsTransport for GarbageHost {
+            async fn send(&self, _request_json: String) -> String {
+                "not json".to_owned()
+            }
+        }
+
+        let garbage = WebE2eApi::new(GarbageHost);
+        assert_eq!(
+            block_on(check_epoch_json(&garbage, &serde_json::json!({}))).err(),
+            Some(FscpFacadeErrorCode::TransportResponseInvalid)
         );
     }
 }

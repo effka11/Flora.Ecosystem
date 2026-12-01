@@ -1,12 +1,29 @@
 /**
- * Wasm-backed FSCP facade, ABI v3: read/decrypt, send, sealed persistence, the FCS-2 replay gate
- * and safety number, plus the transport-free profile surface.
+ * Wasm-backed FSCP facade, ABI v4: read/decrypt, send, sealed persistence, the FCS-2 replay gate
+ * and safety number, the transport-free profile surface, and the orchestration over the host
+ * transport seam.
  *
  * `@flora/client-core/fscp` re-exported the TypeScript SoT and the browser artifact exposed no FSCP
  * export (`documents/plan/p6_3a_inventory.md` §4). This module is the thin typed wrapper over the
  * `flora-client-web` `fscp` profile: it loads the wasm module and forwards calls. Wire assembly,
  * decryption, signature verification, RKE unwrap, the safety-number hash, Argon2id and the at-rest
  * sealing all live in Rust; there is no TypeScript crypto and no TypeScript fallback in this path.
+ *
+ * # Transport seam
+ *
+ * [`FscpFacade.setTransport`] installs the one host callback the Rust orchestration calls for its
+ * five server calls plus the epoch check. Rust names the operation and hands over a JSON request
+ * string; the wrapper parses it into {@link FscpTransportRequest}, awaits the typed handler and
+ * serializes the answer back. The origin, the path, the auth header, CSRF and the timeout belong to
+ * the handler: no URL and no credential is ever passed to wasm. A handler must classify its own
+ * failures (`network` / `deadline` / `protocol` or `{status}`); an exception it cannot classify is
+ * answered as `protocol` and is never retried.
+ *
+ * [`FscpFacade.resolveMaterial`], [`FscpFacade.syncOnLogin`], [`FscpFacade.ensureKeyBackup`] and
+ * [`FscpFacade.checkEpoch`] are the entries that use it. The first three return public status JSON
+ * only — status, failure class, ids, public halves — and the material never leaves Rust;
+ * `checkEpoch` returns the transport envelope of the answer so the caller can skip the check on an
+ * unknown answer.
  *
  * # Transport-free slice
  *
@@ -57,7 +74,7 @@
  */
 
 /** ABI version the wrappers understand (`fscp_abi_version` in the Rust facade). */
-export const FSCP_FACADE_ABI_VERSION = 3;
+export const FSCP_FACADE_ABI_VERSION = 4;
 
 /** Stable numeric failure codes thrown by the Rust facade. */
 export const FSCP_FACADE_ERROR_CODES = Object.freeze({
@@ -131,6 +148,22 @@ export const FSCP_FACADE_ERROR_CODES = Object.freeze({
   invalidParams: 31,
   /** The authenticated backup belongs to another account than the requested owner. */
   backupOwnerMismatch: 32,
+  /**
+   * The host never installed the transport (`setTransport`), or this artifact was built without
+   * the `bindings` seam. Every transport-bound entry fails closed with it before it reads the
+   * sealed store.
+   */
+  transportNotConfigured: 33,
+  /**
+   /** The host answered something that is not the frozen response envelope (non-JSON text, a
+   * missing `ok`, an unknown error name, a status outside `u16`) or threw/rejected instead of
+   * answering.
+   */
+  transportResponseInvalid: 34,
+  /** The orchestration reported a hard failure the caller must handle (a publish, an ensure or a
+   * retry-pending transport error, or a malformed server key), not a soft status.
+   */
+  orchestrationFailed: 35,
 } as const);
 
 /** Union of the known stable codes; a newer wasm build may report a number outside it. */
@@ -715,6 +748,174 @@ export type FscpOrganizerOpenedState = Readonly<{
   updatedAt: string;
 }>;
 
+/** Operation names of the host transport seam (`FscpTransportOperation` in the Rust facade). */
+export type FscpTransportOp =
+  | "getE2eState"
+  | "getKeyBackup"
+  | "putMyE2ePublicKey"
+  | "putKeyBackup"
+  | "tryGetUserE2ePublicKey"
+  | "checkEpoch";
+
+/**
+ * One request of the host transport handler.
+ *
+ * Rust names the operation and, for `tryGetUserE2ePublicKey`, the normalised account; the host maps
+ * it to its own URL and auth. `payload` is the JSON body the host must send unchanged.
+ */
+export type FscpTransportRequest =
+  | Readonly<{ op: "getE2eState" }>
+  | Readonly<{ op: "getKeyBackup" }>
+  | Readonly<{ op: "putMyE2ePublicKey"; payload: unknown }>
+  | Readonly<{ op: "putKeyBackup"; payload: unknown }>
+  | Readonly<{ op: "tryGetUserE2ePublicKey"; ownerUserUuid: string }>
+  | Readonly<{ op: "checkEpoch"; payload: unknown }>;
+
+/** The transport-level failure names a host may report. */
+export type FscpTransportFailureName = "network" | "deadline" | "protocol";
+
+/**
+ * One answer of the host transport handler.
+ *
+ * A non-2xx HTTP status is a normal answer: report it as `{ok: false, error: {status}}` and Rust
+ * classifies `404`/`409`/`5xx` itself. Anything else is `network`, `deadline` or `protocol`.
+ */
+export type FscpTransportResponse =
+  | Readonly<{ ok: true; body: unknown }>
+  | Readonly<{ ok: false; error: FscpTransportFailureName }>
+  | Readonly<{ ok: false; error: Readonly<{ status: number }> }>;
+
+/**
+ * The host callback `setTransport` installs.
+ *
+ * It receives the typed request (never a Rust object, a pointer or a URL) and resolves with the
+ * answer. Throwing is allowed but classified as `protocol`: a host that knows its failure mapped
+ * it to `network` / `deadline` already.
+ */
+export type FscpTransportHandler = (
+  request: FscpTransportRequest,
+) => Promise<FscpTransportResponse>;
+
+/** Frozen resolve status vocabulary (`FscpBootstrapStatus`). */
+export type FscpBootstrapStatusName =
+  | "ready"
+  | "not_initialized"
+  | "needs_restore"
+  | "wrong_password"
+  | "backup_not_found"
+  | "key_mismatch"
+  | "orphan_local_profile"
+  | "registration_pending"
+  | "transient_error";
+
+/** Frozen failure-class vocabulary (`FscpTransportFailureClass`). */
+export type FscpTransportFailureClassName =
+  | "transient"
+  | "wrong_password"
+  | "not_found"
+  | "permanent";
+
+/** Operation the server still owes after a non-`ready` resolve (`FscpPendingOperation`). */
+export type FscpPendingOperationName = "publish" | "sync_device_uuid";
+
+/** Frozen "backup was not written" vocabulary (`FscpBackupSkipReason`). */
+export type FscpBackupSkipReasonName =
+  | "not_ready"
+  | "locked_or_frozen"
+  | "unchanged"
+  | "no_password"
+  | "conflict"
+  | "upload_error"
+  | "not_authenticated"
+  | "pubkey_mismatch"
+  | "self_check_failed"
+  | "malformed"
+  | "kdf_failed"
+  | "transient_error";
+
+/**
+ * Public projection of one resolve or login-sync bootstrap.
+ *
+ * Ids and public halves only: no private key, no profile record and no state blob. The four
+ * material fields are present only while `hasLocalMaterial` is true, and `read` is present only on
+ * the resolve projection (the login sync returns no read snapshot). `reason` is the server step
+ * still owed (`publish` / `sync_device_uuid`).
+ */
+export type FscpBootstrapProjection = Readonly<{
+  status: FscpBootstrapStatusName;
+  reason?: FscpPendingOperationName;
+  failureClass?: FscpTransportFailureClassName;
+  hasLocalMaterial: boolean;
+  deviceKeyId?: string | null;
+  keyEpochId?: string;
+  agreementPublicKeyBase64Url?: string;
+  signingPublicKeyBase64Url?: string;
+  backupRevision?: number;
+  read?: Readonly<{ e2eState: boolean; backup: boolean }>;
+}>;
+
+/** Result of {@link FscpFacade.syncOnLogin}. */
+export type FscpSyncOnLoginResult = Readonly<{
+  bootstrap: FscpBootstrapProjection;
+  backupUploaded: boolean;
+  skipReason?: FscpBackupSkipReasonName;
+}>;
+
+/** Result of {@link FscpFacade.ensureKeyBackup}. */
+export type FscpEnsureKeyBackupResult = Readonly<{
+  uploaded: boolean;
+  skipReason?: FscpBackupSkipReasonName;
+}>;
+
+/** Parameters of {@link FscpFacade.resolveMaterial}. */
+export type FscpResolveMaterialParams = FscpProfileRef &
+  Readonly<{
+    /** Account password, when the caller has one; absent means "cannot restore yet". */
+    accountPassword?: string;
+    /** Mobile: adopt the backup when the local keys are stale (web passes `false`). */
+    preferBackupOverLocal?: boolean;
+    /** Mobile login: always restore from the password backup, ignoring local storage. */
+    forceRestoreFromBackupOnLogin?: boolean;
+  }>;
+
+/** Parameters of {@link FscpFacade.syncOnLogin}. */
+export type FscpSyncOnLoginParams = FscpProfileRef &
+  Readonly<{
+    accountPassword?: string;
+    /** Publish the local key on `key_mismatch`; the Rust default is `true`. */
+    autoPublishOnMismatch?: boolean;
+    preferBackupOverLocal?: boolean;
+    forceRestoreFromBackupOnLogin?: boolean;
+    /** Restore-only logins never push the backup. */
+    skipKeyBackupUpload?: boolean;
+    /** `true` only where the password was just proven current (after login / at registration). */
+    authoritativeOverwrite?: boolean;
+  }>;
+
+/** Parameters of {@link FscpFacade.ensureKeyBackup}. */
+export type FscpEnsureKeyBackupParams = FscpProfileRef &
+  Readonly<{
+    accountPassword?: string;
+    /**
+     * Pass `true` only where the password was just proven current (right after login or at
+     * registration). A live session or an inline unlock leaves it false so a newer backup read as
+     * unreadable is never overwritten (`e2e_security.md` §570).
+     */
+    authoritativeOverwrite?: boolean;
+  }>;
+
+/** Parameters of {@link FscpFacade.checkEpoch}. */
+export type FscpEpochCheckParams = FscpProfileRef & Readonly<{ payload: unknown }>;
+
+/**
+ * Answer of {@link FscpFacade.checkEpoch}: the transport envelope, losslessly.
+ *
+ * The success answer carries the server body; a transport failure carries the host's own
+ * classification, because "unknown" is a reason to skip the epoch comparison rather than an error
+ * the caller can repair.
+ */
+export type FscpEpochCheckResponse = FscpTransportResponse;
+
 /** Typed FSCP facade over one instantiated wasm module. */
 export type FscpFacade = {
   /** ABI version reported by the module (already checked against {@link FSCP_FACADE_ABI_VERSION}). */
@@ -810,6 +1011,28 @@ export type FscpFacade = {
   dmConversationUuid(ownerUserUuid: string, peerUserUuid: string): string;
   /** Whether the payload is a `fscp1:` DM wire. */
   isDmWire(payload: string | null | undefined): boolean;
+
+  /**
+   * Install the host transport callback the orchestration entries call.
+   *
+   * Required before {@link FscpFacade.resolveMaterial}, {@link FscpFacade.syncOnLogin},
+   * {@link FscpFacade.ensureKeyBackup} or {@link FscpFacade.checkEpoch}; without it they fail
+   * closed with {@link FSCP_FACADE_ERROR_CODES.transportNotConfigured}. Call it once at app start.
+   */
+  setTransport(handler: FscpTransportHandler): void;
+  /**
+   * Decide what this device should do about the account's E2E keys.
+   *
+   * Runs the full resolve in Rust over the sealed store and the host transport; the material stays
+   * in Rust and only the public projection is returned.
+   */
+  resolveMaterial(params: FscpResolveMaterialParams): Promise<FscpBootstrapProjection>;
+  /** Resolve the device material, then heal or create the server password backup. */
+  syncOnLogin(params: FscpSyncOnLoginParams): Promise<FscpSyncOnLoginResult>;
+  /** Create or heal the server password backup from the material stored on this device. */
+  ensureKeyBackup(params: FscpEnsureKeyBackupParams): Promise<FscpEnsureKeyBackupResult>;
+  /** `POST` the FSCP epoch check and return the transport envelope of the answer. */
+  checkEpoch(params: FscpEpochCheckParams): Promise<FscpEpochCheckResponse>;
 };
 
 /**
@@ -877,6 +1100,12 @@ export type FscpWasmGlue = {
   fscp_plaintext_preview(plaintextJson: string): string;
   fscp_dm_conversation_uuid(ownerUserUuid: string, peerUserUuid: string): string;
   fscp_is_dm_wire(payload?: string | null): boolean;
+  /** Install the host transport callback (`fscp_transport_set`, `bindings` profile only). */
+  fscp_transport_set(callback: (requestJson: string) => Promise<string>): void;
+  fscp_resolve_material(paramsJson: string): Promise<string>;
+  fscp_sync_on_login(paramsJson: string): Promise<string>;
+  fscp_ensure_key_backup(paramsJson: string): Promise<string>;
+  fscp_check_epoch(paramsJson: string): Promise<string>;
   FscpSessionState: unknown;
   FscpReplayGate: unknown;
 };
@@ -1157,6 +1386,82 @@ function createFacade(glue: FscpWasmGlue): FscpFacade {
     dmConversationUuid: (ownerUserUuid, peerUserUuid) =>
       guarded(() => glue.fscp_dm_conversation_uuid(ownerUserUuid, peerUserUuid)),
     isDmWire: (payload) => glue.fscp_is_dm_wire(payload ?? null),
+    setTransport: (handler) => {
+      const bridge = async (requestJson: string): Promise<string> => {
+        let request: FscpTransportRequest;
+        try {
+          request = parseTransportRequest(requestJson);
+        } catch {
+          // The request is built by Rust, so an unreadable one is an artifact mismatch.
+          return JSON.stringify({ ok: false, error: "protocol" });
+        }
+        let response: unknown;
+        try {
+          response = await handler(request);
+        } catch {
+          // A host that cannot classify its own failure is not retried.
+          return JSON.stringify({ ok: false, error: "protocol" });
+        }
+        return JSON.stringify(normalizeTransportResponse(response));
+      };
+      glue.fscp_transport_set(bridge);
+    },
+    resolveMaterial: (params) =>
+      guardedAsync(async () =>
+        parseBootstrapProjection(
+          await glue.fscp_resolve_material(
+            JSON.stringify({
+              ownerUserUuid: params.ownerUserUuid,
+              profileId: params.profileId,
+              accountPassword: params.accountPassword,
+              preferBackupOverLocal: params.preferBackupOverLocal,
+              forceRestoreFromBackupOnLogin: params.forceRestoreFromBackupOnLogin,
+            }),
+          ),
+        ),
+      ),
+    syncOnLogin: (params) =>
+      guardedAsync(async () =>
+        parseSyncOnLoginResult(
+          await glue.fscp_sync_on_login(
+            JSON.stringify({
+              ownerUserUuid: params.ownerUserUuid,
+              profileId: params.profileId,
+              accountPassword: params.accountPassword,
+              autoPublishOnMismatch: params.autoPublishOnMismatch,
+              preferBackupOverLocal: params.preferBackupOverLocal,
+              forceRestoreFromBackupOnLogin: params.forceRestoreFromBackupOnLogin,
+              skipKeyBackupUpload: params.skipKeyBackupUpload,
+              authoritativeOverwrite: params.authoritativeOverwrite,
+            }),
+          ),
+        ),
+      ),
+    ensureKeyBackup: (params) =>
+      guardedAsync(async () =>
+        parseEnsureKeyBackupResult(
+          await glue.fscp_ensure_key_backup(
+            JSON.stringify({
+              ownerUserUuid: params.ownerUserUuid,
+              profileId: params.profileId,
+              accountPassword: params.accountPassword,
+              authoritativeOverwrite: params.authoritativeOverwrite,
+            }),
+          ),
+        ),
+      ),
+    checkEpoch: (params) =>
+      guardedAsync(async () =>
+        parseEpochCheckResponse(
+          await glue.fscp_check_epoch(
+            JSON.stringify({
+              ownerUserUuid: params.ownerUserUuid,
+              profileId: params.profileId,
+              payload: params.payload,
+            }),
+          ),
+        ),
+      ),
   };
 }
 
@@ -1521,6 +1826,246 @@ function parseOrganizerState(state: Record<string, unknown>): FscpOrganizerState
   return state as unknown as FscpOrganizerState;
 }
 
+/** The six operation names of the seam, in the Rust table order. */
+const FSCP_TRANSPORT_OPS: readonly FscpTransportOp[] = Object.freeze([
+  "getE2eState",
+  "getKeyBackup",
+  "putKeyBackup",
+  "putMyE2ePublicKey",
+  "tryGetUserE2ePublicKey",
+  "checkEpoch",
+]);
+
+const FSCP_BOOTSTRAP_STATUSES: readonly FscpBootstrapStatusName[] = Object.freeze([
+  "ready",
+  "not_initialized",
+  "needs_restore",
+  "wrong_password",
+  "backup_not_found",
+  "key_mismatch",
+  "orphan_local_profile",
+  "registration_pending",
+  "transient_error",
+]);
+
+const FSCP_TRANSPORT_FAILURE_CLASSES: readonly FscpTransportFailureClassName[] = Object.freeze([
+  "transient",
+  "wrong_password",
+  "not_found",
+  "permanent",
+]);
+
+const FSCP_PENDING_OPERATIONS: readonly FscpPendingOperationName[] = Object.freeze([
+  "publish",
+  "sync_device_uuid",
+]);
+
+const FSCP_BACKUP_SKIP_REASONS: readonly FscpBackupSkipReasonName[] = Object.freeze([
+  "not_ready",
+  "locked_or_frozen",
+  "unchanged",
+  "no_password",
+  "conflict",
+  "upload_error",
+  "not_authenticated",
+  "pubkey_mismatch",
+  "self_check_failed",
+  "malformed",
+  "kdf_failed",
+  "transient_error",
+]);
+
+/** Narrow one frozen vocabulary member, or fail the call. */
+function oneOf<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  key: string,
+  what: string,
+): T {
+  if (typeof value === "string" && (allowed as readonly string[]).includes(value)) {
+    return value as T;
+  }
+  throw new FscpFacadeError(`FSCP facade returned ${what} with an unexpected ${key}`, null);
+}
+
+/** Narrow an optional frozen vocabulary member; an absent key stays absent. */
+function optionalOneOf<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  key: string,
+  what: string,
+): T | undefined {
+  return value === undefined ? undefined : oneOf(value, allowed, key, what);
+}
+
+/** Parse the request envelope Rust hands the host callback. */
+function parseTransportRequest(raw: string): FscpTransportRequest {
+  const what = "transport request";
+  const record = parseJsonRecord(raw, what);
+  const op = oneOf(record.op, FSCP_TRANSPORT_OPS, "op", what);
+  switch (op) {
+    case "tryGetUserE2ePublicKey":
+      return { op, ownerUserUuid: requiredString(record, "ownerUserUuid", what) };
+    case "putMyE2ePublicKey":
+    case "putKeyBackup":
+    case "checkEpoch":
+      if (!("payload" in record)) {
+        throw new FscpFacadeError(`FSCP facade sent a ${what} without payload`, null);
+      }
+      return { op, payload: record.payload };
+    case "getE2eState":
+    case "getKeyBackup":
+      return { op };
+  }
+}
+
+/**
+ * Check an answer before it reaches Rust: the facade rejects anything outside the frozen envelope
+ * with `transportResponseInvalid`, and an unclassified handler result must not be reported as a
+ * network failure it never observed.
+ */
+function normalizeTransportResponse(response: unknown): FscpTransportResponse {
+  if (typeof response !== "object" || response === null) {
+    return { ok: false, error: "protocol" };
+  }
+  const candidate = response as { ok?: unknown; body?: unknown; error?: unknown };
+  if (candidate.ok === true) {
+    return { ok: true, body: candidate.body ?? null };
+  }
+  if (candidate.ok !== false) {
+    return { ok: false, error: "protocol" };
+  }
+  const error = candidate.error;
+  if (error === "network" || error === "deadline" || error === "protocol") {
+    return { ok: false, error };
+  }
+  if (typeof error === "object" && error !== null) {
+    const status = (error as { status?: unknown }).status;
+    if (typeof status === "number" && Number.isInteger(status) && status >= 0 && status <= 65_535) {
+      return { ok: false, error: { status } };
+    }
+  }
+  return { ok: false, error: "protocol" };
+}
+
+function parseBootstrapProjection(raw: string): FscpBootstrapProjection {
+  return parseBootstrapProjectionRecord(parseJsonRecord(raw, "bootstrap projection"));
+}
+
+function parseBootstrapProjectionRecord(
+  record: Record<string, unknown>,
+): FscpBootstrapProjection {
+  const what = "bootstrap projection";
+  const hasLocalMaterial = record.hasLocalMaterial;
+  if (typeof hasLocalMaterial !== "boolean") {
+    throw new FscpFacadeError(`FSCP facade returned ${what} without hasLocalMaterial`, null);
+  }
+  const projection: {
+    -readonly [K in keyof FscpBootstrapProjection]: FscpBootstrapProjection[K];
+  } = {
+    status: oneOf(record.status, FSCP_BOOTSTRAP_STATUSES, "status", what),
+    hasLocalMaterial,
+  };
+  const reason = optionalOneOf(record.reason, FSCP_PENDING_OPERATIONS, "reason", what);
+  if (reason !== undefined) projection.reason = reason;
+  const failureClass = optionalOneOf(
+    record.failureClass,
+    FSCP_TRANSPORT_FAILURE_CLASSES,
+    "failureClass",
+    what,
+  );
+  if (failureClass !== undefined) projection.failureClass = failureClass;
+  if ("deviceKeyId" in record) {
+    const deviceKeyId = record.deviceKeyId;
+    if (deviceKeyId !== null && typeof deviceKeyId !== "string") {
+      throw new FscpFacadeError(`FSCP facade returned ${what} with an unexpected deviceKeyId`, null);
+    }
+    projection.deviceKeyId = deviceKeyId;
+  }
+  if ("keyEpochId" in record) {
+    projection.keyEpochId = requiredString(record, "keyEpochId", what);
+  }
+  if ("agreementPublicKeyBase64Url" in record) {
+    projection.agreementPublicKeyBase64Url = requiredString(
+      record,
+      "agreementPublicKeyBase64Url",
+      what,
+    );
+  }
+  if ("signingPublicKeyBase64Url" in record) {
+    projection.signingPublicKeyBase64Url = requiredString(
+      record,
+      "signingPublicKeyBase64Url",
+      what,
+    );
+  }
+  if ("backupRevision" in record) {
+    projection.backupRevision = requiredNumber(record, "backupRevision", what);
+  }
+  if ("read" in record) {
+    const read = requiredRecord(record, "read", what);
+    if (typeof read.e2eState !== "boolean" || typeof read.backup !== "boolean") {
+      throw new FscpFacadeError(`FSCP facade returned ${what} with an unexpected read`, null);
+    }
+    projection.read = { e2eState: read.e2eState, backup: read.backup };
+  }
+  return projection;
+}
+
+function parseSyncOnLoginResult(raw: string): FscpSyncOnLoginResult {
+  const what = "login sync result";
+  const record = parseJsonRecord(raw, what);
+  const backupUploaded = record.backupUploaded;
+  if (typeof backupUploaded !== "boolean") {
+    throw new FscpFacadeError(`FSCP facade returned ${what} without backupUploaded`, null);
+  }
+  const result: {
+    -readonly [K in keyof FscpSyncOnLoginResult]: FscpSyncOnLoginResult[K];
+  } = {
+    bootstrap: parseBootstrapProjectionRecord(requiredRecord(record, "bootstrap", what)),
+    backupUploaded,
+  };
+  const skipReason = optionalOneOf(record.skipReason, FSCP_BACKUP_SKIP_REASONS, "skipReason", what);
+  if (skipReason !== undefined) result.skipReason = skipReason;
+  return result;
+}
+
+function parseEnsureKeyBackupResult(raw: string): FscpEnsureKeyBackupResult {
+  const what = "key backup result";
+  const record = parseJsonRecord(raw, what);
+  const uploaded = record.uploaded;
+  if (typeof uploaded !== "boolean") {
+    throw new FscpFacadeError(`FSCP facade returned ${what} without uploaded`, null);
+  }
+  const result: {
+    -readonly [K in keyof FscpEnsureKeyBackupResult]: FscpEnsureKeyBackupResult[K];
+  } = { uploaded };
+  const skipReason = optionalOneOf(record.skipReason, FSCP_BACKUP_SKIP_REASONS, "skipReason", what);
+  if (skipReason !== undefined) result.skipReason = skipReason;
+  return result;
+}
+
+function parseEpochCheckResponse(raw: string): FscpEpochCheckResponse {
+  const what = "epoch check answer";
+  const record = parseJsonRecord(raw, what);
+  if (record.ok === true) {
+    return { ok: true, body: "body" in record ? record.body : null };
+  }
+  if (record.ok === false) {
+    const error = record.error;
+    if (error === "network" || error === "deadline" || error === "protocol") {
+      return { ok: false, error };
+    }
+    if (typeof error === "object" && error !== null) {
+      const status = (error as { status?: unknown }).status;
+      if (typeof status === "number" && Number.isInteger(status)) {
+        return { ok: false, error: { status } };
+      }
+    }
+  }
+  throw new FscpFacadeError(`FSCP facade returned an unexpected ${what}`, null);
+}
+
 /** Runtime check that the loaded module is the `fscp` wasm-bindgen profile. */
 function assertFscpWasmGlue(module: unknown): FscpWasmGlue {
   if (typeof module !== "object" || module === null) {
@@ -1559,6 +2104,11 @@ function assertFscpWasmGlue(module: unknown): FscpWasmGlue {
     typeof candidate.fscp_plaintext_preview === "function" &&
     typeof candidate.fscp_dm_conversation_uuid === "function" &&
     typeof candidate.fscp_is_dm_wire === "function" &&
+    typeof candidate.fscp_transport_set === "function" &&
+    typeof candidate.fscp_resolve_material === "function" &&
+    typeof candidate.fscp_sync_on_login === "function" &&
+    typeof candidate.fscp_ensure_key_backup === "function" &&
+    typeof candidate.fscp_check_epoch === "function" &&
     typeof candidate.FscpSessionState === "function" &&
     typeof candidate.FscpReplayGate === "function";
   if (!shape) {

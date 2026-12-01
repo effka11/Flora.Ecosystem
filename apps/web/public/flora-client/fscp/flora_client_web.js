@@ -474,13 +474,14 @@ export function fscp_bootstrap_key_backup_plaintext(params_json) {
  * Exactly one of `messageBody` (one text block) and `messagePayload` (a raw plaintext object:
  * blocks, reply, media) must be set. Material and the sender agreement key stay in Rust: the
  * caller passes ids only, and the receiver publishes the agreement public key it is addressed to.
- * `senderUserUuid` is normally the stored owner; it is the id the envelope claims and signs, so a
- * caller that passes another account writes a self-signed inconsistency and the receiver rejects
- * it at its own sender pin.
+ * `senderUserUuid` must be the stored owner: it is the id the envelope claims and signs, so the
+ * facade refuses any other account with [`FscpFacadeErrorCode::InvalidBuildInput`] instead of
+ * writing a self-signed inconsistency.
  *
  * # Errors
  *
- * Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] for a malformed id, key or timestamp and for
+ * Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] for a malformed id, key or timestamp,
+ * [`FscpFacadeErrorCode::InvalidBuildInput`] when the sender is not the stored owner, and for
  * a `messageBody`/`messagePayload` pair that is not exactly one of the two,
  * [`FscpFacadeErrorCode::ProfileNotStored`] when this namespace holds no profile,
  * [`FscpFacadeErrorCode::InvalidSessionState`] when the stored record does not decode,
@@ -539,6 +540,30 @@ export function fscp_build_organizer_envelope(params_json) {
     const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.fscp_build_organizer_envelope(ptr0, len0);
+    return ret;
+}
+
+/**
+ * `POST` the FSCP epoch check and return the answer envelope.
+ *
+ * The only transport entry that needs no stored profile: `ownerUserUuid` and `profileId` are part
+ * of the uniform params shape (and are validated as such), while the host owns the route, the
+ * session and the CSRF token. The success answer is `{"ok": true, "body": <server body>}`; a
+ * transport failure is reported with the same envelope the host uses, so the caller can skip the
+ * check on an unknown answer.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::TransportNotConfigured`] when the host never configured the seam,
+ * [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object and
+ * [`FscpFacadeErrorCode::TransportResponseInvalid`] when the host answered garbage.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_check_epoch(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_check_epoch(ptr0, len0);
     return ret;
 }
 
@@ -613,6 +638,31 @@ export function fscp_dm_conversation_uuid(owner_user_uuid, peer_user_uuid) {
     } finally {
         wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
+}
+
+/**
+ * Create or heal the server password backup from the material stored on this device.
+ *
+ * The entry reads the sealed profile, confirms the server-published agreement key is this
+ * device's, and writes only when the password and the authority guards pass — the ordered checks
+ * of `ensure_key_backup_on_server`. `authoritativeOverwrite` is `true` only where the password was
+ * just proven current (`e2e_security.md` §570). The result is `{uploaded, skipReason?}`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::BackupBuildFailed`] for a local build refusal and
+ * [`FscpFacadeErrorCode::OrchestrationFailed`] for a transport or server-key fault (the TS entry
+ * rejects its promise at that point), plus [`FscpFacadeErrorCode::ProfileNotStored`] when the
+ * namespace holds no profile and the seam / sealed-store codes described on
+ * [`fscp_resolve_material`].
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_ensure_key_backup(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_ensure_key_backup(ptr0, len0);
+    return ret;
 }
 
 /**
@@ -961,6 +1011,30 @@ export function fscp_replay_gate_new() {
 }
 
 /**
+ * Resolve what this device should do about the account's E2E keys, over the host transport.
+ *
+ * Runs the full `flora-client-fscp` resolve with the sealed store, the per-owner Web Lock, the
+ * platform clock/RNG and the default retry budget. The material stays in Rust: the result is the
+ * public projection (status, failure class, device/epoch ids, public halves, read flags); no key
+ * bytes and no state blob cross the boundary.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::TransportNotConfigured`] when the host never configured the seam
+ * (before the store is opened), [`FscpFacadeErrorCode::InvalidParams`] for a malformed params
+ * object, [`FscpFacadeErrorCode::TransportResponseInvalid`] when the host answered garbage, and the
+ * sealed-store / entropy codes of a local fault.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_resolve_material(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_resolve_material(ptr0, len0);
+    return ret;
+}
+
+/**
  * Decode and authenticate a password backup, then restore it into the sealed store.
  *
  * The backup payload is opened first and the store is written last, so a wrong password, a
@@ -1111,6 +1185,39 @@ export function fscp_safety_number_v2(conversation_uuid, user_uuid_a, key_epoch_
     } finally {
         wasm.__wbindgen_free(deferred11_0, deferred11_1, 1);
     }
+}
+
+/**
+ * Resolve the device material, then heal or create the server password backup.
+ *
+ * This is `syncFscpOnLogin`: the resolve followed by the ensure under one budget. The ensure's own
+ * failures stay the soft `backupUploaded: false` + skip reason the TS catches; a publish or
+ * retry-pending fault is awaited outside that catch in the kernel and therefore throws
+ * [`FscpFacadeErrorCode::OrchestrationFailed`], exactly like the TS promise rejects.
+ *
+ * # Errors
+ *
+ * Throws the same codes as [`fscp_resolve_material`], plus
+ * [`FscpFacadeErrorCode::OrchestrationFailed`] for a hard publish/retry-pending failure.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_sync_on_login(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_sync_on_login(ptr0, len0);
+    return ret;
+}
+
+/**
+ * Store the host transport callback of this JS realm (`setTransport` in the TS wrapper).
+ *
+ * The host callback takes the request JSON string and resolves with the response JSON string; see
+ * [`super::fscp_transport`] for the frozen envelope. Called once at app start.
+ * @param {Function} callback
+ */
+export function fscp_transport_set(callback) {
+    wasm.fscp_transport_set(callback);
 }
 
 /**
@@ -1337,6 +1444,16 @@ function __wbg_get_imports() {
             const ret = result;
             return ret;
         },
+        __wbg_instanceof_Promise_4cb210c0b8f8c959: function(arg0) {
+            let result;
+            try {
+                result = arg0 instanceof Promise;
+            } catch (_) {
+                result = false;
+            }
+            const ret = result;
+            return ret;
+        },
         __wbg_instanceof_Response_c8b64b2256f01bec: function(arg0) {
             let result;
             try {
@@ -1478,6 +1595,10 @@ function __wbg_get_imports() {
             const ret = arg0.result;
             return ret;
         }, arguments); },
+        __wbg_setTimeout_cfa2cf195c3738db: function() { return handleError(function (arg0, arg1, arg2) {
+            const ret = arg0.setTimeout(arg1, arg2);
+            return ret;
+        }, arguments); },
         __wbg_set_0de9c62c23d04ad5: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
             arg0.set(getStringFromWasm0(arg1, arg2), getStringFromWasm0(arg3, arg4));
         }, arguments); },
@@ -1553,7 +1674,7 @@ function __wbg_get_imports() {
             return ret;
         }, arguments); },
         __wbindgen_cast_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 261, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 285, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },

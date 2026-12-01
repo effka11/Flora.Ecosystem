@@ -21,6 +21,9 @@ import {
   type FscpRecoveryBackupPayload,
   type FscpReplayIdentity,
   type FscpSessionState,
+  type FscpTransportHandler,
+  type FscpTransportRequest,
+  type FscpTransportResponse,
   type FscpWasmGlue,
   type FscpWasmReplayGate,
 } from "./wasm.js";
@@ -156,6 +159,31 @@ const ORGANIZER_OPENED = JSON.stringify({
   updatedAt: CREATED_AT_FIXTURE,
 });
 
+/** Public projection the resolve entry returns: status, ids and public halves only. */
+const RESOLVE_PROJECTION = JSON.stringify({
+  status: "ready",
+  hasLocalMaterial: true,
+  deviceKeyId: "77777777-7777-4777-8777-777777777777",
+  keyEpochId: EPOCH_ID,
+  agreementPublicKeyBase64Url: "agreement-public",
+  signingPublicKeyBase64Url: "signing-public",
+  backupRevision: 3,
+  read: { e2eState: true, backup: true },
+});
+
+/** Result of the login sync: the bootstrap projection plus the upload outcome. */
+const SYNC_RESULT = JSON.stringify({
+  bootstrap: {
+    status: "ready",
+    hasLocalMaterial: true,
+    deviceKeyId: null,
+    keyEpochId: EPOCH_ID,
+    agreementPublicKeyBase64Url: "agreement-public",
+    signingPublicKeyBase64Url: "signing-public",
+  },
+  backupUploaded: true,
+});
+
 type StateCalls = {
   open: unknown[][];
   build: unknown[][];
@@ -231,7 +259,7 @@ function fakeGate(
 function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
   return {
     default: async () => undefined,
-    fscp_abi_version: () => 3,
+    fscp_abi_version: () => 4,
     fscp_import_session_state: () => fakeState().state,
     fscp_open_dm_envelope: () => PLAINTEXT_FIXTURE,
     fscp_safety_number: () => "hex",
@@ -273,6 +301,12 @@ function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
     fscp_dm_conversation_uuid: () => "52abff2c-0064-5740-8062-e4d72a7f6c5f",
     fscp_is_dm_wire: (payload?: string | null) =>
       typeof payload === "string" && payload.startsWith("fscp1:"),
+    fscp_transport_set: () => undefined,
+    fscp_resolve_material: async () => RESOLVE_PROJECTION,
+    fscp_sync_on_login: async () => SYNC_RESULT,
+    fscp_ensure_key_backup: async () => JSON.stringify({ uploaded: true }),
+    fscp_check_epoch: async () =>
+      JSON.stringify({ ok: true, body: { currentEpoch: 2, currentSequence: 5 } }),
     FscpSessionState: function FscpSessionState() {},
     FscpReplayGate: function FscpReplayGate() {},
     ...overrides,
@@ -280,14 +314,14 @@ function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
 }
 
 describe("initFscpFacade", () => {
-  it("loads the fscp artifact path and checks ABI v3", async () => {
+  it("loads the fscp artifact path and checks ABI v4", async () => {
     const loadModule = vi.fn(async () => glue());
     const facade = await initFscpFacade({ loadModule });
 
     expect(loadModule).toHaveBeenCalledWith(FSCP_WASM_MODULE_PATH);
     expect(FSCP_WASM_MODULE_PATH).toBe("/flora-client/fscp/flora_client_web.js");
-    expect(FSCP_FACADE_ABI_VERSION).toBe(3);
-    expect(facade.fscpAbiVersion()).toBe(3);
+    expect(FSCP_FACADE_ABI_VERSION).toBe(4);
+    expect(facade.fscpAbiVersion()).toBe(4);
   });
 
   it("rejects an artifact that is not the fscp profile", async () => {
@@ -320,7 +354,7 @@ describe("initFscpFacade", () => {
 
   it("rejects an unsupported ABI", async () => {
     await expect(
-      initFscpFacade({ loadModule: async () => glue({ fscp_abi_version: () => 4 }) }),
+      initFscpFacade({ loadModule: async () => glue({ fscp_abi_version: () => 5 }) }),
     ).rejects.toMatchObject({ name: "FscpFacadeError", code: null });
   });
 });
@@ -339,10 +373,12 @@ describe("session state", () => {
       "buildDmWire",
       "buildGroupWire",
       "buildOrganizerWire",
+      "checkEpoch",
       "createKeyBackup",
       "createRecoveryBackup",
       "createReplayGate",
       "dmConversationUuid",
+      "ensureKeyBackup",
       "fscpAbiVersion",
       "importSessionState",
       "isDmWire",
@@ -360,10 +396,13 @@ describe("session state", () => {
       "recoveryPhraseGenerate",
       "recoveryPhraseNormalize",
       "recoveryPhraseValidate",
+      "resolveMaterial",
       "restoreKeyBackup",
       "restoreRecoveryBackup",
       "safetyNumber",
       "safetyNumberV2",
+      "setTransport",
+      "syncOnLogin",
     ]);
     expect(Object.keys(state).sort()).toEqual([
       "buildDmEnvelope",
@@ -399,7 +438,7 @@ describe("session state", () => {
 });
 
 describe("error codes and verdicts", () => {
-  it("mirrors the frozen Rust codes 1..=32", () => {
+  it("mirrors the frozen Rust codes 1..=35", () => {
     expect(FSCP_FACADE_ERROR_CODES).toEqual({
       invalidSessionState: 1,
       sessionStateSerialization: 2,
@@ -433,10 +472,13 @@ describe("error codes and verdicts", () => {
       invalidBuildInput: 30,
       invalidParams: 31,
       backupOwnerMismatch: 32,
+      transportNotConfigured: 33,
+      transportResponseInvalid: 34,
+      orchestrationFailed: 35,
     });
     expect(Object.values(FSCP_FACADE_ERROR_CODES).sort((a, b) => a - b)).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-      26, 27, 28, 29, 30, 31, 32,
+      26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
     ]);
   });
 
@@ -1660,6 +1702,16 @@ describe("transport-free error codes", () => {
       invoke: (facade) =>
         facade.restoreKeyBackup({ ...PROFILE_REF, payloadJson: "{}", password: "pw" }),
     },
+    {
+      name: "orchestrationFailed",
+      patch: {
+        fscp_ensure_key_backup: async () => {
+          throw FSCP_FACADE_ERROR_CODES.orchestrationFailed;
+        },
+      },
+      invoke: (facade) =>
+        facade.ensureKeyBackup({ ...PROFILE_REF, accountPassword: "pw" }),
+    },
   ];
 
   it.each(NEW_CODE_CASES)("maps $name onto its typed code", async ({ name, patch, invoke }) => {
@@ -1669,6 +1721,252 @@ describe("transport-free error codes", () => {
       name: "FscpFacadeError",
       code: FSCP_FACADE_ERROR_CODES[name],
     });
+  });
+});
+
+describe("transport seam", () => {
+  /** One installed callback: what wasm calls with a request JSON string. */
+  type InstalledCallback = (requestJson: string) => Promise<string>;
+
+  async function facadeWithTransport(handler: FscpTransportHandler): Promise<{
+    facade: FscpFacade;
+    installed: InstalledCallback[];
+  }> {
+    const installed: InstalledCallback[] = [];
+    const facade = await initFscpFacade({
+      loadModule: async () =>
+        glue({
+          fscp_transport_set: (callback) => {
+            installed.push(callback);
+          },
+        }),
+    });
+    facade.setTransport(handler);
+    return { facade, installed };
+  }
+
+  it("hands the handler one typed request and answers wasm with a string", async () => {
+    const handler = vi.fn(
+      async (_request: FscpTransportRequest): Promise<FscpTransportResponse> => ({
+        ok: true as const,
+        body: { state: "ready" },
+      }),
+    );
+    const { installed } = await facadeWithTransport(handler);
+    expect(installed).toHaveLength(1);
+
+    const answer = await installed[0]('{"op":"getE2eState"}');
+
+    // The wrapper hands the host exactly one argument: the parsed request, never internals.
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0]).toHaveLength(1);
+    expect(handler.mock.calls[0]).toEqual([{ op: "getE2eState" }]);
+    expect(typeof answer).toBe("string");
+    expect(JSON.parse(answer)).toEqual({ ok: true, body: { state: "ready" } });
+  });
+
+  it("forwards the owner of a peer-key read and the payload of a write", async () => {
+    const handler = vi.fn(
+      async (_request: FscpTransportRequest): Promise<FscpTransportResponse> => ({
+        ok: true as const,
+        body: { stored: true },
+      }),
+    );
+    const { installed } = await facadeWithTransport(handler);
+
+    await installed[0]('{"op":"tryGetUserE2ePublicKey","ownerUserUuid":"4d0f"}');
+    await installed[0]('{"op":"putKeyBackup","payload":{"keyBackup":{}}}');
+
+    expect(handler.mock.calls).toEqual([
+      [{ op: "tryGetUserE2ePublicKey", ownerUserUuid: "4d0f" }],
+      [{ op: "putKeyBackup", payload: { keyBackup: {} } }],
+    ]);
+  });
+
+  it("serializes a status answer and refuses an unknown failure name", async () => {
+    const status = vi.fn(
+      async (_request: FscpTransportRequest): Promise<FscpTransportResponse> => ({
+        ok: false as const,
+        error: { status: 404 },
+      }),
+    );
+    const { installed } = await facadeWithTransport(status);
+    expect(JSON.parse(await installed[0]('{"op":"getKeyBackup"}'))).toEqual({
+      ok: false,
+      error: { status: 404 },
+    });
+
+    const unknown = vi.fn(
+      async (_request: FscpTransportRequest): Promise<FscpTransportResponse> =>
+        ({ ok: false, error: "boom" }) as unknown as FscpTransportResponse,
+    );
+    const second = await facadeWithTransport(unknown);
+    expect(JSON.parse(await second.installed[0]('{"op":"getKeyBackup"}'))).toEqual({
+      ok: false,
+      error: "protocol",
+    });
+  });
+
+  it("answers an unclassified handler exception as protocol", async () => {
+    const throwing = vi.fn(
+      async (_request: FscpTransportRequest): Promise<FscpTransportResponse> => {
+        throw new Error("boom");
+      },
+    );
+    const { installed } = await facadeWithTransport(throwing);
+    expect(JSON.parse(await installed[0]('{"op":"getE2eState"}'))).toEqual({
+      ok: false,
+      error: "protocol",
+    });
+  });
+
+  it("refuses a request it cannot read without calling the handler", async () => {
+    const handler = vi.fn(
+      async (_request: FscpTransportRequest): Promise<FscpTransportResponse> => ({
+        ok: true as const,
+        body: null,
+      }),
+    );
+    const { installed } = await facadeWithTransport(handler);
+
+    expect(JSON.parse(await installed[0]('{"op":"unknown"}'))).toEqual({
+      ok: false,
+      error: "protocol",
+    });
+    expect(JSON.parse(await installed[0]("not json"))).toEqual({ ok: false, error: "protocol" });
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe("orchestration entries", () => {
+  it("resolveMaterial forwards the profile and parses the projection", async () => {
+    const call = vi.fn(async (_paramsJson: string) => RESOLVE_PROJECTION);
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_resolve_material: call }),
+    });
+
+    const projection = await facade.resolveMaterial({
+      ownerUserUuid: PROFILE_REF.ownerUserUuid,
+      profileId: PROFILE_REF.profileId,
+      accountPassword: "correct horse",
+      preferBackupOverLocal: true,
+    });
+
+    expect(JSON.parse(call.mock.calls[0][0])).toEqual({
+      ownerUserUuid: PROFILE_REF.ownerUserUuid,
+      profileId: PROFILE_REF.profileId,
+      accountPassword: "correct horse",
+      preferBackupOverLocal: true,
+    });
+    expect(projection).toEqual({
+      status: "ready",
+      hasLocalMaterial: true,
+      deviceKeyId: "77777777-7777-4777-8777-777777777777",
+      keyEpochId: EPOCH_ID,
+      agreementPublicKeyBase64Url: "agreement-public",
+      signingPublicKeyBase64Url: "signing-public",
+      backupRevision: 3,
+      read: { e2eState: true, backup: true },
+    });
+  });
+
+  it("syncOnLogin forwards every option and parses the result", async () => {
+    const call = vi.fn(async (_paramsJson: string) => SYNC_RESULT);
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_sync_on_login: call }),
+    });
+
+    const result = await facade.syncOnLogin({
+      ownerUserUuid: PROFILE_REF.ownerUserUuid,
+      profileId: PROFILE_REF.profileId,
+      accountPassword: "correct horse",
+      autoPublishOnMismatch: false,
+      skipKeyBackupUpload: true,
+    });
+
+    expect(JSON.parse(call.mock.calls[0][0])).toEqual({
+      ownerUserUuid: PROFILE_REF.ownerUserUuid,
+      profileId: PROFILE_REF.profileId,
+      accountPassword: "correct horse",
+      autoPublishOnMismatch: false,
+      skipKeyBackupUpload: true,
+    });
+    expect(result).toEqual({
+      backupUploaded: true,
+      bootstrap: {
+        status: "ready",
+        hasLocalMaterial: true,
+        deviceKeyId: null,
+        keyEpochId: EPOCH_ID,
+        agreementPublicKeyBase64Url: "agreement-public",
+        signingPublicKeyBase64Url: "signing-public",
+      },
+    });
+  });
+
+  it("ensureKeyBackup forwards the password, the authority flag and parses the outcome", async () => {
+    const call = vi.fn(async (_paramsJson: string) =>
+      JSON.stringify({ uploaded: false, skipReason: "no_password" }),
+    );
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_ensure_key_backup: call }),
+    });
+
+    const result = await facade.ensureKeyBackup({
+      ownerUserUuid: PROFILE_REF.ownerUserUuid,
+      profileId: PROFILE_REF.profileId,
+      accountPassword: "correct horse",
+      authoritativeOverwrite: true,
+    });
+
+    expect(JSON.parse(call.mock.calls[0][0])).toEqual({
+      ownerUserUuid: PROFILE_REF.ownerUserUuid,
+      profileId: PROFILE_REF.profileId,
+      accountPassword: "correct horse",
+      authoritativeOverwrite: true,
+    });
+    expect(result).toEqual({ uploaded: false, skipReason: "no_password" });
+  });
+
+  it("checkEpoch forwards the payload and returns the answer envelope", async () => {
+    const call = vi.fn(async (_paramsJson: string) =>
+      JSON.stringify({ ok: true, body: { currentEpoch: 2, currentSequence: 5 } }),
+    );
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_check_epoch: call }),
+    });
+
+    const answer = await facade.checkEpoch({
+      ownerUserUuid: PROFILE_REF.ownerUserUuid,
+      profileId: PROFILE_REF.profileId,
+      payload: { lastEpoch: 1 },
+    });
+
+    expect(JSON.parse(call.mock.calls[0][0])).toEqual({
+      ownerUserUuid: PROFILE_REF.ownerUserUuid,
+      profileId: PROFILE_REF.profileId,
+      payload: { lastEpoch: 1 },
+    });
+    expect(answer).toEqual({ ok: true, body: { currentEpoch: 2, currentSequence: 5 } });
+  });
+
+  it("maps the transport seam codes onto FscpFacadeError", async () => {
+    for (const name of ["transportNotConfigured", "transportResponseInvalid"] as const) {
+      const facade = await initFscpFacade({
+        loadModule: async () =>
+          glue({
+            fscp_resolve_material: async () => {
+              throw FSCP_FACADE_ERROR_CODES[name];
+            },
+          }),
+      });
+      await expect(
+        facade.resolveMaterial({
+          ownerUserUuid: PROFILE_REF.ownerUserUuid,
+          profileId: PROFILE_REF.profileId,
+        }),
+      ).rejects.toMatchObject({ name: "FscpFacadeError", code: FSCP_FACADE_ERROR_CODES[name] });
+    }
   });
 });
 
@@ -1687,9 +1985,11 @@ describe("the checked-in artifact matches this wrapper", () => {
     "fscp_build_dm_envelope",
     "fscp_build_group_envelope",
     "fscp_build_organizer_envelope",
+    "fscp_check_epoch",
     "fscp_create_key_backup",
     "fscp_create_recovery_backup",
     "fscp_dm_conversation_uuid",
+    "fscp_ensure_key_backup",
     "fscp_import_session_state",
     "fscp_is_dm_wire",
     "fscp_is_group_wire",
@@ -1706,10 +2006,13 @@ describe("the checked-in artifact matches this wrapper", () => {
     "fscp_recovery_phrase_normalize",
     "fscp_recovery_phrase_validate",
     "fscp_replay_gate_new",
+    "fscp_resolve_material",
     "fscp_restore_key_backup",
     "fscp_restore_recovery_backup",
     "fscp_safety_number",
     "fscp_safety_number_v2",
+    "fscp_sync_on_login",
+    "fscp_transport_set",
   ] as const;
 
   it("declares every export the wrapper calls", () => {

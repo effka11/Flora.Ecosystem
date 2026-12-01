@@ -23,11 +23,13 @@
 //! | [`flora_client_state::MacAdapter`] | [`WebCryptoMac`] | `crypto.subtle.sign`/`verify`, HMAC-SHA-256 |
 //! | [`flora_client_state::StateStore`] | [`IdbStateStore`] | IndexedDB `envelopes`/`keys` |
 //! | [`flora_client_state::KeyMetaStore`] | [`IdbKeyMetaStore`] | IndexedDB `keyMeta` |
+//! | `flora_client_fscp::E2eApi` | [`fscp_transport::WebE2eApi`] | the host JS callback stored by `fscp_transport_set` |
 //!
 //! The adapters are Rust API for the later `wasm-entry` composition (Stage 2B, P4). Only the
 //! facade functions are exported across the wasm boundary: [`SignalsCore`], the state self-checks,
 //! `planShadowImport`/`applyShadowImport`, `dryRunProductionImport` and the `fscp` facade
-//! ([`fscp_facade`]: ABI version, opaque session state, DM open, safety number).
+//! ([`fscp_facade`]: ABI version, opaque session state, DM open, safety number, the transport-free
+//! profile surface and the four orchestration entries over [`fscp_transport`]).
 //!
 //! # Deliberately absent
 //!
@@ -45,6 +47,8 @@ pub mod facade;
 pub mod fscp;
 #[cfg(feature = "fscp")]
 pub mod fscp_facade;
+#[cfg(feature = "fscp")]
+pub mod fscp_transport;
 #[cfg(all(feature = "bindings", feature = "fscp"))]
 pub mod production_import;
 pub mod rng;
@@ -73,7 +77,15 @@ pub use fscp::{
 #[cfg(feature = "fscp")]
 pub use fscp_facade::{
     FSCP_FACADE_ABI_VERSION, FscpFacadeErrorCode, FscpSessionState, fscp_abi_version,
-    fscp_import_session_state, fscp_open_dm_envelope, fscp_safety_number,
+    fscp_check_epoch, fscp_ensure_key_backup, fscp_import_session_state, fscp_open_dm_envelope,
+    fscp_resolve_material, fscp_safety_number, fscp_sync_on_login,
+};
+#[cfg(all(feature = "bindings", feature = "fscp"))]
+pub use fscp_transport::set_transport;
+#[cfg(feature = "fscp")]
+pub use fscp_transport::{
+    FscpTransportOperation, FscpTransportReply, FscpTransportRequest, JsTransport, WasmJsTransport,
+    WebE2eApi, configured_api, parse_transport_reply,
 };
 #[cfg(all(feature = "bindings", feature = "fscp"))]
 pub use production_import::dry_run_production_import_facade;

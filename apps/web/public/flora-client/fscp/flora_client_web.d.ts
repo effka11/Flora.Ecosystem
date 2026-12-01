@@ -236,13 +236,14 @@ export function fscp_bootstrap_key_backup_plaintext(params_json: string): Promis
  * Exactly one of `messageBody` (one text block) and `messagePayload` (a raw plaintext object:
  * blocks, reply, media) must be set. Material and the sender agreement key stay in Rust: the
  * caller passes ids only, and the receiver publishes the agreement public key it is addressed to.
- * `senderUserUuid` is normally the stored owner; it is the id the envelope claims and signs, so a
- * caller that passes another account writes a self-signed inconsistency and the receiver rejects
- * it at its own sender pin.
+ * `senderUserUuid` must be the stored owner: it is the id the envelope claims and signs, so the
+ * facade refuses any other account with [`FscpFacadeErrorCode::InvalidBuildInput`] instead of
+ * writing a self-signed inconsistency.
  *
  * # Errors
  *
- * Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] for a malformed id, key or timestamp and for
+ * Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] for a malformed id, key or timestamp,
+ * [`FscpFacadeErrorCode::InvalidBuildInput`] when the sender is not the stored owner, and for
  * a `messageBody`/`messagePayload` pair that is not exactly one of the two,
  * [`FscpFacadeErrorCode::ProfileNotStored`] when this namespace holds no profile,
  * [`FscpFacadeErrorCode::InvalidSessionState`] when the stored record does not decode,
@@ -284,6 +285,23 @@ export function fscp_build_group_envelope(params_json: string): Promise<string>;
 export function fscp_build_organizer_envelope(params_json: string): Promise<string>;
 
 /**
+ * `POST` the FSCP epoch check and return the answer envelope.
+ *
+ * The only transport entry that needs no stored profile: `ownerUserUuid` and `profileId` are part
+ * of the uniform params shape (and are validated as such), while the host owns the route, the
+ * session and the CSRF token. The success answer is `{"ok": true, "body": <server body>}`; a
+ * transport failure is reported with the same envelope the host uses, so the caller can skip the
+ * check on an unknown answer.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::TransportNotConfigured`] when the host never configured the seam,
+ * [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object and
+ * [`FscpFacadeErrorCode::TransportResponseInvalid`] when the host answered garbage.
+ */
+export function fscp_check_epoch(params_json: string): Promise<string>;
+
+/**
  * Seal the stored profile into a password backup and return the payload JSON.
  *
  * Rust reads the material: the caller passes no key. The plaintext is the bootstrap key-backup
@@ -317,6 +335,24 @@ export function fscp_create_recovery_backup(params_json: string): Promise<string
  * Throws [`FscpFacadeErrorCode::InvalidEnvelopeInput`] when an id is not a UUID.
  */
 export function fscp_dm_conversation_uuid(owner_user_uuid: string, peer_user_uuid: string): string;
+
+/**
+ * Create or heal the server password backup from the material stored on this device.
+ *
+ * The entry reads the sealed profile, confirms the server-published agreement key is this
+ * device's, and writes only when the password and the authority guards pass — the ordered checks
+ * of `ensure_key_backup_on_server`. `authoritativeOverwrite` is `true` only where the password was
+ * just proven current (`e2e_security.md` §570). The result is `{uploaded, skipReason?}`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::BackupBuildFailed`] for a local build refusal and
+ * [`FscpFacadeErrorCode::OrchestrationFailed`] for a transport or server-key fault (the TS entry
+ * rejects its promise at that point), plus [`FscpFacadeErrorCode::ProfileNotStored`] when the
+ * namespace holds no profile and the seam / sealed-store codes described on
+ * [`fscp_resolve_material`].
+ */
+export function fscp_ensure_key_backup(params_json: string): Promise<string>;
 
 /**
  * Import the opaque serialized session state into an in-memory handle.
@@ -487,6 +523,23 @@ export function fscp_recovery_phrase_validate(input: string): string | undefined
 export function fscp_replay_gate_new(): FscpReplayGate;
 
 /**
+ * Resolve what this device should do about the account's E2E keys, over the host transport.
+ *
+ * Runs the full `flora-client-fscp` resolve with the sealed store, the per-owner Web Lock, the
+ * platform clock/RNG and the default retry budget. The material stays in Rust: the result is the
+ * public projection (status, failure class, device/epoch ids, public halves, read flags); no key
+ * bytes and no state blob cross the boundary.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::TransportNotConfigured`] when the host never configured the seam
+ * (before the store is opened), [`FscpFacadeErrorCode::InvalidParams`] for a malformed params
+ * object, [`FscpFacadeErrorCode::TransportResponseInvalid`] when the host answered garbage, and the
+ * sealed-store / entropy codes of a local fault.
+ */
+export function fscp_resolve_material(params_json: string): Promise<string>;
+
+/**
  * Decode and authenticate a password backup, then restore it into the sealed store.
  *
  * The backup payload is opened first and the store is written last, so a wrong password, a
@@ -549,6 +602,29 @@ export function fscp_safety_number(key_epoch_id: string, conversation_uuid: stri
  * both identities carry the same signing keys.
  */
 export function fscp_safety_number_v2(conversation_uuid: string, user_uuid_a: string, key_epoch_id_a: string, ed25519_public_key_a: string, ml_dsa65_public_key_a: string, user_uuid_b: string, key_epoch_id_b: string, ed25519_public_key_b: string, ml_dsa65_public_key_b: string): string;
+
+/**
+ * Resolve the device material, then heal or create the server password backup.
+ *
+ * This is `syncFscpOnLogin`: the resolve followed by the ensure under one budget. The ensure's own
+ * failures stay the soft `backupUploaded: false` + skip reason the TS catches; a publish or
+ * retry-pending fault is awaited outside that catch in the kernel and therefore throws
+ * [`FscpFacadeErrorCode::OrchestrationFailed`], exactly like the TS promise rejects.
+ *
+ * # Errors
+ *
+ * Throws the same codes as [`fscp_resolve_material`], plus
+ * [`FscpFacadeErrorCode::OrchestrationFailed`] for a hard publish/retry-pending failure.
+ */
+export function fscp_sync_on_login(params_json: string): Promise<string>;
+
+/**
+ * Store the host transport callback of this JS realm (`setTransport` in the TS wrapper).
+ *
+ * The host callback takes the request JSON string and resolves with the response JSON string; see
+ * [`super::fscp_transport`] for the frozen envelope. Called once at app start.
+ */
+export function fscp_transport_set(callback: Function): void;
 
 /**
  * Build the shadow import plan from the driver's JSON and return it as JSON.
@@ -617,9 +693,11 @@ export interface InitOutput {
     readonly fscp_build_dm_envelope: (a: number, b: number) => any;
     readonly fscp_build_group_envelope: (a: number, b: number) => any;
     readonly fscp_build_organizer_envelope: (a: number, b: number) => any;
+    readonly fscp_check_epoch: (a: number, b: number) => any;
     readonly fscp_create_key_backup: (a: number, b: number) => any;
     readonly fscp_create_recovery_backup: (a: number, b: number) => any;
     readonly fscp_dm_conversation_uuid: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly fscp_ensure_key_backup: (a: number, b: number) => any;
     readonly fscp_import_session_state: (a: number, b: number) => [number, number, number];
     readonly fscp_is_dm_wire: (a: number, b: number) => number;
     readonly fscp_is_group_wire: (a: number, b: number) => number;
@@ -636,10 +714,12 @@ export interface InitOutput {
     readonly fscp_recovery_phrase_normalize: (a: number, b: number) => [number, number];
     readonly fscp_recovery_phrase_validate: (a: number, b: number) => [number, number];
     readonly fscp_replay_gate_new: () => number;
+    readonly fscp_resolve_material: (a: number, b: number) => any;
     readonly fscp_restore_key_backup: (a: number, b: number) => any;
     readonly fscp_restore_recovery_backup: (a: number, b: number) => any;
     readonly fscp_safety_number: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly fscp_safety_number_v2: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number, number, number];
+    readonly fscp_sync_on_login: (a: number, b: number) => any;
     readonly fscpreplaygate_checkReplay: (a: number, b: number, c: number) => [number, number, number];
     readonly fscpreplaygate_recordRatchetPosition: (a: number, b: number, c: number) => [number, number];
     readonly fscpreplaygate_storedPlaintext: (a: number, b: number, c: number) => [number, number, number, number];
@@ -656,6 +736,7 @@ export interface InitOutput {
     readonly stateAeadSelfCheck: () => any;
     readonly stateKeyringSelfCheck: () => any;
     readonly stateStoreSelfCheck: () => any;
+    readonly fscp_transport_set: (a: any) => void;
     readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___js_sys_522d0c86e3e17450___Function_fn_wasm_bindgen_3f09ff2c0132503b___JsValue_____wasm_bindgen_3f09ff2c0132503b___sys__Undefined___js_sys_522d0c86e3e17450___Function_fn_wasm_bindgen_3f09ff2c0132503b___JsValue_____wasm_bindgen_3f09ff2c0132503b___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__wasm_bindgen_3f09ff2c0132503b___JsValue__true_: (a: number, b: number, c: any) => any;
