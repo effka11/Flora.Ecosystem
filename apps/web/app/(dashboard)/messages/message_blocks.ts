@@ -1,4 +1,4 @@
-import type { FscpImageBlock, FscpMessageBlock, FscpMessagePlaintext, FscpVoiceBlock } from "@/lib/fscp";
+import type { FscpImageBlock, FscpMessageBlock, FscpMessagePlaintext, FscpVoiceBlock } from "@flora/client-core/fscp";
 import { floraNewUuid } from "@/lib/flora_uuid";
 
 export type DraftTextBlock = {

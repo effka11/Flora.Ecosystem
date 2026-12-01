@@ -1,4 +1,4 @@
-import type { FscpMessageReplyRef } from "@/lib/fscp";
+import type { FscpMessageReplyRef } from "@flora/client-core/fscp";
 import styles from "./messages.module.css";
 
 type MessageBubbleReplyQuoteProps = {

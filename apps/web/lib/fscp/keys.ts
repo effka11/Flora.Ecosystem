@@ -1,6 +1,8 @@
+import type { FscpKeyStorageAdapter } from "@flora/client-core/fscp";
+import { clearFacadeProfile, clearFacadeProfiles } from "./facade";
 import { webFscpKeyStorage } from "./storage";
 
-/** Устаревшие общие ключи (до профилей по пользователю). */
+/** Legacy shared keys (pre per-user profiles). */
 const LS_AG = "flora.fscp.agreementPrivateB64";
 const LS_SG = "flora.fscp.signingPrivateB64";
 const LS_DEV = "flora.fscp.deviceUuidFromServer";
@@ -12,7 +14,7 @@ export type FscpLocalMaterial = {
   deviceUuidFromServer: string | null;
 };
 
-/** Удаляет только устаревшие общие ключи (миграция). */
+/** Removes only the legacy shared keys (migration). */
 export function clearFscpLegacyFlatKeys(): void {
   if (typeof localStorage === "undefined") return;
   localStorage.removeItem(LS_AG);
@@ -21,20 +23,42 @@ export function clearFscpLegacyFlatKeys(): void {
   localStorage.removeItem(LS_OWNER);
 }
 
-/** Явный сброс FSCP-профиля пользователя на этом устройстве (не вызывается при обычном `clearSession`). */
-export async function clearFscpMaterialForUser(ownerUserUuid: string): Promise<void> {
+/** Explicit wipe of one user's FSCP profile on this device (not called by a normal `clearSession`). */
+export async function clearFscpMaterialForUser(
+  ownerUserUuid: string,
+  storage: FscpKeyStorageAdapter = webFscpKeyStorage,
+): Promise<void> {
   const k = ownerUserUuid.trim().toLowerCase();
   if (!k) return;
-  await webFscpKeyStorage.clearProfile(k);
+  // The vault wipe must not depend on the facade: a stale wasm artifact has to leave the primary
+  // copy deleted. The sealed facade copy is a derived document; its failure is reported after the
+  // vault is gone, and the next successful restore or another account's login replaces it.
+  let facadeError: unknown = null;
+  try {
+    await clearFacadeProfile(k);
+  } catch (error) {
+    facadeError = error;
+  }
+  await storage.clearProfile(k);
+  if (facadeError !== null) throw facadeError;
 }
 
 /**
- * Полный сброс FSCP device material в origin (sealed vault + residual LS + legacy).
- * При обычном выходе ключи не трогаются — см. `clearSession` в `lib/auth.ts`.
+ * Full FSCP device-material reset in this origin (sealed vault + residual LS + legacy + facade).
+ * A normal logout keeps the keys — see `clearSession` in `lib/auth.ts`.
  */
-export async function clearFscpDeviceMaterial(): Promise<void> {
+export async function clearFscpDeviceMaterial(
+  storage: FscpKeyStorageAdapter = webFscpKeyStorage,
+): Promise<void> {
+  let facadeError: unknown = null;
+  try {
+    await clearFacadeProfiles();
+  } catch (error) {
+    facadeError = error;
+  }
   clearFscpLegacyFlatKeys();
-  await webFscpKeyStorage.clearAllProfiles();
+  await storage.clearAllProfiles();
+  if (facadeError !== null) throw facadeError;
 }
 
 /** @deprecated Use {@link clearFscpDeviceMaterial}. */

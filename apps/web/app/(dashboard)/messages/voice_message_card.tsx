@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { FscpVoiceBlock } from "@/lib/fscp";
+import type { FscpVoiceBlock } from "@flora/client-core/fscp";
 import {
   ensureMessageVoiceObjectUrl,
   peekMessageMediaObjectUrl,

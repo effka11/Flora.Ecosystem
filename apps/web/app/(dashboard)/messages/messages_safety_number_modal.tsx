@@ -1,25 +1,19 @@
 "use client";
 
 /**
- * Safety number 1:1 (documents/fscp/FSCP.md §Safety number, compliance-пункт 6):
- * оба клиента при одинаковых входах обязаны увидеть одинаковые 64 hex-символа;
- * сверка — out-of-band (лично/по другому каналу). Расчёт — computeSafetyNumberV1
- * из `@flora/client-core/fscp` (SoT, golden fingerprint-v1.json).
+ * 1:1 safety number (documents/fscp/FSCP.md §Safety number, compliance item 6): both clients must
+ * show the same 64 hex characters for the same inputs; the check is out-of-band. The number is
+ * computed by the wasm facade (`safetyNumber`, v1: SHA-256 over the order-independent epoch
+ * identity pair) instead of the TypeScript crypto.
  *
- * Identity-ключи v1 (bootstrap epoch): свой — из локального signing key,
- * ключ собеседника — TOFU из последнего успешно расшифрованного входящего wire
- * (`senderSigningPublicKeyBase64Url`); до первого входящего (сессия не `ready`)
- * показывается заглушка.
+ * Identity keys: the viewer's signing public key comes from the facade profile summary; the peer's
+ * key is TOFU from the last successfully opened inbound wire (`senderSigningPublicKeyBase64Url`).
+ * Before the first inbound message the session is not `ready` and the modal shows a hint.
  */
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import {
-  computeSafetyNumberV1,
-  formatSafetyNumberGroups,
-} from "@flora/client-core/fscp";
-import { fromBase64Flexible } from "@/lib/fscp/base64url";
-import { FSCP_BOOTSTRAP_KEY_EPOCH_ID } from "@/lib/fscp/constants";
-import { dmConversationUuid } from "@/lib/fscp/derive_ids";
+import { dmConversationUuid, formatSafetyNumberGroups } from "@flora/client-core/fscp";
+import { safetyNumber as computeSafetyNumber } from "@/lib/fscp/facade";
 import styles from "./messages.module.css";
 
 type MessagesSafetyNumberModalProps = {
@@ -28,20 +22,14 @@ type MessagesSafetyNumberModalProps = {
   peerDisplayName: string;
   viewerUserUuid: string;
   peerUserUuid: string;
-  /** Локальный 64-байтовый libsodium signing private key (seed + public key). */
-  selfSigningPrivateKey: Uint8Array | null;
-  /** Ed25519 pk собеседника из последнего расшифрованного входящего; null — сессия ещё не ready. */
+  /** Whether local E2E keys are available on this device; gates the hint, not the number. */
+  keysReady: boolean;
+  /** Peer Ed25519 key from the last opened inbound wire; null until the session is ready. */
   peerIdentityPublicKeyBase64Url: string | null;
   onClose: () => void;
 };
 
-/** Публичная половина 64-байтового libsodium Ed25519 secret key. */
-function selfIdentityPublicKey(signingPrivateKey: Uint8Array): Uint8Array {
-  if (signingPrivateKey.byteLength !== 64) {
-    throw new Error("Safety number: локальный Ed25519 secret key должен быть 64 байта.");
-  }
-  return signingPrivateKey.subarray(32, 64);
-}
+type SafetyNumberState = Readonly<{ hex: string | null; error: string | null }>;
 
 export function MessagesSafetyNumberModal({
   open,
@@ -49,7 +37,7 @@ export function MessagesSafetyNumberModal({
   peerDisplayName,
   viewerUserUuid,
   peerUserUuid,
-  selfSigningPrivateKey,
+  keysReady,
   peerIdentityPublicKeyBase64Url,
   onClose,
 }: MessagesSafetyNumberModalProps) {
@@ -57,6 +45,7 @@ export function MessagesSafetyNumberModal({
   const descriptionId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
   const [copied, setCopied] = useState(false);
+  const [safetyNumber, setSafetyNumber] = useState<SafetyNumberState>({ hex: null, error: null });
 
   const conversationUuid = useMemo(
     () => (viewerUserUuid && peerUserUuid ? dmConversationUuid(viewerUserUuid, peerUserUuid) : ""),
@@ -82,35 +71,40 @@ export function MessagesSafetyNumberModal({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [close, open]);
 
-  const safetyNumber = useMemo((): { hex: string | null; error: string | null } => {
-    if (!open || !selfSigningPrivateKey || !peerIdentityPublicKeyBase64Url || !conversationUuid) {
-      return { hex: null, error: null };
+  useEffect(() => {
+    if (!open || !keysReady || !peerIdentityPublicKeyBase64Url || !conversationUuid) {
+      setSafetyNumber({ hex: null, error: null });
+      return;
     }
-    try {
-      const selfPk = selfIdentityPublicKey(selfSigningPrivateKey);
-      const peerPk = fromBase64Flexible(peerIdentityPublicKeyBase64Url);
-      return {
-        hex: computeSafetyNumberV1({
-          keyEpochId: FSCP_BOOTSTRAP_KEY_EPOCH_ID,
-          conversationUuid,
-          identityPublicKeyA: selfPk,
-          identityPublicKeyB: peerPk,
-        }),
-        error: null,
-      };
-    } catch (error) {
-      return {
-        hex: null,
-        error: error instanceof Error ? error.message : "Не удалось вычислить safety number.",
-      };
-    }
-  }, [conversationUuid, open, peerIdentityPublicKeyBase64Url, selfSigningPrivateKey]);
+    let cancelled = false;
+    setSafetyNumber({ hex: null, error: null });
+    void computeSafetyNumber({
+      ownerUserUuid: viewerUserUuid,
+      conversationUuid,
+      peerIdentityPublicKeyBase64Url,
+    })
+      .then((hex) => {
+        if (!cancelled) setSafetyNumber({ hex, error: null });
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setSafetyNumber({
+          hex: null,
+          error:
+            error instanceof Error && error.message.trim()
+              ? error.message
+              : "Не удалось вычислить safety number.",
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationUuid, keysReady, open, peerIdentityPublicKeyBase64Url, viewerUserUuid]);
 
   if (!open) return null;
 
   const name = peerDisplayName.trim() || "собеседником";
   const notReady = !peerIdentityPublicKeyBase64Url;
-  const noLocalKeys = !selfSigningPrivateKey;
   const hex = safetyNumber.hex;
   const groups = hex ? formatSafetyNumberGroups(hex) : null;
 
@@ -149,7 +143,7 @@ export function MessagesSafetyNumberModal({
               Сравните этот код с {name} по другому каналу (лично или голосом). Совпадение
               подтверждает, что переписку шифруют именно ваши устройства и никто не подменил ключи.
             </p>
-            {noLocalKeys ? (
+            {!keysReady ? (
               <p className={styles.messagesSafetyNumberHint}>
                 E2E-ключи на этом устройстве ещё не разблокированы.
               </p>

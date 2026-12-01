@@ -1,0 +1,546 @@
+/**
+ * Lazy singleton of the wasm FSCP facade for chat (`P6-3a` / `W2c1b-security`).
+ *
+ * The chat builds and opens FSCP wires here instead of the TypeScript crypto: key material stays in
+ * the Rust facade behind its sealed store (`WebFscpKeyStorage`, keyed by {@link FSCP_PROFILE_ID}),
+ * and this module is the only place that talks to it.
+ *
+ * Profile source of truth for this wave. The legacy TypeScript vault still holds the
+ * `FscpProfileRecord` the bootstrap resolves; the facade store is a separate IndexedDB namespace.
+ * Every `ensureFacadeProfile` entry copies the TS record into the facade store with
+ * `profilePersist`, so a password restore, key rotation or account switch replaces the previous
+ * document instead of signing with stale keys (`migrated` only reports that the store was empty).
+ * The pinned read needs the record itself (`importSessionState`) because the facade exports no
+ * profile record back, so a missing TS record is an explicit error: chat never falls back to TS
+ * crypto for build or decrypt.
+ *
+ * Reads: rendered thread messages use the pinned `openDmEnvelope` (an unexpected sender fails with
+ * `senderMismatch`). `openPreviewEnvelope` deliberately uses the unpinned entry and exists for the
+ * chat-list preview only. Group rows use `openGroupWire` and the chat-list organizer uses
+ * `buildOrganizerWire`/`openOrganizerWire`; the TS group and organizer crypto is not called by the
+ * chat any more.
+ */
+
+import { normalizeFscpMessagePlaintext } from "@flora/client-core/fscp";
+import {
+  FSCP_FACADE_ERROR_CODES,
+  FscpFacadeError,
+  initFscpFacade,
+  type FscpFacade,
+  type FscpGroupRecipientRef,
+  type FscpMessagePayload,
+  type FscpOpenedPlaintext,
+  type FscpOrganizerOpenedState,
+  type FscpOrganizerState,
+  type FscpProfileSummary,
+  type FscpSessionState,
+} from "@flora/client-core/fscp/wasm";
+import type { FscpLocalMaterial, FscpMessagePlaintext } from "@/lib/fscp";
+import { FSCP_BOOTSTRAP_KEY_EPOCH_ID } from "./constants";
+import { normalizeOwnerNorm } from "./legacy_sources";
+import { FSCP_PRODUCTION_PROFILE_ID } from "./production_import";
+import { readStoredProfileRecordJson } from "./storage";
+import { createWebFscpTransport } from "./transport";
+
+/**
+ * Origin namespace of the sealed facade store.
+ *
+ * Same production namespace the legacy import driver targets (`social.web.v1`,
+ * `legacy_state_migration.md` §2.1): the facade store and the production envelope must agree, or
+ * the migrated profile would land in a namespace chat never reads. The namespace is per origin,
+ * never per implementation, so a same-origin cutover does not change it.
+ */
+export const FSCP_PROFILE_ID = FSCP_PRODUCTION_PROFILE_ID;
+
+/** Explicit profile failure; the chat surfaces its message instead of falling back to TS crypto. */
+export class FscpFacadeProfileError extends Error {
+  readonly code: "invalid-owner" | "missing-profile";
+
+  constructor(code: FscpFacadeProfileError["code"], message: string) {
+    super(message);
+    this.name = "FscpFacadeProfileError";
+    this.code = code;
+  }
+}
+
+/** The facade profile of one account, ready for store-backed and pinned calls. */
+export type FscpFacadeProfile = Readonly<{
+  /** Normalised account id (`userUuid.trim().toLowerCase()`). */
+  ownerUserUuid: string;
+  /** Serialized `FscpProfileRecord` the pinned session state is imported from. */
+  recordJson: string;
+  /** Public projection of the sealed profile; contains no private key. */
+  summary: FscpProfileSummary;
+  /** Whether this call copied the TS vault record into the facade store. */
+  migrated: boolean;
+}>;
+
+/** Parameters of {@link openThreadEnvelope}; the sender pins are required. */
+export type OpenThreadEnvelopeParams = Readonly<{
+  /** Authenticated viewer and owner of the facade profile. */
+  ownerUserUuid: string;
+  /** `fscp1:` wire of one rendered thread message. */
+  wire: string;
+  /** Sender the caller pinned: the peer for an inbound row, the viewer for a self-copy row. */
+  expectedSenderUserUuid: string;
+  /** Sender device the caller pinned (`FSCP_BOOTSTRAP_DEVICE_UUID` for v1 wires). */
+  expectedSenderDeviceUuid: string;
+  /** Read pre-signing archives; defaults to `false` (downgrade protection). */
+  allowUnsignedLegacy?: boolean;
+}>;
+
+/** Test seam: replace the wasm loader and the legacy profile reader. */
+export type FscpFacadeHarness = Readonly<{
+  loadFacade: () => Promise<FscpFacade>;
+  readRecordJson: (ownerUserUuid: string) => Promise<string | null>;
+}>;
+
+type SessionStateEntry = Readonly<{ recordJson: string; state: FscpSessionState }>;
+
+let harness: FscpFacadeHarness | null = null;
+let facadePromise: Promise<FscpFacade> | null = null;
+const profilePromises = new Map<string, Promise<FscpFacadeProfile>>();
+const sessionStates = new Map<string, SessionStateEntry>();
+
+/**
+ * Install or remove the test harness and drop every cache.
+ *
+ * Production never calls this: the singleton then uses `initFscpFacade` and the sealed vault.
+ */
+export function setFscpFacadeHarnessForTests(next: FscpFacadeHarness | null): void {
+  harness = next;
+  facadePromise = null;
+  clearFacadeCaches();
+}
+
+/** Drop cached profiles and imported session states; called on logout and account switch. */
+export function forgetFacadeProfiles(): void {
+  clearFacadeCaches();
+}
+
+/**
+ * Drop the sealed facade profile of one account together with its cached handles.
+ *
+ * Settings calls this together with the vault wipe; otherwise the sealed copy would outlive the
+ * keys the user asked to delete. A foreign or corrupt document is left alone: it is not this
+ * account's copy, and the next load of its owner clears or replaces it.
+ */
+export async function clearFacadeProfile(ownerUserUuid: string): Promise<void> {
+  const owner = normalizeOwnerNorm(ownerUserUuid);
+  if (!owner) return;
+  const facade = await getFscpFacade();
+  forgetFacadeProfiles();
+  try {
+    await facade.profileClear({ ownerUserUuid: owner, profileId: FSCP_PROFILE_ID });
+  } catch (error) {
+    if (
+      !(error instanceof FscpFacadeError) ||
+      error.code !== FSCP_FACADE_ERROR_CODES.foreignSealedState
+    ) {
+      throw error;
+    }
+  }
+}
+
+/** Drop every sealed facade profile of this origin; used by the full device reset. */
+export async function clearFacadeProfiles(): Promise<void> {
+  const facade = await getFscpFacade();
+  forgetFacadeProfiles();
+  await facade.profileClearAll({ profileId: FSCP_PROFILE_ID });
+}
+
+/**
+ * Stable fingerprint of the private halves and the device id.
+ *
+ * A repeated resolve returns a fresh object with the same bytes; only a real key change (restore,
+ * rotation, account switch) must invalidate the facade caches.
+ */
+export function materialFingerprint(material: FscpLocalMaterial | null): string | null {
+  if (material === null) return null;
+  const hex = (bytes: Uint8Array) =>
+    Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex(material.agreementPrivateKey)}:${hex(material.signingPrivateKey)}:${
+    material.deviceUuidFromServer ?? ""
+  }`;
+}
+
+function clearFacadeCaches(): void {
+  for (const entry of sessionStates.values()) entry.state.free();
+  sessionStates.clear();
+  profilePromises.clear();
+}
+
+/** The one facade of this page, with the host transport installed exactly once. */
+export function getFscpFacade(): Promise<FscpFacade> {
+  if (facadePromise === null) {
+    const created = (async () => {
+      const facade = await (harness?.loadFacade ?? initFscpFacade)();
+      facade.setTransport(createWebFscpTransport());
+      return facade;
+    })();
+    facadePromise = created;
+    void created.catch(() => {
+      if (facadePromise === created) facadePromise = null;
+    });
+  }
+  return facadePromise;
+}
+
+/**
+ * Load the facade profile of one account, migrating the legacy TS record on first use.
+ *
+ * The migration runs only when `profileLoad` answers `null`; a profile that the facade store
+ * already holds is left alone (the TS record is still read for the pinned session state). When the
+ * TS record is missing as well, this rejects with {@link FscpFacadeProfileError} — chat never
+ * falls back to TS crypto.
+ */
+export function ensureFacadeProfile(ownerUserUuid: string): Promise<FscpFacadeProfile> {
+  const owner = normalizeOwnerNorm(ownerUserUuid);
+  if (!owner) {
+    return Promise.reject(
+      new FscpFacadeProfileError("invalid-owner", "Не удалось определить аккаунт FSCP."),
+    );
+  }
+  const cached = profilePromises.get(owner);
+  if (cached) return cached;
+
+  const created = loadOrMigrateProfile(owner).catch((error: unknown) => {
+    if (profilePromises.get(owner) === created) profilePromises.delete(owner);
+    throw error;
+  });
+  profilePromises.set(owner, created);
+  return created;
+}
+
+async function loadOrMigrateProfile(owner: string): Promise<FscpFacadeProfile> {
+  const facade = await getFscpFacade();
+  const ref = { ownerUserUuid: owner, profileId: FSCP_PROFILE_ID };
+  const recordJson = await readProfileRecordJson(owner);
+  if (recordJson === null) {
+    throw new FscpFacadeProfileError(
+      "missing-profile",
+      "Профиль FSCP не найден на этом устройстве: разблокируйте ключи и повторите.",
+    );
+  }
+  const stored = await loadStoredProfile(facade, owner);
+  // The legacy vault is the source of truth during the transition: every (re)entry copies the
+  // record into the sealed store, so a password restore, key rotation or account switch replaces
+  // the previous document instead of signing with stale keys.
+  await facade.profilePersist({ ...ref, recordJson });
+  const summary = await facade.profileLoad(ref);
+  if (summary === null) {
+    throw new FscpFacadeProfileError(
+      "missing-profile",
+      "Профиль FSCP не читается из хранилища: разблокируйте ключи и повторите.",
+    );
+  }
+  const staleState = sessionStates.get(owner);
+  if (staleState && staleState.recordJson !== recordJson) {
+    staleState.state.free();
+    sessionStates.delete(owner);
+  }
+  return { ownerUserUuid: owner, recordJson, summary, migrated: stored === null };
+}
+
+async function readProfileRecordJson(owner: string): Promise<string | null> {
+  return (harness?.readRecordJson ?? readStoredProfileRecordJson)(owner);
+}
+
+/**
+ * Read the sealed profile of `owner`, clearing a document that belongs to another account.
+ *
+ * The origin namespace is fixed (`social.web.v1`, `client_state_envelope.md` §4), so after an
+ * account switch the stored envelope is AAD-bound to the previous owner and this owner cannot read
+ * it. The profile record is never exported back, so the document is dropped and the vault record is
+ * migrated again; the previous account keeps its own copy in the per-owner legacy vault.
+ *
+ * `foreignSealedState` also covers an unreadable or corrupt document (`fscp_facade.rs` maps
+ * `Unreadable | Corrupt` onto the same code). Clearing is safe in both cases: the namespace holds
+ * one derived copy per origin and the per-owner vault stays the source of truth, so the current
+ * account re-migrates immediately and a previous account re-migrates on its next login.
+ */
+async function loadStoredProfile(
+  facade: FscpFacade,
+  owner: string,
+): Promise<FscpProfileSummary | null> {
+  try {
+    return await facade.profileLoad({ ownerUserUuid: owner, profileId: FSCP_PROFILE_ID });
+  } catch (error) {
+    if (error instanceof FscpFacadeError && error.code === FSCP_FACADE_ERROR_CODES.foreignSealedState) {
+      await facade.profileClearAll({ profileId: FSCP_PROFILE_ID });
+      return null;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Import (or reuse) the pinned-read session state of one profile.
+ *
+ * Synchronous on purpose: the import and the cache write happen in one tick, so a logout that
+ * clears the caches cannot interleave and resurrect a stale handle.
+ */
+function getSessionState(profile: FscpFacadeProfile, facade: FscpFacade): FscpSessionState {
+  const key = profile.ownerUserUuid;
+  const cached = sessionStates.get(key);
+  if (cached && cached.recordJson === profile.recordJson) return cached.state;
+
+  const state = facade.importSessionState(profile.recordJson);
+  const previous = sessionStates.get(key);
+  if (previous && previous.recordJson !== profile.recordJson) previous.state.free();
+  sessionStates.set(key, { recordJson: profile.recordJson, state });
+  return state;
+}
+
+/** Parameters of {@link buildDmWire}. */
+export type FacadeBuildDmWireParams = Readonly<{
+  /** Authenticated sender and owner of the facade profile. */
+  ownerUserUuid: string;
+  receiverUserUuid: string;
+  /** Receiver's published X25519 agreement public key (unpadded base64url). */
+  receiverAgreementPublicKeyBase64Url: string;
+  /** One text block; exactly one of `messageBody` and `messagePayload` must be set. */
+  messageBody?: string;
+  /** Raw plaintext object (blocks, reply, media); the frozen v1 shape stays caller-owned. */
+  messagePayload?: FscpMessagePayload;
+  messageUuid: string;
+  messageKeyId: string;
+  /** RFC3339 UTC timestamp; the facade reads no ambient clock. */
+  createdAt: string;
+}>;
+
+/** Build one signed v1 DM wire from the stored facade profile. */
+export async function buildDmWire(params: FacadeBuildDmWireParams): Promise<string> {
+  const profile = await ensureFacadeProfile(params.ownerUserUuid);
+  const facade = await getFscpFacade();
+  return facade.buildDmWire({
+    ownerUserUuid: profile.ownerUserUuid,
+    profileId: FSCP_PROFILE_ID,
+    senderUserUuid: profile.ownerUserUuid,
+    receiverUserUuid: params.receiverUserUuid,
+    receiverAgreementPublicKeyBase64Url: params.receiverAgreementPublicKeyBase64Url,
+    ...(params.messageBody !== undefined ? { messageBody: params.messageBody } : {}),
+    ...(params.messagePayload !== undefined ? { messagePayload: params.messagePayload } : {}),
+    messageUuid: params.messageUuid,
+    messageKeyId: params.messageKeyId,
+    createdAt: params.createdAt,
+  });
+}
+
+/** Parameters of {@link buildGroupWire}. */
+export type FacadeBuildGroupWireParams = Readonly<{
+  /** Authenticated sender and owner of the facade profile. */
+  ownerUserUuid: string;
+  /** Server-issued group conversation id (never derived from a user pair). */
+  conversationUuid: string;
+  /** Other active members; the facade always adds the sender self-copy row. */
+  recipients: readonly FscpGroupRecipientRef[];
+  /** One text block; exactly one of `messageBody` and `messagePayload` must be set. */
+  messageBody?: string;
+  /** Raw plaintext object (blocks, reply, media); exactly one of `messageBody` and `messagePayload`. */
+  messagePayload?: FscpMessagePayload;
+  messageUuid: string;
+  messageKeyId: string;
+  /** RFC3339 UTC timestamp; the facade reads no ambient clock. */
+  createdAt: string;
+}>;
+
+/** Build one signed `fscpg1:` group wire from the stored facade profile. */
+export async function buildGroupWire(params: FacadeBuildGroupWireParams): Promise<string> {
+  const profile = await ensureFacadeProfile(params.ownerUserUuid);
+  const facade = await getFscpFacade();
+  return facade.buildGroupWire({
+    ownerUserUuid: profile.ownerUserUuid,
+    profileId: FSCP_PROFILE_ID,
+    conversationUuid: params.conversationUuid,
+    senderUserUuid: profile.ownerUserUuid,
+    recipients: params.recipients,
+    ...(params.messageBody !== undefined ? { messageBody: params.messageBody } : {}),
+    ...(params.messagePayload !== undefined ? { messagePayload: params.messagePayload } : {}),
+    messageUuid: params.messageUuid,
+    messageKeyId: params.messageKeyId,
+    createdAt: params.createdAt,
+  });
+}
+
+/**
+ * Open one rendered thread message with the pinned entry.
+ *
+ * A sender or device other than the pinned pair fails with `senderMismatch`: this is the read path
+ * that decides what the thread shows.
+ */
+export async function openThreadEnvelope(
+  params: OpenThreadEnvelopeParams,
+): Promise<FscpMessagePlaintext> {
+  const profile = await ensureFacadeProfile(params.ownerUserUuid);
+  const facade = await getFscpFacade();
+  const state = getSessionState(profile, facade);
+  const opened = facade.openDmEnvelope({
+    state,
+    wire: params.wire,
+    viewerUserUuid: profile.ownerUserUuid,
+    expectedSenderUserUuid: params.expectedSenderUserUuid,
+    expectedSenderDeviceUuid: params.expectedSenderDeviceUuid,
+    ...(params.allowUnsignedLegacy !== undefined
+      ? { allowUnsignedLegacy: params.allowUnsignedLegacy }
+      : {}),
+  });
+  return toMessagePlaintext(opened);
+}
+
+/** Parameters of {@link openGroupWire}. */
+export type FacadeOpenGroupWireParams = Readonly<{
+  /** Authenticated viewer and owner of the facade profile. */
+  ownerUserUuid: string;
+  /** `fscpg1:` wire of one rendered group message. */
+  wire: string;
+  /** Account whose RKE row opens this wire. */
+  viewerUserUuid: string;
+}>;
+
+/**
+ * Open one `fscpg1:` group wire for a rendered row.
+ *
+ * The v1 group read authenticates the sender key embedded in the wire, not the account binding; the
+ * roster is validated on the send path, and this entry returns the plaintext only.
+ */
+export async function openGroupWire(params: FacadeOpenGroupWireParams): Promise<FscpMessagePlaintext> {
+  const profile = await ensureFacadeProfile(params.ownerUserUuid);
+  const facade = await getFscpFacade();
+  const opened = await facade.openGroupWire({
+    ownerUserUuid: profile.ownerUserUuid,
+    profileId: FSCP_PROFILE_ID,
+    wire: params.wire,
+    viewerUserUuid: params.viewerUserUuid,
+  });
+  return toMessagePlaintext(opened.plaintext);
+}
+
+/** Parameters of {@link openPreviewEnvelope}. */
+export type OpenPreviewEnvelopeParams = Readonly<{
+  /** Authenticated viewer and owner of the facade profile. */
+  ownerUserUuid: string;
+  /** `fscp1:` wire of a chat-list preview or a media preload. */
+  wire: string;
+  /** Read pre-signing archives; defaults to `false`. */
+  allowUnsignedLegacy?: boolean;
+}>;
+
+/**
+ * Open one wire without a sender pin.
+ *
+ * Preview-only: the chat list and the media preload never render a message, so they cannot use the
+ * pinned entry (the list row carries no sender id). Rendered threads must call
+ * {@link openThreadEnvelope} instead.
+ */
+export async function openPreviewEnvelope(
+  params: OpenPreviewEnvelopeParams,
+): Promise<FscpMessagePlaintext> {
+  const profile = await ensureFacadeProfile(params.ownerUserUuid);
+  const facade = await getFscpFacade();
+  const opened = await facade.openDmEnvelopeUnpinned({
+    ownerUserUuid: profile.ownerUserUuid,
+    profileId: FSCP_PROFILE_ID,
+    wire: params.wire,
+    viewerUserUuid: profile.ownerUserUuid,
+    ...(params.allowUnsignedLegacy !== undefined
+      ? { allowUnsignedLegacy: params.allowUnsignedLegacy }
+      : {}),
+  });
+  return toMessagePlaintext(opened.plaintext);
+}
+
+/** Parameters of {@link buildOrganizerWire}. */
+export type FacadeBuildOrganizerWireParams = Readonly<{
+  /** Authenticated owner of the facade profile. */
+  ownerUserUuid: string;
+  /** Caller-assigned revision, normally `current + 1`; at least 1. */
+  revision: number;
+  /** Raw organizer state; the kernel normalises it before sealing. */
+  state: FscpOrganizerState;
+  /** `updatedAt` bound by the body AAD and the signature; the facade reads no ambient clock. */
+  updatedAt: string;
+  /** Instant in milliseconds for the normalisation fallback. */
+  nowMs: number;
+}>;
+
+/** Build one signed `fscporg1:` organizer wire from the stored facade profile. */
+export async function buildOrganizerWire(
+  params: FacadeBuildOrganizerWireParams,
+): Promise<string> {
+  const profile = await ensureFacadeProfile(params.ownerUserUuid);
+  const facade = await getFscpFacade();
+  return facade.buildOrganizerWire({
+    ownerUserUuid: profile.ownerUserUuid,
+    profileId: FSCP_PROFILE_ID,
+    revision: params.revision,
+    state: params.state,
+    updatedAt: params.updatedAt,
+    nowMs: params.nowMs,
+  });
+}
+
+/** Parameters of {@link openOrganizerWire}. */
+export type FacadeOpenOrganizerWireParams = Readonly<{
+  /** Authenticated owner of the facade profile. */
+  ownerUserUuid: string;
+  /** `fscporg1:` organizer wire. */
+  wire: string;
+  /** `createdAtMs` default for a state that omits it. */
+  createdAtMs: number;
+  /** `clientUpdatedAt` default for a state that omits it. */
+  clientUpdatedAt: string;
+}>;
+
+/** Open one `fscporg1:` organizer wire owned by the account. */
+export async function openOrganizerWire(
+  params: FacadeOpenOrganizerWireParams,
+): Promise<FscpOrganizerOpenedState> {
+  const profile = await ensureFacadeProfile(params.ownerUserUuid);
+  const facade = await getFscpFacade();
+  return facade.openOrganizerWire({
+    ownerUserUuid: profile.ownerUserUuid,
+    profileId: FSCP_PROFILE_ID,
+    wire: params.wire,
+    createdAtMs: params.createdAtMs,
+    clientUpdatedAt: params.clientUpdatedAt,
+  });
+}
+
+/** Preview text of one opened plaintext (`plaintextToPreview` in Rust). */
+export async function plaintextPreview(plaintext: FscpMessagePlaintext): Promise<string> {
+  const facade = await getFscpFacade();
+  return facade.plaintextPreview(plaintext);
+}
+
+/** Parameters of {@link safetyNumber}. */
+export type FacadeSafetyNumberParams = Readonly<{
+  /** Authenticated viewer and owner of the facade profile. */
+  ownerUserUuid: string;
+  /** Conversation of the 1:1 session. */
+  conversationUuid: string;
+  /** Peer identity Ed25519 public key from the last opened inbound wire (TOFU). */
+  peerIdentityPublicKeyBase64Url: string;
+}>;
+
+/**
+ * Safety number v1 over both epoch identities.
+ *
+ * The viewer's signing public key comes from the facade profile summary; the peer key is the TOFU
+ * value the thread already holds. Argument order does not affect the number.
+ */
+export async function safetyNumber(params: FacadeSafetyNumberParams): Promise<string> {
+  const profile = await ensureFacadeProfile(params.ownerUserUuid);
+  const facade = await getFscpFacade();
+  return facade.safetyNumber({
+    keyEpochId: FSCP_BOOTSTRAP_KEY_EPOCH_ID,
+    conversationUuid: params.conversationUuid,
+    identityPublicKeyA: profile.summary.signingPublicKeyBase64Url,
+    identityPublicKeyB: params.peerIdentityPublicKeyBase64Url,
+  });
+}
+
+/** Narrow the facade plaintext root onto the frozen v1 block model the UI renders. */
+function toMessagePlaintext(opened: FscpOpenedPlaintext): FscpMessagePlaintext {
+  return normalizeFscpMessagePlaintext(opened);
+}

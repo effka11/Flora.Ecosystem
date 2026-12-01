@@ -153,3 +153,19 @@ export function createWebFscpKeyStorage(vault: FscpSealedVault = getDefaultFscpS
 }
 
 export const webFscpKeyStorage: FscpKeyStorageAdapter = createWebFscpKeyStorage();
+
+/**
+ * Serialized `FscpProfileRecord` of one owner, or `null` when this origin stores none.
+ *
+ * The wasm facade seals its own copy of the record (`WebFscpKeyStorage`, keyed by `profileId`) but
+ * exports no record back, so the pinned read imports its session state from this JSON. The read goes
+ * through the same vault/legacy migration as {@link webFscpKeyStorage.getProfile}: a profile that
+ * still lives in plaintext `localStorage` is migrated exactly once.
+ */
+export async function readStoredProfileRecordJson(
+  ownerNorm: string,
+  storage: FscpKeyStorageAdapter = webFscpKeyStorage,
+): Promise<string | null> {
+  const record = await storage.getProfile(ownerNorm);
+  return record === null ? null : JSON.stringify(record);
+}

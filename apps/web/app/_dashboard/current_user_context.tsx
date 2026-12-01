@@ -20,6 +20,7 @@ import type {
 } from "@flora/client-core/fscp";
 import { takeProvenAccountPassword } from "@flora/client-core/fscp";
 import { getTelemetry } from "@flora/client-core/telemetry";
+import { ensureFacadeProfile, forgetFacadeProfiles, materialFingerprint } from "@/lib/fscp/facade";
 import { webResolveFscpMaterial } from "@/lib/fscp/bootstrap";
 import { webSyncFscpOnLogin } from "@/lib/fscp/sync_on_login";
 
@@ -39,7 +40,7 @@ type CurrentUserValue = {
   fscpBootstrapError: string | null;
   /** Последний статус резолва FSCP. Источник истины для триггера парольной модалки (не error-строка). */
   fscpStatus: FscpBootstrapStatus | null;
-  /** Класс сбоя транспорта, когда fscpStatus === "transient_error" (иначе null). Для баннера. */
+  /** Transport failure class when `fscpStatus === "transient_error"` (otherwise null). Drives the banner. */
   fscpFailure: FscpTransportFailureClass | null;
   /**
    * Restore-only ввод пароля: восстановить ключи из серверного backup один раз.
@@ -76,8 +77,18 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [fscpMaterial, setFscpMaterialState] = useState<FscpLocalMaterial | null>(null);
+  /** Private-key fingerprint of the last applied material; a change invalidates the facade caches. */
+  const fscpMaterialFingerprintRef = useRef<string | null>(null);
   const setFscpMaterial = useCallback((value: FscpLocalMaterial | null) => {
+    const fingerprint = materialFingerprint(value);
     if (value == null) resetMessagingSessionCaches();
+    // Only a real material change (logout, account switch, password restore, key rotation) drops
+    // the facade profile and its imported handles: a repeated resolve of the same material must
+    // not free a handle an in-flight read is about to use.
+    if (fingerprint !== fscpMaterialFingerprintRef.current) {
+      forgetFacadeProfiles();
+      fscpMaterialFingerprintRef.current = fingerprint;
+    }
     setFscpMaterialState(value);
   }, []);
   const [fscpBootstrapLoading, setFscpBootstrapLoading] = useState(false);
@@ -302,6 +313,20 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       clearFscpRetryTimer();
     };
   }, [me?.userUuid, applyFscpBootstrapResult, clearFscpRetryTimer, setFscpMaterial]);
+
+  /**
+   * P6-3a: chat builds and opens wires in the wasm FSCP facade. Once the legacy bootstrap has a
+   * material record, its `FscpProfileRecord` is migrated into the facade store on first use. A
+   * failure is not cached: the next chat read or send retries and surfaces its own error, so a
+   * transient init/migration fault does not need a reload.
+   */
+  useEffect(() => {
+    const ownerUserUuid = me?.userUuid?.trim();
+    if (!fscpMaterial || !ownerUserUuid) return;
+    void ensureFacadeProfile(ownerUserUuid).catch(() => {
+      // Surfaced per action by the chat; the failed promise is not cached.
+    });
+  }, [fscpMaterial, me?.userUuid]);
 
   const openFscpUnlock = useCallback(() => {
     fscpUnlockDismissedRef.current = false;

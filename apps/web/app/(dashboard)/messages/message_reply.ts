@@ -1,4 +1,4 @@
-import type { FscpMessagePlaintext, FscpMessageReplyRef } from "@/lib/fscp";
+import type { FscpMessagePlaintext, FscpMessageReplyRef } from "@flora/client-core/fscp";
 import type { MessageThreadItemDto } from "@/lib/social_api";
 import { plaintextToPreview } from "./message_blocks";
 

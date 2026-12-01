@@ -18,20 +18,25 @@ import { apiGetPushPreviewTargets, submitFrankingMessageReport } from "@flora/cl
 import type { FrankingReportCategory } from "@flora/client-core/contracts";
 import {
   buildNotificationPreviewBundle,
-  type NotificationPreviewKind,
-} from "@flora/client-core/fscp";
-import { fromBase64Flexible } from "@/lib/fscp/base64url";
-import { FSCP_WIRE_PREFIX } from "@/lib/fscp/constants";
-import { dmConversationUuid } from "@/lib/fscp/derive_ids";
-import {
-  buildFscpWireEnvelope,
+  dmConversationUuid,
+  FSCP_WIRE_PREFIX,
+  fromBase64Flexible,
   isFscpWirePayload,
   type FscpImageBlock,
   type FscpVideoBlock,
   type FscpVoiceBlock,
   type FscpMessageBlock,
   type FscpMessagePlaintext,
-} from "@/lib/fscp";
+  type NotificationPreviewKind,
+} from "@flora/client-core/fscp";
+import {
+  FscpFacadeProfileError,
+  buildDmWire,
+  buildGroupWire,
+  openGroupWire,
+  plaintextPreview,
+} from "@/lib/fscp/facade";
+import { fetchGroupRecipientRefs } from "@/lib/chat_fscp/group_recipient_refs";
 import {
   apiGetUserE2ePublicKey,
   apiUploadGroupImageAsset,
@@ -251,12 +256,9 @@ import {
   apiSendGroupMessage,
 } from "@flora/client-core/api";
 import {
-  buildGroupBlocksMessageWire,
-  buildGroupTextMessageWire,
-  decryptGroupMessagePreview,
-  decryptGroupMessageWire,
   filterMembersWithE2eKeys,
   isFscpGroupWirePayload,
+  messagePlaintextFromBlocks,
 } from "@flora/client-core/fscp";
 import {
   getGroupConversationThread,
@@ -1690,11 +1692,16 @@ function MessagesChatInner() {
           let preview: string | null = null;
           const wire = item.lastMessageEncryptedWire?.trim();
           if (wire && fscpMaterial) {
-            preview = await decryptGroupMessagePreview({
-              encryptedPayload: wire,
-              viewerUserUuid: viewer,
-              agreementPrivateKey: fscpMaterial.agreementPrivateKey,
-            });
+            try {
+              const plain = await openGroupWire({
+                ownerUserUuid: viewer,
+                wire,
+                viewerUserUuid: viewer,
+              });
+              preview = await plaintextPreview(plain);
+            } catch {
+              preview = "🔒";
+            }
           } else if (wire) {
             preview = "🔒";
           }
@@ -2903,12 +2910,12 @@ function MessagesChatInner() {
   );
 
   /**
-   * TOFU-ключ собеседника для safety number: `senderSigningPublicKeyBase64Url`
-   * из последнего **успешно расшифрованного** входящего wire (подпись конверта
-   * уже проверена в decryptFscpWireEnvelope). До первого входящего — null,
-   * модал показывает заглушку (сессия ещё не ready, FSCP.md §Safety number).
-   * threadMessages принадлежат selectedOtherUuid — ключ валиден только пока
-   * зафиксированный в модале peer совпадает с открытым чатом.
+   * Peer identity key for the safety number: `senderSigningPublicKeyBase64Url` of the last
+   * successfully opened inbound wire (the facade verifies the envelope signature before the
+   * plaintext is applied). Until the first inbound message this is null and the modal shows the
+   * "session not ready" hint (FSCP.md §Safety number). `threadMessages` belong to
+   * `selectedOtherUuid`, so the key is valid only while the peer captured by the modal matches the
+   * open chat.
    */
   const peerIdentityPublicKeyB64 = useMemo(() => {
     if (!pendingSafetyNumber || pendingSafetyNumber.peerUuid !== selectedOtherUuid) return null;
@@ -3114,22 +3121,18 @@ function MessagesChatInner() {
           voiceAssetUuids.push(voiceBlock.assetUuid);
           blocks.push(voiceBlock);
         }
-        const wire =
-          blocks.length === 1 && blocks[0]?.kind === "text"
-            ? await buildGroupTextMessageWire({
-                conversationUuid: selectedGroupUuid,
-                senderUserUuid: myUuid,
-                material: fscpMaterial,
-                memberUserUuids: memberUuids,
-                text: textBody,
-              })
-            : await buildGroupBlocksMessageWire({
-                conversationUuid: selectedGroupUuid,
-                senderUserUuid: myUuid,
-                material: fscpMaterial,
-                memberUserUuids: memberUuids,
-                blocks,
-              });
+        const textOnly = blocks.length === 1 && blocks[0]?.kind === "text";
+        const wire = await buildGroupWire({
+          ownerUserUuid: myUuid,
+          conversationUuid: selectedGroupUuid,
+          recipients: await fetchGroupRecipientRefs(memberUuids, myUuid),
+          ...(textOnly
+            ? { messageBody: textBody }
+            : { messagePayload: messagePlaintextFromBlocks(blocks) }),
+          messageUuid: floraNewUuid(),
+          messageKeyId: floraNewUuid(),
+          createdAt: new Date().toISOString(),
+        });
         const sent = await apiSendGroupMessage(selectedGroupUuid, wire, {
           imageAssetUuids: imageAssetUuids.length > 0 ? imageAssetUuids : undefined,
           voiceAssetUuids: voiceAssetUuids.length > 0 ? voiceAssetUuids : undefined,
@@ -3307,6 +3310,8 @@ function MessagesChatInner() {
         setThreadError("Ключ шифрования недоступен. Обновите страницу.");
         return;
       }
+      // A facade profile failure is retried by the build itself: the failed profile promise is not
+      // cached, so a transient init/migration error must not block sending until a reload.
       const peerPublicKeyPromise = (async () => {
         try {
           const peer = await apiGetUserE2ePublicKey(selectedOtherUuid);
@@ -3436,15 +3441,15 @@ function MessagesChatInner() {
         for (const videoId of videoSendIds) markMessageVideoSendFinished(videoId);
       }
 
-      const peerPub = fromBase64Flexible(peerPublicKey);
       const outgoingPayload = withReply(messagePayload);
-      const wire = await buildFscpWireEnvelope({
-        senderUserUuid: myUuid,
+      const wire = await buildDmWire({
+        ownerUserUuid: myUuid,
         receiverUserUuid: selectedOtherUuid,
-        senderAgreementPrivateKey: fscpMaterial.agreementPrivateKey,
-        senderSigningPrivateKey: fscpMaterial.signingPrivateKey,
-        receiverAgreementPublicKey: peerPub,
+        receiverAgreementPublicKeyBase64Url: peerPublicKey,
         messagePayload: outgoingPayload,
+        messageUuid: floraNewUuid(),
+        messageKeyId: floraNewUuid(),
+        createdAt: new Date().toISOString(),
       });
       const encryptedPushPreviews = await buildWebEncryptedPushPreviews({
         wire,
@@ -3546,7 +3551,11 @@ function MessagesChatInner() {
         });
       }
       setThreadError(
-        e instanceof ApiRequestError ? e.message : "Не удалось отправить зашифрованное сообщение (FSCP)."
+        e instanceof ApiRequestError
+          ? e.message
+          : e instanceof FscpFacadeProfileError
+            ? e.message
+            : "Не удалось отправить зашифрованное сообщение (FSCP)."
       );
     } finally {
       setSending(false);
@@ -5116,7 +5125,7 @@ function MessagesChatInner() {
         peerDisplayName={pendingSafetyNumber?.displayName ?? ""}
         viewerUserUuid={me?.userUuid?.trim() ?? ""}
         peerUserUuid={pendingSafetyNumber?.peerUuid ?? ""}
-        selfSigningPrivateKey={fscpMaterial?.signingPrivateKey ?? null}
+        keysReady={Boolean(fscpMaterial)}
         peerIdentityPublicKeyBase64Url={peerIdentityPublicKeyB64}
         onClose={closeSafetyNumberModal}
       />

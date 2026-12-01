@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+// Chat FSCP absence gate (wave 15).
+//
+// Chat runs on the wasm facade: no chat file may import the TypeScript FSCP crypto modules of the
+// transitional `@/lib/fscp` directory or the TypeScript FSCP crypto symbols. The facade entry
+// `@/lib/fscp/facade` is the one allowed exception until that directory is retired. Pure helpers
+// (`isFscpWirePayload`, `normalizeFscpMessagePlaintext`, `dmConversationUuid`, ...) and types are
+// allowed and come from `@flora/client-core/fscp`.
+//
+// Usage: node tools/check_chat_fscp_absence.mjs
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(scriptDir, "..");
+
+/** Directories scanned recursively; every `.ts`/`.tsx` file in them is a chat file. */
+export const CHAT_DIRECTORIES = Object.freeze([
+  "apps/web/app/(dashboard)/messages",
+  "apps/web/lib/chat_fscp",
+]);
+
+/** Single chat files outside {@link CHAT_DIRECTORIES}. */
+export const CHAT_FILES = Object.freeze([
+  "apps/web/lib/closed_thread_refresh.ts",
+  "apps/web/lib/messages_list_preview_queue.ts",
+  "apps/web/lib/thread_plaintext_warm.ts",
+]);
+
+/** Transitional module prefix chat must not depend on, except the facade entry below. */
+export const FORBIDDEN_SPECIFIER_PREFIX = "@/lib/fscp";
+
+/** The wasm facade entry: chat's only allowed `@/lib/fscp` import until the directory is retired. */
+export const ALLOWED_SPECIFIERS = Object.freeze(["@/lib/fscp/facade"]);
+
+/** Repo path the alias resolves to; relative specifiers are matched after resolution. */
+const FORBIDDEN_RESOLVED_PREFIX = "apps/web/lib/fscp";
+
+const ALLOWED_SPECIFIER_SET = new Set(ALLOWED_SPECIFIERS);
+
+/** TypeScript FSCP crypto entry points that the wasm facade replaces in chat. */
+export const FORBIDDEN_SYMBOLS = Object.freeze([
+  "buildFscpWireEnvelope",
+  "decryptFscpWireEnvelope",
+  "decryptFscpWireEnvelopeDetailed",
+  "buildFscpGroupWireEnvelope",
+  "decryptFscpGroupWireEnvelope",
+  "buildGroupTextMessageWire",
+  "buildGroupBlocksMessageWire",
+  "decryptGroupMessageWire",
+  "decryptGroupMessagePreview",
+  "buildFscpOrganizerWireEnvelope",
+  "decryptFscpOrganizerWireEnvelope",
+  "resolveFscpMaterialOnDevice",
+  "syncFscpOnLogin",
+  "ensureKeyBackupOnServer",
+  "createKeyBackup",
+  "decryptKeyBackup",
+  "createRecoveryBackup",
+  "decryptRecoveryBackup",
+]);
+
+const FORBIDDEN_SYMBOL_SET = new Set(FORBIDDEN_SYMBOLS);
+
+const TS_EXTENSIONS = Object.freeze([".ts", ".tsx"]);
+
+/** Repo-relative POSIX form of a path; keeps findings byte-stable across platforms. */
+function toPosix(value) {
+  return value.split(path.sep).join("/").split("\\").join("/");
+}
+
+/**
+ * Comments blanked out, everything else kept byte-identical (newlines included), so report line
+ * numbers stay aligned with the original file. The scan is a deterministic single pass over
+ * quotes, so `//` inside a string literal is not treated as a comment.
+ */
+export function stripComments(source) {
+  const out = Array.from(source);
+  const blank = (index) => {
+    if (out[index] !== "\n" && out[index] !== "\r") out[index] = " ";
+  };
+  let state = "code";
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index];
+    const next = source[index + 1];
+    if (state === "code") {
+      if (char === "/" && next === "*") {
+        blank(index);
+        blank(index + 1);
+        state = "block";
+        index += 2;
+        continue;
+      }
+      if (char === "/" && next === "/") {
+        blank(index);
+        blank(index + 1);
+        state = "line";
+        index += 2;
+        continue;
+      }
+      if (char === '"' || char === "'" || char === "`") state = char;
+      index += 1;
+      continue;
+    }
+    if (state === "line") {
+      if (char === "\n") {
+        state = "code";
+      } else {
+        blank(index);
+      }
+      index += 1;
+      continue;
+    }
+    if (state === "block") {
+      if (char === "*" && next === "/") {
+        blank(index);
+        blank(index + 1);
+        state = "code";
+        index += 2;
+        continue;
+      }
+      blank(index);
+      index += 1;
+      continue;
+    }
+    // Inside a string literal: keep every byte, but honour escapes.
+    if (char === "\\") {
+      index += 2;
+      continue;
+    }
+    if (char === state) state = "code";
+    index += 1;
+  }
+  return out.join("");
+}
+
+/** 1-based line of `index` in `source`. */
+function lineAt(source, index) {
+  let line = 1;
+  for (let cursor = 0; cursor < index && cursor < source.length; cursor += 1) {
+    if (source[cursor] === "\n") line += 1;
+  }
+  return line;
+}
+
+/** Import/export clause of a static statement, e.g. `* as fscp` or `{ a, type B }`. */
+const STATIC_STATEMENT_PATTERN =
+  /(?:^|\n)[ \t]*(?:import|export)\s+(?:type\s+)?([^;"'`()]*?)\bfrom\s*(["'])([^"'\n]+)\2/g;
+const SIDE_EFFECT_IMPORT_PATTERN = /(?:^|\n)[ \t]*import\s*(["'])([^"'\n]+)\1/g;
+const DYNAMIC_IMPORT_PATTERN = /\bimport\s*\(\s*(["'`])([^"'`\n]+)\1\s*\)/g;
+const NAMESPACE_PATTERN = /^\s*\*\s+as\s+([\w$]+)\s*$/;
+const DYNAMIC_NAMESPACE_BINDING =
+  /(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?import\s*\(\s*(["'`])([^"'`\n]+)\2\s*\)/g;
+const DYNAMIC_DESTRUCTURING_BINDING =
+  /(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:await\s+)?import\s*\(\s*(["'`])([^"'`\n]+)\2\s*\)/g;
+
+/** Local identifiers introduced by a static import/export clause. */
+function bindingsOf(clause) {
+  const namespace = NAMESPACE_PATTERN.exec(clause);
+  if (namespace) return { namespace: namespace[1], named: [] };
+  const opening = clause.indexOf("{");
+  if (opening === -1) return { namespace: null, named: [] };
+  const closing = clause.lastIndexOf("}");
+  if (closing <= opening) return { namespace: null, named: [] };
+  const named = [];
+  for (const part of clause.slice(opening + 1, closing).split(",")) {
+    const binding = part
+      .trim()
+      .replace(/^type\s+/, "")
+      .split(/\s+as\s+/)[0]
+      .trim();
+    if (/^[\w$]+$/.test(binding)) named.push(binding);
+  }
+  return { namespace: null, named };
+}
+
+function isForbiddenSpecifier(specifier, filePath) {
+  if (ALLOWED_SPECIFIER_SET.has(specifier)) return false;
+  if (specifier.includes("${")) return false;
+  if (specifier.startsWith(".")) {
+    const resolved = path.posix.normalize(
+      path.posix.join(path.posix.dirname(toPosix(filePath)), specifier),
+    );
+    if (resolved === `${FORBIDDEN_RESOLVED_PREFIX}/facade`) return false;
+    return (
+      resolved === FORBIDDEN_RESOLVED_PREFIX ||
+      resolved.startsWith(`${FORBIDDEN_RESOLVED_PREFIX}/`)
+    );
+  }
+  return (
+    specifier === FORBIDDEN_SPECIFIER_PREFIX ||
+    specifier.startsWith(`${FORBIDDEN_SPECIFIER_PREFIX}/`)
+  );
+}
+
+/** Member, optional-member, bracket and destructuring uses of a bound namespace. */
+function memberViolations(code, namespace, push) {
+  const memberPatterns = [
+    new RegExp(`\\b${namespace}\\s*(?:\\?\\.|\\.)\\s*([\\w$]+)\\b`, "g"),
+    new RegExp(`\\b${namespace}\\s*\\[\\s*["']([\\w$]+)["']\\s*\\]`, "g"),
+  ];
+  for (const pattern of memberPatterns) {
+    for (const call of code.matchAll(pattern)) {
+      const member = call[1];
+      if (!FORBIDDEN_SYMBOL_SET.has(member)) continue;
+      push(
+        call.index,
+        `use of TS FSCP crypto "${namespace}.${member}" (chat uses the wasm facade)`,
+      );
+    }
+  }
+  const destructuring = new RegExp(
+    `(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*${namespace}\\b`,
+    "g",
+  );
+  for (const call of code.matchAll(destructuring)) {
+    for (const part of (call[1] ?? "").split(",")) {
+      const binding = part.trim().split(":")[0].trim();
+      if (!FORBIDDEN_SYMBOL_SET.has(binding)) continue;
+      push(
+        call.index,
+        `use of TS FSCP crypto "${binding}" from "${namespace}" (chat uses the wasm facade)`,
+      );
+    }
+  }
+}
+
+/**
+ * Violations of `source` read from repo-relative `filePath`; empty when the file is clean.
+ *
+ * Each violation is `{ path, line, reason }` with an English reason, so findings read like the
+ * other `tools/check_*` gates.
+ */
+export function scanSource(filePath, source) {
+  const code = stripComments(source);
+  const violations = [];
+  const push = (index, reason) =>
+    violations.push({ path: filePath, line: lineAt(code, index), reason });
+
+  for (const match of code.matchAll(STATIC_STATEMENT_PATTERN)) {
+    const clause = match[1] ?? "";
+    const specifier = match[3];
+    const lineIndex = match.index + (match[0].startsWith("\n") ? 1 : 0);
+    if (isForbiddenSpecifier(specifier, filePath)) {
+      push(
+        lineIndex,
+        `import of "${specifier}" (chat FSCP must come from @flora/client-core/fscp)`,
+      );
+      continue;
+    }
+    const { namespace, named } = bindingsOf(clause);
+    for (const binding of named) {
+      if (FORBIDDEN_SYMBOL_SET.has(binding)) {
+        push(
+          lineIndex,
+          `import of TS FSCP crypto "${binding}" from "${specifier}" (chat uses the wasm facade)`,
+        );
+      }
+    }
+    if (namespace !== null) memberViolations(code, namespace, push);
+  }
+
+  for (const pattern of [SIDE_EFFECT_IMPORT_PATTERN, DYNAMIC_IMPORT_PATTERN]) {
+    for (const match of code.matchAll(pattern)) {
+      const specifier = match[2];
+      if (!isForbiddenSpecifier(specifier, filePath)) continue;
+      const lineIndex = match.index + (match[0].startsWith("\n") ? 1 : 0);
+      push(
+        lineIndex,
+        `import of "${specifier}" (chat FSCP must come from @flora/client-core/fscp)`,
+      );
+    }
+  }
+
+  for (const match of code.matchAll(DYNAMIC_NAMESPACE_BINDING)) {
+    memberViolations(code, match[1], push);
+  }
+  for (const match of code.matchAll(DYNAMIC_DESTRUCTURING_BINDING)) {
+    for (const part of (match[1] ?? "").split(",")) {
+      const binding = part.trim().split(":")[0].trim();
+      if (!FORBIDDEN_SYMBOL_SET.has(binding)) continue;
+      push(
+        match.index,
+        `use of TS FSCP crypto "${binding}" from a dynamic import (chat uses the wasm facade)`,
+      );
+    }
+  }
+
+  return violations.sort(
+    (left, right) =>
+      left.line - right.line || (left.reason < right.reason ? -1 : 1),
+  );
+}
+
+/** Every chat file as repo-relative POSIX paths, sorted. */
+export function collectChatFiles(root = repoRoot) {
+  const files = [];
+  const visit = (directory) => {
+    const absolute = path.join(root, directory);
+    if (!existsSync(absolute)) return;
+    for (const entry of readdirSync(absolute, { withFileTypes: true })) {
+      const relative = `${directory}/${entry.name}`;
+      if (entry.isDirectory()) {
+        visit(relative);
+        continue;
+      }
+      if (TS_EXTENSIONS.includes(path.extname(entry.name)))
+        files.push(relative);
+    }
+  };
+  for (const directory of CHAT_DIRECTORIES) visit(directory);
+  for (const file of CHAT_FILES) {
+    if (existsSync(path.join(root, file))) files.push(file);
+  }
+  return [...new Set(files)].sort();
+}
+
+/** Scan every chat file under `root`; returns the violations and the scanned file count. */
+export function scanChatTree(root = repoRoot) {
+  const files = collectChatFiles(root);
+  const violations = [];
+  for (const file of files) {
+    const source = readFileSync(path.join(root, file), "utf8");
+    violations.push(...scanSource(toPosix(file), source));
+  }
+  return { files, violations };
+}
+
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+if (isMain) {
+  const { files, violations } = scanChatTree();
+  if (files.length === 0) {
+    console.error(
+      "chat-fscp-absence: no chat files found (the chat tree moved or was renamed)",
+    );
+    process.exit(1);
+  }
+  for (const violation of violations) {
+    console.error(`${violation.path}:${violation.line}: ${violation.reason}`);
+  }
+  console.log(
+    `chat-fscp-absence: ${files.length} files scanned, ${violations.length} violations.`,
+  );
+  if (violations.length > 0) process.exit(1);
+}

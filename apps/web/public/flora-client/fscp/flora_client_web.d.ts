@@ -460,6 +460,21 @@ export function fscp_plaintext_preview(plaintext_json: string): string;
 export function fscp_profile_clear(params_json: string): Promise<void>;
 
 /**
+ * Remove every sealed profile of one origin namespace.
+ *
+ * The namespace is per origin (`client_state_envelope.md` §4), while a stored profile is AAD-bound
+ * to its owner: after an account switch the new account cannot read the previous one's document.
+ * The record is never exported back, so the client drops the document and migrates its own vault
+ * record again. The previous account keeps its copy in the per-owner legacy vault.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object and the sealed-store
+ * codes when the document cannot be removed.
+ */
+export function fscp_profile_clear_all(params_json: string): Promise<void>;
+
+/**
  * Public summary of the profile stored for `ownerUserUuid`, or `null`.
  *
  * The summary carries the ids and the public halves only: the profile record and every private
@@ -708,6 +723,7 @@ export interface InitOutput {
     readonly fscp_open_organizer_envelope: (a: number, b: number) => any;
     readonly fscp_plaintext_preview: (a: number, b: number) => [number, number, number, number];
     readonly fscp_profile_clear: (a: number, b: number) => any;
+    readonly fscp_profile_clear_all: (a: number, b: number) => any;
     readonly fscp_profile_load: (a: number, b: number) => any;
     readonly fscp_profile_persist: (a: number, b: number) => any;
     readonly fscp_recovery_phrase_generate: () => [number, number, number, number];

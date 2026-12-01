@@ -13,11 +13,7 @@ import {
   apiUnarchiveConversation,
   apiUnarchiveGroupConversation,
 } from "@flora/client-core/api";
-import {
-  buildFscpOrganizerWireEnvelope,
-  decryptFscpOrganizerWireEnvelope,
-  type FscpOrganizerStatePlaintext,
-} from "@flora/client-core/fscp";
+import type { FscpOrganizerState } from "@flora/client-core/fscp/wasm";
 import {
   createChatOrganizerSession,
   emptyChatListOverlayState,
@@ -28,6 +24,7 @@ import {
   type ChatOrganizerPlaintext,
 } from "@flora/client-core/messaging";
 import { initWebApiClient } from "@/lib/api_client";
+import { buildOrganizerWire, openOrganizerWire } from "@/lib/fscp/facade";
 import { useCallback, useSyncExternalStore } from "react";
 
 /** v1 FSCP-ORG decrypted cache (bumped from plaintext overlay v2). */
@@ -53,8 +50,8 @@ function writeState(userUuid: string, state: ChatListOverlayState): void {
   window.localStorage.setItem(storageKey(userUuid), JSON.stringify(state));
 }
 
-function asFscpPlaintext(state: ChatOrganizerPlaintext): FscpOrganizerStatePlaintext {
-  return state as FscpOrganizerStatePlaintext;
+function asFscpPlaintext(state: ChatOrganizerPlaintext): FscpOrganizerState {
+  return state;
 }
 
 const session = createChatOrganizerSession({
@@ -78,24 +75,26 @@ const session = createChatOrganizerSession({
     listArchivedGroupConversations: apiListArchivedGroupConversationUuids,
   },
   crypto: {
-    async buildWire({ ownerUserUuid, revision, state, keys }) {
-      return buildFscpOrganizerWireEnvelope({
+    async buildWire({ ownerUserUuid, revision, state }) {
+      return buildOrganizerWire({
         ownerUserUuid,
         revision,
         state: asFscpPlaintext(state),
-        ownerAgreementPrivateKey: keys.agreementPrivateKey,
-        ownerSigningPrivateKey: keys.signingPrivateKey,
+        updatedAt: new Date().toISOString(),
+        nowMs: Date.now(),
       });
     },
-    async decryptWire({ ownerUserUuid, wire, keys }) {
-      const decrypted = await decryptFscpOrganizerWireEnvelope({
-        wire,
+    async decryptWire({ ownerUserUuid, wire }) {
+      const opened = await openOrganizerWire({
         ownerUserUuid,
-        agreementPrivateKey: keys.agreementPrivateKey,
+        wire,
+        createdAtMs: Date.now(),
+        clientUpdatedAt: new Date().toISOString(),
       });
       return {
-        state: decrypted.state as ChatOrganizerPlaintext,
-        revision: decrypted.revision,
+        // The kernel keeps only `true` flags, so the opened state narrows onto the UI model.
+        state: opened.state as ChatOrganizerPlaintext,
+        revision: opened.revision,
       };
     },
   },

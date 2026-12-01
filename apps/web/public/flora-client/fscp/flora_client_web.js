@@ -885,6 +885,28 @@ export function fscp_profile_clear(params_json) {
 }
 
 /**
+ * Remove every sealed profile of one origin namespace.
+ *
+ * The namespace is per origin (`client_state_envelope.md` §4), while a stored profile is AAD-bound
+ * to its owner: after an account switch the new account cannot read the previous one's document.
+ * The record is never exported back, so the client drops the document and migrates its own vault
+ * record again. The previous account keeps its copy in the per-owner legacy vault.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object and the sealed-store
+ * codes when the document cannot be removed.
+ * @param {string} params_json
+ * @returns {Promise<void>}
+ */
+export function fscp_profile_clear_all(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_profile_clear_all(ptr0, len0);
+    return ret;
+}
+
+/**
  * Public summary of the profile stored for `ownerUserUuid`, or `null`.
  *
  * The summary carries the ids and the public halves only: the profile record and every private
@@ -1674,7 +1696,7 @@ function __wbg_get_imports() {
             return ret;
         }, arguments); },
         __wbindgen_cast_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 285, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 290, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },

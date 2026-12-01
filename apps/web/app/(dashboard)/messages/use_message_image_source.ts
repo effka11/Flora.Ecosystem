@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import type { FscpImageBlock } from "@/lib/fscp";
+import type { FscpImageBlock } from "@flora/client-core/fscp";
 import { ensureMessageImageObjectUrl, peekMessageMediaObjectUrl } from "@/lib/message_media_cache";
 
 export function useMessageImageSource(

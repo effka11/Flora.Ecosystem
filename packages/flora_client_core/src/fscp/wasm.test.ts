@@ -259,7 +259,7 @@ function fakeGate(
 function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
   return {
     default: async () => undefined,
-    fscp_abi_version: () => 4,
+    fscp_abi_version: () => 5,
     fscp_import_session_state: () => fakeState().state,
     fscp_open_dm_envelope: () => PLAINTEXT_FIXTURE,
     fscp_safety_number: () => "hex",
@@ -278,6 +278,7 @@ function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
       }),
     fscp_profile_persist: async () => JSON.stringify({ revision: 1 }),
     fscp_profile_clear: async () => undefined,
+    fscp_profile_clear_all: async () => undefined,
     fscp_create_key_backup: async () => JSON.stringify(KEY_BACKUP_PAYLOAD),
     fscp_restore_key_backup: async () => RESTORE_RESULT,
     fscp_bootstrap_key_backup_plaintext: async () => BOOTSTRAP_SUMMARY,
@@ -314,14 +315,14 @@ function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
 }
 
 describe("initFscpFacade", () => {
-  it("loads the fscp artifact path and checks ABI v4", async () => {
+  it("loads the fscp artifact path and checks ABI v5", async () => {
     const loadModule = vi.fn(async () => glue());
     const facade = await initFscpFacade({ loadModule });
 
     expect(loadModule).toHaveBeenCalledWith(FSCP_WASM_MODULE_PATH);
     expect(FSCP_WASM_MODULE_PATH).toBe("/flora-client/fscp/flora_client_web.js");
-    expect(FSCP_FACADE_ABI_VERSION).toBe(4);
-    expect(facade.fscpAbiVersion()).toBe(4);
+    expect(FSCP_FACADE_ABI_VERSION).toBe(5);
+    expect(facade.fscpAbiVersion()).toBe(5);
   });
 
   it("rejects an artifact that is not the fscp profile", async () => {
@@ -354,7 +355,7 @@ describe("initFscpFacade", () => {
 
   it("rejects an unsupported ABI", async () => {
     await expect(
-      initFscpFacade({ loadModule: async () => glue({ fscp_abi_version: () => 5 }) }),
+      initFscpFacade({ loadModule: async () => glue({ fscp_abi_version: () => 4 }) }),
     ).rejects.toMatchObject({ name: "FscpFacadeError", code: null });
   });
 });
@@ -391,6 +392,7 @@ describe("session state", () => {
       "persistSessionState",
       "plaintextPreview",
       "profileClear",
+      "profileClearAll",
       "profileLoad",
       "profilePersist",
       "recoveryPhraseGenerate",
@@ -2000,6 +2002,7 @@ describe("the checked-in artifact matches this wrapper", () => {
     "fscp_open_organizer_envelope",
     "fscp_plaintext_preview",
     "fscp_profile_clear",
+    "fscp_profile_clear_all",
     "fscp_profile_load",
     "fscp_profile_persist",
     "fscp_recovery_phrase_generate",

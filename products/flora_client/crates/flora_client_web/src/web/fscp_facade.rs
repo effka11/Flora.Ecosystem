@@ -197,7 +197,11 @@ use super::rng::WebRng;
 /// v4 adds the transport seam: the host callback setter and the four orchestration entries
 /// (resolve, login sync, key-backup ensure and the epoch check) that drive
 /// `flora-client-fscp` over it. It extends the frozen code table to 35.
-pub const FSCP_FACADE_ABI_VERSION: u32 = 4;
+///
+/// v5 adds [`fscp_profile_clear_all`]: the origin namespace is shared by accounts, while a sealed
+/// profile is AAD-bound to its owner, so a second account drops the previous document and migrates
+/// its own vault record. No code or wire changes.
+pub const FSCP_FACADE_ABI_VERSION: u32 = 5;
 
 /// Stable failure codes of the FSCP facade.
 ///
@@ -2250,6 +2254,35 @@ async fn profile_clear_params(raw: &str) -> Result<(), FscpFacadeErrorCode> {
     clear_profile(&mut storage, params.owner_user_uuid).await
 }
 
+/// Remove every sealed profile of one origin namespace.
+///
+/// The namespace is per origin (`client_state_envelope.md` §4), while a stored profile is AAD-bound
+/// to its owner: after an account switch the new account cannot read the previous one's document.
+/// The record is never exported back, so the client drops the document and migrates its own vault
+/// record again. The previous account keeps its copy in the per-owner legacy vault.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::InvalidParams`] for a malformed params object and the sealed-store
+/// codes when the document cannot be removed.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_profile_clear_all(params_json: String) -> Result<(), JsValue> {
+    profile_clear_all_params(&params_json)
+        .await
+        .map_err(js_error)
+}
+
+async fn profile_clear_all_params(raw: &str) -> Result<(), FscpFacadeErrorCode> {
+    let map = params_object(raw)?;
+    reject_unknown_fields(&map, &["profileId"])?;
+    let profile_id = required_str(&map, "profileId")?;
+    let mut storage = open_store(profile_id).await?;
+    storage
+        .clear_all_profiles()
+        .await
+        .map_err(|error| storage_code(&error))
+}
+
 /// Seal the stored profile into a password backup and return the payload JSON.
 ///
 /// Rust reads the material: the caller passes no key. The plaintext is the bootstrap key-backup
@@ -3563,7 +3596,7 @@ mod tests {
     #[test]
     fn abi_version_is_pinned() {
         assert_eq!(fscp_abi_version(), FSCP_FACADE_ABI_VERSION);
-        assert_eq!(fscp_abi_version(), 4);
+        assert_eq!(fscp_abi_version(), 5);
     }
 
     #[test]
@@ -4196,6 +4229,7 @@ mod tests {
             "fscp_open_organizer_envelope",
             "fscp_plaintext_preview",
             "fscp_profile_clear",
+            "fscp_profile_clear_all",
             "fscp_profile_load",
             "fscp_profile_persist",
             "fscp_recovery_phrase_generate",
@@ -6067,6 +6101,7 @@ mod tests {
                 format!("{{{store},\"recordJson\":\"{{}}\"}}"),
             ),
             ("profile_clear", format!("{{{store}}}")),
+            ("profile_clear_all", format!("{{{store}}}")),
             (
                 "create_key_backup",
                 format!(
@@ -6130,6 +6165,7 @@ mod tests {
                 "profile_load" => rejects!(profile_load_params(&raw)),
                 "profile_persist" => rejects!(profile_persist_params(&raw)),
                 "profile_clear" => rejects!(profile_clear_params(&raw)),
+                "profile_clear_all" => rejects!(profile_clear_all_params(&raw)),
                 "create_key_backup" => rejects!(create_key_backup_params(&raw)),
                 "restore_key_backup" => rejects!(restore_key_backup_params(&raw)),
                 "bootstrap_plaintext" => rejects!(bootstrap_plaintext_params(&raw)),

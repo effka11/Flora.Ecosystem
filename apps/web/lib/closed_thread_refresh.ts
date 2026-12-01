@@ -1,5 +1,5 @@
 import { conversationsCache } from "@/lib/dashboard_preload";
-import { dmConversationUuid } from "@/lib/fscp/derive_ids";
+import { dmConversationUuid } from "@flora/client-core/fscp";
 import {
   revalidateConversationThread,
 } from "@/lib/conversation_threads_cache";

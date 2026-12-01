@@ -5,7 +5,17 @@
     "apps/mobile",
     "apps/_shared"
   ],
-  "files": [],
+  "files": [
+    "apps/mobile/modules/flora_client_ffi/android/src/main/java/expo/modules/floraclientffi/FloraClientFfiFrames.kt",
+    "apps/mobile/modules/flora_client_ffi/android/src/main/java/expo/modules/floraclientffi/FloraClientFfiModule.kt",
+    "apps/mobile/modules/flora_client_ffi/android/src/main/java/expo/modules/floraclientffi/FloraClientFfiNative.kt",
+    "apps/mobile/modules/flora_client_ffi/android/src/main/java/expo/modules/floraclientffi/FloraClientFfiPoller.kt",
+    "apps/mobile/modules/flora_client_ffi/ios/FloraClientFfiFrames.swift",
+    "apps/mobile/modules/flora_client_ffi/ios/FloraClientFfiModule.swift",
+    "apps/mobile/modules/flora_client_ffi/ios/FloraClientFfiPoller.swift",
+    "apps/mobile/modules/flora_client_ffi/src/bridge.test.ts",
+    "apps/mobile/modules/flora_client_ffi/src/bridge.ts"
+  ],
   "exempt": [
     {
       "path": "apps/mobile/components/chrome/tab_indicator_bridge.tsx",

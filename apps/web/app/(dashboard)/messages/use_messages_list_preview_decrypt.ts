@@ -2,7 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConversationListItemDto } from "@/lib/social_api";
-import { isFscpWirePayload, type FscpLocalMaterial, type FscpMessagePlaintext } from "@/lib/fscp";
+import {
+  isFscpWirePayload,
+  type FscpLocalMaterial,
+  type FscpMessagePlaintext,
+} from "@flora/client-core/fscp";
 import { scheduleMessagesListPreviewBatch } from "@/lib/messages_list_preview_queue";
 
 function msgKeyFor(c: ConversationListItemDto): string {
@@ -106,7 +110,6 @@ export function useMessagesListPreviewDecrypt(
     cancelRef.current = scheduleMessagesListPreviewBatch({
       jobs,
       viewerNorm,
-      agreementPrivateKey: fscpMaterial.agreementPrivateKey,
       getLatestMsgKey: (peerUuid) => {
         const latest = conversationsRef.current.find((x) => x.otherUserUuid === peerUuid);
         return latest ? msgKeyFor(latest) : null;

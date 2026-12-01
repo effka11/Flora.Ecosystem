@@ -1,4 +1,4 @@
-import type { FscpMessageBlock, FscpMessagePlaintext } from "@/lib/fscp";
+import type { FscpMessageBlock, FscpMessagePlaintext } from "@flora/client-core/fscp";
 import { sPx } from "@flora/design";
 import { getViewportFrame } from "@/app/_shared/viewport_frame";
 

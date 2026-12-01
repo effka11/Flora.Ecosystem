@@ -1,4 +1,4 @@
-import type { FscpMessagePlaintext } from "@/lib/fscp";
+import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
 
 /**
  * Удаляет plaintext для optimistic UUID после swap ленты на server UUID.

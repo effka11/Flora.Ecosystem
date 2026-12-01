@@ -1,4 +1,5 @@
-import { decryptFscpWireEnvelope, type FscpMessagePlaintext } from "@/lib/fscp";
+import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
+import { openPreviewEnvelope } from "@/lib/fscp/facade";
 
 const BATCH_SIZE = 3;
 
@@ -11,7 +12,6 @@ export type MessagesListPreviewJob = {
 type BatchOptions = {
   jobs: MessagesListPreviewJob[];
   viewerNorm: string;
-  agreementPrivateKey: Uint8Array;
   getLatestMsgKey: (peerUuid: string) => string | null;
   onSuccess: (peerUuid: string, msgKey: string, plain: FscpMessagePlaintext) => void;
   onFail: (peerUuid: string, msgKey: string) => void;
@@ -32,10 +32,11 @@ export function scheduleMessagesListPreviewBatch(options: BatchOptions): () => v
       batch.map(async (job) => {
         if (cancelled) return;
         try {
-          const plain = await decryptFscpWireEnvelope({
+          // Preview-only read: the list row carries no sender id, so the unpinned facade entry is
+          // the only correct one here. Rendered threads use the pinned read instead.
+          const plain = await openPreviewEnvelope({
+            ownerUserUuid: options.viewerNorm,
             wire: job.enc,
-            viewerUserUuid: options.viewerNorm,
-            agreementPrivateKey: options.agreementPrivateKey,
           });
           if (cancelled) return;
           if (options.getLatestMsgKey(job.peerUuid) !== job.msgKey) return;

@@ -26,6 +26,7 @@ export const fscp_open_group_envelope: (a: number, b: number) => any;
 export const fscp_open_organizer_envelope: (a: number, b: number) => any;
 export const fscp_plaintext_preview: (a: number, b: number) => [number, number, number, number];
 export const fscp_profile_clear: (a: number, b: number) => any;
+export const fscp_profile_clear_all: (a: number, b: number) => any;
 export const fscp_profile_load: (a: number, b: number) => any;
 export const fscp_profile_persist: (a: number, b: number) => any;
 export const fscp_recovery_phrase_generate: () => [number, number, number, number];

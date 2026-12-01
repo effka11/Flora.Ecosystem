@@ -1,9 +1,14 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { decryptGroupMessageWire, isFscpGroupWirePayload } from "@flora/client-core/fscp";
+import {
+  FSCP_BOOTSTRAP_DEVICE_UUID,
+  isFscpGroupWirePayload,
+  isFscpWirePayload,
+  type FscpMessagePlaintext,
+} from "@flora/client-core/fscp";
 import { parseDemoPlaintextWire } from "@/lib/dev_local_demo_data";
-import { decryptFscpWireEnvelope, isFscpWirePayload, type FscpMessagePlaintext } from "@/lib/fscp";
+import { openGroupWire, openThreadEnvelope } from "@/lib/fscp/facade";
 import {
   plaintextThreadKey,
   rememberMessagePlaintext,
@@ -40,7 +45,7 @@ export function needsDecrypt(
 async function decryptMessage(
   message: MessageThreadItemDto,
   viewerUserUuid: string,
-  agreementPrivateKey: Uint8Array,
+  peerUserUuid: string,
 ): Promise<DecryptOutcome | null> {
   const wire = message.encryptedForMe?.trim() ?? "";
   if (!wire) return null;
@@ -50,17 +55,20 @@ async function decryptMessage(
   noteMessagesOpenDecryptCall();
   try {
     if (isFscpGroupWirePayload(wire)) {
-      const plain = await decryptGroupMessageWire({
+      const plain = await openGroupWire({
+        ownerUserUuid: viewerUserUuid,
         wire,
         viewerUserUuid,
-        agreementPrivateKey,
       });
-      return { messageUuid: message.messageUuid, wire, plain: plain.plaintext };
+      return { messageUuid: message.messageUuid, wire, plain };
     }
-    const plain = await decryptFscpWireEnvelope({
+    const plain = await openThreadEnvelope({
+      ownerUserUuid: viewerUserUuid,
       wire,
-      viewerUserUuid,
-      agreementPrivateKey,
+      // The thread decides the expected sender: the peer for an inbound row, the viewer for a
+      // self-copy row. A different sender fails closed in the facade (`senderMismatch`).
+      expectedSenderUserUuid: message.isFromMe ? viewerUserUuid : peerUserUuid,
+      expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
     });
     return { messageUuid: message.messageUuid, wire, plain };
   } catch {
@@ -140,7 +148,9 @@ export function useThreadDecrypt(options: {
   }, [decryptedById, decryptFailById, setDecryptedById, setDecryptFailById]);
 
   useEffect(() => {
-    if (!viewerNorm || !threadKind || !threadId || !agreementPrivateKey || !viewerUserUuid) return;
+    if (!viewerNorm || !threadKind || !threadId || !viewerUserUuid || !agreementPrivateKey) return;
+    // The facade profile is migrated from the unlocked vault record, so DM reads also wait for the
+    // material: starting earlier would cache a profile error as a decrypt failure.
     if (!threadFetchedForViewerNorm || threadFetchedForViewerNorm !== viewerNorm) return;
     let cancelled = false;
     const threadKey = plaintextThreadKey(viewerNorm, threadKind, threadId);
@@ -150,7 +160,7 @@ export function useThreadDecrypt(options: {
 
     const resolveMany = (batch: MessageThreadItemDto[]) =>
       Promise.all(
-        batch.map((message) => decryptMessage(message, viewerUserUuid, agreementPrivateKey)),
+        batch.map((message) => decryptMessage(message, viewerUserUuid, threadId)),
       );
 
     const apply = (outcomes: Array<DecryptOutcome | null>) => {

@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import lightboxStyles from "@/app/_shared/feed_post_images.module.css";
 import { FrcImage } from "@/app/_shared/frc_image";
 import { detectImageHasAlpha, imageMimeMayHaveAlpha } from "@/lib/image_has_alpha";
-import type { FscpImageBlock } from "@/lib/fscp";
+import type { FscpImageBlock } from "@flora/client-core/fscp";
 import styles from "./messages.module.css";
 import { useMessageImageSource } from "./use_message_image_source";
 

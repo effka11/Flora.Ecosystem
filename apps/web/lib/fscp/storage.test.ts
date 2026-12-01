@@ -8,7 +8,7 @@ import {
   type FscpSealedVault,
   type SealedProfileBlob,
 } from "./sealed_vault.js";
-import { createWebFscpKeyStorage } from "./storage.js";
+import { createWebFscpKeyStorage, readStoredProfileRecordJson } from "./storage.js";
 
 class MemoryLocalStorage {
   readonly map = new Map<string, string>();
@@ -230,4 +230,56 @@ test("corrupt sealed blob treated as miss", async () => {
     ct: new Uint8Array([1, 2, 3]).buffer,
   });
   assert.equal(opened, null);
+});
+
+test("readStoredProfileRecordJson serializes a sealed vault profile", async () => {
+  const ls = new MemoryLocalStorage();
+  const restore = installLocalStorage(ls);
+  try {
+    const vault = await createMemoryVault();
+    const storage = createWebFscpKeyStorage(vault);
+    await storage.setProfile("owner-8", sample);
+    const json = await readStoredProfileRecordJson("owner-8", storage);
+    assert.deepEqual(JSON.parse(json ?? "null"), sample);
+  } finally {
+    restore();
+  }
+});
+
+test("readStoredProfileRecordJson migrates a plaintext LS profile", async () => {
+  const ls = new MemoryLocalStorage();
+  ls.setItem(
+    "flora.fscp.profile.v1.owner-9",
+    JSON.stringify({
+      agreementPrivateB64: "ag-read",
+      signingPrivateB64: "sg-read",
+      deviceUuidFromServer: null,
+    }),
+  );
+  const restore = installLocalStorage(ls);
+  try {
+    const vault = await createMemoryVault();
+    const storage = createWebFscpKeyStorage(vault);
+    const json = await readStoredProfileRecordJson("owner-9", storage);
+    assert.deepEqual(JSON.parse(json ?? "null"), {
+      agreementPrivateB64: "ag-read",
+      signingPrivateB64: "sg-read",
+      deviceUuidFromServer: null,
+    });
+    assert.equal(ls.getItem("flora.fscp.profile.v1.owner-9"), null);
+  } finally {
+    restore();
+  }
+});
+
+test("readStoredProfileRecordJson answers null when nothing is stored", async () => {
+  const ls = new MemoryLocalStorage();
+  const restore = installLocalStorage(ls);
+  try {
+    const vault = await createMemoryVault();
+    const storage = createWebFscpKeyStorage(vault);
+    assert.equal(await readStoredProfileRecordJson("owner-10", storage), null);
+  } finally {
+    restore();
+  }
 });

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { FloraVideoPlayer } from "@/app/_shared/flora_video_player";
-import type { FscpVideoBlock } from "@/lib/fscp";
+import type { FscpVideoBlock } from "@flora/client-core/fscp";
 import { ensureMessageVideoObjectUrl, peekMessageMediaObjectUrl } from "@/lib/message_media_cache";
 import styles from "./messages.module.css";
 

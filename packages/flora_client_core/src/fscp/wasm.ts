@@ -1,7 +1,7 @@
 /**
- * Wasm-backed FSCP facade, ABI v4: read/decrypt, send, sealed persistence, the FCS-2 replay gate
- * and safety number, the transport-free profile surface, and the orchestration over the host
- * transport seam.
+ * Wasm-backed FSCP facade, ABI v5: read/decrypt, send, sealed persistence, the FCS-2 replay gate
+ * and safety number, the transport-free profile surface (including the origin-namespace clear), and
+ * the orchestration over the host transport seam.
  *
  * `@flora/client-core/fscp` re-exported the TypeScript SoT and the browser artifact exposed no FSCP
  * export (`documents/plan/p6_3a_inventory.md` §4). This module is the thin typed wrapper over the
@@ -74,7 +74,7 @@
  */
 
 /** ABI version the wrappers understand (`fscp_abi_version` in the Rust facade). */
-export const FSCP_FACADE_ABI_VERSION = 4;
+export const FSCP_FACADE_ABI_VERSION = 5;
 
 /** Stable numeric failure codes thrown by the Rust facade. */
 export const FSCP_FACADE_ERROR_CODES = Object.freeze({
@@ -676,8 +676,9 @@ export type FscpDmEnvelopeWire = Readonly<{
 /**
  * Result of {@link FscpFacade.openDmEnvelopeUnpinned}.
  *
- * The entry has no sender pin and exists for the chat-list preview and the thread warm-up; thread
- * rendering uses the pinned `openDmEnvelope`, which rejects a sender the caller did not expect.
+ * The entry has no sender pin and exists for the chat-list preview; thread rendering and the
+ * plaintext warm-up use the pinned `openDmEnvelope`, which rejects a sender the caller did not
+ * expect.
  */
 export type FscpUnpinnedDm = Readonly<{
   plaintext: FscpOpenedPlaintext;
@@ -951,6 +952,14 @@ export type FscpFacade = {
   profilePersist(params: FscpProfilePersistParams): Promise<FscpProfilePersistResult>;
   /** Clear the stored profile of one owner; an empty owner is a silent no-op. */
   profileClear(params: FscpProfileRef): Promise<void>;
+  /**
+   * Drop every sealed profile of one origin namespace.
+   *
+   * The namespace is per origin while a sealed profile is AAD-bound to its owner: after an account
+   * switch the previous document is unreadable, so the client clears it and migrates its own vault
+   * record again.
+   */
+  profileClearAll(params: Readonly<{ profileId: string }>): Promise<void>;
   /** Seal the stored profile into a password backup; Rust reads the material. */
   createKeyBackup(params: CreateFscpKeyBackupParams): Promise<FscpKeyBackupPayload>;
   /**
@@ -987,10 +996,10 @@ export type FscpFacade = {
    */
   buildDmWire(params: BuildFscpDmWireParams): Promise<string>;
   /**
-   * Open one DM wire without a sender pin, for the list preview and the thread warm-up.
+   * Open one DM wire without a sender pin, for the chat-list preview.
    *
-   * Thread rendering must keep the pinned `openDmEnvelope`, which rejects a sender the caller did
-   * not expect.
+   * Thread rendering and the plaintext warm-up must keep the pinned `openDmEnvelope`, which rejects
+   * a sender the caller did not expect.
    */
   openDmEnvelopeUnpinned(params: OpenFscpDmUnpinnedParams): Promise<FscpUnpinnedDm>;
   /** Build one signed `fscpg1:` group wire from the stored profile; `senderUserUuid` must be the owner. */
@@ -1081,6 +1090,7 @@ export type FscpWasmGlue = {
   fscp_profile_load(paramsJson: string): Promise<string | null>;
   fscp_profile_persist(paramsJson: string): Promise<string>;
   fscp_profile_clear(paramsJson: string): Promise<void>;
+  fscp_profile_clear_all(paramsJson: string): Promise<void>;
   fscp_create_key_backup(paramsJson: string): Promise<string>;
   fscp_restore_key_backup(paramsJson: string): Promise<string>;
   fscp_bootstrap_key_backup_plaintext(paramsJson: string): Promise<string>;
@@ -1287,6 +1297,10 @@ function createFacade(glue: FscpWasmGlue): FscpFacade {
     profileClear: (params) =>
       guardedAsync(async () => {
         await glue.fscp_profile_clear(JSON.stringify(params));
+      }),
+    profileClearAll: (params) =>
+      guardedAsync(async () => {
+        await glue.fscp_profile_clear_all(JSON.stringify(params));
       }),
     createKeyBackup: (params) =>
       guardedAsync(async () =>
@@ -2085,6 +2099,7 @@ function assertFscpWasmGlue(module: unknown): FscpWasmGlue {
     typeof candidate.fscp_profile_load === "function" &&
     typeof candidate.fscp_profile_persist === "function" &&
     typeof candidate.fscp_profile_clear === "function" &&
+    typeof candidate.fscp_profile_clear_all === "function" &&
     typeof candidate.fscp_create_key_backup === "function" &&
     typeof candidate.fscp_restore_key_backup === "function" &&
     typeof candidate.fscp_bootstrap_key_backup_plaintext === "function" &&

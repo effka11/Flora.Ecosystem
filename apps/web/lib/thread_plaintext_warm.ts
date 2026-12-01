@@ -1,6 +1,10 @@
-import type { FscpMessagePlaintext } from "@/lib/fscp";
-import { decryptFscpWireEnvelope, isFscpWirePayload } from "@/lib/fscp";
-import { decryptGroupMessageWire, isFscpGroupWirePayload } from "@flora/client-core/fscp";
+import {
+  FSCP_BOOTSTRAP_DEVICE_UUID,
+  isFscpGroupWirePayload,
+  isFscpWirePayload,
+  type FscpMessagePlaintext,
+} from "@flora/client-core/fscp";
+import { openGroupWire, openThreadEnvelope } from "@/lib/fscp/facade";
 import { parseDemoPlaintextWire } from "@/lib/dev_local_demo_data";
 import { getConversationThread } from "@/lib/conversation_threads_cache";
 import { getGroupConversationThread } from "@/lib/group_threads_cache";
@@ -49,6 +53,8 @@ type WarmMessage = {
   messageUuid: string;
   encryptedForMe?: string | null;
   encryptedWire?: string | null;
+  /** Sender side of the row; `undefined` is treated as inbound (peer) on the DM path. */
+  isFromMe?: boolean;
 };
 
 export type WarmDecryptResult = { text: FscpMessagePlaintext } | { failed: true };
@@ -57,24 +63,26 @@ async function decryptWire(
   kind: PlaintextThreadKind,
   wire: string,
   viewerUserUuid: string,
-  agreementPrivateKey: Uint8Array,
+  threadId: string,
+  isFromMe: boolean,
 ): Promise<WarmDecryptResult> {
   const demo = parseDemoPlaintextWire(wire);
   if (demo) return { text: demo };
   try {
     if (kind === "group" || isFscpGroupWirePayload(wire)) {
-      const plain = await decryptGroupMessageWire({
+      const text = await openGroupWire({
+        ownerUserUuid: viewerUserUuid,
         wire,
         viewerUserUuid,
-        agreementPrivateKey,
       });
-      return { text: plain.plaintext };
+      return { text };
     }
     if (!isFscpWirePayload(wire)) return { failed: true };
-    const text = await decryptFscpWireEnvelope({
+    const text = await openThreadEnvelope({
+      ownerUserUuid: viewerUserUuid,
       wire,
-      viewerUserUuid,
-      agreementPrivateKey,
+      expectedSenderUserUuid: isFromMe ? viewerUserUuid : threadId,
+      expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
     });
     return { text };
   } catch {
@@ -103,7 +111,6 @@ export async function warmThreadPlaintextTail(options: {
   viewerNorm: string;
   threadId: string;
   viewerUserUuid: string;
-  agreementPrivateKey: Uint8Array;
   messages: readonly WarmMessage[];
   shouldContinue?: () => boolean;
   sliceSize?: number;
@@ -137,7 +144,8 @@ export async function warmThreadPlaintextTail(options: {
           options.kind,
           wire,
           options.viewerUserUuid,
-          options.agreementPrivateKey,
+          options.threadId,
+          message.isFromMe === true,
         );
         rememberMessagePlaintext(
           threadKey,
@@ -164,7 +172,6 @@ export function warmCachedDmPlaintextTail(options: {
   viewerNorm: string;
   peerUuid: string;
   viewerUserUuid: string;
-  agreementPrivateKey: Uint8Array;
   shouldContinue?: () => boolean;
   sliceSize?: number;
   idleSlices?: boolean;
@@ -176,7 +183,6 @@ export function warmCachedDmPlaintextTail(options: {
         viewerNorm: options.viewerNorm,
         threadId: options.peerUuid,
         viewerUserUuid: options.viewerUserUuid,
-        agreementPrivateKey: options.agreementPrivateKey,
         messages: page.items,
         shouldContinue: options.shouldContinue,
         sliceSize: options.sliceSize,
@@ -191,7 +197,6 @@ export function warmCachedGroupPlaintextTail(options: {
   viewerNorm: string;
   conversationUuid: string;
   viewerUserUuid: string;
-  agreementPrivateKey: Uint8Array;
   shouldContinue?: () => boolean;
   sliceSize?: number;
   idleSlices?: boolean;
@@ -203,7 +208,6 @@ export function warmCachedGroupPlaintextTail(options: {
         viewerNorm: options.viewerNorm,
         threadId: options.conversationUuid,
         viewerUserUuid: options.viewerUserUuid,
-        agreementPrivateKey: options.agreementPrivateKey,
         messages: page.items.map((item) => ({
           messageUuid: item.messageUuid,
           encryptedWire: item.encryptedWire,
@@ -220,7 +224,6 @@ export function warmCachedGroupPlaintextTail(options: {
 export async function warmIdlePlaintextThreads(options: {
   viewerNorm: string;
   viewerUserUuid: string;
-  agreementPrivateKey: Uint8Array;
   dmPeerUuids: readonly string[];
   groupUuids: readonly string[];
   shouldContinue?: () => boolean;
@@ -232,7 +235,6 @@ export async function warmIdlePlaintextThreads(options: {
       viewerNorm: options.viewerNorm,
       peerUuid,
       viewerUserUuid: options.viewerUserUuid,
-      agreementPrivateKey: options.agreementPrivateKey,
       shouldContinue,
       idleSlices: true,
       sliceSize: THREAD_DECRYPT_SLICE,
@@ -244,7 +246,6 @@ export async function warmIdlePlaintextThreads(options: {
       viewerNorm: options.viewerNorm,
       conversationUuid,
       viewerUserUuid: options.viewerUserUuid,
-      agreementPrivateKey: options.agreementPrivateKey,
       shouldContinue,
       idleSlices: true,
       sliceSize: THREAD_DECRYPT_SLICE,

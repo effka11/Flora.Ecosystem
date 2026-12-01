@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FeedPostImages } from "@/app/_shared/feed_post_images";
-import type { FscpImageBlock } from "@/lib/fscp";
+import type { FscpImageBlock } from "@flora/client-core/fscp";
 import styles from "./messages.module.css";
 import { useMessageImageSource } from "./use_message_image_source";
 

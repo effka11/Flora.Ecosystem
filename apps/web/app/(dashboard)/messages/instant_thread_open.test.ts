@@ -52,7 +52,7 @@ import { setOpenMessagesConversation } from "@/lib/messages_open_conversation";
 import { refreshClosedThreadOnMessageSignal } from "@/lib/closed_thread_refresh";
 import { clearSession } from "@/lib/auth";
 import type { MsgMessagesPage } from "@/lib/messaging_api";
-import { isFscpWirePayload, type FscpMessagePlaintext } from "@/lib/fscp";
+import { isFscpWirePayload, type FscpMessagePlaintext } from "@flora/client-core/fscp";
 import {
   cancelAllHoverThreadWarms,
   cancelHoverThreadWarm,

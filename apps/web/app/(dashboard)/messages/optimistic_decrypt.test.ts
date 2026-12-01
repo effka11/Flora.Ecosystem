@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { FscpMessagePlaintext } from "@/lib/fscp";
+import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
 
 import { dropDecryptedIds } from "./optimistic_decrypt";
 

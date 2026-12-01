@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo } from "react";
-import type { FscpLocalMaterial } from "@/lib/fscp";
+import type { FscpLocalMaterial } from "@flora/client-core/fscp";
 import { preloadConversationThreads } from "@/lib/conversation_threads_cache";
 import { refreshIdleCiphertext } from "@/lib/dashboard_preload";
 import {
@@ -82,7 +82,6 @@ export function usePreloadConversationThreads(
           viewerNorm,
           peerUuid: peer,
           viewerUserUuid: viewerUuid,
-          agreementPrivateKey,
           shouldContinue: () => !isAborted(),
           sliceSize: THREAD_OPEN_PLAINTEXT_TAIL,
         });
@@ -102,7 +101,6 @@ export function usePreloadConversationThreads(
           viewerNorm,
           conversationUuid: conversation,
           viewerUserUuid: viewerUuid,
-          agreementPrivateKey,
           shouldContinue: () => !isAborted(),
           sliceSize: THREAD_OPEN_PLAINTEXT_TAIL,
         });
@@ -145,7 +143,6 @@ export function usePreloadConversationThreads(
       void warmIdlePlaintextThreads({
         viewerNorm,
         viewerUserUuid: viewerUuid,
-        agreementPrivateKey,
         dmPeerUuids: warmSet.dmPeerUuids,
         groupUuids: warmSet.groupUuids,
         shouldContinue,

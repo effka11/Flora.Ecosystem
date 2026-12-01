@@ -1,4 +1,4 @@
-import type { FscpMessagePlaintext } from "@/lib/fscp";
+import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
 import type { MsgMessageDto } from "@/lib/messaging_api";
 import type { MessageThreadItemDto } from "@/lib/social_api";
 import { peekConversationThreadEntry } from "@/lib/conversation_threads_cache";
