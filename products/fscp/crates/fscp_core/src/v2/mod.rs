@@ -130,3 +130,7 @@ mod d2d_tests;
 #[cfg(test)]
 #[path = "organizer_tests.rs"]
 mod organizer_tests;
+
+#[cfg(all(test, feature = "fcs2"))]
+#[path = "kat_tests.rs"]
+mod kat_tests;

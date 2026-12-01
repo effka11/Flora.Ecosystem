@@ -24,3 +24,9 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true }
+
+# `uuid` 1.x refuses `wasm32-unknown-unknown` without a randomness backend (its
+# `v7` feature is enabled workspace-wide). The `js` backend is wasm-only and
+# keeps host builds unchanged.
+[target.'cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")))'.dependencies]
+uuid = { workspace = true, features = ["js"] }
