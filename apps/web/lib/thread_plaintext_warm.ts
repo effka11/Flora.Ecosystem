@@ -2,9 +2,10 @@ import {
   FSCP_BOOTSTRAP_DEVICE_UUID,
   isFscpGroupWirePayload,
   isFscpWirePayload,
+  openGroupWire,
+  openThreadEnvelope,
   type FscpMessagePlaintext,
-} from "@flora/client-core/fscp";
-import { openGroupWire, openThreadEnvelope } from "@/lib/fscp/facade";
+} from "@/lib/fscp/facade";
 import { parseDemoPlaintextWire } from "@/lib/dev_local_demo_data";
 import { getConversationThread } from "@/lib/conversation_threads_cache";
 import { getGroupConversationThread } from "@/lib/group_threads_cache";

@@ -1,11 +1,16 @@
 #!/usr/bin/env node
-// Chat FSCP absence gate (wave 15).
+// FSCP absence gate (wave 15, extended by the P6-3a non-chat facade slice).
 //
 // Chat runs on the wasm facade: no chat file may import the TypeScript FSCP crypto modules of the
 // transitional `@/lib/fscp` directory or the TypeScript FSCP crypto symbols. The facade entry
 // `@/lib/fscp/facade` is the one allowed exception until that directory is retired. Pure helpers
 // (`isFscpWirePayload`, `normalizeFscpMessagePlaintext`, `dmConversationUuid`, ...) and types are
 // allowed and come from `@flora/client-core/fscp`.
+//
+// Non-chat production files are stricter: every FSCP import must come from `@/lib/fscp/facade`,
+// so neither a legacy subpath nor a direct `@flora/client-core/fscp*` import can reintroduce the
+// TypeScript crypto/FSM. The facade, its transport and the transitional reset helper are the only
+// implementation exceptions.
 //
 // Usage: node tools/check_chat_fscp_absence.mjs
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -27,6 +32,44 @@ export const CHAT_FILES = Object.freeze([
   "apps/web/lib/messages_list_preview_queue.ts",
   "apps/web/lib/thread_plaintext_warm.ts",
 ]);
+
+/**
+ * Non-chat production directories scanned recursively (`*.ts`/`*.tsx`, tests excluded).
+ *
+ * Non-chat code consumes FSCP only through the wasm facade; every direct package import or legacy
+ * `@/lib/fscp` subpath is a violation, so a TS crypto/FSM dependency cannot creep back in while the
+ * legacy directory is retired.
+ */
+export const NON_CHAT_DIRECTORIES = Object.freeze([
+  "apps/web/app/_dashboard",
+  "apps/web/app/login",
+  "apps/web/app/(dashboard)/settings",
+]);
+
+/** Single non-chat production files outside {@link NON_CHAT_DIRECTORIES}. */
+export const NON_CHAT_FILES = Object.freeze([
+  "apps/web/lib/auth.ts",
+  "apps/web/lib/closed_thread_refresh.ts",
+  "apps/web/lib/messaging_api.ts",
+  "apps/web/lib/messages_list_preview_queue.ts",
+  "apps/web/lib/thread_plaintext_warm.ts",
+]);
+
+/** `apps/web/lib/message_*.ts` helpers shared by chat widgets. */
+export const NON_CHAT_FILE_PREFIX = "apps/web/lib/message_";
+
+/** The facade entry non-chat code may import. */
+export const NON_CHAT_ALLOWED_SPECIFIERS = Object.freeze(["@/lib/fscp/facade"]);
+
+/** Implementation files under `apps/web/lib/fscp` that own the FSCP boundary by design. */
+export const NON_CHAT_IMPLEMENTATION_FILES = Object.freeze([
+  "apps/web/lib/fscp/facade.ts",
+  "apps/web/lib/fscp/transport.ts",
+  "apps/web/lib/fscp_profile_reset.ts",
+]);
+
+const NON_CHAT_ALLOWED_SPECIFIER_SET = new Set(NON_CHAT_ALLOWED_SPECIFIERS);
+const NON_CHAT_IMPLEMENTATION_FILE_SET = new Set(NON_CHAT_IMPLEMENTATION_FILES);
 
 /** Transitional module prefix chat must not depend on, except the facade entry below. */
 export const FORBIDDEN_SPECIFIER_PREFIX = "@/lib/fscp";
@@ -234,6 +277,64 @@ function memberViolations(code, namespace, push) {
  * other `tools/check_*` gates.
  */
 export function scanSource(filePath, source) {
+  return scanWithSpecifierRule(
+    filePath,
+    source,
+    isForbiddenSpecifier,
+    "chat FSCP must come from @flora/client-core/fscp",
+  );
+}
+
+/** The non-chat rule: the facade is the only FSCP specifier a production file may import. */
+function isNonChatForbiddenSpecifier(specifier, filePath) {
+  if (NON_CHAT_ALLOWED_SPECIFIER_SET.has(specifier)) return false;
+  if (NON_CHAT_IMPLEMENTATION_FILE_SET.has(toPosix(filePath))) return false;
+  if (specifier.includes("${")) return false;
+  if (specifier === "@flora/fscp" || specifier.startsWith("@flora/fscp/"))
+    return true;
+  if (
+    specifier === "@flora/client-core/fscp" ||
+    specifier.startsWith("@flora/client-core/fscp/")
+  ) {
+    return true;
+  }
+  if (specifier.startsWith(".")) {
+    const resolved = path.posix.normalize(
+      path.posix.join(path.posix.dirname(toPosix(filePath)), specifier),
+    );
+    if (resolved === `${FORBIDDEN_RESOLVED_PREFIX}/facade`) return false;
+    return (
+      resolved === FORBIDDEN_RESOLVED_PREFIX ||
+      resolved.startsWith(`${FORBIDDEN_RESOLVED_PREFIX}/`)
+    );
+  }
+  if (specifier === FORBIDDEN_SPECIFIER_PREFIX) return true;
+  return (
+    specifier.startsWith(`${FORBIDDEN_SPECIFIER_PREFIX}/`) &&
+    specifier !== "@/lib/fscp/facade"
+  );
+}
+
+/**
+ * Violations of one non-chat production file.
+ *
+ * Tests and the implementation files that own the boundary are exempt; the rule itself matches
+ * the chat one except that direct `@flora/client-core/fscp*` imports are violations too.
+ */
+export function scanNonChatSource(filePath, source) {
+  const repoPath = toPosix(filePath);
+  if (NON_CHAT_IMPLEMENTATION_FILE_SET.has(repoPath)) return [];
+  if (repoPath.endsWith(".test.ts") || repoPath.endsWith(".test.tsx"))
+    return [];
+  return scanWithSpecifierRule(
+    repoPath,
+    source,
+    isNonChatForbiddenSpecifier,
+    "non-chat FSCP must come from @/lib/fscp/facade",
+  );
+}
+
+function scanWithSpecifierRule(filePath, source, isForbidden, importHint) {
   const code = stripComments(source);
   const violations = [];
   const push = (index, reason) =>
@@ -243,11 +344,8 @@ export function scanSource(filePath, source) {
     const clause = match[1] ?? "";
     const specifier = match[3];
     const lineIndex = match.index + (match[0].startsWith("\n") ? 1 : 0);
-    if (isForbiddenSpecifier(specifier, filePath)) {
-      push(
-        lineIndex,
-        `import of "${specifier}" (chat FSCP must come from @flora/client-core/fscp)`,
-      );
+    if (isForbidden(specifier, filePath)) {
+      push(lineIndex, `import of "${specifier}" (${importHint})`);
       continue;
     }
     const { namespace, named } = bindingsOf(clause);
@@ -255,7 +353,7 @@ export function scanSource(filePath, source) {
       if (FORBIDDEN_SYMBOL_SET.has(binding)) {
         push(
           lineIndex,
-          `import of TS FSCP crypto "${binding}" from "${specifier}" (chat uses the wasm facade)`,
+          `import of TS FSCP crypto "${binding}" from "${specifier}" (the wasm facade replaces it)`,
         );
       }
     }
@@ -265,12 +363,9 @@ export function scanSource(filePath, source) {
   for (const pattern of [SIDE_EFFECT_IMPORT_PATTERN, DYNAMIC_IMPORT_PATTERN]) {
     for (const match of code.matchAll(pattern)) {
       const specifier = match[2];
-      if (!isForbiddenSpecifier(specifier, filePath)) continue;
+      if (!isForbidden(specifier, filePath)) continue;
       const lineIndex = match.index + (match[0].startsWith("\n") ? 1 : 0);
-      push(
-        lineIndex,
-        `import of "${specifier}" (chat FSCP must come from @flora/client-core/fscp)`,
-      );
+      push(lineIndex, `import of "${specifier}" (${importHint})`);
     }
   }
 
@@ -283,7 +378,7 @@ export function scanSource(filePath, source) {
       if (!FORBIDDEN_SYMBOL_SET.has(binding)) continue;
       push(
         match.index,
-        `use of TS FSCP crypto "${binding}" from a dynamic import (chat uses the wasm facade)`,
+        `use of TS FSCP crypto "${binding}" from a dynamic import (the wasm facade replaces it)`,
       );
     }
   }
@@ -328,22 +423,78 @@ export function scanChatTree(root = repoRoot) {
   return { files, violations };
 }
 
+/** Every non-chat production file as repo-relative POSIX paths, sorted. */
+export function collectNonChatFiles(root = repoRoot) {
+  const files = [];
+  const visit = (directory) => {
+    const absolute = path.join(root, directory);
+    if (!existsSync(absolute)) return;
+    for (const entry of readdirSync(absolute, { withFileTypes: true })) {
+      const relative = `${directory}/${entry.name}`;
+      if (entry.isDirectory()) {
+        visit(relative);
+        continue;
+      }
+      if (!TS_EXTENSIONS.includes(path.extname(entry.name))) continue;
+      if (entry.name.endsWith(".test.ts") || entry.name.endsWith(".test.tsx"))
+        continue;
+      files.push(relative);
+    }
+  };
+  for (const directory of NON_CHAT_DIRECTORIES) visit(directory);
+  for (const file of NON_CHAT_FILES) {
+    if (existsSync(path.join(root, file))) files.push(file);
+  }
+  const libDirectory = path.join(root, "apps/web/lib");
+  if (existsSync(libDirectory)) {
+    for (const entry of readdirSync(libDirectory, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const relative = `apps/web/lib/${entry.name}`;
+      if (!relative.startsWith(NON_CHAT_FILE_PREFIX)) continue;
+      if (!TS_EXTENSIONS.includes(path.extname(entry.name))) continue;
+      if (entry.name.endsWith(".test.ts") || entry.name.endsWith(".test.tsx"))
+        continue;
+      files.push(relative);
+    }
+  }
+  return [...new Set(files)].sort();
+}
+
+/** Scan every non-chat production file under `root`; returns the violations and the file count. */
+export function scanNonChatTree(root = repoRoot) {
+  const files = collectNonChatFiles(root);
+  const violations = [];
+  for (const file of files) {
+    const source = readFileSync(path.join(root, file), "utf8");
+    violations.push(...scanNonChatSource(toPosix(file), source));
+  }
+  return { files, violations };
+}
+
 const isMain =
   process.argv[1] &&
   path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 if (isMain) {
-  const { files, violations } = scanChatTree();
-  if (files.length === 0) {
+  const chat = scanChatTree();
+  const nonChat = scanNonChatTree();
+  if (chat.files.length === 0) {
     console.error(
       "chat-fscp-absence: no chat files found (the chat tree moved or was renamed)",
     );
     process.exit(1);
   }
+  if (nonChat.files.length === 0) {
+    console.error(
+      "chat-fscp-absence: no non-chat files found (the scan roots moved or were renamed)",
+    );
+    process.exit(1);
+  }
+  const violations = [...chat.violations, ...nonChat.violations];
   for (const violation of violations) {
     console.error(`${violation.path}:${violation.line}: ${violation.reason}`);
   }
   console.log(
-    `chat-fscp-absence: ${files.length} files scanned, ${violations.length} violations.`,
+    `chat-fscp-absence: ${chat.files.length} chat files, ${nonChat.files.length} non-chat files scanned, ${violations.length} violations.`,
   );
   if (violations.length > 0) process.exit(1);
 }

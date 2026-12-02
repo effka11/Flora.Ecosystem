@@ -5,14 +5,14 @@
  * the Rust facade behind its sealed store (`WebFscpKeyStorage`, keyed by {@link FSCP_PROFILE_ID}),
  * and this module is the only place that talks to it.
  *
- * Profile source of truth for this wave. The legacy TypeScript vault still holds the
- * `FscpProfileRecord` the bootstrap resolves; the facade store is a separate IndexedDB namespace.
- * Every `ensureFacadeProfile` entry copies the TS record into the facade store with
- * `profilePersist`, so a password restore, key rotation or account switch replaces the previous
- * document instead of signing with stale keys (`migrated` only reports that the store was empty).
- * The pinned read needs the record itself (`importSessionState`) because the facade exports no
- * profile record back, so a missing TS record is an explicit error: chat never falls back to TS
- * crypto for build or decrypt.
+ * Profile source of truth for this wave. The legacy TypeScript vault is only the migration source:
+ * `ensureFacadeProfile` copies its record into the sealed facade store when the store is empty and
+ * keeps the stored profile afterwards, so a record restored by the wasm resolve/sync entries is
+ * never overwritten with stale vault keys. The sealed store is the source of truth once it holds a
+ * profile, and only the call that performed the vault→store migration hands the record to
+ * `importSessionState` for the pinned read. A profile that only the sealed store holds (a device
+ * restored by the wasm facade) is read through `openDmEnvelopeUnpinned`, with the expected sender
+ * pair checked on the authenticated envelope before any plaintext leaves this module.
  *
  * Reads: rendered thread messages use the pinned `openDmEnvelope` (an unexpected sender fails with
  * `senderMismatch`). `openPreviewEnvelope` deliberately uses the unpinned entry and exists for the
@@ -26,6 +26,9 @@ import {
   FSCP_FACADE_ERROR_CODES,
   FscpFacadeError,
   initFscpFacade,
+  type FscpBootstrapProjection,
+  type FscpEnsureKeyBackupParams,
+  type FscpEnsureKeyBackupResult,
   type FscpFacade,
   type FscpGroupRecipientRef,
   type FscpMessagePayload,
@@ -33,9 +36,51 @@ import {
   type FscpOrganizerOpenedState,
   type FscpOrganizerState,
   type FscpProfileSummary,
+  type FscpRecoveryBackupPayload,
+  type FscpResolveMaterialParams,
   type FscpSessionState,
+  type FscpSyncOnLoginParams,
+  type FscpSyncOnLoginResult,
 } from "@flora/client-core/fscp/wasm";
 import type { FscpLocalMaterial, FscpMessagePlaintext } from "@/lib/fscp";
+
+/**
+ * Pure helpers and types non-chat consumers share with the chat.
+ *
+ * The facade is the only FSCP entry of a non-chat production file, so the portable pieces live
+ * here too: no key material crosses these exports, and the helpers are the frozen `@flora/fscp`
+ * implementations re-exported unchanged.
+ */
+export {
+  FSCP_BOOTSTRAP_DEVICE_UUID,
+  apiGetUserE2ePublicKey,
+  clearProvenAccountPassword,
+  dmConversationUuid,
+  formatSafetyNumberGroups,
+  fromBase64Url,
+  isFscpGroupWirePayload,
+  isFscpWirePayload,
+  stashProvenAccountPassword,
+  takeProvenAccountPassword,
+  toBase64Url,
+} from "@flora/client-core/fscp";
+export type {
+  FscpBootstrapStatus,
+  FscpImageBlock,
+  FscpMessageBlock,
+  FscpMessagePlaintext,
+  FscpMessageReplyRef,
+  FscpTextBlock,
+  FscpTransportFailureClass,
+  FscpVideoBlock,
+  FscpVoiceBlock,
+} from "@flora/client-core/fscp";
+export type {
+  FscpBootstrapProjection,
+  FscpGroupRecipientRef,
+  FscpMessagePayload,
+  FscpOrganizerState,
+} from "@flora/client-core/fscp/wasm";
 import { FSCP_BOOTSTRAP_KEY_EPOCH_ID } from "./constants";
 import { normalizeOwnerNorm } from "./legacy_sources";
 import { FSCP_PRODUCTION_PROFILE_ID } from "./production_import";
@@ -67,8 +112,15 @@ export class FscpFacadeProfileError extends Error {
 export type FscpFacadeProfile = Readonly<{
   /** Normalised account id (`userUuid.trim().toLowerCase()`). */
   ownerUserUuid: string;
-  /** Serialized `FscpProfileRecord` the pinned session state is imported from. */
-  recordJson: string;
+  /**
+   * Serialized `FscpProfileRecord` produced by this call's vault→store migration, or `null`.
+   *
+   * Only the migration session may import it (`importSessionState`); once the sealed store holds
+   * a profile it is the source of truth and the legacy vault record may be stale after a wasm
+   * restore. A store-backed profile reports `null` and the pinned read falls back to
+   * `openDmEnvelopeUnpinned` with a post-decrypt sender pin.
+   */
+  recordJson: string | null;
   /** Public projection of the sealed profile; contains no private key. */
   summary: FscpProfileSummary;
   /** Whether this call copied the TS vault record into the facade store. */
@@ -150,6 +202,145 @@ export async function clearFacadeProfiles(): Promise<void> {
 }
 
 /**
+ * Load the facade profile before a wasm resolve/sync entry, tolerating a device with no profile.
+ *
+ * A device that never held E2E keys answers `missing-profile`; the wasm entry then creates a new
+ * identity or restores from the account backup. Any other failure (an unreadable store, a foreign
+ * document the loader cannot clear, a wasm init fault) is a real fault and propagates.
+ */
+export async function ensureFacadeReady(ownerUserUuid: string): Promise<void> {
+  try {
+    await ensureFacadeProfile(ownerUserUuid);
+  } catch (error) {
+    if (error instanceof FscpFacadeProfileError && error.code === "missing-profile") return;
+    throw error;
+  }
+}
+
+/** Parameters of {@link resolveMaterial}. */
+export type FacadeResolveMaterialParams = Readonly<{
+  /** Authenticated account whose stored material is resolved. */
+  ownerUserUuid: string;
+  /** Account password, when the caller holds one; absent means "cannot restore yet". */
+  accountPassword?: string;
+}>;
+
+/**
+ * Resolve the device material inside Rust and return the public projection.
+ *
+ * The legacy record is migrated first so a device that still holds it resolves from the same
+ * sealed store every later entry reads; after the call the cached profile and imported session
+ * states are dropped, because a restore may have replaced the stored record.
+ */
+export async function resolveMaterial(
+  params: FacadeResolveMaterialParams,
+): Promise<FscpBootstrapProjection> {
+  await ensureFacadeReady(params.ownerUserUuid);
+  const facade = await getFscpFacade();
+  const projection = await facade.resolveMaterial({
+    ownerUserUuid: params.ownerUserUuid,
+    profileId: FSCP_PROFILE_ID,
+    ...(params.accountPassword !== undefined ? { accountPassword: params.accountPassword } : {}),
+  } satisfies FscpResolveMaterialParams);
+  forgetFacadeProfiles();
+  return projection;
+}
+
+/** Options of {@link syncOnLogin}. */
+export type FacadeSyncOnLoginOptions = Readonly<{
+  /** `true` only where the password was just proven current (login / registration). */
+  authoritativeOverwrite?: boolean;
+}>;
+
+/**
+ * Resolve the device material, then heal or create the server password backup inside Rust.
+ *
+ * Same migration-before and forget-after ordering as {@link resolveMaterial}: a restore changes
+ * the stored record and the next import must read the restored one, not a pre-restore handle.
+ */
+export async function syncOnLogin(
+  ownerUserUuid: string,
+  accountPassword?: string,
+  options: FacadeSyncOnLoginOptions = {},
+): Promise<FscpSyncOnLoginResult> {
+  await ensureFacadeReady(ownerUserUuid);
+  const facade = await getFscpFacade();
+  const result = await facade.syncOnLogin({
+    ownerUserUuid,
+    profileId: FSCP_PROFILE_ID,
+    ...(accountPassword !== undefined ? { accountPassword } : {}),
+    ...(options.authoritativeOverwrite !== undefined
+      ? { authoritativeOverwrite: options.authoritativeOverwrite }
+      : {}),
+  } satisfies FscpSyncOnLoginParams);
+  forgetFacadeProfiles();
+  return result;
+}
+
+/** Options of {@link ensureKeyBackup}. */
+export type FacadeEnsureKeyBackupOptions = Readonly<{
+  /** Pass `true` only where the password was just proven current (explicit settings action). */
+  authoritativeOverwrite?: boolean;
+}>;
+
+/**
+ * Create or heal the server password backup from the stored profile; Rust reads the material.
+ *
+ * No record changes hands, so the profile caches stay warm. A device without stored keys fails
+ * with the facade's `profileNotStored` instead of building anything in JavaScript.
+ */
+export async function ensureKeyBackup(
+  ownerUserUuid: string,
+  accountPassword?: string,
+  options: FacadeEnsureKeyBackupOptions = {},
+): Promise<FscpEnsureKeyBackupResult> {
+  await ensureFacadeReady(ownerUserUuid);
+  const facade = await getFscpFacade();
+  return facade.ensureKeyBackup({
+    ownerUserUuid,
+    profileId: FSCP_PROFILE_ID,
+    ...(accountPassword !== undefined ? { accountPassword } : {}),
+    ...(options.authoritativeOverwrite !== undefined
+      ? { authoritativeOverwrite: options.authoritativeOverwrite }
+      : {}),
+  } satisfies FscpEnsureKeyBackupParams);
+}
+
+/** Parameters of {@link createRecoveryBackupFromProfile}. */
+export type FacadeCreateRecoveryBackupParams = Readonly<{
+  /** Authenticated owner of the stored profile. */
+  ownerUserUuid: string;
+  /** The 12-word phrase, joined with spaces. */
+  recoveryPhrase: string;
+  /** Monotonically increasing revision; pass `1` for the first backup. */
+  recoveryRevision: number;
+  epochSetRevision: number;
+  /** Stable uuid of this recovery key, generated and persisted by the caller. */
+  recoveryKeyId: string;
+}>;
+
+/**
+ * Seal the stored profile under a recovery phrase; the private halves stay in Rust.
+ *
+ * The payload is the server DTO (`RecoveryBackupPayload`): ciphertext and a public header, safe
+ * to `msgPutRecoveryBackup` unchanged.
+ */
+export async function createRecoveryBackupFromProfile(
+  params: FacadeCreateRecoveryBackupParams,
+): Promise<FscpRecoveryBackupPayload> {
+  await ensureFacadeReady(params.ownerUserUuid);
+  const facade = await getFscpFacade();
+  return facade.createRecoveryBackup({
+    ownerUserUuid: params.ownerUserUuid,
+    profileId: FSCP_PROFILE_ID,
+    recoveryPhrase: params.recoveryPhrase,
+    recoveryRevision: params.recoveryRevision,
+    epochSetRevision: params.epochSetRevision,
+    recoveryKeyId: params.recoveryKeyId,
+  });
+}
+
+/**
  * Stable fingerprint of the private halves and the device id.
  *
  * A repeated resolve returns a fresh object with the same bytes; only a real key change (restore,
@@ -215,23 +406,22 @@ export function ensureFacadeProfile(ownerUserUuid: string): Promise<FscpFacadePr
 async function loadOrMigrateProfile(owner: string): Promise<FscpFacadeProfile> {
   const facade = await getFscpFacade();
   const ref = { ownerUserUuid: owner, profileId: FSCP_PROFILE_ID };
-  const recordJson = await readProfileRecordJson(owner);
-  if (recordJson === null) {
-    throw new FscpFacadeProfileError(
-      "missing-profile",
-      "Профиль FSCP не найден на этом устройстве: разблокируйте ключи и повторите.",
-    );
-  }
+  const legacyRecordJson = await readProfileRecordJson(owner);
   const stored = await loadStoredProfile(facade, owner);
-  // The legacy vault is the source of truth during the transition: every (re)entry copies the
-  // record into the sealed store, so a password restore, key rotation or account switch replaces
-  // the previous document instead of signing with stale keys.
-  await facade.profilePersist({ ...ref, recordJson });
-  const summary = await facade.profileLoad(ref);
+  // The sealed store wins once it holds a profile: the wasm resolve/sync writes a restored record
+  // there, and the legacy vault record may be stale or even absent. Only the migration below hands
+  // a record back, so `importSessionState` never imports stale keys.
+  let summary = stored;
+  let recordJson: string | null = null;
+  if (summary === null && legacyRecordJson !== null) {
+    await facade.profilePersist({ ...ref, recordJson: legacyRecordJson });
+    summary = await facade.profileLoad(ref);
+    recordJson = legacyRecordJson;
+  }
   if (summary === null) {
     throw new FscpFacadeProfileError(
       "missing-profile",
-      "Профиль FSCP не читается из хранилища: разблокируйте ключи и повторите.",
+      "Профиль FSCP не найден на этом устройстве: разблокируйте ключи и повторите.",
     );
   }
   const staleState = sessionStates.get(owner);
@@ -239,7 +429,7 @@ async function loadOrMigrateProfile(owner: string): Promise<FscpFacadeProfile> {
     staleState.state.free();
     sessionStates.delete(owner);
   }
-  return { ownerUserUuid: owner, recordJson, summary, migrated: stored === null };
+  return { ownerUserUuid: owner, recordJson, summary, migrated: recordJson !== null };
 }
 
 async function readProfileRecordJson(owner: string): Promise<string | null> {
@@ -275,20 +465,25 @@ async function loadStoredProfile(
 }
 
 /**
- * Import (or reuse) the pinned-read session state of one profile.
+ * Import (or reuse) the pinned-read session state of one migration session.
  *
- * Synchronous on purpose: the import and the cache write happen in one tick, so a logout that
- * clears the caches cannot interleave and resurrect a stale handle.
+ * Only called when this profile load performed the vault→store migration and therefore owns a
+ * record the store itself does not export back. The import and the cache write happen in one tick,
+ * so a logout that clears the caches cannot interleave and resurrect a stale handle.
  */
-function getSessionState(profile: FscpFacadeProfile, facade: FscpFacade): FscpSessionState {
+function getSessionState(
+  profile: FscpFacadeProfile,
+  recordJson: string,
+  facade: FscpFacade,
+): FscpSessionState {
   const key = profile.ownerUserUuid;
   const cached = sessionStates.get(key);
-  if (cached && cached.recordJson === profile.recordJson) return cached.state;
+  if (cached && cached.recordJson === recordJson) return cached.state;
 
-  const state = facade.importSessionState(profile.recordJson);
+  const state = facade.importSessionState(recordJson);
   const previous = sessionStates.get(key);
-  if (previous && previous.recordJson !== profile.recordJson) previous.state.free();
-  sessionStates.set(key, { recordJson: profile.recordJson, state });
+  if (previous && previous.recordJson !== recordJson) previous.state.free();
+  sessionStates.set(key, { recordJson, state });
   return state;
 }
 
@@ -367,14 +562,42 @@ export async function buildGroupWire(params: FacadeBuildGroupWireParams): Promis
  * Open one rendered thread message with the pinned entry.
  *
  * A sender or device other than the pinned pair fails with `senderMismatch`: this is the read path
- * that decides what the thread shows.
+ * that decides what the thread shows. When the sealed store already holds the profile (a wasm
+ * restore or any entry after the migration session), the facade exports no record back, so the
+ * read goes through the store-backed unpinned entry and checks the authenticated envelope sender
+ * against the pins before returning any plaintext.
  */
 export async function openThreadEnvelope(
   params: OpenThreadEnvelopeParams,
 ): Promise<FscpMessagePlaintext> {
   const profile = await ensureFacadeProfile(params.ownerUserUuid);
   const facade = await getFscpFacade();
-  const state = getSessionState(profile, facade);
+  if (profile.recordJson === null) {
+    const opened = await facade.openDmEnvelopeUnpinned({
+      ownerUserUuid: profile.ownerUserUuid,
+      profileId: FSCP_PROFILE_ID,
+      wire: params.wire,
+      viewerUserUuid: profile.ownerUserUuid,
+      ...(params.allowUnsignedLegacy !== undefined
+        ? { allowUnsignedLegacy: params.allowUnsignedLegacy }
+        : {}),
+    });
+    const senderUserUuid = opened.envelope.senderUserUuid.trim().toLowerCase();
+    const senderDeviceUuid = opened.envelope.senderDeviceUuid.trim().toLowerCase();
+    if (
+      senderUserUuid !== params.expectedSenderUserUuid.trim().toLowerCase() ||
+      senderDeviceUuid !== params.expectedSenderDeviceUuid.trim().toLowerCase()
+    ) {
+      // The envelope fields are authenticated by the wire; the check happens before the plaintext
+      // crosses back to the caller, so a mismatching sender never surfaces any content.
+      throw new FscpFacadeError(
+        "FSCP sender does not match the pinned sender",
+        FSCP_FACADE_ERROR_CODES.senderMismatch,
+      );
+    }
+    return toMessagePlaintext(opened.plaintext);
+  }
+  const state = getSessionState(profile, profile.recordJson, facade);
   const opened = facade.openDmEnvelope({
     state,
     wire: params.wire,

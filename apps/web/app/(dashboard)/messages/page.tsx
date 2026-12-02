@@ -14,8 +14,6 @@ import { getViewportFrame } from "@/app/_shared/viewport_frame";
 import { TabSearchInput } from "@/app/_shared/tab_search_input";
 import { useProtectedPage } from "@/app/_dashboard/use_protected_page";
 import { ApiRequestError, isDevLocalOfflineSession } from "@/lib/auth";
-import { submitFrankingMessageReport } from "@flora/client-core/api";
-import type { FrankingReportCategory } from "@flora/client-core/contracts";
 import {
   dmConversationUuid,
   FSCP_WIRE_PREFIX,
@@ -124,9 +122,7 @@ import {
 import { ImageMessageCard } from "./image_message_card";
 import { MessageImageCollage } from "./message_image_collage";
 import { MessageBubbleAnchor } from "./message_bubble_more_menu";
-import { canReportMessage, FRANKING_MISSING_RECEIPT_WARNING, frankingMissingReceiptWarning } from "./message_report";
 import { MessagesDeleteConversationModal } from "./messages_delete_conversation_modal";
-import { MessagesReportMessageModal } from "./messages_report_message_modal";
 import { MessagesSafetyNumberModal } from "./messages_safety_number_modal";
 import { MessageBubbleReplyQuote } from "./message_bubble_reply_quote";
 import { MessageBubbleText } from "./message_bubble_text";
@@ -267,7 +263,7 @@ import {
   setChatListGroupArchived,
   setChatListKnownGroupUuids,
   setChatListMuted,
-  setChatListOverlayFscpKeys,
+  setChatListOverlayFscpReady,
   useChatListOverlayHydrate,
   useChatListOverlayState,
 } from "@/lib/chat_list_overlay_store";
@@ -625,7 +621,7 @@ async function uploadGroupVoiceBlock(
 
 function MessagesChatInner() {
   const { isClient, hasToken } = useProtectedPage();
-  const { me, fscpMaterial, fscpBootstrapLoading, fscpBootstrapError, fscpStatus, fscpFailure, openFscpUnlock } =
+  const { me, fscpReady, fscpBootstrapLoading, fscpBootstrapError, fscpStatus, fscpFailure, openFscpUnlock } =
     useCurrentUser();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -661,10 +657,6 @@ function MessagesChatInner() {
   const [deleteConversationModalClosing, setDeleteConversationModalClosing] = useState(false);
   const [deleteConversationBusy, setDeleteConversationBusy] = useState(false);
   const [deleteConversationError, setDeleteConversationError] = useState<string | null>(null);
-  const [pendingReportMessage, setPendingReportMessage] = useState<MessageThreadItemDto | null>(null);
-  const [reportMessageModalClosing, setReportMessageModalClosing] = useState(false);
-  const [reportMessageBusy, setReportMessageBusy] = useState(false);
-  const [reportMessageError, setReportMessageError] = useState<string | null>(null);
   const [listFolder, setListFolder] = useState<ChatListFolderId>("all");
   const [filterFrom, setFilterFrom] = useState<"all" | "people" | "communities" | "dev">("all");
   const [dropdownSortOpen, setDropdownSortOpen] = useState(false);
@@ -1113,15 +1105,8 @@ function MessagesChatInner() {
 
   // FSCP-ORG sync only when bootstrap finished and identity keys are ready.
   useEffect(() => {
-    if (!fscpBootstrapLoading && fscpMaterial) {
-      setChatListOverlayFscpKeys({
-        agreementPrivateKey: fscpMaterial.agreementPrivateKey,
-        signingPrivateKey: fscpMaterial.signingPrivateKey,
-      });
-    } else {
-      setChatListOverlayFscpKeys(null);
-    }
-  }, [fscpMaterial, fscpBootstrapLoading]);
+    setChatListOverlayFscpReady(!fscpBootstrapLoading && fscpReady);
+  }, [fscpReady, fscpBootstrapLoading]);
 
   // Повторный GET после готовности сессии и при возврате на вкладку —
   // иначе stale localStorage выглядит как «локальные» папки без сервера.
@@ -1131,7 +1116,7 @@ function MessagesChatInner() {
       !hasToken ||
       !me?.userUuid ||
       fscpBootstrapLoading ||
-      !fscpMaterial
+      !fscpReady
     ) {
       return;
     }
@@ -1141,7 +1126,7 @@ function MessagesChatInner() {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [hasToken, isClient, me?.userUuid, fscpMaterial, fscpBootstrapLoading]);
+  }, [hasToken, isClient, me?.userUuid, fscpReady, fscpBootstrapLoading]);
 
   const customEntities = overlayState.entities;
   const customFolderDefs = useMemo(() => entitiesToFolderDefs(customEntities), [customEntities]);
@@ -1181,11 +1166,11 @@ function MessagesChatInner() {
   }, [activeFolder, listFolder]);
 
   const requireOrganizerKeys = useCallback(() => {
-    if (fscpMaterial) return true;
+    if (fscpReady) return true;
     // No silent no-op: unlock sheet (password) or open anyway so user sees FSCP state.
     openFscpUnlock();
     return false;
-  }, [fscpMaterial, openFscpUnlock]);
+  }, [fscpReady, openFscpUnlock]);
 
   const archivePeer = useCallback(
     (peerUuid: string, conversationUuid?: string) => {
@@ -1561,11 +1546,11 @@ function MessagesChatInner() {
     return undefined;
   }, [selectedGroupUuid, selectedOtherUuid, selectedTarget, viewerUuid]);
   const { listPreviewDecryptedByPeer, listPreviewDecryptFailByPeer, seedListPreview } =
-    useMessagesListPreviewDecrypt(conversations, fscpMaterial, viewerUuid);
+    useMessagesListPreviewDecrypt(conversations, fscpReady, viewerUuid);
   const { prefetchPeerThread, prefetchGroupThread, cancelPeerThreadWarm, cancelGroupThreadWarm } =
     usePreloadConversationThreads(viewerNorm, conversations, {
       viewerUuid,
-      fscpMaterial,
+      keysReady: fscpReady,
       groups: groupChats,
     });
   usePreloadThreadMessageMedia(decryptedById);
@@ -1664,7 +1649,7 @@ function MessagesChatInner() {
         items.map(async (item) => {
           let preview: string | null = null;
           const wire = item.lastMessageEncryptedWire?.trim();
-          if (wire && fscpMaterial) {
+          if (wire && fscpReady) {
             try {
               const plain = await openGroupWire({
                 ownerUserUuid: viewer,
@@ -1686,7 +1671,7 @@ function MessagesChatInner() {
     } catch {
       /* keep previous list */
     }
-  }, [fscpMaterial, hasToken, me?.userUuid]);
+  }, [fscpReady, hasToken, me?.userUuid]);
 
   const refreshGroupsRef = useRef(refreshGroups);
   refreshGroupsRef.current = refreshGroups;
@@ -1887,7 +1872,7 @@ function MessagesChatInner() {
     setDecryptedById,
     setDecryptFailById,
     viewerUserUuid: me?.userUuid?.trim() ?? "",
-    agreementPrivateKey: fscpMaterial?.agreementPrivateKey ?? null,
+    keysReady: fscpReady,
     threadFetchedForViewerNorm,
   });
 
@@ -2529,84 +2514,6 @@ function MessagesChatInner() {
     [me?.userUuid, refreshConversationList, selectedOtherUuid, viewerNorm],
   );
 
-  const reportMessageCloseTimerRef = useRef<number | null>(null);
-
-  const dismissReportMessageModal = useCallback(() => {
-    setReportMessageModalClosing(true);
-    if (reportMessageCloseTimerRef.current) {
-      window.clearTimeout(reportMessageCloseTimerRef.current);
-    }
-    reportMessageCloseTimerRef.current = window.setTimeout(() => {
-      setPendingReportMessage(null);
-      setReportMessageModalClosing(false);
-      setReportMessageError(null);
-      setReportMessageBusy(false);
-      reportMessageCloseTimerRef.current = null;
-    }, DELETE_CONVERSATION_MODAL_CLOSE_MS);
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (reportMessageCloseTimerRef.current) {
-        window.clearTimeout(reportMessageCloseTimerRef.current);
-      }
-    },
-    [],
-  );
-
-  const closeReportMessageModal = useCallback(() => {
-    if (reportMessageBusy) return;
-    dismissReportMessageModal();
-  }, [dismissReportMessageModal, reportMessageBusy]);
-
-  const handleConfirmReportMessage = useCallback(
-    async (category: FrankingReportCategory) => {
-      const message = pendingReportMessage;
-      const peer = selectedOtherUuid?.trim();
-      if (!message || !peer) return;
-      if (isDevLocalOfflineSession()) {
-        setReportMessageError("Жалобы недоступны в офлайн-демо.");
-        return;
-      }
-
-      setReportMessageBusy(true);
-      setReportMessageError(null);
-      try {
-        const wire = message.encryptedForMe?.trim();
-        const viewerUserUuid = me?.userUuid?.trim();
-        if (!wire || !viewerUserUuid || !fscpMaterial) {
-          throw new Error("Не удалось отправить жалобу.");
-        }
-        if (isFscpGroupWirePayload(wire) || !isFscpWirePayload(wire)) {
-          throw new Error("Жалобу можно подать только на расшифрованное FSCP-сообщение.");
-        }
-        await submitFrankingMessageReport({
-          category,
-          persistedMessageUuid: message.messageUuid,
-          wire,
-          viewerUserUuid,
-          agreementPrivateKey: fscpMaterial.agreementPrivateKey,
-          serverFrankReceipt: message.serverFrankReceipt ?? null,
-          frankTagBase64Url: message.frankTagBase64Url ?? null,
-          localMaterial: fscpMaterial,
-        });
-        dismissReportMessageModal();
-      } catch (e) {
-        setReportMessageError(
-          e instanceof Error && e.message.trim() ? e.message : "Не удалось отправить жалобу.",
-        );
-        setReportMessageBusy(false);
-      }
-    },
-    [
-      dismissReportMessageModal,
-      fscpMaterial,
-      me?.userUuid,
-      pendingReportMessage,
-      selectedOtherUuid,
-    ],
-  );
-
   const deleteConversationCloseTimerRef = useRef<number | null>(null);
 
   const dismissDeleteConversationModal = useCallback(() => {
@@ -2994,7 +2901,7 @@ function MessagesChatInner() {
         setThreadError("Ключи шифрования ещё загружаются…");
         return;
       }
-      if (!fscpMaterial) {
+      if (!fscpReady) {
         setThreadError(
           fscpBootstrapError
             ? `FSCP: ${fscpBootstrapError}`
@@ -3271,7 +3178,7 @@ function MessagesChatInner() {
         return;
       }
 
-      if (!fscpMaterial) {
+      if (!fscpReady) {
         if (fscpBootstrapLoading) {
           setThreadError("Ключ шифрования ещё загружается. Подождите секунду или обновите страницу.");
           return;
@@ -3532,7 +3439,7 @@ function MessagesChatInner() {
     compose,
     fscpBootstrapError,
     fscpBootstrapLoading,
-    fscpMaterial,
+    fscpReady,
     fscpStatus,
     openFscpUnlock,
     me?.userUuid,
@@ -4381,12 +4288,6 @@ function MessagesChatInner() {
                       const timeMeta = deliveryState ? <MessageReadReceipt state={deliveryState} /> : null;
                       const timeInlineReservePx = deliveryState ? MESSAGE_RECEIPT_INLINE_RESERVE_PX : 0;
                       const canReply = message.sendStatus !== "sending";
-                      const missingReceipt = frankingMissingReceiptWarning({
-                        isGroupChat: isGroupChatOpen,
-                        frankTagBase64Url: message.frankTagBase64Url,
-                        wire: message.encryptedForMe,
-                        hasServerFrankReceipt: Boolean(message.serverFrankReceipt),
-                      });
                       return (
                         <>
                         <MessageBubbleAnchor
@@ -4399,26 +4300,6 @@ function MessagesChatInner() {
                           onDelete={
                             message.isFromMe && !isGroupChatOpen
                               ? () => void handleDeleteMessage(message)
-                              : undefined
-                          }
-                          onReport={
-                            canReportMessage({
-                              isFromMe: message.isFromMe,
-                              isGroupChat: isGroupChatOpen,
-                              sendStatus: message.sendStatus,
-                              decryptState:
-                                content === "decrypting" || content === "failed"
-                                  ? content
-                                  : "ok",
-                              frankTagBase64Url: message.frankTagBase64Url,
-                              wire: message.encryptedForMe,
-                              hasServerFrankReceipt: Boolean(message.serverFrankReceipt),
-                            })
-                              ? () => {
-                                  setReportMessageError(null);
-                                  setReportMessageModalClosing(false);
-                                  setPendingReportMessage(message);
-                                }
                               : undefined
                           }
                         >
@@ -4573,11 +4454,6 @@ function MessagesChatInner() {
                             ) : null}
                           </div>
                         </MessageBubbleAnchor>
-                        {missingReceipt ? (
-                          <p className={styles.messagesFrankingReceiptWarn}>
-                            {FRANKING_MISSING_RECEIPT_WARNING}
-                          </p>
-                        ) : null}
                         </>
                       );
                     };
@@ -5077,21 +4953,13 @@ function MessagesChatInner() {
         onClose={closeDeleteConversationModal}
         onConfirm={confirmDeleteConversation}
       />
-      <MessagesReportMessageModal
-        open={pendingReportMessage != null}
-        closing={reportMessageModalClosing}
-        busy={reportMessageBusy}
-        error={reportMessageError}
-        onClose={closeReportMessageModal}
-        onConfirm={(category) => void handleConfirmReportMessage(category)}
-      />
       <MessagesSafetyNumberModal
         open={pendingSafetyNumber != null}
         closing={safetyNumberClosing}
         peerDisplayName={pendingSafetyNumber?.displayName ?? ""}
         viewerUserUuid={me?.userUuid?.trim() ?? ""}
         peerUserUuid={pendingSafetyNumber?.peerUuid ?? ""}
-        keysReady={Boolean(fscpMaterial)}
+        keysReady={fscpReady}
         peerIdentityPublicKeyBase64Url={peerIdentityPublicKeyB64}
         onClose={closeSafetyNumberModal}
       />

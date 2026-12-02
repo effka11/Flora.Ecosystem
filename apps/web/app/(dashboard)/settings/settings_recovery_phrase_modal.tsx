@@ -3,12 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useCurrentUser } from "@/app/_dashboard/current_user_context";
 import { ApiRequestError } from "@/lib/auth";
-import {
-  bootstrapPlaintextFromLocalMaterial,
-  createRecoveryBackup,
-} from "@/lib/fscp";
-import { generateRecoveryPhrase } from "@/lib/fscp/facade";
-import { RECOVERY_WORDLIST_ID } from "@flora/client-core/fscp";
+import { createRecoveryBackupFromProfile, generateRecoveryPhrase } from "@/lib/fscp/facade";
 import { msgGetRecoveryBackups, msgPutRecoveryBackup } from "@/lib/messaging_api";
 import styles from "./settings.module.css";
 
@@ -20,7 +15,7 @@ type SettingsRecoveryPhraseModalProps = {
 
 export function SettingsRecoveryPhraseModal({ open, closing, onClose }: SettingsRecoveryPhraseModalProps) {
   const titleId = useId();
-  const { me, fscpMaterial, fscpBootstrapLoading } = useCurrentUser();
+  const { me, fscpReady, fscpBootstrapLoading } = useCurrentUser();
   const [existingCount, setExistingCount] = useState(0);
   const [phrase, setPhrase] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -82,7 +77,7 @@ export function SettingsRecoveryPhraseModal({ open, closing, onClose }: Settings
 
   const onSave = async () => {
     if (generating) return;
-    if (!me?.userUuid || !fscpMaterial) {
+    if (!me?.userUuid || !fscpReady) {
       setError("Ключи FSCP ещё не готовы. Откройте сообщения и повторите попытку.");
       return;
     }
@@ -100,20 +95,15 @@ export function SettingsRecoveryPhraseModal({ open, closing, onClose }: Settings
     setSuccess(null);
     const token = ++saveRef.current;
     try {
-      const plaintext = await bootstrapPlaintextFromLocalMaterial(
-        fscpMaterial.agreementPrivateKey,
-        fscpMaterial.signingPrivateKey,
-      );
       const recoveryKeyId = crypto.randomUUID();
       const recoveryRevision = existingCount + 1;
-      const payload = await createRecoveryBackup({
-        userUuid: me.userUuid,
+      // Rust reads the stored material: the private halves never enter this module.
+      const payload = await createRecoveryBackupFromProfile({
+        ownerUserUuid: me.userUuid,
         recoveryPhrase: phrase,
-        plaintext,
         recoveryRevision,
         epochSetRevision: 1,
         recoveryKeyId,
-        wordlistId: RECOVERY_WORDLIST_ID,
       });
       await msgPutRecoveryBackup(payload);
       if (saveRef.current !== token) return;
@@ -190,7 +180,7 @@ export function SettingsRecoveryPhraseModal({ open, closing, onClose }: Settings
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnPrimary}`}
-                disabled={busy || generating || !confirmed || fscpBootstrapLoading || !fscpMaterial}
+                disabled={busy || generating || !confirmed || fscpBootstrapLoading || !fscpReady}
                 onClick={() => void onSave()}
               >
                 {busy ? "Сохранение…" : "Сохранить на сервере"}

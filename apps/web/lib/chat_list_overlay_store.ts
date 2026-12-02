@@ -13,18 +13,16 @@ import {
   apiUnarchiveConversation,
   apiUnarchiveGroupConversation,
 } from "@flora/client-core/api";
-import type { FscpOrganizerState } from "@flora/client-core/fscp/wasm";
 import {
   createChatOrganizerSession,
   emptyChatListOverlayState,
   parseChatListOverlayState,
   type ChatListCustomEntity,
   type ChatListOverlayState,
-  type ChatOrganizerFscpKeys,
   type ChatOrganizerPlaintext,
 } from "@flora/client-core/messaging";
 import { initWebApiClient } from "@/lib/api_client";
-import { buildOrganizerWire, openOrganizerWire } from "@/lib/fscp/facade";
+import { buildOrganizerWire, openOrganizerWire, type FscpOrganizerState } from "@/lib/fscp/facade";
 import { useCallback, useSyncExternalStore } from "react";
 
 /** v1 FSCP-ORG decrypted cache (bumped from plaintext overlay v2). */
@@ -108,8 +106,9 @@ export function hydrateChatListOverlay(userUuid: string | null) {
   session.hydrate(userUuid);
 }
 
-export function setChatListOverlayFscpKeys(keys: ChatOrganizerFscpKeys | null) {
-  session.setKeys(keys);
+export function setChatListOverlayFscpReady(ready: boolean) {
+  // The wasm facade owns the material; the session only needs the readiness gate open.
+  session.setKeysReady(ready);
 }
 
 export function refreshChatListOverlay(): void {

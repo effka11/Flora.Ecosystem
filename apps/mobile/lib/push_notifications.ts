@@ -11,6 +11,7 @@ import {
 import { isNativePushEnabled } from "@/lib/push_capabilities";
 import { getActiveMessageThread } from "@/lib/active_message_thread";
 import { openMessageFromPush } from "@/lib/open_dm";
+import { parsePushPayload } from "@/lib/push_payload";
 import { handleNotificationRealtime, handlePushNotificationData } from "@/lib/realtime_sync";
 
 const PUSH_TOKEN_STORAGE_KEY = "flora.push.token";
@@ -28,22 +29,15 @@ function logPush(message: string, err?: unknown): void {
   else if (__DEV__) console.log(line);
 }
 
-function shouldPresentPush(data: Record<string, unknown> | undefined): boolean {
-  const type = typeof data?.type === "string" ? data.type : "message";
-  // app_update is data-only; no system tray — inbox + «Обновить» only.
-  if (type === "app_update") return false;
-  // Server retract: clear tray by tag/uuid, never show a banner.
-  if (type === "notification_dismiss") return false;
-  if (type !== "message" && type !== "notification") return false;
-  if (type === "message" && data) {
-    const conv =
-      typeof data.conversationUuid === "string" ? data.conversationUuid.trim().toLowerCase() : "";
-    if (conv && conv === getActiveMessageThread()) return false;
+function shouldPresentPush(data: unknown): boolean {
+  const intent = parsePushPayload(data);
+  if (intent.kind === "message") {
+    return intent.conversationUuid !== getActiveMessageThread();
   }
-  return true;
+  return intent.kind === "notification";
 }
 
-/** Убрать push о сообщениях для чата (открыли диалог не из шторки). */
+/** Drop message pushes for a chat the user already opened outside the tray. */
 export async function dismissMessagePushNotifications(conversationUuid: string): Promise<void> {
   if (!isNativePushEnabled()) return;
   const norm = conversationUuid.trim().toLowerCase();
@@ -65,7 +59,7 @@ export async function dismissMessagePushNotifications(conversationUuid: string):
   }
 }
 
-/** Убрать social push из шторки по tag / notificationUuid / request identifier. */
+/** Drop a social push from the tray by tag / notificationUuid / request identifier. */
 export async function dismissSocialPushNotifications(tagOrNotificationUuid: string): Promise<void> {
   if (!isNativePushEnabled()) return;
   const raw = tagOrNotificationUuid.trim();
@@ -90,7 +84,7 @@ export async function dismissSocialPushNotifications(tagOrNotificationUuid: stri
   }
 }
 
-/** Убрать presented social like/follow/repost pushes (открыли вкладку уведомлений). */
+/** Drop presented social like/follow/repost pushes (notifications tab opened). */
 export async function dismissPresentedSocialPushNotifications(): Promise<void> {
   if (!isNativePushEnabled()) return;
   const presented = await Notifications.getPresentedNotificationsAsync();
@@ -102,9 +96,9 @@ export async function dismissPresentedSocialPushNotifications(): Promise<void> {
 }
 
 /**
- * Privacy-инвариант (e2e_security.md §Уведомления): содержимое сообщения через
- * FCM не проходит — сервер шлёт только generic-текст. `data.messagePreview`
- * больше не читается (defense-in-depth против старых/чужих payload'ов).
+ * Privacy invariant (e2e_security.md §Notifications): message content never
+ * travels through FCM — the server sends generic text only. `data.messagePreview`
+ * is not read (defense-in-depth against old or foreign payloads).
  */
 function resolveMessagePushBody(content: Notifications.NotificationContent): string {
   return content.body?.trim() || "Новое сообщение";
@@ -121,13 +115,10 @@ Notifications.setNotificationHandler({
         shouldShowList: false,
       };
     }
-    const data = notification.request.content.data as Record<string, unknown> | undefined;
-    const type = typeof data?.type === "string" ? data.type : "message";
-    if (type === "notification_dismiss") {
-      const tag = typeof data?.tag === "string" ? data.tag.trim() : "";
-      const uuid =
-        typeof data?.notificationUuid === "string" ? data.notificationUuid.trim() : "";
-      const key = tag || uuid;
+    const data = notification.request.content.data;
+    const intent = parsePushPayload(data);
+    if (intent.kind === "notification_dismiss") {
+      const key = intent.tag ?? intent.notificationUuid;
       if (key) void dismissSocialPushNotifications(key);
       return {
         shouldShowAlert: false,
@@ -138,8 +129,8 @@ Notifications.setNotificationHandler({
       };
     }
     const present = shouldPresentPush(data);
-    if (!present && typeof data?.conversationUuid === "string") {
-      void dismissMessagePushNotifications(data.conversationUuid);
+    if (!present && intent.kind === "message") {
+      void dismissMessagePushNotifications(intent.conversationUuid);
     }
     const resolvedBody = resolveMessagePushBody(notification.request.content);
     if (resolvedBody !== notification.request.content.body) {
@@ -297,17 +288,15 @@ export function installPushNotificationListeners(): () => void {
   if (!isNativePushEnabled()) return () => undefined;
 
   const received = Notifications.addNotificationReceivedListener((notification) => {
-    const data = notification.request.content.data as Record<string, unknown> | undefined;
-    if (typeof data?.type === "string" && data.type === "notification_dismiss") {
-      const tag = typeof data.tag === "string" ? data.tag.trim() : "";
-      const uuid =
-        typeof data.notificationUuid === "string" ? data.notificationUuid.trim() : "";
-      const key = tag || uuid;
+    const data = notification.request.content.data;
+    const intent = parsePushPayload(data);
+    if (intent.kind === "notification_dismiss") {
+      const key = intent.tag ?? intent.notificationUuid;
       if (key) void dismissSocialPushNotifications(key);
       handleNotificationRealtime();
       return;
     }
-    handlePushNotificationData(notification.request.content.data);
+    handlePushNotificationData(data);
   });
 
   const response = Notifications.addNotificationResponseReceivedListener((response) => {

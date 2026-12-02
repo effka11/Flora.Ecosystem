@@ -10,7 +10,7 @@ import {
   conversationsCache,
   invalidateNotificationsCache,
 } from "@/lib/dashboard_preload";
-import { initWebClientCore } from "@/lib/fscp/client_core";
+import { initWebApiClient } from "@/lib/api_client";
 import { notifyMessagesUnreadChanged } from "@/lib/messaging_api";
 import {
   notifyNotificationsChanged,
@@ -43,7 +43,9 @@ export function useDashboardRealtime(enabled: boolean, viewerUuid?: string | nul
     const startTimer = window.setTimeout(() => {
       void (async () => {
         try {
-          await initWebClientCore();
+          // The signals stream needs the configured API client; FSCP sodium/KDF init moved to the
+          // wasm facade and no longer belongs to this widely mounted hook.
+          initWebApiClient();
         } catch {
           return;
         }

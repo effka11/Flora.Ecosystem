@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
+import type { FscpMessagePlaintext } from "@/lib/fscp/facade";
 import { preloadMessageMediaFromPlaintexts } from "@/lib/message_media_cache";
 
 /** Предзагрузка медиа из уже расшифрованных сообщений открытого треда. */

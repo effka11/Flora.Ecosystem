@@ -8,6 +8,7 @@ import {
 } from "@/lib/notifications_list_patch";
 import { scheduleNotificationsPushRefresh } from "@/lib/notifications_push_coalesce";
 import { getQueryClientRef } from "@/lib/query_client_ref";
+import { parsePushPayload } from "@/lib/push_payload";
 import { invalidateThreadForRealtime } from "@/lib/thread_realtime_invalidate";
 import { requestTabBadgesRefresh } from "@/lib/use_tab_badges";
 import { useSessionStore } from "@/stores/session_store";
@@ -21,11 +22,6 @@ const messageListeners = new Set<(conversationUuid: string) => void>();
 export function subscribeMessageRealtime(listener: (conversationUuid: string) => void): () => void {
   messageListeners.add(listener);
   return () => messageListeners.delete(listener);
-}
-
-function asRecord(data: unknown): Record<string, unknown> | null {
-  if (!data || typeof data !== "object") return null;
-  return data as Record<string, unknown>;
 }
 
 export function handleMessageRealtime(
@@ -55,8 +51,8 @@ export function handleMessageRealtime(
     scheduleConversationsPushRefresh(qc);
   }
   if (conversationUuid) {
-    // Всегда пометить страницу устаревшей, без refetch неактивного query.
-    // Открытый тред обновляется сам через subscribeMessageRealtime.
+    // Always mark the page stale without refetching inactive queries.
+    // The open thread refreshes itself through subscribeMessageRealtime.
     const client = getQueryClientRef();
     if (client) invalidateThreadForRealtime(client, conversationUuid, kind);
     messageListeners.forEach((listener) => listener(conversationUuid));
@@ -64,8 +60,8 @@ export function handleMessageRealtime(
 }
 
 /**
- * Без события (FCM, onOpen) — только coalesce: строки у пуша нет, а немедленный
- * invalidate дал бы GET на каждый сигнал.
+ * No event (FCM, onOpen) — coalesce only: the push carries no row, and an
+ * immediate invalidate would fire a GET for every signal.
  */
 export function handleNotificationRealtime(event?: NotificationRealtimeEvent): void {
   requestTabBadgesRefresh();
@@ -80,25 +76,19 @@ export function handleNotificationRealtime(event?: NotificationRealtimeEvent): v
 }
 
 export function handlePushNotificationData(data: unknown): void {
-  const record = asRecord(data);
-  if (!record) {
-    requestTabBadgesRefresh();
-    return;
-  }
+  const intent = parsePushPayload(data);
 
-  const type = typeof record.type === "string" ? record.type : "message";
-  if (type === "notification" || type === "app_update") {
+  if (intent.kind === "notification" || intent.kind === "app_update") {
     handleNotificationRealtime();
     return;
   }
 
-  const conversationUuid =
-    typeof record.conversationUuid === "string" ? record.conversationUuid.trim() : "";
-  const senderUserUuid =
-    typeof record.senderUserUuid === "string" ? record.senderUserUuid.trim() : "";
-  const sentAt = typeof record.sentAt === "string" ? record.sentAt.trim() : "";
-  handleMessageRealtime(conversationUuid || null, null, {
-    senderUserUuid: senderUserUuid || null,
-    sentAt: sentAt || null,
-  });
+  if (intent.kind === "message") {
+    handleMessageRealtime(intent.conversationUuid, null, {
+      senderUserUuid: intent.senderUserUuid,
+    });
+    return;
+  }
+
+  requestTabBadgesRefresh();
 }

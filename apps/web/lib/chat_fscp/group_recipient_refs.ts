@@ -6,8 +6,10 @@
  * them, and re-encoding here could change the unwrap inputs.
  */
 
-import { apiGetUserE2ePublicKey } from "@flora/client-core/fscp";
-import type { FscpGroupRecipientRef } from "@flora/client-core/fscp/wasm";
+import {
+  apiGetUserE2ePublicKey,
+  type FscpGroupRecipientRef,
+} from "@/lib/fscp/facade";
 
 /** Published E2E key lookup; injectable so tests do not hit the network. */
 export type GroupRecipientKeyLookup = (userUuid: string) => Promise<{ publicKeyBase64: string }>;

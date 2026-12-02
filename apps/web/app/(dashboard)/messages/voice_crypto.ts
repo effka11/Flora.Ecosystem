@@ -1,4 +1,4 @@
-import { fromBase64Url } from "@flora/client-core/fscp";
+import { fromBase64Url } from "@/lib/fscp/facade";
 import { resolveVoicePlaybackMime } from "@/lib/voice_playback_mime";
 
 function toBase64Url(bytes: Uint8Array): string {

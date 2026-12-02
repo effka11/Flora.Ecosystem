@@ -118,7 +118,8 @@ export function useThreadDecrypt(options: {
   ) => void;
   setDecryptFailById: (update: (prev: Record<string, string>) => Record<string, string>) => void;
   viewerUserUuid: string;
-  agreementPrivateKey: Uint8Array | null;
+  /** Whether local E2E keys are unlocked on this device (wasm facade readiness). */
+  keysReady: boolean;
   threadFetchedForViewerNorm: string | null;
 }): void {
   const decryptedRef = useRef(options.decryptedById);
@@ -136,7 +137,7 @@ export function useThreadDecrypt(options: {
     setDecryptedById,
     setDecryptFailById,
     viewerUserUuid,
-    agreementPrivateKey,
+    keysReady,
     threadFetchedForViewerNorm,
   } = options;
 
@@ -148,9 +149,9 @@ export function useThreadDecrypt(options: {
   }, [decryptedById, decryptFailById, setDecryptedById, setDecryptFailById]);
 
   useEffect(() => {
-    if (!viewerNorm || !threadKind || !threadId || !viewerUserUuid || !agreementPrivateKey) return;
-    // The facade profile is migrated from the unlocked vault record, so DM reads also wait for the
-    // material: starting earlier would cache a profile error as a decrypt failure.
+    if (!viewerNorm || !threadKind || !threadId || !viewerUserUuid || !keysReady) return;
+    // The facade reads the sealed profile itself, so DM reads also wait for readiness: starting
+    // earlier would cache a profile error as a decrypt failure.
     if (!threadFetchedForViewerNorm || threadFetchedForViewerNorm !== viewerNorm) return;
     let cancelled = false;
     const threadKey = plaintextThreadKey(viewerNorm, threadKind, threadId);
@@ -195,7 +196,7 @@ export function useThreadDecrypt(options: {
       cancelled = true;
     };
   }, [
-    agreementPrivateKey,
+    keysReady,
     messages,
     threadFetchedForViewerNorm,
     threadId,

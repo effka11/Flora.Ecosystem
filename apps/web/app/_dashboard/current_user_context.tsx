@@ -13,16 +13,17 @@ import {
 import { apiGetMe, ensureFreshAccessToken, getAccessToken, type MeResponse } from "@/lib/auth";
 import { resetMessagingSessionCaches } from "@/lib/messaging_session_caches";
 import type {
-  FscpBootstrapResult,
+  FscpBootstrapProjection,
   FscpBootstrapStatus,
-  FscpLocalMaterial,
   FscpTransportFailureClass,
-} from "@flora/client-core/fscp";
-import { takeProvenAccountPassword } from "@flora/client-core/fscp";
+} from "@/lib/fscp/facade";
+import {
+  forgetFacadeProfiles,
+  resolveMaterial,
+  syncOnLogin,
+  takeProvenAccountPassword,
+} from "@/lib/fscp/facade";
 import { getTelemetry } from "@flora/client-core/telemetry";
-import { ensureFacadeProfile, forgetFacadeProfiles, materialFingerprint } from "@/lib/fscp/facade";
-import { webResolveFscpMaterial } from "@/lib/fscp/bootstrap";
-import { webSyncFscpOnLogin } from "@/lib/fscp/sync_on_login";
 
 /** Reasons that justify auto-opening the unlock modal without an explicit user click. */
 type SilentUnlockReason = "needs_restore" | "wrong_password" | "backup_not_found";
@@ -34,8 +35,10 @@ type CurrentUserValue = {
   me: MeResponse | null;
   loading: boolean;
   refresh: () => Promise<void>;
-  /** Локальный материал FSCP + deviceUuid с сервера; поднимается после успешного me (любой экран в DashboardShell). */
-  fscpMaterial: FscpLocalMaterial | null;
+  /** Локальные ключи E2E разблокированы и доступны на этом устройстве (wasm-фасад хранит материал). */
+  fscpReady: boolean;
+  /** Публичный id ключа устройства из хранилища фасада; не серверный UUID устройства. */
+  fscpDeviceKeyId: string | null;
   fscpBootstrapLoading: boolean;
   fscpBootstrapError: string | null;
   /** Последний статус резолва FSCP. Источник истины для триггера парольной модалки (не error-строка). */
@@ -76,20 +79,29 @@ function fscpStatusHint(status: FscpBootstrapStatus): string {
 export function CurrentUserProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [fscpMaterial, setFscpMaterialState] = useState<FscpLocalMaterial | null>(null);
-  /** Private-key fingerprint of the last applied material; a change invalidates the facade caches. */
+  const [fscpReady, setFscpReady] = useState(false);
+  const [fscpDeviceKeyId, setFscpDeviceKeyId] = useState<string | null>(null);
+  /** Public identity of the last applied projection; a change invalidates the facade caches. */
   const fscpMaterialFingerprintRef = useRef<string | null>(null);
-  const setFscpMaterial = useCallback((value: FscpLocalMaterial | null) => {
-    const fingerprint = materialFingerprint(value);
-    if (value == null) resetMessagingSessionCaches();
-    // Only a real material change (logout, account switch, password restore, key rotation) drops
-    // the facade profile and its imported handles: a repeated resolve of the same material must
-    // not free a handle an in-flight read is about to use.
+  /**
+   * Apply the public readiness projection of a resolve/sync answer.
+   *
+   * Only a real change (logout, account switch, password restore, key rotation) drops the facade
+   * profile and its imported handles: a repeated resolve of the same material must not free a
+   * handle an in-flight read is about to use. A `transient_error` that still carries local
+   * material keeps `fscpReady` true, so a metadata blip never blanks a working chat (defect 5).
+   */
+  const applyFscpReadiness = useCallback((projection: FscpBootstrapProjection | null) => {
+    const ready = projection?.hasLocalMaterial ?? false;
+    const deviceKeyId = ready ? (projection?.deviceKeyId ?? null) : null;
+    const fingerprint = ready ? `${deviceKeyId ?? ""}:${projection?.keyEpochId ?? ""}` : null;
+    if (!ready) resetMessagingSessionCaches();
     if (fingerprint !== fscpMaterialFingerprintRef.current) {
       forgetFacadeProfiles();
       fscpMaterialFingerprintRef.current = fingerprint;
     }
-    setFscpMaterialState(value);
+    setFscpReady(ready);
+    setFscpDeviceKeyId(deviceKeyId);
   }, []);
   const [fscpBootstrapLoading, setFscpBootstrapLoading] = useState(false);
   const [fscpBootstrapError, setFscpBootstrapError] = useState<string | null>(null);
@@ -107,7 +119,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
     if (!getAccessToken()) {
       fscpMaterialOwnerRef.current = null;
       setMe(null);
-      setFscpMaterial(null);
+      applyFscpReadiness(null);
       setFscpBootstrapError(null);
       setFscpStatus(null);
       setFscpBootstrapLoading(false);
@@ -122,7 +134,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       if (!getAccessToken()) {
         fscpMaterialOwnerRef.current = null;
         setMe(null);
-        setFscpMaterial(null);
+        applyFscpReadiness(null);
         setFscpBootstrapError(null);
         setFscpStatus(null);
         setFscpBootstrapLoading(false);
@@ -134,7 +146,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
           if (!getAccessToken()) {
             fscpMaterialOwnerRef.current = null;
             setMe(null);
-            setFscpMaterial(null);
+            applyFscpReadiness(null);
             setFscpBootstrapError(null);
             setFscpStatus(null);
             setFscpBootstrapLoading(false);
@@ -145,7 +157,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [setFscpMaterial]);
+  }, [applyFscpReadiness]);
 
   useEffect(() => {
     void refresh();
@@ -159,25 +171,31 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
   }, []);
 
   /**
-   * Applies an FscpBootstrapResult to state. Defect 5 (plan `fscp_restore_reliability`): the
-   * kernel deliberately returns `transient_error` WITH `material` when local keys already exist
+   * Applies an FscpBootstrapProjection to state. Defect 5 (plan `fscp_restore_reliability`): the
+   * kernel deliberately returns `transient_error` WITH local material when the keys already exist
    * and only a metadata call (pubkey lookup) failed transiently — never blank a working chat
    * because of that. `transient_error` gets no raw hint string; the dedicated banner (consumer
    * side, keyed on fscpStatus + fscpFailure) owns that copy instead of `fscpStatusHint`.
    */
   const applyFscpBootstrapResult = useCallback(
-    (result: FscpBootstrapResult, cancelledRef: { current: boolean }) => {
+    (projection: FscpBootstrapProjection, cancelledRef: { current: boolean }) => {
       if (cancelledRef.current || !getAccessToken()) return;
-      setFscpMaterial(result.material);
-      setFscpStatus(result.status);
-      setFscpFailure(result.status === "transient_error" ? (result.failure ?? null) : null);
-      if (result.status === "ready" || result.material || result.status === "transient_error") {
+      applyFscpReadiness(projection);
+      setFscpStatus(projection.status);
+      setFscpFailure(
+        projection.status === "transient_error" ? (projection.failureClass ?? null) : null,
+      );
+      if (
+        projection.status === "ready" ||
+        projection.hasLocalMaterial ||
+        projection.status === "transient_error"
+      ) {
         setFscpBootstrapError(null);
       } else {
-        setFscpBootstrapError(fscpStatusHint(result.status));
+        setFscpBootstrapError(fscpStatusHint(projection.status));
       }
     },
-    [setFscpMaterial],
+    [applyFscpReadiness],
   );
 
   useEffect(() => {
@@ -185,7 +203,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
     if (!ownerUserUuid || !getAccessToken()) {
       fscpMaterialOwnerRef.current = null;
       clearFscpRetryTimer();
-      setFscpMaterial(null);
+      applyFscpReadiness(null);
       setFscpBootstrapError(null);
       setFscpStatus(null);
       setFscpFailure(null);
@@ -196,7 +214,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
     if (!ownerNorm) {
       fscpMaterialOwnerRef.current = null;
       clearFscpRetryTimer();
-      setFscpMaterial(null);
+      applyFscpReadiness(null);
       setFscpBootstrapError(null);
       setFscpStatus(null);
       setFscpFailure(null);
@@ -205,7 +223,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
     }
     if (fscpMaterialOwnerRef.current !== ownerNorm) {
       fscpMaterialOwnerRef.current = ownerNorm;
-      setFscpMaterial(null);
+      applyFscpReadiness(null);
       // Новый пользователь — снова можно авто-открыть при необходимости.
       fscpUnlockDismissedRef.current = false;
     }
@@ -242,9 +260,9 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      let syncResult: Awaited<ReturnType<typeof webSyncFscpOnLogin>>;
+      let syncResult: Awaited<ReturnType<typeof syncOnLogin>>;
       try {
-        syncResult = await webSyncFscpOnLogin(ownerNorm, password, { authoritativeOverwrite: true });
+        syncResult = await syncOnLogin(ownerNorm, password, { authoritativeOverwrite: true });
       } catch (e) {
         if (!cancelledRef.current) {
           getTelemetry().capture({ type: "login_handoff_used", ok: false });
@@ -255,26 +273,28 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       }
       if (cancelledRef.current) return;
 
+      const bootstrap = syncResult.bootstrap;
       getTelemetry().capture({
         type: "login_sync_outcome",
-        ok: syncResult.bootstrap.status === "ready",
-        ...(syncResult.failure ? { failure: syncResult.failure } : {}),
-        attempts: syncResult.attempts ?? 0,
+        ok: bootstrap.status === "ready",
+        ...(bootstrap.failureClass ? { failure: bootstrap.failureClass } : {}),
+        // The wasm entry owns the internal retry budget and reports no attempt count.
+        attempts: 1,
       });
 
-      const ok = syncResult.bootstrap.status === "ready";
+      const ok = bootstrap.status === "ready";
       getTelemetry().capture({ type: "login_handoff_used", ok });
-      applyFscpBootstrapResult(syncResult.bootstrap, cancelledRef);
+      applyFscpBootstrapResult(bootstrap, cancelledRef);
 
       if (ok) return;
-      if (syncResult.bootstrap.status === "wrong_password" || syncResult.bootstrap.status === "backup_not_found") {
-        openUnlockModalForReason(syncResult.bootstrap.status);
+      if (bootstrap.status === "wrong_password" || bootstrap.status === "backup_not_found") {
+        openUnlockModalForReason(bootstrap.status);
         return;
       }
-      // transient_error с failure="transient" → тихий баннер + ретрай, без модалки (пароль уже
-      // потрачен — handoff single-use). failure="permanent" (kdf_failed/malformed) → ни ретрая,
-      // ни модалки: спрашивать пароль ещё раз бессмысленно.
-      if (syncResult.bootstrap.status === "transient_error" && syncResult.bootstrap.failure === "transient") {
+      // transient_error с failureClass="transient" → тихий баннер + ретрай, без модалки (пароль
+      // уже потрачен — handoff single-use). failureClass="permanent" (kdf_failed/malformed) →
+      // ни ретрая, ни модалки: спрашивать пароль ещё раз бессмысленно.
+      if (bootstrap.status === "transient_error" && bootstrap.failureClass === "transient") {
         scheduleTransientRetry(1);
       }
     }
@@ -282,7 +302,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
     async function runResolve(retryAttempt: number) {
       if (retryAttempt === 0) setFscpBootstrapLoading(true);
       try {
-        const result = await webResolveFscpMaterial(ownerNorm);
+        const result = await resolveMaterial({ ownerUserUuid: ownerNorm });
         if (cancelledRef.current || !getAccessToken()) return;
         applyFscpBootstrapResult(result, cancelledRef);
 
@@ -290,7 +310,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
           await handleNeedsRestore();
         } else if (
           result.status === "transient_error" &&
-          result.failure === "transient" &&
+          result.failureClass === "transient" &&
           retryAttempt < FSCP_WEB_RETRY_DELAYS_MS.length
         ) {
           scheduleTransientRetry(retryAttempt + 1);
@@ -298,7 +318,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       } catch (e) {
         if (cancelledRef.current) return;
         // Неожиданный throw (не по контракту transient_error — сам резолв ловит транзиенты и
-        // возвращает статус). НЕ обнуляем fscpMaterial/fscpStatus здесь: предыдущее рабочее
+        // возвращает статус). НЕ обнуляем fscpReady/fscpStatus здесь: предыдущее рабочее
         // состояние ключей безопаснее слепого сброса чата на постороннюю ошибку (дефект 5).
         setFscpBootstrapError(e instanceof Error ? e.message : "Не удалось инициализировать FSCP");
       } finally {
@@ -312,21 +332,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       cancelledRef.current = true;
       clearFscpRetryTimer();
     };
-  }, [me?.userUuid, applyFscpBootstrapResult, clearFscpRetryTimer, setFscpMaterial]);
-
-  /**
-   * P6-3a: chat builds and opens wires in the wasm FSCP facade. Once the legacy bootstrap has a
-   * material record, its `FscpProfileRecord` is migrated into the facade store on first use. A
-   * failure is not cached: the next chat read or send retries and surfaces its own error, so a
-   * transient init/migration fault does not need a reload.
-   */
-  useEffect(() => {
-    const ownerUserUuid = me?.userUuid?.trim();
-    if (!fscpMaterial || !ownerUserUuid) return;
-    void ensureFacadeProfile(ownerUserUuid).catch(() => {
-      // Surfaced per action by the chat; the failed promise is not cached.
-    });
-  }, [fscpMaterial, me?.userUuid]);
+  }, [me?.userUuid, applyFscpBootstrapResult, clearFscpRetryTimer, applyFscpReadiness]);
 
   const openFscpUnlock = useCallback(() => {
     fscpUnlockDismissedRef.current = false;
@@ -342,16 +348,17 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
   const restoreFscpWithPassword = useCallback(
     async (password: string): Promise<FscpBootstrapStatus> => {
       if (!me?.userUuid) throw new Error("Нет активного пользователя.");
-      const res = await webSyncFscpOnLogin(me.userUuid, password, {
+      const res = await syncOnLogin(me.userUuid, password, {
         authoritativeOverwrite: false,
       });
-      const status = res.bootstrap.status;
+      const bootstrap = res.bootstrap;
+      const status = bootstrap.status;
       if (getAccessToken()) {
-        setFscpMaterial(res.bootstrap.material);
+        applyFscpReadiness(bootstrap);
         setFscpStatus(status);
-        setFscpFailure(status === "transient_error" ? (res.bootstrap.failure ?? null) : null);
+        setFscpFailure(status === "transient_error" ? (bootstrap.failureClass ?? null) : null);
         setFscpBootstrapError(
-          status === "ready" || res.bootstrap.material || status === "transient_error"
+          status === "ready" || bootstrap.hasLocalMaterial || status === "transient_error"
             ? null
             : fscpStatusHint(status),
         );
@@ -365,7 +372,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
         telemetry.capture({ type: "restore_failure", reason: "wrong_password" });
       } else if (status === "backup_not_found") {
         telemetry.capture({ type: "restore_failure", reason: "backup_not_found" });
-      } else if (status === "transient_error" && res.bootstrap.failure === "transient") {
+      } else if (status === "transient_error" && bootstrap.failureClass === "transient") {
         // Manual unlock-modal path only — the silent handoff restore (CurrentUserContext's main
         // resolve effect) is already covered by login_sync_outcome/login_handoff_used and must
         // NOT also emit restore_failure, or transient counts would be double-booked.
@@ -373,7 +380,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       }
       return status;
     },
-    [me, setFscpMaterial],
+    [me, applyFscpReadiness],
   );
 
   const value = useMemo(
@@ -381,7 +388,8 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       me,
       loading,
       refresh,
-      fscpMaterial,
+      fscpReady,
+      fscpDeviceKeyId,
       fscpBootstrapLoading,
       fscpBootstrapError,
       fscpStatus,
@@ -395,7 +403,8 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       me,
       loading,
       refresh,
-      fscpMaterial,
+      fscpReady,
+      fscpDeviceKeyId,
       fscpBootstrapLoading,
       fscpBootstrapError,
       fscpStatus,

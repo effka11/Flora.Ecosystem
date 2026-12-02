@@ -40,6 +40,16 @@ export type ChatOrganizerFscpKeys = {
   signingPrivateKey: Uint8Array;
 };
 
+/**
+ * Key argument handed to a wasm-backed crypto adapter that owns the material inside its sealed
+ * store. `setKeysReady(true)` opens the session gate without a JS key handle; adapters that receive
+ * real keys through `setKeys` never see this value.
+ */
+const FACADE_READY_KEYS: ChatOrganizerFscpKeys = Object.freeze({
+  agreementPrivateKey: new Uint8Array(0),
+  signingPrivateKey: new Uint8Array(0),
+});
+
 export type ChatOrganizerCrypto = {
   buildWire: (params: {
     ownerUserUuid: string;
@@ -95,6 +105,10 @@ export type ChatOrganizerSession = {
   subscribe: (listener: () => void) => () => void;
   hydrate: (userUuid: string | null) => void;
   setKeys: (keys: ChatOrganizerFscpKeys | null) => void;
+  /**
+   * Open or close the session gate without a JS key handle (wasm facade). Mobile keeps `setKeys`.
+   */
+  setKeysReady: (ready: boolean) => void;
   refresh: () => Promise<void>;
   createFolder: (params: {
     icon: string;
@@ -354,6 +368,9 @@ export function createChatOrganizerSession(options: {
     decryptError: null,
   };
   let keys: ChatOrganizerFscpKeys | null = null;
+  let keysReady = false;
+  const hasKeys = () => keys !== null || keysReady;
+  const cryptoKeys = () => keys ?? FACADE_READY_KEYS;
   let refreshSeq = 0;
   /** One DM reconcile pass per owner hydrate (avoid hammering archive routes). */
   let archiveFlagsReconciledForOwner: string | null = null;
@@ -588,7 +605,7 @@ export function createChatOrganizerSession(options: {
     state: ChatListOverlayState,
     intent: Intent | null,
   ): Promise<ChatListOverlayState> {
-    if (!keys) throw new Error("FSCP keys not ready");
+    if (!hasKeys()) throw new Error("FSCP keys not ready");
     let working = state;
     let revision = baseRevision;
     for (let attempt = 0; attempt <= MAX_409_RETRIES; attempt++) {
@@ -598,7 +615,7 @@ export function createChatOrganizerSession(options: {
         ownerUserUuid: owner,
         revision: nextRevision,
         state: plain,
-        keys,
+        keys: cryptoKeys(),
       });
       try {
         ensureHttp?.();
@@ -624,7 +641,7 @@ export function createChatOrganizerSession(options: {
         const decrypted = await crypto.decryptWire({
           ownerUserUuid: owner,
           wire: blob.wire,
-          keys,
+          keys: cryptoKeys(),
         });
         // Reject full rollback (spec §2.3): older remote must not overwrite newer local.
         if (
@@ -653,7 +670,7 @@ export function createChatOrganizerSession(options: {
 
   async function syncFromServer(): Promise<void> {
     const owner = snapshot.ownerUserUuid;
-    if (!owner || !keys) return;
+    if (!owner || !hasKeys()) return;
     const seq = ++refreshSeq;
     setLocal({ syncing: true, decryptError: null });
     try {
@@ -666,7 +683,7 @@ export function createChatOrganizerSession(options: {
           const decrypted = await crypto.decryptWire({
             ownerUserUuid: owner,
             wire: blob.wire,
-            keys,
+            keys: cryptoKeys(),
           });
           if (snapshot.ownerUserUuid !== owner || seq !== refreshSeq) return;
           const localRev = snapshot.state.revision ?? 0;
@@ -722,7 +739,7 @@ export function createChatOrganizerSession(options: {
       }
 
       await enqueueWrite(async () => {
-        if (snapshot.ownerUserUuid !== owner || !keys) return;
+        if (snapshot.ownerUserUuid !== owner || !hasKeys()) return;
         try {
           const saved = await putState(owner, 0, { ...seed, revision: 0 }, null);
           if (snapshot.ownerUserUuid === owner) persist(owner, saved);
@@ -730,11 +747,11 @@ export function createChatOrganizerSession(options: {
           if (e instanceof ApiRequestError && e.status === 409) {
             // Another device migrated — pull
             const again = await http.getBlob();
-            if (again && keys) {
+            if (again && hasKeys()) {
               const decrypted = await crypto.decryptWire({
                 ownerUserUuid: owner,
                 wire: again.wire,
-                keys,
+                keys: cryptoKeys(),
               });
               if (snapshot.ownerUserUuid === owner) {
                 persist(
@@ -763,7 +780,7 @@ export function createChatOrganizerSession(options: {
   function hydrate(userUuid: string | null) {
     const owner = userUuid?.trim() || null;
     if (snapshot.ownerUserUuid === owner && owner) {
-      if (keys) void syncFromServer();
+      if (hasKeys()) void syncFromServer();
       return;
     }
     archiveFlagsReconciledForOwner = null;
@@ -775,13 +792,21 @@ export function createChatOrganizerSession(options: {
       state: owner ? persistence.read(owner) : emptyChatListOverlayState(),
       decryptError: null,
     });
-    if (owner && keys) void syncFromServer();
+    if (owner && hasKeys()) void syncFromServer();
   }
 
   function setKeys(next: ChatOrganizerFscpKeys | null) {
     keys = next;
-    setLocal({ keysReady: next != null });
+    keysReady = next !== null;
+    setLocal({ keysReady: keysReady });
     if (next && snapshot.ownerUserUuid) void syncFromServer();
+  }
+
+  /** Open the gate for a wasm-backed crypto adapter; the material stays in its sealed store. */
+  function setKeysReady(ready: boolean) {
+    keysReady = ready;
+    setLocal({ keysReady: ready });
+    if (ready && snapshot.ownerUserUuid) void syncFromServer();
   }
 
   async function mutateWithIntent(
@@ -789,13 +814,13 @@ export function createChatOrganizerSession(options: {
     optimistic: ChatListOverlayState,
   ): Promise<void> {
     const owner = snapshot.ownerUserUuid;
-    if (!owner || !keys) return;
+    if (!owner || !hasKeys()) return;
     // Optimistic UI immediately; failure reverts only THIS intent on live state
     // so a later queued mutate is not wiped by rolling back to an old snapshot.
     persist(owner, optimistic);
     try {
       await enqueueWrite(async () => {
-        if (snapshot.ownerUserUuid !== owner || !keys) return;
+        if (snapshot.ownerUserUuid !== owner || !hasKeys()) return;
         // Re-apply intent on live state (prior queue items may have advanced revision).
         const live = snapshot.state;
         const withIntent = applyIntent(live, intent, owner) ?? live;
@@ -827,10 +852,11 @@ export function createChatOrganizerSession(options: {
     },
     hydrate,
     setKeys,
+    setKeysReady,
     refresh: () => syncFromServer(),
     async createFolder(params) {
       const owner = snapshot.ownerUserUuid;
-      if (!owner || !keys) return null;
+      if (!owner || !hasKeys()) return null;
       const archivedCount = archivedSlotCount(
         snapshot.state,
         snapshot.ownerUserUuid,
@@ -873,7 +899,7 @@ export function createChatOrganizerSession(options: {
     },
     async setArchived(peerUuid, conversationUuid, archived) {
       if (!peerUuid.trim()) return false;
-      if (!keys) {
+      if (!hasKeys()) {
         warn?.("[chatOrganizer] setArchived blocked: keys not ready");
         return false;
       }
@@ -899,7 +925,7 @@ export function createChatOrganizerSession(options: {
     async setGroupArchived(conversationUuid, archived) {
       const conv = conversationUuid.trim();
       if (!conv) return false;
-      if (!keys) {
+      if (!hasKeys()) {
         warn?.("[chatOrganizer] setGroupArchived blocked: keys not ready");
         return false;
       }
@@ -940,9 +966,9 @@ export function createChatOrganizerSession(options: {
         );
         if (pruned !== (snapshot.state.archivedByConversation ?? {})) {
           persist(owner, { ...snapshot.state, archivedByConversation: pruned });
-          if (keys) {
+          if (hasKeys()) {
             void enqueueWrite(async () => {
-              if (snapshot.ownerUserUuid !== owner || !keys) return;
+              if (snapshot.ownerUserUuid !== owner || !hasKeys()) return;
               try {
                 const saved = await putState(
                   owner,

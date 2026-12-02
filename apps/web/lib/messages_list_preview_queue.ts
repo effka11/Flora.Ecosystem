@@ -1,5 +1,4 @@
-import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
-import { openPreviewEnvelope } from "@/lib/fscp/facade";
+import { openPreviewEnvelope, type FscpMessagePlaintext } from "@/lib/fscp/facade";
 
 const BATCH_SIZE = 3;
 

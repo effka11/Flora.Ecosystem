@@ -1,4 +1,3 @@
-import { clearFscpLegacyFlatKeys } from "@/lib/fscp/keys";
 import {
   authPublicFetchUrl,
   clearBrowserSessionCookie,
@@ -202,13 +201,18 @@ export function hasPendingProfileSetup(): boolean {
 
 webSessionStore.subscribeSessionCleared(() => {
   clearPendingProfileSetup();
-  clearFscpLegacyFlatKeys();
-  // Dynamic import on purpose: a static import from @flora/client-core/fscp would pull the whole
-  // FSCP barrel (sodium, noble) into this module, which is imported almost everywhere in the app.
-  void import("@flora/client-core/fscp")
+  // Dynamic on purpose: the facade and the reset helper pull the wasm wrapper and the sealed
+  // vault, which this module (imported almost everywhere in the app) must not add to its static
+  // graph. The handoff stash also self-expires (TTL 90s, single-use).
+  void import("@/lib/fscp_profile_reset")
+    .then(({ clearFscpLegacyFlatKeys }) => clearFscpLegacyFlatKeys())
+    .catch(() => {
+      // Best-effort: a missing worker/degraded store does not block the logout.
+    });
+  void import("@/lib/fscp/facade")
     .then(({ clearProvenAccountPassword }) => clearProvenAccountPassword())
     .catch(() => {
-      // Best-effort: the handoff stash also self-expires (TTL 90s, single-use).
+      // Best-effort: the stash is keyed and expires on its own.
     });
 });
 
@@ -243,10 +247,10 @@ export function clearSession() {
   sharedPresenceStore.clear();
   void import("@/lib/messaging_session_caches").then((mod) => mod.resetMessagingSessionCaches());
   /**
-   * Device-held FSCP material (sealed IndexedDB vault + residual LS) **не** удаляем: после повторного
-   * входа тот же браузер восстанавливает ключи и может расшифровать историю
-   * (см. documents/fscp/FSCP.md — device-held material).
-   * Полный сброс — явный вызов `clearFscpMaterialForUser` / `clearFscpDeviceMaterial`.
+   * Device-held FSCP material (sealed IndexedDB vault + residual LS) is intentionally kept: a
+   * later sign-in on the same browser restores the keys and can decrypt the history
+   * (see documents/fscp/FSCP.md — device-held material).
+   * Full reset — explicit `resetFscpLocalProfile`.
    */
 }
 

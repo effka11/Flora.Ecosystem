@@ -1,4 +1,9 @@
-import type { FscpImageBlock, FscpMessageBlock, FscpVideoBlock, FscpVoiceBlock } from "@/lib/fscp";
+import type {
+  FscpImageBlock,
+  FscpMessageBlock,
+  FscpVideoBlock,
+  FscpVoiceBlock,
+} from "@/lib/fscp/facade";
 import { MAX_MESSAGE_IMAGES } from "@/lib/message_images";
 import { MAX_MESSAGE_VIDEOS } from "@/lib/message_videos";
 

@@ -1,4 +1,4 @@
-import type { FscpMessagePlaintext } from "@/lib/fscp";
+import type { FscpMessagePlaintext } from "@/lib/fscp/facade";
 
 /**
  * Session plaintext for open-chat seeding.

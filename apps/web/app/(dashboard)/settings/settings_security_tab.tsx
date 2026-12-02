@@ -15,7 +15,7 @@ import {
   apiRevokeOtherSessions,
   type SessionDto,
 } from "@/lib/auth";
-import { clearFscpMaterialForUser } from "@/lib/fscp/keys";
+import { resetFscpLocalProfile } from "@/lib/fscp_profile_reset";
 import { redirectToLogin } from "@/lib/login_redirect";
 import { SettingsFscpKeysModal } from "./settings_fscp_keys_modal";
 import { SettingsRecoveryPhraseModal } from "./settings_recovery_phrase_modal";
@@ -327,7 +327,7 @@ export function SettingsSecurityTab() {
     try {
       await apiDeleteAccount(deletePassword);
       if (ownerUuid) {
-        await clearFscpMaterialForUser(ownerUuid).catch(() => {
+        await resetFscpLocalProfile(ownerUuid).catch(() => {
           /* best-effort after server delete; do not block navigation */
         });
       }

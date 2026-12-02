@@ -12,7 +12,7 @@ import {
   authPutJson,
 } from "@/lib/authorized_fetch";
 import { parseMessageFrankingFields } from "@flora/client-core/contracts";
-import { dmConversationUuid } from "@flora/client-core/fscp";
+import { dmConversationUuid } from "@/lib/fscp/facade";
 
 /** Relative path for authFetch / client-core. */
 function apiUrl(path: string): string {

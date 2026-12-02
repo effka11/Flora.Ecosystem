@@ -5,6 +5,11 @@ import {
   CHAT_DIRECTORIES,
   CHAT_FILES,
   FORBIDDEN_SYMBOLS,
+  NON_CHAT_ALLOWED_SPECIFIERS,
+  NON_CHAT_DIRECTORIES,
+  NON_CHAT_FILES,
+  NON_CHAT_IMPLEMENTATION_FILES,
+  scanNonChatSource,
   scanSource,
 } from "./check_chat_fscp_absence.mjs";
 
@@ -150,4 +155,79 @@ test("gate surface: chat file list and forbidden symbol list are populated", () 
   ]) {
     assert.ok(FORBIDDEN_SYMBOLS.includes(symbol), symbol);
   }
+});
+
+const NON_CHAT_PATH = "apps/web/app/_dashboard/fixture.ts";
+
+test("non-chat: the facade entry passes while every other FSCP specifier is a violation", () => {
+  const clean = [
+    'import { dmConversationUuid, type FscpMessagePlaintext } from "@/lib/fscp/facade";',
+    'import { msgGetE2EState } from "@/lib/messaging_api";',
+    "export const id = dmConversationUuid(a, b);",
+  ].join("\n");
+  assert.deepEqual(scanNonChatSource(NON_CHAT_PATH, clean), []);
+
+  for (const specifier of [
+    "@flora/client-core/fscp",
+    "@flora/client-core/fscp/wasm",
+    "@flora/fscp",
+    "@/lib/fscp",
+    "@/lib/fscp/keys",
+    "@/lib/fscp/envelope",
+  ]) {
+    const violations = scanNonChatSource(
+      NON_CHAT_PATH,
+      `import { x } from "${specifier}";`,
+    );
+    assert.equal(violations.length, 1, specifier);
+    assert.match(
+      violations[0].reason,
+      /non-chat FSCP must come from @\/lib\/fscp\/facade/,
+    );
+  }
+});
+
+test("non-chat: dynamic imports and relative paths into the legacy module are violations", () => {
+  const dynamic = 'const mod = await import("@flora/client-core/fscp");';
+  assert.equal(scanNonChatSource(NON_CHAT_PATH, dynamic).length, 1);
+
+  const relative = 'import type { X } from "../../lib/fscp/keys";';
+  assert.equal(
+    scanNonChatSource("apps/web/app/login/x.ts", relative).length,
+    1,
+  );
+
+  const facadeRelative = 'import type { X } from "../../lib/fscp/facade";';
+  assert.deepEqual(
+    scanNonChatSource("apps/web/app/login/x.ts", facadeRelative),
+    [],
+  );
+});
+
+test("non-chat: tests and boundary implementation files are exempt", () => {
+  assert.deepEqual(
+    scanNonChatSource(
+      "apps/web/app/_dashboard/current_user_context.test.ts",
+      'import { FscpBootstrapResult } from "@flora/client-core/fscp";',
+    ),
+    [],
+  );
+  for (const file of NON_CHAT_IMPLEMENTATION_FILES) {
+    assert.deepEqual(
+      scanNonChatSource(
+        file,
+        'import { initFscpFacade } from "@flora/client-core/fscp/wasm";',
+      ),
+      [],
+      file,
+    );
+  }
+});
+
+test("non-chat: gate surface is populated", () => {
+  assert.ok(NON_CHAT_DIRECTORIES.includes("apps/web/app/_dashboard"));
+  assert.ok(NON_CHAT_DIRECTORIES.includes("apps/web/app/(dashboard)/settings"));
+  assert.ok(NON_CHAT_FILES.includes("apps/web/lib/auth.ts"));
+  assert.ok(NON_CHAT_FILES.includes("apps/web/lib/messaging_api.ts"));
+  assert.deepEqual([...NON_CHAT_ALLOWED_SPECIFIERS], ["@/lib/fscp/facade"]);
 });

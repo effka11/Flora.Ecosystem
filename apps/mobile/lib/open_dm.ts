@@ -3,6 +3,7 @@ import type { MsgConversationDto } from "@flora/client-core/contracts";
 import { dmConversationUuid } from "@flora/client-core/fscp";
 import { router } from "expo-router";
 import { rehydratePendingOutgoing } from "@/lib/message_thread_outgoing";
+import { parsePushPayload } from "@/lib/push_payload";
 import { getQueryClientRef } from "@/lib/query_client_ref";
 import { useSessionStore } from "@/stores/session_store";
 
@@ -16,7 +17,7 @@ export type DmPeerParams = {
   otherUserLastSeenAt?: string | null;
 };
 
-/** Типизированные маршруты expo-router требуют явного conversationUuid в params. */
+/** Typed expo-router routes require conversationUuid explicitly in params. */
 type ThreadRouteParams = Record<string, string> & { conversationUuid: string };
 
 function threadParamsFromConversation(item: MsgConversationDto): ThreadRouteParams {
@@ -57,23 +58,17 @@ export function openDmWithUser(meUserUuid: string, peer: DmPeerParams): void {
 
 /** Deep link from FCM / cold start: needs sender as otherUserUuid + fresh thread fetch. */
 export async function openMessageFromPush(data: unknown): Promise<void> {
-  const record = data && typeof data === "object" ? (data as Record<string, unknown>) : null;
-  const type = typeof record?.type === "string" ? record.type : "message";
+  const intent = parsePushPayload(data);
 
-  if (type === "notification") {
+  if (intent.kind === "notification") {
     router.push("/(tabs)/notifications");
     return;
   }
+  // Dismiss, app_update and malformed payloads never navigate.
+  if (intent.kind !== "message") return;
 
-  const conversationUuid =
-    typeof record?.conversationUuid === "string" ? record.conversationUuid.trim() : "";
-  const senderUserUuid =
-    typeof record?.senderUserUuid === "string" ? record.senderUserUuid.trim() : "";
-
-  if (!conversationUuid) {
-    router.push("/(tabs)/messages");
-    return;
-  }
+  const conversationUuid = intent.conversationUuid;
+  const senderUserUuid = intent.senderUserUuid ?? "";
 
   const meUuid = useSessionStore.getState().me?.userUuid?.trim() ?? "";
   const otherUserUuid =
@@ -82,9 +77,9 @@ export async function openMessageFromPush(data: unknown): Promise<void> {
       : "";
 
   const qc = getQueryClientRef();
-  // Telegram-style: кэш треда НЕ чистим — экран мгновенно показывает то, что
-  // есть, а invalidate заставляет его пост-interaction fetchQuery сходить в
-  // сеть даже внутри staleTime и тихо домёржить новое сообщение из пуша.
+  // Telegram-style: the thread cache is not cleared — the screen instantly shows
+  // what it has, and invalidate makes its post-interaction fetchQuery hit the
+  // network even inside staleTime and quietly merge the pushed message.
   if (qc) {
     void qc.invalidateQueries({ queryKey: ["messages", conversationUuid] });
     void qc.invalidateQueries({ queryKey: ["group-messages", conversationUuid] });

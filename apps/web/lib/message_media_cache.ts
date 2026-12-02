@@ -1,5 +1,10 @@
 import { decryptVoiceBlob } from "@/app/(dashboard)/messages/voice_crypto";
-import type { FscpImageBlock, FscpMessagePlaintext, FscpVideoBlock, FscpVoiceBlock } from "@/lib/fscp";
+import type {
+  FscpImageBlock,
+  FscpMessagePlaintext,
+  FscpVideoBlock,
+  FscpVoiceBlock,
+} from "@/lib/fscp/facade";
 import {
   apiDownloadMessageImageAsset,
   apiDownloadMessageVideoAsset,

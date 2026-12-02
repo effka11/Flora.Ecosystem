@@ -154,8 +154,6 @@
     "apps/web/app/(dashboard)/messages/message_emoji_virtual_dom.ts",
     "apps/web/app/(dashboard)/messages/message_image_collage.tsx",
     "apps/web/app/(dashboard)/messages/message_reply.ts",
-    "apps/web/app/(dashboard)/messages/message_report.test.ts",
-    "apps/web/app/(dashboard)/messages/message_report.ts",
     "apps/web/app/(dashboard)/messages/message_sticker_panel.tsx",
     "apps/web/app/(dashboard)/messages/messages_chat_folders.tsx",
     "apps/web/app/(dashboard)/messages/messages_conversation_mute_icon.tsx",
@@ -163,7 +161,6 @@
     "apps/web/app/(dashboard)/messages/messages_delete_conversation_modal.tsx",
     "apps/web/app/(dashboard)/messages/messages_list_scope_nav.tsx",
     "apps/web/app/(dashboard)/messages/messages_open_trace.ts",
-    "apps/web/app/(dashboard)/messages/messages_report_message_modal.tsx",
     "apps/web/app/(dashboard)/messages/messages_safety_number_modal.tsx",
     "apps/web/app/(dashboard)/messages/messages_thread_scroll.ts",
     "apps/web/app/(dashboard)/messages/optimistic_decrypt.test.ts",
@@ -406,6 +403,7 @@
     "apps/web/lib/fscp/transport.ts",
     "apps/web/lib/fscp/unlock_flow.ts",
     "apps/web/lib/fscp_epoch_check.test.ts",
+    "apps/web/lib/fscp_profile_reset.ts",
     "apps/web/lib/group_threads_cache.ts",
     "apps/web/lib/image_has_alpha.ts",
     "apps/web/lib/last_seen_ru.ts",
@@ -510,9 +508,6 @@
     "apps/web/app/(dashboard)/messages/message_reply.ts": [
       "@flora/client-core/fscp"
     ],
-    "apps/web/app/(dashboard)/messages/messages_safety_number_modal.tsx": [
-      "@flora/client-core/fscp"
-    ],
     "apps/web/app/(dashboard)/messages/optimistic_decrypt.test.ts": [
       "@flora/client-core/fscp"
     ],
@@ -531,41 +526,13 @@
     "apps/web/app/(dashboard)/messages/use_messages_list_preview_decrypt.ts": [
       "@flora/client-core/fscp"
     ],
-    "apps/web/app/(dashboard)/messages/use_preload_conversation_threads.ts": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/web/app/(dashboard)/messages/use_preload_thread_message_media.ts": [
-      "@flora/client-core/fscp"
-    ],
     "apps/web/app/(dashboard)/messages/use_thread_decrypt.ts": [
       "@flora/client-core/fscp"
     ],
     "apps/web/app/(dashboard)/messages/video_message_card.tsx": [
       "@flora/client-core/fscp"
     ],
-    "apps/web/app/(dashboard)/messages/voice_crypto.ts": [
-      "@flora/client-core/fscp"
-    ],
     "apps/web/app/(dashboard)/messages/voice_message_card.tsx": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/web/app/_dashboard/current_user_context.tsx": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/web/app/login/page.tsx": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/web/lib/auth.ts": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/web/lib/chat_fscp/group_recipient_refs.ts": [
-      "@flora/client-core/fscp",
-      "@flora/client-core/fscp/wasm"
-    ],
-    "apps/web/lib/chat_list_overlay_store.ts": [
-      "@flora/client-core/fscp/wasm"
-    ],
-    "apps/web/lib/closed_thread_refresh.ts": [
       "@flora/client-core/fscp"
     ],
     "apps/web/lib/fscp/bootstrap.ts": [
@@ -620,12 +587,6 @@
     ],
     "apps/web/lib/fscp/transport.ts": [
       "@flora/client-core/fscp/wasm"
-    ],
-    "apps/web/lib/messages_list_preview_queue.ts": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/web/lib/thread_plaintext_warm.ts": [
-      "@flora/client-core/fscp"
     ]
   }
 }

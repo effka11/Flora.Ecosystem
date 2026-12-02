@@ -3,10 +3,8 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { useCurrentUser } from "@/app/_dashboard/current_user_context";
 import { ApiRequestError } from "@/lib/auth";
-import {
-  clearFscpMaterialForUser,
-} from "@/lib/fscp";
-import { webEnsureKeyBackupOnServer } from "@/lib/fscp/ensure_backup";
+import { ensureKeyBackup } from "@/lib/fscp/facade";
+import { resetFscpLocalProfile } from "@/lib/fscp_profile_reset";
 import { msgGetE2EState, msgGetKeyBackup, msgGetRecoveryBackups } from "@/lib/messaging_api";
 import styles from "./settings.module.css";
 
@@ -25,7 +23,8 @@ function readBackupRevision(raw: unknown): number {
 
 export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKeysModalProps) {
   const titleId = useId();
-  const { me, fscpMaterial, fscpBootstrapLoading, fscpBootstrapError, refresh } = useCurrentUser();
+  const { me, fscpReady, fscpDeviceKeyId, fscpBootstrapLoading, fscpBootstrapError, refresh } =
+    useCurrentUser();
   const [e2eState, setE2eState] = useState("");
   const [hasPasswordBackup, setHasPasswordBackup] = useState(false);
   const [backupRevision, setBackupRevision] = useState(0);
@@ -65,7 +64,7 @@ export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKe
   }, [open, load]);
 
   const onUploadPasswordBackup = async () => {
-    if (!me?.userUuid || !fscpMaterial) {
+    if (!me?.userUuid || !fscpReady) {
       setError("Ключи FSCP ещё не готовы.");
       return;
     }
@@ -77,18 +76,20 @@ export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKe
     setError(null);
     setSuccess(null);
     try {
-      const result = await webEnsureKeyBackupOnServer(me.userUuid, backupPassword, fscpMaterial);
+      const result = await ensureKeyBackup(me.userUuid, backupPassword, {
+        authoritativeOverwrite: true,
+      });
       if (result.uploaded) {
         setSuccess("Резервная копия по паролю загружена на сервер.");
         setBackupPassword("");
         await load();
-      } else if (result.skippedReason === "unchanged") {
+      } else if (result.skipReason === "unchanged") {
         setSuccess("Резервная копия уже актуальна.");
         setBackupPassword("");
-      } else if (result.skippedReason === "conflict") {
+      } else if (result.skipReason === "conflict") {
         setError("Конфликт epoch identity на сервере. Войдите с паролем заново.");
       } else {
-        setError(`Не удалось обновить backup (${result.skippedReason ?? "unknown"}).`);
+        setError(`Не удалось обновить backup (${result.skipReason ?? "unknown"}).`);
       }
     } catch (e) {
       setError(
@@ -112,7 +113,7 @@ export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKe
       setError(null);
       setSuccess(null);
       try {
-        await clearFscpMaterialForUser(me.userUuid);
+        await resetFscpLocalProfile(me.userUuid);
         setSuccess("Локальные ключи удалены.");
         await refresh();
       } catch (e) {
@@ -127,7 +128,7 @@ export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKe
 
   if (!open) return null;
 
-  const deviceUuid = fscpMaterial?.deviceUuidFromServer ?? "—";
+  const deviceKeyId = fscpDeviceKeyId ?? "—";
 
   return (
     <>
@@ -161,8 +162,11 @@ export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKe
             </div>
             <div className={styles.listCard}>
               <div className={styles.listCardInfo}>
-                <p className={styles.listCardTitle}>Устройство</p>
-                <p className={styles.listCardDesc}>{deviceUuid}</p>
+                <p className={styles.listCardTitle}>Ключ устройства E2E</p>
+                <p className={styles.listCardDesc}>{deviceKeyId}</p>
+                <p className={styles.listCardDesc}>
+                  Идентификатор ключа в хранилище фасада, не серверный UUID устройства.
+                </p>
               </div>
             </div>
             <div className={styles.listCard}>
@@ -187,7 +191,7 @@ export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKe
               className={styles.input}
               placeholder="Пароль аккаунта"
               value={backupPassword}
-              disabled={busy || fscpBootstrapLoading || !fscpMaterial}
+              disabled={busy || fscpBootstrapLoading || !fscpReady}
               onChange={(e) => setBackupPassword(e.target.value)}
               autoComplete="new-password"
             />
@@ -195,7 +199,7 @@ export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKe
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnPrimary}`}
-                disabled={busy || fscpBootstrapLoading || !fscpMaterial}
+                disabled={busy || fscpBootstrapLoading || !fscpReady}
                 onClick={() => void onUploadPasswordBackup()}
               >
                 {busy ? "Загрузка…" : "Обновить backup сейчас"}

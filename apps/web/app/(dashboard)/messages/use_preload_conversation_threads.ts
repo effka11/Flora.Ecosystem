@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo } from "react";
-import type { FscpLocalMaterial } from "@flora/client-core/fscp";
 import { preloadConversationThreads } from "@/lib/conversation_threads_cache";
 import { refreshIdleCiphertext } from "@/lib/dashboard_preload";
 import {
@@ -56,12 +55,13 @@ export function usePreloadConversationThreads(
   conversations: ConversationListItemDto[],
   options?: {
     viewerUuid?: string;
-    fscpMaterial?: FscpLocalMaterial | null;
+    /** Whether local E2E keys are unlocked on this device (wasm facade readiness). */
+    keysReady?: boolean;
     groups?: readonly IdleWarmGroup[];
   },
 ) {
   const viewerUuid = options?.viewerUuid?.trim() ?? "";
-  const agreementPrivateKey = options?.fscpMaterial?.agreementPrivateKey;
+  const keysReady = options?.keysReady ?? false;
   const groups = options?.groups;
 
   const warmSet = useMemo(
@@ -69,14 +69,14 @@ export function usePreloadConversationThreads(
     [conversations, groups],
   );
 
-  const canDecrypt = Boolean(viewerNorm && viewerUuid && agreementPrivateKey);
+  const canDecrypt = Boolean(viewerNorm && viewerUuid && keysReady);
 
   const prefetchPeerThread = useCallback(
     (peerUuid: string) => {
       if (!viewerNorm || !peerUuid.trim()) return;
       const peer = peerUuid.trim().toLowerCase();
       preloadConversationThreads(viewerNorm, [peer]);
-      if (!canDecrypt || !agreementPrivateKey || !isPlaintextSessionCacheEnabled()) return;
+      if (!canDecrypt || !keysReady || !isPlaintextSessionCacheEnabled()) return;
       scheduleHoverThreadWarm(`dm:${viewerNorm}:${peer}`, (isAborted) => {
         void warmCachedDmPlaintextTail({
           viewerNorm,
@@ -87,7 +87,7 @@ export function usePreloadConversationThreads(
         });
       });
     },
-    [agreementPrivateKey, canDecrypt, viewerNorm, viewerUuid],
+    [canDecrypt, keysReady, viewerNorm, viewerUuid],
   );
 
   const prefetchGroupThread = useCallback(
@@ -95,7 +95,7 @@ export function usePreloadConversationThreads(
       if (!viewerNorm || !conversationUuid.trim()) return;
       const conversation = conversationUuid.trim().toLowerCase();
       refreshIdleCiphertext(viewerNorm, [], [conversation]);
-      if (!canDecrypt || !agreementPrivateKey || !isPlaintextSessionCacheEnabled()) return;
+      if (!canDecrypt || !keysReady || !isPlaintextSessionCacheEnabled()) return;
       scheduleHoverThreadWarm(`group:${viewerNorm}:${conversation}`, (isAborted) => {
         void warmCachedGroupPlaintextTail({
           viewerNorm,
@@ -106,7 +106,7 @@ export function usePreloadConversationThreads(
         });
       });
     },
-    [agreementPrivateKey, canDecrypt, viewerNorm, viewerUuid],
+    [canDecrypt, keysReady, viewerNorm, viewerUuid],
   );
 
   const cancelPeerThreadWarm = useCallback(
@@ -139,7 +139,7 @@ export function usePreloadConversationThreads(
     const run = () => {
       if (stopped || isThreadWarmBlocked()) return;
       refreshIdleCiphertext(viewerNorm, warmSet.dmPeerUuids, warmSet.groupUuids);
-      if (!shouldContinue() || !agreementPrivateKey || !viewerUuid) return;
+      if (!shouldContinue() || !keysReady || !viewerUuid) return;
       void warmIdlePlaintextThreads({
         viewerNorm,
         viewerUserUuid: viewerUuid,
@@ -173,7 +173,7 @@ export function usePreloadConversationThreads(
       if (idleId !== null && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId);
       if (timeoutId !== null) window.clearTimeout(timeoutId);
     };
-  }, [agreementPrivateKey, viewerNorm, viewerUuid, warmSet]);
+  }, [keysReady, viewerNorm, viewerUuid, warmSet]);
 
   return { prefetchPeerThread, prefetchGroupThread, cancelPeerThreadWarm, cancelGroupThreadWarm };
 }

@@ -12,8 +12,11 @@
  */
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { dmConversationUuid, formatSafetyNumberGroups } from "@flora/client-core/fscp";
-import { safetyNumber as computeSafetyNumber } from "@/lib/fscp/facade";
+import {
+  dmConversationUuid,
+  formatSafetyNumberGroups,
+  safetyNumber as computeSafetyNumber,
+} from "@/lib/fscp/facade";
 import styles from "./messages.module.css";
 
 type MessagesSafetyNumberModalProps = {

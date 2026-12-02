@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import type { RefObject } from "react";
 import { useRouter } from "next/navigation";
 import { GridOverlay } from "@/app/_shared/grid_overlay";
-import type { FscpTransportFailureClass } from "@flora/client-core/fscp";
+import type { FscpTransportFailureClass } from "@/lib/fscp/facade";
 import { getTelemetry } from "@flora/client-core/telemetry";
 import type { MeResponse } from "@/lib/auth";
 import { isReservedUsername, RESERVED_USERNAME_MESSAGE } from "@/lib/reserved_usernames";
@@ -155,31 +155,33 @@ async function provisionFscpBackupAfterAuth(
   userUuid: string,
   accountPassword: string,
 ): Promise<FscpBackupProvisionOutcome> {
-  const [{ webSyncFscpOnLogin }, { stashProvenAccountPassword }] = await Promise.all([
-    import("@/lib/fscp/sync_on_login"),
-    import("@flora/client-core/fscp"),
-  ]);
-  const res = await webSyncFscpOnLogin(userUuid, accountPassword, { authoritativeOverwrite: true });
+  const { syncOnLogin, stashProvenAccountPassword } = await import("@/lib/fscp/facade");
+  const res = await syncOnLogin(userUuid, accountPassword, { authoritativeOverwrite: true });
 
   getTelemetry().capture({
     type: "login_sync_outcome",
     ok: res.bootstrap.status === "ready",
-    ...(res.failure ? { failure: res.failure } : {}),
-    attempts: res.attempts ?? 0,
+    ...(res.bootstrap.failureClass ? { failure: res.bootstrap.failureClass } : {}),
+    // The wasm entry owns the internal retry budget and reports no attempt count.
+    attempts: 1,
   });
 
   const restoreWasNeeded = res.bootstrap.status !== "ready";
-  if (restoreWasNeeded && res.failure === "transient") {
+  if (restoreWasNeeded && res.bootstrap.failureClass === "transient") {
     stashProvenAccountPassword(userUuid, accountPassword);
   }
 
   if (restoreWasNeeded) {
-    return { ok: false, reason: res.backupSkippedReason ?? res.bootstrap.status, failure: res.failure };
+    return {
+      ok: false,
+      reason: res.skipReason ?? res.bootstrap.status,
+      failure: res.bootstrap.failureClass,
+    };
   }
   if (res.backupUploaded) {
-    return { ok: true, failure: res.failure };
+    return { ok: true, failure: res.bootstrap.failureClass };
   }
-  return { ok: false, reason: res.backupSkippedReason ?? "upload_error", failure: res.failure };
+  return { ok: false, reason: res.skipReason ?? "upload_error", failure: res.bootstrap.failureClass };
 }
 
 export default function LoginPage() {

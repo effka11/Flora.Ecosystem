@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FscpFacadeError } from "@flora/client-core/fscp/wasm";
+import { FscpFacadeError, FSCP_FACADE_ERROR_CODES } from "@flora/client-core/fscp/wasm";
 import type {
   BuildFscpDmWireParams,
   BuildFscpGroupWireParams,
   BuildFscpOrganizerWireParams,
+  CreateFscpRecoveryBackupParams,
+  FscpBootstrapProjection,
   FscpDmEnvelopeWire,
+  FscpEnsureKeyBackupParams,
   FscpFacade,
   FscpGroupOpenedMessage,
   FscpOpenedPlaintext,
@@ -14,7 +17,10 @@ import type {
   FscpProfilePersistParams,
   FscpProfileRef,
   FscpProfileSummary,
+  FscpRecoveryBackupPayload,
+  FscpResolveMaterialParams,
   FscpSessionState,
+  FscpSyncOnLoginParams,
   FscpTransportHandler,
   FscpUnpinnedDm,
   OpenDmEnvelopeParams,
@@ -26,12 +32,15 @@ import type {
 import { FSCP_BOOTSTRAP_DEVICE_UUID, FSCP_BOOTSTRAP_KEY_EPOCH_ID } from "./constants";
 import {
   FSCP_PROFILE_ID,
+  FscpFacadeProfileError,
   buildDmWire,
   buildGroupWire,
   buildOrganizerWire,
   clearFacadeProfile,
   clearFacadeProfiles,
+  createRecoveryBackupFromProfile,
   ensureFacadeProfile,
+  ensureKeyBackup,
   forgetFacadeProfiles,
   generateRecoveryPhrase,
   getFscpFacade,
@@ -40,8 +49,10 @@ import {
   openOrganizerWire,
   openPreviewEnvelope,
   openThreadEnvelope,
+  resolveMaterial,
   safetyNumber,
   setFscpFacadeHarnessForTests,
+  syncOnLogin,
 } from "./facade.js";
 import type { FscpLocalMaterial } from "./keys.js";
 
@@ -111,6 +122,39 @@ const ORGANIZER_OPENED: FscpOrganizerOpenedState = {
   updatedAt: "2026-11-29T12:00:00.000Z",
 };
 
+const PROJECTION: FscpBootstrapProjection = {
+  status: "ready",
+  hasLocalMaterial: true,
+  deviceKeyId: "device-key-id",
+  keyEpochId: FSCP_BOOTSTRAP_KEY_EPOCH_ID,
+  agreementPublicKeyBase64Url: "agreement-public",
+  signingPublicKeyBase64Url: "self-identity-public",
+  backupRevision: 3,
+  read: { e2eState: true, backup: true },
+};
+
+const SYNC_RESULT = { bootstrap: PROJECTION, backupUploaded: true } as const;
+
+const RECOVERY_PAYLOAD: FscpRecoveryBackupPayload = {
+  version: 1,
+  recoveryRevision: 1,
+  recoveryKeyId: "77777777-7777-4777-8777-777777777777",
+  userUuid: OWNER,
+  primaryKeyEpochId: FSCP_BOOTSTRAP_KEY_EPOCH_ID,
+  epochSetRevision: 1,
+  epochSetHashBase64Url: "epoch-set-hash",
+  wordlist: { id: "en-v1", wordsCount: 12 },
+  kdf: {
+    name: "argon2id",
+    memoryKiB: 65536,
+    iterations: 3,
+    parallelism: 1,
+    saltBase64Url: "salt",
+  },
+  aead: { name: "xchacha20-poly1305", nonceBase64Url: "nonce" },
+  ciphertextBase64Url: "ciphertext",
+};
+
 type FakeFacade = Readonly<{
   facade: FscpFacade;
   transports: FscpTransportHandler[];
@@ -127,6 +171,12 @@ type FakeFacade = Readonly<{
   pinned: OpenDmEnvelopeParams[];
   unpinned: OpenFscpDmUnpinnedParams[];
   numbers: SafetyNumberParams[];
+  resolveCalls: FscpResolveMaterialParams[];
+  syncCalls: FscpSyncOnLoginParams[];
+  ensureCalls: FscpEnsureKeyBackupParams[];
+  recoveryCalls: CreateFscpRecoveryBackupParams[];
+  /** Ordered lifecycle events, so tests can assert migration/forget ordering. */
+  events: string[];
   recoveryGenerations: () => number;
   freed: () => number;
   /** Answers of `profileLoad`, consumed in order; the last one repeats. */
@@ -152,6 +202,11 @@ function createFakeFacade(
   const pinned: OpenDmEnvelopeParams[] = [];
   const unpinned: OpenFscpDmUnpinnedParams[] = [];
   const numbers: SafetyNumberParams[] = [];
+  const resolveCalls: FscpResolveMaterialParams[] = [];
+  const syncCalls: FscpSyncOnLoginParams[] = [];
+  const ensureCalls: FscpEnsureKeyBackupParams[] = [];
+  const recoveryCalls: CreateFscpRecoveryBackupParams[] = [];
+  const events: string[] = [];
   let recoveryGenerations = 0;
   let freed = 0;
   const answers = [...loadResults];
@@ -169,6 +224,7 @@ function createFakeFacade(
     },
     free: () => {
       freed += 1;
+      events.push("free");
     },
   };
 
@@ -180,11 +236,13 @@ function createFakeFacade(
     },
     profileLoad: async (ref: FscpProfileRef) => {
       loads.push(ref);
+      events.push("load");
       if (firstLoadError !== undefined && loads.length === 1) throw firstLoadError;
       return answers.length > 1 ? (answers.shift() ?? null) : (answers[0] ?? null);
     },
     profilePersist: async (params: FscpProfilePersistParams) => {
       persists.push(params);
+      events.push("persist");
       return { revision: 1 };
     },
     profileClear: async (ref: FscpProfileRef) => {
@@ -196,6 +254,7 @@ function createFakeFacade(
     },
     importSessionState: (recordJson: string) => {
       imported.push(recordJson);
+      events.push("import");
       return state;
     },
     buildDmWire: async (params: BuildFscpDmWireParams) => {
@@ -234,6 +293,26 @@ function createFakeFacade(
       recoveryGenerations += 1;
       return "abandon ability";
     },
+    resolveMaterial: async (params: FscpResolveMaterialParams) => {
+      resolveCalls.push(params);
+      events.push("resolve");
+      return PROJECTION;
+    },
+    syncOnLogin: async (params: FscpSyncOnLoginParams) => {
+      syncCalls.push(params);
+      events.push("sync");
+      return SYNC_RESULT;
+    },
+    ensureKeyBackup: async (params: FscpEnsureKeyBackupParams) => {
+      ensureCalls.push(params);
+      events.push("ensure");
+      return { uploaded: true };
+    },
+    createRecoveryBackup: async (params: CreateFscpRecoveryBackupParams) => {
+      recoveryCalls.push(params);
+      events.push("recovery");
+      return RECOVERY_PAYLOAD;
+    },
   };
 
   return {
@@ -252,6 +331,11 @@ function createFakeFacade(
     pinned,
     unpinned,
     numbers,
+    resolveCalls,
+    syncCalls,
+    ensureCalls,
+    recoveryCalls,
+    events,
     recoveryGenerations: () => recoveryGenerations,
     freed: () => freed,
     loadResults: answers,
@@ -306,26 +390,96 @@ test("migrates the TS record only when the facade store is empty", async () => {
   }
 });
 
-test("re-persists a profile the facade store already holds once per page load", async () => {
+test("keeps a profile the facade store already holds instead of re-persisting the vault record", async () => {
   const fake = createFakeFacade([SUMMARY, SUMMARY]);
   installHarness(fake, RECORD_JSON);
   try {
     const profile = await ensureFacadeProfile(OWNER);
     assert.equal(profile.migrated, false);
     assert.equal(profile.summary, SUMMARY);
-    // The vault record is the transition source of truth: the first call syncs it into the sealed
-    // store so a restore that happened before this page load cannot leave stale keys behind.
-    assert.equal(fake.persists.length, 1);
+    // The sealed store wins: a record the wasm resolve/sync restored there must not be replaced
+    // by the legacy vault record, and the vault record is never handed to `importSessionState`.
+    assert.equal(profile.recordJson, null);
+    assert.equal(fake.persists.length, 0);
 
     const again = await ensureFacadeProfile(OWNER);
-    assert.equal(again.recordJson, RECORD_JSON);
-    assert.equal(fake.persists.length, 1);
+    assert.equal(again.recordJson, null);
+    assert.equal(fake.persists.length, 0);
+    assert.equal(fake.imported.length, 0);
   } finally {
     setFscpFacadeHarnessForTests(null);
   }
 });
 
-test("drops the cached profile and session state when the material changes", async () => {
+test("a store-only profile opens a thread through the unpinned entry with a sender pin", async () => {
+  const fake = createFakeFacade([SUMMARY]);
+  installHarness(fake, null);
+  try {
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp1:restored",
+      expectedSenderUserUuid: PEER,
+      expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+    });
+
+    assert.equal(plaintext.type, "blocks");
+    assert.deepEqual(plaintext.blocks, [{ kind: "text", body: "hello" }]);
+    assert.equal(fake.imported.length, 0);
+    assert.equal(fake.pinned.length, 0);
+    assert.equal(fake.unpinned.length, 1);
+    assert.equal(fake.unpinned[0]?.ownerUserUuid, OWNER);
+    assert.equal(fake.unpinned[0]?.profileId, FSCP_PROFILE_ID);
+    assert.equal(fake.unpinned[0]?.wire, "fscp1:restored");
+    assert.equal(fake.unpinned[0]?.viewerUserUuid, OWNER);
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("a store-only thread read rejects a mismatching sender before surfacing plaintext", async () => {
+  const expectedUser = OWNER;
+  const fake = createFakeFacade([SUMMARY]);
+  installHarness(fake, null);
+  try {
+    await assert.rejects(
+      () =>
+        openThreadEnvelope({
+          ownerUserUuid: OWNER,
+          wire: "fscp1:restored",
+          expectedSenderUserUuid: expectedUser,
+          expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+        }),
+      (error: unknown) =>
+        error instanceof FscpFacadeError &&
+        error.code === FSCP_FACADE_ERROR_CODES.senderMismatch,
+    );
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("a store-only thread read rejects a mismatching sender device", async () => {
+  const fake = createFakeFacade([SUMMARY]);
+  installHarness(fake, null);
+  try {
+    await assert.rejects(
+      () =>
+        openThreadEnvelope({
+          ownerUserUuid: OWNER,
+          wire: "fscp1:restored",
+          expectedSenderUserUuid: PEER,
+          expectedSenderDeviceUuid: "99999999-9999-4999-8999-999999999999",
+        }),
+      (error: unknown) =>
+        error instanceof FscpFacadeError &&
+        error.code === FSCP_FACADE_ERROR_CODES.senderMismatch,
+    );
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("a changed vault record is ignored once the sealed profile exists", async () => {
   const fake = createFakeFacade([null, SUMMARY, SUMMARY, SUMMARY]);
   let record = RECORD_JSON;
   setFscpFacadeHarnessForTests({
@@ -336,14 +490,15 @@ test("drops the cached profile and session state when the material changes", asy
     await ensureFacadeProfile(OWNER);
     assert.equal(fake.persists.length, 1);
 
-    // A password restore replaces the vault record; the provider calls `forgetFacadeProfiles`.
-    record = `${RECORD_JSON.slice(0, -1)},"deviceUuidFromServer":"restored"}`;
     forgetFacadeProfiles();
+    record = `${RECORD_JSON.slice(0, -1)},"deviceUuidFromServer":"restored"}`;
 
     const profile = await ensureFacadeProfile(OWNER);
-    assert.equal(profile.recordJson, record);
-    assert.equal(fake.persists.length, 2);
-    assert.equal(fake.persists[1].recordJson, record);
+    // The legacy vault record is not handed out once the sealed store holds a profile: a store
+    // read never imports it, so a stale post-restore record cannot shadow the stored keys.
+    assert.equal(profile.recordJson, null);
+    assert.equal(fake.persists.length, 1);
+    assert.equal(fake.imported.length, 0);
   } finally {
     setFscpFacadeHarnessForTests(null);
   }
@@ -366,7 +521,7 @@ test("clears the namespace of another account before migrating", async () => {
 });
 
 test("forgetting the profiles frees the imported session state", async () => {
-  const fake = createFakeFacade([SUMMARY]);
+  const fake = createFakeFacade([null, SUMMARY]);
   installHarness(fake, RECORD_JSON);
   try {
     await openThreadEnvelope({
@@ -384,7 +539,7 @@ test("forgetting the profiles frees the imported session state", async () => {
 });
 
 test("clearing one profile drops its sealed document and cached state", async () => {
-  const fake = createFakeFacade([SUMMARY]);
+  const fake = createFakeFacade([null, SUMMARY]);
   installHarness(fake, RECORD_JSON);
   try {
     await openThreadEnvelope({
@@ -457,7 +612,7 @@ test("rejects explicitly when both stores are empty", async () => {
 });
 
 test("a failed profile load is not cached and the next call retries", async () => {
-  const fake = createFakeFacade([SUMMARY]);
+  const fake = createFakeFacade([null, null, SUMMARY]);
   let reads = 0;
   setFscpFacadeHarnessForTests({
     loadFacade: async () => fake.facade,
@@ -519,7 +674,7 @@ test("buildDmWire forwards text and media payloads with the frozen profile ref",
 });
 
 test("openThreadEnvelope uses the pinned handle with the stored record", async () => {
-  const fake = createFakeFacade([SUMMARY]);
+  const fake = createFakeFacade([null, SUMMARY]);
   installHarness(fake, RECORD_JSON);
   try {
     const plaintext = await openThreadEnvelope({
@@ -544,7 +699,7 @@ test("openThreadEnvelope uses the pinned handle with the stored record", async (
 });
 
 test("a batch of thread reads imports the session state once", async () => {
-  const fake = createFakeFacade([SUMMARY]);
+  const fake = createFakeFacade([null, SUMMARY]);
   installHarness(fake, RECORD_JSON);
   try {
     await Promise.all([
@@ -729,6 +884,139 @@ test("generateRecoveryPhrase uses the wasm facade", async () => {
   try {
     assert.equal(await generateRecoveryPhrase(), "abandon ability");
     assert.equal(fake.recoveryGenerations(), 1);
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("resolveMaterial migrates before the wasm entry and drops handles after it", async () => {
+  const fake = createFakeFacade([null, SUMMARY]);
+  installHarness(fake, RECORD_JSON);
+  try {
+    // The first read imports the session state, so the post-resolve forget has a handle to free.
+    await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp1:wire",
+      expectedSenderUserUuid: PEER,
+      expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+    });
+
+    const projection = await resolveMaterial({ ownerUserUuid: OWNER });
+    assert.equal(projection.status, "ready");
+    assert.deepEqual(fake.resolveCalls, [
+      { ownerUserUuid: OWNER, profileId: FSCP_PROFILE_ID },
+    ]);
+    assert.ok(fake.events.indexOf("persist") < fake.events.indexOf("resolve"));
+    assert.ok(fake.events.indexOf("resolve") < fake.events.indexOf("free"));
+    assert.ok(fake.freed() >= 1);
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("resolveMaterial tolerates a device without any profile", async () => {
+  const fake = createFakeFacade([null]);
+  installHarness(fake, null);
+  try {
+    const projection = await resolveMaterial({
+      ownerUserUuid: OWNER,
+      accountPassword: "pw",
+    });
+    assert.equal(projection.status, "ready");
+    assert.deepEqual(fake.resolveCalls, [
+      { ownerUserUuid: OWNER, profileId: FSCP_PROFILE_ID, accountPassword: "pw" },
+    ]);
+    assert.equal(fake.persists.length, 0);
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("syncOnLogin forwards the proven password and forgets the restored profile", async () => {
+  const fake = createFakeFacade([null, SUMMARY]);
+  installHarness(fake, RECORD_JSON);
+  try {
+    await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp1:wire",
+      expectedSenderUserUuid: PEER,
+      expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+    });
+
+    const result = await syncOnLogin(OWNER, "pw", { authoritativeOverwrite: true });
+    assert.equal(result.backupUploaded, true);
+    assert.deepEqual(fake.syncCalls, [
+      {
+        ownerUserUuid: OWNER,
+        profileId: FSCP_PROFILE_ID,
+        accountPassword: "pw",
+        authoritativeOverwrite: true,
+      },
+    ]);
+    assert.ok(fake.events.indexOf("sync") < fake.events.indexOf("free"));
+    assert.ok(fake.freed() >= 1);
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("syncOnLogin omits an absent password", async () => {
+  const fake = createFakeFacade([SUMMARY]);
+  installHarness(fake, RECORD_JSON);
+  try {
+    await syncOnLogin(OWNER);
+    assert.equal(fake.syncCalls.length, 1);
+    assert.equal("accountPassword" in (fake.syncCalls[0] ?? {}), false);
+    assert.equal("authoritativeOverwrite" in (fake.syncCalls[0] ?? {}), false);
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("ensureKeyBackup forwards the explicit overwrite and keeps the profile cache warm", async () => {
+  const fake = createFakeFacade([SUMMARY]);
+  installHarness(fake, RECORD_JSON);
+  try {
+    const result = await ensureKeyBackup(OWNER, "pw", { authoritativeOverwrite: true });
+    assert.equal(result.uploaded, true);
+    assert.deepEqual(fake.ensureCalls, [
+      {
+        ownerUserUuid: OWNER,
+        profileId: FSCP_PROFILE_ID,
+        accountPassword: "pw",
+        authoritativeOverwrite: true,
+      },
+    ]);
+    assert.equal(fake.freed(), 0);
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("createRecoveryBackupFromProfile seals the stored profile inside Rust", async () => {
+  const fake = createFakeFacade([SUMMARY]);
+  installHarness(fake, RECORD_JSON);
+  try {
+    const payload = await createRecoveryBackupFromProfile({
+      ownerUserUuid: OWNER,
+      recoveryPhrase: "one two three",
+      recoveryRevision: 2,
+      epochSetRevision: 1,
+      recoveryKeyId: "77777777-7777-4777-8777-777777777777",
+    });
+    assert.deepEqual(payload, RECOVERY_PAYLOAD);
+    assert.deepEqual(fake.recoveryCalls, [
+      {
+        ownerUserUuid: OWNER,
+        profileId: FSCP_PROFILE_ID,
+        recoveryPhrase: "one two three",
+        recoveryRevision: 2,
+        epochSetRevision: 1,
+        recoveryKeyId: "77777777-7777-4777-8777-777777777777",
+      },
+    ]);
+    // No wordlist override travels from JS: Rust applies the frozen defaults.
+    assert.equal("wordlistId" in (fake.recoveryCalls[0] ?? {}), false);
   } finally {
     setFscpFacadeHarnessForTests(null);
   }

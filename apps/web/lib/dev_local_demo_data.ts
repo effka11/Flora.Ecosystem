@@ -1,6 +1,6 @@
 import type { MeResponse } from "@/lib/auth";
 import { floraNewUuid } from "@/lib/flora_uuid";
-import type { FscpMessagePlaintext } from "@/lib/fscp";
+import type { FscpMessagePlaintext } from "@/lib/fscp/facade";
 import type {
   ConversationListItemDto,
   FeedPostDto,

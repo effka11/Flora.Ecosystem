@@ -10,11 +10,11 @@ import { msgGetKeyBackup } from "@/lib/messaging_api";
 import styles from "./fscp_mobile_backup_callout.module.css";
 
 export function FscpMobileBackupCallout() {
-  const { fscpMaterial, fscpBootstrapLoading, fscpStatus, openFscpUnlock } = useCurrentUser();
+  const { fscpReady, fscpBootstrapLoading, fscpStatus, openFscpUnlock } = useCurrentUser();
   const [hasBackup, setHasBackup] = useState<boolean | null>(null);
 
   useEffect(() => {
-    if (!fscpMaterial || fscpBootstrapLoading) {
+    if (!fscpReady || fscpBootstrapLoading) {
       setHasBackup(null);
       return;
     }
@@ -29,14 +29,14 @@ export function FscpMobileBackupCallout() {
     return () => {
       cancelled = true;
     };
-  }, [fscpMaterial, fscpBootstrapLoading]);
+  }, [fscpReady, fscpBootstrapLoading]);
 
   if (fscpBootstrapLoading) {
     return null;
   }
 
   // Нет локальных ключей и статус требует пароля → inline-восстановление (не редирект в /login).
-  if (!fscpMaterial) {
+  if (!fscpReady) {
     if (!fscpStatusNeedsPassword(fscpStatus)) return null;
     return (
       <div className={styles.banner} role="status">

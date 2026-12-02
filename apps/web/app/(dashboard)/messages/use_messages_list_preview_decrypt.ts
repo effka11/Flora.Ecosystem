@@ -2,11 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConversationListItemDto } from "@/lib/social_api";
-import {
-  isFscpWirePayload,
-  type FscpLocalMaterial,
-  type FscpMessagePlaintext,
-} from "@flora/client-core/fscp";
+import { isFscpWirePayload, type FscpMessagePlaintext } from "@flora/client-core/fscp";
 import { scheduleMessagesListPreviewBatch } from "@/lib/messages_list_preview_queue";
 
 function msgKeyFor(c: ConversationListItemDto): string {
@@ -15,7 +11,7 @@ function msgKeyFor(c: ConversationListItemDto): string {
 
 export function useMessagesListPreviewDecrypt(
   conversations: ConversationListItemDto[],
-  fscpMaterial: FscpLocalMaterial | null | undefined,
+  keysReady: boolean,
   viewerNorm: string,
 ) {
   const [listPreviewDecryptedByPeer, setListPreviewDecryptedByPeer] = useState<
@@ -57,7 +53,7 @@ export function useMessagesListPreviewDecrypt(
     cancelRef.current?.();
     cancelRef.current = null;
 
-    if (!viewerNorm || !fscpMaterial) return;
+    if (!viewerNorm || !keysReady) return;
 
     const removePeers = new Set<string>();
     const staleMismatch = new Set<string>();
@@ -134,7 +130,7 @@ export function useMessagesListPreviewDecrypt(
       cancelRef.current?.();
       cancelRef.current = null;
     };
-  }, [conversations, viewerNorm, fscpMaterial]);
+  }, [conversations, viewerNorm, keysReady]);
 
   return { listPreviewDecryptedByPeer, listPreviewDecryptFailByPeer, seedListPreview };
 }
