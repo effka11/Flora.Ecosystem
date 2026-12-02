@@ -42,7 +42,7 @@ import {
   type FscpSyncOnLoginParams,
   type FscpSyncOnLoginResult,
 } from "@flora/client-core/fscp/wasm";
-import type { FscpLocalMaterial, FscpMessagePlaintext } from "@/lib/fscp";
+import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
 
 /**
  * Pure helpers and types non-chat consumers share with the chat.
@@ -81,16 +81,15 @@ export type {
   FscpMessagePayload,
   FscpOrganizerState,
 } from "@flora/client-core/fscp/wasm";
-import { FSCP_BOOTSTRAP_KEY_EPOCH_ID } from "./constants";
+import { FSCP_BOOTSTRAP_KEY_EPOCH_ID, FSCP_PRODUCTION_PROFILE_ID } from "./constants";
 import { normalizeOwnerNorm } from "./legacy_sources";
-import { FSCP_PRODUCTION_PROFILE_ID } from "./production_import";
 import { readStoredProfileRecordJson } from "./storage";
 import { createWebFscpTransport } from "./transport";
 
 /**
  * Origin namespace of the sealed facade store.
  *
- * Same production namespace the legacy import driver targets (`social.web.v1`,
+ * Same production namespace as the legacy migration (`social.web.v1`,
  * `legacy_state_migration.md` §2.1): the facade store and the production envelope must agree, or
  * the migrated profile would land in a namespace chat never reads. The namespace is per origin,
  * never per implementation, so a same-origin cutover does not change it.
@@ -340,20 +339,6 @@ export async function createRecoveryBackupFromProfile(
   });
 }
 
-/**
- * Stable fingerprint of the private halves and the device id.
- *
- * A repeated resolve returns a fresh object with the same bytes; only a real key change (restore,
- * rotation, account switch) must invalidate the facade caches.
- */
-export function materialFingerprint(material: FscpLocalMaterial | null): string | null {
-  if (material === null) return null;
-  const hex = (bytes: Uint8Array) =>
-    Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${hex(material.agreementPrivateKey)}:${hex(material.signingPrivateKey)}:${
-    material.deviceUuidFromServer ?? ""
-  }`;
-}
 
 function clearFacadeCaches(): void {
   for (const entry of sessionStates.values()) entry.state.free();

@@ -14,6 +14,8 @@ type FloraSecurePushNative = {
   setActiveConversation(conversationUuid: string | null): void;
   setAppForeground(foreground: boolean): void;
   cancelConversationNotification(conversationUuid: string): void;
+  getPushToken(): string | null;
+  clearPushToken(): void;
   clear(): void;
 };
 
@@ -48,4 +50,27 @@ export function cancelSecurePushConversationNotification(conversationUuid: strin
 
 export function clearSecurePushMaterial(): void {
   native?.clear();
+}
+
+/**
+ * FCM token cached by the Android `onNewToken` handler. Returns `null` when the
+ * module is absent (iOS, old dev client) or the native side has no token yet.
+ */
+export function getSecurePushToken(): string | null {
+  if (!native) return null;
+  try {
+    const token = native.getPushToken();
+    return typeof token === "string" ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearSecurePushToken(): void {
+  if (!native) return;
+  try {
+    native.clearPushToken();
+  } catch {
+    // Same optional-module contract as the read path: nothing to clear.
+  }
 }

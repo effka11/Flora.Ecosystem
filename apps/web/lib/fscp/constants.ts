@@ -1,8 +1,11 @@
-/** До появления реальных key epochs на сервере — фиксированная эпоха bootstrap (FSCP v1 wire). */
+/** Fixed bootstrap epoch until real key epochs exist on the server (FSCP v1 wire). */
 export const FSCP_BOOTSTRAP_KEY_EPOCH_ID = "00000000-0000-4000-8000-000000000001";
 
-/** Если у пользователя в БД ещё нет device_uuid — согласованный sentinel для 1:1 bootstrap. */
+/** Agreed sentinel for a 1:1 bootstrap when the account has no `device_uuid` yet. */
 export const FSCP_BOOTSTRAP_DEVICE_UUID = "00000000-0000-4000-8000-000000000002";
+
+/** Production namespace of the Social web origin (`legacy_state_migration.md` §2.1). */
+export const FSCP_PRODUCTION_PROFILE_ID = "social.web.v1";
 
 export const FSCP_WIRE_PREFIX = "fscp1:";
 

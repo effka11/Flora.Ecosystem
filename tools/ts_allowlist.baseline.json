@@ -368,40 +368,16 @@
     "apps/web/lib/frc_canvas_paint.ts",
     "apps/web/lib/frc_image_source.ts",
     "apps/web/lib/frc_image_worker.ts",
-    "apps/web/lib/fscp/aad.ts",
-    "apps/web/lib/fscp/base64url.ts",
-    "apps/web/lib/fscp/bootstrap.ts",
-    "apps/web/lib/fscp/canonical_json.ts",
-    "apps/web/lib/fscp/client_core.ts",
     "apps/web/lib/fscp/constants.ts",
-    "apps/web/lib/fscp/derive_ids.ts",
-    "apps/web/lib/fscp/ensure_backup.ts",
-    "apps/web/lib/fscp/envelope.ts",
     "apps/web/lib/fscp/facade.test.ts",
     "apps/web/lib/fscp/facade.ts",
-    "apps/web/lib/fscp/index.ts",
-    "apps/web/lib/fscp/kdf_client.ts",
-    "apps/web/lib/fscp/kdf_worker.ts",
-    "apps/web/lib/fscp/key_backup.ts",
-    "apps/web/lib/fscp/keys.test.ts",
-    "apps/web/lib/fscp/keys.ts",
     "apps/web/lib/fscp/legacy_sources.ts",
-    "apps/web/lib/fscp/production_import.test.ts",
-    "apps/web/lib/fscp/production_import.ts",
-    "apps/web/lib/fscp/recovery_phrase.ts",
-    "apps/web/lib/fscp/recovery_wordlist_en_v1.ts",
-    "apps/web/lib/fscp/rke.ts",
     "apps/web/lib/fscp/sealed_vault.test.ts",
     "apps/web/lib/fscp/sealed_vault.ts",
-    "apps/web/lib/fscp/shadow_import.test.ts",
-    "apps/web/lib/fscp/shadow_import.ts",
-    "apps/web/lib/fscp/sodium.ts",
     "apps/web/lib/fscp/storage.test.ts",
     "apps/web/lib/fscp/storage.ts",
-    "apps/web/lib/fscp/sync_on_login.ts",
     "apps/web/lib/fscp/transport.test.ts",
     "apps/web/lib/fscp/transport.ts",
-    "apps/web/lib/fscp/unlock_flow.ts",
     "apps/web/lib/fscp_epoch_check.test.ts",
     "apps/web/lib/fscp_profile_reset.ts",
     "apps/web/lib/group_threads_cache.ts",
@@ -461,7 +437,6 @@
     "apps/web/scripts/build_frc_i_wasm.ts",
     "apps/web/scripts/feed_compact_scroll_harness.tsx",
     "apps/web/scripts/feed_compact_scroll_repro.ts",
-    "apps/web/scripts/gen_recovery_wordlist.ts",
     "apps/web/scripts/generate_message_emoji_categories.ts",
     "apps/web/scripts/prepare_standalone.ts"
   ],
@@ -535,18 +510,6 @@
     "apps/web/app/(dashboard)/messages/voice_message_card.tsx": [
       "@flora/client-core/fscp"
     ],
-    "apps/web/lib/fscp/bootstrap.ts": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/web/lib/fscp/client_core.ts": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/web/lib/fscp/ensure_backup.ts": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/web/lib/fscp/envelope.ts": [
-      "@flora/client-core/fscp"
-    ],
     "apps/web/lib/fscp/facade.test.ts": [
       "@flora/client-core/fscp/wasm"
     ],
@@ -554,32 +517,16 @@
       "@flora/client-core/fscp",
       "@flora/client-core/fscp/wasm"
     ],
-    "apps/web/lib/fscp/keys.test.ts": [
-      "@flora/client-core/fscp",
-      "@flora/client-core/fscp/wasm"
-    ],
-    "apps/web/lib/fscp/keys.ts": [
-      "@flora/client-core/fscp"
-    ],
     "apps/web/lib/fscp/legacy_sources.ts": [
       "@flora/client-core/fscp"
     ],
     "apps/web/lib/fscp/sealed_vault.ts": [
       "@flora/client-core/fscp"
     ],
-    "apps/web/lib/fscp/shadow_import.test.ts": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/web/lib/fscp/shadow_import.ts": [
-      "@flora/client-core/fscp"
-    ],
     "apps/web/lib/fscp/storage.test.ts": [
       "@flora/client-core/fscp"
     ],
     "apps/web/lib/fscp/storage.ts": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/web/lib/fscp/sync_on_login.ts": [
       "@flora/client-core/fscp"
     ],
     "apps/web/lib/fscp/transport.test.ts": [

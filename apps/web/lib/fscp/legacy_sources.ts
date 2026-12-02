@@ -1,15 +1,13 @@
 /**
  * Read-only view of the legacy FSCP sources (`legacy_state_migration.md` §1).
  *
- * Two consumers share these parsers:
+ * The remaining consumer is `storage.ts`, the legacy *migrating* reader: it keeps its own wipe
+ * side effects (plaintext LS removed after the sealed copy lands, orphan flat keys cleared).
+ * The shadow-import driver was retired with the web TS kernel (`P6-3a`); these parsers stay
+ * because the one-time migration and the profile reset still read the legacy sources.
  *
- * - `storage.ts` — the legacy *migrating* reader; it keeps its own wipe side effects (plaintext
- *   LS removed after the sealed copy lands, orphan flat keys cleared);
- * - the shadow-import driver (`shadow_import.ts`) — must see exactly the same source precedence
- *   but must not mutate anything: `W2c1a` keeps every legacy source intact until the production
- *   readback in `W2c2` (`legacy_state_migration.md` §2.3).
- *
- * Nothing here touches the sealed vault; that read needs WebCrypto and lives in `shadow_import.ts`.
+ * Nothing here touches the sealed vault; that read needs WebCrypto and lives in `storage.ts` /
+ * `sealed_vault.ts`.
  */
 
 import type { FscpProfileRecord } from "@flora/client-core/fscp";

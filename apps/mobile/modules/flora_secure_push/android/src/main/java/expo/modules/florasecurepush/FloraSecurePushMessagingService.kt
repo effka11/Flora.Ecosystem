@@ -52,6 +52,8 @@ class FloraSecurePushMessagingService : FirebaseMessagingService() {
   }
 
   override fun onNewToken(token: String) {
+    // The JS runtime may not be alive yet: keep a native copy for `getPushToken`.
+    PushTokenStore(applicationContext).set(token)
     delegateToExpo(applicationContext) { it.onNewToken(token) }
   }
 

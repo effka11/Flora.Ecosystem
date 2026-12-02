@@ -7,11 +7,13 @@ import { Platform } from "react-native";
 import {
   cancelSecurePushConversationNotification,
   ensureSecurePushCapability,
+  getSecurePushToken,
 } from "flora-secure-push";
 import { isNativePushEnabled } from "@/lib/push_capabilities";
 import { getActiveMessageThread } from "@/lib/active_message_thread";
 import { openMessageFromPush } from "@/lib/open_dm";
 import { parsePushPayload } from "@/lib/push_payload";
+import { resolveDevicePushToken } from "@/lib/push_token_source";
 import { handleNotificationRealtime, handlePushNotificationData } from "@/lib/realtime_sync";
 
 const PUSH_TOKEN_STORAGE_KEY = "flora.push.token";
@@ -176,14 +178,21 @@ export async function obtainDevicePushToken(): Promise<string | null> {
   if (!isNativePushEnabled()) return null;
   if (!Device.isDevice) return null;
 
-  try {
-    const tokenResult = await Notifications.getDevicePushTokenAsync();
-    const token = tokenResult.data?.trim();
-    return token && token.length > 0 ? token : null;
-  } catch (err) {
-    logPush("getDevicePushTokenAsync failed", err);
-    return null;
-  }
+  // Native `onNewToken` owns the Android token: a usable native value skips the
+  // Expo token API entirely. Expo stays the fallback for iOS, older dev clients
+  // and devices Firebase has not delivered a token to.
+  return resolveDevicePushToken({
+    readNative: getSecurePushToken,
+    readFallback: async () => {
+      try {
+        const tokenResult = await Notifications.getDevicePushTokenAsync();
+        return typeof tokenResult.data === "string" ? tokenResult.data : null;
+      } catch (err) {
+        logPush("getDevicePushTokenAsync failed", err);
+        return null;
+      }
+    },
+  });
 }
 
 async function isTokenSyncedWithServer(token: string, fingerprint: string): Promise<boolean> {

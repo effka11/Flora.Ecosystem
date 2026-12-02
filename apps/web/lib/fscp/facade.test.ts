@@ -44,7 +44,6 @@ import {
   forgetFacadeProfiles,
   generateRecoveryPhrase,
   getFscpFacade,
-  materialFingerprint,
   openGroupWire,
   openOrganizerWire,
   openPreviewEnvelope,
@@ -54,7 +53,6 @@ import {
   setFscpFacadeHarnessForTests,
   syncOnLogin,
 } from "./facade.js";
-import type { FscpLocalMaterial } from "./keys.js";
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
 const PEER = "22222222-2222-4222-8222-222222222222";
@@ -579,22 +577,6 @@ test("clearing every profile drops the origin namespace", async () => {
   } finally {
     setFscpFacadeHarnessForTests(null);
   }
-});
-
-function material(byte: number, deviceUuid: string | null): FscpLocalMaterial {
-  return {
-    agreementPrivateKey: new Uint8Array(32).fill(byte),
-    signingPrivateKey: new Uint8Array(32).fill(byte + 1),
-    deviceUuidFromServer: deviceUuid,
-  };
-}
-
-test("the material fingerprint changes only with the key material", () => {
-  const first = materialFingerprint(material(1, null));
-  assert.equal(first, materialFingerprint(material(1, null)));
-  assert.notEqual(first, materialFingerprint(material(2, null)));
-  assert.notEqual(first, materialFingerprint(material(1, "device")));
-  assert.equal(materialFingerprint(null), null);
 });
 
 test("rejects explicitly when both stores are empty", async () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { FscpImageBlock, FscpVideoBlock, FscpVoiceBlock } from "./fscp";
+import type { FscpImageBlock, FscpVideoBlock, FscpVoiceBlock } from "./fscp/facade";
 import { MAX_MESSAGE_IMAGES, mergeMessageImageFiles } from "./message_images";
 import { MAX_MESSAGE_VIDEOS } from "./message_videos";
 import {

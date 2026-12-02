@@ -181,8 +181,8 @@ jobs:
       - name: Envelope + keyring gates
         run: cargo test -p flora-client-api-contracts -p flora-client-state -p flora-client --locked
 
-  # Гейт legacy-import (P3-6): planner/apply shadow import (round-trip, rollback N-1, torn write)
-  # и TS-драйвер (флаг, lock, маркер, fail-closed источники).
+  # Legacy-import gate (P3-6): Rust planner/apply shadow import (round-trip, rollback N-1,
+  # torn write) plus the remaining TS driver fixtures (storage + sealed vault).
   fscp-legacy-import:
     name: fscp-legacy-import
     runs-on: ubuntu-latest
@@ -209,9 +209,7 @@ jobs:
         run: npm ci
       - name: Driver fixtures (node)
         working-directory: apps/web
-        run: >-
-          node --import tsx --test lib/fscp/shadow_import.test.ts lib/fscp/production_import.test.ts
-          lib/fscp/storage.test.ts lib/fscp/sealed_vault.test.ts
+        run: node --import tsx --test lib/fscp/storage.test.ts lib/fscp/sealed_vault.test.ts
 
   # Профили flora-client-web (P1-5): default/core/fscp; `wasm-entry` в W0b не существует.
   # Скрипт сам вызывает cargo, поэтому нужны оба тулчейна.

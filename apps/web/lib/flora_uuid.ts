@@ -1,6 +1,6 @@
 import { v7 as uuidv7 } from "uuid";
 
-/** Случайный UUID v7 (time-ordered). Для v5 — см. `fscp/derive_ids.ts`. */
+/** Random UUID v7 (time-ordered). For the v5 DM derivation use `dmConversationUuid` from `@flora/client-core/fscp`. */
 export function floraNewUuid(): string {
   return uuidv7();
 }

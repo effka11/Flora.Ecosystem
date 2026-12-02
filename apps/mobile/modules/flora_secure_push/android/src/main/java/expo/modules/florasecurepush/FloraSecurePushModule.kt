@@ -41,6 +41,14 @@ class FloraSecurePushModule : Module() {
       manager.cancel(normalized, normalized.hashCode())
     }
 
+    Function("getPushToken") {
+      pushTokenStore().get()
+    }
+
+    Function("clearPushToken") {
+      pushTokenStore().clear()
+    }
+
     Function("clear") {
       store().clear()
     }
@@ -50,4 +58,6 @@ class FloraSecurePushModule : Module() {
     requireNotNull(appContext.reactContext).applicationContext
 
   private fun store() = SecurePushKeyStore(context())
+
+  private fun pushTokenStore() = PushTokenStore(context())
 }

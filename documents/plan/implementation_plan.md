@@ -2831,6 +2831,24 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - **Residual:** chat pure imports `@flora/client-core/fscp` остаются pinned до `P6-3b`; удаление мёртвых `apps/web/lib/fscp/*` + `products/fscp/ts/src/web_parity.test.ts` — следующий срез; `products/fscp/ts` blocked mobile + package franking; `apps/gov` TS; browser smoke `/messages`/`/settings` не выполнялся (dev-server/Playwright недоступны); `apps/web` typecheck env-red; P7-2 native modules/token rotation/camera/audio/files и consumer `validateDeepLink` — следующие срезы.
 - **Изменения не закоммичены (40 files, +1064/−689).**
 
+### Wave 20 — baseline + launch — 2026-12-02
+
+- **Модель:** оркестратор + все сабагенты — `opencode/go/deepseek-v4.1-flash`. **Entry:** незакоммиченное дерево волны 19 (гейты зелёные в рамках baseline).
+- **Baseline перед волной:** `@flora/fscp` 24 files / 239 tests; `@flora/client-core` 51 files / 541 tests (+5 skipped); `apps/web` 216/213/3 (env `next/server`); `apps/mobile` typecheck pass; `check:chat-fscp` 63/53/0 + 15; `ts-allowlist` 452/4; `ts-import-boundary` 452/42; `loc-ratchet` 452/452; doc-lint 149/0; paths 3198/0.
+- **Wave 20 parts:** 3 — `P6-3a` slice 3 (retire dead `apps/web/lib/fscp` TS kernel, keep facade/transport + legacy store; delete `products/fscp/ts/src/web_parity.test.ts`; CI/baselines); 5 — `P7-2` slice 2 (Android native push-token ownership + TS contract/fallback; iOS native glue residual). Zones disjoint (`apps/web`+`tools`+`.github`+`products/fscp/ts/src/web_parity.test.ts` vs `apps/mobile/modules/flora_secure_push`+`apps/mobile/lib`).
+
+### Wave 20 — P6-3a dead kernel removal + P7-2 native push token — 2026-12-02
+
+- **Модель:** оркестратор + оба сабагента — `opencode/go/deepseek-v4.1-flash`. **Entry:** незакоммиченная волна 19. **Subagent ids:** `77eecc7a…` (part 3), `109efbaa…` (part 5).
+- `P6-3a | dead TS kernel removal (slice 3) | done (slice; P6-3a not closed) | check:chat-fscp 63/53/0 + 15; ts-allowlist 427/4; ts-import-boundary 427/32; loc-ratchet 427/427; doc-lint 149/0; paths 3198/0; root typecheck pass; @flora/fscp 23/225; @flora/client-core 527+5 skip; apps/web focused 58/58; apps/web full 189/186/3 (env) | удалены 24 файла `apps/web/lib/fscp` (TS crypto/FSM/store drivers) + 3 теста + `apps/web/scripts/gen_recovery_wordlist.ts` + `products/fscp/ts/src/web_parity.test.ts`; оставлены `facade.ts`, `transport.ts`, `constants.ts`, `legacy_sources.ts`, `storage.ts`, `sealed_vault.ts` (+ их тесты) как wasm-фасад и разовая миграция/reset; `FSCP_PRODUCTION_PROFILE_ID` перенесён в `constants.ts`; `materialFingerprint` удалён; CI `fscp-legacy-import` driver step теперь storage+sealed_vault; baselines/LOC обновлены`
+- `P7-2 | native push token (slice 2) | done (slice; P7-2 not closed) | mobile typecheck pass; vitest 49/49; eslint 0 | Android `PushTokenStore` + `onNewToken` store-before-delegate + module `getPushToken`/`clearPushToken`; TS `getSecurePushToken`/`clearSecurePushToken`; pure `resolveDevicePushToken` short-circuits: usable native token returns without calling `getDevicePushTokenAsync`, Expo fallback only when native absent/invalid; server contract/fingerprint unchanged`
+- **Код-ревью:** часть 3 — 1 цикл, принято с отклонениями (`message_stage.test` import, security docs links); часть 5 — 1 цикл + acceptance fix (native-first short-circuit).
+- **Решения:** `D-P7-2-1` — native-first с fallback; token device-scoped и переживает logout (server unregister — отдельно).
+- **Замороженные инварианты:** web TS FSCP kernel отсутствует; оставшиеся `apps/web/lib/fscp/{storage,sealed_vault,legacy_sources}` — только миграция/reset; push token не логируется; native-модуль optional.
+- **Acceptance cleanup (parent):** актуализированы `documents/security/fscp.md` (E2E-ключи, две реализации, compliance item 4), `documents/test-vectors/README.md`, `architecture.md` §10, комментарии `legacy_sources.ts`/`flora_uuid.ts`.
+- **Residual:** `apps/web` typecheck env-red; browser smoke; P7-2 iOS native token glue + camera/audio/files/APK + permission/display Expo wrappers; Gradle/device — user-run; `apps/gov` TS; `products/fscp/ts` остаётся для mobile до `W9e`; P6-3a closure ждёт mobile/products + security evidence.
+- **Изменения не закоммичены.**
+
 ## Model routing
 
 Routing date: 2026-12-01. Environment: Zed Agent native subagent list. User directive: единственная разрешённая модель для всех сабагентов — `opencode/go/deepseek-v4.1-flash` (Go: DeepSeek V4.1 Flash); если модель недоступна — остановиться, другие модели не подставлять. Thinking level выбирается по сложности части; отдельного бюджета нет. Таблица покрывает остаток плана (закрытые волны не пере-роутятся).

@@ -550,7 +550,7 @@ Resolve сериализован цепочкой промисов по норм
 
 ### KDF и сохранность backup
 
-`configureFscpKdf` инъецирует реализацию на существующем типе `KdfDeriveFn` ([`kdf.ts`](../../products/fscp/ts/src/kdf.ts)). Web подключает общий worker через [`lib/fscp/kdf_client.ts`](../../apps/web/lib/fscp/kdf_client.ts) из [`lib/fscp/client_core.ts`](../../apps/web/lib/fscp/client_core.ts); SoT FSCP и legacy-копия Web используют один Worker.
+`configureFscpKdf` инъецирует реализацию на существующем типе `KdfDeriveFn` ([`kdf.ts`](../../products/fscp/ts/src/kdf.ts)). Legacy Web-путь подключал общий worker через `lib/fscp/kdf_client.ts` из `lib/fscp/client_core.ts`; в `P6-3a` этот TS-путь удалён, и Web-чат выполняет Argon2id в Rust wasm-фасаде (`@/lib/fscp/facade`). SoT FSCP и legacy-копия Web использовали один Worker.
 
 При сбое уже инъецированного KDF — worker завис, бросил ошибку или вернул ключ неверной длины — [`sodium.ts`](../../products/fscp/ts/src/sodium.ts) обязательно выполняет fallback на main thread через `crypto_pwhash` и пишет `kdf_fallback_used`. При SSR или если CSP/браузер не дают создать Worker, Web вообще не инъецирует KDF и ядро сразу использует тот же main-thread путь. Повторный запрос пароля не исправляет недоступный KDF, поэтому медленный работающий путь нельзя превращать в жёсткий отказ. Инвариант совместимости: Argon2id всегда работает с одной lane (`parallelism: 1`); иначе fallback вывел бы другой ключ и валидный backup выглядел бы нечитаемым.
 
