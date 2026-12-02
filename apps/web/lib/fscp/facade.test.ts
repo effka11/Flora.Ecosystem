@@ -33,6 +33,7 @@ import {
   clearFacadeProfiles,
   ensureFacadeProfile,
   forgetFacadeProfiles,
+  generateRecoveryPhrase,
   getFscpFacade,
   materialFingerprint,
   openGroupWire,
@@ -126,6 +127,7 @@ type FakeFacade = Readonly<{
   pinned: OpenDmEnvelopeParams[];
   unpinned: OpenFscpDmUnpinnedParams[];
   numbers: SafetyNumberParams[];
+  recoveryGenerations: () => number;
   freed: () => number;
   /** Answers of `profileLoad`, consumed in order; the last one repeats. */
   loadResults: Array<FscpProfileSummary | null>;
@@ -150,6 +152,7 @@ function createFakeFacade(
   const pinned: OpenDmEnvelopeParams[] = [];
   const unpinned: OpenFscpDmUnpinnedParams[] = [];
   const numbers: SafetyNumberParams[] = [];
+  let recoveryGenerations = 0;
   let freed = 0;
   const answers = [...loadResults];
 
@@ -227,6 +230,10 @@ function createFakeFacade(
       numbers.push(params);
       return "ab".repeat(32);
     },
+    recoveryPhraseGenerate: () => {
+      recoveryGenerations += 1;
+      return "abandon ability";
+    },
   };
 
   return {
@@ -245,6 +252,7 @@ function createFakeFacade(
     pinned,
     unpinned,
     numbers,
+    recoveryGenerations: () => recoveryGenerations,
     freed: () => freed,
     loadResults: answers,
   };
@@ -710,6 +718,17 @@ test("openOrganizerWire returns the opened state and its revision", async () => 
     assert.equal(fake.organizerOpens[0]?.wire, "fscporg1:blob");
     assert.equal(fake.organizerOpens[0]?.createdAtMs, 1_700_000_000_000);
     assert.equal(fake.organizerOpens[0]?.clientUpdatedAt, "2026-11-30T00:00:00.000Z");
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("generateRecoveryPhrase uses the wasm facade", async () => {
+  const fake = createFakeFacade([SUMMARY]);
+  installHarness(fake, RECORD_JSON);
+  try {
+    assert.equal(await generateRecoveryPhrase(), "abandon ability");
+    assert.equal(fake.recoveryGenerations(), 1);
   } finally {
     setFscpFacadeHarnessForTests(null);
   }

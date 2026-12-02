@@ -586,7 +586,7 @@ SK  = HKDF(DH1 ‖ DH2 ‖ DH3 ‖ DH4)  # root key начальной сесс�
 5. **Gate.** Активация — вместе с major bump v2: KAT-векторы FIPS 203/204 + собственные гибридные транскрипт-векторы (та же дисциплина потребления, §Test vectors) + негативы downgrade/implicit rejection + внешний криптоаудит гибридного KDF и композиции подписи.
 6. **Crypto suite ID.** v2 envelope несёт `cryptoSuite` (или `kemId`/`sigId`/`aeadId`/`hashId`); v1-клиенты читают только v1; v2-клиенты обязаны отклонять downgrade и неизвестный suite. Реестр — [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md).
 
-**Прототип комбинера (выполнено, v2-draft).** Конкретная инстанциация формулы п. 1, закреплённая golden-вектором `fscp_hybrid_kem_v2draft_v1` (§Test vectors) с тремя независимыми реализациями ML-KEM (kyber-py ↔ @noble/post-quantum ↔ RustCrypto `ml-kem`); в продакшн-код не входит до v2 design review:
+**Прототип комбинера (v2-draft; retired 2026-12-01).** Конкретная инстанциация формулы п. 1, до retirement закреплённая golden-вектором `fscp_hybrid_kem_v2draft_v1` (§Test vectors) с тремя независимыми реализациями ML-KEM (kyber-py ↔ @noble/post-quantum ↔ RustCrypto `ml-kem`); вектор и обе consumer-реализации удалены, актуальная норма — [`fscp_v2.md`](./fscp_v2.md). В продакшн-код v2-draft не входил:
 
 ```
 ss_x25519            = X25519(eph_priv, recipient_agreement_pub)
@@ -602,7 +602,7 @@ wrapKey              = HKDF-SHA-256(salt = salt32,
 RKE ciphertext       = XChaCha20-Poly1305(wrapKey, nonce24, messageKey32, aad = utf8(aadLine))
 ```
 
-Свойства: `transcript` из формулы п. 1 реализован как SHA-256-хэш всех публичных значений обмена **внутри** HKDF-info (через AAD) — подмена любого из `eph_pub`/`ek`/`ct` меняет ключ и AAD одновременно; IND-CCA обеспечивается уже тем, что обе компоненты входят в IKM, а FIPS 203 implicit rejection (`K̄ = J(z‖c)`) при подменённом `ct_mlkem` детерминированно уводит получателя на другой `wrapKey` — AEAD не открывается (закреплено негативами вектора). Порядок IKM фиксирован: классика первая, PQ вторая.
+Свойства: `transcript` из формулы п. 1 реализован как SHA-256-хэш всех публичных значений обмена **внутри** HKDF-info (через AAD) — подмена любого из `eph_pub`/`ek`/`ct` меняет ключ и AAD одновременно; IND-CCA обеспечивается уже тем, что обе компоненты входят в IKM, а FIPS 203 implicit rejection (`K̄ = J(z‖c)`) при подменённом `ct_mlkem` детерминированно уводит получателя на другой `wrapKey` — AEAD не открывается (было закреплено негативами удалённого вектора v2-draft; актуальные негативы — [`fscp_v2.md`](./fscp_v2.md) §17). Порядок IKM фиксирован: классика первая, PQ вторая.
 
 ### Group messaging (за пределами v2)
 
@@ -639,7 +639,7 @@ MLS или sender keys — отдельная спецификация. Не с�
 
 ## Test vectors
 
-Каталог golden: **v1.0** (замороженный wire), аддитивная **v1.1 franking**, и **v2-draft** (вне нормы v1). Полный список файлов — [`documents/test-vectors/README.md`](../test-vectors/README.md).
+Каталог golden: **v1.0** (замороженный wire), аддитивная **v1.1 franking**, и **v2-draft** (вне нормы v1; retired 2026-12-01 — из каталога удалён). Полный список файлов — [`documents/test-vectors/README.md`](../test-vectors/README.md).
 
 **v1.0** (и платформенные, привязанные к текущему wire):
 
@@ -660,13 +660,13 @@ MLS или sender keys — отдельная спецификация. Не с�
 | `fscp_franking_wire_v1_1` | [fscp-franking-wire-v1_1.json](../test-vectors/fscp-franking-wire-v1_1.json) | Wire-дельта v1.1: детерминированный Algorithm A (commitInput, HMAC-тег, AAD `message.v1_1`) + recorded tagged `fscp1:` (roundtrip decrypt, подмена `frankTag` ломает AEAD) |
 | `fscp_franking_disclosure_bundle_v2` | [fscp-franking-disclosure-bundle-v2.json](../test-vectors/fscp-franking-disclosure-bundle-v2.json) | Канонические байты кортежа раскрытия v1 + bundle v2 (N независимых кортежей, кап 20) и wrap в контексте `flora.fscp.franking-wrap.v2` со скоупом `bundleUuid` |
 
-**v2-draft** (вне нормы v1):
+**v2-draft** (вне нормы v1; retired 2026-12-01 — вектор, генератор и consumer-тесты удалены, см. [`fcs2_2_dependency_acceptance.md`](./fcs2_2_dependency_acceptance.md)):
 
 | Vector id | Файл | Проверяет |
 | --- | --- | --- |
-| `fscp_hybrid_kem_v2draft_v1` | [fscp-hybrid-kem-v2draft-v1.json](../test-vectors/fscp-hybrid-kem-v2draft-v1.json) | Гибридный KEM X25519+ML-KEM-768 (§Целевой алгоритм → Post-quantum) — детерминированные keygen/encaps/decaps FIPS 203, transcript-hash, гибридный HKDF, AEAD; негативы: implicit rejection при подмене `ct_mlkem`, расхождение AAD-метаданных |
+| `fscp_hybrid_kem_v2draft_v1` (retired) | `fscp-hybrid-kem-v2draft-v1.json` (удалён) | Гибридный KEM X25519+ML-KEM-768 (§Целевой алгоритм → Post-quantum) — детерминированные keygen/encaps/decaps FIPS 203, transcript-hash, гибридный HKDF, AEAD; негативы: implicit rejection при подмене `ct_mlkem`, расхождение AAD-метаданных |
 
-Регенерация: RKE — `python documents/test-vectors/_gen_fscp_rke_v1.py`, транскрипт — `python documents/test-vectors/_gen_fscp_message_transcript_v1.py`, franking — `python documents/test-vectors/_gen_fscp_franking_v1.py` (после транскрипта; нужны `cryptography`, `PyNaCl`), гибридный KEM — `python documents/test-vectors/_gen_fscp_hybrid_kem_v2draft_v1.py` (дополнительно нужен `kyber-py`), revoke-транскрипт — `python documents/test-vectors/_gen_fscp_revoked_device_v1.py`, D2D recovery — `python documents/test-vectors/_gen_fscp_d2d_recovery_v1.py`; `fscp-wire-validator-v1.json` — **заморожен** (исторически из C#-эталона, после Фазы 5 не регенерировать); franking wire v1.1 / disclosure bundle v2 — `npm run generate:franking-wire-v1-1-vector --workspace=@flora/fscp` и `npm run generate:franking-disclosure-bundle-v2-vector --workspace=@flora/fscp`. Файлы `documents/test-vectors/**` — **regenerate-only**, руками не редактировать ([`AGENTS.md`](../../AGENTS.md)).
+Регенерация: RKE — `python documents/test-vectors/_gen_fscp_rke_v1.py`, транскрипт — `python documents/test-vectors/_gen_fscp_message_transcript_v1.py`, franking — `python documents/test-vectors/_gen_fscp_franking_v1.py` (после транскрипта; нужны `cryptography`, `PyNaCl`), revoke-транскрипт — `python documents/test-vectors/_gen_fscp_revoked_device_v1.py`, D2D recovery — `python documents/test-vectors/_gen_fscp_d2d_recovery_v1.py`; `fscp-wire-validator-v1.json` — **заморожен** (исторически из C#-эталона, после Фазы 5 не регенерировать); franking wire v1.1 / disclosure bundle v2 — `npm run generate:franking-wire-v1-1-vector --workspace=@flora/fscp` и `npm run generate:franking-disclosure-bundle-v2-vector --workspace=@flora/fscp`. Файлы `documents/test-vectors/**` — **regenerate-only**, руками не редактировать ([`AGENTS.md`](../../AGENTS.md)).
 
 Правила новых векторов: `protocolVersion` / `fscpProtocolVersion` в JSON, base64url без padding, AAD **байт-в-байт** как в этом документе; негативы — отдельные файлы или блок `cases` с `expectedError`.
 
@@ -680,7 +680,7 @@ MLS или sender keys — отдельная спецификация. Не с�
 - **franking** `fscp_franking_v1`: TS [`franking_vector.test.ts`](../../products/fscp/ts/src/franking_vector.test.ts) — эталонная реализация `franking.ts` в `@flora/fscp` (commit, тег, квитанция, полный verify жюри); Rust [`fscp_franking_vectors.rs`](../../backend/tests/parity/tests/fscp_franking_vectors.rs) дополнительно доказывает, что Rust как серверный подписант детерминированно воспроизводит квитанцию из seed;
 - **franking wire v1.1** `fscp_franking_wire_v1_1`: TS [`franking_wire_vector_v1_1.test.ts`](../../products/fscp/ts/src/franking_wire_vector_v1_1.test.ts) — Algorithm A байт-в-байт, roundtrip decrypt recorded tagged wire, AEAD-отказ при подмене `frankTag`; Rust [`fscp_franking_wire_v1_1.rs`](../../backend/tests/parity/tests/fscp_franking_wire_v1_1.rs) — тот же HMAC/AAD и ingest (`try_validate_wire` + `verify_envelope_signature` + `extract_frank_tag`); точечная проверка формы в `fscp-core` (`tagged_v1_1_golden_wire_passes_form_and_signature`);
 - **franking disclosure/bundle v2** `fscp_franking_disclosure_bundle_v2`: TS [`franking_disclosure_bundle_vector.test.ts`](../../products/fscp/ts/src/franking_disclosure_bundle_vector.test.ts) — канонические байты кортежа и bundle, seal/wrap roundtrip; Rust в том же `fscp_franking_wire_v1_1.rs` воспроизводит HMAC кортежа и AAD wrap v2;
-- **гибридный PQ-KEM (v2-draft)** `fscp_hybrid_kem_v2draft_v1`: TS [`hybrid_kem_vector.test.ts`](../../products/fscp/ts/src/hybrid_kem_vector.test.ts) (@noble/post-quantum, devDependency — продакшн-поверхности нет) и Rust [`fscp_hybrid_kem_vectors.rs`](../../backend/tests/parity/tests/fscp_hybrid_kem_vectors.rs) (RustCrypto `ml-kem`, dev-dependency) воспроизводят все шаги комбинера из §Post-quantum, включая FIPS 203 implicit rejection; вместе с генератором на kyber-py это **три независимые реализации ML-KEM-768**, согласные байт-в-байт;
+- **гибридный PQ-KEM (v2-draft)** `fscp_hybrid_kem_v2draft_v1`: **retired 2026-12-01.** До retirement TS `hybrid_kem_vector.test.ts` (@noble/post-quantum) и Rust `fscp_hybrid_kem_vectors.rs` (RustCrypto `ml-kem`) вместе с генератором на kyber-py давали три независимые реализации ML-KEM-768, согласные байт-в-байт; файлы и dev-зависимости удалены, live-потребителей нет;
 - **revoke-транскрипт** `message_session_revoked_device_v1_failure`: TS `revoked_device_vector.test.ts` (`@flora/fscp`) проигрывает всю цепочку через session FSM + `decryptFscpWireEnvelope` + `evaluateInboundSenderDevice` (включая честность вектора: crypto-bypass decrypt M2 успешен); Rust [`fscp_revoked_device_vectors.rs`](../../backend/tests/parity/tests/fscp_revoked_device_vectors.rs) — форма+подпись обоих wire, извлечение `senderDeviceUuid`, golden-строка policy-ошибки;
 - **D2D recovery** `device_to_device_recovery_envelope_v1`: TS `d2d_recovery_vector.test.ts` (`@flora/fscp`) — деривация `targetAgreementPublicKeyId`, AAD и canonical signing payload байт-в-байт, open success + 4 негатива по категориям; Rust [`fscp_d2d_recovery_vectors.rs`](../../backend/tests/parity/tests/fscp_d2d_recovery_vectors.rs) — серверная strict-валидация + проверка подписи, точные строки ошибок.
 
@@ -755,7 +755,7 @@ E2E-переписка **не** используется для рекоменд
 - Консолидация Web-форка `apps/web/lib/fscp` на SoT `@flora/fscp` (`products/fscp/ts`; `@flora/client-core/fscp` остаётся реэкспортом, [`architecture.md`](../../architecture.md) §2.0 / §9); parity-тест уже защищает от дрейфа байт-критичных модулей.
 - Переход с bootstrap epoch на реальные per-device UUID и key epochs.
 - ✅ Message franking wire-дельта v1.1: реализована в `@flora/fscp` (SoT `products/fscp/ts`, форк `apps/web/lib/fscp`); серверный подписант квитанций — из конфигурации `Messaging:FrankingSigningSeed`. Эмиссия `frankTag` выключена по умолчанию (`emitFrankTag`); в бою не включена. Боевой rollout — [`franking.md`](./franking.md) §Активация (три ступени). Не закрыто продуктом: экран раскрытия Gov, multi-select в UI чата, приём bundle на Social, обязательный reject untagged-сообщений, ротация server key — см. тот же §.
-- Post-quantum: ✅ прототип комбинера X25519+ML-KEM-768 закреплён вектором `fscp_hybrid_kem_v2draft_v1` (три реализации ML-KEM, потребители TS + Rust). До v2 design review остаются: перенос комбинера в pre-key bundle/PQXDH-поток и внешний криптоаудит гибридного KDF.
+- Post-quantum: прототип комбинера X25519+ML-KEM-768 (v2-draft) **retired 2026-12-01**; вектор и consumer-реализации удалены, актуальная норма и v2-векторы — [`fscp_v2.md`](./fscp_v2.md). До активации остаются: перенос комбинера в pre-key bundle/PQXDH-поток и внешний криптоаудит гибридного KDF.
 - Key transparency phase 2.
 - Групповой чат (отдельная спецификация, возможно MLS).
 - Хранение E2E material: WebCrypto `extractable: false`, IndexedDB.

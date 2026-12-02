@@ -1,3 +1,5 @@
+import Constants from "expo-constants";
+import { floraClientHeader } from "@/lib/client_version_header";
 import {
   notifyIfSessionRevoked,
   refreshSession,
@@ -51,7 +53,7 @@ const mobileSessionController = createSessionController({
   supersedeRefresh: supersedeSessionRefresh,
   fetchImpl: ((input, init) => fetch(input, init)) as typeof fetch,
   apiBaseUrl: resolveApiBaseUrl(),
-  clientHeader: "android/0.15.0-alpha",
+  clientHeader: floraClientHeader(process.env.EXPO_OS, Constants.expoConfig?.version),
   clock: { now: () => Date.now() },
 });
 

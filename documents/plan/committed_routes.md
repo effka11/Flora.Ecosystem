@@ -105,7 +105,84 @@ Gov не входит в Tier 1/2 Web. Это отдельное приложе�
 
 ## Mobile — committed routes (W9a gate)
 
-Mobile не входит в Web Tier 1/2/3. Это отдельное committed-приложение `apps/social-mobile` (current: `apps/mobile`) с нативным UI (Kotlin/Compose + Swift/SwiftUI) и Rust core `flora-client-ffi`. Список Mobile committed routes фиксируется и подписывается на старте `W9a` в этом разделе (product + Mobile owner); до подписи `W9d`/`W9e` не стартуют. Черновые группы экранов — `W9c1` (auth/tabs), `W9c2` (messages/chat), `W9c3` (feed/profile/settings); они не заменяют signed list. Chat — committed (`W9c2`); no TS/Expo residual после `W9d`/`W9e`.
+**Статус:** инвентаризация записана 2026-12-01 (agent); подпись — human wait-state (`Mobile owner`, `Product owner`), статус `not signed`. Запись не объявляет `W9a` закрытым; до подписи `W9d`/`W9e` не стартуют. Имена и даты не выдумываются.
+
+Mobile не входит в Web Tier 1/2/3. Это отдельное committed-приложение `apps/mobile` (ADR-22: нативный UI — Kotlin/Compose + Swift/SwiftUI, Rust core `flora-client-ffi`). Целевые пути нативного UI — `apps/mobile/android` (сегодня Expo prebuild Android host) и `apps/mobile/ios` (target: каталога ещё нет); текущий Expo/RN UI до `W9d` описывает [`apps/mobile/AGENTS.md`](../../apps/mobile/AGENTS.md).
+
+**Inventory floor.** Список зафиксирован по `find apps/mobile/app -name "*.tsx"` — **47 файлов**, срез 2026-12-01. Ни один маршрут не выброшен: все 47 строк ниже. После подписи этот список — signed `W9a` baseline; экран вне его добавляется только отдельной wave-записью (правило «новая страница без tier-строки не коммитится»).
+
+### Инвентаризация — 47 файлов
+
+| Файл (`apps/mobile/app/…`) | Путь | Группа | Kind | Target | Примечание |
+| --- | --- | --- | --- | --- | --- |
+| `apps/mobile/app/(auth)/_layout.tsx` | — | `(auth)` | auth | W9c1 | Layout стека auth; объявляет `login`, `register`, `complete-profile` |
+| `apps/mobile/app/(auth)/complete-profile.tsx` | `/complete-profile` | `(auth)` | auth | W9c1 | Завершение профиля; гейт `pendingProfileSetup` в root entry |
+| `apps/mobile/app/(auth)/login.tsx` | `/login` | `(auth)` | auth | W9c1 | Вход |
+| `apps/mobile/app/(auth)/register.tsx` | `/register` | `(auth)` | auth | W9c1 | Регистрация |
+| `apps/mobile/app/(tabs)/_layout.tsx` | — | `(tabs)` | tab | W9c1 | Таб-шелл: 9 `Tabs.Screen` (5 видимых, 4 скрытых `href: null`) |
+| `apps/mobile/app/(tabs)/communities/[slug].tsx` | `/communities/[slug]` | `(tabs)/communities` | stack | W9c3 | Экран сообщества |
+| `apps/mobile/app/(tabs)/communities/_layout.tsx` | — | `(tabs)/communities` | stack | W9c3 | Layout стека communities (`index`, `[slug]`) |
+| `apps/mobile/app/(tabs)/communities/index.tsx` | `/communities` | `(tabs)/communities` | tab | W9c3 | Список сообществ (скрытая вкладка) |
+| `apps/mobile/app/(tabs)/contribute.tsx` | `/contribute` | `(tabs)` | tab | auxiliary | Скрытая вкладка поддержки (Boosty); вне W9c1–W9c3 |
+| `apps/mobile/app/(tabs)/feed/_layout.tsx` | — | `(tabs)/feed` | stack | W9c3 | Stack вкладки; `compose` — `transparentModal`, таб-бар скрыт |
+| `apps/mobile/app/(tabs)/feed/compose.tsx` | `/feed/compose` | `(tabs)/feed` | modal | W9c3 | Композер поста |
+| `apps/mobile/app/(tabs)/feed/index.tsx` | `/feed` | `(tabs)/feed` | tab | W9c3 | Лента |
+| `apps/mobile/app/(tabs)/messages/[conversationUuid].tsx` | `/messages/[conversationUuid]` | `(tabs)/messages` | modal | W9c2 | Тред 1:1 и групповой (`kind=groupChat`); `ThreadScreen` поверх списка |
+| `apps/mobile/app/(tabs)/messages/_layout.tsx` | — | `(tabs)/messages` | stack | W9c2 | Стек чата; парковка тредов, tab-bar gate |
+| `apps/mobile/app/(tabs)/messages/index.tsx` | `/messages` | `(tabs)/messages` | tab | W9c2 | Список диалогов |
+| `apps/mobile/app/(tabs)/music/_layout.tsx` | — | `(tabs)/music` | stack | W9c3 | Layout стека music |
+| `apps/mobile/app/(tabs)/music/artist/[artistUuid].tsx` | `/music/artist/[artistUuid]` | `(tabs)/music` | stack | W9c3 | Артист |
+| `apps/mobile/app/(tabs)/music/genre/[genreId].tsx` | `/music/genre/[genreId]` | `(tabs)/music` | stack | W9c3 | Жанр |
+| `apps/mobile/app/(tabs)/music/genre/[genreId]/[subgenreId].tsx` | `/music/genre/[genreId]/[subgenreId]` | `(tabs)/music` | stack | W9c3 | Поджанр |
+| `apps/mobile/app/(tabs)/music/index.tsx` | `/music` | `(tabs)/music` | tab | W9c3 | Музыкальный хаб |
+| `apps/mobile/app/(tabs)/music/playlist/[playlistId].tsx` | `/music/playlist/[playlistId]` | `(tabs)/music` | stack | W9c3 | Плейлист |
+| `apps/mobile/app/(tabs)/notifications/index.tsx` | `/notifications` | `(tabs)/notifications` | tab | W9c3 | Уведомления |
+| `apps/mobile/app/(tabs)/people.tsx` | `/people` | `(tabs)` | tab | W9c3 | Люди: рекомендации/подписчики/поиск (скрытая вкладка) |
+| `apps/mobile/app/(tabs)/profile/[username].tsx` | `/profile/[username]` | `(tabs)/profile` | stack | W9c3 | Публичный профиль |
+| `apps/mobile/app/(tabs)/profile/_layout.tsx` | — | `(tabs)/profile` | stack | W9c3 | Layout стека profile (`index`, `[username]`) |
+| `apps/mobile/app/(tabs)/profile/index.tsx` | `/profile` | `(tabs)/profile` | tab | W9c3 | Свой профиль |
+| `apps/mobile/app/(tabs)/settings/_layout.tsx` | — | `(tabs)/settings` | stack | W9c3 | Nested deep links: `/settings/<section>` → Redirect в `?section=` |
+| `apps/mobile/app/(tabs)/settings/account.tsx` | `/settings/account` | `(tabs)/settings` | stack | W9c3 | Redirect → `/settings?section=account` |
+| `apps/mobile/app/(tabs)/settings/customization.tsx` | `/settings/customization` | `(tabs)/settings` | stack | W9c3 | Redirect → `/settings?section=customization` |
+| `apps/mobile/app/(tabs)/settings/feed.tsx` | `/settings/feed` | `(tabs)/settings` | stack | W9c3 | Redirect → `/settings?section=feed` |
+| `apps/mobile/app/(tabs)/settings/index.tsx` | `/settings` | `(tabs)/settings` | tab | W9c3 | Настройки (скрытая вкладка), секции через `?section=` |
+| `apps/mobile/app/(tabs)/settings/notifications.tsx` | `/settings/notifications` | `(tabs)/settings` | stack | W9c3 | Redirect → `/settings?section=notifications` |
+| `apps/mobile/app/(tabs)/settings/privacy.tsx` | `/settings/privacy` | `(tabs)/settings` | stack | W9c3 | Redirect → `/settings?section=privacy` |
+| `apps/mobile/app/(tabs)/settings/security.tsx` | `/settings/security` | `(tabs)/settings` | stack | W9c3 | Redirect → `/settings?section=security` |
+| `apps/mobile/app/(tabs)/settings/updates.tsx` | `/settings/updates` | `(tabs)/settings` | stack | W9c3 | Redirect → `/settings?section=updates` |
+| `apps/mobile/app/_layout.tsx` | — | root | auxiliary | auxiliary | Root Stack (`index`, `(auth)`, `(tabs)`, `compose`, `community-settings/[slug]`, `people`, `profile/[username]`, `communities/*`, `upgrade-required`); `enableFreeze(true)`; account-blocked modal |
+| `apps/mobile/app/+html.tsx` | — | root | auxiliary | auxiliary | Web HTML-оболочка Expo Router (на native не исполняется) |
+| `apps/mobile/app/+not-found.tsx` | 404 | root | auxiliary | auxiliary | Not-found экран |
+| `apps/mobile/app/communities/[slug].tsx` | `/communities/[slug]` | root (legacy) | auxiliary | auxiliary | Redirect в `(tabs)/communities/[slug]` |
+| `apps/mobile/app/communities/index.tsx` | `/communities` | root (legacy) | auxiliary | auxiliary | Redirect в `(tabs)/communities` |
+| `apps/mobile/app/community-settings/[slug].tsx` | `/community-settings/[slug]` | root | stack | W9c3 | Настройки сообщества; root stack screen |
+| `apps/mobile/app/compose.tsx` | `/compose` | root (legacy) | auxiliary | auxiliary | Redirect в `(tabs)/feed/compose` (`composeScreenHref`) |
+| `apps/mobile/app/index.tsx` | `/` | root (entry) | auxiliary | auxiliary | Redirect: login / complete-profile / feed |
+| `apps/mobile/app/music/index.tsx` | `/music` | root (legacy) | auxiliary | auxiliary | Redirect в `(tabs)/music` |
+| `apps/mobile/app/people.tsx` | `/people` | root (legacy) | auxiliary | auxiliary | Redirect в `(tabs)/people` |
+| `apps/mobile/app/profile/[username].tsx` | `/profile/[username]` | root (legacy) | auxiliary | auxiliary | Redirect в `(tabs)/profile/[username]` (`profileScreenHref`) |
+| `apps/mobile/app/upgrade-required.tsx` | `/upgrade-required` | root | auxiliary | auxiliary | Экран принудительного обновления (426); политика — [`p7_1_mobile_rollout.md`](p7_1_mobile_rollout.md) |
+
+### Сводка по группам
+
+| Группа W9a | Файлов | Состав |
+| --- | --- | --- |
+| `W9c1` — auth/tabs | 5 | `(auth)` — 4 (`_layout`, `login`, `register`, `complete-profile`); `(tabs)/_layout` — 1 |
+| `W9c2` — messages/chat | 3 | `(tabs)/messages` — `_layout`, `index`, `[conversationUuid]` |
+| `W9c3` — feed/profile/settings | 27 | feed 3, profile 3, settings 9, music 6, notifications 1, communities 3, people 1, community settings 1 |
+| Auxiliary | 12 | root `_layout`/`+html`/`+not-found`/`index`; legacy redirects `compose`, `people`, `profile/[username]`, `music/index`, `communities/index`, `communities/[slug]`; `upgrade-required`; `(tabs)/contribute` |
+| **Итого** | **47** | покрывает весь `find apps/mobile/app -name "*.tsx"` (2026-12-01) |
+
+План называет `W9c3` как feed/profile/settings; music, communities, notifications, people и community settings входят в inventory floor и привязаны к `W9c3` как ближайшей committed-группе — их включение в scope фиксирует подпись `W9a`. `contribute` — скрытая вкладка поддержки (Boosty), в W9c1–W9c3 не входит и остаётся auxiliary; отдельная продуктовая строка ей не назначается.
+
+### Подписи W9a
+
+| Подпись | Owner | Date | Status |
+| --- | --- | --- | --- |
+| Mobile owner | — | — | `human wait-state (not signed)` |
+| Product owner | — | — | `human wait-state (not signed)` |
+
+Поля Owner/Date пусты: подпись — human-действие, имена и даты не подставляются. До подписи список остаётся recorded inventory floor; после — signed `W9a` baseline. Гейт-запись политики (min version, forced update, kill switch, staged rollout, DPoP) — [`p7_1_mobile_rollout.md`](p7_1_mobile_rollout.md).
 
 ## Closure over committed scope (rev 20.4)
 

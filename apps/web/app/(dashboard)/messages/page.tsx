@@ -14,10 +14,9 @@ import { getViewportFrame } from "@/app/_shared/viewport_frame";
 import { TabSearchInput } from "@/app/_shared/tab_search_input";
 import { useProtectedPage } from "@/app/_dashboard/use_protected_page";
 import { ApiRequestError, isDevLocalOfflineSession } from "@/lib/auth";
-import { apiGetPushPreviewTargets, submitFrankingMessageReport } from "@flora/client-core/api";
+import { submitFrankingMessageReport } from "@flora/client-core/api";
 import type { FrankingReportCategory } from "@flora/client-core/contracts";
 import {
-  buildNotificationPreviewBundle,
   dmConversationUuid,
   FSCP_WIRE_PREFIX,
   fromBase64Flexible,
@@ -27,7 +26,6 @@ import {
   type FscpVoiceBlock,
   type FscpMessageBlock,
   type FscpMessagePlaintext,
-  type NotificationPreviewKind,
 } from "@flora/client-core/fscp";
 import {
   FscpFacadeProfileError,
@@ -173,32 +171,7 @@ import {
   shouldHoldTrailingPeerAvatar,
 } from "./thread_message_groups";
 
-function pushPreviewKind(blocks: FscpMessageBlock[]): NotificationPreviewKind {
-  const kinds = new Set(blocks.map((block) => (block.kind === "image" ? "photo" : block.kind)));
-  if (kinds.size !== 1) return "mixed";
-  const only = [...kinds][0];
-  return only === "text" || only === "photo" || only === "voice" || only === "video"
-    ? only
-    : "mixed";
-}
 
-async function buildWebEncryptedPushPreviews(params: {
-  wire: string;
-  recipientUserUuid: string;
-  signingPrivateKey: Uint8Array;
-  plaintext: FscpMessagePlaintext;
-}) {
-  const targets = await apiGetPushPreviewTargets(params.recipientUserUuid).catch(() => []);
-  if (targets.length === 0) return [];
-  return buildNotificationPreviewBundle({
-    messageWire: params.wire,
-    recipientUserUuid: params.recipientUserUuid,
-    senderSigningPrivateKey: params.signingPrivateKey,
-    preview: plaintextToPreview(params.plaintext),
-    kind: pushPreviewKind(params.plaintext.blocks),
-    targets,
-  }).catch(() => []);
-}
 import { encryptVoiceBlob } from "./voice_crypto";
 import { VOICE_MAX_DURATION_MS, VOICE_MAX_UPLOAD_BYTES } from "./voice_capture";
 import {
@@ -3451,12 +3424,6 @@ function MessagesChatInner() {
         messageKeyId: floraNewUuid(),
         createdAt: new Date().toISOString(),
       });
-      const encryptedPushPreviews = await buildWebEncryptedPushPreviews({
-        wire,
-        recipientUserUuid: selectedOtherUuid,
-        signingPrivateKey: fscpMaterial.signingPrivateKey,
-        plaintext: outgoingPayload,
-      });
 
       optimisticMessageUuid = floraNewUuid();
       const optimisticUuid = optimisticMessageUuid;
@@ -3478,7 +3445,6 @@ function MessagesChatInner() {
         imageAssetUuids,
         videoAssetUuids,
         voiceAssetUuids: voiceAssetUuids.length > 0 ? voiceAssetUuids : undefined,
-        encryptedPushPreviews,
       });
       const viewerNorm = myUuid.trim().toLowerCase();
 

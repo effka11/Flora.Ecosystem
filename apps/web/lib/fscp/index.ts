@@ -35,13 +35,6 @@ export {
   type DeviceKeySigningInput,
 } from "./unlock_flow";
 export {
-  generateRecoveryPhrase,
-  normalizeRecoveryPhrase,
-  validateRecoveryPhrase,
-  RECOVERY_WORDLIST_ID,
-  RECOVERY_WORDS_COUNT,
-} from "./recovery_phrase";
-export {
   createKeyBackup,
   decryptKeyBackup,
   createRecoveryBackup,

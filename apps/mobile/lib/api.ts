@@ -1,4 +1,5 @@
 import { configureApiClient, primeApiBaseUrl } from "@flora/client-core/api";
+import { floraClientIdentity } from "./client_version_header";
 import { createPollingSignalsProvider } from "@flora/client-core/signals";
 import { configureTelemetry, getTelemetry } from "@flora/client-core/telemetry";
 import Constants from "expo-constants";
@@ -17,10 +18,13 @@ export function initFloraClient(): void {
     apiBaseUrl,
     session: mobileSessionStore,
     retrySafeRefreshBackend: true,
-    clientIdentity: {
-      platform: "android",
-      appVersion: Constants.expoConfig?.version ?? "0.15.0-alpha",
-    },
+    // Expo inlines EXPO_OS at bundle time; the helper stays free of RN imports
+    // and Node-testable. Do not cast `process.env`: the Babel define plugin only
+    // replaces the plain member expression.
+    clientIdentity: floraClientIdentity(
+      process.env.EXPO_OS,
+      Constants.expoConfig?.version,
+    ),
     onUnauthorized: () => {
       handleSessionUnauthorized();
       router.replace("/(auth)/login");

@@ -414,6 +414,18 @@ jobs:
         run: >-
           cargo test -p flora-messaging --features fcs2 --test fscp_v2_pg --locked --
           --nocapture --test-threads=1
+      # FCS2-3a-1b cutover bootstrap E2E/FSM: the lib-level
+      # `http::route_tests::fcs2_pg` suite drives `protected_router` against the
+      # real `FscpV2PgStore` (the `fscp_v2_pg.rs` integration suite above pins the
+      # store; this one pins the HTTP + FSM journey). Same env gate; the tests
+      # skip with a printed reason when `FLORA_FCS2_PG` is not `1`.
+      - name: Test FCS-2 cutover bootstrap HTTP journeys against PostgreSQL
+        env:
+          FLORA_FCS2_PG: "1"
+          FLORA_FCS2_PG_URL: ${{ env.FLORA_CI_PG_CONNECTION }}
+        run: >-
+          cargo test -p flora-messaging --features fcs2 --lib --locked --
+          --nocapture --test-threads=1
       # Organizer v2 route suite: `204`/`409` are the `stored + 1` CAS over the
       # real `OrganizerRepo` (`user_chat_organizer_blobs` comes from the module
       # migration above). Same env gate; the whole package runs so the

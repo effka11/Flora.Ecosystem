@@ -12,7 +12,7 @@ import {
   authPutJson,
 } from "@/lib/authorized_fetch";
 import { parseMessageFrankingFields } from "@flora/client-core/contracts";
-import { dmConversationUuid } from "@/lib/fscp/derive_ids";
+import { dmConversationUuid } from "@flora/client-core/fscp";
 
 /** Relative path for authFetch / client-core. */
 function apiUrl(path: string): string {
@@ -271,14 +271,17 @@ export async function msgSendMessage(
   const voiceAssetUuids = attachments.voiceAssetUuids ?? [];
   const imageAssetUuids = attachments.imageAssetUuids ?? [];
   const videoAssetUuids = attachments.videoAssetUuids ?? [];
+  const encryptedPushPreviews = attachments.encryptedPushPreviews ?? [];
   const body: Record<string, unknown> = {
     encryptedForReceiver,
     encryptedForSender,
     voiceAssetUuids,
     imageAssetUuids,
     videoAssetUuids,
-    encryptedPushPreviews: attachments.encryptedPushPreviews ?? [],
   };
+  if (encryptedPushPreviews.length > 0) {
+    body.encryptedPushPreviews = encryptedPushPreviews;
+  }
   const raw = (await authPostJson(
     apiUrl(
       `/api/messaging/conversations/${encodeURIComponent(conversationUuid)}/messages`

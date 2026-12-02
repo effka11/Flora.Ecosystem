@@ -1,14 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useCurrentUser } from "@/app/_dashboard/current_user_context";
 import { ApiRequestError } from "@/lib/auth";
 import {
   bootstrapPlaintextFromLocalMaterial,
   createRecoveryBackup,
-  generateRecoveryPhrase,
-  RECOVERY_WORDLIST_ID,
 } from "@/lib/fscp";
+import { generateRecoveryPhrase } from "@/lib/fscp/facade";
+import { RECOVERY_WORDLIST_ID } from "@flora/client-core/fscp";
 import { msgGetRecoveryBackups, msgPutRecoveryBackup } from "@/lib/messaging_api";
 import styles from "./settings.module.css";
 
@@ -25,15 +25,21 @@ export function SettingsRecoveryPhraseModal({ open, closing, onClose }: Settings
   const [phrase, setPhrase] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const generationRef = useRef(0);
+  const saveRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   const reset = useCallback(() => {
+    generationRef.current += 1;
+    saveRef.current += 1;
     setPhrase("");
     setConfirmed(false);
     setError(null);
     setSuccess(null);
     setBusy(false);
+    setGenerating(false);
   }, []);
 
   const loadMeta = useCallback(async () => {
@@ -54,13 +60,28 @@ export function SettingsRecoveryPhraseModal({ open, closing, onClose }: Settings
   }, [open, reset, loadMeta]);
 
   const onGenerate = () => {
+    const token = ++generationRef.current;
     setError(null);
     setSuccess(null);
     setConfirmed(false);
-    setPhrase(generateRecoveryPhrase());
+    setPhrase("");
+    setGenerating(true);
+    void generateRecoveryPhrase()
+      .then((value) => {
+        if (generationRef.current === token) setPhrase(value);
+      })
+      .catch(() => {
+        if (generationRef.current === token) {
+          setError("Не удалось сгенерировать фразу.");
+        }
+      })
+      .finally(() => {
+        if (generationRef.current === token) setGenerating(false);
+      });
   };
 
   const onSave = async () => {
+    if (generating) return;
     if (!me?.userUuid || !fscpMaterial) {
       setError("Ключи FSCP ещё не готовы. Откройте сообщения и повторите попытку.");
       return;
@@ -77,6 +98,7 @@ export function SettingsRecoveryPhraseModal({ open, closing, onClose }: Settings
     setBusy(true);
     setError(null);
     setSuccess(null);
+    const token = ++saveRef.current;
     try {
       const plaintext = await bootstrapPlaintextFromLocalMaterial(
         fscpMaterial.agreementPrivateKey,
@@ -94,18 +116,21 @@ export function SettingsRecoveryPhraseModal({ open, closing, onClose }: Settings
         wordlistId: RECOVERY_WORDLIST_ID,
       });
       await msgPutRecoveryBackup(payload);
+      if (saveRef.current !== token) return;
       setSuccess("Ключ-фраза сохранена на сервере в зашифрованном виде.");
       await loadMeta();
+      if (saveRef.current !== token) return;
       setPhrase("");
       setConfirmed(false);
     } catch (e) {
+      if (saveRef.current !== token) return;
       setError(
         e instanceof ApiRequestError || e instanceof Error
           ? e.message
           : "Не удалось сохранить резервную копию с ключ-фразой.",
       );
     } finally {
-      setBusy(false);
+      if (saveRef.current === token) setBusy(false);
     }
   };
 
@@ -146,15 +171,15 @@ export function SettingsRecoveryPhraseModal({ open, closing, onClose }: Settings
               </p>
             ) : null}
             <div className={styles.securityPasswordActions}>
-              <button type="button" className={`${styles.btn} ${styles.btnGhost}`} disabled={busy} onClick={onGenerate}>
-                {phrase ? "Сгенерировать заново" : "Сгенерировать фразу"}
+              <button type="button" className={`${styles.btn} ${styles.btnGhost}`} disabled={busy || generating} onClick={onGenerate}>
+                {generating ? "Генерация…" : phrase ? "Сгенерировать заново" : "Сгенерировать фразу"}
               </button>
               {phrase ? (
                 <label className={styles.securityCheckboxRow}>
                   <input
                     type="checkbox"
                     checked={confirmed}
-                    disabled={busy}
+                    disabled={busy || generating}
                     onChange={(e) => setConfirmed(e.target.checked)}
                   />
                   <span>Я записал(а) фразу в надёжном месте</span>
@@ -165,7 +190,7 @@ export function SettingsRecoveryPhraseModal({ open, closing, onClose }: Settings
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnPrimary}`}
-                disabled={busy || !confirmed || fscpBootstrapLoading || !fscpMaterial}
+                disabled={busy || generating || !confirmed || fscpBootstrapLoading || !fscpMaterial}
                 onClick={() => void onSave()}
               >
                 {busy ? "Сохранение…" : "Сохранить на сервере"}

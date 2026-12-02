@@ -40,7 +40,7 @@
 | `chat_organizer.ts` | crypto | `fscporg1:` blob (папки/архив/mute) | `chat_list_overlay_store` web+mobile | `fscp-client::organizer` |
 | `unlock_flow.ts` | crypto | canonical builders + Ed25519 для unlock-complete/device key | экспорт через subpath; вызовов в `apps/*` нет (web держит свою копию) | `flora-client-fscp` devices/recovery |
 | `device_recovery.ts` | crypto | D2D recovery envelope | **нет потребителя в приложениях**; Rust web chat использует Rust | `flora-client-fscp::recovery` |
-| `recovery_phrase.ts` | key | 12 слов BIP39 English | web/mobile settings | `fscp-client::recovery_phrase` |
+| `recovery_phrase.ts` | key | 12 слов BIP39 English | mobile settings (web settings — wasm facade) | `fscp-client::recovery_phrase` |
 | `recovery_wordlist_en_v1.ts` | key | словарь (generated-like, 3 строки) | `recovery_phrase` | `fscp-client::recovery_wordlist_en_v1` |
 | `key_storage.ts` | store | интерфейс `FscpKeyStorageAdapter` | web/gov/mobile адаптеры | `flora-client-fscp::KeyStorage` (порт) |
 | `keys.ts` | key | create/load/persist/clear локального материала, self-check | web/gov/mobile | `flora-client-fscp::keys` |
@@ -51,7 +51,7 @@
 | `kdf.ts` | key | тип Argon2id derive | key backup | `fscp-crypto::pwhash` |
 | `key_backup.ts` | crypto | создание/расшифровка password- и recovery-backup | web/mobile settings, unlock | `fscp-client::key_backup` |
 | `preview.ts` | ui | текст preview блоков («Фото», «N фото») | mobile `messageBlocksToPreview` | `flora-client-chat`/UI (не крипто) |
-| `notification_preview.ts` | crypto | `fscpnp1:` preview bundle | web `/messages`, mobile store | `fscp-client::notification_preview` (web preview не поставляется, D28) |
+| `notification_preview.ts` | crypto | `fscpnp1:` preview bundle | `apps/mobile/app/(tabs)/messages/[conversationUuid].tsx` | `fscp-client::notification_preview` (web preview не поставляется, D28; web sender builder removed 2026-12-01) |
 | `messaging.ts` | orch | HTTP-хелперы: peer key, build/decrypt/send текста | mobile thread/compose | `flora-client-fscp` порты + host HTTP |
 | `group_messaging.ts` | orch | HTTP-хелперы группового wire | web/mobile group | v2 groups deferred (D17) |
 | `flora_uuid.ts` | wire | UUID v7 + тест-очередь | envelope | `uuid` v7 (Rust) |
@@ -62,19 +62,21 @@
 
 ### 1.2 `apps/web/lib/fscp` — веб-форк (25 файлов + 4 теста, 29 файлов, 4 646 строк)
 
+> Срез таблицы ниже — 2026-11-28. После P6-3a chat/non-chat rewire часть потребителей перешла на `@flora/client-core/fscp` и `@/lib/fscp/facade`; актуальные строки импортёров — §3.2, а счётчики файлов/строк подлежат пересчёту в deletion-slice.
+
 | Файл | Класс | Роль | Потребитель (кто импортирует) |
 | --- | --- | --- | --- |
 | `aad.ts` | wire | копия AAD | внутренние + `products/fscp/ts/src/web_parity.test.ts` |
 | `base64url.ts` | wire | копия base64url + `fromBase64Flexible` | `/messages` page, safety modal, `voice_crypto` |
 | `canonical_json.ts` | wire | копия canonical JSON | внутренние + parity-тест |
 | `constants.ts` | wire | копия констант | `/messages` page, safety modal |
-| `derive_ids.ts` | wire | копия UUID v5 | `/messages` page, safety modal, `lib/closed_thread_refresh`, `lib/messaging_api` |
+| `derive_ids.ts` | wire | копия UUID v5 | `envelope` (форк); core-потребители (`page.tsx`, safety modal, `closed_thread_refresh`, `messaging_api`) импортируют из `@flora/client-core/fscp` |
 | `rke.ts` | crypto | копия RKE | `envelope` |
 | `envelope.ts` | crypto | копия build/decrypt `fscp1:` | `use_thread_decrypt`, `lib/messages_list_preview_queue`, `lib/preload_conversation_thread_media`, `lib/thread_plaintext_warm` |
 | `sodium.ts` | crypto | `libsodium-wrappers` loader для форка | `keys`, `unlock_flow`, `key_backup`, `rke`, `envelope` |
 | `unlock_flow.ts` | crypto | копия unlock/device signing | `index` (реэкспорт); вызовов в `apps/*` нет |
 | `key_backup.ts` | crypto | копия backup + recovery backup | `index` (settings recovery modal) |
-| `recovery_phrase.ts` | key | копия генератора фразы | `index` |
+| `recovery_phrase.ts` | key | копия генератора фразы | нет потребителя (orphan; удаляется вместе с форком) |
 | `recovery_wordlist_en_v1.ts` | key | копия словаря | `recovery_phrase` |
 | `keys.ts` | key | legacy flat keys + `clearFscpMaterialForUser`/`clearFscpLegacyFlatKeys` | `lib/auth.ts` (logout), settings security tab, `index` |
 | `storage.ts` | **store** | `FscpKeyStorageAdapter` поверх sealed vault + legacy LS | `bootstrap`, `sync_on_login` |
@@ -88,7 +90,7 @@
 | `client_core.ts` | orch | внедрение sodium loader + Argon2id worker в core | `bootstrap`, `sync_on_login`, `ensure_backup`, `_dashboard/use_dashboard_realtime.ts` |
 | `kdf_client.ts` | orch | RPC к `kdf_worker` | `client_core` |
 | `kdf_worker.ts` | key | Argon2id в Web Worker | `kdf_client` (через `new Worker`) |
-| `index.ts` | barrel | публичная поверхность форка | `/messages` page, settings fscp/recovery modals, `lib/dev_local_demo_data.ts` |
+| `index.ts` | barrel | публичная поверхность форка | settings fscp/recovery modals, `lib/dev_local_demo_data.ts` |
 
 ### 1.3 `apps/gov/lib/fscp` — Gov (5 файлов + 1 тест)
 
@@ -134,7 +136,7 @@ Gov — non-chat (P6-6), но использует тот же TS SoT и тот 
 
 | Файл | Что делает | Импорт |
 | --- | --- | --- |
-| `page.tsx` | список+тред, отправка, group wire, notification preview | `@/lib/fscp`, `@flora/client-core/fscp` |
+| `page.tsx` | список+тред, отправка, group wire | `@/lib/fscp/facade`, `@flora/client-core/fscp` |
 | `use_thread_decrypt.ts` | decrypt `fscp1:`/`fscpg1:` | `@/lib/fscp` + core |
 | `messages_safety_number_modal.tsx` | safety number v1 | core + `lib/fscp/{base64url,constants,derive_ids}` |
 | `message_blocks.ts` | нормализация блоков/превью | `@/lib/fscp` (типы) |
@@ -184,7 +186,7 @@ Gov — non-chat (P6-6), но использует тот же TS SoT и тот 
 | --- | --- | --- |
 | Safety number UI + расчёт | `messages_safety_number_modal.tsx` | Rust-функция есть (`safety_number.rs`), UI нет |
 | Organizer blob | `products/fscp/ts/src/chat_organizer.ts` через инъекцию в `chat_list_overlay_store` (web+mobile) | Rust `fscp_client::organizer` есть, но Rust chat route group его не вызывает |
-| Notification preview | `apps/web/app/(dashboard)/messages/page.tsx` (`buildNotificationPreviewBundle`) | web preview не поставляется (D28); подлежит удалению |
+| Notification preview | ~~`apps/web/app/(dashboard)/messages/page.tsx` (`buildNotificationPreviewBundle`)~~ | **removed 2026-12-01 (P6-3a slice 1):** web senders no longer build `fscpnp1:` previews; native recipients get generic push until `FCS2-7a` (D28 is recorded for the receiving web device; the sender consequence is accepted here). Mobile preview consumer remains. |
 | Group chat v1 | `group.ts` + `group_messaging.ts` + web/mobile group UI | v2 groups deferred (D17); v1 wire удаляется |
 | Franking | `franking*.ts` | emit off (D16/D68) |
 | Login handoff | `login_handoff.ts` | Rust-эквивалента нет |
@@ -216,20 +218,20 @@ Gov — non-chat (P6-6), но использует тот же TS SoT и тот 
 
 | Импортёр | Импортируемое | Зона |
 | --- | --- | --- |
-| `app/(dashboard)/messages/page.tsx` | `@/lib/fscp` (barrel), `base64url`, `constants`, `derive_ids` | chat |
+| `app/(dashboard)/messages/page.tsx` | `@/lib/fscp/facade`, `@flora/client-core/fscp` | chat |
 | `app/(dashboard)/messages/use_thread_decrypt.ts` | `@/lib/fscp` | chat |
-| `app/(dashboard)/messages/messages_safety_number_modal.tsx` | `base64url`, `constants`, `derive_ids` | chat |
+| `app/(dashboard)/messages/messages_safety_number_modal.tsx` | `@flora/client-core/fscp` + `@/lib/fscp/facade` | chat |
 | `app/(dashboard)/messages/{message_blocks,message_reply,message_bubble_reply_quote,optimistic_decrypt,thread_open_snapshot,chat_list_insert_lift,image_message_card,video_message_card,voice_message_card,message_image_collage,use_messages_list_preview_decrypt,use_preload_conversation_threads,use_preload_thread_message_media,use_message_image_source}.{ts,tsx}` | `@/lib/fscp` (типы) | chat |
 | `app/(dashboard)/messages/voice_crypto.ts` | `base64url` | chat |
 | `app/(dashboard)/settings/settings_fscp_keys_modal.tsx` | `@/lib/fscp` + `ensure_backup` | non-chat |
-| `app/(dashboard)/settings/settings_recovery_phrase_modal.tsx` | `@/lib/fscp` | non-chat |
+| `app/(dashboard)/settings/settings_recovery_phrase_modal.tsx` | `@/lib/fscp` (key backup) + `@/lib/fscp/facade` | non-chat |
 | `app/(dashboard)/settings/settings_security_tab.tsx` | `keys` | non-chat |
 | `app/_dashboard/current_user_context.tsx` | `bootstrap`, `sync_on_login` | non-chat |
 | `app/_dashboard/use_dashboard_realtime.ts` | `client_core` | non-chat |
 | `app/login/page.tsx` | `sync_on_login` (dynamic) | non-chat |
 | `lib/auth.ts` | `keys` (`clearFscpLegacyFlatKeys`) | non-chat |
-| `lib/messaging_api.ts` | `derive_ids` | non-chat (settings/dashboard) |
-| `lib/closed_thread_refresh.ts` | `derive_ids` | chat |
+| `lib/messaging_api.ts` | `derive_ids` | non-chat (settings/dashboard); импорт из `@flora/client-core/fscp` |
+| `lib/closed_thread_refresh.ts` | `@flora/client-core/fscp` | chat |
 | `lib/dev_local_demo_data.ts` | `@/lib/fscp` (тип) | non-chat + chat demo |
 | `lib/messages_list_preview_queue.ts`, `lib/preload_conversation_thread_media.ts`, `lib/thread_plaintext_warm.ts`, `lib/message_plaintext_session_cache.ts`, `lib/message_media_cache.ts` | `@/lib/fscp` | chat |
 | `lib/fscp/{bootstrap,sync_on_login,ensure_backup,client_core,kdf_client,storage,sealed_vault,legacy_sources,key_backup,unlock_flow,recovery_phrase,recovery_wordlist_en_v1,index,rke,aad,canonical_json,sodium}` | внутренние | — |

@@ -27,13 +27,7 @@
 | [fscp-franking-wire-v1_1.json](fscp-franking-wire-v1_1.json) | `fscp_franking_wire_v1_1` | Wire-дельта v1.1: Algorithm A (commit/HMAC/AAD `message.v1_1`) + recorded tagged `fscp1:` (roundtrip, подмена тега); регенерация `npm run generate:franking-wire-v1-1-vector --workspace=@flora/fscp` |
 | [fscp-franking-disclosure-bundle-v2.json](fscp-franking-disclosure-bundle-v2.json) | `fscp_franking_disclosure_bundle_v2` | Канонические байты кортежа раскрытия v1 + bundle/wrap v2; регенерация `npm run generate:franking-disclosure-bundle-v2-vector --workspace=@flora/fscp` |
 
-## Файлы (v2-draft)
-
-| Файл | Vector id | Назначение |
-| --- | --- | --- |
-| [fscp-hybrid-kem-v2draft-v1.json](fscp-hybrid-kem-v2draft-v1.json) | `fscp_hybrid_kem_v2draft_v1` | Вне нормы v1: гибридный пост-квантовый KEM X25519+ML-KEM-768 ([security/fscp.md](../security/fscp.md) §Целевой алгоритм → Post-quantum) — детерминированные FIPS 203 keygen/encaps/decaps, transcript-hash, гибридный HKDF, AEAD, негативы (implicit rejection, AAD mismatch) |
-
-Consumer-тесты (обязательны, см. правила ниже): TS `@flora/fscp` — [`products/fscp/ts/src/golden_vectors.test.ts`](../../products/fscp/ts/src/golden_vectors.test.ts), `transcript_vector.test.ts`, `franking_vector.test.ts`, `hybrid_kem_vector.test.ts`, `web_parity.test.ts`, `franking_wire_vector_v1_1.test.ts`, `franking_disclosure_bundle_vector.test.ts`; Rust — `backend/tests/parity/tests/fscp_wire_vectors.rs`, `fscp_client_crypto_vectors.rs`, `fscp_transcript_vectors.rs`, `fscp_franking_vectors.rs`, `fscp_franking_wire_v1_1.rs`, `fscp_hybrid_kem_vectors.rs` (RustCrypto + ed25519-dalek + ml-kem + canonical JSON `backend/tests/parity/src/canonical_json.rs`). C#-consumer `tests/Flora.GoldenVectors/*` снят с Фазой 5; текущий CI — `npm run test` / `cargo test`.
+Consumer-тесты (обязательны, см. правила ниже): TS `@flora/fscp` — [`products/fscp/ts/src/golden_vectors.test.ts`](../../products/fscp/ts/src/golden_vectors.test.ts), `transcript_vector.test.ts`, `franking_vector.test.ts`, `web_parity.test.ts`, `franking_wire_vector_v1_1.test.ts`, `franking_disclosure_bundle_vector.test.ts`; Rust — `backend/tests/parity/tests/fscp_wire_vectors.rs`, `fscp_client_crypto_vectors.rs`, `fscp_transcript_vectors.rs`, `fscp_franking_vectors.rs`, `fscp_franking_wire_v1_1.rs` (RustCrypto + ed25519-dalek + canonical JSON `backend/tests/parity/src/canonical_json.rs`). C#-consumer `tests/Flora.GoldenVectors/*` снят с Фазой 5; текущий CI — `npm run test` / `cargo test`.
 
 ## Регенерация
 
@@ -43,12 +37,6 @@ Consumer-тесты (обязательны, см. правила ниже): TS 
 python _gen_fscp_rke_v1.py
 python _gen_fscp_message_transcript_v1.py
 python _gen_fscp_franking_v1.py
-```
-
-`fscp-hybrid-kem-v2draft-v1.json` — тот же каталог, дополнительно `kyber-py`:
-
-```bash
-python _gen_fscp_hybrid_kem_v2draft_v1.py
 ```
 
 `fscp-wire-validator-v1.json` и `backend-parity/*` — **заморожены** (исторически из C#-эталона; `scripts/generate_golden_vectors.ps1` снят с Фазой 5 и сразу выходит с ошибкой).

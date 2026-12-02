@@ -544,3 +544,8 @@ export async function safetyNumber(params: FacadeSafetyNumberParams): Promise<st
 function toMessagePlaintext(opened: FscpOpenedPlaintext): FscpMessagePlaintext {
   return normalizeFscpMessagePlaintext(opened);
 }
+
+/** Generates a recovery phrase in the wasm facade (no TS wordlist RNG). */
+export async function generateRecoveryPhrase(): Promise<string> {
+  return (await getFscpFacade()).recoveryPhraseGenerate();
+}

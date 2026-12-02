@@ -202,7 +202,7 @@ UUID в AAD — нижний регистр; разделитель — ` | `.
 | `fscp_franking_wire_v1_1` | [`fscp-franking-wire-v1_1.json`](../test-vectors/fscp-franking-wire-v1_1.json) |
 | `fscp_franking_disclosure_bundle_v2` | [`fscp-franking-disclosure-bundle-v2.json`](../test-vectors/fscp-franking-disclosure-bundle-v2.json) |
 
-`fscp_hybrid_kem_v2draft_v1` — v2-draft, не v1; хранится отдельно как вход FCS-2.
+`fscp_hybrid_kem_v2draft_v1` — v2-draft, не v1; хранился отдельно как вход FCS-2 (retired 2026-12-01: вектор, генератор и consumer-тесты удалены).
 
 ---
 
