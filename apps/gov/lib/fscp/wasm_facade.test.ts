@@ -18,7 +18,8 @@ import { govFscpKeyStorage } from "./storage";
 import {
   GOV_FSCP_PROFILE_ID,
   GovFscpFacadeError,
-  govFscpProfileSummary,
+  govClearAllFscpProfiles,
+  govClearFscpProfile,
   govFscpResolve,
   govFscpSyncOnLogin,
   govReviewFrankingDisclosure,
@@ -30,6 +31,7 @@ vi.mock("./storage", () => ({
   govFscpKeyStorage: {
     getProfile: vi.fn(),
     clearProfile: vi.fn(),
+    clearAllProfiles: vi.fn(),
   },
 }));
 vi.mock("@flora/client-core/api", async (importOriginal) => {
@@ -46,6 +48,7 @@ type GovFacadeSurface = Pick<
   | "profileLoad"
   | "profilePersist"
   | "profileClear"
+  | "profileClearAll"
   | "resolveMaterial"
   | "syncOnLogin"
   | "reviewFrankingDisclosure"
@@ -84,6 +87,7 @@ function fakeFacade(overrides: Partial<GovFacadeSurface> = {}): GovFacadeSurface
     profileLoad: vi.fn(async () => null),
     profilePersist: vi.fn(async () => ({ revision: 1 })),
     profileClear: vi.fn(async () => undefined),
+    profileClearAll: vi.fn(async () => undefined),
     resolveMaterial: vi.fn(async () => readyProjection),
     syncOnLogin: vi.fn(async () => ({ bootstrap: readyProjection, backupUploaded: false })),
     reviewFrankingDisclosure: vi.fn(async () => reviewerResult),
@@ -112,7 +116,6 @@ describe("govFscpResolve", () => {
     const first = await govFscpResolve("  Owner-A  ", {
       accountPassword: "account-password",
       forceRestoreFromBackupOnLogin: true,
-      preferBackupOverLocal: true,
     });
     await govFscpResolve("Owner-A");
 
@@ -123,6 +126,7 @@ describe("govFscpResolve", () => {
       profileId: GOV_FSCP_PROFILE_ID,
       recordJson: JSON.stringify(legacyRecord),
     });
+    expect(govFscpKeyStorage.clearProfile).toHaveBeenCalledWith("owner-a");
     expect(fake.resolveMaterial).toHaveBeenCalledWith({
       ownerUserUuid: "owner-a",
       profileId: GOV_FSCP_PROFILE_ID,
@@ -146,12 +150,27 @@ describe("govFscpResolve", () => {
 
     await govFscpResolve("owner-a");
 
+    expect(govFscpKeyStorage.getProfile).not.toHaveBeenCalled();
     expect(fake.profilePersist).not.toHaveBeenCalled();
+    expect(govFscpKeyStorage.clearProfile).not.toHaveBeenCalled();
     expect(fake.resolveMaterial).toHaveBeenCalledWith({
       ownerUserUuid: "owner-a",
       profileId: GOV_FSCP_PROFILE_ID,
       preferBackupOverLocal: false,
     });
+  });
+
+  it("does not raise the legacy keys again on a later resolve", async () => {
+    const profileLoad = vi.fn<() => Promise<FscpProfileSummary | null>>();
+    profileLoad.mockResolvedValueOnce(null).mockResolvedValueOnce(storedSummary);
+    installFacade(fakeFacade({ profileLoad }));
+    vi.mocked(govFscpKeyStorage.getProfile).mockResolvedValue(legacyRecord);
+
+    await govFscpResolve("owner-a");
+    await govFscpResolve("owner-a");
+
+    expect(govFscpKeyStorage.getProfile).toHaveBeenCalledTimes(1);
+    expect(govFscpKeyStorage.clearProfile).toHaveBeenCalledTimes(1);
   });
 
   it("surfaces a facade code instead of falling back to TS crypto", async () => {
@@ -216,23 +235,66 @@ describe("govFscpSyncOnLogin", () => {
   });
 });
 
-describe("govFscpProfileSummary", () => {
+describe("govClearFscpProfile", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     setGovFscpFacadeForTests(null);
   });
 
-  it("reads the sealed profile without migrating the legacy record", async () => {
-    const fake = installFacade(fakeFacade({ profileLoad: vi.fn(async () => storedSummary) }));
+  it("clears the sealed profile and the legacy vault record", async () => {
+    const fake = installFacade(fakeFacade());
 
-    const summary = await govFscpProfileSummary("  Owner-A  ");
+    await govClearFscpProfile("  Owner-A  ");
 
-    expect(fake.profileLoad).toHaveBeenCalledWith({
+    expect(fake.profileClear).toHaveBeenCalledWith({
       ownerUserUuid: "owner-a",
       profileId: GOV_FSCP_PROFILE_ID,
     });
-    expect(govFscpKeyStorage.getProfile).not.toHaveBeenCalled();
-    expect(summary).toEqual(storedSummary);
+    expect(govFscpKeyStorage.clearProfile).toHaveBeenCalledWith("owner-a");
+  });
+
+  it("still wipes the legacy vault record when the sealed clear fails", async () => {
+    installFacade(
+      fakeFacade({
+        profileClear: vi.fn(async () => {
+          throw new Error("sealed store unavailable");
+        }),
+      }),
+    );
+
+    await expect(govClearFscpProfile("owner-a")).resolves.toBeUndefined();
+
+    expect(govFscpKeyStorage.clearProfile).toHaveBeenCalledWith("owner-a");
+  });
+});
+
+describe("govClearAllFscpProfiles", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    setGovFscpFacadeForTests(null);
+  });
+
+  it("clears every sealed profile of the origin and every legacy record", async () => {
+    const fake = installFacade(fakeFacade());
+
+    await govClearAllFscpProfiles();
+
+    expect(fake.profileClearAll).toHaveBeenCalledWith({ profileId: GOV_FSCP_PROFILE_ID });
+    expect(govFscpKeyStorage.clearAllProfiles).toHaveBeenCalledTimes(1);
+  });
+
+  it("still wipes the legacy records when the sealed clear-all fails", async () => {
+    installFacade(
+      fakeFacade({
+        profileClearAll: vi.fn(async () => {
+          throw new Error("sealed store unavailable");
+        }),
+      }),
+    );
+
+    await expect(govClearAllFscpProfiles()).resolves.toBeUndefined();
+
+    expect(govFscpKeyStorage.clearAllProfiles).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -2913,6 +2913,16 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - **Residual:** browser smoke Gov moderation с живым backend/API; реальный restore/migration на аккаунте; независимый security-review Tier A (экспорт + Gov consumer); franking E2E — human; iOS/device-проверки Wave 21–22.
 - **Изменения не закоммичены.**
 
+### Wave 25 — franking export review cycle — 2026-12-02
+
+- **Модель:** review Axis A/B + reviser + delta re-review — сабагенты `opencode/go/deepseek-v4.1-flash`; приёмка/гейты/журнал — оркестратор.
+- `Review | Code review Tier A (zone: Wave 23–24) | revise | G1 blocker, C1–C3 major, C4–C6 minor | migration читал legacy-ключи до sealed-store и не стирал их; code 36 не классифицировался; dead `govFscpProfileSummary`; нет тестов clear/sign-out`
+- `Revision | G1,C1–C5 applied; C6 skipped (нужен DOM/login harness) | Gov vitest 26/26; npm test 70/70; typecheck pass; eslint 0 | `profileLoad` первым, legacy только при пустом store + clear после persist; `frankingNoDeviceWrap` → mismatch с каноническим текстом; удалены `govFscpProfileSummary`, `fscpDeviceKeyId`, Gov-опция `preferBackupOverLocal`; тесты clear/clear-all/fallback`
+- `Delta re-review | ready | Goal pass / Diff pass | C6 open (accepted minor): login-маппинг без suite; legacy clear и wasm sealed store — разные IndexedDB, пост-persist wipe безопасен`
+- **Гейты:** `doc-lint` 149/0; `check:paths` 3185/0; `git diff --check` чисто; Gov `npm test` 70/70; vitest 26/26.
+- **Residual:** C6 login-маппинг тест (нужен harness); browser smoke Gov с живым API; реальный restore/migration; APNs/device Wave 21–22; коммит — пользователь.
+- **Изменения не закоммичены.**
+
 ## Model routing
 
 Routing date: 2026-12-01. Environment: Zed Agent native subagent list. User directive: единственная разрешённая модель для всех сабагентов — `opencode/go/deepseek-v4.1-flash` (Go: DeepSeek V4.1 Flash); если модель недоступна — остановиться, другие модели не подставлять. Thinking level выбирается по сложности части; отдельного бюджета нет. Таблица покрывает остаток плана (закрытые волны не пере-роутятся).

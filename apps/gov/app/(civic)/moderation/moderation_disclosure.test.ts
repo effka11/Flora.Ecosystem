@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ApiRequestError, FRANKING_NO_DEVICE_WRAP_MESSAGE } from "@flora/client-core/api";
 import type { FrankingReportMetaDto } from "@flora/client-core/contracts";
+import { FSCP_FACADE_ERROR_CODES } from "@flora/client-core/fscp/wasm";
+import { GovFscpFacadeError } from "@/lib/fscp/wasm_facade";
 import {
   classifyDisclosureLoadError,
   loadAnketaDisclosure,
@@ -177,6 +179,31 @@ test("disclosure 403 load becomes waiting", async () => {
     viewerUserUuid: VIEWER,
   });
   assert.equal(view.phase, "waiting");
+});
+
+test("facade franking no-device-wrap code 36 is a mismatch, not a generic error", async () => {
+  const noWrap = () =>
+    new GovFscpFacadeError(
+      "facade",
+      "FSCP facade failed (code 36)",
+      FSCP_FACADE_ERROR_CODES.frankingNoDeviceWrap,
+    );
+
+  assert.equal(classifyDisclosureLoadError(noWrap()), "mismatch");
+
+  const { deps } = createRecordingFrankingDeps({
+    reviewReport: async () => {
+      throw noWrap();
+    },
+  });
+  const view = await loadAnketaDisclosure({
+    deps,
+    report: CLAIMED,
+    viewerUserUuid: VIEWER,
+  });
+  assert.equal(view.phase, "mismatch");
+  if (view.phase !== "mismatch") return;
+  assert.equal(view.message, FRANKING_NO_DEVICE_WRAP_MESSAGE);
 });
 
 test("disclosure forwards only report ids, never key material", async () => {

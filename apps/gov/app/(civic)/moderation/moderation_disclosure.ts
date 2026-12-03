@@ -7,6 +7,8 @@ import type {
   FrankingReportStatus,
   FrankingReviewerResult,
 } from "@flora/client-core/contracts";
+import { FSCP_FACADE_ERROR_CODES } from "@flora/client-core/fscp/wasm";
+import { GovFscpFacadeError } from "@/lib/fscp/wasm_facade";
 import type { ModerationFrankingDeps } from "./moderation_queue";
 
 export type AnketaDisclosureIntent = "idle" | "waiting" | "unlock" | "fetch";
@@ -62,6 +64,12 @@ export function classifyDisclosureLoadError(error: unknown): "waiting" | "mismat
   if (isApiRequestError(error) && error.status === 403) {
     return isNoWrapDisclosureForbidden(error) ? "waiting" : "error";
   }
+  if (
+    error instanceof GovFscpFacadeError &&
+    error.facadeCode === FSCP_FACADE_ERROR_CODES.frankingNoDeviceWrap
+  ) {
+    return "mismatch";
+  }
   if (error instanceof Error && error.message === FRANKING_NO_DEVICE_WRAP_MESSAGE) {
     return "mismatch";
   }
@@ -91,10 +99,7 @@ export async function loadAnketaDisclosure(params: {
       return { phase: "waiting" };
     }
     if (kind === "mismatch") {
-      return {
-        phase: "mismatch",
-        message: error instanceof Error ? error.message : FRANKING_NO_DEVICE_WRAP_MESSAGE,
-      };
+      return { phase: "mismatch", message: FRANKING_NO_DEVICE_WRAP_MESSAGE };
     }
     return {
       phase: "error",

@@ -3,8 +3,8 @@
  *
  * Gov keeps no FSCP private key in JavaScript: the sealed profile lives in the wasm store keyed by
  * `(ownerUserUuid, profileId)`, the host transport performs the HTTP, and every entry here returns
- * only a public projection. The legacy TS vault record is copied into the sealed store once and is
- * never handed back to the callers.
+ * only a public projection. The legacy TS vault record is copied into the sealed store once and
+ * wiped from the TS vault, so the private keys never come back to JS.
  */
 
 import {
@@ -19,7 +19,6 @@ import {
   type FscpBootstrapStatusName,
   type FscpFacade,
   type FscpPendingOperationName,
-  type FscpProfileSummary,
   type FscpSyncOnLoginResult,
   type FscpTransportFailureClassName,
 } from "@flora/client-core/fscp/wasm";
@@ -59,8 +58,6 @@ export type GovFscpResolveOptions = Readonly<{
   accountPassword?: string;
   /** Restore from the password backup on this call, ignoring the stored profile. */
   forceRestoreFromBackupOnLogin?: boolean;
-  /** Kept for parity with the facade contract; Gov always resolves restore-only. */
-  preferBackupOverLocal?: boolean;
 }>;
 
 /** Options of {@link govFscpSyncOnLogin}. */
@@ -102,8 +99,8 @@ export async function initGovFscpFacade(): Promise<FscpFacade> {
 /**
  * Resolve what this device should do about the account's E2E keys inside Rust.
  *
- * A legacy vault record is migrated once, before the resolve reads the sealed store; after that
- * the sealed profile is the only source of truth. Gov is restore-only for identity: the local
+ * A legacy vault record is migrated once, only while the sealed store is empty; after that the
+ * sealed profile is the only source of truth. Gov is restore-only for identity: the local
  * profile never wins over the account backup (`govSyncFscpOnLogin` semantics).
  */
 export async function govFscpResolve(
@@ -155,24 +152,6 @@ export async function govFscpSyncOnLogin(
       autoPublishOnMismatch: false,
       authoritativeOverwrite: options.authoritativeOverwrite ?? false,
     });
-  } catch (error: unknown) {
-    throw toGovFacadeError(error);
-  }
-}
-
-/**
- * Public summary of the stored profile, for the provider's initial keys-ready check.
- *
- * This is a plain read: no migration, no restore, no material. An empty owner answers `null`.
- */
-export async function govFscpProfileSummary(
-  ownerUserUuid: string,
-): Promise<FscpProfileSummary | null> {
-  const owner = normalizeOwner(ownerUserUuid);
-  if (!owner) return null;
-  try {
-    const facade = await initGovFscpFacade();
-    return await facade.profileLoad({ ownerUserUuid: owner, profileId: GOV_FSCP_PROFILE_ID });
   } catch (error: unknown) {
     throw toGovFacadeError(error);
   }
@@ -274,24 +253,26 @@ function requireOwner(ownerUserUuid: string): string {
 }
 
 /**
- * Copy the legacy vault record into the sealed store exactly once.
+ * Copy the legacy vault record into the sealed store exactly once, then wipe the TS copy.
  *
  * The sealed store wins as soon as it holds a profile: a wasm restore writes the restored record
- * there, while the legacy record may be stale or already absent.
+ * there, while the legacy record may be stale or already absent. Dropping the legacy record right
+ * after the persist keeps the private keys out of JS on every later resolve.
  */
 async function migrateLegacyProfile(facade: FscpFacade, ownerUserUuid: string): Promise<void> {
-  const legacyRecord = await govFscpKeyStorage.getProfile(ownerUserUuid);
-  if (!legacyRecord) return;
   const stored = await facade.profileLoad({
     ownerUserUuid,
     profileId: GOV_FSCP_PROFILE_ID,
   });
   if (stored !== null) return;
+  const legacyRecord = await govFscpKeyStorage.getProfile(ownerUserUuid);
+  if (!legacyRecord) return;
   await facade.profilePersist({
     ownerUserUuid,
     profileId: GOV_FSCP_PROFILE_ID,
     recordJson: JSON.stringify(legacyRecord),
   });
+  await govFscpKeyStorage.clearProfile(ownerUserUuid);
 }
 
 function projectBootstrap(projection: FscpBootstrapProjection): GovFscpBootstrap {

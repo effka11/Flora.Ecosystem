@@ -19,7 +19,6 @@ import { govSessionStore } from "@/lib/gov_session_store";
 
 type GovFscpValue = {
   fscpReady: boolean;
-  fscpDeviceKeyId: string | null;
   fscpBootstrapLoading: boolean;
   fscpStatus: FscpBootstrapStatusName | null;
   restoreFscpWithPassword: (password: string) => Promise<FscpBootstrapStatusName>;
@@ -33,7 +32,6 @@ const GovFscpContext = createContext<GovFscpValue | null>(null);
 /** The public projection both facade calls return; key material never enters React state. */
 type GovFscpProjection = Readonly<{
   status: FscpBootstrapStatusName;
-  deviceKeyId?: string | null;
   hasLocalMaterial: boolean;
 }>;
 
@@ -51,7 +49,6 @@ export function GovFscpProvider({ children }: { children: ReactNode }) {
   const ownerUserUuid = readUserUuidFromAccessToken(accessToken);
   const signedIn = Boolean(ownerUserUuid?.trim() && accessToken);
   const [fscpReady, setFscpReady] = useState(false);
-  const [fscpDeviceKeyId, setFscpDeviceKeyId] = useState<string | null>(null);
   const [fscpBootstrapLoading, setFscpBootstrapLoading] = useState(false);
   const [fscpStatus, setFscpStatus] = useState<FscpBootstrapStatusName | null>(null);
   const [fscpUnlockOpen, setFscpUnlockOpen] = useState(false);
@@ -61,7 +58,6 @@ export function GovFscpProvider({ children }: { children: ReactNode }) {
   const applyBootstrap = useCallback((bootstrap: GovFscpProjection) => {
     if (!govSessionStore.getAccessTokenSync()) return;
     setFscpStatus(bootstrap.status);
-    setFscpDeviceKeyId(bootstrap.deviceKeyId ?? null);
     setFscpReady(bootstrap.status === "ready" || bootstrap.hasLocalMaterial);
   }, []);
 
@@ -71,7 +67,6 @@ export function GovFscpProvider({ children }: { children: ReactNode }) {
       fscpOwnerRef.current = null;
       queueMicrotask(() => {
         setFscpReady(false);
-        setFscpDeviceKeyId(null);
         setFscpStatus(null);
         setFscpBootstrapLoading(false);
         setFscpUnlockOpen(false);
@@ -164,7 +159,6 @@ export function GovFscpProvider({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       fscpReady: signedIn && fscpReady,
-      fscpDeviceKeyId: signedIn ? fscpDeviceKeyId : null,
       fscpBootstrapLoading: signedIn ? fscpBootstrapLoading : false,
       fscpStatus: signedIn ? fscpStatus : null,
       restoreFscpWithPassword,
@@ -175,7 +169,6 @@ export function GovFscpProvider({ children }: { children: ReactNode }) {
     [
       signedIn,
       fscpReady,
-      fscpDeviceKeyId,
       fscpBootstrapLoading,
       fscpStatus,
       restoreFscpWithPassword,
