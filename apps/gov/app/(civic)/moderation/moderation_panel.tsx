@@ -7,12 +7,12 @@ import {
   apiGetFrankingReport,
   apiReleaseFrankingReport,
   apiResolveFrankingReport,
-  apiReviewFrankingReportWithIdentity,
   toFrankingFailure,
 } from "@flora/client-core/api";
 import type { FrankingReportMetaDto } from "@flora/client-core/contracts";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useGovFscp } from "@/app/_shell/gov_fscp_provider";
+import { govReviewFrankingDisclosure } from "@/lib/fscp/wasm_facade";
 import { initGovApiClient } from "@/lib/gov_api_client";
 import { govSessionStore } from "@/lib/gov_session_store";
 import {
@@ -79,7 +79,7 @@ function createLiveFrankingDeps(): ModerationFrankingDeps {
     releaseReport: apiReleaseFrankingReport,
     resolveReport: apiResolveFrankingReport,
     getAudit: apiGetFrankingAudit,
-    reviewReport: (input) => apiReviewFrankingReportWithIdentity(input),
+    reviewReport: (input) => govReviewFrankingDisclosure(input),
   };
 }
 
@@ -89,7 +89,7 @@ function queueMetaLine(report: FrankingReportMetaDto): string {
 
 export function ModerationPanel() {
   const deps = useMemo(() => createLiveFrankingDeps(), []);
-  const { fscpMaterial, fscpBootstrapLoading, openFscpUnlock } = useGovFscp();
+  const { fscpReady, fscpBootstrapLoading, openFscpUnlock } = useGovFscp();
   const [reloadToken, setReloadToken] = useState(0);
   const [queueOutcome, setQueueOutcome] = useState<AsyncOutcome<QueueLoadOutcome> | null>(null);
   const [appendBusy, setAppendBusy] = useState(false);
@@ -216,7 +216,7 @@ export function ModerationPanel() {
     };
   }, [activeUuid, detailReloadToken, deps]);
 
-  const keysReady = Boolean(fscpMaterial?.agreementPrivateKey?.length);
+  const keysReady = fscpReady;
   const disclosureIntent =
     isApplicationPage && activeReport
       ? resolveAnketaDisclosureIntent(activeReport.status, keysReady)
@@ -234,10 +234,6 @@ export function ModerationPanel() {
     if (disclosureIntent !== "fetch" || !activeReport) {
       return;
     }
-    const agreementPrivateKey = fscpMaterial?.agreementPrivateKey;
-    if (!agreementPrivateKey) {
-      return;
-    }
 
     const requestKey = disclosureKey;
     let cancelled = false;
@@ -245,7 +241,6 @@ export function ModerationPanel() {
       deps,
       report: activeReport,
       viewerUserUuid,
-      agreementPrivateKey,
     }).then(
       (view) => {
         if (!cancelled) setFetchedDisclosure({ key: requestKey, view });
@@ -266,7 +261,6 @@ export function ModerationPanel() {
   }, [
     disclosureIntent,
     activeReport,
-    fscpMaterial,
     viewerUserUuid,
     deps,
     disclosureKey,

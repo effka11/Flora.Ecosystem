@@ -36,6 +36,7 @@ export const fscp_replay_gate_new: () => number;
 export const fscp_resolve_material: (a: number, b: number) => any;
 export const fscp_restore_key_backup: (a: number, b: number) => any;
 export const fscp_restore_recovery_backup: (a: number, b: number) => any;
+export const fscp_review_franking_disclosure: (a: number, b: number) => any;
 export const fscp_safety_number: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const fscp_safety_number_v2: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number, number, number];
 export const fscp_sync_on_login: (a: number, b: number) => any;

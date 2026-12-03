@@ -2849,6 +2849,70 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - **Residual:** `apps/web` typecheck env-red; browser smoke; P7-2 iOS native token glue + camera/audio/files/APK + permission/display Expo wrappers; Gradle/device — user-run; `apps/gov` TS; `products/fscp/ts` остаётся для mobile до `W9e`; P6-3a closure ждёт mobile/products + security evidence.
 - **Изменения не закоммичены.**
 
+### Verification after wave 20 — environment closure — 2026-12-02
+
+- **Entry:** HEAD `948413d5` (`20`), дерево чистое; волны 19–20 закоммичены пользователем (`e85bc264`, `948413d5`).
+- **Android:** `./gradlew :flora-secure-push:compileDebugKotlin` → `BUILD SUCCESSFUL` (Gradle установил NDK 27.0.12077973; модуль компилируется). Device FCM token/rotation остаётся user-run.
+- **Web deps:** `npm ci --prefix apps/web` добавил 375 пакетов (Next 16.4.6); postinstall перегенерировал два tracked ffmpeg-ассета → откатаны `git checkout`, tracked delta нет.
+- **Web gates now green:** `npm --prefix apps/web run typecheck` pass; `npm --prefix apps/web test` 220/220; `npm --prefix apps/web run lint` 0 errors / 152 pre-existing warnings. Прежний env-red residual для `apps/web` закрыт в этом окружении.
+- **Browser smoke (localhost:3000, `NEXT_PUBLIC_DEV_AUTO_AUTH=1`):** `/feed`, `/messages`, `/settings` гидратируются; settings → Безопасность рендерит рефакторенные FSCP keys modal (`deviceKeyId` label) и recovery-phrase modal; «Сгенерировать фразу» дала 12 слов через wasm-фасад (`/flora-client/fscp/flora_client_web.js` + `.wasm` загружены). App-level console errors нет, кроме API 503 и HMR-origin warnings.
+- **Limits:** бэкенда/БД нет → `/api/*` 503; чат показывает unavailable/empty state; restore → thread decrypt не прогонялся. Использовать `localhost`, не `127.0.0.1` (Next `allowedDevOrigins`).
+- **Open (unchanged):** device FCM token/rotation; P7-2 iOS token glue + camera/audio/files/APK + permission/display wrappers; Gov TS/mobile rewire; P6-3a security evidence/sign-off; restore E2E с бэкендом/аккаунтом.
+- **Агент коммитов не делал; дерево чистое.**
+
+### Finding — Gov FSCP rewire needs a new Rust export — 2026-12-02
+
+- Gov moderation uses the moderator's FSCP material directly: `apps/gov/app/(civic)/moderation/moderation_panel.tsx` L219/L237 reads `fscpMaterial.agreementPrivateKey` and reviews franking disclosures through `@flora/client-core/api/franking`.
+- The wasm facade has no franking-disclosure entry; bootstrap/sync alone cannot replace `apps/gov/lib/fscp` without keeping private keys in JS. Gov vosstanovlenie is therefore **not** a mechanical port.
+- Proposed part (not started): add `fscp_review_franking_disclosure` to the `flora-client-web` `fscp` profile (Rust `fscp-client` franking disclosure primitives, ABI 6+), TS wrapper + Gov facade/transport, wasm artifact sync into `apps/gov/public`; moderation consumes the export and no private keys enter JS. Tier A (crypto), needs review and golden coverage. Until then Gov stays on TS FSCP; P6-3a/P6-6 closure excludes Gov.
+
+### Wave 21 — P7-2 iOS secure-push module — 2026-12-02
+
+- **Модель:** оркестратор + сабагент — `opencode/go/deepseek-v4.1-flash`. **Entry:** HEAD `948413d5` (`20`), дерево чистое (кроме этой записи).
+- `P7-2 | iOS secure-push module (slice 3) | done (slice; P7-2 not closed) | mobile typecheck pass; vitest 60/60; eslint 0; node --check + bash -n OK; doc-lint 149/0; paths 3178/0; chat-fscp 63/53/0 + 15 | Swift-модуль `flora_secure_push`: Keychain capability store (`social.flora.secure-push.v1`, accounts `preview-private-key`/`preview-context`, `AfterFirstUnlockThisDeviceOnly`), Rust FFI preview helper (16→256 KiB retry), Expo module surface (ensure/setPreviewsEnabled/activeConversation/foreground/cancel/clear); NSE читает тот же контракт и буферизует decrypt (16→256 KiB); podspec/скрипт кросс-сборки стабилизированы`
+- **Оркестратор (wiring, найдено при приёмке):** все config-plugin ссылки в `app.json`/`app.config.ts` после ADR-25 rename были camelCase (`withFfmpegKit`, `withFloraSecurePush`, …) и не резолвились (`expo config` падал), включая pre-existing `withFfmpegKit`; переведены на snake_case-файлы. В NSE-таргет добавлены `MARKETING_VERSION`/`CURRENT_PROJECT_VERSION` из `config.version`/`ios.buildNumber` — без них `Info.plist` расширения получал пустые версии.
+- **Контракт (frozen):** Keychain service/accounts выше; App Group key `enabled`; Info.plist `FloraSecurePushAppGroup`/`FloraSecurePushKeychainGroup`; build settings `FLORA_SECURE_PUSH_APP_GROUP`/`FLORA_SECURE_PUSH_KEYCHAIN_GROUP`; Xcode target `FloraSecurePushNSE`, source dir `flora_secure_push_nse`.
+- **Решения:** `D-P7-2-2` — iOS APNs token остаётся у `expo-notifications`; native `getPushToken` возвращает `nil`, `clearPushToken` — no-op, TS fallback `getDevicePushTokenAsync` остаётся единственным источником iOS-токена (Android — native-first, `D-P7-2-1`).
+- **Гейты:** `npm run typecheck` (mobile) pass; `vitest` push contract 60/60 (payload 16, token 13, deep-link 14, coalesce 8+9); `eslint` 0; `node --check`/`bash -n` OK; `npx expo config --type prebuild` pass; резолв плагинов 5/5; doc-lint 149/0; paths 3178/0; chat-fscp 63/53/0 + 15/15; `git diff --check` чисто. iOS prebuild на Windows запрещён Expo (`Run … from macOS or Linux`) → compile/pod install/xcframework — user-run на macOS.
+- **Residual:** iOS pod install/compile и `FSCPMobileFFI.xcframework` — user-run; App Group/entitlements provisioning; реальная доставка preview на устройстве; NSE/producer contract test; device FCM/APNs; camera/audio/files/APK modules — следующие срезы P7-2.
+- **Изменения не закоммичены.**
+
+### Wave 22 — P7-2 APNs secure-message routing — 2026-12-02
+
+- **Модель:** сабагент `opencode/go/deepseek-v4.1-flash`; приёмка/гейты — оркестратор. **Entry:** поверх незакоммиченной Wave 21.
+- `P7-2 | APNs secure_message_v1 → message intent (slice 4) | done (slice; P7-2 not closed) | vitest 49/49; mobile typecheck pass; eslint 0 | `parsePushPayload` принимает `type: "secure_message_v1"` (APNs) и нормализует в существующий `message`-intent: только `conversationUuid` + опциональный `senderUserUuid`, UUID lowercase; `body`/`title`/`messagePreview`/`encryptedPreview`/`wireMessageUuid`/`persistedMessageUuid`/`tag` и прочие ключи отбрасываются; legacy `type=message` не изменён; unknown (`secure_message_v2`) — `ignore`; 6 новых тестов, closed-allowlist тест переведён на v2`
+- **Почему:** сервер шлёт iOS APNs `type=secure_message_v1` (`flora_notifications/.../apns.rs`); NSE расшифровывает preview нативно, но TS-парсер тип игнорировал → tap не навигировал, foreground-баннер подавлялся.
+- **Android:** путь не меняется — `FloraSecurePushMessagingService` сам публикует secure-уведомление и не делегирует тип в Expo; tap-intent несёт `type=message`. Маппинг в `message` нужен только общему TS-контракту и безопасен для обоих платформ.
+- **Гейты:** `npx vitest run lib/push_payload.test.ts lib/push_token_source.test.ts lib/deep_link_validation.test.ts` — 49/49; `npm run typecheck` (mobile) pass; `npx eslint lib/push_payload.ts lib/push_payload.test.ts` — 0; диff вне зоны двух файлов отсутствует; doc-lint 149/0; paths 3178/0; chat-fscp 63/53/0 + 15/15; `git diff --check` чисто.
+- **Residual:** iOS device-проверка foreground/tap/decrypted preview; camera/audio/files/APK native modules; Gov franking-disclosure export — отдельное решение (новая Rust/wasm-поверхность).
+- **Изменения не закоммичены.**
+
+### Routing delta — Gov franking-disclosure export — 2026-12-02
+
+- Новая часть вне таблицы (Finding 2026-12-02, решение пользователя «иди как будет лучше»). Thinking high (Tier A crypto). Модель — единственная разрешённая директивой пользователя: `opencode/go/deepseek-v4.1-flash`; выбора модели нет.
+- **Waves 23–24:** 23 — Rust-композиция + wasm export `fscp_review_franking_disclosure` (ABI 6) + TS wrapper + rebuilt artifact; 24 — Gov wasm facade/transport + moderation consumer, удаление `agreementPrivateKey` из JS-пути.
+- **Замороженный контракт export:** params `{ownerUserUuid, profileId, persistedMessageUuid, viewerUserUuid, disclosureCiphertext, wraps:[{deviceUuid,wrappedKey}], ownItems:[{deviceUuid,agreementPublicKeyBase64Url}], serverFrankingPublicKeyBase64Url}`; result `{blocks: [...]|null, verified: {ok:true}|{ok:false,reason:"commit-mismatch"|"receipt-signature-invalid"}|{ok:false,reason:"unverifiable",missing:[...]}}`; новые коды `frankingNoDeviceWrap=36`, `invalidFrankingInput=37`, `frankingReviewFailed=38`; ключи не покидают Rust.
+
+### Wave 23 — wasm franking review export (ABI 6) — 2026-12-02
+
+- **Модель:** сабагент `opencode/go/deepseek-v4.1-flash`; приёмка/гейты — оркестратор. **Entry:** поверх незакоммиченных Wave 21–22.
+- `Gov | fscp_review_franking_disclosure (foundation) | done (slice; Gov consumer — Wave 24) | fscp-client 360; flora-client-web 88; TS package 531/5 skip; ABI 6 artifact | `fscp_client::franking_review` (own-item match → own wrap → unwrap v1 → review, `NoDeviceWrap/InvalidServerKey/WrapRejected/InvalidDisclosure`); wasm export with strict camelCase params, blocks/verdict JSON; ABI 6; codes 36–38; TS `reviewFrankingDisclosure` + result parser; tracked artifact rebuilt (export present in .d.ts/.js/.wasm)`
+- **Решение:** HTTP остаётся в TS (transport seam не менялся; wasm получает уже полученные disclosure/serverKey DTO). Ключ сервера принимается строго canonical base64url: API-парсер Gov уже trim-ит DTO, расширенная терпимость не нужна.
+- **Гейты:** `cargo fmt --all --check`; clippy `fscp-client` и `flora-client-web --features fscp,bindings` — pass; `cargo test -p fscp-client` 360; `cargo test -p flora-client-web --features fscp,bindings` 88; `build_flora_client_wasm.ts fscp fcs2` pass; `vitest wasm.test.ts` 90; package typecheck + full suite 531/5 skip; doc-lint 149/0; paths 3180/0; `git diff --check` чисто.
+- **Residual:** Gov provider/transport/moderation consumer — Wave 24; удаление legacy TS-пути Gov — после подтверждения parity; device/E2E franking — human.
+- **Изменения не закоммичены.**
+
+### Wave 24 — Gov wasm franking consumer — 2026-12-02
+
+- **Модель:** 24a/24b — сабагенты `opencode/go/deepseek-v4.1-flash`; 24c (login wiring + удаление мёртвого кода) — оркестратор. **Entry:** поверх Wave 23.
+- `Gov | wasm facade + transport (24a) | done | vitest 22/22; Gov typecheck pass; eslint 0; npm test 68/68 | `wasm_facade.ts` (resolve/sync/review без ключей, одноразовая миграция legacy vault, public projection), `transport.ts` (6 операций, frozen envelope), копия ABI-6 артефакта в `apps/gov/public/flora-client/fscp` (побайтно равна web)`
+- `Gov | provider/moderation consumer (24b) | done | npm test 69/69; typecheck pass; eslint 0; grep fscpMaterial/agreementPrivateKey — пусто | `GovFscpProvider` больше не держит `FscpLocalMaterial`, только `fscpReady`/`deviceKeyId`/status; модерация вызывает `govReviewFrankingDisclosure`; `ReviewFrankingReportInput` без ключа; sign-out чистит wasm + legacy store; `bootstrap.ts` удалён`
+- `Gov | login rewire + legacy removal (24c) | done | npm test 69/69; typecheck pass; grep legacy — пусто | login использует `govFscpSyncOnLogin` (wasm), `sync_on_login.ts`/`client_core.ts` удалены; `documents/plan/p6_3a_inventory.md` §1.3 синхронизирован с фактическим составом`
+- **Решения:** HTTP остаётся в TS (transport seam); Gov restore-only для identity (`preferBackupOverLocal=false`, `forceRestoreFromBackupOnLogin=true`, `autoPublishOnMismatch=false`); legacy vault — только одноразовый источник миграции и clear; report ids trim-ятся перед wrap AAD (parity с TS); ключи не входят в React state/логи.
+- **Гейты:** `npx vitest run lib/fscp/wasm_facade.test.ts lib/fscp/transport.test.ts` 22/22; Gov `npm run typecheck` pass; eslint 0; Gov `npm test` 69/69; `doc-lint` 149/0; `check:paths` 3188/0; `git diff --check` чисто; `cmp` web/gov артефактов — identical. `moderation_*.test.ts` — `node:test`, поэтому vitest-прогон этих файлов даёт «No test suite found» (baseline; авторитет — `npm test`).
+- **Residual:** browser smoke Gov moderation с живым backend/API; реальный restore/migration на аккаунте; независимый security-review Tier A (экспорт + Gov consumer); franking E2E — human; iOS/device-проверки Wave 21–22.
+- **Изменения не закоммичены.**
+
 ## Model routing
 
 Routing date: 2026-12-01. Environment: Zed Agent native subagent list. User directive: единственная разрешённая модель для всех сабагентов — `opencode/go/deepseek-v4.1-flash` (Go: DeepSeek V4.1 Flash); если модель недоступна — остановиться, другие модели не подставлять. Thinking level выбирается по сложности части; отдельного бюджета нет. Таблица покрывает остаток плана (закрытые волны не пере-роутятся).

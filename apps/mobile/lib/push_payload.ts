@@ -1,10 +1,13 @@
 /**
- * FCM data-message payload allowlist (P7-2 push/deep-link contract).
+ * FCM/APNs data-message payload allowlist (P7-2 push/deep-link contract).
  *
- * The parser admits four intent types and forwards routing identifiers only.
+ * The parser admits four intent kinds and forwards routing identifiers only.
+ * `secure_message_v1` (the iOS secure push whose preview is decrypted natively
+ * by the notification service extension) maps to the `message` intent and
+ * reads the same two UUIDs, keeping the opaque envelope out of JS.
  * User-visible content never crosses this boundary: `messagePreview`, `body`,
- * `text`, `preview` and any other non-allowlisted key is dropped even when a
- * legacy or foreign payload still carries it.
+ * `text`, `preview`, `encryptedPreview` and any other non-allowlisted key is
+ * dropped even when a legacy or foreign payload still carries it.
  *
  * The function is total: malformed input yields `{ kind: "ignore", ... }`
  * instead of throwing into notification listeners.
@@ -93,7 +96,11 @@ export function parsePushPayload(data: unknown): PushPayloadIntent {
   if (typeField.state !== "value") return ignore("unknown_type");
 
   switch (typeField.value.toLowerCase()) {
-    case "message": {
+    // The APNs secure push and the legacy FCM message share one routing shape:
+    // only `conversationUuid` and `senderUserUuid` are read, so the same case
+    // body serves both and the encrypted preview is never inspected.
+    case "message":
+    case "secure_message_v1": {
       const conversation = readUuid(record, "conversationUuid", true);
       if (!conversation.ok || conversation.value === null) {
         return ignore("invalid_field");

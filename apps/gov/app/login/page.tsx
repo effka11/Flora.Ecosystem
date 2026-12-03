@@ -22,13 +22,18 @@ const FIRST_CIVIC_HREF = GOV_NAV_ITEMS[0].href;
 type LoginStage = "credentials" | "twoFactor";
 
 async function provisionGovFscpAfterAuth(userUuid: string, accountPassword: string): Promise<void> {
-  const [{ govSyncFscpOnLogin }, { stashProvenAccountPassword }] = await Promise.all([
-    import("@/lib/fscp/sync_on_login"),
+  const [{ govFscpSyncOnLogin }, { stashProvenAccountPassword }] = await Promise.all([
+    import("@/lib/fscp/wasm_facade"),
     import("@flora/client-core/fscp"),
   ]);
-  const res = await govSyncFscpOnLogin(userUuid, accountPassword, { authoritativeOverwrite: true });
+  const res = await govFscpSyncOnLogin(userUuid, accountPassword, {
+    authoritativeOverwrite: true,
+  });
   const restoreWasNeeded = res.bootstrap.status !== "ready";
-  if (restoreWasNeeded && res.failure === "transient") {
+  if (
+    restoreWasNeeded &&
+    (res.bootstrap.failureClass === "transient" || res.bootstrap.status === "transient_error")
+  ) {
     stashProvenAccountPassword(userUuid, accountPassword);
   }
 }

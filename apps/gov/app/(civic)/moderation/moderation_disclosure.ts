@@ -72,7 +72,6 @@ export async function loadAnketaDisclosure(params: {
   deps: ModerationFrankingDeps;
   report: FrankingReportMetaDto;
   viewerUserUuid: string | null;
-  agreementPrivateKey: Uint8Array;
 }): Promise<AnketaDisclosureView> {
   const persistedMessageUuid = params.report.persistedMessageUuid.trim();
   const viewerUserUuid = params.viewerUserUuid?.trim() ?? "";
@@ -84,7 +83,6 @@ export async function loadAnketaDisclosure(params: {
       reportUuid: params.report.reportUuid,
       persistedMessageUuid,
       viewerUserUuid,
-      agreementPrivateKey: params.agreementPrivateKey,
     });
     return { phase: "ready", result };
   } catch (error: unknown) {

@@ -32,20 +32,20 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     plugins.unshift("expo-dev-client");
   }
 
-  if (!isDev && !plugins.some((p) => p === "./plugins/withGoogleServices" || (Array.isArray(p) && p[0] === "./plugins/withGoogleServices"))) {
-    plugins.push("./plugins/withGoogleServices");
+  if (!isDev && !plugins.some((p) => p === "./plugins/with_google_services" || (Array.isArray(p) && p[0] === "./plugins/with_google_services"))) {
+    plugins.push("./plugins/with_google_services");
   }
 
-  if (!isDev && !plugins.some((p) => p === "./plugins/withReleaseGradle" || (Array.isArray(p) && p[0] === "./plugins/withReleaseGradle"))) {
-    plugins.push("./plugins/withReleaseGradle");
+  if (!isDev && !plugins.some((p) => p === "./plugins/with_release_gradle" || (Array.isArray(p) && p[0] === "./plugins/with_release_gradle"))) {
+    plugins.push("./plugins/with_release_gradle");
   }
 
   // Permissions for Dev (test prompt) + sideload release; never for Play.
-  if (!playBuild && !plugins.some((p) => p === "./plugins/withFloraApkUpdater" || (Array.isArray(p) && p[0] === "./plugins/withFloraApkUpdater"))) {
-    plugins.push("./plugins/withFloraApkUpdater");
+  if (!playBuild && !plugins.some((p) => p === "./plugins/with_flora_apk_updater" || (Array.isArray(p) && p[0] === "./plugins/with_flora_apk_updater"))) {
+    plugins.push("./plugins/with_flora_apk_updater");
   }
-  if (!plugins.some((p) => p === "./plugins/withFloraSecurePush" || (Array.isArray(p) && p[0] === "./plugins/withFloraSecurePush"))) {
-    plugins.push("./plugins/withFloraSecurePush");
+  if (!plugins.some((p) => p === "./plugins/with_flora_secure_push" || (Array.isArray(p) && p[0] === "./plugins/with_flora_secure_push"))) {
+    plugins.push("./plugins/with_flora_secure_push");
   }
 
   const androidBase = { ...config.android };

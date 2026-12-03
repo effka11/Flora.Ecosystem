@@ -25,7 +25,6 @@ export type ReviewFrankingReportInput = {
   reportUuid: string;
   persistedMessageUuid: string;
   viewerUserUuid: string;
-  agreementPrivateKey: Uint8Array;
 };
 
 export type ModerationFrankingDeps = {

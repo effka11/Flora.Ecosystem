@@ -1,1 +1,1 @@
-#include "../../modules/flora-secure-push/ios/FloraSecurePushBridge.h"
+#include "../../modules/flora_secure_push/ios/FloraSecurePushBridge.h"

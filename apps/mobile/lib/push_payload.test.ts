@@ -4,6 +4,8 @@ import { parsePushPayload } from "./push_payload";
 const CONVERSATION_UUID = "01900000-0000-7000-8000-000000000001";
 const SENDER_UUID = "01900000-0000-7000-8000-000000000002";
 const NOTIFICATION_UUID = "01900000-0000-7000-8000-000000000003";
+const WIRE_MESSAGE_UUID = "01900000-0000-7000-8000-000000000004";
+const PERSISTED_MESSAGE_UUID = "01900000-0000-7000-8000-000000000005";
 
 describe("parsePushPayload message", () => {
   it("parses a message intent and normalizes UUIDs to lowercase", () => {
@@ -71,6 +73,114 @@ describe("parsePushPayload message", () => {
         type: "message",
         conversationUuid: CONVERSATION_UUID,
         senderUserUuid: "user@example.com",
+      }),
+    ).toEqual({ kind: "ignore", reason: "invalid_field" });
+  });
+});
+
+describe("parsePushPayload secure_message_v1", () => {
+  it("maps an APNs secure push to the message intent and lowercases UUIDs", () => {
+    expect(
+      parsePushPayload({
+        type: "secure_message_v1",
+        conversationUuid: CONVERSATION_UUID.toUpperCase(),
+        senderUserUuid: SENDER_UUID.toUpperCase(),
+      }),
+    ).toEqual({
+      kind: "message",
+      conversationUuid: CONVERSATION_UUID,
+      senderUserUuid: SENDER_UUID,
+    });
+  });
+
+  it("accepts the type case-insensitively", () => {
+    expect(
+      parsePushPayload({
+        type: "SECURE_MESSAGE_V1",
+        conversationUuid: CONVERSATION_UUID,
+      }),
+    ).toEqual({
+      kind: "message",
+      conversationUuid: CONVERSATION_UUID,
+      senderUserUuid: null,
+    });
+  });
+
+  it("allows a secure push without senderUserUuid", () => {
+    expect(
+      parsePushPayload({ type: "secure_message_v1", conversationUuid: CONVERSATION_UUID }),
+    ).toEqual({
+      kind: "message",
+      conversationUuid: CONVERSATION_UUID,
+      senderUserUuid: null,
+    });
+  });
+
+  it("drops alert text and opaque envelope fields", () => {
+    const intent = parsePushPayload({
+      type: "secure_message_v1",
+      conversationUuid: CONVERSATION_UUID,
+      senderUserUuid: SENDER_UUID,
+      body: "secret body",
+      title: "secret title",
+      messagePreview: "secret preview",
+      encryptedPreview: "fscpnp1:secret envelope",
+      wireMessageUuid: WIRE_MESSAGE_UUID,
+      persistedMessageUuid: PERSISTED_MESSAGE_UUID,
+      tag: "secret tag",
+    });
+    expect(intent).toEqual({
+      kind: "message",
+      conversationUuid: CONVERSATION_UUID,
+      senderUserUuid: SENDER_UUID,
+    });
+    const serialized = JSON.stringify(intent);
+    for (const secret of [
+      "secret body",
+      "secret title",
+      "secret preview",
+      "fscpnp1:secret envelope",
+      WIRE_MESSAGE_UUID,
+      PERSISTED_MESSAGE_UUID,
+      "secret tag",
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+    for (const key of [
+      "body",
+      "title",
+      "messagePreview",
+      "encryptedPreview",
+      "wireMessageUuid",
+      "persistedMessageUuid",
+      "tag",
+    ]) {
+      expect(serialized).not.toContain(key);
+    }
+  });
+
+  it("ignores a secure push without a valid conversationUuid", () => {
+    expect(
+      parsePushPayload({ type: "secure_message_v1", senderUserUuid: SENDER_UUID }),
+    ).toEqual({ kind: "ignore", reason: "invalid_field" });
+    expect(
+      parsePushPayload({ type: "secure_message_v1", conversationUuid: "not-a-uuid" }),
+    ).toEqual({ kind: "ignore", reason: "invalid_field" });
+  });
+
+  it("ignores a secure push with an invalid senderUserUuid", () => {
+    expect(
+      parsePushPayload({
+        type: "secure_message_v1",
+        conversationUuid: CONVERSATION_UUID,
+        senderUserUuid: "user@example.com",
+      }),
+    ).toEqual({ kind: "ignore", reason: "invalid_field" });
+    expect(
+      parsePushPayload({
+        type: "secure_message_v1",
+        conversationUuid: CONVERSATION_UUID,
+        senderUserUuid: 42,
       }),
     ).toEqual({ kind: "ignore", reason: "invalid_field" });
   });
@@ -174,7 +284,7 @@ describe("parsePushPayload app_update", () => {
 
 describe("parsePushPayload closed allowlist", () => {
   it("ignores unknown and missing types", () => {
-    expect(parsePushPayload({ type: "secure_message_v1", conversationUuid: CONVERSATION_UUID })).toEqual({
+    expect(parsePushPayload({ type: "secure_message_v2", conversationUuid: CONVERSATION_UUID })).toEqual({
       kind: "ignore",
       reason: "unknown_type",
     });

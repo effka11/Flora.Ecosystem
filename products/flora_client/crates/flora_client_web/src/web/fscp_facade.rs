@@ -39,6 +39,7 @@
 //! | [`fscp_sync_on_login`] | function | resolve, then heal/create the server backup; public status JSON |
 //! | [`fscp_ensure_key_backup`] | function | create/heal the server password backup from the stored profile |
 //! | [`fscp_check_epoch`] | function | `POST` the FSCP epoch check and return the answer envelope |
+//! | [`fscp_review_franking_disclosure`] | function | own-device wrap selection over the stored profile, then the reviewer disclosure verdict |
 //!
 //! # ABI rules
 //!
@@ -151,7 +152,9 @@ use fscp_client::{
     BuildFscpGroupWireEnvelopeParams, BuildFscpOrganizerWireEnvelopeParams,
     BuildFscpWireEnvelopeParams, CreateKeyBackupParams, CreateRecoveryBackupParams,
     DecryptFscpGroupWireEnvelopeParams, DecryptFscpOrganizerWireEnvelopeParams,
-    DecryptFscpWireEnvelopeParams, EnvelopeBuildError, FscpBackupError, FscpBackupErrorKind,
+    DecryptFscpWireEnvelopeParams, EnvelopeBuildError, FrankingComplaintMissingFieldV1,
+    FrankingReviewError, FrankingReviewOwnItem, FrankingReviewParams, FrankingReviewResult,
+    FrankingReviewVerdict, FrankingReviewWrapRef, FscpBackupError, FscpBackupErrorKind,
     FscpDecryptFailureCategory, FscpGroupRecipientInput, FscpOrganizerNormalizeFallback,
     FscpWireClock, GroupEnvelopeBuildError, KdfOverrides, OrganizerEnvelopeBuildError,
     RecoveryBackupPayload, SafetyNumberInputV1, agreement_public_key_base64_url,
@@ -163,7 +166,7 @@ use fscp_client::{
     is_fscp_group_wire_payload, is_fscp_organizer_wire_payload, is_fscp_wire_payload,
     local_material_from_profile_record, normalize_fscp_message_plaintext,
     normalize_recovery_phrase, parse_key_backup_payload, plaintext_to_preview,
-    profile_record_from_local_material, validate_recovery_phrase,
+    profile_record_from_local_material, review_franking_disclosure, validate_recovery_phrase,
 };
 use fscp_crypto::BOOTSTRAP_KEY_EPOCH_ID;
 use fscp_crypto::base64url;
@@ -201,7 +204,12 @@ use super::rng::WebRng;
 /// v5 adds [`fscp_profile_clear_all`]: the origin namespace is shared by accounts, while a sealed
 /// profile is AAD-bound to its owner, so a second account drops the previous document and migrates
 /// its own vault record. No code or wire changes.
-pub const FSCP_FACADE_ABI_VERSION: u32 = 5;
+///
+/// v6 adds [`fscp_review_franking_disclosure`]: the reviewer matches the stored profile's agreement
+/// key against `wrapTargets.ownItems`, unwraps its own disclosure wrap and returns the blocks plus
+/// the verdict, so no agreement private key reaches JavaScript. It extends the frozen code table to
+/// 38.
+pub const FSCP_FACADE_ABI_VERSION: u32 = 6;
 
 /// Stable failure codes of the FSCP facade.
 ///
@@ -290,6 +298,15 @@ pub enum FscpFacadeErrorCode {
     /// retry-pending transport error, or a malformed server key. The TS layer rejects its promise at
     /// these points; it is never a soft `transient_error` status.
     OrchestrationFailed = 35,
+    /// No `ownItems` entry matches this profile's agreement key, or no disclosure wrap is addressed
+    /// to the matched device: the report cannot be reviewed on this device.
+    FrankingNoDeviceWrap = 36,
+    /// The franking review params are not the expected camelCase object, or the server franking
+    /// public key is not 32 bytes of canonical base64url.
+    InvalidFrankingInput = 37,
+    /// The own disclosure wrap did not unwrap for this profile, or the disclosure did not open for
+    /// the recovered report key.
+    FrankingReviewFailed = 38,
 }
 
 impl FscpFacadeErrorCode {
@@ -3307,6 +3324,209 @@ fn parse_check_epoch_params(map: &Map<String, Value>) -> Result<&Value, FscpFaca
     map.get("payload").ok_or(FscpFacadeErrorCode::InvalidParams)
 }
 
+/// One `wraps[]` row of the disclosure as the facade reads it.
+struct FrankingWrapRow {
+    device_uuid: String,
+    wrapped_key: String,
+}
+
+/// One `ownItems[]` row of `wrapTargets` as the facade reads it.
+struct FrankingOwnItemRow {
+    device_uuid: String,
+    agreement_public_key_base64_url: String,
+}
+
+/// Inputs of [`fscp_review_franking_disclosure`]; owned because the store load is awaited.
+struct FrankingReviewInput {
+    owner_user_uuid: String,
+    profile_id: String,
+    persisted_message_uuid: String,
+    viewer_user_uuid: String,
+    disclosure_ciphertext: String,
+    wraps: Vec<FrankingWrapRow>,
+    own_items: Vec<FrankingOwnItemRow>,
+    server_franking_public_key_base64_url: String,
+}
+
+fn franking_row_str(object: &Map<String, Value>, key: &str) -> Result<String, FscpFacadeErrorCode> {
+    required_str(object, key)
+        .map(str::to_owned)
+        .map_err(|_| FscpFacadeErrorCode::InvalidFrankingInput)
+}
+
+fn franking_wrap_rows(value: Option<&Value>) -> Result<Vec<FrankingWrapRow>, FscpFacadeErrorCode> {
+    let rows = value
+        .and_then(Value::as_array)
+        .ok_or(FscpFacadeErrorCode::InvalidFrankingInput)?;
+    rows.iter()
+        .map(|row| {
+            let object = row
+                .as_object()
+                .ok_or(FscpFacadeErrorCode::InvalidFrankingInput)?;
+            Ok(FrankingWrapRow {
+                device_uuid: franking_row_str(object, "deviceUuid")?,
+                wrapped_key: franking_row_str(object, "wrappedKey")?,
+            })
+        })
+        .collect()
+}
+
+fn franking_own_item_rows(
+    value: Option<&Value>,
+) -> Result<Vec<FrankingOwnItemRow>, FscpFacadeErrorCode> {
+    let rows = value
+        .and_then(Value::as_array)
+        .ok_or(FscpFacadeErrorCode::InvalidFrankingInput)?;
+    rows.iter()
+        .map(|row| {
+            let object = row
+                .as_object()
+                .ok_or(FscpFacadeErrorCode::InvalidFrankingInput)?;
+            Ok(FrankingOwnItemRow {
+                device_uuid: franking_row_str(object, "deviceUuid")?,
+                agreement_public_key_base64_url: franking_row_str(
+                    object,
+                    "agreementPublicKeyBase64Url",
+                )?,
+            })
+        })
+        .collect()
+}
+
+fn parse_franking_review_input(raw: &str) -> Result<FrankingReviewInput, FscpFacadeErrorCode> {
+    let map = params_object(raw).map_err(|_| FscpFacadeErrorCode::InvalidFrankingInput)?;
+    reject_unknown_fields(
+        &map,
+        &[
+            "ownerUserUuid",
+            "profileId",
+            "persistedMessageUuid",
+            "viewerUserUuid",
+            "disclosureCiphertext",
+            "wraps",
+            "ownItems",
+            "serverFrankingPublicKeyBase64Url",
+        ],
+    )
+    .map_err(|_| FscpFacadeErrorCode::InvalidFrankingInput)?;
+    let store = parse_store_params(&map).map_err(|_| FscpFacadeErrorCode::InvalidFrankingInput)?;
+    Ok(FrankingReviewInput {
+        owner_user_uuid: store.owner_user_uuid.to_owned(),
+        profile_id: store.profile_id.to_owned(),
+        persisted_message_uuid: franking_row_str(&map, "persistedMessageUuid")?,
+        viewer_user_uuid: franking_row_str(&map, "viewerUserUuid")?,
+        disclosure_ciphertext: franking_row_str(&map, "disclosureCiphertext")?,
+        wraps: franking_wrap_rows(map.get("wraps"))?,
+        own_items: franking_own_item_rows(map.get("ownItems"))?,
+        server_franking_public_key_base64_url: franking_row_str(
+            &map,
+            "serverFrankingPublicKeyBase64Url",
+        )?,
+    })
+}
+
+fn franking_review_code(error: FrankingReviewError) -> FscpFacadeErrorCode {
+    match error {
+        FrankingReviewError::NoDeviceWrap => FscpFacadeErrorCode::FrankingNoDeviceWrap,
+        FrankingReviewError::InvalidServerKey => FscpFacadeErrorCode::InvalidFrankingInput,
+        FrankingReviewError::WrapRejected | FrankingReviewError::InvalidDisclosure => {
+            FscpFacadeErrorCode::FrankingReviewFailed
+        }
+    }
+}
+
+fn franking_missing_field_name(field: FrankingComplaintMissingFieldV1) -> &'static str {
+    match field {
+        FrankingComplaintMissingFieldV1::FrankingKeyBase64Url => "frankingKeyBase64Url",
+        FrankingComplaintMissingFieldV1::FrankTagBase64Url => "frankTagBase64Url",
+        FrankingComplaintMissingFieldV1::ServerFrankReceipt => "serverFrankReceipt",
+    }
+}
+
+/// Result JSON of the review: the blocks (or `null`) next to the frozen verdict object.
+fn franking_review_json(reviewed: &FrankingReviewResult) -> String {
+    let verified = match &reviewed.verdict {
+        FrankingReviewVerdict::Verified => serde_json::json!({ "ok": true }),
+        FrankingReviewVerdict::CommitMismatch => {
+            serde_json::json!({ "ok": false, "reason": "commit-mismatch" })
+        }
+        FrankingReviewVerdict::ReceiptSignatureInvalid => {
+            serde_json::json!({ "ok": false, "reason": "receipt-signature-invalid" })
+        }
+        FrankingReviewVerdict::Unverifiable { missing } => serde_json::json!({
+            "ok": false,
+            "reason": "unverifiable",
+            "missing": missing
+                .iter()
+                .map(|field| franking_missing_field_name(*field))
+                .collect::<Vec<_>>(),
+        }),
+    };
+    serde_json::json!({ "blocks": &reviewed.blocks, "verified": verified }).to_string()
+}
+
+/// Review one franking disclosure for this profile's own device.
+///
+/// The caller passes the frozen `GET .../disclosure` ciphertext and wraps, the
+/// `GET .../server-key` `wrapTargets.ownItems` roster and the report scope. Rust loads the sealed
+/// profile, matches its agreement key against the roster, unwraps the report content key and
+/// reviews the disclosure, so no private key crosses the boundary.
+///
+/// The result is `{ "blocks": <blocks or null>, "verified": <verdict> }`, where the verdict is
+/// `{ "ok": true }`, `{ "ok": false, "reason": "commit-mismatch" }`,
+/// `{ "ok": false, "reason": "receipt-signature-invalid" }` or
+/// `{ "ok": false, "reason": "unverifiable", "missing": [...] }`.
+///
+/// # Errors
+///
+/// Throws [`FscpFacadeErrorCode::FrankingNoDeviceWrap`] when the roster carries no entry for this
+/// profile or no wrap matches its device, [`FscpFacadeErrorCode::InvalidFrankingInput`] for a
+/// malformed params object or server key, [`FscpFacadeErrorCode::FrankingReviewFailed`] when the
+/// own wrap or the disclosure does not open, [`FscpFacadeErrorCode::ProfileNotStored`],
+/// [`FscpFacadeErrorCode::InvalidSessionState`] and the sealed-store codes.
+#[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
+pub async fn fscp_review_franking_disclosure(params_json: String) -> Result<String, JsValue> {
+    review_franking_disclosure_params(&params_json)
+        .await
+        .map_err(js_error)
+}
+
+async fn review_franking_disclosure_params(raw: &str) -> Result<String, FscpFacadeErrorCode> {
+    let input = parse_franking_review_input(raw)?;
+    let owner_norm = owner_norm(&input.owner_user_uuid)?;
+    let storage = open_store(&input.profile_id).await?;
+    let material = load_material(&storage, &owner_norm).await?;
+    let wraps: Vec<FrankingReviewWrapRef<'_>> = input
+        .wraps
+        .iter()
+        .map(|row| FrankingReviewWrapRef {
+            device_uuid: &row.device_uuid,
+            wrapped_key: &row.wrapped_key,
+        })
+        .collect();
+    let own_items: Vec<FrankingReviewOwnItem<'_>> = input
+        .own_items
+        .iter()
+        .map(|row| FrankingReviewOwnItem {
+            device_uuid: &row.device_uuid,
+            agreement_public_key_base64_url: &row.agreement_public_key_base64_url,
+        })
+        .collect();
+    let reviewed = review_franking_disclosure(
+        &material,
+        &FrankingReviewParams {
+            persisted_message_uuid: &input.persisted_message_uuid,
+            viewer_user_uuid: &input.viewer_user_uuid,
+            disclosure_ciphertext: &input.disclosure_ciphertext,
+            wraps: &wraps,
+            own_items: &own_items,
+            server_franking_public_key_base64_url: &input.server_franking_public_key_base64_url,
+        },
+    )
+    .map_err(franking_review_code)?;
+    Ok(franking_review_json(&reviewed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3596,7 +3816,7 @@ mod tests {
     #[test]
     fn abi_version_is_pinned() {
         assert_eq!(fscp_abi_version(), FSCP_FACADE_ABI_VERSION);
-        assert_eq!(fscp_abi_version(), 5);
+        assert_eq!(fscp_abi_version(), 6);
     }
 
     #[test]
@@ -3657,6 +3877,110 @@ mod tests {
         assert_eq!(FscpFacadeErrorCode::TransportNotConfigured.code(), 33);
         assert_eq!(FscpFacadeErrorCode::TransportResponseInvalid.code(), 34);
         assert_eq!(FscpFacadeErrorCode::OrchestrationFailed.code(), 35);
+    }
+
+    #[test]
+    fn the_franking_review_codes_are_frozen_thirty_six_through_thirty_eight() {
+        assert_eq!(FscpFacadeErrorCode::FrankingNoDeviceWrap.code(), 36);
+        assert_eq!(FscpFacadeErrorCode::InvalidFrankingInput.code(), 37);
+        assert_eq!(FscpFacadeErrorCode::FrankingReviewFailed.code(), 38);
+    }
+
+    #[test]
+    fn the_franking_review_json_is_frozen() {
+        let blocks = Some(vec![fscp_client::FscpMessageBlock::Text {
+            body: "показать ревьюеру".to_string(),
+        }]);
+        let verified = franking_review_json(&FrankingReviewResult {
+            blocks: blocks.clone(),
+            verdict: FrankingReviewVerdict::Verified,
+        });
+        assert_eq!(
+            verified,
+            serde_json::json!({
+                "blocks": [{"kind": "text", "body": "показать ревьюеру"}],
+                "verified": {"ok": true},
+            })
+            .to_string()
+        );
+
+        let mismatch = franking_review_json(&FrankingReviewResult {
+            blocks: None,
+            verdict: FrankingReviewVerdict::CommitMismatch,
+        });
+        assert_eq!(
+            mismatch,
+            serde_json::json!({
+                "blocks": null,
+                "verified": {"ok": false, "reason": "commit-mismatch"},
+            })
+            .to_string()
+        );
+
+        let receipt = franking_review_json(&FrankingReviewResult {
+            blocks: None,
+            verdict: FrankingReviewVerdict::ReceiptSignatureInvalid,
+        });
+        assert_eq!(
+            receipt,
+            serde_json::json!({
+                "blocks": null,
+                "verified": {"ok": false, "reason": "receipt-signature-invalid"},
+            })
+            .to_string()
+        );
+
+        let unverifiable = franking_review_json(&FrankingReviewResult {
+            blocks: None,
+            verdict: FrankingReviewVerdict::Unverifiable {
+                missing: vec![FrankingComplaintMissingFieldV1::ServerFrankReceipt],
+            },
+        });
+        assert_eq!(
+            unverifiable,
+            serde_json::json!({
+                "blocks": null,
+                "verified": {
+                    "ok": false,
+                    "reason": "unverifiable",
+                    "missing": ["serverFrankReceipt"],
+                },
+            })
+            .to_string()
+        );
+    }
+
+    #[test]
+    fn the_franking_review_input_parser_is_strict() {
+        let valid = format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"persistedMessageUuid\":\"{MESSAGE}\",\"viewerUserUuid\":\"{RECEIVER}\",\
+             \"disclosureCiphertext\":\"sealed\",\"wraps\":[],\"ownItems\":[],\
+             \"serverFrankingPublicKeyBase64Url\":\"key\"}}"
+        );
+        let input = parse_franking_review_input(&valid).expect("valid input");
+        assert_eq!(input.persisted_message_uuid, MESSAGE);
+        assert!(input.wraps.is_empty());
+
+        let malformed = [
+            String::new(),
+            "[]".to_string(),
+            // Unknown field.
+            format!("{},\"extra\":1}}", &valid[..valid.len() - 1]),
+            // Missing `ownItems`.
+            valid.replace(",\"ownItems\":[]", ""),
+            // A wrap row without `wrappedKey`.
+            valid.replace("\"wraps\":[]", "\"wraps\":[{\"deviceUuid\":\"d\"}]"),
+            // An own item that is not an object.
+            valid.replace("\"ownItems\":[]", "\"ownItems\":[1]"),
+        ];
+        for raw in malformed {
+            assert_eq!(
+                parse_franking_review_input(&raw).err(),
+                Some(FscpFacadeErrorCode::InvalidFrankingInput),
+                "{raw}"
+            );
+        }
     }
 
     #[test]
@@ -4239,6 +4563,7 @@ mod tests {
             "fscp_resolve_material",
             "fscp_restore_key_backup",
             "fscp_restore_recovery_backup",
+            "fscp_review_franking_disclosure",
             "fscp_safety_number",
             "fscp_safety_number_v2",
             "fscp_sync_on_login",

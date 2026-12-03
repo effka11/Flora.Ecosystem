@@ -11,7 +11,6 @@ import {
 import { createRecordingFrankingDeps } from "./moderation_queue";
 
 const VIEWER = "77777777-7777-7777-7777-777777777777";
-const KEY = new Uint8Array(32);
 
 const CLAIMED: FrankingReportMetaDto = {
   reportUuid: "11111111-1111-1111-1111-111111111111",
@@ -83,7 +82,6 @@ test("claimed reviewReport is called with persistedMessageUuid from meta", async
     deps,
     report: CLAIMED,
     viewerUserUuid: VIEWER,
-    agreementPrivateKey: KEY,
   });
 
   assert.equal(view.phase, "ready");
@@ -107,7 +105,6 @@ test("claimedAwaitingDisclosure still requests disclosure with persistedMessageU
     deps,
     report: awaiting,
     viewerUserUuid: VIEWER,
-    agreementPrivateKey: KEY,
   });
 
   assert.equal(view.phase, "ready");
@@ -162,7 +159,6 @@ test("pubkey mismatch is a disclosure error, not waiting", async () => {
     deps,
     report: CLAIMED,
     viewerUserUuid: VIEWER,
-    agreementPrivateKey: KEY,
   });
   assert.equal(view.phase, "mismatch");
   if (view.phase !== "mismatch") return;
@@ -179,7 +175,34 @@ test("disclosure 403 load becomes waiting", async () => {
     deps,
     report: CLAIMED,
     viewerUserUuid: VIEWER,
-    agreementPrivateKey: KEY,
   });
   assert.equal(view.phase, "waiting");
+});
+
+test("disclosure forwards only report ids, never key material", async () => {
+  let forwarded: unknown = null;
+  const { deps } = createRecordingFrankingDeps({
+    reviewReport: async (input) => {
+      forwarded = input;
+      return { blocks: null, verified: { ok: true } };
+    },
+  });
+
+  const view = await loadAnketaDisclosure({
+    deps,
+    report: CLAIMED,
+    viewerUserUuid: VIEWER,
+  });
+
+  assert.equal(view.phase, "ready");
+  assert.deepEqual(forwarded, {
+    reportUuid: CLAIMED.reportUuid,
+    persistedMessageUuid: CLAIMED.persistedMessageUuid,
+    viewerUserUuid: VIEWER,
+  });
+  assert.deepEqual(Object.keys(forwarded as Record<string, unknown>).sort(), [
+    "persistedMessageUuid",
+    "reportUuid",
+    "viewerUserUuid",
+  ]);
 });

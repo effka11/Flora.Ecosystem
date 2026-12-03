@@ -1105,6 +1105,36 @@ export function fscp_restore_recovery_backup(params_json) {
 }
 
 /**
+ * Review one franking disclosure for this profile's own device.
+ *
+ * The caller passes the frozen `GET .../disclosure` ciphertext and wraps, the
+ * `GET .../server-key` `wrapTargets.ownItems` roster and the report scope. Rust loads the sealed
+ * profile, matches its agreement key against the roster, unwraps the report content key and
+ * reviews the disclosure, so no private key crosses the boundary.
+ *
+ * The result is `{ "blocks": <blocks or null>, "verified": <verdict> }`, where the verdict is
+ * `{ "ok": true }`, `{ "ok": false, "reason": "commit-mismatch" }`,
+ * `{ "ok": false, "reason": "receipt-signature-invalid" }` or
+ * `{ "ok": false, "reason": "unverifiable", "missing": [...] }`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::FrankingNoDeviceWrap`] when the roster carries no entry for this
+ * profile or no wrap matches its device, [`FscpFacadeErrorCode::InvalidFrankingInput`] for a
+ * malformed params object or server key, [`FscpFacadeErrorCode::FrankingReviewFailed`] when the
+ * own wrap or the disclosure does not open, [`FscpFacadeErrorCode::ProfileNotStored`],
+ * [`FscpFacadeErrorCode::InvalidSessionState`] and the sealed-store codes.
+ * @param {string} params_json
+ * @returns {Promise<string>}
+ */
+export function fscp_review_franking_disclosure(params_json) {
+    const ptr0 = passStringToWasm0(params_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_review_franking_disclosure(ptr0, len0);
+    return ret;
+}
+
+/**
  * Safety number v1 (lowercase hex SHA-256) of two epoch identity public keys.
  *
  * Identity keys are unpadded base64url; participant order does not matter (the preimage sorts

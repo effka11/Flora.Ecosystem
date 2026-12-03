@@ -2,6 +2,9 @@ import UserNotifications
 import Security
 
 final class NotificationService: UNNotificationServiceExtension {
+  /// Starting at 16 KiB and retrying at 256 KiB keeps the Rust `OUTPUT_TOO_SMALL` contract.
+  private static let previewBufferSizes = [16 * 1024, 256 * 1024]
+
   private var contentHandler: ((UNNotificationContent) -> Void)?
   private var bestAttemptContent: UNMutableNotificationContent?
 
@@ -31,30 +34,55 @@ final class NotificationService: UNNotificationServiceExtension {
           let privateKey = store.privateKey() else {
       return
     }
-    var output = [CChar](repeating: 0, count: 1024)
-    let result = envelope.withCString { wire in
-      owner.withCString { recipient in
-        installation.withCString { installationUuid in
-          keyId.withCString { previewKeyId in
-            privateKey.withCString { privateKeyValue in
-              fscp_mobile_open_notification_preview(
-                wire,
-                recipient,
-                installationUuid,
-                previewKeyId,
-                privateKeyValue,
-                &output,
-                output.count
-              )
+    if let preview = Self.openPreview(
+      envelope: envelope,
+      owner: owner,
+      installation: installation,
+      previewKeyId: keyId,
+      privateKey: privateKey
+    ) {
+      content.body = preview
+    }
+  }
+
+  /// Decrypts into a caller-owned buffer and retries once when Rust reports `OUTPUT_TOO_SMALL`.
+  private static func openPreview(
+    envelope: String,
+    owner: String,
+    installation: String,
+    previewKeyId: String,
+    privateKey: String
+  ) -> String? {
+    for capacity in previewBufferSizes {
+      var output = [CChar](repeating: 0, count: capacity)
+      let result = envelope.withCString { wire in
+        owner.withCString { recipient in
+          installation.withCString { installationUuid in
+            previewKeyId.withCString { keyId in
+              privateKey.withCString { privateKeyValue in
+                fscp_mobile_open_notification_preview(
+                  wire,
+                  recipient,
+                  installationUuid,
+                  keyId,
+                  privateKeyValue,
+                  &output,
+                  output.count
+                )
+              }
             }
           }
         }
       }
+      if result == Int32(FSCP_PREVIEW_OK) {
+        let preview = String(cString: output).trimmingCharacters(in: .whitespacesAndNewlines)
+        return preview.isEmpty ? nil : preview
+      }
+      if result != Int32(FSCP_PREVIEW_OUTPUT_TOO_SMALL) {
+        return nil
+      }
     }
-    if result == 0 {
-      let preview = String(cString: output).trimmingCharacters(in: .whitespacesAndNewlines)
-      if !preview.isEmpty { content.body = preview }
-    }
+    return nil
   }
 
   override func serviceExtensionTimeWillExpire() {

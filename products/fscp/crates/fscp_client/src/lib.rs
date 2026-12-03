@@ -32,6 +32,7 @@ mod envelope;
 mod error;
 mod franking;
 mod franking_disclosure;
+mod franking_review;
 mod group;
 mod key_backup;
 mod local_material;
@@ -56,6 +57,8 @@ mod franking_bundle_tests;
 mod franking_disclosure_bundle_vector_tests;
 #[cfg(test)]
 mod franking_disclosure_tests;
+#[cfg(test)]
+mod franking_review_tests;
 #[cfg(test)]
 mod franking_tests;
 #[cfg(test)]
@@ -153,6 +156,10 @@ pub use franking_disclosure::{
     review_franking_complaint_bundle_v2, review_franking_complaint_bundle_v2_from_base64_url,
     review_franking_complaint_disclosure_v1,
     review_franking_complaint_disclosure_v1_from_base64_url, review_franking_complaint_record_v1,
+};
+pub use franking_review::{
+    FrankingReviewError, FrankingReviewOwnItem, FrankingReviewParams, FrankingReviewResult,
+    FrankingReviewVerdict, FrankingReviewWrapRef, review_franking_disclosure,
 };
 pub use fscp_core::dm_conversation_uuid;
 pub use group::{

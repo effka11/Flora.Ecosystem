@@ -92,16 +92,17 @@
 | `kdf_worker.ts` | key | Argon2id в Web Worker | `kdf_client` (через `new Worker`) |
 | `index.ts` | barrel | публичная поверхность форка | settings fscp/recovery modals, `lib/dev_local_demo_data.ts` |
 
-### 1.3 `apps/gov/lib/fscp` — Gov (5 файлов + 1 тест)
+### 1.3 `apps/gov/lib/fscp` — Gov (4 файла + 3 теста)
 
 | Файл | Класс | Роль | Потребитель |
 | --- | --- | --- | --- |
-| `bootstrap.ts` | orch | `govResolveFscpMaterial` | `apps/gov/app/_shell/gov_fscp_provider.tsx` |
-| `sync_on_login.ts` | orch | `govSyncFscpOnLogin` | `gov_fscp_provider.tsx`, `apps/gov/app/login/page.tsx` |
-| `client_core.ts` | orch | sodium loader для Gov | `bootstrap`, `sync_on_login` |
-| `sealed_vault.ts` | store | отдельная civic-origin vault-схема | `storage` |
-| `storage.ts` | store | префикс `flora.gov.fscp.profile.v1.` + переход на vault | `bootstrap`, `sync_on_login` |
+| `wasm_facade.ts` | orch | wasm-фасад ABI 6: resolve/sync/review без ключей в JS | `gov_fscp_provider.tsx`, `login/page.tsx`, `moderation_panel.tsx`, `gov_api_client.ts` |
+| `transport.ts` | net | шесть операций фасада через Gov `authFetch` | `wasm_facade` |
+| `sealed_vault.ts` | store | civic-origin vault — источник одноразовой миграции | `storage`, `wasm_facade` |
+| `storage.ts` | store | префикс `flora.gov.fscp.profile.v1.` + legacy-запись для миграции/очистки | `wasm_facade` |
 | `storage.test.ts` | test | миграция LS→vault | CI `npm --prefix apps/gov test` |
+| `wasm_facade.test.ts` | test | миграция, проекция, frozen-флаги, review-параметры | vitest-гейт |
+| `transport.test.ts` | test | закрытая таблица операций и конверт | vitest-гейт |
 
 Gov — non-chat (P6-6), но использует тот же TS SoT и тот же FSCP subpath. Удаление `products/fscp/ts` ломает Gov так же, как Social.
 

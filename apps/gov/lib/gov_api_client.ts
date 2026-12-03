@@ -66,14 +66,25 @@ export async function signOutGov(): Promise<void> {
   initGovApiClient();
   const owner = readUserUuidFromAccessToken(govSessionStore.getAccessTokenSync());
   try {
-    const { govFscpKeyStorage } = await import("./fscp/storage");
+    // Dynamic import avoids a static cycle: the facade imports initGovApiClient from here.
+    const { govClearAllFscpProfiles, govClearFscpProfile } = await import("./fscp/wasm_facade");
     if (owner) {
-      await govFscpKeyStorage.clearProfile(owner.trim().toLowerCase());
+      await govClearFscpProfile(owner);
     } else {
-      await govFscpKeyStorage.clearAllProfiles();
+      await govClearAllFscpProfiles();
     }
   } catch {
-    // Vault wipe is best-effort; session tombstone is mandatory.
+    // Sealed store unavailable: fall back to the legacy vault wipe only.
+    try {
+      const { govFscpKeyStorage } = await import("./fscp/storage");
+      if (owner) {
+        await govFscpKeyStorage.clearProfile(owner.trim().toLowerCase());
+      } else {
+        await govFscpKeyStorage.clearAllProfiles();
+      }
+    } catch {
+      // Vault wipe is best-effort; session tombstone is mandatory.
+    }
   }
   try {
     await apiLogout();

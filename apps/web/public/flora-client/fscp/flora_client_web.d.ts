@@ -589,6 +589,29 @@ export function fscp_restore_key_backup(params_json: string): Promise<string>;
 export function fscp_restore_recovery_backup(params_json: string): Promise<string>;
 
 /**
+ * Review one franking disclosure for this profile's own device.
+ *
+ * The caller passes the frozen `GET .../disclosure` ciphertext and wraps, the
+ * `GET .../server-key` `wrapTargets.ownItems` roster and the report scope. Rust loads the sealed
+ * profile, matches its agreement key against the roster, unwraps the report content key and
+ * reviews the disclosure, so no private key crosses the boundary.
+ *
+ * The result is `{ "blocks": <blocks or null>, "verified": <verdict> }`, where the verdict is
+ * `{ "ok": true }`, `{ "ok": false, "reason": "commit-mismatch" }`,
+ * `{ "ok": false, "reason": "receipt-signature-invalid" }` or
+ * `{ "ok": false, "reason": "unverifiable", "missing": [...] }`.
+ *
+ * # Errors
+ *
+ * Throws [`FscpFacadeErrorCode::FrankingNoDeviceWrap`] when the roster carries no entry for this
+ * profile or no wrap matches its device, [`FscpFacadeErrorCode::InvalidFrankingInput`] for a
+ * malformed params object or server key, [`FscpFacadeErrorCode::FrankingReviewFailed`] when the
+ * own wrap or the disclosure does not open, [`FscpFacadeErrorCode::ProfileNotStored`],
+ * [`FscpFacadeErrorCode::InvalidSessionState`] and the sealed-store codes.
+ */
+export function fscp_review_franking_disclosure(params_json: string): Promise<string>;
+
+/**
  * Safety number v1 (lowercase hex SHA-256) of two epoch identity public keys.
  *
  * Identity keys are unpadded base64url; participant order does not matter (the preimage sorts
@@ -733,6 +756,7 @@ export interface InitOutput {
     readonly fscp_resolve_material: (a: number, b: number) => any;
     readonly fscp_restore_key_backup: (a: number, b: number) => any;
     readonly fscp_restore_recovery_backup: (a: number, b: number) => any;
+    readonly fscp_review_franking_disclosure: (a: number, b: number) => any;
     readonly fscp_safety_number: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly fscp_safety_number_v2: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number, number, number];
     readonly fscp_sync_on_login: (a: number, b: number) => any;

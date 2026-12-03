@@ -20,6 +20,7 @@ import {
   type FscpProfileRef,
   type FscpRecoveryBackupPayload,
   type FscpReplayIdentity,
+  type FscpReviewFrankingDisclosureParams,
   type FscpSessionState,
   type FscpTransportHandler,
   type FscpTransportRequest,
@@ -184,6 +185,12 @@ const SYNC_RESULT = JSON.stringify({
   backupUploaded: true,
 });
 
+/** Reviewer result as the Rust entry returns it: blocks next to the verdict object. */
+const FRANKING_REVIEW_RESULT = JSON.stringify({
+  blocks: [{ kind: "text", body: "сообщение для ревьюера" }],
+  verified: { ok: true },
+});
+
 type StateCalls = {
   open: unknown[][];
   build: unknown[][];
@@ -259,7 +266,7 @@ function fakeGate(
 function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
   return {
     default: async () => undefined,
-    fscp_abi_version: () => 5,
+    fscp_abi_version: () => 6,
     fscp_import_session_state: () => fakeState().state,
     fscp_open_dm_envelope: () => PLAINTEXT_FIXTURE,
     fscp_safety_number: () => "hex",
@@ -308,6 +315,7 @@ function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
     fscp_ensure_key_backup: async () => JSON.stringify({ uploaded: true }),
     fscp_check_epoch: async () =>
       JSON.stringify({ ok: true, body: { currentEpoch: 2, currentSequence: 5 } }),
+    fscp_review_franking_disclosure: async () => FRANKING_REVIEW_RESULT,
     FscpSessionState: function FscpSessionState() {},
     FscpReplayGate: function FscpReplayGate() {},
     ...overrides,
@@ -315,14 +323,14 @@ function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
 }
 
 describe("initFscpFacade", () => {
-  it("loads the fscp artifact path and checks ABI v5", async () => {
+  it("loads the fscp artifact path and checks ABI v6", async () => {
     const loadModule = vi.fn(async () => glue());
     const facade = await initFscpFacade({ loadModule });
 
     expect(loadModule).toHaveBeenCalledWith(FSCP_WASM_MODULE_PATH);
     expect(FSCP_WASM_MODULE_PATH).toBe("/flora-client/fscp/flora_client_web.js");
-    expect(FSCP_FACADE_ABI_VERSION).toBe(5);
-    expect(facade.fscpAbiVersion()).toBe(5);
+    expect(FSCP_FACADE_ABI_VERSION).toBe(6);
+    expect(facade.fscpAbiVersion()).toBe(6);
   });
 
   it("rejects an artifact that is not the fscp profile", async () => {
@@ -401,6 +409,7 @@ describe("session state", () => {
       "resolveMaterial",
       "restoreKeyBackup",
       "restoreRecoveryBackup",
+      "reviewFrankingDisclosure",
       "safetyNumber",
       "safetyNumberV2",
       "setTransport",
@@ -440,7 +449,7 @@ describe("session state", () => {
 });
 
 describe("error codes and verdicts", () => {
-  it("mirrors the frozen Rust codes 1..=35", () => {
+  it("mirrors the frozen Rust codes 1..=38", () => {
     expect(FSCP_FACADE_ERROR_CODES).toEqual({
       invalidSessionState: 1,
       sessionStateSerialization: 2,
@@ -477,10 +486,13 @@ describe("error codes and verdicts", () => {
       transportNotConfigured: 33,
       transportResponseInvalid: 34,
       orchestrationFailed: 35,
+      frankingNoDeviceWrap: 36,
+      invalidFrankingInput: 37,
+      frankingReviewFailed: 38,
     });
     expect(Object.values(FSCP_FACADE_ERROR_CODES).sort((a, b) => a - b)).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-      26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+      26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38,
     ]);
   });
 
@@ -1972,6 +1984,109 @@ describe("orchestration entries", () => {
   });
 });
 
+describe("reviewFrankingDisclosure", () => {
+  const params: FscpReviewFrankingDisclosureParams = {
+    ownerUserUuid: PROFILE_REF.ownerUserUuid,
+    profileId: PROFILE_REF.profileId,
+    persistedMessageUuid: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    viewerUserUuid: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    disclosureCiphertext: "disclosure-ciphertext",
+    wraps: [
+      {
+        deviceUuid: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+        wrappedKey: "wrapped-report-key",
+      },
+    ],
+    ownItems: [
+      {
+        deviceUuid: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+        agreementPublicKeyBase64Url: "own-agreement-public",
+      },
+    ],
+    serverFrankingPublicKeyBase64Url: "server-franking-public",
+  };
+
+  it("forwards the params and parses the blocks and the verified verdict", async () => {
+    const call = vi.fn(async () => FRANKING_REVIEW_RESULT);
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_review_franking_disclosure: call }),
+    });
+
+    const result = await facade.reviewFrankingDisclosure(params);
+
+    expect(call).toHaveBeenCalledWith(JSON.stringify(params));
+    expect(result).toEqual({
+      blocks: [{ kind: "text", body: "сообщение для ревьюера" }],
+      verified: { ok: true },
+    });
+  });
+
+  it("keeps null blocks and every failure verdict shape", async () => {
+    const verdicts = [
+      { ok: false, reason: "commit-mismatch" },
+      { ok: false, reason: "receipt-signature-invalid" },
+      { ok: false, reason: "unverifiable", missing: ["frankTagBase64Url"] },
+    ] as const;
+    for (const verified of verdicts) {
+      const facade = await initFscpFacade({
+        loadModule: async () =>
+          glue({
+            fscp_review_franking_disclosure: async () =>
+              JSON.stringify({ blocks: null, verified }),
+          }),
+      });
+
+      await expect(facade.reviewFrankingDisclosure(params)).resolves.toEqual({
+        blocks: null,
+        verified,
+      });
+    }
+  });
+
+  it("rejects an unknown verdict or a malformed result", async () => {
+    const bodies = [
+      JSON.stringify({ blocks: null, verified: { ok: false, reason: "other" } }),
+      JSON.stringify({ verified: { ok: true } }),
+      JSON.stringify({ blocks: [], verified: { ok: "yes" } }),
+      JSON.stringify({ blocks: null, verified: { ok: false, reason: "unverifiable", missing: ["x"] } }),
+    ];
+    for (const body of bodies) {
+      const facade = await initFscpFacade({
+        loadModule: async () =>
+          glue({ fscp_review_franking_disclosure: async () => body }),
+      });
+
+      await expect(facade.reviewFrankingDisclosure(params)).rejects.toMatchObject({
+        name: "FscpFacadeError",
+        code: null,
+      });
+    }
+  });
+
+  it("maps the three review codes onto FscpFacadeError", async () => {
+    const codes = [
+      FSCP_FACADE_ERROR_CODES.frankingNoDeviceWrap,
+      FSCP_FACADE_ERROR_CODES.invalidFrankingInput,
+      FSCP_FACADE_ERROR_CODES.frankingReviewFailed,
+    ];
+    for (const code of codes) {
+      const facade = await initFscpFacade({
+        loadModule: async () =>
+          glue({
+            fscp_review_franking_disclosure: async () => {
+              throw code;
+            },
+          }),
+      });
+
+      await expect(facade.reviewFrankingDisclosure(params)).rejects.toMatchObject({
+        name: "FscpFacadeError",
+        code,
+      });
+    }
+  });
+});
+
 describe("the checked-in artifact matches this wrapper", () => {
   const artifactDir = resolve(
     dirname(fileURLToPath(import.meta.url)),
@@ -2012,6 +2127,7 @@ describe("the checked-in artifact matches this wrapper", () => {
     "fscp_resolve_material",
     "fscp_restore_key_backup",
     "fscp_restore_recovery_backup",
+    "fscp_review_franking_disclosure",
     "fscp_safety_number",
     "fscp_safety_number_v2",
     "fscp_sync_on_login",

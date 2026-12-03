@@ -20,6 +20,10 @@ const {
 } = configPlugins;
 
 const TARGET_NAME = "FloraSecurePushNSE";
+/** Source directory keeps the ADR-25 snake_case name; the Xcode target keeps the PascalCase name. */
+const TARGET_SOURCE_DIR = "flora_secure_push_nse";
+/** Snake_case source file name; the Xcode target and group keep `TARGET_NAME`. */
+const ENTITLEMENTS_FILE = "flora_secure_push_nse.entitlements";
 
 function securePushIds(config) {
   const bundle = config.ios?.bundleIdentifier ?? "social.flora.mobile";
@@ -64,7 +68,7 @@ function withSecurePushTargetFiles(config) {
   return withDangerousMod(config, [
     "ios",
     async (cfg) => {
-      const source = path.join(cfg.modRequest.projectRoot, "targets", TARGET_NAME);
+      const source = path.join(cfg.modRequest.projectRoot, "targets", TARGET_SOURCE_DIR);
       const destination = path.join(cfg.modRequest.platformProjectRoot, TARGET_NAME);
       fs.rmSync(destination, { recursive: true, force: true });
       fs.cpSync(source, destination, { recursive: true });
@@ -75,6 +79,9 @@ function withSecurePushTargetFiles(config) {
 
 function withSecurePushXcodeTarget(config) {
   const ids = securePushIds(config);
+  // The NSE Info.plist reads these; the app target owns them, the extension target does not.
+  const marketingVersion = config.version ?? "1.0.0";
+  const buildNumber = String(config.ios?.buildNumber ?? "1");
   return withXcodeProject(config, (cfg) => {
     const project = cfg.modResults;
     const existing = project.pbxNativeTargetSection();
@@ -92,13 +99,13 @@ function withSecurePushXcodeTarget(config) {
     const targetPath = path.join(TARGET_NAME, "NotificationService.swift");
     const headerPath = path.join(TARGET_NAME, `${TARGET_NAME}-Bridging-Header.h`);
     const infoPath = path.join(TARGET_NAME, "Info.plist");
-    const entitlementPath = path.join(TARGET_NAME, `${TARGET_NAME}.entitlements`);
+    const entitlementPath = path.join(TARGET_NAME, ENTITLEMENTS_FILE);
     const group = project.addPbxGroup(
       [
         "NotificationService.swift",
         `${TARGET_NAME}-Bridging-Header.h`,
         "Info.plist",
-        `${TARGET_NAME}.entitlements`,
+        ENTITLEMENTS_FILE,
       ],
       TARGET_NAME,
       TARGET_NAME,
@@ -150,6 +157,8 @@ function withSecurePushXcodeTarget(config) {
         CODE_SIGN_ENTITLEMENTS: `"${entitlementPath}"`,
         SWIFT_OBJC_BRIDGING_HEADER: `"${headerPath}"`,
         PRODUCT_BUNDLE_IDENTIFIER: `"${ids.extensionBundle}"`,
+        MARKETING_VERSION: `"${marketingVersion}"`,
+        CURRENT_PROJECT_VERSION: `"${buildNumber}"`,
         FLORA_SECURE_PUSH_APP_GROUP: `"${ids.appGroup}"`,
         FLORA_SECURE_PUSH_KEYCHAIN_GROUP: `"${ids.keychainGroup}"`,
         IPHONEOS_DEPLOYMENT_TARGET: "15.1",

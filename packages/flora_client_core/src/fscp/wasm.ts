@@ -1,7 +1,7 @@
 /**
- * Wasm-backed FSCP facade, ABI v5: read/decrypt, send, sealed persistence, the FCS-2 replay gate
- * and safety number, the transport-free profile surface (including the origin-namespace clear), and
- * the orchestration over the host transport seam.
+ * Wasm-backed FSCP facade, ABI v6: read/decrypt, send, sealed persistence, the FCS-2 replay gate
+ * and safety number, the transport-free profile surface (including the origin-namespace clear),
+ * the orchestration over the host transport seam, and the reviewer franking disclosure.
  *
  * `@flora/client-core/fscp` re-exported the TypeScript SoT and the browser artifact exposed no FSCP
  * export (`documents/plan/p6_3a_inventory.md` §4). This module is the thin typed wrapper over the
@@ -58,6 +58,13 @@
  * JSON only: the profile record, the private keys and the DEK stay on the Rust/WebCrypto side. The
  * wrapper never reads that payload and stores nothing itself.
  *
+ * # Franking review
+ *
+ * [`FscpFacade.reviewFrankingDisclosure`] moves the reviewer-side disclosure review into Rust: the
+ * caller passes the frozen disclosure ciphertext and wraps, the `wrapTargets.ownItems` roster and
+ * the report scope; Rust matches the stored profile's agreement key, unwraps the report content key
+ * and returns the blocks with the verdict. No agreement private key crosses the boundary.
+ *
  * # FCS-2 gate
  *
  * [`FscpReplayGate`] is the replay/freshness store of the gated read: a call is refused without it,
@@ -73,8 +80,15 @@
  * surface here (D28/D39); `plaintextPreview` only renders the text of a plaintext it is given.
  */
 
+import type {
+  FrankingReviewedBlock,
+  FrankingReviewerMissingField,
+  FrankingReviewerResult,
+  FrankingReviewerVerdict,
+} from "../contracts/franking.js";
+
 /** ABI version the wrappers understand (`fscp_abi_version` in the Rust facade). */
-export const FSCP_FACADE_ABI_VERSION = 5;
+export const FSCP_FACADE_ABI_VERSION = 6;
 
 /** Stable numeric failure codes thrown by the Rust facade. */
 export const FSCP_FACADE_ERROR_CODES = Object.freeze({
@@ -164,6 +178,21 @@ export const FSCP_FACADE_ERROR_CODES = Object.freeze({
    * retry-pending transport error, or a malformed server key), not a soft status.
    */
   orchestrationFailed: 35,
+  /**
+   * No `ownItems` entry matches this profile's agreement key, or no disclosure wrap is addressed to
+   * the matched device: the report cannot be reviewed on this device.
+   */
+  frankingNoDeviceWrap: 36,
+  /**
+   * The franking review params are not the expected camelCase object, or the server franking public
+   * key is not 32 bytes of canonical base64url.
+   */
+  invalidFrankingInput: 37,
+  /**
+   * The own disclosure wrap did not unwrap for this profile, or the disclosure did not open for the
+   * recovered report key.
+   */
+  frankingReviewFailed: 38,
 } as const);
 
 /** Union of the known stable codes; a newer wasm build may report a number outside it. */
@@ -917,6 +946,35 @@ export type FscpEpochCheckParams = FscpProfileRef & Readonly<{ payload: unknown 
  */
 export type FscpEpochCheckResponse = FscpTransportResponse;
 
+/** One disclosure wrap as `GET .../disclosure` returns it. */
+export type FscpFrankingReviewWrap = Readonly<{
+  deviceUuid: string;
+  wrappedKey: string;
+}>;
+
+/** One entry of `wrapTargets.ownItems` of `GET .../server-key`. */
+export type FscpFrankingReviewOwnItem = Readonly<{
+  deviceUuid: string;
+  agreementPublicKeyBase64Url: string;
+}>;
+
+/** Parameters of {@link FscpFacade.reviewFrankingDisclosure}. */
+export type FscpReviewFrankingDisclosureParams = FscpProfileRef &
+  Readonly<{
+    /** `persistedMessageUuid` of the report (from report meta, not the disclosure DTO). */
+    persistedMessageUuid: string;
+    /** Reviewer account id the wrap AAD is scoped to. */
+    viewerUserUuid: string;
+    /** `disclosureCiphertext` of `GET .../disclosure`. */
+    disclosureCiphertext: string;
+    /** `wraps` of the same disclosure response. */
+    wraps: readonly FscpFrankingReviewWrap[];
+    /** `wrapTargets.ownItems` of `GET .../server-key`. */
+    ownItems: readonly FscpFrankingReviewOwnItem[];
+    /** `publicKeyBase64Url` of `GET .../server-key`. */
+    serverFrankingPublicKeyBase64Url: string;
+  }>;
+
 /** Typed FSCP facade over one instantiated wasm module. */
 export type FscpFacade = {
   /** ABI version reported by the module (already checked against {@link FSCP_FACADE_ABI_VERSION}). */
@@ -1042,6 +1100,17 @@ export type FscpFacade = {
   ensureKeyBackup(params: FscpEnsureKeyBackupParams): Promise<FscpEnsureKeyBackupResult>;
   /** `POST` the FSCP epoch check and return the transport envelope of the answer. */
   checkEpoch(params: FscpEpochCheckParams): Promise<FscpEpochCheckResponse>;
+  /**
+   * Review one franking disclosure for this profile's own device.
+   *
+   * The caller passes the frozen disclosure ciphertext and wraps, the server key's
+   * `wrapTargets.ownItems` roster and the report scope; Rust matches the stored profile's
+   * agreement key, unwraps the report content key and returns the blocks with the verdict. The
+   * agreement private key never leaves Rust.
+   */
+  reviewFrankingDisclosure(
+    params: FscpReviewFrankingDisclosureParams,
+  ): Promise<FrankingReviewerResult>;
 };
 
 /**
@@ -1116,6 +1185,8 @@ export type FscpWasmGlue = {
   fscp_sync_on_login(paramsJson: string): Promise<string>;
   fscp_ensure_key_backup(paramsJson: string): Promise<string>;
   fscp_check_epoch(paramsJson: string): Promise<string>;
+  /** Reviewer-side franking disclosure: own wrap selection and verdict from the stored profile. */
+  fscp_review_franking_disclosure(paramsJson: string): Promise<string>;
   FscpSessionState: unknown;
   FscpReplayGate: unknown;
 };
@@ -1474,6 +1545,12 @@ function createFacade(glue: FscpWasmGlue): FscpFacade {
               payload: params.payload,
             }),
           ),
+        ),
+      ),
+    reviewFrankingDisclosure: (params) =>
+      guardedAsync(async () =>
+        parseFrankingReviewResult(
+          await glue.fscp_review_franking_disclosure(JSON.stringify(params)),
         ),
       ),
   };
@@ -2080,6 +2157,55 @@ function parseEpochCheckResponse(raw: string): FscpEpochCheckResponse {
   throw new FscpFacadeError(`FSCP facade returned an unexpected ${what}`, null);
 }
 
+/** Frozen missing-field names of an `unverifiable` franking verdict. */
+const FRANKING_REVIEW_MISSING_FIELDS: readonly FrankingReviewerMissingField[] = Object.freeze([
+  "frankingKeyBase64Url",
+  "frankTagBase64Url",
+  "serverFrankReceipt",
+]);
+
+function parseFrankingReviewResult(raw: string): FrankingReviewerResult {
+  const what = "franking review result";
+  const record = parseJsonRecord(raw, what);
+  const blocks = record.blocks;
+  if (blocks !== null && !Array.isArray(blocks)) {
+    throw new FscpFacadeError(`FSCP facade returned ${what} without blocks`, null);
+  }
+  return {
+    // Block shapes are the FSCP plaintext model owned by the protocol, not by this wrapper.
+    blocks: blocks === null ? null : (blocks as readonly FrankingReviewedBlock[]),
+    verified: parseFrankingReviewVerdict(requiredRecord(record, "verified", what)),
+  };
+}
+
+function parseFrankingReviewVerdict(
+  verdict: Record<string, unknown>,
+): FrankingReviewerVerdict {
+  if (verdict.ok === true) return { ok: true };
+  if (verdict.ok !== false) {
+    throw new FscpFacadeError("FSCP facade returned an unexpected franking verdict", null);
+  }
+  if (verdict.reason === "commit-mismatch" || verdict.reason === "receipt-signature-invalid") {
+    return { ok: false, reason: verdict.reason };
+  }
+  if (verdict.reason === "unverifiable") {
+    const missing = requiredArray(verdict, "missing", "franking verdict").map((field) => {
+      if (
+        typeof field === "string" &&
+        (FRANKING_REVIEW_MISSING_FIELDS as readonly string[]).includes(field)
+      ) {
+        return field as FrankingReviewerMissingField;
+      }
+      throw new FscpFacadeError(
+        "FSCP facade returned an unexpected franking missing field",
+        null,
+      );
+    });
+    return { ok: false, reason: "unverifiable", missing };
+  }
+  throw new FscpFacadeError("FSCP facade returned an unexpected franking reason", null);
+}
+
 /** Runtime check that the loaded module is the `fscp` wasm-bindgen profile. */
 function assertFscpWasmGlue(module: unknown): FscpWasmGlue {
   if (typeof module !== "object" || module === null) {
@@ -2124,6 +2250,7 @@ function assertFscpWasmGlue(module: unknown): FscpWasmGlue {
     typeof candidate.fscp_sync_on_login === "function" &&
     typeof candidate.fscp_ensure_key_backup === "function" &&
     typeof candidate.fscp_check_epoch === "function" &&
+    typeof candidate.fscp_review_franking_disclosure === "function" &&
     typeof candidate.FscpSessionState === "function" &&
     typeof candidate.FscpReplayGate === "function";
   if (!shape) {
