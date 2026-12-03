@@ -47,6 +47,12 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   if (!plugins.some((p) => p === "./plugins/with_flora_secure_push" || (Array.isArray(p) && p[0] === "./plugins/with_flora_secure_push"))) {
     plugins.push("./plugins/with_flora_secure_push");
   }
+  if (!plugins.some((p) => p === "./plugins/with_flora_camera" || (Array.isArray(p) && p[0] === "./plugins/with_flora_camera"))) {
+    plugins.push("./plugins/with_flora_camera");
+  }
+  if (!plugins.some((p) => p === "./plugins/with_flora_audio" || (Array.isArray(p) && p[0] === "./plugins/with_flora_audio"))) {
+    plugins.push("./plugins/with_flora_audio");
+  }
 
   const androidBase = { ...config.android };
   const iosBundleIdentifier = isDev
