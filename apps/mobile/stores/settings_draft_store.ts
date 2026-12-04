@@ -11,7 +11,7 @@ import {
   apiUpdateProfile,
 } from "@flora/client-core/auth";
 import type { MeResponse } from "@flora/client-core/contracts";
-import type { ImagePickerAsset } from "expo-image-picker";
+import type { FloraCameraAsset } from "flora-camera";
 import { create } from "zustand";
 import { avatarUploadErrorMessage, uploadAvatarFromPickerAsset } from "@/lib/avatar_upload";
 import { isNativePushEnabled } from "@/lib/push_capabilities";
@@ -58,7 +58,7 @@ export {
 
 /** Локальный черновик аватара — на сервер уходит только в saveAll. */
 export type SettingsAvatarPending =
-  | { kind: "upload"; asset: ImagePickerAsset }
+  | { kind: "upload"; asset: FloraCameraAsset }
   | { kind: "remove" };
 
 type SettingsDraftState = {

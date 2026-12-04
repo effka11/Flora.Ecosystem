@@ -1,71 +1,88 @@
 import { Alert } from "react-native";
 
+import type { FloraCameraAsset } from "flora-camera";
+import type { FloraFileAsset } from "flora-files";
 import type { PickedMusicFile } from "@/lib/music/music_upload";
 
-const NATIVE_REBUILD_HINT =
-  "Выбор файлов доступен после пересборки dev build (expo run:android) с expo-document-picker.";
+export const MUSIC_PICKER_MODULE_UNAVAILABLE_MESSAGE =
+  "Выбор файлов доступен после пересборки dev build (expo run:android) с нативными модулями Flora.";
 
-type PickerAsset = {
-  uri: string;
-  name?: string | null;
-  mimeType?: string | null;
-  size?: number | null;
-  fileSize?: number | null;
-  type?: string | null;
-};
+export const MUSIC_PICKER_BUSY_MESSAGE =
+  "Другое окно выбора уже открыто. Закройте его и попробуйте снова.";
 
-function pickedAssetToFile(asset: PickerAsset): PickedMusicFile {
+const MUSIC_PICKER_ALERT_TITLE = "Выбор файла";
+
+/** Maps a `flora-files` document asset onto the upload DTO. */
+export function floraFileAssetToPickedMusicFile(asset: FloraFileAsset): PickedMusicFile {
   return {
     uri: asset.uri,
-    name: asset.name || asset.uri.split("/").pop() || "file",
-    mimeType: asset.mimeType ?? (asset.type ? `image/${asset.type}` : null),
-    size: asset.size ?? asset.fileSize ?? null,
+    name: asset.name,
+    mimeType: asset.mimeType,
+    size: asset.sizeBytes,
   };
 }
 
-function isMissingNativeModuleError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
-  return message.includes("Cannot find native module") || message.includes("ExpoDocumentPicker");
+/** Maps a `flora-camera` gallery asset onto the upload DTO. */
+export function floraCameraAssetToPickedMusicFile(asset: FloraCameraAsset): PickedMusicFile {
+  return {
+    uri: asset.uri,
+    name: asset.fileName,
+    mimeType: asset.mimeType,
+    size: asset.sizeBytes,
+  };
 }
 
-function showNativePickerUnavailable(): void {
-  Alert.alert("Выбор файла", NATIVE_REBUILD_HINT);
+/**
+ * Reads the stable `code` of a `FloraFilesError` / `FloraCameraError` without
+ * importing the native-backed modules, so the mapping stays unit-testable.
+ */
+export function musicPickerErrorCode(error: unknown): string | null {
+  if (typeof error !== "object" || error === null) return null;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code : null;
+}
+
+/** Returns the alert copy for a picker error code, or null when the error is unexpected. */
+export function musicPickerAlertMessage(code: string | null): string | null {
+  if (code === "module_unavailable") return MUSIC_PICKER_MODULE_UNAVAILABLE_MESSAGE;
+  if (code === "pick_in_progress" || code === "picker_busy") return MUSIC_PICKER_BUSY_MESSAGE;
+  return null;
+}
+
+function showMusicPickerAlert(code: string | null): boolean {
+  const message = musicPickerAlertMessage(code);
+  if (message === null) return false;
+  Alert.alert(MUSIC_PICKER_ALERT_TITLE, message);
+  return true;
 }
 
 export async function pickMusicAudioFile(): Promise<PickedMusicFile | null> {
   try {
-    const DocumentPicker = await import("expo-document-picker");
-    const result = await DocumentPicker.getDocumentAsync({
-      type: ["audio/*", "video/mp4"],
-      copyToCacheDirectory: true,
+    const { pickDocuments } = await import("flora-files");
+    const assets = await pickDocuments({
       multiple: false,
+      mimeTypes: ["audio/*", "video/mp4"],
     });
-    if (result.canceled || !result.assets[0]) return null;
-    return pickedAssetToFile(result.assets[0]);
-  } catch (err) {
-    if (isMissingNativeModuleError(err)) {
-      showNativePickerUnavailable();
-      return null;
-    }
-    throw err;
+    const asset = assets[0];
+    return asset ? floraFileAssetToPickedMusicFile(asset) : null;
+  } catch (error) {
+    if (showMusicPickerAlert(musicPickerErrorCode(error))) return null;
+    throw error;
   }
 }
 
 export async function pickMusicCoverFile(): Promise<PickedMusicFile | null> {
   try {
-    const ImagePicker = await import("expo-image-picker");
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      allowsMultipleSelection: false,
-      quality: 0.9,
+    const { pickImage } = await import("flora-camera");
+    const assets = await pickImage({
+      source: "gallery",
+      mediaType: "images",
+      allowsMultiple: false,
     });
-    if (result.canceled || !result.assets[0]) return null;
-    return pickedAssetToFile(result.assets[0]);
-  } catch (err) {
-    if (isMissingNativeModuleError(err)) {
-      showNativePickerUnavailable();
-      return null;
-    }
-    throw err;
+    const asset = assets[0];
+    return asset ? floraCameraAssetToPickedMusicFile(asset) : null;
+  } catch (error) {
+    if (showMusicPickerAlert(musicPickerErrorCode(error))) return null;
+    throw error;
   }
 }

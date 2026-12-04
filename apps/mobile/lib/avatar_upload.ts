@@ -8,11 +8,32 @@ import {
 } from "@flora/client-core/api";
 import Constants from "expo-constants";
 import { File, UploadType, getInfoAsync } from "expo-file-system";
-import type { ImagePickerAsset } from "expo-image-picker";
+import type { FloraCameraAsset } from "flora-camera";
 import { Image } from "react-native-compressor";
 
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+/** Russian copy for the stable `FloraCameraError` codes the gallery picker can raise. */
+const PICKER_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  module_unavailable:
+    "Выбор фото доступен после пересборки dev build (expo run:android) с модулем flora-camera.",
+  permission_denied: "Нужен доступ к галерее для выбора фото.",
+  picker_busy: "Другое окно выбора уже открыто. Закройте его и попробуйте снова.",
+  asset_too_large: "Фото слишком большое.",
+  asset_unsupported_type: "Этот формат фото не поддерживается.",
+  asset_copy_failed: "Не удалось прочитать выбранное фото.",
+};
+
+function floraCameraErrorMessage(err: unknown): string | null {
+  if (!(err instanceof Error) || err.name !== "FloraCameraError") return null;
+  const code = (err as { code?: unknown }).code;
+  if (typeof code === "string") {
+    const message = PICKER_ERROR_MESSAGES[code];
+    if (message) return message;
+  }
+  return "Не удалось выбрать фото.";
+}
 
 export type AvatarUploadFile = {
   uri: string;
@@ -70,7 +91,7 @@ function parseAvatarUuid(body: string): string {
 }
 
 /** Сжимает/конвертирует изображение перед загрузкой аватара. */
-export async function prepareAvatarUploadFile(asset: ImagePickerAsset): Promise<AvatarUploadFile> {
+export async function prepareAvatarUploadFile(asset: FloraCameraAsset): Promise<AvatarUploadFile> {
   const initialType = normalizeMimeType(asset.mimeType, asset.fileName);
   const initialSize = await fileSize(asset.uri);
   const rawMime = (asset.mimeType ?? "").toLowerCase().split(";")[0].trim();
@@ -142,12 +163,14 @@ async function uploadPreparedAvatarFile(prepared: AvatarUploadFile): Promise<str
   return parseAvatarUuid(result.body);
 }
 
-export async function uploadAvatarFromPickerAsset(asset: ImagePickerAsset): Promise<string> {
+export async function uploadAvatarFromPickerAsset(asset: FloraCameraAsset): Promise<string> {
   const prepared = await prepareAvatarUploadFile(asset);
   return uploadPreparedAvatarFile(prepared);
 }
 
 export function avatarUploadErrorMessage(err: unknown): string {
+  const pickerMessage = floraCameraErrorMessage(err);
+  if (pickerMessage) return pickerMessage;
   if (isApiRequestError(err)) return err.message;
   if (err instanceof Error && err.message.trim().length > 0) return err.message;
   return "Не удалось загрузить аватар.";

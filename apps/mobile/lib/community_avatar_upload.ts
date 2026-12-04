@@ -9,7 +9,7 @@ import {
 import { parseCommunityAvatarUploadResponse } from "@flora/client-core/contracts";
 import Constants from "expo-constants";
 import { File, UploadType } from "expo-file-system";
-import type { ImagePickerAsset } from "expo-image-picker";
+import type { FloraCameraAsset } from "flora-camera";
 import {
   avatarUploadErrorMessage,
   prepareAvatarUploadFile,
@@ -76,7 +76,7 @@ async function uploadCommunityAvatarFile(communityId: string, prepared: AvatarUp
 
 export async function uploadCommunityAvatarFromPickerAsset(
   communityId: string,
-  asset: ImagePickerAsset,
+  asset: FloraCameraAsset,
 ): Promise<string> {
   const prepared = await prepareAvatarUploadFile(asset);
   return uploadCommunityAvatarFile(communityId, prepared);

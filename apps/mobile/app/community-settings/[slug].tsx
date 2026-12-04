@@ -6,7 +6,7 @@ import {
   apiUpdateCommunity,
 } from "@flora/client-core/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import * as ImagePicker from "expo-image-picker";
+import { pickImage, type FloraCameraAsset } from "flora-camera";
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -108,21 +108,19 @@ export default function CommunitySettingsScreen() {
 
   const handlePickAvatar = useCallback(async () => {
     if (!community || avatarBusy) return;
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) {
-      Alert.alert("Аватар", "Нужен доступ к галерее.");
+    let asset: FloraCameraAsset | null = null;
+    try {
+      const assets = await pickImage({ source: "gallery", mediaType: "images" });
+      asset = assets[0] ?? null;
+    } catch (err) {
+      Alert.alert("Аватар", communityAvatarUploadErrorMessage(err));
       return;
     }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 1,
-    });
-    if (result.canceled || !result.assets[0]) return;
+    if (!asset) return;
+
     setAvatarBusy(true);
     try {
-      await uploadCommunityAvatarFromPickerAsset(community.communityId, result.assets[0]);
+      await uploadCommunityAvatarFromPickerAsset(community.communityId, asset);
       setAvatarCacheVersion((v) => v + 1);
       await communityQuery.refetch();
       void queryClient.invalidateQueries({ queryKey: ["communities"] });

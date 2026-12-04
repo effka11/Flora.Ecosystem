@@ -1,7 +1,7 @@
 import { liveGridStyles } from "@/lib/live_grid_styles";
 import { isApiRequestError } from "@flora/client-core/api";
 import { apiDeleteAvatar, apiGetMe } from "@flora/client-core/auth";
-import * as ImagePicker from "expo-image-picker";
+import { pickImage, type FloraCameraAsset } from "flora-camera";
 import { useState } from "react";
 import { ActivityIndicator, Alert, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { FloraAvatar } from "@/components/flora_avatar";
@@ -39,20 +39,16 @@ export function ProfileAvatarEditorModal({
 
   const pickAvatar = async () => {
     setError(null);
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) {
-      setError("Нужен доступ к галерее для выбора фото.");
+    let asset: FloraCameraAsset | null = null;
+    try {
+      const assets = await pickImage({ source: "gallery", mediaType: "images" });
+      asset = assets[0] ?? null;
+    } catch (e) {
+      setError(avatarUploadErrorMessage(e));
       return;
     }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.9,
-    });
-    if (result.canceled || !result.assets[0]) return;
+    if (!asset) return;
 
-    const asset = result.assets[0];
     setBusy(true);
     try {
       await uploadAvatarFromPickerAsset(asset);

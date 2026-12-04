@@ -1,13 +1,21 @@
 /**
  * Imperative shared chat-voice player (no React effect ownership).
+ *
+ * Audio runs in the local `flora-audio` native player: it accepts only local
+ * `file://` sources and reports progress through `getPlayerStatus`, so the
+ * session mirrors polled status instead of player events.
  */
-import { createAudioPlayer, type AudioPlayer } from "expo-audio";
-import { File } from "expo-file-system";
-import { Platform } from "react-native";
 import {
-  ensureVoicePlaybackAudioMode,
-  normalizePlayableAudioUri,
-} from "@/lib/voice_playback_audio";
+  createPlayer,
+  getPlayerStatus,
+  pause,
+  play,
+  releasePlayer,
+  seekTo,
+  type FloraAudioPlayerStatus,
+} from "flora-audio";
+
+import { normalizePlayableAudioUri } from "@/lib/voice_playback_audio";
 import { useMusicStore } from "@/stores/music_store";
 
 type Listener = () => void;
@@ -21,6 +29,33 @@ export type ChatVoiceSession = {
   error: string | null;
 };
 
+/** Status polling cadence; stop ticks are counted per poll. */
+export const CHAT_VOICE_POLL_INTERVAL_MS = 200;
+/** Consecutive stopped polls after playback that finish the session. */
+export const CHAT_VOICE_STOP_TICKS = 2;
+/** Distance to the track end that counts as finished before `playing` drops. */
+export const CHAT_VOICE_END_SLACK_MS = 200;
+
+/** Window for `play()` to report a running player before the start fails. */
+const START_TIMEOUT_MS = 1_000;
+/** Gap between start-confirmation status reads. */
+const START_POLL_MS = 40;
+
+export type ChatVoiceStatusSnapshot = {
+  playing: boolean;
+  positionMs: number;
+  durationMs: number;
+};
+
+export type ChatVoicePollCounters = {
+  sawPlaying: boolean;
+  stoppedTicks: number;
+};
+
+export type ChatVoicePollDecision = ChatVoicePollCounters & {
+  finish: boolean;
+};
+
 let session: ChatVoiceSession = {
   activeId: null,
   uri: null,
@@ -30,9 +65,9 @@ let session: ChatVoiceSession = {
   error: null,
 };
 
-let player: AudioPlayer | null = null;
+let nativePlayerId: string | null = null;
 let playGeneration = 0;
-let watchTimer: ReturnType<typeof setInterval> | null = null;
+let watchTimer: ReturnType<typeof setTimeout> | null = null;
 
 const listeners = new Set<Listener>();
 
@@ -49,115 +84,172 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message.trim() ? err.message : fallback;
+}
+
+/** The native status has no finish flag: the end is derived from the position. */
+function reachedEnd(status: ChatVoiceStatusSnapshot): boolean {
+  return (
+    status.durationMs > 0 &&
+    status.positionMs >= status.durationMs - CHAT_VOICE_END_SLACK_MS &&
+    !status.playing
+  );
+}
+
+/**
+ * Pure finish rule for one poll: once playback was observed, two stopped polls
+ * end the session; a position at the track end ends it even if the stop was
+ * never observed. The counters are carried into the next poll.
+ */
+export function advanceChatVoicePoll(
+  counters: ChatVoicePollCounters,
+  status: ChatVoiceStatusSnapshot,
+): ChatVoicePollDecision {
+  const sawPlaying = counters.sawPlaying || status.playing;
+  const stoppedTicks = status.playing
+    ? 0
+    : counters.stoppedTicks + (counters.sawPlaying ? 1 : 0);
+  return {
+    sawPlaying,
+    stoppedTicks,
+    finish:
+      (sawPlaying && !status.playing && stoppedTicks >= CHAT_VOICE_STOP_TICKS) ||
+      reachedEnd(status),
+  };
+}
+
 function stopWatch(): void {
   if (watchTimer) {
-    clearInterval(watchTimer);
+    clearTimeout(watchTimer);
     watchTimer = null;
   }
 }
 
-function releasePlayer(): void {
-  stopWatch();
-  if (!player) return;
-  try {
-    player.pause();
-  } catch {
-    /* ignore */
-  }
-  try {
-    // SharedObject.release — remove() is not always present on older builds.
-    const releasable = player as AudioPlayer & { remove?: () => void; release?: () => void };
-    if (typeof releasable.remove === "function") releasable.remove();
-    else if (typeof releasable.release === "function") releasable.release();
-  } catch {
-    /* ignore */
-  }
-  player = null;
+/** Takes ownership of the current id so a repeated release is a no-op. */
+function takeNativePlayerId(): string | null {
+  const id = nativePlayerId;
+  nativePlayerId = null;
+  return id;
+}
+
+/**
+ * Pause, optionally rewind, then release a native player. Bridge failures stay
+ * contained: cleanup runs on cancel, error and finish paths and never throws.
+ */
+function disposeNativePlayer(nativeId: string | null, rewind: boolean): void {
+  if (!nativeId) return;
+  void (async () => {
+    try {
+      await pause(nativeId);
+    } catch {
+      // The player may already be gone; the release below still has to run.
+    }
+    if (rewind) {
+      try {
+        await seekTo(nativeId, 0);
+      } catch {
+        // Rewind is cosmetic once the session is idle.
+      }
+    }
+    try {
+      await releasePlayer(nativeId);
+    } catch {
+      // A release failure leaves nothing the session can retry.
+    }
+  })();
 }
 
 function finishPlaybackSession(): void {
   stopWatch();
-  // Pause BEFORE seek — otherwise playWhenReady stays true and seekTo(0)
-  // immediately replays the whole message once more.
-  try {
-    player?.pause();
-  } catch {
-    /* ignore */
-  }
-  try {
-    void player?.seekTo(0);
-  } catch {
-    /* ignore */
-  }
+  // The session goes idle before native cleanup settles: the poll loop is
+  // stopped and a finished bubble must not stay active while the bridge
+  // tears the player down.
   setSession({
     shouldPlay: false,
     playing: false,
     activeId: null,
     error: null,
   });
+  disposeNativePlayer(takeNativePlayerId(), true);
 }
 
-function startWatch(gen: number, playerId: string): void {
+/** Session-level failure for the active bubble; `activeId` is kept so the card shows it. */
+function failActivePlayback(err: unknown): void {
   stopWatch();
-  let sawPlaying = false;
-  let stoppedTicks = 0;
-  watchTimer = setInterval(() => {
-    if (gen !== playGeneration || !player) {
+  const nativeId = takeNativePlayerId();
+  setSession({
+    error: errorMessage(err, "Не удалось воспроизвести"),
+    shouldPlay: false,
+    playing: false,
+  });
+  disposeNativePlayer(nativeId, false);
+}
+
+function startWatch(gen: number, nativeId: string, sawPlaying: boolean): void {
+  stopWatch();
+  let counters: ChatVoicePollCounters = { sawPlaying, stoppedTicks: 0 };
+
+  function stillActive(): boolean {
+    return gen === playGeneration && nativePlayerId === nativeId;
+  }
+
+  async function tick(): Promise<void> {
+    watchTimer = null;
+    if (!stillActive()) {
       stopWatch();
       return;
     }
-    const status = player.currentStatus;
-    const playing = Boolean(player.playing || status.playing);
-    if (playing) {
-      sawPlaying = true;
-      stoppedTicks = 0;
-    } else if (sawPlaying) {
-      stoppedTicks += 1;
+    let status: FloraAudioPlayerStatus;
+    try {
+      status = await getPlayerStatus(nativeId);
+    } catch (err) {
+      if (stillActive()) failActivePlayback(err);
+      return;
     }
-    if (session.playing !== playing) {
-      setSession({ playing });
+    if (!stillActive()) return;
+
+    const decision = advanceChatVoicePoll(counters, status);
+    counters = {
+      sawPlaying: decision.sawPlaying,
+      stoppedTicks: decision.stoppedTicks,
+    };
+    if (session.playing !== status.playing) {
+      setSession({ playing: status.playing });
     }
-    // didJustFinish is flaky on Android local files — also treat sustained stop as end.
-    if (status.didJustFinish || (sawPlaying && !playing && stoppedTicks >= 2)) {
+    if (decision.finish) {
       finishPlaybackSession();
       return;
     }
-    if (status.error && session.activeId === playerId) {
-      stopWatch();
-      setSession({
-        error: status.error,
-        shouldPlay: false,
-        playing: false,
-      });
-    }
-  }, 200);
+    watchTimer = setTimeout(() => {
+      void tick();
+    }, CHAT_VOICE_POLL_INTERVAL_MS);
+  }
+
+  watchTimer = setTimeout(() => {
+    void tick();
+  }, CHAT_VOICE_POLL_INTERVAL_MS);
 }
 
-function resolvePlayableUri(uri: string): string {
-  const normalized = normalizePlayableAudioUri(uri);
-  if (Platform.OS !== "android") return normalized;
-  try {
-    const file = new File(normalized);
-    const contentUri = (file as { contentUri?: string }).contentUri;
-    if (typeof contentUri === "string" && contentUri.length > 0) {
-      return contentUri;
+/**
+ * `play()` only proves the native call returned; the first status read proves
+ * the player is running. A clip that already ended is returned as-is and is
+ * finished by the poll loop through the end-position rule.
+ */
+async function confirmPlaybackStarted(
+  nativeId: string,
+  gen: number,
+): Promise<FloraAudioPlayerStatus> {
+  const deadline = Date.now() + START_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (gen !== playGeneration || nativePlayerId !== nativeId) {
+      throw new Error("cancelled");
     }
-  } catch {
-    /* fall through */
+    const status = await getPlayerStatus(nativeId);
+    if (status.playing || reachedEnd(status)) return status;
+    await sleep(START_POLL_MS);
   }
-  return normalized;
-}
-
-async function waitUntilReady(p: AudioPlayer, gen: number, timeoutMs = 10000): Promise<void> {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    if (gen !== playGeneration) throw new Error("cancelled");
-    const status = p.currentStatus;
-    if (status.error) throw new Error(status.error);
-    if (status.isLoaded || p.isLoaded || (p.duration ?? 0) > 0) return;
-    await sleep(40);
-  }
-  throw new Error(p.currentStatus.error || "Аудио не загрузилось");
+  throw new Error("Плеер не запустил воспроизведение");
 }
 
 export function subscribeChatVoicePlayer(listener: Listener): () => void {
@@ -178,17 +270,14 @@ export function isChatVoicePlaying(playerId: string): boolean {
 export function pauseChatVoicePlayback(): void {
   playGeneration += 1;
   stopWatch();
-  try {
-    player?.pause();
-  } catch {
-    /* ignore */
-  }
+  const nativeId = takeNativePlayerId();
   setSession({
     shouldPlay: false,
     playing: false,
     activeId: null,
     error: null,
   });
+  disposeNativePlayer(nativeId, false);
 }
 
 export async function toggleChatVoicePlayback(
@@ -215,9 +304,8 @@ export async function toggleChatVoicePlayback(
     /* music store optional */
   }
 
-  await ensureVoicePlaybackAudioMode();
-
-  const playable = resolvePlayableUri(uri.trim());
+  // The native player opens local files itself and rejects every other scheme.
+  const playable = normalizePlayableAudioUri(uri.trim());
   const gen = ++playGeneration;
 
   setSession({
@@ -229,50 +317,29 @@ export async function toggleChatVoicePlayback(
     error: null,
   });
 
+  disposeNativePlayer(takeNativePlayerId(), false);
+
   try {
-    if (typeof createAudioPlayer !== "function") {
-      throw new Error("createAudioPlayer недоступен — пересоберите dev client");
+    const created = await createPlayer(playable);
+    if (gen !== playGeneration) {
+      disposeNativePlayer(created.playerId, false);
+      return;
     }
+    nativePlayerId = created.playerId;
 
-    releasePlayer();
-    player = createAudioPlayer(playable, {
-      updateInterval: 200,
-      keepAudioSessionActive: true,
-    });
-
-    await waitUntilReady(player, gen);
+    await play(created.playerId);
     if (gen !== playGeneration) return;
 
-    player.volume = 1;
-    player.play();
-
-    for (let i = 0; i < 25; i++) {
-      if (gen !== playGeneration) return;
-      if (player.playing || player.currentStatus.playing) break;
-      if (player.currentStatus.error) {
-        throw new Error(player.currentStatus.error);
-      }
-      await sleep(40);
-    }
+    const status = await confirmPlaybackStarted(created.playerId, gen);
     if (gen !== playGeneration) return;
 
-    const playing = Boolean(player.playing || player.currentStatus.playing);
-    if (!playing && !(player.isLoaded || player.currentStatus.isLoaded)) {
-      throw new Error(player.currentStatus.error || "Плеер не запустил воспроизведение");
-    }
-
-    setSession({ playing: true, shouldPlay: true, error: null });
-    startWatch(gen, playerId);
+    setSession({ playing: status.playing, shouldPlay: true, error: null });
+    startWatch(gen, created.playerId, status.playing);
   } catch (err) {
     if (gen !== playGeneration) return;
-    const message = err instanceof Error ? err.message : "Не удалось воспроизвести";
+    const message = errorMessage(err, "Не удалось воспроизвести");
     if (message === "cancelled") return;
-    releasePlayer();
-    setSession({
-      error: message,
-      shouldPlay: false,
-      playing: false,
-    });
+    failActivePlayback(err);
     throw err instanceof Error ? err : new Error(message);
   }
 }

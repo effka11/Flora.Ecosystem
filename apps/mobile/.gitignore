@@ -44,8 +44,6 @@ google-services.dev.json
 *.tsbuildinfo
 
 # generated native folders
-/ios
-/android
 /android_gen
 /.prebuild-stage*
 /vendor

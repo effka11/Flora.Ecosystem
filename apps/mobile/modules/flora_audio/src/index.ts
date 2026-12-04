@@ -11,6 +11,9 @@ export const FLORA_AUDIO_MAX_UPLOAD_BYTES = 14 * 1024 * 1024;
 
 export const FLORA_AUDIO_MIME_TYPE = "audio/mp4" as const;
 
+/** dBFS floor of the recording meter: silence, an idle recorder and a missing module. */
+export const FLORA_AUDIO_SILENCE_DBFS = -160;
+
 export type FloraPermission = {
   granted: boolean;
   canAskAgain: boolean;
@@ -81,6 +84,7 @@ export type FloraAudioNativeModule = {
   stopRecording(): Promise<unknown>;
   cancelRecording(): Promise<void>;
   getRecordingStatus(): Promise<unknown>;
+  getRecordingLevel(): Promise<unknown>;
   createPlayer(sourceUri: string): Promise<unknown>;
   play(playerId: string): Promise<void>;
   pause(playerId: string): Promise<void>;
@@ -107,6 +111,7 @@ export type FloraAudio = {
   stopRecording(): Promise<FloraAudioRecording | null>;
   cancelRecording(): Promise<void>;
   getRecordingStatus(): Promise<FloraAudioStatus>;
+  getRecordingLevel(): Promise<number>;
   createPlayer(sourceUri: string): Promise<FloraAudioPlayer>;
   play(playerId: string): Promise<void>;
   pause(playerId: string): Promise<void>;
@@ -177,6 +182,13 @@ function readRecording(value: unknown): FloraAudioRecording | null {
     durationMs: Math.round(durationMs),
     sizeBytes: Math.round(sizeBytes),
   };
+}
+
+function readRecordingLevel(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return FLORA_AUDIO_SILENCE_DBFS;
+  }
+  return Math.min(0, Math.max(FLORA_AUDIO_SILENCE_DBFS, value));
 }
 
 function readNativeErrorCode(error: unknown): string | null {
@@ -281,6 +293,9 @@ function createUnavailableFloraAudio(): FloraAudio {
     async getRecordingStatus() {
       return "idle";
     },
+    async getRecordingLevel() {
+      return FLORA_AUDIO_SILENCE_DBFS;
+    },
     async createPlayer() {
       throw new FloraAudioError(FLORA_AUDIO_ERROR_CODES.moduleUnavailable);
     },
@@ -370,6 +385,15 @@ export function createFloraAudio(native: FloraAudioNativeModule | null): FloraAu
         return status === "recording" ? "recording" : "idle";
       } catch {
         return "idle";
+      }
+    },
+
+    async getRecordingLevel() {
+      try {
+        return readRecordingLevel(await native.getRecordingLevel());
+      } catch {
+        // A metering poll is best-effort: a bridge failure reads as silence, never as an error.
+        return FLORA_AUDIO_SILENCE_DBFS;
       }
     },
 
@@ -468,6 +492,10 @@ export function cancelRecording(): Promise<void> {
 
 export function getRecordingStatus(): Promise<FloraAudioStatus> {
   return audio.getRecordingStatus();
+}
+
+export function getRecordingLevel(): Promise<number> {
+  return audio.getRecordingLevel();
 }
 
 export function createPlayer(sourceUri: string): Promise<FloraAudioPlayer> {

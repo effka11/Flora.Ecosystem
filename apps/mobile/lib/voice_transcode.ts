@@ -145,8 +145,8 @@ async function transcodeWithFfmpeg(inputUri: string): Promise<TranscodedVoice> {
 }
 
 /**
- * Нативная запись expo-audio (AAC-LC .m4a) — основной путь.
- * FFmpeg только для сжатия слишком больших файлов; при сомнении — оригинал.
+ * Native Flora recording (AAC-LC .m4a) is the primary path.
+ * FFmpeg only compresses oversized files; when in doubt — the original.
  */
 export async function transcodeVoiceToHeAac(inputUri: string): Promise<TranscodedVoice> {
   const source = new File(inputUri);

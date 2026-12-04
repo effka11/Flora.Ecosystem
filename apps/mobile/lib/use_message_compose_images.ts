@@ -1,4 +1,4 @@
-import * as ImagePicker from "expo-image-picker";
+import { FloraCameraError, pickImage, type FloraCameraAsset } from "flora-camera";
 import { useCallback, useState } from "react";
 import {
   MAX_MESSAGE_IMAGES,
@@ -17,6 +17,15 @@ export type DraftMessageImage = {
 
 function newDraftId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** Russian copy for gallery picker failures; the module's own messages are English. */
+function galleryPickError(error: unknown): string {
+  if (error instanceof FloraCameraError) {
+    if (error.code === "module_unavailable") return "Галерея недоступна на устройстве.";
+    if (error.code === "permission_denied") return "Нужен доступ к галерее.";
+  }
+  return "Не удалось открыть галерею.";
 }
 
 export function useMessageComposeImages() {
@@ -54,27 +63,24 @@ export function useMessageComposeImages() {
   }, []);
 
   const pickImages = useCallback(async (): Promise<string | null> => {
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) return "Нужен доступ к галерее.";
-
     const remaining = MAX_MESSAGE_IMAGES - images.length;
     if (remaining <= 0) return `Можно прикрепить не более ${MAX_MESSAGE_IMAGES} фото.`;
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      allowsMultipleSelection: true,
-      selectionLimit: remaining,
-      quality: 1,
-    });
-    if (result.canceled || result.assets.length === 0) return null;
+    let assets: FloraCameraAsset[];
+    try {
+      assets = await pickImage({ source: "gallery", mediaType: "images", allowsMultiple: true });
+    } catch (error) {
+      return galleryPickError(error);
+    }
+    if (assets.length === 0) return null;
 
     let added = 0;
     let skippedInvalid = 0;
     let skippedLimit = 0;
     const nextDrafts: DraftMessageImage[] = [];
-    const prepareJobs: { id: string; asset: ImagePicker.ImagePickerAsset }[] = [];
+    const prepareJobs: { id: string; asset: FloraCameraAsset }[] = [];
 
-    for (const asset of result.assets) {
+    for (const asset of assets) {
       if (images.length + nextDrafts.length >= MAX_MESSAGE_IMAGES) {
         skippedLimit += 1;
         continue;

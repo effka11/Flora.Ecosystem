@@ -17,6 +17,7 @@ public final class FloraAudioModule: Module {
     static let maxUploadBytes = 14 * 1024 * 1024
     static let sizeStopMarginBytes = 64 * 1024
     static let sizeCheckInterval: TimeInterval = 0.25
+    static let minLevelDbfs: Double = -160
   }
 
   private enum ErrorCode {
@@ -79,6 +80,10 @@ public final class FloraAudioModule: Module {
 
     AsyncFunction("getRecordingStatus") { () -> String in
       self.recorder == nil ? "idle" : "recording"
+    }.runOnQueue(.main)
+
+    AsyncFunction("getRecordingLevel") { () -> Double in
+      self.recordingLevel()
     }.runOnQueue(.main)
 
     AsyncFunction("createPlayer") { (sourceUri: String, promise: Promise) in
@@ -165,6 +170,7 @@ public final class FloraAudioModule: Module {
         AVEncoderBitRateKey: 64_000,
         AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
       ])
+      newRecorder.isMeteringEnabled = true
       guard newRecorder.prepareToRecord(), newRecorder.record() else {
         throw audioError(ErrorCode.recordingFailed, "The voice recorder could not start.")
       }
@@ -241,6 +247,20 @@ public final class FloraAudioModule: Module {
     pendingFailureCode = nil
     cancelRequested = true
     deactivateSession()
+  }
+
+  /// Live dBFS reading of the active capture. Metering is enabled at start; the surface reads as
+  /// silence when no recorder is running and is clamped to [-160, 0].
+  private func recordingLevel() -> Double {
+    guard let active = recorder else {
+      return Limits.minLevelDbfs
+    }
+    active.updateMeters()
+    let power = Double(active.averagePower(forChannel: 0))
+    guard power.isFinite else {
+      return Limits.minLevelDbfs
+    }
+    return min(0, max(Limits.minLevelDbfs, power))
   }
 
   /// Finalizes the capture without a caller, e.g. on the duration/size cap or an interruption.

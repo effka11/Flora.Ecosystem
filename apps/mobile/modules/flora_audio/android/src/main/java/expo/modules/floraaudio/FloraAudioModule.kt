@@ -27,6 +27,7 @@ import java.util.TimeZone
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.log10
 import kotlin.math.roundToLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -45,6 +46,10 @@ private const val MAX_UPLOAD_BYTES = 14L * 1024L * 1024L
 // buffers flushed by `stop()` while keeping the finalized file under the hard cap.
 private const val SIZE_STOP_MARGIN_BYTES = 64L * 1024L
 private const val SIZE_CHECK_INTERVAL_MS = 250L
+
+// dBFS floor of the recording meter; also the answer while idle and after a metering failure.
+private const val MIN_LEVEL_DBFS = -160.0
+private const val MAX_AMPLITUDE = 32_767.0
 
 private const val ERROR_ALREADY_RECORDING = "recording_already_in_progress"
 private const val ERROR_NOT_RECORDING = "not_recording"
@@ -103,6 +108,10 @@ class FloraAudioModule : Module() {
 
     AsyncFunction("getRecordingStatus") {
       if (recorder == null) "idle" else "recording"
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("getRecordingLevel") {
+      currentRecordingLevel()
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("createPlayer") Coroutine { sourceUri: String ->
@@ -232,6 +241,25 @@ class FloraAudioModule : Module() {
     pendingAsset = null
     pendingFailureCode = null
     cancelRequested = true
+  }
+
+  private fun currentRecordingLevel(): Double {
+    val active = recorder ?: return MIN_LEVEL_DBFS
+    // getMaxAmplitude resets on read, so each poll covers the interval since the previous one.
+    val amplitude = try {
+      active.maxAmplitude
+    } catch (_: Exception) {
+      // Metering is advisory: a recorder that cannot report reads as silence.
+      return MIN_LEVEL_DBFS
+    }
+    if (amplitude <= 0) {
+      return MIN_LEVEL_DBFS
+    }
+    val dbfs = 20.0 * log10(amplitude / MAX_AMPLITUDE)
+    if (!dbfs.isFinite()) {
+      return MIN_LEVEL_DBFS
+    }
+    return dbfs.coerceIn(MIN_LEVEL_DBFS, 0.0)
   }
 
   private fun finalizeRecording(): Map<String, Any> {

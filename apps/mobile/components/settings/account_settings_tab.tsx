@@ -1,4 +1,4 @@
-import * as ImagePicker from "expo-image-picker";
+import { pickImage } from "flora-camera";
 import { router } from "expo-router";
 import { useState } from "react";
 import {
@@ -15,6 +15,7 @@ import { FloraAvatar } from "@/components/flora_avatar";
 import { ProfileStatusField } from "@/components/profile/profile_status_field";
 import { BirthDateField } from "@/components/settings/birth_date_field";
 import { settingsUi as ui } from "@/components/settings/settings_ui";
+import { avatarUploadErrorMessage } from "@/lib/avatar_upload";
 import { floraColors, floraSpacing } from "@/lib/theme";
 import { useSessionStore } from "@/stores/session_store";
 import { useSettingsDraftStore } from "@/stores/settings_draft_store";
@@ -58,21 +59,14 @@ export function AccountSettingsTab({ searchQuery }: AccountSettingsTabProps) {
 
   const pickAvatar = async () => {
     setLocalError(null);
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) {
-      setLocalError("Нужен доступ к галерее для выбора фото.");
-      return;
-    }
     setPickerBusy(true);
     try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images"],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.9,
-      });
-      if (result.canceled || !result.assets[0]) return;
-      setAvatarPending({ kind: "upload", asset: result.assets[0] });
+      const assets = await pickImage({ source: "gallery", mediaType: "images" });
+      const asset = assets[0];
+      if (!asset) return;
+      setAvatarPending({ kind: "upload", asset });
+    } catch (e) {
+      setLocalError(avatarUploadErrorMessage(e));
     } finally {
       setPickerBusy(false);
     }

@@ -9,6 +9,7 @@ import {
   createFloraAudio,
   createPlayer,
   getPlayerStatus,
+  getRecordingLevel,
   getRecordingStatus,
   pause,
   play,
@@ -115,6 +116,7 @@ function createFakeNative(options: FakeOptions = {}): FakeNative {
       cancelled = true;
     },
     getRecordingStatus: async () => state,
+    getRecordingLevel: async () => (state === "recording" ? -32.5 : -160),
     createPlayer: async (sourceUri: string) => {
       createdSources.push(sourceUri);
       players += 1;
@@ -277,6 +279,73 @@ describe("the recording state machine", () => {
     expect((failure as FloraAudioError).code).toBe(FLORA_AUDIO_ERROR_CODES.recordingFailed);
     expect((failure as Error).message).not.toContain(RECORDING.uri);
     expect((failure as Error).message).not.toContain(RECORDING.fileName);
+  });
+});
+
+describe("the recording level surface", () => {
+  it("passes a dBFS reading through while recording and reports silence while idle", async () => {
+    const native = createFakeNative();
+    const audio = createFloraAudio(native);
+
+    await expect(audio.getRecordingLevel()).resolves.toBe(-160);
+    await audio.startRecording();
+    await expect(audio.getRecordingLevel()).resolves.toBe(-32.5);
+    await audio.stopRecording();
+    await expect(audio.getRecordingLevel()).resolves.toBe(-160);
+  });
+
+  it("clamps a reading into the [-160, 0] dBFS range", async () => {
+    const native = createFakeNative();
+    const audio = createFloraAudio(native);
+    const cases: [unknown, number][] = [
+      [1.5, 0],
+      [0, 0],
+      [-0.5, -0.5],
+      [-159.75, -159.75],
+      [-400, -160],
+    ];
+
+    for (const [level, expected] of cases) {
+      native.getRecordingLevel = async () => level;
+      await expect(audio.getRecordingLevel()).resolves.toBe(expected);
+    }
+  });
+
+  it("reads a malformed reading as silence", async () => {
+    const native = createFakeNative();
+    const audio = createFloraAudio(native);
+    const malformed: unknown[] = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      undefined,
+      null,
+      "loud",
+      {},
+      true,
+    ];
+
+    for (const level of malformed) {
+      native.getRecordingLevel = async () => level;
+      await expect(audio.getRecordingLevel()).resolves.toBe(-160);
+    }
+  });
+
+  it("reads a failed poll as silence instead of throwing", async () => {
+    const native = createFakeNative();
+    native.getRecordingLevel = async () => {
+      throw nativeFailure("E_METERING", "metering bridge is gone");
+    };
+    const audio = createFloraAudio(native);
+
+    await expect(audio.getRecordingLevel()).resolves.toBe(-160);
+  });
+
+  it("resolves silence without the native module", async () => {
+    const audio = createFloraAudio(null);
+
+    await expect(audio.getRecordingLevel()).resolves.toBe(-160);
+    await expect(getRecordingLevel()).resolves.toBe(-160);
   });
 });
 

@@ -1,5 +1,5 @@
-import * as ImagePicker from "expo-image-picker";
 import { getInfoAsync } from "expo-file-system";
+import { FloraCameraError, pickImage, type FloraCameraAsset } from "flora-camera";
 import { useCallback, useState } from "react";
 import { Image } from "react-native-compressor";
 import {
@@ -39,7 +39,16 @@ function newDraftId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function normalizeImageMime(mimeType?: string | null, fileName?: string | null): string | null {
+/** Russian copy for gallery picker failures; the module's own messages are English. */
+function galleryPickError(error: unknown): string {
+  if (error instanceof FloraCameraError) {
+    if (error.code === "module_unavailable") return "Галерея недоступна на устройстве.";
+    if (error.code === "permission_denied") return "Нужен доступ к галерее.";
+  }
+  return "Не удалось открыть галерею.";
+}
+
+export function normalizeImageMime(mimeType?: string | null, fileName?: string | null): string | null {
   const raw = (mimeType ?? "").toLowerCase().split(";")[0].trim();
   if (ALLOWED_IMAGE_TYPES.has(raw)) return raw;
   const ext = (fileName ?? "").split(".").pop()?.toLowerCase();
@@ -49,7 +58,7 @@ function normalizeImageMime(mimeType?: string | null, fileName?: string | null):
   return null;
 }
 
-function normalizeVideoMime(mimeType?: string | null, fileName?: string | null): string | null {
+export function normalizeVideoMime(mimeType?: string | null, fileName?: string | null): string | null {
   const raw = (mimeType ?? "").toLowerCase().split(";")[0].trim();
   if (ALLOWED_VIDEO_TYPES.has(raw)) return raw;
   const name = (fileName ?? "").toLowerCase();
@@ -76,7 +85,7 @@ async function fileSize(uri: string): Promise<number | null> {
   }
 }
 
-async function preparePostImage(asset: ImagePicker.ImagePickerAsset): Promise<ComposeUploadFile> {
+async function preparePostImage(asset: FloraCameraAsset): Promise<ComposeUploadFile> {
   const initialType = normalizeImageMime(asset.mimeType, asset.fileName);
   if (!initialType) throw new Error("Поддерживаются JPEG, PNG и WebP до 5 МБ.");
 
@@ -129,24 +138,21 @@ export function useComposePostMedia() {
   }, []);
 
   const pickImages = useCallback(async (): Promise<string | null> => {
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) return "Нужен доступ к галерее.";
-
     const remaining = MAX_POST_IMAGES - images.length;
     if (remaining <= 0) return `Можно прикрепить не более ${MAX_POST_IMAGES} фото.`;
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      allowsMultipleSelection: true,
-      selectionLimit: remaining,
-      quality: 1,
-    });
-    if (result.canceled || result.assets.length === 0) return null;
+    let assets: FloraCameraAsset[];
+    try {
+      assets = await pickImage({ source: "gallery", mediaType: "images", allowsMultiple: true });
+    } catch (error) {
+      return galleryPickError(error);
+    }
+    if (assets.length === 0) return null;
 
     const nextDrafts: DraftPostImage[] = [];
     let skippedInvalid = 0;
 
-    for (const asset of result.assets) {
+    for (const asset of assets) {
       if (images.length + nextDrafts.length >= MAX_POST_IMAGES) break;
       const id = newDraftId();
       nextDrafts.push({
@@ -190,24 +196,22 @@ export function useComposePostMedia() {
   }, [images.length]);
 
   const pickVideo = useCallback(async (): Promise<string | null> => {
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) return "Нужен доступ к галерее.";
+    let assets: FloraCameraAsset[];
+    try {
+      assets = await pickImage({ source: "gallery", mediaType: "videos", allowsMultiple: false });
+    } catch (error) {
+      return galleryPickError(error);
+    }
+    const asset = assets[0];
+    if (!asset) return null;
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["videos"],
-      allowsMultipleSelection: false,
-      quality: 1,
-    });
-    if (result.canceled || !result.assets[0]) return null;
-
-    const asset = result.assets[0];
     const mime = normalizeVideoMime(asset.mimeType, asset.fileName);
-    if (!mime) return "Поддерживаются MP4, MOV, WebM и MKV.";
+    if (!mime) return "Поддерживаются MP4 и MOV.";
 
-    const size = asset.fileSize ?? (await fileSize(asset.uri));
-    if (size != null && size > MAX_POST_VIDEO_BYTES) return "Видео до 200 МБ.";
+    // The camera module reports the copied file's size; no extra stat call.
+    if (asset.sizeBytes > MAX_POST_VIDEO_BYTES) return "Видео до 200 МБ.";
 
-    const name = asset.fileName?.trim() || "video.mp4";
+    const name = asset.fileName.trim() || "video.mp4";
     setVideo({
       id: newDraftId(),
       uri: asset.uri,

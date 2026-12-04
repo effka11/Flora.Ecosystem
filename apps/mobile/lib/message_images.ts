@@ -1,11 +1,20 @@
-import type { ImagePickerAsset } from "expo-image-picker";
 import { getInfoAsync } from "expo-file-system";
+import type { FloraCameraAsset } from "flora-camera";
 import { Image } from "react-native-compressor";
 
 /** Синхронно с Web `message_images.ts` и `MaxMessageImageBytes` на API. */
 export const MAX_MESSAGE_IMAGES = 10;
 export const MAX_MESSAGE_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_PREPARE_MAX_LONG_SIDE = 2048;
+
+/**
+ * Structural subset of `FloraCameraAsset` used here. Keeps picker consumers
+ * typed against the local camera module instead of Expo's picker asset.
+ */
+export type MessageImagePickerAsset = Pick<
+  FloraCameraAsset,
+  "uri" | "fileName" | "mimeType" | "width" | "height"
+>;
 
 const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
@@ -34,7 +43,7 @@ export type PreparedMessageImage = {
   fileName: string;
 };
 
-function normalizeMimeType(mimeType?: string | null, fileName?: string | null): string | null {
+export function normalizeMimeType(mimeType?: string | null, fileName?: string | null): string | null {
   const raw = (mimeType ?? "").toLowerCase().split(";")[0].trim();
   if (ALLOWED_TYPES.has(raw)) return raw;
   const ext = (fileName ?? "").split(".").pop()?.toLowerCase();
@@ -45,13 +54,12 @@ function normalizeMimeType(mimeType?: string | null, fileName?: string | null): 
 }
 
 export function isSupportedMessageImageAsset(
-  asset: Pick<ImagePickerAsset, "type" | "mimeType" | "fileName">,
+  asset: Pick<FloraCameraAsset, "mimeType" | "fileName">,
 ): boolean {
-  if (asset.type != null && asset.type !== "image" && asset.type !== "livePhoto") return false;
   const mime = (asset.mimeType ?? "").toLowerCase().split(";")[0].trim();
   if (mime !== "" && !mime.startsWith("image/")) return false;
-  // Пустой/неизвестный MIME у контент-провайдера не повод выбрасывать фото:
-  // подготовка перекодирует его в JPEG. Отсеиваем только не-изображения.
+  // An empty/unknown MIME from a content provider is not a reason to discard a
+  // photo: preparation re-encodes it to JPEG. Only non-images are filtered out.
   return true;
 }
 
@@ -85,7 +93,9 @@ export function messageImageAttachError(result: MergeMessageImagesResult): strin
 }
 
 /** Сжимает фото перед E2E-отправкой (как prepareMessageImage на вебе). */
-export async function prepareMessageImageFromAsset(asset: ImagePickerAsset): Promise<PreparedMessageImage> {
+export async function prepareMessageImageFromAsset(
+  asset: MessageImagePickerAsset,
+): Promise<PreparedMessageImage> {
   const initialType = normalizeMimeType(asset.mimeType, asset.fileName);
 
   const initialSize = await fileSize(asset.uri);
