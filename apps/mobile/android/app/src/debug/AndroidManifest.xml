@@ -7,7 +7,7 @@
         <activity
             android:name=".shell.FloraShellActivity"
             android:exported="true"
-            android:label="Flora Shell"
+            android:label="@string/flora_shell_activity_label"
             android:theme="@style/AppTheme">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

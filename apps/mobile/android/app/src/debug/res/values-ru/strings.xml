@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug-only native shell strings (P7-3 M1), Russian locale. -->
+<resources>
+    <string name="flora_shell_activity_label">Flora Shell</string>
+
+    <string name="flora_shell_title">Flora</string>
+    <string name="flora_shell_back">Назад</string>
+
+    <string name="flora_shell_welcome_subtitle">Нативный каркас M1</string>
+    <string name="flora_shell_welcome_body">Вход и содержимое вкладок появятся в следующих срезах.</string>
+    <string name="flora_shell_welcome_sign_in">Войти</string>
+    <string name="flora_shell_welcome_continue">Продолжить</string>
+    <string name="flora_shell_welcome_about">О приложении</string>
+
+    <string name="flora_shell_tab_chats">Чаты</string>
+    <string name="flora_shell_tab_feed">Лента</string>
+    <string name="flora_shell_tab_profile">Профиль</string>
+    <string name="flora_shell_tab_empty">Экран появится в нативном M2.</string>
+
+    <string name="flora_shell_sign_in_title">Вход</string>
+    <string name="flora_shell_sign_in_email_label">Эл. почта</string>
+    <string name="flora_shell_sign_in_password_label">Пароль</string>
+    <string name="flora_shell_sign_in_submit">Войти</string>
+    <string name="flora_shell_sign_in_submitting">Вход\u2026</string>
+    <string name="flora_shell_sign_in_show_password">Показать пароль</string>
+    <string name="flora_shell_sign_in_hide_password">Скрыть пароль</string>
+
+    <string name="flora_shell_error_email_required">Введите адрес эл. почты.</string>
+    <string name="flora_shell_error_email_invalid">Введите корректный адрес эл. почты.</string>
+    <string name="flora_shell_error_password_required">Введите пароль.</string>
+    <string name="flora_shell_error_rejected">Эти учётные данные отклонены.</string>
+    <string name="flora_shell_error_unavailable">Вход недоступен в debug-оболочке. Сессия не создана.</string>
+
+    <string name="flora_shell_profile_signed_out">Нет активной сессии.</string>
+    <string name="flora_shell_profile_signed_in_as">Вы вошли как %1$s</string>
+    <string name="flora_shell_profile_sign_in">Войти</string>
+    <string name="flora_shell_profile_sign_out">Выйти</string>
+
+    <string name="flora_shell_about_title">О приложении</string>
+    <string name="flora_shell_about_shell_label">Нативная оболочка M1</string>
+    <string name="flora_shell_about_application">Приложение: social.flora.mobile</string>
+    <string name="flora_shell_about_slice">Срез: Compose shell, i18n, состояние сессии</string>
+</resources>

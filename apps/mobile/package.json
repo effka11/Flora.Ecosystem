@@ -64,6 +64,7 @@
     "flora-audio": "file:./modules/flora_audio",
     "flora-camera": "file:./modules/flora_camera",
     "flora-client-ffi": "file:./modules/flora_client_ffi",
+    "flora-dpop": "file:./modules/flora_dpop",
     "flora-files": "file:./modules/flora_files",
     "flora-frc-i": "file:./modules/flora_frc_i",
     "flora-scroll-fling": "file:./modules/flora_scroll_fling",
