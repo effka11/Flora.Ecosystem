@@ -17,6 +17,10 @@
 //!   arrive as `command.completed` events correlated by `request_id`; typed results arrive as the
 //!   `fscp.bootstrap`/`fscp.epoch` events immediately before that completion. A duplicate
 //!   `request_id` replays the recorded outcome instead of executing twice.
+//! - The FCS-2 commands (`fscp.v2.materialEnsure`/`establishOutbound`/`establishInbound`/`sendDm`/
+//!   `receiveDm`, `feature = "fcs2"`) run on the same worker against a per-owner v2 store and
+//!   answer with the `fscp.v2.material`/`session`/`sent`/`received` event before their
+//!   completion. Without the feature the kinds are [`FFI_UNSUPPORTED_KIND`].
 //! - `transport.request`/`transport.response` — the host transport seam: the core names one
 //!   operation from a closed table (no URL, no credential), the host performs the HTTP call and
 //!   answers with `ffi_command(TRANSPORT_RESPONSE, …)`.
@@ -33,6 +37,8 @@
 
 mod abi;
 mod async_engine;
+#[cfg(feature = "fcs2")]
+mod fscp_v2_jobs;
 mod runtime;
 
 pub use abi::{
@@ -266,7 +272,9 @@ mod tests {
     }
 
     fn poll_frames() -> Vec<(u32, u64, serde_json::Value)> {
-        let mut buffer = vec![0_u8; 256 * 1024];
+        // One frame can carry a whole `fscp2:` wire, so the buffer covers the payload limit plus
+        // the envelope of the batch.
+        let mut buffer = vec![0_u8; FFI_MAX_PAYLOAD + 64 * 1024];
         let mut written = 0_usize;
         let status =
             unsafe { flora_ffi_poll_events(buffer.as_mut_ptr(), buffer.len(), &mut written) };
@@ -388,6 +396,12 @@ mod tests {
         scoped(|| {
             handshake(1);
             assert_eq!(command(99, 2, b""), FFI_UNSUPPORTED_KIND);
+            // The FCS-2 kinds are part of the command table only in a `fcs2` build.
+            #[cfg(not(feature = "fcs2"))]
+            assert_eq!(
+                command(command_kind::FSCP_V2_MATERIAL_ENSURE, 3, b"{}"),
+                FFI_UNSUPPORTED_KIND
+            );
         });
     }
 
@@ -1373,5 +1387,573 @@ mod tests {
             assert_eq!(completion["status"], "rejected");
             assert_eq!(completion["errorCode"], FFI_INVALID_ARGUMENT);
         });
+    }
+
+    /// FCS-2 commands (`feature = "fcs2"`): the bridge payloads, the four result events and the
+    /// sign-out wipe of the per-owner v2 store.
+    #[cfg(feature = "fcs2")]
+    mod v2 {
+        use super::*;
+        use flora_client_native::{decode_base64url_strict_v2, encode_base64url_v2};
+        use std::sync::Arc;
+
+        const A_USER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const A_DEVICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab";
+        const A_EPOCH: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac";
+        const A_EPOCH_NEXT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaae";
+        const A_SIGNED_PRE_KEY: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaad";
+
+        const B_USER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        const B_DEVICE: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc";
+        const B_EPOCH: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbd";
+        const B_SIGNED_PRE_KEY: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbe";
+
+        const CREATED_AT: &str = "2026-12-04T09:10:11.012Z";
+        const RECEIVED_AT: i64 = 1_765_000_000;
+        const MESSAGE_UUID: &str = "0192f3a4-5b6c-7d8e-9f01-0000000006a0";
+        /// `conversation_uuid_dm_v2(A_USER, B_USER)`: the kernel re-derives and checks it.
+        const CONVERSATION_UUID: &str = "17caed55-ccf4-5fd2-8dc6-286a38ddea14";
+
+        /// What the core generated for one owner, read back from its store in the test.
+        struct DeviceFacts {
+            bundle: serde_json::Value,
+            user_uuid: String,
+            device_uuid: String,
+            key_epoch_id: String,
+            device_key_id: String,
+            identity_dh_public_key_base64_url: String,
+        }
+
+        fn payload(value: &serde_json::Value) -> Vec<u8> {
+            serde_json::to_vec(value).expect("payload JSON")
+        }
+
+        fn v2_store(owner: &str) -> Option<Arc<Mutex<flora_client_native::NativeV2Stores>>> {
+            lock_runtime().v2_store_for_test(owner)
+        }
+
+        fn device_facts(owner: &str) -> DeviceFacts {
+            let store = v2_store(owner).expect("materialEnsure created the store");
+            let store = store.lock().unwrap_or_else(|poison| poison.into_inner());
+            let material = store
+                .device_material()
+                .expect("the store is readable")
+                .expect("material exists after materialEnsure");
+            DeviceFacts {
+                bundle: material
+                    .active_device_bundle()
+                    .expect("the bundle verifies"),
+                user_uuid: material.user_uuid().to_string(),
+                device_uuid: material.device_uuid().to_string(),
+                key_epoch_id: material.key_epoch_id().to_string(),
+                device_key_id: material.device_key_id().to_string(),
+                identity_dh_public_key_base64_url: encode_base64url_v2(
+                    material.identity_dh_public_key().as_bytes(),
+                ),
+            }
+        }
+
+        fn material_request(
+            owner: &str,
+            device: &str,
+            epoch: &str,
+            signed_pre_key: &str,
+        ) -> serde_json::Value {
+            serde_json::json!({
+                "ownerUserUuid": owner,
+                "deviceUuid": device,
+                "keyEpochId": epoch,
+                "signedPreKeyId": signed_pre_key,
+                "oneTimePreKeyIds": [],
+            })
+        }
+
+        /// Run one `fscp.v2.materialEnsure` and return what the core stored.
+        fn ensure(
+            request_id: u64,
+            owner: &str,
+            device: &str,
+            epoch: &str,
+            signed_pre_key: &str,
+        ) -> DeviceFacts {
+            let request = material_request(owner, device, epoch, signed_pre_key);
+            assert_eq!(
+                command(
+                    command_kind::FSCP_V2_MATERIAL_ENSURE,
+                    request_id,
+                    &payload(&request)
+                ),
+                FFI_OK
+            );
+            let frames = wait_for_completion(request_id);
+            let state = frames_of(&frames, event_kind::FSCP_V2_MATERIAL_STATE);
+            assert_eq!(state.len(), 1, "one material event per command");
+            assert_eq!(state[0]["requestId"].as_u64(), Some(request_id));
+            assert_eq!(state[0]["ownerUserUuid"], owner);
+            assert_eq!(state[0]["hasMaterial"], true);
+            assert_eq!(
+                completion_for(&frames, request_id).expect("completion")["status"],
+                "ok"
+            );
+            device_facts(owner)
+        }
+
+        fn establish_outbound(request_id: u64, a: &DeviceFacts, b: &DeviceFacts) -> i32 {
+            let request = serde_json::json!({
+                "ownerUserUuid": a.user_uuid,
+                "recipientDeviceBundleJson": b.bundle.to_string(),
+                "recipientOneTimePreKeyId": serde_json::Value::Null,
+            });
+            command(
+                command_kind::FSCP_V2_ESTABLISH_OUTBOUND,
+                request_id,
+                &payload(&request),
+            )
+        }
+
+        fn send_request(
+            a: &DeviceFacts,
+            b: &DeviceFacts,
+            session_id: &str,
+            handshake: &serde_json::Value,
+            key_epoch_id: &str,
+        ) -> serde_json::Value {
+            serde_json::json!({
+                "ownerUserUuid": a.user_uuid,
+                "conversationUuid": CONVERSATION_UUID,
+                "keyEpochId": key_epoch_id,
+                "messageUuid": MESSAGE_UUID,
+                "messageKeyId": MESSAGE_UUID,
+                "senderUserUuid": a.user_uuid,
+                "senderDeviceUuid": a.device_uuid,
+                "createdAt": CREATED_AT,
+                "plaintext": {
+                    "type": "blocks",
+                    "version": 2,
+                    "blocks": [{"kind": "text", "body": "FCS-2 over the bridge"}],
+                    "clientCreatedAt": CREATED_AT,
+                    "frankingKeyBase64Url": serde_json::Value::Null,
+                },
+                "recipients": [{
+                    "userUuid": b.user_uuid,
+                    "deviceUuid": b.device_uuid,
+                    "recipientDeviceKeyId": b.device_key_id,
+                    "sessionId": session_id,
+                    "handshake": handshake,
+                }],
+                "senderDeviceKeyBundle": a.bundle,
+                "frankTagBase64Url": serde_json::Value::Null,
+                "senderDevices": [{
+                    "userUuid": a.user_uuid,
+                    "deviceUuid": a.device_uuid,
+                    "deviceKeyId": a.device_key_id,
+                }],
+                "receiverDevices": [{
+                    "userUuid": b.user_uuid,
+                    "deviceUuid": b.device_uuid,
+                    "deviceKeyId": b.device_key_id,
+                }],
+                "senderOtherEpochDevices": [],
+            })
+        }
+
+        fn receive_request(
+            receiver: &DeviceFacts,
+            wire: &str,
+            sender: &DeviceFacts,
+        ) -> serde_json::Value {
+            serde_json::json!({
+                "ownerUserUuid": receiver.user_uuid,
+                "wire": wire,
+                "senderUserUuid": sender.user_uuid,
+                "senderDeviceUuid": sender.device_uuid,
+                "senderDeviceStatus": "active",
+                "senderEpochCurrent": true,
+                "senderBundleRevisionRetained": true,
+                "receivedAtUnixSeconds": RECEIVED_AT,
+            })
+        }
+
+        /// The handshake block and ratchet key exactly as they appear on the wire.
+        fn wire_facts(wire: &str) -> (String, String, serde_json::Value) {
+            let body = wire.strip_prefix("fscp2:").expect("the wire prefix");
+            let inner = decode_base64url_strict_v2(body).expect("the wire body decodes");
+            let envelope: serde_json::Value =
+                serde_json::from_slice(&inner).expect("the wire body is JSON");
+            let recipient = &envelope["recipients"][0];
+            let handshake = &recipient["handshake"];
+            (
+                handshake["sessionIdBase64Url"]
+                    .as_str()
+                    .expect("the wire session id")
+                    .to_owned(),
+                recipient["ratchetHeader"]["dhPublicBase64Url"]
+                    .as_str()
+                    .expect("the initiator ratchet key")
+                    .to_owned(),
+                serde_json::json!({
+                    "recipientDeviceKeyId": handshake["recipientDeviceKeyId"],
+                    "recipientSignedPreKeyId": handshake["recipientSignedPreKeyId"],
+                    "recipientOneTimePreKeyId": handshake["recipientOneTimePreKeyId"],
+                    "ephemeralPublicKeyBase64Url": handshake["ephemeralPublicKeyBase64Url"],
+                    "mlKemCiphertextBase64Url": handshake["kemCiphertextBase64Url"],
+                }),
+            )
+        }
+
+        #[test]
+        fn a_directed_session_opens_and_replays_over_the_bridge() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+
+                let facts_a = ensure(101, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                let facts_b = ensure(102, B_USER, B_DEVICE, B_EPOCH, B_SIGNED_PRE_KEY);
+                assert_ne!(facts_a.device_key_id, facts_b.device_key_id);
+
+                // A derives the initiator side against B's published active bundle.
+                assert_eq!(establish_outbound(103, &facts_a, &facts_b), FFI_OK);
+                let frames = wait_for_completion(103);
+                let outbound = frames_of(&frames, event_kind::FSCP_V2_SESSION);
+                assert_eq!(outbound.len(), 1);
+                assert_eq!(outbound[0]["requestId"].as_u64(), Some(103));
+                let session_id = outbound[0]["sessionId"]
+                    .as_str()
+                    .expect("the stored session id")
+                    .to_owned();
+                let handshake_dto = outbound[0]["handshake"].clone();
+                assert!(
+                    handshake_dto.is_object(),
+                    "an outbound establishment returns its handshake: {outbound:?}"
+                );
+
+                // A sends the first DM; the event carries the exact persisted wire.
+                let send = send_request(
+                    &facts_a,
+                    &facts_b,
+                    &session_id,
+                    &handshake_dto,
+                    &facts_a.key_epoch_id,
+                );
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SEND_DM, 104, &payload(&send)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(104);
+                let sent = frames_of(&frames, event_kind::FSCP_V2_SENT);
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0]["messageUuid"], MESSAGE_UUID);
+                let wire = sent[0]["wire"].as_str().expect("the wire").to_owned();
+                assert!(wire.starts_with("fscp2:"), "{wire}");
+
+                // B answers the handshake exactly as it appears on the wire.
+                let (wire_session, ratchet_dh, wire_handshake) = wire_facts(&wire);
+                assert_eq!(wire_session, session_id);
+                let inbound = serde_json::json!({
+                    "ownerUserUuid": facts_b.user_uuid,
+                    "senderUserUuid": facts_a.user_uuid,
+                    "senderDeviceUuid": facts_a.device_uuid,
+                    "senderKeyEpochId": facts_a.key_epoch_id,
+                    "senderIdentityDhPublicKeyBase64Url": facts_a.identity_dh_public_key_base64_url,
+                    "handshake": wire_handshake,
+                    "receivedSessionId": wire_session,
+                    "initiatorRatchetDhPublicKeyBase64Url": ratchet_dh,
+                });
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_ESTABLISH_INBOUND,
+                        105,
+                        &payload(&inbound)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(105);
+                let inbound_session = frames_of(&frames, event_kind::FSCP_V2_SESSION);
+                assert_eq!(inbound_session.len(), 1);
+                assert_eq!(inbound_session[0]["sessionId"], session_id.as_str());
+                assert!(
+                    inbound_session[0]["handshake"].is_null(),
+                    "an inbound session carries no handshake"
+                );
+
+                // The first delivery opens the message...
+                let receive = receive_request(&facts_b, &wire, &facts_a);
+                assert_eq!(
+                    command(command_kind::FSCP_V2_RECEIVE_DM, 106, &payload(&receive)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(106);
+                let received = frames_of(&frames, event_kind::FSCP_V2_RECEIVED);
+                assert_eq!(received.len(), 1);
+                assert_eq!(received[0]["outcome"], "opened");
+                let plaintext = received[0]["plaintextJson"]
+                    .as_str()
+                    .expect("the opened plaintext")
+                    .to_owned();
+                assert!(plaintext.contains("FCS-2 over the bridge"), "{plaintext}");
+                assert!(received[0]["rejection"].is_null());
+
+                // ...and an exact redelivery replays the stored result.
+                assert_eq!(
+                    command(command_kind::FSCP_V2_RECEIVE_DM, 107, &payload(&receive)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(107);
+                let replayed = frames_of(&frames, event_kind::FSCP_V2_RECEIVED);
+                assert_eq!(replayed.len(), 1);
+                assert_eq!(replayed[0]["outcome"], "stored");
+                assert_eq!(replayed[0]["plaintextJson"], plaintext.as_str());
+                assert_eq!(
+                    completion_for(&frames, 107).expect("completion")["status"],
+                    "ok"
+                );
+            });
+        }
+
+        #[test]
+        fn a_completed_v2_request_id_replays_its_event() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let first = ensure(31, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+
+                let request = material_request(A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_MATERIAL_ENSURE,
+                        31,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = poll_frames();
+                let kinds = frames.iter().map(|(kind, _, _)| *kind).collect::<Vec<_>>();
+                assert_eq!(
+                    kinds,
+                    vec![
+                        event_kind::FSCP_V2_MATERIAL_STATE,
+                        event_kind::COMMAND_COMPLETED
+                    ],
+                    "a duplicate replays the event and its completion"
+                );
+                assert_eq!(frames[0].2["requestId"].as_u64(), Some(31));
+                assert_eq!(frames[1].2["requestId"].as_u64(), Some(31));
+
+                // A fresh request for the same device and epoch keeps the stored material.
+                let again = ensure(32, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                assert_eq!(again.device_key_id, first.device_key_id);
+            });
+        }
+
+        #[test]
+        fn an_establishment_without_material_is_rejected() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                let request = serde_json::json!({
+                    "ownerUserUuid": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                    "recipientDeviceBundleJson": "{}",
+                    "recipientOneTimePreKeyId": serde_json::Value::Null,
+                });
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_ESTABLISH_OUTBOUND,
+                        41,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(41);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_SESSION).is_empty(),
+                    "no session event without material"
+                );
+                let completion = completion_for(&frames, 41).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+                assert!(
+                    completion["error"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("device material")),
+                    "{completion}"
+                );
+            });
+        }
+
+        #[test]
+        fn a_send_under_a_foreign_epoch_is_rejected() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let facts_a = ensure(51, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                let facts_b = ensure(52, B_USER, B_DEVICE, B_EPOCH, B_SIGNED_PRE_KEY);
+
+                assert_eq!(establish_outbound(53, &facts_a, &facts_b), FFI_OK);
+                let frames = wait_for_completion(53);
+                let session = frames_of(&frames, event_kind::FSCP_V2_SESSION);
+                let session_id = session[0]["sessionId"].as_str().expect("session id");
+                let handshake_dto = session[0]["handshake"].clone();
+
+                // The session belongs to A's epoch; B's epoch must not advance it.
+                let send = send_request(&facts_a, &facts_b, session_id, &handshake_dto, B_EPOCH);
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SEND_DM, 54, &payload(&send)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(54);
+                assert!(frames_of(&frames, event_kind::FSCP_V2_SENT).is_empty());
+                let completion = completion_for(&frames, 54).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+                assert!(
+                    completion["error"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("key epoch")),
+                    "{completion}"
+                );
+            });
+        }
+
+        #[test]
+        fn malformed_v2_payloads_are_rejected_before_any_write() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+
+                let blank_owner = material_request("", A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_MATERIAL_ENSURE,
+                        61,
+                        &payload(&blank_owner)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(61);
+                assert!(frames_of(&frames, event_kind::FSCP_V2_MATERIAL_STATE).is_empty());
+                assert_eq!(
+                    completion_for(&frames, 61).expect("completion")["status"],
+                    "rejected"
+                );
+
+                let bad_epoch = material_request(A_USER, A_DEVICE, "not-a-uuid", A_SIGNED_PRE_KEY);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_MATERIAL_ENSURE,
+                        62,
+                        &payload(&bad_epoch)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(62);
+                let completion = completion_for(&frames, 62).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert!(
+                    completion["error"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("keyEpochId")),
+                    "{completion}"
+                );
+
+                // A reply handshake that is not base64url never reaches the session store.
+                let facts_b = ensure(63, B_USER, B_DEVICE, B_EPOCH, B_SIGNED_PRE_KEY);
+                let inbound = serde_json::json!({
+                    "ownerUserUuid": facts_b.user_uuid,
+                    "senderUserUuid": A_USER,
+                    "senderDeviceUuid": A_DEVICE,
+                    "senderKeyEpochId": A_EPOCH,
+                    "senderIdentityDhPublicKeyBase64Url": "%%%",
+                    "handshake": {
+                        "recipientDeviceKeyId": facts_b.device_key_id,
+                        "recipientSignedPreKeyId": B_SIGNED_PRE_KEY,
+                        "recipientOneTimePreKeyId": serde_json::Value::Null,
+                        "ephemeralPublicKeyBase64Url": "%%%",
+                        "mlKemCiphertextBase64Url": "%%%",
+                    },
+                    "receivedSessionId": "%%%",
+                    "initiatorRatchetDhPublicKeyBase64Url": "%%%",
+                });
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_ESTABLISH_INBOUND,
+                        64,
+                        &payload(&inbound)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(64);
+                let completion = completion_for(&frames, 64).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SEND_DM, 65, b"not json"),
+                    FFI_OK
+                );
+                let frames = poll_frames();
+                assert_eq!(
+                    completion_for(&frames, 65).expect("rejection completion")["status"],
+                    "rejected"
+                );
+            });
+        }
+
+        #[test]
+        fn v2_kinds_outside_the_table_and_oversized_payloads_are_refused() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                assert_eq!(
+                    command(17, 71, b"{}"),
+                    FFI_UNSUPPORTED_KIND,
+                    "the command table ends at fscp.v2.receiveDm"
+                );
+                assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
+                let oversized = vec![b'x'; FFI_MAX_PAYLOAD + 1];
+                assert_eq!(
+                    command(command_kind::FSCP_V2_RECEIVE_DM, 72, &oversized),
+                    FFI_PAYLOAD_TOO_LARGE
+                );
+            });
+        }
+
+        #[test]
+        fn signing_out_with_wipe_clears_the_v2_store() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let first = ensure(81, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+
+                let sign_out = serde_json::json!({
+                    "wipeLocalMaterial": true,
+                    "ownerUserUuid": A_USER,
+                });
+                assert_eq!(
+                    command(command_kind::SESSION_SIGN_OUT, 82, &payload(&sign_out)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(82);
+                assert_eq!(
+                    completion_for(&frames, 82).expect("completion")["status"],
+                    "ok",
+                    "the ack covers the FCS-2 erase"
+                );
+                assert!(
+                    v2_store(A_USER).is_none(),
+                    "the wipe drops the FCS-2 store of the owner"
+                );
+
+                // Without material no session can be established...
+                assert_eq!(establish_outbound(83, &first, &first), FFI_OK);
+                let frames = wait_for_completion(83);
+                assert!(frames_of(&frames, event_kind::FSCP_V2_SESSION).is_empty());
+                assert_eq!(
+                    completion_for(&frames, 83).expect("completion")["status"],
+                    "rejected"
+                );
+
+                // ...and the next epoch generates a different deviceKeyId.
+                let second = ensure(84, A_USER, A_DEVICE, A_EPOCH_NEXT, A_SIGNED_PRE_KEY);
+                assert_ne!(second.device_key_id, first.device_key_id);
+            });
+        }
     }
 }

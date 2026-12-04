@@ -14,6 +14,8 @@ workspace = true
 # Generated bridge DTOs only; no workspace-crate dependencies (contracts layer, architecture.md 2.3).
 regress = "0.12"
 serde = { workspace = true }
+# The FCS-2 plaintext travels as a JSON object; the generated DTO names `serde_json::Map`.
+serde_json = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

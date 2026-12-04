@@ -46,6 +46,12 @@ use flora_client_bridge_contracts::{
     FscpBootstrapResultDto, FscpCheckEpochRequest, FscpEpochEventDto, FscpMaterialEventDto,
     FscpResolveRequest, FscpSyncOnLoginRequest,
 };
+#[cfg(feature = "fcs2")]
+use flora_client_bridge_contracts::{
+    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest,
+    FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceivedDto, FscpV2SendDmRequest,
+    FscpV2SentDto, FscpV2SessionDto,
+};
 use flora_client_native::{
     FscpClientEpoch, FscpEpochOutcome, FscpResolveOptions, FscpSyncOnLoginOptions,
     FscpTransportFailure, FscpTransportOperation, FscpTransportResponse, HostTransport,
@@ -68,6 +74,21 @@ pub(crate) enum AsyncJob {
     ClearMaterial { owner: String },
     /// `fscp.wipeMaterial`, and the erase a `session.sign_out` payload requests.
     WipeMaterial { owner: Option<String> },
+    /// `fscp.v2.materialEnsure` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2MaterialEnsure(FscpV2MaterialEnsureRequest),
+    /// `fscp.v2.establishOutbound` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2EstablishOutbound(FscpV2EstablishOutboundRequest),
+    /// `fscp.v2.establishInbound` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2EstablishInbound(FscpV2EstablishInboundRequest),
+    /// `fscp.v2.sendDm` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2SendDm(FscpV2SendDmRequest),
+    /// `fscp.v2.receiveDm` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2ReceiveDm(FscpV2ReceiveDmRequest),
 }
 
 struct Job {
@@ -179,7 +200,7 @@ fn worker(
             continue;
         }
         CURRENT_REQUEST.with(|current| current.set(Some(request_id)));
-        let outcome = catch_unwind(AssertUnwindSafe(|| run_job(&facade, job.job)))
+        let outcome = catch_unwind(AssertUnwindSafe(|| run_job(request_id, &facade, job.job)))
             .unwrap_or_else(|_| JobOutcome::Failed("panic in an async command handler".to_owned()));
         CURRENT_REQUEST.with(|current| current.set(None));
         let completion = if pending.is_cancelled(request_id) {
@@ -204,7 +225,7 @@ enum Completion {
     Cancelled,
 }
 
-enum JobOutcome {
+pub(crate) enum JobOutcome {
     Resolved(flora_client_native::FscpBootstrapResult),
     Synced(flora_client_native::FscpSyncOnLoginResult),
     Epoch(FscpEpochOutcome),
@@ -213,12 +234,46 @@ enum JobOutcome {
         summary: Option<NativeProfileSummary>,
         has_local_material: bool,
     },
+    /// The bridge result event of an FCS-2 command (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2MaterialState(FscpV2MaterialStateDto),
+    /// The stored directed session of a v2 establishment.
+    #[cfg(feature = "fcs2")]
+    V2Session(FscpV2SessionDto),
+    /// The persisted DM wire of a v2 send.
+    #[cfg(feature = "fcs2")]
+    V2Sent(FscpV2SentDto),
+    /// The verdict of a v2 receive.
+    #[cfg(feature = "fcs2")]
+    V2Received(FscpV2ReceivedDto),
     /// A local operation with nothing to report beyond the `ok` completion.
     Done,
     Failed(String),
 }
 
-fn run_job(slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobOutcome {
+#[cfg_attr(not(feature = "fcs2"), allow(unused_variables))]
+fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobOutcome {
+    // The FCS-2 commands own their per-owner store and never touch the v1 facade, so they leave
+    // before the facade slot is taken.
+    #[cfg(feature = "fcs2")]
+    let job = match job {
+        AsyncJob::V2MaterialEnsure(request) => {
+            return crate::fscp_v2_jobs::material_ensure(request_id, request);
+        }
+        AsyncJob::V2EstablishOutbound(request) => {
+            return crate::fscp_v2_jobs::establish_outbound(request_id, request);
+        }
+        AsyncJob::V2EstablishInbound(request) => {
+            return crate::fscp_v2_jobs::establish_inbound(request_id, request);
+        }
+        AsyncJob::V2SendDm(request) => {
+            return crate::fscp_v2_jobs::send_dm(request_id, request);
+        }
+        AsyncJob::V2ReceiveDm(request) => {
+            return crate::fscp_v2_jobs::receive_dm(request_id, request);
+        }
+        other => other,
+    };
     let Some(mut facade) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() else {
         return JobOutcome::Failed(
             "native FSCP facade is unavailable after a failed command".to_owned(),
@@ -288,6 +343,16 @@ fn run_job(slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobOutcome {
                 Err(error) => JobOutcome::Failed(format!("material wipe: {error}")),
             }
         }
+        // Every FCS-2 job was returned before the facade slot was taken; the arm keeps the match
+        // exhaustive without a panic.
+        #[cfg(feature = "fcs2")]
+        AsyncJob::V2MaterialEnsure(_)
+        | AsyncJob::V2EstablishOutbound(_)
+        | AsyncJob::V2EstablishInbound(_)
+        | AsyncJob::V2SendDm(_)
+        | AsyncJob::V2ReceiveDm(_) => {
+            JobOutcome::Failed("an FCS-2 job reached the v1 facade".to_owned())
+        }
     };
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(facade);
     outcome
@@ -317,6 +382,16 @@ fn build_completion(request_id: u64, outcome: JobOutcome) -> Completion {
             Ok(event) => event_completion(event_kind::FSCP_MATERIAL, &event),
             Err(error) => Completion::Failed(error),
         },
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2MaterialState(event) => {
+            event_completion(event_kind::FSCP_V2_MATERIAL_STATE, &event)
+        }
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2Session(event) => event_completion(event_kind::FSCP_V2_SESSION, &event),
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2Sent(event) => event_completion(event_kind::FSCP_V2_SENT, &event),
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2Received(event) => event_completion(event_kind::FSCP_V2_RECEIVED, &event),
         JobOutcome::Done => Completion::Done,
         JobOutcome::Failed(error) => Completion::Failed(error),
     }
@@ -729,7 +804,7 @@ impl Wake for ThreadWaker {
     }
 }
 
-fn block_on<F: Future>(future: F) -> F::Output {
+pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);

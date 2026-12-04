@@ -5,7 +5,11 @@
 //! latest-wins policy with counters. Async FSCP and material lifecycle commands are validated
 //! here and executed by the worker in [`crate::async_engine`]; they reuse the same queue.
 
+#[cfg(feature = "fcs2")]
+use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(feature = "fcs2")]
+use std::sync::{Arc, Mutex};
 
 use flora_client_bridge_contracts::{
     BridgeCommandStatus, BridgeHandshake, BridgeSessionStatus, BridgeTransportOutcome,
@@ -14,7 +18,14 @@ use flora_client_bridge_contracts::{
     SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError, StateSnapshotDto,
     StateSnapshotRequest,
 };
+#[cfg(feature = "fcs2")]
+use flora_client_bridge_contracts::{
+    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest,
+    FscpV2ReceiveDmRequest, FscpV2SendDmRequest,
+};
 use flora_client_native::{NativeClock, SessionController, SessionState};
+#[cfg(feature = "fcs2")]
+use flora_client_native::{NativeV2Stores, normalize_owner};
 
 use crate::abi::{
     FFI_ASYNC_INFLIGHT_LIMIT, FFI_BACKPRESSURE, FFI_COMPLETED_LIMIT, FFI_CRITICAL_QUEUE_LIMIT,
@@ -44,7 +55,7 @@ enum Completed {
     Snapshot,
     /// An async command: its typed result event and its completion, replayed in that order.
     Async {
-        /// Result event kind (`fscp.bootstrap` / `fscp.epoch`).
+        /// Result event kind (`fscp.bootstrap` / `fscp.epoch` / `fscp.v2.*`).
         event_kind: u32,
         /// Serialized result event payload.
         event_payload: String,
@@ -74,6 +85,13 @@ pub(crate) struct Runtime {
     completed: HashMap<u64, Completed>,
     completed_order: VecDeque<u64>,
     async_in_flight: HashSet<u64>,
+    /// FCS-2 stores keyed by normalized owner, created on the first v2 command of that owner.
+    ///
+    /// Each store sits behind its own mutex so the worker executes a v2 job without holding the
+    /// runtime lock: `ffi_command` stays non-blocking while a session is established. The map is
+    /// owned here because `session.sign_out` is what wipes it.
+    #[cfg(feature = "fcs2")]
+    v2_stores: BTreeMap<String, Arc<Mutex<NativeV2Stores>>>,
 }
 
 impl Runtime {
@@ -91,6 +109,43 @@ impl Runtime {
             completed: HashMap::new(),
             completed_order: VecDeque::new(),
             async_in_flight: HashSet::new(),
+            #[cfg(feature = "fcs2")]
+            v2_stores: BTreeMap::new(),
+        }
+    }
+
+    /// The FCS-2 store of `owner_user_uuid`, created on first use; `None` for a blank owner.
+    ///
+    /// The worker clones the `Arc` and releases the runtime lock before running the job, so a
+    /// long establishment never blocks `ffi_command` or `ffi_poll_events`.
+    #[cfg(feature = "fcs2")]
+    pub(crate) fn v2_store(&mut self, owner_user_uuid: &str) -> Option<Arc<Mutex<NativeV2Stores>>> {
+        let owner_norm = normalize_owner(owner_user_uuid);
+        if owner_norm.is_empty() {
+            return None;
+        }
+        if let Some(store) = self.v2_stores.get(&owner_norm) {
+            return Some(Arc::clone(store));
+        }
+        let store = NativeV2Stores::new(&owner_norm).ok()?;
+        let store = Arc::new(Mutex::new(store));
+        self.v2_stores.insert(owner_norm, Arc::clone(&store));
+        Some(store)
+    }
+
+    /// Drop the FCS-2 store(s) of a wiped profile: one owner, or every owner when `owner` is
+    /// `None`.
+    ///
+    /// Removing the store drops the device material and every session it holds. A job already
+    /// running keeps its clone and finishes on a detached store, so a later command starts from
+    /// empty material instead of half-erased state.
+    #[cfg(feature = "fcs2")]
+    fn wipe_v2_stores(&mut self, owner: Option<&str>) {
+        match owner {
+            Some(owner) => {
+                self.v2_stores.remove(&normalize_owner(owner));
+            }
+            None => self.v2_stores.clear(),
         }
     }
 
@@ -228,6 +283,26 @@ impl Runtime {
             command_kind::FSCP_WIPE_MATERIAL => {
                 self.submit_job(request_id, AsyncJob::WipeMaterial { owner: None })
             }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_MATERIAL_ENSURE => {
+                self.submit_async(request_id, payload, parse_v2_material_ensure)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_ESTABLISH_OUTBOUND => {
+                self.submit_async(request_id, payload, parse_v2_establish_outbound)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_ESTABLISH_INBOUND => {
+                self.submit_async(request_id, payload, parse_v2_establish_inbound)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_SEND_DM => {
+                self.submit_async(request_id, payload, parse_v2_send_dm)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_RECEIVE_DM => {
+                self.submit_async(request_id, payload, parse_v2_receive_dm)
+            }
             command_kind::TRANSPORT_RESPONSE => self.transport_response(request_id, payload),
             #[cfg(test)]
             crate::abi::test_command_kind::PANIC => panic!("ffi test panic"),
@@ -270,6 +345,10 @@ impl Runtime {
                 .then(|| request.owner_user_uuid.map(String::from))
         });
         let has_wipe = wipe.is_some();
+        // The FCS-2 stores are erased on this side, so the copy is taken before the v1 job moves
+        // the owner into the worker queue.
+        #[cfg(feature = "fcs2")]
+        let v2_wipe = wipe.clone();
         // Queue the wipe before touching anything else: a full worker channel then reports plain
         // backpressure instead of a half-done sign-out. The worker is serial, so the wipe runs
         // after every job queued before it.
@@ -278,6 +357,12 @@ impl Runtime {
             if status != FFI_OK {
                 return status;
             }
+        }
+        // The FCS-2 stores are erased here, before the completion: nothing else queues them and the
+        // ack must cover the erase.
+        #[cfg(feature = "fcs2")]
+        if let Some(owner) = v2_wipe.as_ref() {
+            self.wipe_v2_stores(owner.as_deref());
         }
         // Cancel the other in-flight commands: a running resolve must not persist material after
         // the wipe, and the wipe itself keeps its own request id.
@@ -692,6 +777,21 @@ impl Runtime {
         async_engine::reset_for_tests();
         *self = Self::new();
     }
+
+    /// The FCS-2 store of one owner, as the bridge stored it.
+    ///
+    /// Test-only seam: an FFI test cannot receive a device bundle from any command (the bridge
+    /// exposes existence, never key material), so the end-to-end test reads the bundle the core
+    /// generated for the responder directly from its store.
+    #[cfg(all(test, feature = "fcs2"))]
+    pub(crate) fn v2_store_for_test(
+        &self,
+        owner_user_uuid: &str,
+    ) -> Option<Arc<Mutex<NativeV2Stores>>> {
+        self.v2_stores
+            .get(&normalize_owner(owner_user_uuid))
+            .cloned()
+    }
 }
 
 fn parse_resolve(payload: &[u8]) -> Option<AsyncJob> {
@@ -726,4 +826,39 @@ fn parse_clear_material(payload: &[u8]) -> Option<AsyncJob> {
         .map(|request| AsyncJob::ClearMaterial {
             owner: String::from(request.owner_user_uuid),
         })
+}
+
+#[cfg(feature = "fcs2")]
+fn parse_v2_material_ensure(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2MaterialEnsureRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2MaterialEnsure)
+}
+
+#[cfg(feature = "fcs2")]
+fn parse_v2_establish_outbound(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2EstablishOutboundRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2EstablishOutbound)
+}
+
+#[cfg(feature = "fcs2")]
+fn parse_v2_establish_inbound(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2EstablishInboundRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2EstablishInbound)
+}
+
+#[cfg(feature = "fcs2")]
+fn parse_v2_send_dm(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2SendDmRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2SendDm)
+}
+
+#[cfg(feature = "fcs2")]
+fn parse_v2_receive_dm(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2ReceiveDmRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2ReceiveDm)
 }

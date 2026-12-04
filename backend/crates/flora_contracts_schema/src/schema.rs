@@ -30,7 +30,10 @@ use crate::generated::bridge_contracts::{
     BridgeHandshake, BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, SessionSignOutRequest, SessionStateDto, StateSnapshotDto,
+    FscpSyncOnLoginRequest, FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest,
+    FscpV2HandshakeDto, FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto,
+    FscpV2ReceiveDmRequest, FscpV2ReceivedDto, FscpV2SendDmRequest, FscpV2SentDto,
+    FscpV2SessionDto, SessionSignOutRequest, SessionStateDto, StateSnapshotDto,
     StateSnapshotRequest,
 };
 use crate::generated::epoch_check::{FscpEpochCheckRequest, FscpEpochCheckResponse};
@@ -184,6 +187,64 @@ pub const SESSION_SIGN_OUT_REQUEST_GREEN: &str =
 /// `SessionSignOutRequest` without `wipeLocalMaterial`; must be rejected.
 pub const SESSION_SIGN_OUT_REQUEST_MISSING_WIPE_FLAG: &str =
     "artifacts/contracts/bridge/fixtures/session_sign_out_request.red.missing_wipe_flag.json";
+/// Valid `FscpV2MaterialEnsureRequest`.
+pub const FSCP_V2_MATERIAL_ENSURE_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_material_ensure_request.green.json";
+/// `FscpV2MaterialEnsureRequest` with an undeclared (key-shaped) field; must be rejected.
+pub const FSCP_V2_MATERIAL_ENSURE_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_material_ensure_request.red.unknown_field.json";
+/// Valid `FscpV2MaterialStateDto`.
+pub const FSCP_V2_MATERIAL_STATE_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_material_state.green.json";
+/// `FscpV2MaterialStateDto` with a negative request id; must be rejected.
+pub const FSCP_V2_MATERIAL_STATE_NEGATIVE_REQUEST_ID: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_material_state.red.negative_request_id.json";
+/// Valid `FscpV2HandshakeDto`.
+pub const FSCP_V2_HANDSHAKE_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_handshake.green.json";
+/// `FscpV2HandshakeDto` without the ML-KEM ciphertext; must be rejected.
+pub const FSCP_V2_HANDSHAKE_MISSING_CIPHERTEXT: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_handshake.red.missing_ciphertext.json";
+/// Valid `FscpV2EstablishOutboundRequest`.
+pub const FSCP_V2_ESTABLISH_OUTBOUND_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_establish_outbound_request.green.json";
+/// `FscpV2EstablishOutboundRequest` without its owner; must be rejected.
+pub const FSCP_V2_ESTABLISH_OUTBOUND_REQUEST_MISSING_OWNER: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_establish_outbound_request.red.missing_owner.json";
+/// Valid `FscpV2EstablishInboundRequest`.
+pub const FSCP_V2_ESTABLISH_INBOUND_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_establish_inbound_request.green.json";
+/// `FscpV2EstablishInboundRequest` without its handshake; must be rejected.
+pub const FSCP_V2_ESTABLISH_INBOUND_REQUEST_MISSING_HANDSHAKE: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_establish_inbound_request.red.missing_handshake.json";
+/// Valid `FscpV2SessionDto` (outbound, with the handshake block).
+pub const FSCP_V2_SESSION_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_session.green.json";
+/// `FscpV2SessionDto` with an undeclared (ratchet-shaped) field; must be rejected.
+pub const FSCP_V2_SESSION_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_session.red.unknown_field.json";
+/// Valid `FscpV2SendDmRequest`.
+pub const FSCP_V2_SEND_DM_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_send_dm_request.green.json";
+/// `FscpV2SendDmRequest` whose plaintext is not a JSON object; must be rejected.
+pub const FSCP_V2_SEND_DM_REQUEST_PLAINTEXT_NOT_OBJECT: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_send_dm_request.red.plaintext_not_object.json";
+/// Valid `FscpV2SentDto`.
+pub const FSCP_V2_SENT_GREEN: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_sent.green.json";
+/// `FscpV2SentDto` with a negative request id; must be rejected.
+pub const FSCP_V2_SENT_NEGATIVE_REQUEST_ID: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_sent.red.negative_request_id.json";
+/// Valid `FscpV2ReceiveDmRequest`.
+pub const FSCP_V2_RECEIVE_DM_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_receive_dm_request.green.json";
+/// `FscpV2ReceiveDmRequest` with an undeclared sender device status; must be rejected.
+pub const FSCP_V2_RECEIVE_DM_REQUEST_UNKNOWN_STATUS: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_receive_dm_request.red.unknown_sender_status.json";
+/// Valid `FscpV2ReceivedDto` (stored replay with the plaintext).
+pub const FSCP_V2_RECEIVED_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_received.green.json";
+/// `FscpV2ReceivedDto` with an undeclared outcome; must be rejected.
+pub const FSCP_V2_RECEIVED_UNKNOWN_OUTCOME: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_received.red.unknown_outcome.json";
 /// Generated `FscpContractsManifest` schema.
 pub const FSCP_CONTRACTS_SCHEMA: &str = "artifacts/contracts/fscp-contracts.schema.json";
 
@@ -667,8 +728,9 @@ const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// The bridge command/event `$defs` objects and their sorted field allowlists (P7-1a).
 /// `BridgeHandshake` keeps the published envelope's snake_case fields; every other object is
 /// camelCase (`ffi_abi.md` §2, ADR-22). Version 2 adds the async FSCP surface and the host
-/// transport seam; version 3 adds the local material lifecycle.
-const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 17] = [
+/// transport seam; version 3 adds the local material lifecycle; version 4 the FCS-2
+/// directed-session surface (`FCS2-5b`).
+const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 29] = [
     ("BridgeHandshake", &["bridge_abi_version", "ui_build_id"]),
     (
         "BridgeTransportRequestDto",
@@ -745,6 +807,111 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 17] = [
         ],
     ),
     (
+        "FscpV2DeviceRefDto",
+        &["deviceKeyId", "deviceUuid", "userUuid"],
+    ),
+    (
+        "FscpV2EstablishInboundRequest",
+        &[
+            "handshake",
+            "initiatorRatchetDhPublicKeyBase64Url",
+            "ownerUserUuid",
+            "receivedSessionId",
+            "senderDeviceUuid",
+            "senderIdentityDhPublicKeyBase64Url",
+            "senderKeyEpochId",
+            "senderUserUuid",
+        ],
+    ),
+    (
+        "FscpV2EstablishOutboundRequest",
+        &[
+            "ownerUserUuid",
+            "recipientDeviceBundleJson",
+            "recipientOneTimePreKeyId",
+        ],
+    ),
+    (
+        "FscpV2HandshakeDto",
+        &[
+            "ephemeralPublicKeyBase64Url",
+            "mlKemCiphertextBase64Url",
+            "recipientDeviceKeyId",
+            "recipientOneTimePreKeyId",
+            "recipientSignedPreKeyId",
+        ],
+    ),
+    (
+        "FscpV2MaterialEnsureRequest",
+        &[
+            "deviceUuid",
+            "keyEpochId",
+            "oneTimePreKeyIds",
+            "ownerUserUuid",
+            "signedPreKeyId",
+        ],
+    ),
+    (
+        "FscpV2MaterialStateDto",
+        &[
+            "deviceKeyId",
+            "deviceUuid",
+            "hasMaterial",
+            "keyEpochId",
+            "ownerUserUuid",
+            "requestId",
+        ],
+    ),
+    (
+        "FscpV2ReceiveDmRequest",
+        &[
+            "ownerUserUuid",
+            "receivedAtUnixSeconds",
+            "senderBundleRevisionRetained",
+            "senderDeviceStatus",
+            "senderDeviceUuid",
+            "senderEpochCurrent",
+            "senderUserUuid",
+            "wire",
+        ],
+    ),
+    (
+        "FscpV2ReceivedDto",
+        &["outcome", "plaintextJson", "rejection", "requestId"],
+    ),
+    (
+        "FscpV2SendDmRequest",
+        &[
+            "conversationUuid",
+            "createdAt",
+            "frankTagBase64Url",
+            "keyEpochId",
+            "messageKeyId",
+            "messageUuid",
+            "ownerUserUuid",
+            "plaintext",
+            "receiverDevices",
+            "recipients",
+            "senderDeviceKeyBundle",
+            "senderDeviceUuid",
+            "senderDevices",
+            "senderOtherEpochDevices",
+            "senderUserUuid",
+        ],
+    ),
+    (
+        "FscpV2SendRecipientDto",
+        &[
+            "deviceUuid",
+            "handshake",
+            "recipientDeviceKeyId",
+            "sessionId",
+            "userUuid",
+        ],
+    ),
+    ("FscpV2SentDto", &["messageUuid", "requestId", "wire"]),
+    ("FscpV2SessionDto", &["handshake", "requestId", "sessionId"]),
+    (
         "SessionSignOutRequest",
         &["ownerUserUuid", "wipeLocalMaterial"],
     ),
@@ -765,7 +932,7 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 17] = [
     ("StateSnapshotRequest", &["kinds"]),
 ];
 /// The bridge command/event `$defs` enums and their closed vocabularies, in declaration order.
-const BRIDGE_ENUMS: [(&str, &[&str]); 10] = [
+const BRIDGE_ENUMS: [(&str, &[&str]); 12] = [
     ("BridgeCommandStatus", &["ok", "rejected", "cancelled"]),
     (
         "BridgeFscpBackupSkipReason",
@@ -827,9 +994,17 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 10] = [
         "BridgeTransportOutcome",
         &["ok", "network", "timeout", "protocol"],
     ),
+    (
+        "FscpV2ReceiveOutcome",
+        &["opened", "stored", "dropped", "rejected"],
+    ),
+    (
+        "FscpV2SenderDeviceStatus",
+        &["active", "pending", "revoked", "unknown"],
+    ),
 ];
 /// Bridge counter fields: non-negative `uint64` inside the JS safe-integer range.
-const BRIDGE_COUNTERS: [(&str, &str); 16] = [
+const BRIDGE_COUNTERS: [(&str, &str); 20] = [
     ("BridgeTransportRequestDto", "transportId"),
     ("BridgeTransportResponseDto", "transportId"),
     ("CommandResultDto", "requestId"),
@@ -843,6 +1018,10 @@ const BRIDGE_COUNTERS: [(&str, &str); 16] = [
     ("FscpEpochEventDto", "requestId"),
     ("FscpEpochEventDto", "sequence"),
     ("FscpMaterialEventDto", "requestId"),
+    ("FscpV2MaterialStateDto", "requestId"),
+    ("FscpV2ReceivedDto", "requestId"),
+    ("FscpV2SentDto", "requestId"),
+    ("FscpV2SessionDto", "requestId"),
     ("SessionStateDto", "expiresAtMs"),
     ("StateSnapshotDto", "generation"),
     ("StateSnapshotDto", "requestId"),
@@ -1332,8 +1511,8 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
 /// and the host transport seam, version 3 the local material lifecycle, without touching an
 /// earlier kind, field or layout.
 fn assert_bridge_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(3) {
-        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 3");
+    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(4) {
+        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 4");
     }
     let defs = defs_of(BRIDGE_SCHEMA, schema)?;
     let mut inventory = BRIDGE_OBJECT_FIELDS
@@ -1445,7 +1624,80 @@ fn assert_bridge_contract(schema: &Value) -> Result<()> {
         );
     }
     assert_bridge_async_surface(defs)?;
+    assert_bridge_v2_surface(defs)?;
     Ok(())
+}
+
+/// The FCS-2 directed-session surface (`FCS2-5b`): every handshake is the one closed
+/// `FscpV2HandshakeDto`, the receive verdict is a closed enum, the plaintext travels as a JSON
+/// object and the one-time pre-key pool keeps the §3.3 cap.
+fn assert_bridge_v2_surface(defs: &serde_json::Map<String, Value>) -> Result<()> {
+    let handshake = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2EstablishInboundRequest",
+        "handshake",
+    )?;
+    if handshake.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpV2HandshakeDto") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2EstablishInboundRequest.handshake must reference FscpV2HandshakeDto"
+        );
+    }
+    for (name, field) in [
+        ("FscpV2SendRecipientDto", "handshake"),
+        ("FscpV2SessionDto", "handshake"),
+    ] {
+        let property = property_of(BRIDGE_SCHEMA, defs, name, field)?;
+        if !declares_null(property) || !refers_to(property, "FscpV2HandshakeDto") {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.{field} must allow FscpV2HandshakeDto or null");
+        }
+    }
+    let plaintext = property_of(BRIDGE_SCHEMA, defs, "FscpV2SendDmRequest", "plaintext")?;
+    if plaintext.get("type").and_then(Value::as_str) != Some("object") {
+        bail!("{BRIDGE_SCHEMA}: $defs.FscpV2SendDmRequest.plaintext must be a JSON object");
+    }
+    let status = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2ReceiveDmRequest",
+        "senderDeviceStatus",
+    )?;
+    if status.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpV2SenderDeviceStatus") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2ReceiveDmRequest.senderDeviceStatus must reference FscpV2SenderDeviceStatus"
+        );
+    }
+    let outcome = property_of(BRIDGE_SCHEMA, defs, "FscpV2ReceivedDto", "outcome")?;
+    if outcome.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpV2ReceiveOutcome") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2ReceivedDto.outcome must reference FscpV2ReceiveOutcome"
+        );
+    }
+    let pre_keys = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2MaterialEnsureRequest",
+        "oneTimePreKeyIds",
+    )?;
+    if pre_keys.get("maxItems").and_then(Value::as_u64) != Some(48) {
+        bail!("{BRIDGE_SCHEMA}: $defs.FscpV2MaterialEnsureRequest.oneTimePreKeyIds must cap at 48");
+    }
+    Ok(())
+}
+
+/// Whether a nullable property's `anyOf` names `definition`.
+fn refers_to(property: &Value, definition: &str) -> bool {
+    property
+        .get("anyOf")
+        .and_then(Value::as_array)
+        .is_some_and(|branches| {
+            branches.iter().any(|branch| {
+                branch
+                    .get("$ref")
+                    .and_then(Value::as_str)
+                    .is_some_and(|reference| reference == format!("#/$defs/{definition}"))
+            })
+        })
 }
 
 /// The v2 async surface: the transport seam names its operations and outcomes, the FSCP results
@@ -2329,6 +2581,25 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
         ("FscpMaterialRequest", FSCP_MATERIAL_REQUEST_GREEN),
         ("FscpMaterialEventDto", FSCP_MATERIAL_EVENT_GREEN),
         ("SessionSignOutRequest", SESSION_SIGN_OUT_REQUEST_GREEN),
+        (
+            "FscpV2MaterialEnsureRequest",
+            FSCP_V2_MATERIAL_ENSURE_REQUEST_GREEN,
+        ),
+        ("FscpV2MaterialStateDto", FSCP_V2_MATERIAL_STATE_GREEN),
+        ("FscpV2HandshakeDto", FSCP_V2_HANDSHAKE_GREEN),
+        (
+            "FscpV2EstablishOutboundRequest",
+            FSCP_V2_ESTABLISH_OUTBOUND_REQUEST_GREEN,
+        ),
+        (
+            "FscpV2EstablishInboundRequest",
+            FSCP_V2_ESTABLISH_INBOUND_REQUEST_GREEN,
+        ),
+        ("FscpV2SessionDto", FSCP_V2_SESSION_GREEN),
+        ("FscpV2SendDmRequest", FSCP_V2_SEND_DM_REQUEST_GREEN),
+        ("FscpV2SentDto", FSCP_V2_SENT_GREEN),
+        ("FscpV2ReceiveDmRequest", FSCP_V2_RECEIVE_DM_REQUEST_GREEN),
+        ("FscpV2ReceivedDto", FSCP_V2_RECEIVED_GREEN),
     ] {
         accept_instance(BRIDGE_SCHEMA, schema, definition, fixture)?;
     }
@@ -2350,6 +2621,16 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<FscpMaterialRequest>(FSCP_MATERIAL_REQUEST_GREEN)?;
     accept_fixture::<FscpMaterialEventDto>(FSCP_MATERIAL_EVENT_GREEN)?;
     accept_fixture::<SessionSignOutRequest>(SESSION_SIGN_OUT_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2MaterialEnsureRequest>(FSCP_V2_MATERIAL_ENSURE_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2MaterialStateDto>(FSCP_V2_MATERIAL_STATE_GREEN)?;
+    accept_fixture::<FscpV2HandshakeDto>(FSCP_V2_HANDSHAKE_GREEN)?;
+    accept_fixture::<FscpV2EstablishOutboundRequest>(FSCP_V2_ESTABLISH_OUTBOUND_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2EstablishInboundRequest>(FSCP_V2_ESTABLISH_INBOUND_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2SessionDto>(FSCP_V2_SESSION_GREEN)?;
+    accept_fixture::<FscpV2SendDmRequest>(FSCP_V2_SEND_DM_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2SentDto>(FSCP_V2_SENT_GREEN)?;
+    accept_fixture::<FscpV2ReceiveDmRequest>(FSCP_V2_RECEIVE_DM_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2ReceivedDto>(FSCP_V2_RECEIVED_GREEN)?;
 
     for (definition, fixture, why) in [
         (
@@ -2477,6 +2758,56 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             SESSION_SIGN_OUT_REQUEST_MISSING_WIPE_FLAG,
             "the sign-out wipe switch is explicit",
         ),
+        (
+            "FscpV2MaterialEnsureRequest",
+            FSCP_V2_MATERIAL_ENSURE_REQUEST_UNKNOWN_FIELD,
+            "a material request carries no key material and no undeclared field",
+        ),
+        (
+            "FscpV2MaterialStateDto",
+            FSCP_V2_MATERIAL_STATE_NEGATIVE_REQUEST_ID,
+            "request ids are non-negative",
+        ),
+        (
+            "FscpV2HandshakeDto",
+            FSCP_V2_HANDSHAKE_MISSING_CIPHERTEXT,
+            "the PQXDH transcript needs both public halves",
+        ),
+        (
+            "FscpV2EstablishOutboundRequest",
+            FSCP_V2_ESTABLISH_OUTBOUND_REQUEST_MISSING_OWNER,
+            "an establishment always names its owner",
+        ),
+        (
+            "FscpV2EstablishInboundRequest",
+            FSCP_V2_ESTABLISH_INBOUND_REQUEST_MISSING_HANDSHAKE,
+            "an inbound establishment answers a handshake",
+        ),
+        (
+            "FscpV2SessionDto",
+            FSCP_V2_SESSION_UNKNOWN_FIELD,
+            "a session event never carries ratchet state",
+        ),
+        (
+            "FscpV2SendDmRequest",
+            FSCP_V2_SEND_DM_REQUEST_PLAINTEXT_NOT_OBJECT,
+            "the plaintext is a compact JSON object",
+        ),
+        (
+            "FscpV2SentDto",
+            FSCP_V2_SENT_NEGATIVE_REQUEST_ID,
+            "request ids are non-negative",
+        ),
+        (
+            "FscpV2ReceiveDmRequest",
+            FSCP_V2_RECEIVE_DM_REQUEST_UNKNOWN_STATUS,
+            "the sender device status vocabulary is closed",
+        ),
+        (
+            "FscpV2ReceivedDto",
+            FSCP_V2_RECEIVED_UNKNOWN_OUTCOME,
+            "the receive outcome vocabulary is closed",
+        ),
     ] {
         reject_instance(BRIDGE_SCHEMA, schema, definition, fixture, why)?;
     }
@@ -2517,6 +2848,46 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     reject_fixture::<SessionSignOutRequest>(
         SESSION_SIGN_OUT_REQUEST_MISSING_WIPE_FLAG,
         "the sign-out wipe switch is explicit",
+    )?;
+    reject_fixture::<FscpV2MaterialEnsureRequest>(
+        FSCP_V2_MATERIAL_ENSURE_REQUEST_UNKNOWN_FIELD,
+        "a material request carries no key material and no undeclared field",
+    )?;
+    reject_fixture::<FscpV2MaterialStateDto>(
+        FSCP_V2_MATERIAL_STATE_NEGATIVE_REQUEST_ID,
+        "request ids are non-negative",
+    )?;
+    reject_fixture::<FscpV2HandshakeDto>(
+        FSCP_V2_HANDSHAKE_MISSING_CIPHERTEXT,
+        "the PQXDH transcript needs both public halves",
+    )?;
+    reject_fixture::<FscpV2EstablishOutboundRequest>(
+        FSCP_V2_ESTABLISH_OUTBOUND_REQUEST_MISSING_OWNER,
+        "an establishment always names its owner",
+    )?;
+    reject_fixture::<FscpV2EstablishInboundRequest>(
+        FSCP_V2_ESTABLISH_INBOUND_REQUEST_MISSING_HANDSHAKE,
+        "an inbound establishment answers a handshake",
+    )?;
+    reject_fixture::<FscpV2SessionDto>(
+        FSCP_V2_SESSION_UNKNOWN_FIELD,
+        "a session event never carries ratchet state",
+    )?;
+    reject_fixture::<FscpV2SendDmRequest>(
+        FSCP_V2_SEND_DM_REQUEST_PLAINTEXT_NOT_OBJECT,
+        "the plaintext is a compact JSON object",
+    )?;
+    reject_fixture::<FscpV2SentDto>(
+        FSCP_V2_SENT_NEGATIVE_REQUEST_ID,
+        "request ids are non-negative",
+    )?;
+    reject_fixture::<FscpV2ReceiveDmRequest>(
+        FSCP_V2_RECEIVE_DM_REQUEST_UNKNOWN_STATUS,
+        "the sender device status vocabulary is closed",
+    )?;
+    reject_fixture::<FscpV2ReceivedDto>(
+        FSCP_V2_RECEIVED_UNKNOWN_OUTCOME,
+        "the receive outcome vocabulary is closed",
     )?;
     // `state_snapshot_request.red.empty_kinds.json` is rejected by the schema only: typify has
     // no `minItems` for a `Vec`, so the generated type accepts an empty list and the FFI

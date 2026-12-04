@@ -8,7 +8,7 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
 | File | Provenance | Notes |
 | --- | --- | --- |
 | `bridge_abi_version.schema.json` | hand-authored (JSON Schema 2020-12) | ABI **envelope only** (W0b) |
-| `bridge.schema.json` | hand-authored | command/event DTOs, `$defs` only (P7-1a; version 2 adds the async surface, version 3 the material lifecycle) |
+| `bridge.schema.json` | hand-authored | command/event DTOs, `$defs` only (P7-1a; version 2 adds the async surface, version 3 the material lifecycle, version 4 the FCS-2 directed sessions) |
 | `fixtures/bridge_abi_version.green.json` | hand-authored | valid envelope |
 | `fixtures/bridge_abi_version.red.json` | hand-authored | invalid envelope |
 | `fixtures/bridge_handshake.*.json` | hand-authored | green handshake; red: blank build id, zero version, unknown field |
@@ -28,6 +28,16 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
 | `fixtures/fscp_material_request.*.json` | hand-authored | green owner query; red: blank owner |
 | `fixtures/fscp_material_event.*.json` | hand-authored | green token-free status; red: negative request id |
 | `fixtures/session_sign_out_request.*.json` | hand-authored | green sign-out wipe; red: missing wipe flag |
+| `fixtures/fscp_v2_material_ensure_request.*.json` | hand-authored | green material request (FCS-2); red: undeclared key-shaped field |
+| `fixtures/fscp_v2_material_state.*.json` | hand-authored | green token-free material state; red: negative request id |
+| `fixtures/fscp_v2_handshake.*.json` | hand-authored | green PQXDH handshake DTO; red: missing ML-KEM ciphertext |
+| `fixtures/fscp_v2_establish_outbound_request.*.json` | hand-authored | green initiator establishment; red: missing owner |
+| `fixtures/fscp_v2_establish_inbound_request.*.json` | hand-authored | green responder establishment; red: missing handshake |
+| `fixtures/fscp_v2_session.*.json` | hand-authored | green outbound session event; red: undeclared ratchet state |
+| `fixtures/fscp_v2_send_dm_request.*.json` | hand-authored | green directed-session send; red: plaintext is not an object |
+| `fixtures/fscp_v2_sent.*.json` | hand-authored | green persisted wire; red: negative request id |
+| `fixtures/fscp_v2_receive_dm_request.*.json` | hand-authored | green inbound wire; red: unknown sender device status |
+| `fixtures/fscp_v2_received.*.json` | hand-authored | green stored verdict with plaintext; red: unknown outcome |
 
 ## Scope
 
@@ -59,6 +69,21 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
   `SessionSignOutRequest` is the optional `session.sign_out` payload: `wipeLocalMaterial` erases
   the named profile, or every stored profile when `ownerUserUuid` is null, and the completion
   arrives only after the erase. An empty sign-out payload keeps the v1 behavior.
+- **Version 4 (FCS-2 directed sessions, additive).** `FscpV2MaterialEnsureRequest` is the
+  payload of `fscp.v2.materialEnsure` (device identity and pre-key ids, never a key);
+  `FscpV2MaterialStateDto` is its token-free answer (`deviceKeyId`, `hasMaterial`).
+  `FscpV2EstablishOutboundRequest`/`FscpV2EstablishInboundRequest` establish the initiator and
+  responder sides of one PQXDH handshake (`FscpV2HandshakeDto` is the public transcript), and
+  `FscpV2SessionDto` reports the stored `sessionId` (the handshake is non-null for an outbound
+  establishment only). `FscpV2SendDmRequest` carries the plaintext as a compact JSON object,
+  the per-recipient sessions and the `deviceKeyId` policy snapshot; `FscpV2SentDto` returns the
+  exact persisted `fscp2:` wire. `FscpV2ReceiveDmRequest` feeds one wire plus the verified
+  sender facts, and `FscpV2ReceivedDto` reports the closed `FscpV2ReceiveOutcome`
+  (`opened`/`stored`/`dropped`/`rejected`) with the plaintext for the first two only. Ratchet
+  state, private keys and tokens never cross the bridge. The v4 fixtures are shape fixtures:
+  the base64url values are placeholders, not test vectors.
+- The inbound command payload limit is `FFI_MAX_PAYLOAD` (256 KiB, `include/flora_client_ffi.h`),
+  raised additively so one `fscp2:` wire plus its recipient set fits one frame.
 - `SessionStateDto` is token-free: `expiresAtMs`, `requiresProfileCompletion` and
   `twoFactorEnabled` are non-null only for `authenticated`; `challengeError` is non-null only for
   `twoFactorPending`.

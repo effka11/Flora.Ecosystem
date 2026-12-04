@@ -17,14 +17,27 @@
 //!
 //! # What is stored
 //!
-//! Only what the ports define: stored inbound results, consumed ratchet positions, the exact
-//! `fscp2:` outbound wire, device bundle records, host-sealed account identity bytes, the sealed
-//! backup revision pin/watermark (D22/D26), the received D2D envelope, the pending rotation with
-//! its epoch material and the directed-session snapshots (D36). No private key or passphrase is a
-//! field of this module: [`Debug`] for the store prints the owner and nothing else,
-//! [`SealedAccountIdentityV2`] redacts its bytes, [`FscpV2D2dStoredEnvelopeV2`] redacts the approve
-//! token, [`FscpV2RotationEpochMaterialV2`] redacts the epoch keys and [`FscpV2SessionRecordV2`]
-//! redacts its §10.1 ratchet state.
+//! Only what the ports and the facade define: stored inbound results, consumed ratchet positions,
+//! the exact `fscp2:` outbound wire, device bundle records, host-sealed account identity bytes,
+//! the sealed backup revision pin/watermark (D22/D26), the received D2D envelope, the pending
+//! rotation with its epoch material, the directed-session snapshots (D36) and the private v2 device
+//! material of one device/epoch ([`FscpV2DeviceMaterialV2`], `FCS2-5b`). The material is the only
+//! field that owns private keys; it is kept behind `Arc` and leaves through the kernel's signing
+//! ports, never as copied halves. [`Debug`] for the store prints the owner and the material's
+//! public `deviceKeyId`, nothing else; [`SealedAccountIdentityV2`] redacts its bytes,
+//! [`FscpV2D2dStoredEnvelopeV2`] redacts the approve token,
+//! [`FscpV2RotationEpochMaterialV2`] redacts the epoch keys and [`FscpV2SessionRecordV2`] redacts
+//! its §10.1 ratchet state.
+//!
+//! # Device material is one device and one epoch
+//!
+//! [`NativeV2Stores::ensure_device_material`] generates the material once and returns the stored
+//! instance on every later call, [`NativeV2Stores::import_device_material`] fills an empty store
+//! from backup parts and fails closed instead of overwriting, and
+//! [`NativeV2Stores::clear_device_material`] drops it. Replacing live material in place
+//! (`replace_device_material`) lands with the rotation slice; until then a rotation clears and
+//! ensures explicitly. The store seals nothing: durability belongs to the host keystore adapter
+//! behind the same seam.
 //!
 //! # Sessions are ratchet material
 //!
@@ -46,21 +59,35 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
-use std::sync::{Mutex, MutexGuard};
+use std::mem::size_of;
+use std::sync::{Arc, Mutex, MutexGuard};
 
+use flora_client::Rng;
 use flora_client_fscp::normalize_owner;
 use flora_client_fscp::v2::{
-    FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore, FscpV2SessionRecordV2,
-    FscpV2SessionStore, FscpV2StoredDeviceRecord, MessageReplayKeyV2, PersistedOutboundSendV2,
-    RatchetPositionV2, SealedAccountIdentityV2, StoredInboundResultV2,
+    ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FscpV2DeviceStore,
+    FscpV2EstablishedInboundSessionV2, FscpV2EstablishedOutboundSessionV2, FscpV2OutboxStore,
+    FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2ReplayStore,
+    FscpV2SendDmInputV2, FscpV2SendError, FscpV2SendRecipientV2, FscpV2SentDmV2,
+    FscpV2SessionRecordV2, FscpV2SessionStore, FscpV2StoredDeviceRecord, HandshakeInputV2,
+    MessageReplayKeyV2, MlKem768Ciphertext, OwnEnvelopeRecipientV2, PersistedOutboundSendV2,
+    PqxdhError, RatchetPositionV2, SealedAccountIdentityV2, SenderDeviceStatusV2,
+    SenderInboundStateV2, StoredInboundResultV2, V2CryptoError, X25519PublicKey,
+    decode_base64url_strict_v2, receive_dm_v2, send_dm_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2, FscpV2BackupVault};
 use flora_client_fscp::v2_d2d::{FscpV2D2dEnvelopeStore, FscpV2D2dStoredEnvelopeV2};
+use flora_client_fscp::v2_material::{
+    FscpV2DeviceMaterialError, FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialSpecV2,
+    FscpV2DeviceMaterialV2, FscpV2MaterialSessionError,
+};
 use flora_client_fscp::v2_rotation::{
     BackupAccountIdentityKeysV2, FscpV2AppliedRotationV2, FscpV2PendingRotationV2,
     FscpV2RotationEpochMaterialV2, FscpV2RotationVault,
 };
 use uuid::Uuid;
+
+use crate::rng::NativeCryptoRng;
 
 /// Why the native FCS-2 store refused an operation.
 #[derive(Debug, thiserror::Error)]
@@ -71,9 +98,16 @@ pub enum NativeV2StoreError {
     /// The store was constructed for an owner that normalizes to an empty string.
     #[error("native FCS-2 store requires a non-empty owner")]
     EmptyOwner,
-    /// A device-store call named an owner other than the one this store is bound to.
+    /// A call named an owner other than the one this store is bound to, including the
+    /// `userUuid` of a device-material spec or import.
     #[error("native FCS-2 store is bound to another owner")]
     ForeignOwner,
+    /// The store already holds v2 device material; import never overwrites it.
+    #[error("native FCS-2 store already holds v2 device material")]
+    MaterialExists,
+    /// Generating or importing the v2 device material failed.
+    #[error(transparent)]
+    DeviceMaterial(#[from] FscpV2DeviceMaterialError),
     /// The store already holds a rotation with a different `(newKeyEpochId, idempotencyKey)`.
     #[error("native FCS-2 store already holds a different pending rotation")]
     PendingRotationMismatch,
@@ -103,6 +137,8 @@ struct NativeV2State {
     applied_epochs: BTreeMap<Uuid, FscpV2RotationEpochMaterialV2>,
     /// Directed sessions keyed by `sessionId` (base64url, 32 bytes).
     sessions: BTreeMap<String, FscpV2SessionRecordV2>,
+    /// Private v2 device material of this store's one device/epoch, shared with signers by `Arc`.
+    device_material: Option<Arc<FscpV2DeviceMaterialV2>>,
 }
 
 /// The FCS-2 storage ports over a process-local map bound to one normalized owner.
@@ -141,6 +177,107 @@ impl NativeV2Stores {
     #[must_use]
     pub fn owner_norm(&self) -> &str {
         &self.owner_norm
+    }
+
+    /// The v2 device material this store holds, or `None` before generation/import.
+    ///
+    /// The `Arc` shares the one instance: callers sign through it and never clone private
+    /// halves.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2StoreError::Poisoned`] when another thread panicked while holding the lock.
+    pub fn device_material(
+        &self,
+    ) -> Result<Option<Arc<FscpV2DeviceMaterialV2>>, NativeV2StoreError> {
+        self.with_state(|state| state.device_material.clone())
+    }
+
+    /// Whether this store holds v2 device material.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2StoreError::Poisoned`] when another thread panicked while holding the lock.
+    pub fn has_device_material(&self) -> Result<bool, NativeV2StoreError> {
+        self.with_state(|state| state.device_material.is_some())
+    }
+
+    /// Return the stored v2 device material, generating it from `spec` if the store is empty.
+    ///
+    /// Idempotent and no-overwrite: the material stored first wins, so a later `spec` never
+    /// replaces it (a rotation clears before ensuring the next epoch). Generation draws every
+    /// key from the fail-closed [`NativeCryptoRng`]; a failed OS read panics there instead of
+    /// storing predictable material.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2StoreError::ForeignOwner`] when `spec.user_uuid` is not this store's owner,
+    /// [`NativeV2StoreError::DeviceMaterial`] when the spec is malformed, and
+    /// [`NativeV2StoreError::Poisoned`] when another thread panicked while holding the lock.
+    pub fn ensure_device_material(
+        &self,
+        spec: &FscpV2DeviceMaterialSpecV2,
+    ) -> Result<Arc<FscpV2DeviceMaterialV2>, NativeV2StoreError> {
+        if normalize_owner(&spec.user_uuid.to_string()) != self.owner_norm {
+            return Err(NativeV2StoreError::ForeignOwner);
+        }
+        let mut state = self.lock()?;
+        if let Some(material) = &state.device_material {
+            return Ok(Arc::clone(material));
+        }
+        let mut rng = NativeCryptoRng;
+        let mut random = |dst: &mut [u8]| {
+            fill_from_rng(&mut rng, dst);
+            Ok(())
+        };
+        let material = FscpV2DeviceMaterialV2::generate(&mut random, spec)
+            .map_err(NativeV2StoreError::from)?;
+        let material = Arc::new(material);
+        state.device_material = Some(Arc::clone(&material));
+        Ok(material)
+    }
+
+    /// Import v2 device material into an empty store (backup/recovery path).
+    ///
+    /// Fail-closed: the store never overwrites existing material, so a second import returns
+    /// [`NativeV2StoreError::MaterialExists`] and leaves the stored value untouched. The
+    /// validated material is stored before the `Arc` is returned, so the caller signs with the
+    /// same instance later reads see.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2StoreError::ForeignOwner`] when `parts.user_uuid` is not this store's owner,
+    /// [`NativeV2StoreError::MaterialExists`] when material is already stored,
+    /// [`NativeV2StoreError::DeviceMaterial`] when a key length or pre-key id is invalid, and
+    /// [`NativeV2StoreError::Poisoned`] when another thread panicked while holding the lock.
+    pub fn import_device_material(
+        &self,
+        parts: FscpV2DeviceMaterialPartsV2<'_>,
+    ) -> Result<Arc<FscpV2DeviceMaterialV2>, NativeV2StoreError> {
+        if normalize_owner(&parts.user_uuid.to_string()) != self.owner_norm {
+            return Err(NativeV2StoreError::ForeignOwner);
+        }
+        let mut state = self.lock()?;
+        if state.device_material.is_some() {
+            return Err(NativeV2StoreError::MaterialExists);
+        }
+        let material =
+            Arc::new(FscpV2DeviceMaterialV2::from_parts(parts).map_err(NativeV2StoreError::from)?);
+        state.device_material = Some(Arc::clone(&material));
+        Ok(material)
+    }
+
+    /// Drop the stored v2 device material.
+    ///
+    /// This is the explicit epoch transition of this slice; no other port's state is touched.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2StoreError::Poisoned`] when another thread panicked while holding the lock.
+    pub fn clear_device_material(&self) -> Result<(), NativeV2StoreError> {
+        self.with_state(|state| {
+            state.device_material = None;
+        })
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, NativeV2State>, NativeV2StoreError> {
@@ -234,9 +371,16 @@ impl NativeV2Stores {
 
 impl core::fmt::Debug for NativeV2Stores {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("NativeV2Stores")
-            .field("owner_norm", &self.owner_norm)
-            .finish_non_exhaustive()
+        let mut debug = f.debug_struct("NativeV2Stores");
+        debug.field("owner_norm", &self.owner_norm);
+        // Public identifier only: the store's `Debug` is diagnostic output, never a secret dump.
+        // `try_lock` keeps formatting non-blocking when another thread is mid-operation.
+        if let Ok(state) = self.state.try_lock()
+            && let Some(material) = &state.device_material
+        {
+            debug.field("device_key_id", &material.device_key_id());
+        }
+        debug.finish_non_exhaustive()
     }
 }
 
@@ -559,5 +703,557 @@ impl FscpV2RotationVault for NativeV2Stores {
             state.watermark = Some(applied.reset.backup_watermark);
             Ok(())
         }))
+    }
+}
+
+/// Fill `dst` from the platform entropy port.
+///
+/// [`flora_client::Rng`] yields 64-bit words while the kernel's `SecureRandom` asks for bytes;
+/// `flora_client_fscp` adapts the same port the same word-at-a-time way (`resolve.rs`), so a
+/// platform keeps one entropy source instead of a second generator.
+fn fill_from_rng(rng: &mut impl Rng, dst: &mut [u8]) {
+    for chunk in dst.chunks_mut(size_of::<u64>()) {
+        let word = rng.next_u64().to_le_bytes();
+        chunk.copy_from_slice(&word[..chunk.len()]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native directed-session facade (FCS2-5b)
+// ---------------------------------------------------------------------------
+
+/// One device identity as the §7.8 recipient policy sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeV2DeviceRef {
+    /// Owning user.
+    pub user_uuid: Uuid,
+    /// Device id.
+    pub device_uuid: Uuid,
+    /// `deviceKeyId` of the device in its own epoch.
+    pub device_key_id: Uuid,
+}
+
+/// PQXDH handshake block of one unacknowledged directed session (§6.1).
+///
+/// The two base64url fields are decoded with [`decode_base64url_strict_v2`]
+/// before they reach the kernel: a non-canonical alphabet or a wrong X25519
+/// length is refused as [`NativeV2SessionError::Malformed`], a malformed
+/// ML-KEM-768 ciphertext as [`NativeV2SessionError::Crypto`].
+#[derive(Clone)]
+pub struct NativeV2Handshake {
+    /// Recipient `deviceKeyId` the handshake is addressed to.
+    pub recipient_device_key_id: Uuid,
+    /// Recipient signed pre-key used by the PQXDH transcript.
+    pub recipient_signed_pre_key_id: Uuid,
+    /// Recipient one-time pre-key, or `None` for the signed-pre-key fallback.
+    pub recipient_one_time_pre_key_id: Option<Uuid>,
+    /// Initiator ephemeral X25519 public key (base64url, 32 bytes).
+    pub ephemeral_public_key_base64_url: String,
+    /// ML-KEM-768 ciphertext (base64url, 1088 bytes).
+    pub ml_kem_ciphertext_base64_url: String,
+}
+
+impl NativeV2Handshake {
+    /// Decode the wire fields into the kernel handshake block.
+    fn to_kernel(&self) -> Result<HandshakeInputV2, NativeV2SessionError> {
+        let ephemeral = decode_base64url_strict_v2(&self.ephemeral_public_key_base64_url)
+            .map_err(|_| NativeV2SessionError::Malformed("ephemeralPublicKeyBase64Url"))?;
+        let ephemeral_public_key = X25519PublicKey::from_slice(&ephemeral)
+            .map_err(|_| NativeV2SessionError::Malformed("ephemeralPublicKeyBase64Url"))?;
+        let raw_ciphertext = decode_base64url_strict_v2(&self.ml_kem_ciphertext_base64_url)
+            .map_err(|_| NativeV2SessionError::Malformed("mlKemCiphertextBase64Url"))?;
+        // The typed round trip is the length guard for the 1088-byte field.
+        let ml_kem_ciphertext = MlKem768Ciphertext::from_bytes(&raw_ciphertext)?
+            .as_bytes()
+            .to_vec();
+        Ok(HandshakeInputV2 {
+            recipient_device_key_id: self.recipient_device_key_id,
+            recipient_signed_pre_key_id: self.recipient_signed_pre_key_id,
+            recipient_one_time_pre_key_id: self.recipient_one_time_pre_key_id,
+            ephemeral_public_key,
+            ml_kem_ciphertext,
+        })
+    }
+}
+
+impl core::fmt::Debug for NativeV2Handshake {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Public identifiers only: the base64 blobs are long and carry no diagnostic value.
+        f.debug_struct("NativeV2Handshake")
+            .field("recipient_device_key_id", &self.recipient_device_key_id)
+            .field(
+                "recipient_signed_pre_key_id",
+                &self.recipient_signed_pre_key_id,
+            )
+            .field(
+                "recipient_one_time_pre_key_id",
+                &self.recipient_one_time_pre_key_id,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// One recipient of an outbound DM.
+#[derive(Debug, Clone)]
+pub struct NativeV2SendRecipient {
+    /// Recipient user.
+    pub user_uuid: Uuid,
+    /// Recipient device.
+    pub device_uuid: Uuid,
+    /// `deviceKeyId` of the recipient device in its own epoch.
+    pub recipient_device_key_id: Uuid,
+    /// `sessionId` (base64url, 32 bytes) of the directed session to advance.
+    pub session_id: String,
+    /// Handshake of the first message of an unacknowledged session, else `None`.
+    pub handshake: Option<NativeV2Handshake>,
+}
+
+/// Everything the native host hands over to send one DM over persisted sessions.
+///
+/// [`Debug`] redacts the message `plaintext` and the frank tag; both never reach a log.
+pub struct NativeV2SendDmRequest {
+    /// DM `conversationUuid`; the kernel re-derives and checks it.
+    pub conversation_uuid: Uuid,
+    /// Sender's primary epoch (`keyEpochId` of the envelope).
+    pub key_epoch_id: Uuid,
+    /// `messageUuid` the wire is signed with.
+    pub message_uuid: Uuid,
+    /// `messageKeyId`.
+    pub message_key_id: Uuid,
+    /// Sender user.
+    pub sender_user_uuid: Uuid,
+    /// Sender device that owns the sessions.
+    pub sender_device_uuid: Uuid,
+    /// `YYYY-MM-DDTHH:MM:SS.sssZ`.
+    pub created_at: String,
+    /// Compact plaintext JSON object (§6.2).
+    pub plaintext: serde_json::Value,
+    /// Recipient entries, one per directed session to advance.
+    pub recipients: Vec<NativeV2SendRecipient>,
+    /// Active-bundle copy; required exactly when a handshake is present.
+    pub sender_device_key_bundle: Option<serde_json::Value>,
+    /// Base64url frank tag or `None`.
+    pub frank_tag_base64_url: Option<String>,
+    /// Active devices of the sender in the envelope epoch.
+    pub sender_devices: Vec<NativeV2DeviceRef>,
+    /// Active devices of the receiver in their current primary epoch.
+    pub receiver_devices: Vec<NativeV2DeviceRef>,
+    /// Active sender devices outside the envelope epoch (must be empty).
+    pub sender_other_epoch_devices: Vec<NativeV2DeviceRef>,
+}
+
+impl core::fmt::Debug for NativeV2SendDmRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NativeV2SendDmRequest")
+            .field("conversation_uuid", &self.conversation_uuid)
+            .field("key_epoch_id", &self.key_epoch_id)
+            .field("message_uuid", &self.message_uuid)
+            .field("message_key_id", &self.message_key_id)
+            .field("sender_user_uuid", &self.sender_user_uuid)
+            .field("sender_device_uuid", &self.sender_device_uuid)
+            .field("created_at", &self.created_at)
+            .field("plaintext", &"<redacted>")
+            .field("recipients", &self.recipients)
+            .field(
+                "sender_device_key_bundle",
+                &self.sender_device_key_bundle.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "frank_tag_base64_url",
+                &self.frank_tag_base64_url.as_ref().map(|_| "<redacted>"),
+            )
+            .field("sender_devices", &self.sender_devices)
+            .field("receiver_devices", &self.receiver_devices)
+            .field(
+                "sender_other_epoch_devices",
+                &self.sender_other_epoch_devices,
+            )
+            .finish()
+    }
+}
+
+/// Registry status of the sender device (client mirror of the kernel vocabulary).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeV2SenderDeviceStatus {
+    /// Trusted in its epoch.
+    Active,
+    /// Registered, awaiting approve.
+    Pending,
+    /// Revoked.
+    Revoked,
+    /// Not in the local registry snapshot.
+    Unknown,
+}
+
+impl From<NativeV2SenderDeviceStatus> for SenderDeviceStatusV2 {
+    fn from(status: NativeV2SenderDeviceStatus) -> Self {
+        match status {
+            NativeV2SenderDeviceStatus::Active => Self::Active,
+            NativeV2SenderDeviceStatus::Pending => Self::Pending,
+            NativeV2SenderDeviceStatus::Revoked => Self::Revoked,
+            NativeV2SenderDeviceStatus::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Everything the native host hands over to receive one DM.
+///
+/// [`Debug`] redacts the `fscp2:` wire.
+pub struct NativeV2ReceiveDmRequest {
+    /// Exact `fscp2:` wire received from the transport.
+    pub wire: String,
+    /// Sender user from the verified sender bundle.
+    pub sender_user_uuid: Uuid,
+    /// Sender device from the verified sender bundle.
+    pub sender_device_uuid: Uuid,
+    /// Registry status of the sender device.
+    pub sender_device_status: NativeV2SenderDeviceStatus,
+    /// Whether the sender epoch is its current primary epoch.
+    pub sender_epoch_current: bool,
+    /// Whether the sender `bundleRevision` is stored or inside the retained window.
+    pub sender_bundle_revision_retained: bool,
+    /// Local acceptance time recorded on the stored replay result.
+    pub received_at_unix_seconds: i64,
+}
+
+impl core::fmt::Debug for NativeV2ReceiveDmRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NativeV2ReceiveDmRequest")
+            .field("wire", &"<redacted>")
+            .field("sender_user_uuid", &self.sender_user_uuid)
+            .field("sender_device_uuid", &self.sender_device_uuid)
+            .field("sender_device_status", &self.sender_device_status)
+            .field("sender_epoch_current", &self.sender_epoch_current)
+            .field(
+                "sender_bundle_revision_retained",
+                &self.sender_bundle_revision_retained,
+            )
+            .field("received_at_unix_seconds", &self.received_at_unix_seconds)
+            .finish()
+    }
+}
+
+/// Everything the native host hands over to answer one PQXDH handshake.
+#[derive(Debug)]
+pub struct NativeV2InboundSessionRequest<'a> {
+    /// Sender user from the verified sender bundle.
+    pub sender_user_uuid: Uuid,
+    /// Sender device from the verified sender bundle.
+    pub sender_device_uuid: Uuid,
+    /// Sender key epoch (`initiatorKeyEpochId`).
+    pub sender_key_epoch_id: Uuid,
+    /// `identityDhPublicKey` of the verified sender bundle (base64url).
+    pub sender_identity_dh_public_key_base64_url: &'a str,
+    /// Handshake as received on the first `fscp2:` wire.
+    pub handshake: &'a NativeV2Handshake,
+    /// `handshake.sessionIdBase64Url` as received.
+    pub received_session_id: &'a str,
+    /// First `ratchetHeader.dhPublic` of the initiator (base64url).
+    pub initiator_ratchet_dh_public_key_base64_url: &'a str,
+}
+
+/// Failure of one native directed-session operation.
+///
+/// Every variant carries ids or the kernel's own typed failure; none can print
+/// a private key half.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum NativeV2SessionError {
+    /// The store holds no v2 device material, so no session can be owned.
+    #[error("native FCS-2 session: the store holds no device material")]
+    MissingDeviceMaterial,
+    /// Generating or importing the v2 device material failed.
+    #[error(transparent)]
+    DeviceMaterial(#[from] FscpV2DeviceMaterialError),
+    /// The native store failed.
+    #[error(transparent)]
+    Store(#[from] NativeV2StoreError),
+    /// The directed-session establishment was refused.
+    #[error(transparent)]
+    Session(#[from] FscpV2MaterialSessionError<NativeV2StoreError>),
+    /// The directed-session send was refused.
+    #[error(transparent)]
+    Send(#[from] FscpV2SendError<NativeV2StoreError>),
+    /// The directed-session receive was refused.
+    #[error(transparent)]
+    Receive(#[from] FscpV2ReceiveError<NativeV2StoreError>),
+    /// The recipient active bundle does not verify.
+    #[error(transparent)]
+    Bundle(#[from] PqxdhError),
+    /// A request field is not the base64url/UUID shape the kernel expects.
+    #[error("native FCS-2 session: malformed `{0}`")]
+    Malformed(&'static str),
+    /// A crypto field is malformed (for example the ML-KEM-768 ciphertext length).
+    #[error(transparent)]
+    Crypto(#[from] V2CryptoError),
+}
+
+/// Decode one base64url X25519 public key, naming the field in the refusal.
+fn decode_public_key(
+    field: &'static str,
+    value: &str,
+) -> Result<X25519PublicKey, NativeV2SessionError> {
+    let bytes =
+        decode_base64url_strict_v2(value).map_err(|_| NativeV2SessionError::Malformed(field))?;
+    X25519PublicKey::from_slice(&bytes).map_err(|_| NativeV2SessionError::Malformed(field))
+}
+
+/// Narrow the owned device references to the kernel's policy snapshot type.
+fn policy_devices(refs: &[NativeV2DeviceRef]) -> Vec<DeviceKeyRefV2> {
+    refs.iter()
+        .map(|device| DeviceKeyRefV2 {
+            user_uuid: device.user_uuid,
+            device_uuid: device.device_uuid,
+            device_key_id: device.device_key_id,
+        })
+        .collect()
+}
+
+/// DM peer of the request.
+///
+/// A DM has one receiver user; the policy needs it to re-derive
+/// `conversationUuid`. It comes from the receiver device snapshot, falling back
+/// to the recipient entries when the host published no receiver devices.
+fn receiver_user_uuid(request: &NativeV2SendDmRequest) -> Result<Uuid, NativeV2SessionError> {
+    let candidate = request
+        .receiver_devices
+        .first()
+        .map(|device| device.user_uuid)
+        .or_else(|| {
+            request
+                .recipients
+                .first()
+                .map(|recipient| recipient.user_uuid)
+        })
+        .ok_or(NativeV2SessionError::Malformed("receiver_devices"))?;
+    if request
+        .receiver_devices
+        .iter()
+        .any(|device| device.user_uuid != candidate)
+    {
+        return Err(NativeV2SessionError::Malformed("receiver_devices"));
+    }
+    Ok(candidate)
+}
+
+impl NativeV2Stores {
+    /// Establish the initiator side of a directed session against `recipient_bundle`.
+    ///
+    /// The bundle is re-verified with the single kernel verifier
+    /// ([`ActiveDeviceBundleV2::verify`]); a rejected bundle writes nothing. The
+    /// PQXDH secret halves stay inside the stored material — this method only
+    /// passes the store, the owner and the verified public side — and the kernel
+    /// persists the derived session under `sessionId`. A repeated call draws a
+    /// fresh ephemeral, so it derives and stores a *new* session instead of
+    /// resetting the previous ratchet.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2SessionError::MissingDeviceMaterial`] when the store holds no
+    /// material, [`NativeV2SessionError::Bundle`] when the bundle does not
+    /// verify, and [`NativeV2SessionError::Session`] wrapping the kernel
+    /// establishment failure (owner, PQXDH, CSPRNG, already-stored `sessionId`
+    /// or store error).
+    pub async fn establish_outbound_session(
+        &mut self,
+        recipient_bundle: &serde_json::Value,
+        recipient_one_time_pre_key_id: Option<&str>,
+    ) -> Result<FscpV2EstablishedOutboundSessionV2, NativeV2SessionError> {
+        let material = self
+            .device_material()?
+            .ok_or(NativeV2SessionError::MissingDeviceMaterial)?;
+        let recipient = ActiveDeviceBundleV2::verify(recipient_bundle)?;
+        let owner = self.owner_norm().to_owned();
+        let mut rng = NativeCryptoRng;
+        let mut random = |dst: &mut [u8]| {
+            fill_from_rng(&mut rng, dst);
+            Ok(())
+        };
+        let established = material
+            .establish_outbound_session(
+                self,
+                &mut random,
+                &owner,
+                &recipient,
+                recipient_one_time_pre_key_id,
+            )
+            .await?;
+        Ok(established)
+    }
+
+    /// Answer one PQXDH handshake and persist the responder side.
+    ///
+    /// The handshake ids travel as received; the kernel compares them with this
+    /// device's own pre-keys and the recomputed `sessionId`, and refuses a
+    /// mismatch before anything is written. A redelivered handshake is refused
+    /// as `SessionAlreadyExists` so an advanced ratchet is never reset.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2SessionError::MissingDeviceMaterial`] when the store holds no
+    /// material, [`NativeV2SessionError::Malformed`] / `Crypto` for a bad
+    /// base64url or ciphertext field, and [`NativeV2SessionError::Session`]
+    /// wrapping the kernel establishment failure.
+    pub async fn establish_inbound_session(
+        &mut self,
+        request: NativeV2InboundSessionRequest<'_>,
+    ) -> Result<FscpV2EstablishedInboundSessionV2, NativeV2SessionError> {
+        let material = self
+            .device_material()?
+            .ok_or(NativeV2SessionError::MissingDeviceMaterial)?;
+        let handshake = request.handshake.to_kernel()?;
+        let sender_identity_dh_public_key = decode_public_key(
+            "sender_identity_dh_public_key_base64_url",
+            request.sender_identity_dh_public_key_base64_url,
+        )?;
+        let initiator_ratchet_dh_public_key = decode_public_key(
+            "initiator_ratchet_dh_public_key_base64_url",
+            request.initiator_ratchet_dh_public_key_base64_url,
+        )?;
+        let owner = self.owner_norm().to_owned();
+        let established = material
+            .establish_inbound_session(
+                self,
+                &owner,
+                request.sender_user_uuid,
+                request.sender_device_uuid,
+                request.sender_key_epoch_id,
+                sender_identity_dh_public_key,
+                &handshake,
+                request.received_session_id,
+                initiator_ratchet_dh_public_key,
+            )
+            .await?;
+        Ok(established)
+    }
+
+    /// Advance every recipient session, then build, sign and persist one DM.
+    ///
+    /// Signing uses the stored material through [`EnvelopeSignerV2`], so the
+    /// device signing key never leaves the store. The kernel owns the ratchet
+    /// advance, the envelope, the recipient policy and the exact-wire outbox
+    /// write; this method only translates the owned request into its input.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2SessionError::MissingDeviceMaterial`] when the store holds no
+    /// material, [`NativeV2SessionError::Malformed`] / `Crypto` for a bad
+    /// handshake field, [`NativeV2SessionError::Store`] when the material lookup
+    /// fails, and [`NativeV2SessionError::Send`] wrapping every kernel send
+    /// refusal (missing session, epoch mismatch, ratchet, envelope, outbox).
+    pub async fn send_dm(
+        &mut self,
+        request: NativeV2SendDmRequest,
+    ) -> Result<FscpV2SentDmV2, NativeV2SessionError> {
+        let material = self
+            .device_material()?
+            .ok_or(NativeV2SessionError::MissingDeviceMaterial)?;
+        let owner = self.owner_norm().to_owned();
+
+        let mut recipients = Vec::with_capacity(request.recipients.len());
+        for recipient in &request.recipients {
+            let handshake = recipient
+                .handshake
+                .as_ref()
+                .map(NativeV2Handshake::to_kernel)
+                .transpose()?;
+            recipients.push(FscpV2SendRecipientV2 {
+                user_uuid: recipient.user_uuid,
+                device_uuid: recipient.device_uuid,
+                recipient_device_key_id: recipient.recipient_device_key_id,
+                session_id: recipient.session_id.clone(),
+                handshake,
+            });
+        }
+
+        let sender_devices = policy_devices(&request.sender_devices);
+        let receiver_devices = policy_devices(&request.receiver_devices);
+        let sender_other_epoch_devices = policy_devices(&request.sender_other_epoch_devices);
+        let policy = EnvelopeRecipientPolicyV2 {
+            sender_user_uuid: request.sender_user_uuid,
+            sender_device_uuid: request.sender_device_uuid,
+            receiver_user_uuid: receiver_user_uuid(&request)?,
+            sender_devices: &sender_devices,
+            receiver_devices: &receiver_devices,
+            sender_other_epoch_devices: &sender_other_epoch_devices,
+        };
+
+        let input = FscpV2SendDmInputV2 {
+            conversation_uuid: request.conversation_uuid,
+            key_epoch_id: request.key_epoch_id,
+            message_uuid: request.message_uuid,
+            message_key_id: request.message_key_id,
+            sender_user_uuid: request.sender_user_uuid,
+            sender_device_uuid: request.sender_device_uuid,
+            created_at: request.created_at.as_str(),
+            plaintext: &request.plaintext,
+            recipients: &recipients,
+            sender_device_key_bundle: request.sender_device_key_bundle.as_ref(),
+            frank_tag_base64_url: request.frank_tag_base64_url.as_deref(),
+        };
+
+        let mut rng = NativeCryptoRng;
+        let mut random = |dst: &mut [u8]| {
+            fill_from_rng(&mut rng, dst);
+            Ok(())
+        };
+        let sent = send_dm_v2(
+            self,
+            material.as_ref(),
+            &mut random,
+            &owner,
+            &input,
+            &policy,
+        )
+        .await?;
+        Ok(sent)
+    }
+
+    /// Gate, verify, decrypt and record one inbound DM.
+    ///
+    /// This device's recipient view is built from the stored material ids, so
+    /// the recipient entry is located without the host naming its own key. The
+    /// kernel owns the replay gate, verification, unwrap and both persistence
+    /// writes.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2SessionError::MissingDeviceMaterial`] when the store holds no
+    /// material, [`NativeV2SessionError::Store`] when the material lookup fails,
+    /// and [`NativeV2SessionError::Receive`] wrapping every kernel receive
+    /// refusal (replay conflict, rejected sender, missing session, envelope).
+    pub async fn receive_dm(
+        &mut self,
+        request: NativeV2ReceiveDmRequest,
+    ) -> Result<FscpV2ReceiveOutcomeV2, NativeV2SessionError> {
+        let material = self
+            .device_material()?
+            .ok_or(NativeV2SessionError::MissingDeviceMaterial)?;
+        let owner = self.owner_norm().to_owned();
+        let own = OwnEnvelopeRecipientV2 {
+            user_uuid: material.user_uuid(),
+            device_uuid: material.device_uuid(),
+            device_key_id: material.device_key_id(),
+        };
+        let sender = SenderInboundStateV2 {
+            status: request.sender_device_status.into(),
+            epoch_current: request.sender_epoch_current,
+            bundle_revision_retained: request.sender_bundle_revision_retained,
+        };
+        let input = FscpV2ReceiveDmInputV2 {
+            wire: &request.wire,
+            owner_user_uuid: &owner,
+            own: &own,
+            sender: &sender,
+            received_at_unix_seconds: request.received_at_unix_seconds,
+        };
+
+        let mut rng = NativeCryptoRng;
+        let mut random = |dst: &mut [u8]| {
+            fill_from_rng(&mut rng, dst);
+            Ok(())
+        };
+        let outcome = receive_dm_v2(self, &input, &mut random).await?;
+        Ok(outcome)
     }
 }

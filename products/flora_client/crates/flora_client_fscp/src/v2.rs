@@ -49,10 +49,14 @@ pub use fscp_client::v2::{
     FSCP_V2_DECRYPT_COMPROMISE_THRESHOLD, FscpV2SessionRole, FscpV2SessionState,
     FscpV2SessionStatus, HandshakeInputV2, MessageReplayKeyV2, OpenedDmEnvelopeV2,
     OwnEnvelopeRecipientV2, PersistedOutboundSendV2, PqxdhError, RatchetError, RatchetHeader,
-    RatchetPositionV2, RecipientEnvelopeInputV2, ResponderOneTimePreKey, SenderInboundStateV2,
-    StateBackupError, StoredInboundResultV2, VerifiedDmEnvelopeV2, open_verified_dm_envelope_v2,
+    RatchetPositionV2, RecipientEnvelopeInputV2, ResponderOneTimePreKey, SenderDeviceStatusV2,
+    SenderInboundStateV2, StateBackupError, StoredInboundResultV2, VerifiedDmEnvelopeV2,
+    decode_base64url_strict_v2, encode_base64url_v2, open_verified_dm_envelope_v2,
     recipient_entry_for_device_v2, restore_session_from_ratchet_state_v2, verify_dm_envelope_v2,
 };
+// `EnvelopeRecipientPolicyV2` names these per-device entries; hosts build the
+// policy snapshot, so the entry type is part of the same public surface.
+pub use fscp_core::v2::DeviceKeyRefV2;
 // The RNG trait and the key/ciphertext types the v2 orchestration signatures name. Adapters bound
 // their own RNG wrapper on the trait and name the crypto types through this crate, without adding
 // a direct `fscp-crypto` edge (`next_architecture.md` §8.1).

@@ -72,6 +72,8 @@ pub mod v2_backup;
 #[cfg(feature = "fcs2")]
 pub mod v2_d2d;
 #[cfg(feature = "fcs2")]
+pub mod v2_material;
+#[cfg(feature = "fcs2")]
 pub mod v2_rotation;
 
 pub use bootstrap::{

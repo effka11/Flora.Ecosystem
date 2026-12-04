@@ -1679,6 +1679,404 @@ impl<'de> ::serde::Deserialize<'de> for FscpSyncOnLoginRequestOwnerUserUuid {
             })
     }
 }
+///One device as the recipient policy (fscp_v2.md 7.8) sees it: owner, device and the deviceKeyId of that device in its own epoch.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2DeviceRefDto {
+    ///deviceKeyId of the device in its own epoch.
+    #[serde(rename = "deviceKeyId")]
+    pub device_key_id: ::std::string::String,
+    ///Device id.
+    #[serde(rename = "deviceUuid")]
+    pub device_uuid: ::std::string::String,
+    ///Owning user.
+    #[serde(rename = "userUuid")]
+    pub user_uuid: ::std::string::String,
+}
+///Payload of the fscp.v2.establishInbound command: the responder side of one PQXDH handshake. The ids travel exactly as received; the core compares them with this device's own pre-keys and the recomputed sessionId before anything is written.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2EstablishInboundRequest {
+    pub handshake: FscpV2HandshakeDto,
+    ///First ratchetHeader.dhPublic of the initiator (base64url, 32 bytes).
+    #[serde(rename = "initiatorRatchetDhPublicKeyBase64Url")]
+    pub initiator_ratchet_dh_public_key_base64_url: ::std::string::String,
+    ///Owner whose stored material answers the handshake.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///handshake.sessionIdBase64Url as received on the first wire.
+    #[serde(rename = "receivedSessionId")]
+    pub received_session_id: ::std::string::String,
+    ///Sender device from the verified sender bundle.
+    #[serde(rename = "senderDeviceUuid")]
+    pub sender_device_uuid: ::std::string::String,
+    ///identityDhPublicKey of the verified sender bundle (base64url, 32 bytes).
+    #[serde(rename = "senderIdentityDhPublicKeyBase64Url")]
+    pub sender_identity_dh_public_key_base64_url: ::std::string::String,
+    ///Sender key epoch (initiatorKeyEpochId) from the verified sender bundle.
+    #[serde(rename = "senderKeyEpochId")]
+    pub sender_key_epoch_id: ::std::string::String,
+    ///Sender user from the verified sender bundle.
+    #[serde(rename = "senderUserUuid")]
+    pub sender_user_uuid: ::std::string::String,
+}
+///Payload of the fscp.v2.establishOutbound command: the initiator side of one directed session against the recipient active bundle (JSON text, re-verified by the core). A repeated call derives a new session instead of resetting the stored ratchet.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2EstablishOutboundRequest {
+    ///Owner whose stored material signs the handshake.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///Active UserDeviceKey bundle of the recipient device as JSON text; the core re-verifies it.
+    #[serde(rename = "recipientDeviceBundleJson")]
+    pub recipient_device_bundle_json: ::std::string::String,
+    ///Recipient one-time pre-key to consume; null selects the signed-pre-key fallback.
+    #[serde(
+        rename = "recipientOneTimePreKeyId",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub recipient_one_time_pre_key_id: ::std::option::Option<::std::string::String>,
+}
+///PQXDH handshake block of one unacknowledged directed session (fscp_v2.md 6.1). The two base64url fields are public transcript values: the ephemeral X25519 public key (32 bytes) and the ML-KEM-768 ciphertext (1088 bytes).
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2HandshakeDto {
+    ///Initiator ephemeral X25519 public key (base64url, 32 bytes).
+    #[serde(rename = "ephemeralPublicKeyBase64Url")]
+    pub ephemeral_public_key_base64_url: ::std::string::String,
+    ///ML-KEM-768 ciphertext (base64url, 1088 bytes).
+    #[serde(rename = "mlKemCiphertextBase64Url")]
+    pub ml_kem_ciphertext_base64_url: ::std::string::String,
+    ///Recipient deviceKeyId the handshake is addressed to.
+    #[serde(rename = "recipientDeviceKeyId")]
+    pub recipient_device_key_id: ::std::string::String,
+    ///Recipient one-time pre-key; null for the signed-pre-key fallback.
+    #[serde(
+        rename = "recipientOneTimePreKeyId",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub recipient_one_time_pre_key_id: ::std::option::Option<::std::string::String>,
+    ///Recipient signed pre-key used by the PQXDH transcript.
+    #[serde(rename = "recipientSignedPreKeyId")]
+    pub recipient_signed_pre_key_id: ::std::string::String,
+}
+///Payload of the fscp.v2.materialEnsure command (FCS2-5b): the device identity and the pre-key ids the v2 device material is generated for. The core stores the material once per device and epoch; a second call returns the stored ids unchanged. Private keys never cross the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2MaterialEnsureRequest {
+    ///Device the material belongs to.
+    #[serde(rename = "deviceUuid")]
+    pub device_uuid: ::std::string::String,
+    ///Key epoch this device signs for.
+    #[serde(rename = "keyEpochId")]
+    pub key_epoch_id: ::std::string::String,
+    ///Pre-key ids of the one-time pre-key pool: at most 48, unique, none shared with the signed pre-key.
+    #[serde(rename = "oneTimePreKeyIds")]
+    pub one_time_pre_key_ids: ::std::vec::Vec<::std::string::String>,
+    ///Owner account id; normalized inside the core.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///Pre-key id of the signed pre-key.
+    #[serde(rename = "signedPreKeyId")]
+    pub signed_pre_key_id: ::std::string::String,
+}
+///Payload of the fscp.v2.material event, correlated with the fscp.v2.materialEnsure request_id. It echoes the stored device identity and reports existence only; private key material never crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2MaterialStateDto {
+    ///Kernel-derived deviceKeyId of the stored material (public identifier).
+    #[serde(rename = "deviceKeyId")]
+    pub device_key_id: ::std::string::String,
+    ///Device of the stored material.
+    #[serde(rename = "deviceUuid")]
+    pub device_uuid: ::std::string::String,
+    ///The store holds working material for this device and epoch.
+    #[serde(rename = "hasMaterial")]
+    pub has_material: bool,
+    ///Key epoch of the stored material.
+    #[serde(rename = "keyEpochId")]
+    pub key_epoch_id: ::std::string::String,
+    ///Owner the material is stored under.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///request_id of the fscp.v2.materialEnsure command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+}
+///Payload of the fscp.v2.receiveDm command: the exact fscp2: wire plus the verified sender facts. The core owns the replay gate, verification, unwrap and both persistence writes.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2ReceiveDmRequest {
+    ///Owner whose stored material and sessions receive the wire.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///Local acceptance time recorded on the stored replay result, Unix seconds.
+    #[serde(rename = "receivedAtUnixSeconds")]
+    pub received_at_unix_seconds: i64,
+    ///The sender bundleRevision is stored or inside the retained window.
+    #[serde(rename = "senderBundleRevisionRetained")]
+    pub sender_bundle_revision_retained: bool,
+    #[serde(rename = "senderDeviceStatus")]
+    pub sender_device_status: FscpV2SenderDeviceStatus,
+    ///Sender device from the verified sender bundle.
+    #[serde(rename = "senderDeviceUuid")]
+    pub sender_device_uuid: ::std::string::String,
+    ///The sender epoch is its current primary epoch.
+    #[serde(rename = "senderEpochCurrent")]
+    pub sender_epoch_current: bool,
+    ///Sender user from the verified sender bundle.
+    #[serde(rename = "senderUserUuid")]
+    pub sender_user_uuid: ::std::string::String,
+    ///Exact fscp2: wire received from the transport.
+    pub wire: ::std::string::String,
+}
+///Verdict of one inbound DM: opened (fresh wire decrypted and recorded), stored (exact replay of an accepted wire), dropped (ratchet position already consumed without a stored result) or rejected (refused before decryption).
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2ReceiveOutcome {
+    #[serde(rename = "opened")]
+    Opened,
+    #[serde(rename = "stored")]
+    Stored,
+    #[serde(rename = "dropped")]
+    Dropped,
+    #[serde(rename = "rejected")]
+    Rejected,
+}
+impl ::std::fmt::Display for FscpV2ReceiveOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Opened => f.write_str("opened"),
+            Self::Stored => f.write_str("stored"),
+            Self::Dropped => f.write_str("dropped"),
+            Self::Rejected => f.write_str("rejected"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2ReceiveOutcome {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "opened" => Ok(Self::Opened),
+            "stored" => Ok(Self::Stored),
+            "dropped" => Ok(Self::Dropped),
+            "rejected" => Ok(Self::Rejected),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2ReceiveOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2ReceiveOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Payload of the fscp.v2.received event, correlated with the fscp.v2.receiveDm request_id. plaintextJson carries the decrypted compact JSON text for opened and stored outcomes and is null otherwise; rejection carries a short code or reason when the outcome is rejected.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2ReceivedDto {
+    pub outcome: FscpV2ReceiveOutcome,
+    ///Decrypted compact JSON text for opened and stored outcomes; null for dropped and rejected.
+    #[serde(
+        rename = "plaintextJson",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub plaintext_json: ::std::option::Option<::std::string::String>,
+    ///Short code or reason for a rejected outcome; null otherwise.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub rejection: ::std::option::Option<::std::string::String>,
+    ///request_id of the fscp.v2.receiveDm command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+}
+///Payload of the fscp.v2.sendDm command: everything the native host hands over to build, sign and persist one directed-session DM. plaintext is the compact envelope JSON object (6.2); the message text never appears in an event.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SendDmRequest {
+    ///DM conversationUuid; the core re-derives and checks it.
+    #[serde(rename = "conversationUuid")]
+    pub conversation_uuid: ::std::string::String,
+    ///Envelope creation time, YYYY-MM-DDTHH:MM:SS.sssZ.
+    #[serde(rename = "createdAt")]
+    pub created_at: ::std::string::String,
+    ///Base64url frank tag; null when the sender does not frank.
+    #[serde(
+        rename = "frankTagBase64Url",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub frank_tag_base64_url: ::std::option::Option<::std::string::String>,
+    ///Sender's primary epoch carried by the envelope.
+    #[serde(rename = "keyEpochId")]
+    pub key_epoch_id: ::std::string::String,
+    ///messageKeyId of the envelope.
+    #[serde(rename = "messageKeyId")]
+    pub message_key_id: ::std::string::String,
+    ///messageUuid the wire is signed with.
+    #[serde(rename = "messageUuid")]
+    pub message_uuid: ::std::string::String,
+    ///Owner whose stored material and sessions sign the envelope.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///Compact plaintext envelope JSON object (6.2).
+    pub plaintext: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ///Active devices of the receiver in their current primary epoch.
+    #[serde(rename = "receiverDevices")]
+    pub receiver_devices: ::std::vec::Vec<FscpV2DeviceRefDto>,
+    ///Recipient entries, one per directed session to advance.
+    pub recipients: ::std::vec::Vec<FscpV2SendRecipientDto>,
+    ///Active-bundle copy attached to a handshake-bearing envelope; required exactly when a handshake is present, null otherwise.
+    #[serde(
+        rename = "senderDeviceKeyBundle",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub sender_device_key_bundle: ::std::option::Option<
+        ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    >,
+    ///Sender device that owns the sessions.
+    #[serde(rename = "senderDeviceUuid")]
+    pub sender_device_uuid: ::std::string::String,
+    ///Active devices of the sender in the envelope epoch.
+    #[serde(rename = "senderDevices")]
+    pub sender_devices: ::std::vec::Vec<FscpV2DeviceRefDto>,
+    ///Active sender devices outside the envelope epoch; the policy requires an empty list.
+    #[serde(rename = "senderOtherEpochDevices")]
+    pub sender_other_epoch_devices: ::std::vec::Vec<FscpV2DeviceRefDto>,
+    ///Sender user.
+    #[serde(rename = "senderUserUuid")]
+    pub sender_user_uuid: ::std::string::String,
+}
+///One recipient of an outbound DM: the directed session to advance and, for the first message of an unacknowledged session, its handshake block.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SendRecipientDto {
+    ///Recipient device.
+    #[serde(rename = "deviceUuid")]
+    pub device_uuid: ::std::string::String,
+    ///Handshake of the first message of an unacknowledged session; null afterwards.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub handshake: ::std::option::Option<FscpV2HandshakeDto>,
+    ///deviceKeyId of the recipient device in its own epoch.
+    #[serde(rename = "recipientDeviceKeyId")]
+    pub recipient_device_key_id: ::std::string::String,
+    ///sessionId (base64url, 32 bytes) of the directed session to advance.
+    #[serde(rename = "sessionId")]
+    pub session_id: ::std::string::String,
+    ///Recipient user.
+    #[serde(rename = "userUuid")]
+    pub user_uuid: ::std::string::String,
+}
+///Registry status of the sender device as the host verified it (client mirror of the kernel vocabulary).
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2SenderDeviceStatus {
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "revoked")]
+    Revoked,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl ::std::fmt::Display for FscpV2SenderDeviceStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Active => f.write_str("active"),
+            Self::Pending => f.write_str("pending"),
+            Self::Revoked => f.write_str("revoked"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2SenderDeviceStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "active" => Ok(Self::Active),
+            "pending" => Ok(Self::Pending),
+            "revoked" => Ok(Self::Revoked),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2SenderDeviceStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2SenderDeviceStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Payload of the fscp.v2.sent event, correlated with the fscp.v2.sendDm request_id. wire is the exact fscp2: string the core persisted for retry; the host uploads those bytes unchanged.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SentDto {
+    ///messageUuid the wire was signed with.
+    #[serde(rename = "messageUuid")]
+    pub message_uuid: ::std::string::String,
+    ///request_id of the fscp.v2.sendDm command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+    ///Exact fscp2: wire persisted for retry. The kernel caps a wire at 300000 characters and an inbound command payload at FFI_MAX_PAYLOAD (256 KiB).
+    pub wire: ::std::string::String,
+}
+///Payload of the fscp.v2.session event, correlated with the fscp.v2.establishOutbound or fscp.v2.establishInbound request_id. An outbound establishment returns the handshake block the first message must announce; an inbound one returns null.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SessionDto {
+    ///Handshake block for the first message of an outbound session; null for an inbound one.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub handshake: ::std::option::Option<FscpV2HandshakeDto>,
+    ///request_id of the establishment command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+    ///sessionId (base64url, 32 bytes) of the stored directed session.
+    #[serde(rename = "sessionId")]
+    pub session_id: ::std::string::String,
+}
 ///Optional payload of the session.sign_out command. wipeLocalMaterial erases the FSCP profile of ownerUserUuid, or every stored profile when ownerUserUuid is null; the command completes only after the erase. An empty payload keeps the v1 behavior: sign out without erasing local material.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]

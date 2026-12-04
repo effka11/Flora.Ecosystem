@@ -15,7 +15,11 @@ pub const FFI_ENVELOPE_VERSION: u32 = 1;
 pub const FFI_ENVELOPE_SIZE: usize = 24;
 
 /// Maximum JSON payload of one command or event (`ffi_abi.md` §1).
-pub const FFI_MAX_PAYLOAD: usize = 64 * 1024;
+///
+/// Raised from 64 KiB when the FCS-2 commands landed: one `fscp2:` wire plus its recipient set
+/// no longer fits 64 KiB. The limit is additive — a host that kept the 64 KiB buffer keeps
+/// working — so it does not bump [`FFI_ABI_VERSION`].
+pub const FFI_MAX_PAYLOAD: usize = 256 * 1024;
 
 /// Maximum number of live subscriptions.
 pub const FFI_MAX_SUBSCRIPTIONS: usize = 8;
@@ -83,8 +87,20 @@ pub mod event_kind {
     /// `fscp.material`: token-free profile status of `fscp.materialStatus`; payload is the bridge
     /// `FscpMaterialEventDto`.
     pub const FSCP_MATERIAL: u32 = 9;
+    /// `fscp.v2.material`: state of the FCS-2 device material of `fscp.v2.materialEnsure`; payload
+    /// is the bridge `FscpV2MaterialStateDto`.
+    pub const FSCP_V2_MATERIAL_STATE: u32 = 10;
+    /// `fscp.v2.session`: stored directed session of `fscp.v2.establishOutbound` /
+    /// `fscp.v2.establishInbound`; payload is the bridge `FscpV2SessionDto`.
+    pub const FSCP_V2_SESSION: u32 = 11;
+    /// `fscp.v2.sent`: built and persisted DM wire of `fscp.v2.sendDm`; payload is the bridge
+    /// `FscpV2SentDto`.
+    pub const FSCP_V2_SENT: u32 = 12;
+    /// `fscp.v2.received`: verdict of `fscp.v2.receiveDm`; payload is the bridge
+    /// `FscpV2ReceivedDto`.
+    pub const FSCP_V2_RECEIVED: u32 = 13;
     /// Number of defined event kinds.
-    pub const COUNT: u32 = 9;
+    pub const COUNT: u32 = 13;
 }
 
 /// Numeric command kinds.
@@ -116,6 +132,21 @@ pub mod command_kind {
     pub const FSCP_CLEAR_MATERIAL: u32 = 10;
     /// `fscp.wipeMaterial`: no payload; asynchronous, erases every stored profile.
     pub const FSCP_WIPE_MATERIAL: u32 = 11;
+    /// `fscp.v2.materialEnsure`: payload is the bridge `FscpV2MaterialEnsureRequest`;
+    /// asynchronous, answers with the `fscp.v2.material` event (`feature = "fcs2"`).
+    pub const FSCP_V2_MATERIAL_ENSURE: u32 = 12;
+    /// `fscp.v2.establishOutbound`: payload is the bridge `FscpV2EstablishOutboundRequest`;
+    /// asynchronous, answers with the `fscp.v2.session` event (`feature = "fcs2"`).
+    pub const FSCP_V2_ESTABLISH_OUTBOUND: u32 = 13;
+    /// `fscp.v2.establishInbound`: payload is the bridge `FscpV2EstablishInboundRequest`;
+    /// asynchronous, answers with the `fscp.v2.session` event (`feature = "fcs2"`).
+    pub const FSCP_V2_ESTABLISH_INBOUND: u32 = 14;
+    /// `fscp.v2.sendDm`: payload is the bridge `FscpV2SendDmRequest`; asynchronous, answers with
+    /// the `fscp.v2.sent` event (`feature = "fcs2"`).
+    pub const FSCP_V2_SEND_DM: u32 = 15;
+    /// `fscp.v2.receiveDm`: payload is the bridge `FscpV2ReceiveDmRequest`; asynchronous, answers
+    /// with the `fscp.v2.received` event (`feature = "fcs2"`).
+    pub const FSCP_V2_RECEIVE_DM: u32 = 16;
 }
 
 /// One event frame header: a fixed `#[repr(C)]` prefix followed by `payload_len` UTF-8 JSON
@@ -223,9 +254,29 @@ mod tests {
         assert_eq!(event_mask(event_kind::TRANSPORT_REQUEST), 1 << 5);
         assert_eq!(event_mask(event_kind::FSCP_EPOCH), 1 << 7);
         assert_eq!(event_mask(event_kind::FSCP_MATERIAL), 1 << 8);
-        assert_eq!(all_events_mask(), 0b1_1111_1111);
+        assert_eq!(event_mask(event_kind::FSCP_V2_MATERIAL_STATE), 1 << 9);
+        assert_eq!(event_mask(event_kind::FSCP_V2_SESSION), 1 << 10);
+        assert_eq!(event_mask(event_kind::FSCP_V2_SENT), 1 << 11);
+        assert_eq!(event_mask(event_kind::FSCP_V2_RECEIVED), 1 << 12);
+        assert_eq!(all_events_mask(), 0b1_1111_1111_1111);
         assert_eq!(event_mask(0), 0);
         assert_eq!(event_mask(event_kind::COUNT + 1), 0);
+    }
+
+    #[test]
+    fn the_payload_limit_covers_one_fscp2_wire() {
+        assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
+        assert_eq!(
+            event_kind::COUNT,
+            13,
+            "four FCS-2 result events were appended"
+        );
+        assert_eq!(command_kind::FSCP_V2_RECEIVE_DM, 16);
+        let header = include_str!("../include/flora_client_ffi.h");
+        assert!(
+            header.contains("FLORA_FFI_MAX_PAYLOAD (256u * 1024u)"),
+            "{header}"
+        );
     }
 
     #[test]
@@ -270,6 +321,22 @@ mod tests {
         );
         assert!(
             header.contains("FLORA_FFI_COMMAND_FSCP_WIPE_MATERIAL = 11"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_EVENT_FSCP_V2_MATERIAL_STATE = 10"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_EVENT_FSCP_V2_RECEIVED = 13"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_V2_MATERIAL_ENSURE = 12"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_V2_RECEIVE_DM = 16"),
             "{header}"
         );
     }

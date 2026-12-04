@@ -972,7 +972,7 @@ source = "tools/validate_architecture_rust.ps1#floraClientAdjacency"
 "flora-client-request" = ["flora-client-api-contracts"]
 "flora-client-state" = []
 "flora-client-fscp-state" = ["flora-client-state", "fscp-client"]
-"flora-client-fscp" = ["fscp-client", "fscp-crypto", "flora-client", "flora-client-api-contracts", "flora-client-state", "flora-client-fscp-state"]
+"flora-client-fscp" = ["fscp-client", "fscp-core", "fscp-crypto", "flora-client", "flora-client-api-contracts", "flora-client-state", "flora-client-fscp-state"]
 "flora-client" = [
   "flora-client-api-contracts",
   "flora-client-request",

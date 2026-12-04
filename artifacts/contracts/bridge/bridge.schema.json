@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flora-bridge-contracts",
-  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged.",
-  "x-bridge-version": 3,
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged.",
+  "x-bridge-version": 4,
   "$defs": {
     "BridgeHandshake": {
       "title": "BridgeHandshake",
@@ -603,6 +603,484 @@
           "description": "Owner whose profile is erased; null erases every stored profile.",
           "type": ["string", "null"],
           "maxLength": 64
+        }
+      }
+    },
+    "FscpV2MaterialEnsureRequest": {
+      "title": "FscpV2MaterialEnsureRequest",
+      "description": "Payload of the fscp.v2.materialEnsure command (FCS2-5b): the device identity and the pre-key ids the v2 device material is generated for. The core stores the material once per device and epoch; a second call returns the stored ids unchanged. Private keys never cross the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ownerUserUuid", "deviceUuid", "keyEpochId", "signedPreKeyId", "oneTimePreKeyIds"],
+      "properties": {
+        "ownerUserUuid": {
+          "description": "Owner account id; normalized inside the core.",
+          "type": "string"
+        },
+        "deviceUuid": {
+          "description": "Device the material belongs to.",
+          "type": "string"
+        },
+        "keyEpochId": {
+          "description": "Key epoch this device signs for.",
+          "type": "string"
+        },
+        "signedPreKeyId": {
+          "description": "Pre-key id of the signed pre-key.",
+          "type": "string"
+        },
+        "oneTimePreKeyIds": {
+          "description": "Pre-key ids of the one-time pre-key pool: at most 48, unique, none shared with the signed pre-key.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 48
+        }
+      }
+    },
+    "FscpV2MaterialStateDto": {
+      "title": "FscpV2MaterialStateDto",
+      "description": "Payload of the fscp.v2.material event, correlated with the fscp.v2.materialEnsure request_id. It echoes the stored device identity and reports existence only; private key material never crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "ownerUserUuid", "deviceUuid", "keyEpochId", "deviceKeyId", "hasMaterial"],
+      "properties": {
+        "requestId": {
+          "description": "request_id of the fscp.v2.materialEnsure command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ownerUserUuid": {
+          "description": "Owner the material is stored under.",
+          "type": "string"
+        },
+        "deviceUuid": {
+          "description": "Device of the stored material.",
+          "type": "string"
+        },
+        "keyEpochId": {
+          "description": "Key epoch of the stored material.",
+          "type": "string"
+        },
+        "deviceKeyId": {
+          "description": "Kernel-derived deviceKeyId of the stored material (public identifier).",
+          "type": "string"
+        },
+        "hasMaterial": {
+          "description": "The store holds working material for this device and epoch.",
+          "type": "boolean"
+        }
+      }
+    },
+    "FscpV2HandshakeDto": {
+      "title": "FscpV2HandshakeDto",
+      "description": "PQXDH handshake block of one unacknowledged directed session (fscp_v2.md 6.1). The two base64url fields are public transcript values: the ephemeral X25519 public key (32 bytes) and the ML-KEM-768 ciphertext (1088 bytes).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recipientDeviceKeyId",
+        "recipientSignedPreKeyId",
+        "recipientOneTimePreKeyId",
+        "ephemeralPublicKeyBase64Url",
+        "mlKemCiphertextBase64Url"
+      ],
+      "properties": {
+        "recipientDeviceKeyId": {
+          "description": "Recipient deviceKeyId the handshake is addressed to.",
+          "type": "string"
+        },
+        "recipientSignedPreKeyId": {
+          "description": "Recipient signed pre-key used by the PQXDH transcript.",
+          "type": "string"
+        },
+        "recipientOneTimePreKeyId": {
+          "description": "Recipient one-time pre-key; null for the signed-pre-key fallback.",
+          "type": ["string", "null"]
+        },
+        "ephemeralPublicKeyBase64Url": {
+          "description": "Initiator ephemeral X25519 public key (base64url, 32 bytes).",
+          "type": "string"
+        },
+        "mlKemCiphertextBase64Url": {
+          "description": "ML-KEM-768 ciphertext (base64url, 1088 bytes).",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2EstablishOutboundRequest": {
+      "title": "FscpV2EstablishOutboundRequest",
+      "description": "Payload of the fscp.v2.establishOutbound command: the initiator side of one directed session against the recipient active bundle (JSON text, re-verified by the core). A repeated call derives a new session instead of resetting the stored ratchet.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ownerUserUuid", "recipientDeviceBundleJson", "recipientOneTimePreKeyId"],
+      "properties": {
+        "ownerUserUuid": {
+          "description": "Owner whose stored material signs the handshake.",
+          "type": "string"
+        },
+        "recipientDeviceBundleJson": {
+          "description": "Active UserDeviceKey bundle of the recipient device as JSON text; the core re-verifies it.",
+          "type": "string"
+        },
+        "recipientOneTimePreKeyId": {
+          "description": "Recipient one-time pre-key to consume; null selects the signed-pre-key fallback.",
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "FscpV2EstablishInboundRequest": {
+      "title": "FscpV2EstablishInboundRequest",
+      "description": "Payload of the fscp.v2.establishInbound command: the responder side of one PQXDH handshake. The ids travel exactly as received; the core compares them with this device's own pre-keys and the recomputed sessionId before anything is written.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerUserUuid",
+        "senderUserUuid",
+        "senderDeviceUuid",
+        "senderKeyEpochId",
+        "senderIdentityDhPublicKeyBase64Url",
+        "handshake",
+        "receivedSessionId",
+        "initiatorRatchetDhPublicKeyBase64Url"
+      ],
+      "properties": {
+        "ownerUserUuid": {
+          "description": "Owner whose stored material answers the handshake.",
+          "type": "string"
+        },
+        "senderUserUuid": {
+          "description": "Sender user from the verified sender bundle.",
+          "type": "string"
+        },
+        "senderDeviceUuid": {
+          "description": "Sender device from the verified sender bundle.",
+          "type": "string"
+        },
+        "senderKeyEpochId": {
+          "description": "Sender key epoch (initiatorKeyEpochId) from the verified sender bundle.",
+          "type": "string"
+        },
+        "senderIdentityDhPublicKeyBase64Url": {
+          "description": "identityDhPublicKey of the verified sender bundle (base64url, 32 bytes).",
+          "type": "string"
+        },
+        "handshake": {
+          "$ref": "#/$defs/FscpV2HandshakeDto"
+        },
+        "receivedSessionId": {
+          "description": "handshake.sessionIdBase64Url as received on the first wire.",
+          "type": "string"
+        },
+        "initiatorRatchetDhPublicKeyBase64Url": {
+          "description": "First ratchetHeader.dhPublic of the initiator (base64url, 32 bytes).",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2SessionDto": {
+      "title": "FscpV2SessionDto",
+      "description": "Payload of the fscp.v2.session event, correlated with the fscp.v2.establishOutbound or fscp.v2.establishInbound request_id. An outbound establishment returns the handshake block the first message must announce; an inbound one returns null.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "sessionId", "handshake"],
+      "properties": {
+        "requestId": {
+          "description": "request_id of the establishment command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sessionId": {
+          "description": "sessionId (base64url, 32 bytes) of the stored directed session.",
+          "type": "string"
+        },
+        "handshake": {
+          "description": "Handshake block for the first message of an outbound session; null for an inbound one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FscpV2HandshakeDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FscpV2DeviceRefDto": {
+      "title": "FscpV2DeviceRefDto",
+      "description": "One device as the recipient policy (fscp_v2.md 7.8) sees it: owner, device and the deviceKeyId of that device in its own epoch.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["userUuid", "deviceUuid", "deviceKeyId"],
+      "properties": {
+        "userUuid": {
+          "description": "Owning user.",
+          "type": "string"
+        },
+        "deviceUuid": {
+          "description": "Device id.",
+          "type": "string"
+        },
+        "deviceKeyId": {
+          "description": "deviceKeyId of the device in its own epoch.",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2SendRecipientDto": {
+      "title": "FscpV2SendRecipientDto",
+      "description": "One recipient of an outbound DM: the directed session to advance and, for the first message of an unacknowledged session, its handshake block.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["userUuid", "deviceUuid", "recipientDeviceKeyId", "sessionId", "handshake"],
+      "properties": {
+        "userUuid": {
+          "description": "Recipient user.",
+          "type": "string"
+        },
+        "deviceUuid": {
+          "description": "Recipient device.",
+          "type": "string"
+        },
+        "recipientDeviceKeyId": {
+          "description": "deviceKeyId of the recipient device in its own epoch.",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "sessionId (base64url, 32 bytes) of the directed session to advance.",
+          "type": "string"
+        },
+        "handshake": {
+          "description": "Handshake of the first message of an unacknowledged session; null afterwards.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FscpV2HandshakeDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FscpV2SendDmRequest": {
+      "title": "FscpV2SendDmRequest",
+      "description": "Payload of the fscp.v2.sendDm command: everything the native host hands over to build, sign and persist one directed-session DM. plaintext is the compact envelope JSON object (6.2); the message text never appears in an event.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerUserUuid",
+        "conversationUuid",
+        "keyEpochId",
+        "messageUuid",
+        "messageKeyId",
+        "senderUserUuid",
+        "senderDeviceUuid",
+        "createdAt",
+        "plaintext",
+        "recipients",
+        "senderDeviceKeyBundle",
+        "frankTagBase64Url",
+        "senderDevices",
+        "receiverDevices",
+        "senderOtherEpochDevices"
+      ],
+      "properties": {
+        "ownerUserUuid": {
+          "description": "Owner whose stored material and sessions sign the envelope.",
+          "type": "string"
+        },
+        "conversationUuid": {
+          "description": "DM conversationUuid; the core re-derives and checks it.",
+          "type": "string"
+        },
+        "keyEpochId": {
+          "description": "Sender's primary epoch carried by the envelope.",
+          "type": "string"
+        },
+        "messageUuid": {
+          "description": "messageUuid the wire is signed with.",
+          "type": "string"
+        },
+        "messageKeyId": {
+          "description": "messageKeyId of the envelope.",
+          "type": "string"
+        },
+        "senderUserUuid": {
+          "description": "Sender user.",
+          "type": "string"
+        },
+        "senderDeviceUuid": {
+          "description": "Sender device that owns the sessions.",
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "Envelope creation time, YYYY-MM-DDTHH:MM:SS.sssZ.",
+          "type": "string"
+        },
+        "plaintext": {
+          "description": "Compact plaintext envelope JSON object (6.2).",
+          "type": "object"
+        },
+        "recipients": {
+          "description": "Recipient entries, one per directed session to advance.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FscpV2SendRecipientDto"
+          },
+          "maxItems": 256
+        },
+        "senderDeviceKeyBundle": {
+          "description": "Active-bundle copy attached to a handshake-bearing envelope; required exactly when a handshake is present, null otherwise.",
+          "type": ["object", "null"]
+        },
+        "frankTagBase64Url": {
+          "description": "Base64url frank tag; null when the sender does not frank.",
+          "type": ["string", "null"]
+        },
+        "senderDevices": {
+          "description": "Active devices of the sender in the envelope epoch.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FscpV2DeviceRefDto"
+          },
+          "maxItems": 256
+        },
+        "receiverDevices": {
+          "description": "Active devices of the receiver in their current primary epoch.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FscpV2DeviceRefDto"
+          },
+          "maxItems": 256
+        },
+        "senderOtherEpochDevices": {
+          "description": "Active sender devices outside the envelope epoch; the policy requires an empty list.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FscpV2DeviceRefDto"
+          },
+          "maxItems": 256
+        }
+      }
+    },
+    "FscpV2SentDto": {
+      "title": "FscpV2SentDto",
+      "description": "Payload of the fscp.v2.sent event, correlated with the fscp.v2.sendDm request_id. wire is the exact fscp2: string the core persisted for retry; the host uploads those bytes unchanged.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "messageUuid", "wire"],
+      "properties": {
+        "requestId": {
+          "description": "request_id of the fscp.v2.sendDm command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "messageUuid": {
+          "description": "messageUuid the wire was signed with.",
+          "type": "string"
+        },
+        "wire": {
+          "description": "Exact fscp2: wire persisted for retry. The kernel caps a wire at 300000 characters and an inbound command payload at FFI_MAX_PAYLOAD (256 KiB).",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2ReceiveOutcome": {
+      "title": "FscpV2ReceiveOutcome",
+      "description": "Verdict of one inbound DM: opened (fresh wire decrypted and recorded), stored (exact replay of an accepted wire), dropped (ratchet position already consumed without a stored result) or rejected (refused before decryption).",
+      "type": "string",
+      "enum": ["opened", "stored", "dropped", "rejected"]
+    },
+    "FscpV2SenderDeviceStatus": {
+      "title": "FscpV2SenderDeviceStatus",
+      "description": "Registry status of the sender device as the host verified it (client mirror of the kernel vocabulary).",
+      "type": "string",
+      "enum": ["active", "pending", "revoked", "unknown"]
+    },
+    "FscpV2ReceiveDmRequest": {
+      "title": "FscpV2ReceiveDmRequest",
+      "description": "Payload of the fscp.v2.receiveDm command: the exact fscp2: wire plus the verified sender facts. The core owns the replay gate, verification, unwrap and both persistence writes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerUserUuid",
+        "wire",
+        "senderUserUuid",
+        "senderDeviceUuid",
+        "senderDeviceStatus",
+        "senderEpochCurrent",
+        "senderBundleRevisionRetained",
+        "receivedAtUnixSeconds"
+      ],
+      "properties": {
+        "ownerUserUuid": {
+          "description": "Owner whose stored material and sessions receive the wire.",
+          "type": "string"
+        },
+        "wire": {
+          "description": "Exact fscp2: wire received from the transport.",
+          "type": "string"
+        },
+        "senderUserUuid": {
+          "description": "Sender user from the verified sender bundle.",
+          "type": "string"
+        },
+        "senderDeviceUuid": {
+          "description": "Sender device from the verified sender bundle.",
+          "type": "string"
+        },
+        "senderDeviceStatus": {
+          "$ref": "#/$defs/FscpV2SenderDeviceStatus"
+        },
+        "senderEpochCurrent": {
+          "description": "The sender epoch is its current primary epoch.",
+          "type": "boolean"
+        },
+        "senderBundleRevisionRetained": {
+          "description": "The sender bundleRevision is stored or inside the retained window.",
+          "type": "boolean"
+        },
+        "receivedAtUnixSeconds": {
+          "description": "Local acceptance time recorded on the stored replay result, Unix seconds.",
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "FscpV2ReceivedDto": {
+      "title": "FscpV2ReceivedDto",
+      "description": "Payload of the fscp.v2.received event, correlated with the fscp.v2.receiveDm request_id. plaintextJson carries the decrypted compact JSON text for opened and stored outcomes and is null otherwise; rejection carries a short code or reason when the outcome is rejected.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "outcome", "plaintextJson", "rejection"],
+      "properties": {
+        "requestId": {
+          "description": "request_id of the fscp.v2.receiveDm command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outcome": {
+          "$ref": "#/$defs/FscpV2ReceiveOutcome"
+        },
+        "plaintextJson": {
+          "description": "Decrypted compact JSON text for opened and stored outcomes; null for dropped and rejected.",
+          "type": ["string", "null"]
+        },
+        "rejection": {
+          "description": "Short code or reason for a rejected outcome; null otherwise.",
+          "type": ["string", "null"]
         }
       }
     }

@@ -19,8 +19,9 @@
 //! refused at handshake instead of downgraded (`ffi_abi.md` §1). [`BRIDGE_SCHEMA_VERSION`] marks
 //! the payload schema revision of the source artifact: version 2 adds the async FSCP command
 //! results and the host transport seam (`transport.request`/`transport.response`), version 3 adds
-//! the local material lifecycle (status/clear/wipe and the optional sign-out wipe); neither changes
-//! an earlier DTO, so the ABI version stays 1.
+//! the local material lifecycle (status/clear/wipe and the optional sign-out wipe), and version 4
+//! adds the FCS-2 directed-session surface (`fscp.v2.*` commands with their material/session/sent/
+//! received events); none changes an earlier DTO, so the ABI version stays 1.
 
 pub mod generated {
     include!("generated/bridge.rs");
@@ -33,7 +34,11 @@ pub use generated::{
     BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError,
+    FscpSyncOnLoginRequest, FscpV2DeviceRefDto, FscpV2EstablishInboundRequest,
+    FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2MaterialEnsureRequest,
+    FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto,
+    FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SenderDeviceStatus, FscpV2SentDto,
+    FscpV2SessionDto, SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError,
     StateSnapshotDto, StateSnapshotRequest,
 };
 
@@ -41,7 +46,7 @@ pub use generated::{
 pub const BRIDGE_ABI_VERSION: u32 = 1;
 
 /// Revision of the bridge payload schema in `artifacts/contracts/bridge/bridge.schema.json`.
-pub const BRIDGE_SCHEMA_VERSION: u32 = 3;
+pub const BRIDGE_SCHEMA_VERSION: u32 = 4;
 
 #[cfg(test)]
 mod tests {
@@ -60,7 +65,7 @@ mod tests {
     #[test]
     fn the_published_abi_and_schema_versions_are_pinned() {
         assert_eq!(BRIDGE_ABI_VERSION, 1);
-        assert_eq!(BRIDGE_SCHEMA_VERSION, 3);
+        assert_eq!(BRIDGE_SCHEMA_VERSION, 4);
     }
 
     #[test]
@@ -307,6 +312,175 @@ mod tests {
         assert!(
             serde_json::from_value::<DropCountersDto>(fixture("drop_counters.red.negative.json"))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn the_v2_material_surface_reports_the_device_id_and_never_a_key() {
+        let request: FscpV2MaterialEnsureRequest =
+            serde_json::from_value(fixture("fscp_v2_material_ensure_request.green.json"))
+                .expect("the material request parses");
+        assert_eq!(request.one_time_pre_key_ids.len(), 1);
+        assert!(
+            serde_json::from_value::<FscpV2MaterialEnsureRequest>(fixture(
+                "fscp_v2_material_ensure_request.red.unknown_field.json"
+            ))
+            .is_err(),
+            "a key-shaped field is not part of the request"
+        );
+
+        let state: FscpV2MaterialStateDto =
+            serde_json::from_value(fixture("fscp_v2_material_state.green.json"))
+                .expect("the material state parses");
+        assert_eq!(state.request_id, 101);
+        assert!(state.has_material);
+        assert_eq!(
+            state.device_key_id.as_str(),
+            "0f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2MaterialStateDto>(fixture(
+                "fscp_v2_material_state.red.negative_request_id.json"
+            ))
+            .is_err(),
+            "request ids are non-negative"
+        );
+    }
+
+    #[test]
+    fn the_v2_handshake_is_a_public_transcript() {
+        let handshake: FscpV2HandshakeDto =
+            serde_json::from_value(fixture("fscp_v2_handshake.green.json"))
+                .expect("the handshake parses");
+        assert!(handshake.recipient_one_time_pre_key_id.is_none());
+        assert!(!handshake.ephemeral_public_key_base64_url.is_empty());
+        assert!(!handshake.ml_kem_ciphertext_base64_url.is_empty());
+        assert!(
+            serde_json::from_value::<FscpV2HandshakeDto>(fixture(
+                "fscp_v2_handshake.red.missing_ciphertext.json"
+            ))
+            .is_err(),
+            "both public halves are required"
+        );
+    }
+
+    #[test]
+    fn the_v2_establishment_requests_name_their_owner() {
+        let outbound: FscpV2EstablishOutboundRequest =
+            serde_json::from_value(fixture("fscp_v2_establish_outbound_request.green.json"))
+                .expect("the outbound request parses");
+        assert!(!outbound.recipient_device_bundle_json.is_empty());
+        assert!(outbound.recipient_one_time_pre_key_id.is_none());
+        assert!(
+            serde_json::from_value::<FscpV2EstablishOutboundRequest>(fixture(
+                "fscp_v2_establish_outbound_request.red.missing_owner.json"
+            ))
+            .is_err()
+        );
+
+        let inbound: FscpV2EstablishInboundRequest =
+            serde_json::from_value(fixture("fscp_v2_establish_inbound_request.green.json"))
+                .expect("the inbound request parses");
+        assert_eq!(
+            inbound.received_session_id.as_str(),
+            "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        );
+        assert!(
+            !inbound
+                .initiator_ratchet_dh_public_key_base64_url
+                .is_empty()
+        );
+        assert!(
+            serde_json::from_value::<FscpV2EstablishInboundRequest>(fixture(
+                "fscp_v2_establish_inbound_request.red.missing_handshake.json"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_v2_session_event_carries_the_handshake_only_for_an_outbound_session() {
+        let session: FscpV2SessionDto =
+            serde_json::from_value(fixture("fscp_v2_session.green.json"))
+                .expect("the session event parses");
+        assert!(session.handshake.is_some());
+        assert!(
+            serde_json::from_value::<FscpV2SessionDto>(fixture(
+                "fscp_v2_session.red.unknown_field.json"
+            ))
+            .is_err(),
+            "a session event never carries ratchet state"
+        );
+
+        let inbound = serde_json::json!({
+            "requestId": 105,
+            "sessionId": session.session_id,
+            "handshake": null,
+        });
+        let parsed: FscpV2SessionDto =
+            serde_json::from_value(inbound).expect("an inbound session has no handshake");
+        assert!(parsed.handshake.is_none());
+    }
+
+    #[test]
+    fn the_v2_send_request_carries_the_plaintext_as_an_object() {
+        let request: FscpV2SendDmRequest =
+            serde_json::from_value(fixture("fscp_v2_send_dm_request.green.json"))
+                .expect("the send request parses");
+        assert_eq!(request.recipients.len(), 1);
+        assert!(request.recipients[0].handshake.is_some());
+        assert!(request.sender_device_key_bundle.is_some());
+        assert!(request.frank_tag_base64_url.is_none());
+        assert!(request.sender_other_epoch_devices.is_empty());
+        assert!(request.plaintext.contains_key("blocks"));
+        assert!(
+            serde_json::from_value::<FscpV2SendDmRequest>(fixture(
+                "fscp_v2_send_dm_request.red.plaintext_not_object.json"
+            ))
+            .is_err(),
+            "the plaintext is a JSON object"
+        );
+
+        let sent: FscpV2SentDto = serde_json::from_value(fixture("fscp_v2_sent.green.json"))
+            .expect("the sent event parses");
+        assert!(sent.wire.starts_with("fscp2:"));
+        assert!(
+            serde_json::from_value::<FscpV2SentDto>(fixture(
+                "fscp_v2_sent.red.negative_request_id.json"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_v2_receive_outcome_is_a_closed_verdict() {
+        let request: FscpV2ReceiveDmRequest =
+            serde_json::from_value(fixture("fscp_v2_receive_dm_request.green.json"))
+                .expect("the receive request parses");
+        assert_eq!(
+            request.sender_device_status,
+            FscpV2SenderDeviceStatus::Active
+        );
+        assert_eq!(request.received_at_unix_seconds, 1_796_308_800);
+        assert!(
+            serde_json::from_value::<FscpV2ReceiveDmRequest>(fixture(
+                "fscp_v2_receive_dm_request.red.unknown_sender_status.json"
+            ))
+            .is_err()
+        );
+
+        let received: FscpV2ReceivedDto =
+            serde_json::from_value(fixture("fscp_v2_received.green.json"))
+                .expect("the received event parses");
+        assert_eq!(received.outcome, FscpV2ReceiveOutcome::Stored);
+        assert!(received.plaintext_json.is_some());
+        assert!(received.rejection.is_none());
+        assert!(FscpV2ReceiveOutcome::from_str("opened").is_ok());
+        assert!(
+            serde_json::from_value::<FscpV2ReceivedDto>(fixture(
+                "fscp_v2_received.red.unknown_outcome.json"
+            ))
+            .is_err()
         );
     }
 }
