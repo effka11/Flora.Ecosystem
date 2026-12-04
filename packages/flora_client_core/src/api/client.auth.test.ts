@@ -6,9 +6,10 @@ import type {
   SessionStore,
   SessionTokens,
 } from "../auth/types.js";
-import { ApiRequestError, isApiRequestError } from "./errors.js";
+import { ApiRequestError, isApiRequestError, isUpgradeRequired } from "./errors.js";
 import {
   authFetch,
+  authPostForm,
   configureApiClient,
   refreshSession,
   refreshSessionIfPossible,
@@ -1238,5 +1239,207 @@ describe("session refresh client", () => {
     expect(await first).toBe("ready");
     expect(await second).toBe("ready");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("authFetch calls onUpgradeRequired once and throws 426", async () => {
+    const session = createSessionStore({
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
+    });
+    const onUpgradeRequired = vi.fn();
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ error: "Upgrade required", code: "upgrade_required" }),
+          { status: 426, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+
+    configureApiClient({
+      apiBaseUrl: "https://api.test",
+      session,
+      clientIdentity: { platform: "android", appVersion: "1.0.0" },
+      fetchImpl,
+      onUpgradeRequired,
+    });
+
+    await expect(authFetch("/api/auth/me")).rejects.toSatisfy(
+      (err) =>
+        isApiRequestError(err) &&
+        err.status === 426 &&
+        err.code === "upgrade_required" &&
+        isUpgradeRequired(err),
+    );
+    expect(onUpgradeRequired).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("authPostForm calls onUpgradeRequired once and throws 426", async () => {
+    const session = createSessionStore({
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
+    });
+    const onUpgradeRequired = vi.fn();
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: "Upgrade required" }), {
+          status: 426,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+
+    configureApiClient({
+      apiBaseUrl: "https://api.test",
+      session,
+      clientIdentity: { platform: "android", appVersion: "1.0.0" },
+      fetchImpl,
+      onUpgradeRequired,
+    });
+
+    const form = new FormData();
+    form.append("contentType", "image/png");
+    form.append("file", new Blob(["x"], { type: "image/png" }), "message-image.png");
+
+    await expect(authPostForm("/api/messaging/image-assets", form)).rejects.toSatisfy(
+      (err) => isApiRequestError(err) && err.status === 426 && isUpgradeRequired(err),
+    );
+    expect(onUpgradeRequired).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("authFetch calls onUpgradeRequired on the post-refresh 426 retry", async () => {
+    const initialAccess = makeJwt(Math.floor(Date.now() / 1000) + 3600);
+    const refreshedAccess = makeJwt(Math.floor(Date.now() / 1000) + 7200);
+    const session = createSessionStore({
+      accessToken: initialAccess,
+      refreshToken: "refresh-1",
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
+    });
+    const onUpgradeRequired = vi.fn();
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/auth/refresh")) {
+        return new Response(
+          JSON.stringify({
+            accessToken: refreshedAccess,
+            refreshToken: "refresh-2",
+            expiresAt: new Date(Date.now() + 1_800_000).toISOString(),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      const auth = new Headers(init?.headers).get("Authorization");
+      if (auth === `Bearer ${refreshedAccess}`) {
+        return new Response(JSON.stringify({ error: "Upgrade required" }), {
+          status: 426,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+    });
+
+    configureApiClient({
+      apiBaseUrl: "https://api.test",
+      session,
+      clientIdentity: { platform: "android", appVersion: "1.0.0" },
+      fetchImpl,
+      onUpgradeRequired,
+    });
+
+    await expect(authFetch("/api/auth/me")).rejects.toSatisfy(
+      (err) => isApiRequestError(err) && err.status === 426 && isUpgradeRequired(err),
+    );
+    expect(onUpgradeRequired).toHaveBeenCalledTimes(1);
+    expect(
+      fetchImpl.mock.calls.filter((c) => String(c[0]).endsWith("/api/auth/refresh")),
+    ).toHaveLength(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(session.state.accessToken).toBe(refreshedAccess);
+  });
+
+  it("authFetch does not call onUpgradeRequired for a non-426 failure", async () => {
+    const session = createSessionStore({
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
+    });
+    const onUpgradeRequired = vi.fn();
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: "Server error" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+
+    configureApiClient({
+      apiBaseUrl: "https://api.test",
+      session,
+      clientIdentity: { platform: "android", appVersion: "1.0.0" },
+      fetchImpl,
+      onUpgradeRequired,
+    });
+
+    const r = await authFetch("/api/auth/me");
+    expect(r.status).toBe(500);
+    expect(onUpgradeRequired).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("authPostForm does not call onUpgradeRequired for a non-426 failure", async () => {
+    const session = createSessionStore({
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
+    });
+    const onUpgradeRequired = vi.fn();
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: "Forbidden" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+
+    configureApiClient({
+      apiBaseUrl: "https://api.test",
+      session,
+      clientIdentity: { platform: "android", appVersion: "1.0.0" },
+      fetchImpl,
+      onUpgradeRequired,
+    });
+
+    const form = new FormData();
+    form.append("contentType", "image/png");
+
+    await expect(authPostForm("/api/messaging/image-assets", form)).rejects.toSatisfy(
+      (err) => isApiRequestError(err) && err.status === 403,
+    );
+    expect(onUpgradeRequired).not.toHaveBeenCalled();
+  });
+
+  it("authFetch throws 426 without an onUpgradeRequired handler", async () => {
+    const session = createSessionStore({
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
+    });
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: "Upgrade required" }), {
+          status: 426,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+
+    configureApiClient({
+      apiBaseUrl: "https://api.test",
+      session,
+      clientIdentity: { platform: "android", appVersion: "1.0.0" },
+      fetchImpl,
+    });
+
+    await expect(authFetch("/api/auth/me")).rejects.toSatisfy(isUpgradeRequired);
   });
 });

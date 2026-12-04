@@ -33,12 +33,19 @@ use std::error::Error;
 
 use fscp_client::v2::{
     ActiveDeviceBundleV2, BuiltDmEnvelopeV2, EnvelopeError, InboundRejectV2,
-    InboundReplayRejectionV2, InboundReplayVerdictV2, MessageEnvelopeV2, MessageReplayKeyV2,
-    OpenedDmEnvelopeV2, OutboundError, OwnEnvelopeRecipientV2, PendingDeviceBundleV2,
-    PersistedOutboundSendV2, RatchetPositionV2, RecipientV2, SendAttemptOutcomeV2,
-    SendRetryActionV2, SenderInboundStateV2, StoredInboundResultV2, classify_inbound_replay_v2,
+    InboundReplayRejectionV2, InboundReplayVerdictV2, MessageEnvelopeV2, OpenedDmEnvelopeV2,
+    OutboundError, OwnEnvelopeRecipientV2, PendingDeviceBundleV2, RecipientV2,
+    SendAttemptOutcomeV2, SendRetryActionV2, SenderInboundStateV2, classify_inbound_replay_v2,
     inbound_gate_from_verdict_v2, inbound_replay_keys_v2, retry_wire_v2, send_retry_action_v2,
     stored_inbound_result_v2,
+};
+
+// The port payload types a platform adapter must name to implement
+// [`FscpV2ReplayStore`]/[`FscpV2OutboxStore`]. Re-exported so clients reach the kernel through
+// this orchestration crate instead of adding a direct `fscp-client` edge (`next_architecture.md`
+// §8.1).
+pub use fscp_client::v2::{
+    MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2, StoredInboundResultV2,
 };
 use serde_json::Value;
 use uuid::Uuid;

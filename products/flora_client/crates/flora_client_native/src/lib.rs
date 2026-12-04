@@ -10,7 +10,9 @@
 //! the core requires — a wall clock, an OS randomness source for jitter, a fail-closed CSPRNG for
 //! key material — plus a telemetry sink. The host transport seam ([`HostTransport`]) is the one
 //! I/O port the FFI host implements over HTTP. Kernel adapters (`economy`, `personhood`, `frc`)
-//! are feature-gated modules and are deliberately absent from the base build.
+//! are feature-gated modules and are deliberately absent from the base build. The `fcs2` feature
+//! adds the process-local FCS-2 storage seam ([`NativeV2Stores`]) the v2 orchestration pulls its
+//! replay/outbox/device side effects through.
 //!
 //! ## Boundaries
 //!
@@ -23,6 +25,8 @@
 
 mod clock;
 mod fscp;
+#[cfg(feature = "fcs2")]
+mod fscp_v2;
 mod rng;
 mod telemetry;
 mod token_store;
@@ -33,6 +37,8 @@ pub use fscp::{
     NativeFscpFacade, NativeOwnerGate, NativeProfileStore, NativeProfileStoreError,
     NativeProfileSummary, NativeSleeper,
 };
+#[cfg(feature = "fcs2")]
+pub use fscp_v2::{NativeV2StoreError, NativeV2Stores};
 pub use rng::{NativeCryptoRng, NativeRng};
 pub use telemetry::{NativeTelemetry, NativeTelemetryCounters};
 pub use token_store::MemoryTokenStore;

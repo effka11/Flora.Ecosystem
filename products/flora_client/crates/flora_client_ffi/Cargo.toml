@@ -22,6 +22,9 @@ serde_json = { workspace = true }
 default = []
 # Reserved: the chat feature lands with W9c2 (ABI additive; no chat surface yet).
 chat = []
+# FCS-2 (`fscp_v2.md`) passthrough (`FCS2-5b`): compiles the native v2 storage seam. The ABI and
+# command surface stay v1 until the v2 commands land; default builds keep the v1 facade.
+fcs2 = ["flora-client-native/fcs2"]
 
 [lints.rust]
 unsafe_code = "allow"

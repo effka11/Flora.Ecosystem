@@ -10,6 +10,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# FCS-2 (`fscp_v2.md`) storage seam (`FCS2-5b`): the v2 replay/outbox/device ports over a
+# process-local, owner-scoped store. Default builds keep the v1 facade untouched.
+fcs2 = ["flora-client-fscp/fcs2", "dep:uuid"]
+
 [dependencies]
 # `next_architecture.md` 8.1: the native compositor wraps the core and enables the token pairs
 # that web never names. Kernel adapters (`economy`/`personhood`/`frc`) stay feature-gated follow-ups.
@@ -21,6 +27,8 @@ getrandom = { workspace = true }
 # The host transport seam passes request/response bodies as JSON values (`transport.rs`).
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# Device/outbox keys of the FCS-2 ports are UUIDs; enabled only by `fcs2`.
+uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Test fixtures only: genuine kernel identities and password backups at the libsodium minimum
@@ -28,3 +36,7 @@ thiserror = { workspace = true }
 fscp-client = { path = "../../../fscp/crates/fscp_client" }
 fscp-crypto = { path = "../../../fscp/crates/fscp_crypto" }
 serde_json = { workspace = true }
+# The `fcs2` storage tests build and open a real DM envelope (ratchet, AEAD, hybrid signature)
+# and derive the DM conversation UUID, so no crypto is mocked.
+fscp-core = { workspace = true, features = ["fcs2"] }
+ml-dsa = { workspace = true }
