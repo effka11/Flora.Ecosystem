@@ -525,17 +525,44 @@ fn production_sources_never_use_web_storage_or_filesystem() {
         }
     }
 
-    // The v2 storage surface accepts no secret-key type: account identity and
-    // device private halves cross the port only as host-sealed bytes.
+    // D38: the storage surface accepts no secret-key type — account identity
+    // and device private halves cross a port only as host-sealed bytes. Exactly
+    // two declarations may name them: the re-exports an adapter needs in order
+    // to pass the halves in, and the PQXDH establishment inputs, which borrow a
+    // private half for the duration of one call and persist nothing. Everything
+    // else in the module stays scanned.
     let v2_source = include_str!("../src/v2.rs");
+    let without_establishment = source_outside(
+        v2_source,
+        "// Directed session establishment orchestration (FCS2-5b)",
+        "// Device material orchestration",
+    );
+    let scannable = source_outside(
+        &without_establishment,
+        "// The RNG trait and the key/ciphertext types",
+        "use serde_json::Value;",
+    );
     for token in [
         "X25519SecretKey",
         "Ed25519Keypair",
         "MlKem768DecapsulationKey",
     ] {
         assert!(
-            !v2_source.contains(token),
+            !scannable.contains(token),
             "the v2 storage port must not carry `{token}`"
         );
     }
+}
+
+/// `src/v2.rs` without one section: the text before `start_marker` followed by
+/// the text from `end_marker` on.
+fn source_outside(source: &str, start_marker: &str, end_marker: &str) -> String {
+    let start = source
+        .find(start_marker)
+        .unwrap_or_else(|| panic!("missing section marker `{start_marker}`"));
+    let end = source
+        .find(end_marker)
+        .unwrap_or_else(|| panic!("missing section marker `{end_marker}`"));
+    assert!(start < end, "section markers are out of order");
+    format!("{}{}", &source[..start], &source[end..])
 }

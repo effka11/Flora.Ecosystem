@@ -32,12 +32,12 @@
 use std::error::Error;
 
 use fscp_client::v2::{
-    ActiveDeviceBundleV2, BuiltDmEnvelopeV2, EnvelopeError, InboundRejectV2,
-    InboundReplayRejectionV2, InboundReplayVerdictV2, MessageEnvelopeV2, OpenedDmEnvelopeV2,
-    OutboundError, OwnEnvelopeRecipientV2, PendingDeviceBundleV2, RecipientV2,
-    SendAttemptOutcomeV2, SendRetryActionV2, SenderInboundStateV2, classify_inbound_replay_v2,
-    inbound_gate_from_verdict_v2, inbound_replay_keys_v2, retry_wire_v2, send_retry_action_v2,
-    stored_inbound_result_v2,
+    BuiltDmEnvelopeV2, DmEnvelopeInputV2, EnvelopeError, InboundRejectV2, InboundReplayRejectionV2,
+    InboundReplayVerdictV2, MessageEnvelopeV2, OutboundError, PendingDeviceBundleV2,
+    PqxdhInitiatorInput, PqxdhResponderInput, RecipientV2, SendAttemptOutcomeV2, SendRetryActionV2,
+    build_dm_envelope_v2, classify_inbound_replay_v2, derive_pqxdh_initiator,
+    derive_pqxdh_responder, inbound_gate_from_verdict_v2, inbound_replay_keys_v2, retry_wire_v2,
+    send_retry_action_v2, stored_inbound_result_v2,
 };
 
 // The port payload types a platform adapter must name to implement
@@ -45,7 +45,21 @@ use fscp_client::v2::{
 // this orchestration crate instead of adding a direct `fscp-client` edge (`next_architecture.md`
 // §8.1).
 pub use fscp_client::v2::{
-    MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2, StoredInboundResultV2,
+    ActiveDeviceBundleV2, EnvelopeRecipientPolicyV2, EnvelopeSignerV2,
+    FSCP_V2_DECRYPT_COMPROMISE_THRESHOLD, FscpV2SessionRole, FscpV2SessionState,
+    FscpV2SessionStatus, HandshakeInputV2, MessageReplayKeyV2, OpenedDmEnvelopeV2,
+    OwnEnvelopeRecipientV2, PersistedOutboundSendV2, PqxdhError, RatchetError, RatchetHeader,
+    RatchetPositionV2, RecipientEnvelopeInputV2, ResponderOneTimePreKey, SenderInboundStateV2,
+    StateBackupError, StoredInboundResultV2, VerifiedDmEnvelopeV2, open_verified_dm_envelope_v2,
+    recipient_entry_for_device_v2, restore_session_from_ratchet_state_v2, verify_dm_envelope_v2,
+};
+// The RNG trait and the key/ciphertext types the v2 orchestration signatures name. Adapters bound
+// their own RNG wrapper on the trait and name the crypto types through this crate, without adding
+// a direct `fscp-crypto` edge (`next_architecture.md` §8.1).
+pub use fscp_crypto::v2::{
+    ML_KEM_768_SHARED_SECRET_BYTES, MlKem768Ciphertext, MlKem768DecapsulationKey, SecureRandom,
+    V2CryptoError, X25519_SECRET_KEY_BYTES, X25519Keypair, X25519PublicKey, X25519SecretKey,
+    random_bytes_v2,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -211,6 +225,152 @@ pub trait FscpV2DeviceStore {
         owner_norm: &str,
         key_epoch_id: &Uuid,
         sealed: &SealedAccountIdentityV2,
+    ) -> impl Future<Output = Result<(), Self::Error>>;
+}
+
+// ---------------------------------------------------------------------------
+// Directed-session persistence (FCS2-5b)
+// ---------------------------------------------------------------------------
+
+/// Persisted state of one directed session.
+///
+/// The §10.1 `state` object is the ratchet backup form; the record adds the
+/// owning device (the backup carries it in `conversationSessions[]`) and the
+/// local lifecycle (`status` and the mismatch counter), which the backup format
+/// does not carry.
+///
+/// A `compromised_local` record is never restored: the caller re-handshakes
+/// instead (D37/§5.4). [`FscpV2SessionRecordV2::into_session`] enforces that.
+#[derive(Clone, PartialEq)]
+pub struct FscpV2SessionRecordV2 {
+    /// `sessionId` (base64url, 32 bytes) — the storage key.
+    pub session_id: String,
+    /// Device owned by this side; decides the direction on restore.
+    pub own_device_uuid: Uuid,
+    /// §10.1 `state` object; re-validated on restore.
+    pub state: Value,
+    /// Lifecycle at the time of persistence.
+    pub status: FscpV2SessionStatus,
+    /// Consecutive `key_mismatch_suspect` results at the time of persistence.
+    pub consecutive_key_mismatches: u8,
+}
+
+impl FscpV2SessionRecordV2 {
+    /// Snapshot a live session for `own_device_uuid`.
+    ///
+    /// # Errors
+    ///
+    /// [`StateBackupError::Malformed`] when `own_device_uuid` contradicts the
+    /// session role or the ratchet state cannot be exported.
+    pub fn from_session(
+        own_device_uuid: Uuid,
+        session: &FscpV2SessionState,
+    ) -> Result<Self, StateBackupError> {
+        let role_matches = match session.role() {
+            FscpV2SessionRole::Initiator => own_device_uuid == session.initiator_device_uuid(),
+            FscpV2SessionRole::Responder => own_device_uuid != session.initiator_device_uuid(),
+            _ => false,
+        };
+        if !role_matches {
+            return Err(StateBackupError::Malformed(
+                "ownDeviceUuid contradicts the session role",
+            ));
+        }
+        Ok(Self {
+            session_id: session.session_id().to_owned(),
+            own_device_uuid,
+            state: session.ratchet_state_json_v2()?,
+            status: session.status(),
+            consecutive_key_mismatches: session.consecutive_key_mismatches(),
+        })
+    }
+
+    /// Rebuild the live session.
+    ///
+    /// # Errors
+    ///
+    /// [`StateBackupError::Malformed`] when the record is a compromised
+    /// session, `sessionId` differs from the state, or the counter contradicts
+    /// the stored status.
+    pub fn into_session(&self) -> Result<FscpV2SessionState, StateBackupError> {
+        if self.status != FscpV2SessionStatus::Ready {
+            return Err(StateBackupError::Malformed(
+                "a compromised session is not restorable",
+            ));
+        }
+        if self.consecutive_key_mismatches >= FSCP_V2_DECRYPT_COMPROMISE_THRESHOLD {
+            return Err(StateBackupError::Malformed(
+                "the mismatch counter implies a compromised session",
+            ));
+        }
+        let mut session = restore_session_from_ratchet_state_v2(&self.state, self.own_device_uuid)?;
+        if session.session_id() != self.session_id {
+            return Err(StateBackupError::Malformed(
+                "sessionId differs from the ratchet state",
+            ));
+        }
+        for _ in 0..self.consecutive_key_mismatches {
+            session.note_key_mismatch_suspect();
+        }
+        Ok(session)
+    }
+}
+
+impl core::fmt::Debug for FscpV2SessionRecordV2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FscpV2SessionRecordV2")
+            .field("session_id", &self.session_id)
+            .field("own_device_uuid", &self.own_device_uuid)
+            .field("status", &self.status)
+            .field(
+                "consecutive_key_mismatches",
+                &self.consecutive_key_mismatches,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// Persisted directed sessions (D36 state, platform-sealed storage).
+///
+/// Production implementations are host adapters: a sealed vault / native
+/// secure store or an encrypted IndexedDB profile. The §10.1 state carries
+/// ratchet private material, so a plaintext `localStorage` record is not an
+/// implementation (D38).
+pub trait FscpV2SessionStore {
+    /// Store failure.
+    type Error: Error + 'static;
+
+    /// Record for `session_id`, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] when the store cannot be read.
+    fn get_session(
+        &self,
+        owner_norm: &str,
+        session_id: &str,
+    ) -> impl Future<Output = Result<Option<FscpV2SessionRecordV2>, Self::Error>>;
+
+    /// Persist a session snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] when the store cannot be written.
+    fn put_session(
+        &mut self,
+        owner_norm: &str,
+        record: &FscpV2SessionRecordV2,
+    ) -> impl Future<Output = Result<(), Self::Error>>;
+
+    /// Remove a session (re-handshake, revoke or epoch reset).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] when the store cannot be written.
+    fn delete_session(
+        &mut self,
+        owner_norm: &str,
+        session_id: &str,
     ) -> impl Future<Output = Result<(), Self::Error>>;
 }
 
@@ -581,6 +741,797 @@ where
         .clear_pending_send(message_uuid)
         .await
         .map_err(FscpV2OutboundError::Storage)
+}
+
+// ---------------------------------------------------------------------------
+// Directed DM send orchestration (FCS2-5b)
+// ---------------------------------------------------------------------------
+
+/// One recipient of an outbound DM: the target device and the directed session
+/// that carries its message key.
+///
+/// `handshake` is the PQXDH block announcing a freshly established session
+/// (§6.1). It is passed through to the envelope builder unchanged; while it is
+/// `Some` the send must also carry
+/// [`FscpV2SendDmInputV2::sender_device_key_bundle`], and the kernel rejects a
+/// handshake whose `recipientDeviceKeyId` differs from this entry
+/// ([`EnvelopeError::HandshakeDeviceKeyMismatch`]) or a handshake/bundle
+/// disagreement ([`EnvelopeError::HandshakeBundleMismatch`]) before anything is
+/// persisted. `HandshakeInputV2` carries no equality, so this type keeps only
+/// `Debug + Clone`.
+#[derive(Debug, Clone)]
+pub struct FscpV2SendRecipientV2 {
+    /// Recipient user.
+    pub user_uuid: Uuid,
+    /// Recipient device.
+    pub device_uuid: Uuid,
+    /// `deviceKeyId` of the recipient device in its own epoch.
+    pub recipient_device_key_id: Uuid,
+    /// `sessionId` (base64url, 32 bytes) of the directed session to that device.
+    pub session_id: String,
+    /// PQXDH handshake for the first message of an unacknowledged session, or
+    /// `None` once the peer replied on this `sessionId`.
+    pub handshake: Option<HandshakeInputV2>,
+}
+
+/// Everything needed to send one DM over persisted directed sessions.
+#[derive(Debug)]
+pub struct FscpV2SendDmInputV2<'a> {
+    /// DM `conversationUuid`; the envelope policy re-derives and checks it.
+    pub conversation_uuid: Uuid,
+    /// Sender's primary epoch (`keyEpochId` of the envelope, D36).
+    pub key_epoch_id: Uuid,
+    /// `messageUuid` (UUIDv7) the wire is signed with; a persisted-wire retry
+    /// reuses it verbatim.
+    pub message_uuid: Uuid,
+    /// `messageKeyId` (UUIDv7).
+    pub message_key_id: Uuid,
+    /// Sender user.
+    pub sender_user_uuid: Uuid,
+    /// Sender device that owns the sessions; decides the session direction.
+    pub sender_device_uuid: Uuid,
+    /// `YYYY-MM-DDTHH:MM:SS.sssZ`.
+    pub created_at: &'a str,
+    /// Compact plaintext JSON object (§6.2).
+    pub plaintext: &'a Value,
+    /// Recipient entries, one per directed session to advance.
+    pub recipients: &'a [FscpV2SendRecipientV2],
+    /// Active-bundle copy; required exactly when a handshake is present (the
+    /// kernel rejects either mismatch as `HandshakeBundleMismatch`).
+    pub sender_device_key_bundle: Option<&'a Value>,
+    /// Base64url frank tag or `None` (`frank:-`).
+    pub frank_tag_base64_url: Option<&'a str>,
+}
+
+/// A built DM plus the outbox record holding its exact wire.
+#[derive(Debug, Clone)]
+pub struct FscpV2SentDmV2 {
+    /// Signed envelope and the local body key.
+    pub built: BuiltDmEnvelopeV2,
+    /// Exact wire persisted before the first attempt (§7.16a).
+    pub persisted: PersistedOutboundSendV2,
+}
+
+/// Failure of the directed-session DM send.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FscpV2SendError<E: Error + 'static> {
+    /// The session store failed.
+    #[error(transparent)]
+    SessionStore(E),
+    /// The outbox store failed.
+    #[error(transparent)]
+    Outbox(E),
+    /// A stored session cannot be restored (compromised or malformed record).
+    #[error(transparent)]
+    Session(#[from] StateBackupError),
+    /// A recipient names a session the store does not hold.
+    #[error("FSCP v2 send: session {session_id} is not in the store")]
+    MissingSession {
+        /// Session looked up.
+        session_id: String,
+    },
+    /// The owner id normalized to an empty string.
+    #[error("FSCP v2 send: the owner id is empty")]
+    EmptyOwner,
+    /// The stored session's own-side epoch differs from the envelope epoch
+    /// (D36: `keyEpochId` is the sender's primary epoch).
+    #[error("FSCP v2 send: session {session_id} has a different own-side key epoch")]
+    EpochMismatch {
+        /// Session that was checked.
+        session_id: String,
+    },
+    /// The ratchet refused to advance a session (paused or exhausted).
+    #[error(transparent)]
+    Ratchet(#[from] RatchetError),
+    /// The envelope was not built, signed or accepted by the recipient policy.
+    #[error(transparent)]
+    Envelope(#[from] EnvelopeError),
+}
+
+/// Advance the directed sessions of every recipient, then build, sign and
+/// persist one DM.
+///
+/// The steps run in the order build → outbox → sessions:
+///
+/// 1. every recipient's stored session is restored and advanced in input
+///    order; a missing or non-restorable (compromised) record aborts the send
+///    before any write;
+/// 2. one envelope is built and signed for all advanced recipients; each
+///    recipient's [`FscpV2SendRecipientV2::handshake`] is passed through
+///    unchanged, so the first message of a new session announces its PQXDH
+///    transcript (§6.1);
+/// 3. the exact wire is persisted under `input.message_uuid` (D37/D42), so a
+///    retry of that `messageUuid` re-sends these bytes and never re-signs;
+/// 4. every advanced session snapshot is saved.
+///
+/// When the outbox write fails the advanced sessions are saved before
+/// [`FscpV2SendError::Outbox`] is returned: the ratchet counters already moved,
+/// and dropping them would desynchronize the session. The wire of that failed
+/// send is not available for retry, so the caller must rebuild under a new
+/// `messageUuid`. If that session write fails too, `SessionStore` is returned
+/// instead: the lost ratchet advance is the more severe failure.
+///
+/// Both ports must report one store error type, as a single host vault does.
+///
+/// # Errors
+///
+/// - [`FscpV2SendError::EmptyOwner`] for an owner id that normalizes to an
+///   empty string; checked before any store access;
+/// - [`FscpV2SendError::MissingSession`] when a recipient's session is absent
+///   from the store, and [`FscpV2SendError::Session`] when a stored record
+///   cannot be restored;
+/// - [`FscpV2SendError::EpochMismatch`] when a restored session's own-side
+///   epoch differs from `input.key_epoch_id`; checked before any ratchet
+///   advance or write;
+/// - [`FscpV2SendError::Ratchet`] when the ratchet refuses to advance a session;
+/// - [`FscpV2SendError::Envelope`] when the envelope build, signature or the
+///   recipient policy fails, including a handshake that names another device
+///   key ([`EnvelopeError::HandshakeDeviceKeyMismatch`]) or disagrees with the
+///   sender bundle ([`EnvelopeError::HandshakeBundleMismatch`]); nothing is
+///   written in that case;
+/// - [`FscpV2SendError::Outbox`] when the exact wire cannot be persisted (the
+///   advanced sessions are saved first), and
+///   [`FscpV2SendError::SessionStore`] when a session write fails.
+pub async fn send_dm_v2<S, R, G>(
+    store: &mut S,
+    signer: &G,
+    rng: &mut R,
+    owner_user_uuid: &str,
+    input: &FscpV2SendDmInputV2<'_>,
+    policy: &EnvelopeRecipientPolicyV2<'_>,
+) -> Result<FscpV2SentDmV2, FscpV2SendError<<S as FscpV2SessionStore>::Error>>
+where
+    S: FscpV2SessionStore + FscpV2OutboxStore<Error = <S as FscpV2SessionStore>::Error>,
+    R: SecureRandom + ?Sized,
+    G: EnvelopeSignerV2 + ?Sized,
+{
+    let owner_norm = normalize_owner(owner_user_uuid);
+    if owner_norm.is_empty() {
+        return Err(FscpV2SendError::EmptyOwner);
+    }
+
+    let mut recipients = Vec::with_capacity(input.recipients.len());
+    let mut advanced = Vec::with_capacity(input.recipients.len());
+    for recipient in input.recipients {
+        let Some(record) = store
+            .get_session(&owner_norm, &recipient.session_id)
+            .await
+            .map_err(FscpV2SendError::SessionStore)?
+        else {
+            return Err(FscpV2SendError::MissingSession {
+                session_id: recipient.session_id.clone(),
+            });
+        };
+        let mut session = record.into_session()?;
+        // D36: the envelope carries the sender's own primary epoch. A session
+        // bound to another epoch must not advance under this wire; nothing is
+        // written for the whole send yet.
+        if session.key_epoch_id_for(session.role()) != input.key_epoch_id {
+            return Err(FscpV2SendError::EpochMismatch {
+                session_id: recipient.session_id.clone(),
+            });
+        }
+        let (ratchet_header, message_key) = session.next_sending_message_key(rng)?;
+        advanced.push(FscpV2SessionRecordV2::from_session(
+            input.sender_device_uuid,
+            &session,
+        )?);
+        recipients.push(RecipientEnvelopeInputV2 {
+            user_uuid: recipient.user_uuid,
+            device_uuid: recipient.device_uuid,
+            recipient_device_key_id: recipient.recipient_device_key_id,
+            ratchet_header,
+            handshake: recipient.handshake.clone(),
+            message_key,
+        });
+    }
+
+    let built = build_dm_envelope_v2(
+        rng,
+        signer,
+        &DmEnvelopeInputV2 {
+            conversation_uuid: input.conversation_uuid,
+            key_epoch_id: input.key_epoch_id,
+            message_uuid: input.message_uuid,
+            message_key_id: input.message_key_id,
+            sender_user_uuid: input.sender_user_uuid,
+            sender_device_uuid: input.sender_device_uuid,
+            created_at: input.created_at,
+            plaintext: input.plaintext,
+            recipients: &recipients,
+            sender_device_key_bundle: input.sender_device_key_bundle,
+            frank_tag_base64_url: input.frank_tag_base64_url,
+        },
+        policy,
+    )?;
+
+    // D37/D42: persist exactly these bytes. This is the record
+    // `persist_outbound_send_v2` writes and `retry_outbound_send_v2` replays;
+    // the port is called directly so the only failure stays the store error.
+    let persisted = PersistedOutboundSendV2::from_built(&built);
+    if let Err(error) = store.put_pending_send(&persisted).await {
+        persist_advanced_sessions(store, &owner_norm, &advanced).await?;
+        return Err(FscpV2SendError::Outbox(error));
+    }
+    persist_advanced_sessions(store, &owner_norm, &advanced).await?;
+
+    Ok(FscpV2SentDmV2 { built, persisted })
+}
+
+/// Persist every advanced session snapshot, in recipient input order.
+async fn persist_advanced_sessions<S>(
+    store: &mut S,
+    owner_norm: &str,
+    records: &[FscpV2SessionRecordV2],
+) -> Result<(), FscpV2SendError<<S as FscpV2SessionStore>::Error>>
+where
+    S: FscpV2SessionStore,
+{
+    for record in records {
+        store
+            .put_session(owner_norm, record)
+            .await
+            .map_err(FscpV2SendError::SessionStore)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Directed DM receive orchestration (FCS2-5b)
+// ---------------------------------------------------------------------------
+
+/// Everything needed to receive one DM over a persisted directed session.
+#[derive(Debug)]
+pub struct FscpV2ReceiveDmInputV2<'a> {
+    /// Exact `fscp2:` wire received from the transport (opaque bytes).
+    pub wire: &'a str,
+    /// Receiver owner id; normalized before any store access.
+    pub owner_user_uuid: &'a str,
+    /// This device's recipient view on the envelope.
+    pub own: &'a OwnEnvelopeRecipientV2,
+    /// Sender-device facts read from the registry cache (D37 gate input).
+    pub sender: &'a SenderInboundStateV2,
+    /// Local acceptance time recorded on the stored replay result.
+    pub received_at_unix_seconds: i64,
+}
+
+/// An opened DM plus its persisted replay record.
+#[derive(Debug, Clone)]
+pub struct FscpV2OpenedDmV2 {
+    /// Decrypted envelope.
+    pub opened: OpenedDmEnvelopeV2,
+    /// Stored replay result for both replay keys.
+    pub stored: StoredInboundResultV2,
+}
+
+/// Result of one inbound DM wire.
+// The outcome carries the opened payload by value, as frozen; boxing it would
+// force every caller to unbox and change the agreed shape.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum FscpV2ReceiveOutcomeV2 {
+    /// Exact replay of an accepted wire; the stored result is returned as-is
+    /// (D37/D42), whatever the sender registry says now.
+    Stored(StoredInboundResultV2),
+    /// Ratchet position already consumed without a stored result; dropped
+    /// silently (D37).
+    Duplicate,
+    /// Fresh wire decrypted and recorded.
+    Opened(FscpV2OpenedDmV2),
+}
+
+/// Failure of the directed-session DM receive.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FscpV2ReceiveError<E: Error + 'static> {
+    /// The replay gate or the replay-record write failed.
+    #[error(transparent)]
+    Inbound(#[from] FscpV2InboundError<E>),
+    /// The session store failed.
+    #[error(transparent)]
+    SessionStore(E),
+    /// A stored session cannot be restored (compromised or malformed record).
+    #[error(transparent)]
+    Session(#[from] StateBackupError),
+    /// The wire names a session the store does not hold.
+    #[error("FSCP v2 receive: session {session_id} is not in the store")]
+    MissingSession {
+        /// Session looked up.
+        session_id: String,
+    },
+    /// The owner id normalized to an empty string.
+    #[error("FSCP v2 receive: the owner id is empty")]
+    EmptyOwner,
+    /// The kernel returned a replay verdict this build does not know; the wire
+    /// is refused instead of being treated as fresh.
+    #[error("FSCP v2 receive: unknown inbound replay verdict")]
+    UnexpectedVerdict,
+    /// Envelope verification, session binding or decryption failed.
+    #[error(transparent)]
+    Envelope(#[from] EnvelopeError),
+}
+
+/// Gate, verify, decrypt and record one inbound DM over a persisted session.
+///
+/// The steps run strictly in this order:
+///
+/// 1. the owner id is normalized; an empty owner is refused before any store
+///    access;
+/// 2. the replay gate and sender-credential gate run **before** signature
+///    verification and unwrap (D37/§6.5): an exact stored replay returns its
+///    stored result with no session access, a position-only duplicate is
+///    dropped silently, and only a fresh wire continues;
+/// 3. the wire is verified (bundle, `senderSigningPublicKey`, both signatures),
+///    this device's recipient entry is located, and the session is loaded from
+///    the store; a compromised record is never restored;
+/// 4. the envelope is opened through the session ratchet;
+/// 5. on success the advanced session is persisted **before** the replay record
+///    (see below), then the stored result is written.
+///
+/// The session write precedes the replay record on purpose: the ratchet has
+/// already advanced and the decrypted position must never be re-openable after
+/// a crash. A replay-record failure then surfaces as
+/// [`FscpV2ReceiveError::Inbound`]`::Storage` and a retry of the same wire is
+/// dropped by the ratchet as a duplicate.
+///
+/// A failed open persists the session snapshot too, because
+/// [`open_verified_dm_envelope_v2`] may have advanced the ratchet before the
+/// AEAD check failed. [`EnvelopeError::Duplicate`] never counts a mismatch
+/// (D37); every other failure increments the consecutive mismatch counter and
+/// may flip the session to `compromised_local`. A session-write failure after
+/// a failed decrypt is the more severe error and surfaces as
+/// [`FscpV2ReceiveError::SessionStore`].
+///
+/// Both ports must report one store error type, as a single host vault does.
+///
+/// # Errors
+///
+/// - [`FscpV2ReceiveError::EmptyOwner`] for an owner id that normalizes to an
+///   empty string; checked before any store access;
+/// - [`FscpV2ReceiveError::Inbound`] for a malformed wire, a stored
+///   `messageUuid` conflict, a rejected sender, or a replay-store failure;
+/// - [`FscpV2ReceiveError::Envelope`] when sender verification, recipient
+///   lookup, the ratchet position or the AEAD unwrap fails behind the gate;
+/// - [`FscpV2ReceiveError::MissingSession`] when the wire names a session the
+///   store does not hold, and [`FscpV2ReceiveError::Session`] when a stored
+///   record cannot be restored;
+/// - [`FscpV2ReceiveError::SessionStore`] when the advanced (or mismatch)
+///   snapshot cannot be persisted; a replay record is not written afterwards.
+pub async fn receive_dm_v2<S, R>(
+    store: &mut S,
+    input: &FscpV2ReceiveDmInputV2<'_>,
+    rng: &mut R,
+) -> Result<FscpV2ReceiveOutcomeV2, FscpV2ReceiveError<<S as FscpV2ReplayStore>::Error>>
+where
+    S: FscpV2ReplayStore + FscpV2SessionStore<Error = <S as FscpV2ReplayStore>::Error>,
+    R: SecureRandom + ?Sized,
+{
+    let owner_norm = normalize_owner(input.owner_user_uuid);
+    if owner_norm.is_empty() {
+        return Err(FscpV2ReceiveError::EmptyOwner);
+    }
+
+    // D37/D42: the replay store and the sender gate run before any signature
+    // work, unwrap or session access. Both duplicate verdicts are terminal and
+    // mutate nothing.
+    match gate_inbound_dm_v2(store, input.wire, input.own, input.sender).await? {
+        InboundReplayVerdictV2::ExactStoredReplay { stored, .. } => {
+            return Ok(FscpV2ReceiveOutcomeV2::Stored(stored));
+        }
+        InboundReplayVerdictV2::DuplicateWithoutStoredResult { .. } => {
+            return Ok(FscpV2ReceiveOutcomeV2::Duplicate);
+        }
+        InboundReplayVerdictV2::Fresh { .. } => {}
+        // A future kernel verdict is not treated as fresh: an unknown result
+        // must not reach verification, unwrap or storage.
+        _ => return Err(FscpV2ReceiveError::UnexpectedVerdict),
+    }
+
+    let verified = verify_dm_envelope_v2(input.wire)?;
+    let recipient = recipient_entry_for_device_v2(verified.envelope(), input.own)?;
+    let session_id = recipient.ratchet_header.session_id_base64_url.clone();
+
+    let Some(record) = store
+        .get_session(&owner_norm, &session_id)
+        .await
+        .map_err(FscpV2ReceiveError::SessionStore)?
+    else {
+        return Err(FscpV2ReceiveError::MissingSession { session_id });
+    };
+    // D37/§5.4: a compromised record is never restored; the caller re-handshakes.
+    let mut session = record.into_session()?;
+
+    match open_verified_dm_envelope_v2(&verified, input.own, &mut session, rng) {
+        Ok(opened) => {
+            let advanced = FscpV2SessionRecordV2::from_session(input.own.device_uuid, &session)?;
+            store
+                .put_session(&owner_norm, &advanced)
+                .await
+                .map_err(FscpV2ReceiveError::SessionStore)?;
+            let stored =
+                record_opened_inbound_dm_v2(store, &opened, input.received_at_unix_seconds).await?;
+            Ok(FscpV2ReceiveOutcomeV2::Opened(FscpV2OpenedDmV2 {
+                opened,
+                stored,
+            }))
+        }
+        Err(error) => {
+            // A duplicate is a silent drop (D37): never count a mismatch.
+            if !matches!(error, EnvelopeError::Duplicate) {
+                session.note_key_mismatch_suspect();
+            }
+            // `receive_message_key` may have advanced the ratchet before the
+            // AEAD failed, so the snapshot is persisted for both outcomes.
+            let snapshot = FscpV2SessionRecordV2::from_session(input.own.device_uuid, &session)?;
+            store
+                .put_session(&owner_norm, &snapshot)
+                .await
+                .map_err(FscpV2ReceiveError::SessionStore)?;
+            Err(FscpV2ReceiveError::Envelope(error))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Directed session establishment orchestration (FCS2-5b)
+// ---------------------------------------------------------------------------
+
+/// Everything the initiator side needs to create one directed session.
+///
+/// The recipient bundle must already be verified
+/// ([`ActiveDeviceBundleV2::verify`]); this input treats it as trusted and only
+/// reads its PQXDH public material.
+#[derive(Debug)]
+pub struct FscpV2OutboundSessionInputV2<'a> {
+    /// Owner of the persisted session; normalized before any store access.
+    pub owner_user_uuid: &'a str,
+    /// `senderUserUuid` (A) of the PQXDH transcript.
+    pub sender_user_uuid: Uuid,
+    /// `senderDeviceUuid` (A); stored as the record's `ownDeviceUuid`.
+    pub sender_device_uuid: Uuid,
+    /// A's `keyEpochId` (`initiatorKeyEpochId`).
+    pub sender_key_epoch_id: Uuid,
+    /// Verified active bundle of the target device (B).
+    pub recipient: &'a ActiveDeviceBundleV2,
+    /// Published one-time pre-key to use, or `None` for the signed-pre-key
+    /// fallback.
+    pub recipient_one_time_pre_key_id: Option<&'a str>,
+    /// A's `identityDhPublicKey` private half.
+    pub initiator_identity_dh_secret_key: &'a X25519SecretKey,
+}
+
+/// A persisted initiator session and the handshake that announces it.
+#[derive(Debug, Clone)]
+pub struct FscpV2EstablishedOutboundSessionV2 {
+    /// `sessionId` (base64url, 32 bytes) — the storage key.
+    pub session_id: String,
+    /// Handshake block for the first message of this session (§6.1).
+    pub handshake: HandshakeInputV2,
+}
+
+/// Everything the responder side needs to answer one PQXDH handshake.
+///
+/// The handshake ids travel as received: the kernel compares them with this
+/// device's own pre-key ids and rejects a mismatch before any derivation.
+pub struct FscpV2InboundSessionInputV2<'a> {
+    /// Owner of the persisted session; normalized before any store access.
+    pub owner_user_uuid: &'a str,
+    /// This device's `userUuid` (B).
+    pub recipient_user_uuid: Uuid,
+    /// This device's `deviceUuid` (B); stored as the record's `ownDeviceUuid`.
+    pub recipient_device_uuid: Uuid,
+    /// This device's `keyEpochId` (`responderKeyEpochId`).
+    pub recipient_key_epoch_id: Uuid,
+    /// This device's `deviceKeyId`.
+    pub recipient_device_key_id: Uuid,
+    /// This device's `signedPreKeyId` as published in its own bundle.
+    pub signed_pre_key_id: &'a str,
+    /// Private halves of the selected one-time pre-key, if the handshake names
+    /// one.
+    pub one_time_pre_key: Option<ResponderOneTimePreKey<'a>>,
+    /// This device's identity DH private half.
+    pub identity_dh_secret_key: &'a X25519SecretKey,
+    /// This device's signed pre-key DH private half.
+    pub signed_pre_key_dh_secret_key: &'a X25519SecretKey,
+    /// This device's signed pre-key ML-KEM-768 private half.
+    pub signed_pre_key_ml_kem_secret_key: &'a MlKem768DecapsulationKey,
+    /// `senderUserUuid` (A) from the verified sender bundle.
+    pub sender_user_uuid: Uuid,
+    /// `senderDeviceUuid` (A) from the verified sender bundle.
+    pub sender_device_uuid: Uuid,
+    /// A's `keyEpochId` (`initiatorKeyEpochId`).
+    pub sender_key_epoch_id: Uuid,
+    /// `identityDhPublicKey` of the verified sender bundle.
+    pub sender_identity_dh_public_key: X25519PublicKey,
+    /// `handshake.ephemeralPublicKeyBase64Url`.
+    pub initiator_ephemeral_public_key: X25519PublicKey,
+    /// `handshake.recipientDeviceKeyId`.
+    pub handshake_recipient_device_key_id: &'a str,
+    /// `handshake.recipientSignedPreKeyId`.
+    pub handshake_signed_pre_key_id: &'a str,
+    /// `handshake.recipientOneTimePreKeyId`.
+    pub handshake_one_time_pre_key_id: Option<&'a str>,
+    /// First `ratchetHeader.dhPublic` of the initiator (§4 step 7).
+    pub initiator_ratchet_dh_public_key: X25519PublicKey,
+    /// `handshake.sessionIdBase64Url` as received.
+    pub received_session_id: &'a str,
+    /// `handshake.mlKemCiphertextBase64Url`.
+    pub ml_kem_ciphertext: &'a MlKem768Ciphertext,
+}
+
+/// Result of answering one PQXDH handshake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FscpV2EstablishedInboundSessionV2 {
+    /// `sessionId` — equal to the initiator's value or the handshake was
+    /// rejected.
+    pub session_id: String,
+}
+
+/// Failure of the directed-session establishment.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FscpV2SessionError<E: Error + 'static> {
+    /// The session store failed.
+    #[error(transparent)]
+    SessionStore(E),
+    /// The session snapshot cannot be exported or restored.
+    #[error(transparent)]
+    Session(#[from] StateBackupError),
+    /// PQXDH material selection, derivation or handshake binding failed.
+    #[error(transparent)]
+    Pqxdh(#[from] PqxdhError),
+    /// The ratchet refused to initialise the session.
+    #[error(transparent)]
+    Ratchet(#[from] RatchetError),
+    /// The host CSPRNG failed.
+    #[error(transparent)]
+    Crypto(#[from] V2CryptoError),
+    /// The owner id normalized to an empty string.
+    #[error("FSCP v2 session: the owner id is empty")]
+    EmptyOwner,
+    /// A record for `sessionId` already exists; a live ratchet is never reset.
+    #[error("FSCP v2 session: session {session_id} already exists")]
+    SessionAlreadyExists {
+        /// Session found in the store.
+        session_id: String,
+    },
+    /// A bundle pre-key id is not a UUID.
+    #[error("FSCP v2 session: signedPreKeyId is not a UUID")]
+    MalformedSignedPreKeyId,
+}
+
+/// Establish the initiator side of a directed session and persist it.
+///
+/// The steps run strictly in this order:
+///
+/// 1. the owner id is normalized; an empty owner is refused before any store
+///    access;
+/// 2. the PQXDH public material of the verified recipient bundle is selected,
+///    with the signed-pre-key fallback when `recipient_one_time_pre_key_id` is
+///    `None`;
+/// 3. the X25519 ephemeral scalar, the ML-KEM-768 encapsulation random `m` and
+///    the initial ratchet keypair are drawn only from `rng`;
+/// 4. the transcript, `sessionId` and root key are derived (§4 steps 1–6) and
+///    the initiator session state is built (§4 step 6);
+/// 5. a stored record for the derived `sessionId` is never overwritten: a
+///    repeated handshake must not reset a live ratchet;
+/// 6. the session snapshot is persisted, then the handshake that announces it
+///    is returned.
+///
+/// # Errors
+///
+/// - [`FscpV2SessionError::EmptyOwner`] for an owner id that normalizes to an
+///   empty string; checked before any store access;
+/// - [`FscpV2SessionError::Pqxdh`] when the bundle publishes no selected
+///   one-time pre-key or the transcript/`sessionId` derivation fails;
+/// - [`FscpV2SessionError::Crypto`] when the host CSPRNG fails;
+/// - [`FscpV2SessionError::Ratchet`] when the initial ratchet state cannot be
+///   built;
+/// - [`FscpV2SessionError::Session`] when the fresh session cannot be exported;
+/// - [`FscpV2SessionError::SessionAlreadyExists`] when `sessionId` is already
+///   stored; nothing is written in that case;
+/// - [`FscpV2SessionError::SessionStore`] when the store read or write fails;
+/// - [`FscpV2SessionError::MalformedSignedPreKeyId`] when a bundle pre-key id
+///   is not a UUID (defensive: a verified bundle carries canonical UUIDs).
+pub async fn establish_outbound_session_v2<S, R>(
+    store: &mut S,
+    rng: &mut R,
+    input: &FscpV2OutboundSessionInputV2<'_>,
+) -> Result<FscpV2EstablishedOutboundSessionV2, FscpV2SessionError<<S as FscpV2SessionStore>::Error>>
+where
+    S: FscpV2SessionStore,
+    R: SecureRandom + ?Sized,
+{
+    let owner_norm = normalize_owner(input.owner_user_uuid);
+    if owner_norm.is_empty() {
+        return Err(FscpV2SessionError::EmptyOwner);
+    }
+
+    let material = input
+        .recipient
+        .pqxdh_public_material(input.recipient_one_time_pre_key_id)?;
+
+    let ephemeral_bytes: [u8; X25519_SECRET_KEY_BYTES] = random_bytes_v2(rng)?;
+    let ephemeral = X25519SecretKey::from_bytes(ephemeral_bytes);
+    let ml_kem_encapsulation_random: [u8; ML_KEM_768_SHARED_SECRET_BYTES] = random_bytes_v2(rng)?;
+    let ratchet_secret: [u8; X25519_SECRET_KEY_BYTES] = random_bytes_v2(rng)?;
+    let ratchet_keypair = X25519Keypair::from_secret(X25519SecretKey::from_bytes(ratchet_secret));
+
+    let derivation = derive_pqxdh_initiator(&PqxdhInitiatorInput {
+        sender_user_uuid: input.sender_user_uuid,
+        sender_device_uuid: input.sender_device_uuid,
+        sender_key_epoch_id: input.sender_key_epoch_id,
+        recipient_user_uuid: input.recipient.user_uuid(),
+        recipient_device_uuid: input.recipient.device_uuid(),
+        recipient_key_epoch_id: input.recipient.key_epoch_id(),
+        initiator_identity_dh_secret_key: input.initiator_identity_dh_secret_key,
+        initiator_ephemeral_dh_secret_key: &ephemeral,
+        recipient: &material,
+        ml_kem_encapsulation_random,
+    })?;
+
+    // `into_initiator_session` consumes the derivation, so the handshake
+    // fields are read before it.
+    let ephemeral_public_key = *derivation.ephemeral_public_key();
+    let ml_kem_ciphertext = derivation.ml_kem_ciphertext().as_bytes().to_vec();
+    let session = derivation.into_initiator_session(ratchet_keypair)?;
+    let record = FscpV2SessionRecordV2::from_session(input.sender_device_uuid, &session)?;
+    let session_id = record.session_id.clone();
+
+    // A stored record means this session already exists: its ratchet may have
+    // advanced, so a repeated handshake never overwrites it.
+    if store
+        .get_session(&owner_norm, session_id.as_str())
+        .await
+        .map_err(FscpV2SessionError::SessionStore)?
+        .is_some()
+    {
+        return Err(FscpV2SessionError::SessionAlreadyExists { session_id });
+    }
+    store
+        .put_session(&owner_norm, &record)
+        .await
+        .map_err(FscpV2SessionError::SessionStore)?;
+
+    let handshake = HandshakeInputV2 {
+        recipient_device_key_id: input.recipient.device_key_id(),
+        recipient_signed_pre_key_id: parse_pre_key_id(input.recipient.signed_pre_key_id())
+            .ok_or(FscpV2SessionError::MalformedSignedPreKeyId)?,
+        recipient_one_time_pre_key_id: input
+            .recipient_one_time_pre_key_id
+            .map(|raw| parse_pre_key_id(raw).ok_or(FscpV2SessionError::MalformedSignedPreKeyId))
+            .transpose()?,
+        ephemeral_public_key,
+        ml_kem_ciphertext,
+    };
+
+    Ok(FscpV2EstablishedOutboundSessionV2 {
+        session_id,
+        handshake,
+    })
+}
+
+/// Answer one PQXDH handshake and persist the responder side of the session.
+///
+/// The steps run strictly in this order:
+///
+/// 1. the owner id is normalized; an empty owner is refused before any store
+///    access;
+/// 2. the responder derivation checks the received handshake ids against this
+///    device's own pre-keys, rebuilds the transcript and compares the
+///    recomputed `sessionId` with `received_session_id` (§4);
+/// 3. the responder session state is built from the first
+///    `ratchetHeader.dhPublic` of the initiator (§4 step 7);
+/// 4. a stored record for that `sessionId` is never overwritten: a redelivered
+///    first message must not reset the advanced ratchet, and the caller
+///    proceeds to [`receive_dm_v2`] with the stored session instead;
+/// 5. the session snapshot is persisted and its `sessionId` returned.
+///
+/// # Errors
+///
+/// - [`FscpV2SessionError::EmptyOwner`] for an owner id that normalizes to an
+///   empty string; checked before any store access;
+/// - [`FscpV2SessionError::Pqxdh`] when the handshake names another device key
+///   or pre-key, the one-time pre-key halves disagree, the transcript or
+///   `sessionId` differs, or the derivation crypto fails; nothing is written
+///   in that case;
+/// - [`FscpV2SessionError::Ratchet`] when the responder ratchet state cannot be
+///   built;
+/// - [`FscpV2SessionError::Session`] when the fresh session cannot be exported;
+/// - [`FscpV2SessionError::SessionAlreadyExists`] when `sessionId` is already
+///   stored; nothing is written in that case;
+/// - [`FscpV2SessionError::SessionStore`] when the store read or write fails.
+pub async fn establish_inbound_session_v2<S>(
+    store: &mut S,
+    input: &FscpV2InboundSessionInputV2<'_>,
+) -> Result<FscpV2EstablishedInboundSessionV2, FscpV2SessionError<<S as FscpV2SessionStore>::Error>>
+where
+    S: FscpV2SessionStore,
+{
+    let owner_norm = normalize_owner(input.owner_user_uuid);
+    if owner_norm.is_empty() {
+        return Err(FscpV2SessionError::EmptyOwner);
+    }
+
+    let one_time_pre_key = input
+        .one_time_pre_key
+        .as_ref()
+        .map(|pre_key| ResponderOneTimePreKey {
+            pre_key_id: pre_key.pre_key_id,
+            dh_secret_key: pre_key.dh_secret_key,
+            ml_kem_secret_key: pre_key.ml_kem_secret_key,
+        });
+    let derivation = derive_pqxdh_responder(&PqxdhResponderInput {
+        sender_user_uuid: input.sender_user_uuid,
+        sender_device_uuid: input.sender_device_uuid,
+        sender_key_epoch_id: input.sender_key_epoch_id,
+        recipient_user_uuid: input.recipient_user_uuid,
+        recipient_device_uuid: input.recipient_device_uuid,
+        recipient_key_epoch_id: input.recipient_key_epoch_id,
+        sender_identity_dh_public_key: input.sender_identity_dh_public_key,
+        initiator_ephemeral_public_key: input.initiator_ephemeral_public_key,
+        recipient_device_key_id: input.recipient_device_key_id,
+        handshake_recipient_device_key_id: input.handshake_recipient_device_key_id,
+        signed_pre_key_id: input.signed_pre_key_id,
+        handshake_signed_pre_key_id: input.handshake_signed_pre_key_id,
+        one_time_pre_key,
+        handshake_one_time_pre_key_id: input.handshake_one_time_pre_key_id,
+        received_session_id: input.received_session_id,
+        identity_dh_secret_key: input.identity_dh_secret_key,
+        signed_pre_key_dh_secret_key: input.signed_pre_key_dh_secret_key,
+        signed_pre_key_ml_kem_secret_key: input.signed_pre_key_ml_kem_secret_key,
+        ml_kem_ciphertext: input.ml_kem_ciphertext,
+    })?;
+    let session = derivation.into_responder_session(
+        input.signed_pre_key_dh_secret_key,
+        input.initiator_ratchet_dh_public_key,
+    )?;
+    let record = FscpV2SessionRecordV2::from_session(input.recipient_device_uuid, &session)?;
+    let session_id = record.session_id.clone();
+
+    // A redelivered first message must not reset the advanced ratchet: the
+    // caller proceeds to `receive_dm_v2` with the stored session.
+    if store
+        .get_session(&owner_norm, session_id.as_str())
+        .await
+        .map_err(FscpV2SessionError::SessionStore)?
+        .is_some()
+    {
+        return Err(FscpV2SessionError::SessionAlreadyExists { session_id });
+    }
+    store
+        .put_session(&owner_norm, &record)
+        .await
+        .map_err(FscpV2SessionError::SessionStore)?;
+
+    Ok(FscpV2EstablishedInboundSessionV2 { session_id })
+}
+
+/// Parse a bundle pre-key id into the UUID the handshake block carries.
+fn parse_pre_key_id(raw: &str) -> Option<Uuid> {
+    Uuid::parse_str(raw).ok()
 }
 
 // ---------------------------------------------------------------------------

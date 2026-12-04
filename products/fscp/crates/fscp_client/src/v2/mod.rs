@@ -174,8 +174,8 @@ pub use error::{
     SafetyNumberError, StateBackupError, UnlockCompleteError,
 };
 pub use fscp_core::v2::{
-    MessageEnvelopeV2, RecipientV2, canonical_json_v2_bytes, decode_base64url_strict_v2,
-    device_key_id_v2, encode_base64url_v2,
+    EnvelopeRecipientPolicyV2, MessageEnvelopeV2, RecipientV2, canonical_json_v2_bytes,
+    decode_base64url_strict_v2, device_key_id_v2, encode_base64url_v2,
 };
 pub use identity::{
     AccountIdentityPublicV2, IdentityBindingVerdictV2, IdentityVerdictActionV2,

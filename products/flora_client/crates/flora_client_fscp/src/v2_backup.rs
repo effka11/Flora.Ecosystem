@@ -45,18 +45,24 @@ use std::future::Future;
 use flora_client::TransportError;
 use fscp_client::v2::{
     BackupCasVerdictV2, BackupMergeError, BackupMergeInputV2, BackupOpenError,
-    BackupOpenExpectationV2, BackupRecordV2, BackupRevisionPinV2, BackupSealError,
-    BackupSealInputV2, BackupSealParamsV2, BackupSessionKeyV2, BackupSessionUsageV2,
-    BackupSyncError, BackupWatermarkV2, BackupWritePlanV2, OpenedBackupV2, OpenedRecoveryV2,
-    RecoveryRecordV2, RecoverySealInputV2, UnlockCompleteError, UnlockCompleteSignerV2,
-    admit_backup_on_fresh_install_v2, admit_recovery_on_fresh_install_v2,
-    backup_plaintext_primary_key_epoch_id_v2, build_unlock_complete_v2, canonical_json_v2_bytes,
-    decide_backup_put_v2, epoch_set_manifest_v2, merge_backup_plaintext_v2,
-    next_backup_revision_v2, normalize_backup_plaintext_v2, open_backup_v2, open_recovery_v2,
-    plan_backup_write_v2, seal_backup_v2, seal_recovery_v2, verify_unlock_complete_payload_v2,
+    BackupOpenExpectationV2, BackupRecordV2, BackupSealError, BackupSealInputV2,
+    BackupSealParamsV2, BackupSessionKeyV2, BackupSessionUsageV2, BackupSyncError,
+    BackupWritePlanV2, OpenedBackupV2, OpenedRecoveryV2, RecoveryRecordV2, RecoverySealInputV2,
+    UnlockCompleteError, UnlockCompleteSignerV2, admit_backup_on_fresh_install_v2,
+    admit_recovery_on_fresh_install_v2, backup_plaintext_primary_key_epoch_id_v2,
+    build_unlock_complete_v2, canonical_json_v2_bytes, decide_backup_put_v2, epoch_set_manifest_v2,
+    merge_backup_plaintext_v2, next_backup_revision_v2, normalize_backup_plaintext_v2,
+    open_backup_v2, open_recovery_v2, plan_backup_write_v2, seal_backup_v2, seal_recovery_v2,
+    verify_unlock_complete_payload_v2,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
+
+// The vault payload types a platform adapter must name to implement
+// [`FscpV2BackupVault`]; re-exported so adapters reach the kernel through this
+// orchestration crate instead of adding a direct `fscp-client` edge
+// (`next_architecture.md` §8.1), the same way [`crate::v2`] re-exports its port payloads.
+pub use fscp_client::v2::{BackupRevisionPinV2, BackupWatermarkV2};
 
 use crate::keys::normalize_owner;
 
