@@ -58,6 +58,9 @@ pub enum StateKind {
     FscpSession,
     /// FSCP key backup — owned by `flora-client-fscp-state`.
     FscpKeyBackup,
+    /// Sealed FCS-2 state (replay, outbox, devices, sessions and device material) — owned by
+    /// `flora-client-fscp` and persisted by the host storage adapter.
+    FscpV2,
     /// Chat cache — owned by `flora-client-chat`.
     ChatCache,
     /// Session metadata — owned by `flora-client`.
@@ -72,6 +75,7 @@ impl StateKind {
             Self::FscpProfile => "fscp.profile",
             Self::FscpSession => "fscp.session",
             Self::FscpKeyBackup => "fscp.keyBackup",
+            Self::FscpV2 => "fscp.v2",
             Self::ChatCache => "chat.cache",
             Self::SessionMeta => "session.meta",
         }
@@ -85,6 +89,7 @@ impl StateKind {
             Self::FscpProfile | Self::FscpSession | Self::FscpKeyBackup => {
                 "flora-client-fscp-state"
             }
+            Self::FscpV2 => "flora-client-fscp",
             Self::ChatCache => "flora-client-chat",
             Self::SessionMeta => "flora-client",
         }
@@ -99,6 +104,7 @@ impl FromStr for StateKind {
             "fscp.profile" => Ok(Self::FscpProfile),
             "fscp.session" => Ok(Self::FscpSession),
             "fscp.keyBackup" => Ok(Self::FscpKeyBackup),
+            "fscp.v2" => Ok(Self::FscpV2),
             "chat.cache" => Ok(Self::ChatCache),
             "session.meta" => Ok(Self::SessionMeta),
             other => Err(UnknownStateKind {
@@ -141,7 +147,7 @@ mod tests {
     use super::*;
 
     /// Every variant, with the wire name it must produce and its owning crate.
-    const ALL: [(StateKind, &str, &str); 5] = [
+    const ALL: [(StateKind, &str, &str); 6] = [
         (
             StateKind::FscpProfile,
             "fscp.profile",
@@ -157,6 +163,7 @@ mod tests {
             "fscp.keyBackup",
             "flora-client-fscp-state",
         ),
+        (StateKind::FscpV2, "fscp.v2", "flora-client-fscp"),
         (StateKind::ChatCache, "chat.cache", "flora-client-chat"),
         (StateKind::SessionMeta, "session.meta", "flora-client"),
     ];

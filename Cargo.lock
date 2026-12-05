@@ -1554,12 +1554,14 @@ dependencies = [
  "fscp-client",
  "fscp-crypto",
  "js-sys",
+ "serde",
  "serde_json",
  "thiserror 2.0.18",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "zeroize",
 ]
 
 [[package]]

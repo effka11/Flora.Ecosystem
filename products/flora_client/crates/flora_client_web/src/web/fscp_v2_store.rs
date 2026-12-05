@@ -1,0 +1,779 @@
+#![forbid(unsafe_code)]
+//! Web FCS-2 storage seam — the `flora-client-fscp` v2 ports over a single-realm `RefCell`.
+//!
+//! Owner: `Flora.Client`. Placement and dependency rule: `next_architecture.md` §8.1; storage
+//! rules: `fscp_v2.md` §5.3/§6.5/§7.16a and D22/D26/D35/D37/D38.
+//!
+//! [`WebFscpV2Store::new`] is the realm-local seam: state lives only in this realm, so a reload is
+//! "nothing stored yet" and never a silent plaintext write. [`WebFscpV2Store::open`] is the
+//! durable adapter: the same ports are sealed as one `fscp.v2` envelope under a non-extractable
+//! DEK ([`super::fscp_v2_persist`]), and [`WebFscpV2Store::persist`] writes the next revision. The
+//! wasm realm is single-threaded, so the state sits in a [`RefCell`] instead of the native seam's
+//! `Mutex`; a borrow that is already taken fails closed with [`WebFscpV2StoreError::Borrowed`]
+//! instead of panicking.
+//!
+//! # One store, one owner
+//!
+//! [`FscpV2ReplayStore`] and [`FscpV2OutboxStore`] carry no owner in their methods, so
+//! [`WebFscpV2Store`] binds the normalized owner at construction and keeps every map inside that
+//! binding. The device and session methods do name an owner; a call for a different owner fails
+//! closed with [`WebFscpV2StoreError::ForeignOwner`] instead of reading or writing across accounts.
+//!
+//! # What is stored
+//!
+//! Only what the ports define: stored inbound results and consumed ratchet positions, the exact
+//! `fscp2:` outbound wire kept until ack, device bundle records, host-sealed account identity
+//! bytes, directed-session snapshots and the private v2 device material of one device/epoch
+//! ([`FscpV2DeviceMaterialV2`]). The material is the only field that owns private keys; it is kept
+//! behind `Rc` and leaves through the kernel's signing ports, never as copied halves. [`Debug`]
+//! for the store prints the owner and the material's public `deviceKeyId`, nothing else.
+//!
+//! # Entropy
+//!
+//! [`WebFscpV2Store::ensure_device_material`] draws every key from [`WebSecureRandom`], which is
+//! the browser CSPRNG: it works in the wasm artifact and has no usable non-wasm backend, so a host
+//! harness calls [`WebFscpV2Store::ensure_device_material_with_rng`] with its own
+//! `fscp_crypto::random::SecureRandom` instead. The RNG-free entry point is the production path;
+//! the RNG-taking one is the seam every target can drive.
+//!
+//! # Deliberately absent in this slice
+//!
+//! No v2 backup/D2D/rotation vaults and no facade wiring: the inbound/outbound orchestration
+//! (`gate_inbound_dm_v2`, `persist_outbound_send_v2`, …) and the rotation/backup ports land in
+//! their own slices, exactly as in `flora-client-native`. The durable adapter seals and restores
+//! whatever the ports hold; it does not decide when persistence runs, so the caller batches
+//! mutations and calls [`WebFscpV2Store::persist`] under its owner serializer.
+//!
+//! [`Debug`]: core::fmt::Debug
+
+use std::cell::{Ref, RefCell, RefMut};
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
+use std::rc::Rc;
+
+use zeroize::Zeroizing;
+
+use flora_client_fscp::normalize_owner;
+use flora_client_fscp::v2::{
+    FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore, FscpV2SessionRecordV2,
+    FscpV2SessionStore, FscpV2StoredDeviceRecord, MessageReplayKeyV2, PersistedOutboundSendV2,
+    RatchetPositionV2, SealedAccountIdentityV2, StoredInboundResultV2,
+};
+use flora_client_fscp::v2_material::{
+    FscpV2DeviceMaterialError, FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialSpecV2,
+    FscpV2DeviceMaterialV2,
+};
+use fscp_crypto::random::SecureRandom;
+use uuid::Uuid;
+
+use super::WebSecureRandom;
+use super::fscp_v2_persist::{V2StatePlatform, decode_state, encode_state, web_v2_platform};
+
+/// Why the web FCS-2 store refused an operation.
+#[derive(Debug, thiserror::Error)]
+pub enum WebFscpV2StoreError {
+    /// The store was constructed for an owner that normalizes to an empty string.
+    #[error("web FCS-2 store requires a non-empty owner")]
+    EmptyOwner,
+    /// A call named an owner other than the one this store is bound to, including the `userUuid`
+    /// of a device-material spec or import.
+    #[error("web FCS-2 store is bound to another owner")]
+    ForeignOwner,
+    /// The single-realm state is already borrowed; re-entering the store fails closed instead of
+    /// panicking or yielding stale data.
+    #[error("web FCS-2 store state is already borrowed")]
+    Borrowed,
+    /// The store already holds v2 device material; import never overwrites it.
+    #[error("web FCS-2 store already holds v2 device material")]
+    MaterialExists,
+    /// Generating or importing the v2 device material failed.
+    #[error(transparent)]
+    DeviceMaterial(#[from] FscpV2DeviceMaterialError),
+    /// The store was created realm-local ([`WebFscpV2Store::new`]) and has no durable vault.
+    #[error("web FCS-2 store is not backed by a durable vault")]
+    NotDurable,
+    /// The stored `fscp.v2` envelope exists but does not authenticate for this account: a lost
+    /// DEK, another owner or origin, or tampering. Fail closed, never reset to empty.
+    #[error("the stored FCS-2 v2 state does not authenticate for this account")]
+    Unreadable,
+    /// The stored payload is not a supported `fscp.v2` document (bad field, length or duplicate).
+    #[error("the stored FCS-2 v2 state is not decodable")]
+    Corrupt,
+    /// The stored payload names a format version this build does not read. Fail closed, never
+    /// reset to empty.
+    #[error("stored FCS-2 v2 state version {found} is not supported")]
+    UnsupportedVersion {
+        /// Version found in the payload.
+        found: u8,
+    },
+    /// The state could not be serialized for persistence.
+    #[error("web FCS-2 store state is not serializable")]
+    Serialization,
+    /// The state envelope was rejected (format version, kind, nonce or revision).
+    #[error(transparent)]
+    Envelope(#[from] flora_client_state::EnvelopeError),
+    /// The platform vault or DEK failed.
+    #[error("web FCS-2 store persistence failed")]
+    Persistence(#[source] Box<dyn std::error::Error>),
+}
+
+/// Every map the ports write, plus the one device/epoch of private material.
+#[derive(Default)]
+pub(super) struct WebFscpV2State {
+    pub(super) stored_inbound: BTreeMap<MessageReplayKeyV2, StoredInboundResultV2>,
+    pub(super) ratchet_positions: BTreeSet<RatchetPositionV2>,
+    pub(super) outbox: BTreeMap<Uuid, PersistedOutboundSendV2>,
+    pub(super) devices: BTreeMap<Uuid, FscpV2StoredDeviceRecord>,
+    pub(super) sealed_identities: BTreeMap<Uuid, SealedAccountIdentityV2>,
+    /// Directed sessions keyed by `sessionId` (base64url, 32 bytes).
+    pub(super) sessions: BTreeMap<String, FscpV2SessionRecordV2>,
+    /// Private v2 device material of this store's one device/epoch, shared with signers by `Rc`.
+    pub(super) device_material: Option<Rc<FscpV2DeviceMaterialV2>>,
+}
+
+/// The FCS-2 storage ports over one bounded map, realm-local or vault-backed.
+///
+/// One value implements [`FscpV2ReplayStore`], [`FscpV2OutboxStore`], [`FscpV2DeviceStore`] and
+/// [`FscpV2SessionStore`] with a single [`WebFscpV2StoreError`], so it can be passed to every v2
+/// orchestrator that accepts those ports without splitting the state across adapters. A store from
+/// [`Self::open`] additionally holds the sealed [`V2StatePlatform`] that [`Self::persist`] writes.
+pub struct WebFscpV2Store {
+    owner_norm: String,
+    state: RefCell<WebFscpV2State>,
+    /// Durable platform; `None` for a realm-local [`Self::new`] store.
+    platform: Option<Box<dyn V2StatePlatform>>,
+}
+
+impl WebFscpV2Store {
+    /// An empty store for `owner_user_uuid`.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::EmptyOwner`] when the owner normalizes to an empty string.
+    pub fn new(owner_user_uuid: &str) -> Result<Self, WebFscpV2StoreError> {
+        let owner_norm = normalize_owner(owner_user_uuid);
+        if owner_norm.is_empty() {
+            return Err(WebFscpV2StoreError::EmptyOwner);
+        }
+        Ok(Self {
+            owner_norm,
+            state: RefCell::new(WebFscpV2State::default()),
+            platform: None,
+        })
+    }
+
+    /// Open the durable sealed store of one origin namespace.
+    ///
+    /// Reads the `fscp.v2` envelope for `owner_user_uuid`, authenticates it under the v2 DEK and
+    /// rebuilds the ports' state. An empty slot opens an empty store; an envelope this build cannot
+    /// authenticate or decode fails closed instead of being reset.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::EmptyOwner`] when the owner normalizes to an empty string,
+    /// [`WebFscpV2StoreError::Unreadable`]/[`WebFscpV2StoreError::Corrupt`] for a foreign or
+    /// malformed stored payload, and [`WebFscpV2StoreError::Persistence`] when IndexedDB or
+    /// WebCrypto is unavailable.
+    pub async fn open(
+        profile_id: &str,
+        owner_user_uuid: &str,
+    ) -> Result<Self, WebFscpV2StoreError> {
+        Self::open_with_platform(owner_user_uuid, web_v2_platform(profile_id)).await
+    }
+
+    /// Open the store over an explicit durable platform.
+    ///
+    /// This is the seam a host test drives with an in-memory sealer and vault; production calls it
+    /// through [`Self::open`] with the WebCrypto/IndexedDB platform.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::EmptyOwner`] when the owner normalizes to an empty string, and every
+    /// [`WebFscpV2StoreError`] the platform or the payload decoder returns.
+    pub async fn open_with_platform<P>(
+        owner_user_uuid: &str,
+        platform: P,
+    ) -> Result<Self, WebFscpV2StoreError>
+    where
+        P: V2StatePlatform + 'static,
+    {
+        let owner_norm = normalize_owner(owner_user_uuid);
+        if owner_norm.is_empty() {
+            return Err(WebFscpV2StoreError::EmptyOwner);
+        }
+        let payload = platform.load(&owner_norm).await?;
+        let state = match payload {
+            Some(plaintext) => decode_state(&Zeroizing::new(plaintext), &owner_norm)?,
+            None => WebFscpV2State::default(),
+        };
+        Ok(Self {
+            owner_norm,
+            state: RefCell::new(state),
+            platform: Some(Box::new(platform)),
+        })
+    }
+
+    /// Seal the current state and persist it at the next revision.
+    ///
+    /// The platform authenticates the stored envelope before bumping the revision, so a foreign or
+    /// corrupt envelope is never overwritten. Only the sealed envelope reaches the vault; the
+    /// serialized payload is zeroized once the write settles.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::NotDurable`] for a realm-local [`Self::new`] store,
+    /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed,
+    /// [`WebFscpV2StoreError::Serialization`] when the state cannot be encoded, plus every platform
+    /// error from the vault, the DEK or the AEAD.
+    pub async fn persist(&self) -> Result<(), WebFscpV2StoreError> {
+        let Some(platform) = self.platform.as_ref() else {
+            return Err(WebFscpV2StoreError::NotDurable);
+        };
+        let plaintext = {
+            let state = self.borrowed()?;
+            encode_state(&state)?
+        };
+        platform.store(&self.owner_norm, plaintext.as_bytes()).await
+    }
+
+    /// Normalized owner every entry of this store belongs to.
+    #[must_use]
+    pub fn owner_norm(&self) -> &str {
+        &self.owner_norm
+    }
+
+    /// The v2 device material this store holds, or `None` before generation/import.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed.
+    pub fn device_material(
+        &self,
+    ) -> Result<Option<Rc<FscpV2DeviceMaterialV2>>, WebFscpV2StoreError> {
+        self.read(|state| state.device_material.clone())
+    }
+
+    /// Whether this store holds v2 device material.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed.
+    pub fn has_device_material(&self) -> Result<bool, WebFscpV2StoreError> {
+        self.read(|state| state.device_material.is_some())
+    }
+
+    /// Return the stored v2 device material, generating it from `spec` if the store is empty.
+    ///
+    /// Idempotent and no-overwrite: the material stored first wins, so a later `spec` never
+    /// replaces it (a rotation clears before ensuring the next epoch). Keys come from the browser
+    /// CSPRNG through [`WebSecureRandom`], which is defined for the wasm artifact only; a host
+    /// harness drives [`Self::ensure_device_material_with_rng`] instead.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::ForeignOwner`] when `spec.user_uuid` is not this store's owner,
+    /// [`WebFscpV2StoreError::DeviceMaterial`] when the spec is malformed, and
+    /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed.
+    pub fn ensure_device_material(
+        &self,
+        spec: &FscpV2DeviceMaterialSpecV2,
+    ) -> Result<Rc<FscpV2DeviceMaterialV2>, WebFscpV2StoreError> {
+        self.ensure_device_material_with_rng(&mut WebSecureRandom, spec)
+    }
+
+    /// [`Self::ensure_device_material`] with an explicit host entropy source.
+    ///
+    /// Every target can drive this entry: production passes [`WebSecureRandom`], a host harness
+    /// passes its own [`SecureRandom`]. The owner gate and the no-overwrite rule are the same.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::ForeignOwner`] when `spec.user_uuid` is not this store's owner,
+    /// [`WebFscpV2StoreError::DeviceMaterial`] when the spec is malformed or the source fails, and
+    /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed.
+    pub fn ensure_device_material_with_rng<R>(
+        &self,
+        rng: &mut R,
+        spec: &FscpV2DeviceMaterialSpecV2,
+    ) -> Result<Rc<FscpV2DeviceMaterialV2>, WebFscpV2StoreError>
+    where
+        R: SecureRandom + ?Sized,
+    {
+        if normalize_owner(&spec.user_uuid.to_string()) != self.owner_norm {
+            return Err(WebFscpV2StoreError::ForeignOwner);
+        }
+        self.write_checked(|state| {
+            if let Some(material) = &state.device_material {
+                return Ok(Rc::clone(material));
+            }
+            let material = Rc::new(FscpV2DeviceMaterialV2::generate(rng, spec)?);
+            state.device_material = Some(Rc::clone(&material));
+            Ok(material)
+        })
+    }
+
+    /// Import v2 device material into an empty store (backup/recovery path).
+    ///
+    /// Fail-closed: the store never overwrites existing material, so a second import returns
+    /// [`WebFscpV2StoreError::MaterialExists`] and leaves the stored value untouched.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::ForeignOwner`] when `parts.user_uuid` is not this store's owner,
+    /// [`WebFscpV2StoreError::MaterialExists`] when material is already stored,
+    /// [`WebFscpV2StoreError::DeviceMaterial`] when a key length or pre-key id is invalid, and
+    /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed.
+    pub fn import_device_material(
+        &self,
+        parts: FscpV2DeviceMaterialPartsV2<'_>,
+    ) -> Result<Rc<FscpV2DeviceMaterialV2>, WebFscpV2StoreError> {
+        if normalize_owner(&parts.user_uuid.to_string()) != self.owner_norm {
+            return Err(WebFscpV2StoreError::ForeignOwner);
+        }
+        self.write_checked(|state| {
+            if state.device_material.is_some() {
+                return Err(WebFscpV2StoreError::MaterialExists);
+            }
+            let material = Rc::new(FscpV2DeviceMaterialV2::from_parts(parts)?);
+            state.device_material = Some(Rc::clone(&material));
+            Ok(material)
+        })
+    }
+
+    /// Drop the stored v2 device material; no other port's state is touched.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed.
+    pub fn clear_device_material(&self) -> Result<(), WebFscpV2StoreError> {
+        self.write(|state| {
+            state.device_material = None;
+        })
+    }
+
+    fn check_owner(&self, owner_norm: &str) -> Result<(), WebFscpV2StoreError> {
+        if normalize_owner(owner_norm) == self.owner_norm {
+            Ok(())
+        } else {
+            Err(WebFscpV2StoreError::ForeignOwner)
+        }
+    }
+
+    fn borrowed(&self) -> Result<Ref<'_, WebFscpV2State>, WebFscpV2StoreError> {
+        self.state
+            .try_borrow()
+            .map_err(|_| WebFscpV2StoreError::Borrowed)
+    }
+
+    fn borrowed_mut(&self) -> Result<RefMut<'_, WebFscpV2State>, WebFscpV2StoreError> {
+        self.state
+            .try_borrow_mut()
+            .map_err(|_| WebFscpV2StoreError::Borrowed)
+    }
+
+    fn read<T>(&self, body: impl FnOnce(&WebFscpV2State) -> T) -> Result<T, WebFscpV2StoreError> {
+        Ok(body(&*self.borrowed()?))
+    }
+
+    fn write<T>(
+        &self,
+        body: impl FnOnce(&mut WebFscpV2State) -> T,
+    ) -> Result<T, WebFscpV2StoreError> {
+        Ok(body(&mut *self.borrowed_mut()?))
+    }
+
+    fn write_checked<T>(
+        &self,
+        body: impl FnOnce(&mut WebFscpV2State) -> Result<T, WebFscpV2StoreError>,
+    ) -> Result<T, WebFscpV2StoreError> {
+        body(&mut *self.borrowed_mut()?)
+    }
+
+    fn read_for_owner<T>(
+        &self,
+        owner_norm: &str,
+        body: impl FnOnce(&WebFscpV2State) -> T,
+    ) -> Result<T, WebFscpV2StoreError> {
+        self.check_owner(owner_norm)?;
+        self.read(body)
+    }
+
+    fn write_for_owner<T>(
+        &self,
+        owner_norm: &str,
+        body: impl FnOnce(&mut WebFscpV2State) -> T,
+    ) -> Result<T, WebFscpV2StoreError> {
+        self.check_owner(owner_norm)?;
+        self.write(body)
+    }
+}
+
+impl core::fmt::Debug for WebFscpV2Store {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut debug = f.debug_struct("WebFscpV2Store");
+        debug.field("owner_norm", &self.owner_norm);
+        // Public identifier only: `Debug` is diagnostic output, never a secret dump.
+        // `try_borrow` keeps formatting non-blocking mid-operation.
+        if let Ok(state) = self.state.try_borrow()
+            && let Some(material) = &state.device_material
+        {
+            debug.field("device_key_id", &material.device_key_id());
+        }
+        debug.finish_non_exhaustive()
+    }
+}
+
+impl FscpV2ReplayStore for WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_stored_inbound(
+        &self,
+        key: &MessageReplayKeyV2,
+    ) -> impl Future<Output = Result<Option<StoredInboundResultV2>, Self::Error>> {
+        ready(self.read(|state| state.stored_inbound.get(key).cloned()))
+    }
+
+    fn put_stored_inbound(
+        &mut self,
+        result: &StoredInboundResultV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write(|state| {
+            state.ratchet_positions.insert(result.keys.position.clone());
+            state
+                .stored_inbound
+                .insert(result.keys.message, result.clone());
+        }))
+    }
+
+    fn has_ratchet_position(
+        &self,
+        position: &RatchetPositionV2,
+    ) -> impl Future<Output = Result<bool, Self::Error>> {
+        ready(self.read(|state| state.ratchet_positions.contains(position)))
+    }
+
+    fn put_ratchet_position(
+        &mut self,
+        position: &RatchetPositionV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write(|state| {
+            state.ratchet_positions.insert(position.clone());
+        }))
+    }
+}
+
+impl FscpV2OutboxStore for WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_pending_send(
+        &self,
+        message_uuid: &Uuid,
+    ) -> impl Future<Output = Result<Option<PersistedOutboundSendV2>, Self::Error>> {
+        ready(self.read(|state| state.outbox.get(message_uuid).cloned()))
+    }
+
+    fn put_pending_send(
+        &mut self,
+        send: &PersistedOutboundSendV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write(|state| {
+            state.outbox.insert(send.message_uuid, send.clone());
+        }))
+    }
+
+    fn clear_pending_send(
+        &mut self,
+        message_uuid: &Uuid,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write(|state| {
+            state.outbox.remove(message_uuid);
+        }))
+    }
+}
+
+impl FscpV2DeviceStore for WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_device_record(
+        &self,
+        owner_norm: &str,
+        device_uuid: &Uuid,
+    ) -> impl Future<Output = Result<Option<FscpV2StoredDeviceRecord>, Self::Error>> {
+        ready(self.read_for_owner(owner_norm, |state| state.devices.get(device_uuid).cloned()))
+    }
+
+    fn put_device_record(
+        &mut self,
+        owner_norm: &str,
+        record: &FscpV2StoredDeviceRecord,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner(owner_norm, |state| {
+            state.devices.insert(record.device_uuid, record.clone());
+        }))
+    }
+
+    fn delete_device_record(
+        &mut self,
+        owner_norm: &str,
+        device_uuid: &Uuid,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner(owner_norm, |state| {
+            state.devices.remove(device_uuid);
+        }))
+    }
+
+    fn get_sealed_account_identity(
+        &self,
+        owner_norm: &str,
+        key_epoch_id: &Uuid,
+    ) -> impl Future<Output = Result<Option<SealedAccountIdentityV2>, Self::Error>> {
+        ready(self.read_for_owner(owner_norm, |state| {
+            state.sealed_identities.get(key_epoch_id).cloned()
+        }))
+    }
+
+    fn put_sealed_account_identity(
+        &mut self,
+        owner_norm: &str,
+        key_epoch_id: &Uuid,
+        sealed: &SealedAccountIdentityV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner(owner_norm, |state| {
+            state
+                .sealed_identities
+                .insert(*key_epoch_id, sealed.clone());
+        }))
+    }
+}
+
+impl FscpV2SessionStore for WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_session(
+        &self,
+        owner_norm: &str,
+        session_id: &str,
+    ) -> impl Future<Output = Result<Option<FscpV2SessionRecordV2>, Self::Error>> {
+        ready(self.read_for_owner(owner_norm, |state| state.sessions.get(session_id).cloned()))
+    }
+
+    fn put_session(
+        &mut self,
+        owner_norm: &str,
+        record: &FscpV2SessionRecordV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner(owner_norm, |state| {
+            state
+                .sessions
+                .insert(record.session_id.clone(), record.clone());
+        }))
+    }
+
+    fn delete_session(
+        &mut self,
+        owner_norm: &str,
+        session_id: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner(owner_norm, |state| {
+            state.sessions.remove(session_id);
+        }))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared-reference ports
+// ---------------------------------------------------------------------------
+
+// A v2 orchestrator takes `&mut S`, while the state here is already interior-mutable and the
+// realm-local caller can only hand out `&WebFscpV2Store`. These four impls let an owner-bound
+// reference be that `S` without a second adapter; every method re-enters the same maps and keeps
+// the same owner gate.
+
+impl FscpV2ReplayStore for &WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_stored_inbound(
+        &self,
+        key: &MessageReplayKeyV2,
+    ) -> impl Future<Output = Result<Option<StoredInboundResultV2>, Self::Error>> {
+        ready(self.read(|state| state.stored_inbound.get(key).cloned()))
+    }
+
+    fn put_stored_inbound(
+        &mut self,
+        result: &StoredInboundResultV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write(|state| {
+            state.ratchet_positions.insert(result.keys.position.clone());
+            state
+                .stored_inbound
+                .insert(result.keys.message, result.clone());
+        }))
+    }
+
+    fn has_ratchet_position(
+        &self,
+        position: &RatchetPositionV2,
+    ) -> impl Future<Output = Result<bool, Self::Error>> {
+        ready(self.read(|state| state.ratchet_positions.contains(position)))
+    }
+
+    fn put_ratchet_position(
+        &mut self,
+        position: &RatchetPositionV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write(|state| {
+            state.ratchet_positions.insert(position.clone());
+        }))
+    }
+}
+
+impl FscpV2OutboxStore for &WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_pending_send(
+        &self,
+        message_uuid: &Uuid,
+    ) -> impl Future<Output = Result<Option<PersistedOutboundSendV2>, Self::Error>> {
+        ready(self.read(|state| state.outbox.get(message_uuid).cloned()))
+    }
+
+    fn put_pending_send(
+        &mut self,
+        send: &PersistedOutboundSendV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write(|state| {
+            state.outbox.insert(send.message_uuid, send.clone());
+        }))
+    }
+
+    fn clear_pending_send(
+        &mut self,
+        message_uuid: &Uuid,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write(|state| {
+            state.outbox.remove(message_uuid);
+        }))
+    }
+}
+
+impl FscpV2DeviceStore for &WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_device_record(
+        &self,
+        owner_norm: &str,
+        device_uuid: &Uuid,
+    ) -> impl Future<Output = Result<Option<FscpV2StoredDeviceRecord>, Self::Error>> {
+        ready(self.read_for_owner(owner_norm, |state| state.devices.get(device_uuid).cloned()))
+    }
+
+    fn put_device_record(
+        &mut self,
+        owner_norm: &str,
+        record: &FscpV2StoredDeviceRecord,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner(owner_norm, |state| {
+            state.devices.insert(record.device_uuid, record.clone());
+        }))
+    }
+
+    fn delete_device_record(
+        &mut self,
+        owner_norm: &str,
+        device_uuid: &Uuid,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner(owner_norm, |state| {
+            state.devices.remove(device_uuid);
+        }))
+    }
+
+    fn get_sealed_account_identity(
+        &self,
+        owner_norm: &str,
+        key_epoch_id: &Uuid,
+    ) -> impl Future<Output = Result<Option<SealedAccountIdentityV2>, Self::Error>> {
+        ready(self.read_for_owner(owner_norm, |state| {
+            state.sealed_identities.get(key_epoch_id).cloned()
+        }))
+    }
+
+    fn put_sealed_account_identity(
+        &mut self,
+        owner_norm: &str,
+        key_epoch_id: &Uuid,
+        sealed: &SealedAccountIdentityV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner(owner_norm, |state| {
+            state
+                .sealed_identities
+                .insert(*key_epoch_id, sealed.clone());
+        }))
+    }
+}
+
+impl FscpV2SessionStore for &WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_session(
+        &self,
+        owner_norm: &str,
+        session_id: &str,
+    ) -> impl Future<Output = Result<Option<FscpV2SessionRecordV2>, Self::Error>> {
+        ready(self.read_for_owner(owner_norm, |state| state.sessions.get(session_id).cloned()))
+    }
+
+    fn put_session(
+        &mut self,
+        owner_norm: &str,
+        record: &FscpV2SessionRecordV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner(owner_norm, |state| {
+            state
+                .sessions
+                .insert(record.session_id.clone(), record.clone());
+        }))
+    }
+
+    fn delete_session(
+        &mut self,
+        owner_norm: &str,
+        session_id: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner(owner_norm, |state| {
+            state.sessions.remove(session_id);
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A borrow that is already taken must surface as `Borrowed`, not as a `RefCell` panic: the
+    // realm is single-threaded, but a re-entrant call is still a programming error the ports must
+    // fail closed on.
+    #[test]
+    fn a_held_borrow_fails_closed_instead_of_panicking() {
+        let store = WebFscpV2Store::new("11111111-1111-4111-8111-111111111111").expect("store");
+        let guard = store.state.borrow_mut();
+        assert!(matches!(
+            store.has_device_material(),
+            Err(WebFscpV2StoreError::Borrowed)
+        ));
+        assert!(matches!(
+            store.clear_device_material(),
+            Err(WebFscpV2StoreError::Borrowed)
+        ));
+        drop(guard);
+        assert!(!store.has_device_material().expect("read"));
+    }
+
+    #[test]
+    fn an_owner_that_normalizes_to_empty_is_rejected() {
+        assert!(matches!(
+            WebFscpV2Store::new("   "),
+            Err(WebFscpV2StoreError::EmptyOwner)
+        ));
+    }
+}

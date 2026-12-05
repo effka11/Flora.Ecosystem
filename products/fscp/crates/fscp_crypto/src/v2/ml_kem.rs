@@ -97,13 +97,23 @@ impl core::fmt::Debug for MlKem768EncapsulationKey {
 }
 
 /// ML-KEM-768 decapsulation key; secret material, redacted in `Debug`.
-pub struct MlKem768DecapsulationKey(DecapsulationKey<MlKem768>);
+///
+/// The wrapper keeps the FIPS 203 `d ‖ z` seed next to the expanded key: seed
+/// expansion is one-way, and a sealed-vault/backup adapter can only write the
+/// material back by persisting the seed ([`Self::as_seed_bytes`]).
+pub struct MlKem768DecapsulationKey {
+    key: DecapsulationKey<MlKem768>,
+    seed: Zeroizing<[u8; ML_KEM_768_DECAPSULATION_KEY_SEED_BYTES]>,
+}
 
 impl MlKem768DecapsulationKey {
     /// Rebuild the keypair from the FIPS 203 `d ‖ z` seed.
     #[must_use]
     pub fn from_seed(seed: &[u8; ML_KEM_768_DECAPSULATION_KEY_SEED_BYTES]) -> Self {
-        Self(DecapsulationKey::from_seed(Array::from(*seed)))
+        Self {
+            key: DecapsulationKey::from_seed(Array::from(*seed)),
+            seed: Zeroizing::new(*seed),
+        }
     }
 
     /// Rebuild the keypair from a seed slice.
@@ -130,15 +140,24 @@ impl MlKem768DecapsulationKey {
     where
         R: SecureRandom + ?Sized,
     {
-        let mut seed = [0_u8; ML_KEM_768_DECAPSULATION_KEY_SEED_BYTES];
-        fill_random_v2(random, &mut seed)?;
+        let mut seed = Zeroizing::new([0_u8; ML_KEM_768_DECAPSULATION_KEY_SEED_BYTES]);
+        fill_random_v2(random, &mut seed[..])?;
         Ok(Self::from_seed(&seed))
+    }
+
+    /// FIPS 203 `d ‖ z` seed this keypair was expanded from.
+    ///
+    /// The seed is the only form that survives a round trip through storage;
+    /// the expanded key itself cannot be inverted. Zeroized with the key.
+    #[must_use]
+    pub fn as_seed_bytes(&self) -> &[u8; ML_KEM_768_DECAPSULATION_KEY_SEED_BYTES] {
+        &self.seed
     }
 
     /// Associated public encapsulation key.
     #[must_use]
     pub fn encapsulation_key(&self) -> MlKem768EncapsulationKey {
-        MlKem768EncapsulationKey(self.0.encapsulation_key().clone())
+        MlKem768EncapsulationKey(self.key.encapsulation_key().clone())
     }
 
     /// FIPS 203 decapsulation. Implicit rejection is preserved: any 1088-byte
@@ -146,7 +165,7 @@ impl MlKem768DecapsulationKey {
     #[must_use]
     pub fn decapsulate(&self, ciphertext: &MlKem768Ciphertext) -> MlKem768SharedSecret {
         let ciphertext: RustCryptoCiphertext<MlKem768> = Array::from(*ciphertext.as_bytes());
-        MlKem768SharedSecret::from_array(self.0.decapsulate(&ciphertext))
+        MlKem768SharedSecret::from_array(self.key.decapsulate(&ciphertext))
     }
 
     /// Decapsulation from raw bytes.

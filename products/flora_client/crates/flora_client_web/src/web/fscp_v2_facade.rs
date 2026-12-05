@@ -1,0 +1,1368 @@
+#![forbid(unsafe_code)]
+//! Web FCS-2 directed-session facade (`FCS2-5a`): establish, send and receive over the
+//! realm-local [`WebFscpV2Store`].
+//!
+//! Owner: `Flora.Client`. The v2 kernel decisions stay in `flora-client-fscp` and `fscp-client`;
+//! this module only translates a closed JSON request into the kernel input, routes the store, the
+//! device material and the platform entropy source, and maps each typed failure onto
+//! [`WebFscpV2FacadeError`]. No crypto, no storage rule and no envelope decision lives here.
+//!
+//! # Wire shapes
+//!
+//! Every DTO is a closed camelCase object; an unknown key, a missing field or a value of the
+//! wrong JSON type is [`WebFscpV2FacadeError::Malformed`] before the kernel sees anything. The
+//! names mirror the frozen bridge vocabulary (`FscpV2HandshakeDto`, `FscpV2SendDmRequest`,
+//! `FscpV2ReceiveDmRequest`), so the web host and the native hosts hand over the same JSON.
+//!
+//! - `establish_outbound` returns `{ sessionId, handshake }`; `handshake` is the block the first
+//!   `fscp2:` wire must announce and the session id is the key the send recipient names.
+//! - `establish_inbound` takes the sender ids, the sender identity DH key, the received handshake,
+//!   the received `sessionIdBase64Url` and the initiator's first ratchet DH key.
+//! - `send_dm` takes the envelope ids, the compact plaintext object, one recipient entry per
+//!   directed session and the §7.8 policy snapshot, and returns the exact persisted wire.
+//! - `receive_dm` takes the wire and the verified sender facts and returns the outcome
+//!   (`opened` / `stored` / `dropped`) plus the decrypted compact JSON for the first two.
+//!
+//! # Secrets
+//!
+//! `plaintext` and `wire` never reach a log: [`Debug`] for the requests and for
+//! [`WebV2ReceiveOutcome`] prints a redaction marker. Private keys never cross this boundary at
+//! all — the store keeps the only [`FscpV2DeviceMaterialV2`] and signs through the kernel's
+//! [`EnvelopeSignerV2`] port.
+//!
+//! # Entropy
+//!
+//! The no-RNG entries draw from [`WebSecureRandom`] (the browser CSPRNG) and exist for the wasm
+//! artifact. Every operation that needs randomness also has an `_with_rng` sibling so a host
+//! harness can drive the same code path with its own [`SecureRandom`].
+//!
+//! [`Debug`]: core::fmt::Debug
+
+use flora_client_fscp::v2::{
+    ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FscpV2ReceiveDmInputV2,
+    FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2SendDmInputV2, FscpV2SendError,
+    FscpV2SendRecipientV2, HandshakeInputV2, MlKem768Ciphertext, OwnEnvelopeRecipientV2,
+    PqxdhError, SecureRandom, SenderDeviceStatusV2, SenderInboundStateV2, V2CryptoError,
+    X25519PublicKey, decode_base64url_strict_v2, encode_base64url_v2, receive_dm_v2, send_dm_v2,
+};
+use flora_client_fscp::v2_material::{
+    FscpV2DeviceMaterialError, FscpV2DeviceMaterialSpecV2, FscpV2MaterialSessionError,
+};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use super::WebSecureRandom;
+use super::fscp_v2_store::{WebFscpV2Store, WebFscpV2StoreError};
+
+/// Why one web FCS-2 facade operation was refused.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum WebFscpV2FacadeError {
+    /// The realm-local store failed (owner gate, taken borrow, existing material).
+    #[error(transparent)]
+    Store(#[from] WebFscpV2StoreError),
+    /// Generating or importing the v2 device material failed.
+    #[error(transparent)]
+    Material(#[from] FscpV2DeviceMaterialError),
+    /// The directed-session establishment was refused.
+    #[error(transparent)]
+    Session(#[from] FscpV2MaterialSessionError<WebFscpV2StoreError>),
+    /// The directed-session send was refused.
+    #[error(transparent)]
+    Send(#[from] FscpV2SendError<WebFscpV2StoreError>),
+    /// The directed-session receive was refused.
+    #[error(transparent)]
+    Receive(#[from] FscpV2ReceiveError<WebFscpV2StoreError>),
+    /// The recipient active bundle does not verify.
+    #[error(transparent)]
+    Bundle(#[from] PqxdhError),
+    /// A request field is not the camelCase/base64url/UUID shape the kernel expects.
+    #[error("web FCS-2 facade: malformed `{0}`")]
+    Malformed(&'static str),
+    /// A crypto field is malformed (for example the ML-KEM-768 ciphertext length).
+    #[error(transparent)]
+    Crypto(#[from] V2CryptoError),
+    /// The store holds no v2 device material yet.
+    #[error("web FCS-2 facade: the store holds no v2 device material")]
+    MissingDeviceMaterial,
+}
+
+/// Stable numeric category of [`WebFscpV2FacadeError`] thrown across the wasm boundary.
+///
+/// A JS caller receives this number (`JsValue::from_f64`), never a Rust or localised message, and
+/// branches on it exactly like the v1 [`super::FscpFacadeErrorCode`]. The discriminants are frozen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum WebFscpV2FacadeErrorCode {
+    /// [`WebFscpV2FacadeError::Store`].
+    Store = 1,
+    /// [`WebFscpV2FacadeError::Material`].
+    Material = 2,
+    /// [`WebFscpV2FacadeError::Session`].
+    Session = 3,
+    /// [`WebFscpV2FacadeError::Send`].
+    Send = 4,
+    /// [`WebFscpV2FacadeError::Receive`].
+    Receive = 5,
+    /// [`WebFscpV2FacadeError::Bundle`].
+    Bundle = 6,
+    /// [`WebFscpV2FacadeError::Malformed`].
+    Malformed = 7,
+    /// [`WebFscpV2FacadeError::Crypto`].
+    Crypto = 8,
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`].
+    MissingDeviceMaterial = 9,
+}
+
+impl WebFscpV2FacadeError {
+    /// Stable code the wasm boundary throws.
+    #[must_use]
+    pub fn code(&self) -> WebFscpV2FacadeErrorCode {
+        match self {
+            Self::Store(_) => WebFscpV2FacadeErrorCode::Store,
+            Self::Material(_) => WebFscpV2FacadeErrorCode::Material,
+            Self::Session(_) => WebFscpV2FacadeErrorCode::Session,
+            Self::Send(_) => WebFscpV2FacadeErrorCode::Send,
+            Self::Receive(_) => WebFscpV2FacadeErrorCode::Receive,
+            Self::Bundle(_) => WebFscpV2FacadeErrorCode::Bundle,
+            Self::Malformed(_) => WebFscpV2FacadeErrorCode::Malformed,
+            Self::Crypto(_) => WebFscpV2FacadeErrorCode::Crypto,
+            Self::MissingDeviceMaterial => WebFscpV2FacadeErrorCode::MissingDeviceMaterial,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON helpers
+// ---------------------------------------------------------------------------
+
+type JsonObject = Map<String, Value>;
+
+fn as_object<'a>(
+    value: &'a Value,
+    field: &'static str,
+) -> Result<&'a JsonObject, WebFscpV2FacadeError> {
+    value
+        .as_object()
+        .ok_or(WebFscpV2FacadeError::Malformed(field))
+}
+
+fn reject_unknown(
+    object: &JsonObject,
+    allowed: &[&str],
+    field: &'static str,
+) -> Result<(), WebFscpV2FacadeError> {
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(WebFscpV2FacadeError::Malformed(field));
+    }
+    Ok(())
+}
+
+fn required_string(object: &JsonObject, key: &'static str) -> Result<String, WebFscpV2FacadeError> {
+    object
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or(WebFscpV2FacadeError::Malformed(key))
+}
+
+fn optional_string(
+    object: &JsonObject,
+    key: &'static str,
+) -> Result<Option<String>, WebFscpV2FacadeError> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(WebFscpV2FacadeError::Malformed(key)),
+    }
+}
+
+fn required_uuid(object: &JsonObject, key: &'static str) -> Result<Uuid, WebFscpV2FacadeError> {
+    let raw = required_string(object, key)?;
+    Uuid::parse_str(&raw).map_err(|_| WebFscpV2FacadeError::Malformed(key))
+}
+
+fn optional_uuid(
+    object: &JsonObject,
+    key: &'static str,
+) -> Result<Option<Uuid>, WebFscpV2FacadeError> {
+    match optional_string(object, key)? {
+        None => Ok(None),
+        Some(raw) => Uuid::parse_str(&raw)
+            .map(Some)
+            .map_err(|_| WebFscpV2FacadeError::Malformed(key)),
+    }
+}
+
+fn required_bool(object: &JsonObject, key: &'static str) -> Result<bool, WebFscpV2FacadeError> {
+    object
+        .get(key)
+        .and_then(Value::as_bool)
+        .ok_or(WebFscpV2FacadeError::Malformed(key))
+}
+
+fn required_i64(object: &JsonObject, key: &'static str) -> Result<i64, WebFscpV2FacadeError> {
+    object
+        .get(key)
+        .and_then(Value::as_i64)
+        .ok_or(WebFscpV2FacadeError::Malformed(key))
+}
+
+fn required_array<'a>(
+    object: &'a JsonObject,
+    key: &'static str,
+) -> Result<&'a [Value], WebFscpV2FacadeError> {
+    object
+        .get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or(WebFscpV2FacadeError::Malformed(key))
+}
+
+fn optional_object<'a>(
+    object: &'a JsonObject,
+    key: &'static str,
+) -> Result<Option<&'a JsonObject>, WebFscpV2FacadeError> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(value)) => Ok(Some(value)),
+        Some(_) => Err(WebFscpV2FacadeError::Malformed(key)),
+    }
+}
+
+fn decode_public_key(
+    field: &'static str,
+    value: &str,
+) -> Result<X25519PublicKey, WebFscpV2FacadeError> {
+    let bytes =
+        decode_base64url_strict_v2(value).map_err(|_| WebFscpV2FacadeError::Malformed(field))?;
+    X25519PublicKey::from_slice(&bytes).map_err(|_| WebFscpV2FacadeError::Malformed(field))
+}
+
+// ---------------------------------------------------------------------------
+// Owned DTOs
+// ---------------------------------------------------------------------------
+
+/// PQXDH handshake block of one unacknowledged directed session (§6.1).
+///
+/// The two base64url fields are public transcript values. [`Debug`] prints ids only.
+#[derive(Clone)]
+pub struct WebV2Handshake {
+    /// Recipient `deviceKeyId` the handshake is addressed to.
+    pub recipient_device_key_id: Uuid,
+    /// Recipient signed pre-key used by the PQXDH transcript.
+    pub recipient_signed_pre_key_id: Uuid,
+    /// Recipient one-time pre-key, or `None` for the signed-pre-key fallback.
+    pub recipient_one_time_pre_key_id: Option<Uuid>,
+    /// Initiator ephemeral X25519 public key (base64url, 32 bytes).
+    pub ephemeral_public_key_base64_url: String,
+    /// ML-KEM-768 ciphertext (base64url, 1088 bytes).
+    pub ml_kem_ciphertext_base64_url: String,
+}
+
+impl WebV2Handshake {
+    /// Handshake exactly as the kernel established it.
+    fn from_kernel(handshake: &HandshakeInputV2) -> Self {
+        Self {
+            recipient_device_key_id: handshake.recipient_device_key_id,
+            recipient_signed_pre_key_id: handshake.recipient_signed_pre_key_id,
+            recipient_one_time_pre_key_id: handshake.recipient_one_time_pre_key_id,
+            ephemeral_public_key_base64_url: encode_base64url_v2(
+                handshake.ephemeral_public_key.as_bytes(),
+            ),
+            ml_kem_ciphertext_base64_url: encode_base64url_v2(&handshake.ml_kem_ciphertext),
+        }
+    }
+
+    /// Parse the closed camelCase object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] for an unknown key, a missing field or a non-UUID id.
+    pub fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "handshake")?;
+        Self::from_object(object)
+    }
+
+    fn from_object(object: &JsonObject) -> Result<Self, WebFscpV2FacadeError> {
+        reject_unknown(
+            object,
+            &[
+                "recipientDeviceKeyId",
+                "recipientSignedPreKeyId",
+                "recipientOneTimePreKeyId",
+                "ephemeralPublicKeyBase64Url",
+                "mlKemCiphertextBase64Url",
+            ],
+            "handshake",
+        )?;
+        Ok(Self {
+            recipient_device_key_id: required_uuid(object, "recipientDeviceKeyId")?,
+            recipient_signed_pre_key_id: required_uuid(object, "recipientSignedPreKeyId")?,
+            recipient_one_time_pre_key_id: optional_uuid(object, "recipientOneTimePreKeyId")?,
+            ephemeral_public_key_base64_url: required_string(
+                object,
+                "ephemeralPublicKeyBase64Url",
+            )?,
+            ml_kem_ciphertext_base64_url: required_string(object, "mlKemCiphertextBase64Url")?,
+        })
+    }
+
+    /// Serialize to the closed camelCase object.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "recipientDeviceKeyId": self.recipient_device_key_id.to_string(),
+            "recipientSignedPreKeyId": self.recipient_signed_pre_key_id.to_string(),
+            "recipientOneTimePreKeyId": self
+                .recipient_one_time_pre_key_id
+                .map(|id| id.to_string()),
+            "ephemeralPublicKeyBase64Url": self.ephemeral_public_key_base64_url,
+            "mlKemCiphertextBase64Url": self.ml_kem_ciphertext_base64_url,
+        })
+    }
+
+    fn to_kernel(&self) -> Result<HandshakeInputV2, WebFscpV2FacadeError> {
+        let ephemeral = decode_base64url_strict_v2(&self.ephemeral_public_key_base64_url)
+            .map_err(|_| WebFscpV2FacadeError::Malformed("ephemeralPublicKeyBase64Url"))?;
+        let ephemeral_public_key = X25519PublicKey::from_slice(&ephemeral)
+            .map_err(|_| WebFscpV2FacadeError::Malformed("ephemeralPublicKeyBase64Url"))?;
+        let raw_ciphertext = decode_base64url_strict_v2(&self.ml_kem_ciphertext_base64_url)
+            .map_err(|_| WebFscpV2FacadeError::Malformed("mlKemCiphertextBase64Url"))?;
+        // The typed round trip is the length guard for the 1088-byte field.
+        let ml_kem_ciphertext = MlKem768Ciphertext::from_bytes(&raw_ciphertext)?
+            .as_bytes()
+            .to_vec();
+        Ok(HandshakeInputV2 {
+            recipient_device_key_id: self.recipient_device_key_id,
+            recipient_signed_pre_key_id: self.recipient_signed_pre_key_id,
+            recipient_one_time_pre_key_id: self.recipient_one_time_pre_key_id,
+            ephemeral_public_key,
+            ml_kem_ciphertext,
+        })
+    }
+}
+
+impl core::fmt::Debug for WebV2Handshake {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WebV2Handshake")
+            .field("recipient_device_key_id", &self.recipient_device_key_id)
+            .field(
+                "recipient_signed_pre_key_id",
+                &self.recipient_signed_pre_key_id,
+            )
+            .field(
+                "recipient_one_time_pre_key_id",
+                &self.recipient_one_time_pre_key_id,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// Everything the responder side hands over to answer one PQXDH handshake.
+#[derive(Debug, Clone)]
+pub struct WebV2InboundRequest {
+    /// Sender user from the verified sender bundle.
+    pub sender_user_uuid: Uuid,
+    /// Sender device from the verified sender bundle.
+    pub sender_device_uuid: Uuid,
+    /// Sender key epoch (`initiatorKeyEpochId`).
+    pub sender_key_epoch_id: Uuid,
+    /// `identityDhPublicKey` of the verified sender bundle (base64url).
+    pub sender_identity_dh_public_key_base64_url: String,
+    /// Handshake as received on the first `fscp2:` wire.
+    pub handshake: WebV2Handshake,
+    /// `handshake.sessionIdBase64Url` as received.
+    pub received_session_id: String,
+    /// First `ratchetHeader.dhPublic` of the initiator (base64url).
+    pub initiator_ratchet_dh_public_key_base64_url: String,
+}
+
+impl WebV2InboundRequest {
+    /// Parse the closed camelCase object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] for an unknown key, a missing field or a non-UUID id.
+    pub fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "inbound_request")?;
+        reject_unknown(
+            object,
+            &[
+                "senderUserUuid",
+                "senderDeviceUuid",
+                "senderKeyEpochId",
+                "senderIdentityDhPublicKeyBase64Url",
+                "handshake",
+                "receivedSessionId",
+                "initiatorRatchetDhPublicKeyBase64Url",
+            ],
+            "inbound_request",
+        )?;
+        let handshake = object
+            .get("handshake")
+            .ok_or(WebFscpV2FacadeError::Malformed("handshake"))?;
+        Ok(Self {
+            sender_user_uuid: required_uuid(object, "senderUserUuid")?,
+            sender_device_uuid: required_uuid(object, "senderDeviceUuid")?,
+            sender_key_epoch_id: required_uuid(object, "senderKeyEpochId")?,
+            sender_identity_dh_public_key_base64_url: required_string(
+                object,
+                "senderIdentityDhPublicKeyBase64Url",
+            )?,
+            handshake: WebV2Handshake::from_json(handshake)?,
+            received_session_id: required_string(object, "receivedSessionId")?,
+            initiator_ratchet_dh_public_key_base64_url: required_string(
+                object,
+                "initiatorRatchetDhPublicKeyBase64Url",
+            )?,
+        })
+    }
+}
+
+/// One device as the §7.8 recipient policy sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebV2DeviceRef {
+    /// Owning user.
+    pub user_uuid: Uuid,
+    /// Device id.
+    pub device_uuid: Uuid,
+    /// `deviceKeyId` of the device in its own epoch.
+    pub device_key_id: Uuid,
+}
+
+impl WebV2DeviceRef {
+    fn from_object(object: &JsonObject) -> Result<Self, WebFscpV2FacadeError> {
+        reject_unknown(
+            object,
+            &["userUuid", "deviceUuid", "deviceKeyId"],
+            "device_ref",
+        )?;
+        Ok(Self {
+            user_uuid: required_uuid(object, "userUuid")?,
+            device_uuid: required_uuid(object, "deviceUuid")?,
+            device_key_id: required_uuid(object, "deviceKeyId")?,
+        })
+    }
+}
+
+/// One recipient of an outbound DM: the directed session to advance and, for the first message
+/// of an unacknowledged session, its handshake block.
+#[derive(Debug, Clone)]
+pub struct WebV2SendRecipient {
+    /// Recipient user.
+    pub user_uuid: Uuid,
+    /// Recipient device.
+    pub device_uuid: Uuid,
+    /// `deviceKeyId` of the recipient device in its own epoch.
+    pub recipient_device_key_id: Uuid,
+    /// `sessionId` (base64url, 32 bytes) of the directed session to advance.
+    pub session_id: String,
+    /// Handshake of the first message of an unacknowledged session, else `None`.
+    pub handshake: Option<WebV2Handshake>,
+}
+
+impl WebV2SendRecipient {
+    fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "recipients")?;
+        reject_unknown(
+            object,
+            &[
+                "userUuid",
+                "deviceUuid",
+                "recipientDeviceKeyId",
+                "sessionId",
+                "handshake",
+            ],
+            "recipients",
+        )?;
+        let handshake = match object.get("handshake") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(WebV2Handshake::from_json(value)?),
+        };
+        Ok(Self {
+            user_uuid: required_uuid(object, "userUuid")?,
+            device_uuid: required_uuid(object, "deviceUuid")?,
+            recipient_device_key_id: required_uuid(object, "recipientDeviceKeyId")?,
+            session_id: required_string(object, "sessionId")?,
+            handshake,
+        })
+    }
+}
+
+/// Everything the web host hands over to send one DM over persisted sessions.
+///
+/// [`Debug`] redacts the message `plaintext`, the sender bundle copy and the frank tag.
+pub struct WebV2SendRequest {
+    /// DM `conversationUuid`; the kernel re-derives and checks it.
+    pub conversation_uuid: Uuid,
+    /// Sender's primary epoch (`keyEpochId` of the envelope).
+    pub key_epoch_id: Uuid,
+    /// `messageUuid` the wire is signed with.
+    pub message_uuid: Uuid,
+    /// `messageKeyId`.
+    pub message_key_id: Uuid,
+    /// Sender user.
+    pub sender_user_uuid: Uuid,
+    /// Sender device that owns the sessions.
+    pub sender_device_uuid: Uuid,
+    /// `YYYY-MM-DDTHH:MM:SS.sssZ`.
+    pub created_at: String,
+    /// Compact plaintext JSON object (§6.2).
+    pub plaintext: Value,
+    /// Recipient entries, one per directed session to advance.
+    pub recipients: Vec<WebV2SendRecipient>,
+    /// Active-bundle copy; required exactly when a handshake is present.
+    pub sender_device_key_bundle: Option<Value>,
+    /// Base64url frank tag or `None`.
+    pub frank_tag_base64_url: Option<String>,
+    /// Active devices of the sender in the envelope epoch.
+    pub sender_devices: Vec<WebV2DeviceRef>,
+    /// Active devices of the receiver in their current primary epoch.
+    pub receiver_devices: Vec<WebV2DeviceRef>,
+    /// Active sender devices outside the envelope epoch (must be empty).
+    pub sender_other_epoch_devices: Vec<WebV2DeviceRef>,
+}
+
+impl WebV2SendRequest {
+    /// Parse the closed camelCase object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] for an unknown key, a missing field, a non-object
+    /// `plaintext` or a non-UUID id.
+    pub fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "send_request")?;
+        reject_unknown(
+            object,
+            &[
+                "conversationUuid",
+                "keyEpochId",
+                "messageUuid",
+                "messageKeyId",
+                "senderUserUuid",
+                "senderDeviceUuid",
+                "createdAt",
+                "plaintext",
+                "recipients",
+                "senderDeviceKeyBundle",
+                "frankTagBase64Url",
+                "senderDevices",
+                "receiverDevices",
+                "senderOtherEpochDevices",
+            ],
+            "send_request",
+        )?;
+        let plaintext = object
+            .get("plaintext")
+            .filter(|value| value.is_object())
+            .cloned()
+            .ok_or(WebFscpV2FacadeError::Malformed("plaintext"))?;
+        let sender_device_key_bundle = optional_object(object, "senderDeviceKeyBundle")?
+            .map(|bundle| Value::Object(bundle.clone()));
+        let recipients = required_array(object, "recipients")?
+            .iter()
+            .map(WebV2SendRecipient::from_json)
+            .collect::<Result<Vec<_>, _>>()?;
+        let devices = |key: &'static str| -> Result<Vec<WebV2DeviceRef>, WebFscpV2FacadeError> {
+            required_array(object, key)?
+                .iter()
+                .map(|value| WebV2DeviceRef::from_object(as_object(value, key)?))
+                .collect()
+        };
+        Ok(Self {
+            conversation_uuid: required_uuid(object, "conversationUuid")?,
+            key_epoch_id: required_uuid(object, "keyEpochId")?,
+            message_uuid: required_uuid(object, "messageUuid")?,
+            message_key_id: required_uuid(object, "messageKeyId")?,
+            sender_user_uuid: required_uuid(object, "senderUserUuid")?,
+            sender_device_uuid: required_uuid(object, "senderDeviceUuid")?,
+            created_at: required_string(object, "createdAt")?,
+            plaintext,
+            recipients,
+            sender_device_key_bundle,
+            frank_tag_base64_url: optional_string(object, "frankTagBase64Url")?,
+            sender_devices: devices("senderDevices")?,
+            receiver_devices: devices("receiverDevices")?,
+            sender_other_epoch_devices: devices("senderOtherEpochDevices")?,
+        })
+    }
+}
+
+impl core::fmt::Debug for WebV2SendRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WebV2SendRequest")
+            .field("conversation_uuid", &self.conversation_uuid)
+            .field("key_epoch_id", &self.key_epoch_id)
+            .field("message_uuid", &self.message_uuid)
+            .field("message_key_id", &self.message_key_id)
+            .field("sender_user_uuid", &self.sender_user_uuid)
+            .field("sender_device_uuid", &self.sender_device_uuid)
+            .field("created_at", &self.created_at)
+            .field("plaintext", &"<redacted>")
+            .field("recipients", &self.recipients)
+            .field(
+                "sender_device_key_bundle",
+                &self.sender_device_key_bundle.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "frank_tag_base64_url",
+                &self.frank_tag_base64_url.as_ref().map(|_| "<redacted>"),
+            )
+            .field("sender_devices", &self.sender_devices)
+            .field("receiver_devices", &self.receiver_devices)
+            .field(
+                "sender_other_epoch_devices",
+                &self.sender_other_epoch_devices,
+            )
+            .finish()
+    }
+}
+
+/// Registry status of the sender device (client mirror of the kernel vocabulary).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebV2SenderDeviceStatus {
+    /// Trusted in its epoch.
+    Active,
+    /// Registered, awaiting approve.
+    Pending,
+    /// Revoked.
+    Revoked,
+    /// Not in the local registry snapshot.
+    Unknown,
+}
+
+impl WebV2SenderDeviceStatus {
+    fn from_object(object: &JsonObject) -> Result<Self, WebFscpV2FacadeError> {
+        match required_string(object, "senderDeviceStatus")?.as_str() {
+            "active" => Ok(Self::Active),
+            "pending" => Ok(Self::Pending),
+            "revoked" => Ok(Self::Revoked),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err(WebFscpV2FacadeError::Malformed("senderDeviceStatus")),
+        }
+    }
+}
+
+impl From<WebV2SenderDeviceStatus> for SenderDeviceStatusV2 {
+    fn from(status: WebV2SenderDeviceStatus) -> Self {
+        match status {
+            WebV2SenderDeviceStatus::Active => Self::Active,
+            WebV2SenderDeviceStatus::Pending => Self::Pending,
+            WebV2SenderDeviceStatus::Revoked => Self::Revoked,
+            WebV2SenderDeviceStatus::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Everything the web host hands over to receive one DM.
+///
+/// [`Debug`] redacts the `fscp2:` wire.
+#[derive(Clone)]
+pub struct WebV2ReceiveRequest {
+    /// Exact `fscp2:` wire received from the transport.
+    pub wire: String,
+    /// Sender user from the verified sender bundle.
+    pub sender_user_uuid: Uuid,
+    /// Sender device from the verified sender bundle.
+    pub sender_device_uuid: Uuid,
+    /// Registry status of the sender device.
+    pub sender_device_status: WebV2SenderDeviceStatus,
+    /// Whether the sender epoch is its current primary epoch.
+    pub sender_epoch_current: bool,
+    /// Whether the sender `bundleRevision` is stored or inside the retained window.
+    pub sender_bundle_revision_retained: bool,
+    /// Local acceptance time recorded on the stored replay result.
+    pub received_at_unix_seconds: i64,
+}
+
+impl WebV2ReceiveRequest {
+    /// Parse the closed camelCase object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] for an unknown key, a missing field, an unknown
+    /// `senderDeviceStatus` or a non-UUID id.
+    pub fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "receive_request")?;
+        reject_unknown(
+            object,
+            &[
+                "wire",
+                "senderUserUuid",
+                "senderDeviceUuid",
+                "senderDeviceStatus",
+                "senderEpochCurrent",
+                "senderBundleRevisionRetained",
+                "receivedAtUnixSeconds",
+            ],
+            "receive_request",
+        )?;
+        Ok(Self {
+            wire: required_string(object, "wire")?,
+            sender_user_uuid: required_uuid(object, "senderUserUuid")?,
+            sender_device_uuid: required_uuid(object, "senderDeviceUuid")?,
+            sender_device_status: WebV2SenderDeviceStatus::from_object(object)?,
+            sender_epoch_current: required_bool(object, "senderEpochCurrent")?,
+            sender_bundle_revision_retained: required_bool(object, "senderBundleRevisionRetained")?,
+            received_at_unix_seconds: required_i64(object, "receivedAtUnixSeconds")?,
+        })
+    }
+}
+
+impl core::fmt::Debug for WebV2ReceiveRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WebV2ReceiveRequest")
+            .field("wire", &"<redacted>")
+            .field("sender_user_uuid", &self.sender_user_uuid)
+            .field("sender_device_uuid", &self.sender_device_uuid)
+            .field("sender_device_status", &self.sender_device_status)
+            .field("sender_epoch_current", &self.sender_epoch_current)
+            .field(
+                "sender_bundle_revision_retained",
+                &self.sender_bundle_revision_retained,
+            )
+            .field("received_at_unix_seconds", &self.received_at_unix_seconds)
+            .finish()
+    }
+}
+
+/// Verdict of one inbound DM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebV2ReceiveOutcomeKind {
+    /// Fresh wire decrypted and recorded.
+    Opened,
+    /// Exact replay of an accepted wire; the stored result is returned as-is.
+    Stored,
+    /// Ratchet position already consumed without a stored result (silent drop).
+    Dropped,
+}
+
+impl WebV2ReceiveOutcomeKind {
+    /// Wire name of the verdict.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Opened => "opened",
+            Self::Stored => "stored",
+            Self::Dropped => "dropped",
+        }
+    }
+}
+
+/// Result of one inbound DM: the verdict plus the decrypted compact JSON when there is one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WebV2ReceiveOutcome {
+    /// Verdict of the kernel replay gate.
+    pub outcome: WebV2ReceiveOutcomeKind,
+    /// Decrypted compact JSON for `opened` and `stored`; `None` for `dropped`.
+    pub plaintext_json: Option<String>,
+}
+
+impl WebV2ReceiveOutcome {
+    /// Serialize to the closed camelCase object.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "outcome": self.outcome.as_str(),
+            "plaintextJson": self.plaintext_json,
+        })
+    }
+}
+
+impl core::fmt::Debug for WebV2ReceiveOutcome {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WebV2ReceiveOutcome")
+            .field("outcome", &self.outcome)
+            .field(
+                "plaintext_json",
+                &self.plaintext_json.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+/// Device-material ids [`WebFscpV2Store::ensure_material`] generates or returns.
+#[derive(Debug, Clone)]
+pub struct WebV2MaterialSpec {
+    /// Owner account id; must be the store's owner.
+    pub owner_user_uuid: Uuid,
+    /// Device the material belongs to.
+    pub device_uuid: Uuid,
+    /// Key epoch this device signs for.
+    pub key_epoch_id: Uuid,
+    /// `signedPreKeyId`.
+    pub signed_pre_key_id: Uuid,
+    /// `preKeyId` values of the one-time pre-key pool.
+    pub one_time_pre_key_ids: Vec<Uuid>,
+}
+
+impl WebV2MaterialSpec {
+    /// Parse the closed camelCase object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] for an unknown key, a missing field or a non-UUID id.
+    pub fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "material_spec")?;
+        reject_unknown(
+            object,
+            &[
+                "ownerUserUuid",
+                "deviceUuid",
+                "keyEpochId",
+                "signedPreKeyId",
+                "oneTimePreKeyIds",
+            ],
+            "material_spec",
+        )?;
+        let one_time_pre_key_ids = required_array(object, "oneTimePreKeyIds")?
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or(WebFscpV2FacadeError::Malformed("oneTimePreKeyIds"))
+                    .and_then(|raw| {
+                        Uuid::parse_str(raw)
+                            .map_err(|_| WebFscpV2FacadeError::Malformed("oneTimePreKeyIds"))
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            owner_user_uuid: required_uuid(object, "ownerUserUuid")?,
+            device_uuid: required_uuid(object, "deviceUuid")?,
+            key_epoch_id: required_uuid(object, "keyEpochId")?,
+            signed_pre_key_id: required_uuid(object, "signedPreKeyId")?,
+            one_time_pre_key_ids,
+        })
+    }
+}
+
+/// Public summary of the stored v2 device material; private halves never cross.
+#[derive(Debug, Clone)]
+pub struct WebV2MaterialState {
+    /// Owner the material is stored under.
+    pub owner_user_uuid: Uuid,
+    /// Device of the stored material.
+    pub device_uuid: Uuid,
+    /// Key epoch of the stored material.
+    pub key_epoch_id: Uuid,
+    /// Kernel-derived public `deviceKeyId`.
+    pub device_key_id: Uuid,
+    /// The store holds working material for this device and epoch.
+    pub has_material: bool,
+}
+
+impl WebV2MaterialState {
+    /// Serialize to the closed camelCase object.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "ownerUserUuid": self.owner_user_uuid.to_string(),
+            "deviceUuid": self.device_uuid.to_string(),
+            "keyEpochId": self.key_epoch_id.to_string(),
+            "deviceKeyId": self.device_key_id.to_string(),
+            "hasMaterial": self.has_material,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Store orchestration
+// ---------------------------------------------------------------------------
+
+/// Why a directed session cannot be bound to this send.
+fn receiver_user_uuid(
+    receiver_devices: &[DeviceKeyRefV2],
+    recipients: &[FscpV2SendRecipientV2],
+) -> Result<Uuid, WebFscpV2FacadeError> {
+    let candidate = receiver_devices
+        .first()
+        .map(|device| device.user_uuid)
+        .or_else(|| recipients.first().map(|recipient| recipient.user_uuid))
+        .ok_or(WebFscpV2FacadeError::Malformed("receiverDevices"))?;
+    if receiver_devices
+        .iter()
+        .any(|device| device.user_uuid != candidate)
+    {
+        return Err(WebFscpV2FacadeError::Malformed("receiverDevices"));
+    }
+    Ok(candidate)
+}
+
+fn policy_devices(refs: &[WebV2DeviceRef]) -> Vec<DeviceKeyRefV2> {
+    refs.iter()
+        .map(|device| DeviceKeyRefV2 {
+            user_uuid: device.user_uuid,
+            device_uuid: device.device_uuid,
+            device_key_id: device.device_key_id,
+        })
+        .collect()
+}
+
+impl WebFscpV2Store {
+    /// Generate the v2 device material from `spec`, or return the stored ids unchanged.
+    ///
+    /// This is the wasm entry ([`WebSecureRandom`] is the browser CSPRNG); a host harness imports
+    /// material through [`WebFscpV2Store::import_device_material`] instead.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Store`] when the owner gate or the store fails, and
+    /// [`WebFscpV2FacadeError::Material`] when the spec is malformed.
+    pub fn ensure_material(
+        &self,
+        spec: &WebV2MaterialSpec,
+    ) -> Result<WebV2MaterialState, WebFscpV2FacadeError> {
+        let material = self.ensure_device_material(&FscpV2DeviceMaterialSpecV2 {
+            user_uuid: spec.owner_user_uuid,
+            device_uuid: spec.device_uuid,
+            key_epoch_id: spec.key_epoch_id,
+            signed_pre_key_id: spec.signed_pre_key_id,
+            one_time_pre_key_ids: spec.one_time_pre_key_ids.clone(),
+        })?;
+        Ok(WebV2MaterialState {
+            owner_user_uuid: material.user_uuid(),
+            device_uuid: material.device_uuid(),
+            key_epoch_id: material.key_epoch_id(),
+            device_key_id: material.device_key_id(),
+            has_material: true,
+        })
+    }
+
+    /// Establish the initiator side of a directed session against `recipient_bundle`.
+    ///
+    /// The bundle is re-verified with the single kernel verifier; a rejected bundle writes
+    /// nothing. The return value is `{ sessionId, handshake }` — the session id the send recipient
+    /// names and the block the first wire must announce.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material,
+    /// [`WebFscpV2FacadeError::Bundle`] when the bundle does not verify, and
+    /// [`WebFscpV2FacadeError::Session`] wrapping the kernel establishment failure.
+    pub async fn establish_outbound_session(
+        &self,
+        recipient_bundle: &Value,
+        recipient_one_time_pre_key_id: Option<&str>,
+    ) -> Result<Value, WebFscpV2FacadeError> {
+        self.establish_outbound_session_with_rng(
+            &mut WebSecureRandom,
+            recipient_bundle,
+            recipient_one_time_pre_key_id,
+        )
+        .await
+    }
+
+    /// [`Self::establish_outbound_session`] with an explicit host entropy source.
+    ///
+    /// # Errors
+    ///
+    /// The same variants as [`Self::establish_outbound_session`].
+    pub async fn establish_outbound_session_with_rng<R>(
+        &self,
+        rng: &mut R,
+        recipient_bundle: &Value,
+        recipient_one_time_pre_key_id: Option<&str>,
+    ) -> Result<Value, WebFscpV2FacadeError>
+    where
+        R: SecureRandom + ?Sized,
+    {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        let recipient = ActiveDeviceBundleV2::verify(recipient_bundle)?;
+        let owner = self.owner_norm().to_owned();
+        let mut store = self;
+        let established = material
+            .establish_outbound_session(
+                &mut store,
+                rng,
+                &owner,
+                &recipient,
+                recipient_one_time_pre_key_id,
+            )
+            .await?;
+        Ok(json!({
+            "sessionId": established.session_id,
+            "handshake": WebV2Handshake::from_kernel(&established.handshake).to_json(),
+        }))
+    }
+
+    /// Answer one PQXDH handshake and persist the responder side, returning the session id.
+    ///
+    /// The handshake ids travel as received; the kernel compares them with this device's own
+    /// pre-keys and the recomputed `sessionId`, and refuses a mismatch before anything is written.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material,
+    /// [`WebFscpV2FacadeError::Malformed`] / `Crypto` for a bad base64url or ciphertext field, and
+    /// [`WebFscpV2FacadeError::Session`] wrapping the kernel establishment failure.
+    pub async fn establish_inbound_session(
+        &self,
+        request: WebV2InboundRequest,
+    ) -> Result<String, WebFscpV2FacadeError> {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        let handshake = request.handshake.to_kernel()?;
+        let sender_identity_dh_public_key = decode_public_key(
+            "senderIdentityDhPublicKeyBase64Url",
+            &request.sender_identity_dh_public_key_base64_url,
+        )?;
+        let initiator_ratchet_dh_public_key = decode_public_key(
+            "initiatorRatchetDhPublicKeyBase64Url",
+            &request.initiator_ratchet_dh_public_key_base64_url,
+        )?;
+        let owner = self.owner_norm().to_owned();
+        let mut store = self;
+        let established = material
+            .establish_inbound_session(
+                &mut store,
+                &owner,
+                request.sender_user_uuid,
+                request.sender_device_uuid,
+                request.sender_key_epoch_id,
+                sender_identity_dh_public_key,
+                &handshake,
+                &request.received_session_id,
+                initiator_ratchet_dh_public_key,
+            )
+            .await?;
+        Ok(established.session_id)
+    }
+
+    /// Advance every recipient session, then build, sign and persist one DM; returns the exact
+    /// `fscp2:` wire the host uploads unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material,
+    /// [`WebFscpV2FacadeError::Malformed`] / `Crypto` for a bad handshake field, and
+    /// [`WebFscpV2FacadeError::Send`] wrapping every kernel send refusal (missing session, epoch
+    /// mismatch, ratchet, envelope, outbox).
+    pub async fn send_dm(&self, request: WebV2SendRequest) -> Result<String, WebFscpV2FacadeError> {
+        self.send_dm_with_rng(&mut WebSecureRandom, request).await
+    }
+
+    /// [`Self::send_dm`] with an explicit host entropy source.
+    ///
+    /// # Errors
+    ///
+    /// The same variants as [`Self::send_dm`].
+    pub async fn send_dm_with_rng<R>(
+        &self,
+        rng: &mut R,
+        request: WebV2SendRequest,
+    ) -> Result<String, WebFscpV2FacadeError>
+    where
+        R: SecureRandom + ?Sized,
+    {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        if !request.plaintext.is_object() {
+            return Err(WebFscpV2FacadeError::Malformed("plaintext"));
+        }
+        let owner = self.owner_norm().to_owned();
+
+        let mut recipients = Vec::with_capacity(request.recipients.len());
+        for recipient in &request.recipients {
+            let handshake = recipient
+                .handshake
+                .as_ref()
+                .map(WebV2Handshake::to_kernel)
+                .transpose()?;
+            recipients.push(FscpV2SendRecipientV2 {
+                user_uuid: recipient.user_uuid,
+                device_uuid: recipient.device_uuid,
+                recipient_device_key_id: recipient.recipient_device_key_id,
+                session_id: recipient.session_id.clone(),
+                handshake,
+            });
+        }
+
+        let sender_devices = policy_devices(&request.sender_devices);
+        let receiver_devices = policy_devices(&request.receiver_devices);
+        let sender_other_epoch_devices = policy_devices(&request.sender_other_epoch_devices);
+        let policy = EnvelopeRecipientPolicyV2 {
+            sender_user_uuid: request.sender_user_uuid,
+            sender_device_uuid: request.sender_device_uuid,
+            receiver_user_uuid: receiver_user_uuid(&receiver_devices, &recipients)?,
+            sender_devices: &sender_devices,
+            receiver_devices: &receiver_devices,
+            sender_other_epoch_devices: &sender_other_epoch_devices,
+        };
+
+        let input = FscpV2SendDmInputV2 {
+            conversation_uuid: request.conversation_uuid,
+            key_epoch_id: request.key_epoch_id,
+            message_uuid: request.message_uuid,
+            message_key_id: request.message_key_id,
+            sender_user_uuid: request.sender_user_uuid,
+            sender_device_uuid: request.sender_device_uuid,
+            created_at: request.created_at.as_str(),
+            plaintext: &request.plaintext,
+            recipients: &recipients,
+            sender_device_key_bundle: request.sender_device_key_bundle.as_ref(),
+            frank_tag_base64_url: request.frank_tag_base64_url.as_deref(),
+        };
+
+        let mut store = self;
+        let sent = send_dm_v2(&mut store, material.as_ref(), rng, &owner, &input, &policy).await?;
+        Ok(sent.built.wire)
+    }
+
+    /// Gate, verify, decrypt and record one inbound DM.
+    ///
+    /// This device's recipient view is built from the stored material ids, so the host never
+    /// names its own key. The kernel owns the replay gate, verification, unwrap and both
+    /// persistence writes.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material and
+    /// [`WebFscpV2FacadeError::Receive`] wrapping every kernel receive refusal.
+    pub async fn receive_dm(
+        &self,
+        request: WebV2ReceiveRequest,
+    ) -> Result<WebV2ReceiveOutcome, WebFscpV2FacadeError> {
+        self.receive_dm_with_rng(&mut WebSecureRandom, request)
+            .await
+    }
+
+    /// [`Self::receive_dm`] with an explicit host entropy source.
+    ///
+    /// # Errors
+    ///
+    /// The same variants as [`Self::receive_dm`]; an outcome this build does not know is refused
+    /// as [`WebFscpV2FacadeError::Malformed`] instead of being treated as fresh.
+    pub async fn receive_dm_with_rng<R>(
+        &self,
+        rng: &mut R,
+        request: WebV2ReceiveRequest,
+    ) -> Result<WebV2ReceiveOutcome, WebFscpV2FacadeError>
+    where
+        R: SecureRandom + ?Sized,
+    {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        let owner = self.owner_norm().to_owned();
+        let own = OwnEnvelopeRecipientV2 {
+            user_uuid: material.user_uuid(),
+            device_uuid: material.device_uuid(),
+            device_key_id: material.device_key_id(),
+        };
+        let sender = SenderInboundStateV2 {
+            status: request.sender_device_status.into(),
+            epoch_current: request.sender_epoch_current,
+            bundle_revision_retained: request.sender_bundle_revision_retained,
+        };
+        let input = FscpV2ReceiveDmInputV2 {
+            wire: &request.wire,
+            owner_user_uuid: &owner,
+            own: &own,
+            sender: &sender,
+            received_at_unix_seconds: request.received_at_unix_seconds,
+        };
+
+        let mut store = self;
+        let outcome = receive_dm_v2(&mut store, &input, rng).await?;
+        match outcome {
+            FscpV2ReceiveOutcomeV2::Opened(opened) => Ok(WebV2ReceiveOutcome {
+                outcome: WebV2ReceiveOutcomeKind::Opened,
+                plaintext_json: Some(opened.opened.plaintext_json),
+            }),
+            FscpV2ReceiveOutcomeV2::Stored(stored) => Ok(WebV2ReceiveOutcome {
+                outcome: WebV2ReceiveOutcomeKind::Stored,
+                plaintext_json: Some(stored.plaintext_json),
+            }),
+            FscpV2ReceiveOutcomeV2::Duplicate => Ok(WebV2ReceiveOutcome {
+                outcome: WebV2ReceiveOutcomeKind::Dropped,
+                plaintext_json: None,
+            }),
+            // A future kernel verdict is not treated as fresh: an unknown result must not be
+            // reported as an opened message.
+            _ => Err(WebFscpV2FacadeError::Malformed("outcome")),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wasm boundary
+// ---------------------------------------------------------------------------
+
+/// The wasm entry is compiled only into the browser artifact; the Rust API above is the host
+/// surface.
+#[cfg(all(feature = "fcs2", target_arch = "wasm32"))]
+mod wasm {
+    use wasm_bindgen::JsValue;
+    use wasm_bindgen::prelude::wasm_bindgen;
+
+    use super::{
+        Value, WebFscpV2FacadeError, WebFscpV2Store, WebV2InboundRequest, WebV2MaterialSpec,
+        WebV2ReceiveRequest, WebV2SendRequest,
+    };
+
+    fn js_error(error: &WebFscpV2FacadeError) -> JsValue {
+        JsValue::from_f64(f64::from(error.code() as u32))
+    }
+
+    fn parse_request<T>(
+        json: &str,
+        parse: impl FnOnce(&Value) -> Result<T, WebFscpV2FacadeError>,
+    ) -> Result<T, WebFscpV2FacadeError> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|_| WebFscpV2FacadeError::Malformed("json"))?;
+        parse(&value)
+    }
+
+    fn to_js_json(value: &Value) -> Result<String, WebFscpV2FacadeError> {
+        serde_json::to_string(value).map_err(|_| WebFscpV2FacadeError::Malformed("response_json"))
+    }
+
+    /// One owner-bound FCS-2 session handle for the browser artifact.
+    ///
+    /// Input and output cross the boundary as JSON strings; errors are the numeric
+    /// [`super::WebFscpV2FacadeErrorCode`].
+    #[wasm_bindgen]
+    pub struct FscpV2Handle {
+        inner: WebFscpV2Store,
+    }
+
+    #[wasm_bindgen]
+    impl FscpV2Handle {
+        /// Open an empty handle for `ownerUserUuid`.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Store` code when the owner normalizes to an empty string.
+        #[wasm_bindgen(constructor)]
+        pub fn new(owner_user_uuid: &str) -> Result<FscpV2Handle, JsValue> {
+            let inner = WebFscpV2Store::new(owner_user_uuid)
+                .map_err(|error| js_error(&WebFscpV2FacadeError::Store(error)))?;
+            Ok(Self { inner })
+        }
+
+        /// Generate (or return) the device material for `spec_json`.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Store`/`Material`/`Malformed` code.
+        pub fn ensure_material(&self, spec_json: &str) -> Result<String, JsValue> {
+            let spec = parse_request(spec_json, WebV2MaterialSpec::from_json)
+                .map_err(|error| js_error(&error))?;
+            let state = self
+                .inner
+                .ensure_material(&spec)
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&state.to_json()).map_err(|error| js_error(&error))
+        }
+
+        /// Establish the initiator side and return `{ sessionId, handshake }`.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Store`/`Session`/`Bundle`/`Malformed`/`Crypto`/`MissingDeviceMaterial` code.
+        pub async fn establish_outbound(
+            &self,
+            bundle_json: &str,
+            recipient_one_time_pre_key_id: Option<String>,
+        ) -> Result<String, JsValue> {
+            let bundle: Value = serde_json::from_str(bundle_json)
+                .map_err(|_| js_error(&WebFscpV2FacadeError::Malformed("bundle_json")))?;
+            let established = self
+                .inner
+                .establish_outbound_session(&bundle, recipient_one_time_pre_key_id.as_deref())
+                .await
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&established).map_err(|error| js_error(&error))
+        }
+
+        /// Answer one handshake and return the stored `sessionId`.
+        ///
+        /// # Errors
+        ///
+        /// Throws the same codes as [`Self::establish_outbound`].
+        pub async fn establish_inbound(&self, request_json: &str) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2InboundRequest::from_json)
+                .map_err(|error| js_error(&error))?;
+            self.inner
+                .establish_inbound_session(request)
+                .await
+                .map_err(|error| js_error(&error))
+        }
+
+        /// Build, sign and persist one DM; returns the exact `fscp2:` wire.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Store`/`Send`/`Malformed`/`Crypto`/`MissingDeviceMaterial` code.
+        pub async fn send_dm(&self, request_json: &str) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2SendRequest::from_json)
+                .map_err(|error| js_error(&error))?;
+            self.inner
+                .send_dm(request)
+                .await
+                .map_err(|error| js_error(&error))
+        }
+
+        /// Gate, verify and decrypt one DM; returns `{ outcome, plaintextJson }`.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Store`/`Receive`/`Malformed`/`MissingDeviceMaterial` code.
+        pub async fn receive_dm(&self, request_json: &str) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2ReceiveRequest::from_json)
+                .map_err(|error| js_error(&error))?;
+            let outcome = self
+                .inner
+                .receive_dm(request)
+                .await
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&outcome.to_json()).map_err(|error| js_error(&error))
+        }
+    }
+}
+
+#[cfg(all(feature = "fcs2", target_arch = "wasm32"))]
+pub use wasm::FscpV2Handle;
+
+#[cfg(test)]
+mod tests {
+    /// The browser artifact exposes exactly these methods; an unlisted export must fail the
+    /// review instead of silently widening the Stage 2B allowlist.
+    #[test]
+    fn the_v2_wasm_exports_are_the_expected_set() {
+        let source = include_str!("fscp_v2_facade.rs");
+        let gate = "#[cfg(all(feature = \"fcs2\", target_arch = \"wasm32\"))]";
+        assert!(source.contains(gate), "the wasm module must carry its gate");
+        let start = source.find("mod wasm {").expect("wasm module");
+        let end = source.find("#[cfg(test)]").expect("test module");
+        let wasm = &source[start..end];
+        let mut actual = Vec::new();
+        for prefix in ["pub fn ", "pub async fn "] {
+            for (at, _) in wasm.match_indices(prefix) {
+                let rest = &wasm[at + prefix.len()..];
+                let name_end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .expect("fn name end");
+                actual.push(&rest[..name_end]);
+            }
+        }
+        actual.sort_unstable();
+        assert_eq!(
+            actual,
+            [
+                "ensure_material",
+                "establish_inbound",
+                "establish_outbound",
+                "new",
+                "receive_dm",
+                "send_dm",
+            ]
+        );
+    }
+}

@@ -3,6 +3,7 @@
 export const memory: WebAssembly.Memory;
 export const __wbg_fscpreplaygate_free: (a: number, b: number) => void;
 export const __wbg_fscpsessionstate_free: (a: number, b: number) => void;
+export const __wbg_fscpv2handle_free: (a: number, b: number) => void;
 export const __wbg_signalscore_free: (a: number, b: number) => void;
 export const applyShadowImport: (a: number, b: number) => any;
 export const dryRunProductionImport: (a: number, b: number) => any;
@@ -48,6 +49,12 @@ export const fscpsessionstate_buildDmEnvelope: (a: number, b: number, c: number,
 export const fscpsessionstate_openDmEnvelope: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
 export const fscpsessionstate_openDmEnvelopeGated: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
 export const fscpsessionstate_persistSessionState: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
+export const fscpv2handle_ensure_material: (a: number, b: number, c: number) => [number, number, number, number];
+export const fscpv2handle_establish_inbound: (a: number, b: number, c: number) => any;
+export const fscpv2handle_establish_outbound: (a: number, b: number, c: number, d: number, e: number) => any;
+export const fscpv2handle_new: (a: number, b: number) => [number, number, number];
+export const fscpv2handle_receive_dm: (a: number, b: number, c: number) => any;
+export const fscpv2handle_send_dm: (a: number, b: number, c: number) => any;
 export const planShadowImport: (a: number, b: number) => [number, number, number, number];
 export const signalscore_new: () => [number, number, number];
 export const signalscore_runAttempt: (a: number, b: any) => any;

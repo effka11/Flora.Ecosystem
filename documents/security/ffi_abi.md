@@ -19,12 +19,46 @@ int32_t ffi_poll_events(uint8_t *buffer, size_t capacity, size_t *out_written);
 - `ffi_poll_events` — единственный reader; FIFO per kind; `BufferTooSmall` возвращает required length и не теряет события.
 - Completion/reject — обычные события, коррелируются по `request_id`.
 - Envelope: `#[repr(C)] { version: u32, kind: u32, generation: u64, payload_version: u32, payload_len: u32 }` + UTF-8 JSON.
-- Layout-тест `size_of`/`align_of` в Rust и C header; payload ≤64 KiB; per-kind `payload_version`; unknown `kind` игнорируется.
+- Layout-тест `size_of`/`align_of` в Rust и C header; per-kind `payload_version`; unknown `kind` игнорируется.
+- Лимит payload — `FFI_MAX_PAYLOAD` = 256 KiB (`FLORA_FFI_MAX_PAYLOAD (256u * 1024u)` в `include/flora_client_ffi.h`).
+  Значение поднято с 64 KiB, когда появились команды FCS-2: один `fscp2:`-wire вместе с набором
+  получателей перестал укладываться в 64 KiB. Изменение additive: хост, оставшийся на буфере
+  64 KiB, продолжает работать на меньших payload, а превышение лимита даёт `FFI_PAYLOAD_TOO_LARGE`
+  (−6) до разбора тела, поэтому `FFI_ABI_VERSION` остаётся 1.
+- Предел одного `fscp2:`-wire в ядре — 300 000 символов; inbound-команда дополнительно ограничена
+  `FFI_MAX_PAYLOAD`, поэтому хост сверяет оба предела до вызова `ffi_command`.
 - `user_data` принадлежит вызывающему и валиден до `ffi_unsubscribe`.
 - Callback — на выделенном Rust-потоке, без внутреннего lock, без реентерабельности.
 - `catch_unwind` на каждой `extern "C"` границе или `panic=abort`; unwind через FFI запрещён.
 - `ffi_poll_events` проверяет null/overflow/alignment; возвращает `BufferTooSmall` + required length.
 - Rust 2024: `#[unsafe(no_mangle)]`, `unsafe extern "C"`, `unsafe_op_in_unsafe_fn = "deny"`.
+
+### 1.1. Event kinds
+
+Номер — часть ABI: значение не переиспользуется и не перенумеровывается; breaking — новый номер и
+новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 13`, `all_events_mask = 0b1_1111_1111_1111`.
+Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artifacts/contracts/bridge`, §2.4).
+
+| kind | событие | payload (bridge DTO) | семантика |
+|---|---|---|---|
+| 1 | `bridge.ready` | `BridgeHandshake` | handshake принят; несёт согласованные версии ABI/schema |
+| 2 | `session.state` | `SessionStateDto` | token-free состояние сессии изменилось |
+| 3 | `state.snapshot` | `StateSnapshotDto` | полный state на `generation`; завершает `state.snapshot` |
+| 4 | `command.completed` | `CommandResultDto` | команда завершена; коррелят — `requestId` |
+| 5 | `metrics.dropped` | `DropCountersDto` | счётчики droppable-доставки (latest-wins) |
+| 6 | `transport.request` | `BridgeTransportRequestDto` | ядро просит хост выполнить один серверный вызов |
+| 7 | `fscp.bootstrap` | `FscpBootstrapEventDto` | исход `fscp.resolve` / `fscp.syncOnLogin` |
+| 8 | `fscp.epoch` | `FscpEpochEventDto` | вердикт `fscp.checkEpoch` |
+| 9 | `fscp.material` | `FscpMaterialEventDto` | token-free статус локального профиля |
+| 10 | `fscp.v2.material` | `FscpV2MaterialStateDto` | состояние v2-материала устройства (`fcs2`) |
+| 11 | `fscp.v2.session` | `FscpV2SessionDto` | сохранённая направленная сессия (`fcs2`) |
+| 12 | `fscp.v2.sent` | `FscpV2SentDto` | собранный и сохранённый `fscp2:` wire (`fcs2`) |
+| 13 | `fscp.v2.received` | `FscpV2ReceivedDto` | вердикт `fscp.v2.receiveDm` (`fcs2`) |
+
+- Типизированный результат асинхронной команды (7–13) приходит отдельным событием непосредственно
+  перед `command.completed`; оба replay-ятся при идемпотентном повторе `requestId`.
+- events 10–13 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
+  закреплён), но такие события не эмитит никогда.
 
 ## 2. Command ABI
 
@@ -52,8 +86,8 @@ int32_t ffi_cancel(uint64_t request_id);
   ожидание транспорта прерывается; результат, который успел появиться, отбрасывается.
   Завершённый `request_id` — no-op, неизвестный — `FFI_UNKNOWN_REQUEST`.
 - Типизированный результат асинхронной команды приходит отдельным событием
-  (`fscp.bootstrap`/`fscp.epoch`) непосредственно перед `command.completed`; оба replay-ятся при
-  идемпотентном повторе `request_id`.
+  (`fscp.bootstrap`/`fscp.epoch`/…/`fscp.v2.received`) непосредственно перед `command.completed`; оба
+  replay-ятся при идемпотентном повторе `request_id`. Полная таблица команд — §2.3.
 
 ### 2.1. Host transport seam
 
@@ -92,7 +126,88 @@ int32_t ffi_cancel(uint64_t request_id);
   стирания (аналог web lock/logout wipe в P6-2h). Пустой payload — v1-поведение: сессия
   очищается, материал остаётся.
 - Добавление additive: номера событий/команд v1–v2 не менялись, `FFI_ABI_VERSION` остаётся 1,
-  revision контракта — `BRIDGE_SCHEMA_VERSION = 3`.
+  revision контракта — `BRIDGE_SCHEMA_VERSION`. Версия 3 добавила material lifecycle
+  (status/clear/wipe и опциональный sign-out wipe), версия 4 — FCS-2 directed-session surface (§2.4).
+
+### 2.3. Command kinds
+
+Номер — часть ABI; значения 1–16 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
+`FFI_MAX_PAYLOAD` даёт `FFI_PAYLOAD_TOO_LARGE` до разбора.
+
+| kind | команда | payload | исполнение | результат |
+|---|---|---|---|---|
+| 1 | `bridge.handshake` | `BridgeHandshake` | синхронно | `bridge.ready` (+ `session.state`) + `command.completed` |
+| 2 | `state.snapshot` | `StateSnapshotRequest` | синхронно | `state.snapshot` — он же completion (`requestId` внутри события) |
+| 3 | `session.sign_out` | опциональный `SessionSignOutRequest` | синхронно; wipe — на worker-е | `command.completed` после стирания (§2.2) |
+| 4 | `bridge.ping` | нет | синхронно | `command.completed` (latency probe) |
+| 5 | `fscp.resolve` | `FscpResolveRequest` | асинхронно | `fscp.bootstrap` → `command.completed` |
+| 6 | `fscp.syncOnLogin` | `FscpSyncOnLoginRequest` | асинхронно | `fscp.bootstrap` → `command.completed` |
+| 7 | `fscp.checkEpoch` | `FscpCheckEpochRequest` | асинхронно | `fscp.epoch` → `command.completed` |
+| 8 | `transport.response` | `BridgeTransportResponseDto` | синхронно | `command.completed` |
+| 9 | `fscp.materialStatus` | `FscpMaterialRequest` | асинхронно | `fscp.material` → `command.completed` |
+| 10 | `fscp.clearMaterial` | `FscpMaterialRequest` | асинхронно | `command.completed` |
+| 11 | `fscp.wipeMaterial` | нет | асинхронно | `command.completed` |
+| 12 | `fscp.v2.materialEnsure` | `FscpV2MaterialEnsureRequest` | асинхронно, `fcs2` | `fscp.v2.material` → `command.completed` |
+| 13 | `fscp.v2.establishOutbound` | `FscpV2EstablishOutboundRequest` | асинхронно, `fcs2` | `fscp.v2.session` → `command.completed` |
+| 14 | `fscp.v2.establishInbound` | `FscpV2EstablishInboundRequest` | асинхронно, `fcs2` | `fscp.v2.session` → `command.completed` |
+| 15 | `fscp.v2.sendDm` | `FscpV2SendDmRequest` | асинхронно, `fcs2` | `fscp.v2.sent` → `command.completed` |
+| 16 | `fscp.v2.receiveDm` | `FscpV2ReceiveDmRequest` | асинхронно, `fcs2` | `fscp.v2.received` → `command.completed` |
+
+#### FCS-2 (`fcs2`) behavior
+
+- **Feature gate.** Номера 12–16 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
+  без неё тот же номер даёт `FFI_UNSUPPORTED_KIND` (−3), номер не переиспользуется и не
+  смягчается до no-op (`an_unknown_command_kind_is_refused` в `flora_client_ffi/src/lib.rs`).
+- **Execution.** Команды идут на общий worker, подчиняются тому же in-flight limit (`FFI_ASYNC_INFLIGHT_LIMIT`
+  = 8, далее `FFI_BACKPRESSURE`) и `ffi_cancel`; payload валидируется против bridge-DTO до запуска,
+  битый payload — `rejected`/`FFI_INVALID_ARGUMENT` без записи в стор
+  (`malformed_v2_payloads_are_rejected_before_any_write`).
+- **Results.** `materialEnsure` идемпотентна: материал генерируется один раз, повторный вызов
+  возвращает уже сохранённые ids (`hasMaterial: true`) — первый spec wins, поэтому хост сам сверяет
+  `deviceUuid`/`keyEpochId` ответа с запрошенными. `establishOutbound`/`establishInbound` возвращают
+  `sessionId`; `handshake` не `null` только у исходящей сессии — блок, который обязан объявить
+  первый `fscp2:`-wire. `sendDm` возвращает точный wire, который хост загружает без изменений.
+  `receiveDm` — `opened`/`stored`/`dropped`/`rejected`; `plaintextJson` есть только у
+  `opened`/`stored`, `rejection` — только у `rejected`. Исход `rejected` — защитный: он ставится
+  только на неизвестный вердикт ядра; отказ самого ядра приходит как `command.completed`
+  `rejected` + `FFI_FSCP_ERROR` без result-события.
+- **Граница секретов.** Через bridge в обе стороны не проходят приватные ключи, ratchet state и
+  plaintext исходящего сообщения; plaintext входящего приходит только как исход `receiveDm`. Это
+  правило то же, что для v1 material lifecycle (§2.2), и закреплено схемой (§2.4).
+- **Store lifecycle.** Runtime держит v2-сторы по owner (`BTreeMap<owner, Arc<Mutex<NativeV2Stores>>>`);
+  `session.sign_out` с `wipeLocalMaterial` снимает стор до `command.completed`, пустой payload
+  сохраняет материал (`signing_out_with_wipe_clears_the_v2_store`).
+- **Failures.** Сбой до типизированного исхода (fault стора, отказ энтропии, отказ бандла) —
+  `command.completed` со статусом `rejected` и `FFI_FSCP_ERROR` (−11); диагностическая строка — только
+  для логов, typed-статус приходит result-событием, когда операция до него дошла.
+- **Replay.** Завершённый `requestId` повторно отдаёт то же result-событие и `command.completed`
+  (`a_completed_v2_request_id_replays_its_event`).
+
+### 2.4. Bridge schema v4
+
+Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 4`), Rust-константа
+`BRIDGE_SCHEMA_VERSION = 4` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1, DTO
+генерируются из схемы (`cargo run -p flora-contracts-schema -- generate`), ручные зеркала запрещены.
+
+- Аддитивная цепь: v2 — асинхронные результаты FSCP и transport seam, v3 — material lifecycle и
+  опциональный sign-out wipe, v4 — FCS-2 directed-session surface (`fscp.v2.*` с событиями
+  material/session/sent/received). Ранние DTO не менялись.
+- Новые `$defs` v4: `FscpV2MaterialEnsureRequest`, `FscpV2MaterialStateDto`, `FscpV2HandshakeDto`,
+  `FscpV2EstablishOutboundRequest`, `FscpV2EstablishInboundRequest`, `FscpV2SessionDto`,
+  `FscpV2DeviceRefDto`, `FscpV2SendRecipientDto`, `FscpV2SendDmRequest`, `FscpV2SentDto`,
+  `FscpV2ReceiveOutcome`, `FscpV2SenderDeviceStatus`, `FscpV2ReceiveDmRequest`, `FscpV2ReceivedDto`.
+- Каждый объект закрытый: `additionalProperties: false`, camelCase, UUID как строки, бинарные
+  значения — unpadded base64url. Публичный транскрипт handshake: X25519 ephemeral key 32 B,
+  ML-KEM-768 ciphertext 1088 B (оба поля не секретны).
+- Пределы схемы: `oneTimePreKeyIds` ≤ 48 (уникальные, не пересекаются с signed pre-key),
+  `recipients`/`senderDevices`/`receiverDevices`/`senderOtherEpochDevices` ≤ 256, `wire` — точный
+  сохранённый текст (ядро ограничивает 300 000 символов, inbound-команда — `FFI_MAX_PAYLOAD`).
+- Fixtures — `artifacts/contracts/bridge/fixtures/fscp_v2_*` (green и red на каждое новое DTO);
+  crate-тесты прогоняют их через сгенерированные DTO с `deny_unknown_fields`, поэтому unknown key
+  или неверный enum отклоняются десериализацией.
+- Секреты не пересекают границу: в DTO v4 нет ни приватных ключей, ни ratchet state, ни plaintext
+  исходящего сообщения; `plaintext` в `FscpV2SendDmRequest` — компактный объект конверта, а не
+  результат в событии (`FscpV2SentDto` несёт только `wire`).
 
 ## 3. Доставка и backpressure
 
@@ -130,6 +245,10 @@ int32_t ffi_cancel(uint64_t request_id);
 - overflow critical → backpressure, no loss; overflow droppable → drop counters.
 - background/terminate/resume: critical state recoverable via snapshot; producer timeout; no UI-thread block.
 - snapshot after overflow/restart; generation mismatch → resync.
+- FCS-2 (`fcs2`): `materialEnsure` → `establish` → `sendDm` → `receiveDm` на одном owner-сторе;
+  повтор `requestId` → то же событие; payload > `FFI_MAX_PAYLOAD` → `FFI_PAYLOAD_TOO_LARGE`;
+  v2-kind без `fcs2` → `FFI_UNSUPPORTED_KIND`; битый payload → `rejected` без записи;
+  `sign_out` с `wipeLocalMaterial` снимает v2-стор, пустой payload — нет.
 - `catch_unwind`/`panic=abort`; unwind not across FFI.
 - FFI call/event latency budget — [`budgets.md`](../perf/budgets.md).
 

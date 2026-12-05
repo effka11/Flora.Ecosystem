@@ -63,8 +63,16 @@ export const EXPECTED_FEATURES = Object.freeze({
     "dep:thiserror",
     "dep:uuid",
   ]),
-  // FCS2-5a: the v2 web path is a passthrough layered on `fscp`.
-  fcs2: Object.freeze(["fscp", "fscp-client/fcs2"]),
+  // FCS2-5a: the v2 web path is a passthrough layered on `fscp`; the storage seam needs
+  // `flora-client-fscp/fcs2` for the v2 ports and device material, and the sealed v2 state
+  // format needs `serde` plus `zeroize` for the private halves.
+  fcs2: Object.freeze([
+    "fscp",
+    "fscp-client/fcs2",
+    "flora-client-fscp/fcs2",
+    "dep:serde",
+    "dep:zeroize",
+  ]),
 });
 
 /** Profiles built by the gate on the host, in order. */

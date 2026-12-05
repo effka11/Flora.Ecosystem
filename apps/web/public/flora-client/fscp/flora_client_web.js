@@ -318,6 +318,137 @@ export class FscpSessionState {
 if (Symbol.dispose) FscpSessionState.prototype[Symbol.dispose] = FscpSessionState.prototype.free;
 
 /**
+ * One owner-bound FCS-2 session handle for the browser artifact.
+ *
+ * Input and output cross the boundary as JSON strings; errors are the numeric
+ * [`super::WebFscpV2FacadeErrorCode`].
+ */
+export class FscpV2Handle {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        FscpV2HandleFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_fscpv2handle_free(ptr, 0);
+    }
+    /**
+     * Generate (or return) the device material for `spec_json`.
+     *
+     * # Errors
+     *
+     * Throws the `Store`/`Material`/`Malformed` code.
+     * @param {string} spec_json
+     * @returns {string}
+     */
+    ensure_material(spec_json) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(spec_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.fscpv2handle_ensure_material(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * Answer one handshake and return the stored `sessionId`.
+     *
+     * # Errors
+     *
+     * Throws the same codes as [`Self::establish_outbound`].
+     * @param {string} request_json
+     * @returns {Promise<string>}
+     */
+    establish_inbound(request_json) {
+        const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_establish_inbound(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
+     * Establish the initiator side and return `{ sessionId, handshake }`.
+     *
+     * # Errors
+     *
+     * Throws the `Store`/`Session`/`Bundle`/`Malformed`/`Crypto`/`MissingDeviceMaterial` code.
+     * @param {string} bundle_json
+     * @param {string | null} [recipient_one_time_pre_key_id]
+     * @returns {Promise<string>}
+     */
+    establish_outbound(bundle_json, recipient_one_time_pre_key_id) {
+        const ptr0 = passStringToWasm0(bundle_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        var ptr1 = isLikeNone(recipient_one_time_pre_key_id) ? 0 : passStringToWasm0(recipient_one_time_pre_key_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len1 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_establish_outbound(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        return ret;
+    }
+    /**
+     * Open an empty handle for `ownerUserUuid`.
+     *
+     * # Errors
+     *
+     * Throws the `Store` code when the owner normalizes to an empty string.
+     * @param {string} owner_user_uuid
+     */
+    constructor(owner_user_uuid) {
+        const ptr0 = passStringToWasm0(owner_user_uuid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_new(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        FscpV2HandleFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Gate, verify and decrypt one DM; returns `{ outcome, plaintextJson }`.
+     *
+     * # Errors
+     *
+     * Throws the `Store`/`Receive`/`Malformed`/`MissingDeviceMaterial` code.
+     * @param {string} request_json
+     * @returns {Promise<string>}
+     */
+    receive_dm(request_json) {
+        const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_receive_dm(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
+     * Build, sign and persist one DM; returns the exact `fscp2:` wire.
+     *
+     * # Errors
+     *
+     * Throws the `Store`/`Send`/`Malformed`/`Crypto`/`MissingDeviceMaterial` code.
+     * @param {string} request_json
+     * @returns {Promise<string>}
+     */
+    send_dm(request_json) {
+        const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_send_dm(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+}
+if (Symbol.dispose) FscpV2Handle.prototype[Symbol.dispose] = FscpV2Handle.prototype.free;
+
+/**
  * Browser-side entry to the transport core for the `core` profile.
  *
  * Built with the web adapters over `flora_client::SignalsStream`. `core` is token-free
@@ -1726,13 +1857,13 @@ function __wbg_get_imports() {
             return ret;
         }, arguments); },
         __wbindgen_cast_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 290, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 3, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__wasm_bindgen_3f09ff2c0132503b___JsValue__true_);
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 3, ret: Externref, inner_ret: Some(Externref) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__wasm_bindgen_3f09ff2c0132503b___JsValue__true_);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 316, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },
         __wbindgen_cast_0000000000000003: function(arg0, arg1) {
@@ -1794,6 +1925,9 @@ const FscpReplayGateFinalization = (typeof FinalizationRegistry === 'undefined')
 const FscpSessionStateFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_fscpsessionstate_free(ptr, 1));
+const FscpV2HandleFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_fscpv2handle_free(ptr, 1));
 const SignalsCoreFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_signalscore_free(ptr, 1));

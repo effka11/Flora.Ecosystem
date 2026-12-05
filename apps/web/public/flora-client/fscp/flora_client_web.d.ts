@@ -137,6 +137,65 @@ export class FscpSessionState {
 }
 
 /**
+ * One owner-bound FCS-2 session handle for the browser artifact.
+ *
+ * Input and output cross the boundary as JSON strings; errors are the numeric
+ * [`super::WebFscpV2FacadeErrorCode`].
+ */
+export class FscpV2Handle {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Generate (or return) the device material for `spec_json`.
+     *
+     * # Errors
+     *
+     * Throws the `Store`/`Material`/`Malformed` code.
+     */
+    ensure_material(spec_json: string): string;
+    /**
+     * Answer one handshake and return the stored `sessionId`.
+     *
+     * # Errors
+     *
+     * Throws the same codes as [`Self::establish_outbound`].
+     */
+    establish_inbound(request_json: string): Promise<string>;
+    /**
+     * Establish the initiator side and return `{ sessionId, handshake }`.
+     *
+     * # Errors
+     *
+     * Throws the `Store`/`Session`/`Bundle`/`Malformed`/`Crypto`/`MissingDeviceMaterial` code.
+     */
+    establish_outbound(bundle_json: string, recipient_one_time_pre_key_id?: string | null): Promise<string>;
+    /**
+     * Open an empty handle for `ownerUserUuid`.
+     *
+     * # Errors
+     *
+     * Throws the `Store` code when the owner normalizes to an empty string.
+     */
+    constructor(owner_user_uuid: string);
+    /**
+     * Gate, verify and decrypt one DM; returns `{ outcome, plaintextJson }`.
+     *
+     * # Errors
+     *
+     * Throws the `Store`/`Receive`/`Malformed`/`MissingDeviceMaterial` code.
+     */
+    receive_dm(request_json: string): Promise<string>;
+    /**
+     * Build, sign and persist one DM; returns the exact `fscp2:` wire.
+     *
+     * # Errors
+     *
+     * Throws the `Store`/`Send`/`Malformed`/`Crypto`/`MissingDeviceMaterial` code.
+     */
+    send_dm(request_json: string): Promise<string>;
+}
+
+/**
  * Browser-side entry to the transport core for the `core` profile.
  *
  * Built with the web adapters over `flora_client::SignalsStream`. `core` is token-free
@@ -723,6 +782,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_fscpreplaygate_free: (a: number, b: number) => void;
     readonly __wbg_fscpsessionstate_free: (a: number, b: number) => void;
+    readonly __wbg_fscpv2handle_free: (a: number, b: number) => void;
     readonly __wbg_signalscore_free: (a: number, b: number) => void;
     readonly applyShadowImport: (a: number, b: number) => any;
     readonly dryRunProductionImport: (a: number, b: number) => any;
@@ -768,6 +828,12 @@ export interface InitOutput {
     readonly fscpsessionstate_openDmEnvelope: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly fscpsessionstate_openDmEnvelopeGated: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly fscpsessionstate_persistSessionState: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
+    readonly fscpv2handle_ensure_material: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly fscpv2handle_establish_inbound: (a: number, b: number, c: number) => any;
+    readonly fscpv2handle_establish_outbound: (a: number, b: number, c: number, d: number, e: number) => any;
+    readonly fscpv2handle_new: (a: number, b: number) => [number, number, number];
+    readonly fscpv2handle_receive_dm: (a: number, b: number, c: number) => any;
+    readonly fscpv2handle_send_dm: (a: number, b: number, c: number) => any;
     readonly planShadowImport: (a: number, b: number) => [number, number, number, number];
     readonly signalscore_new: () => [number, number, number];
     readonly signalscore_runAttempt: (a: number, b: any) => any;

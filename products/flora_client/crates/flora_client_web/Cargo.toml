@@ -43,10 +43,18 @@ fscp = [
   "dep:thiserror",
 ]
 # FCS-2 web path (`documents/plan/implementation_plan.md` `FCS2-5a`). Passthrough only: the v2
-# kernel stays in `fscp-client`, which enables `fscp-core/fcs2` and `fscp-crypto/fcs2`. Layered on
-# `fscp`, so `--features fscp` keeps the transport-free v1 surface and `--features fscp,fcs2` adds the v2
-# exports; `default`/`core` stay untouched.
-fcs2 = ["fscp", "fscp-client/fcs2"]
+# kernel stays in `fscp-client`, which enables `fscp-core/fcs2` and `fscp-crypto/fcs2`; the v2
+# orchestration and device material live in `flora-client-fscp` behind the same feature, so the
+# web storage seam can implement its ports. Layered on `fscp`, so `--features fscp` keeps the
+# transport-free v1 surface and `--features fscp,fcs2` adds the v2 exports; `default`/`core` stay
+# untouched.
+fcs2 = [
+  "fscp",
+  "fscp-client/fcs2",
+  "flora-client-fscp/fcs2",
+  "dep:serde",
+  "dep:zeroize",
+]
 
 [dependencies]
 # Optional domain crates selected by the profile. `flora-client-api-contracts` is not a direct
@@ -63,8 +71,11 @@ fscp-crypto = { path = "../../../fscp/crates/fscp_crypto", optional = true }
 # Web platform surface of the `core` profile adapters (`next_architecture.md` §8.1: `flora-client-web`
 # owns `web-sys`/`js-sys`). Optional so `default` links nothing.
 js-sys = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
+# The durable FCS-2 state holds private halves in `Zeroizing` buffers.
+zeroize = { workspace = true, optional = true }
 # The `fscp` facade parses the caller's explicit wire ids (`buildDmEnvelope`); the type must be
 # nameable on the host as well, because the crate's profile checks build `fscp` for `x86_64`.
 # Optional and enabled by `fscp`, so `default` and `core` stay free of it; the target-specific

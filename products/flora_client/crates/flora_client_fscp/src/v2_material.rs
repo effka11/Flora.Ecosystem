@@ -29,6 +29,13 @@
 //! [`SecureRandom`]; [`FscpV2DeviceMaterialV2::from_parts`] is the explicit
 //! import path for backup/web and tests and validates every key length and id.
 //!
+//! [`FscpV2DeviceMaterialV2::export_parts`] and
+//! [`FscpV2DeviceMaterialV2::from_owned_parts`] carry the same halves in owned
+//! form for the durable web path (`FCS2-5a`): a host seals the bytes with the
+//! platform keystore (sealed IndexedDB vault, key backup) and rebuilds the
+//! material through the same validation as any backup import. Export exists for
+//! that vault only — never log it, print it, or hand it across the JS boundary.
+//!
 //! # Redaction
 //!
 //! `Debug` prints ids and counts only. There are deliberately no getters for
@@ -53,9 +60,10 @@ use fscp_crypto::ed25519::{
     ED25519_SIGNATURE_BYTES, Ed25519Keypair,
 };
 use fscp_crypto::v2::{
-    ML_KEM_768_ENCAPSULATION_KEY_BYTES, MlKem768Ciphertext, MlKem768DecapsulationKey,
-    MlKem768EncapsulationKey, SecureRandom, X25519_PUBLIC_KEY_BYTES, X25519_SECRET_KEY_BYTES,
-    X25519PublicKey, X25519SecretKey, random_bytes_v2,
+    ML_KEM_768_DECAPSULATION_KEY_SEED_BYTES, ML_KEM_768_ENCAPSULATION_KEY_BYTES,
+    MlKem768Ciphertext, MlKem768DecapsulationKey, MlKem768EncapsulationKey, SecureRandom,
+    X25519_PUBLIC_KEY_BYTES, X25519_SECRET_KEY_BYTES, X25519PublicKey, X25519SecretKey,
+    random_bytes_v2,
 };
 use ml_dsa::Keypair as _;
 use serde_json::{Value, json};
@@ -129,6 +137,97 @@ pub struct FscpV2PreviewKeyPartsV2<'a> {
     pub dh_secret_key: &'a [u8],
     /// ML-KEM-768 decapsulation seed (`d ‖ z`, 64 bytes).
     pub ml_kem_seed: &'a [u8],
+}
+
+/// Owned copy of every private half of [`FscpV2DeviceMaterialV2`].
+///
+/// This is the export surface of the durable web path (`FCS2-5a`): a host seals
+/// these bytes with the platform keystore and rebuilds the material with
+/// [`FscpV2DeviceMaterialV2::from_owned_parts`]. The value is key material — it
+/// must never be logged, printed or returned across the JS boundary, and its
+/// `Debug` prints ids and counts only.
+///
+/// Canonical forms: Ed25519 halves are 32-byte seeds (not the 64-byte libsodium
+/// `seed ‖ public` secret key), ML-DSA-65 halves are 32-byte FIPS 204 `ξ` seeds,
+/// ML-KEM-768 halves are 64-byte FIPS 203 `d ‖ z` seeds, X25519 halves are
+/// 32-byte scalars. Every secret is [`Zeroizing`] and is wiped on drop; the type
+/// is not `Clone`.
+pub struct FscpV2DeviceMaterialPartsOwnedV2 {
+    /// `userUuid` the device belongs to.
+    pub user_uuid: Uuid,
+    /// `deviceUuid` of this device.
+    pub device_uuid: Uuid,
+    /// `keyEpochId` this device signs for.
+    pub key_epoch_id: Uuid,
+    /// `signedPreKeyId`.
+    pub signed_pre_key_id: Uuid,
+    /// X25519 identity DH secret (32 bytes).
+    pub identity_dh_secret_key: Zeroizing<[u8; X25519_SECRET_KEY_BYTES]>,
+    /// Ed25519 device signing seed (32 bytes).
+    pub signing_ed25519_secret_key: Zeroizing<[u8; ED25519_SEED_BYTES]>,
+    /// ML-DSA-65 device signing seed (32 bytes).
+    pub signing_ml_dsa_65_seed: Zeroizing<[u8; ML_DSA_65_SEED_BYTES]>,
+    /// X25519 signed pre-key secret (32 bytes).
+    pub signed_pre_key_dh_secret_key: Zeroizing<[u8; X25519_SECRET_KEY_BYTES]>,
+    /// ML-KEM-768 decapsulation seed (`d ‖ z`, 64 bytes).
+    pub signed_pre_key_ml_kem_seed: Zeroizing<[u8; ML_KEM_768_DECAPSULATION_KEY_SEED_BYTES]>,
+    /// Signed one-time pre-keys (≤ 48; the pool may be empty).
+    pub one_time_pre_keys: Vec<FscpV2OneTimePreKeyPartsOwnedV2>,
+    /// Account identity Ed25519 seed (32 bytes).
+    pub account_identity_ed25519_secret_key: Zeroizing<[u8; ED25519_SEED_BYTES]>,
+    /// Account identity ML-DSA-65 signing seed (32 bytes).
+    pub account_identity_ml_dsa_65_seed: Zeroizing<[u8; ML_DSA_65_SEED_BYTES]>,
+    /// Optional preview key (`None` for a native device, D28/D39).
+    pub preview_key: Option<FscpV2PreviewKeyPartsOwnedV2>,
+}
+
+impl core::fmt::Debug for FscpV2DeviceMaterialPartsOwnedV2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FscpV2DeviceMaterialPartsOwnedV2")
+            .field("user_uuid", &self.user_uuid)
+            .field("device_uuid", &self.device_uuid)
+            .field("key_epoch_id", &self.key_epoch_id)
+            .field("signed_pre_key_id", &self.signed_pre_key_id)
+            .field("one_time_pre_key_count", &self.one_time_pre_keys.len())
+            .field("has_preview_key", &self.preview_key.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Owned one-time pre-key of [`FscpV2DeviceMaterialPartsOwnedV2`].
+pub struct FscpV2OneTimePreKeyPartsOwnedV2 {
+    /// `preKeyId`.
+    pub pre_key_id: Uuid,
+    /// X25519 secret scalar (32 bytes).
+    pub dh_secret_key: Zeroizing<[u8; X25519_SECRET_KEY_BYTES]>,
+    /// ML-KEM-768 decapsulation seed (`d ‖ z`, 64 bytes).
+    pub ml_kem_seed: Zeroizing<[u8; ML_KEM_768_DECAPSULATION_KEY_SEED_BYTES]>,
+}
+
+impl core::fmt::Debug for FscpV2OneTimePreKeyPartsOwnedV2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FscpV2OneTimePreKeyPartsOwnedV2")
+            .field("pre_key_id", &self.pre_key_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Owned preview key of [`FscpV2DeviceMaterialPartsOwnedV2`].
+pub struct FscpV2PreviewKeyPartsOwnedV2 {
+    /// `keyId`.
+    pub key_id: Uuid,
+    /// X25519 secret scalar (32 bytes).
+    pub dh_secret_key: Zeroizing<[u8; X25519_SECRET_KEY_BYTES]>,
+    /// ML-KEM-768 decapsulation seed (`d ‖ z`, 64 bytes).
+    pub ml_kem_seed: Zeroizing<[u8; ML_KEM_768_DECAPSULATION_KEY_SEED_BYTES]>,
+}
+
+impl core::fmt::Debug for FscpV2PreviewKeyPartsOwnedV2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FscpV2PreviewKeyPartsOwnedV2")
+            .field("key_id", &self.key_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Ids [`FscpV2DeviceMaterialV2::generate`] needs before it draws randomness.
@@ -318,6 +417,104 @@ impl FscpV2DeviceMaterialV2 {
             preview_key,
         }
         .finish()
+    }
+
+    /// Export every private half as owned, zeroizing bytes.
+    ///
+    /// The durable web path (`FCS2-5a`) seals the result with the platform
+    /// keystore (sealed IndexedDB vault, key backup) and rebuilds the material
+    /// with [`Self::from_owned_parts`]. This is the only way private halves
+    /// leave the material, and it is deliberately bulk rather than per-key: no
+    /// getter exposes a single half. Never log or print the result, and never
+    /// return it across the JS boundary.
+    ///
+    /// Ed25519 halves are exported as the canonical 32-byte seed (the 64-byte
+    /// libsodium `seed ‖ public` secret key is never produced here), ML-DSA-65
+    /// as the 32-byte FIPS 204 `ξ` seed, and ML-KEM-768 as the 64-byte FIPS 203
+    /// `d ‖ z` seed, so the export equals what [`Self::from_parts`] accepts.
+    #[must_use]
+    pub fn export_parts(&self) -> FscpV2DeviceMaterialPartsOwnedV2 {
+        FscpV2DeviceMaterialPartsOwnedV2 {
+            user_uuid: self.user_uuid,
+            device_uuid: self.device_uuid,
+            key_epoch_id: self.key_epoch_id,
+            signed_pre_key_id: self.signed_pre_key_id,
+            identity_dh_secret_key: Zeroizing::new(*self.identity_dh_secret_key.as_bytes()),
+            signing_ed25519_secret_key: ed25519_seed(&self.signing_ed25519),
+            signing_ml_dsa_65_seed: ml_dsa_seed(&self.signing_ml_dsa),
+            signed_pre_key_dh_secret_key: Zeroizing::new(
+                *self.signed_pre_key_dh_secret_key.as_bytes(),
+            ),
+            signed_pre_key_ml_kem_seed: Zeroizing::new(*self.signed_pre_key_ml_kem.as_seed_bytes()),
+            one_time_pre_keys: self
+                .one_time_pre_keys
+                .iter()
+                .map(|(pre_key_id, dh, ml_kem)| FscpV2OneTimePreKeyPartsOwnedV2 {
+                    pre_key_id: *pre_key_id,
+                    dh_secret_key: Zeroizing::new(*dh.as_bytes()),
+                    ml_kem_seed: Zeroizing::new(*ml_kem.as_seed_bytes()),
+                })
+                .collect(),
+            account_identity_ed25519_secret_key: ed25519_seed(&self.account_identity_ed25519),
+            account_identity_ml_dsa_65_seed: ml_dsa_seed(&self.account_identity_ml_dsa),
+            preview_key: self.preview_key.as_ref().map(|(key_id, dh, ml_kem)| {
+                FscpV2PreviewKeyPartsOwnedV2 {
+                    key_id: *key_id,
+                    dh_secret_key: Zeroizing::new(*dh.as_bytes()),
+                    ml_kem_seed: Zeroizing::new(*ml_kem.as_seed_bytes()),
+                }
+            }),
+        }
+    }
+
+    /// Rebuild material from an [`Self::export_parts`] value.
+    ///
+    /// Every secret is handed to [`Self::from_parts`] as a borrow, so the id and
+    /// pool rules are exactly those of a backup import: a duplicated one-time
+    /// pre-key id, a role collision or an over-full pool fails with the same
+    /// typed error, and nothing is copied twice. Length errors cannot surface
+    /// on this path — the owned fields are fixed-size arrays.
+    ///
+    /// # Errors
+    ///
+    /// [`FscpV2DeviceMaterialError::TooManyOneTimePreKeys`],
+    /// [`FscpV2DeviceMaterialError::DuplicateOneTimePreKeyId`] or
+    /// [`FscpV2DeviceMaterialError::PreKeyIdCollision`] for a bad pool.
+    pub fn from_owned_parts(
+        parts: FscpV2DeviceMaterialPartsOwnedV2,
+    ) -> Result<Self, FscpV2DeviceMaterialError> {
+        let one_time_pre_keys: Vec<FscpV2OneTimePreKeyPartsV2<'_>> = parts
+            .one_time_pre_keys
+            .iter()
+            .map(|entry| FscpV2OneTimePreKeyPartsV2 {
+                pre_key_id: entry.pre_key_id,
+                dh_secret_key: &entry.dh_secret_key[..],
+                ml_kem_seed: &entry.ml_kem_seed[..],
+            })
+            .collect();
+        let preview_key = parts
+            .preview_key
+            .as_ref()
+            .map(|preview| FscpV2PreviewKeyPartsV2 {
+                key_id: preview.key_id,
+                dh_secret_key: &preview.dh_secret_key[..],
+                ml_kem_seed: &preview.ml_kem_seed[..],
+            });
+        Self::from_parts(FscpV2DeviceMaterialPartsV2 {
+            user_uuid: parts.user_uuid,
+            device_uuid: parts.device_uuid,
+            key_epoch_id: parts.key_epoch_id,
+            signed_pre_key_id: parts.signed_pre_key_id,
+            identity_dh_secret_key: &parts.identity_dh_secret_key[..],
+            signing_ed25519_secret_key: &parts.signing_ed25519_secret_key[..],
+            signing_ml_dsa_65_seed: &parts.signing_ml_dsa_65_seed[..],
+            signed_pre_key_dh_secret_key: &parts.signed_pre_key_dh_secret_key[..],
+            signed_pre_key_ml_kem_seed: &parts.signed_pre_key_ml_kem_seed[..],
+            one_time_pre_keys: &one_time_pre_keys,
+            account_identity_ed25519_secret_key: &parts.account_identity_ed25519_secret_key[..],
+            account_identity_ml_dsa_65_seed: &parts.account_identity_ml_dsa_65_seed[..],
+            preview_key,
+        })
     }
 
     /// `userUuid`.
@@ -930,6 +1127,28 @@ fn ml_dsa_signing_key(
         .map_err(|_| FscpV2DeviceMaterialError::Malformed(field))?;
     let seed = Zeroizing::new(seed);
     Ok(ml_dsa::SigningKey::from_seed(&ml_dsa::Seed::from(*seed)))
+}
+
+/// Canonical 32-byte seed of an Ed25519 keypair (`seed ‖ public`, first half).
+///
+/// The libsodium secret key is copied byte by byte instead of sliced so no
+/// unchecked length conversion can panic; the pair is fixed at 64/32 bytes.
+fn ed25519_seed(keypair: &Ed25519Keypair) -> Zeroizing<[u8; ED25519_SEED_BYTES]> {
+    let secret_key = keypair.secret_key_bytes();
+    let mut seed = Zeroizing::new([0_u8; ED25519_SEED_BYTES]);
+    for (dst, src) in seed.iter_mut().zip(secret_key.iter()) {
+        *dst = *src;
+    }
+    seed
+}
+
+/// FIPS 204 `ξ` seed of an ML-DSA-65 signing key.
+fn ml_dsa_seed(key: &ml_dsa::SigningKey<ml_dsa::MlDsa65>) -> Zeroizing<[u8; ML_DSA_65_SEED_BYTES]> {
+    let mut seed = Zeroizing::new([0_u8; ML_DSA_65_SEED_BYTES]);
+    for (dst, src) in seed.iter_mut().zip(key.as_seed().iter()) {
+        *dst = *src;
+    }
+    seed
 }
 
 fn domain_preimage(domain: &str, canonical: &[u8]) -> Vec<u8> {

@@ -25,6 +25,12 @@
 //! | [`flora_client_state::KeyMetaStore`] | [`IdbKeyMetaStore`] | IndexedDB `keyMeta` |
 //! | `flora_client_fscp::E2eApi` | [`fscp_transport::WebE2eApi`] | the host JS callback stored by `fscp_transport_set` |
 //!
+//! The `fcs2` feature adds the FCS-2 storage seam ([`fscp_v2_store`]): the v2 replay, outbox,
+//! device and session ports over one bounded `RefCell`, plus the private device material of one
+//! device/epoch. [`fscp_v2_persist`] is its durability adapter: the whole state is sealed as one
+//! `fscp.v2` envelope under a non-extractable DEK in the same IndexedDB profile, and only the
+//! ciphertext ever reaches disk.
+//!
 //! The adapters are Rust API for the later `wasm-entry` composition (Stage 2B, P4). Only the
 //! facade functions are exported across the wasm boundary: [`SignalsCore`], the state self-checks,
 //! `planShadowImport`/`applyShadowImport`, `dryRunProductionImport` and the `fscp` facade
@@ -49,6 +55,12 @@ pub mod fscp;
 pub mod fscp_facade;
 #[cfg(feature = "fscp")]
 pub mod fscp_transport;
+#[cfg(feature = "fcs2")]
+pub mod fscp_v2_facade;
+#[cfg(feature = "fcs2")]
+pub mod fscp_v2_persist;
+#[cfg(feature = "fcs2")]
+pub mod fscp_v2_store;
 #[cfg(all(feature = "bindings", feature = "fscp"))]
 pub mod production_import;
 pub mod rng;
@@ -87,6 +99,22 @@ pub use fscp_transport::{
     FscpTransportOperation, FscpTransportReply, FscpTransportRequest, JsTransport, WasmJsTransport,
     WebE2eApi, configured_api, parse_transport_reply,
 };
+#[cfg(all(feature = "fcs2", target_arch = "wasm32"))]
+pub use fscp_v2_facade::FscpV2Handle;
+#[cfg(feature = "fcs2")]
+pub use fscp_v2_facade::{
+    WebFscpV2FacadeError, WebFscpV2FacadeErrorCode, WebV2DeviceRef, WebV2Handshake,
+    WebV2InboundRequest, WebV2MaterialSpec, WebV2MaterialState, WebV2ReceiveOutcome,
+    WebV2ReceiveOutcomeKind, WebV2ReceiveRequest, WebV2SendRecipient, WebV2SendRequest,
+    WebV2SenderDeviceStatus,
+};
+#[cfg(feature = "fcs2")]
+pub use fscp_v2_persist::{
+    FSCP_V2_DEK_ID, FSCP_V2_KIND, IdbV2Vault, SealedV2Platform, V2StatePlatform, V2StateSealer,
+    V2StateVault, WebCryptoV2Sealer, web_v2_platform,
+};
+#[cfg(feature = "fcs2")]
+pub use fscp_v2_store::{WebFscpV2Store, WebFscpV2StoreError};
 #[cfg(all(feature = "bindings", feature = "fscp"))]
 pub use production_import::dry_run_production_import_facade;
 pub use rng::WebRng;
