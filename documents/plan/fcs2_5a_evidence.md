@@ -1,10 +1,11 @@
 # FCS2-5a evidence — budgets, web v2 path, import scans, exact strings, E2E/FSM matrix
 
-Status: evidence recorded 2026-12-01, re-measured 2026-12-05 after `5a-web` slice 13
-(persisted-wire retry/ack surface). Scope: `5a-evidence` exit (budgets + E2E evidence), the
-`FCS2-3a-1b` cutover matrix and the `5a-web` surface through slice 13. This document records what
-is machine-checked in the repository, what was driven in a real browser, and what stays an
-environment-gated or operator step; it does not invent a green result for a run that did not
+Status: evidence recorded 2026-12-01, re-measured 2026-12-05 after the bootstrap wasm entry
+(`5a-web` slices 18–20b: bootstrap host orchestration, web epoch-state vaults, `postEpochs` adapter
+and the `bootstrap_epoch`/`bootstrap_discard` exports). Scope: `5a-evidence` exit (budgets + E2E
+evidence), the `FCS2-3a-1b` cutover matrix and the `5a-web` surface through slice 20b. This document
+records what is machine-checked in the repository, what was driven in a real browser, and what stays
+an environment-gated or operator step; it does not invent a green result for a run that did not
 happen.
 
 ## 1. Budgets
@@ -18,7 +19,7 @@ brotli sizes are node `zlib` defaults:
 | `fscp` | `cargo build -p flora-client-web --target wasm32-unknown-unknown --release --features fscp` | 678 953 B | 138 510 B | 85 122 B |
 | `fscp,fcs2` | same with `--features fscp,fcs2` | 2 005 144 B | 571 071 B | 398 643 B |
 | `fscp,bindings` | same with `--features fscp,bindings`, then `wasm-bindgen --target web` | 1 730 627 B | 570 921 B | 427 589 B |
-| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 2 645 059 B | 825 966 B | 596 725 B |
+| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 2 889 525 B | 891 249 B | 642 835 B |
 
 Delta of the served shape (`fscp,bindings` → `fscp,fcs2,bindings`): +914 432 B raw (+52.8 %),
 +255 045 B gzip (+44.7 %), +169 136 B brotli (+39.6 %). The delta is the FCS-2 feature set itself:
@@ -28,7 +29,7 @@ top of `fscp`, plus the directed-session orchestration and the `FscpV2Handle` en
 Two families are listed because they answer different questions: the plain `cargo` rows are the
 exact commands the plan names, and the `bindings` rows are the shape the browser loads (`fscp` is
 shipped with the additive `bindings` feature). The budget applies to the served shape, so that row
-is the comparison of record: 825 966 B gzip / 596 725 B brotli, under the `fscp` budget of ≤ 1.1 MB
+is the comparison of record: 891 249 B gzip / 642 835 B brotli, under the `fscp` budget of ≤ 1.1 MB
 compressed. Slice 4/5 added the sealed IndexedDB adapter and the durable `open`/`persist` handle
 entries: +93 010 B raw / +52 835 B gzip / +35 389 B brotli over the 2026-12-04 served shape. Slice
 12a added the `device_bundle` wasm entry that exposes the stored active bundle as the §3.3
@@ -36,7 +37,10 @@ envelope copy for `senderDeviceKeyBundle`: +23 390 B raw / +3 960 B gzip / +3 18
 2026-12-05 slice 5 served shape. Slice 13 added the `retry_pending_send` wasm entry that exposes
 the kernel persisted-wire retry/ack decision: +21 515 B raw / +7 529 B gzip / +4 158 B brotli over
 the 2026-12-05 slice 12a served shape (the plain `fscp,fcs2` row moved +22 275 B raw / +7 286 B
-gzip / +4 626 B brotli over the same slice-12a build).
+gzip / +4 626 B brotli over the same slice-12a build). Slices 18–20b linked the bootstrap path
+(epoch builders, Argon2id first-epoch backup sealing, the web epoch-state vaults and the
+`bootstrap_epoch`/`bootstrap_discard` entries): +244 466 B raw / +65 283 B gzip / +46 110 B brotli
+over the slice-13 served shape.
 
 `node tools/check_client_web_features.mjs`: feature map exact (`default`, `bindings`, `core`,
 `fscp`, `fcs2`), 4 host profiles and 4 wasm32 profiles built, the `core` profile links no FSCP
@@ -44,7 +48,7 @@ crate and no `[native-session]` feature.
 
 The checked-in artifact `apps/web/public/flora-client/fscp/flora_client_web_bg.wasm` was rebuilt
 on 2026-12-05 by `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2`; its `.d.ts` carries
-`FscpV2Handle.open/persist/is_durable/device_bundle/retry_pending_send`. Historical: the 2026-12-02 artifact (1 757 488 B raw /
+`FscpV2Handle.open/persist/is_durable/device_bundle/retry_pending_send/bootstrap_epoch/bootstrap_discard`. Historical: the 2026-12-02 artifact (1 757 488 B raw /
 579 806 B gzip) predated the v2 facade, and the `execution_record.md` baseline (2026-11-30:
 980 612 B / 328 602 B gzip) predated the full facade as well.
 

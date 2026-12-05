@@ -278,6 +278,22 @@ pub enum FscpV2DeviceMaterialError {
     Rotation(#[from] EpochRotationErrorV2),
 }
 
+/// Owned public halves of one one-time pre-key of [`FscpV2DeviceMaterialV2`].
+///
+/// [`FscpV2DeviceMaterialV2::one_time_pre_key_publics`] returns the pool in
+/// pool order with the same values [`FscpV2DeviceMaterialV2::active_device_bundle`]
+/// publishes, so a host can assemble [`RotationDevicePublicKeysV2`] for a fresh
+/// device without reading a private field. The value carries nothing secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FscpV2OneTimePreKeyPublicV2 {
+    /// `preKeyId`.
+    pub pre_key_id: Uuid,
+    /// `dhPublicKeyBase64Url` half, decoded.
+    pub dh_public_key: [u8; X25519_PUBLIC_KEY_BYTES],
+    /// `mlKemPublicKeyBase64Url` half, decoded.
+    pub ml_kem_public_key: Vec<u8>,
+}
+
 /// Private halves of one v2 device for one key epoch.
 ///
 /// Built by [`FscpV2DeviceMaterialV2::generate`] for a genesis device or by
@@ -547,6 +563,23 @@ impl FscpV2DeviceMaterialV2 {
         self.one_time_pre_keys.len()
     }
 
+    /// Public halves of the one-time pre-key pool, in pool order.
+    ///
+    /// The values match `oneTimePreKeys` in [`Self::active_device_bundle`], so a
+    /// host can assemble [`RotationDevicePublicKeysV2`] for a fresh device
+    /// without reading a private half.
+    #[must_use]
+    pub fn one_time_pre_key_publics(&self) -> Vec<FscpV2OneTimePreKeyPublicV2> {
+        self.one_time_pre_keys
+            .iter()
+            .map(|(pre_key_id, dh, ml_kem)| FscpV2OneTimePreKeyPublicV2 {
+                pre_key_id: *pre_key_id,
+                dh_public_key: *dh.public_key().as_bytes(),
+                ml_kem_public_key: ml_kem.encapsulation_key().to_bytes().to_vec(),
+            })
+            .collect()
+    }
+
     /// Whether this device publishes a preview key.
     #[must_use]
     pub fn has_preview_key(&self) -> bool {
@@ -713,15 +746,7 @@ impl FscpV2DeviceMaterialV2 {
     /// [`FscpV2DeviceMaterialError::Rotation`] when the kernel rejects the
     /// assembly or either signature.
     pub fn active_device_bundle(&self) -> Result<Value, FscpV2DeviceMaterialError> {
-        let one_time_pre_keys_public: Vec<OneTimePreKeyPublicV2> = self
-            .one_time_pre_keys
-            .iter()
-            .map(|(pre_key_id, dh, ml_kem)| OneTimePreKeyPublicV2 {
-                pre_key_id: *pre_key_id,
-                dh_public_key: *dh.public_key().as_bytes(),
-                ml_kem_public_key: ml_kem.encapsulation_key().to_bytes(),
-            })
-            .collect();
+        let one_time_pre_keys_public = self.one_time_pre_key_publics();
         let one_time_pre_keys: Vec<RotationOneTimePreKeyV2<'_>> = one_time_pre_keys_public
             .iter()
             .map(|key| RotationOneTimePreKeyV2 {
@@ -1062,13 +1087,6 @@ impl OwnedParts {
             preview_key: self.preview_key,
         })
     }
-}
-
-/// Public halves allocated while building the active bundle.
-struct OneTimePreKeyPublicV2 {
-    pre_key_id: Uuid,
-    dh_public_key: [u8; X25519_PUBLIC_KEY_BYTES],
-    ml_kem_public_key: [u8; ML_KEM_768_ENCAPSULATION_KEY_BYTES],
 }
 
 /// Public halves allocated while building the active bundle.

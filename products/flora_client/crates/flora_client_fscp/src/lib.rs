@@ -70,6 +70,8 @@ pub mod v2;
 #[cfg(feature = "fcs2")]
 pub mod v2_backup;
 #[cfg(feature = "fcs2")]
+pub mod v2_bootstrap;
+#[cfg(feature = "fcs2")]
 pub mod v2_d2d;
 #[cfg(feature = "fcs2")]
 pub mod v2_material;

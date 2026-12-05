@@ -146,6 +146,29 @@ export class FscpV2Handle {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Drop a persisted bootstrap attempt without touching the local history.
+     *
+     * # Errors
+     *
+     * Throws the `Bootstrap` code when the kernel refuses the owner or the vault fails, and
+     * the `Store` code when the durable write fails.
+     */
+    bootstrap_discard(): Promise<void>;
+    /**
+     * Create the first v2 primary epoch for this handle's owner.
+     *
+     * `request_json` is the closed camelCase bootstrap request; the result is the closed
+     * outcome JSON (`{"status":"bootstrapped",...}` or `{"status":"rejected",...}`).
+     * The host transport must be configured first; without the callback the call fails
+     * closed with the `Bootstrap` code instead of reaching the store.
+     *
+     * # Errors
+     *
+     * Throws the `Malformed` code for a bad request and the `Bootstrap` code for a missing
+     * transport, a kernel refusal or a transport failure.
+     */
+    bootstrap_epoch(request_json: string): Promise<string>;
+    /**
      * Return the §3.3 envelope copy of the stored device's active bundle as JSON.
      *
      * # Errors
@@ -875,6 +898,8 @@ export interface InitOutput {
     readonly fscpsessionstate_openDmEnvelope: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly fscpsessionstate_openDmEnvelopeGated: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly fscpsessionstate_persistSessionState: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
+    readonly fscpv2handle_bootstrap_discard: (a: number) => any;
+    readonly fscpv2handle_bootstrap_epoch: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_device_bundle: (a: number) => [number, number, number, number];
     readonly fscpv2handle_ensure_material: (a: number, b: number, c: number) => [number, number, number, number];
     readonly fscpv2handle_establish_inbound: (a: number, b: number, c: number) => any;

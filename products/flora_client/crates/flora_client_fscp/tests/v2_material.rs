@@ -532,3 +532,43 @@ fn from_parts_supports_a_preview_key() {
         uuid(PREVIEW_KEY).to_string()
     );
 }
+
+#[test]
+fn one_time_pre_key_publics_match_the_active_bundle() {
+    let material = deterministic_material(false);
+    let publics = material.one_time_pre_key_publics();
+    assert_eq!(publics.len(), material.one_time_pre_key_count());
+    assert_eq!(publics.len(), 2);
+    assert_eq!(publics[0].pre_key_id, uuid(ONE_TIME_PRE_KEY_A));
+    assert_eq!(publics[1].pre_key_id, uuid(ONE_TIME_PRE_KEY_B));
+
+    let bundle = material.active_device_bundle().expect("active bundle");
+    let published = bundle["oneTimePreKeys"].as_array().expect("published pool");
+    assert_eq!(published.len(), publics.len());
+
+    for (public, entry) in publics.iter().zip(published) {
+        assert_eq!(
+            entry["preKeyId"].as_str().expect("preKeyId"),
+            public.pre_key_id.to_string()
+        );
+        assert_eq!(
+            decode_array::<32>(&entry["dhPublicKeyBase64Url"]),
+            public.dh_public_key
+        );
+        assert_eq!(
+            decode(&entry["mlKemPublicKeyBase64Url"]),
+            public.ml_kem_public_key
+        );
+    }
+}
+
+#[test]
+fn one_time_pre_key_publics_are_empty_for_an_empty_pool() {
+    let mut parts = deterministic_material(false).export_parts();
+    assert_eq!(parts.one_time_pre_keys.len(), 2);
+    parts.one_time_pre_keys.clear();
+    let material = FscpV2DeviceMaterialV2::from_owned_parts(parts).expect("empty pool material");
+
+    assert_eq!(material.one_time_pre_key_count(), 0);
+    assert!(material.one_time_pre_key_publics().is_empty());
+}

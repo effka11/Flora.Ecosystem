@@ -15,9 +15,10 @@
 //! Response: `{"ok": true, "body": <json>}` or
 //! `{"ok": false, "error": "network" | "deadline" | "protocol" | {"status": <u16>}}`
 //!
-//! The six operation names are [`FscpTransportOperation::as_str`]. A `404` is a normal answer (the
+//! The seven operation names are [`FscpTransportOperation::as_str`]. A `404` is a normal answer (the
 //! orchestration classifies it), so the host reports it as `{"error": {"status": 404}}`, never as a
-//! failure of its own.
+//! failure of its own. The epoch bootstrap answer carries a §16 `code` inside the error object;
+//! [`parse_epoch_reply`] reads that shape without changing the v1 taxonomy.
 //!
 //! # Fail-closed rules
 //!
@@ -45,7 +46,7 @@ use serde_json::{Map, Value};
 /// The closed operation table of the seam.
 ///
 /// The host maps each name to a path and a method; the core never names a URL. The vocabulary
-/// matches the five `E2eApi` server calls plus the epoch check.
+/// matches the five `E2eApi` server calls plus the epoch check and the epoch bootstrap POST.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FscpTransportOperation {
     /// `GET` own messaging e2e state.
@@ -60,6 +61,8 @@ pub enum FscpTransportOperation {
     UserAgreementKey,
     /// `POST` the FSCP epoch check.
     EpochCheck,
+    /// `POST .../epochs`: create the first v2 primary epoch (bootstrap) or rotate one.
+    EpochsPost,
 }
 
 impl FscpTransportOperation {
@@ -73,6 +76,7 @@ impl FscpTransportOperation {
             Self::AgreementKeyPut => "putMyE2ePublicKey",
             Self::UserAgreementKey => "tryGetUserE2ePublicKey",
             Self::EpochCheck => "checkEpoch",
+            Self::EpochsPost => "postEpochs",
         }
     }
 }
@@ -163,6 +167,42 @@ pub fn parse_transport_reply(raw: &str) -> Option<FscpTransportReply> {
         }
         _ => None,
     }
+}
+
+/// One parsed `POST .../epochs` answer.
+///
+/// The epochs endpoint reports a §16 refusal as a `code` inside the error object, a field the v1
+/// envelope taxonomy cannot carry. This type and [`parse_epoch_reply`] are separate so
+/// [`parse_transport_reply`] keeps its frozen v1 meaning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FscpV2EpochReply {
+    /// `{"ok": true, ...}`: the epoch was created, or the exact replay returned its stored result.
+    Accepted,
+    /// `{"ok": false, "error": {"status": <u16>, "code": <string>}}`: a classified refusal.
+    Rejected {
+        /// §16 `code` of the refusal, not yet classified.
+        code: String,
+    },
+}
+
+/// Parse a `POST .../epochs` response envelope; `None` when it is not that shape.
+///
+/// `Accepted` is any `{"ok": true, ...}` answer. `Rejected` requires the error object with a
+/// `u16` `status` and a string `code`; an error without a `code` is not an epoch refusal, so the
+/// caller falls back to [`parse_transport_reply`] (a `409`-style answer becomes a status failure).
+/// Everything else — unparsable text, a non-object root, a missing or non-boolean `ok`, a missing
+/// or out-of-range status, a non-string code — is `None`.
+#[must_use]
+pub fn parse_epoch_reply(raw: &str) -> Option<FscpV2EpochReply> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let envelope = value.as_object()?;
+    if envelope.get("ok")?.as_bool()? {
+        return Some(FscpV2EpochReply::Accepted);
+    }
+    let failure = envelope.get("error")?.as_object()?;
+    u16::try_from(failure.get("status")?.as_u64()?).ok()?;
+    let code = failure.get("code")?.as_str()?.to_owned();
+    Some(FscpV2EpochReply::Rejected { code })
 }
 
 /// [`E2eApi`] over one [`JsTransport`].
@@ -413,6 +453,7 @@ mod tests {
             FscpTransportOperation::AgreementKeyPut,
             FscpTransportOperation::UserAgreementKey,
             FscpTransportOperation::EpochCheck,
+            FscpTransportOperation::EpochsPost,
         ]
         .map(FscpTransportOperation::as_str);
         assert_eq!(
@@ -424,6 +465,7 @@ mod tests {
                 "putMyE2ePublicKey",
                 "tryGetUserE2ePublicKey",
                 "checkEpoch",
+                "postEpochs",
             ]
         );
     }

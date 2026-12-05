@@ -11,18 +11,19 @@
 //!
 //! [`FscpV2ReplayStore`] and [`FscpV2OutboxStore`] carry no owner in their methods, so
 //! [`NativeV2Stores`] binds the normalized owner at construction and keeps every map inside that
-//! binding. The device, backup, D2D, rotation and session methods do name an owner; a call for a
-//! different owner fails closed with [`NativeV2StoreError::ForeignOwner`] instead of reading or
-//! writing across accounts.
+//! binding. The device, backup, D2D, rotation, bootstrap and session methods do name an owner; a
+//! call for a different owner fails closed with [`NativeV2StoreError::ForeignOwner`] instead of
+//! reading or writing across accounts.
 //!
 //! # What is stored
 //!
 //! Only what the ports and the facade define: stored inbound results, consumed ratchet positions,
 //! the exact `fscp2:` outbound wire, device bundle records, host-sealed account identity bytes,
 //! the sealed backup revision pin/watermark (D22/D26), the received D2D envelope, the pending
-//! rotation with its epoch material, the directed-session snapshots (D36) and the private v2 device
-//! material of one device/epoch ([`FscpV2DeviceMaterialV2`], `FCS2-5b`). The material is the only
-//! field that owns private keys; it is kept behind `Arc` and leaves through the kernel's signing
+//! rotation/bootstrap with their epoch material, the directed-session snapshots (D36) and the
+//! private v2 device material of one device/epoch ([`FscpV2DeviceMaterialV2`], `FCS2-5b`). The
+//! material is the only field that owns private keys; it is kept behind `Arc` and leaves through
+//! the kernel's signing
 //! ports, never as copied halves. [`Debug`] for the store prints the owner and the material's
 //! public `deviceKeyId`, nothing else; [`SealedAccountIdentityV2`] redacts its bytes,
 //! [`FscpV2D2dStoredEnvelopeV2`] redacts the approve token,
@@ -55,6 +56,17 @@
 //! [`apply_rotation`](FscpV2RotationVault::apply_rotation) returns `Ok`, nothing stored for the
 //! previous epoch can decrypt its history.
 //!
+//! # Bootstrap is one step
+//!
+//! [`FscpV2BootstrapVault`] persists the first-epoch bootstrap before the first `POST .../epochs`
+//! and applies an accepted one under the same lock: the new epoch material, the genesis device,
+//! the initial revision pin and the empty watermark land together with a wipe of every other v2
+//! memory — device records, sealed identities, sessions, replay records, outbox entries, applied
+//! epochs and any pending rotation. After
+//! [`apply_bootstrap`](FscpV2BootstrapVault::apply_bootstrap) returns `Ok`, the store matches a
+//! fresh v2 history. Replacing the live `device_material` stays with the host adapter, exactly as
+//! for rotation.
+//!
 //! [`Debug`]: core::fmt::Debug
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,6 +88,9 @@ use flora_client_fscp::v2::{
     decode_base64url_strict_v2, receive_dm_v2, send_dm_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2, FscpV2BackupVault};
+use flora_client_fscp::v2_bootstrap::{
+    FscpV2AppliedBootstrapV2, FscpV2BootstrapVault, FscpV2PendingBootstrapV2,
+};
 use flora_client_fscp::v2_d2d::{FscpV2D2dEnvelopeStore, FscpV2D2dStoredEnvelopeV2};
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialError, FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialSpecV2,
@@ -121,6 +136,19 @@ pub enum NativeV2StoreError {
     /// panicking if the invariant is ever broken.
     #[error("native FCS-2 pending rotation material is malformed")]
     MalformedPendingRotation,
+    /// The store already holds a bootstrap with a different `(newKeyEpochId, idempotencyKey)`.
+    #[error("native FCS-2 store already holds a different pending bootstrap")]
+    PendingBootstrapMismatch,
+    /// `apply_bootstrap` ran while no bootstrap was persisted.
+    #[error("native FCS-2 store has no pending bootstrap to apply")]
+    MissingPendingBootstrap,
+    /// A persisted bootstrap could not be re-materialized from its own epoch material.
+    ///
+    /// [`FscpV2RotationEpochMaterialV2::new`] validates the Ed25519 public half, so a record this
+    /// store accepted can never fail the copy; the variant keeps that copy fail-closed instead of
+    /// panicking if the invariant is ever broken.
+    #[error("native FCS-2 pending bootstrap material is malformed")]
+    MalformedPendingBootstrap,
 }
 
 #[derive(Default)]
@@ -134,6 +162,7 @@ struct NativeV2State {
     watermark: Option<BackupWatermarkV2>,
     pending_envelope: Option<FscpV2D2dStoredEnvelopeV2>,
     pending_rotation: Option<FscpV2PendingRotationV2>,
+    pending_bootstrap: Option<FscpV2PendingBootstrapV2>,
     applied_epochs: BTreeMap<Uuid, FscpV2RotationEpochMaterialV2>,
     /// Directed sessions keyed by `sessionId` (base64url, 32 bytes).
     sessions: BTreeMap<String, FscpV2SessionRecordV2>,
@@ -144,10 +173,10 @@ struct NativeV2State {
 /// The FCS-2 storage ports over a process-local map bound to one normalized owner.
 ///
 /// One value implements [`FscpV2ReplayStore`], [`FscpV2OutboxStore`], [`FscpV2DeviceStore`],
-/// [`FscpV2BackupVault`], [`FscpV2D2dEnvelopeStore`], [`FscpV2RotationVault`] and
-/// [`FscpV2SessionStore`] with a single [`NativeV2StoreError`], so it can be passed to every
-/// orchestrator of `flora_client_fscp::v2`, `v2_backup`, `v2_d2d` and `v2_rotation` without
-/// splitting the state across adapters.
+/// [`FscpV2BackupVault`], [`FscpV2D2dEnvelopeStore`], [`FscpV2RotationVault`],
+/// [`FscpV2BootstrapVault`] and [`FscpV2SessionStore`] with a single [`NativeV2StoreError`], so it
+/// can be passed to every orchestrator of `flora_client_fscp::v2`, `v2_backup`, `v2_d2d`,
+/// `v2_rotation` and `v2_bootstrap` without splitting the state across adapters.
 ///
 /// Like the profile store in `fscp.rs`, this is the seam: the platform secure store replaces it
 /// behind the same ports and this type never becomes production durability.
@@ -347,6 +376,37 @@ impl NativeV2Stores {
             reset: pending.reset,
             new_device: pending.new_device.clone(),
             epoch_material,
+        })
+    }
+
+    /// Rebuild a pending bootstrap as an owned value.
+    ///
+    /// [`FscpV2PendingBootstrapV2`] is not `Clone`: its epoch material owns zeroizing private
+    /// halves, so the copy goes back through [`FscpV2RotationEpochMaterialV2::new`], which
+    /// re-validates the Ed25519 public half.
+    fn copy_pending_bootstrap(
+        pending: &FscpV2PendingBootstrapV2,
+    ) -> Result<FscpV2PendingBootstrapV2, NativeV2StoreError> {
+        let material = &pending.epoch_material;
+        let epoch_material = FscpV2RotationEpochMaterialV2::new(
+            material.key_epoch_id,
+            material.root_key.clone(),
+            &BackupAccountIdentityKeysV2 {
+                ed25519_private_key: material.ed25519_private_key(),
+                ml_dsa65_private_key: material.ml_dsa_65_private_key(),
+                ed25519_public_key: &material.ed25519_public_key,
+                ml_dsa65_public_key: &material.ml_dsa_65_public_key,
+            },
+        )
+        .map_err(|_| NativeV2StoreError::MalformedPendingBootstrap)?;
+        Ok(FscpV2PendingBootstrapV2 {
+            new_key_epoch_id: pending.new_key_epoch_id,
+            idempotency_key: pending.idempotency_key,
+            body: pending.body.clone(),
+            new_device: pending.new_device.clone(),
+            epoch_material,
+            revision_pin: pending.revision_pin,
+            backup_watermark: pending.backup_watermark,
         })
     }
 
@@ -674,6 +734,7 @@ impl FscpV2RotationVault for NativeV2Stores {
             // Everything below runs under the one lock, so a reader sees either the previous
             // epoch fully intact or the new one fully applied. The material an earlier rotation
             // stored for the epoch just dropped must not survive it.
+            state.pending_bootstrap = None;
             state.applied_epochs.remove(&previous);
             state
                 .applied_epochs
@@ -701,6 +762,91 @@ impl FscpV2RotationVault for NativeV2Stores {
             state.outbox.clear();
             state.revision_pin = Some(applied.reset.revision_pin);
             state.watermark = Some(applied.reset.backup_watermark);
+            Ok(())
+        }))
+    }
+}
+
+impl FscpV2BootstrapVault for NativeV2Stores {
+    type Error = NativeV2StoreError;
+
+    fn get_pending_bootstrap(
+        &self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<Option<FscpV2PendingBootstrapV2>, Self::Error>> {
+        ready(self.with_owner_checked(owner_norm, |state| {
+            state
+                .pending_bootstrap
+                .as_ref()
+                .map(Self::copy_pending_bootstrap)
+                .transpose()
+        }))
+    }
+
+    fn put_pending_bootstrap(
+        &mut self,
+        owner_norm: &str,
+        pending: &FscpV2PendingBootstrapV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.with_owner_checked(owner_norm, |state| {
+            if let Some(existing) = state.pending_bootstrap.as_ref()
+                && (existing.new_key_epoch_id != pending.new_key_epoch_id
+                    || existing.idempotency_key != pending.idempotency_key)
+            {
+                return Err(NativeV2StoreError::PendingBootstrapMismatch);
+            }
+            state.pending_bootstrap = Some(Self::copy_pending_bootstrap(pending)?);
+            Ok(())
+        }))
+    }
+
+    fn clear_pending_bootstrap(
+        &mut self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.with_owner_state(owner_norm, |state| {
+            state.pending_bootstrap = None;
+        }))
+    }
+
+    fn apply_bootstrap(
+        &mut self,
+        owner_norm: &str,
+        applied: &FscpV2AppliedBootstrapV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.with_owner_checked(owner_norm, |state| {
+            let pending = state
+                .pending_bootstrap
+                .as_ref()
+                .ok_or(NativeV2StoreError::MissingPendingBootstrap)?;
+            if pending.new_device != applied.new_device
+                || pending.revision_pin != applied.revision_pin
+                || pending.backup_watermark != applied.backup_watermark
+            {
+                return Err(NativeV2StoreError::PendingBootstrapMismatch);
+            }
+            let pending = state
+                .pending_bootstrap
+                .take()
+                .ok_or(NativeV2StoreError::MissingPendingBootstrap)?;
+            // One transaction: after `Ok` the store is a fresh v2 history whose primary epoch
+            // is the persisted bootstrap, and no earlier local v2 memory survives it.
+            state.devices.clear();
+            state.sealed_identities.clear();
+            state.sessions.clear();
+            state.stored_inbound.clear();
+            state.ratchet_positions.clear();
+            state.outbox.clear();
+            state.applied_epochs.clear();
+            state.pending_rotation = None;
+            state
+                .applied_epochs
+                .insert(pending.new_key_epoch_id, pending.epoch_material);
+            state
+                .devices
+                .insert(applied.new_device.device_uuid, applied.new_device.clone());
+            state.revision_pin = Some(applied.revision_pin);
+            state.watermark = Some(applied.backup_watermark);
             Ok(())
         }))
     }

@@ -48,6 +48,7 @@ use flora_client_fscp::v2::{
 };
 // The outcome/action vocabulary is defined by the v2 kernel; the facade names those kernel types
 // directly, as `fscp_facade` already does for the v1/v2 wire helpers.
+use flora_client_fscp::v2_bootstrap::FscpV2BootstrapError;
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialError, FscpV2DeviceMaterialSpecV2, FscpV2MaterialSessionError,
 };
@@ -89,6 +90,9 @@ pub enum WebFscpV2FacadeError {
     /// The store holds no v2 device material yet.
     #[error("web FCS-2 facade: the store holds no v2 device material")]
     MissingDeviceMaterial,
+    /// The first-epoch bootstrap was refused or failed.
+    #[error(transparent)]
+    Bootstrap(#[from] FscpV2BootstrapError<WebFscpV2StoreError>),
 }
 
 /// Stable numeric category of [`WebFscpV2FacadeError`] thrown across the wasm boundary.
@@ -116,6 +120,8 @@ pub enum WebFscpV2FacadeErrorCode {
     Crypto = 8,
     /// [`WebFscpV2FacadeError::MissingDeviceMaterial`].
     MissingDeviceMaterial = 9,
+    /// [`WebFscpV2FacadeError::Bootstrap`].
+    Bootstrap = 10,
 }
 
 impl WebFscpV2FacadeError {
@@ -132,6 +138,7 @@ impl WebFscpV2FacadeError {
             Self::Malformed(_) => WebFscpV2FacadeErrorCode::Malformed,
             Self::Crypto(_) => WebFscpV2FacadeErrorCode::Crypto,
             Self::MissingDeviceMaterial => WebFscpV2FacadeErrorCode::MissingDeviceMaterial,
+            Self::Bootstrap(_) => WebFscpV2FacadeErrorCode::Bootstrap,
         }
     }
 }
@@ -1433,6 +1440,8 @@ impl WebFscpV2Store {
 /// surface.
 #[cfg(all(feature = "fcs2", target_arch = "wasm32"))]
 mod wasm {
+    use std::rc::Rc;
+
     use wasm_bindgen::JsValue;
     use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -1440,6 +1449,18 @@ mod wasm {
         Value, WebFscpV2FacadeError, WebFscpV2Store, WebV2InboundRequest, WebV2MaterialSpec,
         WebV2ReceiveRequest, WebV2SendAttemptOutcome, WebV2SendRequest,
     };
+    #[cfg(feature = "bindings")]
+    use crate::web::WebSecureRandom;
+    #[cfg(feature = "bindings")]
+    use crate::web::fscp_transport::{WasmJsTransport, configured_transport};
+    #[cfg(feature = "bindings")]
+    use crate::web::fscp_v2_epoch::{
+        WebV2BootstrapRequestV2, WebV2EpochApi, bootstrap_epoch_with, discard_pending_bootstrap,
+    };
+    #[cfg(feature = "bindings")]
+    use flora_client::TransportError;
+    #[cfg(feature = "bindings")]
+    use flora_client_fscp::v2_bootstrap::FscpV2BootstrapError;
 
     fn js_error(error: &WebFscpV2FacadeError) -> JsValue {
         JsValue::from_f64(f64::from(error.code() as u32))
@@ -1464,7 +1485,7 @@ mod wasm {
     /// [`super::WebFscpV2FacadeErrorCode`].
     #[wasm_bindgen]
     pub struct FscpV2Handle {
-        inner: WebFscpV2Store,
+        inner: Rc<WebFscpV2Store>,
     }
 
     #[wasm_bindgen]
@@ -1478,7 +1499,9 @@ mod wasm {
         pub fn new(owner_user_uuid: &str) -> Result<FscpV2Handle, JsValue> {
             let inner = WebFscpV2Store::new(owner_user_uuid)
                 .map_err(|error| js_error(&WebFscpV2FacadeError::Store(error)))?;
-            Ok(Self { inner })
+            Ok(Self {
+                inner: Rc::new(inner),
+            })
         }
 
         /// Open the durable handle of `profileId`/`ownerUserUuid`.
@@ -1498,7 +1521,9 @@ mod wasm {
             let inner = WebFscpV2Store::open(profile_id, owner_user_uuid)
                 .await
                 .map_err(|error| js_error(&WebFscpV2FacadeError::Store(error)))?;
-            Ok(Self { inner })
+            Ok(Self {
+                inner: Rc::new(inner),
+            })
         }
 
         /// Seal the current state and write it at the next revision.
@@ -1644,6 +1669,47 @@ mod wasm {
                 .map_err(|error| js_error(&error))?;
             to_js_json(&action.to_json()).map_err(|error| js_error(&error))
         }
+
+        /// Create the first v2 primary epoch for this handle's owner.
+        ///
+        /// `request_json` is the closed camelCase bootstrap request; the result is the closed
+        /// outcome JSON (`{"status":"bootstrapped",...}` or `{"status":"rejected",...}`).
+        /// The host transport must be configured first; without the callback the call fails
+        /// closed with the `Bootstrap` code instead of reaching the store.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Malformed` code for a bad request and the `Bootstrap` code for a missing
+        /// transport, a kernel refusal or a transport failure.
+        #[cfg(feature = "bindings")]
+        pub async fn bootstrap_epoch(&self, request_json: &str) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2BootstrapRequestV2::from_json)
+                .map_err(|error| js_error(&error))?;
+            let callback = configured_transport().ok_or_else(|| {
+                js_error(&WebFscpV2FacadeError::Bootstrap(
+                    FscpV2BootstrapError::Transport(TransportError::Protocol),
+                ))
+            })?;
+            let api = WebV2EpochApi::new(Rc::clone(&self.inner), WasmJsTransport::new(callback));
+            let mut rng = WebSecureRandom;
+            let outcome = bootstrap_epoch_with(&self.inner, &api, &mut rng, &request)
+                .await
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&outcome.to_json()).map_err(|error| js_error(&error))
+        }
+
+        /// Drop a persisted bootstrap attempt without touching the local history.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Bootstrap` code when the kernel refuses the owner or the vault fails, and
+        /// the `Store` code when the durable write fails.
+        #[cfg(feature = "bindings")]
+        pub async fn bootstrap_discard(&self) -> Result<(), JsValue> {
+            discard_pending_bootstrap(&self.inner)
+                .await
+                .map_err(|error| js_error(&error))
+        }
     }
 }
 
@@ -1672,22 +1738,30 @@ mod tests {
                 actual.push(&rest[..name_end]);
             }
         }
+        if !cfg!(feature = "bindings") {
+            // The bootstrap exports sit behind `bindings`; the source scan sees them in every
+            // profile, but only a bindings build compiles them into the artifact.
+            actual.retain(|name| !matches!(*name, "bootstrap_discard" | "bootstrap_epoch"));
+        }
         actual.sort_unstable();
-        assert_eq!(
-            actual,
-            [
-                "device_bundle",
-                "ensure_material",
-                "establish_inbound",
-                "establish_outbound",
-                "is_durable",
-                "new",
-                "open",
-                "persist",
-                "receive_dm",
-                "retry_pending_send",
-                "send_dm",
-            ]
-        );
+        let mut expected = vec![
+            "device_bundle",
+            "ensure_material",
+            "establish_inbound",
+            "establish_outbound",
+            "is_durable",
+            "new",
+            "open",
+            "persist",
+            "receive_dm",
+            "retry_pending_send",
+            "send_dm",
+        ];
+        if cfg!(feature = "bindings") {
+            expected.push("bootstrap_discard");
+            expected.push("bootstrap_epoch");
+        }
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
     }
 }

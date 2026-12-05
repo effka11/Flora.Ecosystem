@@ -49,6 +49,8 @@ export const fscpsessionstate_buildDmEnvelope: (a: number, b: number, c: number,
 export const fscpsessionstate_openDmEnvelope: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
 export const fscpsessionstate_openDmEnvelopeGated: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
 export const fscpsessionstate_persistSessionState: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
+export const fscpv2handle_bootstrap_discard: (a: number) => any;
+export const fscpv2handle_bootstrap_epoch: (a: number, b: number, c: number) => any;
 export const fscpv2handle_device_bundle: (a: number) => [number, number, number, number];
 export const fscpv2handle_ensure_material: (a: number, b: number, c: number) => [number, number, number, number];
 export const fscpv2handle_establish_inbound: (a: number, b: number, c: number) => any;

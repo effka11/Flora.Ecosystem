@@ -29,7 +29,9 @@
 //! device and session ports over one bounded `RefCell`, plus the private device material of one
 //! device/epoch. [`fscp_v2_persist`] is its durability adapter: the whole state is sealed as one
 //! `fscp.v2` envelope under a non-extractable DEK in the same IndexedDB profile, and only the
-//! ciphertext ever reaches disk.
+//! ciphertext ever reaches disk. [`fscp_v2_epoch`] is the platform-neutral bootstrap host: the
+//! `postEpochs` transport operation, the closed request/outcome DTOs and the persist-before-POST
+//! orchestration; the wasm export is a later slice.
 //!
 //! The adapters are Rust API for the later `wasm-entry` composition (Stage 2B, P4). Only the
 //! facade functions are exported across the wasm boundary: [`SignalsCore`], the state self-checks,
@@ -55,6 +57,8 @@ pub mod fscp;
 pub mod fscp_facade;
 #[cfg(feature = "fscp")]
 pub mod fscp_transport;
+#[cfg(feature = "fcs2")]
+pub mod fscp_v2_epoch;
 #[cfg(feature = "fcs2")]
 pub mod fscp_v2_facade;
 #[cfg(feature = "fcs2")]
@@ -96,8 +100,14 @@ pub use fscp_facade::{
 pub use fscp_transport::set_transport;
 #[cfg(feature = "fscp")]
 pub use fscp_transport::{
-    FscpTransportOperation, FscpTransportReply, FscpTransportRequest, JsTransport, WasmJsTransport,
-    WebE2eApi, configured_api, parse_transport_reply,
+    FscpTransportOperation, FscpTransportReply, FscpTransportRequest, FscpV2EpochReply,
+    JsTransport, WasmJsTransport, WebE2eApi, configured_api, parse_epoch_reply,
+    parse_transport_reply,
+};
+#[cfg(feature = "fcs2")]
+pub use fscp_v2_epoch::{
+    WebV2BootstrapOutcomeV2, WebV2BootstrapRequestV2, WebV2EpochApi, bootstrap_epoch_with,
+    discard_pending_bootstrap,
 };
 #[cfg(all(feature = "fcs2", target_arch = "wasm32"))]
 pub use fscp_v2_facade::FscpV2Handle;

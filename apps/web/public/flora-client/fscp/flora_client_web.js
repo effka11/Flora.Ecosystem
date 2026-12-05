@@ -341,6 +341,40 @@ export class FscpV2Handle {
         wasm.__wbg_fscpv2handle_free(ptr, 0);
     }
     /**
+     * Drop a persisted bootstrap attempt without touching the local history.
+     *
+     * # Errors
+     *
+     * Throws the `Bootstrap` code when the kernel refuses the owner or the vault fails, and
+     * the `Store` code when the durable write fails.
+     * @returns {Promise<void>}
+     */
+    bootstrap_discard() {
+        const ret = wasm.fscpv2handle_bootstrap_discard(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Create the first v2 primary epoch for this handle's owner.
+     *
+     * `request_json` is the closed camelCase bootstrap request; the result is the closed
+     * outcome JSON (`{"status":"bootstrapped",...}` or `{"status":"rejected",...}`).
+     * The host transport must be configured first; without the callback the call fails
+     * closed with the `Bootstrap` code instead of reaching the store.
+     *
+     * # Errors
+     *
+     * Throws the `Malformed` code for a bad request and the `Bootstrap` code for a missing
+     * transport, a kernel refusal or a transport failure.
+     * @param {string} request_json
+     * @returns {Promise<string>}
+     */
+    bootstrap_epoch(request_json) {
+        const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_bootstrap_epoch(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
      * Return the §3.3 envelope copy of the stored device's active bundle as JSON.
      *
      * # Errors
@@ -1968,7 +2002,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 379, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 396, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },

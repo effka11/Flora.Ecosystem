@@ -565,14 +565,14 @@ fn an_unsupported_version_and_an_unknown_field_fail_closed() {
         let vault = MemoryVault::default();
         sealed_payload(
             &vault,
-            r#"{"version":2,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
+            r#"{"version":3,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
         );
         let error = WebFscpV2Store::open_with_platform(USER, platform(&vault, SEAL_KEY))
             .await
-            .expect_err("version 2 must fail closed");
+            .expect_err("version 3 must fail closed");
         assert!(matches!(
             error,
-            WebFscpV2StoreError::UnsupportedVersion { found: 2 }
+            WebFscpV2StoreError::UnsupportedVersion { found: 3 }
         ));
 
         let vault = MemoryVault::default();

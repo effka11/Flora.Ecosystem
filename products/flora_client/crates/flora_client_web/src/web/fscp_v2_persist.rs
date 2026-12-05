@@ -20,12 +20,15 @@
 //!
 //! # Format
 //!
-//! The payload is versioned camelCase JSON: `{"version":1,"material":…|null,"sessions":[…],
-//! "storedInbound":[…],"ratchetPositions":[…],"outbox":[…],"devices":[…],"sealedIdentities":[…]}`.
-//! Every byte and secret key is strict unpadded base64url; private halves are deserialized straight
-//! into [`Zeroizing`] arrays, so no base64 `String` survives in the rebuilt state. An unknown
-//! version, an unknown field, a bad key length or a duplicated map key fails closed: the store is
-//! never silently reset to empty.
+//! The payload is versioned camelCase JSON. Version 2 is
+//! `{"version":2,"material":…|null,"sessions":[…],"storedInbound":[…],"ratchetPositions":[…],
+//! "outbox":[…],"devices":[…],"sealedIdentities":[…],"pendingRotation":…|null,
+//! "pendingBootstrap":…|null,"appliedEpochs":[…],"revisionPin":…|null,"watermark":…|null}`.
+//! Version 1 payloads are still read: their epoch fields are absent (or empty) and rebuild an
+//! empty epoch state. Every byte and secret key is strict unpadded base64url; private halves are
+//! deserialized straight into [`Zeroizing`] buffers, so no base64 `String` survives in the rebuilt
+//! state. An unknown version, an unknown field, a bad key length or a duplicated map key fails
+//! closed: the store is never silently reset to empty.
 //!
 //! # At rest
 //!
@@ -43,17 +46,24 @@ use flora_client_fscp::v2::{
     MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2,
     StoredInboundResultV2, decode_base64url_strict_v2, encode_base64url_v2,
 };
+use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
+use flora_client_fscp::v2_bootstrap::FscpV2PendingBootstrapV2;
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialPartsOwnedV2, FscpV2DeviceMaterialV2, FscpV2OneTimePreKeyPartsOwnedV2,
     FscpV2PreviewKeyPartsOwnedV2,
 };
+use flora_client_fscp::v2_rotation::{
+    BackupAccountIdentityKeysV2, FscpV2PendingRotationV2, FscpV2RotationEpochMaterialV2,
+};
 use flora_client_state::{
     Aead, ClientStateEnvelope, EnvelopeHeader, StateError, StateKind, StateStore, open, seal,
 };
-use fscp_client::v2::InboundReplayKeysV2;
+use fscp_client::v2::{EpochRotationResetV2, InboundReplayKeysV2};
 use fscp_crypto::ed25519::ED25519_SEED_BYTES;
 use fscp_crypto::random::SecureRandom;
-use fscp_crypto::v2::{ML_KEM_768_DECAPSULATION_KEY_SEED_BYTES, X25519_SECRET_KEY_BYTES};
+use fscp_crypto::v2::{
+    ML_KEM_768_DECAPSULATION_KEY_SEED_BYTES, ROOT_KEY_BYTES, RootKey, X25519_SECRET_KEY_BYTES,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -70,7 +80,10 @@ pub const FSCP_V2_KIND: StateKind = StateKind::FscpV2;
 pub const FSCP_V2_DEK_ID: &str = "fscp-v2-dek-v1";
 
 /// Format version of the sealed `fscp.v2` payload this build reads and writes.
-const STATE_VERSION: u8 = 1;
+const STATE_VERSION: u8 = 2;
+
+/// First format version, still readable: it has no epoch state.
+const STATE_VERSION_V1: u8 = 1;
 
 /// ML-DSA-65 signing-key seed length (FIPS 204 `ξ`).
 const ML_DSA_65_SEED_BYTES: usize = 32;
@@ -326,7 +339,7 @@ fn map_open_error(error: StateError<super::state::WebCryptoError>) -> WebFscpV2S
 /// Versioned camelCase document of the whole v2 store.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PersistedV2StateV1 {
+struct PersistedV2StateV2 {
     version: u8,
     material: Option<PersistedMaterialV2>,
     sessions: Vec<PersistedSessionV2>,
@@ -335,6 +348,16 @@ struct PersistedV2StateV1 {
     outbox: Vec<PersistedOutboundV2>,
     devices: Vec<PersistedDeviceRecordV2>,
     sealed_identities: Vec<PersistedSealedIdentityV2>,
+    #[serde(default)]
+    pending_rotation: Option<PersistedPendingRotationV2>,
+    #[serde(default)]
+    pending_bootstrap: Option<PersistedPendingBootstrapV2>,
+    #[serde(default)]
+    applied_epochs: Vec<PersistedEpochMaterialV2>,
+    #[serde(default)]
+    revision_pin: Option<PersistedRevisionPinV2>,
+    #[serde(default)]
+    watermark: Option<PersistedWatermarkV2>,
 }
 
 /// Private halves of [`FscpV2DeviceMaterialV2`]; all secrets are [`Zeroizing`].
@@ -471,6 +494,77 @@ struct PersistedSealedIdentityV2 {
     sealed: Vec<u8>,
 }
 
+/// Private material of one applied epoch.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedEpochMaterialV2 {
+    key_epoch_id: Uuid,
+    #[serde(with = "base64_array")]
+    root_key: Zeroizing<[u8; ROOT_KEY_BYTES]>,
+    #[serde(with = "base64_bytes")]
+    ed25519_public_key: Vec<u8>,
+    #[serde(with = "base64_bytes")]
+    ml_dsa_65_public_key: Vec<u8>,
+    #[serde(with = "base64_secret_bytes")]
+    ed25519_private_key: Zeroizing<Vec<u8>>,
+    #[serde(with = "base64_secret_bytes")]
+    ml_dsa_65_private_key: Zeroizing<Vec<u8>>,
+}
+
+/// Client revision pin of one primary epoch.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedRevisionPinV2 {
+    primary_key_epoch_id: Uuid,
+    backup_revision: u64,
+    recovery_revision: u64,
+    epoch_set_revision: u64,
+}
+
+/// Server watermark of one primary epoch.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedWatermarkV2 {
+    primary_key_epoch_id: Uuid,
+    last_backup_revision: u64,
+    last_recovery_revision: u64,
+}
+
+/// Local reset plan of one rotation.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedEpochResetV2 {
+    previous_primary_key_epoch_id: Uuid,
+    new_key_epoch_id: Uuid,
+    backup_watermark: PersistedWatermarkV2,
+    revision_pin: PersistedRevisionPinV2,
+}
+
+/// One rotation persisted before the first `POST .../epochs`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedPendingRotationV2 {
+    new_key_epoch_id: Uuid,
+    idempotency_key: Uuid,
+    body: serde_json::Value,
+    reset: PersistedEpochResetV2,
+    new_device: PersistedDeviceRecordV2,
+    epoch_material: PersistedEpochMaterialV2,
+}
+
+/// One bootstrap persisted before the first `POST .../epochs`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedPendingBootstrapV2 {
+    new_key_epoch_id: Uuid,
+    idempotency_key: Uuid,
+    body: serde_json::Value,
+    new_device: PersistedDeviceRecordV2,
+    epoch_material: PersistedEpochMaterialV2,
+    revision_pin: PersistedRevisionPinV2,
+    backup_watermark: PersistedWatermarkV2,
+}
+
 /// Strict unpadded base64url for a fixed-size secret array.
 mod base64_array {
     use serde::{Deserialize as _, Deserializer, Serializer};
@@ -525,6 +619,31 @@ mod base64_bytes {
     {
         let raw = Zeroizing::new(String::deserialize(deserializer)?);
         decode_base64url_strict_v2(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Strict unpadded base64url for a secret byte string; the decoded buffer zeroizes on drop.
+mod base64_secret_bytes {
+    use serde::{Deserialize as _, Deserializer, Serializer};
+    use zeroize::Zeroizing;
+
+    use super::{decode_base64url_strict_v2, encode_base64url_v2};
+
+    pub fn serialize<S>(value: &Zeroizing<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&encode_base64url_v2(value.as_slice()))
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Zeroizing<Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Zeroizing::new(String::deserialize(deserializer)?);
+        decode_base64url_strict_v2(&raw)
+            .map(Zeroizing::new)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -610,11 +729,167 @@ impl PersistedPreviewKeyV2 {
     }
 }
 
+impl PersistedEpochMaterialV2 {
+    fn from_material(material: &FscpV2RotationEpochMaterialV2) -> Self {
+        Self {
+            key_epoch_id: material.key_epoch_id,
+            root_key: Zeroizing::new(*material.root_key.as_bytes()),
+            ed25519_public_key: material.ed25519_public_key.to_vec(),
+            ml_dsa_65_public_key: material.ml_dsa_65_public_key.clone(),
+            ed25519_private_key: Zeroizing::new(material.ed25519_private_key().to_vec()),
+            ml_dsa_65_private_key: Zeroizing::new(material.ml_dsa_65_private_key().to_vec()),
+        }
+    }
+
+    fn into_material(self) -> Result<FscpV2RotationEpochMaterialV2, WebFscpV2StoreError> {
+        if self.ed25519_public_key.len() != 32 {
+            return Err(WebFscpV2StoreError::Corrupt);
+        }
+        FscpV2RotationEpochMaterialV2::new(
+            self.key_epoch_id,
+            RootKey::from_bytes(*self.root_key),
+            &BackupAccountIdentityKeysV2 {
+                ed25519_private_key: self.ed25519_private_key.as_slice(),
+                ml_dsa65_private_key: self.ml_dsa_65_private_key.as_slice(),
+                ed25519_public_key: &self.ed25519_public_key,
+                ml_dsa65_public_key: &self.ml_dsa_65_public_key,
+            },
+        )
+        .map_err(|_| WebFscpV2StoreError::Corrupt)
+    }
+}
+
+impl PersistedRevisionPinV2 {
+    fn from_pin(pin: &BackupRevisionPinV2) -> Self {
+        Self {
+            primary_key_epoch_id: pin.primary_key_epoch_id,
+            backup_revision: pin.backup_revision,
+            recovery_revision: pin.recovery_revision,
+            epoch_set_revision: pin.epoch_set_revision,
+        }
+    }
+
+    fn into_pin(self) -> BackupRevisionPinV2 {
+        BackupRevisionPinV2 {
+            primary_key_epoch_id: self.primary_key_epoch_id,
+            backup_revision: self.backup_revision,
+            recovery_revision: self.recovery_revision,
+            epoch_set_revision: self.epoch_set_revision,
+        }
+    }
+}
+
+impl PersistedWatermarkV2 {
+    fn from_watermark(watermark: &BackupWatermarkV2) -> Self {
+        Self {
+            primary_key_epoch_id: watermark.primary_key_epoch_id,
+            last_backup_revision: watermark.last_backup_revision,
+            last_recovery_revision: watermark.last_recovery_revision,
+        }
+    }
+
+    fn into_watermark(self) -> BackupWatermarkV2 {
+        BackupWatermarkV2 {
+            primary_key_epoch_id: self.primary_key_epoch_id,
+            last_backup_revision: self.last_backup_revision,
+            last_recovery_revision: self.last_recovery_revision,
+        }
+    }
+}
+
+impl PersistedEpochResetV2 {
+    fn from_reset(reset: &EpochRotationResetV2) -> Self {
+        Self {
+            previous_primary_key_epoch_id: reset.previous_primary_key_epoch_id,
+            new_key_epoch_id: reset.new_key_epoch_id,
+            backup_watermark: PersistedWatermarkV2::from_watermark(&reset.backup_watermark),
+            revision_pin: PersistedRevisionPinV2::from_pin(&reset.revision_pin),
+        }
+    }
+
+    fn into_reset(self) -> EpochRotationResetV2 {
+        EpochRotationResetV2 {
+            previous_primary_key_epoch_id: self.previous_primary_key_epoch_id,
+            new_key_epoch_id: self.new_key_epoch_id,
+            backup_watermark: self.backup_watermark.into_watermark(),
+            revision_pin: self.revision_pin.into_pin(),
+        }
+    }
+}
+
+impl PersistedPendingRotationV2 {
+    fn from_pending(pending: &FscpV2PendingRotationV2) -> Result<Self, WebFscpV2StoreError> {
+        Ok(Self {
+            new_key_epoch_id: pending.new_key_epoch_id,
+            idempotency_key: pending.idempotency_key,
+            body: pending.body.clone(),
+            reset: PersistedEpochResetV2::from_reset(&pending.reset),
+            new_device: PersistedDeviceRecordV2::from_record(&pending.new_device)?,
+            epoch_material: PersistedEpochMaterialV2::from_material(&pending.epoch_material),
+        })
+    }
+
+    fn into_pending(self) -> Result<FscpV2PendingRotationV2, WebFscpV2StoreError> {
+        if self.reset.new_key_epoch_id != self.new_key_epoch_id
+            || self.reset.previous_primary_key_epoch_id == self.reset.new_key_epoch_id
+            || self.new_device.key_epoch_id != self.new_key_epoch_id
+            || self.epoch_material.key_epoch_id != self.new_key_epoch_id
+        {
+            return Err(WebFscpV2StoreError::Corrupt);
+        }
+        let new_device = self.new_device.into_record();
+        let epoch_material = self.epoch_material.into_material()?;
+        Ok(FscpV2PendingRotationV2 {
+            new_key_epoch_id: self.new_key_epoch_id,
+            idempotency_key: self.idempotency_key,
+            body: self.body,
+            reset: self.reset.into_reset(),
+            new_device,
+            epoch_material,
+        })
+    }
+}
+
+impl PersistedPendingBootstrapV2 {
+    fn from_pending(pending: &FscpV2PendingBootstrapV2) -> Result<Self, WebFscpV2StoreError> {
+        Ok(Self {
+            new_key_epoch_id: pending.new_key_epoch_id,
+            idempotency_key: pending.idempotency_key,
+            body: pending.body.clone(),
+            new_device: PersistedDeviceRecordV2::from_record(&pending.new_device)?,
+            epoch_material: PersistedEpochMaterialV2::from_material(&pending.epoch_material),
+            revision_pin: PersistedRevisionPinV2::from_pin(&pending.revision_pin),
+            backup_watermark: PersistedWatermarkV2::from_watermark(&pending.backup_watermark),
+        })
+    }
+
+    fn into_pending(self) -> Result<FscpV2PendingBootstrapV2, WebFscpV2StoreError> {
+        if self.new_device.key_epoch_id != self.new_key_epoch_id
+            || self.epoch_material.key_epoch_id != self.new_key_epoch_id
+            || self.revision_pin.primary_key_epoch_id != self.new_key_epoch_id
+            || self.backup_watermark.primary_key_epoch_id != self.new_key_epoch_id
+        {
+            return Err(WebFscpV2StoreError::Corrupt);
+        }
+        let new_device = self.new_device.into_record();
+        let epoch_material = self.epoch_material.into_material()?;
+        Ok(FscpV2PendingBootstrapV2 {
+            new_key_epoch_id: self.new_key_epoch_id,
+            idempotency_key: self.idempotency_key,
+            body: self.body,
+            new_device,
+            epoch_material,
+            revision_pin: self.revision_pin.into_pin(),
+            backup_watermark: self.backup_watermark.into_watermark(),
+        })
+    }
+}
+
 /// Serialize the whole store into the sealed payload.
 pub(super) fn encode_state(
     state: &WebFscpV2State,
 ) -> Result<Zeroizing<String>, WebFscpV2StoreError> {
-    let persisted = PersistedV2StateV1 {
+    let persisted = PersistedV2StateV2 {
         version: STATE_VERSION,
         material: state
             .device_material
@@ -653,6 +928,29 @@ pub(super) fn encode_state(
                 sealed: sealed.as_bytes().to_vec(),
             })
             .collect(),
+        pending_rotation: state
+            .pending_rotation
+            .as_ref()
+            .map(PersistedPendingRotationV2::from_pending)
+            .transpose()?,
+        pending_bootstrap: state
+            .pending_bootstrap
+            .as_ref()
+            .map(PersistedPendingBootstrapV2::from_pending)
+            .transpose()?,
+        applied_epochs: state
+            .applied_epochs
+            .values()
+            .map(PersistedEpochMaterialV2::from_material)
+            .collect(),
+        revision_pin: state
+            .revision_pin
+            .as_ref()
+            .map(PersistedRevisionPinV2::from_pin),
+        watermark: state
+            .watermark
+            .as_ref()
+            .map(PersistedWatermarkV2::from_watermark),
     };
     serde_json::to_string(&persisted)
         .map(Zeroizing::new)
@@ -664,12 +962,23 @@ pub(super) fn decode_state(
     plaintext: &[u8],
     owner_norm: &str,
 ) -> Result<WebFscpV2State, WebFscpV2StoreError> {
-    let persisted: PersistedV2StateV1 =
+    let persisted: PersistedV2StateV2 =
         serde_json::from_slice(plaintext).map_err(|_| WebFscpV2StoreError::Corrupt)?;
-    if persisted.version != STATE_VERSION {
+    if persisted.version != STATE_VERSION && persisted.version != STATE_VERSION_V1 {
         return Err(WebFscpV2StoreError::UnsupportedVersion {
             found: persisted.version,
         });
+    }
+    // Version 1 has no epoch state: every field added in version 2 must be absent or empty, and
+    // anything else is a forged shape hidden behind the old version number.
+    if persisted.version == STATE_VERSION_V1
+        && (persisted.pending_rotation.is_some()
+            || persisted.pending_bootstrap.is_some()
+            || !persisted.applied_epochs.is_empty()
+            || persisted.revision_pin.is_some()
+            || persisted.watermark.is_some())
+    {
+        return Err(WebFscpV2StoreError::Corrupt);
     }
 
     let mut state = WebFscpV2State::default();
@@ -734,6 +1043,30 @@ pub(super) fn decode_state(
             return Err(WebFscpV2StoreError::Corrupt);
         }
     }
+
+    let mut previous_epoch: Option<Uuid> = None;
+    for entry in persisted.applied_epochs {
+        let material = entry.into_material()?;
+        let key_epoch_id = material.key_epoch_id;
+        // The entries are written by `BTreeMap` order and must come back strictly ascending: a
+        // duplicate or a reordered entry is not the shape this build wrote.
+        if previous_epoch.is_some_and(|previous| key_epoch_id <= previous) {
+            return Err(WebFscpV2StoreError::Corrupt);
+        }
+        previous_epoch = Some(key_epoch_id);
+        state.applied_epochs.insert(key_epoch_id, material);
+    }
+
+    if let Some(pending) = persisted.pending_rotation {
+        state.pending_rotation = Some(pending.into_pending()?);
+    }
+    if let Some(pending) = persisted.pending_bootstrap {
+        state.pending_bootstrap = Some(pending.into_pending()?);
+    }
+    state.revision_pin = persisted.revision_pin.map(PersistedRevisionPinV2::into_pin);
+    state.watermark = persisted
+        .watermark
+        .map(PersistedWatermarkV2::into_watermark);
 
     Ok(state)
 }
@@ -889,9 +1222,9 @@ impl PersistedSessionStatusV2 {
 }
 
 /// The sealed envelope header is public; `Debug` of the payload is deliberately absent.
-impl core::fmt::Debug for PersistedV2StateV1 {
+impl core::fmt::Debug for PersistedV2StateV2 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("PersistedV2StateV1")
+        f.debug_struct("PersistedV2StateV2")
             .field("version", &self.version)
             .field("has_material", &self.material.is_some())
             .field("sessions", &self.sessions.len())
@@ -900,13 +1233,111 @@ impl core::fmt::Debug for PersistedV2StateV1 {
             .field("outbox", &self.outbox.len())
             .field("devices", &self.devices.len())
             .field("sealed_identities", &self.sealed_identities.len())
+            .field("has_pending_rotation", &self.pending_rotation.is_some())
+            .field("has_pending_bootstrap", &self.pending_bootstrap.is_some())
+            .field("applied_epochs", &self.applied_epochs.len())
+            .field("has_revision_pin", &self.revision_pin.is_some())
+            .field("has_watermark", &self.watermark.is_some())
             .finish_non_exhaustive()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use flora_client_fscp::v2::{FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus};
+    use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
+    use flora_client_fscp::v2_bootstrap::FscpV2PendingBootstrapV2;
+    use flora_client_fscp::v2_rotation::{
+        BackupAccountIdentityKeysV2, FscpV2PendingRotationV2, FscpV2RotationEpochMaterialV2,
+    };
+    use fscp_client::v2::EpochRotationResetV2;
+    use fscp_crypto::v2::RootKey;
+    use serde_json::{Value, json};
+
     use super::*;
+
+    const OWNER: &str = "11111111-1111-4111-8111-111111111111";
+    const DEVICE: &str = "22222222-2222-4222-8222-222222222222";
+    const PREVIOUS_EPOCH: &str = "66666666-6666-4666-8666-666666666666";
+    const NEW_EPOCH: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const OTHER_EPOCH: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const ROTATION_IDEMPOTENCY: &str = "12345678-1234-4234-8234-123456789abc";
+    const BOOTSTRAP_IDEMPOTENCY: &str = "87654321-4321-4432-8432-210987654321";
+
+    fn uuid(value: &str) -> Uuid {
+        Uuid::parse_str(value).expect("fixture uuid")
+    }
+
+    fn epoch_material(key_epoch_id: Uuid, seed: u8) -> FscpV2RotationEpochMaterialV2 {
+        let ed25519_private = [seed; 32];
+        let ml_dsa_private = [seed.wrapping_add(1); 32];
+        FscpV2RotationEpochMaterialV2::new(
+            key_epoch_id,
+            RootKey::from_bytes([seed.wrapping_add(2); ROOT_KEY_BYTES]),
+            &BackupAccountIdentityKeysV2 {
+                ed25519_private_key: &ed25519_private,
+                ml_dsa65_private_key: &ml_dsa_private,
+                ed25519_public_key: &[seed.wrapping_add(3); 32],
+                ml_dsa65_public_key: &[seed.wrapping_add(4); 1952],
+            },
+        )
+        .expect("fixture epoch material")
+    }
+
+    fn reset(previous: Uuid, new: Uuid) -> EpochRotationResetV2 {
+        EpochRotationResetV2 {
+            previous_primary_key_epoch_id: previous,
+            new_key_epoch_id: new,
+            backup_watermark: BackupWatermarkV2::empty(new),
+            revision_pin: BackupRevisionPinV2::initial(new, 7, 3, 2),
+        }
+    }
+
+    fn device(key_epoch_id: Uuid) -> FscpV2StoredDeviceRecord {
+        FscpV2StoredDeviceRecord {
+            device_uuid: uuid(DEVICE),
+            key_epoch_id,
+            status: FscpV2StoredDeviceStatus::Active,
+            bundle: json!({"version": 2, "deviceUuid": DEVICE}),
+        }
+    }
+
+    fn pending_rotation(new_epoch: Uuid, previous_epoch: Uuid) -> FscpV2PendingRotationV2 {
+        FscpV2PendingRotationV2 {
+            new_key_epoch_id: new_epoch,
+            idempotency_key: uuid(ROTATION_IDEMPOTENCY),
+            body: json!({"newKeyEpochId": new_epoch, "idempotencyKey": ROTATION_IDEMPOTENCY}),
+            reset: reset(previous_epoch, new_epoch),
+            new_device: device(new_epoch),
+            epoch_material: epoch_material(new_epoch, 0x31),
+        }
+    }
+
+    fn pending_bootstrap(new_epoch: Uuid) -> FscpV2PendingBootstrapV2 {
+        FscpV2PendingBootstrapV2 {
+            new_key_epoch_id: new_epoch,
+            idempotency_key: uuid(BOOTSTRAP_IDEMPOTENCY),
+            body: json!({"newKeyEpochId": new_epoch, "idempotencyKey": BOOTSTRAP_IDEMPOTENCY}),
+            new_device: device(new_epoch),
+            epoch_material: epoch_material(new_epoch, 0x41),
+            revision_pin: BackupRevisionPinV2::initial(new_epoch, 1, 0, 1),
+            backup_watermark: BackupWatermarkV2::empty(new_epoch),
+        }
+    }
+
+    fn assert_material_eq(
+        left: &FscpV2RotationEpochMaterialV2,
+        right: &FscpV2RotationEpochMaterialV2,
+    ) {
+        assert_eq!(left.key_epoch_id, right.key_epoch_id);
+        assert_eq!(left.root_key.as_bytes(), right.root_key.as_bytes());
+        assert_eq!(left.ed25519_public_key, right.ed25519_public_key);
+        assert_eq!(left.ml_dsa_65_public_key, right.ml_dsa_65_public_key);
+        assert_eq!(left.ed25519_private_key(), right.ed25519_private_key());
+        assert_eq!(left.ml_dsa_65_private_key(), right.ml_dsa_65_private_key());
+    }
 
     #[test]
     fn the_wire_kind_and_dek_ids_are_pinned() {
@@ -918,14 +1349,14 @@ mod tests {
     #[test]
     fn an_unknown_version_fails_closed() {
         let error = decode_state(
-            br#"{"version":2,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
+            br#"{"version":3,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
             "owner",
         )
         .err()
-        .expect("version 2 must be rejected");
+        .expect("version 3 must be rejected");
         assert!(matches!(
             error,
-            WebFscpV2StoreError::UnsupportedVersion { found: 2 }
+            WebFscpV2StoreError::UnsupportedVersion { found: 3 }
         ));
     }
 
@@ -948,5 +1379,237 @@ mod tests {
         assert!(decoded.device_material.is_none());
         assert!(decoded.sessions.is_empty());
         assert!(decoded.outbox.is_empty());
+        assert!(decoded.pending_rotation.is_none());
+        assert!(decoded.pending_bootstrap.is_none());
+        assert!(decoded.applied_epochs.is_empty());
+        assert!(decoded.revision_pin.is_none());
+        assert!(decoded.watermark.is_none());
+    }
+
+    #[test]
+    fn a_v1_payload_keeps_its_fields_and_starts_with_empty_epoch_state() {
+        let payload = json!({
+            "version": 1,
+            "material": null,
+            "sessions": [{
+                "sessionId": "v1-session",
+                "ownDeviceUuid": DEVICE,
+                "state": {},
+                "status": "ready",
+                "consecutiveKeyMismatches": 0
+            }],
+            "storedInbound": [],
+            "ratchetPositions": [],
+            "outbox": [],
+            "devices": [{
+                "deviceUuid": DEVICE,
+                "keyEpochId": PREVIOUS_EPOCH,
+                "status": "active",
+                "bundle": {"version": 2}
+            }],
+            "sealedIdentities": []
+        });
+        let decoded = decode_state(payload.to_string().as_bytes(), OWNER).expect("v1 decode");
+        assert_eq!(decoded.sessions.len(), 1);
+        assert_eq!(decoded.devices.len(), 1);
+        assert!(decoded.pending_rotation.is_none());
+        assert!(decoded.pending_bootstrap.is_none());
+        assert!(decoded.applied_epochs.is_empty());
+        assert!(decoded.revision_pin.is_none());
+        assert!(decoded.watermark.is_none());
+    }
+
+    #[test]
+    fn a_v1_payload_with_epoch_state_fails_closed() {
+        let state = WebFscpV2State {
+            pending_rotation: Some(pending_rotation(uuid(NEW_EPOCH), uuid(PREVIOUS_EPOCH))),
+            ..WebFscpV2State::default()
+        };
+        let encoded = encode_state(&state).expect("encode");
+        let mut value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        value["version"] = json!(1);
+        let payload = serde_json::to_string(&value).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn a_state_with_epoch_state_round_trips() {
+        let previous_epoch = uuid(PREVIOUS_EPOCH);
+        let new_epoch = uuid(NEW_EPOCH);
+        let other_epoch = uuid(OTHER_EPOCH);
+        let pin = BackupRevisionPinV2::initial(other_epoch, 9, 4, 2);
+        let watermark = BackupWatermarkV2::empty(other_epoch);
+
+        let state = WebFscpV2State {
+            pending_rotation: Some(pending_rotation(new_epoch, previous_epoch)),
+            pending_bootstrap: Some(pending_bootstrap(other_epoch)),
+            applied_epochs: BTreeMap::from([
+                (previous_epoch, epoch_material(previous_epoch, 0x51)),
+                (other_epoch, epoch_material(other_epoch, 0x52)),
+            ]),
+            revision_pin: Some(pin),
+            watermark: Some(watermark),
+            ..WebFscpV2State::default()
+        };
+
+        let encoded = encode_state(&state).expect("encode");
+        let value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        assert_eq!(value["version"], json!(2));
+
+        let decoded = decode_state(encoded.as_bytes(), OWNER).expect("decode");
+        let expected_rotation = pending_rotation(new_epoch, previous_epoch);
+        let restored_rotation = decoded.pending_rotation.expect("rotation");
+        assert_eq!(restored_rotation.new_key_epoch_id, new_epoch);
+        assert_eq!(
+            restored_rotation.idempotency_key,
+            expected_rotation.idempotency_key
+        );
+        assert_eq!(restored_rotation.body, expected_rotation.body);
+        assert_eq!(restored_rotation.reset, expected_rotation.reset);
+        assert_eq!(restored_rotation.new_device, expected_rotation.new_device);
+        assert_material_eq(
+            &restored_rotation.epoch_material,
+            &expected_rotation.epoch_material,
+        );
+
+        let expected_bootstrap = pending_bootstrap(other_epoch);
+        let restored_bootstrap = decoded.pending_bootstrap.expect("bootstrap");
+        assert_eq!(restored_bootstrap.new_key_epoch_id, other_epoch);
+        assert_eq!(
+            restored_bootstrap.idempotency_key,
+            expected_bootstrap.idempotency_key
+        );
+        assert_eq!(restored_bootstrap.body, expected_bootstrap.body);
+        assert_eq!(restored_bootstrap.new_device, expected_bootstrap.new_device);
+        assert_eq!(
+            restored_bootstrap.revision_pin,
+            expected_bootstrap.revision_pin
+        );
+        assert_eq!(
+            restored_bootstrap.backup_watermark,
+            expected_bootstrap.backup_watermark
+        );
+        assert_material_eq(
+            &restored_bootstrap.epoch_material,
+            &expected_bootstrap.epoch_material,
+        );
+
+        assert_eq!(
+            decoded.applied_epochs.keys().copied().collect::<Vec<_>>(),
+            vec![previous_epoch, other_epoch]
+        );
+        assert_material_eq(
+            &decoded.applied_epochs[&previous_epoch],
+            &epoch_material(previous_epoch, 0x51),
+        );
+        assert_material_eq(
+            &decoded.applied_epochs[&other_epoch],
+            &epoch_material(other_epoch, 0x52),
+        );
+        assert_eq!(decoded.revision_pin, Some(pin));
+        assert_eq!(decoded.watermark, Some(watermark));
+    }
+
+    #[test]
+    fn a_malformed_pending_rotation_fails_closed() {
+        let state = WebFscpV2State {
+            pending_rotation: Some(pending_rotation(uuid(NEW_EPOCH), uuid(PREVIOUS_EPOCH))),
+            ..WebFscpV2State::default()
+        };
+        let encoded = encode_state(&state).expect("encode");
+        let mut value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        value["pendingRotation"]["newDevice"]["keyEpochId"] = json!(OTHER_EPOCH);
+        let payload = serde_json::to_string(&value).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn a_malformed_pending_bootstrap_fails_closed() {
+        let state = WebFscpV2State {
+            pending_bootstrap: Some(pending_bootstrap(uuid(OTHER_EPOCH))),
+            ..WebFscpV2State::default()
+        };
+        let encoded = encode_state(&state).expect("encode");
+        let mut value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        value["pendingBootstrap"]["backupWatermark"]["primaryKeyEpochId"] = json!(NEW_EPOCH);
+        let payload = serde_json::to_string(&value).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn applied_epochs_must_be_strictly_ascending() {
+        let previous_epoch = uuid(PREVIOUS_EPOCH);
+        let other_epoch = uuid(OTHER_EPOCH);
+        assert!(previous_epoch < other_epoch);
+
+        let state = WebFscpV2State {
+            applied_epochs: BTreeMap::from([
+                (previous_epoch, epoch_material(previous_epoch, 0x51)),
+                (other_epoch, epoch_material(other_epoch, 0x52)),
+            ]),
+            ..WebFscpV2State::default()
+        };
+        let encoded = encode_state(&state).expect("encode");
+
+        let mut reordered: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        let entries = reordered["appliedEpochs"]
+            .as_array_mut()
+            .expect("applied epochs array");
+        entries.swap(0, 1);
+        let payload = serde_json::to_string(&reordered).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+
+        let mut duplicated: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        let first = duplicated["appliedEpochs"][0].clone();
+        duplicated["appliedEpochs"][1] = first;
+        let payload = serde_json::to_string(&duplicated).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn debug_never_prints_epoch_private_halves() {
+        let rotation = pending_rotation(uuid(NEW_EPOCH), uuid(PREVIOUS_EPOCH));
+        let persisted = PersistedV2StateV2 {
+            version: STATE_VERSION,
+            material: None,
+            sessions: Vec::new(),
+            stored_inbound: Vec::new(),
+            ratchet_positions: Vec::new(),
+            outbox: Vec::new(),
+            devices: Vec::new(),
+            sealed_identities: Vec::new(),
+            pending_rotation: Some(
+                PersistedPendingRotationV2::from_pending(&rotation).expect("rotation dto"),
+            ),
+            pending_bootstrap: None,
+            applied_epochs: vec![PersistedEpochMaterialV2::from_material(&epoch_material(
+                uuid(OTHER_EPOCH),
+                0x51,
+            ))],
+            revision_pin: None,
+            watermark: None,
+        };
+        let debug = format!("{persisted:?}");
+        for secret in [[0x31_u8; 32], [0x32_u8; 32], [0x51_u8; 32], [0x52_u8; 32]] {
+            assert!(
+                !debug.contains(&super::encode_base64url_v2(&secret)),
+                "`Debug` leaked a private half: {debug}"
+            );
+        }
     }
 }

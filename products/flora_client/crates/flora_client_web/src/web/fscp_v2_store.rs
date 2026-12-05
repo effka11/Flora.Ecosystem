@@ -23,10 +23,11 @@
 //!
 //! Only what the ports define: stored inbound results and consumed ratchet positions, the exact
 //! `fscp2:` outbound wire kept until ack, device bundle records, host-sealed account identity
-//! bytes, directed-session snapshots and the private v2 device material of one device/epoch
-//! ([`FscpV2DeviceMaterialV2`]). The material is the only field that owns private keys; it is kept
-//! behind `Rc` and leaves through the kernel's signing ports, never as copied halves. [`Debug`]
-//! for the store prints the owner and the material's public `deviceKeyId`, nothing else.
+//! bytes, directed-session snapshots, the pending rotation/bootstrap records, every applied epoch
+//! material, the backup revision pin/watermark and the private v2 device material of one
+//! device/epoch ([`FscpV2DeviceMaterialV2`]). The material types own private keys and are kept
+//! zeroizing; they leave through the kernel's ports, never as copied halves. [`Debug`] for the
+//! store prints the owner and the material's public `deviceKeyId`, nothing else.
 //!
 //! # Entropy
 //!
@@ -36,10 +37,17 @@
 //! `fscp_crypto::random::SecureRandom` instead. The RNG-free entry point is the production path;
 //! the RNG-taking one is the seam every target can drive.
 //!
+//! # Rotation and bootstrap vaults
+//!
+//! [`FscpV2RotationVault`] and [`FscpV2BootstrapVault`] run over the same state: the pending
+//! record, applied epoch materials and the backup revision pin/watermark live next to the delivery
+//! maps and are sealed by the same durable adapter. Both applies run inside one `RefCell` borrow
+//! and drop the previous epoch's local material before they return.
+//!
 //! # Deliberately absent in this slice
 //!
-//! No v2 backup/D2D/rotation vaults and no facade wiring: the inbound/outbound orchestration
-//! (`gate_inbound_dm_v2`, `persist_outbound_send_v2`, …) and the rotation/backup ports land in
+//! No v2 backup/D2D vaults and no facade wiring: the inbound/outbound orchestration
+//! (`gate_inbound_dm_v2`, `persist_outbound_send_v2`, …) and the remaining backup ports land in
 //! their own slices, exactly as in `flora-client-native`. The durable adapter seals and restores
 //! whatever the ports hold; it does not decide when persistence runs, so the caller batches
 //! mutations and calls [`WebFscpV2Store::persist`] under its owner serializer.
@@ -59,9 +67,17 @@ use flora_client_fscp::v2::{
     FscpV2SessionStore, FscpV2StoredDeviceRecord, MessageReplayKeyV2, PersistedOutboundSendV2,
     RatchetPositionV2, SealedAccountIdentityV2, StoredInboundResultV2,
 };
+use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
+use flora_client_fscp::v2_bootstrap::{
+    FscpV2AppliedBootstrapV2, FscpV2BootstrapVault, FscpV2PendingBootstrapV2,
+};
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialError, FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialSpecV2,
     FscpV2DeviceMaterialV2,
+};
+use flora_client_fscp::v2_rotation::{
+    BackupAccountIdentityKeysV2, FscpV2AppliedRotationV2, FscpV2PendingRotationV2,
+    FscpV2RotationEpochMaterialV2, FscpV2RotationVault,
 };
 use fscp_crypto::random::SecureRandom;
 use uuid::Uuid;
@@ -89,6 +105,24 @@ pub enum WebFscpV2StoreError {
     /// Generating or importing the v2 device material failed.
     #[error(transparent)]
     DeviceMaterial(#[from] FscpV2DeviceMaterialError),
+    /// The store already holds a rotation with a different `(newKeyEpochId, idempotencyKey)`.
+    #[error("web FCS-2 store already holds a different pending rotation")]
+    PendingRotationMismatch,
+    /// `apply_rotation` ran while no rotation was persisted.
+    #[error("web FCS-2 store has no pending rotation to apply")]
+    MissingPendingRotation,
+    /// A persisted rotation could not be re-materialized from its own epoch material.
+    #[error("web FCS-2 pending rotation material is malformed")]
+    MalformedPendingRotation,
+    /// The store already holds a bootstrap with a different `(newKeyEpochId, idempotencyKey)`.
+    #[error("web FCS-2 store already holds a different pending bootstrap")]
+    PendingBootstrapMismatch,
+    /// `apply_bootstrap` ran while no bootstrap was persisted.
+    #[error("web FCS-2 store has no pending bootstrap to apply")]
+    MissingPendingBootstrap,
+    /// A persisted bootstrap could not be re-materialized from its own epoch material.
+    #[error("web FCS-2 pending bootstrap material is malformed")]
+    MalformedPendingBootstrap,
     /// The store was created realm-local ([`WebFscpV2Store::new`]) and has no durable vault.
     #[error("web FCS-2 store is not backed by a durable vault")]
     NotDurable,
@@ -127,6 +161,16 @@ pub(super) struct WebFscpV2State {
     pub(super) sealed_identities: BTreeMap<Uuid, SealedAccountIdentityV2>,
     /// Directed sessions keyed by `sessionId` (base64url, 32 bytes).
     pub(super) sessions: BTreeMap<String, FscpV2SessionRecordV2>,
+    /// One rotation persisted before the first `POST .../epochs`.
+    pub(super) pending_rotation: Option<FscpV2PendingRotationV2>,
+    /// One bootstrap persisted before the first `POST .../epochs`.
+    pub(super) pending_bootstrap: Option<FscpV2PendingBootstrapV2>,
+    /// Material of every applied epoch, keyed by `keyEpochId`.
+    pub(super) applied_epochs: BTreeMap<Uuid, FscpV2RotationEpochMaterialV2>,
+    /// Largest backup/recovery/epoch-set revisions this installation has seen.
+    pub(super) revision_pin: Option<BackupRevisionPinV2>,
+    /// Last server backup/recovery watermark of the current primary epoch.
+    pub(super) watermark: Option<BackupWatermarkV2>,
     /// Private v2 device material of this store's one device/epoch, shared with signers by `Rc`.
     pub(super) device_material: Option<Rc<FscpV2DeviceMaterialV2>>,
 }
@@ -413,6 +457,187 @@ impl WebFscpV2Store {
         self.check_owner(owner_norm)?;
         self.write(body)
     }
+
+    fn read_for_owner_checked<T>(
+        &self,
+        owner_norm: &str,
+        body: impl FnOnce(&WebFscpV2State) -> Result<T, WebFscpV2StoreError>,
+    ) -> Result<T, WebFscpV2StoreError> {
+        self.check_owner(owner_norm)?;
+        let state = self.borrowed()?;
+        body(&state)
+    }
+
+    fn write_for_owner_checked<T>(
+        &self,
+        owner_norm: &str,
+        body: impl FnOnce(&mut WebFscpV2State) -> Result<T, WebFscpV2StoreError>,
+    ) -> Result<T, WebFscpV2StoreError> {
+        self.check_owner(owner_norm)?;
+        self.write_checked(body)
+    }
+
+    /// Rebuild a pending rotation as an owned value.
+    ///
+    /// [`FscpV2PendingRotationV2`] is not `Clone`: its epoch material owns zeroizing private
+    /// halves, so the copy goes back through [`FscpV2RotationEpochMaterialV2::new`], which
+    /// re-validates the Ed25519 public half.
+    fn copy_pending_rotation(
+        pending: &FscpV2PendingRotationV2,
+    ) -> Result<FscpV2PendingRotationV2, WebFscpV2StoreError> {
+        let material = &pending.epoch_material;
+        let epoch_material = FscpV2RotationEpochMaterialV2::new(
+            material.key_epoch_id,
+            material.root_key.clone(),
+            &BackupAccountIdentityKeysV2 {
+                ed25519_private_key: material.ed25519_private_key(),
+                ml_dsa65_private_key: material.ml_dsa_65_private_key(),
+                ed25519_public_key: &material.ed25519_public_key,
+                ml_dsa65_public_key: &material.ml_dsa_65_public_key,
+            },
+        )
+        .map_err(|_| WebFscpV2StoreError::MalformedPendingRotation)?;
+        Ok(FscpV2PendingRotationV2 {
+            new_key_epoch_id: pending.new_key_epoch_id,
+            idempotency_key: pending.idempotency_key,
+            body: pending.body.clone(),
+            reset: pending.reset,
+            new_device: pending.new_device.clone(),
+            epoch_material,
+        })
+    }
+
+    /// Rebuild a pending bootstrap as an owned value, for the same reason as
+    /// [`Self::copy_pending_rotation`].
+    fn copy_pending_bootstrap(
+        pending: &FscpV2PendingBootstrapV2,
+    ) -> Result<FscpV2PendingBootstrapV2, WebFscpV2StoreError> {
+        let material = &pending.epoch_material;
+        let epoch_material = FscpV2RotationEpochMaterialV2::new(
+            material.key_epoch_id,
+            material.root_key.clone(),
+            &BackupAccountIdentityKeysV2 {
+                ed25519_private_key: material.ed25519_private_key(),
+                ml_dsa65_private_key: material.ml_dsa_65_private_key(),
+                ed25519_public_key: &material.ed25519_public_key,
+                ml_dsa65_public_key: &material.ml_dsa_65_public_key,
+            },
+        )
+        .map_err(|_| WebFscpV2StoreError::MalformedPendingBootstrap)?;
+        Ok(FscpV2PendingBootstrapV2 {
+            new_key_epoch_id: pending.new_key_epoch_id,
+            idempotency_key: pending.idempotency_key,
+            body: pending.body.clone(),
+            new_device: pending.new_device.clone(),
+            epoch_material,
+            revision_pin: pending.revision_pin,
+            backup_watermark: pending.backup_watermark,
+        })
+    }
+
+    /// Read the persisted bootstrap of `owner_norm`.
+    ///
+    /// Both [`FscpV2BootstrapVault`] impls (owned and shared reference) route through these
+    /// helpers, so the owner gate and the copy semantics have one definition.
+    fn pending_bootstrap_for(
+        &self,
+        owner_norm: &str,
+    ) -> Result<Option<FscpV2PendingBootstrapV2>, WebFscpV2StoreError> {
+        self.read_for_owner_checked(owner_norm, |state| {
+            state
+                .pending_bootstrap
+                .as_ref()
+                .map(Self::copy_pending_bootstrap)
+                .transpose()
+        })
+    }
+
+    /// Persist the bootstrap, refusing a different `(newKeyEpochId, idempotencyKey)`.
+    fn persist_pending_bootstrap_for(
+        &self,
+        owner_norm: &str,
+        pending: &FscpV2PendingBootstrapV2,
+    ) -> Result<(), WebFscpV2StoreError> {
+        self.write_for_owner_checked(owner_norm, |state| {
+            if let Some(existing) = state.pending_bootstrap.as_ref()
+                && (existing.new_key_epoch_id != pending.new_key_epoch_id
+                    || existing.idempotency_key != pending.idempotency_key)
+            {
+                return Err(WebFscpV2StoreError::PendingBootstrapMismatch);
+            }
+            state.pending_bootstrap = Some(Self::copy_pending_bootstrap(pending)?);
+            Ok(())
+        })
+    }
+
+    /// Drop the persisted bootstrap; the local history is untouched.
+    fn clear_pending_bootstrap_for(&self, owner_norm: &str) -> Result<(), WebFscpV2StoreError> {
+        self.write_for_owner(owner_norm, |state| {
+            state.pending_bootstrap = None;
+        })
+    }
+
+    /// Apply an accepted bootstrap atomically (see [`FscpV2BootstrapVault::apply_bootstrap`]).
+    fn apply_bootstrap_for(
+        &self,
+        owner_norm: &str,
+        applied: &FscpV2AppliedBootstrapV2,
+    ) -> Result<(), WebFscpV2StoreError> {
+        self.write_for_owner_checked(owner_norm, |state| {
+            let pending = state
+                .pending_bootstrap
+                .as_ref()
+                .ok_or(WebFscpV2StoreError::MissingPendingBootstrap)?;
+            if pending.new_device != applied.new_device
+                || pending.revision_pin != applied.revision_pin
+                || pending.backup_watermark != applied.backup_watermark
+            {
+                return Err(WebFscpV2StoreError::PendingBootstrapMismatch);
+            }
+            let new_key_epoch_id = pending.new_key_epoch_id;
+            let pending = state
+                .pending_bootstrap
+                .take()
+                .ok_or(WebFscpV2StoreError::MissingPendingBootstrap)?;
+            // A bootstrap starts a fresh v2 history: every map scoped to any earlier epoch is
+            // dropped in the same borrow, so the store matches the new epoch's genesis state.
+            state.devices.clear();
+            state.sealed_identities.clear();
+            state.sessions.clear();
+            state.stored_inbound.clear();
+            state.ratchet_positions.clear();
+            state.outbox.clear();
+            state.applied_epochs.clear();
+            state.pending_rotation = None;
+            state
+                .applied_epochs
+                .insert(new_key_epoch_id, pending.epoch_material);
+            state
+                .devices
+                .insert(pending.new_device.device_uuid, pending.new_device);
+            state.revision_pin = Some(pending.revision_pin);
+            state.watermark = Some(pending.backup_watermark);
+            Ok(())
+        })
+    }
+
+    /// Own-side key epoch of a stored session snapshot.
+    ///
+    /// A session belongs to the initiator when the record's device is the state's
+    /// `initiatorDeviceUuid`, so its own-side epoch is `initiatorKeyEpochId`; otherwise it is the
+    /// responder's and the epoch is `responderKeyEpochId`. The store does not validate the state,
+    /// so a missing or non-UUID field leaves the scope unknown and yields `None`; the rotation
+    /// treats such a record as previous-epoch material.
+    fn session_own_epoch(record: &FscpV2SessionRecordV2) -> Option<Uuid> {
+        let state = record.state.as_object()?;
+        let initiator_device = Uuid::parse_str(state.get("initiatorDeviceUuid")?.as_str()?).ok()?;
+        let epoch_field = if initiator_device == record.own_device_uuid {
+            "initiatorKeyEpochId"
+        } else {
+            "responderKeyEpochId"
+        };
+        Uuid::parse_str(state.get(epoch_field)?.as_str()?).ok()
+    }
 }
 
 impl core::fmt::Debug for WebFscpV2Store {
@@ -584,6 +809,179 @@ impl FscpV2SessionStore for WebFscpV2Store {
         ready(self.write_for_owner(owner_norm, |state| {
             state.sessions.remove(session_id);
         }))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Epoch rotation and bootstrap vaults
+// ---------------------------------------------------------------------------
+
+impl FscpV2RotationVault for WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_pending_rotation(
+        &self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<Option<FscpV2PendingRotationV2>, Self::Error>> {
+        ready(self.read_for_owner_checked(owner_norm, |state| {
+            state
+                .pending_rotation
+                .as_ref()
+                .map(Self::copy_pending_rotation)
+                .transpose()
+        }))
+    }
+
+    fn put_pending_rotation(
+        &mut self,
+        owner_norm: &str,
+        pending: &FscpV2PendingRotationV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner_checked(owner_norm, |state| {
+            if let Some(existing) = state.pending_rotation.as_ref()
+                && (existing.new_key_epoch_id != pending.new_key_epoch_id
+                    || existing.idempotency_key != pending.idempotency_key)
+            {
+                return Err(WebFscpV2StoreError::PendingRotationMismatch);
+            }
+            state.pending_rotation = Some(Self::copy_pending_rotation(pending)?);
+            Ok(())
+        }))
+    }
+
+    fn clear_pending_rotation(
+        &mut self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner(owner_norm, |state| {
+            state.pending_rotation = None;
+        }))
+    }
+
+    fn apply_rotation(
+        &mut self,
+        owner_norm: &str,
+        applied: &FscpV2AppliedRotationV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner_checked(owner_norm, |state| {
+            let pending = state
+                .pending_rotation
+                .as_ref()
+                .ok_or(WebFscpV2StoreError::MissingPendingRotation)?;
+            if pending.new_key_epoch_id != applied.reset.new_key_epoch_id
+                || applied.new_device.key_epoch_id != applied.reset.new_key_epoch_id
+            {
+                return Err(WebFscpV2StoreError::PendingRotationMismatch);
+            }
+            let previous = applied.reset.previous_primary_key_epoch_id;
+            let pending = state
+                .pending_rotation
+                .take()
+                .ok_or(WebFscpV2StoreError::MissingPendingRotation)?;
+            // Everything below runs under the one borrow, so a reader sees either the previous
+            // epoch fully intact or the new one fully applied. The material an earlier rotation
+            // stored for the epoch just dropped must not survive it.
+            state.applied_epochs.remove(&previous);
+            state
+                .applied_epochs
+                .insert(pending.new_key_epoch_id, pending.epoch_material);
+            state
+                .devices
+                .retain(|_, record| record.key_epoch_id != previous);
+            state
+                .devices
+                .insert(applied.new_device.device_uuid, applied.new_device.clone());
+            state.sealed_identities.remove(&previous);
+            // Sessions are ratchet material scoped to the epoch that owns this side: a session
+            // whose own side belongs to the previous epoch cannot be advanced after the rotation,
+            // so it must not survive it. A record whose epoch cannot be read is un-classifiable
+            // and dropped fail-closed; sessions of any other epoch stay byte-identical.
+            state.sessions.retain(|_, record| {
+                Self::session_own_epoch(record).is_some_and(|epoch| epoch != previous)
+            });
+            // Conservative purge: replay keys and the outbox carry no epoch tag, so the previous
+            // epoch's entries cannot be filtered out. Dropping them wholesale keeps the port
+            // invariant: after the rotation nothing local decrypts previous-epoch history and a
+            // replayed old wire is unwrapped (and fails) instead of being served from the store.
+            state.stored_inbound.clear();
+            state.ratchet_positions.clear();
+            state.outbox.clear();
+            state.revision_pin = Some(applied.reset.revision_pin);
+            state.watermark = Some(applied.reset.backup_watermark);
+            state.pending_bootstrap = None;
+            Ok(())
+        }))
+    }
+}
+
+impl FscpV2BootstrapVault for WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_pending_bootstrap(
+        &self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<Option<FscpV2PendingBootstrapV2>, Self::Error>> {
+        ready(self.pending_bootstrap_for(owner_norm))
+    }
+
+    fn put_pending_bootstrap(
+        &mut self,
+        owner_norm: &str,
+        pending: &FscpV2PendingBootstrapV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.persist_pending_bootstrap_for(owner_norm, pending))
+    }
+
+    fn clear_pending_bootstrap(
+        &mut self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.clear_pending_bootstrap_for(owner_norm))
+    }
+
+    fn apply_bootstrap(
+        &mut self,
+        owner_norm: &str,
+        applied: &FscpV2AppliedBootstrapV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.apply_bootstrap_for(owner_norm, applied))
+    }
+}
+
+// The host orchestration takes `&mut V` while the store is already interior-mutable and the
+// realm-local caller holds it by `Rc`: this impl lets the owner-bound reference itself be that
+// vault without a second adapter, and both impls share the same helpers.
+impl FscpV2BootstrapVault for &WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_pending_bootstrap(
+        &self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<Option<FscpV2PendingBootstrapV2>, Self::Error>> {
+        ready(self.pending_bootstrap_for(owner_norm))
+    }
+
+    fn put_pending_bootstrap(
+        &mut self,
+        owner_norm: &str,
+        pending: &FscpV2PendingBootstrapV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.persist_pending_bootstrap_for(owner_norm, pending))
+    }
+
+    fn clear_pending_bootstrap(
+        &mut self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.clear_pending_bootstrap_for(owner_norm))
+    }
+
+    fn apply_bootstrap(
+        &mut self,
+        owner_norm: &str,
+        applied: &FscpV2AppliedBootstrapV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.apply_bootstrap_for(owner_norm, applied))
     }
 }
 
