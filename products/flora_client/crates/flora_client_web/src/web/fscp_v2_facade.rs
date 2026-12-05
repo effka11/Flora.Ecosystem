@@ -930,6 +930,27 @@ impl WebFscpV2Store {
         })
     }
 
+    /// The §3.3 envelope copy of the stored device's active bundle, as the closed JSON the wire
+    /// carries.
+    ///
+    /// The kernel assembles and signs the bundle through the stored material, so the host never
+    /// touches a private key. This is the copy a send that opens a PQXDH handshake assigns to the
+    /// envelope's `senderDeviceKeyBundle`: an active §3.2 bundle with an empty `oneTimePreKeys`
+    /// pool and both signatures recomputed over that copy, so the envelope verifier accepts it and
+    /// the registry comparison still matches by security fields (§3.3/§6.5).
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material, and
+    /// [`WebFscpV2FacadeError::Material`] wrapping the kernel's bundle assembly or signature
+    /// failure.
+    pub fn device_bundle(&self) -> Result<Value, WebFscpV2FacadeError> {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        Ok(material.envelope_device_bundle()?)
+    }
+
     /// Establish the initiator side of a directed session against `recipient_bundle`.
     ///
     /// The bundle is re-verified with the single kernel verifier; a rejected bundle writes
@@ -1300,6 +1321,19 @@ mod wasm {
             to_js_json(&state.to_json()).map_err(|error| js_error(&error))
         }
 
+        /// Return the §3.3 envelope copy of the stored device's active bundle as JSON.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Material`/`MissingDeviceMaterial` code.
+        pub fn device_bundle(&self) -> Result<String, JsValue> {
+            let bundle = self
+                .inner
+                .device_bundle()
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&bundle).map_err(|error| js_error(&error))
+        }
+
         /// Establish the initiator side and return `{ sessionId, handshake }`.
         ///
         /// # Errors
@@ -1395,6 +1429,7 @@ mod tests {
         assert_eq!(
             actual,
             [
+                "device_bundle",
                 "ensure_material",
                 "establish_inbound",
                 "establish_outbound",

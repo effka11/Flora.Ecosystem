@@ -1125,6 +1125,7 @@ export type FscpWasmV2Handle = {
   is_durable(): boolean;
   persist(): Promise<void>;
   ensure_material(specJson: string): string;
+  device_bundle(): string;
   establish_outbound(
     bundleJson: string,
     recipientOneTimePreKeyId?: string | null,

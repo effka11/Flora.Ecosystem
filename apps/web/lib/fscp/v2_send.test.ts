@@ -189,6 +189,10 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       throw new Error("ensure_material must not be called by sendV2Message");
     }
 
+    device_bundle(): string {
+      throw new Error("device_bundle must not be called by sendV2Message");
+    }
+
     async establish_outbound(
       bundleJson: string,
       oneTimePreKeyId?: string | null,

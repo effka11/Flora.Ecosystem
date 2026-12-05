@@ -406,6 +406,10 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
       return "{}";
     }
 
+    device_bundle(): string {
+      throw new Error("device_bundle must not be called by the v1 branch");
+    }
+
     async establish_outbound(): Promise<string> {
       return "{}";
     }

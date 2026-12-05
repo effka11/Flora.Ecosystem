@@ -13,8 +13,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
-    FscpV2SendError, OwnEnvelopeRecipientV2, SecureRandom, encode_base64url_v2,
-    recipient_entry_for_device_v2, verify_dm_envelope_v2,
+    ActiveDeviceBundleV2, FscpV2SendError, OwnEnvelopeRecipientV2, SecureRandom,
+    encode_base64url_v2, recipient_entry_for_device_v2, verify_dm_envelope_v2,
 };
 use flora_client_fscp::v2_material::{FscpV2DeviceMaterialPartsV2, FscpV2OneTimePreKeyPartsV2};
 use flora_client_web::web::{
@@ -544,6 +544,44 @@ fn a_store_without_material_refuses_every_operation() {
     ));
     assert!(matches!(
         block_on(store.receive_dm_with_rng(&mut rng, receive_request("fscp2:wire"))),
+        Err(WebFscpV2FacadeError::MissingDeviceMaterial)
+    ));
+}
+
+#[test]
+fn device_bundle_is_the_verified_envelope_copy() {
+    let endpoints = Endpoints::new();
+    // The responder store holds a one-time pre-key, so the published pool is non-empty while the
+    // envelope copy §3.3 must drop it.
+    assert!(
+        !bundles(&endpoints.store_b)["oneTimePreKeys"]
+            .as_array()
+            .expect("published pool")
+            .is_empty()
+    );
+
+    let bundle = endpoints.store_b.device_bundle().expect("device bundle");
+    assert_eq!(
+        bundle["oneTimePreKeys"]
+            .as_array()
+            .expect("envelope pool")
+            .len(),
+        0
+    );
+    assert_ne!(bundle, bundles(&endpoints.store_b));
+
+    let verified = ActiveDeviceBundleV2::verify(&bundle).expect("envelope copy verifies");
+    assert_eq!(verified.device_uuid(), uuid(B_DEVICE));
+    assert_eq!(verified.key_epoch_id(), uuid(B_EPOCH));
+    assert_eq!(verified.device_key_id(), device_key_id(&endpoints.store_b));
+}
+
+#[test]
+fn device_bundle_requires_stored_material() {
+    let store = WebFscpV2Store::new("cccccccc-cccc-4ccc-8ccc-cccccccccccc").expect("store");
+
+    assert!(matches!(
+        store.device_bundle(),
         Err(WebFscpV2FacadeError::MissingDeviceMaterial)
     ));
 }

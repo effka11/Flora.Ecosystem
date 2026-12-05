@@ -635,20 +635,26 @@ impl FscpV2DeviceMaterialV2 {
         Ok(bundle)
     }
 
-    /// Assemble the active §3.2 `UserDeviceKey` with both hybrid signatures.
+    /// Assemble and sign a §3.2 active `UserDeviceKey` over `one_time_pre_keys`.
     ///
-    /// The bundle is built by [`build_rotation_device_bundle_v2`] from this
-    /// material's public halves and signed through
-    /// [`EpochRotationSignerV2`], so the device half uses
-    /// `DEVICE_KEY_BUNDLE_DOMAIN` and the account half uses
-    /// `ACCOUNT_DEVICE_BINDING_DOMAIN`; the kernel verifies the result before it
-    /// is returned. `bundleRevision` stays `1` (§3.4).
+    /// The public halves of the identity, signing, signed pre-key and preview key
+    /// come from this material; the caller supplies the published pool — the full
+    /// slice for [`Self::active_device_bundle`], an empty slice for the §3.3
+    /// envelope copy in [`Self::envelope_device_bundle`]. Both hybrid signatures
+    /// are produced through [`build_rotation_device_bundle_v2`], so the device
+    /// half uses `DEVICE_KEY_BUNDLE_DOMAIN` and the account half uses
+    /// `ACCOUNT_DEVICE_BINDING_DOMAIN`; that builder runs the kernel verifier
+    /// before returning, so a canonicalisation or signature slip cannot leave the
+    /// module.
     ///
     /// # Errors
     ///
     /// [`FscpV2DeviceMaterialError::Rotation`] when the kernel rejects the
     /// assembly or either signature.
-    pub fn active_device_bundle(&self) -> Result<Value, FscpV2DeviceMaterialError> {
+    fn signed_device_bundle(
+        &self,
+        one_time_pre_keys: &[RotationOneTimePreKeyV2<'_>],
+    ) -> Result<Value, FscpV2DeviceMaterialError> {
         let (identity_ed25519, identity_ml_dsa) = self.account_identity_public();
         let identity_dh = self.identity_dh_secret_key.public_key();
         let signing_ed25519 = self.signing_ed25519.public_key();
@@ -657,24 +663,6 @@ impl FscpV2DeviceMaterialV2 {
         let signed_pre_key_dh = self.signed_pre_key_dh_secret_key.public_key();
         let signed_pre_key_ml_kem = self.signed_pre_key_ml_kem.encapsulation_key();
         let signed_pre_key_ml_kem = signed_pre_key_ml_kem.to_bytes();
-
-        let one_time_pre_keys_public: Vec<OneTimePreKeyPublicV2> = self
-            .one_time_pre_keys
-            .iter()
-            .map(|(pre_key_id, dh, ml_kem)| OneTimePreKeyPublicV2 {
-                pre_key_id: *pre_key_id,
-                dh_public_key: *dh.public_key().as_bytes(),
-                ml_kem_public_key: ml_kem.encapsulation_key().to_bytes(),
-            })
-            .collect();
-        let one_time_pre_keys: Vec<RotationOneTimePreKeyV2<'_>> = one_time_pre_keys_public
-            .iter()
-            .map(|key| RotationOneTimePreKeyV2 {
-                pre_key_id: key.pre_key_id,
-                dh_public_key: &key.dh_public_key,
-                ml_kem_public_key: &key.ml_kem_public_key,
-            })
-            .collect();
 
         let preview_key_public =
             self.preview_key
@@ -698,7 +686,7 @@ impl FscpV2DeviceMaterialV2 {
             signed_pre_key_id: self.signed_pre_key_id,
             signed_pre_key_dh_public_key: signed_pre_key_dh.as_bytes(),
             signed_pre_key_ml_kem_public_key: &signed_pre_key_ml_kem,
-            one_time_pre_keys: &one_time_pre_keys,
+            one_time_pre_keys,
             preview_key,
         };
         build_rotation_device_bundle_v2(
@@ -710,6 +698,55 @@ impl FscpV2DeviceMaterialV2 {
             self,
         )
         .map_err(FscpV2DeviceMaterialError::from)
+    }
+
+    /// Assemble the published §3.2 active `UserDeviceKey` over the full pre-key pool.
+    ///
+    /// The bundle carries this material's whole `oneTimePreKeys` pool and is signed
+    /// through [`Self::signed_device_bundle`]; the kernel verifies the result before
+    /// it is returned. `bundleRevision` stays `1` (§3.4). This is the published
+    /// form; a wire carries the §3.3 envelope copy from
+    /// [`Self::envelope_device_bundle`].
+    ///
+    /// # Errors
+    ///
+    /// [`FscpV2DeviceMaterialError::Rotation`] when the kernel rejects the
+    /// assembly or either signature.
+    pub fn active_device_bundle(&self) -> Result<Value, FscpV2DeviceMaterialError> {
+        let one_time_pre_keys_public: Vec<OneTimePreKeyPublicV2> = self
+            .one_time_pre_keys
+            .iter()
+            .map(|(pre_key_id, dh, ml_kem)| OneTimePreKeyPublicV2 {
+                pre_key_id: *pre_key_id,
+                dh_public_key: *dh.public_key().as_bytes(),
+                ml_kem_public_key: ml_kem.encapsulation_key().to_bytes(),
+            })
+            .collect();
+        let one_time_pre_keys: Vec<RotationOneTimePreKeyV2<'_>> = one_time_pre_keys_public
+            .iter()
+            .map(|key| RotationOneTimePreKeyV2 {
+                pre_key_id: key.pre_key_id,
+                dh_public_key: &key.dh_public_key,
+                ml_kem_public_key: &key.ml_kem_public_key,
+            })
+            .collect();
+        self.signed_device_bundle(&one_time_pre_keys)
+    }
+
+    /// Assemble the §3.3 envelope copy of the active `UserDeviceKey`.
+    ///
+    /// The envelope copy carries an empty `oneTimePreKeys` pool (§3.3/§6.1) and
+    /// re-signs both halves over that copy, so it passes
+    /// [`ActiveDeviceBundleV2::verify`] while still matching the published bundle
+    /// by security fields (§6.5). A send that opens a PQXDH handshake assigns it
+    /// to the envelope's `senderDeviceKeyBundle`.
+    ///
+    /// # Errors
+    ///
+    /// [`FscpV2DeviceMaterialError::Rotation`] when the kernel rejects the
+    /// assembly or either signature.
+    pub fn envelope_device_bundle(&self) -> Result<Value, FscpV2DeviceMaterialError> {
+        self.signed_device_bundle(&[])
     }
 
     fn unsigned_pending_bundle(&self) -> Value {

@@ -208,6 +208,45 @@ fn generated_active_bundle_verifies() {
 }
 
 #[test]
+fn envelope_bundle_drops_the_pool_and_re_signs_the_copy() {
+    let material = deterministic_material(false);
+    let published = material.active_device_bundle().expect("active bundle");
+    assert_eq!(
+        published["oneTimePreKeys"]
+            .as_array()
+            .expect("published pool")
+            .len(),
+        2
+    );
+
+    let envelope = material.envelope_device_bundle().expect("envelope bundle");
+    let verified =
+        verify_active_device_bundle_v2(&envelope).expect("kernel accepts the envelope copy");
+    assert_eq!(verified.bundle_revision, 1);
+    assert_eq!(verified.device_key_id, material.device_key_id());
+    assert_eq!(verified.user_uuid, material.user_uuid());
+    assert_eq!(verified.device_uuid, material.device_uuid());
+    assert_eq!(verified.key_epoch_id, material.key_epoch_id());
+    assert_eq!(verified.one_time_pre_key_count, 0);
+    assert_eq!(
+        envelope["oneTimePreKeys"]
+            .as_array()
+            .expect("envelope pool")
+            .len(),
+        0
+    );
+
+    assert_ne!(
+        published["deviceSignature"], envelope["deviceSignature"],
+        "deviceSignature is recomputed over the empty pool"
+    );
+    assert_ne!(
+        published["accountIdentity"]["signature"], envelope["accountIdentity"]["signature"],
+        "accountIdentity.signature is recomputed over the empty pool"
+    );
+}
+
+#[test]
 fn bundle_signatures_are_real_hybrid_signatures() {
     let material = generated(0x41);
     let active = material.active_device_bundle().expect("active bundle");

@@ -43,7 +43,16 @@ export type FscpV2SendParams = Readonly<{
   createdAt: string;
   plaintext: Record<string, unknown>;
   recipients: readonly FscpV2SendRecipientPlan[];
+  /** Sender device the request and its sessions belong to; resolved when absent. */
+  senderDeviceUuid?: string;
   senderDeviceKeyBundle?: Record<string, unknown> | null;
+  /**
+   * Lazy source of the §3.3 envelope bundle copy.
+   *
+   * Consulted only when this send announces a handshake and no explicit bundle is given, so a
+   * cached-session send never pays for the device material read.
+   */
+  getSenderDeviceKeyBundle?: () => Promise<Record<string, unknown> | null>;
   frankTagBase64Url?: string | null;
   senderDevices: readonly FscpV2DeviceRef[];
   receiverDevices: readonly FscpV2DeviceRef[];
@@ -81,40 +90,51 @@ export function forgetV2SendSessions(ownerUserUuid?: string): void {
 /**
  * Read the sender device id from the verified sender bundle, or `null` when it is absent.
  *
- * The bundle always covers its own `deviceUuid`, so it is the authoritative source whenever the
- * caller has a handshake to announce. A bundle without the field is treated as absent and the
- * fallback below decides.
+ * The bundle always covers its own `deviceUuid`, so it names the sender device whenever the caller
+ * has a handshake to announce. A bundle without a usable field is treated as absent and the
+ * fallback decides.
  */
 function senderDeviceFromBundle(
   bundle: Record<string, unknown> | null | undefined,
 ): string | null {
   const deviceUuid = bundle?.deviceUuid;
-  return typeof deviceUuid === "string" && deviceUuid.length > 0 ? deviceUuid : null;
+  if (typeof deviceUuid !== "string" || deviceUuid.trim().length === 0) return null;
+  return normalizeOwnerNorm(deviceUuid);
 }
 
-/**
- * Resolve the local sender device the request and its sessions belong to.
- *
- * The send params carry the sender device implicitly: the verified sender bundle names it, and a
- * cached-session send (or a bundle-less send) still has exactly one sender device of the owner in
- * `senderDevices`. Anything else is ambiguous, so this fails closed instead of guessing a device
- * whose sessions would not match the request.
- */
-function resolveSenderDeviceUuid(params: FscpV2SendParams, owner: string): string {
-  const fromBundle = senderDeviceFromBundle(params.senderDeviceKeyBundle);
-  if (fromBundle !== null) return fromBundle;
-
+/** The one sender device of `owner` in `senderDevices`, or `malformed` when that is ambiguous. */
+function uniqueSenderDeviceUuid(params: FscpV2SendParams, owner: string): string {
   const owned = params.senderDevices.filter(
     (device) => normalizeOwnerNorm(device.userUuid) === owner,
   );
   const [only] = owned;
-  if (owned.length === 1 && only !== undefined) return only.deviceUuid;
+  if (owned.length === 1 && only !== undefined) return normalizeOwnerNorm(only.deviceUuid);
 
   throw new FscpV2FacadeError(
     "FSCP v2 send params do not identify one sender device; " +
-      "supply senderDeviceKeyBundle or one senderDevices entry of the owner",
+      "supply senderDeviceUuid, senderDeviceKeyBundle or one senderDevices entry of the owner",
     FSCP_V2_FACADE_ERROR_CODES.malformed,
   );
+}
+
+/**
+ * Resolve the sender device from what the params already carry, before any handshake is built.
+ *
+ * `senderDeviceUuid` wins, then the explicit bundle, then the single owned entry; a lazy bundle
+ * source defers the decision to {@link sendV2Message}, so a send whose params cannot identify a
+ * device still fails closed before it establishes a session it could not attribute.
+ */
+function senderDeviceUuidFromParams(params: FscpV2SendParams, owner: string): string | null {
+  const explicit = params.senderDeviceUuid;
+  if (typeof explicit === "string" && explicit.trim().length > 0) {
+    return normalizeOwnerNorm(explicit);
+  }
+
+  const fromBundle = senderDeviceFromBundle(params.senderDeviceKeyBundle);
+  if (fromBundle !== null) return fromBundle;
+
+  if (params.getSenderDeviceKeyBundle !== undefined) return null;
+  return uniqueSenderDeviceUuid(params, owner);
 }
 
 /**
@@ -163,6 +183,10 @@ async function resolveRecipients(
 /**
  * Send one v2 DM and persist the advanced sessions; returns the exact `fscp2:` wire.
  *
+ * The envelope bundle copy is resolved after the recipients: an explicit `senderDeviceKeyBundle`
+ * wins over the lazy `getSenderDeviceKeyBundle`, and a send whose recipients all reuse a cached
+ * session carries `null` (§6.1: the bundle is required exactly when a handshake is announced).
+ *
  * A failed establish propagates as {@link FscpV2FacadeError} before `sendDm`, and a failed send
  * propagates before `persist`, so the store keeps its previous revision. An empty recipient set is
  * valid: it sends an envelope with no directed sessions.
@@ -170,8 +194,17 @@ async function resolveRecipients(
 export async function sendV2Message(params: FscpV2SendParams): Promise<string> {
   const facade = await getV2Facade(params.ownerUserUuid);
   const owner = normalizeOwnerNorm(params.ownerUserUuid);
-  const senderDeviceUuid = resolveSenderDeviceUuid(params, owner);
+  const senderDeviceUuidFromParam = senderDeviceUuidFromParams(params, owner);
   const recipients = await resolveRecipients(facade, owner, params.recipients);
+
+  const anyHandshake = recipients.some((recipient) => recipient.handshake != null);
+  const bundle = anyHandshake
+    ? ((params.senderDeviceKeyBundle ?? (await params.getSenderDeviceKeyBundle?.())) ?? null)
+    : null;
+  const senderDeviceUuid =
+    senderDeviceUuidFromParam ??
+    senderDeviceFromBundle(bundle) ??
+    uniqueSenderDeviceUuid(params, owner);
 
   const request: FscpV2SendRequest = {
     conversationUuid: params.conversationUuid,
@@ -183,7 +216,7 @@ export async function sendV2Message(params: FscpV2SendParams): Promise<string> {
     createdAt: params.createdAt,
     plaintext: params.plaintext,
     recipients,
-    senderDeviceKeyBundle: params.senderDeviceKeyBundle ?? null,
+    senderDeviceKeyBundle: bundle,
     frankTagBase64Url: params.frankTagBase64Url ?? null,
     senderDevices: [...params.senderDevices],
     receiverDevices: [...params.receiverDevices],

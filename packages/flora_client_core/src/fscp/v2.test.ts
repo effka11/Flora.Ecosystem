@@ -104,6 +104,7 @@ type FakeStats = {
 type FakeOptions = {
   durable: boolean;
   material?: (specJson: string) => string;
+  bundle?: (args: readonly unknown[]) => string;
   persistError?: unknown;
   established?: (bundleJson: string, oneTimePreKeyId: string | null) => string;
   inbound?: (requestJson: string) => string;
@@ -140,6 +141,10 @@ function makeV2Class(stats: FakeStats, options: FakeOptions): FscpWasmGlue["Fscp
 
     ensure_material(specJson: string): string {
       return options.material ? options.material(specJson) : "{}";
+    }
+
+    device_bundle(...args: unknown[]): string {
+      return options.bundle ? options.bundle(args) : "{}";
     }
 
     async establish_outbound(
@@ -335,6 +340,51 @@ describe("ensureMaterial", () => {
         code: FSCP_V2_FACADE_ERROR_CODES.malformed,
       }),
     );
+  });
+});
+
+describe("deviceBundle", () => {
+  const DEVICE_BUNDLE = {
+    version: 2,
+    bundleRevision: 1,
+    deviceKeyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc",
+    userUuid: OWNER,
+    deviceUuid: SELF_DEVICE,
+    keyEpochId: MATERIAL_SPEC.keyEpochId,
+  };
+
+  it("parses the JSON object and calls device_bundle with no arguments", () => {
+    const stats = freshStats();
+    const calls: Array<readonly unknown[]> = [];
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        bundle: (args) => {
+          calls.push(args);
+          return JSON.stringify(DEVICE_BUNDLE);
+        },
+      }),
+    );
+
+    const result = newFscpV2(glue, OWNER).deviceBundle();
+
+    expect(result).toEqual(DEVICE_BUNDLE);
+    expect(calls).toEqual([[]]);
+  });
+
+  it("rejects a non-JSON or non-object answer with the malformed code", () => {
+    for (const answer of ["not-json", "[]", "42", "null"]) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), { durable: false, bundle: () => answer }),
+      );
+
+      expect(() => newFscpV2(glue, OWNER).deviceBundle()).toThrowError(
+        expect.objectContaining({
+          name: "FscpV2FacadeError",
+          code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+        }),
+      );
+    }
   });
 });
 

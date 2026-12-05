@@ -341,6 +341,32 @@ export class FscpV2Handle {
         wasm.__wbg_fscpv2handle_free(ptr, 0);
     }
     /**
+     * Return the §3.3 envelope copy of the stored device's active bundle as JSON.
+     *
+     * # Errors
+     *
+     * Throws the `Material`/`MissingDeviceMaterial` code.
+     * @returns {string}
+     */
+    device_bundle() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.fscpv2handle_device_bundle(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Generate (or return) the device material for `spec_json`.
      *
      * # Errors
@@ -1916,7 +1942,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 373, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 374, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },

@@ -103,6 +103,10 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       return options.material ? options.material(specJson) : "{}";
     }
 
+    device_bundle(): string {
+      throw new Error("device_bundle is not exercised by this test");
+    }
+
     async establish_outbound(): Promise<string> {
       return "{}";
     }

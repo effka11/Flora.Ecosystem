@@ -15,21 +15,24 @@ brotli sizes are node `zlib` defaults:
 | Profile | Command | raw | gzip (9) | brotli |
 |---|---|---|---|---|
 | `fscp` | `cargo build -p flora-client-web --target wasm32-unknown-unknown --release --features fscp` | 678 953 B | 138 510 B | 85 122 B |
-| `fscp,fcs2` | same with `--features fscp,fcs2` | 1 952 176 B | 557 627 B | 389 286 B |
+| `fscp,fcs2` | same with `--features fscp,fcs2` | 1 982 869 B | 563 785 B | 394 017 B |
 | `fscp,bindings` | same with `--features fscp,bindings`, then `wasm-bindgen --target web` | 1 730 627 B | 570 921 B | 427 589 B |
-| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 2 600 154 B | 814 477 B | 589 382 B |
+| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 2 623 544 B | 818 437 B | 592 567 B |
 
-Delta of the served shape (`fscp,bindings` → `fscp,fcs2,bindings`): +869 527 B raw (+50.2 %),
-+243 556 B gzip (+42.7 %), +161 793 B brotli (+37.8 %). The delta is the FCS-2 feature set itself:
+Delta of the served shape (`fscp,bindings` → `fscp,fcs2,bindings`): +892 917 B raw (+51.6 %),
++247 516 B gzip (+43.4 %), +164 978 B brotli (+38.6 %). The delta is the FCS-2 feature set itself:
 `fcs2` enables `fscp-core/fcs2` + `fscp-crypto/fcs2` (PQXDH, ML-KEM-768, ML-DSA-65) and `ml-dsa` on
 top of `fscp`, plus the directed-session orchestration and the `FscpV2Handle` entry.
 
 Two families are listed because they answer different questions: the plain `cargo` rows are the
 exact commands the plan names, and the `bindings` rows are the shape the browser loads (`fscp` is
 shipped with the additive `bindings` feature). The budget applies to the served shape, so that row
-is the comparison of record: 814 477 B gzip / 589 382 B brotli, under the `fscp` budget of ≤ 1.1 MB
+is the comparison of record: 818 437 B gzip / 592 567 B brotli, under the `fscp` budget of ≤ 1.1 MB
 compressed. Slice 4/5 added the sealed IndexedDB adapter and the durable `open`/`persist` handle
-entries: +93 010 B raw / +52 835 B gzip / +35 389 B brotli over the 2026-12-04 served shape.
+entries: +93 010 B raw / +52 835 B gzip / +35 389 B brotli over the 2026-12-04 served shape. Slice
+12a added the `device_bundle` wasm entry that exposes the stored active bundle as the §3.3
+envelope copy for `senderDeviceKeyBundle`: +23 390 B raw / +3 960 B gzip / +3 185 B brotli over the
+2026-12-05 slice 5 served shape.
 
 `node tools/check_client_web_features.mjs`: feature map exact (`default`, `bindings`, `core`,
 `fscp`, `fcs2`), 4 host profiles and 4 wasm32 profiles built, the `core` profile links no FSCP
@@ -37,7 +40,7 @@ crate and no `[native-session]` feature.
 
 The checked-in artifact `apps/web/public/flora-client/fscp/flora_client_web_bg.wasm` was rebuilt
 on 2026-12-05 by `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2`; its `.d.ts` carries
-`FscpV2Handle.open/persist/is_durable`. Historical: the 2026-12-02 artifact (1 757 488 B raw /
+`FscpV2Handle.open/persist/is_durable/device_bundle`. Historical: the 2026-12-02 artifact (1 757 488 B raw /
 579 806 B gzip) predated the v2 facade, and the `execution_record.md` baseline (2026-11-30:
 980 612 B / 328 602 B gzip) predated the full facade as well.
 
@@ -50,7 +53,7 @@ on 2026-12-05 by `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2`; its `.d.t
 | Store | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_store.rs` | `WebFscpV2Store` over `RefCell`, ports `FscpV2ReplayStore`/`FscpV2OutboxStore`/`FscpV2DeviceStore`/`FscpV2SessionStore`; realm-local `new` and durable `open`/`persist`/`is_durable` (`WebFscpV2StoreError` adds `NotDurable`, `Unreadable`, `Corrupt`, `UnsupportedVersion`, `Serialization`, `Envelope`, `Persistence` for the durable path) |
 | Durable platform | same crate, `web/fscp_v2_persist.rs` | `V2StateSealer`/`V2StateVault`/`V2StatePlatform`, `WebCryptoV2Sealer` (non-extractable DEK `fscp-v2-dek-v1`), `IdbV2Vault` (IndexedDB envelope), `web_v2_platform`; only the sealed `ClientStateEnvelope` reaches the vault |
 | Facade | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_facade.rs` | `WebFscpV2FacadeError` + frozen `WebFscpV2FacadeErrorCode` 1–9, closed JSON DTOs (`WebV2MaterialSpec`, `WebV2InboundRequest`, `WebV2SendRequest`/`WebV2SendRecipient`, `WebV2ReceiveRequest`, `WebV2DeviceRef`, `WebV2Handshake`), entries `ensure_material`, `establish_outbound_session(_with_rng)`, `establish_inbound_session`, `send_dm(_with_rng)`, `receive_dm(_with_rng)` |
-| Wasm entry | same file, `mod wasm` (`cfg(all(feature = "fcs2", target_arch = "wasm32"))`) | `#[wasm_bindgen] FscpV2Handle` — realm-local `new(ownerUserUuid)`, durable `open(profileId, ownerUserUuid)`/`persist()`/`is_durable()`, `ensure_material(spec_json)`, `establish_outbound(bundle_json, oneTimePreKeyId)`, `establish_inbound(request_json)`, `send_dm(request_json)`, `receive_dm(request_json)`; JSON in/out, errors are `JsValue::from_f64(code)`; the export set is pinned by `the_v2_wasm_exports_are_the_expected_set` |
+| Wasm entry | same file, `mod wasm` (`cfg(all(feature = "fcs2", target_arch = "wasm32"))`) | `#[wasm_bindgen] FscpV2Handle` — realm-local `new(ownerUserUuid)`, durable `open(profileId, ownerUserUuid)`/`persist()`/`is_durable()`, `ensure_material(spec_json)`, `device_bundle()` (verified §3.3 envelope copy for `senderDeviceKeyBundle`), `establish_outbound(bundle_json, oneTimePreKeyId)`, `establish_inbound(request_json)`, `send_dm(request_json)`, `receive_dm(request_json)`; JSON in/out, errors are `JsValue::from_f64(code)`; the export set is pinned by `the_v2_wasm_exports_are_the_expected_set` |
 | Re-export | `products/flora_client/crates/flora_client_web/src/web/mod.rs` | `pub use fscp_v2_facade::FscpV2Handle` (wasm32 + `fcs2` only) |
 
 Shape guarantees the tests hold: every request is a closed camelCase object (`reject_unknown`,

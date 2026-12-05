@@ -275,6 +275,11 @@ export type FscpV2Facade = {
   /** Generate the device material from `spec`, or return the stored ids unchanged. */
   ensureMaterial(spec: FscpV2MaterialSpec): FscpV2MaterialState;
   /**
+   * The §3.3 envelope copy of the stored active bundle (empty `oneTimePreKeys`, both signatures
+   * re-signed), ready as `senderDeviceKeyBundle`.
+   */
+  deviceBundle(): Record<string, unknown>;
+  /**
    * Establish the initiator side against `bundle`; `oneTimePreKeyId` selects the recipient
    * one-time pre-key (`null` for the signed-pre-key fallback).
    */
@@ -419,6 +424,11 @@ function parseJsonObject(raw: string, what: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/** Parse the §3.3 envelope-copy bundle answer into its raw JSON object. */
+function parseDeviceBundle(raw: string): Record<string, unknown> {
+  return parseJsonObject(raw, "device bundle");
+}
+
 /** Serialize the five closed camelCase handshake fields; an absent optional is null. */
 function serializeHandshake(handshake: FscpV2Handshake): Record<string, unknown> {
   return {
@@ -554,6 +564,7 @@ function createFacade(raw: FscpWasmV2Handle): FscpV2Facade {
     persist: () => guardedAsync(() => raw.persist()),
     ensureMaterial: (spec) =>
       guarded(() => parseMaterialState(raw.ensure_material(serializeMaterialSpec(spec)))),
+    deviceBundle: () => guarded(() => parseDeviceBundle(raw.device_bundle())),
     establishOutbound: (bundle, oneTimePreKeyId) =>
       guardedAsync(async () =>
         parseEstablished(

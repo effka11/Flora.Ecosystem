@@ -146,6 +146,14 @@ export class FscpV2Handle {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Return the §3.3 envelope copy of the stored device's active bundle as JSON.
+     *
+     * # Errors
+     *
+     * Throws the `Material`/`MissingDeviceMaterial` code.
+     */
+    device_bundle(): string;
+    /**
      * Generate (or return) the device material for `spec_json`.
      *
      * # Errors
@@ -854,6 +862,7 @@ export interface InitOutput {
     readonly fscpsessionstate_openDmEnvelope: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly fscpsessionstate_openDmEnvelopeGated: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly fscpsessionstate_persistSessionState: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
+    readonly fscpv2handle_device_bundle: (a: number) => [number, number, number, number];
     readonly fscpv2handle_ensure_material: (a: number, b: number, c: number) => [number, number, number, number];
     readonly fscpv2handle_establish_inbound: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_establish_outbound: (a: number, b: number, c: number, d: number, e: number) => any;
