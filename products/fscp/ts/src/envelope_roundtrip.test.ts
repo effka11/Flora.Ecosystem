@@ -1,7 +1,14 @@
 import { createRequire } from "node:module";
 import { beforeAll, describe, expect, it } from "vitest";
 import { configureSodiumLoader, type SodiumModule } from "./sodium.js";
-import { buildFscpWireEnvelope, decryptFscpWireEnvelope, decryptFscpWireEnvelopeDetailed } from "./envelope.js";
+import {
+  buildFscpWireEnvelope,
+  decryptFscpWireEnvelope,
+  decryptFscpWireEnvelopeDetailed,
+  isFscpWirePayload,
+  peekFscpWireFrankTagBase64Url,
+} from "./envelope.js";
+import { FSCP_WIRE_PREFIX, FSCP_WIRE_PREFIX_V2 } from "./constants.js";
 import { extractTextFromPlaintext } from "./preview.js";
 
 const require = createRequire(import.meta.url);
@@ -59,5 +66,24 @@ describe("FSCP envelope roundtrip", () => {
     expect(opened.plaintextUtf8.byteLength).toBeGreaterThan(0);
     expect(JSON.parse(new TextDecoder().decode(opened.plaintextUtf8)).pad).toEqual(expect.any(String));
     expect(opened.frankingKeyBase64Url).toBeNull();
+  });
+});
+
+describe("isFscpWirePayload", () => {
+  it("accepts both wire versions and rejects group/empty/non-string", () => {
+    expect(isFscpWirePayload(`${FSCP_WIRE_PREFIX}AAAA`)).toBe(true);
+    expect(isFscpWirePayload(`${FSCP_WIRE_PREFIX_V2}AAAA`)).toBe(true);
+    expect(isFscpWirePayload("fscpg1:AAAA")).toBe(false);
+    expect(isFscpWirePayload("")).toBe(false);
+    expect(isFscpWirePayload(null)).toBe(false);
+    expect(isFscpWirePayload(undefined)).toBe(false);
+  });
+});
+
+describe("peekFscpWireFrankTagBase64Url on a v2 wire", () => {
+  it("returns null because the v2 frank tag is not an envelope field", () => {
+    const json = JSON.stringify({ frankTagBase64Url: "tag" });
+    const wire = `${FSCP_WIRE_PREFIX_V2}${Buffer.from(json).toString("base64url")}`;
+    expect(peekFscpWireFrankTagBase64Url(wire)).toBeNull();
   });
 });

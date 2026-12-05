@@ -1,42 +1,45 @@
 # FCS2-5a evidence — budgets, web v2 path, import scans, exact strings, E2E/FSM matrix
 
-Status: evidence recorded 2026-12-01, re-measured 2026-12-04. Scope: `5a-evidence` exit (budgets +
-E2E evidence), the `FCS2-3a-1b` cutover matrix and the `5a-web` slice-2 surface. This document
-records what is machine-checked in the repository and what stays an environment-gated or operator
+Status: evidence recorded 2026-12-01, re-measured 2026-12-05 after `5a-web` slice 5 (durable
+handle wiring). Scope: `5a-evidence` exit (budgets + E2E evidence), the `FCS2-3a-1b` cutover matrix
+and the `5a-web` surface through slice 5. This document records what is machine-checked in the
+repository, what was driven in a real browser, and what stays an environment-gated or operator
 step; it does not invent a green result for a run that did not happen.
 
 ## 1. Budgets
 
-Re-measured 2026-12-04 with the commands the plan names, plus the served shape (the artifact is
-built with the additive `bindings` feature and post-processed by `wasm-bindgen 0.2.126`):
+Re-measured 2026-12-05 with the commands the plan names, plus the served shape (the artifact is
+built with the additive `bindings` feature and post-processed by `wasm-bindgen 0.2.126`); gzip and
+brotli sizes are node `zlib` defaults:
 
 | Profile | Command | raw | gzip (9) | brotli |
 |---|---|---|---|---|
 | `fscp` | `cargo build -p flora-client-web --target wasm32-unknown-unknown --release --features fscp` | 678 953 B | 138 510 B | 85 122 B |
-| `fscp,fcs2` | same with `--features fscp,fcs2` | 1 692 144 B | 482 728 B | 337 957 B |
+| `fscp,fcs2` | same with `--features fscp,fcs2` | 1 952 176 B | 557 627 B | 389 286 B |
 | `fscp,bindings` | same with `--features fscp,bindings`, then `wasm-bindgen --target web` | 1 730 627 B | 570 921 B | 427 589 B |
-| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 2 428 031 B | 761 642 B | 553 993 B |
+| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 2 600 154 B | 814 477 B | 589 382 B |
 
-Delta of the served shape (`fscp,bindings` → `fscp,fcs2,bindings`): +697 404 B raw (+40.3 %),
-+190 721 B gzip (+33.4 %), +126 404 B brotli (+29.6 %). The delta is the FCS-2 feature set itself:
+Delta of the served shape (`fscp,bindings` → `fscp,fcs2,bindings`): +869 527 B raw (+50.2 %),
++243 556 B gzip (+42.7 %), +161 793 B brotli (+37.8 %). The delta is the FCS-2 feature set itself:
 `fcs2` enables `fscp-core/fcs2` + `fscp-crypto/fcs2` (PQXDH, ML-KEM-768, ML-DSA-65) and `ml-dsa` on
 top of `fscp`, plus the directed-session orchestration and the `FscpV2Handle` entry.
 
 Two families are listed because they answer different questions: the plain `cargo` rows are the
 exact commands the plan names, and the `bindings` rows are the shape the browser loads (`fscp` is
 shipped with the additive `bindings` feature). The budget applies to the served shape, so that row
-is the comparison of record: 761 642 B gzip / 553 993 B brotli, under the `fscp` budget of ≤ 1.1 MB
-compressed.
+is the comparison of record: 814 477 B gzip / 589 382 B brotli, under the `fscp` budget of ≤ 1.1 MB
+compressed. Slice 4/5 added the sealed IndexedDB adapter and the durable `open`/`persist` handle
+entries: +93 010 B raw / +52 835 B gzip / +35 389 B brotli over the 2026-12-04 served shape.
 
 `node tools/check_client_web_features.mjs`: feature map exact (`default`, `bindings`, `core`,
 `fscp`, `fcs2`), 4 host profiles and 4 wasm32 profiles built, the `core` profile links no FSCP
 crate and no `[native-session]` feature.
 
-Historical, not current: the checked-in artifact `apps/web/public/flora-client/fscp/flora_client_web_bg.wasm`
-(2026-12-02) is 1 757 488 B raw / 579 806 B gzip / 433 184 B brotli and its `.d.ts` has no
-`FscpV2Handle` — it predates the v2 facade. The wave baseline quoted in `execution_record.md`
-(2026-11-30: 980 612 B / 328 602 B gzip, +1.57 % over `fscp`) predates the full facade as well.
-Rebuilding the checked-in artifact is a residual (§6), not a green result.
+The checked-in artifact `apps/web/public/flora-client/fscp/flora_client_web_bg.wasm` was rebuilt
+on 2026-12-05 by `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2`; its `.d.ts` carries
+`FscpV2Handle.open/persist/is_durable`. Historical: the 2026-12-02 artifact (1 757 488 B raw /
+579 806 B gzip) predated the v2 facade, and the `execution_record.md` baseline (2026-11-30:
+980 612 B / 328 602 B gzip) predated the full facade as well.
 
 ## 2. Web v2 path inventory (`5a-web` slice 2)
 
@@ -44,9 +47,10 @@ Rebuilding the checked-in artifact is a residual (§6), not a green result.
 |---|---|---|
 | Kernel orchestration | `products/flora_client/crates/flora_client_fscp/src/v2.rs` | `gate_inbound_dm_v2`, `record_opened_inbound_dm_v2`, `persist_outbound_send_v2`, `retry_outbound_send_v2`, `acknowledge_outbound_send_v2`, `send_dm_v2`, `receive_dm_v2`, `establish_outbound_session_v2`, `establish_inbound_session_v2`, `import_active_device_v2`/`import_pending_device_v2`/`load_active_device_v2`, `store_sealed_account_identity_v2` |
 | Device material | `products/flora_client/crates/flora_client_fscp/src/v2_material.rs` | `FscpV2DeviceMaterialV2` (`generate`, `from_parts`, `active_device_bundle`, `pending_device_bundle`, `establish_outbound_session`, `establish_inbound_session`), `FscpV2DeviceMaterialSpecV2` |
-| Realm-local store | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_store.rs` | `WebFscpV2Store` over `RefCell`, ports `FscpV2ReplayStore`/`FscpV2OutboxStore`/`FscpV2DeviceStore`/`FscpV2SessionStore`, `WebFscpV2StoreError` (`EmptyOwner`, `ForeignOwner`, `Borrowed`, `MaterialExists`, `DeviceMaterial`) |
+| Store | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_store.rs` | `WebFscpV2Store` over `RefCell`, ports `FscpV2ReplayStore`/`FscpV2OutboxStore`/`FscpV2DeviceStore`/`FscpV2SessionStore`; realm-local `new` and durable `open`/`persist`/`is_durable` (`WebFscpV2StoreError` adds `NotDurable`, `Unreadable`, `Corrupt`, `UnsupportedVersion`, `Serialization`, `Envelope`, `Persistence` for the durable path) |
+| Durable platform | same crate, `web/fscp_v2_persist.rs` | `V2StateSealer`/`V2StateVault`/`V2StatePlatform`, `WebCryptoV2Sealer` (non-extractable DEK `fscp-v2-dek-v1`), `IdbV2Vault` (IndexedDB envelope), `web_v2_platform`; only the sealed `ClientStateEnvelope` reaches the vault |
 | Facade | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_facade.rs` | `WebFscpV2FacadeError` + frozen `WebFscpV2FacadeErrorCode` 1–9, closed JSON DTOs (`WebV2MaterialSpec`, `WebV2InboundRequest`, `WebV2SendRequest`/`WebV2SendRecipient`, `WebV2ReceiveRequest`, `WebV2DeviceRef`, `WebV2Handshake`), entries `ensure_material`, `establish_outbound_session(_with_rng)`, `establish_inbound_session`, `send_dm(_with_rng)`, `receive_dm(_with_rng)` |
-| Wasm entry | same file, `mod wasm` (`cfg(all(feature = "fcs2", target_arch = "wasm32"))`) | `#[wasm_bindgen] FscpV2Handle` — `new(ownerUserUuid)`, `ensure_material(spec_json)`, `establish_outbound(bundle_json, oneTimePreKeyId)`, `establish_inbound(request_json)`, `send_dm(request_json)`, `receive_dm(request_json)`; JSON in/out, errors are `JsValue::from_f64(code)` |
+| Wasm entry | same file, `mod wasm` (`cfg(all(feature = "fcs2", target_arch = "wasm32"))`) | `#[wasm_bindgen] FscpV2Handle` — realm-local `new(ownerUserUuid)`, durable `open(profileId, ownerUserUuid)`/`persist()`/`is_durable()`, `ensure_material(spec_json)`, `establish_outbound(bundle_json, oneTimePreKeyId)`, `establish_inbound(request_json)`, `send_dm(request_json)`, `receive_dm(request_json)`; JSON in/out, errors are `JsValue::from_f64(code)`; the export set is pinned by `the_v2_wasm_exports_are_the_expected_set` |
 | Re-export | `products/flora_client/crates/flora_client_web/src/web/mod.rs` | `pub use fscp_v2_facade::FscpV2Handle` (wasm32 + `fcs2` only) |
 
 Shape guarantees the tests hold: every request is a closed camelCase object (`reject_unknown`,
@@ -65,6 +69,8 @@ the kernel sees it; `plaintext` must be an object; a `receiveDm` outcome this bu
 | v1 symbols in server v2 paths | `grep -rn "fscp1:\|v1::\|crate::envelope::" products/flora_social/crates/modules/flora_messaging/src/application/fscp_v2 products/flora_social/crates/modules/flora_messaging/src/infrastructure/fscp_v2.rs` | no matches |
 | banned storage/preview tokens in the web v2 modules | `grep -rn "localStorage\|local_storage\|sessionStorage\|session_storage\|previewKey\|preview_key\|fscpnp2:" products/flora_client/crates/flora_client_web/src/web/fscp_v2_facade.rs products/flora_client/crates/flora_client_web/src/web/fscp_v2_store.rs` | no matches in production code |
 | v1 symbols in the web v2 modules | `grep -rn "fscp1:\|FSCP_WIRE_PREFIX\|buildFscpWireEnvelope\|decryptFscpWireEnvelope" products/flora_client/crates/flora_client_web/src/web/fscp_v2_facade.rs products/flora_client/crates/flora_client_web/src/web/fscp_v2_store.rs` | no matches |
+| v1 symbols in the TS v2 path | same pattern over `packages/flora_client_core/src/fscp/v2.ts` and `apps/web/lib/fscp/v2_facade.ts` | no matches |
+| banned storage/preview tokens in the TS v2 path | same storage/preview pattern over the same two files | no matches |
 
 The same banned-token scan over the v2 test files hits only `preview_key: None` in the device-bundle
 builders (`tests/fscp_v2_facade.rs:151`, `:176`, `tests/fscp_v2_store.rs:150`) — that is the web
@@ -74,9 +80,9 @@ The chat gate is wired into `npm run ci` (`check:chat-fscp`); the purity gate is
 remaining scans are documented here and reproducible with the commands above. The banned-token scan
 over the v2 production modules is a documented grep, not a CI gate.
 
-Realm-local storage is by design, not an oversight: `WebFscpV2Store` lives in a single-realm
-`RefCell` and states that a reload is “nothing stored yet”, never a plaintext write; the encrypted
-IndexedDB profile behind the same ports is the durability adapter and is not in this slice.
+`WebFscpV2Store::new` is still realm-local by design (a reload is “nothing stored yet”, never a
+plaintext write); the durable path is `WebFscpV2Store::open`/`persist` under the sealed `fscp.v2`
+envelope, with the encrypted IndexedDB profile as the durability adapter.
 
 ## 4. Error mapping, exact strings and safety number
 
@@ -85,6 +91,8 @@ IndexedDB profile behind the same ports is the durability adapter and is not in 
 | The one decrypt error text, no em dash/brackets/period | `returns the exact canonical text, with no em dash, brackets or period`; `FSCP_DECRYPT_ERROR_TEXT = "Не удалось расшифровать"` | `packages/flora_client_core/src/fscp/wasm.test.ts` |
 | Every v1 decrypt-class code maps to the text; other codes stay typed | `maps every decrypt-class code to the canonical text`; `leaves non-decrypt codes to their typed flows` | same |
 | A failure carrying a facade code is converted as-is | `accepts the code of a FscpFacadeError as-is` | same |
+| Every v2 decrypt-class code maps to the text; typed v2 flows stay `null` | `maps receive and crypto onto the shared decrypt text`; `returns null for a typed flow, a load failure and an absent code`; UI wrapper `v2UiDecryptText` test | `packages/flora_client_core/src/fscp/v2.test.ts`; `apps/web/lib/fscp/v2_facade.test.ts` |
+| Legacy `[ не удалось расшифровать ]` replaced by the canonical text on the web/shared/Rust preview path | web constants alias `FSCP_DECRYPT_ERROR_TEXT`; exact-string preview test | `group_list_preview.test.ts`; `group_preview.rs` test |
 | Safety number v2 over both identity/epoch pairs | `describe("safetyNumberV2")` — code 22 and the forwarding of both pairs; the SHA-512/128 hex derivation itself is tested on the Rust side (`fscp-client` v2 safety tests) | same |
 | No plaintext key storage on the web path | `the_module_has_no_plaintext_key_storage_and_no_preview_surface` | `products/flora_client/crates/flora_client_web/src/web/fscp_facade.rs` |
 | `previewKey: null` for a web device | `a_web_device_bundle_publishes_a_null_preview_key` (golden `verification.previewKey == null`) | same |
@@ -136,24 +144,25 @@ profile.
 
 ## 6. What this evidence does not claim
 
-- **The shipped artifact does not contain the v2 surface yet.** `apps/web/public/flora-client/fscp/`
-  (2026-12-02) has `fscp_safety_number_v2` but no `FscpV2Handle`; rebuilding it with
-  `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2` is a required step outside this record.
-- **`FscpV2Handle` is not in the Stage 2B export allowlist.** `the_wasm_exports_are_the_expected_set`
-  pins the `fscp_*` function set only; the handle is a `#[wasm_bindgen]` class in a separate module
-  and the allowlist for it is still open.
-- **No UI wiring.** Nothing under `apps/web` imports `FscpV2Handle`; the chat stays on the v1 wire
-  until `FCS2-7a`, and the runtime cutover flag (`D15`) stays off.
-- **No durable v2 store on the web.** `WebFscpV2Store` is realm-local; the encrypted IndexedDB
-  profile behind the same ports is a later slice, so a reload is an empty store.
-- **No browser E2E for the v2 chat surface.** The HTTP+DB cutover journeys cover `NotInitialized`,
-  `Active`, `Locked` and `ActiveNewEpoch` starting states plus pending→approve→active; their
-  PostgreSQL execution is CI-only evidence (no local listener in the agent environment), and no
-  staging E2E exists yet.
+- **The shipped artifact carries the v2 surface**, rebuilt 2026-12-05; the earlier gap is closed.
+- **`FscpV2Handle` has its own export allowlist** (`the_v2_wasm_exports_are_the_expected_set`,
+  source scan over `mod wasm`); the `fscp_*` function allowlist is unchanged and still separate.
+- **No UI wiring.** Nothing under `apps/web` imports `FscpV2Handle` yet; `lib/fscp/v2_facade.ts`
+  is the prepared consumer, the chat stays on the v1 wire until `FCS2-7a`, and the runtime cutover
+  flag (`D15`) stays off. The mobile decrypt labels still carry `[ не удалось расшифровать ]`
+  (`5b-mobile`).
+- **No browser E2E for the v2 chat surface.** The handle was driven in a real browser (Chromium via
+  Playwright, local Next dev server, `http://localhost:3000/feed`): `FscpV2Handle.open` → `durable
+  === true` → `ensure_material` → `persist` → full page reload → `open` restored the same
+  `deviceKeyId` → second `persist` succeeded; a realm-local `new` handle rejected `persist` with
+  code 1 (`Store`), and re-opening the profile under a foreign owner rejected with code 1. The
+  chat-level E2E (conversations/thread through the handle) and the HTTP+DB cutover journeys remain
+  CI/staging evidence: their PostgreSQL execution is CI-only (no local listener in the agent
+  environment), and no staging E2E exists yet.
 - **No Node instantiate/startup timing** was re-measured; the earlier `FCS2-2` baseline predates the
   full facade, so only the artifact budgets above are current.
 - Web preview is unsupported by design (`D28`): generic push, no web preview code or tests.
 - Franking v2 receipt/server keys are deferred post-G2 (`D68`); only disable-only evidence exists.
-- Durable replay/outbox store and v2 read wiring remain open residuals; mobile UI is the `P7-4b`
-  human gate.
+- UI wiring (`FscpV2Handle` consumer, exact-string/typed-flow mapping) and the v2 chat E2E remain
+  open residuals; mobile UI is the `P7-4b` human gate.
 - `FCS2-5a`, `FCS2-5b`, `FCS2-G1`/`G2` stay open.

@@ -1059,6 +1059,13 @@ item = "P6-2"
 status = "existing-legacy"
 
 [[state_kind]]
+kind = "fscp.v2"
+owner = "FSCP owner"
+strategy = "import"
+item = "FCS2-5a"
+status = "active"
+
+[[state_kind]]
 kind = "session.meta"
 owner = "FSCP owner"
 strategy = "discard"

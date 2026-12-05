@@ -238,6 +238,21 @@ pub async fn get_device_approval(
     }
 }
 
+// ── Recipient device list (FCS2-5a) ─────────────────────────────────────────
+
+/// `GET .../e2e/users/{userId}/devices` (fcs2): active devices of the
+/// recipient's current v2 primary epoch. A foreign or unknown account has no v2
+/// epoch and yields an empty list, never `404`.
+pub async fn get_user_devices_v2(
+    State(state): State<MessagingState>,
+    Path(user_uuid): Path<Uuid>,
+) -> Response {
+    match state.fscp_v2_devices.list_devices(user_uuid).await {
+        Ok(dto) => Json(dto).into_response(),
+        Err(error) => crate::http::internal(error),
+    }
+}
+
 // ── D2D recovery v2 (§10.4) ─────────────────────────────────────────────────
 
 pub async fn post_recovery_envelope(

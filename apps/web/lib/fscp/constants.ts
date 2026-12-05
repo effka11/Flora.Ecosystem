@@ -7,6 +7,9 @@ export const FSCP_BOOTSTRAP_DEVICE_UUID = "00000000-0000-4000-8000-000000000002"
 /** Production namespace of the Social web origin (`legacy_state_migration.md` §2.1). */
 export const FSCP_PRODUCTION_PROFILE_ID = "social.web.v1";
 
+/** Production namespace of the sealed FCS-2 (`fscp.v2`) store of the Social web origin. */
+export const FSCP_V2_PRODUCTION_PROFILE_ID = "social.web.v2";
+
 export const FSCP_WIRE_PREFIX = "fscp1:";
 
 export const FLORA_UUID_NAMESPACE = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";

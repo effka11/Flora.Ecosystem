@@ -56,12 +56,13 @@
     "apps/gov/lib/flora_api_proxy.ts",
     "apps/gov/lib/flora_document_title.test.ts",
     "apps/gov/lib/flora_document_title.ts",
-    "apps/gov/lib/fscp/bootstrap.ts",
-    "apps/gov/lib/fscp/client_core.ts",
     "apps/gov/lib/fscp/sealed_vault.ts",
     "apps/gov/lib/fscp/storage.test.ts",
     "apps/gov/lib/fscp/storage.ts",
-    "apps/gov/lib/fscp/sync_on_login.ts",
+    "apps/gov/lib/fscp/transport.test.ts",
+    "apps/gov/lib/fscp/transport.ts",
+    "apps/gov/lib/fscp/wasm_facade.test.ts",
+    "apps/gov/lib/fscp/wasm_facade.ts",
     "apps/gov/lib/gov_access_token.ts",
     "apps/gov/lib/gov_api_client.ts",
     "apps/gov/lib/gov_auth_gate.test.ts",
@@ -70,6 +71,8 @@
     "apps/gov/lib/gov_session_store.ts",
     "apps/gov/lib/login_redirect.ts",
     "apps/gov/next.config.ts",
+    "apps/gov/public/flora-client/fscp/flora_client_web.d.ts",
+    "apps/gov/public/flora-client/fscp/flora_client_web_bg.wasm.d.ts",
     "apps/gov/scripts/prepare_standalone.ts",
     "apps/web/app/(dashboard)/communities/[communityId]/layout.tsx",
     "apps/web/app/(dashboard)/communities/[communityId]/page.tsx",
@@ -378,6 +381,12 @@
     "apps/web/lib/fscp/storage.ts",
     "apps/web/lib/fscp/transport.test.ts",
     "apps/web/lib/fscp/transport.ts",
+    "apps/web/lib/fscp/v2_facade.test.ts",
+    "apps/web/lib/fscp/v2_facade.ts",
+    "apps/web/lib/fscp/v2_send.test.ts",
+    "apps/web/lib/fscp/v2_send.ts",
+    "apps/web/lib/fscp/v2_send_recipients.test.ts",
+    "apps/web/lib/fscp/v2_send_recipients.ts",
     "apps/web/lib/fscp_epoch_check.test.ts",
     "apps/web/lib/fscp_profile_reset.ts",
     "apps/web/lib/group_threads_cache.ts",
@@ -398,6 +407,8 @@
     "apps/web/lib/messages_open_conversation.ts",
     "apps/web/lib/messages_url.ts",
     "apps/web/lib/messaging_api.ts",
+    "apps/web/lib/messaging_e2e_v2_api.test.ts",
+    "apps/web/lib/messaging_e2e_v2_api.ts",
     "apps/web/lib/messaging_session_caches.ts",
     "apps/web/lib/music_api.ts",
     "apps/web/lib/music_genre_page_cache.ts",
@@ -441,16 +452,17 @@
     "apps/web/scripts/prepare_standalone.ts"
   ],
   "importBoundaryAccepted": {
+    "apps/gov/app/(civic)/moderation/moderation_disclosure.test.ts": [
+      "@flora/client-core/fscp/wasm"
+    ],
+    "apps/gov/app/(civic)/moderation/moderation_disclosure.ts": [
+      "@flora/client-core/fscp/wasm"
+    ],
     "apps/gov/app/_shell/gov_fscp_provider.tsx": [
-      "@flora/client-core/fscp"
+      "@flora/client-core/fscp",
+      "@flora/client-core/fscp/wasm"
     ],
     "apps/gov/app/login/page.tsx": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/gov/lib/fscp/bootstrap.ts": [
-      "@flora/client-core/fscp"
-    ],
-    "apps/gov/lib/fscp/client_core.ts": [
       "@flora/client-core/fscp"
     ],
     "apps/gov/lib/fscp/sealed_vault.ts": [
@@ -459,8 +471,18 @@
     "apps/gov/lib/fscp/storage.ts": [
       "@flora/client-core/fscp"
     ],
-    "apps/gov/lib/fscp/sync_on_login.ts": [
-      "@flora/client-core/fscp"
+    "apps/gov/lib/fscp/transport.test.ts": [
+      "@flora/client-core/fscp/wasm"
+    ],
+    "apps/gov/lib/fscp/transport.ts": [
+      "@flora/client-core/fscp/wasm"
+    ],
+    "apps/gov/lib/fscp/wasm_facade.test.ts": [
+      "@flora/client-core/fscp",
+      "@flora/client-core/fscp/wasm"
+    ],
+    "apps/gov/lib/fscp/wasm_facade.ts": [
+      "@flora/client-core/fscp/wasm"
     ],
     "apps/web/app/(dashboard)/messages/chat_list_insert_lift.ts": [
       "@flora/client-core/fscp"
@@ -490,10 +512,12 @@
       "@flora/client-core/fscp"
     ],
     "apps/web/app/(dashboard)/messages/page.tsx": [
-      "@flora/client-core/fscp"
+      "@flora/client-core/fscp",
+      "@flora/client-core/fscp/wasm"
     ],
     "apps/web/app/(dashboard)/messages/thread_open_snapshot.ts": [
-      "@flora/client-core/fscp"
+      "@flora/client-core/fscp",
+      "@flora/client-core/fscp/wasm"
     ],
     "apps/web/app/(dashboard)/messages/use_message_image_source.ts": [
       "@flora/client-core/fscp"
@@ -502,7 +526,8 @@
       "@flora/client-core/fscp"
     ],
     "apps/web/app/(dashboard)/messages/use_thread_decrypt.ts": [
-      "@flora/client-core/fscp"
+      "@flora/client-core/fscp",
+      "@flora/client-core/fscp/wasm"
     ],
     "apps/web/app/(dashboard)/messages/video_message_card.tsx": [
       "@flora/client-core/fscp"
@@ -511,10 +536,12 @@
       "@flora/client-core/fscp"
     ],
     "apps/web/lib/fscp/facade.test.ts": [
+      "@flora/client-core/fscp/v2",
       "@flora/client-core/fscp/wasm"
     ],
     "apps/web/lib/fscp/facade.ts": [
       "@flora/client-core/fscp",
+      "@flora/client-core/fscp/v2",
       "@flora/client-core/fscp/wasm"
     ],
     "apps/web/lib/fscp/legacy_sources.ts": [
@@ -534,6 +561,27 @@
     ],
     "apps/web/lib/fscp/transport.ts": [
       "@flora/client-core/fscp/wasm"
+    ],
+    "apps/web/lib/fscp/v2_facade.test.ts": [
+      "@flora/client-core/fscp/v2",
+      "@flora/client-core/fscp/wasm"
+    ],
+    "apps/web/lib/fscp/v2_facade.ts": [
+      "@flora/client-core/fscp/v2",
+      "@flora/client-core/fscp/wasm"
+    ],
+    "apps/web/lib/fscp/v2_send.test.ts": [
+      "@flora/client-core/fscp/v2",
+      "@flora/client-core/fscp/wasm"
+    ],
+    "apps/web/lib/fscp/v2_send.ts": [
+      "@flora/client-core/fscp/v2"
+    ],
+    "apps/web/lib/fscp/v2_send_recipients.test.ts": [
+      "@flora/client-core/fscp/v2"
+    ],
+    "apps/web/lib/fscp/v2_send_recipients.ts": [
+      "@flora/client-core/fscp/v2"
     ]
   }
 }

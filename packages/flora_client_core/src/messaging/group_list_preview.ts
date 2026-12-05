@@ -1,5 +1,7 @@
+import { FSCP_DECRYPT_ERROR_TEXT } from "../fscp/wasm.js";
+
 const LIST_PREVIEW_MAX_LEN = 80;
-const DECRYPT_FAIL_LABEL = "[ не удалось расшифровать ]";
+const DECRYPT_FAIL_LABEL = FSCP_DECRYPT_ERROR_TEXT;
 /** UI fallback when peer display name is unknown — not a username. */
 export const GROUP_LIST_UNKNOWN_SENDER_LABEL = "Участник";
 

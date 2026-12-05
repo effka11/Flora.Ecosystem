@@ -1,0 +1,755 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { FSCP_DECRYPT_ERROR_TEXT, type FscpWasmGlue, type FscpWasmV2Handle } from "./wasm.js";
+import {
+  FSCP_V2_DECRYPT_ERROR_CODES,
+  FSCP_V2_FACADE_ERROR_CODES,
+  FscpV2FacadeError,
+  fscpV2DecryptErrorText,
+  initFscpV2,
+  newFscpV2,
+  type FscpV2Handshake,
+  type FscpV2InboundRequest,
+  type FscpV2MaterialSpec,
+  type FscpV2ReceiveRequest,
+  type FscpV2SendRequest,
+} from "./v2.js";
+
+const OWNER = "11111111-1111-4111-8111-111111111111";
+const PROFILE_ID = "messaging.chat.flora-s.net.v1";
+
+const MATERIAL_SPEC: FscpV2MaterialSpec = {
+  ownerUserUuid: OWNER,
+  deviceUuid: "00000000-0000-4000-8000-000000000002",
+  keyEpochId: "00000000-0000-4000-8000-000000000001",
+  signedPreKeyId: "00000000-0000-4000-8000-000000000003",
+  oneTimePreKeyIds: ["00000000-0000-4000-8000-000000000004"],
+};
+
+const PEER = "22222222-2222-4222-8222-222222222222";
+const SELF_DEVICE = "55555555-5555-4555-8555-555555555555";
+const PEER_DEVICE = "66666666-6666-4666-8666-666666666666";
+const SESSION_ID = "c2Vzc2lvbi1pZA";
+
+const HANDSHAKE: FscpV2Handshake = {
+  recipientDeviceKeyId: "00000000-0000-4000-8000-0000000000b1",
+  recipientSignedPreKeyId: "00000000-0000-4000-8000-0000000000b2",
+  recipientOneTimePreKeyId: "00000000-0000-4000-8000-0000000000b3",
+  ephemeralPublicKeyBase64Url: "ZXBoZW1lcmFsLXB1YmxpYw",
+  mlKemCiphertextBase64Url: "bWwtY2tlbS1jaXBoZXJ0ZXh0",
+};
+
+const INBOUND_REQUEST: FscpV2InboundRequest = {
+  senderUserUuid: PEER,
+  senderDeviceUuid: "33333333-3333-4333-8333-333333333333",
+  senderKeyEpochId: "44444444-4444-4444-8444-444444444444",
+  senderIdentityDhPublicKeyBase64Url: "c2VuZGVyLWlkZW50aXR5LWRo",
+  handshake: HANDSHAKE,
+  receivedSessionId: SESSION_ID,
+  initiatorRatchetDhPublicKeyBase64Url: "aW5pdGlhdG9yLXJhdGNoZXQtZGg",
+};
+
+const SEND_REQUEST: FscpV2SendRequest = {
+  conversationUuid: "77777777-7777-4777-8777-777777777777",
+  keyEpochId: "88888888-8888-4888-8888-888888888888",
+  messageUuid: "99999999-9999-4999-8999-999999999999",
+  messageKeyId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  senderUserUuid: OWNER,
+  senderDeviceUuid: SELF_DEVICE,
+  createdAt: "2026-01-02T03:04:05.000Z",
+  plaintext: { body: "hello" },
+  recipients: [
+    {
+      userUuid: PEER,
+      deviceUuid: PEER_DEVICE,
+      recipientDeviceKeyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      sessionId: SESSION_ID,
+    },
+  ],
+  senderDevices: [
+    {
+      userUuid: OWNER,
+      deviceUuid: SELF_DEVICE,
+      deviceKeyId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    },
+  ],
+  receiverDevices: [
+    {
+      userUuid: PEER,
+      deviceUuid: PEER_DEVICE,
+      deviceKeyId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    },
+  ],
+  senderOtherEpochDevices: [],
+};
+
+const RECEIVE_REQUEST: FscpV2ReceiveRequest = {
+  wire: "fscp2:AAAA",
+  senderUserUuid: PEER,
+  senderDeviceUuid: PEER_DEVICE,
+  senderDeviceStatus: "active",
+  senderEpochCurrent: true,
+  senderBundleRevisionRetained: false,
+  receivedAtUnixSeconds: 1_767_325_445,
+};
+
+/** Calls the fake handle records, asserted per test. */
+type FakeStats = {
+  constructed: string[];
+  opened: Array<readonly [profileId: string, ownerUserUuid: string]>;
+  persistCalls: number;
+  freeCalls: number;
+};
+
+type FakeOptions = {
+  durable: boolean;
+  material?: (specJson: string) => string;
+  persistError?: unknown;
+  established?: (bundleJson: string, oneTimePreKeyId: string | null) => string;
+  inbound?: (requestJson: string) => string;
+  send?: (requestJson: string) => string;
+  receive?: (requestJson: string) => string;
+};
+
+/**
+ * A fake `FscpV2Handle` class with a static `open`, mirroring the wasm-bindgen export surface the
+ * wrapper drives. No real wasm is involved.
+ */
+function makeV2Class(stats: FakeStats, options: FakeOptions): FscpWasmGlue["FscpV2Handle"] {
+  class FakeV2Handle implements FscpWasmV2Handle {
+    private readonly durable: boolean;
+
+    constructor(ownerUserUuid: string) {
+      stats.constructed.push(ownerUserUuid);
+      this.durable = options.durable;
+    }
+
+    static async open(profileId: string, ownerUserUuid: string): Promise<FakeV2Handle> {
+      stats.opened.push([profileId, ownerUserUuid] as const);
+      return new FakeV2Handle(ownerUserUuid);
+    }
+
+    is_durable(): boolean {
+      return this.durable;
+    }
+
+    async persist(): Promise<void> {
+      stats.persistCalls += 1;
+      if (options.persistError !== undefined) throw options.persistError;
+    }
+
+    ensure_material(specJson: string): string {
+      return options.material ? options.material(specJson) : "{}";
+    }
+
+    async establish_outbound(
+      bundleJson: string,
+      recipientOneTimePreKeyId?: string | null,
+    ): Promise<string> {
+      if (!options.established) return "{}";
+      return options.established(bundleJson, recipientOneTimePreKeyId ?? null);
+    }
+
+    async establish_inbound(requestJson: string): Promise<string> {
+      return options.inbound ? options.inbound(requestJson) : "{}";
+    }
+
+    async send_dm(requestJson: string): Promise<string> {
+      return options.send ? options.send(requestJson) : "{}";
+    }
+
+    async receive_dm(requestJson: string): Promise<string> {
+      return options.receive ? options.receive(requestJson) : "{}";
+    }
+
+    free(): void {
+      stats.freeCalls += 1;
+    }
+  }
+  return FakeV2Handle;
+}
+
+function freshStats(): FakeStats {
+  return { constructed: [], opened: [], persistCalls: 0, freeCalls: 0 };
+}
+
+/**
+ * Minimal `FscpWasmGlue` for the v2 wrapper: only `FscpV2Handle` is read, the rest stay inert so a
+ * v1 call would be a test bug.
+ */
+function makeGlue(handle?: FscpWasmGlue["FscpV2Handle"]): FscpWasmGlue {
+  return {
+    default: vi.fn(async () => undefined),
+    fscp_abi_version: vi.fn(() => 6),
+    fscp_import_session_state: vi.fn(),
+    fscp_open_dm_envelope: vi.fn(),
+    fscp_safety_number: vi.fn(),
+    fscp_safety_number_v2: vi.fn(),
+    fscp_replay_gate_new: vi.fn(),
+    fscp_profile_load: vi.fn(),
+    fscp_profile_persist: vi.fn(),
+    fscp_profile_clear: vi.fn(),
+    fscp_profile_clear_all: vi.fn(),
+    fscp_create_key_backup: vi.fn(),
+    fscp_restore_key_backup: vi.fn(),
+    fscp_bootstrap_key_backup_plaintext: vi.fn(),
+    fscp_create_recovery_backup: vi.fn(),
+    fscp_restore_recovery_backup: vi.fn(),
+    fscp_recovery_phrase_generate: vi.fn(),
+    fscp_recovery_phrase_normalize: vi.fn(),
+    fscp_recovery_phrase_validate: vi.fn(),
+    fscp_build_dm_envelope: vi.fn(),
+    fscp_open_dm_envelope_unpinned: vi.fn(),
+    fscp_build_group_envelope: vi.fn(),
+    fscp_open_group_envelope: vi.fn(),
+    fscp_is_group_wire: vi.fn(),
+    fscp_build_organizer_envelope: vi.fn(),
+    fscp_open_organizer_envelope: vi.fn(),
+    fscp_is_organizer_wire: vi.fn(),
+    fscp_plaintext_preview: vi.fn(),
+    fscp_dm_conversation_uuid: vi.fn(),
+    fscp_is_dm_wire: vi.fn(),
+    fscp_transport_set: vi.fn(),
+    fscp_resolve_material: vi.fn(),
+    fscp_sync_on_login: vi.fn(),
+    fscp_ensure_key_backup: vi.fn(),
+    fscp_check_epoch: vi.fn(),
+    fscp_review_franking_disclosure: vi.fn(),
+    FscpSessionState: {},
+    FscpReplayGate: {},
+    ...(handle ? { FscpV2Handle: handle } : {}),
+  };
+}
+
+describe("initFscpV2 (durable handle)", () => {
+  it("opens the durable handle on (profileId, owner) and reports isDurable() true", async () => {
+    const stats = freshStats();
+    const glue = makeGlue(makeV2Class(stats, { durable: true }));
+
+    const facade = await initFscpV2(glue, { ownerUserUuid: OWNER, profileId: PROFILE_ID });
+
+    expect(stats.opened).toEqual([[PROFILE_ID, OWNER]]);
+    expect(facade.isDurable()).toBe(true);
+  });
+});
+
+describe("newFscpV2 (realm-local handle)", () => {
+  it("constructs via new and reports isDurable() false", () => {
+    const stats = freshStats();
+    const glue = makeGlue(makeV2Class(stats, { durable: false }));
+
+    const facade = newFscpV2(glue, OWNER);
+
+    expect(stats.constructed).toEqual([OWNER]);
+    expect(stats.opened).toEqual([]);
+    expect(facade.isDurable()).toBe(false);
+  });
+});
+
+describe("persist", () => {
+  it("delegates to the handle and propagates a numeric code as FscpV2FacadeError.code", async () => {
+    const stats = freshStats();
+    const glue = makeGlue(
+      makeV2Class(stats, { durable: false, persistError: FSCP_V2_FACADE_ERROR_CODES.store }),
+    );
+
+    const facade = newFscpV2(glue, OWNER);
+
+    await expect(facade.persist()).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: FSCP_V2_FACADE_ERROR_CODES.store,
+    });
+    expect(stats.persistCalls).toBe(1);
+  });
+
+  it("maps a non-numeric error to code null and keeps the message", async () => {
+    const stats = freshStats();
+    const glue = makeGlue(
+      makeV2Class(stats, { durable: false, persistError: new Error("vault sealed") }),
+    );
+
+    const facade = newFscpV2(glue, OWNER);
+
+    const failure = await facade.persist().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(FscpV2FacadeError);
+    expect(failure).toMatchObject({ name: "FscpV2FacadeError", code: null, message: "vault sealed" });
+  });
+});
+
+describe("ensureMaterial", () => {
+  it("sends exactly the five camelCase fields and parses the material state", () => {
+    const stats = freshStats();
+    let sent = "";
+    const state = {
+      ownerUserUuid: OWNER,
+      deviceUuid: MATERIAL_SPEC.deviceUuid,
+      keyEpochId: MATERIAL_SPEC.keyEpochId,
+      deviceKeyId: "00000000-0000-4000-8000-0000000000aa",
+      hasMaterial: true,
+    };
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        material: (specJson) => {
+          sent = specJson;
+          return JSON.stringify(state);
+        },
+      }),
+    );
+
+    const facade = newFscpV2(glue, OWNER);
+    const result = facade.ensureMaterial(MATERIAL_SPEC);
+
+    const parsed = JSON.parse(sent) as Record<string, unknown>;
+    expect(parsed).toEqual({
+      ownerUserUuid: MATERIAL_SPEC.ownerUserUuid,
+      deviceUuid: MATERIAL_SPEC.deviceUuid,
+      keyEpochId: MATERIAL_SPEC.keyEpochId,
+      signedPreKeyId: MATERIAL_SPEC.signedPreKeyId,
+      oneTimePreKeyIds: MATERIAL_SPEC.oneTimePreKeyIds,
+    });
+    expect(Object.keys(parsed)).toEqual([
+      "ownerUserUuid",
+      "deviceUuid",
+      "keyEpochId",
+      "signedPreKeyId",
+      "oneTimePreKeyIds",
+    ]);
+    expect(result).toEqual(state);
+  });
+
+  it("rejects a malformed material state with the malformed code", () => {
+    const stats = freshStats();
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        material: () => JSON.stringify({ ownerUserUuid: OWNER, hasMaterial: "yes" }),
+      }),
+    );
+
+    const facade = newFscpV2(glue, OWNER);
+
+    expect(() => facade.ensureMaterial(MATERIAL_SPEC)).toThrowError(
+      expect.objectContaining({
+        name: "FscpV2FacadeError",
+        code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+      }),
+    );
+  });
+});
+
+describe("free", () => {
+  it("releases the wasm handle", () => {
+    const stats = freshStats();
+    const glue = makeGlue(makeV2Class(stats, { durable: false }));
+
+    const facade = newFscpV2(glue, OWNER);
+    facade.free();
+
+    expect(stats.freeCalls).toBe(1);
+  });
+});
+
+describe("fscpV2DecryptErrorText", () => {
+  it("maps receive and crypto onto the shared decrypt text", () => {
+    for (const code of FSCP_V2_DECRYPT_ERROR_CODES) {
+      expect(fscpV2DecryptErrorText(code)).toBe(FSCP_DECRYPT_ERROR_TEXT);
+    }
+    expect(fscpV2DecryptErrorText(FSCP_V2_FACADE_ERROR_CODES.receive)).toBe(
+      FSCP_DECRYPT_ERROR_TEXT,
+    );
+    expect(fscpV2DecryptErrorText(FSCP_V2_FACADE_ERROR_CODES.crypto)).toBe(
+      FSCP_DECRYPT_ERROR_TEXT,
+    );
+  });
+
+  it("returns null for a typed flow, a load failure and an absent code", () => {
+    expect(fscpV2DecryptErrorText(FSCP_V2_FACADE_ERROR_CODES.store)).toBeNull();
+    expect(fscpV2DecryptErrorText(null)).toBeNull();
+    expect(fscpV2DecryptErrorText(undefined)).toBeNull();
+  });
+});
+
+describe("glue without FscpV2Handle", () => {
+  it("fails newFscpV2 with a null-code error naming the missing fcs2 build", () => {
+    const glue = makeGlue();
+
+    expect(() => newFscpV2(glue, OWNER)).toThrowError(
+      expect.objectContaining({
+        name: "FscpV2FacadeError",
+        code: null,
+        message: expect.stringContaining("fcs2"),
+      }),
+    );
+  });
+
+  it("fails initFscpV2 with the same clear error", async () => {
+    const glue = makeGlue();
+
+    await expect(
+      initFscpV2(glue, { ownerUserUuid: OWNER, profileId: PROFILE_ID }),
+    ).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: null,
+      message: expect.stringContaining("fcs2"),
+    });
+  });
+});
+
+describe("establishOutbound", () => {
+  const RECIPIENT_BUNDLE = { userUuid: PEER, deviceKeyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" };
+
+  it("sends the bundle JSON and a null one-time pre-key id, and parses the session", async () => {
+    const stats = freshStats();
+    let sentBundle = "";
+    let sentOneTimePreKeyId: string | null = null;
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        established: (bundleJson, oneTimePreKeyId) => {
+          sentBundle = bundleJson;
+          sentOneTimePreKeyId = oneTimePreKeyId;
+          return JSON.stringify({ sessionId: SESSION_ID, handshake: HANDSHAKE });
+        },
+      }),
+    );
+
+    const facade = newFscpV2(glue, OWNER);
+    const result = await facade.establishOutbound(RECIPIENT_BUNDLE);
+
+    expect(sentBundle).toBe(JSON.stringify(RECIPIENT_BUNDLE));
+    expect(sentOneTimePreKeyId).toBeNull();
+    expect(result).toEqual({ sessionId: SESSION_ID, handshake: HANDSHAKE });
+  });
+
+  it("passes an explicit one-time pre-key id through", async () => {
+    const stats = freshStats();
+    let oneTimePreKeyId: string | null = null;
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        established: (_bundleJson, id) => {
+          oneTimePreKeyId = id;
+          return JSON.stringify({ sessionId: SESSION_ID, handshake: HANDSHAKE });
+        },
+      }),
+    );
+
+    await newFscpV2(glue, OWNER).establishOutbound(RECIPIENT_BUNDLE, "otp-1");
+
+    expect(oneTimePreKeyId).toBe("otp-1");
+  });
+
+  it("rejects a malformed established answer with the malformed code", async () => {
+    const answers = [
+      JSON.stringify({ handshake: HANDSHAKE }),
+      JSON.stringify({ sessionId: SESSION_ID }),
+      JSON.stringify({
+        sessionId: SESSION_ID,
+        handshake: { ...HANDSHAKE, recipientSignedPreKeyId: 7 },
+      }),
+      "not-json",
+    ];
+    for (const answer of answers) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), { durable: false, established: () => answer }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).establishOutbound(RECIPIENT_BUNDLE),
+      ).rejects.toMatchObject({
+        name: "FscpV2FacadeError",
+        code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+      });
+    }
+  });
+
+  it("maps a numeric bundle failure onto FscpV2FacadeError.code", async () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        established: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.bundle;
+        },
+      }),
+    );
+
+    await expect(newFscpV2(glue, OWNER).establishOutbound(RECIPIENT_BUNDLE)).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: FSCP_V2_FACADE_ERROR_CODES.bundle,
+    });
+  });
+});
+
+describe("establishInbound", () => {
+  it("sends exactly the seven camelCase fields and returns the session id as-is", async () => {
+    const stats = freshStats();
+    let sent = "";
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        inbound: (requestJson) => {
+          sent = requestJson;
+          return SESSION_ID;
+        },
+      }),
+    );
+
+    const result = await newFscpV2(glue, OWNER).establishInbound(INBOUND_REQUEST);
+
+    const parsed = JSON.parse(sent) as Record<string, unknown>;
+    expect(Object.keys(parsed)).toEqual([
+      "senderUserUuid",
+      "senderDeviceUuid",
+      "senderKeyEpochId",
+      "senderIdentityDhPublicKeyBase64Url",
+      "handshake",
+      "receivedSessionId",
+      "initiatorRatchetDhPublicKeyBase64Url",
+    ]);
+    expect(parsed).toEqual({
+      senderUserUuid: INBOUND_REQUEST.senderUserUuid,
+      senderDeviceUuid: INBOUND_REQUEST.senderDeviceUuid,
+      senderKeyEpochId: INBOUND_REQUEST.senderKeyEpochId,
+      senderIdentityDhPublicKeyBase64Url: INBOUND_REQUEST.senderIdentityDhPublicKeyBase64Url,
+      handshake: HANDSHAKE,
+      receivedSessionId: INBOUND_REQUEST.receivedSessionId,
+      initiatorRatchetDhPublicKeyBase64Url:
+        INBOUND_REQUEST.initiatorRatchetDhPublicKeyBase64Url,
+    });
+    expect(result).toBe(SESSION_ID);
+  });
+
+  it("maps a numeric session failure onto FscpV2FacadeError.code", async () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        inbound: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.session;
+        },
+      }),
+    );
+
+    await expect(newFscpV2(glue, OWNER).establishInbound(INBOUND_REQUEST)).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: FSCP_V2_FACADE_ERROR_CODES.session,
+    });
+  });
+});
+
+describe("sendDm", () => {
+  it("sends the fourteen camelCase fields with null optionals and returns the wire", async () => {
+    const stats = freshStats();
+    const wire = "fscp2:WIRE";
+    let sent = "";
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        send: (requestJson) => {
+          sent = requestJson;
+          return wire;
+        },
+      }),
+    );
+
+    const result = await newFscpV2(glue, OWNER).sendDm(SEND_REQUEST);
+
+    const parsed = JSON.parse(sent) as Record<string, unknown>;
+    expect(Object.keys(parsed)).toEqual([
+      "conversationUuid",
+      "keyEpochId",
+      "messageUuid",
+      "messageKeyId",
+      "senderUserUuid",
+      "senderDeviceUuid",
+      "createdAt",
+      "plaintext",
+      "recipients",
+      "senderDeviceKeyBundle",
+      "frankTagBase64Url",
+      "senderDevices",
+      "receiverDevices",
+      "senderOtherEpochDevices",
+    ]);
+    expect(parsed).toEqual({
+      conversationUuid: SEND_REQUEST.conversationUuid,
+      keyEpochId: SEND_REQUEST.keyEpochId,
+      messageUuid: SEND_REQUEST.messageUuid,
+      messageKeyId: SEND_REQUEST.messageKeyId,
+      senderUserUuid: SEND_REQUEST.senderUserUuid,
+      senderDeviceUuid: SEND_REQUEST.senderDeviceUuid,
+      createdAt: SEND_REQUEST.createdAt,
+      plaintext: { body: "hello" },
+      recipients: [
+        {
+          userUuid: PEER,
+          deviceUuid: PEER_DEVICE,
+          recipientDeviceKeyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          sessionId: SESSION_ID,
+          handshake: null,
+        },
+      ],
+      senderDeviceKeyBundle: null,
+      frankTagBase64Url: null,
+      senderDevices: SEND_REQUEST.senderDevices,
+      receiverDevices: SEND_REQUEST.receiverDevices,
+      senderOtherEpochDevices: [],
+    });
+    expect(result).toBe(wire);
+  });
+
+  it("serializes a recipient handshake, the sender bundle and the frank tag", async () => {
+    const stats = freshStats();
+    let sent = "";
+    const senderDeviceKeyBundle = {
+      userUuid: OWNER,
+      deviceKeyId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    };
+    const request: FscpV2SendRequest = {
+      ...SEND_REQUEST,
+      recipients: [{ ...SEND_REQUEST.recipients[0], handshake: HANDSHAKE }],
+      senderDeviceKeyBundle,
+      frankTagBase64Url: "ZnJhbms",
+    };
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        send: (requestJson) => {
+          sent = requestJson;
+          return "fscp2:WIRE";
+        },
+      }),
+    );
+
+    await newFscpV2(glue, OWNER).sendDm(request);
+
+    const parsed = JSON.parse(sent) as Record<string, unknown>;
+    expect(parsed.recipients).toEqual([
+      {
+        userUuid: PEER,
+        deviceUuid: PEER_DEVICE,
+        recipientDeviceKeyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        sessionId: SESSION_ID,
+        handshake: {
+          recipientDeviceKeyId: HANDSHAKE.recipientDeviceKeyId,
+          recipientSignedPreKeyId: HANDSHAKE.recipientSignedPreKeyId,
+          recipientOneTimePreKeyId: HANDSHAKE.recipientOneTimePreKeyId,
+          ephemeralPublicKeyBase64Url: HANDSHAKE.ephemeralPublicKeyBase64Url,
+          mlKemCiphertextBase64Url: HANDSHAKE.mlKemCiphertextBase64Url,
+        },
+      },
+    ]);
+    expect(parsed.senderDeviceKeyBundle).toEqual(senderDeviceKeyBundle);
+    expect(parsed.frankTagBase64Url).toBe("ZnJhbms");
+  });
+
+  it("maps a numeric send failure onto FscpV2FacadeError.code", async () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        send: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.send;
+        },
+      }),
+    );
+
+    await expect(newFscpV2(glue, OWNER).sendDm(SEND_REQUEST)).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: FSCP_V2_FACADE_ERROR_CODES.send,
+    });
+  });
+});
+
+describe("receiveDm", () => {
+  it("sends exactly the seven receive fields and parses all three outcomes", async () => {
+    const cases = [
+      { outcome: "opened", plaintextJson: '{"body":"hi"}' },
+      { outcome: "stored", plaintextJson: '{"body":"hi"}' },
+      { outcome: "dropped", plaintextJson: null },
+    ] as const;
+
+    for (const answer of cases) {
+      let sent = "";
+      const glue = makeGlue(
+        makeV2Class(freshStats(), {
+          durable: false,
+          receive: (requestJson) => {
+            sent = requestJson;
+            return JSON.stringify(answer);
+          },
+        }),
+      );
+
+      const result = await newFscpV2(glue, OWNER).receiveDm(RECEIVE_REQUEST);
+
+      const parsed = JSON.parse(sent) as Record<string, unknown>;
+      expect(Object.keys(parsed)).toEqual([
+        "wire",
+        "senderUserUuid",
+        "senderDeviceUuid",
+        "senderDeviceStatus",
+        "senderEpochCurrent",
+        "senderBundleRevisionRetained",
+        "receivedAtUnixSeconds",
+      ]);
+      expect(parsed).toEqual({
+        wire: RECEIVE_REQUEST.wire,
+        senderUserUuid: RECEIVE_REQUEST.senderUserUuid,
+        senderDeviceUuid: RECEIVE_REQUEST.senderDeviceUuid,
+        senderDeviceStatus: RECEIVE_REQUEST.senderDeviceStatus,
+        senderEpochCurrent: RECEIVE_REQUEST.senderEpochCurrent,
+        senderBundleRevisionRetained: RECEIVE_REQUEST.senderBundleRevisionRetained,
+        receivedAtUnixSeconds: RECEIVE_REQUEST.receivedAtUnixSeconds,
+      });
+      expect(result).toEqual(answer);
+    }
+  });
+
+  it("keeps a null plaintextJson for dropped", async () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        receive: () => JSON.stringify({ outcome: "dropped", plaintextJson: null }),
+      }),
+    );
+
+    await expect(newFscpV2(glue, OWNER).receiveDm(RECEIVE_REQUEST)).resolves.toEqual({
+      outcome: "dropped",
+      plaintextJson: null,
+    });
+  });
+
+  it("rejects an unknown outcome or a mistyped plaintextJson with the malformed code", async () => {
+    const answers = [
+      JSON.stringify({ outcome: "openedx", plaintextJson: null }),
+      JSON.stringify({ outcome: "opened" }),
+      JSON.stringify({ outcome: "opened", plaintextJson: 7 }),
+      JSON.stringify(["opened"]),
+      "not-json",
+    ];
+    for (const answer of answers) {
+      const glue = makeGlue(makeV2Class(freshStats(), { durable: false, receive: () => answer }));
+
+      await expect(newFscpV2(glue, OWNER).receiveDm(RECEIVE_REQUEST)).rejects.toMatchObject({
+        name: "FscpV2FacadeError",
+        code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+      });
+    }
+  });
+
+  it("maps a numeric receive failure onto FscpV2FacadeError.code", async () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        receive: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.receive;
+        },
+      }),
+    );
+
+    await expect(newFscpV2(glue, OWNER).receiveDm(RECEIVE_REQUEST)).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: FSCP_V2_FACADE_ERROR_CODES.receive,
+    });
+  });
+});

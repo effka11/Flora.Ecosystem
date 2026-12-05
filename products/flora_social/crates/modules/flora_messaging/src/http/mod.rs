@@ -385,6 +385,11 @@ pub fn protected_router(
             "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/pre-key",
             get(e2e_v2::get_pre_key_lease),
         )
+        // FCS2-5a: recipient device list for building `recipients[]` on send.
+        .route(
+            "/api/messaging/e2e/users/{user_uuid}/devices",
+            get(e2e_v2::get_user_devices_v2),
+        )
         // G1: pending-target D2D read of the durable approve record (owner-scoped).
         .route(
             "/api/messaging/devices/{device_id}/approve",
@@ -1306,6 +1311,29 @@ mod route_tests {
         );
     }
 
+    /// FCS2-5a: `GET .../e2e/users/{userUuid}/devices` is mounted only in the
+    /// `fcs2` profile.
+    #[cfg(feature = "fcs2")]
+    #[tokio::test]
+    async fn user_devices_route_is_wired_in_the_fcs2_profile() {
+        let status: Arc<dyn AccountSanctionStatus> = Arc::new(StubSanctionStatus);
+        let router = protected_router(test_state(), status);
+        let path = "/api/messaging/e2e/users/00000000-0000-4000-8000-0000000000d3/devices";
+
+        // The handler needs no `CurrentUser`; the lazy pool fails the store read,
+        // so a 500 (not 404) proves the route is wired.
+        assert_eq!(
+            send(&router, Method::GET, path).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "GET {path}: handler reached"
+        );
+        assert_eq!(
+            send(&router, Method::POST, path).await,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "POST {path}: the route is registered for GET only"
+        );
+    }
+
     /// C3 (D46): a v1 field set on the v2 `POST .../epochs` route is rejected by
     /// the JSON extractor as `400` before any account/DB access.
     #[cfg(feature = "fcs2")]
@@ -2167,6 +2195,72 @@ mod route_tests {
                 .await,
                 1
             );
+
+            cleanup(&pool, user).await;
+        }
+
+        // ── 1b. Recipient device list for send (FCS2-5a) ────────────────────
+
+        /// The bootstrap leaves one active genesis device in the primary epoch;
+        /// the route returns that epoch and device, and `200` with an empty list
+        /// for an account without a v2 epoch (no existence leak).
+        #[tokio::test]
+        async fn user_devices_route_lists_the_primary_epoch_devices() {
+            if skip_or() {
+                return;
+            }
+            let pool = connect().await;
+            let user = Uuid::now_v7();
+            cleanup(&pool, user).await;
+            let epoch = Uuid::now_v7();
+            let device = Uuid::now_v7();
+            let identity = Signer::new(0x33);
+            let device_signer = Signer::new(0x43);
+            let request = epoch_request(
+                user,
+                epoch,
+                device,
+                &identity,
+                &device_signer,
+                Uuid::now_v7(),
+            );
+            let router = router(pool.clone(), None, None);
+
+            let (status, body) =
+                send_json(&router, Method::POST, EPOCHS_PATH, user, Some(&request)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+            let (status, body) = send_json(
+                &router,
+                Method::GET,
+                &format!("/api/messaging/e2e/users/{user}/devices"),
+                user,
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["primaryKeyEpochId"], epoch.to_string());
+            let devices = body["devices"].as_array().expect("devices array");
+            assert_eq!(devices.len(), 1, "{body}");
+            assert_eq!(devices[0]["deviceUuid"], device.to_string());
+            assert_eq!(
+                devices[0]["deviceKeyId"],
+                device_key_id_v2(&user, &device, &epoch).to_string()
+            );
+
+            // An account without a v2 epoch yields an empty list, not `404`.
+            let stranger = Uuid::now_v7();
+            let (status, body) = send_json(
+                &router,
+                Method::GET,
+                &format!("/api/messaging/e2e/users/{stranger}/devices"),
+                user,
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(body["primaryKeyEpochId"].is_null(), "{body}");
+            assert_eq!(body["devices"], json!([]));
 
             cleanup(&pool, user).await;
         }

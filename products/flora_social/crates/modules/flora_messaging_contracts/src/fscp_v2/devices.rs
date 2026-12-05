@@ -179,6 +179,24 @@ pub struct PreKeyLeaseStateV2Dto {
     pub updated_at: String,
 }
 
+/// One active device reference of a recipient's primary epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserDeviceRefV2Dto {
+    pub device_uuid: Uuid,
+    pub device_key_id: Uuid,
+}
+
+/// Response of `GET .../e2e/users/{userUuid}/devices` (fcs2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserDevicesV2Dto {
+    /// Current v2 primary epoch; `None` when the account has no v2 epoch yet.
+    pub primary_key_epoch_id: Option<Uuid>,
+    /// Active devices of that epoch (empty without a primary epoch).
+    pub devices: Vec<UserDeviceRefV2Dto>,
+}
+
 /// Approve v2 (`fscp_v2.md` §3.4; e2e_security.md §Devices; D30).
 ///
 /// Canonical payload `flora.messaging.device-approve.v2 | userUuid | keyEpochId |

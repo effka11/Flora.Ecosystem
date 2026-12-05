@@ -14,7 +14,8 @@
     "apps/mobile/modules/flora_client_ffi/ios/FloraClientFfiModule.swift",
     "apps/mobile/modules/flora_client_ffi/ios/FloraClientFfiPoller.swift",
     "apps/mobile/modules/flora_client_ffi/src/bridge.test.ts",
-    "apps/mobile/modules/flora_client_ffi/src/bridge.ts"
+    "apps/mobile/modules/flora_client_ffi/src/bridge.ts",
+    "apps/mobile/modules/flora_secure_push/ios/FloraSecurePushFFI.swift"
   ],
   "exempt": [
     {

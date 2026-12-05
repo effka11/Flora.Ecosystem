@@ -13,7 +13,7 @@ use std::sync::Arc;
 use flora_messaging_contracts::{
     ApproveDeviceResponseDto, ApproveDeviceV2RequestDto, DeviceKeyStatusV2,
     FSCP_V2_MAX_DEVICE_BUNDLE_BYTES, FSCP_V2_MAX_ONE_TIME_PREKEYS, FscpV2ErrorCode,
-    UserDeviceKeyV2Dto,
+    UserDeviceKeyV2Dto, UserDeviceRefV2Dto, UserDevicesV2Dto,
 };
 use flora_shared::time_fmt::format_utc_millis;
 use fscp_core::v2::bundle::{DEVICE_KEY_BUNDLE_DOMAIN, verify_active_device_bundle_v2};
@@ -288,6 +288,34 @@ impl FscpV2DeviceService {
             approval_ml_dsa65_signature_base64_url: stored.approval_ml_dsa65_signature_base64_url,
             approved_at: format_utc_millis(stored.approved_at)
                 .map_err(|error| lifecycle_internal(error.to_string()))?,
+        })
+    }
+
+    /// `GET .../e2e/users/{userId}/devices` (FCS2-5a): the active devices of the
+    /// recipient's current v2 primary epoch, used by the sender to address every
+    /// device (§7 step 8). The read is not FSM-gated and not owner-scoped: an
+    /// unknown account has no primary epoch and yields an empty set instead of
+    /// `404`, so the endpoint never reveals account existence.
+    pub async fn list_devices(&self, user_uuid: Uuid) -> Result<UserDevicesV2Dto, String> {
+        let Some(primary_key_epoch_id) = self.store.current_primary_epoch(user_uuid).await? else {
+            return Ok(UserDevicesV2Dto {
+                primary_key_epoch_id: None,
+                devices: Vec::new(),
+            });
+        };
+        let devices = self
+            .store
+            .active_devices(user_uuid, primary_key_epoch_id)
+            .await?
+            .into_iter()
+            .map(|device| UserDeviceRefV2Dto {
+                device_uuid: device.device_uuid,
+                device_key_id: device.device_key_id,
+            })
+            .collect();
+        Ok(UserDevicesV2Dto {
+            primary_key_epoch_id: Some(primary_key_epoch_id),
+            devices,
         })
     }
 

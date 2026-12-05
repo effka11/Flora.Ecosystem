@@ -170,6 +170,10 @@ export class FscpV2Handle {
      */
     establish_outbound(bundle_json: string, recipient_one_time_pre_key_id?: string | null): Promise<string>;
     /**
+     * Whether this handle is durable ([`Self::open`]) rather than realm-local ([`Self::new`]).
+     */
+    is_durable(): boolean;
+    /**
      * Open an empty handle for `ownerUserUuid`.
      *
      * # Errors
@@ -177,6 +181,28 @@ export class FscpV2Handle {
      * Throws the `Store` code when the owner normalizes to an empty string.
      */
     constructor(owner_user_uuid: string);
+    /**
+     * Open the durable handle of `profileId`/`ownerUserUuid`.
+     *
+     * [`Self::new`] is realm-local (a reload starts empty); `open` restores the sealed
+     * `fscp.v2` envelope of this origin namespace and pairs the handle with the platform
+     * [`Self::persist`] writes through.
+     *
+     * # Errors
+     *
+     * Throws the `Store` code when the owner normalizes to an empty string or the stored
+     * envelope cannot be read, authenticated or decoded.
+     */
+    static open(profile_id: string, owner_user_uuid: string): Promise<FscpV2Handle>;
+    /**
+     * Seal the current state and write it at the next revision.
+     *
+     * # Errors
+     *
+     * Throws the `Store` code for a realm-local handle, a taken borrow, a state that cannot
+     * be encoded, or a vault/DEK/AEAD failure.
+     */
+    persist(): Promise<void>;
     /**
      * Gate, verify and decrypt one DM; returns `{ outcome, plaintextJson }`.
      *
@@ -831,7 +857,10 @@ export interface InitOutput {
     readonly fscpv2handle_ensure_material: (a: number, b: number, c: number) => [number, number, number, number];
     readonly fscpv2handle_establish_inbound: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_establish_outbound: (a: number, b: number, c: number, d: number, e: number) => any;
+    readonly fscpv2handle_is_durable: (a: number) => number;
     readonly fscpv2handle_new: (a: number, b: number) => [number, number, number];
+    readonly fscpv2handle_open: (a: number, b: number, c: number, d: number) => any;
+    readonly fscpv2handle_persist: (a: number) => any;
     readonly fscpv2handle_receive_dm: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_send_dm: (a: number, b: number, c: number) => any;
     readonly planShadowImport: (a: number, b: number) => [number, number, number, number];

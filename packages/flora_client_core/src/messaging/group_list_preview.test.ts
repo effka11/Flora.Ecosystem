@@ -45,4 +45,11 @@ describe("formatGroupListPreview", () => {
       "Расшифровка…",
     );
   });
+
+  it("shows the canonical decrypt failure text with the sender prefix", () => {
+    assert.equal(
+      formatGroupListPreview({ preview: "🔒", isFromMe: false, senderDisplayName: "Анна" }),
+      "Анна: Не удалось расшифровать",
+    );
+  });
 });

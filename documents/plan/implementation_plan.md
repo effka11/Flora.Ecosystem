@@ -3166,6 +3166,88 @@ Append-only. Формат строки: `wave | part | model | subagent | status
 - **Решения:** `D-5a-web-8` — persistence — явный `persist`, не авто-после каждого порта; параллельные записи fail-closed по монотонной ревизии. `D-5a-web-9` — отдельный DEK `fscp-v2-dek-v1`; потеря ключа → `Unreadable` без сброса. `D-5a-web-10` — `ratchetPositions` идемпотентны, дубли ключей map → `Corrupt`.
 - **Residual / open:** `FscpV2Handle`/UI не вызывают `open`/`persist` (wiring — следующий срез); `tools/architecture.toml` `[[state_kind]]` для `fscp.v2` не добавлен; браузерный E2E; связка с v2 backup/D2D/rotation; `FCS2-5a`/`5b`/`G1`/`G2`/`P7-4b` open; **изменения не закоммичены.**
 
+### Wave 41 — baseline + launch — 2026-12-05
+
+- **Модель:** оркестратор и сабагент — `opencode/go/deepseek-v4.1-flash` (директива пользователя). **Entry:** HEAD `af23b169` (`39`; waves 38–40b закоммичены), дерево чистое.
+- **Baseline (verified):** `cargo fmt --all --check` — pass; web fcs2 118 (99 unit + 8 + 11); clippy web default/fcs2 — 0; `validate_architecture_rust.ps1` — 79; `check_path_names` — 3362/0.
+- **Очередь:** 5a-web slice 5 — durable `open`/`persist`/`is_durable` в `FscpV2Handle` (после — `[[state_kind]]` `fscp.v2` и пересборка wasm-артефакта).
+
+### Wave 41 — 5a-web slice 5 + state_kind + browser E2E — 2026-12-05
+
+- `FCS2-5a | 5a-web slice 5 (durable handle wiring) | done | web fcs2 118 (99 unit + 8 + 11) без регрессии; clippy default/fcs2 0; wasm check; feature-gate ok; validator 79; paths 3362/0 |`FscpV2Handle::{open(profileId, owner), persist(), is_durable()}`; `WebFscpV2Store::is_durable`; экспорт-сет расширен до 9 имён; артефакт `public/flora-client/fscp/*` пересобран скриптом (`.d.ts` содержит три новых метода)` — субагент `4928a0d3`.
+- `FCS2-5a | state_kind fscp.v2 | done | validator 79; paths 3362/0 | `tools/architecture.toml`: `[[state_kind]] kind="fscp.v2" owner="FSCP owner" strategy="import" item="FCS2-5a" status="active"` (оркестратор).`
+- `FCS2-5a | browser E2E durable handle | done | Chromium/Playwright, локальный Next dev: `open` → durable true → `ensure_material` → `persist` → reload → `open` восстановил тот же `deviceKeyId` → повторный `persist` ok; realm-local `persist` → код 1; чужой owner → код 1; консольные ошибки — только 503 API без бэкенда`.
+- **Приёмка (оркестратор):** зоны соблюдены, тест-дифф аддитивный (только allowlist), гейты перезапущены; артефакт бюджета — served gzip 814 477 / brotli 589 382, в пределах ≤1,1 MB; evidence `fcs2_5a_evidence.md` обновлён (таблица, inventory, снятые гапы).
+- **Residual / open:** UI-consumer `FscpV2Handle` и v2 exact-string/typed-flow mapping в TS; чат-уровневый браузерный E2E; связка v2 backup/D2D/rotation; `FCS2-5a`/`5b`/`G1`/`G2`/`P7-4b` open; **изменения не закоммичены.**
+
+### Wave 42a — v2 TS handle wrapper (storage) — 2026-12-05
+
+- `FCS2-5a | 5a-web slice 6a (TS v2 handle wrapper: durable open + material + error mapping) | done | typecheck client-core; пакет 548 (+11); fmt n/a; validator 79; paths 3362/0 |`@flora/client-core/fscp/v2`: frozen v2-коды 1–9 и `FscpV2FacadeError`, `FSCP_V2_DECRYPT_ERROR_CODES` (receive/crypto) + `fscpV2DecryptErrorText`; `FscpV2MaterialSpec`/`FscpV2MaterialState` (exact camelCase), `FscpV2Facade` (`isDurable`/`persist`/`ensureMaterial`/`free`), `newFscpV2` (realm-local) / `initFscpV2` (durable open); `FscpWasmGlue.FscpV2Handle?`; 11 тестов на fake glue` — субагент `1fee9376`.
+- **Приёмка (оркестратор):** зоны соблюдены (`assertFscpWasmGlue` не тронут), test-дифф — только новые файлы; гейты перезапущены (typecheck; v2 11; пакет 548/5 skip).
+- **Residual / open:** send/receive-методы и DTO; UI-consumer; чат-уровневый E2E; `FCS2-5a`/`5b`/`G1`/`G2`/`P7-4b` open; **изменения не закоммичены.**
+
+### Wave 42b — v2 TS session/send/receive — 2026-12-05
+
+- `FCS2-5a | 5a-web slice 6b (TS v2 session/send/receive wrapper) | done | typecheck client-core; v2 24 (+13); пакет 561; validator 79; paths 3362/0 |`@flora/client-core/fscp/v2`: DTO handshake/inbound/send/receive/outcome, exact-сериализация (optional → null), строгие парсеры (malformed), `establishOutbound`/`establishInbound`/`sendDm`/`receiveDm`; `FscpWasmV2Handle` дополнен; 13 тестов` — субагент `f2ebd780`.
+- **Приёмка:** зоны соблюдены, существующие 11 тестов не менялись; гейты перезапущены (v2 24; пакет 561/5 skip; typecheck).
+- **Residual:** UI-consumer; чат-уровневый E2E.
+
+### Wave 42c — apps/web v2 facade consumer — 2026-12-05
+
+- `FCS2-5a | 5a-web slice 7 (apps/web v2 facade consumer + UI text mapper) | done | typecheck flora-web; v2_facade 8; flora-web 228 |`apps/web/lib/fscp/v2_facade.ts`: owner-bound singleton (`getV2Facade`/`forgetV2Facades`, профиль `social.web.v2`), `ensureV2Material`/`sendV2`/`receiveV2` с persist после мутации, `v2UiDecryptText` (receive/crypto → канонический текст, иначе null), тест-шов; `FSCP_V2_PRODUCTION_PROFILE_ID`; 8 тестов` — субагент `ac7172e2`.
+- **Приёмка:** зоны соблюдены, компоненты чата не тронуты; гейты — typecheck чистый, 8 и 228 тестов зелёные.
+- **Residual / open:** подключение слоя в компоненты чата — следующий срез; чат-уровневый браузерный E2E; `FCS2-5a` остаётся open до evidence-закрытия; `5b`/`G1`/`G2`/`P7-4b` open; **изменения не закоммичены.**
+
+### Wave 43 — canonical decrypt text (web/shared/Rust) — 2026-12-05
+
+- `FCS2-5a | 5a-web slice 8 (canonical decrypt text) | done | web typecheck; web 228; client-core 562/5 skip; chat 34; fmt; clippy chat 0; validator 79; paths 3362/0 | legacy `[ не удалось расшифровать ]` заменён на `FSCP_DECRYPT_ERROR_TEXT` в `page.tsx`, `thread_open_snapshot.ts`, `use_thread_decrypt.ts`, `group_list_preview.ts` и Rust `group_preview.rs`; exact-string тест превью` — субагент `1f10460c`.
+- **Приёмка:** только тексты, логика не менялась; гейты перезапущены; mobile-лейблы остались на `5b-mobile`.
+- **Open:** мобильные тексты (5b); чат-уровневый E2E; `FCS2-5a` стек закрыт по коду (evidence — §1–§4 обновлены), остаётся open на чат-E2E и мобильную часть; `G1`/`G2`/`P7-4b` open; **изменения не закоммичены.**
+
+### Final verification — 2026-12-05
+
+- `cargo fmt --all --check` — pass; clippy web default/fcs2, chat — 0; web fcs2 118; chat 34; client-core 562; flora-web 228; v2 24; v2_facade 8; `cargo check --target wasm32` — pass; feature-gate `check_client_web_features` — pass; validator 79; paths 3366/0; doc-lint 149/0; `check:chat-fscp` 15/0; root typecheck, root lint — pass (0 errors, 30 предсуществующих warnings).
+- Browser smoke: `/feed` и `/messages` рендерятся; консоль — только 503 API (backend не запущен).
+- Root `npm test` — red по предсуществующему environment-fail `@flora/mobile`: `RollupError: Expected 'from', got 'typeOf'` на `react-native/index.js.flow` (1188/1189 pass, 3 файла не собрались); mobile в этих волнах не менялся.
+- **Итог сессии:** 5a-web закрыт по коду (durable store и handle, state_kind, TS-обёртка, apps/web consumer, канонический текст), 5a open только на чат-уровневый E2E и mobile; `5b`/`G1`/`G2`/`P7-4b` open. **Изменения не закоммичены.**
+
+### Wave 44a — v2 thread/preview read dispatch — 2026-12-05
+
+- `FCS2-5a | 5a-web slice 9a (v2 thread/preview read dispatch) | done | web typecheck; web 237 (+9); fscp 227 (+?); fscp typecheck | `isFscpWirePayload` принимает `fscp1:` и `fscp2:`, `FSCP_WIRE_PREFIX_V2`; `openThreadEnvelope`/`openPreviewEnvelope` диспатчат `fscp2:` в `receiveV2` до v1-профиля, дефолтный/явный receive-контекст, `dropped`/null → `bodyDecryptFailed`, битый plaintext → `malformedPlaintext`; 10 unit-тестов` — субагент `59eca9c1`.
+- **Приёмка:** v1-ветка не менялась (тест «fscp1 never reaches v2»); зоны соблюдены; гейты перезапущены.
+- **Residual / open:** v2 send orchestration (сессии/handshake/typed flows); чат-компоненты ещё не передают `v2`-контекст; `FSC2-5a` open на E2E/mobile; **изменения не закоммичены.**
+
+### Wave 44b — v2 send orchestration — 2026-12-05
+
+- `FCS2-5a | 5a-web slice 9b (v2 send orchestration) | done | web typecheck; v2_send 14; web 251 |`apps/web/lib/fscp/v2_send.ts`: recipient plan, establish-or-cache по `(owner, deviceKeyId)`, handshake только для новых, один `sendDm` + `persist`, `forgetV2SendSessions(owner?)`, fail-closed вывод sender device из bundle/единственного owner-ref; 14 тестов` — субагент `687008e4`.
+- **Приёмка:** зоны, тест-дифф аддитивный; гейты перезапущены. Малый wiring (оркестратор): `current_user_context` при смене material fingerprint сбрасывает `forgetV2Facades()` + `forgetV2SendSessions()` — 0 errors, только предсуществующие warnings.
+- **Residual / open:** UI-вызов v2-отправки ждёт серверных registry/lease данных; чат-компоненты не передают `v2`-контекст; `FSC2-5a` open на E2E/mobile; **изменения не закоммичены.**
+
+### Wave 45a — GET user v2 devices (server) — 2026-12-05
+
+- `FCS2-3a-2/5a | 5a-server slice (recipient v2 devices read) | done | fmt; clippy messaging default/fcs2 0; messaging lib fcs2 237 (+4) / default 88; validator 79 |`UserDevicesV2Dto`/`UserDeviceRefV2Dto`; `FscpV2DeviceService::list_devices` (primary epoch → active devices, без epoch — пусто); fcs2-only `GET /api/messaging/e2e/users/{user_uuid}/devices`; env-gated PG route-тест` — субагент `4d808bc3`.
+- **Приёмка:** v1-контракты и default-профиль не менялись; гейты перезапущены. **Находка:** `fcs2_4b_evidence::emit_frank_tag_stays_off_in_production_callers` падает вне среза — читает `apps/web/lib/fscp/envelope.ts`, которого нет в HEAD (предсуществующий разрыв после P6-3a); `--lib` зелёный.
+- **Residual / open:** TS API-обёртки registry/lease; UI-вызов v2-отправки; чат-контекст чтения; `FSC2-5a` open; **изменения не закоммичены.**
+
+### Wave 45b — v2 registry/lease API client — 2026-12-05
+
+- `FCS2-5a | 5a-web slice 10 (v2 registry/lease API client) | done | web typecheck; client 10; web 261 |`apps/web/lib/messaging_e2e_v2_api.ts`: typed `getUserDevicesV2` и `leasePreKeyV2` (GET с JSON-телом), строгая валидация, инъекция fetch, HTTP-ошибки через `throwApiRequestError`; 10 тестов` — субагент `bbabdd7b`.
+- **Приёмка:** зоны соблюдены (`throwApiRequestError` импортирован из client-core как в `authorized_fetch`), гейты перезапущены. Обновлён отставший LOC/boundary baseline (`ts_allowlist --update` → `--check` ok: 436/440, 49 accepted) — затрагивает также старые gov/mobile записи.
+- **Residual / open:** сборка recipient-плана с trust-проверками lease; UI-вызов отправки; `FSC2-5a` open; **изменения не закоммичены.**
+
+### Wave 46a — v2 send recipients prepare — 2026-12-05
+
+- `FCS2-5a | 5a-web slice 11 (v2 send recipients prepare with lease verification) | done | web typecheck; recipients 16; web 277 |`apps/web/lib/fscp/v2_send_recipients.ts`: по одному lease на устройство, проверки `reservedByDeviceUuid`/`expiresAt`/bundle-полей (user/device/deviceKeyId/recipient epoch) до Encaps, bundle-код на любой разрыв, без частичного результата; 16 тестов` — субагент `b99090aa`.
+- **Правка контракта (оркестратор):** путь lease — requesting (sender) `deviceUuid`/`keyEpochId` (`reservedByDeviceUuid`), тело — target; добавлен `senderKeyEpochId`, тесты и fake обновлены, `keyEpochId` bundle по-прежнему сверяется с recipient primary epoch.
+- **Приёмка:** гейты перезапущены (typecheck; 16; 277; eslint чисто).
+- **Residual / open:** UI-вызов отправки (сборка `sendV2Message` из prepare + sender-регистри); v2 backup/D2D/rotation upload/download; `FSC2-5a` open; **изменения не закоммичены.**
+
+### Final verification — session 2 — 2026-12-05
+
+- `cargo fmt --all --check`; clippy web default/fcs2, chat, messaging default/fcs2 — 0; web 277; messaging lib fcs2 237 / default 88; client-core 562; fscp 227; chat 34; v2 24; v2_send 14; v2_facade 8; recipients 16; e2e_v2_api 10; wasm check + feature-gate; validator 79; paths 3372/0; doc-lint 149/0; check:chat-fscp 71 files/0; root typecheck, lint 0 errors (30 предсуществующих warnings); ts_allowlist `--check` ok.
+- Предсуществующие красные, вне срезов: `@flora/mobile` — RN flow-парсер (1188/1189 pass, 3 файла не собрались); `fcs2_4b_evidence::emit_frank_tag_stays_off_in_production_callers` — читает отсутствующий в HEAD `apps/web/lib/fscp/envelope.ts`.
+- **Сделано за сессию:** v2 write/read path в web доведён до серверной границы: durable store/handle и state_kind, TS-обёртка, UI-текст, read-dispatch, send-orchestration, recipients prepare с lease-проверками, серверный devices read и TS API-клиенты; non-chat доступ через `facade.ts`. Открыто: живой bootstrap/UI-вызов, v2 backup/D2D/rotation, mobile; `FCS2-5a`/`5b`/`G1`/`G2`/`P7-4b` open. **Изменения не закоммичены.**
+
 ## Model routing
 
 Routing date: 2026-12-01. Environment: Zed Agent native subagent list. User directive: единственная разрешённая модель для всех сабагентов — `opencode/go/deepseek-v4.1-flash` (Go: DeepSeek V4.1 Flash); если модель недоступна — остановиться, другие модели не подставлять. Thinking level выбирается по сложности части; отдельного бюджета нет. Таблица покрывает остаток плана (закрытые волны не пере-роутятся).

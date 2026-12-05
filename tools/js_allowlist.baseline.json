@@ -6,6 +6,7 @@
     "apps/web"
   ],
   "files": [
+    "apps/gov/public/flora-client/fscp/flora_client_web.js",
     "apps/web/public/flora-client/flora_client_web.js",
     "apps/web/public/flora-client/fscp/flora_client_web.js"
   ],

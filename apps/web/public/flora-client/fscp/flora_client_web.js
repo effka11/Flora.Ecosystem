@@ -324,6 +324,12 @@ if (Symbol.dispose) FscpSessionState.prototype[Symbol.dispose] = FscpSessionStat
  * [`super::WebFscpV2FacadeErrorCode`].
  */
 export class FscpV2Handle {
+    static __wrap(ptr) {
+        const obj = Object.create(FscpV2Handle.prototype);
+        obj.__wbg_ptr = ptr;
+        FscpV2HandleFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;
         this.__wbg_ptr = 0;
@@ -397,6 +403,14 @@ export class FscpV2Handle {
         return ret;
     }
     /**
+     * Whether this handle is durable ([`Self::open`]) rather than realm-local ([`Self::new`]).
+     * @returns {boolean}
+     */
+    is_durable() {
+        const ret = wasm.fscpv2handle_is_durable(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * Open an empty handle for `ownerUserUuid`.
      *
      * # Errors
@@ -414,6 +428,42 @@ export class FscpV2Handle {
         this.__wbg_ptr = ret[0];
         FscpV2HandleFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * Open the durable handle of `profileId`/`ownerUserUuid`.
+     *
+     * [`Self::new`] is realm-local (a reload starts empty); `open` restores the sealed
+     * `fscp.v2` envelope of this origin namespace and pairs the handle with the platform
+     * [`Self::persist`] writes through.
+     *
+     * # Errors
+     *
+     * Throws the `Store` code when the owner normalizes to an empty string or the stored
+     * envelope cannot be read, authenticated or decoded.
+     * @param {string} profile_id
+     * @param {string} owner_user_uuid
+     * @returns {Promise<FscpV2Handle>}
+     */
+    static open(profile_id, owner_user_uuid) {
+        const ptr0 = passStringToWasm0(profile_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(owner_user_uuid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_open(ptr0, len0, ptr1, len1);
+        return ret;
+    }
+    /**
+     * Seal the current state and write it at the next revision.
+     *
+     * # Errors
+     *
+     * Throws the `Store` code for a realm-local handle, a taken borrow, a state that cannot
+     * be encoded, or a vault/DEK/AEAD failure.
+     * @returns {Promise<void>}
+     */
+    persist() {
+        const ret = wasm.fscpv2handle_persist(this.__wbg_ptr);
+        return ret;
     }
     /**
      * Gate, verify and decrypt one DM; returns `{ outcome, plaintextJson }`.
@@ -1575,6 +1625,10 @@ function __wbg_get_imports() {
             const ret = arg0.fetch(arg1);
             return ret;
         },
+        __wbg_fscpv2handle_new: function(arg0) {
+            const ret = FscpV2Handle.__wrap(arg0);
+            return ret;
+        },
         __wbg_generateKey_bd3b6d19d7d161d8: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.generateKey(arg1, arg2 !== 0, arg3);
             return ret;
@@ -1862,7 +1916,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 316, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 373, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },

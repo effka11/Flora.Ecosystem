@@ -7,6 +7,7 @@ import {
   isFscpWirePayload,
   type FscpMessagePlaintext,
 } from "@flora/client-core/fscp";
+import { FSCP_DECRYPT_ERROR_TEXT } from "@flora/client-core/fscp/wasm";
 import { parseDemoPlaintextWire } from "@/lib/dev_local_demo_data";
 import { openGroupWire, openThreadEnvelope } from "@/lib/fscp/facade";
 import {
@@ -25,7 +26,7 @@ import {
   noteMessagesOpenDecryptCall,
 } from "./messages_open_trace";
 
-const DECRYPT_FAIL_LABEL = "[ не удалось расшифровать ]";
+const DECRYPT_FAIL_LABEL = FSCP_DECRYPT_ERROR_TEXT;
 
 type DecryptOutcome =
   | { messageUuid: string; wire: string; plain: FscpMessagePlaintext }

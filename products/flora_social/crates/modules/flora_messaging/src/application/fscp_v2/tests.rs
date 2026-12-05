@@ -28,6 +28,7 @@ use time::{Duration, OffsetDateTime, macros::datetime};
 use uuid::Uuid;
 
 use crate::application::franking::FrankingService;
+use crate::application::fscp_v2::devices::FscpV2DeviceService;
 use crate::application::fscp_v2::epochs::EPOCHS_V2_IDEMPOTENCY_SCOPE;
 use crate::application::fscp_v2::error::{FscpV2LeaseReject, FscpV2SendReject};
 use crate::application::fscp_v2::lease::{PreKeyLeaseService, derive_lease_id};
@@ -50,7 +51,7 @@ use crate::application::test_ports::{
     StubProfiles, lazy_pool,
 };
 use crate::application::{ConversationService, SendMessageError};
-use crate::infrastructure::{FrankingRepo, MessagingRepo};
+use crate::infrastructure::{E2eProofTokens, FrankingRepo, MessagingRepo};
 
 const SENDER: Uuid = uuid::uuid!("11111111-1111-4111-8111-111111111111");
 const SENDER_DEVICE: Uuid = uuid::uuid!("22222222-2222-4222-8222-222222222222");
@@ -282,6 +283,10 @@ fn send_service(store: Arc<FakeStore>, can_send: bool) -> FscpV2SendService {
     FscpV2SendService::new(store, Arc::new(FakeAccess(can_send)), franking_service())
 }
 
+fn device_service(store: Arc<FakeStore>) -> FscpV2DeviceService {
+    FscpV2DeviceService::new(store, Arc::new(E2eProofTokens::disabled()))
+}
+
 fn franking_service() -> Arc<FrankingService> {
     let _context = runtime().enter();
     let accounts: Arc<dyn AccountDirectory> = Arc::new(StubAccounts);
@@ -364,6 +369,8 @@ struct FakeState {
     pending_created: HashMap<(Uuid, Uuid, Uuid), OffsetDateTime>,
     envelopes: HashMap<(Uuid, Uuid, Uuid), FscpV2StoredD2dEnvelope>,
     envelope_bodies: HashMap<Uuid, String>,
+    /// Injected store failure for the recipient device-list read.
+    fail_current_primary_epoch: Option<String>,
 }
 
 struct FakeStore {
@@ -415,7 +422,12 @@ impl FscpV2Store for FakeStore {
         &'a self,
         user_uuid: Uuid,
     ) -> BoxFuture<'a, Result<Option<Uuid>, String>> {
-        Box::pin(async move { Ok(self.with(|state| state.primaries.get(&user_uuid).copied())) })
+        Box::pin(async move {
+            self.with(|state| match &state.fail_current_primary_epoch {
+                Some(error) => Err(error.clone()),
+                None => Ok(state.primaries.get(&user_uuid).copied()),
+            })
+        })
     }
 
     fn active_devices<'a>(
@@ -2857,6 +2869,100 @@ fn replay_head_rejects_duplicate_json_keys() {
         send(&service, &wire, golden_conversation(), now()),
         FscpV2ErrorCode::WireMalformedEnvelope,
     );
+}
+
+// ---------------------------------------------------------------------------
+// FCS2-5a: recipient device list for send
+// ---------------------------------------------------------------------------
+
+/// `list_devices` reads the current primary epoch and returns its active set,
+/// preserving the store order.
+#[test]
+fn list_devices_returns_the_primary_epoch_and_its_active_devices() {
+    let service = device_service(store(base_state()));
+    let dto = block_on(service.list_devices(SENDER)).expect("device list");
+    assert_eq!(dto.primary_key_epoch_id, Some(SENDER_EPOCH));
+    let devices: Vec<_> = dto
+        .devices
+        .iter()
+        .map(|device| (device.device_uuid, device.device_key_id))
+        .collect();
+    assert_eq!(
+        devices,
+        vec![
+            (SENDER_DEVICE, SENDER_DEVICE_KEY_ID),
+            (SELF_DEVICE, SELF_DEVICE_KEY_ID),
+        ]
+    );
+}
+
+/// Pending and revoked records never reach the recipient's send list.
+#[test]
+fn list_devices_excludes_pending_and_revoked_devices() {
+    let mut state = base_state();
+    state.records.push(record(
+        SENDER,
+        SENDER_EPOCH,
+        Uuid::from_u128(0x71),
+        Uuid::from_u128(0x72),
+        DeviceKeyStatusV2::Pending,
+        1,
+        sender_published_bundle(),
+    ));
+    state.records.push(record(
+        SENDER,
+        SENDER_EPOCH,
+        Uuid::from_u128(0x73),
+        Uuid::from_u128(0x74),
+        DeviceKeyStatusV2::Revoked,
+        2,
+        sender_published_bundle(),
+    ));
+    let service = device_service(store(state));
+
+    let dto = block_on(service.list_devices(SENDER)).expect("device list");
+    assert_eq!(dto.devices.len(), 2);
+    assert!(
+        dto.devices
+            .iter()
+            .all(|device| device.device_uuid != Uuid::from_u128(0x71)
+                && device.device_uuid != Uuid::from_u128(0x73)),
+        "pending/revoked devices must be filtered out"
+    );
+}
+
+/// Without a v2 primary epoch the response is empty, even if the account has
+/// device rows in another epoch.
+#[test]
+fn list_devices_without_a_primary_epoch_is_empty() {
+    let mut state = FakeState::default();
+    state.records.push(record(
+        SENDER,
+        OTHER_EPOCH,
+        SENDER_DEVICE,
+        SENDER_DEVICE_KEY_ID,
+        DeviceKeyStatusV2::Active,
+        1,
+        sender_published_bundle(),
+    ));
+    let service = device_service(store(state));
+
+    let dto = block_on(service.list_devices(SENDER)).expect("device list");
+    assert_eq!(dto.primary_key_epoch_id, None);
+    assert!(dto.devices.is_empty());
+}
+
+/// A store failure is propagated to the caller (mapped to `500` by the handler).
+#[test]
+fn list_devices_propagates_a_store_error() {
+    let state = FakeState {
+        fail_current_primary_epoch: Some("store unavailable".to_string()),
+        ..FakeState::default()
+    };
+    let service = device_service(store(state));
+
+    let error = block_on(service.list_devices(SENDER)).expect_err("store failure");
+    assert_eq!(error, "store unavailable");
 }
 
 #[path = "lifecycle_tests.rs"]

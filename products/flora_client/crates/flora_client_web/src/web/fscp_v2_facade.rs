@@ -1246,6 +1246,45 @@ mod wasm {
             Ok(Self { inner })
         }
 
+        /// Open the durable handle of `profileId`/`ownerUserUuid`.
+        ///
+        /// [`Self::new`] is realm-local (a reload starts empty); `open` restores the sealed
+        /// `fscp.v2` envelope of this origin namespace and pairs the handle with the platform
+        /// [`Self::persist`] writes through.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Store` code when the owner normalizes to an empty string or the stored
+        /// envelope cannot be read, authenticated or decoded.
+        pub async fn open(
+            profile_id: &str,
+            owner_user_uuid: &str,
+        ) -> Result<FscpV2Handle, JsValue> {
+            let inner = WebFscpV2Store::open(profile_id, owner_user_uuid)
+                .await
+                .map_err(|error| js_error(&WebFscpV2FacadeError::Store(error)))?;
+            Ok(Self { inner })
+        }
+
+        /// Seal the current state and write it at the next revision.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Store` code for a realm-local handle, a taken borrow, a state that cannot
+        /// be encoded, or a vault/DEK/AEAD failure.
+        pub async fn persist(&self) -> Result<(), JsValue> {
+            self.inner
+                .persist()
+                .await
+                .map_err(|error| js_error(&WebFscpV2FacadeError::Store(error)))
+        }
+
+        /// Whether this handle is durable ([`Self::open`]) rather than realm-local ([`Self::new`]).
+        #[must_use]
+        pub fn is_durable(&self) -> bool {
+            self.inner.is_durable()
+        }
+
         /// Generate (or return) the device material for `spec_json`.
         ///
         /// # Errors
@@ -1359,7 +1398,10 @@ mod tests {
                 "ensure_material",
                 "establish_inbound",
                 "establish_outbound",
+                "is_durable",
                 "new",
+                "open",
+                "persist",
                 "receive_dm",
                 "send_dm",
             ]

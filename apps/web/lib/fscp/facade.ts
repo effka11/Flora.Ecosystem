@@ -21,7 +21,7 @@
  * chat any more.
  */
 
-import { normalizeFscpMessagePlaintext } from "@flora/client-core/fscp";
+import { FSCP_WIRE_PREFIX_V2, normalizeFscpMessagePlaintext } from "@flora/client-core/fscp";
 import {
   FSCP_FACADE_ERROR_CODES,
   FscpFacadeError,
@@ -43,6 +43,7 @@ import {
   type FscpSyncOnLoginResult,
 } from "@flora/client-core/fscp/wasm";
 import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
+import type { FscpV2SenderDeviceStatus } from "@flora/client-core/fscp/v2";
 
 /**
  * Pure helpers and types non-chat consumers share with the chat.
@@ -85,6 +86,11 @@ import { FSCP_BOOTSTRAP_KEY_EPOCH_ID, FSCP_PRODUCTION_PROFILE_ID } from "./const
 import { normalizeOwnerNorm } from "./legacy_sources";
 import { readStoredProfileRecordJson } from "./storage";
 import { createWebFscpTransport } from "./transport";
+import { receiveV2 } from "./v2_facade";
+
+/** v2 cache resets owned by the v2 modules but reached through this single entry by non-chat code. */
+export { forgetV2Facades } from "./v2_facade";
+export { forgetV2SendSessions } from "./v2_send";
 
 /**
  * Origin namespace of the sealed facade store.
@@ -126,11 +132,43 @@ export type FscpFacadeProfile = Readonly<{
   migrated: boolean;
 }>;
 
+/**
+ * Optional receive context of an `fscp2:` thread wire.
+ *
+ * The durable v2 store gates a wire on the registry verdict of the sender device they already
+ * resolved; the chat only overrides the four values it can know locally. Absent fields fall back
+ * to `"active"`, `true`, `false` and the current Unix time.
+ */
+export type OpenThreadEnvelopeV2Context = Readonly<{
+  /** Registry status of the sender device. */
+  senderDeviceStatus?: FscpV2SenderDeviceStatus;
+  /** Whether the sender epoch is its current primary epoch. */
+  senderEpochCurrent?: boolean;
+  /** Whether the sender `bundleRevision` is stored or inside the retained window. */
+  senderBundleRevisionRetained?: boolean;
+  /** Local acceptance time recorded on the stored replay result. */
+  receivedAtUnixSeconds?: number;
+}>;
+
+/**
+ * Receive context of an `fscp2:` preview wire.
+ *
+ * A list row carries no sender pin, so the caller must name the sender pair in the context; the
+ * four optional fields behave as in {@link OpenThreadEnvelopeV2Context}.
+ */
+export type OpenPreviewEnvelopeV2Context = OpenThreadEnvelopeV2Context &
+  Readonly<{
+    /** Sender user from the verified sender bundle. */
+    senderUserUuid: string;
+    /** Sender device from the verified sender bundle. */
+    senderDeviceUuid: string;
+  }>;
+
 /** Parameters of {@link openThreadEnvelope}; the sender pins are required. */
 export type OpenThreadEnvelopeParams = Readonly<{
   /** Authenticated viewer and owner of the facade profile. */
   ownerUserUuid: string;
-  /** `fscp1:` wire of one rendered thread message. */
+  /** `fscp1:` or `fscp2:` wire of one rendered thread message. */
   wire: string;
   /** Sender the caller pinned: the peer for an inbound row, the viewer for a self-copy row. */
   expectedSenderUserUuid: string;
@@ -138,6 +176,8 @@ export type OpenThreadEnvelopeParams = Readonly<{
   expectedSenderDeviceUuid: string;
   /** Read pre-signing archives; defaults to `false` (downgrade protection). */
   allowUnsignedLegacy?: boolean;
+  /** Registry verdict and acceptance time of an `fscp2:` wire; absent fields take the defaults. */
+  v2?: OpenThreadEnvelopeV2Context;
 }>;
 
 /** Test seam: replace the wasm loader and the legacy profile reader. */
@@ -543,6 +583,56 @@ export async function buildGroupWire(params: FacadeBuildGroupWireParams): Promis
   });
 }
 
+/** Whether `wire` is an FCS-2 (`fscp2:`) wire the durable v2 store opens. */
+function isFscpV2Wire(wire: string): boolean {
+  return wire.startsWith(FSCP_WIRE_PREFIX_V2);
+}
+
+/** Non-empty string guard for the preview sender pair coming in through an optional context. */
+function isNonEmptyWireId(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/**
+ * Open one `fscp2:` wire through the durable v2 store and normalize its plaintext.
+ *
+ * The sender pins cross into the receive request (the v2 envelope authenticates the sender, so the
+ * pins are checked inside the kernel); a dropped wire or an empty plaintext is a decrypt failure,
+ * and a plaintext that is not JSON of the frozen block shape is `malformedPlaintext`.
+ */
+async function openV2Envelope(
+  ownerUserUuid: string,
+  wire: string,
+  senderUserUuid: string,
+  senderDeviceUuid: string,
+  context: OpenThreadEnvelopeV2Context | undefined,
+): Promise<FscpMessagePlaintext> {
+  // FscpV2FacadeError from the store crosses as-is; the UI maps it by code.
+  const outcome = await receiveV2(ownerUserUuid, {
+    wire,
+    senderUserUuid: senderUserUuid.trim().toLowerCase(),
+    senderDeviceUuid: senderDeviceUuid.trim().toLowerCase(),
+    senderDeviceStatus: context?.senderDeviceStatus ?? "active",
+    senderEpochCurrent: context?.senderEpochCurrent ?? true,
+    senderBundleRevisionRetained: context?.senderBundleRevisionRetained ?? false,
+    receivedAtUnixSeconds: context?.receivedAtUnixSeconds ?? Math.floor(Date.now() / 1000),
+  });
+  if (outcome.outcome === "dropped" || outcome.plaintextJson === null) {
+    throw new FscpFacadeError(
+      "FSCP v2 wire was already consumed",
+      FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
+    );
+  }
+  try {
+    return normalizeFscpMessagePlaintext(JSON.parse(outcome.plaintextJson));
+  } catch {
+    throw new FscpFacadeError(
+      "FSCP v2 plaintext is malformed",
+      FSCP_FACADE_ERROR_CODES.malformedPlaintext,
+    );
+  }
+}
+
 /**
  * Open one rendered thread message with the pinned entry.
  *
@@ -551,10 +641,22 @@ export async function buildGroupWire(params: FacadeBuildGroupWireParams): Promis
  * restore or any entry after the migration session), the facade exports no record back, so the
  * read goes through the store-backed unpinned entry and checks the authenticated envelope sender
  * against the pins before returning any plaintext.
+ *
+ * An `fscp2:` wire is dispatched to the durable v2 store before any v1 profile work, so a device
+ * without v1 material still opens a v2 wire.
  */
 export async function openThreadEnvelope(
   params: OpenThreadEnvelopeParams,
 ): Promise<FscpMessagePlaintext> {
+  if (isFscpV2Wire(params.wire)) {
+    return openV2Envelope(
+      params.ownerUserUuid,
+      params.wire,
+      params.expectedSenderUserUuid,
+      params.expectedSenderDeviceUuid,
+      params.v2,
+    );
+  }
   const profile = await ensureFacadeProfile(params.ownerUserUuid);
   const facade = await getFscpFacade();
   if (profile.recordJson === null) {
@@ -628,10 +730,12 @@ export async function openGroupWire(params: FacadeOpenGroupWireParams): Promise<
 export type OpenPreviewEnvelopeParams = Readonly<{
   /** Authenticated viewer and owner of the facade profile. */
   ownerUserUuid: string;
-  /** `fscp1:` wire of a chat-list preview or a media preload. */
+  /** `fscp1:` or `fscp2:` wire of a chat-list preview or a media preload. */
   wire: string;
   /** Read pre-signing archives; defaults to `false`. */
   allowUnsignedLegacy?: boolean;
+  /** Sender context of an `fscp2:` wire; the sender pair is required there (a list row has none). */
+  v2?: OpenPreviewEnvelopeV2Context;
 }>;
 
 /**
@@ -640,10 +744,34 @@ export type OpenPreviewEnvelopeParams = Readonly<{
  * Preview-only: the chat list and the media preload never render a message, so they cannot use the
  * pinned entry (the list row carries no sender id). Rendered threads must call
  * {@link openThreadEnvelope} instead.
+ *
+ * An `fscp2:` wire goes through the durable v2 store with the sender pair the caller names in
+ * {@link OpenPreviewEnvelopeParams.v2}; a missing pair fails as a decrypt failure rather than
+ * opening a wire with an empty sender context.
  */
 export async function openPreviewEnvelope(
   params: OpenPreviewEnvelopeParams,
 ): Promise<FscpMessagePlaintext> {
+  if (isFscpV2Wire(params.wire)) {
+    const context = params.v2;
+    if (
+      !context ||
+      !isNonEmptyWireId(context.senderUserUuid) ||
+      !isNonEmptyWireId(context.senderDeviceUuid)
+    ) {
+      throw new FscpFacadeError(
+        "FSCP v2 preview has no sender context",
+        FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
+      );
+    }
+    return openV2Envelope(
+      params.ownerUserUuid,
+      params.wire,
+      context.senderUserUuid,
+      context.senderDeviceUuid,
+      context,
+    );
+  }
   const profile = await ensureFacadeProfile(params.ownerUserUuid);
   const facade = await getFscpFacade();
   const opened = await facade.openDmEnvelopeUnpinned({

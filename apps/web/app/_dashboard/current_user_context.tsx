@@ -19,6 +19,8 @@ import type {
 } from "@/lib/fscp/facade";
 import {
   forgetFacadeProfiles,
+  forgetV2Facades,
+  forgetV2SendSessions,
   resolveMaterial,
   syncOnLogin,
   takeProvenAccountPassword,
@@ -98,6 +100,9 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
     if (!ready) resetMessagingSessionCaches();
     if (fingerprint !== fscpMaterialFingerprintRef.current) {
       forgetFacadeProfiles();
+      // v2 handles and directed sessions bind to the device material the fingerprint names.
+      forgetV2Facades();
+      forgetV2SendSessions();
       fscpMaterialFingerprintRef.current = fingerprint;
     }
     setFscpReady(ready);

@@ -25,6 +25,7 @@ import {
   type FscpMessageBlock,
   type FscpMessagePlaintext,
 } from "@flora/client-core/fscp";
+import { FSCP_DECRYPT_ERROR_TEXT } from "@flora/client-core/fscp/wasm";
 import {
   FscpFacadeProfileError,
   buildDmWire,
@@ -355,7 +356,7 @@ function patchConversationsPageForOutgoing(
 }
 
 /** Текст пузыря при любой ошибке расшифровки FSCP (в т.ч. сообщения libsodium на англ.). */
-const FSCP_DECRYPT_FAIL_LABEL = "[ не удалось расшифровать ]";
+const FSCP_DECRYPT_FAIL_LABEL = FSCP_DECRYPT_ERROR_TEXT;
 
 const LIST_PREVIEW_MAX_LEN = 80;
 

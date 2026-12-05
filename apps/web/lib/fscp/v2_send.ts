@@ -1,0 +1,196 @@
+/**
+ * v2 DM send orchestration (`FCS2-5a`, web slice 9b).
+ *
+ * One call turns a recipient plan into exactly one `fscp2:` wire: every recipient either reuses
+ * the known directed `sessionId` or establishes a session first and announces its handshake, then
+ * the whole set is handed to the kernel through one `sendDm` followed by `persist`.
+ *
+ * The session cache is module-local and keyed by the normalized owner plus the recipient
+ * `deviceKeyId`. It deliberately keeps a session after a later establish or send failure: the
+ * facade store already holds the established state and retrying must not reset the ratchet.
+ * `forgetV2SendSessions` clears it on logout and between tests.
+ */
+
+import {
+  FSCP_V2_FACADE_ERROR_CODES,
+  FscpV2FacadeError,
+  type FscpV2DeviceRef,
+  type FscpV2Facade,
+  type FscpV2SendRecipient,
+  type FscpV2SendRequest,
+} from "@flora/client-core/fscp/v2";
+import { normalizeOwnerNorm } from "./legacy_sources";
+import { getV2Facade } from "./v2_facade";
+
+/** One recipient device to advance: its verified bundle and, unless cached, its pre-key lease. */
+export type FscpV2SendRecipientPlan = Readonly<{
+  userUuid: string;
+  deviceUuid: string;
+  deviceKeyId: string;
+  /** Verified active bundle of the recipient device (JSON object). */
+  bundle: Record<string, unknown>;
+  /** Lease id, or null for the signed-pre-key fallback. */
+  oneTimePreKeyId?: string | null;
+}>;
+
+/** Everything the host hands over to send one v2 DM. */
+export type FscpV2SendParams = Readonly<{
+  ownerUserUuid: string;
+  conversationUuid: string;
+  keyEpochId: string;
+  messageUuid: string;
+  messageKeyId: string;
+  createdAt: string;
+  plaintext: Record<string, unknown>;
+  recipients: readonly FscpV2SendRecipientPlan[];
+  senderDeviceKeyBundle?: Record<string, unknown> | null;
+  frankTagBase64Url?: string | null;
+  senderDevices: readonly FscpV2DeviceRef[];
+  receiverDevices: readonly FscpV2DeviceRef[];
+  senderOtherEpochDevices: readonly FscpV2DeviceRef[];
+}>;
+
+/** NUL cannot occur in a UUID, so the composed key is unambiguous. */
+const SESSION_CACHE_SEPARATOR = "\u0000";
+
+const establishedSessions = new Map<string, string>();
+
+function sessionCacheKey(owner: string, deviceKeyId: string): string {
+  return `${owner}${SESSION_CACHE_SEPARATOR}${deviceKeyId}`;
+}
+
+/**
+ * Drop the cached directed sessions of one owner, or of every owner when none is given.
+ *
+ * Logout and account switch pass the owner; the tests call it without an argument. An owner whose
+ * normalization is empty holds no cached sessions, so the call is a no-op for it.
+ */
+export function forgetV2SendSessions(ownerUserUuid?: string): void {
+  if (ownerUserUuid === undefined) {
+    establishedSessions.clear();
+    return;
+  }
+  const owner = normalizeOwnerNorm(ownerUserUuid);
+  if (!owner) return;
+  const prefix = `${owner}${SESSION_CACHE_SEPARATOR}`;
+  for (const key of establishedSessions.keys()) {
+    if (key.startsWith(prefix)) establishedSessions.delete(key);
+  }
+}
+
+/**
+ * Read the sender device id from the verified sender bundle, or `null` when it is absent.
+ *
+ * The bundle always covers its own `deviceUuid`, so it is the authoritative source whenever the
+ * caller has a handshake to announce. A bundle without the field is treated as absent and the
+ * fallback below decides.
+ */
+function senderDeviceFromBundle(
+  bundle: Record<string, unknown> | null | undefined,
+): string | null {
+  const deviceUuid = bundle?.deviceUuid;
+  return typeof deviceUuid === "string" && deviceUuid.length > 0 ? deviceUuid : null;
+}
+
+/**
+ * Resolve the local sender device the request and its sessions belong to.
+ *
+ * The send params carry the sender device implicitly: the verified sender bundle names it, and a
+ * cached-session send (or a bundle-less send) still has exactly one sender device of the owner in
+ * `senderDevices`. Anything else is ambiguous, so this fails closed instead of guessing a device
+ * whose sessions would not match the request.
+ */
+function resolveSenderDeviceUuid(params: FscpV2SendParams, owner: string): string {
+  const fromBundle = senderDeviceFromBundle(params.senderDeviceKeyBundle);
+  if (fromBundle !== null) return fromBundle;
+
+  const owned = params.senderDevices.filter(
+    (device) => normalizeOwnerNorm(device.userUuid) === owner,
+  );
+  const [only] = owned;
+  if (owned.length === 1 && only !== undefined) return only.deviceUuid;
+
+  throw new FscpV2FacadeError(
+    "FSCP v2 send params do not identify one sender device; " +
+      "supply senderDeviceKeyBundle or one senderDevices entry of the owner",
+    FSCP_V2_FACADE_ERROR_CODES.malformed,
+  );
+}
+
+/**
+ * Turn every recipient plan into a send recipient, establishing what the cache does not hold.
+ *
+ * A cached session is announced with `handshake: null`; a fresh one records its `sessionId` before
+ * the next recipient is processed, so a later establish failure leaves the earlier sessions in the
+ * cache and in the facade store.
+ */
+async function resolveRecipients(
+  facade: FscpV2Facade,
+  owner: string,
+  plans: readonly FscpV2SendRecipientPlan[],
+): Promise<FscpV2SendRecipient[]> {
+  const recipients: FscpV2SendRecipient[] = [];
+  for (const plan of plans) {
+    const key = sessionCacheKey(owner, plan.deviceKeyId);
+    const known = establishedSessions.get(key);
+    if (known !== undefined) {
+      recipients.push({
+        userUuid: plan.userUuid,
+        deviceUuid: plan.deviceUuid,
+        recipientDeviceKeyId: plan.deviceKeyId,
+        sessionId: known,
+        handshake: null,
+      });
+      continue;
+    }
+
+    const established = await facade.establishOutbound(
+      plan.bundle,
+      plan.oneTimePreKeyId ?? null,
+    );
+    establishedSessions.set(key, established.sessionId);
+    recipients.push({
+      userUuid: plan.userUuid,
+      deviceUuid: plan.deviceUuid,
+      recipientDeviceKeyId: plan.deviceKeyId,
+      sessionId: established.sessionId,
+      handshake: established.handshake,
+    });
+  }
+  return recipients;
+}
+
+/**
+ * Send one v2 DM and persist the advanced sessions; returns the exact `fscp2:` wire.
+ *
+ * A failed establish propagates as {@link FscpV2FacadeError} before `sendDm`, and a failed send
+ * propagates before `persist`, so the store keeps its previous revision. An empty recipient set is
+ * valid: it sends an envelope with no directed sessions.
+ */
+export async function sendV2Message(params: FscpV2SendParams): Promise<string> {
+  const facade = await getV2Facade(params.ownerUserUuid);
+  const owner = normalizeOwnerNorm(params.ownerUserUuid);
+  const senderDeviceUuid = resolveSenderDeviceUuid(params, owner);
+  const recipients = await resolveRecipients(facade, owner, params.recipients);
+
+  const request: FscpV2SendRequest = {
+    conversationUuid: params.conversationUuid,
+    keyEpochId: params.keyEpochId,
+    messageUuid: params.messageUuid,
+    messageKeyId: params.messageKeyId,
+    senderUserUuid: owner,
+    senderDeviceUuid,
+    createdAt: params.createdAt,
+    plaintext: params.plaintext,
+    recipients,
+    senderDeviceKeyBundle: params.senderDeviceKeyBundle ?? null,
+    frankTagBase64Url: params.frankTagBase64Url ?? null,
+    senderDevices: [...params.senderDevices],
+    receiverDevices: [...params.receiverDevices],
+    senderOtherEpochDevices: [...params.senderOtherEpochDevices],
+  };
+
+  const wire = await facade.sendDm(request);
+  await facade.persist();
+  return wire;
+}

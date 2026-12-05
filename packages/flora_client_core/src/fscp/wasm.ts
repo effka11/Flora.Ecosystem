@@ -1114,6 +1114,27 @@ export type FscpFacade = {
 };
 
 /**
+ * The subset of the generated `FscpV2Handle` wasm-bindgen class the v2 wrapper calls.
+ *
+ * Names are the Rust `js_name` of the handle methods; see
+ * `flora_client_web/src/web/fscp_v2_facade.rs` (mod `wasm`). Requests and answers are JSON
+ * strings; the wrapper owns their closed camelCase shape.
+ */
+export type FscpWasmV2Handle = {
+  free(): void;
+  is_durable(): boolean;
+  persist(): Promise<void>;
+  ensure_material(specJson: string): string;
+  establish_outbound(
+    bundleJson: string,
+    recipientOneTimePreKeyId?: string | null,
+  ): Promise<string>;
+  establish_inbound(requestJson: string): Promise<string>;
+  send_dm(requestJson: string): Promise<string>;
+  receive_dm(requestJson: string): Promise<string>;
+};
+
+/**
  * The subset of the generated wasm-bindgen glue this facade calls.
  *
  * Names are the Rust export names (`fscp_*`) and the `js_name` of the handle methods; see
@@ -1189,6 +1210,17 @@ export type FscpWasmGlue = {
   fscp_review_franking_disclosure(paramsJson: string): Promise<string>;
   FscpSessionState: unknown;
   FscpReplayGate: unknown;
+  /**
+   * The `fcs2` handle class, present only in an artifact built with the `fcs2` feature.
+   *
+   * `new` is realm-local and `open` restores the durable sealed envelope; absent from a build
+   * without `fcs2`. {@link assertFscpWasmGlue} does not require it, so v1-only artifacts still
+   * load; the v2 factory rejects a glue without it.
+   */
+  FscpV2Handle?: {
+    new (ownerUserUuid: string): FscpWasmV2Handle;
+    open(profileId: string, ownerUserUuid: string): Promise<FscpWasmV2Handle>;
+  };
 };
 
 /**

@@ -12,7 +12,7 @@ pub const GROUP_LIST_UNKNOWN_SENDER_LABEL: &str = "Участник";
 /// Maximum preview length in UTF-16 code units.
 pub const GROUP_LIST_PREVIEW_MAX_LEN: usize = 80;
 
-const DECRYPT_FAIL_LABEL: &str = "[ не удалось расшифровать ]";
+const DECRYPT_FAIL_LABEL: &str = "Не удалось расшифровать";
 
 fn truncate_utf16(value: &str, max_units: usize) -> String {
     let mut out = String::new();
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(format_group_list_preview("…", true, None), "Нет сообщений");
         assert_eq!(
             format_group_list_preview("🔒", false, Some("Аня")),
-            "Аня: [ не удалось расшифровать ]"
+            "Аня: Не удалось расшифровать"
         );
     }
 

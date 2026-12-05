@@ -236,6 +236,13 @@ impl WebFscpV2Store {
         platform.store(&self.owner_norm, plaintext.as_bytes()).await
     }
 
+    /// Whether this store is backed by a durable platform ([`Self::open`]) instead of being
+    /// realm-local ([`Self::new`]).
+    #[must_use]
+    pub fn is_durable(&self) -> bool {
+        self.platform.is_some()
+    }
+
     /// Normalized owner every entry of this store belongs to.
     #[must_use]
     pub fn owner_norm(&self) -> &str {

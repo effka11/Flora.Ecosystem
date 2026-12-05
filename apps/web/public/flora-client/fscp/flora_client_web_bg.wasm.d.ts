@@ -52,7 +52,10 @@ export const fscpsessionstate_persistSessionState: (a: number, b: number, c: num
 export const fscpv2handle_ensure_material: (a: number, b: number, c: number) => [number, number, number, number];
 export const fscpv2handle_establish_inbound: (a: number, b: number, c: number) => any;
 export const fscpv2handle_establish_outbound: (a: number, b: number, c: number, d: number, e: number) => any;
+export const fscpv2handle_is_durable: (a: number) => number;
 export const fscpv2handle_new: (a: number, b: number) => [number, number, number];
+export const fscpv2handle_open: (a: number, b: number, c: number, d: number) => any;
+export const fscpv2handle_persist: (a: number) => any;
 export const fscpv2handle_receive_dm: (a: number, b: number, c: number) => any;
 export const fscpv2handle_send_dm: (a: number, b: number, c: number) => any;
 export const planShadowImport: (a: number, b: number) => [number, number, number, number];

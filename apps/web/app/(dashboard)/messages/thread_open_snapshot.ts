@@ -1,4 +1,5 @@
 import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
+import { FSCP_DECRYPT_ERROR_TEXT } from "@flora/client-core/fscp/wasm";
 import type { MsgMessageDto } from "@/lib/messaging_api";
 import type { MessageThreadItemDto } from "@/lib/social_api";
 import { peekConversationThreadEntry } from "@/lib/conversation_threads_cache";
@@ -9,7 +10,7 @@ import {
   type PlaintextThreadKind,
 } from "@/lib/message_plaintext_session_cache";
 
-const DECRYPT_FAIL_LABEL = "[ не удалось расшифровать ]";
+const DECRYPT_FAIL_LABEL = FSCP_DECRYPT_ERROR_TEXT;
 
 export type ThreadOpenTarget =
   | { kind: "dm"; peerUuid: string }

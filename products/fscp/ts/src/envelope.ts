@@ -1,5 +1,10 @@
 import { floraCreatedAtIso, floraNewUuid } from "./flora_uuid.js";
-import { FSCP_BOOTSTRAP_DEVICE_UUID, FSCP_BOOTSTRAP_KEY_EPOCH_ID, FSCP_WIRE_PREFIX } from "./constants.js";
+import {
+  FSCP_BOOTSTRAP_DEVICE_UUID,
+  FSCP_BOOTSTRAP_KEY_EPOCH_ID,
+  FSCP_WIRE_PREFIX,
+  FSCP_WIRE_PREFIX_V2,
+} from "./constants.js";
 import { agreementPublicKeyId, dmConversationUuid } from "./derive_ids.js";
 import { messageBodyAadLine, recipientKeyEnvelopeAadLine } from "./aad.js";
 import { canonicalJson, compareCodeUnits } from "./canonical_json.js";
@@ -663,10 +668,18 @@ export async function decryptFscpWireEnvelope(params: {
 }
 
 export function isFscpWirePayload(s: string | null | undefined): boolean {
-  return typeof s === "string" && s.startsWith(FSCP_WIRE_PREFIX);
+  return (
+    typeof s === "string" &&
+    (s.startsWith(FSCP_WIRE_PREFIX) || s.startsWith(FSCP_WIRE_PREFIX_V2))
+  );
 }
 
-/** Envelope `frankTag` without decrypt (franking.md §4.3). Missing/malformed wire → null. */
+/**
+ * Envelope `frankTag` without decrypt (franking.md §4.3). Missing/malformed wire → null.
+ *
+ * v1 only: an `fscp2:` wire carries no envelope-level frank tag (it is a post-G2 field), so a v2
+ * wire always yields null instead of decoding v1-shaped JSON out of the v2 payload.
+ */
 export function peekFscpWireFrankTagBase64Url(wire: string | null | undefined): string | null {
   if (typeof wire !== "string" || !wire.startsWith(FSCP_WIRE_PREFIX)) return null;
   try {

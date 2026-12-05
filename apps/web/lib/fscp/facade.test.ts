@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FscpFacadeError, FSCP_FACADE_ERROR_CODES } from "@flora/client-core/fscp/wasm";
+import {
+  FSCP_V2_FACADE_ERROR_CODES,
+  FscpV2FacadeError,
+  type FscpV2ReceiveRequest,
+} from "@flora/client-core/fscp/v2";
 import type {
   BuildFscpDmWireParams,
   BuildFscpGroupWireParams,
@@ -29,6 +34,7 @@ import type {
   OpenFscpOrganizerWireParams,
   SafetyNumberParams,
 } from "@flora/client-core/fscp/wasm";
+import type { FscpWasmGlue, FscpWasmV2Handle } from "@flora/client-core/fscp/wasm";
 import { FSCP_BOOTSTRAP_DEVICE_UUID, FSCP_BOOTSTRAP_KEY_EPOCH_ID } from "./constants";
 import {
   FSCP_PROFILE_ID,
@@ -53,9 +59,11 @@ import {
   setFscpFacadeHarnessForTests,
   syncOnLogin,
 } from "./facade.js";
+import { FSCP_V2_PROFILE_ID, setFscpV2FacadeHarnessForTests } from "./v2_facade.js";
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
 const PEER = "22222222-2222-4222-8222-222222222222";
+const PEER_DEVICE = "66666666-6666-4666-8666-666666666666";
 const CONVERSATION = "33333333-3333-4333-8333-333333333333";
 const RECORD_JSON = JSON.stringify({
   agreementPrivateB64: "agreement",
@@ -80,6 +88,14 @@ const OPENED_TEXT: FscpOpenedPlaintext = {
   blocks: [{ kind: "text", body: "hello" }],
   clientCreatedAt: "2026-11-29T12:00:00.000Z",
 };
+
+/** Compact v2 plaintext JSON as the durable store returns it (`plaintextJson`). */
+const V2_OPENED_JSON = JSON.stringify({
+  type: "blocks",
+  version: 1,
+  blocks: [{ kind: "text", body: "v2 hello" }],
+  clientCreatedAt: "2026-12-05T10:00:00.000Z",
+});
 
 const ENVELOPE: FscpDmEnvelopeWire = {
   version: 1,
@@ -345,6 +361,142 @@ function installHarness(fake: FakeFacade, recordJson: string | null): void {
     loadFacade: async () => fake.facade,
     readRecordJson: async () => recordJson,
   });
+}
+
+/** Calls the fake v2 store records, asserted per test. */
+type FakeV2 = Readonly<{
+  /** Raw `receive_dm` request JSON, in order. */
+  receives: string[];
+  /** `(profileId, ownerUserUuid)` of every durable open. */
+  opened: Array<readonly [profileId: string, ownerUserUuid: string]>;
+  freed: () => number;
+}>;
+
+type FakeV2Options = Readonly<{
+  /** Answer of `receive_dm`; absent fails the test if a v2 wire reaches the store. */
+  receive?: (requestJson: string) => string;
+}>;
+
+/**
+ * Install a fake FCS-2 wasm glue and return its call log.
+ *
+ * An `fscp2:` wire is dispatched through `receiveV2`, which opens this handle; no wasm is involved.
+ * Every v1 glue entry throws, so a misrouted v1 call cannot pass silently.
+ */
+function installV2Harness(options: FakeV2Options = {}): FakeV2 {
+  const receives: string[] = [];
+  const opened: Array<readonly [string, string]> = [];
+  let freed = 0;
+
+  class FakeV2Handle implements FscpWasmV2Handle {
+    constructor(_ownerUserUuid: string) {}
+
+    static async open(profileId: string, ownerUserUuid: string): Promise<FakeV2Handle> {
+      opened.push([profileId, ownerUserUuid] as const);
+      return new FakeV2Handle(ownerUserUuid);
+    }
+
+    is_durable(): boolean {
+      return true;
+    }
+
+    async persist(): Promise<void> {}
+
+    ensure_material(): string {
+      return "{}";
+    }
+
+    async establish_outbound(): Promise<string> {
+      return "{}";
+    }
+
+    async establish_inbound(): Promise<string> {
+      return "{}";
+    }
+
+    async send_dm(): Promise<string> {
+      return "{}";
+    }
+
+    async receive_dm(requestJson: string): Promise<string> {
+      receives.push(requestJson);
+      if (!options.receive) throw new Error("receive_dm must not be called by the v1 branch");
+      return options.receive(requestJson);
+    }
+
+    free(): void {
+      freed += 1;
+    }
+  }
+
+  function unused(): never {
+    throw new Error("a v1 glue entry was called from a v2 test");
+  }
+
+  const glue: FscpWasmGlue = {
+    default: unused,
+    fscp_abi_version: unused,
+    fscp_import_session_state: unused,
+    fscp_open_dm_envelope: unused,
+    fscp_safety_number: unused,
+    fscp_safety_number_v2: unused,
+    fscp_replay_gate_new: unused,
+    fscp_profile_load: unused,
+    fscp_profile_persist: unused,
+    fscp_profile_clear: unused,
+    fscp_profile_clear_all: unused,
+    fscp_create_key_backup: unused,
+    fscp_restore_key_backup: unused,
+    fscp_bootstrap_key_backup_plaintext: unused,
+    fscp_create_recovery_backup: unused,
+    fscp_restore_recovery_backup: unused,
+    fscp_recovery_phrase_generate: unused,
+    fscp_recovery_phrase_normalize: unused,
+    fscp_recovery_phrase_validate: unused,
+    fscp_build_dm_envelope: unused,
+    fscp_open_dm_envelope_unpinned: unused,
+    fscp_build_group_envelope: unused,
+    fscp_open_group_envelope: unused,
+    fscp_is_group_wire: unused,
+    fscp_build_organizer_envelope: unused,
+    fscp_open_organizer_envelope: unused,
+    fscp_is_organizer_wire: unused,
+    fscp_plaintext_preview: unused,
+    fscp_dm_conversation_uuid: unused,
+    fscp_is_dm_wire: unused,
+    fscp_transport_set: unused,
+    fscp_resolve_material: unused,
+    fscp_sync_on_login: unused,
+    fscp_ensure_key_backup: unused,
+    fscp_check_epoch: unused,
+    fscp_review_franking_disclosure: unused,
+    FscpSessionState: {},
+    FscpReplayGate: {},
+    FscpV2Handle: FakeV2Handle,
+  };
+  setFscpV2FacadeHarnessForTests({ loadGlue: async () => glue });
+  return { receives, opened, freed: () => freed };
+}
+
+/** A `receive_dm` answer of the closed `{ outcome, plaintextJson }` shape. */
+function receiveOutcome(outcome: "opened" | "stored" | "dropped", plaintextJson: string | null): string {
+  return JSON.stringify({ outcome, plaintextJson });
+}
+
+/** Assert a rejection is the focused `FscpFacadeError` with the given code. */
+async function assertFacadeError(
+  run: () => Promise<unknown>,
+  code: number,
+): Promise<FscpFacadeError> {
+  let caught: unknown;
+  try {
+    await run();
+  } catch (error) {
+    caught = error;
+  }
+  if (!(caught instanceof FscpFacadeError)) assert.fail("expected FscpFacadeError");
+  assert.equal(caught.code, code);
+  return caught;
 }
 
 test("getFscpFacade installs the transport once", async () => {
@@ -724,6 +876,257 @@ test("openPreviewEnvelope uses the unpinned entry and never the pinned handle", 
     assert.equal(fake.pinned.length, 0);
     assert.equal(fake.imported.length, 0);
   } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openThreadEnvelope dispatches an fscp2 wire to the v2 store with default context", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({ receive: () => receiveOutcome("opened", V2_OPENED_JSON) });
+  try {
+    const before = Math.floor(Date.now() / 1000);
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: ` ${OWNER.toUpperCase()} `,
+      wire: "fscp2:AAAA",
+      expectedSenderUserUuid: PEER.toUpperCase(),
+      expectedSenderDeviceUuid: PEER_DEVICE.toUpperCase(),
+    });
+    const after = Math.floor(Date.now() / 1000);
+
+    assert.deepEqual(plaintext.blocks, [{ kind: "text", body: "v2 hello" }]);
+    // The v1 profile and its handles stay untouched.
+    assert.equal(v1.loads.length, 0);
+    assert.equal(v1.pinned.length, 0);
+    assert.equal(v1.unpinned.length, 0);
+    // The owner reaches the v2 store normalized; the pins cross normalized in the request.
+    assert.deepEqual(v2.opened, [[FSCP_V2_PROFILE_ID, OWNER]]);
+    const request = JSON.parse(v2.receives[0] as string) as FscpV2ReceiveRequest;
+    assert.deepEqual(Object.keys(request).sort(), [
+      "receivedAtUnixSeconds",
+      "senderBundleRevisionRetained",
+      "senderDeviceStatus",
+      "senderDeviceUuid",
+      "senderEpochCurrent",
+      "senderUserUuid",
+      "wire",
+    ]);
+    assert.equal(request.wire, "fscp2:AAAA");
+    assert.equal(request.senderUserUuid, PEER);
+    assert.equal(request.senderDeviceUuid, PEER_DEVICE);
+    assert.equal(request.senderDeviceStatus, "active");
+    assert.equal(request.senderEpochCurrent, true);
+    assert.equal(request.senderBundleRevisionRetained, false);
+    assert.ok(request.receivedAtUnixSeconds >= before);
+    assert.ok(request.receivedAtUnixSeconds <= after);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openThreadEnvelope forwards the v2 receive context verbatim", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({ receive: () => receiveOutcome("stored", V2_OPENED_JSON) });
+  try {
+    await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:CCCC",
+      expectedSenderUserUuid: PEER,
+      expectedSenderDeviceUuid: PEER_DEVICE,
+      v2: {
+        senderDeviceStatus: "pending",
+        senderEpochCurrent: false,
+        senderBundleRevisionRetained: true,
+        receivedAtUnixSeconds: 1_700_000_000,
+      },
+    });
+
+    assert.deepEqual(JSON.parse(v2.receives[0] as string), {
+      wire: "fscp2:CCCC",
+      senderUserUuid: PEER,
+      senderDeviceUuid: PEER_DEVICE,
+      senderDeviceStatus: "pending",
+      senderEpochCurrent: false,
+      senderBundleRevisionRetained: true,
+      receivedAtUnixSeconds: 1_700_000_000,
+    });
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openThreadEnvelope maps a dropped v2 outcome to bodyDecryptFailed", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  installV2Harness({ receive: () => receiveOutcome("dropped", null) });
+  try {
+    await assertFacadeError(
+      () =>
+        openThreadEnvelope({
+          ownerUserUuid: OWNER,
+          wire: "fscp2:DDDD",
+          expectedSenderUserUuid: PEER,
+          expectedSenderDeviceUuid: PEER_DEVICE,
+        }),
+      FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
+    );
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openThreadEnvelope maps a null v2 plaintext to bodyDecryptFailed", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  installV2Harness({ receive: () => receiveOutcome("opened", null) });
+  try {
+    await assertFacadeError(
+      () =>
+        openThreadEnvelope({
+          ownerUserUuid: OWNER,
+          wire: "fscp2:DDDD",
+          expectedSenderUserUuid: PEER,
+          expectedSenderDeviceUuid: PEER_DEVICE,
+        }),
+      FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
+    );
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openThreadEnvelope maps a malformed v2 plaintext to malformedPlaintext", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  try {
+    installHarness(v1, RECORD_JSON);
+    for (const plaintextJson of ["not-json", JSON.stringify({ foo: 1 })]) {
+      installV2Harness({ receive: () => receiveOutcome("opened", plaintextJson) });
+      await assertFacadeError(
+        () =>
+          openThreadEnvelope({
+            ownerUserUuid: OWNER,
+            wire: "fscp2:EEEE",
+            expectedSenderUserUuid: PEER,
+            expectedSenderDeviceUuid: PEER_DEVICE,
+          }),
+        FSCP_FACADE_ERROR_CODES.malformedPlaintext,
+      );
+    }
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("an fscp1 wire never reaches the v2 store", async () => {
+  const fake = createFakeFacade([null, SUMMARY]);
+  installHarness(fake, RECORD_JSON);
+  const v2 = installV2Harness();
+  try {
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp1:thread",
+      expectedSenderUserUuid: PEER,
+      expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+    });
+
+    assert.deepEqual(plaintext.blocks, [{ kind: "text", body: "hello" }]);
+    assert.equal(fake.pinned.length, 1);
+    assert.equal(v2.opened.length, 0);
+    assert.equal(v2.receives.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openPreviewEnvelope needs the sender context of an fscp2 wire", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({ receive: () => receiveOutcome("opened", V2_OPENED_JSON) });
+  try {
+    await assertFacadeError(
+      () => openPreviewEnvelope({ ownerUserUuid: OWNER, wire: "fscp2:FFFF" }),
+      FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
+    );
+    await assertFacadeError(
+      () =>
+        openPreviewEnvelope({
+          ownerUserUuid: OWNER,
+          wire: "fscp2:FFFF",
+          v2: { senderUserUuid: "", senderDeviceUuid: PEER_DEVICE },
+        }),
+      FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
+    );
+    assert.equal(v1.loads.length, 0);
+    assert.equal(v2.receives.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openPreviewEnvelope opens an fscp2 preview with the named sender", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({ receive: () => receiveOutcome("opened", V2_OPENED_JSON) });
+  try {
+    const plaintext = await openPreviewEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:GGGG",
+      v2: {
+        senderUserUuid: PEER,
+        senderDeviceUuid: PEER_DEVICE,
+        receivedAtUnixSeconds: 1_700_000_001,
+      },
+    });
+
+    assert.deepEqual(plaintext.blocks, [{ kind: "text", body: "v2 hello" }]);
+    assert.deepEqual(JSON.parse(v2.receives[0] as string), {
+      wire: "fscp2:GGGG",
+      senderUserUuid: PEER,
+      senderDeviceUuid: PEER_DEVICE,
+      senderDeviceStatus: "active",
+      senderEpochCurrent: true,
+      senderBundleRevisionRetained: false,
+      receivedAtUnixSeconds: 1_700_000_001,
+    });
+    assert.equal(v1.unpinned.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("a v2 store failure crosses as FscpV2FacadeError unchanged", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  installV2Harness({
+    receive: () => {
+      throw FSCP_V2_FACADE_ERROR_CODES.receive;
+    },
+  });
+  try {
+    let caught: unknown;
+    try {
+      await openThreadEnvelope({
+        ownerUserUuid: OWNER,
+        wire: "fscp2:HHHH",
+        expectedSenderUserUuid: PEER,
+        expectedSenderDeviceUuid: PEER_DEVICE,
+      });
+    } catch (error) {
+      caught = error;
+    }
+    if (!(caught instanceof FscpV2FacadeError)) assert.fail("expected FscpV2FacadeError");
+    assert.equal(caught.code, FSCP_V2_FACADE_ERROR_CODES.receive);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
     setFscpFacadeHarnessForTests(null);
   }
 });
