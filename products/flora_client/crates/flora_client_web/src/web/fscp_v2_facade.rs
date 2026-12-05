@@ -39,15 +39,19 @@
 //! [`Debug`]: core::fmt::Debug
 
 use flora_client_fscp::v2::{
-    ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FscpV2ReceiveDmInputV2,
-    FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2SendDmInputV2, FscpV2SendError,
-    FscpV2SendRecipientV2, HandshakeInputV2, MlKem768Ciphertext, OwnEnvelopeRecipientV2,
-    PqxdhError, SecureRandom, SenderDeviceStatusV2, SenderInboundStateV2, V2CryptoError,
-    X25519PublicKey, decode_base64url_strict_v2, encode_base64url_v2, receive_dm_v2, send_dm_v2,
+    ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FscpV2OutboundError,
+    FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2SendDmInputV2,
+    FscpV2SendError, FscpV2SendRecipientV2, FscpV2SendRetryV2, HandshakeInputV2,
+    MlKem768Ciphertext, OwnEnvelopeRecipientV2, PqxdhError, SecureRandom, SenderDeviceStatusV2,
+    SenderInboundStateV2, V2CryptoError, X25519PublicKey, decode_base64url_strict_v2,
+    encode_base64url_v2, receive_dm_v2, retry_outbound_send_v2, send_dm_v2,
 };
+// The outcome/action vocabulary is defined by the v2 kernel; the facade names those kernel types
+// directly, as `fscp_facade` already does for the v1/v2 wire helpers.
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialError, FscpV2DeviceMaterialSpecV2, FscpV2MaterialSessionError,
 };
+use fscp_client::v2::{OutboundError, SendAttemptOutcomeV2, SendRetryActionV2};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -868,6 +872,185 @@ impl WebV2MaterialState {
 }
 
 // ---------------------------------------------------------------------------
+// Persisted-wire retry/ack DTOs (`fscp_v2.md` §7.16a, D37/D42)
+// ---------------------------------------------------------------------------
+
+/// Outcome of one upload attempt, as the transport reports it.
+///
+/// Closed vocabulary matching [`SendAttemptOutcomeV2`]; an unknown string is refused as
+/// [`WebFscpV2FacadeError::Malformed`]`("outcome")` before the kernel decides anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WebV2SendAttemptOutcome {
+    /// Stored and accepted.
+    Acked,
+    /// Network/timeout/deadline: the server may or may not have stored it.
+    TransportFailure,
+    /// `409 messaging.e2e.wire.recipients_incomplete`.
+    RecipientsIncomplete,
+    /// `409 messaging.e2e.wire.message_uuid_conflict`.
+    MessageUuidConflict,
+    /// Any other non-retryable rejection.
+    Rejected,
+}
+
+impl WebV2SendAttemptOutcome {
+    /// Map the closed web vocabulary onto the kernel outcome.
+    const fn to_kernel(self) -> SendAttemptOutcomeV2 {
+        match self {
+            Self::Acked => SendAttemptOutcomeV2::Acked,
+            Self::TransportFailure => SendAttemptOutcomeV2::TransportFailure,
+            Self::RecipientsIncomplete => SendAttemptOutcomeV2::RecipientsIncomplete,
+            Self::MessageUuidConflict => SendAttemptOutcomeV2::MessageUuidConflict,
+            Self::Rejected => SendAttemptOutcomeV2::Rejected,
+        }
+    }
+}
+
+impl std::str::FromStr for WebV2SendAttemptOutcome {
+    type Err = WebFscpV2FacadeError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "acked" => Ok(Self::Acked),
+            "transportFailure" => Ok(Self::TransportFailure),
+            "recipientsIncomplete" => Ok(Self::RecipientsIncomplete),
+            "messageUuidConflict" => Ok(Self::MessageUuidConflict),
+            "rejected" => Ok(Self::Rejected),
+            _ => Err(WebFscpV2FacadeError::Malformed("outcome")),
+        }
+    }
+}
+
+/// What the upload layer must do with the persisted send, as its closed JSON name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebV2SendRetryActionKind {
+    /// Clear the stored wire; the send is done.
+    ClearStored,
+    /// Re-send the stored exact wire under the same `messageUuid`.
+    RetryPersistedWire,
+    /// Rebuild the envelope and sign again under a new `messageUuid`.
+    Rebuild,
+    /// Stop retrying.
+    Fail,
+}
+
+impl WebV2SendRetryActionKind {
+    /// Closed camelCase name the JSON carries.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ClearStored => "clearStored",
+            Self::RetryPersistedWire => "retryPersistedWire",
+            Self::Rebuild => "rebuild",
+            Self::Fail => "fail",
+        }
+    }
+}
+
+/// Kernel retry decision in the closed camelCase shape the host consumes.
+///
+/// The kernel owns the decision; this type only projects [`FscpV2SendRetryV2`] and carries the exact
+/// stored wire for [`WebV2SendRetryActionKind::RetryPersistedWire`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct WebV2SendRetryAction {
+    /// Action to apply.
+    pub action: WebV2SendRetryActionKind,
+    /// Message being retried; its persisted wire is keyed by it.
+    pub message_uuid: Uuid,
+    /// Fresh `messageUuid` for a rebuild, `None` otherwise.
+    pub new_message_uuid: Option<Uuid>,
+    /// Exact stored `fscp2:` wire for a resend, `None` otherwise.
+    pub wire: Option<String>,
+    /// Stable failure code for [`WebV2SendRetryActionKind::Fail`].
+    pub code: Option<&'static str>,
+}
+
+impl WebV2SendRetryAction {
+    fn from_kernel(
+        message_uuid: Uuid,
+        retry: FscpV2SendRetryV2,
+    ) -> Result<Self, WebFscpV2FacadeError> {
+        let FscpV2SendRetryV2 { action, wire } = retry;
+        match action {
+            SendRetryActionV2::ClearStored { .. } => Ok(Self {
+                action: WebV2SendRetryActionKind::ClearStored,
+                message_uuid,
+                new_message_uuid: None,
+                wire: None,
+                code: None,
+            }),
+            SendRetryActionV2::RetryPersistedWire { .. } => {
+                let wire = wire.ok_or(WebFscpV2FacadeError::Malformed("wire"))?;
+                Ok(Self {
+                    action: WebV2SendRetryActionKind::RetryPersistedWire,
+                    message_uuid,
+                    new_message_uuid: None,
+                    wire: Some(wire),
+                    code: None,
+                })
+            }
+            SendRetryActionV2::Rebuild { new_message_uuid } => Ok(Self {
+                action: WebV2SendRetryActionKind::Rebuild,
+                message_uuid,
+                new_message_uuid: Some(new_message_uuid),
+                wire: None,
+                code: None,
+            }),
+            SendRetryActionV2::Fail { code, .. } => Ok(Self {
+                action: WebV2SendRetryActionKind::Fail,
+                message_uuid,
+                new_message_uuid: None,
+                wire: None,
+                code: Some(code),
+            }),
+            // A future kernel action this build cannot name must not be reported as a known one.
+            _ => Err(WebFscpV2FacadeError::Malformed("outcome")),
+        }
+    }
+
+    /// Closed camelCase JSON: every field is always present, optional ones as `null`.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "action": self.action.as_str(),
+            "messageUuid": self.message_uuid.to_string(),
+            "newMessageUuid": self.new_message_uuid.map(|uuid| uuid.to_string()),
+            "wire": self.wire,
+            "code": self.code,
+        })
+    }
+}
+
+impl core::fmt::Debug for WebV2SendRetryAction {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WebV2SendRetryAction")
+            .field("action", &self.action)
+            .field("message_uuid", &self.message_uuid)
+            .field("new_message_uuid", &self.new_message_uuid)
+            .field("wire", &self.wire.as_ref().map(|_| "<redacted>"))
+            .field("code", &self.code)
+            .finish()
+    }
+}
+
+/// Map an outbox orchestration failure onto the facade error (no new numeric code).
+fn map_outbound_error(error: FscpV2OutboundError<WebFscpV2StoreError>) -> WebFscpV2FacadeError {
+    match error {
+        FscpV2OutboundError::Storage(error) => WebFscpV2FacadeError::Store(error),
+        // No persisted record (never built, already cleared, or already acked).
+        FscpV2OutboundError::MissingPersistedSend { .. } => {
+            WebFscpV2FacadeError::Malformed("messageUuid")
+        }
+        FscpV2OutboundError::Policy(OutboundError::MessageUuidNotRegenerated) => {
+            WebFscpV2FacadeError::Malformed("regeneratedMessageUuid")
+        }
+        FscpV2OutboundError::Policy(_) => WebFscpV2FacadeError::Malformed("outcome"),
+        _ => WebFscpV2FacadeError::Malformed("outcome"),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Store orchestration
 // ---------------------------------------------------------------------------
 
@@ -1135,6 +1318,37 @@ impl WebFscpV2Store {
         Ok(sent.built.wire)
     }
 
+    /// Decide what the upload layer does with the persisted wire of `message_uuid`.
+    ///
+    /// The kernel owns the decision (persisted exact wire until ack, rebuild under a fresh
+    /// `messageUuid` after `recipients_incomplete`, fail on a conflict/rejection); this entry only
+    /// projects it and returns the stored bytes for a resend. The record is cleared when the
+    /// kernel clears it (ack or rebuild); a transport failure leaves it intact for a second retry.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Store`] when the outbox fails, and
+    /// [`WebFscpV2FacadeError::Malformed`] when there is no persisted record
+    /// (`MissingPersistedSend`) or the rebuild reuses the stored `messageUuid`
+    /// (`MessageUuidNotRegenerated`).
+    pub async fn retry_pending_send(
+        &self,
+        message_uuid: Uuid,
+        outcome: WebV2SendAttemptOutcome,
+        regenerated_message_uuid: Uuid,
+    ) -> Result<WebV2SendRetryAction, WebFscpV2FacadeError> {
+        let mut store = self;
+        let retry = retry_outbound_send_v2(
+            &mut store,
+            &message_uuid,
+            outcome.to_kernel(),
+            regenerated_message_uuid,
+        )
+        .await
+        .map_err(map_outbound_error)?;
+        WebV2SendRetryAction::from_kernel(message_uuid, retry)
+    }
+
     /// Gate, verify, decrypt and record one inbound DM.
     ///
     /// This device's recipient view is built from the stored material ids, so the host never
@@ -1224,7 +1438,7 @@ mod wasm {
 
     use super::{
         Value, WebFscpV2FacadeError, WebFscpV2Store, WebV2InboundRequest, WebV2MaterialSpec,
-        WebV2ReceiveRequest, WebV2SendRequest,
+        WebV2ReceiveRequest, WebV2SendAttemptOutcome, WebV2SendRequest,
     };
 
     fn js_error(error: &WebFscpV2FacadeError) -> JsValue {
@@ -1397,6 +1611,39 @@ mod wasm {
                 .map_err(|error| js_error(&error))?;
             to_js_json(&outcome.to_json()).map_err(|error| js_error(&error))
         }
+
+        /// Decide the retry for a persisted send; returns the closed retry-action JSON.
+        ///
+        /// `outcome` is one of `acked|transportFailure|recipientsIncomplete|messageUuidConflict|
+        /// rejected`; `regeneratedMessageUuid` is the fresh id a rebuild would use. The stored
+        /// wire is returned only for `retryPersistedWire`.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Store` code when the outbox fails, and `Malformed` for a bad UUID, an
+        /// unknown outcome, a missing persisted record or a rebuild that reuses the stored id.
+        pub async fn retry_pending_send(
+            &self,
+            message_uuid: &str,
+            outcome: &str,
+            regenerated_message_uuid: &str,
+        ) -> Result<String, JsValue> {
+            let message_uuid = uuid::Uuid::parse_str(message_uuid)
+                .map_err(|_| js_error(&WebFscpV2FacadeError::Malformed("messageUuid")))?;
+            let outcome = outcome
+                .parse::<WebV2SendAttemptOutcome>()
+                .map_err(|error| js_error(&error))?;
+            let regenerated_message_uuid = uuid::Uuid::parse_str(regenerated_message_uuid)
+                .map_err(|_| {
+                    js_error(&WebFscpV2FacadeError::Malformed("regeneratedMessageUuid"))
+                })?;
+            let action = self
+                .inner
+                .retry_pending_send(message_uuid, outcome, regenerated_message_uuid)
+                .await
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&action.to_json()).map_err(|error| js_error(&error))
+        }
     }
 }
 
@@ -1438,6 +1685,7 @@ mod tests {
                 "open",
                 "persist",
                 "receive_dm",
+                "retry_pending_send",
                 "send_dm",
             ]
         );

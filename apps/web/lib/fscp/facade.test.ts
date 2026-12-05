@@ -428,6 +428,10 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
       return options.receive(requestJson);
     }
 
+    async retry_pending_send(): Promise<string> {
+      throw new Error("retry_pending_send must not be called by the v1 branch");
+    }
+
     free(): void {
       freed += 1;
     }

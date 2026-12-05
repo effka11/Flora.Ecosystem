@@ -258,6 +258,39 @@ export type FscpV2ReceiveOutcome = Readonly<{
   plaintextJson: string | null;
 }>;
 
+/** Outcome of one upload attempt for a persisted wire, mirroring `WebV2SendAttemptOutcome`. */
+export type FscpV2SendAttemptOutcome =
+  | "acked"
+  | "transportFailure"
+  | "recipientsIncomplete"
+  | "messageUuidConflict"
+  | "rejected";
+
+/**
+ * What the upload layer does with a persisted send, mirroring `WebV2SendRetryAction`.
+ *
+ * Closed discriminated union: `wire` is present only for `retryPersistedWire`, `newMessageUuid`
+ * only for `rebuild`, and `code` only for `fail`. The decision itself is the kernel's; this type
+ * only names it.
+ */
+export type FscpV2SendRetryAction =
+  | { action: "clearStored"; messageUuid: string; newMessageUuid: null; wire: null; code: null }
+  | {
+      action: "retryPersistedWire";
+      messageUuid: string;
+      newMessageUuid: null;
+      wire: string;
+      code: null;
+    }
+  | {
+      action: "rebuild";
+      messageUuid: string;
+      newMessageUuid: string;
+      wire: null;
+      code: null;
+    }
+  | { action: "fail"; messageUuid: string; newMessageUuid: null; wire: null; code: string };
+
 /** Established outbound session, mirroring the `{ sessionId, handshake }` answer. */
 export type FscpV2Established = Readonly<{
   /** `sessionId` the send recipient names. */
@@ -293,6 +326,15 @@ export type FscpV2Facade = {
   sendDm(request: FscpV2SendRequest): Promise<string>;
   /** Gate, verify and decrypt one DM. */
   receiveDm(request: FscpV2ReceiveRequest): Promise<FscpV2ReceiveOutcome>;
+  /**
+   * Decide what the upload layer does with the persisted wire of `messageUuid` and, for a
+   * transport failure, return the exact stored bytes to resend unchanged.
+   */
+  retryPendingSend(
+    messageUuid: string,
+    outcome: FscpV2SendAttemptOutcome,
+    regeneratedMessageUuid: string,
+  ): Promise<FscpV2SendRetryAction>;
   /** Release the wasm handle. */
   free(): void;
 };
@@ -557,6 +599,59 @@ function parseReceiveOutcome(raw: string): FscpV2ReceiveOutcome {
   return { outcome, plaintextJson };
 }
 
+/** Exact closed key set of a retry action; anything else is malformed. */
+const SEND_RETRY_ACTION_KEYS = [
+  "action",
+  "messageUuid",
+  "newMessageUuid",
+  "wire",
+  "code",
+] as const;
+
+/**
+ * Parse the closed retry-action answer, rejecting an unknown/extra/missing key, a value of the
+ * wrong JSON type, a retry without a wire, a rebuild without `newMessageUuid`, and a fail without
+ * a `code`.
+ */
+function parseSendRetryAction(raw: string): FscpV2SendRetryAction {
+  const record = parseJsonObject(raw, "send retry action");
+  const keys = Object.keys(record);
+  const closed =
+    keys.length === SEND_RETRY_ACTION_KEYS.length &&
+    SEND_RETRY_ACTION_KEYS.every((key) => keys.includes(key));
+  if (!closed) {
+    throw malformedAnswer("send retry action");
+  }
+  const { action, messageUuid, newMessageUuid, wire, code } = record;
+  if (typeof messageUuid !== "string") {
+    throw malformedAnswer("send retry action");
+  }
+  switch (action) {
+    case "clearStored":
+      if (newMessageUuid !== null || wire !== null || code !== null) {
+        throw malformedAnswer("send retry action");
+      }
+      return { action, messageUuid, newMessageUuid: null, wire: null, code: null };
+    case "retryPersistedWire":
+      if (newMessageUuid !== null || typeof wire !== "string" || code !== null) {
+        throw malformedAnswer("send retry action");
+      }
+      return { action, messageUuid, newMessageUuid: null, wire, code: null };
+    case "rebuild":
+      if (typeof newMessageUuid !== "string" || wire !== null || code !== null) {
+        throw malformedAnswer("send retry action");
+      }
+      return { action, messageUuid, newMessageUuid, wire: null, code: null };
+    case "fail":
+      if (newMessageUuid !== null || wire !== null || typeof code !== "string") {
+        throw malformedAnswer("send retry action");
+      }
+      return { action, messageUuid, newMessageUuid: null, wire: null, code };
+    default:
+      throw malformedAnswer("send retry action");
+  }
+}
+
 /** Bridge the raw handle to the typed session surface. */
 function createFacade(raw: FscpWasmV2Handle): FscpV2Facade {
   return {
@@ -579,6 +674,12 @@ function createFacade(raw: FscpWasmV2Handle): FscpV2Facade {
         const answer = await raw.receive_dm(serializeReceiveRequest(request));
         return parseReceiveOutcome(answer);
       }),
+    retryPendingSend: (messageUuid, outcome, regeneratedMessageUuid) =>
+      guardedAsync(async () =>
+        parseSendRetryAction(
+          await raw.retry_pending_send(messageUuid, outcome, regeneratedMessageUuid),
+        ),
+      ),
     free: () => guarded(() => raw.free()),
   };
 }

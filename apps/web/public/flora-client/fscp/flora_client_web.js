@@ -507,6 +507,32 @@ export class FscpV2Handle {
         return ret;
     }
     /**
+     * Decide the retry for a persisted send; returns the closed retry-action JSON.
+     *
+     * `outcome` is one of `acked|transportFailure|recipientsIncomplete|messageUuidConflict|
+     * rejected`; `regeneratedMessageUuid` is the fresh id a rebuild would use. The stored
+     * wire is returned only for `retryPersistedWire`.
+     *
+     * # Errors
+     *
+     * Throws the `Store` code when the outbox fails, and `Malformed` for a bad UUID, an
+     * unknown outcome, a missing persisted record or a rebuild that reuses the stored id.
+     * @param {string} message_uuid
+     * @param {string} outcome
+     * @param {string} regenerated_message_uuid
+     * @returns {Promise<string>}
+     */
+    retry_pending_send(message_uuid, outcome, regenerated_message_uuid) {
+        const ptr0 = passStringToWasm0(message_uuid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(outcome, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(regenerated_message_uuid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_retry_pending_send(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        return ret;
+    }
+    /**
      * Build, sign and persist one DM; returns the exact `fscp2:` wire.
      *
      * # Errors
@@ -1942,7 +1968,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 374, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 379, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },

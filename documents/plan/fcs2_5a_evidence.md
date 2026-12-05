@@ -1,10 +1,11 @@
 # FCS2-5a evidence — budgets, web v2 path, import scans, exact strings, E2E/FSM matrix
 
-Status: evidence recorded 2026-12-01, re-measured 2026-12-05 after `5a-web` slice 5 (durable
-handle wiring). Scope: `5a-evidence` exit (budgets + E2E evidence), the `FCS2-3a-1b` cutover matrix
-and the `5a-web` surface through slice 5. This document records what is machine-checked in the
-repository, what was driven in a real browser, and what stays an environment-gated or operator
-step; it does not invent a green result for a run that did not happen.
+Status: evidence recorded 2026-12-01, re-measured 2026-12-05 after `5a-web` slice 13
+(persisted-wire retry/ack surface). Scope: `5a-evidence` exit (budgets + E2E evidence), the
+`FCS2-3a-1b` cutover matrix and the `5a-web` surface through slice 13. This document records what
+is machine-checked in the repository, what was driven in a real browser, and what stays an
+environment-gated or operator step; it does not invent a green result for a run that did not
+happen.
 
 ## 1. Budgets
 
@@ -15,24 +16,27 @@ brotli sizes are node `zlib` defaults:
 | Profile | Command | raw | gzip (9) | brotli |
 |---|---|---|---|---|
 | `fscp` | `cargo build -p flora-client-web --target wasm32-unknown-unknown --release --features fscp` | 678 953 B | 138 510 B | 85 122 B |
-| `fscp,fcs2` | same with `--features fscp,fcs2` | 1 982 869 B | 563 785 B | 394 017 B |
+| `fscp,fcs2` | same with `--features fscp,fcs2` | 2 005 144 B | 571 071 B | 398 643 B |
 | `fscp,bindings` | same with `--features fscp,bindings`, then `wasm-bindgen --target web` | 1 730 627 B | 570 921 B | 427 589 B |
-| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 2 623 544 B | 818 437 B | 592 567 B |
+| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 2 645 059 B | 825 966 B | 596 725 B |
 
-Delta of the served shape (`fscp,bindings` → `fscp,fcs2,bindings`): +892 917 B raw (+51.6 %),
-+247 516 B gzip (+43.4 %), +164 978 B brotli (+38.6 %). The delta is the FCS-2 feature set itself:
+Delta of the served shape (`fscp,bindings` → `fscp,fcs2,bindings`): +914 432 B raw (+52.8 %),
++255 045 B gzip (+44.7 %), +169 136 B brotli (+39.6 %). The delta is the FCS-2 feature set itself:
 `fcs2` enables `fscp-core/fcs2` + `fscp-crypto/fcs2` (PQXDH, ML-KEM-768, ML-DSA-65) and `ml-dsa` on
 top of `fscp`, plus the directed-session orchestration and the `FscpV2Handle` entry.
 
 Two families are listed because they answer different questions: the plain `cargo` rows are the
 exact commands the plan names, and the `bindings` rows are the shape the browser loads (`fscp` is
 shipped with the additive `bindings` feature). The budget applies to the served shape, so that row
-is the comparison of record: 818 437 B gzip / 592 567 B brotli, under the `fscp` budget of ≤ 1.1 MB
+is the comparison of record: 825 966 B gzip / 596 725 B brotli, under the `fscp` budget of ≤ 1.1 MB
 compressed. Slice 4/5 added the sealed IndexedDB adapter and the durable `open`/`persist` handle
 entries: +93 010 B raw / +52 835 B gzip / +35 389 B brotli over the 2026-12-04 served shape. Slice
 12a added the `device_bundle` wasm entry that exposes the stored active bundle as the §3.3
 envelope copy for `senderDeviceKeyBundle`: +23 390 B raw / +3 960 B gzip / +3 185 B brotli over the
-2026-12-05 slice 5 served shape.
+2026-12-05 slice 5 served shape. Slice 13 added the `retry_pending_send` wasm entry that exposes
+the kernel persisted-wire retry/ack decision: +21 515 B raw / +7 529 B gzip / +4 158 B brotli over
+the 2026-12-05 slice 12a served shape (the plain `fscp,fcs2` row moved +22 275 B raw / +7 286 B
+gzip / +4 626 B brotli over the same slice-12a build).
 
 `node tools/check_client_web_features.mjs`: feature map exact (`default`, `bindings`, `core`,
 `fscp`, `fcs2`), 4 host profiles and 4 wasm32 profiles built, the `core` profile links no FSCP
@@ -40,7 +44,7 @@ crate and no `[native-session]` feature.
 
 The checked-in artifact `apps/web/public/flora-client/fscp/flora_client_web_bg.wasm` was rebuilt
 on 2026-12-05 by `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2`; its `.d.ts` carries
-`FscpV2Handle.open/persist/is_durable/device_bundle`. Historical: the 2026-12-02 artifact (1 757 488 B raw /
+`FscpV2Handle.open/persist/is_durable/device_bundle/retry_pending_send`. Historical: the 2026-12-02 artifact (1 757 488 B raw /
 579 806 B gzip) predated the v2 facade, and the `execution_record.md` baseline (2026-11-30:
 980 612 B / 328 602 B gzip) predated the full facade as well.
 
@@ -52,8 +56,8 @@ on 2026-12-05 by `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2`; its `.d.t
 | Device material | `products/flora_client/crates/flora_client_fscp/src/v2_material.rs` | `FscpV2DeviceMaterialV2` (`generate`, `from_parts`, `active_device_bundle`, `pending_device_bundle`, `establish_outbound_session`, `establish_inbound_session`), `FscpV2DeviceMaterialSpecV2` |
 | Store | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_store.rs` | `WebFscpV2Store` over `RefCell`, ports `FscpV2ReplayStore`/`FscpV2OutboxStore`/`FscpV2DeviceStore`/`FscpV2SessionStore`; realm-local `new` and durable `open`/`persist`/`is_durable` (`WebFscpV2StoreError` adds `NotDurable`, `Unreadable`, `Corrupt`, `UnsupportedVersion`, `Serialization`, `Envelope`, `Persistence` for the durable path) |
 | Durable platform | same crate, `web/fscp_v2_persist.rs` | `V2StateSealer`/`V2StateVault`/`V2StatePlatform`, `WebCryptoV2Sealer` (non-extractable DEK `fscp-v2-dek-v1`), `IdbV2Vault` (IndexedDB envelope), `web_v2_platform`; only the sealed `ClientStateEnvelope` reaches the vault |
-| Facade | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_facade.rs` | `WebFscpV2FacadeError` + frozen `WebFscpV2FacadeErrorCode` 1–9, closed JSON DTOs (`WebV2MaterialSpec`, `WebV2InboundRequest`, `WebV2SendRequest`/`WebV2SendRecipient`, `WebV2ReceiveRequest`, `WebV2DeviceRef`, `WebV2Handshake`), entries `ensure_material`, `establish_outbound_session(_with_rng)`, `establish_inbound_session`, `send_dm(_with_rng)`, `receive_dm(_with_rng)` |
-| Wasm entry | same file, `mod wasm` (`cfg(all(feature = "fcs2", target_arch = "wasm32"))`) | `#[wasm_bindgen] FscpV2Handle` — realm-local `new(ownerUserUuid)`, durable `open(profileId, ownerUserUuid)`/`persist()`/`is_durable()`, `ensure_material(spec_json)`, `device_bundle()` (verified §3.3 envelope copy for `senderDeviceKeyBundle`), `establish_outbound(bundle_json, oneTimePreKeyId)`, `establish_inbound(request_json)`, `send_dm(request_json)`, `receive_dm(request_json)`; JSON in/out, errors are `JsValue::from_f64(code)`; the export set is pinned by `the_v2_wasm_exports_are_the_expected_set` |
+| Facade | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_facade.rs` | `WebFscpV2FacadeError` + frozen `WebFscpV2FacadeErrorCode` 1–9, closed JSON DTOs (`WebV2MaterialSpec`, `WebV2InboundRequest`, `WebV2SendRequest`/`WebV2SendRecipient`, `WebV2ReceiveRequest`, `WebV2DeviceRef`, `WebV2Handshake`, `WebV2SendAttemptOutcome`/`WebV2SendRetryAction`), entries `ensure_material`, `establish_outbound_session(_with_rng)`, `establish_inbound_session`, `send_dm(_with_rng)`, `receive_dm(_with_rng)`, `retry_pending_send` |
+| Wasm entry | same file, `mod wasm` (`cfg(all(feature = "fcs2", target_arch = "wasm32"))`) | `#[wasm_bindgen] FscpV2Handle` — realm-local `new(ownerUserUuid)`, durable `open(profileId, ownerUserUuid)`/`persist()`/`is_durable()`, `ensure_material(spec_json)`, `device_bundle()` (verified §3.3 envelope copy for `senderDeviceKeyBundle`), `establish_outbound(bundle_json, oneTimePreKeyId)`, `establish_inbound(request_json)`, `send_dm(request_json)`, `receive_dm(request_json)`, `retry_pending_send(messageUuid, outcome, regeneratedMessageUuid)`; JSON in/out, errors are `JsValue::from_f64(code)`; the export set is pinned by `the_v2_wasm_exports_are_the_expected_set` |
 | Re-export | `products/flora_client/crates/flora_client_web/src/web/mod.rs` | `pub use fscp_v2_facade::FscpV2Handle` (wasm32 + `fcs2` only) |
 
 Shape guarantees the tests hold: every request is a closed camelCase object (`reject_unknown`,
@@ -100,6 +104,7 @@ envelope, with the encrypted IndexedDB profile as the durability adapter.
 | No plaintext key storage on the web path | `the_module_has_no_plaintext_key_storage_and_no_preview_surface` | `products/flora_client/crates/flora_client_web/src/web/fscp_facade.rs` |
 | `previewKey: null` for a web device | `a_web_device_bundle_publishes_a_null_preview_key` (golden `verification.previewKey == null`) | same |
 | Export surface frozen | `the_wasm_exports_are_the_expected_set`; artifact test | same / `wasm.test.ts` |
+| Persisted-wire retry/ack: outcome → action, storage → `Store`, unknown outcome/missing record/invalid rebuild → `Malformed`, no new numeric code | `transport_failure_resends_the_byte_identical_persisted_wire`; `ack_clears_the_stored_wire_and_the_next_retry_is_malformed`; `recipients_incomplete_requires_a_fresh_message_uuid_to_rebuild`; `conflict_and_rejection_fail_with_their_stable_codes`; `an_unknown_outcome_and_an_ack_before_any_send_are_malformed`; TS `describe("retryPendingSend")` | `products/flora_client/crates/flora_client_web/tests/fscp_v2_facade.rs`; `packages/flora_client_core/src/fscp/v2.test.ts` |
 
 Decrypt-class mapping in detail:
 
@@ -111,8 +116,20 @@ Decrypt-class mapping in detail:
 - The v2 facade throws its own frozen numeric codes 1–9 (`Store`, `Material`, `Session`, `Send`,
   `Receive`, `Bundle`, `Malformed`, `Crypto`, `MissingDeviceMaterial`) as `JsValue` numbers; the
   kernel’s decrypt refusals arrive inside `Receive`, and a malformed crypto field inside `Crypto`.
-  The canonical text is applied by the caller, not by Rust; the v2 → text mapping is not wired
-  because `FscpV2Handle` has no TS wrapper yet (§6).
+  The canonical text is applied by the caller, not by Rust; the v2 → text mapping is
+  `fscpV2DecryptErrorText` in `@flora/client-core/fscp/v2` (and `v2UiDecryptText` in
+  `apps/web/lib/fscp/v2_facade.ts`), applied by the consumer.
+- Persisted-wire retry/ack adds no numeric code. `retry_pending_send` maps the kernel
+  `retry_outbound_send_v2` decision onto the closed JSON `{ action, messageUuid, newMessageUuid,
+  wire, code }`: `acked` → `clearStored` (record cleared); `transportFailure` →
+  `retryPersistedWire` with the byte-identical stored wire (record kept for a second retry);
+  `recipientsIncomplete` with a fresh regenerated id → `rebuild { newMessageUuid }` (old wire
+  cleared), with the stored id → `Malformed`; `messageUuidConflict` → `fail { code:
+  "message_uuid_conflict" }`; `rejected` → `fail { code: "envelope_rejected" }`. A kernel
+  `Storage` error is `Store` (code 1); `MissingPersistedSend`/`AlreadyAcknowledged`/
+  `MessageUuidNotRegenerated` and an unknown outcome string are `Malformed` (code 7). The TS
+  parser rejects an unknown/extra/missing key, a wrong type, a resend without a wire, a rebuild
+  without `newMessageUuid` and a fail without `code` as `malformed`.
 
 ## 5. `FCS2-3a-1b` cutover / FSM matrix
 

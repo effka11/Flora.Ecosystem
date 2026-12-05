@@ -17,6 +17,9 @@ use flora_client_fscp::v2::{
     encode_base64url_v2, recipient_entry_for_device_v2, verify_dm_envelope_v2,
 };
 use flora_client_fscp::v2_material::{FscpV2DeviceMaterialPartsV2, FscpV2OneTimePreKeyPartsV2};
+use flora_client_web::web::fscp_v2_facade::{
+    WebV2SendAttemptOutcome, WebV2SendRetryAction, WebV2SendRetryActionKind,
+};
 use flora_client_web::web::{
     WebFscpV2FacadeError, WebFscpV2Store, WebV2Handshake, WebV2InboundRequest, WebV2ReceiveOutcome,
     WebV2ReceiveOutcomeKind, WebV2ReceiveRequest, WebV2SendRequest, WebV2SenderDeviceStatus,
@@ -95,6 +98,7 @@ const B_ONE_TIME_PRE_KEY: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbf";
 const CREATED_AT: &str = "2026-12-04T09:10:11.012Z";
 const RECEIVED_AT: i64 = 1_765_000_000;
 const MESSAGE_UUID: &str = "0192f3a4-5b6c-7d8e-9f01-0000000006a0";
+const REGENERATED_MESSAGE_UUID: &str = "0192f3a4-5b6c-7d8e-9f01-0000000006a1";
 const PLAINTEXT_BODY: &str = "FCS-2 directed session on the web facade";
 
 const A_IDENTITY_DH_SECRET: &[u8] = &[0x21; 32];
@@ -400,6 +404,45 @@ fn opened_plaintext(outcome: &WebV2ReceiveOutcome) -> Value {
         .as_deref()
         .expect("plaintext for opened/stored");
     serde_json::from_str(json).expect("plaintext JSON")
+}
+
+/// Establish a session and send one DM, so `MESSAGE_UUID` is persisted in `store_a`'s outbox.
+///
+/// Returns the endpoints and the exact wire the send produced (the bytes a retry must resend).
+fn persisted_send() -> (Endpoints, String) {
+    let endpoints = Endpoints::new();
+    let bundle = endpoints.responder_bundle();
+    let mut session_rng = CountingRandom::new(0x5eed_a001);
+    let established = block_on(endpoints.store_a.establish_outbound_session_with_rng(
+        &mut session_rng,
+        &bundle,
+        Some(B_ONE_TIME_PRE_KEY),
+    ))
+    .expect("outbound establishment");
+    let request_json = send_request_json(
+        &endpoints,
+        established["sessionId"].as_str().expect("sessionId"),
+        established["handshake"].clone(),
+        A_EPOCH,
+        &sent_plaintext(),
+    );
+    let request = WebV2SendRequest::from_json(&request_json).expect("send request");
+    let mut send_rng = CountingRandom::new(0x5eed_b002);
+    let wire = block_on(endpoints.store_a.send_dm_with_rng(&mut send_rng, request)).expect("send");
+    (endpoints, wire)
+}
+
+/// Apply `outcome` to the persisted `MESSAGE_UUID` send on `endpoints.store_a`.
+fn retry_pending(
+    endpoints: &Endpoints,
+    outcome: WebV2SendAttemptOutcome,
+    regenerated_message_uuid: Uuid,
+) -> Result<WebV2SendRetryAction, WebFscpV2FacadeError> {
+    block_on(endpoints.store_a.retry_pending_send(
+        uuid(MESSAGE_UUID),
+        outcome,
+        regenerated_message_uuid,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -725,4 +768,168 @@ fn debug_of_requests_and_outcomes_keeps_plaintext_and_wire_out_of_logs() {
     let debug = format!("{outcome:?}");
     assert!(!debug.contains("SECRET-PLAINTEXT"));
     assert!(debug.contains("<redacted>"));
+}
+
+// ---------------------------------------------------------------------------
+// Persisted-wire retry/ack (`fscp_v2.md` §7.16a, D37/D42)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn transport_failure_resends_the_byte_identical_persisted_wire() {
+    let (endpoints, wire) = persisted_send();
+
+    let action = retry_pending(
+        &endpoints,
+        WebV2SendAttemptOutcome::TransportFailure,
+        uuid(REGENERATED_MESSAGE_UUID),
+    )
+    .expect("transport-failure retry");
+    assert_eq!(action.action, WebV2SendRetryActionKind::RetryPersistedWire);
+    assert_eq!(action.message_uuid, uuid(MESSAGE_UUID));
+    assert_eq!(action.new_message_uuid, None);
+    assert_eq!(action.wire.as_deref(), Some(wire.as_str()));
+    assert_eq!(action.code, None);
+
+    // Closed camelCase shape: every field present, optionals as null.
+    let json = action.to_json();
+    let mut keys: Vec<&str> = json
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["action", "code", "messageUuid", "newMessageUuid", "wire"]
+    );
+    assert_eq!(json["action"], "retryPersistedWire");
+    assert_eq!(json["messageUuid"], MESSAGE_UUID);
+    assert_eq!(json["wire"], wire);
+    assert!(json["newMessageUuid"].is_null());
+    assert!(json["code"].is_null());
+
+    // A transport failure leaves the record intact: a second retry resends the same bytes.
+    let again = retry_pending(
+        &endpoints,
+        WebV2SendAttemptOutcome::TransportFailure,
+        uuid(REGENERATED_MESSAGE_UUID),
+    )
+    .expect("second transport-failure retry");
+    assert_eq!(again.action, WebV2SendRetryActionKind::RetryPersistedWire);
+    assert_eq!(again.wire.as_deref(), Some(wire.as_str()));
+}
+
+#[test]
+fn ack_clears_the_stored_wire_and_the_next_retry_is_malformed() {
+    let (endpoints, _wire) = persisted_send();
+
+    let action = retry_pending(
+        &endpoints,
+        WebV2SendAttemptOutcome::Acked,
+        uuid(REGENERATED_MESSAGE_UUID),
+    )
+    .expect("ack");
+    assert_eq!(action.action, WebV2SendRetryActionKind::ClearStored);
+    assert_eq!(action.message_uuid, uuid(MESSAGE_UUID));
+    assert_eq!(action.new_message_uuid, None);
+    assert_eq!(action.wire, None);
+    assert_eq!(action.code, None);
+
+    // The ack cleared the record, so the next decision has nothing to read.
+    assert!(matches!(
+        retry_pending(
+            &endpoints,
+            WebV2SendAttemptOutcome::Acked,
+            uuid(REGENERATED_MESSAGE_UUID),
+        ),
+        Err(WebFscpV2FacadeError::Malformed(_))
+    ));
+}
+
+#[test]
+fn recipients_incomplete_requires_a_fresh_message_uuid_to_rebuild() {
+    let (endpoints, _wire) = persisted_send();
+
+    // Reusing the stored id is a policy error, not a rebuild.
+    assert!(matches!(
+        retry_pending(
+            &endpoints,
+            WebV2SendAttemptOutcome::RecipientsIncomplete,
+            uuid(MESSAGE_UUID),
+        ),
+        Err(WebFscpV2FacadeError::Malformed(_))
+    ));
+
+    let action = retry_pending(
+        &endpoints,
+        WebV2SendAttemptOutcome::RecipientsIncomplete,
+        uuid(REGENERATED_MESSAGE_UUID),
+    )
+    .expect("rebuild");
+    assert_eq!(action.action, WebV2SendRetryActionKind::Rebuild);
+    assert_eq!(action.message_uuid, uuid(MESSAGE_UUID));
+    assert_eq!(
+        action.new_message_uuid,
+        Some(uuid(REGENERATED_MESSAGE_UUID))
+    );
+    assert_eq!(action.wire, None);
+    assert_eq!(action.code, None);
+
+    // The rebuild dropped the old wire; the store has no record for it anymore.
+    assert!(matches!(
+        retry_pending(
+            &endpoints,
+            WebV2SendAttemptOutcome::TransportFailure,
+            uuid(REGENERATED_MESSAGE_UUID),
+        ),
+        Err(WebFscpV2FacadeError::Malformed(_))
+    ));
+}
+
+#[test]
+fn conflict_and_rejection_fail_with_their_stable_codes() {
+    let (endpoints, _wire) = persisted_send();
+
+    let conflict = retry_pending(
+        &endpoints,
+        WebV2SendAttemptOutcome::MessageUuidConflict,
+        uuid(REGENERATED_MESSAGE_UUID),
+    )
+    .expect("conflict");
+    assert_eq!(conflict.action, WebV2SendRetryActionKind::Fail);
+    assert_eq!(conflict.message_uuid, uuid(MESSAGE_UUID));
+    assert_eq!(conflict.new_message_uuid, None);
+    assert_eq!(conflict.wire, None);
+    assert_eq!(conflict.code, Some("message_uuid_conflict"));
+
+    // `fail` keeps the record, so a second outcome is still decidable.
+    let rejected = retry_pending(
+        &endpoints,
+        WebV2SendAttemptOutcome::Rejected,
+        uuid(REGENERATED_MESSAGE_UUID),
+    )
+    .expect("rejected");
+    assert_eq!(rejected.action, WebV2SendRetryActionKind::Fail);
+    assert_eq!(rejected.code, Some("envelope_rejected"));
+}
+
+#[test]
+fn an_unknown_outcome_and_an_ack_before_any_send_are_malformed() {
+    use std::str::FromStr;
+
+    assert!(matches!(
+        WebV2SendAttemptOutcome::from_str("unknown"),
+        Err(WebFscpV2FacadeError::Malformed("outcome"))
+    ));
+
+    let endpoints = Endpoints::new();
+    assert!(matches!(
+        retry_pending(
+            &endpoints,
+            WebV2SendAttemptOutcome::Acked,
+            uuid(REGENERATED_MESSAGE_UUID),
+        ),
+        Err(WebFscpV2FacadeError::Malformed(_))
+    ));
 }

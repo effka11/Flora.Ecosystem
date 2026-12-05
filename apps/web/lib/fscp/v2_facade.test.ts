@@ -125,6 +125,10 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       return options.receive ? options.receive(requestJson) : "{}";
     }
 
+    async retry_pending_send(): Promise<string> {
+      throw new Error("retry_pending_send is not exercised by this test");
+    }
+
     free(): void {
       calls.freeCalls += 1;
     }

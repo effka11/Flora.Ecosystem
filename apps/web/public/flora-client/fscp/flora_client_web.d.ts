@@ -220,6 +220,19 @@ export class FscpV2Handle {
      */
     receive_dm(request_json: string): Promise<string>;
     /**
+     * Decide the retry for a persisted send; returns the closed retry-action JSON.
+     *
+     * `outcome` is one of `acked|transportFailure|recipientsIncomplete|messageUuidConflict|
+     * rejected`; `regeneratedMessageUuid` is the fresh id a rebuild would use. The stored
+     * wire is returned only for `retryPersistedWire`.
+     *
+     * # Errors
+     *
+     * Throws the `Store` code when the outbox fails, and `Malformed` for a bad UUID, an
+     * unknown outcome, a missing persisted record or a rebuild that reuses the stored id.
+     */
+    retry_pending_send(message_uuid: string, outcome: string, regenerated_message_uuid: string): Promise<string>;
+    /**
      * Build, sign and persist one DM; returns the exact `fscp2:` wire.
      *
      * # Errors
@@ -871,6 +884,7 @@ export interface InitOutput {
     readonly fscpv2handle_open: (a: number, b: number, c: number, d: number) => any;
     readonly fscpv2handle_persist: (a: number) => any;
     readonly fscpv2handle_receive_dm: (a: number, b: number, c: number) => any;
+    readonly fscpv2handle_retry_pending_send: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
     readonly fscpv2handle_send_dm: (a: number, b: number, c: number) => any;
     readonly planShadowImport: (a: number, b: number) => [number, number, number, number];
     readonly signalscore_new: () => [number, number, number];

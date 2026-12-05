@@ -13,6 +13,7 @@ import {
   type FscpV2MaterialSpec,
   type FscpV2ReceiveRequest,
   type FscpV2SendRequest,
+  type FscpV2SendRetryAction,
 } from "./v2.js";
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
@@ -110,6 +111,11 @@ type FakeOptions = {
   inbound?: (requestJson: string) => string;
   send?: (requestJson: string) => string;
   receive?: (requestJson: string) => string;
+  retry?: (
+    messageUuid: string,
+    outcome: string,
+    regeneratedMessageUuid: string,
+  ) => string;
 };
 
 /**
@@ -165,6 +171,16 @@ function makeV2Class(stats: FakeStats, options: FakeOptions): FscpWasmGlue["Fscp
 
     async receive_dm(requestJson: string): Promise<string> {
       return options.receive ? options.receive(requestJson) : "{}";
+    }
+
+    async retry_pending_send(
+      messageUuid: string,
+      outcome: string,
+      regeneratedMessageUuid: string,
+    ): Promise<string> {
+      return options.retry
+        ? options.retry(messageUuid, outcome, regeneratedMessageUuid)
+        : "{}";
     }
 
     free(): void {
@@ -800,6 +816,200 @@ describe("receiveDm", () => {
     await expect(newFscpV2(glue, OWNER).receiveDm(RECEIVE_REQUEST)).rejects.toMatchObject({
       name: "FscpV2FacadeError",
       code: FSCP_V2_FACADE_ERROR_CODES.receive,
+    });
+  });
+});
+
+describe("retryPendingSend", () => {
+  const MESSAGE_UUID = "99999999-9999-4999-8999-999999999999";
+  const REGENERATED_MESSAGE_UUID = "99999999-9999-4999-8999-999999999998";
+  const EXACT_WIRE = "fscp2:exact-stored-wire";
+
+  it("passes (messageUuid, outcome, regeneratedMessageUuid) in order and parses a resend", async () => {
+    const calls: Array<readonly [string, string, string]> = [];
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        retry: (messageUuid, outcome, regeneratedMessageUuid) => {
+          calls.push([messageUuid, outcome, regeneratedMessageUuid] as const);
+          return JSON.stringify({
+            action: "retryPersistedWire",
+            messageUuid,
+            newMessageUuid: null,
+            wire: EXACT_WIRE,
+            code: null,
+          });
+        },
+      }),
+    );
+
+    const action = await newFscpV2(glue, OWNER).retryPendingSend(
+      MESSAGE_UUID,
+      "transportFailure",
+      REGENERATED_MESSAGE_UUID,
+    );
+
+    expect(calls).toEqual([[MESSAGE_UUID, "transportFailure", REGENERATED_MESSAGE_UUID]]);
+    expect(action).toEqual({
+      action: "retryPersistedWire",
+      messageUuid: MESSAGE_UUID,
+      newMessageUuid: null,
+      wire: EXACT_WIRE,
+      code: null,
+    });
+  });
+
+  it("parses all four actions into their closed shape", async () => {
+    const cases: ReadonlyArray<readonly [FscpV2SendRetryAction, FscpV2SendRetryAction]> = [
+      [
+        { action: "clearStored", messageUuid: MESSAGE_UUID, newMessageUuid: null, wire: null, code: null },
+        { action: "clearStored", messageUuid: MESSAGE_UUID, newMessageUuid: null, wire: null, code: null },
+      ],
+      [
+        {
+          action: "retryPersistedWire",
+          messageUuid: MESSAGE_UUID,
+          newMessageUuid: null,
+          wire: EXACT_WIRE,
+          code: null,
+        },
+        {
+          action: "retryPersistedWire",
+          messageUuid: MESSAGE_UUID,
+          newMessageUuid: null,
+          wire: EXACT_WIRE,
+          code: null,
+        },
+      ],
+      [
+        {
+          action: "rebuild",
+          messageUuid: MESSAGE_UUID,
+          newMessageUuid: REGENERATED_MESSAGE_UUID,
+          wire: null,
+          code: null,
+        },
+        {
+          action: "rebuild",
+          messageUuid: MESSAGE_UUID,
+          newMessageUuid: REGENERATED_MESSAGE_UUID,
+          wire: null,
+          code: null,
+        },
+      ],
+      [
+        {
+          action: "fail",
+          messageUuid: MESSAGE_UUID,
+          newMessageUuid: null,
+          wire: null,
+          code: "message_uuid_conflict",
+        },
+        {
+          action: "fail",
+          messageUuid: MESSAGE_UUID,
+          newMessageUuid: null,
+          wire: null,
+          code: "message_uuid_conflict",
+        },
+      ],
+    ];
+
+    for (const [answer, expected] of cases) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), { durable: false, retry: () => JSON.stringify(answer) }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).retryPendingSend(
+          MESSAGE_UUID,
+          "transportFailure",
+          REGENERATED_MESSAGE_UUID,
+        ),
+      ).resolves.toEqual(expected);
+    }
+  });
+
+  it("rejects a malformed answer with the malformed code", async () => {
+    const answers = [
+      "not-json",
+      JSON.stringify({
+        action: "unknownAction",
+        messageUuid: MESSAGE_UUID,
+        newMessageUuid: null,
+        wire: null,
+        code: null,
+      }),
+      JSON.stringify({
+        action: "retryPersistedWire",
+        messageUuid: MESSAGE_UUID,
+        newMessageUuid: null,
+        wire: null,
+        code: null,
+      }),
+      JSON.stringify({
+        action: "rebuild",
+        messageUuid: MESSAGE_UUID,
+        newMessageUuid: null,
+        wire: null,
+        code: null,
+      }),
+      JSON.stringify({
+        action: "fail",
+        messageUuid: MESSAGE_UUID,
+        newMessageUuid: null,
+        wire: null,
+        code: null,
+      }),
+      JSON.stringify({
+        action: "clearStored",
+        messageUuid: MESSAGE_UUID,
+        newMessageUuid: null,
+        wire: null,
+        code: null,
+        extra: true,
+      }),
+      JSON.stringify({ action: "clearStored", messageUuid: MESSAGE_UUID }),
+      JSON.stringify({ action: "clearStored", messageUuid: 7, newMessageUuid: null, wire: null, code: null }),
+    ];
+
+    for (const answer of answers) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), { durable: false, retry: () => answer }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).retryPendingSend(
+          MESSAGE_UUID,
+          "acked",
+          REGENERATED_MESSAGE_UUID,
+        ),
+      ).rejects.toMatchObject({
+        name: "FscpV2FacadeError",
+        code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+      });
+    }
+  });
+
+  it("maps a numeric outbox failure onto FscpV2FacadeError.code", async () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        retry: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.store;
+        },
+      }),
+    );
+
+    await expect(
+      newFscpV2(glue, OWNER).retryPendingSend(
+        MESSAGE_UUID,
+        "transportFailure",
+        REGENERATED_MESSAGE_UUID,
+      ),
+    ).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: FSCP_V2_FACADE_ERROR_CODES.store,
     });
   });
 });

@@ -1133,6 +1133,11 @@ export type FscpWasmV2Handle = {
   establish_inbound(requestJson: string): Promise<string>;
   send_dm(requestJson: string): Promise<string>;
   receive_dm(requestJson: string): Promise<string>;
+  retry_pending_send(
+    messageUuid: string,
+    outcome: string,
+    regeneratedMessageUuid: string,
+  ): Promise<string>;
 };
 
 /**

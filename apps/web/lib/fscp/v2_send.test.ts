@@ -219,6 +219,10 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       throw new Error("receive_dm must not be called by sendV2Message");
     }
 
+    async retry_pending_send(): Promise<string> {
+      throw new Error("retry_pending_send must not be called by sendV2Message");
+    }
+
     free(): void {}
   }
   return FakeV2Handle;

@@ -58,6 +58,7 @@ export const fscpv2handle_new: (a: number, b: number) => [number, number, number
 export const fscpv2handle_open: (a: number, b: number, c: number, d: number) => any;
 export const fscpv2handle_persist: (a: number) => any;
 export const fscpv2handle_receive_dm: (a: number, b: number, c: number) => any;
+export const fscpv2handle_retry_pending_send: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
 export const fscpv2handle_send_dm: (a: number, b: number, c: number) => any;
 export const planShadowImport: (a: number, b: number) => [number, number, number, number];
 export const signalscore_new: () => [number, number, number];
