@@ -2,6 +2,7 @@ import {
   apiDownloadMessageVoiceAsset,
 } from "@flora/client-core/api";
 import type { FscpVoiceBlock } from "@flora/client-core/fscp";
+import { openFscpMediaStreamV2 } from "@flora/client-core/fscp";
 import { File, Paths } from "expo-file-system";
 import { decryptMediaBytes, encryptMediaBytes } from "@/lib/crypto/aes_gcm";
 import { readExpoFileBytes, writeExpoFileBytes } from "@/lib/expo_file_bytes";
@@ -210,11 +211,15 @@ export async function ensureMessageVoiceUri(block: FscpVoiceBlock): Promise<stri
     }
     let plainBytes: Uint8Array;
     try {
-      plainBytes = await decryptMediaBytes({
-        cipher: encryptedBuffer,
-        keyBase64Url: block.encryption.keyBase64Url,
-        nonceBase64Url: block.encryption.nonceBase64Url,
-      });
+      const encryption = block.encryption;
+      plainBytes =
+        encryption.algorithm === "aes-gcm"
+          ? await decryptMediaBytes({
+              cipher: encryptedBuffer,
+              keyBase64Url: encryption.keyBase64Url,
+              nonceBase64Url: encryption.nonceBase64Url,
+            })
+          : await openFscpMediaStreamV2(new Uint8Array(encryptedBuffer), encryption);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(`Расшифровка не удалась: ${detail}`);

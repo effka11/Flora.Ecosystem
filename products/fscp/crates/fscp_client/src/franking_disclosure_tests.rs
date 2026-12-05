@@ -434,8 +434,71 @@ fn a_media_block_keeps_its_metadata_and_aes_key_as_is() {
             encryption: crate::FscpAssetEncryption {
                 algorithm: "aes-gcm".to_string(),
                 key_base64_url: base64url::encode(&[5_u8; 32]),
-                nonce_base64_url: base64url::encode(&[6_u8; 12]),
+                nonce_base64_url: Some(base64url::encode(&[6_u8; 12])),
+                version: None,
+                header_base64_url: None,
+                chunk_size: None,
+                size: None,
             },
+        }]
+    );
+}
+
+#[test]
+fn a_v2_media_block_keeps_every_stream_field_and_a_broken_one_drops_it() {
+    let key = base64url::encode(&[5_u8; 32]);
+    let header = base64url::encode(&[7_u8; 24]);
+    let block = |encryption: Value| {
+        json!({
+            "type": "blocks",
+            "version": 1,
+            "blocks": [{
+                "kind": "image",
+                "assetUuid": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                "contentType": "image/webp",
+                "encryption": encryption,
+            }],
+            "clientCreatedAt": "2026-08-22T11:12:00.000Z",
+        })
+    };
+    let valid = json!({
+        "version": 2,
+        "algorithm": "xchacha20-poly1305-stream",
+        "keyBase64Url": key,
+        "headerBase64Url": header,
+        "chunkSize": 65536,
+        "size": 123_456,
+    });
+
+    let detailed = wire_with_payload(block(valid.clone()));
+    assert_eq!(
+        parse_franked_plaintext_v1(&detailed.plaintext_utf8)
+            .expect("plaintext parses")
+            .blocks,
+        vec![FscpMessageBlock::Image {
+            asset_uuid: "dddddddd-dddd-4ddd-8ddd-dddddddddddd".to_string(),
+            content_type: "image/webp".to_string(),
+            encryption: crate::FscpAssetEncryption {
+                algorithm: "xchacha20-poly1305-stream".to_string(),
+                key_base64_url: key,
+                nonce_base64_url: None,
+                version: Some(2),
+                header_base64_url: Some(header),
+                chunk_size: Some(65_536),
+                size: Some(123_456),
+            },
+        }]
+    );
+
+    let mut broken = valid;
+    broken["chunkSize"] = json!(32_768);
+    let detailed = wire_with_payload(block(broken));
+    assert_eq!(
+        parse_franked_plaintext_v1(&detailed.plaintext_utf8)
+            .expect("plaintext parses")
+            .blocks,
+        vec![FscpMessageBlock::Unknown {
+            original_kind: "image".to_string(),
         }]
     );
 }

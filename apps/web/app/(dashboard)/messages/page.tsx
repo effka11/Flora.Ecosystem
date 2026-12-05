@@ -33,6 +33,8 @@ import {
   openGroupWire,
   plaintextPreview,
 } from "@/lib/fscp/facade";
+import { sendV2DmWithRetry } from "@/lib/fscp/v2_send_flow";
+import { sendMediaDmV2, type V2MediaSource } from "@/lib/fscp/v2_media_message";
 import { fetchGroupRecipientRefs } from "@/lib/chat_fscp/group_recipient_refs";
 import {
   apiGetUserE2ePublicKey,
@@ -90,6 +92,7 @@ import {
   msgDeleteConversationForUser,
   type MsgConversationDto,
   type MsgConversationsPage,
+  type MsgSentMessageDto,
 } from "@/lib/messaging_api";
 import {
   devDemoAppendOutgoingMessage,
@@ -524,7 +527,16 @@ function isWellFormedUuid(s: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s);
 }
 
-/** Пока серверный GET отстаёт, не терять только что отправленное сообщение из ленты. */
+/** Outcome of one DM send attempt that the optimistic row must render.
+ *
+ * `wire` is the exact v1 wire the caller built; it is `null` for a v2 send because the envelope is
+ * composed inside the v2 flow and the returned `encryptedForMe` is the only ciphertext available.
+ */
+type DmSendResult =
+  | { kind: "sent"; sent: MsgSentMessageDto; wire: string | null }
+  | { kind: "pending"; messageUuid: string; wire: string; createdAt: string };
+
+/** Keep just-sent messages in the thread while the server GET lags behind. */
 function mergePendingOutgoing(
   rows: MessageThreadItemDto[],
   pending: MessageThreadItemDto
@@ -577,9 +589,14 @@ async function prepareVoiceForSend(voice: DraftVoice) {
   return prepared;
 }
 
-async function uploadDirectVoiceBlock(voice: DraftVoice, peerUuid: string): Promise<FscpVoiceBlock> {
+async function uploadDirectVoiceBlock(
+  voice: DraftVoice,
+  peerUuid: string,
+  /** Already prepared by the v2 media path; a v1 fallback must not transcode the clip again. */
+  preparedVoice?: Awaited<ReturnType<typeof prepareVoiceForSend>>,
+): Promise<FscpVoiceBlock> {
   try {
-    const prepared = await prepareVoiceForSend(voice);
+    const prepared = preparedVoice ?? (await prepareVoiceForSend(voice));
     const encrypted = await encryptVoiceBlob(prepared.blob);
     const uploaded = await apiUploadMessageVoiceAsset({
       toUserUuid: peerUuid,
@@ -3085,8 +3102,9 @@ function MessagesChatInner() {
       const withReply = (payload: FscpMessagePlaintext) =>
         activeReply ? attachReplyToPayload(payload, activeReply) : payload;
       let messagePayload: FscpMessagePlaintext;
-      let imageAssetUuids: string[] = [];
-      let videoAssetUuids: string[] = [];
+      let outgoingPayload: FscpMessagePlaintext;
+      const imageAssetUuids: string[] = [];
+      const videoAssetUuids: string[] = [];
       const voiceAssetUuids: string[] = [];
 
       const blocks: FscpMessageBlock[] = [];
@@ -3193,50 +3211,207 @@ function MessagesChatInner() {
       }
       // A facade profile failure is retried by the build itself: the failed profile promise is not
       // cached, so a transient init/migration error must not block sending until a reload.
-      const peerPublicKeyPromise = (async () => {
-        try {
-          const peer = await apiGetUserE2ePublicKey(selectedOtherUuid);
-          const peerPublicKey = peer.publicKeyBase64.trim();
-          if (peerPublicKey.length === 0) {
-            throw new Error(e2ePeerHint);
+      // The v1 agreement key belongs to the v1 wire alone: it is fetched only when the caller
+      // degrades to v1 (unsupported suite for text, `v1Fallback` for media).
+      let peerPublicKeyPromise: Promise<string> | null = null;
+      const resolvePeerPublicKey = (): Promise<string> => {
+        peerPublicKeyPromise ??= (async () => {
+          try {
+            const peer = await apiGetUserE2ePublicKey(selectedOtherUuid);
+            const peerPublicKey = peer.publicKeyBase64.trim();
+            if (peerPublicKey.length === 0) {
+              throw new Error(e2ePeerHint);
+            }
+            return peerPublicKey;
+          } catch (err) {
+            if (err instanceof ApiRequestError && err.status === 404) {
+              throw new Error(e2ePeerHint);
+            }
+            throw err;
           }
-          return peerPublicKey;
-        } catch (err) {
-          if (err instanceof ApiRequestError && err.status === 404) {
-            throw new Error(e2ePeerHint);
-          }
-          throw err;
-        }
-      })();
+        })();
+        return peerPublicKeyPromise;
+      };
 
       const imageSendIds = pendingImages.map((image) => image.id);
       const videoSendIds = pendingVideos.map((video) => video.id);
+      const voiceSendIds = pendingVoices.map((voice) => voice.id);
+      const hasPendingMedia =
+        pendingImages.length > 0 || pendingVideos.length > 0 || pendingVoices.length > 0;
       for (const imageId of imageSendIds) markMessageImageSendStarted(imageId);
       for (const videoId of videoSendIds) markMessageVideoSendStarted(videoId);
 
-      let peerPublicKey: string;
+      // Blobs are prepared once and reused by both sends: the v2 seal reads them, and a v1 fallback
+      // encrypts and uploads the same blobs instead of re-reading the files.
+      let preparedImages: Awaited<ReturnType<typeof scheduleMessageImagePrepare>>[] = [];
+      let preparedVideos: Awaited<ReturnType<typeof scheduleMessageVideoPrepare>>[] = [];
+      let preparedVoices: Awaited<ReturnType<typeof prepareVoiceForSend>>[] = [];
+      const mediaSources: V2MediaSource[] = [];
+
       try {
-        const imagePreparePromises = pendingImages.map((image) =>
-          scheduleMessageImagePrepare(image.id, image.sourceFile),
-        );
-        const videoPreparePromises = pendingVideos.map((video) =>
-          scheduleMessageVideoPrepare(video.id, video.sourceFile),
-        );
-        const [resolvedPeerPublicKey, ...preparedMedia] = await Promise.all([
-          peerPublicKeyPromise,
-          ...imagePreparePromises,
-          ...videoPreparePromises,
-        ]);
-        peerPublicKey = resolvedPeerPublicKey;
+        if (hasPendingMedia) {
+          const [images, videos, voices] = await Promise.all([
+            Promise.all(
+              pendingImages.map((image) => scheduleMessageImagePrepare(image.id, image.sourceFile)),
+            ),
+            Promise.all(
+              pendingVideos.map((video) => scheduleMessageVideoPrepare(video.id, video.sourceFile)),
+            ),
+            Promise.all(pendingVoices.map((voice) => prepareVoiceForSend(voice))),
+          ]);
+          preparedImages = images;
+          preparedVideos = videos;
+          preparedVoices = voices;
 
-        if (pendingImages.length > 0 || pendingVideos.length > 0 || pendingVoices.length > 0) {
-          const preparedImages = preparedMedia.slice(0, pendingImages.length) as Awaited<
-            ReturnType<typeof scheduleMessageImagePrepare>
-          >[];
-          const preparedVideos = preparedMedia.slice(pendingImages.length) as Awaited<
-            ReturnType<typeof scheduleMessageVideoPrepare>
-          >[];
+          for (const prepared of preparedImages) {
+            mediaSources.push({
+              kind: "image",
+              blob: prepared.blob,
+              contentType: prepared.contentType,
+            });
+          }
+          for (const prepared of preparedVideos) {
+            mediaSources.push({
+              kind: "video",
+              blob: prepared.blob,
+              contentType: prepared.contentType,
+              durationMs: prepared.durationMs,
+              width: prepared.width,
+              height: prepared.height,
+            });
+          }
+          for (let index = 0; index < pendingVoices.length; index += 1) {
+            const voice = pendingVoices[index];
+            const prepared = preparedVoices[index];
+            if (!voice || !prepared) continue;
+            mediaSources.push({
+              kind: "voice",
+              blob: prepared.blob,
+              contentType: prepared.contentType,
+              durationMs: voice.durationMs,
+              waveform: voice.waveform,
+            });
+          }
+        }
+      } catch (prepareError) {
+        if (prepareError instanceof Error && prepareError.message === e2ePeerHint) {
+          setThreadError(e2ePeerHint);
+          return;
+        }
+        setThreadError(
+          prepareError instanceof Error
+            ? prepareError.message
+            : "Не удалось подготовить медиа к отправке.",
+        );
+        return;
+      } finally {
+        for (const imageId of imageSendIds) markMessageImageSendFinished(imageId);
+        for (const videoId of videoSendIds) markMessageVideoSendFinished(videoId);
+        for (const voiceId of voiceSendIds) markVoiceSendFinished(voiceId);
+      }
 
+      // Staged media renders from placeholder blocks (draft ids, `pending` encryption) until the
+      // send reports real asset uuids; text-only sends already know their final payload here.
+      const placeholderBlocks: FscpMessageBlock[] = [...blocks];
+      for (const image of pendingImages) {
+        placeholderBlocks.push({
+          kind: "image",
+          assetUuid: image.id,
+          contentType: image.sourceFile.type || "image/jpeg",
+          encryption: { algorithm: "aes-gcm", keyBase64Url: "pending", nonceBase64Url: "pending" },
+        });
+      }
+      for (const video of pendingVideos) {
+        placeholderBlocks.push({
+          kind: "video",
+          assetUuid: video.id,
+          contentType: video.contentType || "video/mp4",
+          durationMs: video.durationMs,
+          width: video.width,
+          height: video.height,
+          encryption: { algorithm: "aes-gcm", keyBase64Url: "pending", nonceBase64Url: "pending" },
+        });
+      }
+      for (const voice of pendingVoices) {
+        placeholderBlocks.push({
+          kind: "voice",
+          assetUuid: voice.id,
+          durationMs: voice.durationMs,
+          waveform: voice.waveform,
+          contentType: voice.contentType,
+          encryption: { algorithm: "aes-gcm", keyBase64Url: "pending", nonceBase64Url: "pending" },
+        });
+      }
+
+      outgoingPayload = hasPendingMedia
+        ? withReply(plaintextFromBlocks(placeholderBlocks))
+        : withReply(messagePayload);
+      // The optimistic row goes in before any send work: the v2 flow builds the envelope itself, so
+      // the row carries no ciphertext and renders from `decryptedById` until the result arrives.
+      optimisticMessageUuid = floraNewUuid();
+      const optimisticUuid = optimisticMessageUuid;
+      const optimisticRow: MessageThreadItemDto = {
+        messageUuid: optimisticUuid,
+        content: null,
+        encryptedForMe: null,
+        createdAt: new Date().toISOString(),
+        isFromMe: true,
+        sendStatus: "sending",
+      };
+      pendingInsertLiftRef.current = true;
+      setThreadMessages((prev) => mergePendingOutgoing(prev, optimisticRow));
+      setDecryptedById((prev) => ({ ...prev, [optimisticUuid]: outgoingPayload }));
+      // Before await: otherwise padding-bottom animates after the lift and fights translateY.
+      resetComposeUiAfterSend();
+      const viewerNorm = myUuid.trim().toLowerCase();
+
+      /** v1 wire: attachments keep their media arrays, the text-only fallback sends bare. */
+      const sendViaV1 = async (): Promise<DmSendResult> => {
+        const wire = await buildDmWire({
+          ownerUserUuid: myUuid,
+          receiverUserUuid: selectedOtherUuid,
+          receiverAgreementPublicKeyBase64Url: await resolvePeerPublicKey(),
+          messagePayload: outgoingPayload,
+          messageUuid: floraNewUuid(),
+          messageKeyId: floraNewUuid(),
+          createdAt: new Date().toISOString(),
+        });
+        const hasAttachments =
+          imageAssetUuids.length > 0 || videoAssetUuids.length > 0 || voiceAssetUuids.length > 0;
+        const sent = hasAttachments
+          ? await msgSendMessageToUser(myUuid, selectedOtherUuid, wire, {
+              imageAssetUuids,
+              videoAssetUuids,
+              voiceAssetUuids: voiceAssetUuids.length > 0 ? voiceAssetUuids : undefined,
+            })
+          : await msgSendMessageToUser(myUuid, selectedOtherUuid, wire);
+        return { kind: "sent", sent, wire };
+      };
+
+      let result: DmSendResult;
+      if (hasPendingMedia) {
+        // Only a `v1Fallback` pays for v1: the peer agreement key is resolved lazily inside
+        // `sendViaV1`, so a v2 media send never fetches it.
+        const media = await sendMediaDmV2(
+          {
+            ownerUserUuid: myUuid,
+            conversationUuid: dmConversationUuid(myUuid, selectedOtherUuid),
+            recipientUserUuid: selectedOtherUuid,
+            messageUuid: floraNewUuid(),
+            messageKeyId: floraNewUuid(),
+            createdAt: new Date().toISOString(),
+            sources: mediaSources,
+            wrapPayload: withReply,
+          },
+          {
+            flowDeps: {
+              sendWire: (wire) => msgSendMessageToUser(myUuid, selectedOtherUuid, wire),
+            },
+          },
+        );
+        if (media.kind === "v1Fallback") {
+          // The server has no v2 media route (or refused the suite): upload the prepared blobs
+          // through the v1 asset routes and send the v1 wire.
           const uploadedImages: FscpImageBlock[] = [];
           const uploadedVideos: FscpVideoBlock[] = [];
           const uploadedVoices: FscpVoiceBlock[] = [];
@@ -3290,8 +3465,11 @@ function MessagesChatInner() {
               },
             });
           }
-          for (const voice of pendingVoices) {
-            const voiceBlock = await uploadDirectVoiceBlock(voice, selectedOtherUuid);
+          for (let index = 0; index < pendingVoices.length; index += 1) {
+            const voice = pendingVoices[index];
+            const prepared = preparedVoices[index];
+            if (!voice || !prepared) continue;
+            const voiceBlock = await uploadDirectVoiceBlock(voice, selectedOtherUuid, prepared);
             voiceAssetUuids.push(voiceBlock.assetUuid);
             uploadedVoices.push(voiceBlock);
           }
@@ -3301,74 +3479,97 @@ function MessagesChatInner() {
             videos: uploadedVideos,
             voices: uploadedVoices,
           });
-          messagePayload =
-            outgoingBlocks.length === 1 && outgoingBlocks[0]?.kind === "text"
-              ? messagePlaintextFromText(textBody)
-              : plaintextFromBlocks(outgoingBlocks);
+          outgoingPayload = withReply(plaintextFromBlocks(outgoingBlocks));
+          setDecryptedById((prev) => ({ ...prev, [optimisticUuid]: outgoingPayload }));
+          result = await sendViaV1();
+        } else if (media.kind === "rejected") {
+          throw new Error(media.code === "fscp.v2.bundle" ? e2ePeerHint : media.message);
+        } else {
+          outgoingPayload = media.payload;
+          result =
+            media.kind === "sent"
+              ? { kind: "sent", sent: media.sent, wire: null }
+              : {
+                  kind: "pending",
+                  messageUuid: media.messageUuid,
+                  wire: media.wire,
+                  createdAt: media.createdAt,
+                };
         }
-      } catch (prepareError) {
-        if (prepareError instanceof Error && prepareError.message === e2ePeerHint) {
-          setThreadError(e2ePeerHint);
-          return;
-        }
-        setThreadError(
-          prepareError instanceof Error
-            ? prepareError.message
-            : "Не удалось подготовить медиа к отправке.",
+      } else {
+        const v2 = await sendV2DmWithRetry(
+          {
+            ownerUserUuid: myUuid,
+            conversationUuid: dmConversationUuid(myUuid, selectedOtherUuid),
+            messageUuid: floraNewUuid(),
+            messageKeyId: floraNewUuid(),
+            createdAt: new Date().toISOString(),
+            plaintext: outgoingPayload,
+            recipientUserUuid: selectedOtherUuid,
+          },
+          { sendWire: (wire) => msgSendMessageToUser(myUuid, selectedOtherUuid, wire) },
         );
-        return;
-      } finally {
-        for (const imageId of imageSendIds) markMessageImageSendFinished(imageId);
-        for (const videoId of videoSendIds) markMessageVideoSendFinished(videoId);
+        if (v2.kind === "sent") {
+          result = { kind: "sent", sent: v2.sent, wire: null };
+        } else if (v2.kind === "pending") {
+          result = v2;
+        } else if (v2.code === "messaging.e2e.wire.unsupported_suite") {
+          // The server still runs the v1 send path: re-send this text-only message as v1 wire.
+          result = await sendViaV1();
+        } else {
+          throw new Error(v2.code === "fscp.v2.bundle" ? e2ePeerHint : v2.message);
+        }
       }
 
-      const outgoingPayload = withReply(messagePayload);
-      const wire = await buildDmWire({
-        ownerUserUuid: myUuid,
-        receiverUserUuid: selectedOtherUuid,
-        receiverAgreementPublicKeyBase64Url: peerPublicKey,
-        messagePayload: outgoingPayload,
-        messageUuid: floraNewUuid(),
-        messageKeyId: floraNewUuid(),
-        createdAt: new Date().toISOString(),
-      });
+      if (result.kind === "pending") {
+        // Not acked yet: keep the row as "sending"; the outbox retry owns the final ack.
+        const pendingRow: MessageThreadItemDto = {
+          messageUuid: result.messageUuid,
+          content: null,
+          encryptedForMe: result.wire,
+          createdAt: result.createdAt,
+          isFromMe: true,
+          isRead: false,
+          sendStatus: "sending",
+        };
+        noteOptimisticUuidReplace(
+          prevSeenMessageIdsRef.current,
+          optimisticUuid,
+          result.messageUuid,
+        );
+        setThreadMessages((prev) => replaceOptimisticOutgoing(prev, optimisticUuid, pendingRow));
+        setDecryptedById((prev) => ({
+          ...dropDecryptedIds(prev, [optimisticUuid]),
+          [result.messageUuid]: outgoingPayload,
+        }));
+        setThreadFetchedForViewerNorm(viewerNorm);
+        applyOutgoingToList(selectedOtherUuid, result.wire, result.createdAt, outgoingPayload);
+        void conversationsCache
+          .refresh()
+          .then(applyConversationPage)
+          .catch(() => {});
+        return;
+      }
 
-      optimisticMessageUuid = floraNewUuid();
-      const optimisticUuid = optimisticMessageUuid;
-      const optimisticRow: MessageThreadItemDto = {
-        messageUuid: optimisticUuid,
-        content: null,
-        encryptedForMe: wire,
-        createdAt: new Date().toISOString(),
-        isFromMe: true,
-        sendStatus: "sending",
-      };
-      setDecryptedById((prev) => ({ ...prev, [optimisticUuid]: outgoingPayload }));
-      pendingInsertLiftRef.current = true;
-      setThreadMessages((prev) => mergePendingOutgoing(prev, optimisticRow));
-      // До await: иначе padding-bottom анимируется после lift и дерётся с translateY.
-      resetComposeUiAfterSend();
-
-      const sent = await msgSendMessageToUser(myUuid, selectedOtherUuid, wire, {
-        imageAssetUuids,
-        videoAssetUuids,
-        voiceAssetUuids: voiceAssetUuids.length > 0 ? voiceAssetUuids : undefined,
-      });
-      const viewerNorm = myUuid.trim().toLowerCase();
-
-      const pendingRow: MessageThreadItemDto = {
+      const sent = result.sent;
+      const finalRow: MessageThreadItemDto = {
         messageUuid: sent.messageUuid,
         content: null,
-        encryptedForMe: wire,
+        encryptedForMe: result.wire || sent.encryptedForMe,
         createdAt: sent.createdAt,
         isFromMe: true,
         isRead: false,
       };
-      pendingOutgoingRef.current = pendingRow;
-      setDecryptedById((prev) => ({ ...prev, [sent.messageUuid]: outgoingPayload }));
+      pendingOutgoingRef.current = finalRow;
+      noteOptimisticUuidReplace(prevSeenMessageIdsRef.current, optimisticUuid, sent.messageUuid);
+      setThreadMessages((prev) => replaceOptimisticOutgoing(prev, optimisticUuid, finalRow));
+      setDecryptedById((prev) => ({
+        ...dropDecryptedIds(prev, [optimisticUuid]),
+        [sent.messageUuid]: outgoingPayload,
+      }));
       applyOutgoingToList(
         selectedOtherUuid,
-        sent.encryptedForMe || wire,
+        finalRow.encryptedForMe ?? "",
         sent.createdAt,
         outgoingPayload,
       );
@@ -3381,31 +3582,10 @@ function MessagesChatInner() {
           invalidateConversationThread(viewerNorm, selectedOtherUuid);
           rows = (await getConversationThread(viewerNorm, selectedOtherUuid)).items.map(toMessageDto);
         }
-        if (optimisticMessageUuid) {
-          noteOptimisticUuidReplace(
-            prevSeenMessageIdsRef.current,
-            optimisticMessageUuid,
-            sent.messageUuid,
-          );
-        }
-        const next = mergePendingOutgoing(rows, pendingRow);
-        setThreadMessages(next);
-        setDecryptedById((prev) => dropDecryptedIds(prev, [optimisticMessageUuid]));
+        setThreadMessages(mergePendingOutgoing(rows, finalRow));
         setThreadFetchedForViewerNorm(viewerNorm);
       } catch {
-        if (optimisticMessageUuid) {
-          noteOptimisticUuidReplace(
-            prevSeenMessageIdsRef.current,
-            optimisticMessageUuid,
-            pendingRow.messageUuid,
-          );
-        }
-        setThreadMessages((prev) =>
-          optimisticMessageUuid
-            ? replaceOptimisticOutgoing(prev, optimisticMessageUuid, pendingRow)
-            : mergePendingOutgoing(prev, pendingRow),
-        );
-        setDecryptedById((prev) => dropDecryptedIds(prev, [optimisticMessageUuid]));
+        setThreadMessages((prev) => mergePendingOutgoing(prev, finalRow));
         setThreadFetchedForViewerNorm(viewerNorm);
       } finally {
         pendingOutgoingRef.current = null;
@@ -3429,7 +3609,9 @@ function MessagesChatInner() {
           ? e.message
           : e instanceof FscpFacadeProfileError
             ? e.message
-            : "Не удалось отправить зашифрованное сообщение (FSCP)."
+            : e instanceof Error
+              ? e.message
+              : "Не удалось отправить зашифрованное сообщение (FSCP)."
       );
     } finally {
       setSending(false);

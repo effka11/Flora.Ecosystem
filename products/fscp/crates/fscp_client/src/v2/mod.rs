@@ -55,6 +55,10 @@
 //!   fingerprint confirmation, target-side signature verification against the
 //!   account-bound source bundle before any unwrap, and material for one atomic
 //!   apply;
+//! - [`epoch_bootstrap`] — cutover/new-account first v2 primary epoch
+//!   (§3.5/§3.6, D18/D21/D32): the single-epoch backup plaintext, the plan
+//!   validator and the exact `POST .../epochs` body with the optional `D29`
+//!   `accountRecoverySessionId`/`stepUpToken`;
 //! - [`epoch_rotation`] — normal v2 epoch rotation after cutover (§3.7, D41):
 //!   the new active genesis bundle with both hybrid signatures, the single-epoch
 //!   backup plaintext that drops the old history, the exact `POST .../epochs`
@@ -72,6 +76,7 @@ pub mod bundle;
 pub mod d2d;
 pub mod device;
 pub mod envelope;
+pub mod epoch_bootstrap;
 pub mod epoch_rotation;
 pub mod identity;
 pub mod organizer;
@@ -99,6 +104,10 @@ mod tests;
 #[cfg(test)]
 #[path = "delivery_tests.rs"]
 mod delivery_tests;
+
+#[cfg(test)]
+#[path = "epoch_bootstrap_tests.rs"]
+mod epoch_bootstrap_tests;
 
 #[cfg(test)]
 #[path = "epoch_rotation_tests.rs"]
@@ -157,6 +166,10 @@ pub use envelope::{
     build_dm_envelope_v2, open_dm_envelope_v2, open_dm_envelope_with_message_key_v2,
     open_verified_dm_envelope_v2, open_verified_dm_envelope_with_message_key_v2,
     recipient_entry_for_device_v2, verify_dm_envelope_v2,
+};
+pub use epoch_bootstrap::{
+    BootstrapBackupInputV2, BootstrapPlanV2, VerifiedBootstrapV2,
+    build_bootstrap_backup_plaintext_v2, build_bootstrap_request_v2, validate_bootstrap_plan_v2,
 };
 // Parsed envelope types named by the host-side replay/storage helpers.
 pub use epoch_rotation::{

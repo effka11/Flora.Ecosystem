@@ -55,28 +55,38 @@ export type FscpTextBlock = {
   body: string;
 };
 
+export type FscpMediaEncryptionLegacy = {
+  algorithm: "aes-gcm";
+  keyBase64Url: string;
+  nonceBase64Url: string;
+};
+
+/** §11 v2 stream descriptor: secretstream XChaCha20-Poly1305, 64 KiB chunks. */
+export type FscpMediaStreamEncryptionV2 = {
+  version: 2;
+  algorithm: "xchacha20-poly1305-stream";
+  keyBase64Url: string;
+  headerBase64Url: string;
+  chunkSize: 65536;
+  size: number;
+};
+
+export type FscpMediaEncryption = FscpMediaEncryptionLegacy | FscpMediaStreamEncryptionV2;
+
 export type FscpVoiceBlock = {
   kind: "voice";
   assetUuid: string;
   durationMs: number;
   waveform: number[];
   contentType: string;
-  encryption: {
-    algorithm: "aes-gcm";
-    keyBase64Url: string;
-    nonceBase64Url: string;
-  };
+  encryption: FscpMediaEncryption;
 };
 
 export type FscpImageBlock = {
   kind: "image";
   assetUuid: string;
   contentType: string;
-  encryption: {
-    algorithm: "aes-gcm";
-    keyBase64Url: string;
-    nonceBase64Url: string;
-  };
+  encryption: FscpMediaEncryption;
 };
 
 export type FscpVideoBlock = {
@@ -86,11 +96,7 @@ export type FscpVideoBlock = {
   durationMs: number;
   width: number;
   height: number;
-  encryption: {
-    algorithm: "aes-gcm";
-    keyBase64Url: string;
-    nonceBase64Url: string;
-  };
+  encryption: FscpMediaEncryption;
 };
 
 /**
@@ -139,6 +145,43 @@ function normalizeReplyRef(raw: unknown): FscpMessageReplyRef | undefined {
   };
 }
 
+const FSCP_MEDIA_STREAM_CHUNK_SIZE = 65536;
+
+/**
+ * Reads a media encryption descriptor from a plaintext block `encryption` field.
+ * Accepts the legacy `aes-gcm` shape unchanged and the §11 v2 stream shape;
+ * anything else (missing or mistyped field) returns null and the block is not
+ * normalised as media, matching the existing malformed-block behaviour.
+ */
+function normalizeMediaEncryption(raw: unknown): FscpMediaEncryption | null {
+  if (!raw || typeof raw !== "object") return null;
+  const enc = raw as Record<string, unknown>;
+  if (enc.algorithm === "aes-gcm") {
+    if (typeof enc.keyBase64Url !== "string" || typeof enc.nonceBase64Url !== "string") return null;
+    return {
+      algorithm: "aes-gcm",
+      keyBase64Url: enc.keyBase64Url,
+      nonceBase64Url: enc.nonceBase64Url,
+    };
+  }
+  if (enc.algorithm === "xchacha20-poly1305-stream") {
+    if (enc.version !== 2) return null;
+    if (typeof enc.keyBase64Url !== "string") return null;
+    if (typeof enc.headerBase64Url !== "string") return null;
+    if (enc.chunkSize !== FSCP_MEDIA_STREAM_CHUNK_SIZE) return null;
+    if (typeof enc.size !== "number" || !Number.isInteger(enc.size) || enc.size < 0) return null;
+    return {
+      version: 2,
+      algorithm: "xchacha20-poly1305-stream",
+      keyBase64Url: enc.keyBase64Url,
+      headerBase64Url: enc.headerBase64Url,
+      chunkSize: FSCP_MEDIA_STREAM_CHUNK_SIZE,
+      size: enc.size,
+    };
+  }
+  return null;
+}
+
 export function normalizeFscpMessagePlaintext(raw: unknown): FscpMessagePlaintext {
   const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
   if (!obj) throw new Error("Неверный plaintext сообщения.");
@@ -166,15 +209,13 @@ export function normalizeFscpMessagePlaintext(raw: unknown): FscpMessagePlaintex
       blocks.push({ kind: "text", body: b.body });
       continue;
     }
-    const enc = b.encryption && typeof b.encryption === "object" ? (b.encryption as Record<string, unknown>) : null;
+    const enc = normalizeMediaEncryption(b.encryption);
     if (
       b.kind === "voice" &&
       typeof b.assetUuid === "string" &&
       typeof b.durationMs === "number" &&
       typeof b.contentType === "string" &&
-      enc?.algorithm === "aes-gcm" &&
-      typeof enc.keyBase64Url === "string" &&
-      typeof enc.nonceBase64Url === "string"
+      enc !== null
     ) {
       blocks.push({
         kind: "voice",
@@ -182,11 +223,7 @@ export function normalizeFscpMessagePlaintext(raw: unknown): FscpMessagePlaintex
         durationMs: b.durationMs,
         waveform: Array.isArray(b.waveform) ? b.waveform.filter((x): x is number => typeof x === "number") : [],
         contentType: b.contentType,
-        encryption: {
-          algorithm: "aes-gcm",
-          keyBase64Url: enc.keyBase64Url,
-          nonceBase64Url: enc.nonceBase64Url,
-        },
+        encryption: enc,
       });
       continue;
     }
@@ -194,19 +231,13 @@ export function normalizeFscpMessagePlaintext(raw: unknown): FscpMessagePlaintex
       b.kind === "image" &&
       typeof b.assetUuid === "string" &&
       typeof b.contentType === "string" &&
-      enc?.algorithm === "aes-gcm" &&
-      typeof enc.keyBase64Url === "string" &&
-      typeof enc.nonceBase64Url === "string"
+      enc !== null
     ) {
       blocks.push({
         kind: "image",
         assetUuid: b.assetUuid,
         contentType: b.contentType,
-        encryption: {
-          algorithm: "aes-gcm",
-          keyBase64Url: enc.keyBase64Url,
-          nonceBase64Url: enc.nonceBase64Url,
-        },
+        encryption: enc,
       });
       continue;
     }
@@ -214,9 +245,7 @@ export function normalizeFscpMessagePlaintext(raw: unknown): FscpMessagePlaintex
       b.kind === "video" &&
       typeof b.assetUuid === "string" &&
       typeof b.contentType === "string" &&
-      enc?.algorithm === "aes-gcm" &&
-      typeof enc.keyBase64Url === "string" &&
-      typeof enc.nonceBase64Url === "string"
+      enc !== null
     ) {
       blocks.push({
         kind: "video",
@@ -225,11 +254,7 @@ export function normalizeFscpMessagePlaintext(raw: unknown): FscpMessagePlaintex
         durationMs: typeof b.durationMs === "number" ? b.durationMs : 0,
         width: typeof b.width === "number" ? b.width : 0,
         height: typeof b.height === "number" ? b.height : 0,
-        encryption: {
-          algorithm: "aes-gcm",
-          keyBase64Url: enc.keyBase64Url,
-          nonceBase64Url: enc.nonceBase64Url,
-        },
+        encryption: enc,
       });
       continue;
     }

@@ -5,7 +5,9 @@ import {
   FscpV2FacadeError,
   type FscpV2MaterialSpec,
   type FscpV2ReceiveRequest,
+  type FscpV2SendAttemptOutcome,
   type FscpV2SendRequest,
+  type FscpV2SendRetryAction,
 } from "@flora/client-core/fscp/v2";
 import type { FscpWasmGlue, FscpWasmV2Handle } from "@flora/client-core/fscp/wasm";
 import { FscpFacadeProfileError } from "./facade.js";
@@ -15,6 +17,7 @@ import {
   getV2Facade,
   persistV2,
   receiveV2,
+  retryPendingSendV2,
   sendV2,
   setFscpV2FacadeHarnessForTests,
   v2UiDecryptText,
@@ -64,16 +67,24 @@ type FakeCalls = {
   order: string[];
   persistCalls: number;
   freeCalls: number;
+  retries: Array<
+    readonly [messageUuid: string, outcome: FscpV2SendAttemptOutcome, regenerated: string]
+  >;
 };
 
 type FakeOptions = Readonly<{
   material?: (specJson: string) => string;
   send?: (requestJson: string) => string;
   receive?: (requestJson: string) => string;
+  retry?: (
+    messageUuid: string,
+    outcome: FscpV2SendAttemptOutcome,
+    regenerated: string,
+  ) => FscpV2SendRetryAction;
 }>;
 
 function freshCalls(): FakeCalls {
-  return { opened: [], order: [], persistCalls: 0, freeCalls: 0 };
+  return { opened: [], order: [], persistCalls: 0, freeCalls: 0, retries: [] };
 }
 
 /**
@@ -125,8 +136,18 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       return options.receive ? options.receive(requestJson) : "{}";
     }
 
-    async retry_pending_send(): Promise<string> {
-      throw new Error("retry_pending_send is not exercised by this test");
+    async retry_pending_send(
+      messageUuid: string,
+      outcome: FscpV2SendAttemptOutcome,
+      regenerated: string,
+    ): Promise<string> {
+      calls.order.push("retry");
+      calls.retries.push([messageUuid, outcome, regenerated] as const);
+      const decision = options.retry;
+      if (decision === undefined) {
+        throw new Error("retry_pending_send is not exercised by this test");
+      }
+      return JSON.stringify(decision(messageUuid, outcome, regenerated));
     }
 
     free(): void {
@@ -272,6 +293,50 @@ test("receiveV2 returns the outcome and persists after the receive", async () =>
   assert.deepEqual(outcome, { outcome: "opened", plaintextJson: '{"body":"hi"}' });
   assert.deepEqual(calls.order, ["receive", "persist"]);
   assert.equal(calls.persistCalls, 1);
+});
+
+test("retryPendingSendV2 forwards the attempt, persists and returns the kernel action", async () => {
+  const calls = install(freshCalls(), {
+    retry: (messageUuid, outcome, regenerated) => ({
+      action: "retryPersistedWire",
+      messageUuid,
+      newMessageUuid: null,
+      wire: `fscp2:${outcome}:${regenerated}`,
+      code: null,
+    }),
+  });
+
+  const action = await retryPendingSendV2(OWNER, "/9999/", "transportFailure", "regen-1");
+
+  assert.deepEqual(action, {
+    action: "retryPersistedWire",
+    messageUuid: "/9999/",
+    newMessageUuid: null,
+    wire: "fscp2:transportFailure:regen-1",
+    code: null,
+  });
+  assert.deepEqual(calls.retries, [["/9999/", "transportFailure", "regen-1"]]);
+  assert.deepEqual(calls.order, ["retry", "persist"]);
+  assert.equal(calls.persistCalls, 1);
+});
+
+test("retryPendingSendV2 rethrows a kernel failure and skips persist", async () => {
+  const calls = install(freshCalls(), {
+    retry: () => {
+      throw FSCP_V2_FACADE_ERROR_CODES.store;
+    },
+  });
+
+  await assert.rejects(
+    retryPendingSendV2(OWNER, "/9999/", "acked", "regen-1"),
+    (error: unknown) => {
+      assert.ok(error instanceof FscpV2FacadeError);
+      assert.equal(error.code, FSCP_V2_FACADE_ERROR_CODES.store);
+      return true;
+    },
+  );
+  assert.deepEqual(calls.order, ["retry"]);
+  assert.equal(calls.persistCalls, 0);
 });
 
 test("persistV2 persists the owner store without other calls", async () => {

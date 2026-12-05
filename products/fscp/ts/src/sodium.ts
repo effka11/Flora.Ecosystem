@@ -1,3 +1,9 @@
+/**
+ * Opaque secretstream state handle. The media codec only passes it back to
+ * libsodium, so its concrete shape is implementation-defined.
+ */
+export type SodiumSecretstreamStateV2 = unknown;
+
 /** Injectable libsodium-compatible API for FSCP (web: libsodium-wrappers, mobile: react-native-libsodium). */
 export type SodiumModule = {
   ready: Promise<void>;
@@ -42,6 +48,31 @@ export type SodiumModule = {
   from_base64(input: string, variant: number): Uint8Array;
   to_base64(input: Uint8Array, variant: number): string;
   from_string?(input: string): Uint8Array;
+  /** Secretstream (sumo builds only); the v2 media codec requires these. */
+  crypto_secretstream_xchacha20poly1305_keygen?(): Uint8Array;
+  crypto_secretstream_xchacha20poly1305_init_push?(key: Uint8Array): {
+    state: SodiumSecretstreamStateV2;
+    header: Uint8Array;
+  };
+  crypto_secretstream_xchacha20poly1305_push?(
+    state: SodiumSecretstreamStateV2,
+    message: Uint8Array,
+    additionalData: string | Uint8Array | null,
+    tag: number,
+  ): Uint8Array;
+  crypto_secretstream_xchacha20poly1305_init_pull?(
+    header: Uint8Array,
+    key: Uint8Array,
+  ): SodiumSecretstreamStateV2;
+  crypto_secretstream_xchacha20poly1305_pull?(
+    state: SodiumSecretstreamStateV2,
+    ciphertext: Uint8Array,
+    additionalData: string | Uint8Array | null,
+  ): { message: Uint8Array; tag: number } | false;
+  crypto_secretstream_xchacha20poly1305_TAG_MESSAGE?: number;
+  crypto_secretstream_xchacha20poly1305_TAG_FINAL?: number;
+  crypto_secretstream_xchacha20poly1305_HEADERBYTES?: number;
+  crypto_secretstream_xchacha20poly1305_ABYTES?: number;
 };
 
 import { getTelemetry } from "@flora/client-core/telemetry/index.js";

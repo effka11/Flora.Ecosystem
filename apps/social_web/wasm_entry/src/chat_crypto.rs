@@ -130,7 +130,11 @@ where
         encryption: FscpAssetEncryption {
             algorithm: "aes-gcm".to_string(),
             key_base64_url: voice.key_base64_url.to_string(),
-            nonce_base64_url: voice.nonce_base64_url.to_string(),
+            nonce_base64_url: Some(voice.nonce_base64_url.to_string()),
+            version: None,
+            header_base64_url: None,
+            chunk_size: None,
+            size: None,
         },
     };
     build_blocks_wire(
@@ -244,7 +248,11 @@ where
             encryption: FscpAssetEncryption {
                 algorithm: "aes-gcm".to_string(),
                 key_base64_url: image.key_base64_url.to_string(),
-                nonce_base64_url: image.nonce_base64_url.to_string(),
+                nonce_base64_url: Some(image.nonce_base64_url.to_string()),
+                version: None,
+                header_base64_url: None,
+                chunk_size: None,
+                size: None,
             },
         })
         .collect();
@@ -323,7 +331,11 @@ where
         encryption: FscpAssetEncryption {
             algorithm: "aes-gcm".to_string(),
             key_base64_url: video.key_base64_url.to_string(),
-            nonce_base64_url: video.nonce_base64_url.to_string(),
+            nonce_base64_url: Some(video.nonce_base64_url.to_string()),
+            version: None,
+            header_base64_url: None,
+            chunk_size: None,
+            size: None,
         },
     };
     build_blocks_wire(
@@ -516,7 +528,7 @@ pub fn decrypted_message(plain: &FscpMessagePlaintext) -> chat::DecryptedMessage
                         waveform: chat_media::quantize_waveform(waveform),
                         content_type: content_type.clone(),
                         key_base64_url: encryption.key_base64_url.clone(),
-                        nonce_base64_url: encryption.nonce_base64_url.clone(),
+                        nonce_base64_url: encryption.nonce_base64_url.clone().unwrap_or_default(),
                     });
                 }
                 has_media = true;
@@ -529,7 +541,7 @@ pub fn decrypted_message(plain: &FscpMessagePlaintext) -> chat::DecryptedMessage
                 asset_uuid: asset_uuid.clone(),
                 content_type: content_type.clone(),
                 key_base64_url: encryption.key_base64_url.clone(),
-                nonce_base64_url: encryption.nonce_base64_url.clone(),
+                nonce_base64_url: encryption.nonce_base64_url.clone().unwrap_or_default(),
             }),
             FscpMessageBlock::Video {
                 asset_uuid,
@@ -547,7 +559,7 @@ pub fn decrypted_message(plain: &FscpMessagePlaintext) -> chat::DecryptedMessage
                         width: u32::try_from(*width).unwrap_or(0),
                         height: u32::try_from(*height).unwrap_or(0),
                         key_base64_url: encryption.key_base64_url.clone(),
-                        nonce_base64_url: encryption.nonce_base64_url.clone(),
+                        nonce_base64_url: encryption.nonce_base64_url.clone().unwrap_or_default(),
                     });
                 }
                 has_media = true;

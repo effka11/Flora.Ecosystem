@@ -19,7 +19,9 @@ import {
   type FscpV2MaterialState,
   type FscpV2ReceiveOutcome,
   type FscpV2ReceiveRequest,
+  type FscpV2SendAttemptOutcome,
   type FscpV2SendRequest,
+  type FscpV2SendRetryAction,
 } from "@flora/client-core/fscp/v2";
 import { loadFscpWasm, type FscpWasmGlue } from "@flora/client-core/fscp/wasm";
 import { FSCP_V2_PRODUCTION_PROFILE_ID } from "./constants";
@@ -126,6 +128,25 @@ export async function receiveV2(
   const outcome = await facade.receiveDm(request);
   await facade.persist();
   return outcome;
+}
+
+/**
+ * Report one upload outcome to the kernel policy of `messageUuid` and persist the decision.
+ *
+ * `regeneratedMessageUuid` is the `messageUuid` a rebuild must use; a `rebuild` decision is then
+ * sealed by the follow-up `persist`, so the cleared record and the new state land together. A
+ * kernel or store failure propagates: the caller must not read it as a send verdict.
+ */
+export async function retryPendingSendV2(
+  ownerUserUuid: string,
+  messageUuid: string,
+  outcome: FscpV2SendAttemptOutcome,
+  regeneratedMessageUuid: string,
+): Promise<FscpV2SendRetryAction> {
+  const facade = await getV2Facade(ownerUserUuid);
+  const action = await facade.retryPendingSend(messageUuid, outcome, regeneratedMessageUuid);
+  await facade.persist();
+  return action;
 }
 
 /** Persist the current v2 state of `ownerUserUuid` at the next revision. */

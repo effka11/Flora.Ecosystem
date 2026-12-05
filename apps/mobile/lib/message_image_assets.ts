@@ -1,4 +1,5 @@
 import type { FscpImageBlock } from "@flora/client-core/fscp";
+import { openFscpMediaStreamV2 } from "@flora/client-core/fscp";
 import { FRC_I_MIME, acceptsFrcI } from "@flora/client-core/frc_i";
 import { File, Paths } from "expo-file-system";
 import { isFloraFrcIAvailable } from "flora-frc-i";
@@ -191,11 +192,15 @@ export async function ensureMessageImageUri(block: FscpImageBlock): Promise<stri
 
   const task = (async () => {
     const encryptedFrc = await apiDownloadMessageImageAsset(block.assetUuid);
-    const friBytes = await decryptMediaBytes({
-      cipher: encryptedFrc,
-      keyBase64Url: block.encryption.keyBase64Url,
-      nonceBase64Url: block.encryption.nonceBase64Url,
-    });
+    const encryption = block.encryption;
+    const friBytes =
+      encryption.algorithm === "aes-gcm"
+        ? await decryptMediaBytes({
+            cipher: encryptedFrc,
+            keyBase64Url: encryption.keyBase64Url,
+            nonceBase64Url: encryption.nonceBase64Url,
+          })
+        : await openFscpMediaStreamV2(new Uint8Array(encryptedFrc), encryption);
     let uri: string;
     try {
       uri = await decodeFrcBytesToFile(friBytes, decodedMessageImageFile(id));

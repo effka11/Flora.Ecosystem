@@ -189,12 +189,24 @@ export type FrankingDisclosureDto = {
 /**
  * Message blocks for the reviewer screen. Structural match for FSCP
  * `FscpMessageBlock` — contracts must not import `@flora/fscp`.
+ *
+ * Encryption mirrors `FscpMediaEncryption`: the legacy `aes-gcm` descriptor and the §11 v2
+ * secretstream descriptor. The reviewer labels the block kind and does not decrypt.
  */
-export type FrankingReviewedMediaEncryption = {
-  algorithm: "aes-gcm";
-  keyBase64Url: string;
-  nonceBase64Url: string;
-};
+export type FrankingReviewedMediaEncryption =
+  | {
+      algorithm: "aes-gcm";
+      keyBase64Url: string;
+      nonceBase64Url: string;
+    }
+  | {
+      version: 2;
+      algorithm: "xchacha20-poly1305-stream";
+      keyBase64Url: string;
+      headerBase64Url: string;
+      chunkSize: 65536;
+      size: number;
+    };
 
 export type FrankingReviewedBlock =
   | { kind: "text"; body: string }

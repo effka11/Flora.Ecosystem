@@ -5,6 +5,8 @@ import type {
   FscpVideoBlock,
   FscpVoiceBlock,
 } from "@/lib/fscp/facade";
+import type { FscpMediaEncryption } from "@flora/client-core/fscp";
+import { openFscpMediaStreamV2 } from "@flora/client-core/fscp";
 import {
   apiDownloadMessageImageAsset,
   apiDownloadMessageVideoAsset,
@@ -26,7 +28,7 @@ export const MESSAGE_MEDIA_CACHE_LIMIT = 64;
 type EncryptedMediaBlock = {
   assetUuid: string;
   contentType: string;
-  encryption: { keyBase64Url: string; nonceBase64Url: string };
+  encryption: FscpMediaEncryption;
 };
 
 type CachedMedia = {
@@ -100,12 +102,19 @@ async function downloadAndDecrypt(
   download: (assetUuid: string) => Promise<Blob>,
 ): Promise<Blob> {
   const encryptedBlob = await download(block.assetUuid);
-  return decryptVoiceBlob({
-    encryptedBlob,
-    keyBase64Url: block.encryption.keyBase64Url,
-    nonceBase64Url: block.encryption.nonceBase64Url,
-    contentType: block.contentType,
-  });
+  const encryption = block.encryption;
+  if (encryption.algorithm === "aes-gcm") {
+    return decryptVoiceBlob({
+      encryptedBlob,
+      keyBase64Url: encryption.keyBase64Url,
+      nonceBase64Url: encryption.nonceBase64Url,
+      contentType: block.contentType,
+    });
+  }
+  const stream = new Uint8Array(await encryptedBlob.arrayBuffer());
+  const plain = await openFscpMediaStreamV2(stream, encryption);
+  // Copy into a fresh ArrayBuffer-backed view: BlobPart rejects a possibly shared buffer.
+  return new Blob([new Uint8Array(plain)], { type: block.contentType });
 }
 
 async function ensureObjectUrl(

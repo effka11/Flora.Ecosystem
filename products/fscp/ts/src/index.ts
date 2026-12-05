@@ -10,6 +10,7 @@ export * from "./franking_disclosure.js";
 export * from "./conversation_session.js";
 export * from "./rke.js";
 export * from "./envelope.js";
+export * from "./media_v2.js";
 export * from "./group.js";
 export * from "./chat_organizer.js";
 export {

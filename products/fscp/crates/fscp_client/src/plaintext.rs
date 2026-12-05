@@ -11,14 +11,28 @@ use serde_json::{Map, Value};
 
 use crate::error::PlaintextError;
 
-/// `FscpAssetEncryption`: AES-GCM asset payload header.
+/// `FscpAssetEncryption`: asset payload descriptor.
+///
+/// Two wire shapes share the struct: the legacy `aes-gcm` header (`nonceBase64Url`)
+/// and the §11 v2 secretstream descriptor (`version`, `headerBase64Url`,
+/// `chunkSize`, `size`; no nonce). Fields of the other shape stay `None` and are
+/// omitted from the serialised form.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FscpAssetEncryption {
-    /// `aes-gcm`.
+    /// `aes-gcm` or `xchacha20-poly1305-stream`.
     pub algorithm: String,
     pub key_base64_url: String,
-    pub nonce_base64_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce_base64_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_base64_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 /// One message block. The wire tag is `kind`; field names are camelCase.
@@ -92,15 +106,49 @@ fn normalize_reply_ref(raw: Option<&Value>) -> Option<FscpMessageReplyRef> {
     })
 }
 
-fn asset_encryption(enc: Option<&Map<String, Value>>) -> Option<(&str, &str)> {
+/// The §11 stream chunk size (`FSCP_MEDIA_STREAM_CHUNK_SIZE`).
+const FSCP_MEDIA_STREAM_CHUNK_SIZE: u32 = 65_536;
+
+/// Reads an `encryption` descriptor in either wire shape. A missing or mistyped
+/// field returns `None`, so the media block falls through to the forward-compat
+/// `Unknown` placeholder like any other malformed block.
+fn asset_encryption(enc: Option<&Map<String, Value>>) -> Option<FscpAssetEncryption> {
     let e = enc?;
-    if e.get("algorithm").and_then(Value::as_str) != Some("aes-gcm") {
-        return None;
+    match e.get("algorithm").and_then(Value::as_str)? {
+        "aes-gcm" => Some(FscpAssetEncryption {
+            algorithm: "aes-gcm".to_string(),
+            key_base64_url: e.get("keyBase64Url").and_then(Value::as_str)?.to_string(),
+            nonce_base64_url: Some(e.get("nonceBase64Url").and_then(Value::as_str)?.to_string()),
+            version: None,
+            header_base64_url: None,
+            chunk_size: None,
+            size: None,
+        }),
+        "xchacha20-poly1305-stream" => {
+            if e.get("version").and_then(Value::as_u64) != Some(2) {
+                return None;
+            }
+            if e.get("chunkSize").and_then(Value::as_u64)
+                != Some(u64::from(FSCP_MEDIA_STREAM_CHUNK_SIZE))
+            {
+                return None;
+            }
+            Some(FscpAssetEncryption {
+                algorithm: "xchacha20-poly1305-stream".to_string(),
+                key_base64_url: e.get("keyBase64Url").and_then(Value::as_str)?.to_string(),
+                nonce_base64_url: None,
+                version: Some(2),
+                header_base64_url: Some(
+                    e.get("headerBase64Url")
+                        .and_then(Value::as_str)?
+                        .to_string(),
+                ),
+                chunk_size: Some(FSCP_MEDIA_STREAM_CHUNK_SIZE),
+                size: Some(e.get("size").and_then(Value::as_u64)?),
+            })
+        }
+        _ => None,
     }
-    Some((
-        e.get("keyBase64Url").and_then(Value::as_str)?,
-        e.get("nonceBase64Url").and_then(Value::as_str)?,
-    ))
 }
 
 fn normalize_block(block: &Map<String, Value>) -> Option<FscpMessageBlock> {
@@ -114,13 +162,7 @@ fn normalize_block(block: &Map<String, Value>) -> Option<FscpMessageBlock> {
         });
     }
 
-    let encryption = asset_encryption(block.get("encryption").and_then(Value::as_object));
-    if let Some((key, nonce)) = encryption {
-        let encryption = FscpAssetEncryption {
-            algorithm: "aes-gcm".to_string(),
-            key_base64_url: key.to_string(),
-            nonce_base64_url: nonce.to_string(),
-        };
+    if let Some(encryption) = asset_encryption(block.get("encryption").and_then(Value::as_object)) {
         if kind == Some("voice")
             && let (Some(asset_uuid), Some(duration_ms), Some(content_type)) = (
                 block.get("assetUuid").and_then(Value::as_str),
