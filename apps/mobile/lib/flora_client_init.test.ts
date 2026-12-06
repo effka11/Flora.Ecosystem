@@ -17,7 +17,7 @@ vi.mock("expo-secure-store", () => ({
   deleteItemAsync: vi.fn(async () => undefined),
 }));
 
-vi.mock("@/stores/sessionStore", () => ({
+vi.mock("@/stores/session_store", () => ({
   handleSessionUnauthorized: vi.fn(),
   useSessionStore: { getState: () => ({ isAuthenticated: false }) },
 }));

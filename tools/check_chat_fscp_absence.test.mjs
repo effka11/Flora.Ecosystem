@@ -247,6 +247,7 @@ test("non-chat: dynamic imports and relative paths into the legacy module are vi
 
   for (const target of [
     "v2_bootstrap_gate",
+    "v2_bootstrap_recovery",
     "v2_device_identity",
     "v2_facade",
   ]) {
@@ -289,6 +290,7 @@ test("non-chat: gate surface is populated", () => {
     [
       "@/lib/fscp/facade",
       "@/lib/fscp/v2_bootstrap_gate",
+      "@/lib/fscp/v2_bootstrap_recovery",
       "@/lib/fscp/v2_device_identity",
       "@/lib/fscp/v2_facade",
     ],

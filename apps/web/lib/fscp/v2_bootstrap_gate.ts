@@ -99,6 +99,8 @@ export type V2BootstrapSubmitInput = {
   deviceUuid: string;
   passphrase: string;
   uxConfirmationId: string;
+  /** Fresh account-recovery session for `locked`/`active_new_epoch`. */
+  accountRecoverySessionId?: string;
   password?: string;
   twoFactorCode?: string;
 };
@@ -136,8 +138,9 @@ function fromBootstrapOutcome(outcome: FscpV2BootstrapOutcome): V2BootstrapSubmi
  * `not_initialized` creates the first epoch without step-up and passes `stepUpToken: null`.
  * `active` first exchanges the account password (+ optional TOTP code) for a step-up token and
  * only then bootstraps; a 2FA challenge ends the attempt without touching the kernel.
- * `locked`/`active_new_epoch` need an account-recovery session that is not issued yet, and the
- * recovery, rotation and freeze states are outside this flow; all three groups return without a
+ * `locked`/`active_new_epoch` bootstrap only with a fresh account-recovery session and pass
+ * `stepUpToken: null`; without a session the attempt ends as `recovery-required`.
+ * `recovering`, `rotating` and `frozen` are outside this flow; all of them return without a
  * dependency call. The passphrase travels verbatim; no credential appears in a returned message.
  */
 export async function submitV2Bootstrap(
@@ -184,8 +187,19 @@ export async function submitV2Bootstrap(
       return fromBootstrapOutcome(outcome);
     }
     case "locked":
-    case "active_new_epoch":
-      return { status: "recovery-required" };
+    case "active_new_epoch": {
+      const accountRecoverySessionId = input.accountRecoverySessionId?.trim() ?? "";
+      if (accountRecoverySessionId.length === 0) return { status: "recovery-required" };
+      const outcome = await (deps.bootstrap ?? bootstrapV2Epoch)({
+        ownerUserUuid,
+        passphrase: input.passphrase,
+        uxConfirmationId,
+        deviceUuid,
+        accountRecoverySessionId,
+        stepUpToken: null,
+      });
+      return fromBootstrapOutcome(outcome);
+    }
     case "recovering":
     case "rotating":
     case "frozen":

@@ -251,6 +251,30 @@ impl V2StateVault for FailingVault {
     }
 }
 
+/// A durable slot that accepts its very first write and refuses every later one, like a browser
+/// losing IndexedDB right after the POST: the saved envelope stays at the pre-POST pending state.
+/// The counter records every attempt, the inner slot keeps the accepted envelope for inspection.
+#[derive(Clone, Default)]
+struct FailAfterFirstWriteVault {
+    attempts: Rc<Cell<u32>>,
+    slot: MemoryVault,
+}
+
+impl V2StateVault for FailAfterFirstWriteVault {
+    async fn read(&self) -> Result<Option<ClientStateEnvelope>, WebFscpV2StoreError> {
+        self.slot.read().await
+    }
+
+    async fn write(&self, envelope: ClientStateEnvelope) -> Result<(), WebFscpV2StoreError> {
+        let attempts = self.attempts.get().wrapping_add(1);
+        self.attempts.set(attempts);
+        if attempts > 1 {
+            return Err(WebFscpV2StoreError::NotDurable);
+        }
+        self.slot.write(envelope).await
+    }
+}
+
 fn platform(vault: &MemoryVault, key: [u8; 32]) -> SealedV2Platform<TestSealer, MemoryVault> {
     SealedV2Platform::new(TestSealer::new(PROFILE, key), vault.clone())
 }
@@ -264,6 +288,14 @@ fn open_store(vault: &MemoryVault) -> WebFscpV2Store {
 }
 
 fn open_failing_store(vault: FailingVault) -> WebFscpV2Store {
+    block_on(WebFscpV2Store::open_with_platform(
+        USER,
+        SealedV2Platform::new(TestSealer::new(PROFILE, SEAL_KEY), vault),
+    ))
+    .expect("durable store")
+}
+
+fn open_fail_after_first_write_store(vault: FailAfterFirstWriteVault) -> WebFscpV2Store {
     block_on(WebFscpV2Store::open_with_platform(
         USER,
         SealedV2Platform::new(TestSealer::new(PROFILE, SEAL_KEY), vault),
@@ -567,6 +599,52 @@ fn a_failed_durable_persist_is_a_protocol_error_and_keeps_the_pending_bootstrap(
         "the in-memory pending bootstrap stays for the next attempt"
     );
     assert_eq!(writes.get(), 1, "exactly one durable write attempt");
+}
+
+/// The pre-POST persist succeeded and the POST was accepted, so the epoch is applied in memory;
+/// only the final durable write fails. That is a store error, not a protocol error, and the saved
+/// envelope still holds the pre-POST pending bootstrap.
+#[test]
+fn a_failed_final_durable_persist_is_a_store_error_and_keeps_the_saved_pending() {
+    let vault = FailAfterFirstWriteVault::default();
+    let attempts = Rc::clone(&vault.attempts);
+    let store = Rc::new(open_fail_after_first_write_store(vault.clone()));
+    let transport = FakeTransport::new(vec![json!({"ok": true}).to_string()]);
+    let api = WebV2EpochApi::new(Rc::clone(&store), transport.clone());
+    let request = parsed_request(&bootstrap_request("notInitialized"));
+
+    let error = block_on(bootstrap_epoch_with(
+        &store,
+        &api,
+        &mut CountingRng::new(0x95),
+        &request,
+    ))
+    .expect_err("a final durable write failure is not an outcome");
+    assert!(matches!(
+        error,
+        WebFscpV2FacadeError::Store(WebFscpV2StoreError::NotDurable)
+    ));
+
+    assert_eq!(
+        attempts.get(),
+        2,
+        "the pre-POST persist and the final persist"
+    );
+    assert_eq!(
+        transport.requests().len(),
+        1,
+        "the JS POST already ran before the failing write"
+    );
+    assert!(
+        pending_of(&store).is_none(),
+        "the accepted epoch is applied in memory and the pending bootstrap is gone"
+    );
+    let payload = open_payload(&vault.slot);
+    assert_eq!(
+        payload["pendingBootstrap"]["newKeyEpochId"],
+        json!(NEW_EPOCH),
+        "the saved durable copy still lags at the pre-POST pending bootstrap"
+    );
 }
 
 // ---------------------------------------------------------------------------

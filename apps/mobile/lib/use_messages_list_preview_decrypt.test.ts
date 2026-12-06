@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { messagePreviewCache, messagePreviewKey } from "@/stores/message_preview_cache";
 import { warmMessagesListPreviews } from "./use_messages_list_preview_decrypt";
 
-vi.mock("@/stores/fscpStore", () => ({
+vi.mock("@/stores/fscp_store", () => ({
   useFscpStore: () => {
     throw new Error("useFscpStore is not used by warmMessagesListPreviews tests");
   },

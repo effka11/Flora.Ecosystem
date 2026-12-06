@@ -70,6 +70,33 @@
   color: var(--flora-gray);
 }
 
+.consent {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+}
+
+.checkbox {
+  flex: none;
+  width: calc(3 * var(--flora-grid-step-fine));
+  height: calc(3 * var(--flora-grid-step-fine));
+  margin: 0;
+  accent-color: var(--flora-accent);
+  cursor: pointer;
+}
+
+.checkbox:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.consentLabel {
+  font-size: max(1px, var(--flora-sPx-13));
+  line-height: 1.45;
+  color: var(--flora-gray);
+  cursor: pointer;
+}
+
 .field {
   display: flex;
   flex-direction: column;

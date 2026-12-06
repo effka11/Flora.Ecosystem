@@ -171,10 +171,16 @@ profile.
 - **The shipped artifact carries the v2 surface**, rebuilt 2026-12-05; the earlier gap is closed.
 - **`FscpV2Handle` has its own export allowlist** (`the_v2_wasm_exports_are_the_expected_set`,
   source scan over `mod wasm`); the `fscp_*` function allowlist is unchanged and still separate.
-- **No UI wiring.** Nothing under `apps/web` imports `FscpV2Handle` yet; `lib/fscp/v2_facade.ts`
-  is the prepared consumer, the chat stays on the v1 wire until `FCS2-7a`, and the runtime cutover
-  flag (`D15`) stays off. The mobile decrypt labels still carry `[ не удалось расшифровать ]`
-  (`5b-mobile`).
+- **Bootstrap UI is wired; the chat default is unchanged.** The gate lives in
+  `apps/web/app/_dashboard/v2_bootstrap_gate.tsx` and drives `lib/fscp/v2_bootstrap_gate.ts` →
+  `lib/fscp/v2_bootstrap.ts` (step-up, boot modal with the formal data-loss acknowledgement,
+  device identity, send-failure trigger); `locked`/`active_new_epoch` render the in-modal
+  account-recovery wizard (`v2_bootstrap_recovery_form.tsx` over `v2_bootstrap_recovery.ts`: v1
+  password reset, fresh login, then bootstrap with the completion token held only in memory). No
+  file imports `FscpV2Handle` directly: the TS consumers go through `lib/fscp/v2_facade.ts` /
+  `lib/fscp/facade.ts`, and the chat's v2 dispatch falls back to the v1 wire on
+  `unsupported_suite` until the `fcs2` profile is activated (`FCS2-7a`). The mobile decrypt labels
+  still carry `[ не удалось расшифровать ]` (`5b-mobile`).
 - **No browser E2E for the v2 chat surface.** The handle was driven in a real browser (Chromium via
   Playwright, local Next dev server, `http://localhost:3000/feed`): `FscpV2Handle.open` → `durable
   === true` → `ensure_material` → `persist` → full page reload → `open` restored the same
@@ -187,6 +193,6 @@ profile.
   full facade, so only the artifact budgets above are current.
 - Web preview is unsupported by design (`D28`): generic push, no web preview code or tests.
 - Franking v2 receipt/server keys are deferred post-G2 (`D68`); only disable-only evidence exists.
-- UI wiring (`FscpV2Handle` consumer, exact-string/typed-flow mapping) and the v2 chat E2E remain
-  open residuals; mobile UI is the `P7-4b` human gate.
+- The v2 chat E2E and the interactive browser smoke of the bootstrap gate (including the recovery
+  wizard) remain open residuals; mobile UI is the `P7-4b` human gate.
 - `FCS2-5a`, `FCS2-5b`, `FCS2-G1`/`G2` stay open.

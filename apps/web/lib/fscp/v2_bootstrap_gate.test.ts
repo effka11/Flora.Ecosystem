@@ -27,6 +27,7 @@ const STEP_UP_TOKEN = "step-up-token";
 const PASSPHRASE = "bootstrap-passphrase-canary";
 const PASSWORD = "account-password-canary";
 const TWO_FACTOR_CODE = "123456";
+const RECOVERY_SESSION = "66666666-6666-4666-8666-666666666666";
 
 // ── decision matrix ──────────────────────────────────────────────────────────
 
@@ -303,6 +304,69 @@ test("locked and active_new_epoch need account recovery without dependency calls
     assert.deepEqual(result, { status: "recovery-required" });
     expectNoDependencyCalls(calls);
   }
+});
+
+test("locked and active_new_epoch bootstrap with a recovery session and no step-up", async () => {
+  for (const state of ["locked", "active_new_epoch"] as const) {
+    const calls = freshSubmitCalls();
+
+    const result = await submitV2Bootstrap(
+      submitInput({ state, accountRecoverySessionId: RECOVERY_SESSION }),
+      recordingDeps(calls),
+    );
+
+    assert.deepEqual(result, { status: "bootstrapped", newKeyEpochId: NEW_EPOCH });
+    assert.deepEqual(calls.order, ["bootstrap"]);
+    assert.equal(calls.stepUp.length, 0);
+    assert.deepEqual(calls.bootstrap, [
+      {
+        ownerUserUuid: OWNER,
+        passphrase: PASSPHRASE,
+        uxConfirmationId: CONFIRMATION,
+        deviceUuid: DEVICE,
+        accountRecoverySessionId: RECOVERY_SESSION,
+        stepUpToken: null,
+      },
+    ]);
+  }
+});
+
+test("a padded recovery session reaches the kernel trimmed", async () => {
+  const calls = freshSubmitCalls();
+
+  await submitV2Bootstrap(
+    submitInput({ state: "locked", accountRecoverySessionId: `  ${RECOVERY_SESSION}  ` }),
+    recordingDeps(calls),
+  );
+
+  assert.equal(calls.bootstrap[0]?.accountRecoverySessionId, RECOVERY_SESSION);
+});
+
+test("a blank recovery session keeps both recovery states on recovery-required", async () => {
+  for (const state of ["locked", "active_new_epoch"] as const) {
+    for (const accountRecoverySessionId of [undefined, "", "   "]) {
+      const calls = freshSubmitCalls();
+
+      const result = await submitV2Bootstrap(
+        submitInput({ state, accountRecoverySessionId }),
+        forbiddenDeps(calls),
+      );
+
+      assert.deepEqual(result, { status: "recovery-required" });
+      expectNoDependencyCalls(calls);
+    }
+  }
+});
+
+test("a rejected recovery bootstrap preserves its code", async () => {
+  const calls = freshSubmitCalls();
+
+  const result = await submitV2Bootstrap(
+    submitInput({ state: "locked", accountRecoverySessionId: RECOVERY_SESSION }),
+    recordingDeps(calls, { bootstrap: { status: "rejected", code: "stepUpRequired" } }),
+  );
+
+  assert.deepEqual(result, { status: "rejected", code: "stepUpRequired" });
 });
 
 test("recovering, rotating and frozen are outside the flow without dependency calls", async () => {

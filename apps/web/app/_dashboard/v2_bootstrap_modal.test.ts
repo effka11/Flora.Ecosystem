@@ -42,6 +42,22 @@ async function render(overrides: Partial<ModalProps>): Promise<string> {
   );
 }
 
+function assertDataLossAcknowledgement(html: string): void {
+  const dataLoss = html.match(/<p id="([^"]+)"[^>]*>Старые сообщения останутся/);
+  assert.ok(dataLoss, "data-loss paragraph has an id");
+  const dataLossId = dataLoss[1];
+  assert.ok(dataLossId);
+
+  const checkbox = html.match(/<input[^>]*type="checkbox"[^>]*>/);
+  assert.ok(checkbox, "data-loss acknowledgement checkbox is rendered");
+  assert.match(checkbox[0], /\brequired\b/);
+  assert.ok(
+    checkbox[0].includes(`aria-describedby="${dataLossId}"`),
+    "checkbox is described by the data-loss paragraph",
+  );
+  assert.match(html, /Я понимаю, что старые сообщения будут недоступны/);
+}
+
 test("a closed modal renders nothing", async () => {
   assert.equal(await render({ open: false }), "");
 });
@@ -65,14 +81,22 @@ test("bootstrap-step-up asks for the account password before any 2FA challenge",
   assert.equal(html.includes("Код из приложения"), false);
 });
 
-test("recovery-required explains the staged recovery without a form", async () => {
+test("both form branches require the data-loss acknowledgement", async () => {
+  for (const action of ["bootstrap-new", "bootstrap-step-up"] as const) {
+    assertDataLossAcknowledgement(await render({ action }));
+  }
+});
+
+test("recovery-required renders the recovery wizard on its email step", async () => {
   const html = await render({ action: "recovery-required" });
-  assert.match(
-    html,
-    /На этом устройстве нет ключей новой эпохи\. Восстановление доступа появится в следующем обновлении\./,
+  assert.match(html, /<form/);
+  assert.match(html, /Подтвердите доступ к аккаунту/);
+  assert.match(html, /type="email"/);
+  assert.match(html, /Получить код/);
+  assert.equal(
+    html.includes("Восстановление доступа появится в следующем обновлении"),
+    false,
   );
-  assert.equal(html.includes("<form"), false);
-  assert.equal(html.includes("<input"), false);
   assert.equal(html.includes("Обновить шифрование"), false);
   assert.match(html, /Позже/);
 });
@@ -82,12 +106,14 @@ test("wait and frozen show their status without a form", async () => {
   assert.match(wait, /Шифрование сообщений обновляется\. Попробуйте позже\./);
   assert.equal(wait.includes("<form"), false);
   assert.equal(wait.includes("<input"), false);
+  assert.equal(wait.includes('type="checkbox"'), false);
   assert.equal(wait.includes("Обновить шифрование"), false);
 
   const frozen = await render({ action: "frozen" });
   assert.match(frozen, /Аккаунт заморожен: сообщения временно недоступны\./);
   assert.equal(frozen.includes("<form"), false);
   assert.equal(frozen.includes("<input"), false);
+  assert.equal(frozen.includes('type="checkbox"'), false);
   assert.equal(frozen.includes("Обновить шифрование"), false);
 });
 

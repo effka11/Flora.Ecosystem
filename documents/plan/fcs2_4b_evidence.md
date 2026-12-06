@@ -169,8 +169,9 @@ Route table — `products/flora_social/crates/modules/flora_messaging/src/http/m
 - Production-вызовы держат `emitFrankTag` off:
   - Rust wasm chat: `apps/social_web/wasm_entry/src/chat_crypto.rs` L464 —
     `emit_frank_tag: false`;
-  - legacy TS: `apps/web/lib/fscp/envelope.ts` L342 (`emitFrankTag?: boolean;`) и L367
-    (`params.emitFrankTag ? … : null`);
+  - TS SoT `@flora/fscp`: `products/fscp/ts/src/envelope.ts` L390 (`emitFrankTag?: boolean;`) и
+    L415 (`params.emitFrankTag ? … : null`); веб-форк `apps/web/lib/fscp/envelope.ts` удалён
+    P6-3a-волнами, и тест `fcs2_4b_evidence` сканирует текущий файл (audit 2026-12-06);
   - `grep -rEn "emitFrankTag: true|emit_frank_tag: true" --include=*.ts --include=*.tsx --include=*.rs apps packages products/flora_client`
     → **0 строк**.
 - v2 harness golden [`envelope_v2.json`](../../tools/fscp_harness/goldens/envelope_v2.json) —

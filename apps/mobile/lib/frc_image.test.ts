@@ -80,7 +80,7 @@ vi.mock("@/lib/mmkv", () => ({
   },
 }));
 
-vi.mock("@/lib/frcImageCacheExpo", () => {
+vi.mock("@/lib/frc_image_cache_expo", () => {
   const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const FINAL_NAME = /^final:\/\/(.+)\.(?:png|jpg)$/;
 

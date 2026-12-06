@@ -254,7 +254,9 @@ fn emit_frank_tag_stays_off_in_production_callers() {
         "the Rust chat caller must keep emitFrankTag off"
     );
 
-    let ts_envelope = read_repo_file("apps/web/lib/fscp/envelope.ts");
+    // The web chat no longer owns a TypeScript builder: the only remaining TS builder is the
+    // `@flora/fscp` SoT package, which the transitional non-chat paths still consume.
+    let ts_envelope = read_repo_file("products/fscp/ts/src/envelope.ts");
     assert!(
         ts_envelope.contains("emitFrankTag?: boolean;"),
         "legacy TS builder no longer exposes the explicit flag"

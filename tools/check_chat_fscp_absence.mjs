@@ -61,13 +61,14 @@ export const NON_CHAT_FILE_PREFIX = "apps/web/lib/message_";
 /**
  * The FSCP entries non-chat UI may import.
  *
- * The facade exposes the pure helpers, types and media opener; the v2 bootstrap gate, device
- * identity and facade modules are the UI-facing v2 orchestration layered over the wasm facade.
- * The TypeScript FSCP crypto entries stay forbidden everywhere.
+ * The facade exposes the pure helpers, types and media opener; the v2 bootstrap gate, its
+ * account-recovery flow, device identity and facade modules are the UI-facing v2 orchestration
+ * layered over the wasm facade. The TypeScript FSCP crypto entries stay forbidden everywhere.
  */
 export const NON_CHAT_ALLOWED_SPECIFIERS = Object.freeze([
   "@/lib/fscp/facade",
   "@/lib/fscp/v2_bootstrap_gate",
+  "@/lib/fscp/v2_bootstrap_recovery",
   "@/lib/fscp/v2_device_identity",
   "@/lib/fscp/v2_facade",
 ]);

@@ -6,6 +6,18 @@ import {
   type V2BootstrapGateAction,
 } from "@/lib/fscp/v2_bootstrap_gate";
 import { getOrCreateV2DeviceUuid } from "@/lib/fscp/v2_device_identity";
+import {
+  ACKNOWLEDGEMENT_REQUIRED,
+  DATA_LOSS_TEXT,
+  GENERIC_FAILURE,
+  PASSPHRASE_HINT,
+  PASSPHRASE_MISMATCH,
+  PASSPHRASE_REQUIRED,
+  PASSWORD_REQUIRED,
+  TWO_FACTOR_HINT,
+  v2BootstrapRejectedMessage,
+} from "./v2_bootstrap_copy";
+import { V2BootstrapRecoveryForm } from "./v2_bootstrap_recovery_form";
 import styles from "./v2_bootstrap_modal.module.css";
 
 type Props = {
@@ -16,41 +28,10 @@ type Props = {
   onCompleted: () => void;
 };
 
-const GENERIC_FAILURE = "Не удалось обновить шифрование. Повторите попытку.";
-
-const DATA_LOSS_TEXT =
-  "Старые сообщения останутся зашифрованными прежним ключом и не будут доступны в новом шифровании.";
-
-const PASSPHRASE_HINT =
-  "Парольная фраза не сохраняется на сервере. Без неё восстановить доступ на новом устройстве нельзя.";
-
-const TWO_FACTOR_HINT = "Введите код из приложения-аутентификатора.";
-
-const STATUS_TEXT: Record<"recovery-required" | "wait" | "frozen", string> = {
-  "recovery-required":
-    "На этом устройстве нет ключей новой эпохи. Восстановление доступа появится в следующем обновлении.",
+const STATUS_TEXT: Record<"wait" | "frozen", string> = {
   wait: "Шифрование сообщений обновляется. Попробуйте позже.",
   frozen: "Аккаунт заморожен: сообщения временно недоступны.",
 };
-
-/** Russian message of one kernel rejection; the generic text covers codes this bridge does not know. */
-function rejectedMessage(code: string): string {
-  switch (code) {
-    case "identityConflict":
-      return "Новая эпоха уже создана на другом устройстве. Нужно восстановление доступа.";
-    case "revisionConflict":
-    case "epochMismatch":
-      return "Состояние ключей изменилось. Перезагрузите страницу.";
-    case "unsupportedVersion":
-      return "Клиент устарел. Обновите страницу.";
-    case "notAllowed":
-      return "Сейчас обновление недоступно для этого аккаунта.";
-    case "kdfNotAllowed":
-      return "Не удалось создать резервную копию.";
-    default:
-      return GENERIC_FAILURE;
-  }
-}
 
 function isFormAction(
   action: Exclude<V2BootstrapGateAction, "none">,
@@ -67,39 +48,45 @@ function isFormAction(
  */
 export function V2BootstrapModal({ open, action, ownerUserUuid, onClose, onCompleted }: Props) {
   const titleId = useId();
+  const dataLossId = useId();
+  const dataLossConfirmId = useId();
   const passphraseId = useId();
   const confirmationId = useId();
   const passwordId = useId();
   const codeId = useId();
 
+  const [dataLossAcknowledged, setDataLossAcknowledged] = useState(false);
   const [passphrase, setPassphrase] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [password, setPassword] = useState("");
   const [twoFactorCode, setTwoFactorCode] = useState("");
   const [codeRevealed, setCodeRevealed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // A new open/action pair starts from empty fields; a closed dialog keeps nothing.
   useEffect(() => {
+    setDataLossAcknowledged(false);
     setPassphrase("");
     setConfirmation("");
     setPassword("");
     setTwoFactorCode("");
     setCodeRevealed(false);
     setBusy(false);
+    setRecoveryBusy(false);
     setError(null);
   }, [open, action]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || busy) return;
+      if (event.key !== "Escape" || busy || recoveryBusy) return;
       onClose();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, busy, onClose]);
+  }, [open, busy, recoveryBusy, onClose]);
 
   if (!open) return null;
 
@@ -111,16 +98,20 @@ export function V2BootstrapModal({ open, action, ownerUserUuid, onClose, onCompl
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
+    if (!dataLossAcknowledged) {
+      setError(ACKNOWLEDGEMENT_REQUIRED);
+      return;
+    }
     if (passphrase.trim().length === 0) {
-      setError("Введите парольную фразу.");
+      setError(PASSPHRASE_REQUIRED);
       return;
     }
     if (confirmation !== passphrase) {
-      setError("Парольные фразы не совпадают.");
+      setError(PASSPHRASE_MISMATCH);
       return;
     }
     if (action === "bootstrap-step-up" && password.trim().length === 0) {
-      setError("Введите пароль.");
+      setError(PASSWORD_REQUIRED);
       return;
     }
 
@@ -156,7 +147,7 @@ export function V2BootstrapModal({ open, action, ownerUserUuid, onClose, onCompl
             setCodeRevealed(true);
             setError("Подтверждение устарело. Введите пароль аккаунта ещё раз.");
           } else {
-            setError(rejectedMessage(result.code));
+            setError(v2BootstrapRejectedMessage(result.code));
           }
           return;
         case "invalid-input":
@@ -179,7 +170,8 @@ export function V2BootstrapModal({ open, action, ownerUserUuid, onClose, onCompl
   };
 
   const form = isFormAction(action);
-  const statusText = form ? null : STATUS_TEXT[action];
+  const statusText =
+    action === "wait" || action === "frozen" ? STATUS_TEXT[action] : null;
 
   return (
     <>
@@ -188,7 +180,7 @@ export function V2BootstrapModal({ open, action, ownerUserUuid, onClose, onCompl
         className={styles.backdrop}
         aria-label="Закрыть"
         onClick={onClose}
-        disabled={busy}
+        disabled={busy || recoveryBusy}
       />
       <div className={styles.layer} role="presentation">
         <div className={styles.dialog} role="dialog" aria-modal aria-labelledby={titleId}>
@@ -197,9 +189,18 @@ export function V2BootstrapModal({ open, action, ownerUserUuid, onClose, onCompl
               Обновление шифрования сообщений
             </h2>
           </div>
-          {form ? (
+          {action === "recovery-required" ? (
+            <V2BootstrapRecoveryForm
+              ownerUserUuid={ownerUserUuid}
+              onClose={onClose}
+              onCompleted={onCompleted}
+              onBusyChange={setRecoveryBusy}
+            />
+          ) : form ? (
             <form className={styles.body} onSubmit={onSubmit}>
-              <p className={styles.text}>{DATA_LOSS_TEXT}</p>
+              <p id={dataLossId} className={styles.text}>
+                {DATA_LOSS_TEXT}
+              </p>
               {action === "bootstrap-step-up" ? (
                 <div className={styles.field}>
                   <label className={styles.label} htmlFor={passwordId}>
@@ -274,6 +275,24 @@ export function V2BootstrapModal({ open, action, ownerUserUuid, onClose, onCompl
                 </div>
               ) : null}
               <p className={styles.hint}>{PASSPHRASE_HINT}</p>
+              <div className={styles.consent}>
+                <input
+                  id={dataLossConfirmId}
+                  type="checkbox"
+                  className={styles.checkbox}
+                  checked={dataLossAcknowledged}
+                  disabled={busy}
+                  required
+                  aria-describedby={dataLossId}
+                  onChange={(event) => {
+                    setDataLossAcknowledged(event.target.checked);
+                    if (error) setError(null);
+                  }}
+                />
+                <label className={styles.consentLabel} htmlFor={dataLossConfirmId}>
+                  Я понимаю, что старые сообщения будут недоступны
+                </label>
+              </div>
               {error ? (
                 <p className={styles.error} role="alert">
                   {error}
