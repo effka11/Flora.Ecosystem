@@ -785,7 +785,8 @@ export type FscpTransportOp =
   | "putMyE2ePublicKey"
   | "putKeyBackup"
   | "tryGetUserE2ePublicKey"
-  | "checkEpoch";
+  | "checkEpoch"
+  | "postEpochs";
 
 /**
  * One request of the host transport handler.
@@ -799,7 +800,8 @@ export type FscpTransportRequest =
   | Readonly<{ op: "putMyE2ePublicKey"; payload: unknown }>
   | Readonly<{ op: "putKeyBackup"; payload: unknown }>
   | Readonly<{ op: "tryGetUserE2ePublicKey"; ownerUserUuid: string }>
-  | Readonly<{ op: "checkEpoch"; payload: unknown }>;
+  | Readonly<{ op: "checkEpoch"; payload: unknown }>
+  | Readonly<{ op: "postEpochs"; payload: unknown }>;
 
 /** The transport-level failure names a host may report. */
 export type FscpTransportFailureName = "network" | "deadline" | "protocol";
@@ -1138,6 +1140,10 @@ export type FscpWasmV2Handle = {
     outcome: string,
     regeneratedMessageUuid: string,
   ): Promise<string>;
+  /** Create the first v2 primary epoch; answers the closed bootstrap outcome JSON. */
+  bootstrap_epoch(requestJson: string): Promise<string>;
+  /** Drop a persisted bootstrap attempt without touching the local history. */
+  bootstrap_discard(): Promise<void>;
 };
 
 /**
@@ -1509,26 +1515,7 @@ function createFacade(glue: FscpWasmGlue): FscpFacade {
     dmConversationUuid: (ownerUserUuid, peerUserUuid) =>
       guarded(() => glue.fscp_dm_conversation_uuid(ownerUserUuid, peerUserUuid)),
     isDmWire: (payload) => glue.fscp_is_dm_wire(payload ?? null),
-    setTransport: (handler) => {
-      const bridge = async (requestJson: string): Promise<string> => {
-        let request: FscpTransportRequest;
-        try {
-          request = parseTransportRequest(requestJson);
-        } catch {
-          // The request is built by Rust, so an unreadable one is an artifact mismatch.
-          return JSON.stringify({ ok: false, error: "protocol" });
-        }
-        let response: unknown;
-        try {
-          response = await handler(request);
-        } catch {
-          // A host that cannot classify its own failure is not retried.
-          return JSON.stringify({ ok: false, error: "protocol" });
-        }
-        return JSON.stringify(normalizeTransportResponse(response));
-      };
-      glue.fscp_transport_set(bridge);
-    },
+    setTransport: (handler) => installFscpTransport(glue, handler),
     resolveMaterial: (params) =>
       guardedAsync(async () =>
         parseBootstrapProjection(
@@ -1955,7 +1942,7 @@ function parseOrganizerState(state: Record<string, unknown>): FscpOrganizerState
   return state as unknown as FscpOrganizerState;
 }
 
-/** The six operation names of the seam, in the Rust table order. */
+/** The seven operation names of the seam, in the Rust table order. */
 const FSCP_TRANSPORT_OPS: readonly FscpTransportOp[] = Object.freeze([
   "getE2eState",
   "getKeyBackup",
@@ -1963,6 +1950,7 @@ const FSCP_TRANSPORT_OPS: readonly FscpTransportOp[] = Object.freeze([
   "putMyE2ePublicKey",
   "tryGetUserE2ePublicKey",
   "checkEpoch",
+  "postEpochs",
 ]);
 
 const FSCP_BOOTSTRAP_STATUSES: readonly FscpBootstrapStatusName[] = Object.freeze([
@@ -2038,6 +2026,7 @@ function parseTransportRequest(raw: string): FscpTransportRequest {
     case "putMyE2ePublicKey":
     case "putKeyBackup":
     case "checkEpoch":
+    case "postEpochs":
       if (!("payload" in record)) {
         throw new FscpFacadeError(`FSCP facade sent a ${what} without payload`, null);
       }
@@ -2075,6 +2064,35 @@ function normalizeTransportResponse(response: unknown): FscpTransportResponse {
     }
   }
   return { ok: false, error: "protocol" };
+}
+
+/**
+ * Install the host transport bridge both facades share.
+ *
+ * Rust calls the installed callback with the frozen request envelope; the bridge parses it into a
+ * typed request, hands that to `handler`, and answers Rust with the frozen response envelope. An
+ * unreadable request and an unclassified handler exception both answer `protocol`, so neither is
+ * ever retried as a network failure.
+ */
+export function installFscpTransport(glue: FscpWasmGlue, handler: FscpTransportHandler): void {
+  const bridge = async (requestJson: string): Promise<string> => {
+    let request: FscpTransportRequest;
+    try {
+      request = parseTransportRequest(requestJson);
+    } catch {
+      // The request is built by Rust, so an unreadable one is an artifact mismatch.
+      return JSON.stringify({ ok: false, error: "protocol" });
+    }
+    let response: unknown;
+    try {
+      response = await handler(request);
+    } catch {
+      // A host that cannot classify its own failure is not retried.
+      return JSON.stringify({ ok: false, error: "protocol" });
+    }
+    return JSON.stringify(normalizeTransportResponse(response));
+  };
+  glue.fscp_transport_set(bridge);
 }
 
 function parseBootstrapProjection(raw: string): FscpBootstrapProjection {

@@ -28,6 +28,7 @@ use crate::application::refresh::{RefreshError, RefreshService};
 use crate::application::register::{RegisterBeginError, RegisterService, RegisterVerifyError};
 use crate::application::security::{SecurityMutationError, SecurityService};
 use crate::application::sessions::SessionService;
+use crate::application::step_up::{StepUpError, StepUpService};
 use crate::http::rate_limit::{
     AnonymousAuthLimiters, account_sensitive_limiter, account_sensitive_rate_limit,
     anonymous_auth_rate_limit,
@@ -37,9 +38,9 @@ use crate::http::rate_limit::{
 // запроса/ответа — межмодульный контракт, а не деталь модуля. Реэкспорт сохраняет
 // `flora_auth::http::*`, на который ссылаются handlers, application-слой и тесты.
 pub use flora_auth_contracts::{
-    DisableTwoFactorRequest, LoginRequest, LoginResponse, RefreshRequest,
-    TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
-    TwoFactorSetupResponse,
+    DisableTwoFactorRequest, LoginRequest, LoginResponse, RefreshRequest, StepUpTokenRequest,
+    StepUpTokenResponse, TwoFactorChallengeResponse, TwoFactorCodeRequest,
+    TwoFactorPasswordRequest, TwoFactorSetupResponse,
 };
 
 /// Пользователь из access-токена (внедряет flora-social JWT middleware).
@@ -60,6 +61,8 @@ pub struct AuthState {
     pub sessions: Arc<SessionService>,
     pub security: Arc<SecurityService>,
     pub account: Arc<AccountService>,
+    /// `None` — step-up issuer is not configured; the route answers 503.
+    pub step_up: Option<Arc<StepUpService>>,
 }
 
 #[derive(Clone)]
@@ -89,6 +92,7 @@ pub fn protected_router(state: AuthState) -> Router {
         .route("/api/auth/me/2fa/setup", post(begin_two_factor_setup))
         .route("/api/auth/me/2fa/enable", post(enable_two_factor))
         .route("/api/auth/me/2fa", delete(disable_two_factor))
+        .route("/api/auth/step-up", post(issue_step_up_token))
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
             sensitive,
@@ -445,6 +449,90 @@ async fn disable_two_factor(
         }))
         .into_response(),
         Err(e) => security_mutation_response(e),
+    }
+}
+
+async fn issue_step_up_token(
+    State(state): State<AuthState>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<StepUpTokenRequest>,
+) -> Response {
+    let Some(service) = state.step_up.as_ref() else {
+        return step_up_error_response(StepUpError::Unavailable);
+    };
+    match service
+        .issue(
+            user.user_uuid,
+            body.password.as_deref().unwrap_or(""),
+            body.two_factor_code.as_deref(),
+        )
+        .await
+    {
+        Ok(issued) => Json(StepUpTokenResponse {
+            step_up_token: issued.token,
+            expires_in_seconds: issued.expires_in_seconds,
+        })
+        .into_response(),
+        Err(error) => step_up_error_response(error),
+    }
+}
+
+/// Maps a step-up issuance failure to the frozen wire response.
+///
+/// Kept pure so every status/code pair is unit-tested; internal details are
+/// logged but never echoed (no password, code or token in the body).
+fn step_up_error_response(error: StepUpError) -> Response {
+    match error {
+        StepUpError::InvalidRequest => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Пароль обязателен.",
+                "code": "auth.step_up.invalid_request"
+            })),
+        )
+            .into_response(),
+        StepUpError::InvalidCredentials => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "Неверный пароль.",
+                "code": "auth.step_up.invalid_credentials"
+            })),
+        )
+            .into_response(),
+        StepUpError::TwoFactorRequired => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "Требуется код двухфакторной аутентификации.",
+                "code": "auth.step_up.two_factor_required",
+                "requiresTwoFactor": true
+            })),
+        )
+            .into_response(),
+        StepUpError::InvalidTwoFactorCode => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "Неверный код двухфакторной аутентификации.",
+                "code": "auth.step_up.invalid_two_factor_code",
+                "requiresTwoFactor": true
+            })),
+        )
+            .into_response(),
+        StepUpError::Unavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "Повторная аутентификация временно недоступна. Повторите попытку позже.",
+                "code": "auth.step_up.unavailable"
+            })),
+        )
+            .into_response(),
+        StepUpError::Internal(detail) => {
+            tracing::error!(error = %detail, "step-up token issuance failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Внутренняя ошибка сервера." })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -1066,5 +1154,89 @@ mod tests {
         assert_eq!(v["completionToken"], "01900000-0000-7000-8000-0000000000bb");
         let done = serde_json::to_value(PasswordResetCompleteResponse { ok: true }).unwrap();
         assert_eq!(done["ok"], true);
+    }
+
+    #[tokio::test]
+    async fn step_up_error_mapping_is_frozen() {
+        let cases = [
+            (
+                StepUpError::InvalidRequest,
+                StatusCode::BAD_REQUEST,
+                "auth.step_up.invalid_request",
+                false,
+            ),
+            (
+                StepUpError::InvalidCredentials,
+                StatusCode::UNAUTHORIZED,
+                "auth.step_up.invalid_credentials",
+                false,
+            ),
+            (
+                StepUpError::TwoFactorRequired,
+                StatusCode::UNAUTHORIZED,
+                "auth.step_up.two_factor_required",
+                true,
+            ),
+            (
+                StepUpError::InvalidTwoFactorCode,
+                StatusCode::UNAUTHORIZED,
+                "auth.step_up.invalid_two_factor_code",
+                true,
+            ),
+            (
+                StepUpError::Unavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "auth.step_up.unavailable",
+                false,
+            ),
+        ];
+        for (error, status, code, requires_two_factor) in cases {
+            let response = step_up_error_response(error);
+            assert_eq!(response.status(), status);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(value["code"], code, "{value}");
+            assert!(value["error"].is_string(), "{value}");
+            assert_eq!(
+                value["requiresTwoFactor"].is_boolean(),
+                requires_two_factor,
+                "{value}"
+            );
+            if requires_two_factor {
+                assert_eq!(value["requiresTwoFactor"], true, "{value}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn step_up_internal_error_is_generic_and_does_not_echo_details() {
+        let response = step_up_error_response(StepUpError::Internal(
+            "database detail that must stay internal".into(),
+        ));
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({ "error": "Внутренняя ошибка сервера." })
+        );
+        assert!(!String::from_utf8_lossy(&body).contains("database detail"));
+    }
+
+    #[test]
+    fn step_up_token_response_json_shape() {
+        let v = serde_json::to_value(StepUpTokenResponse {
+            step_up_token: "fs2s1.payload.mac".into(),
+            expires_in_seconds: 300,
+        })
+        .unwrap();
+        assert_eq!(v["stepUpToken"], "fs2s1.payload.mac");
+        assert_eq!(v["expiresInSeconds"], 300);
+        assert!(v.get("step_up_token").is_none());
+        assert!(v.get("expires_in_seconds").is_none());
     }
 }

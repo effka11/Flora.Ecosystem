@@ -10,6 +10,7 @@ import { useViewportFrameCssVars } from "@/app/_shared/viewport_frame";
 import { CurrentUserProvider, useCurrentUser } from "@/app/_dashboard/current_user_context";
 import { FscpMobileBackupCallout } from "@/app/_dashboard/fscp_mobile_backup_callout";
 import { FscpUnlockModal } from "@/app/_dashboard/fscp_unlock_modal";
+import { V2BootstrapGate } from "@/app/_dashboard/v2_bootstrap_gate";
 import {
   canInstantRenderDashboardPath,
   DashboardRouteViews
@@ -428,6 +429,7 @@ function DashboardShellInner({ children }: DashboardShellProps) {
         )}
       </div>
       {!showAccountBlockWall ? <FscpUnlockModal /> : null}
+      {!showAccountBlockWall ? <V2BootstrapGate /> : null}
     </main>
   );
 }

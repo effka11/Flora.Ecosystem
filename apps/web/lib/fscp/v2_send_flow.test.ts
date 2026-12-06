@@ -192,6 +192,14 @@ function makeV2Class(log: Log, options: FakeOptions): FscpWasmGlue["FscpV2Handle
       return JSON.stringify(decision(call));
     }
 
+    async bootstrap_epoch(_requestJson: string): Promise<string> {
+      throw new Error("bootstrap_epoch must not be called by the send flow");
+    }
+
+    async bootstrap_discard(): Promise<void> {
+      throw new Error("bootstrap_discard must not be called by the send flow");
+    }
+
     free(): void {}
   }
   return FakeV2Handle;

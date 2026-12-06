@@ -1850,6 +1850,38 @@ describe("transport seam", () => {
     expect(JSON.parse(await installed[0]("not json"))).toEqual({ ok: false, error: "protocol" });
     expect(handler).not.toHaveBeenCalled();
   });
+
+  it("accepts postEpochs with a payload and forwards it unchanged", async () => {
+    const handler = vi.fn(
+      async (_request: FscpTransportRequest): Promise<FscpTransportResponse> => ({
+        ok: true as const,
+        body: { idempotent: true },
+      }),
+    );
+    const { installed } = await facadeWithTransport(handler);
+    const payload = { idempotencyKey: "idem", newKeyEpochId: "epoch" };
+
+    const answer = await installed[0](JSON.stringify({ op: "postEpochs", payload }));
+
+    expect(handler.mock.calls).toEqual([[{ op: "postEpochs", payload }]]);
+    expect(JSON.parse(answer)).toEqual({ ok: true, body: { idempotent: true } });
+  });
+
+  it("refuses a postEpochs request without a payload", async () => {
+    const handler = vi.fn(
+      async (_request: FscpTransportRequest): Promise<FscpTransportResponse> => ({
+        ok: true as const,
+        body: null,
+      }),
+    );
+    const { installed } = await facadeWithTransport(handler);
+
+    expect(JSON.parse(await installed[0]('{"op":"postEpochs"}'))).toEqual({
+      ok: false,
+      error: "protocol",
+    });
+    expect(handler).not.toHaveBeenCalled();
+  });
 });
 
 describe("orchestration entries", () => {

@@ -165,6 +165,14 @@ function makeKernelClass(log: Log, options: FakeKernelOptions): FscpWasmGlue["Fs
       return JSON.stringify(CLEAR_STORED(call));
     }
 
+    async bootstrap_epoch(_requestJson: string): Promise<string> {
+      throw new Error("bootstrap_epoch must not be called by the media send");
+    }
+
+    async bootstrap_discard(): Promise<void> {
+      throw new Error("bootstrap_discard must not be called by the media send");
+    }
+
     free(): void {}
   }
   return FakeV2Handle;

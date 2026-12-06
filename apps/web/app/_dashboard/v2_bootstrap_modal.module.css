@@ -1,0 +1,151 @@
+/*
+ * FCS-2 v2 bootstrap gate dialog.
+ * Fixed overlay: no grid anchor rows; the dialog width is 28 * step, capped by 92vw.
+ */
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--flora-bg) 72%, transparent);
+  cursor: pointer;
+}
+
+.layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1201;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(2 * var(--flora-grid-step));
+  pointer-events: none;
+}
+
+.dialog {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  width: min(calc(28 * var(--flora-grid-step)), 92vw);
+  border-radius: var(--flora-sPx-12);
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.12);
+  background: var(--flora-bg);
+  box-shadow: var(--flora-reserve-popover-shadow);
+  overflow: hidden;
+}
+
+.header {
+  padding: calc(2 * var(--flora-grid-step)) calc(2 * var(--flora-grid-step))
+    calc(1 * var(--flora-grid-step));
+}
+
+.title {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-16));
+  font-weight: 400;
+  color: var(--flora-white-template);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  padding: 0 calc(2 * var(--flora-grid-step)) calc(2 * var(--flora-grid-step));
+}
+
+.text {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-15));
+  line-height: 1.45;
+  color: var(--flora-gray);
+}
+
+.hint {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-12));
+  line-height: 1.45;
+  color: var(--flora-gray);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1 * var(--flora-grid-step-fine));
+}
+
+.label {
+  font-size: max(1px, var(--flora-sPx-12));
+  color: var(--flora-gray);
+}
+
+.input {
+  box-sizing: border-box;
+  width: 100%;
+  height: calc(8 * var(--flora-grid-step-fine));
+  padding: 0 calc(2 * var(--flora-grid-step-fine));
+  border-radius: var(--flora-sPx-8);
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.15);
+  background: color-mix(in srgb, var(--flora-bg) 84%, transparent);
+  color: var(--flora-white-template);
+  font-size: max(1px, var(--flora-sPx-14));
+  outline: none;
+}
+
+.input:focus {
+  border-color: var(--flora-accent);
+}
+
+.input:disabled {
+  opacity: 0.6;
+}
+
+.error {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-13));
+  color: var(--flora-signal);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: calc(2 * var(--flora-grid-step-fine));
+}
+
+.btnPrimary,
+.btnGhost {
+  height: calc(8 * var(--flora-grid-step-fine));
+  padding: 0 calc(2 * var(--flora-grid-step));
+  border-radius: var(--flora-sPx-8);
+  border: 1px solid transparent;
+  font-size: max(1px, var(--flora-sPx-14));
+  cursor: pointer;
+}
+
+.btnPrimary {
+  background: var(--flora-accent);
+  color: var(--flora-bg);
+}
+
+.btnPrimary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btnGhost {
+  background: transparent;
+  border-color: rgba(var(--flora-white-template-rgb), 0.15);
+  color: var(--flora-white-template);
+}
+
+.btnGhost:hover:not(:disabled) {
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.btnGhost:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

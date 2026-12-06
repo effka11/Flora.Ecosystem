@@ -1388,6 +1388,7 @@ name = "flora-auth-contracts"
 version = "0.15.0-alpha"
 dependencies = [
  "serde",
+ "serde_json",
  "uuid",
 ]
 

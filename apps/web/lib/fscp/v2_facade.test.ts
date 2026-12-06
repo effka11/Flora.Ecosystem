@@ -150,6 +150,14 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       return JSON.stringify(decision(messageUuid, outcome, regenerated));
     }
 
+    async bootstrap_epoch(_requestJson: string): Promise<string> {
+      throw new Error("bootstrap_epoch is not exercised by this test");
+    }
+
+    async bootstrap_discard(): Promise<void> {
+      throw new Error("bootstrap_discard is not exercised by this test");
+    }
+
     free(): void {
       calls.freeCalls += 1;
     }

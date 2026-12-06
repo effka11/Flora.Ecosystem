@@ -83,14 +83,33 @@ export type {
   FscpOrganizerState,
 } from "@flora/client-core/fscp/wasm";
 import { FSCP_BOOTSTRAP_KEY_EPOCH_ID, FSCP_PRODUCTION_PROFILE_ID } from "./constants";
+import { FscpFacadeProfileError } from "./facade_error";
 import { normalizeOwnerNorm } from "./legacy_sources";
 import { readStoredProfileRecordJson } from "./storage";
 import { createWebFscpTransport } from "./transport";
 import { receiveV2 } from "./v2_facade";
 
+/**
+ * Profile failure re-exported for the importers that still reach it through the facade entry.
+ *
+ * The class itself lives in `./facade_error`, so the v2 modules can use it without importing this
+ * module; the re-export keeps `@/lib/fscp/facade` the stable public surface.
+ */
+export { FscpFacadeProfileError } from "./facade_error";
+
 /** v2 cache resets owned by the v2 modules but reached through this single entry by non-chat code. */
 export { forgetV2Facades } from "./v2_facade";
 export { forgetV2SendSessions } from "./v2_send";
+
+/**
+ * Media helpers of the single non-chat entry.
+ *
+ * The stream opener owns no TypeScript FSCP crypto: it decodes through the package
+ * implementation, so a non-chat file reaches it here instead of importing
+ * `@flora/client-core/fscp` directly.
+ */
+export { openFscpMediaStreamV2 } from "@flora/client-core/fscp";
+export type { FscpMediaEncryption } from "@flora/client-core/fscp";
 
 /**
  * Origin namespace of the sealed facade store.
@@ -101,17 +120,6 @@ export { forgetV2SendSessions } from "./v2_send";
  * never per implementation, so a same-origin cutover does not change it.
  */
 export const FSCP_PROFILE_ID = FSCP_PRODUCTION_PROFILE_ID;
-
-/** Explicit profile failure; the chat surfaces its message instead of falling back to TS crypto. */
-export class FscpFacadeProfileError extends Error {
-  readonly code: "invalid-owner" | "missing-profile";
-
-  constructor(code: FscpFacadeProfileError["code"], message: string) {
-    super(message);
-    this.name = "FscpFacadeProfileError";
-    this.code = code;
-  }
-}
 
 /** The facade profile of one account, ready for store-backed and pinned calls. */
 export type FscpFacadeProfile = Readonly<{

@@ -6,7 +6,12 @@ import { createWebFscpTransport, type FscpTransportFetch } from "./transport.js"
 
 const OWNER = "22222222-2222-4222-8222-222222222222";
 
-type RecordedCall = Readonly<{ path: string; method: string | undefined; body: unknown }>;
+type RecordedCall = Readonly<{
+  path: string;
+  method: string | undefined;
+  contentType: string | null;
+  body: unknown;
+}>;
 
 function recordingFetch(
   respond: (call: RecordedCall) => Response | Promise<Response>,
@@ -17,6 +22,7 @@ function recordingFetch(
     const call: RecordedCall = {
       path,
       method: init?.method,
+      contentType: new Headers(init?.headers).get("content-type"),
       body: rawBody === null ? null : (JSON.parse(rawBody) as unknown),
     };
     calls.push(call);
@@ -79,6 +85,32 @@ test("reports a non-2xx status as a normal answer", async () => {
     const response = await createWebFscpTransport(fetchImpl)({ op: "getKeyBackup" });
     assert.deepEqual(response, { ok: false, error: { status } });
   }
+});
+
+test("routes the epoch POST to the epochs route with a JSON body", async () => {
+  const payload = {
+    accountState: "notInitialized",
+    newKeyEpochId: "00000000-0000-4000-8000-0000000000e1",
+  };
+  const { fetchImpl, calls } = recordingFetch(() => new Response(null, { status: 204 }));
+
+  const response = await createWebFscpTransport(fetchImpl)({ op: "postEpochs", payload });
+
+  assert.deepEqual(response, { ok: true, body: null });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.path, "/api/messaging/e2e/epochs");
+  assert.equal(calls[0]?.method, "POST");
+  assert.equal(calls[0]?.contentType, "application/json");
+  assert.deepEqual(calls[0]?.body, payload);
+});
+
+test("reports a refused epoch POST as its status", async () => {
+  const { fetchImpl } = recordingFetch(() => jsonResponse({ code: "epochMismatch" }, 409));
+  const response = await createWebFscpTransport(fetchImpl)({
+    op: "postEpochs",
+    payload: { accountState: "active" },
+  });
+  assert.deepEqual(response, { ok: false, error: { status: 409 } });
 });
 
 test("reports a 404 of the peer-key read as its status for the facade to classify", async () => {

@@ -5,8 +5,7 @@ import type {
   FscpVideoBlock,
   FscpVoiceBlock,
 } from "@/lib/fscp/facade";
-import type { FscpMediaEncryption } from "@flora/client-core/fscp";
-import { openFscpMediaStreamV2 } from "@flora/client-core/fscp";
+import { openFscpMediaStreamV2, type FscpMediaEncryption } from "@/lib/fscp/facade";
 import {
   apiDownloadMessageImageAsset,
   apiDownloadMessageVideoAsset,

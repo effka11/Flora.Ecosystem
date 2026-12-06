@@ -156,6 +156,7 @@ pub async fn account_sensitive_rate_limit(
             | "/api/auth/me/2fa/setup"
             | "/api/auth/me/2fa/enable"
             | "/api/auth/me/2fa"
+            | "/api/auth/step-up"
     );
     if !is_sensitive {
         return next.run(req).await;

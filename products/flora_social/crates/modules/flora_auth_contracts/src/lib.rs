@@ -54,6 +54,53 @@ pub struct RefreshRequest {
     pub refresh_token: Option<String>,
 }
 
+/// Body of `POST /api/auth/step-up` (D29 fresh re-authentication).
+///
+/// The password and the TOTP code are secrets: `Debug` renders them redacted so
+/// an accidental trace/diagnostic call can never print the request body.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepUpTokenRequest {
+    #[serde(alias = "Password")]
+    pub password: Option<String>,
+    #[serde(alias = "TwoFactorCode")]
+    pub two_factor_code: Option<String>,
+}
+
+impl std::fmt::Debug for StepUpTokenRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StepUpTokenRequest")
+            .field("password", &self.password.as_ref().map(|_| REDACTED))
+            .field(
+                "two_factor_code",
+                &self.two_factor_code.as_ref().map(|_| REDACTED),
+            )
+            .finish()
+    }
+}
+
+/// Response of `POST /api/auth/step-up`: opaque fresh-auth proof and its TTL.
+///
+/// `stepUpToken` is consumed by Messaging (`POST epochs`); it never appears in
+/// logs, hence the redacted `Debug`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepUpTokenResponse {
+    pub step_up_token: String,
+    pub expires_in_seconds: i64,
+}
+
+impl std::fmt::Debug for StepUpTokenResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StepUpTokenResponse")
+            .field("step_up_token", &REDACTED)
+            .field("expires_in_seconds", &self.expires_in_seconds)
+            .finish()
+    }
+}
+
 /// Второй фактор требуется: тело ответа login (HTTP 200, без токенов) до ввода кода.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -580,5 +627,62 @@ mod tests {
         for code in codes {
             assert!(code.starts_with("auth.dpop."), "{code}");
         }
+    }
+
+    #[test]
+    fn step_up_request_accepts_camel_case_and_pascal_case_aliases() {
+        let camel: StepUpTokenRequest = serde_json::from_value(serde_json::json!({
+            "password": "correct horse",
+            "twoFactorCode": "123456",
+        }))
+        .expect("camelCase step-up request");
+        assert_eq!(camel.password.as_deref(), Some("correct horse"));
+        assert_eq!(camel.two_factor_code.as_deref(), Some("123456"));
+
+        let pascal: StepUpTokenRequest = serde_json::from_value(serde_json::json!({
+            "Password": "correct horse",
+            "TwoFactorCode": "123456",
+        }))
+        .expect("PascalCase step-up request");
+        assert_eq!(pascal.password.as_deref(), Some("correct horse"));
+        assert_eq!(pascal.two_factor_code.as_deref(), Some("123456"));
+    }
+
+    #[test]
+    fn step_up_response_serializes_camel_case() {
+        let value = serde_json::to_value(StepUpTokenResponse {
+            step_up_token: "fs2s1.payload.mac".into(),
+            expires_in_seconds: 300,
+        })
+        .expect("serialize step-up response");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "stepUpToken": "fs2s1.payload.mac",
+                "expiresInSeconds": 300,
+            })
+        );
+        assert!(value.get("step_up_token").is_none());
+        assert!(value.get("expires_in_seconds").is_none());
+    }
+
+    #[test]
+    fn step_up_debug_redacts_secrets() {
+        let request = StepUpTokenRequest {
+            password: Some("hunter2".into()),
+            two_factor_code: Some("123456".into()),
+        };
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("hunter2"), "{debug}");
+        assert!(!debug.contains("123456"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
+
+        let response = StepUpTokenResponse {
+            step_up_token: "fs2s1.payload.mac".into(),
+            expires_in_seconds: 300,
+        };
+        let debug = format!("{response:?}");
+        assert!(!debug.contains("fs2s1.payload.mac"), "{debug}");
+        assert!(debug.contains("expires_in_seconds: 300"), "{debug}");
     }
 }

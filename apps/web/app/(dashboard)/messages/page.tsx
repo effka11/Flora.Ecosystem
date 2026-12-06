@@ -36,6 +36,7 @@ import {
 import { sendV2DmWithRetry } from "@/lib/fscp/v2_send_flow";
 import { sendMediaDmV2, type V2MediaSource } from "@/lib/fscp/v2_media_message";
 import { fetchGroupRecipientRefs } from "@/lib/chat_fscp/group_recipient_refs";
+import { requestV2BootstrapGate } from "@/lib/chat_fscp/v2_bootstrap_trigger";
 import {
   apiGetUserE2ePublicKey,
   apiUploadGroupImageAsset,
@@ -3096,6 +3097,7 @@ function MessagesChatInner() {
     setThreadError(null);
     const e2ePeerHint =
       "Отправка только с end-to-end шифрованием (FSCP). У собеседника нет ключа на сервере  -  пусть он один раз войдёт в свой аккаунт.";
+    const V2_MISSING_MATERIAL_REJECTION = "fscp.v2.missingdevicematerial";
     let optimisticMessageUuid: string | null = null;
     try {
       const activeReply = replyTo;
@@ -3483,6 +3485,7 @@ function MessagesChatInner() {
           setDecryptedById((prev) => ({ ...prev, [optimisticUuid]: outgoingPayload }));
           result = await sendViaV1();
         } else if (media.kind === "rejected") {
+          if (media.code === V2_MISSING_MATERIAL_REJECTION) requestV2BootstrapGate();
           throw new Error(media.code === "fscp.v2.bundle" ? e2ePeerHint : media.message);
         } else {
           outgoingPayload = media.payload;
@@ -3517,6 +3520,7 @@ function MessagesChatInner() {
           // The server still runs the v1 send path: re-send this text-only message as v1 wire.
           result = await sendViaV1();
         } else {
+          if (v2.code === V2_MISSING_MATERIAL_REJECTION) requestV2BootstrapGate();
           throw new Error(v2.code === "fscp.v2.bundle" ? e2ePeerHint : v2.message);
         }
       }

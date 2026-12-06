@@ -52,6 +52,18 @@ pub fn account_recovery_session_verifier(
     )))
 }
 
+/// Issuer for the opaque `stepUpToken` (D29), backed by the same secret source
+/// as [`step_up_token_verifier`].
+///
+/// Auth is the only module that signs step-up tokens; Messaging receives the
+/// verifier port and never the secret.
+#[must_use]
+pub fn step_up_token_issuer(
+    cfg: &flora_shared::config::FloraConfig,
+) -> Option<Arc<HmacStepUpTokenVerifier>> {
+    HmacStepUpTokenVerifier::from_config(cfg).map(Arc::new)
+}
+
 use std::sync::Arc;
 
 use flora_auth_contracts::PasswordResetHook;
@@ -70,6 +82,7 @@ use crate::application::register::RegisterService;
 use crate::application::replay_cleanup::{ReplayCleanupConfig, spawn_replay_cleanup};
 use crate::application::security::SecurityService;
 use crate::application::sessions::SessionService;
+use crate::application::step_up::StepUpService;
 use crate::application::totp_reseal::{TotpResealConfig, spawn_totp_reseal};
 use crate::http::{AuthState, PublicAuthState};
 use crate::infrastructure::jwt::JwtOptions;
@@ -103,6 +116,7 @@ pub fn router() -> axum::Router {
 }
 
 /// Композиция с legacy refresh (replay-протокол выключен).
+#[allow(clippy::too_many_arguments)]
 pub fn compose(
     pool: PgPool,
     jwt: JwtOptions,
@@ -111,6 +125,7 @@ pub fn compose(
     provisioner: Arc<dyn UserProfileProvisioner>,
     verification: Arc<dyn VerificationChallengePort>,
     password_reset_hook: Option<Arc<dyn PasswordResetHook>>,
+    step_up_issuer: Option<Arc<HmacStepUpTokenVerifier>>,
 ) -> AuthModule {
     compose_with_replay(
         pool,
@@ -121,6 +136,7 @@ pub fn compose(
         verification,
         None,
         password_reset_hook,
+        step_up_issuer,
     )
 }
 
@@ -137,6 +153,7 @@ pub fn compose_with_replay(
     verification: Arc<dyn VerificationChallengePort>,
     replay: Option<ReplayConfig>,
     password_reset_hook: Option<Arc<dyn PasswordResetHook>>,
+    step_up_issuer: Option<Arc<HmacStepUpTokenVerifier>>,
 ) -> AuthModule {
     let repo = Arc::new(AuthRepo::new(pool));
     let totp_at_rest = Arc::new(totp_at_rest);
@@ -179,7 +196,7 @@ pub fn compose_with_replay(
         repo.clone(),
         jwt.clone(),
         profiles.clone(),
-        totp_at_rest,
+        totp_at_rest.clone(),
         binding_store.clone(),
     ));
     let password_reset = Arc::new(PasswordResetService::new(
@@ -195,12 +212,22 @@ pub fn compose_with_replay(
         provisioner,
         binding_store,
     ));
+    // Step-up issuance shares the Auth-owned secret source with the verifier
+    // Messaging consumes; when unconfigured the route fails closed (503).
+    let step_up = step_up_issuer.map(|issuer| {
+        Arc::new(StepUpService::new(
+            repo.clone(),
+            totp_at_rest.clone(),
+            issuer,
+        ))
+    });
     let account_directory = infrastructure::account_directory::as_directory(repo);
     AuthModule {
         protected_router: http::protected_router(AuthState {
             sessions,
             security,
             account,
+            step_up,
         }),
         public_router: http::public_router(PublicAuthState {
             refresh,

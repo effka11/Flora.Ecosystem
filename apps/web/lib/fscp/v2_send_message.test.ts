@@ -285,6 +285,14 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       throw new Error("retry_pending_send must not be called by sendV2Dm");
     }
 
+    async bootstrap_epoch(_requestJson: string): Promise<string> {
+      throw new Error("bootstrap_epoch must not be called by sendV2Dm");
+    }
+
+    async bootstrap_discard(): Promise<void> {
+      throw new Error("bootstrap_discard must not be called by sendV2Dm");
+    }
+
     free(): void {}
   }
   return FakeV2Handle;

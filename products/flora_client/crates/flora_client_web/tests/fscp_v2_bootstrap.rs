@@ -233,6 +233,24 @@ impl V2StateVault for MemoryVault {
     }
 }
 
+/// A durable slot that always reads empty and refuses every write, like a hostile or full
+/// IndexedDB; the counter records the attempts the platform made.
+#[derive(Clone, Default)]
+struct FailingVault {
+    attempts: Rc<Cell<u32>>,
+}
+
+impl V2StateVault for FailingVault {
+    async fn read(&self) -> Result<Option<ClientStateEnvelope>, WebFscpV2StoreError> {
+        Ok(None)
+    }
+
+    async fn write(&self, _envelope: ClientStateEnvelope) -> Result<(), WebFscpV2StoreError> {
+        self.attempts.set(self.attempts.get().wrapping_add(1));
+        Err(WebFscpV2StoreError::NotDurable)
+    }
+}
+
 fn platform(vault: &MemoryVault, key: [u8; 32]) -> SealedV2Platform<TestSealer, MemoryVault> {
     SealedV2Platform::new(TestSealer::new(PROFILE, key), vault.clone())
 }
@@ -241,6 +259,14 @@ fn open_store(vault: &MemoryVault) -> WebFscpV2Store {
     block_on(WebFscpV2Store::open_with_platform(
         USER,
         platform(vault, SEAL_KEY),
+    ))
+    .expect("durable store")
+}
+
+fn open_failing_store(vault: FailingVault) -> WebFscpV2Store {
+    block_on(WebFscpV2Store::open_with_platform(
+        USER,
+        SealedV2Platform::new(TestSealer::new(PROFILE, SEAL_KEY), vault),
     ))
     .expect("durable store")
 }
@@ -509,6 +535,38 @@ fn the_durable_store_is_persisted_before_the_js_post() {
     let pending = &observed["pendingBootstrap"];
     assert_eq!(pending["newKeyEpochId"], json!(NEW_EPOCH));
     assert_eq!(canonical(&pending["body"]), canonical(&posted));
+}
+
+#[test]
+fn a_failed_durable_persist_is_a_protocol_error_and_keeps_the_pending_bootstrap() {
+    let vault = FailingVault::default();
+    let writes = Rc::clone(&vault.attempts);
+    let store = Rc::new(open_failing_store(vault));
+    let transport = FakeTransport::new(vec![json!({"ok": true}).to_string()]);
+    let api = WebV2EpochApi::new(Rc::clone(&store), transport.clone());
+    let request = parsed_request(&bootstrap_request("notInitialized"));
+
+    let error = block_on(bootstrap_epoch_with(
+        &store,
+        &api,
+        &mut CountingRng::new(0x91),
+        &request,
+    ))
+    .expect_err("a durable write failure is not an outcome");
+    assert!(matches!(
+        error,
+        WebFscpV2FacadeError::Bootstrap(FscpV2BootstrapError::Transport(TransportError::Protocol))
+    ));
+
+    assert!(
+        transport.requests().is_empty(),
+        "the JS POST must not run when the durable write failed"
+    );
+    assert!(
+        pending_of(&store).is_some(),
+        "the in-memory pending bootstrap stays for the next attempt"
+    );
+    assert_eq!(writes.get(), 1, "exactly one durable write attempt");
 }
 
 // ---------------------------------------------------------------------------

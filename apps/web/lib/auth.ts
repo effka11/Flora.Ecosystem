@@ -339,6 +339,55 @@ export async function apiLogin(
   });
 }
 
+/** Issued fresh-auth proof for sensitive actions (`POST /api/auth/step-up`, D29). */
+export type StepUpTokenResult = { stepUpToken: string; expiresInSeconds: number };
+
+export type StepUpResult = StepUpTokenResult | { requiresTwoFactor: true; error?: string };
+
+export function isStepUpTwoFactorChallenge(
+  result: StepUpResult
+): result is { requiresTwoFactor: true; error?: string } {
+  return "requiresTwoFactor" in result && result.requiresTwoFactor === true;
+}
+
+export type StepUpDeps = {
+  postJson?: (path: string, body: Record<string, unknown>) => Promise<unknown>;
+};
+
+/**
+ * Exchanges the account password (+ optional TOTP code) for a step-up token.
+ * Never persists the token; callers pass it to the operation that demands fresh auth.
+ */
+export async function apiRequestStepUp(
+  password: string,
+  twoFactorCode?: string,
+  deps: StepUpDeps = {}
+): Promise<StepUpResult> {
+  const postJson = deps.postJson ?? authPostJson;
+  try {
+    const raw = await postJson("/api/auth/step-up", {
+      password,
+      twoFactorCode: twoFactorCode || undefined,
+    });
+    const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    const stepUpToken = readStr(o, ["stepUpToken", "StepUpToken"]);
+    const expiresInSeconds = readNum(o, ["expiresInSeconds", "ExpiresInSeconds"]);
+    if (!stepUpToken || expiresInSeconds === undefined || expiresInSeconds <= 0) {
+      throw new ApiRequestError(500, "Некорректный ответ сервера при step-up (нет токена).");
+    }
+    return { stepUpToken, expiresInSeconds };
+  } catch (error) {
+    if (
+      error instanceof ApiRequestError &&
+      (error.code === "auth.step_up.two_factor_required" ||
+        error.code === "auth.step_up.invalid_two_factor_code")
+    ) {
+      return { requiresTwoFactor: true, error: error.message };
+    }
+    throw error;
+  }
+}
+
 export async function apiRegister(email: string, password: string): Promise<RegisterInitResponse> {
   return postAuthJson<RegisterInitResponse>(
     authEndpoint("/api/auth/register"),

@@ -432,6 +432,14 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
       throw new Error("retry_pending_send must not be called by the v1 branch");
     }
 
+    async bootstrap_epoch(_requestJson: string): Promise<string> {
+      throw new Error("bootstrap_epoch must not be called by the v1 branch");
+    }
+
+    async bootstrap_discard(): Promise<void> {
+      throw new Error("bootstrap_discard must not be called by the v1 branch");
+    }
+
     free(): void {
       freed += 1;
     }

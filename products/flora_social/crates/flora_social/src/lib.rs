@@ -367,6 +367,7 @@ fn auth_router_with_directory(
         verification,
         replay,
         password_reset_hook,
+        flora_auth::step_up_token_issuer(cfg),
     );
     let directory = module.account_directory.clone();
     let workers: Vec<BackgroundHandle> = module.background;

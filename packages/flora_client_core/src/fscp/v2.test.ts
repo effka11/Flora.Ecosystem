@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { FSCP_DECRYPT_ERROR_TEXT, type FscpWasmGlue, type FscpWasmV2Handle } from "./wasm.js";
+import {
+  FSCP_DECRYPT_ERROR_TEXT,
+  type FscpTransportHandler,
+  type FscpWasmGlue,
+  type FscpWasmV2Handle,
+} from "./wasm.js";
 import {
   FSCP_V2_DECRYPT_ERROR_CODES,
   FSCP_V2_FACADE_ERROR_CODES,
@@ -8,6 +13,8 @@ import {
   fscpV2DecryptErrorText,
   initFscpV2,
   newFscpV2,
+  type FscpV2BootstrapOutcome,
+  type FscpV2BootstrapRequest,
   type FscpV2Handshake,
   type FscpV2InboundRequest,
   type FscpV2MaterialSpec,
@@ -100,6 +107,8 @@ type FakeStats = {
   opened: Array<readonly [profileId: string, ownerUserUuid: string]>;
   persistCalls: number;
   freeCalls: number;
+  bootstraps: string[];
+  discards: number;
 };
 
 type FakeOptions = {
@@ -116,6 +125,8 @@ type FakeOptions = {
     outcome: string,
     regeneratedMessageUuid: string,
   ) => string;
+  bootstrap?: (requestJson: string) => string;
+  discardError?: unknown;
 };
 
 /**
@@ -183,6 +194,17 @@ function makeV2Class(stats: FakeStats, options: FakeOptions): FscpWasmGlue["Fscp
         : "{}";
     }
 
+    async bootstrap_epoch(requestJson: string): Promise<string> {
+      stats.bootstraps.push(requestJson);
+      if (!options.bootstrap) throw new Error("bootstrap_epoch is not exercised by this test");
+      return options.bootstrap(requestJson);
+    }
+
+    async bootstrap_discard(): Promise<void> {
+      stats.discards += 1;
+      if (options.discardError !== undefined) throw options.discardError;
+    }
+
     free(): void {
       stats.freeCalls += 1;
     }
@@ -191,7 +213,14 @@ function makeV2Class(stats: FakeStats, options: FakeOptions): FscpWasmGlue["Fscp
 }
 
 function freshStats(): FakeStats {
-  return { constructed: [], opened: [], persistCalls: 0, freeCalls: 0 };
+  return {
+    constructed: [],
+    opened: [],
+    persistCalls: 0,
+    freeCalls: 0,
+    bootstraps: [],
+    discards: 0,
+  };
 }
 
 /**
@@ -1011,5 +1040,211 @@ describe("retryPendingSend", () => {
       name: "FscpV2FacadeError",
       code: FSCP_V2_FACADE_ERROR_CODES.store,
     });
+  });
+});
+
+const NEW_PRIMARY_EPOCH = "00000000-0000-4000-8000-000000000101";
+const IDEMPOTENCY_KEY = "00000000-0000-4000-8000-000000000102";
+const UX_CONFIRMATION_ID = "00000000-0000-4000-8000-000000000103";
+const RECOVERY_SESSION_ID = "00000000-0000-4000-8000-000000000104";
+const STEP_UP_TOKEN = "step-up-token";
+const GENESIS_DEVICE = "00000000-0000-4000-8000-000000000105";
+const SIGNED_PRE_KEY = "00000000-0000-4000-8000-000000000106";
+const ONE_TIME_PRE_KEY_A = "00000000-0000-4000-8000-000000000107";
+const ONE_TIME_PRE_KEY_B = "00000000-0000-4000-8000-000000000108";
+const BACKUP_KEY_ID = "00000000-0000-4000-8000-000000000109";
+const CREATED_AT = "2026-12-05T00:00:00.000Z";
+const UPDATED_AT = "2026-12-05T00:00:01.000Z";
+
+/** The three optional-free shape: the serializer must emit `null` for both optionals. */
+const BOOTSTRAP_REQUEST: FscpV2BootstrapRequest = {
+  accountState: "notInitialized",
+  newKeyEpochId: NEW_PRIMARY_EPOCH,
+  idempotencyKey: IDEMPOTENCY_KEY,
+  uxConfirmationId: UX_CONFIRMATION_ID,
+  deviceUuid: GENESIS_DEVICE,
+  signedPreKeyId: SIGNED_PRE_KEY,
+  oneTimePreKeyIds: [ONE_TIME_PRE_KEY_A, ONE_TIME_PRE_KEY_B],
+  passphrase: "correct horse battery staple",
+  saltBase64Url: "c2FsdA",
+  nonceBase64Url: "bm9uY2U",
+  backupKeyId: BACKUP_KEY_ID,
+  createdAt: CREATED_AT,
+  updatedAt: UPDATED_AT,
+};
+
+describe("bootstrapEpoch", () => {
+  it("sends exactly the fifteen closed fields with null optionals", async () => {
+    const stats = freshStats();
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        bootstrap: () => JSON.stringify({ status: "bootstrapped", newKeyEpochId: NEW_PRIMARY_EPOCH }),
+      }),
+    );
+
+    await newFscpV2(glue, OWNER).bootstrapEpoch(BOOTSTRAP_REQUEST);
+
+    expect(stats.bootstraps[0]).toBe(
+      '{"accountState":"notInitialized","newKeyEpochId":"00000000-0000-4000-8000-000000000101",' +
+        '"idempotencyKey":"00000000-0000-4000-8000-000000000102",' +
+        '"uxConfirmationId":"00000000-0000-4000-8000-000000000103",' +
+        '"accountRecoverySessionId":null,"stepUpToken":null,' +
+        '"deviceUuid":"00000000-0000-4000-8000-000000000105",' +
+        '"signedPreKeyId":"00000000-0000-4000-8000-000000000106",' +
+        '"oneTimePreKeyIds":["00000000-0000-4000-8000-000000000107",' +
+        '"00000000-0000-4000-8000-000000000108"],' +
+        '"passphrase":"correct horse battery staple","saltBase64Url":"c2FsdA",' +
+        '"nonceBase64Url":"bm9uY2U",' +
+        '"backupKeyId":"00000000-0000-4000-8000-000000000109",' +
+        '"createdAt":"2026-12-05T00:00:00.000Z","updatedAt":"2026-12-05T00:00:01.000Z"}',
+    );
+  });
+
+  it("keeps provided optionals and the one-time pre-key order", async () => {
+    const stats = freshStats();
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        bootstrap: () => JSON.stringify({ status: "bootstrapped", newKeyEpochId: NEW_PRIMARY_EPOCH }),
+      }),
+    );
+    const request: FscpV2BootstrapRequest = {
+      ...BOOTSTRAP_REQUEST,
+      accountState: "locked",
+      accountRecoverySessionId: RECOVERY_SESSION_ID,
+      stepUpToken: STEP_UP_TOKEN,
+      oneTimePreKeyIds: [ONE_TIME_PRE_KEY_B, ONE_TIME_PRE_KEY_A],
+    };
+
+    await newFscpV2(glue, OWNER).bootstrapEpoch(request);
+
+    const sent = stats.bootstraps[0];
+    if (sent === undefined) throw new Error("expected one bootstrap request");
+    const parsed = JSON.parse(sent) as Record<string, unknown>;
+    expect(Object.keys(parsed)).toHaveLength(15);
+    expect(parsed.accountState).toBe("locked");
+    expect(parsed.accountRecoverySessionId).toBe(RECOVERY_SESSION_ID);
+    expect(parsed.stepUpToken).toBe(STEP_UP_TOKEN);
+    expect(parsed.oneTimePreKeyIds).toEqual([ONE_TIME_PRE_KEY_B, ONE_TIME_PRE_KEY_A]);
+  });
+
+  it("parses a bootstrapped outcome", async () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        bootstrap: () => JSON.stringify({ status: "bootstrapped", newKeyEpochId: NEW_PRIMARY_EPOCH }),
+      }),
+    );
+
+    const outcome: FscpV2BootstrapOutcome = await newFscpV2(glue, OWNER).bootstrapEpoch(
+      BOOTSTRAP_REQUEST,
+    );
+
+    expect(outcome).toEqual({ status: "bootstrapped", newKeyEpochId: NEW_PRIMARY_EPOCH });
+  });
+
+  it("parses every rejected outcome code", async () => {
+    const codes = [
+      "notAllowed",
+      "stepUpRequired",
+      "revisionConflict",
+      "epochMismatch",
+      "identityConflict",
+      "unsupportedVersion",
+      "kdfNotAllowed",
+      "unknown",
+    ] as const;
+    for (const code of codes) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), {
+          durable: false,
+          bootstrap: () => JSON.stringify({ status: "rejected", code }),
+        }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).bootstrapEpoch(BOOTSTRAP_REQUEST),
+      ).resolves.toEqual({ status: "rejected", code });
+    }
+  });
+
+  it("rejects anything outside the two closed outcome shapes with the malformed code", async () => {
+    const answers = [
+      "not-json",
+      "null",
+      "[]",
+      JSON.stringify(["bootstrapped"]),
+      JSON.stringify({ status: "done" }),
+      JSON.stringify({ status: "bootstrapped" }),
+      JSON.stringify({ status: "bootstrapped", newKeyEpochId: 7 }),
+      JSON.stringify({ status: "bootstrapped", newKeyEpochId: NEW_PRIMARY_EPOCH, extra: true }),
+      JSON.stringify({ status: "bootstrapped", newKeyEpochId: NEW_PRIMARY_EPOCH, code: "unknown" }),
+      JSON.stringify({ status: "rejected" }),
+      JSON.stringify({ status: "rejected", code: 7 }),
+      JSON.stringify({ status: "rejected", code: "nope" }),
+      JSON.stringify({ status: "rejected", code: "unknown", newKeyEpochId: NEW_PRIMARY_EPOCH }),
+      JSON.stringify({ status: "rejected", code: "unknown", extra: true }),
+    ];
+    for (const answer of answers) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), { durable: false, bootstrap: () => answer }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).bootstrapEpoch(BOOTSTRAP_REQUEST),
+      ).rejects.toMatchObject({
+        name: "FscpV2FacadeError",
+        code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+      });
+    }
+  });
+
+  it("maps the numeric bootstrap failure onto code 10", async () => {
+    expect(FSCP_V2_FACADE_ERROR_CODES.bootstrap).toBe(10);
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        bootstrap: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.bootstrap;
+        },
+      }),
+    );
+
+    await expect(
+      newFscpV2(glue, OWNER).bootstrapEpoch(BOOTSTRAP_REQUEST),
+    ).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: 10,
+    });
+  });
+});
+
+describe("setTransport and discardPendingBootstrap", () => {
+  it("installs the transport bridge through the glue", async () => {
+    const glue = makeGlue(makeV2Class(freshStats(), { durable: false }));
+    const facade = newFscpV2(glue, OWNER);
+    const handler: FscpTransportHandler = async () => ({
+      ok: true,
+      body: { state: "ready" },
+    });
+
+    facade.setTransport(handler);
+
+    const install = vi.mocked(glue.fscp_transport_set);
+    expect(install).toHaveBeenCalledTimes(1);
+    const bridge = install.mock.calls[0]?.[0];
+    if (bridge === undefined) throw new Error("expected setTransport to install a callback");
+    const answer = await bridge('{"op":"getE2eState"}');
+    expect(JSON.parse(answer)).toEqual({ ok: true, body: { state: "ready" } });
+  });
+
+  it("forwards discardPendingBootstrap to the handle", async () => {
+    const stats = freshStats();
+    const facade = newFscpV2(makeGlue(makeV2Class(stats, { durable: false })), OWNER);
+
+    await facade.discardPendingBootstrap();
+
+    expect(stats.discards).toBe(1);
   });
 });

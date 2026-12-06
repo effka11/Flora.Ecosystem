@@ -8,4 +8,5 @@ pub mod replay_cleanup;
 pub mod replay_grant;
 pub mod security;
 pub mod sessions;
+pub mod step_up;
 pub mod totp_reseal;

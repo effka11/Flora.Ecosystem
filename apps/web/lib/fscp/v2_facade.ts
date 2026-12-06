@@ -7,7 +7,7 @@
  * handle cache, the `persist` follow-ups and the test seam.
  *
  * Chat components stay on the v1 facade until the v2 cutover: nothing here is wired into the
- * messages screens yet, so this file is the only v2 entry point of `apps/web`.
+ * messages screens yet, so the send/receive entries below are reached through the facade re-exports.
  */
 
 import {
@@ -25,7 +25,7 @@ import {
 } from "@flora/client-core/fscp/v2";
 import { loadFscpWasm, type FscpWasmGlue } from "@flora/client-core/fscp/wasm";
 import { FSCP_V2_PRODUCTION_PROFILE_ID } from "./constants";
-import { FscpFacadeProfileError } from "./facade";
+import { FscpFacadeProfileError } from "./facade_error";
 import { normalizeOwnerNorm } from "./legacy_sources";
 
 /**

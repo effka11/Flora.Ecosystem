@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  ALLOWED_SPECIFIERS,
   CHAT_DIRECTORIES,
   CHAT_FILES,
   FORBIDDEN_SYMBOLS,
@@ -25,6 +26,29 @@ test("clean chat source: client-core helpers and the facade entry pass", () => {
     "}",
   ].join("\n");
   assert.deepEqual(scanSource(PATH, source), []);
+});
+
+test("allowed chat modules pass; other @/lib/fscp modules still fail", () => {
+  for (const specifier of ALLOWED_SPECIFIERS) {
+    assert.deepEqual(
+      scanSource(PATH, `import { x } from "${specifier}";`),
+      [],
+      specifier,
+    );
+  }
+  for (const specifier of ["@/lib/fscp/v2_send", "@/lib/fscp/v2_facade"]) {
+    const violations = scanSource(PATH, `import { x } from "${specifier}";`);
+    assert.equal(violations.length, 1, specifier);
+    assert.match(violations[0].reason, /@\/lib\/fscp/);
+  }
+});
+
+test("a relative import into an allowed non-facade module is a violation (aliases only)", () => {
+  const source =
+    'import { sendV2DmWithRetry } from "../../../lib/fscp/v2_send_flow";';
+  const violations = scanSource(PATH, source);
+  assert.equal(violations.length, 1);
+  assert.match(violations[0].reason, /v2_send_flow/);
 });
 
 test("import from the transitional @/lib/fscp module is a violation", () => {
@@ -142,10 +166,18 @@ test("dynamic import bindings are checked for forbidden members", () => {
   assert.equal(scanSource(PATH, bracket).length, 1);
 });
 
-test("gate surface: chat file list and forbidden symbol list are populated", () => {
+test("gate surface: chat file list, allowlists and forbidden symbols are populated", () => {
   assert.ok(CHAT_FILES.length > 0);
   assert.ok(CHAT_FILES.every((file) => file.endsWith(".ts")));
   assert.ok(CHAT_DIRECTORIES.includes("apps/web/lib/chat_fscp"));
+  assert.deepEqual(
+    [...ALLOWED_SPECIFIERS],
+    [
+      "@/lib/fscp/facade",
+      "@/lib/fscp/v2_send_flow",
+      "@/lib/fscp/v2_media_message",
+    ],
+  );
   for (const symbol of [
     "buildFscpWireEnvelope",
     "decryptFscpGroupWireEnvelope",
@@ -159,7 +191,15 @@ test("gate surface: chat file list and forbidden symbol list are populated", () 
 
 const NON_CHAT_PATH = "apps/web/app/_dashboard/fixture.ts";
 
-test("non-chat: the facade entry passes while every other FSCP specifier is a violation", () => {
+test("non-chat: the frozen entries pass while every other FSCP specifier is a violation", () => {
+  for (const specifier of NON_CHAT_ALLOWED_SPECIFIERS) {
+    assert.deepEqual(
+      scanNonChatSource(NON_CHAT_PATH, `import { x } from "${specifier}";`),
+      [],
+      specifier,
+    );
+  }
+
   const clean = [
     'import { dmConversationUuid, type FscpMessagePlaintext } from "@/lib/fscp/facade";',
     'import { msgGetE2EState } from "@/lib/messaging_api";',
@@ -174,6 +214,8 @@ test("non-chat: the facade entry passes while every other FSCP specifier is a vi
     "@/lib/fscp",
     "@/lib/fscp/keys",
     "@/lib/fscp/envelope",
+    "@/lib/fscp/v2_send",
+    "@/lib/fscp/v2_media_message",
   ]) {
     const violations = scanNonChatSource(
       NON_CHAT_PATH,
@@ -182,7 +224,7 @@ test("non-chat: the facade entry passes while every other FSCP specifier is a vi
     assert.equal(violations.length, 1, specifier);
     assert.match(
       violations[0].reason,
-      /non-chat FSCP must come from @\/lib\/fscp\/facade/,
+      /non-chat FSCP must come from a frozen facade\/v2 entry/,
     );
   }
 });
@@ -202,6 +244,19 @@ test("non-chat: dynamic imports and relative paths into the legacy module are vi
     scanNonChatSource("apps/web/app/login/x.ts", facadeRelative),
     [],
   );
+
+  for (const target of [
+    "v2_bootstrap_gate",
+    "v2_device_identity",
+    "v2_facade",
+  ]) {
+    const relative = `import type { X } from "../../lib/fscp/${target}";`;
+    assert.equal(
+      scanNonChatSource("apps/web/app/login/x.ts", relative).length,
+      1,
+      target,
+    );
+  }
 });
 
 test("non-chat: tests and boundary implementation files are exempt", () => {
@@ -229,5 +284,13 @@ test("non-chat: gate surface is populated", () => {
   assert.ok(NON_CHAT_DIRECTORIES.includes("apps/web/app/(dashboard)/settings"));
   assert.ok(NON_CHAT_FILES.includes("apps/web/lib/auth.ts"));
   assert.ok(NON_CHAT_FILES.includes("apps/web/lib/messaging_api.ts"));
-  assert.deepEqual([...NON_CHAT_ALLOWED_SPECIFIERS], ["@/lib/fscp/facade"]);
+  assert.deepEqual(
+    [...NON_CHAT_ALLOWED_SPECIFIERS],
+    [
+      "@/lib/fscp/facade",
+      "@/lib/fscp/v2_bootstrap_gate",
+      "@/lib/fscp/v2_device_identity",
+      "@/lib/fscp/v2_facade",
+    ],
+  );
 });

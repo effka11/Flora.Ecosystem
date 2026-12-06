@@ -16,10 +16,10 @@
  *
  * # Slice boundary
  *
- * Durability, persistence, device material, outbound/inbound PQXDH establishment, one DM send and
- * one DM receive. Every request and answer is a closed camelCase object mirroring the Rust
- * `WebV2*` structs; this module only serializes requests and parses answers. v2 groups, backups
- * and organizer state stay outside this wrapper.
+ * Durability, persistence, device material, outbound/inbound PQXDH establishment, one DM send,
+ * one DM receive and the first-epoch `POST .../epochs` bootstrap. Every request and answer is a
+ * closed camelCase object mirroring the Rust `WebV2*` structs; this module only serializes
+ * requests and parses answers. v2 groups, backups and organizer state stay outside this wrapper.
  *
  * # Errors
  *
@@ -34,7 +34,13 @@
  * decrypt codes (`receive`, `crypto`) map onto it.
  */
 
-import { FSCP_DECRYPT_ERROR_TEXT, type FscpWasmGlue, type FscpWasmV2Handle } from "./wasm.js";
+import {
+  FSCP_DECRYPT_ERROR_TEXT,
+  installFscpTransport,
+  type FscpTransportHandler,
+  type FscpWasmGlue,
+  type FscpWasmV2Handle,
+} from "./wasm.js";
 
 /** Frozen numeric error codes thrown by `FscpV2Handle`; source of truth is the Rust enum. */
 export const FSCP_V2_FACADE_ERROR_CODES = Object.freeze({
@@ -56,6 +62,8 @@ export const FSCP_V2_FACADE_ERROR_CODES = Object.freeze({
   crypto: 8,
   /** The store holds no v2 device material for this device and epoch. */
   missingDeviceMaterial: 9,
+  /** The first-epoch bootstrap was refused or failed (`WebFscpV2FacadeErrorCode::Bootstrap`). */
+  bootstrap: 10,
 } as const);
 
 /** Union of the known stable v2 codes; a newer wasm build may report a number outside it. */
@@ -299,7 +307,74 @@ export type FscpV2Established = Readonly<{
   handshake: FscpV2Handshake;
 }>;
 
-/** Typed session surface: durability, persistence, device material, establishment and DM I/O. */
+/** Account FSM state the bootstrap request names (`fscp_v2.md` §3.5/§3.6, D18/D32). */
+export type FscpV2BootstrapAccountState =
+  | "notInitialized"
+  | "locked"
+  | "activeNewEpoch"
+  | "active";
+
+/**
+ * Closed camelCase input of {@link FscpV2Facade.bootstrapEpoch}, mirroring
+ * `WebV2BootstrapRequestV2`.
+ *
+ * Exactly these fifteen fields cross the boundary. `accountRecoverySessionId` and `stepUpToken`
+ * accept `null` or absence; the serializer emits `null` for both so Rust always sees the key.
+ * Rust validates ids, the one-time pre-key pool and the salt/nonce lengths.
+ */
+export type FscpV2BootstrapRequest = Readonly<{
+  /** Current account FSM state. */
+  accountState: FscpV2BootstrapAccountState;
+  /** New primary epoch. */
+  newKeyEpochId: string;
+  /** Caller-generated idempotency key; retries reuse it. */
+  idempotencyKey: string;
+  /** Explicit UI confirmation of the data-loss message (§3.5). */
+  uxConfirmationId: string;
+  /** Fresh account-recovery session for `locked`/`activeNewEpoch`; `null` when not required. */
+  accountRecoverySessionId?: string | null;
+  /** Fresh step-up token for `active`; `null` when not required. */
+  stepUpToken?: string | null;
+  /** Genesis device of the new epoch. */
+  deviceUuid: string;
+  /** Signed pre-key id of the genesis device. */
+  signedPreKeyId: string;
+  /** One-time pre-key ids of the genesis device, in the order given. */
+  oneTimePreKeyIds: string[];
+  /** Client-only backup passphrase. */
+  passphrase: string;
+  /** 16-byte Argon2id salt of the first-epoch backup. */
+  saltBase64Url: string;
+  /** 24-byte XChaCha20-Poly1305 nonce of the first-epoch backup. */
+  nonceBase64Url: string;
+  /** `backupKeyId` of the new record. */
+  backupKeyId: string;
+  /** `createdAt` of the new record. */
+  createdAt: string;
+  /** `updatedAt` of this write. */
+  updatedAt: string;
+}>;
+
+/** Wire names of the §16 epoch-rotation refusals (`EpochRotationRejectV2`). */
+export type FscpV2BootstrapRejectCode =
+  | "notAllowed"
+  | "stepUpRequired"
+  | "revisionConflict"
+  | "epochMismatch"
+  | "identityConflict"
+  | "unsupportedVersion"
+  | "kdfNotAllowed"
+  | "unknown";
+
+/** Closed outcome of {@link FscpV2Facade.bootstrapEpoch}. */
+export type FscpV2BootstrapOutcome =
+  | Readonly<{ status: "bootstrapped"; newKeyEpochId: string }>
+  | Readonly<{ status: "rejected"; code: FscpV2BootstrapRejectCode }>;
+
+/**
+ * Typed session surface: durability, persistence, device material, establishment, DM I/O and the
+ * one-time first-epoch bootstrap.
+ */
 export type FscpV2Facade = {
   /** Whether the handle is durable ({@link initFscpV2}) rather than realm-local ({@link newFscpV2}). */
   isDurable(): boolean;
@@ -335,6 +410,12 @@ export type FscpV2Facade = {
     outcome: FscpV2SendAttemptOutcome,
     regeneratedMessageUuid: string,
   ): Promise<FscpV2SendRetryAction>;
+  /** Install the host transport callback the epoch bootstrap exchanges through. */
+  setTransport(handler: FscpTransportHandler): void;
+  /** Create the first v2 primary epoch (§3.5/§3.6) through the installed transport. */
+  bootstrapEpoch(request: FscpV2BootstrapRequest): Promise<FscpV2BootstrapOutcome>;
+  /** Drop a persisted bootstrap attempt without touching the local history. */
+  discardPendingBootstrap(): Promise<void>;
   /** Release the wasm handle. */
   free(): void;
 };
@@ -652,8 +733,82 @@ function parseSendRetryAction(raw: string): FscpV2SendRetryAction {
   }
 }
 
+/** Exact closed reject-code vocabulary of a bootstrap outcome. */
+const FSCP_V2_BOOTSTRAP_REJECT_CODES: readonly FscpV2BootstrapRejectCode[] = Object.freeze([
+  "notAllowed",
+  "stepUpRequired",
+  "revisionConflict",
+  "epochMismatch",
+  "identityConflict",
+  "unsupportedVersion",
+  "kdfNotAllowed",
+  "unknown",
+]);
+
+/** Exact closed key set of a bootstrapped outcome. */
+const BOOTSTRAP_BOOTSTRAPPED_KEYS = ["status", "newKeyEpochId"] as const;
+
+/** Exact closed key set of a rejected outcome. */
+const BOOTSTRAP_REJECTED_KEYS = ["status", "code"] as const;
+
+/** True when `record` carries exactly the keys of `expected`. */
+function hasClosedKeys(record: Record<string, unknown>, expected: readonly string[]): boolean {
+  const keys = Object.keys(record);
+  return keys.length === expected.length && expected.every((key) => keys.includes(key));
+}
+
+/** Serialize exactly the fifteen closed camelCase fields; an absent optional is null. */
+function serializeBootstrapRequest(request: FscpV2BootstrapRequest): string {
+  return JSON.stringify({
+    accountState: request.accountState,
+    newKeyEpochId: request.newKeyEpochId,
+    idempotencyKey: request.idempotencyKey,
+    uxConfirmationId: request.uxConfirmationId,
+    accountRecoverySessionId: request.accountRecoverySessionId ?? null,
+    stepUpToken: request.stepUpToken ?? null,
+    deviceUuid: request.deviceUuid,
+    signedPreKeyId: request.signedPreKeyId,
+    oneTimePreKeyIds: [...request.oneTimePreKeyIds],
+    passphrase: request.passphrase,
+    saltBase64Url: request.saltBase64Url,
+    nonceBase64Url: request.nonceBase64Url,
+    backupKeyId: request.backupKeyId,
+    createdAt: request.createdAt,
+    updatedAt: request.updatedAt,
+  });
+}
+
+/**
+ * Parse the closed bootstrap outcome, rejecting a non-object, a missing/extra key, a value of the
+ * wrong JSON type, an unknown status or reject code, a bootstrapped answer carrying `code` and a
+ * rejected answer carrying `newKeyEpochId`.
+ */
+function parseBootstrapOutcome(raw: string): FscpV2BootstrapOutcome {
+  const what = "bootstrap outcome";
+  const record = parseJsonObject(raw, what);
+  if (record.status === "bootstrapped") {
+    if (
+      !hasClosedKeys(record, BOOTSTRAP_BOOTSTRAPPED_KEYS) ||
+      typeof record.newKeyEpochId !== "string"
+    ) {
+      throw malformedAnswer(what);
+    }
+    return { status: "bootstrapped", newKeyEpochId: record.newKeyEpochId };
+  }
+  if (record.status === "rejected") {
+    if (!hasClosedKeys(record, BOOTSTRAP_REJECTED_KEYS) || typeof record.code !== "string") {
+      throw malformedAnswer(what);
+    }
+    if (!(FSCP_V2_BOOTSTRAP_REJECT_CODES as readonly string[]).includes(record.code)) {
+      throw malformedAnswer(what);
+    }
+    return { status: "rejected", code: record.code as FscpV2BootstrapRejectCode };
+  }
+  throw malformedAnswer(what);
+}
+
 /** Bridge the raw handle to the typed session surface. */
-function createFacade(raw: FscpWasmV2Handle): FscpV2Facade {
+function createFacade(raw: FscpWasmV2Handle, glue: FscpWasmGlue): FscpV2Facade {
   return {
     isDurable: () => guarded(() => raw.is_durable()),
     persist: () => guardedAsync(() => raw.persist()),
@@ -680,6 +835,12 @@ function createFacade(raw: FscpWasmV2Handle): FscpV2Facade {
           await raw.retry_pending_send(messageUuid, outcome, regeneratedMessageUuid),
         ),
       ),
+    setTransport: (handler) => installFscpTransport(glue, handler),
+    bootstrapEpoch: (request) =>
+      guardedAsync(async () =>
+        parseBootstrapOutcome(await raw.bootstrap_epoch(serializeBootstrapRequest(request))),
+      ),
+    discardPendingBootstrap: () => guardedAsync(() => raw.bootstrap_discard()),
     free: () => guarded(() => raw.free()),
   };
 }
@@ -692,7 +853,7 @@ function createFacade(raw: FscpWasmV2Handle): FscpV2Facade {
  */
 export function newFscpV2(glue: FscpWasmGlue, ownerUserUuid: string): FscpV2Facade {
   const Handle = requireV2Handle(glue);
-  return createFacade(guarded(() => new Handle(ownerUserUuid)));
+  return createFacade(guarded(() => new Handle(ownerUserUuid)), glue);
 }
 
 /**
@@ -707,5 +868,5 @@ export async function initFscpV2(
 ): Promise<FscpV2Facade> {
   const Handle = requireV2Handle(glue);
   const raw = await guardedAsync(() => Handle.open(options.profileId, options.ownerUserUuid));
-  return createFacade(raw);
+  return createFacade(raw, glue);
 }

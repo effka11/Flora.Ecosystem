@@ -7,10 +7,10 @@
 // (`isFscpWirePayload`, `normalizeFscpMessagePlaintext`, `dmConversationUuid`, ...) and types are
 // allowed and come from `@flora/client-core/fscp`.
 //
-// Non-chat production files are stricter: every FSCP import must come from `@/lib/fscp/facade`,
-// so neither a legacy subpath nor a direct `@flora/client-core/fscp*` import can reintroduce the
-// TypeScript crypto/FSM. The facade, its transport and the transitional reset helper are the only
-// implementation exceptions.
+// Non-chat production files are stricter: every FSCP import must come from one of the frozen
+// facade/v2 entries below, so neither a legacy subpath nor a direct `@flora/client-core/fscp*`
+// import can reintroduce the TypeScript crypto/FSM. The facade, its transport and the
+// transitional reset helper are the only implementation exceptions.
 //
 // Usage: node tools/check_chat_fscp_absence.mjs
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -36,9 +36,9 @@ export const CHAT_FILES = Object.freeze([
 /**
  * Non-chat production directories scanned recursively (`*.ts`/`*.tsx`, tests excluded).
  *
- * Non-chat code consumes FSCP only through the wasm facade; every direct package import or legacy
- * `@/lib/fscp` subpath is a violation, so a TS crypto/FSM dependency cannot creep back in while the
- * legacy directory is retired.
+ * Non-chat code consumes FSCP only through the frozen facade/v2 entries; every direct package
+ * import or non-frozen `@/lib/fscp` subpath is a violation, so a TS crypto/FSM dependency cannot
+ * creep back in while the legacy directory is retired.
  */
 export const NON_CHAT_DIRECTORIES = Object.freeze([
   "apps/web/app/_dashboard",
@@ -58,8 +58,19 @@ export const NON_CHAT_FILES = Object.freeze([
 /** `apps/web/lib/message_*.ts` helpers shared by chat widgets. */
 export const NON_CHAT_FILE_PREFIX = "apps/web/lib/message_";
 
-/** The facade entry non-chat code may import. */
-export const NON_CHAT_ALLOWED_SPECIFIERS = Object.freeze(["@/lib/fscp/facade"]);
+/**
+ * The FSCP entries non-chat UI may import.
+ *
+ * The facade exposes the pure helpers, types and media opener; the v2 bootstrap gate, device
+ * identity and facade modules are the UI-facing v2 orchestration layered over the wasm facade.
+ * The TypeScript FSCP crypto entries stay forbidden everywhere.
+ */
+export const NON_CHAT_ALLOWED_SPECIFIERS = Object.freeze([
+  "@/lib/fscp/facade",
+  "@/lib/fscp/v2_bootstrap_gate",
+  "@/lib/fscp/v2_device_identity",
+  "@/lib/fscp/v2_facade",
+]);
 
 /** Implementation files under `apps/web/lib/fscp` that own the FSCP boundary by design. */
 export const NON_CHAT_IMPLEMENTATION_FILES = Object.freeze([
@@ -71,11 +82,20 @@ export const NON_CHAT_IMPLEMENTATION_FILES = Object.freeze([
 const NON_CHAT_ALLOWED_SPECIFIER_SET = new Set(NON_CHAT_ALLOWED_SPECIFIERS);
 const NON_CHAT_IMPLEMENTATION_FILE_SET = new Set(NON_CHAT_IMPLEMENTATION_FILES);
 
-/** Transitional module prefix chat must not depend on, except the facade entry below. */
+/** Transitional module prefix chat must not depend on, except the allowed entries below. */
 export const FORBIDDEN_SPECIFIER_PREFIX = "@/lib/fscp";
 
-/** The wasm facade entry: chat's only allowed `@/lib/fscp` import until the directory is retired. */
-export const ALLOWED_SPECIFIERS = Object.freeze(["@/lib/fscp/facade"]);
+/**
+ * The wasm facade entry and the v2 orchestration layered directly over it.
+ *
+ * `@/lib/fscp/v2_send_flow` and `@/lib/fscp/v2_media_message` only orchestrate the wasm facade
+ * (no TypeScript FSCP crypto); they stay covered by the ts-allowlist and their unit tests.
+ */
+export const ALLOWED_SPECIFIERS = Object.freeze([
+  "@/lib/fscp/facade",
+  "@/lib/fscp/v2_send_flow",
+  "@/lib/fscp/v2_media_message",
+]);
 
 /** Repo path the alias resolves to; relative specifiers are matched after resolution. */
 const FORBIDDEN_RESOLVED_PREFIX = "apps/web/lib/fscp";
@@ -285,7 +305,7 @@ export function scanSource(filePath, source) {
   );
 }
 
-/** The non-chat rule: the facade is the only FSCP specifier a production file may import. */
+/** The non-chat rule: only the frozen facade/v2 entries are importable. */
 function isNonChatForbiddenSpecifier(specifier, filePath) {
   if (NON_CHAT_ALLOWED_SPECIFIER_SET.has(specifier)) return false;
   if (NON_CHAT_IMPLEMENTATION_FILE_SET.has(toPosix(filePath))) return false;
@@ -330,7 +350,7 @@ export function scanNonChatSource(filePath, source) {
     repoPath,
     source,
     isNonChatForbiddenSpecifier,
-    "non-chat FSCP must come from @/lib/fscp/facade",
+    "non-chat FSCP must come from a frozen facade/v2 entry",
   );
 }
 

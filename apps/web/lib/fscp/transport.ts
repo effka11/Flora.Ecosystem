@@ -64,6 +64,8 @@ export function createWebFscpTransport(
         return perform(fetchImpl, peerKeyPath(request.ownerUserUuid), "GET");
       case "checkEpoch":
         return perform(fetchImpl, TRANSPORT_PATHS.checkEpoch, "POST", request.payload);
+      case "postEpochs":
+        return perform(fetchImpl, "/api/messaging/e2e/epochs", "POST", request.payload);
       default:
         // A closed operation table: anything else is a broken seam, never a retryable failure.
         return { ok: false, error: "protocol" };
