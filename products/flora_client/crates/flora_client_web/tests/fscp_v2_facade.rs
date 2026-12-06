@@ -13,8 +13,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
-    ActiveDeviceBundleV2, FscpV2SendError, OwnEnvelopeRecipientV2, SecureRandom,
-    encode_base64url_v2, recipient_entry_for_device_v2, verify_dm_envelope_v2,
+    ActiveDeviceBundleV2, FscpV2SendError, FscpV2SessionStore, OwnEnvelopeRecipientV2,
+    SecureRandom, encode_base64url_v2, recipient_entry_for_device_v2, verify_dm_envelope_v2,
 };
 use flora_client_fscp::v2_material::{FscpV2DeviceMaterialPartsV2, FscpV2OneTimePreKeyPartsV2};
 use flora_client_web::web::fscp_v2_facade::{
@@ -477,6 +477,87 @@ fn signed_pre_key_fallback_conversation_opens() {
         conversation.plaintext
     );
     assert_eq!(conversation.replay.outcome, WebV2ReceiveOutcomeKind::Stored);
+}
+
+#[test]
+fn the_first_inbound_dm_answers_the_handshake_without_a_prior_session() {
+    let endpoints = Endpoints::new();
+    let bundle = endpoints.responder_bundle();
+    let mut session_rng = CountingRandom::new(0x5eed_5001);
+    let established = block_on(endpoints.store_a.establish_outbound_session_with_rng(
+        &mut session_rng,
+        &bundle,
+        Some(B_ONE_TIME_PRE_KEY),
+    ))
+    .expect("outbound establishment");
+    let session_id = established["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+    let handshake = established["handshake"].clone();
+
+    let plaintext = sent_plaintext();
+    let request_json = send_request_json(&endpoints, &session_id, handshake, A_EPOCH, &plaintext);
+    let request = WebV2SendRequest::from_json(&request_json).expect("send request");
+    let mut send_rng = CountingRandom::new(0x5eed_6002);
+    let wire = block_on(endpoints.store_a.send_dm_with_rng(&mut send_rng, request)).expect("send");
+
+    // A tampered first-contact wire is refused before any session is written.
+    let mut tampered = wire.clone().into_bytes();
+    let middle = tampered.len() / 2;
+    tampered[middle] = if tampered[middle] == b'0' { b'1' } else { b'0' };
+    let tampered = String::from_utf8(tampered).expect("wire text");
+    let mut tampered_rng = CountingRandom::new(0x5eed_5001);
+    match block_on(
+        endpoints
+            .store_b
+            .receive_dm_with_rng(&mut tampered_rng, receive_request(&tampered)),
+    ) {
+        Err(WebFscpV2FacadeError::Receive(_)) => {}
+        other => panic!("expected a Receive refusal for a tampered wire, got {other:?}"),
+    }
+    assert!(
+        block_on(
+            endpoints
+                .store_b
+                .get_session(endpoints.store_b.owner_norm(), &session_id),
+        )
+        .expect("session read")
+        .is_none(),
+        "a refused first contact must not create a session"
+    );
+
+    // B never calls `establish_inbound_session`: the facade answers the wire's handshake itself.
+    let mut first_rng = CountingRandom::new(0x5eed_7003);
+    let first = block_on(
+        endpoints
+            .store_b
+            .receive_dm_with_rng(&mut first_rng, receive_request(&wire)),
+    )
+    .expect("first-contact receive");
+    assert_eq!(first.outcome, WebV2ReceiveOutcomeKind::Opened);
+    assert_eq!(opened_plaintext(&first), plaintext);
+
+    // The answered session is stored under the announced id.
+    let stored = block_on(
+        endpoints
+            .store_b
+            .get_session(endpoints.store_b.owner_norm(), &session_id),
+    )
+    .expect("session read")
+    .expect("the answered session is stored");
+    assert_eq!(stored.session_id, session_id);
+
+    // An exact replay returns the stored result instead of opening twice.
+    let mut replay_rng = CountingRandom::new(0x5eed_8004);
+    let replay = block_on(
+        endpoints
+            .store_b
+            .receive_dm_with_rng(&mut replay_rng, receive_request(&wire)),
+    )
+    .expect("replay receive");
+    assert_eq!(replay.outcome, WebV2ReceiveOutcomeKind::Stored);
+    assert_eq!(opened_plaintext(&replay), plaintext);
 }
 
 #[test]

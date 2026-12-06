@@ -86,6 +86,16 @@ import type {
   FrankingReviewerResult,
   FrankingReviewerVerdict,
 } from "../contracts/franking.js";
+import { FSCP_DECRYPT_ERROR_TEXT } from "./decrypt_text.js";
+
+/**
+ * Exact user-facing text of every decrypt-class failure (`fscp_v2.md` §16).
+ *
+ * The canonical copy lives in `./decrypt_text.ts` so portable UI helpers (chat list previews)
+ * can use it without loading this wasm facade module. Call {@link fscpDecryptErrorText} instead
+ * of comparing against this string, so a non-decrypt code is never shown as a decrypt failure.
+ */
+export { FSCP_DECRYPT_ERROR_TEXT };
 
 /** ABI version the wrappers understand (`fscp_abi_version` in the Rust facade). */
 export const FSCP_FACADE_ABI_VERSION = 6;
@@ -198,15 +208,6 @@ export const FSCP_FACADE_ERROR_CODES = Object.freeze({
 /** Union of the known stable codes; a newer wasm build may report a number outside it. */
 export type FscpFacadeErrorCode =
   (typeof FSCP_FACADE_ERROR_CODES)[keyof typeof FSCP_FACADE_ERROR_CODES];
-
-/**
- * Exact user-facing text of every decrypt-class failure (`fscp_v2.md` §16).
- *
- * This constant is the single canonical copy on the client: the Rust facade throws a numeric code
- * and never a localised string. Call {@link fscpDecryptErrorText} instead of comparing against this
- * string, so a non-decrypt code is never shown as a decrypt failure.
- */
-export const FSCP_DECRYPT_ERROR_TEXT = "Не удалось расшифровать";
 
 /**
  * Facade codes that are a decrypt-class failure.

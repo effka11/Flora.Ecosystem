@@ -1679,6 +1679,28 @@ impl<'de> ::serde::Deserialize<'de> for FscpSyncOnLoginRequestOwnerUserUuid {
             })
     }
 }
+///Payload of the fscp.v2.bundles event, correlated with the fscp.v2.deviceBundles command: the public signed §3.2 UserDeviceKey objects of this device. pendingBundle serves enrollment, activeBundle the approved state; private key material never crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2DeviceBundlesDto {
+    ///Public signed §3.2 active UserDeviceKey bundle of this device, as published for the approved state.
+    #[serde(rename = "activeBundle")]
+    pub active_bundle: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ///Public signed §3.2 pending UserDeviceKey bundle of this device, as published for enrollment.
+    #[serde(rename = "pendingBundle")]
+    pub pending_bundle: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ///request_id of the fscp.v2.deviceBundles command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+}
+///Payload of the fscp.v2.deviceBundles command: the owner whose device bundles the UI reads for the enrollment and approved states. The request carries no key material.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2DeviceBundlesRequest {
+    ///Owner account id; normalized inside the core.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+}
 ///One device as the recipient policy (fscp_v2.md 7.8) sees it: owner, device and the deviceKeyId of that device in its own epoch.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]

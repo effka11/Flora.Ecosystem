@@ -36,7 +36,7 @@ int32_t ffi_poll_events(uint8_t *buffer, size_t capacity, size_t *out_written);
 ### 1.1. Event kinds
 
 Номер — часть ABI: значение не переиспользуется и не перенумеровывается; breaking — новый номер и
-новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 13`, `all_events_mask = 0b1_1111_1111_1111`.
+новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 14`, `all_events_mask = 0x3fff`.
 Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artifacts/contracts/bridge`, §2.4).
 
 | kind | событие | payload (bridge DTO) | семантика |
@@ -54,10 +54,11 @@ Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artif
 | 11 | `fscp.v2.session` | `FscpV2SessionDto` | сохранённая направленная сессия (`fcs2`) |
 | 12 | `fscp.v2.sent` | `FscpV2SentDto` | собранный и сохранённый `fscp2:` wire (`fcs2`) |
 | 13 | `fscp.v2.received` | `FscpV2ReceivedDto` | вердикт `fscp.v2.receiveDm` (`fcs2`) |
+| 14 | `fscp.v2.bundles` | `FscpV2DeviceBundlesDto` | публичные §3.2 бандлы устройства: `pendingBundle` (enrollment) и `activeBundle` (approved) (`fcs2`) |
 
-- Типизированный результат асинхронной команды (7–13) приходит отдельным событием непосредственно
+- Типизированный результат асинхронной команды (7–14) приходит отдельным событием непосредственно
   перед `command.completed`; оба replay-ятся при идемпотентном повторе `requestId`.
-- events 10–13 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
+- events 10–14 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
   закреплён), но такие события не эмитит никогда.
 
 ## 2. Command ABI
@@ -131,7 +132,7 @@ int32_t ffi_cancel(uint64_t request_id);
 
 ### 2.3. Command kinds
 
-Номер — часть ABI; значения 1–16 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
+Номер — часть ABI; значения 1–17 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
 `FFI_MAX_PAYLOAD` даёт `FFI_PAYLOAD_TOO_LARGE` до разбора.
 
 | kind | команда | payload | исполнение | результат |
@@ -152,10 +153,11 @@ int32_t ffi_cancel(uint64_t request_id);
 | 14 | `fscp.v2.establishInbound` | `FscpV2EstablishInboundRequest` | асинхронно, `fcs2` | `fscp.v2.session` → `command.completed` |
 | 15 | `fscp.v2.sendDm` | `FscpV2SendDmRequest` | асинхронно, `fcs2` | `fscp.v2.sent` → `command.completed` |
 | 16 | `fscp.v2.receiveDm` | `FscpV2ReceiveDmRequest` | асинхронно, `fcs2` | `fscp.v2.received` → `command.completed` |
+| 17 | `fscp.v2.deviceBundles` | `FscpV2DeviceBundlesRequest` | асинхронно, `fcs2` | `fscp.v2.bundles` → `command.completed` |
 
 #### FCS-2 (`fcs2`) behavior
 
-- **Feature gate.** Номера 12–16 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
+- **Feature gate.** Номера 12–17 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
   без неё тот же номер даёт `FFI_UNSUPPORTED_KIND` (−3), номер не переиспользуется и не
   смягчается до no-op (`an_unknown_command_kind_is_refused` в `flora_client_ffi/src/lib.rs`).
 - **Execution.** Команды идут на общий worker, подчиняются тому же in-flight limit (`FFI_ASYNC_INFLIGHT_LIMIT`
@@ -168,7 +170,9 @@ int32_t ffi_cancel(uint64_t request_id);
   `sessionId`; `handshake` не `null` только у исходящей сессии — блок, который обязан объявить
   первый `fscp2:`-wire. `sendDm` возвращает точный wire, который хост загружает без изменений.
   `receiveDm` — `opened`/`stored`/`dropped`/`rejected`; `plaintextJson` есть только у
-  `opened`/`stored`, `rejection` — только у `rejected`. Исход `rejected` — защитный: он ставится
+  `opened`/`stored`, `rejection` — только у `rejected`. `deviceBundles` отдаёт оба публичных §3.2
+  бандла сохранённого материала (`pendingBundle` без `accountIdentity`, `activeBundle` с ним);
+  отсутствие материала — `rejected` + `FFI_FSCP_ERROR` без result-события. Исход `rejected` — защитный: он ставится
   только на неизвестный вердикт ядра; отказ самого ядра приходит как `command.completed`
   `rejected` + `FFI_FSCP_ERROR` без result-события.
 - **Граница секретов.** Через bridge в обе стороны не проходят приватные ключи, ratchet state и
@@ -183,15 +187,22 @@ int32_t ffi_cancel(uint64_t request_id);
 - **Replay.** Завершённый `requestId` повторно отдаёт то же result-событие и `command.completed`
   (`a_completed_v2_request_id_replays_its_event`).
 
-### 2.4. Bridge schema v4
+### 2.4. Bridge schema v5
 
-Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 4`), Rust-константа
-`BRIDGE_SCHEMA_VERSION = 4` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1, DTO
+Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 5`), Rust-константа
+`BRIDGE_SCHEMA_VERSION = 5` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1, DTO
 генерируются из схемы (`cargo run -p flora-contracts-schema -- generate`), ручные зеркала запрещены.
 
 - Аддитивная цепь: v2 — асинхронные результаты FSCP и transport seam, v3 — material lifecycle и
   опциональный sign-out wipe, v4 — FCS-2 directed-session surface (`fscp.v2.*` с событиями
-  material/session/sent/received). Ранние DTO не менялись.
+  material/session/sent/received), v5 — read surface device-бандлов (`fscp.v2.deviceBundles` с
+  событием `fscp.v2.bundles`). Ранние DTO, kind-номера и layouts не менялись.
+- Новые `$defs` v5: `FscpV2DeviceBundlesRequest` (закрытый, `ownerUserUuid`) и
+  `FscpV2DeviceBundlesDto` (закрытый, `requestId` и обязательные `pendingBundle`/`activeBundle`).
+  Оба бандла — публичные подписанные §3.2 объекты UserDeviceKey для enrollment и approved state;
+  приватный ключевой материал через bridge не проходит.
+- Номера device-bundle surface закреплены в этом срезе: команда 17 (`fscp.v2.deviceBundles`) и
+  событие 14 (`fscp.v2.bundles`); таблицы §1.1 и §2.3 обновлены, ранние номера не менялись.
 - Новые `$defs` v4: `FscpV2MaterialEnsureRequest`, `FscpV2MaterialStateDto`, `FscpV2HandshakeDto`,
   `FscpV2EstablishOutboundRequest`, `FscpV2EstablishInboundRequest`, `FscpV2SessionDto`,
   `FscpV2DeviceRefDto`, `FscpV2SendRecipientDto`, `FscpV2SendDmRequest`, `FscpV2SentDto`,

@@ -1710,6 +1710,101 @@ mod tests {
             });
         }
 
+        /// The first-contact send as the mobile host builds it: no `senderDeviceKeyBundle`,
+        /// because the native ABI exposes no bundle getter.
+        fn send_request_without_bundle(
+            a: &DeviceFacts,
+            b: &DeviceFacts,
+            session_id: &str,
+            handshake: &serde_json::Value,
+            key_epoch_id: &str,
+        ) -> serde_json::Value {
+            let mut request = send_request(a, b, session_id, handshake, key_epoch_id);
+            request["senderDeviceKeyBundle"] = serde_json::Value::Null;
+            request
+        }
+
+        #[test]
+        fn a_first_contact_send_without_a_host_bundle_resolves_it_from_the_store() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+
+                let facts_a = ensure(201, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                let facts_b = ensure(202, B_USER, B_DEVICE, B_EPOCH, B_SIGNED_PRE_KEY);
+
+                assert_eq!(establish_outbound(203, &facts_a, &facts_b), FFI_OK);
+                let frames = wait_for_completion(203);
+                let outbound = frames_of(&frames, event_kind::FSCP_V2_SESSION);
+                assert_eq!(outbound.len(), 1);
+                let session_id = outbound[0]["sessionId"]
+                    .as_str()
+                    .expect("the stored session id")
+                    .to_owned();
+                let handshake_dto = outbound[0]["handshake"].clone();
+
+                // The host sends `senderDeviceKeyBundle: null`; the store's own material
+                // must supply the §3.3 envelope copy.
+                let send = send_request_without_bundle(
+                    &facts_a,
+                    &facts_b,
+                    &session_id,
+                    &handshake_dto,
+                    &facts_a.key_epoch_id,
+                );
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SEND_DM, 204, &payload(&send)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(204);
+                let sent = frames_of(&frames, event_kind::FSCP_V2_SENT);
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0]["messageUuid"], MESSAGE_UUID);
+                let wire = sent[0]["wire"].as_str().expect("the wire").to_owned();
+                assert!(wire.starts_with("fscp2:"), "{wire}");
+
+                // B answers the handshake exactly as it appears on the wire.
+                let (wire_session, ratchet_dh, wire_handshake) = wire_facts(&wire);
+                assert_eq!(wire_session, session_id);
+                let inbound = serde_json::json!({
+                    "ownerUserUuid": facts_b.user_uuid,
+                    "senderUserUuid": facts_a.user_uuid,
+                    "senderDeviceUuid": facts_a.device_uuid,
+                    "senderKeyEpochId": facts_a.key_epoch_id,
+                    "senderIdentityDhPublicKeyBase64Url": facts_a.identity_dh_public_key_base64_url,
+                    "handshake": wire_handshake,
+                    "receivedSessionId": wire_session,
+                    "initiatorRatchetDhPublicKeyBase64Url": ratchet_dh,
+                });
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_ESTABLISH_INBOUND,
+                        205,
+                        &payload(&inbound)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(205);
+                let inbound_session = frames_of(&frames, event_kind::FSCP_V2_SESSION);
+                assert_eq!(inbound_session.len(), 1);
+                assert_eq!(inbound_session[0]["sessionId"], session_id.as_str());
+
+                let receive = receive_request(&facts_b, &wire, &facts_a);
+                assert_eq!(
+                    command(command_kind::FSCP_V2_RECEIVE_DM, 206, &payload(&receive)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(206);
+                let received = frames_of(&frames, event_kind::FSCP_V2_RECEIVED);
+                assert_eq!(received.len(), 1);
+                assert_eq!(received[0]["outcome"], "opened");
+                let plaintext = received[0]["plaintextJson"]
+                    .as_str()
+                    .expect("the opened plaintext");
+                assert!(plaintext.contains("FCS-2 over the bridge"), "{plaintext}");
+            });
+        }
+
         #[test]
         fn a_completed_v2_request_id_replays_its_event() {
             scoped(|| {
@@ -1776,6 +1871,97 @@ mod tests {
                         .is_some_and(|text| text.contains("device material")),
                     "{completion}"
                 );
+            });
+        }
+
+        #[test]
+        fn the_device_bundles_command_returns_both_public_bundles() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let facts = ensure(91, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+
+                let request = serde_json::json!({"ownerUserUuid": A_USER});
+                assert_eq!(
+                    command(command_kind::FSCP_V2_DEVICE_BUNDLES, 92, &payload(&request)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(92);
+                let bundles = frames_of(&frames, event_kind::FSCP_V2_BUNDLES);
+                assert_eq!(bundles.len(), 1, "one bundle event per command");
+                assert_eq!(bundles[0]["requestId"].as_u64(), Some(92));
+
+                let pending = bundles[0]["pendingBundle"]
+                    .as_object()
+                    .expect("the pending bundle is an object");
+                assert!(pending.contains_key("deviceSignature"));
+                assert!(
+                    !pending.contains_key("accountIdentity"),
+                    "the pending bundle carries no account identity"
+                );
+                let active = bundles[0]["activeBundle"]
+                    .as_object()
+                    .expect("the active bundle is an object");
+                assert!(active.contains_key("accountIdentity"));
+                assert!(active.contains_key("deviceSignature"));
+
+                for bundle in [&bundles[0]["pendingBundle"], &bundles[0]["activeBundle"]] {
+                    assert_eq!(
+                        bundle["deviceUuid"].as_str(),
+                        Some(facts.device_uuid.as_str())
+                    );
+                    assert_eq!(
+                        bundle["deviceKeyId"].as_str(),
+                        Some(facts.device_key_id.as_str())
+                    );
+                    assert_eq!(
+                        bundle["keyEpochId"].as_str(),
+                        Some(facts.key_epoch_id.as_str())
+                    );
+                }
+                assert_eq!(
+                    completion_for(&frames, 92).expect("completion")["status"],
+                    "ok"
+                );
+            });
+        }
+
+        #[test]
+        fn device_bundles_without_material_are_rejected() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+
+                let request = serde_json::json!({"ownerUserUuid": B_USER});
+                assert_eq!(
+                    command(command_kind::FSCP_V2_DEVICE_BUNDLES, 93, &payload(&request)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(93);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_BUNDLES).is_empty(),
+                    "no bundle event without material"
+                );
+                let completion = completion_for(&frames, 93).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+                assert!(
+                    completion["error"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("device material")),
+                    "{completion}"
+                );
+
+                let blank = serde_json::json!({"ownerUserUuid": ""});
+                assert_eq!(
+                    command(command_kind::FSCP_V2_DEVICE_BUNDLES, 94, &payload(&blank)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(94);
+                assert!(frames_of(&frames, event_kind::FSCP_V2_BUNDLES).is_empty());
+                let completion = completion_for(&frames, 94).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
             });
         }
 
@@ -1902,9 +2088,9 @@ mod tests {
             scoped(|| {
                 assert_eq!(handshake(1), FFI_OK);
                 assert_eq!(
-                    command(17, 71, b"{}"),
+                    command(18, 71, b"{}"),
                     FFI_UNSUPPORTED_KIND,
-                    "the command table ends at fscp.v2.receiveDm"
+                    "the command table ends at fscp.v2.deviceBundles"
                 );
                 assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
                 let oversized = vec![b'x'; FFI_MAX_PAYLOAD + 1];

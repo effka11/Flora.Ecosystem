@@ -20,11 +20,12 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
-    FscpV2EstablishedInboundSessionV2, FscpV2EstablishedOutboundSessionV2, FscpV2ReceiveOutcomeV2,
-    FscpV2SendError, FscpV2SessionError, FscpV2SessionRecordV2, FscpV2SessionState,
-    FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
-    HandshakeInputV2, OwnEnvelopeRecipientV2, recipient_entry_for_device_v2,
-    restore_session_from_ratchet_state_v2, verify_dm_envelope_v2,
+    ActiveDeviceBundleV2, FscpV2EstablishedInboundSessionV2, FscpV2EstablishedOutboundSessionV2,
+    FscpV2OutboxStore, FscpV2ReceiveOutcomeV2, FscpV2ReplayStore, FscpV2SendError,
+    FscpV2SessionError, FscpV2SessionRecordV2, FscpV2SessionState, FscpV2SessionStatus,
+    FscpV2SessionStore, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus, HandshakeInputV2,
+    OwnEnvelopeRecipientV2, recipient_entry_for_device_v2, restore_session_from_ratchet_state_v2,
+    verify_dm_envelope_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
 use flora_client_fscp::v2_material::{
@@ -40,7 +41,9 @@ use flora_client_native::{
     NativeV2SendDmRequest, NativeV2SendRecipient, NativeV2SenderDeviceStatus, NativeV2SessionError,
     NativeV2StoreError, NativeV2Stores,
 };
-use fscp_client::v2::{EpochRotationResetV2, encode_base64url_v2};
+use fscp_client::v2::{
+    EpochRotationResetV2, PendingDeviceBundleV2, encode_base64url_v2, inbound_replay_keys_v2,
+};
 use fscp_core::v2::conversation_uuid_dm_v2;
 use fscp_crypto::ed25519::Ed25519Keypair;
 use fscp_crypto::v2::{RootKey, X25519SecretKey};
@@ -611,6 +614,7 @@ const SESSION_B_ONE_TIME_PRE_KEY: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbf";
 const SESSION_CREATED_AT: &str = "2026-12-04T09:10:11.012Z";
 const SESSION_RECEIVED_AT: i64 = 1_765_000_000;
 const SESSION_MESSAGE_UUID: &str = "0192f3a4-5b6c-7d8e-9f01-0000000006a0";
+const SESSION_SECOND_MESSAGE_UUID: &str = "0192f3a4-5b6c-7d8e-9f01-0000000006a1";
 
 const A_IDENTITY_DH_SECRET: &[u8] = &[0x21; 32];
 const A_SIGNING_ED25519_SEED: &[u8] = &[0x22; 32];
@@ -974,6 +978,217 @@ fn the_first_dm_carries_the_handshake_and_the_responder_opens_it() {
 }
 
 #[test]
+fn the_first_inbound_dm_answers_the_handshake_without_a_prior_session() {
+    let mut endpoints = Endpoints::new();
+    let bundle = endpoints.responder_bundle();
+    let established = block_on(
+        endpoints
+            .store_a
+            .establish_outbound_session(&bundle, Some(SESSION_B_ONE_TIME_PRE_KEY)),
+    )
+    .expect("outbound establishment");
+
+    let plaintext = sent_plaintext();
+    let request = send_request(&endpoints, &established, session_a_epoch(), &plaintext);
+    let sent = block_on(endpoints.store_a.send_dm(request)).expect("send");
+    let wire = sent.built.wire;
+
+    // B never calls `establish_inbound_session`: the facade answers the wire's handshake itself.
+    let opened = match block_on(endpoints.store_b.receive_dm(receive_request(&wire)))
+        .expect("first-contact receive")
+    {
+        FscpV2ReceiveOutcomeV2::Opened(opened) => opened,
+        other => panic!("expected Opened on first contact, got {other:?}"),
+    };
+    let decoded: Value =
+        serde_json::from_str(&opened.opened.plaintext_json).expect("plaintext json");
+    assert_eq!(decoded, plaintext);
+    assert_eq!(
+        opened.opened.recipient.ratchet_header.session_id_base64_url,
+        established.session_id
+    );
+
+    // The responder session now exists under the announced id.
+    let stored_session = block_on(
+        endpoints
+            .store_b
+            .get_session(endpoints.store_b.owner_norm(), &established.session_id),
+    )
+    .expect("session read")
+    .expect("the answered session is stored");
+    assert_eq!(stored_session.session_id, established.session_id);
+
+    // The first call recorded the accepted wire exactly once: the stored result is the one the
+    // open reported and the ratchet position is marked consumed.
+    let own = endpoints.own_responder();
+    let keys = inbound_replay_keys_v2(&wire, &own).expect("replay keys");
+    let stored_result = block_on(endpoints.store_b.get_stored_inbound(&keys.message))
+        .expect("stored read")
+        .expect("the opened wire is recorded");
+    assert_eq!(stored_result, opened.stored);
+    assert!(
+        block_on(endpoints.store_b.has_ratchet_position(&keys.position)).expect("position read"),
+        "the consumed ratchet position is recorded"
+    );
+
+    // An exact replay returns the stored result instead of opening twice.
+    let replay = block_on(endpoints.store_b.receive_dm(receive_request(&wire))).expect("replay");
+    assert!(
+        matches!(replay, FscpV2ReceiveOutcomeV2::Stored(_)),
+        "an exact replay must return the stored result, got {replay:?}"
+    );
+
+    // The stored session opens a follow-up send that carries neither a handshake nor its bundle.
+    let mut second_request = send_request(&endpoints, &established, session_a_epoch(), &plaintext);
+    second_request.message_uuid = named_uuid(SESSION_SECOND_MESSAGE_UUID);
+    second_request.message_key_id = named_uuid(SESSION_SECOND_MESSAGE_UUID);
+    second_request.recipients[0].handshake = None;
+    second_request.sender_device_key_bundle = None;
+    let second_wire = block_on(endpoints.store_a.send_dm(second_request))
+        .expect("follow-up send")
+        .built
+        .wire;
+    let follow_up = block_on(endpoints.store_b.receive_dm(receive_request(&second_wire)))
+        .expect("follow-up receive");
+    assert!(
+        matches!(follow_up, FscpV2ReceiveOutcomeV2::Opened(_)),
+        "the answered session opens a send without a handshake, got {follow_up:?}"
+    );
+}
+
+#[test]
+fn a_handshake_send_without_a_host_bundle_uses_the_stored_envelope_copy() {
+    let one_time_pre_key = named_uuid(SESSION_B_ONE_TIME_PRE_KEY).to_string();
+    let mut endpoints = Endpoints::new();
+    let bundle = endpoints.responder_bundle();
+    let established = block_on(
+        endpoints
+            .store_a
+            .establish_outbound_session(&bundle, Some(&one_time_pre_key)),
+    )
+    .expect("outbound establishment");
+
+    // The host passes no bundle: the store's own material supplies the envelope copy.
+    let plaintext = sent_plaintext();
+    let mut request = send_request(&endpoints, &established, session_a_epoch(), &plaintext);
+    request.sender_device_key_bundle = None;
+    let wire = block_on(endpoints.store_a.send_dm(request))
+        .expect("send")
+        .built
+        .wire;
+
+    // The wire carries the §3.3 copy: the sender's own bundle with an empty pool.
+    let verified = verify_dm_envelope_v2(&wire).expect("verified envelope");
+    let envelope_bundle = verified
+        .envelope()
+        .sender_device_key_bundle
+        .as_ref()
+        .expect("a handshake-bearing wire carries the sender bundle");
+    assert_eq!(
+        envelope_bundle["oneTimePreKeys"],
+        json!([]),
+        "the envelope copy carries no one-time pre-keys"
+    );
+    assert_eq!(
+        envelope_bundle["deviceUuid"],
+        json!(endpoints.material_a.device_uuid().to_string())
+    );
+    assert_eq!(
+        envelope_bundle["deviceKeyId"],
+        json!(endpoints.material_a.device_key_id().to_string())
+    );
+
+    // B answers the handshake and opens the first-contact wire.
+    let own = endpoints.own_responder();
+    let facts = parse_wire(&wire, &own);
+    let sender_identity =
+        encode_base64url_v2(endpoints.material_a.identity_dh_public_key().as_bytes());
+    block_on(
+        endpoints
+            .store_b
+            .establish_inbound_session(NativeV2InboundSessionRequest {
+                sender_user_uuid: session_a_user(),
+                sender_device_uuid: session_a_device(),
+                sender_key_epoch_id: session_a_epoch(),
+                sender_identity_dh_public_key_base64_url: &sender_identity,
+                handshake: &facts.handshake,
+                received_session_id: &facts.received_session_id,
+                initiator_ratchet_dh_public_key_base64_url: &facts.ratchet_dh_public_key_base64_url,
+            }),
+    )
+    .expect("inbound establishment");
+    match block_on(endpoints.store_b.receive_dm(receive_request(&wire))).expect("receive") {
+        FscpV2ReceiveOutcomeV2::Opened(opened) => {
+            let decoded: Value =
+                serde_json::from_str(&opened.opened.plaintext_json).expect("plaintext json");
+            assert_eq!(decoded, plaintext);
+        }
+        other => panic!("expected Opened, got {other:?}"),
+    }
+
+    // A send without a handshake keeps the host's absent bundle and the wire carries null.
+    let mut follow_up = send_request(&endpoints, &established, session_a_epoch(), &plaintext);
+    follow_up.message_uuid = named_uuid(SESSION_SECOND_MESSAGE_UUID);
+    follow_up.message_key_id = named_uuid(SESSION_SECOND_MESSAGE_UUID);
+    follow_up.recipients[0].handshake = None;
+    follow_up.sender_device_key_bundle = None;
+    let follow_up_wire = block_on(endpoints.store_a.send_dm(follow_up))
+        .expect("follow-up send")
+        .built
+        .wire;
+    let follow_up_envelope = verify_dm_envelope_v2(&follow_up_wire).expect("verified follow-up");
+    assert!(
+        follow_up_envelope
+            .envelope()
+            .sender_device_key_bundle
+            .is_none(),
+        "a send without a handshake carries no sender bundle"
+    );
+}
+
+#[test]
+fn a_handshake_send_without_a_bundle_fails_closed_on_a_foreign_device_or_epoch() {
+    let mut endpoints = Endpoints::new();
+    let bundle = endpoints.responder_bundle();
+    let established = block_on(endpoints.store_a.establish_outbound_session(&bundle, None))
+        .expect("outbound establishment");
+    let plaintext = sent_plaintext();
+    let message_uuid = named_uuid(SESSION_MESSAGE_UUID);
+
+    // The request names another device than the stored material.
+    let mut foreign_device = send_request(&endpoints, &established, session_a_epoch(), &plaintext);
+    foreign_device.sender_device_key_bundle = None;
+    foreign_device.sender_device_uuid = named_uuid(NEW_DEVICE);
+    let error = block_on(endpoints.store_a.send_dm(foreign_device)).expect_err("device guard");
+    assert!(
+        matches!(error, NativeV2SessionError::Malformed("senderDeviceUuid")),
+        "expected Malformed(senderDeviceUuid), got {error:?}"
+    );
+    assert!(
+        block_on(endpoints.store_a.get_pending_send(&message_uuid))
+            .expect("outbox read")
+            .is_none(),
+        "a refused send persists no wire"
+    );
+
+    // The request names another epoch than the stored material.
+    let mut foreign_epoch = send_request(&endpoints, &established, session_a_epoch(), &plaintext);
+    foreign_epoch.sender_device_key_bundle = None;
+    foreign_epoch.key_epoch_id = named_uuid(SESSION_B_EPOCH);
+    let error = block_on(endpoints.store_a.send_dm(foreign_epoch)).expect_err("epoch guard");
+    assert!(
+        matches!(error, NativeV2SessionError::Malformed("keyEpochId")),
+        "expected Malformed(keyEpochId), got {error:?}"
+    );
+    assert!(
+        block_on(endpoints.store_a.get_pending_send(&message_uuid))
+            .expect("outbox read")
+            .is_none(),
+        "a refused send persists no wire"
+    );
+}
+
+#[test]
 fn an_exact_replay_returns_the_stored_result() {
     let one_time_pre_key = named_uuid(SESSION_B_ONE_TIME_PRE_KEY).to_string();
     let mut conversation = run_conversation(Some(&one_time_pre_key));
@@ -1117,6 +1332,54 @@ fn a_store_without_material_refuses_every_session_operation() {
         }),
     )
     .expect_err("no material");
+    assert!(
+        matches!(error, NativeV2SessionError::MissingDeviceMaterial),
+        "expected MissingDeviceMaterial, got {error:?}"
+    );
+}
+
+#[test]
+fn device_bundles_returns_the_two_public_bundles_of_the_stored_material() {
+    let endpoints = Endpoints::new();
+    let bundles = match endpoints.store_a.device_bundles() {
+        Ok(bundles) => bundles,
+        Err(error) => panic!("device bundles: {error:?}"),
+    };
+
+    assert!(
+        bundles.pending.get("deviceSignature").is_some(),
+        "the pending bundle is device-signed"
+    );
+    assert!(
+        bundles.pending.get("accountIdentity").is_none(),
+        "the pending bundle carries no account identity"
+    );
+    assert!(
+        bundles.active.get("accountIdentity").is_some(),
+        "the active bundle carries the account identity"
+    );
+
+    let material = &endpoints.material_a;
+    let device_uuid = material.device_uuid().to_string();
+    let device_key_id = material.device_key_id().to_string();
+    let key_epoch_id = material.key_epoch_id().to_string();
+    for bundle in [&bundles.pending, &bundles.active] {
+        assert_eq!(bundle["deviceUuid"].as_str(), Some(device_uuid.as_str()));
+        assert_eq!(bundle["deviceKeyId"].as_str(), Some(device_key_id.as_str()));
+        assert_eq!(bundle["keyEpochId"].as_str(), Some(key_epoch_id.as_str()));
+    }
+
+    PendingDeviceBundleV2::verify(&bundles.pending).expect("the pending bundle verifies");
+    ActiveDeviceBundleV2::verify(&bundles.active).expect("the active bundle verifies");
+}
+
+#[test]
+fn a_store_without_material_refuses_device_bundles() {
+    let empty = NativeV2Stores::new(SESSION_A_USER).expect("store");
+    let error = match empty.device_bundles() {
+        Ok(_) => panic!("a store without material must not produce bundles"),
+        Err(error) => error,
+    };
     assert!(
         matches!(error, NativeV2SessionError::MissingDeviceMaterial),
         "expected MissingDeviceMaterial, got {error:?}"

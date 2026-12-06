@@ -8,6 +8,9 @@ import {
 } from "./bridge";
 
 export * from "./bridge";
+export * from "./v2";
+export * from "./v2_enrollment";
+export * from "./v2_host";
 
 const NATIVE_MODULE_NAME = "FloraClientFfi";
 const MISSING_MODULE_REASON =

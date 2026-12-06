@@ -57,6 +57,7 @@ pub use fscp_client::v2::{
 // `EnvelopeRecipientPolicyV2` names these per-device entries; hosts build the
 // policy snapshot, so the entry type is part of the same public surface.
 pub use fscp_core::v2::DeviceKeyRefV2;
+use fscp_core::v2::EnvelopeErrorV2;
 // The RNG trait and the key/ciphertext types the v2 orchestration signatures name. Adapters bound
 // their own RNG wrapper on the trait and name the crypto types through this crate, without adding
 // a direct `fscp-crypto` edge (`next_architecture.md` §8.1).
@@ -69,6 +70,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::keys::normalize_owner;
+use crate::v2_material::{FscpV2DeviceMaterialV2, FscpV2MaterialSessionError};
 
 // ---------------------------------------------------------------------------
 // Ports
@@ -1531,6 +1533,133 @@ where
         .map_err(FscpV2SessionError::SessionStore)?;
 
     Ok(FscpV2EstablishedInboundSessionV2 { session_id })
+}
+
+// ---------------------------------------------------------------------------
+// First-contact inbound establishment (FCS2-5b)
+// ---------------------------------------------------------------------------
+
+/// Failure of the first-contact inbound handshake answer.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FscpV2FirstContactError<E: Error + 'static> {
+    /// The wire, its sender bundle or this device's recipient entry did not
+    /// verify.
+    #[error(transparent)]
+    Envelope(#[from] EnvelopeError),
+    /// A wire field the answer needs is missing or malformed.
+    #[error("FSCP v2 first contact: malformed `{0}`")]
+    Malformed(&'static str),
+    /// The device material refused to establish or persist the responder
+    /// session.
+    #[error(transparent)]
+    Material(#[from] FscpV2MaterialSessionError<E>),
+}
+
+/// Answer the PQXDH handshake a first-contact wire announces.
+///
+/// This is the responder half of a first inbound `fscp2:` DM: the wire is
+/// verified first (the embedded sender bundle, the sender signing key and both
+/// signatures), so the sender identity DH key and the envelope ids come from
+/// the authenticated bundle, never from caller-supplied facts. The `sessionId`
+/// of the recipient entry and of the handshake must agree with
+/// `announced_session_id` — the id [`receive_dm_v2`] reported as
+/// [`FscpV2ReceiveError::MissingSession`]. After a successful answer the caller
+/// retries [`receive_dm_v2`] with the very same wire.
+///
+/// A session that already exists is not an error: a redelivered first message
+/// must not reset the advanced ratchet, so nothing is written and the caller
+/// just retries the receive. Every wire field the session establishment needs
+/// is decoded here, and nothing is written before the handshake verifies.
+///
+/// # Errors
+///
+/// - [`FscpV2FirstContactError::Envelope`] when the wire, its sender bundle or
+///   this device's recipient entry does not verify;
+/// - [`FscpV2FirstContactError::Malformed`] for a missing handshake, a
+///   `sessionId` that disagrees with `announced_session_id`, or a handshake key
+///   or ciphertext that is not canonical base64url or the right length;
+/// - [`FscpV2FirstContactError::Material`] when the device material cannot
+///   establish or persist the responder session, including an owner id that
+///   normalizes to an empty string and a handshake naming a one-time pre-key
+///   absent from the local pool.
+pub async fn answer_inbound_handshake_v2<S>(
+    material: &FscpV2DeviceMaterialV2,
+    store: &mut S,
+    owner_user_uuid: &str,
+    wire: &str,
+    own: &OwnEnvelopeRecipientV2,
+    announced_session_id: &str,
+) -> Result<(), FscpV2FirstContactError<<S as FscpV2SessionStore>::Error>>
+where
+    S: FscpV2SessionStore,
+{
+    let verified = verify_dm_envelope_v2(wire)?;
+    let envelope = verified.envelope();
+    let recipient = recipient_entry_for_device_v2(envelope, own)?;
+    if recipient.ratchet_header.session_id_base64_url != announced_session_id {
+        return Err(FscpV2FirstContactError::Malformed("receive session id"));
+    }
+    let handshake = recipient
+        .handshake
+        .as_ref()
+        .ok_or(FscpV2FirstContactError::Malformed("missing handshake"))?;
+    if handshake.session_id_base64_url != announced_session_id {
+        return Err(FscpV2FirstContactError::Malformed("handshake session id"));
+    }
+    let bundle_value = envelope
+        .sender_device_key_bundle
+        .as_ref()
+        .ok_or(FscpV2FirstContactError::Malformed("senderDeviceKeyBundle"))?;
+    // The envelope verifier already checked the bundle copy; this second pass
+    // parses the PQXDH public fields. Keep its failure in the envelope class
+    // (`envelope_rejected`), the spec code the envelope verifier uses for a
+    // rejected sender bundle.
+    let sender_bundle = ActiveDeviceBundleV2::verify(bundle_value)
+        .map_err(|error| EnvelopeError::Core(EnvelopeErrorV2::BundleRejected(error.to_string())))?;
+
+    let raw_ephemeral = decode_base64url_strict_v2(&handshake.ephemeral_public_key_base64_url)
+        .map_err(|_| FscpV2FirstContactError::Malformed("ephemeralPublicKeyBase64Url"))?;
+    let ephemeral_public_key = X25519PublicKey::from_slice(&raw_ephemeral)
+        .map_err(|_| FscpV2FirstContactError::Malformed("ephemeralPublicKeyBase64Url"))?;
+    let raw_ciphertext = decode_base64url_strict_v2(&handshake.kem_ciphertext_base64_url)
+        .map_err(|_| FscpV2FirstContactError::Malformed("mlKemCiphertextBase64Url"))?;
+    let ml_kem_ciphertext = MlKem768Ciphertext::from_bytes(&raw_ciphertext)
+        .map_err(|_| FscpV2FirstContactError::Malformed("mlKemCiphertextBase64Url"))?
+        .as_bytes()
+        .to_vec();
+    let handshake_input = HandshakeInputV2 {
+        recipient_device_key_id: handshake.recipient_device_key_id,
+        recipient_signed_pre_key_id: handshake.recipient_signed_pre_key_id,
+        recipient_one_time_pre_key_id: handshake.recipient_one_time_pre_key_id,
+        ephemeral_public_key,
+        ml_kem_ciphertext,
+    };
+    let raw_ratchet_dh = decode_base64url_strict_v2(&recipient.ratchet_header.dh_public_base64_url)
+        .map_err(|_| FscpV2FirstContactError::Malformed("ratchetHeader.dhPublicBase64Url"))?;
+    let initiator_ratchet_dh_public_key = X25519PublicKey::from_slice(&raw_ratchet_dh)
+        .map_err(|_| FscpV2FirstContactError::Malformed("ratchetHeader.dhPublicBase64Url"))?;
+
+    match material
+        .establish_inbound_session(
+            store,
+            owner_user_uuid,
+            envelope.sender_user_uuid,
+            envelope.sender_device_uuid,
+            envelope.key_epoch_id,
+            *sender_bundle.identity_dh_public_key(),
+            &handshake_input,
+            &recipient.ratchet_header.session_id_base64_url,
+            initiator_ratchet_dh_public_key,
+        )
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(FscpV2MaterialSessionError::Session(FscpV2SessionError::SessionAlreadyExists {
+            ..
+        })) => Ok(()),
+        Err(error) => Err(FscpV2FirstContactError::Material(error)),
+    }
 }
 
 /// Parse a bundle pre-key id into the UUID the handshake block carries.

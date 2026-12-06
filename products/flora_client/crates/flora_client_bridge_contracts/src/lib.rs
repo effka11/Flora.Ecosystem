@@ -19,9 +19,10 @@
 //! refused at handshake instead of downgraded (`ffi_abi.md` §1). [`BRIDGE_SCHEMA_VERSION`] marks
 //! the payload schema revision of the source artifact: version 2 adds the async FSCP command
 //! results and the host transport seam (`transport.request`/`transport.response`), version 3 adds
-//! the local material lifecycle (status/clear/wipe and the optional sign-out wipe), and version 4
-//! adds the FCS-2 directed-session surface (`fscp.v2.*` commands with their material/session/sent/
-//! received events); none changes an earlier DTO, so the ABI version stays 1.
+//! the local material lifecycle (status/clear/wipe and the optional sign-out wipe), version 4 adds
+//! the FCS-2 directed-session surface (`fscp.v2.*` commands with their material/session/sent/
+//! received events), and version 5 adds the device-bundle read surface (`fscp.v2.deviceBundles`
+//! with its `fscp.v2.bundles` event); none changes an earlier DTO, so the ABI version stays 1.
 
 pub mod generated {
     include!("generated/bridge.rs");
@@ -34,19 +35,19 @@ pub use generated::{
     BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, FscpV2DeviceRefDto, FscpV2EstablishInboundRequest,
-    FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2MaterialEnsureRequest,
-    FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto,
-    FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SenderDeviceStatus, FscpV2SentDto,
-    FscpV2SessionDto, SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError,
-    StateSnapshotDto, StateSnapshotRequest,
+    FscpSyncOnLoginRequest, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto,
+    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
+    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest,
+    FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SendDmRequest, FscpV2SendRecipientDto,
+    FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto, SessionSignOutRequest,
+    SessionStateDto, SessionStateDtoChallengeError, StateSnapshotDto, StateSnapshotRequest,
 };
 
 /// ABI version of the bridge command/event surface (`bridge_abi_version`).
 pub const BRIDGE_ABI_VERSION: u32 = 1;
 
 /// Revision of the bridge payload schema in `artifacts/contracts/bridge/bridge.schema.json`.
-pub const BRIDGE_SCHEMA_VERSION: u32 = 4;
+pub const BRIDGE_SCHEMA_VERSION: u32 = 5;
 
 #[cfg(test)]
 mod tests {
@@ -65,7 +66,7 @@ mod tests {
     #[test]
     fn the_published_abi_and_schema_versions_are_pinned() {
         assert_eq!(BRIDGE_ABI_VERSION, 1);
-        assert_eq!(BRIDGE_SCHEMA_VERSION, 4);
+        assert_eq!(BRIDGE_SCHEMA_VERSION, 5);
     }
 
     #[test]
@@ -481,6 +482,62 @@ mod tests {
                 "fscp_v2_received.red.unknown_outcome.json"
             ))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn the_device_bundle_read_surface_exposes_both_public_bundles() {
+        let request: FscpV2DeviceBundlesRequest =
+            serde_json::from_value(fixture("fscp_v2_device_bundles_request.green.json"))
+                .expect("the device-bundle request parses");
+        assert_eq!(
+            request.owner_user_uuid,
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2DeviceBundlesRequest>(fixture(
+                "fscp_v2_device_bundles_request.red.unknown_field.json"
+            ))
+            .is_err(),
+            "the device-bundle request is closed"
+        );
+
+        let bundles: FscpV2DeviceBundlesDto =
+            serde_json::from_value(fixture("fscp_v2_device_bundles.green.json"))
+                .expect("the device-bundle event parses");
+        assert_eq!(bundles.request_id, 31);
+        for bundle in [&bundles.pending_bundle, &bundles.active_bundle] {
+            assert!(
+                matches!(
+                    serde_json::to_value(bundle).expect("the bundle serializes"),
+                    serde_json::Value::Object(_)
+                ),
+                "each bundle is a JSON object"
+            );
+            assert_eq!(
+                bundle.get("userUuid").and_then(serde_json::Value::as_str),
+                Some("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+            );
+            assert_eq!(
+                bundle.get("deviceUuid").and_then(serde_json::Value::as_str),
+                Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+            );
+            assert!(bundle.get("deviceKeyId").is_some());
+            assert!(bundle.get("keyEpochId").is_some());
+        }
+        assert!(
+            serde_json::from_value::<FscpV2DeviceBundlesDto>(fixture(
+                "fscp_v2_device_bundles.red.missing_active_bundle.json"
+            ))
+            .is_err(),
+            "both public device bundles are required"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2DeviceBundlesDto>(fixture(
+                "fscp_v2_device_bundles.red.null_active_bundle.json"
+            ))
+            .is_err(),
+            "a null active bundle is not the approved-state object"
         );
     }
 }

@@ -1,0 +1,61 @@
+{
+  "requestId": 31,
+  "pendingBundle": {
+    "version": 2,
+    "bundleRevision": 1,
+    "deviceKeyId": "0b1c2d3e-4f50-4a6b-8c7d-8e9f0a1b2c3d",
+    "userUuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "deviceUuid": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "keyEpochId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    "identityDhPublicKeyBase64Url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "signingEd25519PublicKeyBase64Url": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+    "signingMlDsa65PublicKeyBase64Url": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+    "signedPreKeyId": "4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a",
+    "signedPreKeyDhPublicKeyBase64Url": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8",
+    "signedPreKeyMlKemPublicKeyBase64Url": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8",
+    "oneTimePreKeys": [],
+    "previewKey": null,
+    "deviceSignature": {
+      "ed25519Base64Url": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+      "mlDsa65Base64Url": "wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t8"
+    }
+  },
+  "activeBundle": {
+    "version": 2,
+    "bundleRevision": 2,
+    "deviceKeyId": "0b1c2d3e-4f50-4a6b-8c7d-8e9f0a1b2c3d",
+    "userUuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "deviceUuid": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "keyEpochId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    "identityDhPublicKeyBase64Url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "signingEd25519PublicKeyBase64Url": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+    "signingMlDsa65PublicKeyBase64Url": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+    "signedPreKeyId": "4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a",
+    "signedPreKeyDhPublicKeyBase64Url": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8",
+    "signedPreKeyMlKemPublicKeyBase64Url": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8",
+    "oneTimePreKeys": [
+      {
+        "preKeyId": "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c",
+        "dhPublicKeyBase64Url": "kJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq8",
+        "mlKemPublicKeyBase64Url": "sLGys7S1tre4ubq7vL2+v8DBwsPExcbHyMnKy8zNzs8"
+      }
+    ],
+    "previewKey": {
+      "keyId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      "dhPublicKeyBase64Url": "0NHS09TV1tfY2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u8",
+      "mlKemPublicKeyBase64Url": "8PHy8/T19vf4+fr7/P3+/wABAgMEBQYHCAkKCwwNDg8"
+    },
+    "deviceSignature": {
+      "ed25519Base64Url": "EBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8",
+      "mlDsa65Base64Url": "MDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk8"
+    },
+    "accountIdentity": {
+      "ed25519PublicKeyBase64Url": "UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8",
+      "mlDsa65PublicKeyBase64Url": "cHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo8",
+      "signature": {
+        "ed25519Base64Url": "kJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq8",
+        "mlDsa65Base64Url": "sLGys7S1tre4ubq7vL2+v8DBwsPExcbHyMnKy8zNzs8"
+      }
+    }
+  }
+}

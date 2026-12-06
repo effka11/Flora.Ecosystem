@@ -20,8 +20,8 @@ use flora_client_bridge_contracts::{
 };
 #[cfg(feature = "fcs2")]
 use flora_client_bridge_contracts::{
-    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest,
-    FscpV2ReceiveDmRequest, FscpV2SendDmRequest,
+    FscpV2DeviceBundlesRequest, FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest,
+    FscpV2MaterialEnsureRequest, FscpV2ReceiveDmRequest, FscpV2SendDmRequest,
 };
 use flora_client_native::{NativeClock, SessionController, SessionState};
 #[cfg(feature = "fcs2")]
@@ -302,6 +302,10 @@ impl Runtime {
             #[cfg(feature = "fcs2")]
             command_kind::FSCP_V2_RECEIVE_DM => {
                 self.submit_async(request_id, payload, parse_v2_receive_dm)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_DEVICE_BUNDLES => {
+                self.submit_async(request_id, payload, parse_v2_device_bundles)
             }
             command_kind::TRANSPORT_RESPONSE => self.transport_response(request_id, payload),
             #[cfg(test)]
@@ -780,9 +784,8 @@ impl Runtime {
 
     /// The FCS-2 store of one owner, as the bridge stored it.
     ///
-    /// Test-only seam: an FFI test cannot receive a device bundle from any command (the bridge
-    /// exposes existence, never key material), so the end-to-end test reads the bundle the core
-    /// generated for the responder directly from its store.
+    /// Test-only seam: the directed-session tests read the material the core generated (for
+    /// example the active bundle a second endpoint establishes against) directly from the store.
     #[cfg(all(test, feature = "fcs2"))]
     pub(crate) fn v2_store_for_test(
         &self,
@@ -861,4 +864,11 @@ fn parse_v2_receive_dm(payload: &[u8]) -> Option<AsyncJob> {
     serde_json::from_slice::<FscpV2ReceiveDmRequest>(payload)
         .ok()
         .map(AsyncJob::V2ReceiveDm)
+}
+
+#[cfg(feature = "fcs2")]
+fn parse_v2_device_bundles(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2DeviceBundlesRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2DeviceBundles)
 }

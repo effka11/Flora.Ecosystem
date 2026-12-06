@@ -3,7 +3,7 @@
  *
  * Contract: `documents/security/ffi_abi.md` (envelope, command/event kinds, delivery policy) and
  * `flora-client-bridge-contracts` (payload DTOs, `BRIDGE_ABI_VERSION = 1`,
- * `BRIDGE_SCHEMA_VERSION = 3`). This file is plain TypeScript without Expo imports so the wrapper
+ * `BRIDGE_SCHEMA_VERSION = 5`). This file is plain TypeScript without Expo imports so the wrapper
  * can be exercised with a fake native module; `index.ts` binds it to the real Expo module.
  *
  * Token-free by construction: the ABI never carries access tokens, keys, cookies or raw state to
@@ -17,11 +17,11 @@ export const FFI_ABI_VERSION = 1;
 /** Fixed `#[repr(C)]` envelope prefix of every frame. */
 export const FFI_ENVELOPE_SIZE = 24;
 
-/** Maximum JSON payload of one command or event. */
-export const FFI_MAX_PAYLOAD = 64 * 1024;
+/** Maximum JSON payload of one command or event (`FFI_MAX_PAYLOAD`, bridge v5: 256 KiB). */
+export const FFI_MAX_PAYLOAD = 256 * 1024;
 
-/** Mask of every defined event kind (`event_kind::COUNT = 9`). */
-export const ALL_EVENTS_MASK = 0x1ff;
+/** Mask of every defined event kind (`event_kind::COUNT = 14`). */
+export const ALL_EVENTS_MASK = 0x3fff;
 
 /** Return codes of the ABI (`flora_ffi_status`). */
 export const FFI_STATUS = {
@@ -52,6 +52,11 @@ export const EVENT_KIND = {
   fscpBootstrap: 7,
   fscpEpoch: 8,
   fscpMaterial: 9,
+  fscpV2MaterialState: 10,
+  fscpV2Session: 11,
+  fscpV2Sent: 12,
+  fscpV2Received: 13,
+  fscpV2Bundles: 14,
 } as const;
 
 export type FfiEventKind = (typeof EVENT_KIND)[keyof typeof EVENT_KIND];
@@ -69,13 +74,19 @@ export const COMMAND_KIND = {
   fscpMaterialStatus: 9,
   fscpClearMaterial: 10,
   fscpWipeMaterial: 11,
+  fscpV2MaterialEnsure: 12,
+  fscpV2EstablishOutbound: 13,
+  fscpV2EstablishInbound: 14,
+  fscpV2SendDm: 15,
+  fscpV2ReceiveDm: 16,
+  fscpV2DeviceBundles: 17,
 } as const;
 
 export type FfiCommandKind = (typeof COMMAND_KIND)[keyof typeof COMMAND_KIND];
 
 /** Subscription bit of one event kind; `0` for an undefined kind. */
 export function eventMask(kind: number): number {
-  return kind >= 1 && kind <= EVENT_KIND.fscpMaterial ? 1 << (kind - 1) : 0;
+  return kind >= 1 && kind <= EVENT_KIND.fscpV2Bundles ? 1 << (kind - 1) : 0;
 }
 
 const FFI_STATUS_VALUES: readonly number[] = Object.values(FFI_STATUS);
@@ -265,6 +276,143 @@ export type FscpMaterialEventDto = {
   hasDevicePair: boolean;
 };
 
+/** `FscpV2DeviceRefDto` — one device as the recipient policy sees it, keyed in its own epoch. */
+export type FscpV2DeviceRefDto = {
+  deviceKeyId: string;
+  deviceUuid: string;
+  userUuid: string;
+};
+
+/** `FscpV2HandshakeDto` — public PQXDH transcript block; the two base64url keys are not secret. */
+export type FscpV2HandshakeDto = {
+  ephemeralPublicKeyBase64Url: string;
+  mlKemCiphertextBase64Url: string;
+  recipientDeviceKeyId: string;
+  recipientOneTimePreKeyId: string | null;
+  recipientSignedPreKeyId: string;
+};
+
+/** `FscpV2MaterialEnsureRequest` — device identity and pre-key ids; no private key crosses. */
+export type FscpV2MaterialEnsureRequest = {
+  deviceUuid: string;
+  keyEpochId: string;
+  oneTimePreKeyIds: string[];
+  ownerUserUuid: string;
+  signedPreKeyId: string;
+};
+
+/** `FscpV2MaterialStateDto` — existence of the v2 material, never a key. */
+export type FscpV2MaterialStateDto = {
+  deviceKeyId: string;
+  deviceUuid: string;
+  hasMaterial: boolean;
+  keyEpochId: string;
+  ownerUserUuid: string;
+  requestId: number;
+};
+
+/** `FscpV2EstablishOutboundRequest` — initiator side against a recipient active bundle. */
+export type FscpV2EstablishOutboundRequest = {
+  ownerUserUuid: string;
+  recipientDeviceBundleJson: string;
+  recipientOneTimePreKeyId: string | null;
+};
+
+/** `FscpV2EstablishInboundRequest` — responder side of one PQXDH handshake. */
+export type FscpV2EstablishInboundRequest = {
+  handshake: FscpV2HandshakeDto;
+  initiatorRatchetDhPublicKeyBase64Url: string;
+  ownerUserUuid: string;
+  receivedSessionId: string;
+  senderDeviceUuid: string;
+  senderIdentityDhPublicKeyBase64Url: string;
+  senderKeyEpochId: string;
+  senderUserUuid: string;
+};
+
+/** `FscpV2SessionDto` — stored directed session; `handshake` is non-null for an outbound one. */
+export type FscpV2SessionDto = {
+  handshake: FscpV2HandshakeDto | null;
+  requestId: number;
+  sessionId: string;
+};
+
+/** `FscpV2SendRecipientDto` — one directed session to advance with its first-message handshake. */
+export type FscpV2SendRecipientDto = {
+  deviceUuid: string;
+  handshake: FscpV2HandshakeDto | null;
+  recipientDeviceKeyId: string;
+  sessionId: string;
+  userUuid: string;
+};
+
+/** `FscpV2SendDmRequest` — everything the host hands over to build and sign one directed DM. */
+export type FscpV2SendDmRequest = {
+  conversationUuid: string;
+  createdAt: string;
+  frankTagBase64Url: string | null;
+  keyEpochId: string;
+  messageKeyId: string;
+  messageUuid: string;
+  ownerUserUuid: string;
+  plaintext: Record<string, unknown>;
+  receiverDevices: FscpV2DeviceRefDto[];
+  recipients: FscpV2SendRecipientDto[];
+  senderDeviceKeyBundle: Record<string, unknown> | null;
+  senderDeviceUuid: string;
+  senderDevices: FscpV2DeviceRefDto[];
+  senderOtherEpochDevices: FscpV2DeviceRefDto[];
+  senderUserUuid: string;
+};
+
+/** `FscpV2SentDto` — the exact `fscp2:` wire the host uploads unchanged. */
+export type FscpV2SentDto = {
+  messageUuid: string;
+  requestId: number;
+  wire: string;
+};
+
+/** `FscpV2SenderDeviceStatus` — registry status of the sender device as the host verified it. */
+export type FscpV2SenderDeviceStatus = "active" | "pending" | "revoked" | "unknown";
+
+/** `FscpV2ReceiveDmRequest` — the exact wire plus the verified sender facts. */
+export type FscpV2ReceiveDmRequest = {
+  ownerUserUuid: string;
+  receivedAtUnixSeconds: number;
+  senderBundleRevisionRetained: boolean;
+  senderDeviceStatus: FscpV2SenderDeviceStatus;
+  senderDeviceUuid: string;
+  senderEpochCurrent: boolean;
+  senderUserUuid: string;
+  wire: string;
+};
+
+/** `FscpV2ReceiveOutcome` — verdict of one inbound DM. */
+export type FscpV2ReceiveOutcome = "opened" | "stored" | "dropped" | "rejected";
+
+/** `FscpV2ReceivedDto` — inbound verdict; `plaintextJson` only for opened/stored outcomes. */
+export type FscpV2ReceivedDto = {
+  outcome: FscpV2ReceiveOutcome;
+  plaintextJson: string | null;
+  rejection: string | null;
+  requestId: number;
+};
+
+/** `FscpV2DeviceBundlesRequest` — owner whose public device bundles the UI reads. */
+export type FscpV2DeviceBundlesRequest = {
+  ownerUserUuid: string;
+};
+
+/**
+ * `FscpV2DeviceBundlesDto` — the public signed §3.2 pending and active `UserDeviceKey` bundles of
+ * this device; private key material never crosses the bridge.
+ */
+export type FscpV2DeviceBundlesDto = {
+  requestId: number;
+  pendingBundle: Record<string, unknown>;
+  activeBundle: Record<string, unknown>;
+};
+
 /** Payload type per event kind, mirroring the numeric ABI numbering. */
 export type BridgeEventPayloads = {
   // 1 bridge.ready
@@ -285,6 +433,16 @@ export type BridgeEventPayloads = {
   8: FscpEpochEventDto;
   // 9 fscp.material
   9: FscpMaterialEventDto;
+  // 10 fscp.v2.material
+  10: FscpV2MaterialStateDto;
+  // 11 fscp.v2.session
+  11: FscpV2SessionDto;
+  // 12 fscp.v2.sent
+  12: FscpV2SentDto;
+  // 13 fscp.v2.received
+  13: FscpV2ReceivedDto;
+  // 14 fscp.v2.bundles
+  14: FscpV2DeviceBundlesDto;
 };
 
 /** One drained frame: the ABI envelope header plus the UTF-8 JSON payload it carries. */
@@ -354,6 +512,11 @@ const ALL_EVENT_KINDS: readonly FfiEventKind[] = [
   EVENT_KIND.fscpBootstrap,
   EVENT_KIND.fscpEpoch,
   EVENT_KIND.fscpMaterial,
+  EVENT_KIND.fscpV2MaterialState,
+  EVENT_KIND.fscpV2Session,
+  EVENT_KIND.fscpV2Sent,
+  EVENT_KIND.fscpV2Received,
+  EVENT_KIND.fscpV2Bundles,
 ];
 
 /** Decode one frame payload into its contract DTO; throws on malformed JSON. */
@@ -372,7 +535,7 @@ function isFrame(value: unknown): value is FloraClientFfiFrame {
     typeof frame.kind === "number" &&
     Number.isInteger(frame.kind) &&
     frame.kind >= 1 &&
-    frame.kind <= EVENT_KIND.fscpMaterial &&
+    frame.kind <= EVENT_KIND.fscpV2Bundles &&
     typeof frame.generation === "number" &&
     Number.isSafeInteger(frame.generation) &&
     typeof frame.payloadVersion === "number" &&

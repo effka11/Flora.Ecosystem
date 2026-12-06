@@ -1,4 +1,4 @@
-import { FSCP_DECRYPT_ERROR_TEXT } from "../fscp/wasm.js";
+import { FSCP_DECRYPT_ERROR_TEXT } from "../fscp/decrypt_text.js";
 
 const LIST_PREVIEW_MAX_LEN = 80;
 const DECRYPT_FAIL_LABEL = FSCP_DECRYPT_ERROR_TEXT;

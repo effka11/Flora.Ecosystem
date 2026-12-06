@@ -5,6 +5,7 @@ import {
   COMMAND_KIND,
   EVENT_KIND,
   FFI_ABI_VERSION,
+  FFI_MAX_PAYLOAD,
   FFI_STATUS,
   asFfiStatus,
   createFloraClientFfiBridge,
@@ -18,6 +19,13 @@ import type {
   CommandResultDto,
   FloraClientFfiFrame,
   FloraClientFfiNativeModule,
+  FscpV2DeviceBundlesDto,
+  FscpV2DeviceBundlesRequest,
+  FscpV2EstablishOutboundRequest,
+  FscpV2MaterialStateDto,
+  FscpV2ReceivedDto,
+  FscpV2SentDto,
+  FscpV2SessionDto,
 } from "./bridge";
 
 type CommandCall = { kind: number; requestId: number; payload: string | null };
@@ -75,9 +83,15 @@ describe("the published ABI numbering", () => {
     expect(eventMask(EVENT_KIND.bridgeReady)).toBe(1);
     expect(eventMask(EVENT_KIND.transportRequest)).toBe(1 << 5);
     expect(eventMask(EVENT_KIND.fscpMaterial)).toBe(1 << 8);
-    expect(ALL_EVENTS_MASK).toBe(0x1ff);
+    expect(eventMask(EVENT_KIND.fscpV2MaterialState)).toBe(1 << 9);
+    expect(eventMask(EVENT_KIND.fscpV2Session)).toBe(1 << 10);
+    expect(eventMask(EVENT_KIND.fscpV2Sent)).toBe(1 << 11);
+    expect(eventMask(EVENT_KIND.fscpV2Received)).toBe(1 << 12);
+    expect(eventMask(EVENT_KIND.fscpV2Bundles)).toBe(1 << 13);
+    expect(ALL_EVENTS_MASK).toBe(0x3fff);
+    expect(FFI_MAX_PAYLOAD).toBe(256 * 1024);
     expect(eventMask(0)).toBe(0);
-    expect(eventMask(EVENT_KIND.fscpMaterial + 1)).toBe(0);
+    expect(eventMask(EVENT_KIND.fscpV2Bundles + 1)).toBe(0);
   });
 
   it("refuses an unknown native status code instead of returning undefined", () => {
@@ -354,6 +368,142 @@ describe("the completion contract", () => {
 
     expect(native.listenerCount()).toBe(0);
     expect(native.unsubscribe).toHaveBeenCalledWith(subscriptionId);
+  });
+});
+
+describe("the FCS-2 directed-session surface (bridge schema v4)", () => {
+  it("pins the v2 event and command kinds to the ABI numbering", () => {
+    expect(EVENT_KIND.fscpV2MaterialState).toBe(10);
+    expect(EVENT_KIND.fscpV2Session).toBe(11);
+    expect(EVENT_KIND.fscpV2Sent).toBe(12);
+    expect(EVENT_KIND.fscpV2Received).toBe(13);
+    expect(COMMAND_KIND.fscpV2MaterialEnsure).toBe(12);
+    expect(COMMAND_KIND.fscpV2EstablishOutbound).toBe(13);
+    expect(COMMAND_KIND.fscpV2EstablishInbound).toBe(14);
+    expect(COMMAND_KIND.fscpV2SendDm).toBe(15);
+    expect(COMMAND_KIND.fscpV2ReceiveDm).toBe(16);
+  });
+
+  it("subscribes to the v2 received event with its own mask bit", () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const subscribe = vi.spyOn(native, "subscribe");
+
+    bridge.subscribe([EVENT_KIND.fscpV2Received]);
+
+    expect(subscribe).toHaveBeenCalledWith(1 << 12);
+  });
+
+  it("accepts the last v2 frame kind and rejects the kind past the ABI", () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const seen: FloraClientFfiFrame[] = [];
+    bridge.onEvent((value) => {
+      seen.push(value);
+    });
+    bridge.subscribe([EVENT_KIND.fscpV2Bundles]);
+
+    const bundles: FscpV2DeviceBundlesDto = {
+      activeBundle: { deviceKeyId: "active-device-key" },
+      pendingBundle: { deviceKeyId: "pending-device-key" },
+      requestId: 9,
+    };
+    native.emit(frame(EVENT_KIND.fscpV2Bundles, bundles));
+    native.emit(frame(EVENT_KIND.fscpV2Bundles + 1, {}));
+
+    expect(seen.map((value) => value.kind)).toEqual([EVENT_KIND.fscpV2Bundles]);
+
+    native.pollEvents = () => [frame(EVENT_KIND.fscpV2Bundles + 1, {})];
+    expect(() => bridge.pollEvents()).toThrow(/malformed event frame/);
+  });
+
+  it("decodes every v2 result event into its contract DTO", () => {
+    const material: FscpV2MaterialStateDto = {
+      deviceKeyId: "device-key",
+      deviceUuid: "device",
+      hasMaterial: true,
+      keyEpochId: "epoch",
+      ownerUserUuid: "owner",
+      requestId: 3,
+    };
+    const session: FscpV2SessionDto = { handshake: null, requestId: 4, sessionId: "session" };
+    const sent: FscpV2SentDto = { messageUuid: "message", requestId: 5, wire: "fscp2:wire" };
+    const received: FscpV2ReceivedDto = {
+      outcome: "rejected",
+      plaintextJson: null,
+      rejection: "unknown-version",
+      requestId: 6,
+    };
+
+    const decode = <K extends 10 | 11 | 12 | 13>(kind: K, payload: unknown) =>
+      decodeBridgeEvent({ ...frame(kind, payload), kind });
+
+    expect(decode(EVENT_KIND.fscpV2MaterialState, material)).toEqual(material);
+    expect(decode(EVENT_KIND.fscpV2Session, session)).toEqual(session);
+    expect(decode(EVENT_KIND.fscpV2Sent, sent)).toEqual(sent);
+    expect(decode(EVENT_KIND.fscpV2Received, received)).toEqual(received);
+  });
+
+  it("serializes a v2 command payload and keeps the null fields in the JSON", () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const request: FscpV2EstablishOutboundRequest = {
+      ownerUserUuid: "owner",
+      recipientDeviceBundleJson: "{\"bundle\":true}",
+      recipientOneTimePreKeyId: null,
+    };
+
+    bridge.command(COMMAND_KIND.fscpV2EstablishOutbound, request);
+
+    expect(native.commands[0].kind).toBe(COMMAND_KIND.fscpV2EstablishOutbound);
+    expect(native.commands[0].payload).toBe(JSON.stringify(request));
+    expect(JSON.parse(String(native.commands[0].payload))).toHaveProperty(
+      "recipientOneTimePreKeyId",
+      null,
+    );
+  });
+});
+
+describe("the device-bundle read surface (bridge schema v5)", () => {
+  it("pins the bundles event and deviceBundles command to the ABI numbering", () => {
+    expect(EVENT_KIND.fscpV2Bundles).toBe(14);
+    expect(COMMAND_KIND.fscpV2DeviceBundles).toBe(17);
+    expect(eventMask(EVENT_KIND.fscpV2Bundles)).toBe(1 << 13);
+    expect(eventMask(EVENT_KIND.fscpV2Bundles) & ALL_EVENTS_MASK).toBe(1 << 13);
+    expect(eventMask(EVENT_KIND.fscpV2Bundles + 1)).toBe(0);
+  });
+
+  it("decodes the bundles event with both public bundles preserved", () => {
+    const bundles: FscpV2DeviceBundlesDto = {
+      activeBundle: {
+        bundleRevision: 2,
+        deviceKeyId: "active-device-key",
+        signatures: [{ keyId: "root", value: "sig" }],
+      },
+      pendingBundle: { deviceKeyId: "pending-device-key" },
+      requestId: 11,
+    };
+
+    const decoded = decodeBridgeEvent({
+      ...frame(EVENT_KIND.fscpV2Bundles, bundles),
+      kind: EVENT_KIND.fscpV2Bundles,
+    });
+
+    expect(decoded).toEqual(bundles);
+    expect(decoded.pendingBundle).toEqual(bundles.pendingBundle);
+    expect(decoded.activeBundle).toEqual(bundles.activeBundle);
+  });
+
+  it("serializes the deviceBundles command with ownerUserUuid as its only field", () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const request: FscpV2DeviceBundlesRequest = { ownerUserUuid: "owner-1" };
+
+    bridge.command(COMMAND_KIND.fscpV2DeviceBundles, request);
+
+    expect(native.commands[0].kind).toBe(COMMAND_KIND.fscpV2DeviceBundles);
+    expect(native.commands[0].payload).toBe(JSON.stringify(request));
+    expect(JSON.parse(String(native.commands[0].payload))).toEqual({ ownerUserUuid: "owner-1" });
   });
 });
 

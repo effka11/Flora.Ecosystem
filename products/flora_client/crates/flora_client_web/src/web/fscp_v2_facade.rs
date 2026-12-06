@@ -39,13 +39,13 @@
 //! [`Debug`]: core::fmt::Debug
 
 use flora_client_fscp::v2::{
-    ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FscpV2OutboundError,
-    FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2SendDmInputV2,
-    FscpV2SendError, FscpV2SendRecipientV2, FscpV2SendRetryV2, FscpV2SessionError,
+    ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FscpV2FirstContactError,
+    FscpV2OutboundError, FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2,
+    FscpV2SendDmInputV2, FscpV2SendError, FscpV2SendRecipientV2, FscpV2SendRetryV2,
     HandshakeInputV2, MlKem768Ciphertext, OwnEnvelopeRecipientV2, PqxdhError, SecureRandom,
     SenderDeviceStatusV2, SenderInboundStateV2, V2CryptoError, X25519PublicKey,
-    decode_base64url_strict_v2, encode_base64url_v2, receive_dm_v2, recipient_entry_for_device_v2,
-    retry_outbound_send_v2, send_dm_v2, verify_dm_envelope_v2,
+    answer_inbound_handshake_v2, decode_base64url_strict_v2, encode_base64url_v2, receive_dm_v2,
+    retry_outbound_send_v2, send_dm_v2,
 };
 // The outcome/action vocabulary is defined by the v2 kernel; the facade names those kernel types
 // directly, as `fscp_facade` already does for the v1/v2 wire helpers.
@@ -1413,7 +1413,9 @@ impl WebFscpV2Store {
     ///
     /// This device's recipient view is built from the stored material ids, so the host never
     /// names its own key. The kernel owns the replay gate, verification, unwrap and both
-    /// persistence writes.
+    /// persistence writes. A wire announcing a session this device does not hold yet is a first
+    /// contact: its PQXDH handshake is answered from the verified envelope, then the same wire is
+    /// opened.
     ///
     /// # Errors
     ///
@@ -1467,9 +1469,18 @@ impl WebFscpV2Store {
         let outcome = match receive_dm_v2(&mut store, &input, rng).await {
             Ok(outcome) => outcome,
             // First contact: the wire announces a PQXDH handshake this device has not answered
-            // yet. Answer it from the verified envelope, then open the very same wire.
+            // yet. The kernel answers it from the verified envelope, then the same wire is opened.
             Err(FscpV2ReceiveError::MissingSession { session_id }) => {
-                establish_inbound_from_wire(&mut store, &request.wire, &own, &session_id).await?;
+                answer_inbound_handshake_v2(
+                    &material,
+                    &mut store,
+                    &owner,
+                    &request.wire,
+                    &own,
+                    &session_id,
+                )
+                .await
+                .map_err(map_first_contact_error)?;
                 receive_dm_v2(&mut store, &input, rng).await?
             }
             Err(error) => return Err(error.into()),
@@ -1511,86 +1522,21 @@ fn own_plaintext_json(record: &WebV2OwnPlaintext) -> Result<String, WebFscpV2Fac
 }
 
 // ---------------------------------------------------------------------------
-// First-contact inbound establishment
+// First-contact error mapping
 // ---------------------------------------------------------------------------
 
-/// Answer the PQXDH handshake a first-contact wire announces, then let the caller retry receive.
-///
-/// The wire is verified first (both signatures and the sender bundle), so the sender identity DH
-/// key and the envelope ids come from the authenticated bundle, never from caller-supplied facts.
-/// The `sessionId` of the recipient entry and of the handshake must agree with the one the receive
-/// entry looked up. A session that already exists is not an error: a redelivered first message
-/// must not reset the advanced ratchet, so the caller just retries the receive.
-async fn establish_inbound_from_wire(
-    store: &mut &WebFscpV2Store,
-    wire: &str,
-    own: &OwnEnvelopeRecipientV2,
-    announced_session_id: &str,
-) -> Result<(), WebFscpV2FacadeError> {
-    let material = store
-        .device_material()?
-        .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
-    let verified = verify_dm_envelope_v2(wire).map_err(FscpV2ReceiveError::Envelope)?;
-    let envelope = verified.envelope();
-    let recipient =
-        recipient_entry_for_device_v2(envelope, own).map_err(FscpV2ReceiveError::Envelope)?;
-    if recipient.ratchet_header.session_id_base64_url != announced_session_id {
-        return Err(WebFscpV2FacadeError::Malformed("receive session id"));
-    }
-    let handshake = recipient
-        .handshake
-        .as_ref()
-        .ok_or(WebFscpV2FacadeError::Malformed("missing handshake"))?;
-    if handshake.session_id_base64_url != announced_session_id {
-        return Err(WebFscpV2FacadeError::Malformed("handshake session id"));
-    }
-    let bundle_value = envelope
-        .sender_device_key_bundle
-        .as_ref()
-        .ok_or(WebFscpV2FacadeError::Malformed("senderDeviceKeyBundle"))?;
-    let sender_bundle = ActiveDeviceBundleV2::verify(bundle_value)?;
-
-    let raw_ephemeral = decode_base64url_strict_v2(&handshake.ephemeral_public_key_base64_url)
-        .map_err(|_| WebFscpV2FacadeError::Malformed("ephemeralPublicKeyBase64Url"))?;
-    let ephemeral_public_key = X25519PublicKey::from_slice(&raw_ephemeral)
-        .map_err(|_| WebFscpV2FacadeError::Malformed("ephemeralPublicKeyBase64Url"))?;
-    let raw_ciphertext = decode_base64url_strict_v2(&handshake.kem_ciphertext_base64_url)
-        .map_err(|_| WebFscpV2FacadeError::Malformed("mlKemCiphertextBase64Url"))?;
-    let ml_kem_ciphertext = MlKem768Ciphertext::from_bytes(&raw_ciphertext)?
-        .as_bytes()
-        .to_vec();
-    let handshake_input = HandshakeInputV2 {
-        recipient_device_key_id: handshake.recipient_device_key_id,
-        recipient_signed_pre_key_id: handshake.recipient_signed_pre_key_id,
-        recipient_one_time_pre_key_id: handshake.recipient_one_time_pre_key_id,
-        ephemeral_public_key,
-        ml_kem_ciphertext,
-    };
-    let raw_ratchet_dh = decode_base64url_strict_v2(&recipient.ratchet_header.dh_public_base64_url)
-        .map_err(|_| WebFscpV2FacadeError::Malformed("ratchetHeader.dhPublicBase64Url"))?;
-    let initiator_ratchet_dh_public_key = X25519PublicKey::from_slice(&raw_ratchet_dh)
-        .map_err(|_| WebFscpV2FacadeError::Malformed("ratchetHeader.dhPublicBase64Url"))?;
-
-    let owner = store.owner_norm().to_owned();
-    match material
-        .establish_inbound_session(
-            store,
-            &owner,
-            envelope.sender_user_uuid,
-            envelope.sender_device_uuid,
-            envelope.key_epoch_id,
-            *sender_bundle.identity_dh_public_key(),
-            &handshake_input,
-            &recipient.ratchet_header.session_id_base64_url,
-            initiator_ratchet_dh_public_key,
-        )
-        .await
-    {
-        Ok(_) => Ok(()),
-        Err(FscpV2MaterialSessionError::Session(FscpV2SessionError::SessionAlreadyExists {
-            ..
-        })) => Ok(()),
-        Err(error) => Err(error.into()),
+/// Map the kernel first-contact refusal onto the facade error.
+fn map_first_contact_error(
+    error: FscpV2FirstContactError<WebFscpV2StoreError>,
+) -> WebFscpV2FacadeError {
+    match error {
+        FscpV2FirstContactError::Envelope(error) => {
+            WebFscpV2FacadeError::Receive(FscpV2ReceiveError::Envelope(error))
+        }
+        FscpV2FirstContactError::Malformed(field) => WebFscpV2FacadeError::Malformed(field),
+        FscpV2FirstContactError::Material(error) => WebFscpV2FacadeError::Session(error),
+        // A future kernel variant is refused instead of being treated as a known answer.
+        _ => WebFscpV2FacadeError::Malformed("firstContact"),
     }
 }
 

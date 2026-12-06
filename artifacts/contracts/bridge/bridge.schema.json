@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flora-bridge-contracts",
-  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged.",
-  "x-bridge-version": 4,
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged.",
+  "x-bridge-version": 5,
   "$defs": {
     "BridgeHandshake": {
       "title": "BridgeHandshake",
@@ -808,6 +808,43 @@
               "type": "null"
             }
           ]
+        }
+      }
+    },
+    "FscpV2DeviceBundlesRequest": {
+      "title": "FscpV2DeviceBundlesRequest",
+      "description": "Payload of the fscp.v2.deviceBundles command: the owner whose device bundles the UI reads for the enrollment and approved states. The request carries no key material.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ownerUserUuid"],
+      "properties": {
+        "ownerUserUuid": {
+          "description": "Owner account id; normalized inside the core.",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2DeviceBundlesDto": {
+      "title": "FscpV2DeviceBundlesDto",
+      "description": "Payload of the fscp.v2.bundles event, correlated with the fscp.v2.deviceBundles command: the public signed §3.2 UserDeviceKey objects of this device. pendingBundle serves enrollment, activeBundle the approved state; private key material never crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "pendingBundle", "activeBundle"],
+      "properties": {
+        "requestId": {
+          "description": "request_id of the fscp.v2.deviceBundles command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pendingBundle": {
+          "description": "Public signed §3.2 pending UserDeviceKey bundle of this device, as published for enrollment.",
+          "type": "object"
+        },
+        "activeBundle": {
+          "description": "Public signed §3.2 active UserDeviceKey bundle of this device, as published for the approved state.",
+          "type": "object"
         }
       }
     },

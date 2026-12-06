@@ -14,10 +14,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flora_client_bridge_contracts::{
-    FscpV2DeviceRefDto, FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest,
-    FscpV2HandshakeDto, FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto,
-    FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SendDmRequest,
-    FscpV2SendRecipientDto, FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto,
+    FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto,
+    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
+    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest,
+    FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SendDmRequest, FscpV2SendRecipientDto,
+    FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto,
 };
 use flora_client_native::{
     FscpV2DeviceMaterialSpecV2, FscpV2ReceiveOutcomeV2, HandshakeInputV2, NativeV2DeviceRef,
@@ -50,6 +51,46 @@ pub(crate) fn material_ensure(request_id: u64, request: FscpV2MaterialEnsureRequ
             has_material: true,
         }),
         Err(error) => failed("fscp.v2.materialEnsure", format!("{error}")),
+    }
+}
+
+/// `fscp.v2.deviceBundles`: return the public §3.2 bundles of the stored material.
+///
+/// Missing material is a typed rejection: the owner store exists but holds no device material,
+/// so no bundle can be signed. No private half is read on the way out.
+pub(crate) fn device_bundles(request_id: u64, request: FscpV2DeviceBundlesRequest) -> JobOutcome {
+    let store = match store_of(&request.owner_user_uuid) {
+        Ok(store) => store,
+        Err(error) => return blank_owner(error),
+    };
+    let store = lock_store(&store);
+    match store.device_bundles() {
+        Ok(bundles) => {
+            let (Some(pending_bundle), Some(active_bundle)) = (
+                bundle_object(bundles.pending),
+                bundle_object(bundles.active),
+            ) else {
+                // The kernel verifiers only accept objects; a future non-object fails closed.
+                return failed(
+                    "fscp.v2.deviceBundles",
+                    "the stored material assembled a non-object bundle".to_owned(),
+                );
+            };
+            JobOutcome::V2DeviceBundles(FscpV2DeviceBundlesDto {
+                request_id,
+                pending_bundle,
+                active_bundle,
+            })
+        }
+        Err(error) => failed("fscp.v2.deviceBundles", format!("{error}")),
+    }
+}
+
+/// Narrow a material-verified bundle to the closed object the bridge DTO carries.
+fn bundle_object(bundle: serde_json::Value) -> Option<serde_json::Map<String, serde_json::Value>> {
+    match bundle {
+        serde_json::Value::Object(map) => Some(map),
+        _ => None,
     }
 }
 

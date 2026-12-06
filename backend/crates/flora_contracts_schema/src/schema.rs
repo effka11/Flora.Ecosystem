@@ -30,11 +30,11 @@ use crate::generated::bridge_contracts::{
     BridgeHandshake, BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest,
-    FscpV2HandshakeDto, FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto,
-    FscpV2ReceiveDmRequest, FscpV2ReceivedDto, FscpV2SendDmRequest, FscpV2SentDto,
-    FscpV2SessionDto, SessionSignOutRequest, SessionStateDto, StateSnapshotDto,
-    StateSnapshotRequest,
+    FscpSyncOnLoginRequest, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
+    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
+    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceivedDto,
+    FscpV2SendDmRequest, FscpV2SentDto, FscpV2SessionDto, SessionSignOutRequest, SessionStateDto,
+    StateSnapshotDto, StateSnapshotRequest,
 };
 use crate::generated::epoch_check::{FscpEpochCheckRequest, FscpEpochCheckResponse};
 use crate::generated::feed::{
@@ -245,6 +245,21 @@ pub const FSCP_V2_RECEIVED_GREEN: &str =
 /// `FscpV2ReceivedDto` with an undeclared outcome; must be rejected.
 pub const FSCP_V2_RECEIVED_UNKNOWN_OUTCOME: &str =
     "artifacts/contracts/bridge/fixtures/fscp_v2_received.red.unknown_outcome.json";
+/// Valid `FscpV2DeviceBundlesRequest`.
+pub const FSCP_V2_DEVICE_BUNDLES_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_device_bundles_request.green.json";
+/// `FscpV2DeviceBundlesRequest` with an undeclared field; must be rejected.
+pub const FSCP_V2_DEVICE_BUNDLES_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_device_bundles_request.red.unknown_field.json";
+/// Valid `FscpV2DeviceBundlesDto` (both public bundles present).
+pub const FSCP_V2_DEVICE_BUNDLES_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_device_bundles.green.json";
+/// `FscpV2DeviceBundlesDto` without `activeBundle`; must be rejected.
+pub const FSCP_V2_DEVICE_BUNDLES_MISSING_ACTIVE_BUNDLE: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_device_bundles.red.missing_active_bundle.json";
+/// `FscpV2DeviceBundlesDto` with a null `activeBundle`; must be rejected.
+pub const FSCP_V2_DEVICE_BUNDLES_NULL_ACTIVE_BUNDLE: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_device_bundles.red.null_active_bundle.json";
 /// Generated `FscpContractsManifest` schema.
 pub const FSCP_CONTRACTS_SCHEMA: &str = "artifacts/contracts/fscp-contracts.schema.json";
 
@@ -729,8 +744,8 @@ const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// `BridgeHandshake` keeps the published envelope's snake_case fields; every other object is
 /// camelCase (`ffi_abi.md` §2, ADR-22). Version 2 adds the async FSCP surface and the host
 /// transport seam; version 3 adds the local material lifecycle; version 4 the FCS-2
-/// directed-session surface (`FCS2-5b`).
-const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 29] = [
+/// directed-session surface; version 5 the device-bundle read surface (`FCS2-5b`).
+const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 31] = [
     ("BridgeHandshake", &["bridge_abi_version", "ui_build_id"]),
     (
         "BridgeTransportRequestDto",
@@ -806,6 +821,11 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 29] = [
             "skipKeyBackupUpload",
         ],
     ),
+    (
+        "FscpV2DeviceBundlesDto",
+        &["activeBundle", "pendingBundle", "requestId"],
+    ),
+    ("FscpV2DeviceBundlesRequest", &["ownerUserUuid"]),
     (
         "FscpV2DeviceRefDto",
         &["deviceKeyId", "deviceUuid", "userUuid"],
@@ -1004,7 +1024,7 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 12] = [
     ),
 ];
 /// Bridge counter fields: non-negative `uint64` inside the JS safe-integer range.
-const BRIDGE_COUNTERS: [(&str, &str); 20] = [
+const BRIDGE_COUNTERS: [(&str, &str); 21] = [
     ("BridgeTransportRequestDto", "transportId"),
     ("BridgeTransportResponseDto", "transportId"),
     ("CommandResultDto", "requestId"),
@@ -1018,6 +1038,7 @@ const BRIDGE_COUNTERS: [(&str, &str); 20] = [
     ("FscpEpochEventDto", "requestId"),
     ("FscpEpochEventDto", "sequence"),
     ("FscpMaterialEventDto", "requestId"),
+    ("FscpV2DeviceBundlesDto", "requestId"),
     ("FscpV2MaterialStateDto", "requestId"),
     ("FscpV2ReceivedDto", "requestId"),
     ("FscpV2SentDto", "requestId"),
@@ -1508,11 +1529,11 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
 /// The bridge command/event contract stays a closed, additive surface: object DTOs are closed
 /// with explicit nulls, enums are closed, counters are JS-safe `uint64` and the snapshot
 /// request names its kinds (`ffi_abi.md` §1-§4, ADR-22). Version 2 adds the async FSCP commands
-/// and the host transport seam, version 3 the local material lifecycle, without touching an
-/// earlier kind, field or layout.
+/// and the host transport seam, version 3 the local material lifecycle and version 5 the
+/// device-bundle read surface, without touching an earlier kind, field or layout.
 fn assert_bridge_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(4) {
-        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 4");
+    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(5) {
+        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 5");
     }
     let defs = defs_of(BRIDGE_SCHEMA, schema)?;
     let mut inventory = BRIDGE_OBJECT_FIELDS
@@ -1625,6 +1646,7 @@ fn assert_bridge_contract(schema: &Value) -> Result<()> {
     }
     assert_bridge_async_surface(defs)?;
     assert_bridge_v2_surface(defs)?;
+    assert_bridge_device_bundles(defs)?;
     Ok(())
 }
 
@@ -1681,6 +1703,20 @@ fn assert_bridge_v2_surface(defs: &serde_json::Map<String, Value>) -> Result<()>
     )?;
     if pre_keys.get("maxItems").and_then(Value::as_u64) != Some(48) {
         bail!("{BRIDGE_SCHEMA}: $defs.FscpV2MaterialEnsureRequest.oneTimePreKeyIds must cap at 48");
+    }
+    Ok(())
+}
+
+/// The device-bundle read surface (`FCS2-5b`): both §3.2 bundles travel as public JSON
+/// objects and stay non-nullable, so a later edit cannot degrade them into opaque strings.
+fn assert_bridge_device_bundles(defs: &serde_json::Map<String, Value>) -> Result<()> {
+    for field in ["pendingBundle", "activeBundle"] {
+        let bundle = property_of(BRIDGE_SCHEMA, defs, "FscpV2DeviceBundlesDto", field)?;
+        if bundle.get("type").and_then(Value::as_str) != Some("object") || declares_null(bundle) {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.FscpV2DeviceBundlesDto.{field} must be a non-nullable JSON object"
+            );
+        }
     }
     Ok(())
 }
@@ -2600,6 +2636,11 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
         ("FscpV2SentDto", FSCP_V2_SENT_GREEN),
         ("FscpV2ReceiveDmRequest", FSCP_V2_RECEIVE_DM_REQUEST_GREEN),
         ("FscpV2ReceivedDto", FSCP_V2_RECEIVED_GREEN),
+        (
+            "FscpV2DeviceBundlesRequest",
+            FSCP_V2_DEVICE_BUNDLES_REQUEST_GREEN,
+        ),
+        ("FscpV2DeviceBundlesDto", FSCP_V2_DEVICE_BUNDLES_GREEN),
     ] {
         accept_instance(BRIDGE_SCHEMA, schema, definition, fixture)?;
     }
@@ -2631,6 +2672,8 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<FscpV2SentDto>(FSCP_V2_SENT_GREEN)?;
     accept_fixture::<FscpV2ReceiveDmRequest>(FSCP_V2_RECEIVE_DM_REQUEST_GREEN)?;
     accept_fixture::<FscpV2ReceivedDto>(FSCP_V2_RECEIVED_GREEN)?;
+    accept_fixture::<FscpV2DeviceBundlesRequest>(FSCP_V2_DEVICE_BUNDLES_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2DeviceBundlesDto>(FSCP_V2_DEVICE_BUNDLES_GREEN)?;
 
     for (definition, fixture, why) in [
         (
@@ -2808,6 +2851,21 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             FSCP_V2_RECEIVED_UNKNOWN_OUTCOME,
             "the receive outcome vocabulary is closed",
         ),
+        (
+            "FscpV2DeviceBundlesRequest",
+            FSCP_V2_DEVICE_BUNDLES_REQUEST_UNKNOWN_FIELD,
+            "the device-bundle request is closed",
+        ),
+        (
+            "FscpV2DeviceBundlesDto",
+            FSCP_V2_DEVICE_BUNDLES_MISSING_ACTIVE_BUNDLE,
+            "both public device bundles are explicit",
+        ),
+        (
+            "FscpV2DeviceBundlesDto",
+            FSCP_V2_DEVICE_BUNDLES_NULL_ACTIVE_BUNDLE,
+            "both public device bundles are non-nullable",
+        ),
     ] {
         reject_instance(BRIDGE_SCHEMA, schema, definition, fixture, why)?;
     }
@@ -2888,6 +2946,18 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     reject_fixture::<FscpV2ReceivedDto>(
         FSCP_V2_RECEIVED_UNKNOWN_OUTCOME,
         "the receive outcome vocabulary is closed",
+    )?;
+    reject_fixture::<FscpV2DeviceBundlesRequest>(
+        FSCP_V2_DEVICE_BUNDLES_REQUEST_UNKNOWN_FIELD,
+        "the device-bundle request is closed",
+    )?;
+    reject_fixture::<FscpV2DeviceBundlesDto>(
+        FSCP_V2_DEVICE_BUNDLES_MISSING_ACTIVE_BUNDLE,
+        "both public device bundles are explicit",
+    )?;
+    reject_fixture::<FscpV2DeviceBundlesDto>(
+        FSCP_V2_DEVICE_BUNDLES_NULL_ACTIVE_BUNDLE,
+        "both public device bundles are non-nullable",
     )?;
     // `state_snapshot_request.red.empty_kinds.json` is rejected by the schema only: typify has
     // no `minItems` for a `Vec`, so the generated type accepts an empty list and the FFI
