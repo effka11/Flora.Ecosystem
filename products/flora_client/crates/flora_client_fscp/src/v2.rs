@@ -34,10 +34,10 @@ use std::error::Error;
 use fscp_client::v2::{
     BuiltDmEnvelopeV2, DmEnvelopeInputV2, EnvelopeError, InboundRejectV2, InboundReplayRejectionV2,
     InboundReplayVerdictV2, MessageEnvelopeV2, OutboundError, PendingDeviceBundleV2,
-    PqxdhInitiatorInput, PqxdhResponderInput, RecipientV2, SendAttemptOutcomeV2, SendRetryActionV2,
-    build_dm_envelope_v2, classify_inbound_replay_v2, derive_pqxdh_initiator,
-    derive_pqxdh_responder, inbound_gate_from_verdict_v2, inbound_replay_keys_v2, retry_wire_v2,
-    send_retry_action_v2, stored_inbound_result_v2,
+    PqxdhInitiatorInput, PqxdhResponderInput, RecipientV2, build_dm_envelope_v2,
+    classify_inbound_replay_v2, derive_pqxdh_initiator, derive_pqxdh_responder,
+    inbound_gate_from_verdict_v2, inbound_replay_keys_v2, retry_wire_v2, send_retry_action_v2,
+    stored_inbound_result_v2,
 };
 
 // The port payload types a platform adapter must name to implement
@@ -49,15 +49,17 @@ pub use fscp_client::v2::{
     FSCP_V2_DECRYPT_COMPROMISE_THRESHOLD, FscpV2SessionRole, FscpV2SessionState,
     FscpV2SessionStatus, HandshakeInputV2, MessageReplayKeyV2, OpenedDmEnvelopeV2,
     OwnEnvelopeRecipientV2, PersistedOutboundSendV2, PqxdhError, RatchetError, RatchetHeader,
-    RatchetPositionV2, RecipientEnvelopeInputV2, ResponderOneTimePreKey, SenderDeviceStatusV2,
-    SenderInboundStateV2, StateBackupError, StoredInboundResultV2, VerifiedDmEnvelopeV2,
-    decode_base64url_strict_v2, encode_base64url_v2, open_verified_dm_envelope_v2,
-    recipient_entry_for_device_v2, restore_session_from_ratchet_state_v2, verify_dm_envelope_v2,
+    RatchetPositionV2, RecipientEnvelopeInputV2, ResponderOneTimePreKey, SafetyNumberError,
+    SafetyNumberIdentityV2, SafetyNumberV2, SendAttemptOutcomeV2, SendRetryActionV2,
+    SenderDeviceStatusV2, SenderInboundStateV2, StateBackupError, StoredInboundResultV2,
+    VerifiedDmEnvelopeV2, decode_base64url_strict_v2, encode_base64url_v2,
+    open_verified_dm_envelope_v2, recipient_entry_for_device_v2,
+    restore_session_from_ratchet_state_v2, safety_number_v2, verify_dm_envelope_v2,
 };
 // `EnvelopeRecipientPolicyV2` names these per-device entries; hosts build the
 // policy snapshot, so the entry type is part of the same public surface.
-pub use fscp_core::v2::DeviceKeyRefV2;
 use fscp_core::v2::EnvelopeErrorV2;
+pub use fscp_core::v2::{DeviceKeyRefV2, FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES};
 // The RNG trait and the key/ciphertext types the v2 orchestration signatures name. Adapters bound
 // their own RNG wrapper on the trait and name the crypto types through this crate, without adding
 // a direct `fscp-crypto` edge (`next_architecture.md` §8.1).

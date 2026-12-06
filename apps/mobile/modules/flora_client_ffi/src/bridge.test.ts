@@ -24,6 +24,10 @@ import type {
   FscpV2EstablishOutboundRequest,
   FscpV2MaterialStateDto,
   FscpV2ReceivedDto,
+  FscpV2SafetyNumberDto,
+  FscpV2SafetyNumberRequest,
+  FscpV2SendRetryDto,
+  FscpV2SendRetryRequest,
   FscpV2SentDto,
   FscpV2SessionDto,
 } from "./bridge";
@@ -88,10 +92,12 @@ describe("the published ABI numbering", () => {
     expect(eventMask(EVENT_KIND.fscpV2Sent)).toBe(1 << 11);
     expect(eventMask(EVENT_KIND.fscpV2Received)).toBe(1 << 12);
     expect(eventMask(EVENT_KIND.fscpV2Bundles)).toBe(1 << 13);
-    expect(ALL_EVENTS_MASK).toBe(0x3fff);
+    expect(eventMask(EVENT_KIND.fscpV2SafetyNumber)).toBe(1 << 14);
+    expect(eventMask(EVENT_KIND.fscpV2SendRetry)).toBe(1 << 15);
+    expect(ALL_EVENTS_MASK).toBe(0xffff);
     expect(FFI_MAX_PAYLOAD).toBe(256 * 1024);
     expect(eventMask(0)).toBe(0);
-    expect(eventMask(EVENT_KIND.fscpV2Bundles + 1)).toBe(0);
+    expect(eventMask(EVENT_KIND.fscpV2SendRetry + 1)).toBe(0);
   });
 
   it("refuses an unknown native status code instead of returning undefined", () => {
@@ -394,14 +400,14 @@ describe("the FCS-2 directed-session surface (bridge schema v4)", () => {
     expect(subscribe).toHaveBeenCalledWith(1 << 12);
   });
 
-  it("accepts the last v2 frame kind and rejects the kind past the ABI", () => {
+  it("accepts every v2 frame kind up to the ABI bound and rejects the next one", () => {
     const native = fakeNative();
     const bridge = createFloraClientFfiBridge(native);
     const seen: FloraClientFfiFrame[] = [];
     bridge.onEvent((value) => {
       seen.push(value);
     });
-    bridge.subscribe([EVENT_KIND.fscpV2Bundles]);
+    bridge.subscribe([EVENT_KIND.fscpV2Bundles, EVENT_KIND.fscpV2SendRetry]);
 
     const bundles: FscpV2DeviceBundlesDto = {
       activeBundle: { deviceKeyId: "active-device-key" },
@@ -409,11 +415,15 @@ describe("the FCS-2 directed-session surface (bridge schema v4)", () => {
       requestId: 9,
     };
     native.emit(frame(EVENT_KIND.fscpV2Bundles, bundles));
-    native.emit(frame(EVENT_KIND.fscpV2Bundles + 1, {}));
+    native.emit(frame(EVENT_KIND.fscpV2SendRetry, {}));
+    native.emit(frame(EVENT_KIND.fscpV2SendRetry + 1, {}));
 
-    expect(seen.map((value) => value.kind)).toEqual([EVENT_KIND.fscpV2Bundles]);
+    expect(seen.map((value) => value.kind)).toEqual([
+      EVENT_KIND.fscpV2Bundles,
+      EVENT_KIND.fscpV2SendRetry,
+    ]);
 
-    native.pollEvents = () => [frame(EVENT_KIND.fscpV2Bundles + 1, {})];
+    native.pollEvents = () => [frame(EVENT_KIND.fscpV2SendRetry + 1, {})];
     expect(() => bridge.pollEvents()).toThrow(/malformed event frame/);
   });
 
@@ -470,7 +480,7 @@ describe("the device-bundle read surface (bridge schema v5)", () => {
     expect(COMMAND_KIND.fscpV2DeviceBundles).toBe(17);
     expect(eventMask(EVENT_KIND.fscpV2Bundles)).toBe(1 << 13);
     expect(eventMask(EVENT_KIND.fscpV2Bundles) & ALL_EVENTS_MASK).toBe(1 << 13);
-    expect(eventMask(EVENT_KIND.fscpV2Bundles + 1)).toBe(0);
+    expect(eventMask(EVENT_KIND.fscpV2SendRetry + 1)).toBe(0);
   });
 
   it("decodes the bundles event with both public bundles preserved", () => {
@@ -504,6 +514,101 @@ describe("the device-bundle read surface (bridge schema v5)", () => {
     expect(native.commands[0].kind).toBe(COMMAND_KIND.fscpV2DeviceBundles);
     expect(native.commands[0].payload).toBe(JSON.stringify(request));
     expect(JSON.parse(String(native.commands[0].payload))).toEqual({ ownerUserUuid: "owner-1" });
+  });
+});
+
+describe("the safety-number and send-retry surface (bridge schema v6)", () => {
+  it("pins the v6 event and command kinds to the ABI numbering", () => {
+    expect(EVENT_KIND.fscpV2SafetyNumber).toBe(15);
+    expect(EVENT_KIND.fscpV2SendRetry).toBe(16);
+    expect(COMMAND_KIND.fscpV2SafetyNumber).toBe(18);
+    expect(COMMAND_KIND.fscpV2SendRetry).toBe(19);
+  });
+
+  it("maps event 16 to mask bit 15 and refuses event 17", () => {
+    expect(eventMask(EVENT_KIND.fscpV2SafetyNumber)).toBe(1 << 14);
+    expect(eventMask(EVENT_KIND.fscpV2SendRetry)).toBe(1 << 15);
+    expect(eventMask(EVENT_KIND.fscpV2SafetyNumber) & ALL_EVENTS_MASK).toBe(1 << 14);
+    expect(eventMask(EVENT_KIND.fscpV2SendRetry) & ALL_EVENTS_MASK).toBe(1 << 15);
+    expect(eventMask(EVENT_KIND.fscpV2SendRetry + 1)).toBe(0);
+
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const seen: FloraClientFfiFrame[] = [];
+    bridge.onEvent((value) => {
+      seen.push(value);
+    });
+    bridge.subscribe([EVENT_KIND.fscpV2SendRetry]);
+
+    native.emit(frame(EVENT_KIND.fscpV2SendRetry, {}));
+    native.emit(frame(EVENT_KIND.fscpV2SendRetry + 1, {}));
+
+    expect(seen.map((value) => value.kind)).toEqual([EVENT_KIND.fscpV2SendRetry]);
+  });
+
+  it("decodes the safety-number and send-retry events into their contract DTOs", () => {
+    const safety: FscpV2SafetyNumberDto = {
+      requestId: 31,
+      safetyNumber: "0123456789abcdef".repeat(8),
+    };
+    const retry: FscpV2SendRetryDto = {
+      action: "retryPersistedWire",
+      code: null,
+      messageUuid: "message-1",
+      newMessageUuid: null,
+      requestId: 32,
+      wire: "fscp2:stored-wire",
+    };
+
+    const decode = <K extends 15 | 16>(kind: K, payload: unknown) =>
+      decodeBridgeEvent({ ...frame(kind, payload), kind });
+
+    expect(decode(EVENT_KIND.fscpV2SafetyNumber, safety)).toEqual(safety);
+    expect(decode(EVENT_KIND.fscpV2SendRetry, retry)).toEqual(retry);
+  });
+
+  it("serializes both v6 commands with their exact fields", () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const safetyRequest: FscpV2SafetyNumberRequest = {
+      conversationUuid: "conversation-1",
+      first: {
+        ed25519PublicKeyBase64Url: "ed-1",
+        keyEpochId: "epoch-1",
+        mlDsa65PublicKeyBase64Url: "ml-1",
+        userUuid: "user-1",
+      },
+      second: {
+        ed25519PublicKeyBase64Url: "ed-2",
+        keyEpochId: "epoch-2",
+        mlDsa65PublicKeyBase64Url: "ml-2",
+        userUuid: "user-2",
+      },
+    };
+    const retryRequest: FscpV2SendRetryRequest = {
+      messageUuid: "message-1",
+      outcome: "transportFailure",
+      ownerUserUuid: "owner-1",
+      regeneratedMessageUuid: "message-2",
+    };
+
+    bridge.command(COMMAND_KIND.fscpV2SafetyNumber, safetyRequest);
+    bridge.command(COMMAND_KIND.fscpV2SendRetry, retryRequest);
+
+    expect(native.commands).toEqual([
+      {
+        kind: COMMAND_KIND.fscpV2SafetyNumber,
+        requestId: 1,
+        payload: JSON.stringify(safetyRequest),
+      },
+      {
+        kind: COMMAND_KIND.fscpV2SendRetry,
+        requestId: 2,
+        payload: JSON.stringify(retryRequest),
+      },
+    ]);
+    expect(JSON.parse(String(native.commands[0].payload))).toEqual(safetyRequest);
+    expect(JSON.parse(String(native.commands[1].payload))).toEqual(retryRequest);
   });
 });
 

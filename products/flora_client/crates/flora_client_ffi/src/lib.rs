@@ -1422,6 +1422,8 @@ mod tests {
             key_epoch_id: String,
             device_key_id: String,
             identity_dh_public_key_base64_url: String,
+            account_ed25519_public_key_base64_url: String,
+            account_ml_dsa_65_public_key_base64_url: String,
         }
 
         fn payload(value: &serde_json::Value) -> Vec<u8> {
@@ -1439,6 +1441,7 @@ mod tests {
                 .device_material()
                 .expect("the store is readable")
                 .expect("material exists after materialEnsure");
+            let (account_ed25519, account_ml_dsa_65) = material.account_identity_public();
             DeviceFacts {
                 bundle: material
                     .active_device_bundle()
@@ -1450,6 +1453,8 @@ mod tests {
                 identity_dh_public_key_base64_url: encode_base64url_v2(
                     material.identity_dh_public_key().as_bytes(),
                 ),
+                account_ed25519_public_key_base64_url: encode_base64url_v2(&account_ed25519),
+                account_ml_dsa_65_public_key_base64_url: encode_base64url_v2(&account_ml_dsa_65),
             }
         }
 
@@ -1599,6 +1604,69 @@ mod tests {
                     "mlKemCiphertextBase64Url": handshake["kemCiphertextBase64Url"],
                 }),
             )
+        }
+
+        /// One endpoint identity as the bridge safety-number request carries it.
+        fn safety_identity(facts: &DeviceFacts) -> serde_json::Value {
+            serde_json::json!({
+                "userUuid": facts.user_uuid,
+                "keyEpochId": facts.key_epoch_id,
+                "ed25519PublicKeyBase64Url": facts.account_ed25519_public_key_base64_url,
+                "mlDsa65PublicKeyBase64Url": facts.account_ml_dsa_65_public_key_base64_url,
+            })
+        }
+
+        fn safety_request(first: &DeviceFacts, second: &DeviceFacts) -> serde_json::Value {
+            serde_json::json!({
+                "conversationUuid": CONVERSATION_UUID,
+                "first": safety_identity(first),
+                "second": safety_identity(second),
+            })
+        }
+
+        /// Both ends ensured, A's outbound session established and one real DM sent.
+        struct SentDm {
+            facts_a: DeviceFacts,
+            facts_b: DeviceFacts,
+            session_id: String,
+            handshake: serde_json::Value,
+            wire: String,
+        }
+
+        fn sent_dm(first_id: u64) -> SentDm {
+            let facts_a = ensure(first_id, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+            let facts_b = ensure(first_id + 1, B_USER, B_DEVICE, B_EPOCH, B_SIGNED_PRE_KEY);
+            assert_eq!(establish_outbound(first_id + 2, &facts_a, &facts_b), FFI_OK);
+            let frames = wait_for_completion(first_id + 2);
+            let session = frames_of(&frames, event_kind::FSCP_V2_SESSION);
+            assert_eq!(session.len(), 1);
+            let session_id = session[0]["sessionId"]
+                .as_str()
+                .expect("session id")
+                .to_owned();
+            let handshake = session[0]["handshake"].clone();
+            let send = send_request(
+                &facts_a,
+                &facts_b,
+                &session_id,
+                &handshake,
+                &facts_a.key_epoch_id,
+            );
+            assert_eq!(
+                command(command_kind::FSCP_V2_SEND_DM, first_id + 3, &payload(&send)),
+                FFI_OK
+            );
+            let frames = wait_for_completion(first_id + 3);
+            let sent = frames_of(&frames, event_kind::FSCP_V2_SENT);
+            assert_eq!(sent.len(), 1);
+            let wire = sent[0]["wire"].as_str().expect("the wire").to_owned();
+            SentDm {
+                facts_a,
+                facts_b,
+                session_id,
+                handshake,
+                wire,
+            }
         }
 
         #[test]
@@ -2088,9 +2156,9 @@ mod tests {
             scoped(|| {
                 assert_eq!(handshake(1), FFI_OK);
                 assert_eq!(
-                    command(18, 71, b"{}"),
+                    command(20, 71, b"{}"),
                     FFI_UNSUPPORTED_KIND,
-                    "the command table ends at fscp.v2.deviceBundles"
+                    "the command table ends at fscp.v2.sendRetry"
                 );
                 assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
                 let oversized = vec![b'x'; FFI_MAX_PAYLOAD + 1];
@@ -2098,6 +2166,196 @@ mod tests {
                     command(command_kind::FSCP_V2_RECEIVE_DM, 72, &oversized),
                     FFI_PAYLOAD_TOO_LARGE
                 );
+            });
+        }
+
+        #[test]
+        fn the_safety_number_command_returns_the_kernel_hex() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let facts_a = ensure(301, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                let facts_b = ensure(302, B_USER, B_DEVICE, B_EPOCH, B_SIGNED_PRE_KEY);
+
+                let request = safety_request(&facts_a, &facts_b);
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SAFETY_NUMBER, 303, &payload(&request)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(303);
+                let events = frames_of(&frames, event_kind::FSCP_V2_SAFETY_NUMBER);
+                assert_eq!(events.len(), 1, "one safety event per command");
+                assert_eq!(events[0]["requestId"].as_u64(), Some(303));
+                let number = events[0]["safetyNumber"]
+                    .as_str()
+                    .expect("the safety number");
+                assert_eq!(number.len(), 128);
+                assert!(
+                    number
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                    "{number}"
+                );
+                assert_eq!(
+                    completion_for(&frames, 303).expect("completion")["status"],
+                    "ok"
+                );
+
+                // Swapping the two identities does not change the kernel number.
+                let swapped = safety_request(&facts_b, &facts_a);
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SAFETY_NUMBER, 304, &payload(&swapped)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(304);
+                let events = frames_of(&frames, event_kind::FSCP_V2_SAFETY_NUMBER);
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0]["safetyNumber"], number);
+            });
+        }
+
+        #[test]
+        fn a_malformed_safety_identity_is_rejected() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let facts_a = ensure(311, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                let facts_b = ensure(312, B_USER, B_DEVICE, B_EPOCH, B_SIGNED_PRE_KEY);
+
+                let mut short_key = safety_request(&facts_a, &facts_b);
+                short_key["first"]["ed25519PublicKeyBase64Url"] =
+                    serde_json::Value::String(encode_base64url_v2(&[0_u8; 31]));
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SAFETY_NUMBER,
+                        313,
+                        &payload(&short_key)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(313);
+                assert!(frames_of(&frames, event_kind::FSCP_V2_SAFETY_NUMBER).is_empty());
+                let completion = completion_for(&frames, 313).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+
+                let mut bad_uuid = safety_request(&facts_a, &facts_b);
+                bad_uuid["second"]["userUuid"] = serde_json::Value::String("not-a-uuid".to_owned());
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SAFETY_NUMBER,
+                        314,
+                        &payload(&bad_uuid)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(314);
+                assert!(frames_of(&frames, event_kind::FSCP_V2_SAFETY_NUMBER).is_empty());
+                let completion = completion_for(&frames, 314).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+                assert!(
+                    completion["error"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("second.userUuid")),
+                    "{completion}"
+                );
+            });
+        }
+
+        #[test]
+        fn the_send_retry_command_replays_the_exact_wire_then_clears_it() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let sent = sent_dm(401);
+
+                let retry = serde_json::json!({
+                    "ownerUserUuid": sent.facts_a.user_uuid,
+                    "messageUuid": MESSAGE_UUID,
+                    "outcome": "transportFailure",
+                    "regeneratedMessageUuid": "0192f3a4-5b6c-7d8e-9f01-0000000006a2",
+                });
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SEND_RETRY, 405, &payload(&retry)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(405);
+                let events = frames_of(&frames, event_kind::FSCP_V2_SEND_RETRY);
+                assert_eq!(events.len(), 1, "one retry event per command");
+                assert_eq!(events[0]["requestId"].as_u64(), Some(405));
+                assert_eq!(events[0]["action"], "retryPersistedWire");
+                assert_eq!(events[0]["messageUuid"], MESSAGE_UUID);
+                assert_eq!(events[0]["wire"].as_str(), Some(sent.wire.as_str()));
+                assert!(events[0]["newMessageUuid"].is_null());
+                assert!(events[0]["code"].is_null());
+
+                let acked = serde_json::json!({
+                    "ownerUserUuid": sent.facts_a.user_uuid,
+                    "messageUuid": MESSAGE_UUID,
+                    "outcome": "acked",
+                    "regeneratedMessageUuid": "0192f3a4-5b6c-7d8e-9f01-0000000006a3",
+                });
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SEND_RETRY, 406, &payload(&acked)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(406);
+                let events = frames_of(&frames, event_kind::FSCP_V2_SEND_RETRY);
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0]["action"], "clearStored");
+                assert!(events[0]["wire"].is_null());
+                assert!(events[0]["newMessageUuid"].is_null());
+
+                // The ack cleared the record: a second retry is a typed rejection.
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SEND_RETRY, 407, &payload(&acked)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(407);
+                assert!(frames_of(&frames, event_kind::FSCP_V2_SEND_RETRY).is_empty());
+                let completion = completion_for(&frames, 407).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+
+                // A fresh send resolves an incomplete recipient set to a rebuild: the event
+                // carries the new messageUuid and no wire.
+                let mut second = send_request_without_bundle(
+                    &sent.facts_a,
+                    &sent.facts_b,
+                    &sent.session_id,
+                    &sent.handshake,
+                    &sent.facts_a.key_epoch_id,
+                );
+                second["messageUuid"] = serde_json::json!("0192f3a4-5b6c-7d8e-9f01-0000000006a1");
+                second["messageKeyId"] = second["messageUuid"].clone();
+                second["recipients"][0]["handshake"] = serde_json::Value::Null;
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SEND_DM, 408, &payload(&second)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(408);
+                assert_eq!(frames_of(&frames, event_kind::FSCP_V2_SENT).len(), 1);
+
+                let rebuild = serde_json::json!({
+                    "ownerUserUuid": sent.facts_a.user_uuid,
+                    "messageUuid": "0192f3a4-5b6c-7d8e-9f01-0000000006a1",
+                    "outcome": "recipientsIncomplete",
+                    "regeneratedMessageUuid": "0192f3a4-5b6c-7d8e-9f01-0000000006a4",
+                });
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SEND_RETRY, 409, &payload(&rebuild)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(409);
+                let events = frames_of(&frames, event_kind::FSCP_V2_SEND_RETRY);
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0]["action"], "rebuild");
+                assert_eq!(
+                    events[0]["newMessageUuid"],
+                    "0192f3a4-5b6c-7d8e-9f01-0000000006a4"
+                );
+                assert!(events[0]["wire"].is_null());
             });
         }
 

@@ -21,11 +21,11 @@ use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
     ActiveDeviceBundleV2, FscpV2EstablishedInboundSessionV2, FscpV2EstablishedOutboundSessionV2,
-    FscpV2OutboxStore, FscpV2ReceiveOutcomeV2, FscpV2ReplayStore, FscpV2SendError,
-    FscpV2SessionError, FscpV2SessionRecordV2, FscpV2SessionState, FscpV2SessionStatus,
-    FscpV2SessionStore, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus, HandshakeInputV2,
-    OwnEnvelopeRecipientV2, recipient_entry_for_device_v2, restore_session_from_ratchet_state_v2,
-    verify_dm_envelope_v2,
+    FscpV2OutboundError, FscpV2OutboxStore, FscpV2ReceiveOutcomeV2, FscpV2ReplayStore,
+    FscpV2SendError, FscpV2SessionError, FscpV2SessionRecordV2, FscpV2SessionState,
+    FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
+    HandshakeInputV2, OwnEnvelopeRecipientV2, recipient_entry_for_device_v2,
+    restore_session_from_ratchet_state_v2, verify_dm_envelope_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
 use flora_client_fscp::v2_material::{
@@ -38,11 +38,14 @@ use flora_client_fscp::v2_rotation::{
 };
 use flora_client_native::{
     NativeV2DeviceRef, NativeV2Handshake, NativeV2InboundSessionRequest, NativeV2ReceiveDmRequest,
-    NativeV2SendDmRequest, NativeV2SendRecipient, NativeV2SenderDeviceStatus, NativeV2SessionError,
-    NativeV2StoreError, NativeV2Stores,
+    NativeV2SafetyIdentity, NativeV2SafetyNumberError, NativeV2SendAttemptOutcome,
+    NativeV2SendDmRequest, NativeV2SendRecipient, NativeV2SendRetryAction,
+    NativeV2SenderDeviceStatus, NativeV2SessionError, NativeV2StoreError, NativeV2Stores,
+    safety_number_v2_hex,
 };
 use fscp_client::v2::{
-    EpochRotationResetV2, PendingDeviceBundleV2, encode_base64url_v2, inbound_replay_keys_v2,
+    EpochRotationResetV2, PendingDeviceBundleV2, SafetyNumberError, encode_base64url_v2,
+    inbound_replay_keys_v2,
 };
 use fscp_core::v2::conversation_uuid_dm_v2;
 use fscp_crypto::ed25519::Ed25519Keypair;
@@ -1466,4 +1469,181 @@ fn request_debug_redacts_the_plaintext_and_the_wire() {
         debug.contains("<redacted>"),
         "the wire is redacted: {debug}"
     );
+}
+
+#[test]
+fn safety_number_is_128_lowercase_hex_and_order_insensitive() {
+    let endpoints = Endpoints::new();
+    let (ed_a, ml_a) = endpoints.material_a.account_identity_public();
+    let (ed_b, ml_b) = endpoints.material_b.account_identity_public();
+    let ed_a = encode_base64url_v2(&ed_a);
+    let ml_a = encode_base64url_v2(&ml_a);
+    let ed_b = encode_base64url_v2(&ed_b);
+    let ml_b = encode_base64url_v2(&ml_b);
+    let conversation = conversation_uuid_dm_v2(&session_a_user(), &session_b_user()).to_string();
+    let first = NativeV2SafetyIdentity {
+        user_uuid: SESSION_A_USER,
+        key_epoch_id: SESSION_A_EPOCH,
+        ed25519_public_key_base64_url: &ed_a,
+        ml_dsa65_public_key_base64_url: &ml_a,
+    };
+    let second = NativeV2SafetyIdentity {
+        user_uuid: SESSION_B_USER,
+        key_epoch_id: SESSION_B_EPOCH,
+        ed25519_public_key_base64_url: &ed_b,
+        ml_dsa65_public_key_base64_url: &ml_b,
+    };
+
+    let number = safety_number_v2_hex(&conversation, first, second).expect("safety number");
+    assert_eq!(number.len(), 128);
+    assert!(
+        number
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "{number}"
+    );
+    let swapped = safety_number_v2_hex(&conversation, second, first).expect("swapped order");
+    assert_eq!(swapped, number, "the kernel orders by key, not by argument");
+
+    // Identical signing keys make the ordering ambiguous, so the kernel refuses the pair.
+    let identical = safety_number_v2_hex(&conversation, first, first);
+    assert!(matches!(
+        identical,
+        Err(NativeV2SafetyNumberError::Kernel(
+            SafetyNumberError::IdenticalSigningKeys
+        ))
+    ));
+
+    // A 31-byte Ed25519 key, non-base64url text and a non-UUID id are field rejections.
+    let short_ed25519 = encode_base64url_v2(&[0_u8; 31]);
+    let short_key = NativeV2SafetyIdentity {
+        ed25519_public_key_base64_url: &short_ed25519,
+        ..first
+    };
+    assert!(matches!(
+        safety_number_v2_hex(&conversation, short_key, second),
+        Err(NativeV2SafetyNumberError::Malformed(
+            "first.ed25519PublicKeyBase64Url"
+        ))
+    ));
+    let bad_base64 = NativeV2SafetyIdentity {
+        ml_dsa65_public_key_base64_url: "%%%",
+        ..second
+    };
+    assert!(matches!(
+        safety_number_v2_hex(&conversation, first, bad_base64),
+        Err(NativeV2SafetyNumberError::Malformed(
+            "second.mlDsa65PublicKeyBase64Url"
+        ))
+    ));
+    let bad_user = NativeV2SafetyIdentity {
+        user_uuid: "not-a-uuid",
+        ..first
+    };
+    assert!(matches!(
+        safety_number_v2_hex(&conversation, bad_user, second),
+        Err(NativeV2SafetyNumberError::Malformed("first.userUuid"))
+    ));
+    assert!(matches!(
+        safety_number_v2_hex("not-a-uuid", first, second),
+        Err(NativeV2SafetyNumberError::Malformed("conversationUuid"))
+    ));
+}
+
+#[test]
+fn retry_pending_send_replays_the_exact_wire_then_clears_and_rebuilds() {
+    let one_time_pre_key = named_uuid(SESSION_B_ONE_TIME_PRE_KEY).to_string();
+    let mut conversation = run_conversation(Some(&one_time_pre_key));
+    let message_uuid = named_uuid(SESSION_MESSAGE_UUID);
+    let fresh = Uuid::parse_str("0192f3a4-5b6c-7d8e-9f01-0000000006a2").expect("uuid");
+
+    let retry = block_on(conversation.endpoints.store_a.retry_pending_send(
+        message_uuid,
+        NativeV2SendAttemptOutcome::TransportFailure,
+        fresh,
+    ))
+    .expect("transport-failure retry");
+    assert_eq!(retry.action, NativeV2SendRetryAction::RetryPersistedWire);
+    assert_eq!(retry.message_uuid, message_uuid);
+    assert_eq!(retry.wire.as_deref(), Some(conversation.wire.as_str()));
+    assert!(
+        retry
+            .wire
+            .as_deref()
+            .is_some_and(|wire| wire.starts_with("fscp2:")),
+        "the exact persisted wire"
+    );
+    assert!(retry.new_message_uuid.is_none());
+    assert!(retry.code.is_none());
+
+    let acked = block_on(conversation.endpoints.store_a.retry_pending_send(
+        message_uuid,
+        NativeV2SendAttemptOutcome::Acked,
+        fresh,
+    ))
+    .expect("ack");
+    assert_eq!(acked.action, NativeV2SendRetryAction::ClearStored);
+    assert!(acked.wire.is_none());
+
+    let missing = block_on(conversation.endpoints.store_a.retry_pending_send(
+        message_uuid,
+        NativeV2SendAttemptOutcome::Acked,
+        fresh,
+    ));
+    assert!(matches!(
+        missing,
+        Err(NativeV2SessionError::Outbound(
+            FscpV2OutboundError::MissingPersistedSend {
+                message_uuid: missing_uuid
+            }
+        )) if missing_uuid == message_uuid
+    ));
+
+    // A second message resolves an incomplete recipient set to a rebuild under a fresh id.
+    let plaintext = conversation.plaintext.clone();
+    let mut second = send_request(
+        &conversation.endpoints,
+        &conversation.established,
+        session_a_epoch(),
+        &plaintext,
+    );
+    second.message_uuid = named_uuid(SESSION_SECOND_MESSAGE_UUID);
+    second.message_key_id = named_uuid(SESSION_SECOND_MESSAGE_UUID);
+    second.recipients[0].handshake = None;
+    second.sender_device_key_bundle = None;
+    block_on(conversation.endpoints.store_a.send_dm(second)).expect("second send");
+    let rebuilt_uuid = Uuid::parse_str("0192f3a4-5b6c-7d8e-9f01-0000000006a3").expect("uuid");
+    let rebuilt = block_on(conversation.endpoints.store_a.retry_pending_send(
+        named_uuid(SESSION_SECOND_MESSAGE_UUID),
+        NativeV2SendAttemptOutcome::RecipientsIncomplete,
+        rebuilt_uuid,
+    ))
+    .expect("rebuild");
+    assert_eq!(rebuilt.action, NativeV2SendRetryAction::Rebuild);
+    assert_eq!(rebuilt.new_message_uuid, Some(rebuilt_uuid));
+    assert!(rebuilt.wire.is_none());
+    assert!(rebuilt.code.is_none());
+
+    // A third message stops with the kernel's stable rejection code.
+    let mut third = send_request(
+        &conversation.endpoints,
+        &conversation.established,
+        session_a_epoch(),
+        &plaintext,
+    );
+    third.message_uuid = Uuid::parse_str("0192f3a4-5b6c-7d8e-9f01-0000000006a4").expect("uuid");
+    third.message_key_id = third.message_uuid;
+    third.recipients[0].handshake = None;
+    third.sender_device_key_bundle = None;
+    block_on(conversation.endpoints.store_a.send_dm(third)).expect("third send");
+    let failed = block_on(conversation.endpoints.store_a.retry_pending_send(
+        Uuid::parse_str("0192f3a4-5b6c-7d8e-9f01-0000000006a4").expect("uuid"),
+        NativeV2SendAttemptOutcome::Rejected,
+        fresh,
+    ))
+    .expect("rejection decision");
+    assert_eq!(failed.action, NativeV2SendRetryAction::Fail);
+    assert_eq!(failed.code, Some("envelope_rejected"));
+    assert!(failed.wire.is_none());
+    assert!(failed.new_message_uuid.is_none());
 }

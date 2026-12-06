@@ -21,7 +21,8 @@ use flora_client_bridge_contracts::{
 #[cfg(feature = "fcs2")]
 use flora_client_bridge_contracts::{
     FscpV2DeviceBundlesRequest, FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest,
-    FscpV2MaterialEnsureRequest, FscpV2ReceiveDmRequest, FscpV2SendDmRequest,
+    FscpV2MaterialEnsureRequest, FscpV2ReceiveDmRequest, FscpV2SafetyNumberRequest,
+    FscpV2SendDmRequest, FscpV2SendRetryRequest,
 };
 use flora_client_native::{NativeClock, SessionController, SessionState};
 #[cfg(feature = "fcs2")]
@@ -306,6 +307,14 @@ impl Runtime {
             #[cfg(feature = "fcs2")]
             command_kind::FSCP_V2_DEVICE_BUNDLES => {
                 self.submit_async(request_id, payload, parse_v2_device_bundles)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_SAFETY_NUMBER => {
+                self.submit_async(request_id, payload, parse_v2_safety_number)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_SEND_RETRY => {
+                self.submit_async(request_id, payload, parse_v2_send_retry)
             }
             command_kind::TRANSPORT_RESPONSE => self.transport_response(request_id, payload),
             #[cfg(test)]
@@ -871,4 +880,18 @@ fn parse_v2_device_bundles(payload: &[u8]) -> Option<AsyncJob> {
     serde_json::from_slice::<FscpV2DeviceBundlesRequest>(payload)
         .ok()
         .map(AsyncJob::V2DeviceBundles)
+}
+
+#[cfg(feature = "fcs2")]
+fn parse_v2_safety_number(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2SafetyNumberRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2SafetyNumber)
+}
+
+#[cfg(feature = "fcs2")]
+fn parse_v2_send_retry(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2SendRetryRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2SendRetry)
 }

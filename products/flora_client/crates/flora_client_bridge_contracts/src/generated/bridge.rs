@@ -1933,6 +1933,177 @@ pub struct FscpV2ReceivedDto {
     #[serde(rename = "requestId")]
     pub request_id: u64,
 }
+///Public identity of one endpoint of a 1:1 conversation for the safety-number v2 derivation (fscp_v2.md 9): the user, the key epoch used in this conversation and both account-identity public keys. Private key material never crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SafetyIdentityDto {
+    ///Account-identity Ed25519 public key (base64url, 32 bytes).
+    #[serde(rename = "ed25519PublicKeyBase64Url")]
+    pub ed25519_public_key_base64_url: ::std::string::String,
+    ///Key epoch id of the identity used by this conversation; the two sides may differ.
+    #[serde(rename = "keyEpochId")]
+    pub key_epoch_id: ::std::string::String,
+    ///Account-identity ML-DSA-65 public key (base64url), the PQ half of the same identity.
+    #[serde(rename = "mlDsa65PublicKeyBase64Url")]
+    pub ml_dsa65_public_key_base64_url: ::std::string::String,
+    ///Owning user.
+    #[serde(rename = "userUuid")]
+    pub user_uuid: ::std::string::String,
+}
+///Payload of the fscp.v2.safetyNumber event, correlated with the fscp.v2.safetyNumber request_id. safetyNumber is the lowercase hex SHA-512 of the canonical identity preimage (fscp_v2.md 9): 128 characters, identical on both sides for different epochs; the 64-character v1 form is not accepted.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SafetyNumberDto {
+    ///request_id of the fscp.v2.safetyNumber command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+    ///Lowercase hex SHA-512 safety number of both identity pairs (128 characters).
+    #[serde(rename = "safetyNumber")]
+    pub safety_number: FscpV2SafetyNumberDtoSafetyNumber,
+}
+///Lowercase hex SHA-512 safety number of both identity pairs (128 characters).
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpV2SafetyNumberDtoSafetyNumber(::std::string::String);
+impl ::std::ops::Deref for FscpV2SafetyNumberDtoSafetyNumber {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpV2SafetyNumberDtoSafetyNumber> for ::std::string::String {
+    fn from(value: FscpV2SafetyNumberDtoSafetyNumber) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpV2SafetyNumberDtoSafetyNumber {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2SafetyNumberDtoSafetyNumber {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 128usize {
+            return Err("longer than 128 characters".into());
+        }
+        if value.chars().count() < 128usize {
+            return Err("shorter than 128 characters".into());
+        }
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> = ::std::sync::LazyLock::new(||
+        { ::regress::Regex::with_flags("^[0-9a-f]{128}$", "u").unwrap() });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[0-9a-f]{128}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpV2SafetyNumberDtoSafetyNumber {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpV2SafetyNumberDtoSafetyNumber {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Payload of the fscp.v2.safetyNumber command: the conversation and both identity pairs whose safety number the UI displays. The kernel sorts the identities by their public keys, so the argument order of first and second is irrelevant.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SafetyNumberRequest {
+    ///DM conversationUuid both identities are bound to.
+    #[serde(rename = "conversationUuid")]
+    pub conversation_uuid: ::std::string::String,
+    ///One endpoint identity; the kernel orders both identities by their public keys.
+    pub first: FscpV2SafetyIdentityDto,
+    ///The other endpoint identity; the kernel orders both identities by their public keys.
+    pub second: FscpV2SafetyIdentityDto,
+}
+///Observed outcome of the last transport attempt for one persisted wire (fscp_v2.md 7.16a): acked, a transport failure, an incomplete recipient set, a messageUuid conflict or a kernel rejection.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2SendAttemptOutcome {
+    #[serde(rename = "acked")]
+    Acked,
+    #[serde(rename = "transportFailure")]
+    TransportFailure,
+    #[serde(rename = "recipientsIncomplete")]
+    RecipientsIncomplete,
+    #[serde(rename = "messageUuidConflict")]
+    MessageUuidConflict,
+    #[serde(rename = "rejected")]
+    Rejected,
+}
+impl ::std::fmt::Display for FscpV2SendAttemptOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Acked => f.write_str("acked"),
+            Self::TransportFailure => f.write_str("transportFailure"),
+            Self::RecipientsIncomplete => f.write_str("recipientsIncomplete"),
+            Self::MessageUuidConflict => f.write_str("messageUuidConflict"),
+            Self::Rejected => f.write_str("rejected"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2SendAttemptOutcome {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "acked" => Ok(Self::Acked),
+            "transportFailure" => Ok(Self::TransportFailure),
+            "recipientsIncomplete" => Ok(Self::RecipientsIncomplete),
+            "messageUuidConflict" => Ok(Self::MessageUuidConflict),
+            "rejected" => Ok(Self::Rejected),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2SendAttemptOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2SendAttemptOutcome {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///Payload of the fscp.v2.sendDm command: everything the native host hands over to build, sign and persist one directed-session DM. plaintext is the compact envelope JSON object (6.2); the message text never appears in an event.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -2008,6 +2179,108 @@ pub struct FscpV2SendRecipientDto {
     ///Recipient user.
     #[serde(rename = "userUuid")]
     pub user_uuid: ::std::string::String,
+}
+///Retry decision of the kernel for one messageUuid (fscp_v2.md 7.16a, D37/D42): clearStored forgets the acked wire, retryPersistedWire re-uploads the exact stored fscp2: text, rebuild signs a new wire under newMessageUuid and fail stops with a stable code.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2SendRetryAction {
+    #[serde(rename = "clearStored")]
+    ClearStored,
+    #[serde(rename = "retryPersistedWire")]
+    RetryPersistedWire,
+    #[serde(rename = "rebuild")]
+    Rebuild,
+    #[serde(rename = "fail")]
+    Fail,
+}
+impl ::std::fmt::Display for FscpV2SendRetryAction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ClearStored => f.write_str("clearStored"),
+            Self::RetryPersistedWire => f.write_str("retryPersistedWire"),
+            Self::Rebuild => f.write_str("rebuild"),
+            Self::Fail => f.write_str("fail"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2SendRetryAction {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "clearStored" => Ok(Self::ClearStored),
+            "retryPersistedWire" => Ok(Self::RetryPersistedWire),
+            "rebuild" => Ok(Self::Rebuild),
+            "fail" => Ok(Self::Fail),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2SendRetryAction {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2SendRetryAction {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Payload of the fscp.v2.sendRetry event, correlated with the fscp.v2.sendRetry request_id. wire carries the exact persisted fscp2: text only for retryPersistedWire; newMessageUuid is non-null only when the action rebuilds; code carries the stable failure code only for fail.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SendRetryDto {
+    pub action: FscpV2SendRetryAction,
+    ///Stable failure code for the fail action; null otherwise.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub code: ::std::option::Option<::std::string::String>,
+    ///messageUuid the decision was made for; an exact-wire retry keeps it stable.
+    #[serde(rename = "messageUuid")]
+    pub message_uuid: ::std::string::String,
+    ///Fresh messageUuid assigned when the action rebuilds; null otherwise.
+    #[serde(
+        rename = "newMessageUuid",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub new_message_uuid: ::std::option::Option<::std::string::String>,
+    ///request_id of the fscp.v2.sendRetry command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+    ///Exact stored fscp2: wire to upload unchanged for retryPersistedWire; null for every other action.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub wire: ::std::option::Option<::std::string::String>,
+}
+///Payload of the fscp.v2.sendRetry command: the host reports the outcome of the last transport attempt for one message and supplies a fresh regeneratedMessageUuid for a possible rebuild (D37/D42). regeneratedMessageUuid is a new uuid on every request, even when the action does not rebuild.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SendRetryRequest {
+    ///messageUuid of the persisted wire whose transport attempt finished.
+    #[serde(rename = "messageUuid")]
+    pub message_uuid: ::std::string::String,
+    pub outcome: FscpV2SendAttemptOutcome,
+    ///Owner whose stored wire and session material the decision concerns.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///Fresh messageUuid the kernel may assign when the action rebuilds; a new send never reuses the old messageUuid.
+    #[serde(rename = "regeneratedMessageUuid")]
+    pub regenerated_message_uuid: ::std::string::String,
 }
 ///Registry status of the sender device as the host verified it (client mirror of the kernel vocabulary).
 #[derive(

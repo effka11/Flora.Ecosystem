@@ -21,8 +21,10 @@
 //! results and the host transport seam (`transport.request`/`transport.response`), version 3 adds
 //! the local material lifecycle (status/clear/wipe and the optional sign-out wipe), version 4 adds
 //! the FCS-2 directed-session surface (`fscp.v2.*` commands with their material/session/sent/
-//! received events), and version 5 adds the device-bundle read surface (`fscp.v2.deviceBundles`
-//! with its `fscp.v2.bundles` event); none changes an earlier DTO, so the ABI version stays 1.
+//! received events), version 5 adds the device-bundle read surface (`fscp.v2.deviceBundles`
+//! with its `fscp.v2.bundles` event), and version 6 adds the safety-number v2 identity/request/
+//! result DTOs and the exact-wire send-retry request/result DTOs; none changes an earlier DTO,
+//! so the ABI version stays 1.
 
 pub mod generated {
     include!("generated/bridge.rs");
@@ -38,7 +40,9 @@ pub use generated::{
     FscpSyncOnLoginRequest, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto,
     FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
     FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest,
-    FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SendDmRequest, FscpV2SendRecipientDto,
+    FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto,
+    FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome, FscpV2SendDmRequest,
+    FscpV2SendRecipientDto, FscpV2SendRetryAction, FscpV2SendRetryDto, FscpV2SendRetryRequest,
     FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto, SessionSignOutRequest,
     SessionStateDto, SessionStateDtoChallengeError, StateSnapshotDto, StateSnapshotRequest,
 };
@@ -47,7 +51,7 @@ pub use generated::{
 pub const BRIDGE_ABI_VERSION: u32 = 1;
 
 /// Revision of the bridge payload schema in `artifacts/contracts/bridge/bridge.schema.json`.
-pub const BRIDGE_SCHEMA_VERSION: u32 = 5;
+pub const BRIDGE_SCHEMA_VERSION: u32 = 6;
 
 #[cfg(test)]
 mod tests {
@@ -66,7 +70,7 @@ mod tests {
     #[test]
     fn the_published_abi_and_schema_versions_are_pinned() {
         assert_eq!(BRIDGE_ABI_VERSION, 1);
-        assert_eq!(BRIDGE_SCHEMA_VERSION, 5);
+        assert_eq!(BRIDGE_SCHEMA_VERSION, 6);
     }
 
     #[test]
@@ -538,6 +542,107 @@ mod tests {
             ))
             .is_err(),
             "a null active bundle is not the approved-state object"
+        );
+    }
+
+    #[test]
+    fn the_safety_number_surface_binds_both_identity_pairs() {
+        let identity: FscpV2SafetyIdentityDto =
+            serde_json::from_value(fixture("fscp_v2_safety_identity.green.json"))
+                .expect("the safety identity parses");
+        assert_eq!(identity.user_uuid, "3f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b");
+        assert_eq!(
+            identity.key_epoch_id,
+            "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+        );
+        assert!(!identity.ed25519_public_key_base64_url.is_empty());
+        assert!(!identity.ml_dsa65_public_key_base64_url.is_empty());
+        assert!(
+            serde_json::from_value::<FscpV2SafetyIdentityDto>(fixture(
+                "fscp_v2_safety_identity.red.missing_epoch.json"
+            ))
+            .is_err(),
+            "the key epoch is part of every identity"
+        );
+
+        let request: FscpV2SafetyNumberRequest =
+            serde_json::from_value(fixture("fscp_v2_safety_number_request.green.json"))
+                .expect("the safety-number request parses");
+        assert_eq!(
+            request.conversation_uuid,
+            "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f"
+        );
+        assert_eq!(
+            request.first.key_epoch_id,
+            "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+        );
+        assert_eq!(
+            request.second.key_epoch_id,
+            "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2SafetyNumberRequest>(fixture(
+                "fscp_v2_safety_number_request.red.unknown_field.json"
+            ))
+            .is_err(),
+            "the safety-number request is closed"
+        );
+
+        let number: FscpV2SafetyNumberDto =
+            serde_json::from_value(fixture("fscp_v2_safety_number.green.json"))
+                .expect("the safety-number event parses");
+        assert_eq!(number.request_id, 41);
+        assert_eq!(number.safety_number.as_str().len(), 128);
+        assert!(
+            number
+                .safety_number
+                .as_str()
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "the safety number is lowercase hex"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2SafetyNumberDto>(fixture(
+                "fscp_v2_safety_number.red.bad_hex.json"
+            ))
+            .is_err(),
+            "a 127-character safety number is not the SHA-512 form"
+        );
+    }
+
+    #[test]
+    fn the_send_retry_surface_keeps_the_exact_wire_and_explicit_nulls() {
+        let request: FscpV2SendRetryRequest =
+            serde_json::from_value(fixture("fscp_v2_send_retry_request.green.json"))
+                .expect("the send-retry request parses");
+        assert_eq!(request.outcome, FscpV2SendAttemptOutcome::TransportFailure);
+        assert_eq!(
+            request.regenerated_message_uuid,
+            "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2SendRetryRequest>(fixture(
+                "fscp_v2_send_retry_request.red.unknown_outcome.json"
+            ))
+            .is_err(),
+            "the send-attempt outcome vocabulary is closed"
+        );
+
+        let retry: FscpV2SendRetryDto =
+            serde_json::from_value(fixture("fscp_v2_send_retry.green.json"))
+                .expect("the send-retry event parses");
+        assert_eq!(retry.request_id, 42);
+        assert_eq!(retry.action, FscpV2SendRetryAction::RetryPersistedWire);
+        assert_eq!(retry.message_uuid, "d2e3f4a5-b6c7-4d8e-9f0a-1b2c3d4e5f60");
+        assert!(retry.new_message_uuid.is_none());
+        assert_eq!(retry.wire.as_deref(), Some("fscp2:exact-wire"));
+        assert!(retry.code.is_none());
+        assert!(
+            serde_json::from_value::<FscpV2SendRetryDto>(fixture(
+                "fscp_v2_send_retry.red.unknown_action.json"
+            ))
+            .is_err(),
+            "the send-retry action vocabulary is closed"
         );
     }
 }

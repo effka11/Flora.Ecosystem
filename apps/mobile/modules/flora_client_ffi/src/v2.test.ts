@@ -16,7 +16,9 @@ import type {
   FscpV2EstablishOutboundRequest,
   FscpV2MaterialEnsureRequest,
   FscpV2ReceiveDmRequest,
+  FscpV2SafetyNumberRequest,
   FscpV2SendDmRequest,
+  FscpV2SendRetryRequest,
 } from "./bridge";
 import { FscpV2BridgeError, createFscpV2Commands } from "./v2";
 import type { FscpV2Commands } from "./v2";
@@ -132,6 +134,29 @@ const RECEIVE_REQUEST: FscpV2ReceiveDmRequest = {
 
 const BUNDLES_REQUEST: FscpV2DeviceBundlesRequest = { ownerUserUuid: "owner-1" };
 
+const SAFETY_REQUEST: FscpV2SafetyNumberRequest = {
+  conversationUuid: "conversation-1",
+  first: {
+    ed25519PublicKeyBase64Url: "ed-1",
+    keyEpochId: "epoch-1",
+    mlDsa65PublicKeyBase64Url: "ml-1",
+    userUuid: "owner-1",
+  },
+  second: {
+    ed25519PublicKeyBase64Url: "ed-2",
+    keyEpochId: "epoch-2",
+    mlDsa65PublicKeyBase64Url: "ml-2",
+    userUuid: "peer-1",
+  },
+};
+
+const RETRY_REQUEST: FscpV2SendRetryRequest = {
+  messageUuid: "message-1",
+  outcome: "transportFailure",
+  ownerUserUuid: "owner-1",
+  regeneratedMessageUuid: "message-2",
+};
+
 function materialState(requestId: number) {
   return {
     deviceKeyId: "device-key-1",
@@ -168,6 +193,21 @@ function deviceBundlesDto(requestId: number) {
   };
 }
 
+function safetyNumberDto(requestId: number) {
+  return { requestId, safetyNumber: "0123456789abcdef".repeat(8) };
+}
+
+function sendRetryDto(requestId: number) {
+  return {
+    action: "retryPersistedWire",
+    code: null,
+    messageUuid: `message-${requestId}`,
+    newMessageUuid: null,
+    requestId,
+    wire: `fscp2:wire-${requestId}`,
+  };
+}
+
 function completed(requestId: number, status: "ok" | "rejected" | "cancelled", errorCode: number | null = null, error: string | null = null) {
   return frame(EVENT_KIND.commandCompleted, { requestId, status, errorCode, error });
 }
@@ -185,8 +225,10 @@ describe("the v2 command layer", () => {
       eventMask(EVENT_KIND.fscpV2Sent) |
       eventMask(EVENT_KIND.fscpV2Received) |
       eventMask(EVENT_KIND.fscpV2Bundles) |
+      eventMask(EVENT_KIND.fscpV2SafetyNumber) |
+      eventMask(EVENT_KIND.fscpV2SendRetry) |
       eventMask(EVENT_KIND.commandCompleted);
-    expect(expectedMask).toBe(0x3e08);
+    expect(expectedMask).toBe(0xfe08);
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenCalledWith(expectedMask);
     expect(native.listenerCount()).toBe(1);
@@ -266,6 +308,130 @@ describe("the v2 command layer", () => {
 
     await expect(bundles).resolves.toEqual(deviceBundlesDto(1));
     expect(commands.pendingCount()).toBe(0);
+  });
+
+  it("correlates safetyNumber and sendRetry by request id", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const safety = commands.safetyNumber(SAFETY_REQUEST);
+    const retry = commands.sendRetry(RETRY_REQUEST);
+
+    expect(native.commands).toEqual([
+      {
+        kind: COMMAND_KIND.fscpV2SafetyNumber,
+        requestId: 1,
+        payload: JSON.stringify(SAFETY_REQUEST),
+      },
+      {
+        kind: COMMAND_KIND.fscpV2SendRetry,
+        requestId: 2,
+        payload: JSON.stringify(RETRY_REQUEST),
+      },
+    ]);
+    expect(commands.pendingCount()).toBe(2);
+
+    // Deliberately out of submission order: correlation is by request id, not by arrival.
+    native.emit(frame(EVENT_KIND.fscpV2SendRetry, sendRetryDto(2)));
+    await expect(retry).resolves.toEqual(sendRetryDto(2));
+
+    native.emit(frame(EVENT_KIND.fscpV2SafetyNumber, safetyNumberDto(1)));
+    await expect(safety).resolves.toEqual(safetyNumberDto(1));
+    expect(commands.pendingCount()).toBe(0);
+  });
+
+  it("rejects malformed safety-number payloads without settling another pending", async () => {
+    const badPayloads: readonly unknown[] = [
+      { requestId: 1, safetyNumber: "a".repeat(127) },
+      { requestId: 1, safetyNumber: "A".repeat(128) },
+      { requestId: 1, safetyNumber: 42 },
+    ];
+
+    for (const payload of badPayloads) {
+      const native = fakeNative();
+      const bridge = createFloraClientFfiBridge(native);
+      const commands = createFscpV2Commands(bridge);
+
+      const safety = commands.safetyNumber(SAFETY_REQUEST);
+      const sent = commands.sendDm(SEND_REQUEST);
+      let sentSettled = false;
+      void sent.then(() => {
+        sentSettled = true;
+      });
+
+      const assertion = expect(safety).rejects.toMatchObject({ code: "malformed" });
+      native.emit(frame(EVENT_KIND.fscpV2SafetyNumber, payload));
+      await assertion;
+
+      await Promise.resolve();
+      expect(sentSettled).toBe(false);
+      expect(commands.pendingCount()).toBe(1);
+
+      native.emit(frame(EVENT_KIND.fscpV2Sent, sentDto(2)));
+      await expect(sent).resolves.toEqual(sentDto(2));
+      expect(commands.pendingCount()).toBe(0);
+      commands.dispose();
+    }
+  });
+
+  it("rejects a send-retry payload with an unknown action or a non-string nullable", async () => {
+    const badPayloads: readonly unknown[] = [
+      {
+        action: "explode",
+        code: null,
+        messageUuid: "message-1",
+        newMessageUuid: null,
+        requestId: 1,
+        wire: null,
+      },
+      {
+        action: "fail",
+        code: 7,
+        messageUuid: "message-1",
+        newMessageUuid: null,
+        requestId: 1,
+        wire: null,
+      },
+      {
+        action: "rebuild",
+        code: null,
+        messageUuid: "message-1",
+        newMessageUuid: null,
+        requestId: 1,
+        wire: 42,
+      },
+    ];
+
+    for (const payload of badPayloads) {
+      const native = fakeNative();
+      const bridge = createFloraClientFfiBridge(native);
+      const commands = createFscpV2Commands(bridge);
+
+      const promise = commands.sendRetry(RETRY_REQUEST);
+      const assertion = expect(promise).rejects.toMatchObject({ code: "malformed" });
+      native.emit(frame(EVENT_KIND.fscpV2SendRetry, payload));
+      await assertion;
+      expect(commands.pendingCount()).toBe(0);
+      commands.dispose();
+    }
+  });
+
+  it("maps a command.completed rejection for sendRetry to FscpV2BridgeError", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const promise = commands.sendRetry(RETRY_REQUEST);
+    native.emit(completed(1, "rejected", FFI_STATUS.fscpError, "retry failed"));
+    const error = await promise.catch((value: unknown) => value);
+
+    expect(error).toBeInstanceOf(FscpV2BridgeError);
+    expect(error).toMatchObject({
+      code: "rejected",
+      ffiStatus: FFI_STATUS.fscpError,
+      errorCode: FFI_STATUS.fscpError,
+    });
   });
 
   it("tracks the pending set", async () => {

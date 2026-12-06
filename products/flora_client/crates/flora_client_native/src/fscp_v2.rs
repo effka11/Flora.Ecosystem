@@ -77,15 +77,18 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use flora_client::Rng;
 use flora_client_fscp::normalize_owner;
 use flora_client_fscp::v2::{
-    ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FscpV2DeviceStore,
-    FscpV2EstablishedInboundSessionV2, FscpV2EstablishedOutboundSessionV2, FscpV2FirstContactError,
+    ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2,
+    FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES, FscpV2DeviceStore, FscpV2EstablishedInboundSessionV2,
+    FscpV2EstablishedOutboundSessionV2, FscpV2FirstContactError, FscpV2OutboundError,
     FscpV2OutboxStore, FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2,
     FscpV2ReplayStore, FscpV2SendDmInputV2, FscpV2SendError, FscpV2SendRecipientV2, FscpV2SentDmV2,
     FscpV2SessionRecordV2, FscpV2SessionStore, FscpV2StoredDeviceRecord, HandshakeInputV2,
     MessageReplayKeyV2, MlKem768Ciphertext, OwnEnvelopeRecipientV2, PersistedOutboundSendV2,
-    PqxdhError, RatchetPositionV2, SealedAccountIdentityV2, SenderDeviceStatusV2,
+    PqxdhError, RatchetPositionV2, SafetyNumberError, SafetyNumberIdentityV2,
+    SealedAccountIdentityV2, SendAttemptOutcomeV2, SendRetryActionV2, SenderDeviceStatusV2,
     SenderInboundStateV2, StoredInboundResultV2, V2CryptoError, X25519PublicKey,
-    answer_inbound_handshake_v2, decode_base64url_strict_v2, receive_dm_v2, send_dm_v2,
+    answer_inbound_handshake_v2, decode_base64url_strict_v2, receive_dm_v2, retry_outbound_send_v2,
+    safety_number_v2, send_dm_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2, FscpV2BackupVault};
 use flora_client_fscp::v2_bootstrap::{
@@ -1135,6 +1138,9 @@ pub enum NativeV2SessionError {
     /// The directed-session receive was refused.
     #[error(transparent)]
     Receive(#[from] FscpV2ReceiveError<NativeV2StoreError>),
+    /// The outbound retry policy was refused (missing persisted send, policy or store error).
+    #[error(transparent)]
+    Outbound(#[from] FscpV2OutboundError<NativeV2StoreError>),
     /// The recipient active bundle does not verify.
     #[error(transparent)]
     Bundle(#[from] PqxdhError),
@@ -1144,6 +1150,171 @@ pub enum NativeV2SessionError {
     /// A crypto field is malformed (for example the ML-KEM-768 ciphertext length).
     #[error(transparent)]
     Crypto(#[from] V2CryptoError),
+}
+
+/// One participant of a 1:1 conversation for the §9 safety number.
+///
+/// Only public account-identity halves are named: the caller keeps every private key in its own
+/// vault, and the derivation never needs one.
+#[derive(Debug, Clone, Copy)]
+pub struct NativeV2SafetyIdentity<'a> {
+    /// Account `userUuid`.
+    pub user_uuid: &'a str,
+    /// Epoch identity used in this conversation (each side may differ).
+    pub key_epoch_id: &'a str,
+    /// Account-identity Ed25519 public key (base64url, 32 bytes).
+    pub ed25519_public_key_base64_url: &'a str,
+    /// Account-identity ML-DSA-65 public key (base64url, 1952 bytes).
+    pub ml_dsa65_public_key_base64_url: &'a str,
+}
+
+/// Why the native safety-number derivation was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NativeV2SafetyNumberError {
+    /// A field is not the UUID/base64url/key-length shape the §9 preimage expects.
+    #[error("native FCS-2 safety number: malformed `{0}`")]
+    Malformed(&'static str),
+    /// The kernel refused the identity pair.
+    #[error(transparent)]
+    Kernel(#[from] SafetyNumberError),
+}
+
+/// Parse one public identity into the kernel's §9 view, naming the refused field.
+fn safety_identity(
+    identity: NativeV2SafetyIdentity<'_>,
+    user_uuid_field: &'static str,
+    key_epoch_id_field: &'static str,
+    ed25519_field: &'static str,
+    ml_dsa_field: &'static str,
+) -> Result<SafetyNumberIdentityV2, NativeV2SafetyNumberError> {
+    let user_uuid = Uuid::parse_str(identity.user_uuid)
+        .map_err(|_| NativeV2SafetyNumberError::Malformed(user_uuid_field))?;
+    let key_epoch_id = Uuid::parse_str(identity.key_epoch_id)
+        .map_err(|_| NativeV2SafetyNumberError::Malformed(key_epoch_id_field))?;
+    let ed25519_bytes = decode_base64url_strict_v2(identity.ed25519_public_key_base64_url)
+        .map_err(|_| NativeV2SafetyNumberError::Malformed(ed25519_field))?;
+    let ed25519_public_key: [u8; 32] = ed25519_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| NativeV2SafetyNumberError::Malformed(ed25519_field))?;
+    let ml_dsa_65_public_key = decode_base64url_strict_v2(identity.ml_dsa65_public_key_base64_url)
+        .map_err(|_| NativeV2SafetyNumberError::Malformed(ml_dsa_field))?;
+    if ml_dsa_65_public_key.len() != FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES {
+        return Err(NativeV2SafetyNumberError::Malformed(ml_dsa_field));
+    }
+    Ok(SafetyNumberIdentityV2 {
+        user_uuid,
+        key_epoch_id,
+        ed25519_public_key,
+        ml_dsa_65_public_key,
+    })
+}
+
+/// Compute the §9 safety number of `first`/`second` as 128 lowercase hex characters.
+///
+/// The kernel orders both identities by their public keys, so the argument order is irrelevant;
+/// only public identity halves enter. A malformed id or key is a typed rejection instead of a
+/// panic.
+///
+/// # Errors
+///
+/// [`NativeV2SafetyNumberError::Malformed`] for a non-UUID id, non-base64url text or an
+/// Ed25519/ML-DSA-65 key of the wrong length, and [`NativeV2SafetyNumberError::Kernel`] when the
+/// kernel refuses the pair (for example identical signing keys).
+pub fn safety_number_v2_hex(
+    conversation_uuid: &str,
+    first: NativeV2SafetyIdentity<'_>,
+    second: NativeV2SafetyIdentity<'_>,
+) -> Result<String, NativeV2SafetyNumberError> {
+    let conversation_uuid = Uuid::parse_str(conversation_uuid)
+        .map_err(|_| NativeV2SafetyNumberError::Malformed("conversationUuid"))?;
+    let first = safety_identity(
+        first,
+        "first.userUuid",
+        "first.keyEpochId",
+        "first.ed25519PublicKeyBase64Url",
+        "first.mlDsa65PublicKeyBase64Url",
+    )?;
+    let second = safety_identity(
+        second,
+        "second.userUuid",
+        "second.keyEpochId",
+        "second.ed25519PublicKeyBase64Url",
+        "second.mlDsa65PublicKeyBase64Url",
+    )?;
+    let number = safety_number_v2(&conversation_uuid, &first, &second)?;
+    Ok(number.as_str().to_owned())
+}
+
+/// Outcome of one transport attempt, as the host reports it (§7.16a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeV2SendAttemptOutcome {
+    /// Stored and accepted.
+    Acked,
+    /// Network/timeout/deadline: the server may or may not have stored it.
+    TransportFailure,
+    /// `409 messaging.e2e.wire.recipients_incomplete`.
+    RecipientsIncomplete,
+    /// `409 messaging.e2e.wire.message_uuid_conflict`.
+    MessageUuidConflict,
+    /// Any other non-retryable rejection.
+    Rejected,
+}
+
+impl From<NativeV2SendAttemptOutcome> for SendAttemptOutcomeV2 {
+    fn from(outcome: NativeV2SendAttemptOutcome) -> Self {
+        match outcome {
+            NativeV2SendAttemptOutcome::Acked => Self::Acked,
+            NativeV2SendAttemptOutcome::TransportFailure => Self::TransportFailure,
+            NativeV2SendAttemptOutcome::RecipientsIncomplete => Self::RecipientsIncomplete,
+            NativeV2SendAttemptOutcome::MessageUuidConflict => Self::MessageUuidConflict,
+            NativeV2SendAttemptOutcome::Rejected => Self::Rejected,
+        }
+    }
+}
+
+/// What to do with the persisted wire after the attempt (§7.16a, D37/D42).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeV2SendRetryAction {
+    /// Clear the stored wire; the send is done.
+    ClearStored,
+    /// Re-send the exact stored `fscp2:` bytes under the same `messageUuid`.
+    RetryPersistedWire,
+    /// Re-fetch devices and rebuild/sign under a fresh `messageUuid`.
+    Rebuild,
+    /// Stop retrying.
+    Fail,
+}
+
+/// Kernel retry decision for one `message_uuid`.
+///
+/// `wire` is the exact stored `fscp2:` text and is present only for
+/// [`NativeV2SendRetryAction::RetryPersistedWire`]; `new_message_uuid` only for `Rebuild`, `code`
+/// only for `Fail`. The manual [`Debug`] redacts the wire so a log line never carries it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeV2SendRetryDecision {
+    /// Action to apply.
+    pub action: NativeV2SendRetryAction,
+    /// `messageUuid` the decision was made for.
+    pub message_uuid: Uuid,
+    /// Fresh `messageUuid` assigned by a rebuild.
+    pub new_message_uuid: Option<Uuid>,
+    /// Exact stored wire to re-upload unchanged on a same-`messageUuid` retry.
+    pub wire: Option<String>,
+    /// Stable failure code of a `Fail` decision.
+    pub code: Option<&'static str>,
+}
+
+impl core::fmt::Debug for NativeV2SendRetryDecision {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NativeV2SendRetryDecision")
+            .field("action", &self.action)
+            .field("message_uuid", &self.message_uuid)
+            .field("new_message_uuid", &self.new_message_uuid)
+            .field("wire", &self.wire.as_ref().map(|_| "<redacted>"))
+            .field("code", &self.code)
+            .finish()
+    }
 }
 
 /// Decode one base64url X25519 public key, naming the field in the refusal.
@@ -1509,5 +1680,61 @@ impl NativeV2Stores {
             Err(error) => return Err(error.into()),
         };
         Ok(outcome)
+    }
+
+    /// Decide the retry for one persisted outbound wire (§7.16a, D37/D42).
+    ///
+    /// The kernel owns the policy: a transport failure re-sends the stored bytes under the same
+    /// `messageUuid` without re-signing, an ack clears the record, an incomplete recipient set
+    /// demands a rebuild under `regenerated_message_uuid`, and a rejection stops with a stable
+    /// code. This method only projects the kernel action; the exact wire leaves the store only for
+    /// [`NativeV2SendRetryAction::RetryPersistedWire`].
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2SessionError::Outbound`] wrapping [`FscpV2OutboundError::MissingPersistedSend`]
+    /// when `message_uuid` has no stored wire (never built or already cleared),
+    /// [`FscpV2OutboundError::Policy`] for a rebuild that reuses the stored `messageUuid` or an
+    /// acknowledged record, and [`FscpV2OutboundError::Storage`] when the outbox fails.
+    /// A future kernel action is refused as [`NativeV2SessionError::Malformed`].
+    pub async fn retry_pending_send(
+        &mut self,
+        message_uuid: Uuid,
+        outcome: NativeV2SendAttemptOutcome,
+        regenerated_message_uuid: Uuid,
+    ) -> Result<NativeV2SendRetryDecision, NativeV2SessionError> {
+        let retry = retry_outbound_send_v2(
+            self,
+            &message_uuid,
+            outcome.into(),
+            regenerated_message_uuid,
+        )
+        .await?;
+        let (action, new_message_uuid, code) = match retry.action {
+            SendRetryActionV2::ClearStored { .. } => {
+                (NativeV2SendRetryAction::ClearStored, None, None)
+            }
+            SendRetryActionV2::RetryPersistedWire { .. } => {
+                (NativeV2SendRetryAction::RetryPersistedWire, None, None)
+            }
+            SendRetryActionV2::Rebuild { new_message_uuid } => (
+                NativeV2SendRetryAction::Rebuild,
+                Some(new_message_uuid),
+                None,
+            ),
+            SendRetryActionV2::Fail { code, .. } => {
+                (NativeV2SendRetryAction::Fail, None, Some(code))
+            }
+            // The kernel action enum is non-exhaustive: a future action is refused instead of
+            // being treated as a known answer.
+            _ => return Err(NativeV2SessionError::Malformed("retryAction")),
+        };
+        Ok(NativeV2SendRetryDecision {
+            action,
+            message_uuid,
+            new_message_uuid,
+            wire: retry.wire,
+            code,
+        })
     }
 }

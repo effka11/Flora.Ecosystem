@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flora-bridge-contracts",
-  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged.",
-  "x-bridge-version": 5,
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged.",
+  "x-bridge-version": 6,
   "$defs": {
     "BridgeHandshake": {
       "title": "BridgeHandshake",
@@ -1118,6 +1118,169 @@
         "rejection": {
           "description": "Short code or reason for a rejected outcome; null otherwise.",
           "type": ["string", "null"]
+        }
+      }
+    },
+    "FscpV2SafetyIdentityDto": {
+      "title": "FscpV2SafetyIdentityDto",
+      "description": "Public identity of one endpoint of a 1:1 conversation for the safety-number v2 derivation (fscp_v2.md 9): the user, the key epoch used in this conversation and both account-identity public keys. Private key material never crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ed25519PublicKeyBase64Url",
+        "keyEpochId",
+        "mlDsa65PublicKeyBase64Url",
+        "userUuid"
+      ],
+      "properties": {
+        "ed25519PublicKeyBase64Url": {
+          "description": "Account-identity Ed25519 public key (base64url, 32 bytes).",
+          "type": "string"
+        },
+        "keyEpochId": {
+          "description": "Key epoch id of the identity used by this conversation; the two sides may differ.",
+          "type": "string"
+        },
+        "mlDsa65PublicKeyBase64Url": {
+          "description": "Account-identity ML-DSA-65 public key (base64url), the PQ half of the same identity.",
+          "type": "string"
+        },
+        "userUuid": {
+          "description": "Owning user.",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2SafetyNumberDto": {
+      "title": "FscpV2SafetyNumberDto",
+      "description": "Payload of the fscp.v2.safetyNumber event, correlated with the fscp.v2.safetyNumber request_id. safetyNumber is the lowercase hex SHA-512 of the canonical identity preimage (fscp_v2.md 9): 128 characters, identical on both sides for different epochs; the 64-character v1 form is not accepted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "safetyNumber"],
+      "properties": {
+        "requestId": {
+          "description": "request_id of the fscp.v2.safetyNumber command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "safetyNumber": {
+          "description": "Lowercase hex SHA-512 safety number of both identity pairs (128 characters).",
+          "type": "string",
+          "minLength": 128,
+          "maxLength": 128,
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    },
+    "FscpV2SafetyNumberRequest": {
+      "title": "FscpV2SafetyNumberRequest",
+      "description": "Payload of the fscp.v2.safetyNumber command: the conversation and both identity pairs whose safety number the UI displays. The kernel sorts the identities by their public keys, so the argument order of first and second is irrelevant.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationUuid", "first", "second"],
+      "properties": {
+        "conversationUuid": {
+          "description": "DM conversationUuid both identities are bound to.",
+          "type": "string"
+        },
+        "first": {
+          "description": "One endpoint identity; the kernel orders both identities by their public keys.",
+          "$ref": "#/$defs/FscpV2SafetyIdentityDto"
+        },
+        "second": {
+          "description": "The other endpoint identity; the kernel orders both identities by their public keys.",
+          "$ref": "#/$defs/FscpV2SafetyIdentityDto"
+        }
+      }
+    },
+    "FscpV2SendAttemptOutcome": {
+      "title": "FscpV2SendAttemptOutcome",
+      "description": "Observed outcome of the last transport attempt for one persisted wire (fscp_v2.md 7.16a): acked, a transport failure, an incomplete recipient set, a messageUuid conflict or a kernel rejection.",
+      "type": "string",
+      "enum": [
+        "acked",
+        "transportFailure",
+        "recipientsIncomplete",
+        "messageUuidConflict",
+        "rejected"
+      ]
+    },
+    "FscpV2SendRetryAction": {
+      "title": "FscpV2SendRetryAction",
+      "description": "Retry decision of the kernel for one messageUuid (fscp_v2.md 7.16a, D37/D42): clearStored forgets the acked wire, retryPersistedWire re-uploads the exact stored fscp2: text, rebuild signs a new wire under newMessageUuid and fail stops with a stable code.",
+      "type": "string",
+      "enum": ["clearStored", "retryPersistedWire", "rebuild", "fail"]
+    },
+    "FscpV2SendRetryDto": {
+      "title": "FscpV2SendRetryDto",
+      "description": "Payload of the fscp.v2.sendRetry event, correlated with the fscp.v2.sendRetry request_id. wire carries the exact persisted fscp2: text only for retryPersistedWire; newMessageUuid is non-null only when the action rebuilds; code carries the stable failure code only for fail.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "action",
+        "messageUuid",
+        "newMessageUuid",
+        "wire",
+        "code"
+      ],
+      "properties": {
+        "requestId": {
+          "description": "request_id of the fscp.v2.sendRetry command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "action": {
+          "$ref": "#/$defs/FscpV2SendRetryAction"
+        },
+        "code": {
+          "description": "Stable failure code for the fail action; null otherwise.",
+          "type": ["string", "null"]
+        },
+        "messageUuid": {
+          "description": "messageUuid the decision was made for; an exact-wire retry keeps it stable.",
+          "type": "string"
+        },
+        "newMessageUuid": {
+          "description": "Fresh messageUuid assigned when the action rebuilds; null otherwise.",
+          "type": ["string", "null"]
+        },
+        "wire": {
+          "description": "Exact stored fscp2: wire to upload unchanged for retryPersistedWire; null for every other action.",
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "FscpV2SendRetryRequest": {
+      "title": "FscpV2SendRetryRequest",
+      "description": "Payload of the fscp.v2.sendRetry command: the host reports the outcome of the last transport attempt for one message and supplies a fresh regeneratedMessageUuid for a possible rebuild (D37/D42). regeneratedMessageUuid is a new uuid on every request, even when the action does not rebuild.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerUserUuid",
+        "messageUuid",
+        "outcome",
+        "regeneratedMessageUuid"
+      ],
+      "properties": {
+        "messageUuid": {
+          "description": "messageUuid of the persisted wire whose transport attempt finished.",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/FscpV2SendAttemptOutcome"
+        },
+        "ownerUserUuid": {
+          "description": "Owner whose stored wire and session material the decision concerns.",
+          "type": "string"
+        },
+        "regeneratedMessageUuid": {
+          "description": "Fresh messageUuid the kernel may assign when the action rebuilds; a new send never reuses the old messageUuid.",
+          "type": "string"
         }
       }
     }

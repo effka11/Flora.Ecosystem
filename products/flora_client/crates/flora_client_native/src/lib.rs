@@ -40,8 +40,10 @@ pub use fscp::{
 #[cfg(feature = "fcs2")]
 pub use fscp_v2::{
     NativeV2DeviceBundles, NativeV2DeviceRef, NativeV2Handshake, NativeV2InboundSessionRequest,
-    NativeV2ReceiveDmRequest, NativeV2SendDmRequest, NativeV2SendRecipient,
-    NativeV2SenderDeviceStatus, NativeV2SessionError, NativeV2StoreError, NativeV2Stores,
+    NativeV2ReceiveDmRequest, NativeV2SafetyIdentity, NativeV2SafetyNumberError,
+    NativeV2SendAttemptOutcome, NativeV2SendDmRequest, NativeV2SendRecipient,
+    NativeV2SendRetryAction, NativeV2SendRetryDecision, NativeV2SenderDeviceStatus,
+    NativeV2SessionError, NativeV2StoreError, NativeV2Stores, safety_number_v2_hex,
 };
 // The FCS-2 values the FFI names when it validates a bridge payload and builds a result event:
 // the material spec, the replay verdict, the kernel handshake block and the two base64url

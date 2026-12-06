@@ -50,7 +50,8 @@ use flora_client_bridge_contracts::{
 use flora_client_bridge_contracts::{
     FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2EstablishInboundRequest,
     FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto,
-    FscpV2ReceiveDmRequest, FscpV2ReceivedDto, FscpV2SendDmRequest, FscpV2SentDto,
+    FscpV2ReceiveDmRequest, FscpV2ReceivedDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
+    FscpV2SendDmRequest, FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SentDto,
     FscpV2SessionDto,
 };
 use flora_client_native::{
@@ -93,6 +94,12 @@ pub(crate) enum AsyncJob {
     /// `fscp.v2.deviceBundles` (`feature = "fcs2"`).
     #[cfg(feature = "fcs2")]
     V2DeviceBundles(FscpV2DeviceBundlesRequest),
+    /// `fscp.v2.safetyNumber` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2SafetyNumber(FscpV2SafetyNumberRequest),
+    /// `fscp.v2.sendRetry` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2SendRetry(FscpV2SendRetryRequest),
 }
 
 struct Job {
@@ -253,6 +260,12 @@ pub(crate) enum JobOutcome {
     /// The two public §3.2 device bundles of a v2 read.
     #[cfg(feature = "fcs2")]
     V2DeviceBundles(FscpV2DeviceBundlesDto),
+    /// The §9 safety number of a v2 derivation.
+    #[cfg(feature = "fcs2")]
+    V2SafetyNumber(FscpV2SafetyNumberDto),
+    /// The retry decision of a v2 persisted send.
+    #[cfg(feature = "fcs2")]
+    V2SendRetry(FscpV2SendRetryDto),
     /// A local operation with nothing to report beyond the `ok` completion.
     Done,
     Failed(String),
@@ -281,6 +294,12 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
         }
         AsyncJob::V2DeviceBundles(request) => {
             return crate::fscp_v2_jobs::device_bundles(request_id, request);
+        }
+        AsyncJob::V2SafetyNumber(request) => {
+            return crate::fscp_v2_jobs::safety_number(request_id, request);
+        }
+        AsyncJob::V2SendRetry(request) => {
+            return crate::fscp_v2_jobs::send_retry(request_id, request);
         }
         other => other,
     };
@@ -361,7 +380,9 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
         | AsyncJob::V2EstablishInbound(_)
         | AsyncJob::V2SendDm(_)
         | AsyncJob::V2ReceiveDm(_)
-        | AsyncJob::V2DeviceBundles(_) => {
+        | AsyncJob::V2DeviceBundles(_)
+        | AsyncJob::V2SafetyNumber(_)
+        | AsyncJob::V2SendRetry(_) => {
             JobOutcome::Failed("an FCS-2 job reached the v1 facade".to_owned())
         }
     };
@@ -405,6 +426,12 @@ fn build_completion(request_id: u64, outcome: JobOutcome) -> Completion {
         JobOutcome::V2Received(event) => event_completion(event_kind::FSCP_V2_RECEIVED, &event),
         #[cfg(feature = "fcs2")]
         JobOutcome::V2DeviceBundles(event) => event_completion(event_kind::FSCP_V2_BUNDLES, &event),
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2SafetyNumber(event) => {
+            event_completion(event_kind::FSCP_V2_SAFETY_NUMBER, &event)
+        }
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2SendRetry(event) => event_completion(event_kind::FSCP_V2_SEND_RETRY, &event),
         JobOutcome::Done => Completion::Done,
         JobOutcome::Failed(error) => Completion::Failed(error),
     }

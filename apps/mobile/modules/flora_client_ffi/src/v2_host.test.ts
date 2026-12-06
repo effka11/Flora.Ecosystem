@@ -10,7 +10,11 @@ import type {
   FscpV2MaterialStateDto,
   FscpV2ReceiveDmRequest,
   FscpV2ReceivedDto,
+  FscpV2SafetyNumberDto,
+  FscpV2SafetyNumberRequest,
   FscpV2SendDmRequest,
+  FscpV2SendRetryDto,
+  FscpV2SendRetryRequest,
   FscpV2SentDto,
   FscpV2SessionDto,
 } from "./bridge";
@@ -84,6 +88,29 @@ const RECEIVE_REQUEST: FscpV2ReceiveDmRequest = {
   wire: "fscp2:inbound-wire",
 };
 
+const SAFETY_REQUEST: FscpV2SafetyNumberRequest = {
+  conversationUuid: "conversation-1",
+  first: {
+    ed25519PublicKeyBase64Url: "ed-1",
+    keyEpochId: "epoch-1",
+    mlDsa65PublicKeyBase64Url: "ml-1",
+    userUuid: OWNER,
+  },
+  second: {
+    ed25519PublicKeyBase64Url: "ed-2",
+    keyEpochId: "epoch-2",
+    mlDsa65PublicKeyBase64Url: "ml-2",
+    userUuid: "peer-1",
+  },
+};
+
+const RETRY_REQUEST: FscpV2SendRetryRequest = {
+  messageUuid: "message-1",
+  outcome: "messageUuidConflict",
+  ownerUserUuid: OWNER,
+  regeneratedMessageUuid: "message-2",
+};
+
 type EstablishOutboundHandler = (
   request: FscpV2EstablishOutboundRequest,
 ) => Promise<FscpV2SessionDto>;
@@ -129,6 +156,8 @@ class FakeV2Commands implements FscpV2Commands {
   readonly sendCalls: FscpV2SendDmRequest[] = [];
   readonly receiveCalls: FscpV2ReceiveDmRequest[] = [];
   readonly deviceBundlesCalls: FscpV2DeviceBundlesRequest[] = [];
+  readonly safetyNumberCalls: FscpV2SafetyNumberRequest[] = [];
+  readonly sendRetryCalls: FscpV2SendRetryRequest[] = [];
 
   establishHandler: EstablishOutboundHandler = (request) =>
     Promise.resolve(defaultSession(request));
@@ -178,6 +207,26 @@ class FakeV2Commands implements FscpV2Commands {
       activeBundle: { deviceKeyId: "active-device-key" },
       pendingBundle: { deviceKeyId: "pending-device-key" },
       requestId: 1,
+    });
+  }
+
+  safetyNumber(request: FscpV2SafetyNumberRequest): Promise<FscpV2SafetyNumberDto> {
+    this.safetyNumberCalls.push(request);
+    return Promise.resolve({
+      requestId: 1,
+      safetyNumber: "0123456789abcdef".repeat(8),
+    });
+  }
+
+  sendRetry(request: FscpV2SendRetryRequest): Promise<FscpV2SendRetryDto> {
+    this.sendRetryCalls.push(request);
+    return Promise.resolve({
+      action: "clearStored",
+      code: null,
+      messageUuid: request.messageUuid,
+      newMessageUuid: null,
+      requestId: 1,
+      wire: null,
     });
   }
 
@@ -625,5 +674,32 @@ describe("the v2 host facade", () => {
       expect(error).toMatchObject({ code: "malformed", name: "FscpV2HostError" });
     }
     expect(fake.deviceBundlesCalls).toEqual([]);
+  });
+
+  it("passes safetyNumber through unchanged", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+
+    const safety = await host.safetyNumber(SAFETY_REQUEST);
+
+    expect(safety).toEqual({ requestId: 1, safetyNumber: "0123456789abcdef".repeat(8) });
+    expect(fake.safetyNumberCalls).toEqual([SAFETY_REQUEST]);
+  });
+
+  it("passes sendRetry through unchanged", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+
+    const retry = await host.sendRetry(RETRY_REQUEST);
+
+    expect(retry).toEqual({
+      action: "clearStored",
+      code: null,
+      messageUuid: "message-1",
+      newMessageUuid: null,
+      requestId: 1,
+      wire: null,
+    });
+    expect(fake.sendRetryCalls).toEqual([RETRY_REQUEST]);
   });
 });

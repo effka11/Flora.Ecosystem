@@ -30,7 +30,12 @@ import {
   type FscpV2ReceiveDmRequest,
   type FscpV2ReceiveOutcome,
   type FscpV2ReceivedDto,
+  type FscpV2SafetyNumberDto,
+  type FscpV2SafetyNumberRequest,
   type FscpV2SendDmRequest,
+  type FscpV2SendRetryAction,
+  type FscpV2SendRetryDto,
+  type FscpV2SendRetryRequest,
   type FscpV2SentDto,
   type FscpV2SessionDto,
 } from "./bridge";
@@ -83,6 +88,8 @@ export type FscpV2Commands = {
   sendDm(request: FscpV2SendDmRequest): Promise<FscpV2SentDto>;
   receiveDm(request: FscpV2ReceiveDmRequest): Promise<FscpV2ReceivedDto>;
   deviceBundles(request: FscpV2DeviceBundlesRequest): Promise<FscpV2DeviceBundlesDto>;
+  safetyNumber(request: FscpV2SafetyNumberRequest): Promise<FscpV2SafetyNumberDto>;
+  sendRetry(request: FscpV2SendRetryRequest): Promise<FscpV2SendRetryDto>;
   cancel(requestId: number): void;
   dispose(): void;
   pendingCount(): number;
@@ -94,6 +101,8 @@ const V2_EVENT_KINDS: readonly FfiEventKind[] = [
   EVENT_KIND.fscpV2Sent,
   EVENT_KIND.fscpV2Received,
   EVENT_KIND.fscpV2Bundles,
+  EVENT_KIND.fscpV2SafetyNumber,
+  EVENT_KIND.fscpV2SendRetry,
   EVENT_KIND.commandCompleted,
 ];
 
@@ -213,6 +222,42 @@ function isDeviceBundles(payload: unknown, requestId: number): payload is FscpV2
   );
 }
 
+const SAFETY_NUMBER_PATTERN = /^[0-9a-f]{128}$/;
+
+function isSafetyNumber(payload: unknown, requestId: number): payload is FscpV2SafetyNumberDto {
+  if (!isRecord(payload)) {
+    return false;
+  }
+  return (
+    payload.requestId === requestId &&
+    typeof payload.safetyNumber === "string" &&
+    SAFETY_NUMBER_PATTERN.test(payload.safetyNumber)
+  );
+}
+
+function isSendRetryAction(value: unknown): value is FscpV2SendRetryAction {
+  return (
+    value === "clearStored" ||
+    value === "retryPersistedWire" ||
+    value === "rebuild" ||
+    value === "fail"
+  );
+}
+
+function isSendRetry(payload: unknown, requestId: number): payload is FscpV2SendRetryDto {
+  if (!isRecord(payload)) {
+    return false;
+  }
+  return (
+    payload.requestId === requestId &&
+    isSendRetryAction(payload.action) &&
+    isStringOrNull(payload.code) &&
+    typeof payload.messageUuid === "string" &&
+    isStringOrNull(payload.newMessageUuid) &&
+    isStringOrNull(payload.wire)
+  );
+}
+
 function isResultPayload(kind: number, payload: unknown, requestId: number): boolean {
   switch (kind) {
     case EVENT_KIND.fscpV2MaterialState:
@@ -225,6 +270,10 @@ function isResultPayload(kind: number, payload: unknown, requestId: number): boo
       return isReceived(payload, requestId);
     case EVENT_KIND.fscpV2Bundles:
       return isDeviceBundles(payload, requestId);
+    case EVENT_KIND.fscpV2SafetyNumber:
+      return isSafetyNumber(payload, requestId);
+    case EVENT_KIND.fscpV2SendRetry:
+      return isSendRetry(payload, requestId);
     default:
       return false;
   }
@@ -252,7 +301,7 @@ function toFfiStatus(code: number | null): FfiStatus | null {
 /**
  * Bind the correlated layer to a bridge.
  *
- * Subscribes once to the five v2 result kinds plus `command.completed`; every method returns a
+ * Subscribes once to the seven v2 result kinds plus `command.completed`; every method returns a
  * promise settled by the event carrying its `requestId`. Options are validated here, so a bad
  * `timeoutMs` fails before any native subscription exists.
  */
@@ -408,7 +457,10 @@ export function createFscpV2Commands(
       handleCompletedEvent(frame);
       return;
     }
-    if (frame.kind >= EVENT_KIND.fscpV2MaterialState && frame.kind <= EVENT_KIND.fscpV2Bundles) {
+    if (
+      frame.kind >= EVENT_KIND.fscpV2MaterialState &&
+      frame.kind <= EVENT_KIND.fscpV2SendRetry
+    ) {
       handleResultEvent(frame);
     }
   };
@@ -496,6 +548,10 @@ export function createFscpV2Commands(
     receiveDm: (request) => run(COMMAND_KIND.fscpV2ReceiveDm, request, EVENT_KIND.fscpV2Received),
     deviceBundles: (request) =>
       run(COMMAND_KIND.fscpV2DeviceBundles, request, EVENT_KIND.fscpV2Bundles),
+    safetyNumber: (request) =>
+      run(COMMAND_KIND.fscpV2SafetyNumber, request, EVENT_KIND.fscpV2SafetyNumber),
+    sendRetry: (request) =>
+      run(COMMAND_KIND.fscpV2SendRetry, request, EVENT_KIND.fscpV2SendRetry),
     cancel: (requestId) => {
       cancelBestEffort(requestId);
       const entry = pending.get(requestId);

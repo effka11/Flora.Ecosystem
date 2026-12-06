@@ -13,18 +13,22 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use flora_client_bridge_contracts::generated::FscpV2SafetyNumberDtoSafetyNumber;
 use flora_client_bridge_contracts::{
     FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto,
     FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
     FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest,
-    FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SendDmRequest, FscpV2SendRecipientDto,
-    FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto,
+    FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
+    FscpV2SendAttemptOutcome, FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction,
+    FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto,
+    FscpV2SessionDto,
 };
 use flora_client_native::{
     FscpV2DeviceMaterialSpecV2, FscpV2ReceiveOutcomeV2, HandshakeInputV2, NativeV2DeviceRef,
     NativeV2Handshake, NativeV2InboundSessionRequest, NativeV2ReceiveDmRequest,
-    NativeV2SendDmRequest, NativeV2SendRecipient, NativeV2SenderDeviceStatus, NativeV2Stores,
-    encode_base64url_v2,
+    NativeV2SafetyIdentity, NativeV2SendAttemptOutcome, NativeV2SendDmRequest,
+    NativeV2SendRecipient, NativeV2SendRetryAction, NativeV2SenderDeviceStatus, NativeV2Stores,
+    encode_base64url_v2, safety_number_v2_hex,
 };
 use uuid::Uuid;
 
@@ -91,6 +95,104 @@ fn bundle_object(bundle: serde_json::Value) -> Option<serde_json::Map<String, se
     match bundle {
         serde_json::Value::Object(map) => Some(map),
         _ => None,
+    }
+}
+
+/// `fscp.v2.safetyNumber`: compute the §9 safety number of two public identity pairs.
+///
+/// The kernel orders both identities by their public keys, so `first`/`second` order is
+/// irrelevant. The command reads and writes nothing in the store: both identities are public
+/// halves supplied by the host.
+pub(crate) fn safety_number(request_id: u64, request: FscpV2SafetyNumberRequest) -> JobOutcome {
+    let first = NativeV2SafetyIdentity {
+        user_uuid: &request.first.user_uuid,
+        key_epoch_id: &request.first.key_epoch_id,
+        ed25519_public_key_base64_url: &request.first.ed25519_public_key_base64_url,
+        ml_dsa65_public_key_base64_url: &request.first.ml_dsa65_public_key_base64_url,
+    };
+    let second = NativeV2SafetyIdentity {
+        user_uuid: &request.second.user_uuid,
+        key_epoch_id: &request.second.key_epoch_id,
+        ed25519_public_key_base64_url: &request.second.ed25519_public_key_base64_url,
+        ml_dsa65_public_key_base64_url: &request.second.ml_dsa65_public_key_base64_url,
+    };
+    let hex = match safety_number_v2_hex(&request.conversation_uuid, first, second) {
+        Ok(hex) => hex,
+        Err(error) => return failed("fscp.v2.safetyNumber", format!("{error}")),
+    };
+    let safety_number = match FscpV2SafetyNumberDtoSafetyNumber::try_from(hex.as_str()) {
+        Ok(value) => value,
+        Err(_) => {
+            return failed(
+                "fscp.v2.safetyNumber",
+                "the kernel produced an off-contract safety number".to_owned(),
+            );
+        }
+    };
+    JobOutcome::V2SafetyNumber(FscpV2SafetyNumberDto {
+        request_id,
+        safety_number,
+    })
+}
+
+/// `fscp.v2.sendRetry`: apply the kernel retry policy to one persisted outbound wire.
+///
+/// The owner store is locked for the decision; the exact stored wire is returned only when the
+/// kernel action is `retryPersistedWire`.
+pub(crate) fn send_retry(request_id: u64, request: FscpV2SendRetryRequest) -> JobOutcome {
+    let store = match store_of(&request.owner_user_uuid) {
+        Ok(store) => store,
+        Err(error) => return blank_owner(error),
+    };
+    let message_uuid = match parse_uuid("messageUuid", &request.message_uuid) {
+        Ok(uuid) => uuid,
+        Err(error) => return failed("fscp.v2.sendRetry", error),
+    };
+    let regenerated_message_uuid =
+        match parse_uuid("regeneratedMessageUuid", &request.regenerated_message_uuid) {
+            Ok(uuid) => uuid,
+            Err(error) => return failed("fscp.v2.sendRetry", error),
+        };
+    let mut store = lock_store(&store);
+    match block_on(store.retry_pending_send(
+        message_uuid,
+        send_outcome(request.outcome),
+        regenerated_message_uuid,
+    )) {
+        Ok(decision) => JobOutcome::V2SendRetry(FscpV2SendRetryDto {
+            action: retry_action(decision.action),
+            code: decision.code.map(str::to_owned),
+            message_uuid: decision.message_uuid.to_string(),
+            new_message_uuid: decision.new_message_uuid.map(|uuid| uuid.to_string()),
+            request_id,
+            wire: decision.wire,
+        }),
+        Err(error) => failed("fscp.v2.sendRetry", format!("{error}")),
+    }
+}
+
+/// Map the bridge attempt vocabulary onto the native mirror.
+fn send_outcome(outcome: FscpV2SendAttemptOutcome) -> NativeV2SendAttemptOutcome {
+    match outcome {
+        FscpV2SendAttemptOutcome::Acked => NativeV2SendAttemptOutcome::Acked,
+        FscpV2SendAttemptOutcome::TransportFailure => NativeV2SendAttemptOutcome::TransportFailure,
+        FscpV2SendAttemptOutcome::RecipientsIncomplete => {
+            NativeV2SendAttemptOutcome::RecipientsIncomplete
+        }
+        FscpV2SendAttemptOutcome::MessageUuidConflict => {
+            NativeV2SendAttemptOutcome::MessageUuidConflict
+        }
+        FscpV2SendAttemptOutcome::Rejected => NativeV2SendAttemptOutcome::Rejected,
+    }
+}
+
+/// Map the native retry action onto the closed bridge enum.
+fn retry_action(action: NativeV2SendRetryAction) -> FscpV2SendRetryAction {
+    match action {
+        NativeV2SendRetryAction::ClearStored => FscpV2SendRetryAction::ClearStored,
+        NativeV2SendRetryAction::RetryPersistedWire => FscpV2SendRetryAction::RetryPersistedWire,
+        NativeV2SendRetryAction::Rebuild => FscpV2SendRetryAction::Rebuild,
+        NativeV2SendRetryAction::Fail => FscpV2SendRetryAction::Fail,
     }
 }
 

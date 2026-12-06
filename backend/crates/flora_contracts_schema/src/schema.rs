@@ -33,8 +33,9 @@ use crate::generated::bridge_contracts::{
     FscpSyncOnLoginRequest, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
     FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
     FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceivedDto,
-    FscpV2SendDmRequest, FscpV2SentDto, FscpV2SessionDto, SessionSignOutRequest, SessionStateDto,
-    StateSnapshotDto, StateSnapshotRequest,
+    FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendDmRequest,
+    FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SentDto, FscpV2SessionDto,
+    SessionSignOutRequest, SessionStateDto, StateSnapshotDto, StateSnapshotRequest,
 };
 use crate::generated::epoch_check::{FscpEpochCheckRequest, FscpEpochCheckResponse};
 use crate::generated::feed::{
@@ -260,6 +261,36 @@ pub const FSCP_V2_DEVICE_BUNDLES_MISSING_ACTIVE_BUNDLE: &str =
 /// `FscpV2DeviceBundlesDto` with a null `activeBundle`; must be rejected.
 pub const FSCP_V2_DEVICE_BUNDLES_NULL_ACTIVE_BUNDLE: &str =
     "artifacts/contracts/bridge/fixtures/fscp_v2_device_bundles.red.null_active_bundle.json";
+/// Valid `FscpV2SafetyIdentityDto` (both account-identity public keys).
+pub const FSCP_V2_SAFETY_IDENTITY_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_safety_identity.green.json";
+/// `FscpV2SafetyIdentityDto` without `keyEpochId`; must be rejected.
+pub const FSCP_V2_SAFETY_IDENTITY_MISSING_EPOCH: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_safety_identity.red.missing_epoch.json";
+/// Valid `FscpV2SafetyNumberRequest` (two identity objects).
+pub const FSCP_V2_SAFETY_NUMBER_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_safety_number_request.green.json";
+/// `FscpV2SafetyNumberRequest` with an undeclared field; must be rejected.
+pub const FSCP_V2_SAFETY_NUMBER_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_safety_number_request.red.unknown_field.json";
+/// Valid `FscpV2SafetyNumberDto` (128 lowercase hex characters).
+pub const FSCP_V2_SAFETY_NUMBER_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_safety_number.green.json";
+/// `FscpV2SafetyNumberDto` with a 127-character hex string; must be rejected.
+pub const FSCP_V2_SAFETY_NUMBER_BAD_HEX: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_safety_number.red.bad_hex.json";
+/// Valid `FscpV2SendRetryRequest` (transport failure, fresh regenerated uuid).
+pub const FSCP_V2_SEND_RETRY_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_send_retry_request.green.json";
+/// `FscpV2SendRetryRequest` with an undeclared outcome; must be rejected.
+pub const FSCP_V2_SEND_RETRY_REQUEST_UNKNOWN_OUTCOME: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_send_retry_request.red.unknown_outcome.json";
+/// Valid `FscpV2SendRetryDto` (exact-wire retry with explicit nulls).
+pub const FSCP_V2_SEND_RETRY_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_send_retry.green.json";
+/// `FscpV2SendRetryDto` with an undeclared action; must be rejected.
+pub const FSCP_V2_SEND_RETRY_UNKNOWN_ACTION: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_send_retry.red.unknown_action.json";
 /// Generated `FscpContractsManifest` schema.
 pub const FSCP_CONTRACTS_SCHEMA: &str = "artifacts/contracts/fscp-contracts.schema.json";
 
@@ -744,8 +775,9 @@ const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// `BridgeHandshake` keeps the published envelope's snake_case fields; every other object is
 /// camelCase (`ffi_abi.md` §2, ADR-22). Version 2 adds the async FSCP surface and the host
 /// transport seam; version 3 adds the local material lifecycle; version 4 the FCS-2
-/// directed-session surface; version 5 the device-bundle read surface (`FCS2-5b`).
-const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 31] = [
+/// directed-session surface; version 5 the device-bundle read surface; version 6 the
+/// safety-number v2 and exact-wire send-retry surfaces (`FCS2-5b`).
+const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 36] = [
     ("BridgeHandshake", &["bridge_abi_version", "ui_build_id"]),
     (
         "BridgeTransportRequestDto",
@@ -900,6 +932,20 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 31] = [
         &["outcome", "plaintextJson", "rejection", "requestId"],
     ),
     (
+        "FscpV2SafetyIdentityDto",
+        &[
+            "ed25519PublicKeyBase64Url",
+            "keyEpochId",
+            "mlDsa65PublicKeyBase64Url",
+            "userUuid",
+        ],
+    ),
+    ("FscpV2SafetyNumberDto", &["requestId", "safetyNumber"]),
+    (
+        "FscpV2SafetyNumberRequest",
+        &["conversationUuid", "first", "second"],
+    ),
+    (
         "FscpV2SendDmRequest",
         &[
             "conversationUuid",
@@ -929,6 +975,26 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 31] = [
             "userUuid",
         ],
     ),
+    (
+        "FscpV2SendRetryDto",
+        &[
+            "action",
+            "code",
+            "messageUuid",
+            "newMessageUuid",
+            "requestId",
+            "wire",
+        ],
+    ),
+    (
+        "FscpV2SendRetryRequest",
+        &[
+            "messageUuid",
+            "outcome",
+            "ownerUserUuid",
+            "regeneratedMessageUuid",
+        ],
+    ),
     ("FscpV2SentDto", &["messageUuid", "requestId", "wire"]),
     ("FscpV2SessionDto", &["handshake", "requestId", "sessionId"]),
     (
@@ -952,7 +1018,7 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 31] = [
     ("StateSnapshotRequest", &["kinds"]),
 ];
 /// The bridge command/event `$defs` enums and their closed vocabularies, in declaration order.
-const BRIDGE_ENUMS: [(&str, &[&str]); 12] = [
+const BRIDGE_ENUMS: [(&str, &[&str]); 14] = [
     ("BridgeCommandStatus", &["ok", "rejected", "cancelled"]),
     (
         "BridgeFscpBackupSkipReason",
@@ -1022,9 +1088,23 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 12] = [
         "FscpV2SenderDeviceStatus",
         &["active", "pending", "revoked", "unknown"],
     ),
+    (
+        "FscpV2SendAttemptOutcome",
+        &[
+            "acked",
+            "transportFailure",
+            "recipientsIncomplete",
+            "messageUuidConflict",
+            "rejected",
+        ],
+    ),
+    (
+        "FscpV2SendRetryAction",
+        &["clearStored", "retryPersistedWire", "rebuild", "fail"],
+    ),
 ];
 /// Bridge counter fields: non-negative `uint64` inside the JS safe-integer range.
-const BRIDGE_COUNTERS: [(&str, &str); 21] = [
+const BRIDGE_COUNTERS: [(&str, &str); 23] = [
     ("BridgeTransportRequestDto", "transportId"),
     ("BridgeTransportResponseDto", "transportId"),
     ("CommandResultDto", "requestId"),
@@ -1041,6 +1121,8 @@ const BRIDGE_COUNTERS: [(&str, &str); 21] = [
     ("FscpV2DeviceBundlesDto", "requestId"),
     ("FscpV2MaterialStateDto", "requestId"),
     ("FscpV2ReceivedDto", "requestId"),
+    ("FscpV2SafetyNumberDto", "requestId"),
+    ("FscpV2SendRetryDto", "requestId"),
     ("FscpV2SentDto", "requestId"),
     ("FscpV2SessionDto", "requestId"),
     ("SessionStateDto", "expiresAtMs"),
@@ -1529,11 +1611,12 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
 /// The bridge command/event contract stays a closed, additive surface: object DTOs are closed
 /// with explicit nulls, enums are closed, counters are JS-safe `uint64` and the snapshot
 /// request names its kinds (`ffi_abi.md` §1-§4, ADR-22). Version 2 adds the async FSCP commands
-/// and the host transport seam, version 3 the local material lifecycle and version 5 the
-/// device-bundle read surface, without touching an earlier kind, field or layout.
+/// and the host transport seam, version 3 the local material lifecycle, version 5 the
+/// device-bundle read surface and version 6 the safety-number v2 and exact-wire send-retry
+/// surfaces, without touching an earlier kind, field or layout.
 fn assert_bridge_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(5) {
-        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 5");
+    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(6) {
+        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 6");
     }
     let defs = defs_of(BRIDGE_SCHEMA, schema)?;
     let mut inventory = BRIDGE_OBJECT_FIELDS
@@ -1647,6 +1730,7 @@ fn assert_bridge_contract(schema: &Value) -> Result<()> {
     assert_bridge_async_surface(defs)?;
     assert_bridge_v2_surface(defs)?;
     assert_bridge_device_bundles(defs)?;
+    assert_bridge_safety_and_retry(defs)?;
     Ok(())
 }
 
@@ -1716,6 +1800,50 @@ fn assert_bridge_device_bundles(defs: &serde_json::Map<String, Value>) -> Result
             bail!(
                 "{BRIDGE_SCHEMA}: $defs.FscpV2DeviceBundlesDto.{field} must be a non-nullable JSON object"
             );
+        }
+    }
+    Ok(())
+}
+
+/// The safety-number v2 and exact-wire send-retry surfaces (`FCS2-5b`): the safety request
+/// carries two identity objects, the safety number stays the 128-hex SHA-512 form, and the
+/// retry DTO keeps `wire`/`newMessageUuid`/`code` explicitly nullable so an absent value is
+/// never confused with an absent field (`ffi_abi.md` §2.4, `fscp_v2.md` §7.16a/§9).
+fn assert_bridge_safety_and_retry(defs: &serde_json::Map<String, Value>) -> Result<()> {
+    for field in ["first", "second"] {
+        let identity = property_of(BRIDGE_SCHEMA, defs, "FscpV2SafetyNumberRequest", field)?;
+        if identity.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpV2SafetyIdentityDto") {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.FscpV2SafetyNumberRequest.{field} must reference FscpV2SafetyIdentityDto"
+            );
+        }
+    }
+    let safety_number = property_of(BRIDGE_SCHEMA, defs, "FscpV2SafetyNumberDto", "safetyNumber")?;
+    if safety_number.get("type").and_then(Value::as_str) != Some("string")
+        || safety_number.get("minLength").and_then(Value::as_u64) != Some(128)
+        || safety_number.get("maxLength").and_then(Value::as_u64) != Some(128)
+        || safety_number.get("pattern").and_then(Value::as_str) != Some("^[0-9a-f]{128}$")
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2SafetyNumberDto.safetyNumber must be the 128-character lowercase hex form"
+        );
+    }
+    let outcome = property_of(BRIDGE_SCHEMA, defs, "FscpV2SendRetryRequest", "outcome")?;
+    if outcome.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpV2SendAttemptOutcome") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2SendRetryRequest.outcome must reference FscpV2SendAttemptOutcome"
+        );
+    }
+    let action = property_of(BRIDGE_SCHEMA, defs, "FscpV2SendRetryDto", "action")?;
+    if action.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpV2SendRetryAction") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2SendRetryDto.action must reference FscpV2SendRetryAction"
+        );
+    }
+    for field in ["newMessageUuid", "wire", "code"] {
+        let property = property_of(BRIDGE_SCHEMA, defs, "FscpV2SendRetryDto", field)?;
+        if !declares_nullable_string(property) {
+            bail!("{BRIDGE_SCHEMA}: $defs.FscpV2SendRetryDto.{field} must be a string or null");
         }
     }
     Ok(())
@@ -2015,6 +2143,17 @@ fn assert_camel_case(source: &str, name: &str, field: &str) -> Result<()> {
         bail!("{source}: $defs.{name}.properties.{field} is not camelCase");
     }
     Ok(())
+}
+
+/// The property is a `type` array that pairs a string with `null`.
+fn declares_nullable_string(property: &Value) -> bool {
+    property
+        .get("type")
+        .and_then(Value::as_array)
+        .is_some_and(|names| {
+            names.iter().any(|name| name.as_str() == Some("string"))
+                && names.iter().any(|name| name.as_str() == Some("null"))
+        })
 }
 
 /// The property accepts `null` explicitly, either through `type: ["null", …]` or `anyOf`.
@@ -2641,6 +2780,16 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             FSCP_V2_DEVICE_BUNDLES_REQUEST_GREEN,
         ),
         ("FscpV2DeviceBundlesDto", FSCP_V2_DEVICE_BUNDLES_GREEN),
+        ("FscpV2SafetyIdentityDto", FSCP_V2_SAFETY_IDENTITY_GREEN),
+        (
+            "FscpV2SafetyNumberRequest",
+            FSCP_V2_SAFETY_NUMBER_REQUEST_GREEN,
+        ),
+        // `FscpV2SafetyNumberDto` is checked by `accept_fixture` only: `instance.rs` is
+        // fail-closed and does not implement `pattern`, while the generated newtype enforces
+        // length and pattern as one contract.
+        ("FscpV2SendRetryRequest", FSCP_V2_SEND_RETRY_REQUEST_GREEN),
+        ("FscpV2SendRetryDto", FSCP_V2_SEND_RETRY_GREEN),
     ] {
         accept_instance(BRIDGE_SCHEMA, schema, definition, fixture)?;
     }
@@ -2674,6 +2823,11 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<FscpV2ReceivedDto>(FSCP_V2_RECEIVED_GREEN)?;
     accept_fixture::<FscpV2DeviceBundlesRequest>(FSCP_V2_DEVICE_BUNDLES_REQUEST_GREEN)?;
     accept_fixture::<FscpV2DeviceBundlesDto>(FSCP_V2_DEVICE_BUNDLES_GREEN)?;
+    accept_fixture::<FscpV2SafetyIdentityDto>(FSCP_V2_SAFETY_IDENTITY_GREEN)?;
+    accept_fixture::<FscpV2SafetyNumberRequest>(FSCP_V2_SAFETY_NUMBER_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2SafetyNumberDto>(FSCP_V2_SAFETY_NUMBER_GREEN)?;
+    accept_fixture::<FscpV2SendRetryRequest>(FSCP_V2_SEND_RETRY_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2SendRetryDto>(FSCP_V2_SEND_RETRY_GREEN)?;
 
     for (definition, fixture, why) in [
         (
@@ -2866,6 +3020,27 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             FSCP_V2_DEVICE_BUNDLES_NULL_ACTIVE_BUNDLE,
             "both public device bundles are non-nullable",
         ),
+        (
+            "FscpV2SafetyIdentityDto",
+            FSCP_V2_SAFETY_IDENTITY_MISSING_EPOCH,
+            "the safety identity requires its key epoch",
+        ),
+        (
+            "FscpV2SafetyNumberRequest",
+            FSCP_V2_SAFETY_NUMBER_REQUEST_UNKNOWN_FIELD,
+            "the safety-number request is closed",
+        ),
+        // `FscpV2SafetyNumberDto` is rejected by `reject_fixture` only; see the green list.
+        (
+            "FscpV2SendRetryRequest",
+            FSCP_V2_SEND_RETRY_REQUEST_UNKNOWN_OUTCOME,
+            "the send-attempt outcome vocabulary is closed",
+        ),
+        (
+            "FscpV2SendRetryDto",
+            FSCP_V2_SEND_RETRY_UNKNOWN_ACTION,
+            "the send-retry action vocabulary is closed",
+        ),
     ] {
         reject_instance(BRIDGE_SCHEMA, schema, definition, fixture, why)?;
     }
@@ -2958,6 +3133,26 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     reject_fixture::<FscpV2DeviceBundlesDto>(
         FSCP_V2_DEVICE_BUNDLES_NULL_ACTIVE_BUNDLE,
         "both public device bundles are non-nullable",
+    )?;
+    reject_fixture::<FscpV2SafetyIdentityDto>(
+        FSCP_V2_SAFETY_IDENTITY_MISSING_EPOCH,
+        "the safety identity requires its key epoch",
+    )?;
+    reject_fixture::<FscpV2SafetyNumberRequest>(
+        FSCP_V2_SAFETY_NUMBER_REQUEST_UNKNOWN_FIELD,
+        "the safety-number request is closed",
+    )?;
+    reject_fixture::<FscpV2SafetyNumberDto>(
+        FSCP_V2_SAFETY_NUMBER_BAD_HEX,
+        "the safety number is exactly 128 lowercase hex characters",
+    )?;
+    reject_fixture::<FscpV2SendRetryRequest>(
+        FSCP_V2_SEND_RETRY_REQUEST_UNKNOWN_OUTCOME,
+        "the send-attempt outcome vocabulary is closed",
+    )?;
+    reject_fixture::<FscpV2SendRetryDto>(
+        FSCP_V2_SEND_RETRY_UNKNOWN_ACTION,
+        "the send-retry action vocabulary is closed",
     )?;
     // `state_snapshot_request.red.empty_kinds.json` is rejected by the schema only: typify has
     // no `minItems` for a `Vec`, so the generated type accepts an empty list and the FFI

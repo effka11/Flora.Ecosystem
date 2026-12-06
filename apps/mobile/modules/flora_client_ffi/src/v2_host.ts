@@ -18,7 +18,11 @@ import type {
   FscpV2MaterialEnsureRequest,
   FscpV2MaterialStateDto,
   FscpV2ReceiveDmRequest,
+  FscpV2SafetyNumberDto,
+  FscpV2SafetyNumberRequest,
   FscpV2SendDmRequest,
+  FscpV2SendRetryDto,
+  FscpV2SendRetryRequest,
   FscpV2SendRecipientDto,
 } from "./bridge";
 import type { FscpV2Commands } from "./v2";
@@ -80,6 +84,8 @@ export type FscpV2Host = {
   sendText(params: FscpV2HostSendTextParams): Promise<FscpV2HostSent>;
   receiveDm(request: FscpV2ReceiveDmRequest): Promise<FscpV2HostReceiveResult>;
   deviceBundles(ownerUserUuid: string): Promise<FscpV2DeviceBundlesDto>;
+  safetyNumber(request: FscpV2SafetyNumberRequest): Promise<FscpV2SafetyNumberDto>;
+  sendRetry(request: FscpV2SendRetryRequest): Promise<FscpV2SendRetryDto>;
   forgetSessions(ownerUserUuid?: string): void;
 };
 
@@ -379,6 +385,8 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
     sendText,
     receiveDm,
     deviceBundles,
+    safetyNumber: (request) => commands.safetyNumber(request),
+    sendRetry: (request) => commands.sendRetry(request),
     forgetSessions,
   };
 }
