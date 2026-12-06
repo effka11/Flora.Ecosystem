@@ -46,6 +46,47 @@ export type SendV2DmParams = Readonly<{
   frankTagBase64Url?: string | null;
 }>;
 
+/**
+ * One §6.2 plaintext block in the strict v2 form.
+ *
+ * The shared chat builders target the v1 wire, where media blocks also carry display metadata
+ * (`contentType`, `durationMs`, `waveform`, `width`, `height`). §6.2 defines a media block as
+ * `{kind, assetUuid, encryption}` only and rejects every other field as `malformed_plaintext`, so
+ * the display metadata stays in the local payload and never reaches the wire.
+ */
+function strictV2Block(block: unknown): unknown {
+  if (typeof block !== "object" || block === null) return block;
+  const record = block as Record<string, unknown>;
+  if (record.kind === "text") {
+    return { kind: "text", body: record.body };
+  }
+  if (record.kind === "image" || record.kind === "voice" || record.kind === "video") {
+    return { kind: record.kind, assetUuid: record.assetUuid, encryption: record.encryption };
+  }
+  // An unknown kind is left for the kernel to refuse with its own stable code.
+  return block;
+}
+
+/**
+ * Upgrade a chat plaintext to the §6.2 root the durable v2 wire validates.
+ *
+ * `version` is fixed at `2` and `frankingKeyBase64Url` is a required root field (`null` while
+ * franking stays disabled in G1/G2). `replyTo` is dropped only when it is absent: v2 rejects a
+ * `null` value. Blocks are rewritten by {@link strictV2Block}.
+ */
+function toV2Plaintext(plaintext: Record<string, unknown>): Record<string, unknown> {
+  const root: Record<string, unknown> = {
+    type: plaintext.type,
+    version: 2,
+    blocks: Array.isArray(plaintext.blocks) ? plaintext.blocks.map(strictV2Block) : plaintext.blocks,
+    clientCreatedAt: plaintext.clientCreatedAt,
+    frankingKeyBase64Url:
+      typeof plaintext.frankingKeyBase64Url === "string" ? plaintext.frankingKeyBase64Url : null,
+  };
+  if (plaintext.replyTo !== undefined) root.replyTo = plaintext.replyTo;
+  return root;
+}
+
 /** Injectable seams: the HTTP fetch and the per-owner facade. */
 export type SendV2DmDeps = Readonly<{
   fetchImpl?: E2eV2Fetch;
@@ -201,7 +242,7 @@ export async function sendV2Dm(params: SendV2DmParams, deps?: SendV2DmDeps): Pro
     messageUuid: params.messageUuid,
     messageKeyId: params.messageKeyId,
     createdAt: params.createdAt,
-    plaintext: params.plaintext,
+    plaintext: toV2Plaintext(params.plaintext),
     recipients: canonicalRecipients(plans),
     senderDeviceUuid: deviceUuid,
     senderDeviceKeyBundle: bundle,

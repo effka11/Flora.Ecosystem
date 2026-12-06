@@ -203,7 +203,7 @@ test("leasePreKeyV2 calls the pre-key route with the exact request body", async 
     call.path,
     `/api/messaging/e2e/epochs/${EPOCH}/devices/${DEVICE}/pre-key`,
   );
-  assert.equal(call.method, "GET");
+  assert.equal(call.method, "POST");
   assert.equal(call.headers["content-type"], "application/json");
   assert.deepEqual(call.body, {
     recipientUserUuid: RECIPIENT_USER,

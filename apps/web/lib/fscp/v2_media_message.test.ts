@@ -4,6 +4,7 @@ import { ApiRequestError } from "@flora/client-core/api";
 import type {
   FscpMediaStreamEncryptionV2,
   FscpMediaStreamSealedV2,
+  FscpMessageBlock,
   FscpMessagePlaintext,
 } from "@flora/client-core/fscp";
 import type { FscpV2SendRetryAction } from "@flora/client-core/fscp/v2";
@@ -393,6 +394,15 @@ function sourceOfKind(kind: V2MediaSource["kind"]): V2MediaSource {
   }
 }
 
+/** The §6.2 strict wire form of one chat block (display metadata never reaches the wire). */
+function wireBlock(block: FscpMessageBlock): unknown {
+  if (block.kind === "text") return { kind: "text", body: block.body };
+  if (block.kind === "image" || block.kind === "voice" || block.kind === "video") {
+    return { kind: block.kind, assetUuid: block.assetUuid, encryption: block.encryption };
+  }
+  return block;
+}
+
 function lastSendRequest(log: Log): Record<string, unknown> {
   const raw = log.sends.at(-1);
   assert.ok(raw !== undefined, "expected one send_dm request");
@@ -491,7 +501,13 @@ test("builds per-kind §11 blocks in source order and uploads every stream", asy
   assert.deepEqual(uploads[2]!.bytes, bytesOf([6, 7, 8, 9]));
 
   const request = lastSendRequest(log);
-  assert.deepEqual(request.plaintext, expectedPayload);
+  assert.deepEqual(request.plaintext, {
+    type: "blocks",
+    version: 2,
+    clientCreatedAt: CREATED_AT,
+    blocks: expectedPayload.blocks.map(wireBlock),
+    frankingKeyBase64Url: null,
+  });
   assertNoAttachmentFields(request);
 });
 
@@ -695,7 +711,14 @@ test("applies wrapPayload exactly once, right before the send", async () => {
   assert.ok(result.kind === "sent");
   assert.equal(calls, 1);
   assert.deepEqual(result.payload.replyTo, replyTo);
-  assert.deepEqual(lastSendRequest(log).plaintext, result.payload);
+  assert.deepEqual(lastSendRequest(log).plaintext, {
+    type: "blocks",
+    version: 2,
+    clientCreatedAt: CREATED_AT,
+    blocks: result.payload.blocks.map(wireBlock),
+    frankingKeyBase64Url: null,
+    replyTo,
+  });
 });
 
 test("rethrows any other upload error unchanged and never runs the flow", async () => {

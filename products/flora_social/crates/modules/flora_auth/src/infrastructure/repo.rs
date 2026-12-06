@@ -954,13 +954,21 @@ impl AuthRepo {
         .await
     }
 
+    /// Persist a new password hash together with its security-log marker.
+    ///
+    /// The `user_accounts` write and the `user_security_logs` upsert share one
+    /// transaction: a missing account rolls everything back and reports
+    /// `RowNotFound` instead of recording a password change that never
+    /// happened, and a failed log write leaves the previous hash in place.
     pub async fn update_password_hash(
         &self,
         user_uuid: Uuid,
         password_hash: &str,
         now: OffsetDateTime,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+        let mut tx = self.pool.begin().await?;
+
+        let updated = sqlx::query(
             r#"
             UPDATE flora_core.user_accounts
             SET password_hash = $1, updated_at = $2
@@ -970,10 +978,16 @@ impl AuthRepo {
         .bind(password_hash)
         .bind(now)
         .bind(user_uuid)
-        .execute(&self.pool)
-        .await?;
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
 
-        let updated = sqlx::query(
+        if updated == 0 {
+            tx.rollback().await?;
+            return Err(sqlx::Error::RowNotFound);
+        }
+
+        let logged = sqlx::query(
             r#"
             UPDATE flora_core.user_security_logs
             SET password_updated_at = $1, updated_at = $1
@@ -982,11 +996,11 @@ impl AuthRepo {
         )
         .bind(now)
         .bind(user_uuid)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
 
-        if updated == 0 {
+        if logged == 0 {
             sqlx::query(
                 r#"
                 INSERT INTO flora_core.user_security_logs (
@@ -996,9 +1010,11 @@ impl AuthRepo {
             )
             .bind(user_uuid)
             .bind(now)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         }
+
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1698,6 +1714,95 @@ impl AuthRepo {
         .bind(now)
         .fetch_optional(&self.pool)
         .await
+    }
+
+    /// Turn a one-shot password-reset grant into a recovery session and change
+    /// the password atomically.
+    ///
+    /// The grant promotion, the `user_accounts` write and the
+    /// `user_security_logs` upsert share one transaction: a failed write rolls
+    /// the promotion back, so a consumed token never outlives a password that
+    /// did not change.
+    pub async fn complete_password_reset(
+        &self,
+        completion_token: Uuid,
+        new_hash: &str,
+        recovery_expires_at: OffsetDateTime,
+        now: OffsetDateTime,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+
+        let promoted: Option<Uuid> = sqlx::query_scalar(
+            r#"
+            UPDATE flora_core.password_reset_grants
+            SET purpose = 'account_recovery', expires_at = $2
+            WHERE completion_token = $1
+              AND purpose = 'password_reset'
+              AND expires_at > $3
+            RETURNING user_uuid
+            "#,
+        )
+        .bind(completion_token)
+        .bind(recovery_expires_at)
+        .bind(now)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some(user_uuid) = promoted else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+
+        let updated = sqlx::query(
+            r#"
+            UPDATE flora_core.user_accounts
+            SET password_hash = $1, updated_at = $2
+            WHERE user_uuid = $3
+            "#,
+        )
+        .bind(new_hash)
+        .bind(now)
+        .bind(user_uuid)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+        if updated == 0 {
+            // The account is gone: roll the promotion back instead of burning
+            // the one-shot token without a password change.
+            tx.rollback().await?;
+            return Err(sqlx::Error::RowNotFound);
+        }
+
+        let logged = sqlx::query(
+            r#"
+            UPDATE flora_core.user_security_logs
+            SET password_updated_at = $1, updated_at = $1
+            WHERE user_uuid = $2
+            "#,
+        )
+        .bind(now)
+        .bind(user_uuid)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+        if logged == 0 {
+            sqlx::query(
+                r#"
+                INSERT INTO flora_core.user_security_logs (
+                    user_uuid, password_updated_at, created_at, updated_at
+                ) VALUES ($1, $2, $2, $2)
+                "#,
+            )
+            .bind(user_uuid)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(Some(user_uuid))
     }
 
     /// Read an account-recovery session's expiry for `(session_id, user_uuid)`.

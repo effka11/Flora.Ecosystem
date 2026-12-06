@@ -30,6 +30,7 @@ import {
   FscpFacadeProfileError,
   buildDmWire,
   buildGroupWire,
+  hasStoredV2Material,
   openGroupWire,
   plaintextPreview,
 } from "@/lib/fscp/facade";
@@ -65,6 +66,7 @@ import {
   type StagedMediaKind,
 } from "@/lib/message_stage";
 import { encodeImageBlobToFrc } from "@/lib/frc_image_source";
+import { cacheSentMessageMediaAssets } from "@/lib/message_media_cache";
 import {
   markMessageImageSendFinished,
   markMessageImageSendStarted,
@@ -640,8 +642,10 @@ async function uploadGroupVoiceBlock(
 
 function MessagesChatInner() {
   const { isClient, hasToken } = useProtectedPage();
-  const { me, fscpReady, fscpBootstrapLoading, fscpBootstrapError, fscpStatus, fscpFailure, openFscpUnlock } =
+  const { me, fscpReady, fscpV2Ready, fscpBootstrapLoading, fscpBootstrapError, fscpStatus, fscpFailure, openFscpUnlock } =
     useCurrentUser();
+  /** Local E2E material of either suite is usable: v1 unlock or stored FCS-2 device material. */
+  const localE2eReady = fscpReady || fscpV2Ready;
   const searchParams = useSearchParams();
   const router = useRouter();
   const [conversations, setConversations] = useState<ConversationListItemDto[]>(() => {
@@ -1565,11 +1569,11 @@ function MessagesChatInner() {
     return undefined;
   }, [selectedGroupUuid, selectedOtherUuid, selectedTarget, viewerUuid]);
   const { listPreviewDecryptedByPeer, listPreviewDecryptFailByPeer, seedListPreview } =
-    useMessagesListPreviewDecrypt(conversations, fscpReady, viewerUuid);
+    useMessagesListPreviewDecrypt(conversations, localE2eReady, viewerUuid);
   const { prefetchPeerThread, prefetchGroupThread, cancelPeerThreadWarm, cancelGroupThreadWarm } =
     usePreloadConversationThreads(viewerNorm, conversations, {
       viewerUuid,
-      keysReady: fscpReady,
+      keysReady: localE2eReady,
       groups: groupChats,
     });
   usePreloadThreadMessageMedia(decryptedById);
@@ -1891,7 +1895,7 @@ function MessagesChatInner() {
     setDecryptedById,
     setDecryptFailById,
     viewerUserUuid: me?.userUuid?.trim() ?? "",
-    keysReady: fscpReady,
+    keysReady: localE2eReady,
     threadFetchedForViewerNorm,
   });
 
@@ -3199,7 +3203,9 @@ function MessagesChatInner() {
         return;
       }
 
-      if (!fscpReady) {
+      // A device with stored v2 material sends on an `fcs2` server even though the v1 facade can
+      // never become ready there: the v1 key-backup route is replaced by the v2 one (FCS2 cutover).
+      if (!fscpReady && !(await hasStoredV2Material(myUuid.trim()).catch(() => false))) {
         if (fscpBootstrapLoading) {
           setThreadError("Ключ шифрования ещё загружается. Подождите секунду или обновите страницу.");
           return;
@@ -3249,6 +3255,9 @@ function MessagesChatInner() {
       let preparedVideos: Awaited<ReturnType<typeof scheduleMessageVideoPrepare>>[] = [];
       let preparedVoices: Awaited<ReturnType<typeof prepareVoiceForSend>>[] = [];
       const mediaSources: V2MediaSource[] = [];
+      // FRI blobs of the images in `mediaSources` order: the v2 seal takes them as-is and a v1
+      // fallback reuses the same bytes instead of encoding the prepared image a second time.
+      const friImageBlobs: Blob[] = [];
 
       try {
         if (hasPendingMedia) {
@@ -3266,10 +3275,12 @@ function MessagesChatInner() {
           preparedVoices = voices;
 
           for (const prepared of preparedImages) {
+            const friBlob = await encodeImageBlobToFrc(prepared.blob, 85);
+            friImageBlobs.push(friBlob);
             mediaSources.push({
               kind: "image",
-              blob: prepared.blob,
-              contentType: prepared.contentType,
+              blob: friBlob,
+              contentType: friBlob.type,
             });
           }
           for (const prepared of preparedVideos) {
@@ -3412,6 +3423,11 @@ function MessagesChatInner() {
           },
         );
         if (media.kind === "v1Fallback") {
+          if (!fscpReady) {
+            throw new Error(
+              "Сервер не поддерживает новое шифрование, а прежние ключи на этом устройстве не разблокированы.",
+            );
+          }
           // The server has no v2 media route (or refused the suite): upload the prepared blobs
           // through the v1 asset routes and send the v1 wire.
           const uploadedImages: FscpImageBlock[] = [];
@@ -3420,7 +3436,8 @@ function MessagesChatInner() {
           for (let index = 0; index < pendingImages.length; index += 1) {
             const prepared = preparedImages[index];
             if (!prepared) continue;
-            const friBlob = await encodeImageBlobToFrc(prepared.blob, 85);
+            const friBlob = friImageBlobs[index];
+            if (!friBlob) throw new Error("FRI-версия фото не подготовлена.");
             if (friBlob.size > MAX_MESSAGE_IMAGE_BYTES) {
               throw new Error("FRC-I версия фото превышает лимит 5 МиБ.");
             }
@@ -3488,6 +3505,13 @@ function MessagesChatInner() {
           if (media.code === V2_MISSING_MATERIAL_REJECTION) requestV2BootstrapGate();
           throw new Error(media.code === "fscp.v2.bundle" ? e2ePeerHint : media.message);
         } else {
+          // The v2 payload carries real asset uuids: register the already uploaded plaintext so the
+          // sender's bubble renders without refetching its own assets. `assetUuids` and
+          // `mediaSources` share one order (images, videos, voices).
+          cacheSentMessageMediaAssets(
+            media.assetUuids,
+            mediaSources.map((source) => source.blob),
+          );
           outgoingPayload = media.payload;
           result =
             media.kind === "sent"
@@ -3517,6 +3541,11 @@ function MessagesChatInner() {
         } else if (v2.kind === "pending") {
           result = v2;
         } else if (v2.code === "messaging.e2e.wire.unsupported_suite") {
+          if (!fscpReady) {
+            throw new Error(
+              "Сервер не поддерживает новое шифрование, а прежние ключи на этом устройстве не разблокированы.",
+            );
+          }
           // The server still runs the v1 send path: re-send this text-only message as v1 wire.
           result = await sendViaV1();
         } else {
@@ -5146,7 +5175,7 @@ function MessagesChatInner() {
         peerDisplayName={pendingSafetyNumber?.displayName ?? ""}
         viewerUserUuid={me?.userUuid?.trim() ?? ""}
         peerUserUuid={pendingSafetyNumber?.peerUuid ?? ""}
-        keysReady={fscpReady}
+        keysReady={localE2eReady}
         peerIdentityPublicKeyBase64Url={peerIdentityPublicKeyB64}
         onClose={closeSafetyNumberModal}
       />

@@ -383,7 +383,7 @@ pub fn protected_router(
         )
         .route(
             "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/pre-key",
-            get(e2e_v2::get_pre_key_lease),
+            get(e2e_v2::get_pre_key_lease).post(e2e_v2::get_pre_key_lease),
         )
         // FCS2-5a: recipient device list for building `recipients[]` on send.
         .route(

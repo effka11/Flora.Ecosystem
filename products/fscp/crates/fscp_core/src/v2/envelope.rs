@@ -425,8 +425,10 @@ pub fn validate_message_envelope_v2(value: &Value) -> Result<MessageEnvelopeV2, 
     let message_key_id = uuid_field(root, "messageKeyId", 7)?;
     let conversation_uuid = uuid_field(root, "conversationUuid", 5)?;
     let key_epoch_id = uuid_field(root, "keyEpochId", 4)?;
-    let sender_user_uuid = uuid_field(root, "senderUserUuid", 4)?;
-    let sender_device_uuid = uuid_field(root, "senderDeviceUuid", 4)?;
+    // Account and device ids come from the platform identity domain, which issues time-ordered
+    // UUIDv7. §8 pins v4 for protocol-minted ids; these are accepted in any canonical version.
+    let sender_user_uuid = uuid_field_any(root, "senderUserUuid")?;
+    let sender_device_uuid = uuid_field_any(root, "senderDeviceUuid")?;
     let created_at = string_field(root, "createdAt")?.to_string();
     let created_at_unix_millis = parse_created_at_v2(&created_at)?;
 
@@ -1018,8 +1020,8 @@ fn parse_sender_signature(root: &Map<String, Value>) -> Result<SenderSignatureV2
 fn parse_recipient(value: &Value) -> Result<RecipientV2, EnvelopeErrorV2> {
     let entry = object(value, "recipient")?;
     require_exact_keys(entry, RECIPIENT_KEYS, "recipient")?;
-    let user_uuid = uuid_field(entry, "userUuid", 4)?;
-    let device_uuid = uuid_field(entry, "deviceUuid", 4)?;
+    let user_uuid = uuid_field_any(entry, "userUuid")?;
+    let device_uuid = uuid_field_any(entry, "deviceUuid")?;
     let recipient_device_key_id = uuid_field(entry, "recipientDeviceKeyId", 5)?;
 
     let header_value = entry
@@ -1145,8 +1147,8 @@ fn check_bundle_envelope_copy(
         ));
     }
     let _ = integer(bundle_object, "bundleRevision")?;
-    if uuid_field(bundle_object, "userUuid", 4)? != sender_user_uuid
-        || uuid_field(bundle_object, "deviceUuid", 4)? != sender_device_uuid
+    if uuid_field_any(bundle_object, "userUuid")? != sender_user_uuid
+        || uuid_field_any(bundle_object, "deviceUuid")? != sender_device_uuid
         || uuid_field(bundle_object, "keyEpochId", 4)? != key_epoch_id
     {
         return Err(EnvelopeErrorV2::Malformed(
@@ -1338,6 +1340,18 @@ fn uuid_field(
     field: &'static str,
     version: u8,
 ) -> Result<Uuid, EnvelopeErrorV2> {
+    let parsed = uuid_field_any(object, field)?;
+    if parsed.get_version_num() != usize::from(version) {
+        return Err(EnvelopeErrorV2::Malformed("UUID has the wrong version"));
+    }
+    Ok(parsed)
+}
+
+/// A canonical lowercase UUID of any version (platform account/device ids are UUIDv7).
+fn uuid_field_any(
+    object: &Map<String, Value>,
+    field: &'static str,
+) -> Result<Uuid, EnvelopeErrorV2> {
     let raw = string_field(object, field)?;
     let parsed =
         Uuid::parse_str(raw).map_err(|_| EnvelopeErrorV2::Malformed("field is not a UUID"))?;
@@ -1345,9 +1359,6 @@ fn uuid_field(
         return Err(EnvelopeErrorV2::Malformed(
             "UUID must be lowercase canonical",
         ));
-    }
-    if parsed.get_version_num() != usize::from(version) {
-        return Err(EnvelopeErrorV2::Malformed("UUID has the wrong version"));
     }
     Ok(parsed)
 }

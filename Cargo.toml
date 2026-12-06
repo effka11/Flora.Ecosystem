@@ -169,7 +169,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["preserve_order"] }
-uuid = { version = "1.23.5", features = ["v5", "v7", "serde"] }
+uuid = { version = "1.23.5", features = ["v4", "v5", "v7", "serde"] }
 hmac = "0.12.1"
 sha2 = "0.10.9"
 base64 = "0.22.1"

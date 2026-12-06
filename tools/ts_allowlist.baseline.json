@@ -420,6 +420,7 @@
     "apps/web/lib/login_redirect.ts",
     "apps/web/lib/message_image_send_prepare.ts",
     "apps/web/lib/message_images.ts",
+    "apps/web/lib/message_media_cache.test.ts",
     "apps/web/lib/message_media_cache.ts",
     "apps/web/lib/message_plaintext_session_cache.ts",
     "apps/web/lib/message_stage.test.ts",

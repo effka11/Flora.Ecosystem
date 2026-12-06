@@ -5,7 +5,7 @@ import type {
   FscpVideoBlock,
   FscpVoiceBlock,
 } from "@/lib/fscp/facade";
-import { openFscpMediaStreamV2, type FscpMediaEncryption } from "@/lib/fscp/facade";
+import { openFscpMediaStreamV2, ensureFscpSodium, type FscpMediaEncryption } from "@/lib/fscp/facade";
 import {
   apiDownloadMessageImageAsset,
   apiDownloadMessageVideoAsset,
@@ -82,6 +82,24 @@ export function cacheDecryptedMessageMedia(assetUuid: string, blob: Blob): strin
   return storeBlob(assetUuid, blob);
 }
 
+/**
+ * Registers plaintext blobs of a message the sender just uploaded. `assetUuids` and `blobs` are
+ * positional pairs; a length mismatch registers nothing so a partial list cannot shadow the wire.
+ */
+export function cacheSentMessageMediaAssets(
+  assetUuids: readonly string[],
+  blobs: readonly Blob[],
+): void {
+  if (assetUuids.length !== blobs.length) return;
+  for (let index = 0; index < assetUuids.length; index += 1) {
+    const assetUuid = assetUuids[index];
+    const blob = blobs[index];
+    if (!assetUuid || assetUuid.trim().length === 0) continue;
+    if (!blob || blob.size === 0) continue;
+    storeBlob(assetUuid, blob);
+  }
+}
+
 export function messageMediaCacheSize(): number {
   return cache.size;
 }
@@ -111,6 +129,7 @@ async function downloadAndDecrypt(
     });
   }
   const stream = new Uint8Array(await encryptedBlob.arrayBuffer());
+  await ensureFscpSodium();
   const plain = await openFscpMediaStreamV2(stream, encryption);
   // Copy into a fresh ArrayBuffer-backed view: BlobPart rejects a possibly shared buffer.
   return new Blob([new Uint8Array(plain)], { type: block.contentType });

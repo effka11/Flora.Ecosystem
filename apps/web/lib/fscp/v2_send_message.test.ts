@@ -91,7 +91,13 @@ function dmParams(overrides: Partial<SendV2DmParams> = {}): SendV2DmParams {
     messageUuid: MESSAGE,
     messageKeyId: MESSAGE_KEY,
     createdAt: CREATED_AT,
-    plaintext: { body: "hello" },
+    // The chat builders still emit the v1 root; the v2 boundary upgrades it to §6.2.
+    plaintext: {
+      type: "blocks",
+      version: 1,
+      blocks: [{ kind: "text", body: "hello" }],
+      clientCreatedAt: CREATED_AT,
+    },
     recipientUserUuid: PEER,
     frankTagBase64Url: null,
     ...overrides,
@@ -445,7 +451,13 @@ test("one call leases, establishes, signs and persists exactly one peer send", a
   assert.equal(sent.messageUuid, MESSAGE);
   assert.equal(sent.messageKeyId, MESSAGE_KEY);
   assert.equal(sent.createdAt, CREATED_AT);
-  assert.deepEqual(sent.plaintext, { body: "hello" });
+  assert.deepEqual(sent.plaintext, {
+    type: "blocks",
+    version: 2,
+    blocks: [{ kind: "text", body: "hello" }],
+    clientCreatedAt: CREATED_AT,
+    frankingKeyBase64Url: null,
+  });
   assert.equal(sent.recipients.length, 1);
   assert.equal(sent.recipients[0]?.userUuid, PEER);
   assert.equal(sent.recipients[0]?.deviceUuid, PEER_DEVICE);
@@ -723,7 +735,7 @@ test("a self-copy prepare failure propagates and no send is attempted", async ()
 
 // ── normalization and pass-through ───────────────────────────────────────────
 
-test("normalizes ids in every request and passes the plaintext object through", async () => {
+test("normalizes ids in every request and upgrades the plaintext to the v2 root", async () => {
   const calls = install({
     deviceBundle: () =>
       JSON.stringify({
@@ -753,7 +765,11 @@ test("normalizes ids in every request and passes the plaintext object through", 
       },
     ],
   };
-  const plaintext = { type: "blocks", blocks: [{ kind: "text", body: "hi" }] };
+  const plaintext = {
+    type: "blocks",
+    blocks: [{ kind: "text", body: "hi" }],
+    clientCreatedAt: CREATED_AT,
+  };
 
   const wire = await sendV2Dm(
     dmParams({
@@ -774,7 +790,13 @@ test("normalizes ids in every request and passes the plaintext object through", 
   assert.equal(sent.keyEpochId, OWNER_EPOCH);
   assert.deepEqual(sent.senderDevices, [OWNER_REF]);
   assert.deepEqual(sent.receiverDevices, [PEER_REF]);
-  assert.deepEqual(sent.plaintext, plaintext);
+  assert.deepEqual(sent.plaintext, {
+    type: "blocks",
+    version: 2,
+    blocks: [{ kind: "text", body: "hi" }],
+    clientCreatedAt: CREATED_AT,
+    frankingKeyBase64Url: null,
+  });
   assert.equal(sent.recipients[0]?.userUuid, PEER);
   assert.equal(sent.recipients[0]?.deviceUuid, PEER_DEVICE);
   assert.equal(sent.recipients[0]?.recipientDeviceKeyId, PEER_DEVICE_KEY);

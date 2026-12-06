@@ -20,6 +20,20 @@ import { bootstrapV2Epoch, type V2BootstrapParams } from "./v2_bootstrap";
 /** Server account FSM states the gate understands. */
 export type V2BootstrapGateState = MsgE2EState["state"];
 
+/**
+ * One-time pre-keys a genesis device publishes.
+ *
+ * A device with an empty pool cannot be leased: `GET .../pre-key` has no OPK to reserve and the
+ * sender has no other source of the recipient bundle, so the first contact would never start.
+ * 16 keeps the published bundle (~18 KiB fixed + ~1.5 KiB per key) well under the 128 KiB limit.
+ */
+export const V2_GENESIS_ONE_TIME_PREKEY_COUNT = 16;
+
+/** Fresh genesis OPK ids for the bootstrap request, in pool order. */
+export function buildGenesisOneTimePreKeyIds(newUuid: () => string): string[] {
+  return Array.from({ length: V2_GENESIS_ONE_TIME_PREKEY_COUNT }, () => newUuid());
+}
+
 /** Closed action of the gate for one account state and one local-material answer. */
 export type V2BootstrapGateAction =
   | "none"
@@ -120,6 +134,8 @@ export type V2BootstrapSubmitDeps = {
   requestStepUp?: (password: string, twoFactorCode?: string) => Promise<StepUpResult>;
   /** Kernel first-epoch flow; defaults to {@link bootstrapV2Epoch}. */
   bootstrap?: (params: V2BootstrapParams) => Promise<FscpV2BootstrapOutcome>;
+  /** Genesis one-time pre-key id source; defaults to `crypto.randomUUID`. */
+  newPreKeyId?: () => string;
 };
 
 function invalidInput(error: string): V2BootstrapSubmitResult {
@@ -155,6 +171,10 @@ export async function submitV2Bootstrap(
   if (!uxConfirmationId) return invalidInput("Не подтверждено создание новой эпохи.");
   if (input.passphrase.trim().length === 0) return invalidInput("Введите парольную фразу.");
 
+  const oneTimePreKeyIds = buildGenesisOneTimePreKeyIds(
+    deps.newPreKeyId ?? (() => crypto.randomUUID()),
+  );
+
   switch (input.state) {
     case "not_initialized": {
       const outcome = await (deps.bootstrap ?? bootstrapV2Epoch)({
@@ -162,6 +182,7 @@ export async function submitV2Bootstrap(
         passphrase: input.passphrase,
         uxConfirmationId,
         deviceUuid,
+        oneTimePreKeyIds,
         stepUpToken: null,
       });
       return fromBootstrapOutcome(outcome);
@@ -182,6 +203,7 @@ export async function submitV2Bootstrap(
         passphrase: input.passphrase,
         uxConfirmationId,
         deviceUuid,
+        oneTimePreKeyIds,
         stepUpToken: stepUp.stepUpToken,
       });
       return fromBootstrapOutcome(outcome);
@@ -195,6 +217,7 @@ export async function submitV2Bootstrap(
         passphrase: input.passphrase,
         uxConfirmationId,
         deviceUuid,
+        oneTimePreKeyIds,
         accountRecoverySessionId,
         stepUpToken: null,
       });

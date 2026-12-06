@@ -21,6 +21,7 @@ import {
   forgetFacadeProfiles,
   forgetV2Facades,
   forgetV2SendSessions,
+  hasStoredV2Material,
   resolveMaterial,
   syncOnLogin,
   takeProvenAccountPassword,
@@ -39,6 +40,14 @@ type CurrentUserValue = {
   refresh: () => Promise<void>;
   /** Локальные ключи E2E разблокированы и доступны на этом устройстве (wasm-фасад хранит материал). */
   fscpReady: boolean;
+  /**
+   * Stored FCS-2 device material is present on this device.
+   *
+   * On an `fcs2` server the v1 facade never becomes ready (its key-backup route is the v2 one),
+   * so the legacy `fscpReady` stays false on a v2-only device. Chat gates that only need *some*
+   * usable local material — thread decrypt, previews, safety number — read this flag as well.
+   */
+  fscpV2Ready: boolean;
   /** Публичный id ключа устройства из хранилища фасада; не серверный UUID устройства. */
   fscpDeviceKeyId: string | null;
   fscpBootstrapLoading: boolean;
@@ -82,6 +91,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [fscpReady, setFscpReady] = useState(false);
+  const [fscpV2Ready, setFscpV2Ready] = useState(false);
   const [fscpDeviceKeyId, setFscpDeviceKeyId] = useState<string | null>(null);
   /** Public identity of the last applied projection; a change invalidates the facade caches. */
   const fscpMaterialFingerprintRef = useRef<string | null>(null);
@@ -209,6 +219,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       fscpMaterialOwnerRef.current = null;
       clearFscpRetryTimer();
       applyFscpReadiness(null);
+      setFscpV2Ready(false);
       setFscpBootstrapError(null);
       setFscpStatus(null);
       setFscpFailure(null);
@@ -220,6 +231,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       fscpMaterialOwnerRef.current = null;
       clearFscpRetryTimer();
       applyFscpReadiness(null);
+      setFscpV2Ready(false);
       setFscpBootstrapError(null);
       setFscpStatus(null);
       setFscpFailure(null);
@@ -307,6 +319,19 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
     async function runResolve(retryAttempt: number) {
       if (retryAttempt === 0) setFscpBootstrapLoading(true);
       try {
+        // A device that already holds v2 material is a v2 device. On an `fcs2` server the v1
+        // key-backup route answers with a v2 record the v1 facade cannot parse: the wasm panics
+        // and poisons the shared instance the v2 send path runs on. Skip the legacy resolve for
+        // those devices; DM sends read the v2 material directly.
+        if (await hasStoredV2Material(ownerNorm).catch(() => false)) {
+          if (cancelledRef.current || !getAccessToken()) return;
+          applyFscpReadiness(null);
+          setFscpV2Ready(true);
+          setFscpStatus(null);
+          setFscpBootstrapError(null);
+          return;
+        }
+        setFscpV2Ready(false);
         const result = await resolveMaterial({ ownerUserUuid: ownerNorm });
         if (cancelledRef.current || !getAccessToken()) return;
         applyFscpBootstrapResult(result, cancelledRef);
@@ -353,6 +378,13 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
   const restoreFscpWithPassword = useCallback(
     async (password: string): Promise<FscpBootstrapStatus> => {
       if (!me?.userUuid) throw new Error("Нет активного пользователя.");
+      // Same `fcs2` guard as the resolve effect: a v1 restore fetches the v2 key-backup record,
+      // which the v1 facade cannot parse, and the wasm panic takes the v2 send path down with it.
+      if (await hasStoredV2Material(me.userUuid).catch(() => false)) {
+        throw new Error(
+          "Это устройство уже использует новое шифрование: парольная фраза не требуется.",
+        );
+      }
       const res = await syncOnLogin(me.userUuid, password, {
         authoritativeOverwrite: false,
       });
@@ -394,6 +426,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       loading,
       refresh,
       fscpReady,
+      fscpV2Ready,
       fscpDeviceKeyId,
       fscpBootstrapLoading,
       fscpBootstrapError,
@@ -409,6 +442,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       loading,
       refresh,
       fscpReady,
+      fscpV2Ready,
       fscpDeviceKeyId,
       fscpBootstrapLoading,
       fscpBootstrapError,

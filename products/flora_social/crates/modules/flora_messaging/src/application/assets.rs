@@ -457,7 +457,9 @@ impl AssetService {
         self.ensure_can_send(sender_uuid, request.to_user_uuid)
             .await?;
 
-        let asset_uuid = Uuid::now_v7();
+        // §8 canonical encoding: every UUID except the named v7/v5 ids is UUIDv4, and the
+        // client-side §6.2 validator rejects a media block whose assetUuid is not v4.
+        let asset_uuid = Uuid::new_v4();
         let stored_ct = normalize_media_content_type(
             asset_media_kind(request.kind),
             request.content_type,

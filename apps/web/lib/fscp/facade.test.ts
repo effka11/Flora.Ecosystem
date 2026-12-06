@@ -932,7 +932,7 @@ test("openThreadEnvelope dispatches an fscp2 wire to the v2 store with default c
     assert.equal(request.senderDeviceUuid, PEER_DEVICE);
     assert.equal(request.senderDeviceStatus, "active");
     assert.equal(request.senderEpochCurrent, true);
-    assert.equal(request.senderBundleRevisionRetained, false);
+    assert.equal(request.senderBundleRevisionRetained, true);
     assert.ok(request.receivedAtUnixSeconds >= before);
     assert.ok(request.receivedAtUnixSeconds <= after);
   } finally {
@@ -1109,7 +1109,7 @@ test("openPreviewEnvelope opens an fscp2 preview with the named sender", async (
       senderDeviceUuid: PEER_DEVICE,
       senderDeviceStatus: "active",
       senderEpochCurrent: true,
-      senderBundleRevisionRetained: false,
+      senderBundleRevisionRetained: true,
       receivedAtUnixSeconds: 1_700_000_001,
     });
     assert.equal(v1.unpinned.length, 0);

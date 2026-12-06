@@ -921,7 +921,7 @@ export interface InitOutput {
     readonly stateStoreSelfCheck: () => any;
     readonly fscp_transport_set: (a: any) => void;
     readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___js_sys_522d0c86e3e17450___Function_fn_wasm_bindgen_3f09ff2c0132503b___JsValue_____wasm_bindgen_3f09ff2c0132503b___sys__Undefined___js_sys_522d0c86e3e17450___Function_fn_wasm_bindgen_3f09ff2c0132503b___JsValue_____wasm_bindgen_3f09ff2c0132503b___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
+    readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___js_sys_62a80c85e673eda4___Function_fn_wasm_bindgen_3f09ff2c0132503b___JsValue_____wasm_bindgen_3f09ff2c0132503b___sys__Undefined___js_sys_62a80c85e673eda4___Function_fn_wasm_bindgen_3f09ff2c0132503b___JsValue_____wasm_bindgen_3f09ff2c0132503b___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__wasm_bindgen_3f09ff2c0132503b___JsValue__true_: (a: number, b: number, c: any) => any;
     readonly wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke_______true_: (a: number, b: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

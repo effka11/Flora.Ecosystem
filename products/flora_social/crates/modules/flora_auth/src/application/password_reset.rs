@@ -306,8 +306,9 @@ impl PasswordResetService {
         let now = OffsetDateTime::now_utc();
         let user_uuid = self
             .repo
-            .promote_password_reset_grant_to_recovery_session(
+            .complete_password_reset(
                 completion_token,
+                &new_hash,
                 now + time::Duration::minutes(ACCOUNT_RECOVERY_SESSION_TTL_MINUTES),
                 now,
             )
@@ -320,11 +321,6 @@ impl PasswordResetService {
                 code: "auth.password_reset.invalid_token",
             });
         };
-
-        self.repo
-            .update_password_hash(user_uuid, &new_hash, now)
-            .await
-            .map_err(|e| PasswordResetCompleteError::Internal(e.to_string()))?;
 
         // Policy A: password committed → always ok. Session revoke + E2E lock are best-effort.
         if let Err(e) = self

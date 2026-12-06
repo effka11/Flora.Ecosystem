@@ -7,7 +7,8 @@
  * `flora_messaging_contracts::fscp_v2::devices`:
  * - `GET /api/messaging/e2e/users/{userUuid}/devices` -> `UserDevicesV2Dto`
  * - `GET /api/messaging/e2e/epochs/{keyEpochId}/devices/{deviceUuid}/pre-key`
- *   with `PreKeyLeaseRequestV2Dto` in the body -> `PreKeyLeaseResponseV2Dto`.
+ *   (or the browser-safe `POST` on the same path) with `PreKeyLeaseRequestV2Dto`
+ *   in the body -> `PreKeyLeaseResponseV2Dto`.
  *
  * Every call goes through the Session Coordinator-backed `authorizedFetch` by
  * default; the fetch-shaped seam exists so tests can answer without a session.
@@ -159,7 +160,9 @@ export async function leasePreKeyV2(
     idempotencyKey: request.idempotencyKey,
   };
   const response = await fetchImpl(path, {
-    method: "GET",
+    // Browsers reject a body on GET; the server accepts POST on the same path (D63 method
+    // extension for the web transport).
+    method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });

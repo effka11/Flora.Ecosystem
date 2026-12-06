@@ -21,7 +21,12 @@
  * chat any more.
  */
 
-import { FSCP_WIRE_PREFIX_V2, normalizeFscpMessagePlaintext } from "@flora/client-core/fscp";
+import {
+  FSCP_WIRE_PREFIX_V2,
+  configureSodiumLoader,
+  normalizeFscpMessagePlaintext,
+  type SodiumModule,
+} from "@flora/client-core/fscp";
 import {
   FSCP_FACADE_ERROR_CODES,
   FscpFacadeError,
@@ -83,11 +88,20 @@ export type {
   FscpOrganizerState,
 } from "@flora/client-core/fscp/wasm";
 import { FSCP_BOOTSTRAP_KEY_EPOCH_ID, FSCP_PRODUCTION_PROFILE_ID } from "./constants";
+import type {
+  FscpMediaEncryption,
+  FscpMessageBlock,
+  FscpMessageReplyRef,
+} from "@flora/client-core/fscp";
 import { FscpFacadeProfileError } from "./facade_error";
 import { normalizeOwnerNorm } from "./legacy_sources";
 import { readStoredProfileRecordJson } from "./storage";
 import { createWebFscpTransport } from "./transport";
-import { receiveV2 } from "./v2_facade";
+import { getV2Facade, receiveV2 } from "./v2_facade";
+import {
+  FSCP_V2_FACADE_ERROR_CODES,
+  FscpV2FacadeError,
+} from "@flora/client-core/fscp/v2";
 
 /**
  * Profile failure re-exported for the importers that still reach it through the facade entry.
@@ -97,9 +111,51 @@ import { receiveV2 } from "./v2_facade";
  */
 export { FscpFacadeProfileError } from "./facade_error";
 
+/**
+ * Configure the libsodium loader for the TypeScript media-stream codec exactly once.
+ *
+ * The FSCP crypto itself lives in wasm, but `sealFscpMediaStreamV2`/
+ * `openFscpMediaStreamV2` are the portable TS codec and refuse to run until a loader is
+ * installed. Loaded lazily so chat without media never pays for the sumo bundle.
+ */
+let sodiumLoaderConfigured = false;
+export async function ensureFscpSodium(): Promise<void> {
+  if (sodiumLoaderConfigured) return;
+  sodiumLoaderConfigured = true;
+  configureSodiumLoader(async () => {
+    const mod = await import("libsodium-wrappers-sumo");
+    const sodium = (mod as { default?: unknown }).default ?? mod;
+    return sodium as SodiumModule;
+  });
+}
+
 /** v2 cache resets owned by the v2 modules but reached through this single entry by non-chat code. */
 export { forgetV2Facades } from "./v2_facade";
 export { forgetV2SendSessions } from "./v2_send";
+
+/**
+ * Read-only check for stored v2 device material of one account.
+ *
+ * The probe never creates or mutates the v2 store: only the facade's
+ * `missingDeviceMaterial` refusal means "absent"; every other failure propagates so the caller
+ * can fail open. Chat uses it to allow the v2 send path on an `fcs2` server, where the v1
+ * key-backup route no longer exists and the v1 facade can never become ready.
+ */
+export async function hasStoredV2Material(ownerUserUuid: string): Promise<boolean> {
+  try {
+    const facade = await getV2Facade(ownerUserUuid);
+    facade.deviceBundle();
+    return true;
+  } catch (error) {
+    if (
+      error instanceof FscpV2FacadeError &&
+      error.code === FSCP_V2_FACADE_ERROR_CODES.missingDeviceMaterial
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
 
 /**
  * Media helpers of the single non-chat entry.
@@ -601,6 +657,92 @@ function isNonEmptyWireId(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+function normalizeV2MessagePlaintext(raw: unknown): FscpMessagePlaintext {
+  if (typeof raw !== "object" || raw === null) {
+    throw new Error("FSCP v2 plaintext is malformed");
+  }
+  const object = raw as Record<string, unknown>;
+  if (object.type !== "blocks" || !Array.isArray(object.blocks)) {
+    throw new Error("FSCP v2 plaintext is malformed");
+  }
+  const blocks: FscpMessageBlock[] = [];
+  for (const block of object.blocks) {
+    if (typeof block !== "object" || block === null) continue;
+    const record = block as Record<string, unknown>;
+    if (record.kind === "text" && typeof record.body === "string") {
+      blocks.push({ kind: "text", body: record.body });
+      continue;
+    }
+    if (
+      typeof record.assetUuid !== "string" ||
+      typeof record.encryption !== "object" ||
+      record.encryption === null
+    ) {
+      continue;
+    }
+    const encryption = record.encryption as FscpMediaEncryption;
+    if (record.kind === "image") {
+      blocks.push({
+        kind: "image",
+        assetUuid: record.assetUuid,
+        // v2 images are FRI-encoded before sealing; the reader refuses a non-FRI image.
+        contentType: "image/x-flora-frc-i",
+        encryption,
+      });
+    } else if (record.kind === "voice") {
+      blocks.push({
+        kind: "voice",
+        assetUuid: record.assetUuid,
+        contentType: "application/octet-stream",
+        durationMs: 0,
+        waveform: [],
+        encryption,
+      });
+    } else if (record.kind === "video") {
+      blocks.push({
+        kind: "video",
+        assetUuid: record.assetUuid,
+        contentType: "application/octet-stream",
+        durationMs: 0,
+        width: 0,
+        height: 0,
+        encryption,
+      });
+    } else {
+      blocks.push({ kind: "unknown", originalKind: String(record.kind ?? "") });
+    }
+  }
+  const replyTo = normalizeV2ReplyRef(object.replyTo);
+  return {
+    type: "blocks",
+    // The local chat model is version-neutral; the wire version stays in the wire.
+    version: 1,
+    blocks,
+    clientCreatedAt:
+      typeof object.clientCreatedAt === "string"
+        ? object.clientCreatedAt
+        : new Date().toISOString(),
+    ...(replyTo === undefined ? {} : { replyTo }),
+  };
+}
+
+function normalizeV2ReplyRef(raw: unknown): FscpMessageReplyRef | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const record = raw as Record<string, unknown>;
+  if (
+    typeof record.messageUuid !== "string" ||
+    typeof record.authorDisplayName !== "string" ||
+    typeof record.preview !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    messageUuid: record.messageUuid,
+    authorDisplayName: record.authorDisplayName,
+    preview: record.preview,
+  };
+}
+
 /**
  * Open one `fscp2:` wire through the durable v2 store and normalize its plaintext.
  *
@@ -622,7 +764,10 @@ async function openV2Envelope(
     senderDeviceUuid: senderDeviceUuid.trim().toLowerCase(),
     senderDeviceStatus: context?.senderDeviceStatus ?? "active",
     senderEpochCurrent: context?.senderEpochCurrent ?? true,
-    senderBundleRevisionRetained: context?.senderBundleRevisionRetained ?? false,
+    // A wire the server accepted for this viewer is inside the retained window by definition;
+    // the server is the only party that can see the eviction, and a stored exact replay passes
+    // the gate before this flag is read. A caller that knows the revision is evicted passes false.
+    senderBundleRevisionRetained: context?.senderBundleRevisionRetained ?? true,
     receivedAtUnixSeconds: context?.receivedAtUnixSeconds ?? Math.floor(Date.now() / 1000),
   });
   if (outcome.outcome === "dropped" || outcome.plaintextJson === null) {
@@ -632,7 +777,7 @@ async function openV2Envelope(
     );
   }
   try {
-    return normalizeFscpMessagePlaintext(JSON.parse(outcome.plaintextJson));
+    return normalizeV2MessagePlaintext(JSON.parse(outcome.plaintextJson));
   } catch {
     throw new FscpFacadeError(
       "FSCP v2 plaintext is malformed",

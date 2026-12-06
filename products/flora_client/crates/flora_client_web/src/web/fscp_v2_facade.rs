@@ -41,10 +41,11 @@
 use flora_client_fscp::v2::{
     ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FscpV2OutboundError,
     FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2SendDmInputV2,
-    FscpV2SendError, FscpV2SendRecipientV2, FscpV2SendRetryV2, HandshakeInputV2,
-    MlKem768Ciphertext, OwnEnvelopeRecipientV2, PqxdhError, SecureRandom, SenderDeviceStatusV2,
-    SenderInboundStateV2, V2CryptoError, X25519PublicKey, decode_base64url_strict_v2,
-    encode_base64url_v2, receive_dm_v2, retry_outbound_send_v2, send_dm_v2,
+    FscpV2SendError, FscpV2SendRecipientV2, FscpV2SendRetryV2, FscpV2SessionError,
+    HandshakeInputV2, MlKem768Ciphertext, OwnEnvelopeRecipientV2, PqxdhError, SecureRandom,
+    SenderDeviceStatusV2, SenderInboundStateV2, V2CryptoError, X25519PublicKey,
+    decode_base64url_strict_v2, encode_base64url_v2, receive_dm_v2, recipient_entry_for_device_v2,
+    retry_outbound_send_v2, send_dm_v2, verify_dm_envelope_v2,
 };
 // The outcome/action vocabulary is defined by the v2 kernel; the facade names those kernel types
 // directly, as `fscp_facade` already does for the v1/v2 wire helpers.
@@ -1411,7 +1412,16 @@ impl WebFscpV2Store {
         };
 
         let mut store = self;
-        let outcome = receive_dm_v2(&mut store, &input, rng).await?;
+        let outcome = match receive_dm_v2(&mut store, &input, rng).await {
+            Ok(outcome) => outcome,
+            // First contact: the wire announces a PQXDH handshake this device has not answered
+            // yet. Answer it from the verified envelope, then open the very same wire.
+            Err(FscpV2ReceiveError::MissingSession { session_id }) => {
+                establish_inbound_from_wire(&mut store, &request.wire, &own, &session_id).await?;
+                receive_dm_v2(&mut store, &input, rng).await?
+            }
+            Err(error) => return Err(error.into()),
+        };
         match outcome {
             FscpV2ReceiveOutcomeV2::Opened(opened) => Ok(WebV2ReceiveOutcome {
                 outcome: WebV2ReceiveOutcomeKind::Opened,
@@ -1429,6 +1439,90 @@ impl WebFscpV2Store {
             // reported as an opened message.
             _ => Err(WebFscpV2FacadeError::Malformed("outcome")),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// First-contact inbound establishment
+// ---------------------------------------------------------------------------
+
+/// Answer the PQXDH handshake a first-contact wire announces, then let the caller retry receive.
+///
+/// The wire is verified first (both signatures and the sender bundle), so the sender identity DH
+/// key and the envelope ids come from the authenticated bundle, never from caller-supplied facts.
+/// The `sessionId` of the recipient entry and of the handshake must agree with the one the receive
+/// entry looked up. A session that already exists is not an error: a redelivered first message
+/// must not reset the advanced ratchet, so the caller just retries the receive.
+async fn establish_inbound_from_wire(
+    store: &mut &WebFscpV2Store,
+    wire: &str,
+    own: &OwnEnvelopeRecipientV2,
+    announced_session_id: &str,
+) -> Result<(), WebFscpV2FacadeError> {
+    let material = store
+        .device_material()?
+        .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+    let verified = verify_dm_envelope_v2(wire).map_err(FscpV2ReceiveError::Envelope)?;
+    let envelope = verified.envelope();
+    let recipient =
+        recipient_entry_for_device_v2(envelope, own).map_err(FscpV2ReceiveError::Envelope)?;
+    if recipient.ratchet_header.session_id_base64_url != announced_session_id {
+        return Err(WebFscpV2FacadeError::Malformed("receive session id"));
+    }
+    let handshake = recipient
+        .handshake
+        .as_ref()
+        .ok_or(WebFscpV2FacadeError::Malformed("missing handshake"))?;
+    if handshake.session_id_base64_url != announced_session_id {
+        return Err(WebFscpV2FacadeError::Malformed("handshake session id"));
+    }
+    let bundle_value = envelope
+        .sender_device_key_bundle
+        .as_ref()
+        .ok_or(WebFscpV2FacadeError::Malformed("senderDeviceKeyBundle"))?;
+    let sender_bundle = ActiveDeviceBundleV2::verify(bundle_value)?;
+
+    let raw_ephemeral = decode_base64url_strict_v2(&handshake.ephemeral_public_key_base64_url)
+        .map_err(|_| WebFscpV2FacadeError::Malformed("ephemeralPublicKeyBase64Url"))?;
+    let ephemeral_public_key = X25519PublicKey::from_slice(&raw_ephemeral)
+        .map_err(|_| WebFscpV2FacadeError::Malformed("ephemeralPublicKeyBase64Url"))?;
+    let raw_ciphertext = decode_base64url_strict_v2(&handshake.kem_ciphertext_base64_url)
+        .map_err(|_| WebFscpV2FacadeError::Malformed("mlKemCiphertextBase64Url"))?;
+    let ml_kem_ciphertext = MlKem768Ciphertext::from_bytes(&raw_ciphertext)?
+        .as_bytes()
+        .to_vec();
+    let handshake_input = HandshakeInputV2 {
+        recipient_device_key_id: handshake.recipient_device_key_id,
+        recipient_signed_pre_key_id: handshake.recipient_signed_pre_key_id,
+        recipient_one_time_pre_key_id: handshake.recipient_one_time_pre_key_id,
+        ephemeral_public_key,
+        ml_kem_ciphertext,
+    };
+    let raw_ratchet_dh = decode_base64url_strict_v2(&recipient.ratchet_header.dh_public_base64_url)
+        .map_err(|_| WebFscpV2FacadeError::Malformed("ratchetHeader.dhPublicBase64Url"))?;
+    let initiator_ratchet_dh_public_key = X25519PublicKey::from_slice(&raw_ratchet_dh)
+        .map_err(|_| WebFscpV2FacadeError::Malformed("ratchetHeader.dhPublicBase64Url"))?;
+
+    let owner = store.owner_norm().to_owned();
+    match material
+        .establish_inbound_session(
+            store,
+            &owner,
+            envelope.sender_user_uuid,
+            envelope.sender_device_uuid,
+            envelope.key_epoch_id,
+            *sender_bundle.identity_dh_public_key(),
+            &handshake_input,
+            &recipient.ratchet_header.session_id_base64_url,
+            initiator_ratchet_dh_public_key,
+        )
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(FscpV2MaterialSessionError::Session(FscpV2SessionError::SessionAlreadyExists {
+            ..
+        })) => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 

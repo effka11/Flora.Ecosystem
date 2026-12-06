@@ -22,6 +22,7 @@ import {
   type FscpVideoBlock,
   type FscpVoiceBlock,
 } from "@flora/client-core/fscp";
+import { ensureFscpSodium } from "@/lib/fscp/facade";
 import { VOICE_MAX_UPLOAD_BYTES } from "@/app/(dashboard)/messages/voice_capture";
 import { MAX_MESSAGE_IMAGE_BYTES } from "../message_images";
 import type { MsgSentMessageDto } from "../messaging_api";
@@ -210,7 +211,12 @@ export async function sendMediaDmV2(
   params: SendMediaDmParams,
   deps: SendMediaDmDeps,
 ): Promise<SendMediaDmResult> {
-  const seal = deps.seal ?? sealFscpMediaStreamV2;
+  const seal =
+    deps.seal ??
+    (async (plain: Uint8Array): Promise<FscpMediaStreamSealedV2> => {
+      await ensureFscpSodium();
+      return sealFscpMediaStreamV2(plain);
+    });
   const upload = deps.upload ?? uploadMessageMediaV2;
 
   const blocks: FscpMessageBlock[] = [];

@@ -275,6 +275,41 @@ impl V2StateVault for FailAfterFirstWriteVault {
     }
 }
 
+/// A durable slot that accepts its first `accepted_writes` writes and refuses every later one, like
+/// a browser losing IndexedDB at a chosen point of a multi-write sequence: the accepted envelope
+/// stays in the slot for inspection. The counter records every attempt.
+#[derive(Clone)]
+struct FailAfterNWritesVault {
+    accepted_writes: u32,
+    attempts: Rc<Cell<u32>>,
+    slot: MemoryVault,
+}
+
+impl FailAfterNWritesVault {
+    fn new(accepted_writes: u32) -> Self {
+        Self {
+            accepted_writes,
+            attempts: Rc::new(Cell::new(0)),
+            slot: MemoryVault::default(),
+        }
+    }
+}
+
+impl V2StateVault for FailAfterNWritesVault {
+    async fn read(&self) -> Result<Option<ClientStateEnvelope>, WebFscpV2StoreError> {
+        self.slot.read().await
+    }
+
+    async fn write(&self, envelope: ClientStateEnvelope) -> Result<(), WebFscpV2StoreError> {
+        let attempts = self.attempts.get().wrapping_add(1);
+        self.attempts.set(attempts);
+        if attempts > self.accepted_writes {
+            return Err(WebFscpV2StoreError::NotDurable);
+        }
+        self.slot.write(envelope).await
+    }
+}
+
 fn platform(vault: &MemoryVault, key: [u8; 32]) -> SealedV2Platform<TestSealer, MemoryVault> {
     SealedV2Platform::new(TestSealer::new(PROFILE, key), vault.clone())
 }
@@ -703,6 +738,74 @@ fn a_pending_bootstrap_resumes_with_the_same_bytes_and_material() {
     assert!(pending_of(&store).is_none());
 }
 
+/// The resume re-sent the exact pending body and the server accepted it, so the epoch is applied in
+/// memory; only the final durable write fails. The saved envelope still holds the pre-POST pending
+/// bootstrap, while the in-memory store has already moved to the resumed epoch.
+#[test]
+fn a_failed_final_durable_persist_after_a_resume_is_a_store_error() {
+    let vault = FailAfterNWritesVault::new(2);
+    let attempts = Rc::clone(&vault.attempts);
+    let store = Rc::new(
+        block_on(WebFscpV2Store::open_with_platform(
+            USER,
+            SealedV2Platform::new(TestSealer::new(PROFILE, SEAL_KEY), vault.clone()),
+        ))
+        .expect("durable store"),
+    );
+
+    let mut rng = CountingRng::new(0x62);
+    let material = store
+        .ensure_device_material_with_rng(&mut rng, &material_spec(uuid(RESUMED_EPOCH)))
+        .expect("material");
+    drop(material);
+
+    let body = json!({
+        "idempotencyKey": OTHER_IDEMPOTENCY,
+        "newKeyEpochId": RESUMED_EPOCH,
+        "resumeMarker": true,
+    });
+    put_pending(&store, &pending_bootstrap(body));
+    block_on(store.persist()).expect("seed the durable pending bootstrap");
+
+    let transport = FakeTransport::new(vec![json!({"ok": true}).to_string()]);
+    let api = WebV2EpochApi::new(Rc::clone(&store), transport.clone());
+    // The resume branch ignores the request and re-sends the persisted body.
+    let request = parsed_request(&bootstrap_request("active"));
+
+    let error = block_on(bootstrap_epoch_with(&store, &api, &mut rng, &request))
+        .expect_err("a final durable write failure is not an outcome");
+    assert!(matches!(
+        error,
+        WebFscpV2FacadeError::Store(WebFscpV2StoreError::NotDurable)
+    ));
+
+    assert_eq!(
+        transport.requests().len(),
+        1,
+        "the resume POST already ran before the failing write"
+    );
+    assert_eq!(
+        attempts.get(),
+        3,
+        "the seed persist, the pre-POST persist and the final persist"
+    );
+    assert!(
+        pending_of(&store).is_none(),
+        "the accepted epoch is applied in memory and the pending bootstrap is gone"
+    );
+    let payload = open_payload(&vault.slot);
+    assert_eq!(
+        payload["pendingBootstrap"]["newKeyEpochId"],
+        json!(RESUMED_EPOCH),
+        "the saved durable copy still lags at the pre-POST pending bootstrap"
+    );
+    let after = store
+        .device_material()
+        .expect("material read")
+        .expect("material");
+    assert_eq!(after.key_epoch_id(), uuid(RESUMED_EPOCH));
+}
+
 // ---------------------------------------------------------------------------
 // FSM proof presence
 // ---------------------------------------------------------------------------
@@ -1001,6 +1104,42 @@ fn discard_removes_and_persists_the_pending_bootstrap() {
     block_on(discard_pending_bootstrap(&store)).expect("discard");
     assert!(pending_of(&store).is_none());
     assert!(open_payload(&vault)["pendingBootstrap"].is_null());
+}
+
+/// The in-memory clear removes the pending bootstrap, but the durable write that would make the
+/// discard survive a reload fails: the saved envelope keeps the pending bootstrap.
+#[test]
+fn a_failed_durable_persist_after_discard_is_a_store_error_and_keeps_the_saved_pending() {
+    let vault = FailAfterFirstWriteVault::default();
+    let attempts = Rc::clone(&vault.attempts);
+    let store = Rc::new(open_fail_after_first_write_store(vault.clone()));
+    put_pending(
+        &store,
+        &pending_bootstrap(json!({"resumeMarker": true, "newKeyEpochId": RESUMED_EPOCH})),
+    );
+    block_on(store.persist()).expect("seed the durable pending bootstrap");
+
+    let error = block_on(discard_pending_bootstrap(&store))
+        .expect_err("a durable write failure is not a success");
+    assert!(matches!(
+        error,
+        WebFscpV2FacadeError::Store(WebFscpV2StoreError::NotDurable)
+    ));
+
+    assert_eq!(
+        attempts.get(),
+        2,
+        "the seed persist and the discard persist"
+    );
+    assert!(
+        pending_of(&store).is_none(),
+        "the discard is applied in memory"
+    );
+    assert_eq!(
+        open_payload(&vault.slot)["pendingBootstrap"]["newKeyEpochId"],
+        json!(RESUMED_EPOCH),
+        "the saved durable copy still holds the pending bootstrap"
+    );
 }
 
 #[test]

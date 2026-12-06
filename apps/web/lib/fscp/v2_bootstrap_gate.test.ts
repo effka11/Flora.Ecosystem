@@ -29,6 +29,23 @@ const PASSWORD = "account-password-canary";
 const TWO_FACTOR_CODE = "123456";
 const RECOVERY_SESSION = "66666666-6666-4666-8666-666666666666";
 
+/** The 16 genesis OPK ids {@link sequentialPreKeyIdSource} produces, in pool order. */
+function expectedGenesisPreKeyIds(): string[] {
+  return Array.from(
+    { length: 16 },
+    (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+  );
+}
+
+/** Deterministic genesis OPK id source for the recorded bootstrap calls. */
+function sequentialPreKeyIdSource(): () => string {
+  let next = 0;
+  return () => {
+    next += 1;
+    return `00000000-0000-4000-8000-${String(next).padStart(12, "0")}`;
+  };
+}
+
 // ── decision matrix ──────────────────────────────────────────────────────────
 
 const DECISION_MATRIX: ReadonlyArray<
@@ -153,6 +170,7 @@ function recordingDeps(
   outcomes: RecordingOutcomes = {},
 ): V2BootstrapSubmitDeps {
   return {
+    newPreKeyId: sequentialPreKeyIdSource(),
     requestStepUp: async (password, code) => {
       calls.order.push("step-up");
       calls.stepUp.push([password, code]);
@@ -216,6 +234,7 @@ test("not_initialized bootstraps once with a null step-up token and no step-up c
       passphrase: PASSPHRASE,
       uxConfirmationId: CONFIRMATION,
       deviceUuid: DEVICE,
+      oneTimePreKeyIds: expectedGenesisPreKeyIds(),
       stepUpToken: null,
     },
   ]);
@@ -324,6 +343,7 @@ test("locked and active_new_epoch bootstrap with a recovery session and no step-
         passphrase: PASSPHRASE,
         uxConfirmationId: CONFIRMATION,
         deviceUuid: DEVICE,
+        oneTimePreKeyIds: expectedGenesisPreKeyIds(),
         accountRecoverySessionId: RECOVERY_SESSION,
         stepUpToken: null,
       },
@@ -355,6 +375,24 @@ test("a blank recovery session keeps both recovery states on recovery-required",
       assert.deepEqual(result, { status: "recovery-required" });
       expectNoDependencyCalls(calls);
     }
+  }
+});
+
+test("every bootstrap branch publishes a non-empty unique genesis OPK pool", async () => {
+  const branches: V2BootstrapSubmitInput[] = [
+    submitInput({ state: "not_initialized" }),
+    submitInput(),
+    submitInput({ state: "locked", accountRecoverySessionId: RECOVERY_SESSION }),
+  ];
+
+  for (const input of branches) {
+    const calls = freshSubmitCalls();
+
+    await submitV2Bootstrap(input, recordingDeps(calls));
+
+    const ids = calls.bootstrap[0]?.oneTimePreKeyIds ?? [];
+    assert.equal(ids.length, 16, input.state);
+    assert.equal(new Set(ids).size, ids.length, input.state);
   }
 });
 
