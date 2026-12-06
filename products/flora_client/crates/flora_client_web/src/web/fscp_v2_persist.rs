@@ -22,13 +22,14 @@
 //!
 //! The payload is versioned camelCase JSON. Version 2 is
 //! `{"version":2,"material":…|null,"sessions":[…],"storedInbound":[…],"ratchetPositions":[…],
-//! "outbox":[…],"devices":[…],"sealedIdentities":[…],"pendingRotation":…|null,
-//! "pendingBootstrap":…|null,"appliedEpochs":[…],"revisionPin":…|null,"watermark":…|null}`.
-//! Version 1 payloads are still read: their epoch fields are absent (or empty) and rebuild an
-//! empty epoch state. Every byte and secret key is strict unpadded base64url; private halves are
-//! deserialized straight into [`Zeroizing`] buffers, so no base64 `String` survives in the rebuilt
-//! state. An unknown version, an unknown field, a bad key length or a duplicated map key fails
-//! closed: the store is never silently reset to empty.
+//! "outbox":[…],"ownPlaintexts":[…],"devices":[…],"sealedIdentities":[…],
+//! "pendingRotation":…|null,"pendingBootstrap":…|null,"appliedEpochs":[…],
+//! "revisionPin":…|null,"watermark":…|null}`.
+//! Version 1 payloads are still read: their epoch state and own plaintexts are absent (or empty)
+//! and rebuild an empty counterpart. Every byte and secret key is strict unpadded base64url;
+//! private halves are deserialized straight into [`Zeroizing`] buffers, so no base64 `String`
+//! survives in the rebuilt state. An unknown version, an unknown field, a bad key length or a
+//! duplicated map key fails closed: the store is never silently reset to empty.
 //!
 //! # At rest
 //!
@@ -69,7 +70,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::fscp::WebSecureRandom;
-use super::fscp_v2_store::{WebFscpV2State, WebFscpV2StoreError};
+use super::fscp_v2_store::{WebFscpV2State, WebFscpV2StoreError, WebV2OwnPlaintext};
 use super::state::WebCryptoAead;
 use super::state_store::{IdbStateStore, StateStoreError};
 
@@ -84,6 +85,16 @@ const STATE_VERSION: u8 = 2;
 
 /// First format version, still readable: it has no epoch state.
 const STATE_VERSION_V1: u8 = 1;
+
+/// Upper bound of own sent plaintexts kept for the local sender read path.
+pub(super) const FSCP_V2_MAX_OWN_PLAINTEXTS: usize = 256;
+
+/// Length of the wire prefix that indexes an own plaintext record. The first 96 characters of
+/// `fscp2:…` carry the envelope id material, so they identify one send without keeping the wire.
+pub(super) const FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS: usize = 96;
+
+/// Upper bound of the `createdAt` string of an own plaintext record (§8 timestamp format).
+const OWN_PLAINTEXT_CREATED_AT_MAX_CHARS: usize = 64;
 
 /// ML-DSA-65 signing-key seed length (FIPS 204 `ξ`).
 const ML_DSA_65_SEED_BYTES: usize = 32;
@@ -346,6 +357,8 @@ struct PersistedV2StateV2 {
     stored_inbound: Vec<PersistedStoredInboundV2>,
     ratchet_positions: Vec<PersistedRatchetPositionV2>,
     outbox: Vec<PersistedOutboundV2>,
+    #[serde(default)]
+    own_plaintexts: Vec<PersistedOwnPlaintextV2>,
     devices: Vec<PersistedDeviceRecordV2>,
     sealed_identities: Vec<PersistedSealedIdentityV2>,
     #[serde(default)]
@@ -445,6 +458,20 @@ struct PersistedOutboundV2 {
     wire: String,
     created_at: String,
     acknowledged: bool,
+}
+
+/// One plaintext this device sent.
+///
+/// §6.3 does not make the sending device a recipient of its own send and keeps the `bodyKey`
+/// local; this record is the sealed copy the reload read path opens instead of the own wire.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedOwnPlaintextV2 {
+    message_uuid: Uuid,
+    conversation_uuid: Uuid,
+    wire_prefix: String,
+    created_at: String,
+    plaintext: serde_json::Value,
 }
 
 /// One persisted device bundle record.
@@ -915,6 +942,12 @@ pub(super) fn encode_state(
             .values()
             .map(PersistedOutboundV2::from_record)
             .collect(),
+        // `BTreeMap` order is ascending `messageUuid`, the order the decoder demands.
+        own_plaintexts: state
+            .own_plaintexts
+            .values()
+            .map(PersistedOwnPlaintextV2::from_record)
+            .collect(),
         devices: state
             .devices
             .values()
@@ -976,7 +1009,8 @@ pub(super) fn decode_state(
             || persisted.pending_bootstrap.is_some()
             || !persisted.applied_epochs.is_empty()
             || persisted.revision_pin.is_some()
-            || persisted.watermark.is_some())
+            || persisted.watermark.is_some()
+            || !persisted.own_plaintexts.is_empty())
     {
         return Err(WebFscpV2StoreError::Corrupt);
     }
@@ -1021,6 +1055,18 @@ pub(super) fn decode_state(
         if state.outbox.insert(record.message_uuid, record).is_some() {
             return Err(WebFscpV2StoreError::Corrupt);
         }
+    }
+
+    let mut previous_message: Option<Uuid> = None;
+    for own in persisted.own_plaintexts {
+        let record = own.into_record()?;
+        // Ascending `messageUuid` on the way out, strictly ascending on the way back: a duplicate
+        // or a reordered entry is not the shape this build wrote.
+        if previous_message.is_some_and(|previous| record.message_uuid <= previous) {
+            return Err(WebFscpV2StoreError::Corrupt);
+        }
+        previous_message = Some(record.message_uuid);
+        state.own_plaintexts.insert(record.message_uuid, record);
     }
 
     for device in persisted.devices {
@@ -1139,6 +1185,37 @@ impl PersistedOutboundV2 {
     }
 }
 
+impl PersistedOwnPlaintextV2 {
+    fn from_record(record: &WebV2OwnPlaintext) -> Self {
+        Self {
+            message_uuid: record.message_uuid,
+            conversation_uuid: record.conversation_uuid,
+            wire_prefix: record.wire_prefix.clone(),
+            created_at: record.created_at.clone(),
+            plaintext: record.plaintext.clone(),
+        }
+    }
+
+    fn into_record(self) -> Result<WebV2OwnPlaintext, WebFscpV2StoreError> {
+        // The shape this build writes, or nothing: a wrong-length index, an empty or oversized
+        // timestamp and a non-object plaintext are not records the sender path can serve.
+        if self.wire_prefix.chars().count() != FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS
+            || self.created_at.is_empty()
+            || self.created_at.chars().count() > OWN_PLAINTEXT_CREATED_AT_MAX_CHARS
+            || !self.plaintext.is_object()
+        {
+            return Err(WebFscpV2StoreError::Corrupt);
+        }
+        Ok(WebV2OwnPlaintext {
+            message_uuid: self.message_uuid,
+            conversation_uuid: self.conversation_uuid,
+            wire_prefix: self.wire_prefix,
+            created_at: self.created_at,
+            plaintext: self.plaintext,
+        })
+    }
+}
+
 impl PersistedDeviceRecordV2 {
     fn from_record(record: &FscpV2StoredDeviceRecord) -> Result<Self, WebFscpV2StoreError> {
         Ok(Self {
@@ -1231,6 +1308,7 @@ impl core::fmt::Debug for PersistedV2StateV2 {
             .field("stored_inbound", &self.stored_inbound.len())
             .field("ratchet_positions", &self.ratchet_positions.len())
             .field("outbox", &self.outbox.len())
+            .field("own_plaintexts", &self.own_plaintexts.len())
             .field("devices", &self.devices.len())
             .field("sealed_identities", &self.sealed_identities.len())
             .field("has_pending_rotation", &self.pending_rotation.is_some())
@@ -1260,6 +1338,8 @@ mod tests {
 
     const OWNER: &str = "11111111-1111-4111-8111-111111111111";
     const DEVICE: &str = "22222222-2222-4222-8222-222222222222";
+    const OWN_MESSAGE_A: &str = "0192f3a4-5b6c-7d8e-9f01-0000000006b0";
+    const OWN_MESSAGE_B: &str = "0192f3a4-5b6c-7d8e-9f01-0000000006b1";
     const PREVIOUS_EPOCH: &str = "66666666-6666-4666-8666-666666666666";
     const NEW_EPOCH: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     const OTHER_EPOCH: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -1292,6 +1372,33 @@ mod tests {
             new_key_epoch_id: new,
             backup_watermark: BackupWatermarkV2::empty(new),
             revision_pin: BackupRevisionPinV2::initial(new, 7, 3, 2),
+        }
+    }
+
+    /// A 96-character wire index derived from the message id, so fixtures stay distinct.
+    fn wire_prefix(message_uuid: Uuid) -> String {
+        let mut prefix = message_uuid.to_string();
+        prefix.push_str(&"0".repeat(FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS - prefix.len()));
+        prefix
+    }
+
+    fn own_plaintext(message_uuid: Uuid, created_at: &str) -> WebV2OwnPlaintext {
+        WebV2OwnPlaintext {
+            message_uuid,
+            conversation_uuid: uuid(OTHER_EPOCH),
+            wire_prefix: wire_prefix(message_uuid),
+            created_at: created_at.to_owned(),
+            plaintext: json!({"type": "blocks", "version": 2}),
+        }
+    }
+
+    fn own_state(records: [WebV2OwnPlaintext; 2]) -> WebFscpV2State {
+        WebFscpV2State {
+            own_plaintexts: records
+                .into_iter()
+                .map(|record| (record.message_uuid, record))
+                .collect(),
+            ..WebFscpV2State::default()
         }
     }
 
@@ -1546,6 +1653,136 @@ mod tests {
     }
 
     #[test]
+    fn own_plaintexts_round_trip_in_ascending_uuid_order() {
+        let first = own_plaintext(uuid(OWN_MESSAGE_A), "2026-12-06T10:00:00.000Z");
+        let second = own_plaintext(uuid(OWN_MESSAGE_B), "2026-12-06T10:00:01.000Z");
+        assert!(first.message_uuid < second.message_uuid);
+
+        // Inserted newest first: the encoder must still write ascending `messageUuid`.
+        let encoded = encode_state(&own_state([second.clone(), first.clone()])).expect("encode");
+        let value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        let entries = value["ownPlaintexts"]
+            .as_array()
+            .expect("ownPlaintexts array");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["messageUuid"], json!(OWN_MESSAGE_A));
+        assert_eq!(entries[1]["messageUuid"], json!(OWN_MESSAGE_B));
+        assert_eq!(entries[0]["wirePrefix"], json!(first.wire_prefix));
+        assert_eq!(entries[1]["conversationUuid"], json!(OTHER_EPOCH));
+
+        let decoded = decode_state(encoded.as_bytes(), OWNER).expect("decode");
+        let restored: Vec<_> = decoded.own_plaintexts.values().collect();
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0].message_uuid, first.message_uuid);
+        assert_eq!(restored[0].wire_prefix, first.wire_prefix);
+        assert_eq!(restored[0].created_at, first.created_at);
+        assert_eq!(restored[0].plaintext, first.plaintext);
+        assert_eq!(restored[1].message_uuid, second.message_uuid);
+        assert_eq!(restored[1].conversation_uuid, second.conversation_uuid);
+    }
+
+    #[test]
+    fn a_v2_payload_without_own_plaintexts_decodes_empty() {
+        let encoded = encode_state(&own_state([
+            own_plaintext(uuid(OWN_MESSAGE_A), "2026-12-06T10:00:00.000Z"),
+            own_plaintext(uuid(OWN_MESSAGE_B), "2026-12-06T10:00:01.000Z"),
+        ]))
+        .expect("encode");
+        let mut value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        value
+            .as_object_mut()
+            .expect("payload object")
+            .remove("ownPlaintexts");
+        let payload = serde_json::to_string(&value).expect("reserialize");
+        let decoded = decode_state(payload.as_bytes(), OWNER).expect("older v2 decode");
+        assert!(decoded.own_plaintexts.is_empty());
+    }
+
+    #[test]
+    fn a_v1_payload_with_own_plaintexts_fails_closed() {
+        let encoded = encode_state(&own_state([
+            own_plaintext(uuid(OWN_MESSAGE_A), "2026-12-06T10:00:00.000Z"),
+            own_plaintext(uuid(OWN_MESSAGE_B), "2026-12-06T10:00:01.000Z"),
+        ]))
+        .expect("encode");
+        let mut value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        value["version"] = json!(1);
+        let payload = serde_json::to_string(&value).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn own_plaintexts_must_be_strictly_ascending() {
+        let encoded = encode_state(&own_state([
+            own_plaintext(uuid(OWN_MESSAGE_A), "2026-12-06T10:00:00.000Z"),
+            own_plaintext(uuid(OWN_MESSAGE_B), "2026-12-06T10:00:01.000Z"),
+        ]))
+        .expect("encode");
+
+        let mut reordered: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        reordered["ownPlaintexts"]
+            .as_array_mut()
+            .expect("ownPlaintexts array")
+            .swap(0, 1);
+        let payload = serde_json::to_string(&reordered).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+
+        let mut duplicated: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        let first = duplicated["ownPlaintexts"][0].clone();
+        duplicated["ownPlaintexts"][1] = first;
+        let payload = serde_json::to_string(&duplicated).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn a_malformed_own_plaintext_fails_closed() {
+        let encoded = encode_state(&own_state([
+            own_plaintext(uuid(OWN_MESSAGE_A), "2026-12-06T10:00:00.000Z"),
+            own_plaintext(uuid(OWN_MESSAGE_B), "2026-12-06T10:00:01.000Z"),
+        ]))
+        .expect("encode");
+        let base: Value = serde_json::from_str(encoded.as_str()).expect("json");
+
+        let mutations: [(&str, Value); 8] = [
+            ("extraField", json!(true)),
+            ("messageUuid", json!("not-a-uuid")),
+            (
+                "conversationUuid",
+                json!("00000000-0000-4000-8000-00000000000z"),
+            ),
+            ("wirePrefix", json!("too-short")),
+            ("createdAt", json!(String::new())),
+            (
+                "createdAt",
+                json!("x".repeat(OWN_PLAINTEXT_CREATED_AT_MAX_CHARS + 1)),
+            ),
+            ("plaintext", json!([])),
+            ("plaintext", json!("text")),
+        ];
+        for (field, bad_value) in mutations {
+            let mut value = base.clone();
+            value["ownPlaintexts"][0][field] = bad_value;
+            let payload = serde_json::to_string(&value).expect("reserialize");
+            assert!(
+                matches!(
+                    decode_state(payload.as_bytes(), OWNER),
+                    Err(WebFscpV2StoreError::Corrupt)
+                ),
+                "`{field}` accepted a malformed value"
+            );
+        }
+    }
+
+    #[test]
     fn applied_epochs_must_be_strictly_ascending() {
         let previous_epoch = uuid(PREVIOUS_EPOCH);
         let other_epoch = uuid(OTHER_EPOCH);
@@ -1591,6 +1828,7 @@ mod tests {
             stored_inbound: Vec::new(),
             ratchet_positions: Vec::new(),
             outbox: Vec::new(),
+            own_plaintexts: Vec::new(),
             devices: Vec::new(),
             sealed_identities: Vec::new(),
             pending_rotation: Some(

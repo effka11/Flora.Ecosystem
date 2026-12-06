@@ -231,6 +231,14 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       throw new Error("bootstrap_discard must not be called by sendV2Message");
     }
 
+    async own_plaintext(): Promise<string | null> {
+      throw new Error("own_plaintext must not be called by sendV2Message");
+    }
+
+    async own_plaintext_for_wire(): Promise<string | null> {
+      throw new Error("own_plaintext_for_wire must not be called by sendV2Message");
+    }
+
     free(): void {}
   }
   return FakeV2Handle;

@@ -101,6 +101,7 @@ import { getV2Facade, receiveV2 } from "./v2_facade";
 import {
   FSCP_V2_FACADE_ERROR_CODES,
   FscpV2FacadeError,
+  type FscpV2OwnPlaintext,
 } from "@flora/client-core/fscp/v2";
 
 /**
@@ -217,8 +218,8 @@ export type OpenThreadEnvelopeV2Context = Readonly<{
 /**
  * Receive context of an `fscp2:` preview wire.
  *
- * A list row carries no sender pin, so the caller must name the sender pair in the context; the
- * four optional fields behave as in {@link OpenThreadEnvelopeV2Context}.
+ * A preview row has no authenticated sender pin, so the caller names the sender pair it can derive
+ * from the row; the four optional fields behave as in {@link OpenThreadEnvelopeV2Context}.
  */
 export type OpenPreviewEnvelopeV2Context = OpenThreadEnvelopeV2Context &
   Readonly<{
@@ -242,6 +243,13 @@ export type OpenThreadEnvelopeParams = Readonly<{
   allowUnsignedLegacy?: boolean;
   /** Registry verdict and acceptance time of an `fscp2:` wire; absent fields take the defaults. */
   v2?: OpenThreadEnvelopeV2Context;
+  /**
+   * Message id of an own `fscp2:` row, so the read can use the locally persisted plaintext.
+   *
+   * Only the owner's own sends need it: their wire carries no recipient entry for the sender
+   * (`fscp_v2.md` §6.3). An inbound row leaves it out and opens the wire through the store.
+   */
+  messageUuid?: string;
 }>;
 
 /** Test seam: replace the wasm loader and the legacy profile reader. */
@@ -657,7 +665,33 @@ function isNonEmptyWireId(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function normalizeV2MessagePlaintext(raw: unknown): FscpMessagePlaintext {
+/** A stored display string, or the wire default when the field is absent. */
+function keptString(keepDisplayFields: boolean, value: unknown, fallback: string): string {
+  return keepDisplayFields && typeof value === "string" && value.length > 0 ? value : fallback;
+}
+
+/** A stored display number, or the wire default when the field is absent. */
+function keptNumber(keepDisplayFields: boolean, value: unknown, fallback: number): number {
+  return keepDisplayFields && typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+/** A stored waveform, or the empty one the wire path renders. */
+function keptWaveform(keepDisplayFields: boolean, value: unknown): number[] {
+  if (!keepDisplayFields || !Array.isArray(value)) return [];
+  return value.filter(
+    (sample): sample is number => typeof sample === "number" && Number.isFinite(sample),
+  );
+}
+
+/**
+ * Normalize one v2 plaintext onto the local chat model.
+ *
+ * `keepDisplayFields` is `false` for the wire path: §6.2 strips the media display fields, so a
+ * block gets the reader defaults (an image is FRI by construction, voice and video get neutral
+ * values). The stored own-plaintext path passes `true` and keeps the fields the sender rendered
+ * with, falling back to the same defaults only for a field that is absent.
+ */
+function normalizePlaintext(raw: unknown, keepDisplayFields: boolean): FscpMessagePlaintext {
   if (typeof raw !== "object" || raw === null) {
     throw new Error("FSCP v2 plaintext is malformed");
   }
@@ -686,26 +720,26 @@ function normalizeV2MessagePlaintext(raw: unknown): FscpMessagePlaintext {
         kind: "image",
         assetUuid: record.assetUuid,
         // v2 images are FRI-encoded before sealing; the reader refuses a non-FRI image.
-        contentType: "image/x-flora-frc-i",
+        contentType: keptString(keepDisplayFields, record.contentType, "image/x-flora-frc-i"),
         encryption,
       });
     } else if (record.kind === "voice") {
       blocks.push({
         kind: "voice",
         assetUuid: record.assetUuid,
-        contentType: "application/octet-stream",
-        durationMs: 0,
-        waveform: [],
+        contentType: keptString(keepDisplayFields, record.contentType, "application/octet-stream"),
+        durationMs: keptNumber(keepDisplayFields, record.durationMs, 0),
+        waveform: keptWaveform(keepDisplayFields, record.waveform),
         encryption,
       });
     } else if (record.kind === "video") {
       blocks.push({
         kind: "video",
         assetUuid: record.assetUuid,
-        contentType: "application/octet-stream",
-        durationMs: 0,
-        width: 0,
-        height: 0,
+        contentType: keptString(keepDisplayFields, record.contentType, "application/octet-stream"),
+        durationMs: keptNumber(keepDisplayFields, record.durationMs, 0),
+        width: keptNumber(keepDisplayFields, record.width, 0),
+        height: keptNumber(keepDisplayFields, record.height, 0),
         encryption,
       });
     } else {
@@ -743,12 +777,58 @@ function normalizeV2ReplyRef(raw: unknown): FscpMessageReplyRef | undefined {
   };
 }
 
+/** Local-copy lookup the caller passes for an own `fscp2:` row. */
+type OwnV2PlaintextLookup = Readonly<{ messageUuid?: string; wire?: string }>;
+
+/**
+ * Read the plaintext the store persisted when this device sent one of its own v2 messages.
+ *
+ * The id is tried before the wire: a thread row carries the server-persisted `messageUuid`, which
+ * v2 mints independently of the `messageUuid` inside the wire, so only the wire is a reliable key
+ * there. `null` means "the store has nothing to offer" and the caller falls back to `receiveV2`: an
+ * absent record, an unusable lookup and any store failure land there. A record the store does
+ * return is authoritative, so a malformed one fails as `malformedPlaintext` rather than being
+ * re-read from the wire, which cannot open an own send (`fscp_v2.md` §6.3).
+ */
+async function readOwnV2Plaintext(
+  ownerUserUuid: string,
+  lookup: OwnV2PlaintextLookup,
+): Promise<FscpMessagePlaintext | null> {
+  const { messageUuid, wire } = lookup;
+  if (messageUuid === undefined && wire === undefined) return null;
+  let record: FscpV2OwnPlaintext | null = null;
+  try {
+    const facade = await getV2Facade(ownerUserUuid);
+    if (messageUuid !== undefined) {
+      record = await facade.ownPlaintext(messageUuid);
+    }
+    if (record === null && wire !== undefined) {
+      record = await facade.ownPlaintextForWire(wire);
+    }
+  } catch {
+    // A store that cannot answer is not a read failure: receive still has its say below.
+    return null;
+  }
+  if (record === null) return null;
+  try {
+    return normalizePlaintext(record.plaintext, true);
+  } catch {
+    throw new FscpFacadeError(
+      "FSCP v2 plaintext is malformed",
+      FSCP_FACADE_ERROR_CODES.malformedPlaintext,
+    );
+  }
+}
+
 /**
  * Open one `fscp2:` wire through the durable v2 store and normalize its plaintext.
  *
  * The sender pins cross into the receive request (the v2 envelope authenticates the sender, so the
  * pins are checked inside the kernel); a dropped wire or an empty plaintext is a decrypt failure,
  * and a plaintext that is not JSON of the frozen block shape is `malformedPlaintext`.
+ *
+ * An own send is read from the local copy first (`fscp_v2.md` §6.3: this device is not a recipient
+ * of its own message, so `receive` cannot open it after a reload); a miss falls back to receive.
  */
 async function openV2Envelope(
   ownerUserUuid: string,
@@ -756,7 +836,12 @@ async function openV2Envelope(
   senderUserUuid: string,
   senderDeviceUuid: string,
   context: OpenThreadEnvelopeV2Context | undefined,
+  own?: OwnV2PlaintextLookup,
 ): Promise<FscpMessagePlaintext> {
+  if (senderUserUuid.trim().toLowerCase() === ownerUserUuid.trim().toLowerCase()) {
+    const stored = await readOwnV2Plaintext(ownerUserUuid, own ?? {});
+    if (stored !== null) return stored;
+  }
   // FscpV2FacadeError from the store crosses as-is; the UI maps it by code.
   const outcome = await receiveV2(ownerUserUuid, {
     wire,
@@ -777,7 +862,7 @@ async function openV2Envelope(
     );
   }
   try {
-    return normalizeV2MessagePlaintext(JSON.parse(outcome.plaintextJson));
+    return normalizePlaintext(JSON.parse(outcome.plaintextJson), false);
   } catch {
     throw new FscpFacadeError(
       "FSCP v2 plaintext is malformed",
@@ -808,6 +893,9 @@ export async function openThreadEnvelope(
       params.expectedSenderUserUuid,
       params.expectedSenderDeviceUuid,
       params.v2,
+      // The wire is the reliable key: a v2 thread row carries a server-minted id, not the one
+      // inside the wire the store recorded.
+      { messageUuid: params.messageUuid, wire: params.wire },
     );
   }
   const profile = await ensureFacadeProfile(params.ownerUserUuid);
@@ -887,7 +975,7 @@ export type OpenPreviewEnvelopeParams = Readonly<{
   wire: string;
   /** Read pre-signing archives; defaults to `false`. */
   allowUnsignedLegacy?: boolean;
-  /** Sender context of an `fscp2:` wire; the sender pair is required there (a list row has none). */
+  /** Sender context of an `fscp2:` wire; the sender pair is required there (a row names its sender). */
   v2?: OpenPreviewEnvelopeV2Context;
 }>;
 
@@ -895,7 +983,8 @@ export type OpenPreviewEnvelopeParams = Readonly<{
  * Open one wire without a sender pin.
  *
  * Preview-only: the chat list and the media preload never render a message, so they cannot use the
- * pinned entry (the list row carries no sender id). Rendered threads must call
+ * pinned entry. An `fscp2:` preview still needs a sender pair for the store gate, which the chat
+ * list derives from the direction of the row's last message. Rendered threads must call
  * {@link openThreadEnvelope} instead.
  *
  * An `fscp2:` wire goes through the durable v2 store with the sender pair the caller names in
@@ -923,6 +1012,7 @@ export async function openPreviewEnvelope(
       context.senderUserUuid,
       context.senderDeviceUuid,
       context,
+      { wire: params.wire },
     );
   }
   const profile = await ensureFacadeProfile(params.ownerUserUuid);

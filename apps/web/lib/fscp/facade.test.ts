@@ -369,12 +369,16 @@ type FakeV2 = Readonly<{
   receives: string[];
   /** `(profileId, ownerUserUuid)` of every durable open. */
   opened: Array<readonly [profileId: string, ownerUserUuid: string]>;
+  /** `(kind, key)` of every locally persisted own-plaintext lookup. */
+  ownLookups: Array<readonly [kind: "uuid" | "wire", key: string]>;
   freed: () => number;
 }>;
 
 type FakeV2Options = Readonly<{
   /** Answer of `receive_dm`; absent fails the test if a v2 wire reaches the store. */
   receive?: (requestJson: string) => string;
+  /** Answer of the own-plaintext lookup; absent fails the test if one is attempted. */
+  own?: (kind: "uuid" | "wire", key: string) => string | null | undefined;
 }>;
 
 /**
@@ -386,6 +390,7 @@ type FakeV2Options = Readonly<{
 function installV2Harness(options: FakeV2Options = {}): FakeV2 {
   const receives: string[] = [];
   const opened: Array<readonly [string, string]> = [];
+  const ownLookups: Array<readonly ["uuid" | "wire", string]> = [];
   let freed = 0;
 
   class FakeV2Handle implements FscpWasmV2Handle {
@@ -440,6 +445,18 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
       throw new Error("bootstrap_discard must not be called by the v1 branch");
     }
 
+    async own_plaintext(messageUuid: string): Promise<string | null> {
+      ownLookups.push(["uuid", messageUuid] as const);
+      if (!options.own) throw new Error("own_plaintext must not be called by this test");
+      return options.own("uuid", messageUuid) ?? null;
+    }
+
+    async own_plaintext_for_wire(wire: string): Promise<string | null> {
+      ownLookups.push(["wire", wire] as const);
+      if (!options.own) throw new Error("own_plaintext_for_wire must not be called by this test");
+      return options.own("wire", wire) ?? null;
+    }
+
     free(): void {
       freed += 1;
     }
@@ -491,7 +508,7 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
     FscpV2Handle: FakeV2Handle,
   };
   setFscpV2FacadeHarnessForTests({ loadGlue: async () => glue });
-  return { receives, opened, freed: () => freed };
+  return { receives, opened, ownLookups, freed: () => freed };
 }
 
 /** A `receive_dm` answer of the closed `{ outcome, plaintextJson }` shape. */
@@ -1113,6 +1130,314 @@ test("openPreviewEnvelope opens an fscp2 preview with the named sender", async (
       receivedAtUnixSeconds: 1_700_000_001,
     });
     assert.equal(v1.unpinned.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+const OWN_MESSAGE_UUID = "abababab-abab-4bab-8bab-abababababab";
+const SELF_DEVICE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+const MEDIA_ENCRYPTION = {
+  version: 2,
+  algorithm: "xchacha20-poly1305-stream",
+  keyBase64Url: "stream-key",
+  headerBase64Url: "stream-header",
+  chunkSize: 65536,
+  size: 8,
+} as const;
+
+/** Stored plaintext of an own send with every display field the sender rendered with. */
+const OWN_DISPLAY_PLAINTEXT = {
+  type: "blocks",
+  version: 2,
+  frankingKeyBase64Url: null,
+  blocks: [
+    { kind: "text", body: "own hello" },
+    {
+      kind: "image",
+      assetUuid: "img-asset",
+      contentType: "image/x-flora-frc-i",
+      encryption: MEDIA_ENCRYPTION,
+    },
+    {
+      kind: "voice",
+      assetUuid: "voice-asset",
+      contentType: "audio/ogg; codecs=opus",
+      durationMs: 4200,
+      waveform: [0.5, 1],
+      encryption: MEDIA_ENCRYPTION,
+    },
+    {
+      kind: "video",
+      assetUuid: "video-asset",
+      contentType: "video/x-flora-frc-v",
+      durationMs: 9000,
+      width: 640,
+      height: 360,
+      encryption: MEDIA_ENCRYPTION,
+    },
+  ],
+  clientCreatedAt: "2026-12-05T10:00:00.000Z",
+};
+
+/** Closed record the store answers for one own send; `wirePrefix` is the 96-char index. */
+function ownRecordJson(plaintext: unknown): string {
+  return JSON.stringify({
+    messageUuid: OWN_MESSAGE_UUID,
+    conversationUuid: CONVERSATION,
+    wirePrefix: `fscp2:${"A".repeat(90)}`,
+    createdAt: "2026-12-05T10:00:00.000Z",
+    plaintext,
+  });
+}
+
+test("openThreadEnvelope reads an own v2 row from the local copy without receive", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({ own: () => ownRecordJson(OWN_DISPLAY_PLAINTEXT) });
+  try {
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: ` ${OWNER.toUpperCase()} `,
+      wire: "fscp2:OWNTHREAD",
+      expectedSenderUserUuid: OWNER,
+      expectedSenderDeviceUuid: SELF_DEVICE,
+      messageUuid: OWN_MESSAGE_UUID,
+    });
+
+    // The stored copy is the local chat model, display fields included.
+    assert.deepEqual(plaintext.blocks, OWN_DISPLAY_PLAINTEXT.blocks);
+    assert.equal(plaintext.version, 1);
+    // The wire never reaches receive: the sender is not its own recipient (§6.3).
+    assert.equal(v2.receives.length, 0);
+    assert.deepEqual(v2.ownLookups, [["uuid", OWN_MESSAGE_UUID]]);
+    // The v1 profile and its handles stay untouched.
+    assert.equal(v1.loads.length, 0);
+    assert.equal(v1.pinned.length, 0);
+    assert.equal(v1.unpinned.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("a server-minted own row id misses the store and the wire index still answers", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({
+    own: (kind) => (kind === "wire" ? ownRecordJson(OWN_DISPLAY_PLAINTEXT) : null),
+  });
+  try {
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:OWNROW",
+      expectedSenderUserUuid: OWNER,
+      expectedSenderDeviceUuid: SELF_DEVICE,
+      // v2 mints the row id independently of the `messageUuid` inside the wire.
+      messageUuid: "0192f3a4-5b6c-7d8e-9f01-0000000000ff",
+    });
+
+    assert.deepEqual(plaintext.blocks, OWN_DISPLAY_PLAINTEXT.blocks);
+    assert.equal(v2.receives.length, 0);
+    assert.deepEqual(v2.ownLookups, [
+      ["uuid", "0192f3a4-5b6c-7d8e-9f01-0000000000ff"],
+      ["wire", "fscp2:OWNROW"],
+    ]);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("a stored own plaintext fills absent display fields with the wire defaults", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({
+    own: () =>
+      ownRecordJson({
+        type: "blocks",
+        version: 2,
+        blocks: [
+          { kind: "image", assetUuid: "img-asset", encryption: MEDIA_ENCRYPTION },
+          { kind: "voice", assetUuid: "voice-asset", encryption: MEDIA_ENCRYPTION },
+          { kind: "video", assetUuid: "video-asset", encryption: MEDIA_ENCRYPTION },
+        ],
+        clientCreatedAt: "2026-12-05T10:00:00.000Z",
+      }),
+  });
+  try {
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:OWNDEFAULTS",
+      expectedSenderUserUuid: OWNER,
+      expectedSenderDeviceUuid: SELF_DEVICE,
+      messageUuid: OWN_MESSAGE_UUID,
+    });
+
+    assert.deepEqual(plaintext.blocks, [
+      {
+        kind: "image",
+        assetUuid: "img-asset",
+        contentType: "image/x-flora-frc-i",
+        encryption: MEDIA_ENCRYPTION,
+      },
+      {
+        kind: "voice",
+        assetUuid: "voice-asset",
+        contentType: "application/octet-stream",
+        durationMs: 0,
+        waveform: [],
+        encryption: MEDIA_ENCRYPTION,
+      },
+      {
+        kind: "video",
+        assetUuid: "video-asset",
+        contentType: "application/octet-stream",
+        durationMs: 0,
+        width: 0,
+        height: 0,
+        encryption: MEDIA_ENCRYPTION,
+      },
+    ]);
+    assert.equal(v2.receives.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openPreviewEnvelope resolves an own v2 preview through the wire form", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({
+    own: () =>
+      ownRecordJson({
+        type: "blocks",
+        version: 2,
+        blocks: [{ kind: "text", body: "own preview" }],
+        clientCreatedAt: "2026-12-05T10:00:00.000Z",
+      }),
+  });
+  try {
+    const plaintext = await openPreviewEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:OWNPREVIEW",
+      v2: { senderUserUuid: OWNER, senderDeviceUuid: SELF_DEVICE },
+    });
+
+    assert.deepEqual(plaintext.blocks, [{ kind: "text", body: "own preview" }]);
+    assert.equal(v2.receives.length, 0);
+    assert.deepEqual(v2.ownLookups, [["wire", "fscp2:OWNPREVIEW"]]);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("an absent own record falls back to receive with the exact request", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({
+    receive: () => receiveOutcome("opened", V2_OPENED_JSON),
+    own: () => undefined,
+  });
+  try {
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:OWNMISS",
+      expectedSenderUserUuid: OWNER,
+      expectedSenderDeviceUuid: SELF_DEVICE,
+      v2: { receivedAtUnixSeconds: 1_700_000_002 },
+      messageUuid: OWN_MESSAGE_UUID,
+    });
+
+    assert.deepEqual(plaintext.blocks, [{ kind: "text", body: "v2 hello" }]);
+    assert.deepEqual(v2.ownLookups, [
+      ["uuid", OWN_MESSAGE_UUID],
+      ["wire", "fscp2:OWNMISS"],
+    ]);
+    assert.deepEqual(JSON.parse(v2.receives[0] as string), {
+      wire: "fscp2:OWNMISS",
+      senderUserUuid: OWNER,
+      senderDeviceUuid: SELF_DEVICE,
+      senderDeviceStatus: "active",
+      senderEpochCurrent: true,
+      senderBundleRevisionRetained: true,
+      receivedAtUnixSeconds: 1_700_000_002,
+    });
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("a failing own lookup falls back to receive", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({
+    receive: () => receiveOutcome("opened", V2_OPENED_JSON),
+    own: () => {
+      throw new Error("store unavailable");
+    },
+  });
+  try {
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:OWNSTOREERR",
+      expectedSenderUserUuid: OWNER,
+      expectedSenderDeviceUuid: SELF_DEVICE,
+      messageUuid: OWN_MESSAGE_UUID,
+    });
+
+    assert.deepEqual(plaintext.blocks, [{ kind: "text", body: "v2 hello" }]);
+    assert.equal(v2.receives.length, 1);
+    assert.deepEqual(v2.ownLookups, [["uuid", OWN_MESSAGE_UUID]]);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("a malformed stored own plaintext is malformedPlaintext", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({ own: () => ownRecordJson({ type: "blocks" }) });
+  try {
+    await assertFacadeError(
+      () =>
+        openThreadEnvelope({
+          ownerUserUuid: OWNER,
+          wire: "fscp2:OWNBAD",
+          expectedSenderUserUuid: OWNER,
+          expectedSenderDeviceUuid: SELF_DEVICE,
+          messageUuid: OWN_MESSAGE_UUID,
+        }),
+      FSCP_FACADE_ERROR_CODES.malformedPlaintext,
+    );
+    assert.equal(v2.receives.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("an inbound v2 row keeps using receive and never the local copy", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({ receive: () => receiveOutcome("opened", V2_OPENED_JSON) });
+  try {
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:PEERROW",
+      expectedSenderUserUuid: PEER,
+      expectedSenderDeviceUuid: PEER_DEVICE,
+      messageUuid: OWN_MESSAGE_UUID,
+    });
+
+    assert.deepEqual(plaintext.blocks, [{ kind: "text", body: "v2 hello" }]);
+    assert.deepEqual(v2.ownLookups, []);
+    assert.equal(v2.receives.length, 1);
   } finally {
     setFscpV2FacadeHarnessForTests(null);
     setFscpFacadeHarnessForTests(null);

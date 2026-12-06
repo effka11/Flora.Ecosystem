@@ -19,7 +19,7 @@ brotli sizes are node `zlib` defaults:
 | `fscp` | `cargo build -p flora-client-web --target wasm32-unknown-unknown --release --features fscp` | 678 953 B | 138 510 B | 85 122 B |
 | `fscp,fcs2` | same with `--features fscp,fcs2` | 2 005 144 B | 571 071 B | 398 643 B |
 | `fscp,bindings` | same with `--features fscp,bindings`, then `wasm-bindgen --target web` | 1 730 627 B | 570 921 B | 427 589 B |
-| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 2 889 525 B | 891 249 B | 642 835 B |
+| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 2 938 645 B | 912 540 B | 653 457 B |
 
 Delta of the served shape (`fscp,bindings` → `fscp,fcs2,bindings`): +914 432 B raw (+52.8 %),
 +255 045 B gzip (+44.7 %), +169 136 B brotli (+39.6 %). The delta is the FCS-2 feature set itself:
@@ -29,7 +29,7 @@ top of `fscp`, plus the directed-session orchestration and the `FscpV2Handle` en
 Two families are listed because they answer different questions: the plain `cargo` rows are the
 exact commands the plan names, and the `bindings` rows are the shape the browser loads (`fscp` is
 shipped with the additive `bindings` feature). The budget applies to the served shape, so that row
-is the comparison of record: 891 249 B gzip / 642 835 B brotli, under the `fscp` budget of ≤ 1.1 MB
+is the comparison of record: 912 540 B gzip / 653 457 B brotli, under the `fscp` budget of ≤ 1.1 MB
 compressed. Slice 4/5 added the sealed IndexedDB adapter and the durable `open`/`persist` handle
 entries: +93 010 B raw / +52 835 B gzip / +35 389 B brotli over the 2026-12-04 served shape. Slice
 12a added the `device_bundle` wasm entry that exposes the stored active bundle as the §3.3
@@ -40,7 +40,9 @@ the 2026-12-05 slice 12a served shape (the plain `fscp,fcs2` row moved +22 275 B
 gzip / +4 626 B brotli over the same slice-12a build). Slices 18–20b linked the bootstrap path
 (epoch builders, Argon2id first-epoch backup sealing, the web epoch-state vaults and the
 `bootstrap_epoch`/`bootstrap_discard` entries): +244 466 B raw / +65 283 B gzip / +46 110 B brotli
-over the slice-13 served shape.
+over the slice-13 served shape. Slice 68 added the `own_plaintext`/`own_plaintext_for_wire`
+entries (local sender copy, §6.3): +49 120 B raw / +21 291 B gzip / +10 622 B brotli over the
+2026-12-05 bootstrap served shape (the 891 249 B gzip figure above).
 
 `node tools/check_client_web_features.mjs`: feature map exact (`default`, `bindings`, `core`,
 `fscp`, `fcs2`), 4 host profiles and 4 wasm32 profiles built, the `core` profile links no FSCP
@@ -48,7 +50,8 @@ crate and no `[native-session]` feature.
 
 The checked-in artifact `apps/web/public/flora-client/fscp/flora_client_web_bg.wasm` was rebuilt
 on 2026-12-05 by `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2`; its `.d.ts` carries
-`FscpV2Handle.open/persist/is_durable/device_bundle/retry_pending_send/bootstrap_epoch/bootstrap_discard`. Historical: the 2026-12-02 artifact (1 757 488 B raw /
+`FscpV2Handle.open/persist/is_durable/device_bundle/retry_pending_send/bootstrap_epoch/bootstrap_discard`
+plus the wave-68 `own_plaintext`/`own_plaintext_for_wire` local sender reads. Historical: the 2026-12-02 artifact (1 757 488 B raw /
 579 806 B gzip) predated the v2 facade, and the `execution_record.md` baseline (2026-11-30:
 980 612 B / 328 602 B gzip) predated the full facade as well.
 
@@ -58,10 +61,10 @@ on 2026-12-05 by `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2`; its `.d.t
 |---|---|---|
 | Kernel orchestration | `products/flora_client/crates/flora_client_fscp/src/v2.rs` | `gate_inbound_dm_v2`, `record_opened_inbound_dm_v2`, `persist_outbound_send_v2`, `retry_outbound_send_v2`, `acknowledge_outbound_send_v2`, `send_dm_v2`, `receive_dm_v2`, `establish_outbound_session_v2`, `establish_inbound_session_v2`, `import_active_device_v2`/`import_pending_device_v2`/`load_active_device_v2`, `store_sealed_account_identity_v2` |
 | Device material | `products/flora_client/crates/flora_client_fscp/src/v2_material.rs` | `FscpV2DeviceMaterialV2` (`generate`, `from_parts`, `active_device_bundle`, `pending_device_bundle`, `establish_outbound_session`, `establish_inbound_session`), `FscpV2DeviceMaterialSpecV2` |
-| Store | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_store.rs` | `WebFscpV2Store` over `RefCell`, ports `FscpV2ReplayStore`/`FscpV2OutboxStore`/`FscpV2DeviceStore`/`FscpV2SessionStore`; realm-local `new` and durable `open`/`persist`/`is_durable` (`WebFscpV2StoreError` adds `NotDurable`, `Unreadable`, `Corrupt`, `UnsupportedVersion`, `Serialization`, `Envelope`, `Persistence` for the durable path) |
-| Durable platform | same crate, `web/fscp_v2_persist.rs` | `V2StateSealer`/`V2StateVault`/`V2StatePlatform`, `WebCryptoV2Sealer` (non-extractable DEK `fscp-v2-dek-v1`), `IdbV2Vault` (IndexedDB envelope), `web_v2_platform`; only the sealed `ClientStateEnvelope` reaches the vault |
-| Facade | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_facade.rs` | `WebFscpV2FacadeError` + frozen `WebFscpV2FacadeErrorCode` 1–9, closed JSON DTOs (`WebV2MaterialSpec`, `WebV2InboundRequest`, `WebV2SendRequest`/`WebV2SendRecipient`, `WebV2ReceiveRequest`, `WebV2DeviceRef`, `WebV2Handshake`, `WebV2SendAttemptOutcome`/`WebV2SendRetryAction`), entries `ensure_material`, `establish_outbound_session(_with_rng)`, `establish_inbound_session`, `send_dm(_with_rng)`, `receive_dm(_with_rng)`, `retry_pending_send` |
-| Wasm entry | same file, `mod wasm` (`cfg(all(feature = "fcs2", target_arch = "wasm32"))`) | `#[wasm_bindgen] FscpV2Handle` — realm-local `new(ownerUserUuid)`, durable `open(profileId, ownerUserUuid)`/`persist()`/`is_durable()`, `ensure_material(spec_json)`, `device_bundle()` (verified §3.3 envelope copy for `senderDeviceKeyBundle`), `establish_outbound(bundle_json, oneTimePreKeyId)`, `establish_inbound(request_json)`, `send_dm(request_json)`, `receive_dm(request_json)`, `retry_pending_send(messageUuid, outcome, regeneratedMessageUuid)`; JSON in/out, errors are `JsValue::from_f64(code)`; the export set is pinned by `the_v2_wasm_exports_are_the_expected_set` |
+| Store | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_store.rs` | `WebFscpV2Store` over `RefCell`, ports `FscpV2ReplayStore`/`FscpV2OutboxStore`/`FscpV2DeviceStore`/`FscpV2SessionStore`; realm-local `new` and durable `open`/`persist`/`is_durable` (`WebFscpV2StoreError` adds `NotDurable`, `Unreadable`, `Corrupt`, `UnsupportedVersion`, `Serialization`, `Envelope`, `Persistence` for the durable path); own sent plaintexts (`own_plaintexts`, cap 256, prune by `(createdAt, messageUuid)`, lookups by `messageUuid` and 96-char wire prefix, §6.3 local sender copy) |
+| Durable platform | same crate, `web/fscp_v2_persist.rs` | `V2StateSealer`/`V2StateVault`/`V2StatePlatform`, `WebCryptoV2Sealer` (non-extractable DEK `fscp-v2-dek-v1`), `IdbV2Vault` (IndexedDB envelope), `web_v2_platform`; only the sealed `ClientStateEnvelope` reaches the vault; persisted `ownPlaintexts` records (`PersistedOwnPlaintextV2`, strict decode, v1 payloads read with an empty map) |
+| Facade | `products/flora_client/crates/flora_client_web/src/web/fscp_v2_facade.rs` | `WebFscpV2FacadeError` + frozen `WebFscpV2FacadeErrorCode` 1–9, closed JSON DTOs (`WebV2MaterialSpec`, `WebV2InboundRequest`, `WebV2SendRequest`/`WebV2SendRecipient`, `WebV2ReceiveRequest`, `WebV2DeviceRef`, `WebV2Handshake`, `WebV2SendAttemptOutcome`/`WebV2SendRetryAction`), entries `ensure_material`, `establish_outbound_session(_with_rng)`, `establish_inbound_session`, `send_dm(_with_rng)` (records the sent plaintext after a successful send), `receive_dm(_with_rng)`, `retry_pending_send`, `own_plaintext`/`own_plaintext_by_wire_prefix` |
+| Wasm entry | same file, `mod wasm` (`cfg(all(feature = "fcs2", target_arch = "wasm32"))`) | `#[wasm_bindgen] FscpV2Handle` — realm-local `new(ownerUserUuid)`, durable `open(profileId, ownerUserUuid)`/`persist()`/`is_durable()`, `ensure_material(spec_json)`, `device_bundle()` (verified §3.3 envelope copy for `senderDeviceKeyBundle`), `establish_outbound(bundle_json, oneTimePreKeyId)`, `establish_inbound(request_json)`, `send_dm(request_json)`, `receive_dm(request_json)`, `retry_pending_send(messageUuid, outcome, regeneratedMessageUuid)`, `own_plaintext(messageUuid)`, `own_plaintext_for_wire(wire)`; JSON in/out, errors are `JsValue::from_f64(code)`; the export set is pinned by `the_v2_wasm_exports_are_the_expected_set` |
 | Re-export | `products/flora_client/crates/flora_client_web/src/web/mod.rs` | `pub use fscp_v2_facade::FscpV2Handle` (wasm32 + `fcs2` only) |
 
 Shape guarantees the tests hold: every request is a closed camelCase object (`reject_unknown`,
@@ -194,5 +197,17 @@ profile.
 - Web preview is unsupported by design (`D28`): generic push, no web preview code or tests.
 - Franking v2 receipt/server keys are deferred post-G2 (`D68`); only disable-only evidence exists.
 - The v2 chat E2E and the interactive browser smoke of the bootstrap gate (including the recovery
-  wizard) remain open residuals; mobile UI is the `P7-4b` human gate.
+  wizard) remain open residuals; mobile UI is the `P7-4b` human gate. The 2026-12-06 local-stack
+  run closed the two-way chat part: fresh bootstrap with an OPK pool, text and photo in both
+  directions, list previews and own bubbles after reload (own plaintext comes from the sealed
+  store, §6.3; see the wave-68 log line).
+- The local sender copy is bounded: 256 records per owner device, pruned by `createdAt`. Own
+  messages sent before the feature and own messages older than the window fall back to `receive`
+  and show the decrypt-failure label (accepted §18 history loss). The stored plaintext sits inside
+  the same AEAD envelope as the keys, not in a second store, and is not part of key backup.
+  Bootstrap and rotation keep the records (local read history); wipe drops them with the profile.
+- The server persists its own thread `messageUuid`, which differs from the `messageUuid` inside the
+  accepted wire; the local lookup therefore keys on the wire prefix, with the row id only as a
+  first try. A future server change that stops echoing the exact wire would break the index.
+  Push previews stay native-only (`D28`); only the in-app list preview resolves on web.
 - `FCS2-5a`, `FCS2-5b`, `FCS2-G1`/`G2` stay open.

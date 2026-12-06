@@ -58,6 +58,8 @@ export const fscpv2handle_establish_outbound: (a: number, b: number, c: number, 
 export const fscpv2handle_is_durable: (a: number) => number;
 export const fscpv2handle_new: (a: number, b: number) => [number, number, number];
 export const fscpv2handle_open: (a: number, b: number, c: number, d: number) => any;
+export const fscpv2handle_own_plaintext: (a: number, b: number, c: number) => any;
+export const fscpv2handle_own_plaintext_for_wire: (a: number, b: number, c: number) => any;
 export const fscpv2handle_persist: (a: number) => any;
 export const fscpv2handle_receive_dm: (a: number, b: number, c: number) => any;
 export const fscpv2handle_retry_pending_send: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;

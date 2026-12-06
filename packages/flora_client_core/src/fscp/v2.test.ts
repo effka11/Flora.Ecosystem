@@ -109,6 +109,8 @@ type FakeStats = {
   freeCalls: number;
   bootstraps: string[];
   discards: number;
+  ownUuidLookups: string[];
+  ownWireLookups: string[];
 };
 
 type FakeOptions = {
@@ -127,6 +129,8 @@ type FakeOptions = {
   ) => string;
   bootstrap?: (requestJson: string) => string;
   discardError?: unknown;
+  ownUuid?: (messageUuid: string) => string | null | undefined;
+  ownWire?: (wire: string) => string | null | undefined;
 };
 
 /**
@@ -205,6 +209,18 @@ function makeV2Class(stats: FakeStats, options: FakeOptions): FscpWasmGlue["Fscp
       if (options.discardError !== undefined) throw options.discardError;
     }
 
+    async own_plaintext(messageUuid: string): Promise<string | null> {
+      stats.ownUuidLookups.push(messageUuid);
+      if (!options.ownUuid) throw new Error("own_plaintext is not exercised by this test");
+      return options.ownUuid(messageUuid) ?? null;
+    }
+
+    async own_plaintext_for_wire(wire: string): Promise<string | null> {
+      stats.ownWireLookups.push(wire);
+      if (!options.ownWire) throw new Error("own_plaintext_for_wire is not exercised by this test");
+      return options.ownWire(wire) ?? null;
+    }
+
     free(): void {
       stats.freeCalls += 1;
     }
@@ -220,6 +236,8 @@ function freshStats(): FakeStats {
     freeCalls: 0,
     bootstraps: [],
     discards: 0,
+    ownUuidLookups: [],
+    ownWireLookups: [],
   };
 }
 
@@ -1246,5 +1264,115 @@ describe("setTransport and discardPendingBootstrap", () => {
     await facade.discardPendingBootstrap();
 
     expect(stats.discards).toBe(1);
+  });
+});
+
+/** Closed record the store answers for an own send; `wirePrefix` stays internal. */
+const OWN_RECORD = {
+  messageUuid: "99999999-9999-4999-8999-999999999999",
+  conversationUuid: "77777777-7777-4777-8777-777777777777",
+  wirePrefix: `fscp2:${"A".repeat(90)}`,
+  createdAt: "2026-01-02T03:04:05.000Z",
+  plaintext: {
+    type: "blocks",
+    version: 2,
+    frankingKeyBase64Url: null,
+    blocks: [{ kind: "text", body: "own hello" }],
+    clientCreatedAt: "2026-01-02T03:04:05.000Z",
+  },
+};
+
+describe("ownPlaintext", () => {
+  it("parses the closed stored record from the uuid lookup and drops wirePrefix", async () => {
+    const stats = freshStats();
+    const glue = makeGlue(
+      makeV2Class(stats, { durable: false, ownUuid: () => JSON.stringify(OWN_RECORD) }),
+    );
+
+    const facade = newFscpV2(glue, OWNER);
+
+    await expect(facade.ownPlaintext(OWN_RECORD.messageUuid)).resolves.toEqual({
+      messageUuid: OWN_RECORD.messageUuid,
+      conversationUuid: OWN_RECORD.conversationUuid,
+      createdAt: OWN_RECORD.createdAt,
+      plaintext: OWN_RECORD.plaintext,
+    });
+    expect(stats.ownUuidLookups).toEqual([OWN_RECORD.messageUuid]);
+    expect(stats.ownWireLookups).toEqual([]);
+  });
+
+  it("reads the wire form through own_plaintext_for_wire", async () => {
+    const stats = freshStats();
+    const glue = makeGlue(
+      makeV2Class(stats, { durable: false, ownWire: () => JSON.stringify(OWN_RECORD) }),
+    );
+
+    const parsed = await newFscpV2(glue, OWNER).ownPlaintextForWire("fscp2:WIRE");
+
+    expect(parsed?.messageUuid).toBe(OWN_RECORD.messageUuid);
+    expect(stats.ownWireLookups).toEqual(["fscp2:WIRE"]);
+    expect(stats.ownUuidLookups).toEqual([]);
+  });
+
+  it("returns null for the wasm None, crossing as null or undefined", async () => {
+    for (const answer of [null, undefined]) {
+      const stats = freshStats();
+      const glue = makeGlue(
+        makeV2Class(stats, { durable: false, ownUuid: () => answer, ownWire: () => answer }),
+      );
+
+      const facade = newFscpV2(glue, OWNER);
+
+      await expect(facade.ownPlaintext(OWN_RECORD.messageUuid)).resolves.toBeNull();
+      await expect(facade.ownPlaintextForWire("fscp2:WIRE")).resolves.toBeNull();
+    }
+  });
+
+  it("rejects an extra or missing field, a non-array plaintext and a non-string id", async () => {
+    const malformed = [
+      JSON.stringify({ ...OWN_RECORD, extra: 1 }),
+      JSON.stringify({
+        messageUuid: OWN_RECORD.messageUuid,
+        conversationUuid: OWN_RECORD.conversationUuid,
+        createdAt: OWN_RECORD.createdAt,
+        plaintext: OWN_RECORD.plaintext,
+      }),
+      JSON.stringify({ ...OWN_RECORD, messageUuid: 7 }),
+      JSON.stringify({ ...OWN_RECORD, conversationUuid: null }),
+      JSON.stringify({ ...OWN_RECORD, createdAt: undefined }),
+      JSON.stringify({ ...OWN_RECORD, wirePrefix: 96 }),
+      JSON.stringify({ ...OWN_RECORD, plaintext: [] }),
+      JSON.stringify({ ...OWN_RECORD, plaintext: "blocks" }),
+      JSON.stringify({ ...OWN_RECORD, plaintext: null }),
+      "not-json",
+    ];
+    for (const answer of malformed) {
+      const glue = makeGlue(makeV2Class(freshStats(), { durable: false, ownUuid: () => answer }));
+
+      await expect(
+        newFscpV2(glue, OWNER).ownPlaintext(OWN_RECORD.messageUuid),
+      ).rejects.toMatchObject({
+        name: "FscpV2FacadeError",
+        code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+      });
+    }
+  });
+
+  it("keeps the numeric store failure on the typed flow", async () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        ownUuid: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.store;
+        },
+      }),
+    );
+
+    await expect(
+      newFscpV2(glue, OWNER).ownPlaintext(OWN_RECORD.messageUuid),
+    ).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: FSCP_V2_FACADE_ERROR_CODES.store,
+    });
   });
 });

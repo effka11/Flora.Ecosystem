@@ -70,6 +70,9 @@ async function decryptMessage(
       // self-copy row. A different sender fails closed in the facade (`senderMismatch`).
       expectedSenderUserUuid: message.isFromMe ? viewerUserUuid : peerUserUuid,
       expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+      // Own v2 rows are read from the locally persisted plaintext: the sender is not a recipient
+      // of its own send, so receive cannot open them after a reload.
+      messageUuid: message.messageUuid,
     });
     return { messageUuid: message.messageUuid, wire, plain };
   } catch {

@@ -513,6 +513,42 @@ export class FscpV2Handle {
         return ret;
     }
     /**
+     * The plaintext this handle sent as `messageUuid`, as the JSON record or `null`.
+     *
+     * `null` means "this device did not send it": the caller then opens the wire on the
+     * receive path. The read never mutates the store.
+     *
+     * # Errors
+     *
+     * Throws the `Malformed` code for a non-UUID id.
+     * @param {string} message_uuid
+     * @returns {Promise<string | undefined>}
+     */
+    own_plaintext(message_uuid) {
+        const ptr0 = passStringToWasm0(message_uuid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_own_plaintext(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
+     * The plaintext this handle sent for `wire`, as the JSON record or `null`.
+     *
+     * The 96-character index prefix is computed here from the exact wire, so the host never
+     * slices the wire itself.
+     *
+     * # Errors
+     *
+     * Throws the same `Malformed` code as [`Self::own_plaintext`].
+     * @param {string} wire
+     * @returns {Promise<string | undefined>}
+     */
+    own_plaintext_for_wire(wire) {
+        const ptr0 = passStringToWasm0(wire, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_own_plaintext_for_wire(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
      * Seal the current state and write it at the next revision.
      *
      * # Errors
@@ -2002,7 +2038,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 396, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 405, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },

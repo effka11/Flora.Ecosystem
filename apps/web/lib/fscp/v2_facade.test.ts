@@ -158,6 +158,14 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       throw new Error("bootstrap_discard is not exercised by this test");
     }
 
+    async own_plaintext(): Promise<string | null> {
+      throw new Error("own_plaintext is not exercised by this test");
+    }
+
+    async own_plaintext_for_wire(): Promise<string | null> {
+      throw new Error("own_plaintext_for_wire is not exercised by this test");
+    }
+
     free(): void {
       calls.freeCalls += 1;
     }

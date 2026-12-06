@@ -226,6 +226,28 @@ export class FscpV2Handle {
      */
     static open(profile_id: string, owner_user_uuid: string): Promise<FscpV2Handle>;
     /**
+     * The plaintext this handle sent as `messageUuid`, as the JSON record or `null`.
+     *
+     * `null` means "this device did not send it": the caller then opens the wire on the
+     * receive path. The read never mutates the store.
+     *
+     * # Errors
+     *
+     * Throws the `Malformed` code for a non-UUID id.
+     */
+    own_plaintext(message_uuid: string): Promise<string | undefined>;
+    /**
+     * The plaintext this handle sent for `wire`, as the JSON record or `null`.
+     *
+     * The 96-character index prefix is computed here from the exact wire, so the host never
+     * slices the wire itself.
+     *
+     * # Errors
+     *
+     * Throws the same `Malformed` code as [`Self::own_plaintext`].
+     */
+    own_plaintext_for_wire(wire: string): Promise<string | undefined>;
+    /**
      * Seal the current state and write it at the next revision.
      *
      * # Errors
@@ -907,6 +929,8 @@ export interface InitOutput {
     readonly fscpv2handle_is_durable: (a: number) => number;
     readonly fscpv2handle_new: (a: number, b: number) => [number, number, number];
     readonly fscpv2handle_open: (a: number, b: number, c: number, d: number) => any;
+    readonly fscpv2handle_own_plaintext: (a: number, b: number, c: number) => any;
+    readonly fscpv2handle_own_plaintext_for_wire: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_persist: (a: number) => any;
     readonly fscpv2handle_receive_dm: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_retry_pending_send: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;

@@ -141,6 +141,8 @@ function fakeFacade(log: FacadeLog, options: FakeFacadeOptions = {}): FscpV2Faca
       log.discards += 1;
       await options.discard?.();
     },
+    ownPlaintext: async () => unexpected("ownPlaintext"),
+    ownPlaintextForWire: async () => unexpected("ownPlaintextForWire"),
     free: () => undefined,
   };
 }

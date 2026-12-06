@@ -372,6 +372,24 @@ export type FscpV2BootstrapOutcome =
   | Readonly<{ status: "rejected"; code: FscpV2BootstrapRejectCode }>;
 
 /**
+ * Plaintext the sending device persisted for one of its own messages.
+ *
+ * §6.3: the sender is not a recipient of its own send, so its `bodyKey` never comes back in the
+ * wire and `receiveDm` cannot open its own message after a reload. The store keeps the local copy;
+ * `wirePrefix` stays internal to the store and is not part of this projection.
+ */
+export type FscpV2OwnPlaintext = Readonly<{
+  /** Message the plaintext belongs to. */
+  messageUuid: string;
+  /** Conversation the message was sent to. */
+  conversationUuid: string;
+  /** RFC3339 UTC send time recorded with the copy. */
+  createdAt: string;
+  /** Local plaintext object as the sender sealed it (display fields included). */
+  plaintext: Record<string, unknown>;
+}>;
+
+/**
  * Typed session surface: durability, persistence, device material, establishment, DM I/O and the
  * one-time first-epoch bootstrap.
  */
@@ -416,6 +434,10 @@ export type FscpV2Facade = {
   bootstrapEpoch(request: FscpV2BootstrapRequest): Promise<FscpV2BootstrapOutcome>;
   /** Drop a persisted bootstrap attempt without touching the local history. */
   discardPendingBootstrap(): Promise<void>;
+  /** Local plaintext of an own send keyed by its message id, or `null` when the store has none. */
+  ownPlaintext(messageUuid: string): Promise<FscpV2OwnPlaintext | null>;
+  /** Same lookup keyed by the wire the caller holds, or `null` when the store has none. */
+  ownPlaintextForWire(wire: string): Promise<FscpV2OwnPlaintext | null>;
   /** Release the wasm handle. */
   free(): void;
 };
@@ -807,6 +829,53 @@ function parseBootstrapOutcome(raw: string): FscpV2BootstrapOutcome {
   throw malformedAnswer(what);
 }
 
+/** Exact closed key set of a persisted own-plaintext record. */
+const OWN_PLAINTEXT_KEYS = [
+  "messageUuid",
+  "conversationUuid",
+  "wirePrefix",
+  "createdAt",
+  "plaintext",
+] as const;
+
+/**
+ * Parse the closed own-plaintext record, rejecting a missing/extra key, a non-string id or time, a
+ * `wirePrefix` that is not a string and a `plaintext` that is not an object.
+ *
+ * `wirePrefix` is a wire index the store keeps; the projection drops it.
+ */
+function parseOwnPlaintext(raw: string): FscpV2OwnPlaintext {
+  const what = "own plaintext";
+  const record = parseJsonObject(raw, what);
+  if (!hasClosedKeys(record, OWN_PLAINTEXT_KEYS)) {
+    throw malformedAnswer(what);
+  }
+  const plaintext = record.plaintext;
+  if (
+    typeof record.messageUuid !== "string" ||
+    typeof record.conversationUuid !== "string" ||
+    typeof record.wirePrefix !== "string" ||
+    typeof record.createdAt !== "string" ||
+    typeof plaintext !== "object" ||
+    plaintext === null ||
+    Array.isArray(plaintext)
+  ) {
+    throw malformedAnswer(what);
+  }
+  return {
+    messageUuid: record.messageUuid,
+    conversationUuid: record.conversationUuid,
+    createdAt: record.createdAt,
+    plaintext: plaintext as Record<string, unknown>,
+  };
+}
+
+/** Parse an own-plaintext answer; the wasm `None` crosses as `null` or `undefined`. */
+function parseOwnPlaintextAnswer(raw: string | null | undefined): FscpV2OwnPlaintext | null {
+  if (raw === null || raw === undefined) return null;
+  return parseOwnPlaintext(raw);
+}
+
 /** Bridge the raw handle to the typed session surface. */
 function createFacade(raw: FscpWasmV2Handle, glue: FscpWasmGlue): FscpV2Facade {
   return {
@@ -841,6 +910,10 @@ function createFacade(raw: FscpWasmV2Handle, glue: FscpWasmGlue): FscpV2Facade {
         parseBootstrapOutcome(await raw.bootstrap_epoch(serializeBootstrapRequest(request))),
       ),
     discardPendingBootstrap: () => guardedAsync(() => raw.bootstrap_discard()),
+    ownPlaintext: (messageUuid) =>
+      guardedAsync(async () => parseOwnPlaintextAnswer(await raw.own_plaintext(messageUuid))),
+    ownPlaintextForWire: (wire) =>
+      guardedAsync(async () => parseOwnPlaintextAnswer(await raw.own_plaintext_for_wire(wire))),
     free: () => guarded(() => raw.free()),
   };
 }

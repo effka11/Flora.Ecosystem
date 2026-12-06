@@ -66,6 +66,7 @@ async function decryptWire(
   viewerUserUuid: string,
   threadId: string,
   isFromMe: boolean,
+  messageUuid: string,
 ): Promise<WarmDecryptResult> {
   const demo = parseDemoPlaintextWire(wire);
   if (demo) return { text: demo };
@@ -84,6 +85,7 @@ async function decryptWire(
       wire,
       expectedSenderUserUuid: isFromMe ? viewerUserUuid : threadId,
       expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+      messageUuid,
     });
     return { text };
   } catch {
@@ -147,6 +149,7 @@ export async function warmThreadPlaintextTail(options: {
           options.viewerUserUuid,
           options.threadId,
           message.isFromMe === true,
+          message.messageUuid,
         );
         rememberMessagePlaintext(
           threadKey,

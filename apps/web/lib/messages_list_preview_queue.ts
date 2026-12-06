@@ -1,4 +1,8 @@
-import { openPreviewEnvelope, type FscpMessagePlaintext } from "@/lib/fscp/facade";
+import {
+  FSCP_BOOTSTRAP_DEVICE_UUID,
+  openPreviewEnvelope,
+  type FscpMessagePlaintext,
+} from "@/lib/fscp/facade";
 
 const BATCH_SIZE = 3;
 
@@ -6,6 +10,13 @@ export type MessagesListPreviewJob = {
   peerUuid: string;
   enc: string;
   msgKey: string;
+  /**
+   * Sender account of the last message: the viewer for a row the viewer wrote, the peer otherwise.
+   *
+   * The store gate of an `fscp2:` preview needs the sender pair, and the row itself does not carry
+   * it, so the caller derives it from the direction of the last message.
+   */
+  senderUserUuid: string;
 };
 
 type BatchOptions = {
@@ -31,11 +42,16 @@ export function scheduleMessagesListPreviewBatch(options: BatchOptions): () => v
       batch.map(async (job) => {
         if (cancelled) return;
         try {
-          // Preview-only read: the list row carries no sender id, so the unpinned facade entry is
-          // the only correct one here. Rendered threads use the pinned read instead.
+          // Preview-only read: the row has no sender pin, so the preview carries the sender the
+          // row names plus the bootstrap device. An own `fscp2:` wire then resolves through the
+          // locally persisted plaintext inside the facade. Rendered threads use the pinned read.
           const plain = await openPreviewEnvelope({
             ownerUserUuid: options.viewerNorm,
             wire: job.enc,
+            v2: {
+              senderUserUuid: job.senderUserUuid,
+              senderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+            },
           });
           if (cancelled) return;
           if (options.getLatestMsgKey(job.peerUuid) !== job.msgKey) return;

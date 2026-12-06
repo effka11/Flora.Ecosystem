@@ -1,0 +1,209 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
+import type { FscpFacade, FscpOpenedPlaintext, FscpProfileSummary } from "@flora/client-core/fscp/wasm";
+import type { FscpWasmGlue } from "@flora/client-core/fscp/wasm";
+import type { ConversationListItemDto } from "@/lib/social_api";
+import { FSCP_BOOTSTRAP_DEVICE_UUID, setFscpFacadeHarnessForTests } from "@/lib/fscp/facade";
+import { setFscpV2FacadeHarnessForTests } from "@/lib/fscp/v2_facade";
+import { previewSenderUserUuid } from "@/app/(dashboard)/messages/use_messages_list_preview_decrypt";
+import {
+  scheduleMessagesListPreviewBatch,
+  type MessagesListPreviewJob,
+} from "./messages_list_preview_queue";
+
+const VIEWER = "11111111-1111-4111-8111-111111111111";
+const PEER = "22222222-2222-4222-8222-222222222222";
+const OTHER_PEER = "99999999-9999-4999-8999-999999999999";
+const CONVERSATION = "33333333-3333-4333-8333-333333333333";
+
+const OWN_WIRE = "fscp2:OWN-ROW";
+const PEER_WIRE = "fscp2:PEER-ROW";
+
+const V2_PLAINTEXT_JSON = JSON.stringify({
+  type: "blocks",
+  version: 1,
+  blocks: [{ kind: "text", body: "v2 preview" }],
+  clientCreatedAt: "2026-12-05T10:00:00.000Z",
+});
+
+const V1_PLAINTEXT: FscpOpenedPlaintext = {
+  type: "blocks",
+  version: 1,
+  blocks: [{ kind: "text", body: "v1 preview" }],
+  clientCreatedAt: "2026-11-29T12:00:00.000Z",
+};
+
+const V1_ENVELOPE = {
+  version: 1,
+  messageUuid: "44444444-4444-4444-8444-444444444444",
+  conversationUuid: CONVERSATION,
+  keyEpochId: "00000000-0000-4000-8000-000000000001",
+  senderUserUuid: PEER,
+  senderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+  messageKeyId: "55555555-5555-4555-8555-555555555555",
+  createdAt: "2026-11-29T12:00:00.000Z",
+  ciphertextBase64Url: "ciphertext",
+  aead: { name: "xchacha20-poly1305", nonceBase64Url: "nonce" },
+  recipients: [],
+} as const;
+
+const SUMMARY: FscpProfileSummary = {
+  ownerUserUuid: VIEWER,
+  deviceKeyId: null,
+  keyEpochId: "00000000-0000-4000-8000-000000000001",
+  agreementPublicKeyBase64Url: "agreement-public",
+  deviceAgreementPublicKeyBase64Url: "device-agreement-public",
+  signingPublicKeyBase64Url: "self-identity-public",
+  deviceSigningPublicKeyBase64Url: "device-signing-public",
+  hasDeviceHalves: false,
+};
+
+/** Install a fake v2 store and return the raw `receive_dm` requests it recorded. */
+function installV2Store(): string[] {
+  const receives: string[] = [];
+
+  class FakeV2Handle {
+    constructor(_ownerUserUuid: string) {}
+
+    static async open(_profileId: string, ownerUserUuid: string): Promise<FakeV2Handle> {
+      return new FakeV2Handle(ownerUserUuid);
+    }
+
+    is_durable(): boolean {
+      return true;
+    }
+
+    async persist(): Promise<void> {}
+
+    async receive_dm(requestJson: string): Promise<string> {
+      receives.push(requestJson);
+      return JSON.stringify({ outcome: "opened", plaintextJson: V2_PLAINTEXT_JSON });
+    }
+
+    /** No local copy: the own row falls through to receive, which is what the test observes. */
+    async own_plaintext(): Promise<string | null> {
+      return null;
+    }
+
+    async own_plaintext_for_wire(): Promise<string | null> {
+      return null;
+    }
+  }
+
+  const glue = { FscpV2Handle: FakeV2Handle } as unknown as FscpWasmGlue;
+  setFscpV2FacadeHarnessForTests({ loadGlue: async () => glue });
+  return receives;
+}
+
+/** Install a store-backed v1 profile whose unpinned read always answers `V1_PLAINTEXT`. */
+function installV1Facade(): void {
+  const facade = {
+    setTransport: () => undefined,
+    profileLoad: async () => SUMMARY,
+    openDmEnvelopeUnpinned: async () => ({ plaintext: V1_PLAINTEXT, envelope: V1_ENVELOPE }),
+  } as unknown as FscpFacade;
+  setFscpFacadeHarnessForTests({
+    loadFacade: async () => facade,
+    readRecordJson: async () => null,
+  });
+}
+
+function resetHarnesses(): void {
+  setFscpV2FacadeHarnessForTests(null);
+  setFscpFacadeHarnessForTests(null);
+}
+
+async function waitFor(predicate: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+type Recorded = Readonly<{
+  successes: Array<Readonly<{ peerUuid: string; msgKey: string; plain: FscpMessagePlaintext }>>;
+  failures: string[];
+  cancel: () => void;
+}>;
+
+function runJobs(jobs: MessagesListPreviewJob[]): Recorded {
+  const successes: Array<Readonly<{ peerUuid: string; msgKey: string; plain: FscpMessagePlaintext }>> =
+    [];
+  const failures: string[] = [];
+  const keys = new Map(jobs.map((job) => [job.peerUuid, job.msgKey]));
+  const cancel = scheduleMessagesListPreviewBatch({
+    jobs,
+    viewerNorm: VIEWER,
+    getLatestMsgKey: (peerUuid) => keys.get(peerUuid) ?? null,
+    onSuccess: (peerUuid, msgKey, plain) => {
+      successes.push({ peerUuid, msgKey, plain });
+    },
+    onFail: (peerUuid, msgKey) => {
+      failures.push(`${peerUuid}:${msgKey}`);
+    },
+  });
+  return { successes, failures, cancel };
+}
+
+test("an fscp2 preview carries the row sender and the bootstrap sentinel device", async () => {
+  const receives = installV2Store();
+  const own: MessagesListPreviewJob = {
+    peerUuid: PEER,
+    enc: OWN_WIRE,
+    msgKey: "own-key",
+    senderUserUuid: VIEWER,
+  };
+  const inbound: MessagesListPreviewJob = {
+    peerUuid: OTHER_PEER,
+    enc: PEER_WIRE,
+    msgKey: "peer-key",
+    senderUserUuid: OTHER_PEER,
+  };
+  const run = runJobs([own, inbound]);
+  try {
+    await waitFor(() => run.successes.length + run.failures.length === 2, "both previews");
+
+    assert.deepEqual(run.failures, []);
+    assert.equal(run.successes.length, 2);
+
+    const requests = receives.map(
+      (raw) => JSON.parse(raw) as Readonly<{ wire: string; senderUserUuid: string; senderDeviceUuid: string }>,
+    );
+    const ownRequest = requests.find((request) => request.wire === OWN_WIRE);
+    const peerRequest = requests.find((request) => request.wire === PEER_WIRE);
+    assert.equal(ownRequest?.senderUserUuid, VIEWER);
+    assert.equal(peerRequest?.senderUserUuid, OTHER_PEER);
+    for (const request of requests) {
+      assert.equal(request.senderDeviceUuid, FSCP_BOOTSTRAP_DEVICE_UUID);
+    }
+  } finally {
+    run.cancel();
+    resetHarnesses();
+  }
+});
+
+test("an fscp1 preview takes the same context and still opens", async () => {
+  installV1Facade();
+  const run = runJobs([
+    { peerUuid: PEER, enc: "fscp1:preview", msgKey: "v1-key", senderUserUuid: VIEWER },
+  ]);
+  try {
+    await waitFor(() => run.successes.length + run.failures.length === 1, "the v1 preview");
+
+    assert.deepEqual(run.failures, []);
+    assert.deepEqual(run.successes[0]?.plain.blocks, [{ kind: "text", body: "v1 preview" }]);
+  } finally {
+    run.cancel();
+    resetHarnesses();
+  }
+});
+
+test("previewSenderUserUuid names the viewer for an own row and the peer otherwise", () => {
+  const row = (lastMessageIsFromMe: boolean): ConversationListItemDto =>
+    ({ otherUserUuid: PEER, lastMessageIsFromMe }) as ConversationListItemDto;
+
+  assert.equal(previewSenderUserUuid(row(true), VIEWER), VIEWER);
+  assert.equal(previewSenderUserUuid(row(false), VIEWER), PEER);
+});

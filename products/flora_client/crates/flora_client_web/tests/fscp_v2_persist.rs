@@ -19,7 +19,7 @@ use flora_client_fscp::v2::{
     FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore, FscpV2SessionRecordV2,
     FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
     MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2,
-    StoredInboundResultV2, encode_base64url_v2,
+    SecureRandom, StoredInboundResultV2, encode_base64url_v2,
 };
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialV2, FscpV2OneTimePreKeyPartsV2,
@@ -28,11 +28,12 @@ use flora_client_state::{
     Aead, AeadAdapter, ClientStateEnvelope, EnvelopeHeader, StateError, accept_write,
 };
 use flora_client_web::web::{
-    FSCP_V2_DEK_ID, FSCP_V2_KIND, SealedV2Platform, V2StateSealer, V2StateVault, WebFscpV2Store,
-    WebFscpV2StoreError,
+    FSCP_V2_DEK_ID, FSCP_V2_KIND, SealedV2Platform, V2StateSealer, V2StateVault,
+    WebFscpV2FacadeError, WebFscpV2Store, WebFscpV2StoreError, WebV2SendRequest,
 };
 use fscp_client::v2::{ActiveDeviceBundleV2, InboundReplayKeysV2, PendingDeviceBundleV2};
-use serde_json::json;
+use fscp_crypto::CryptoError;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 const PROFILE: &str = "fscp.v2.web.test.v1";
@@ -45,6 +46,19 @@ const MESSAGE: &str = "0192f3a4-5b6c-7d8e-9f01-23456789abcd";
 const SESSION_ID: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
 const WIRE: &str = "fscp2:exact-wire-bytes";
 
+const PEER_USER: &str = "cdcdcdcd-cdcd-4cdc-8cdc-cdcdcdcdcdcd";
+const PEER_DEVICE: &str = "cdcdcdcd-cdcd-4cdc-8cdc-cdcdcdcdcdce";
+const PEER_EPOCH: &str = "cdcdcdcd-cdcd-4cdc-8cdc-cdcdcdcdcdcf";
+const PEER_SIGNED_PRE_KEY: &str = "cececece-cece-4ece-8ece-cececececece";
+const PEER_ONE_TIME_PRE_KEY: &str = "cfcfcfcf-cfcf-4fcf-8fcf-cfcfcfcfcfcf";
+
+/// One v7 `messageUuid` of the own-plaintext cases; unrelated to [`MESSAGE`].
+const SENT_MESSAGE: &str = "0192f3a4-5b6c-7d8e-9f01-0000000006b0";
+const SENT_CREATED_AT: &str = "2026-12-06T10:00:00.000Z";
+
+/// Length of the own-plaintext wire index (frozen `FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS`).
+const OWN_WIRE_PREFIX_CHARS: usize = 96;
+
 const IDENTITY_DH_SECRET: &[u8] = &[0x11; 32];
 const SIGNING_ED25519_SEED: &[u8] = &[0x12; 32];
 const SIGNING_ML_DSA_SEED: &[u8] = &[0x13; 32];
@@ -54,6 +68,16 @@ const ACCOUNT_ED25519_SEED: &[u8] = &[0x16; 32];
 const ACCOUNT_ML_DSA_SEED: &[u8] = &[0x17; 32];
 const ONE_TIME_DH_SECRET: &[u8] = &[0x18; 32];
 const ONE_TIME_ML_KEM_SEED: &[u8] = &[0x19; 64];
+
+const PEER_IDENTITY_DH_SECRET: &[u8] = &[0x41; 32];
+const PEER_SIGNING_ED25519_SEED: &[u8] = &[0x42; 32];
+const PEER_SIGNING_ML_DSA_SEED: &[u8] = &[0x43; 32];
+const PEER_SIGNED_PRE_KEY_DH_SECRET: &[u8] = &[0x44; 32];
+const PEER_SIGNED_PRE_KEY_ML_KEM_SEED: &[u8] = &[0x45; 64];
+const PEER_ACCOUNT_ED25519_SEED: &[u8] = &[0x46; 32];
+const PEER_ACCOUNT_ML_DSA_SEED: &[u8] = &[0x47; 32];
+const PEER_ONE_TIME_DH_SECRET: &[u8] = &[0x48; 32];
+const PEER_ONE_TIME_ML_KEM_SEED: &[u8] = &[0x49; 64];
 
 const SEAL_KEY: [u8; 32] = [0x5a; 32];
 const WRONG_KEY: [u8; 32] = [0x5b; 32];
@@ -717,5 +741,362 @@ fn material_of_another_owner_fails_closed() {
             .await
             .expect_err("foreign material must fail closed");
         assert!(matches!(error, WebFscpV2StoreError::ForeignOwner));
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Own sent plaintext: the local read path of a sending device (FCS-2 §6.3)
+// ---------------------------------------------------------------------------
+
+/// A host-side [`SecureRandom`] for the `_with_rng` entries; the kernel draws real crypto keys.
+struct CountingRandom {
+    state: u64,
+}
+
+impl CountingRandom {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+}
+
+impl SecureRandom for CountingRandom {
+    fn fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), CryptoError> {
+        for byte in dst {
+            self.state = self
+                .state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            *byte = (self.state >> 33) as u8;
+        }
+        Ok(())
+    }
+}
+
+/// Frozen `conversationUuid` derivation (§7.6); `fscp-core` is not a dependency of this crate.
+fn dm_conversation_uuid(user_a: &Uuid, user_b: &Uuid) -> Uuid {
+    let first = user_a.to_string();
+    let second = user_b.to_string();
+    let (low, high) = if first <= second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let namespace = uuid("6ba7b810-9dad-11d1-80b4-00c04fd430c8");
+    Uuid::new_v5(&namespace, format!("{low}|{high}|fscp-dm-v1").as_bytes())
+}
+
+fn import_peer(store: &WebFscpV2Store) {
+    let one_time_pre_keys = [FscpV2OneTimePreKeyPartsV2 {
+        pre_key_id: uuid(PEER_ONE_TIME_PRE_KEY),
+        dh_secret_key: PEER_ONE_TIME_DH_SECRET,
+        ml_kem_seed: PEER_ONE_TIME_ML_KEM_SEED,
+    }];
+    store
+        .import_device_material(FscpV2DeviceMaterialPartsV2 {
+            user_uuid: uuid(PEER_USER),
+            device_uuid: uuid(PEER_DEVICE),
+            key_epoch_id: uuid(PEER_EPOCH),
+            signed_pre_key_id: uuid(PEER_SIGNED_PRE_KEY),
+            identity_dh_secret_key: PEER_IDENTITY_DH_SECRET,
+            signing_ed25519_secret_key: PEER_SIGNING_ED25519_SEED,
+            signing_ml_dsa_65_seed: PEER_SIGNING_ML_DSA_SEED,
+            signed_pre_key_dh_secret_key: PEER_SIGNED_PRE_KEY_DH_SECRET,
+            signed_pre_key_ml_kem_seed: PEER_SIGNED_PRE_KEY_ML_KEM_SEED,
+            one_time_pre_keys: &one_time_pre_keys,
+            account_identity_ed25519_secret_key: PEER_ACCOUNT_ED25519_SEED,
+            account_identity_ml_dsa_65_seed: PEER_ACCOUNT_ML_DSA_SEED,
+            preview_key: None,
+        })
+        .expect("peer material");
+}
+
+fn peer_store() -> WebFscpV2Store {
+    let store = WebFscpV2Store::new(PEER_USER).expect("peer store");
+    import_peer(&store);
+    store
+}
+
+fn device_key_id(store: &WebFscpV2Store) -> Uuid {
+    store
+        .device_material()
+        .expect("material read")
+        .expect("material stored")
+        .device_key_id()
+}
+
+fn active_bundle(store: &WebFscpV2Store) -> Value {
+    store
+        .device_material()
+        .expect("material read")
+        .expect("material stored")
+        .active_device_bundle()
+        .expect("active bundle")
+}
+
+fn sent_plaintext() -> Value {
+    json!({
+        "type": "blocks",
+        "version": 2,
+        "blocks": [{"kind": "text", "body": "FCS-2 own plaintext on the web"}],
+        "clientCreatedAt": SENT_CREATED_AT,
+        "frankingKeyBase64Url": null,
+    })
+}
+
+fn send_request_json(
+    store_a: &WebFscpV2Store,
+    store_b: &WebFscpV2Store,
+    conversation_uuid: Uuid,
+    session_id: &str,
+    handshake: Value,
+    plaintext: &Value,
+) -> Value {
+    json!({
+        "conversationUuid": conversation_uuid.to_string(),
+        "keyEpochId": EPOCH,
+        "messageUuid": SENT_MESSAGE,
+        "messageKeyId": SENT_MESSAGE,
+        "senderUserUuid": USER,
+        "senderDeviceUuid": DEVICE,
+        "createdAt": SENT_CREATED_AT,
+        "plaintext": plaintext,
+        "recipients": [{
+            "userUuid": PEER_USER,
+            "deviceUuid": PEER_DEVICE,
+            "recipientDeviceKeyId": device_key_id(store_b).to_string(),
+            "sessionId": session_id,
+            "handshake": handshake,
+        }],
+        "senderDeviceKeyBundle": active_bundle(store_a),
+        "frankTagBase64Url": null,
+        "senderDevices": [{
+            "userUuid": USER,
+            "deviceUuid": DEVICE,
+            "deviceKeyId": device_key_id(store_a).to_string(),
+        }],
+        "receiverDevices": [{
+            "userUuid": PEER_USER,
+            "deviceUuid": PEER_DEVICE,
+            "deviceKeyId": device_key_id(store_b).to_string(),
+        }],
+        "senderOtherEpochDevices": [],
+    })
+}
+
+/// Establish a real PQXDH session and send one real DM through the facade.
+fn send_once(
+    store_a: &WebFscpV2Store,
+    store_b: &WebFscpV2Store,
+    conversation_uuid: Uuid,
+) -> (String, Value) {
+    let bundle = active_bundle(store_b);
+    let mut session_rng = CountingRandom::new(0x5eed_a001);
+    let established = block_on(store_a.establish_outbound_session_with_rng(
+        &mut session_rng,
+        &bundle,
+        Some(PEER_ONE_TIME_PRE_KEY),
+    ))
+    .expect("outbound establishment");
+    let plaintext = sent_plaintext();
+    let session_id = established["sessionId"].as_str().expect("sessionId");
+    let request = WebV2SendRequest::from_json(&send_request_json(
+        store_a,
+        store_b,
+        conversation_uuid,
+        session_id,
+        established["handshake"].clone(),
+        &plaintext,
+    ))
+    .expect("send request");
+    let mut send_rng = CountingRandom::new(0x5eed_b002);
+    let wire = block_on(store_a.send_dm_with_rng(&mut send_rng, request)).expect("send");
+    (wire, plaintext)
+}
+
+fn durable_sender(vault: &MemoryVault) -> WebFscpV2Store {
+    let store = block_on(WebFscpV2Store::open_with_platform(
+        USER,
+        platform(vault, SEAL_KEY),
+    ))
+    .expect("open sender");
+    import_sender(&store);
+    store
+}
+
+/// The sender material of the own-plaintext cases.
+///
+/// §3.3 exposes an empty one-time pool in the `senderDeviceKeyBundle` envelope copy, so this
+/// sender is imported without one-time pre-keys.
+fn import_sender(store: &WebFscpV2Store) {
+    store
+        .import_device_material(FscpV2DeviceMaterialPartsV2 {
+            user_uuid: uuid(USER),
+            device_uuid: uuid(DEVICE),
+            key_epoch_id: uuid(EPOCH),
+            signed_pre_key_id: uuid(SIGNED_PRE_KEY),
+            identity_dh_secret_key: IDENTITY_DH_SECRET,
+            signing_ed25519_secret_key: SIGNING_ED25519_SEED,
+            signing_ml_dsa_65_seed: SIGNING_ML_DSA_SEED,
+            signed_pre_key_dh_secret_key: SIGNED_PRE_KEY_DH_SECRET,
+            signed_pre_key_ml_kem_seed: SIGNED_PRE_KEY_ML_KEM_SEED,
+            one_time_pre_keys: &[],
+            account_identity_ed25519_secret_key: ACCOUNT_ED25519_SEED,
+            account_identity_ml_dsa_65_seed: ACCOUNT_ML_DSA_SEED,
+            preview_key: None,
+        })
+        .expect("sender material");
+}
+
+#[test]
+fn a_successful_send_records_the_own_plaintext_by_uuid_and_prefix() {
+    block_on(async {
+        let vault = MemoryVault::default();
+        let store_a = durable_sender(&vault);
+        let store_b = peer_store();
+        let conversation_uuid = dm_conversation_uuid(&uuid(USER), &uuid(PEER_USER));
+        let (wire, plaintext) = send_once(&store_a, &store_b, conversation_uuid);
+
+        let record_json = store_a
+            .own_plaintext(uuid(SENT_MESSAGE))
+            .expect("read")
+            .expect("record for the sent message");
+        let record: Value = serde_json::from_str(&record_json).expect("record json");
+        assert_eq!(record["messageUuid"], json!(SENT_MESSAGE));
+        assert_eq!(
+            record["conversationUuid"],
+            json!(conversation_uuid.to_string())
+        );
+        assert_eq!(record["createdAt"], json!(SENT_CREATED_AT));
+        assert_eq!(record["plaintext"], plaintext);
+        let wire_prefix: String = wire.chars().take(OWN_WIRE_PREFIX_CHARS).collect();
+        assert_eq!(record["wirePrefix"], json!(wire_prefix));
+
+        let by_prefix = store_a
+            .own_plaintext_by_wire_prefix(&wire_prefix)
+            .expect("read")
+            .expect("record by wire prefix");
+        assert_eq!(by_prefix, record_json);
+    });
+}
+
+#[test]
+fn a_shorter_wire_prefix_still_matches_the_record() {
+    block_on(async {
+        let vault = MemoryVault::default();
+        let store_a = durable_sender(&vault);
+        let store_b = peer_store();
+        let (wire, _plaintext) = send_once(
+            &store_a,
+            &store_b,
+            dm_conversation_uuid(&uuid(USER), &uuid(PEER_USER)),
+        );
+
+        let record_json = store_a
+            .own_plaintext(uuid(SENT_MESSAGE))
+            .expect("read")
+            .expect("record");
+        // `own_plaintext_for_wire` slices the wire in Rust; a shorter slice of that same wire
+        // must still find the record through the same lookup.
+        let short: String = wire.chars().take(24).collect();
+        let by_short = store_a
+            .own_plaintext_by_wire_prefix(&short)
+            .expect("read")
+            .expect("record by a short wire prefix");
+        assert_eq!(by_short, record_json);
+    });
+}
+
+#[test]
+fn a_failed_send_leaves_no_own_plaintext() {
+    block_on(async {
+        let vault = MemoryVault::default();
+        let store_a = durable_sender(&vault);
+        let store_b = peer_store();
+        let plaintext = sent_plaintext();
+        let request = WebV2SendRequest::from_json(&send_request_json(
+            &store_a,
+            &store_b,
+            dm_conversation_uuid(&uuid(USER), &uuid(PEER_USER)),
+            SESSION_ID,
+            Value::Null,
+            &plaintext,
+        ))
+        .expect("send request");
+        let mut rng = CountingRandom::new(0x5eed_e001);
+        let error = block_on(store_a.send_dm_with_rng(&mut rng, request))
+            .expect_err("a send without a session must be refused");
+        assert!(matches!(error, WebFscpV2FacadeError::Send(_)), "{error}");
+
+        assert!(
+            store_a
+                .own_plaintext(uuid(SENT_MESSAGE))
+                .expect("read")
+                .is_none(),
+            "a refused send must not leave a plaintext record"
+        );
+        assert!(
+            store_a
+                .own_plaintext_by_wire_prefix("fscp2:")
+                .expect("read")
+                .is_none()
+        );
+    });
+}
+
+#[test]
+fn an_unknown_message_or_prefix_returns_none() {
+    block_on(async {
+        let vault = MemoryVault::default();
+        let store_a = durable_sender(&vault);
+        assert!(
+            store_a
+                .own_plaintext(uuid(SENT_MESSAGE))
+                .expect("read")
+                .is_none()
+        );
+        assert!(
+            store_a
+                .own_plaintext_by_wire_prefix("fscp2:never-sent")
+                .expect("read")
+                .is_none()
+        );
+    });
+}
+
+#[test]
+fn the_own_plaintext_survives_persist_and_reopen() {
+    block_on(async {
+        let vault = MemoryVault::default();
+        let store_a = durable_sender(&vault);
+        let store_b = peer_store();
+        let (wire, _plaintext) = send_once(
+            &store_a,
+            &store_b,
+            dm_conversation_uuid(&uuid(USER), &uuid(PEER_USER)),
+        );
+        let before = store_a
+            .own_plaintext(uuid(SENT_MESSAGE))
+            .expect("read")
+            .expect("record");
+
+        store_a.persist().await.expect("persist");
+        drop(store_a);
+
+        let reopened = WebFscpV2Store::open_with_platform(USER, platform(&vault, SEAL_KEY))
+            .await
+            .expect("reopen");
+        let after = reopened
+            .own_plaintext(uuid(SENT_MESSAGE))
+            .expect("read")
+            .expect("record after reload");
+        assert_eq!(after, before);
+
+        let prefix: String = wire.chars().take(OWN_WIRE_PREFIX_CHARS).collect();
+        assert_eq!(
+            reopened
+                .own_plaintext_by_wire_prefix(&prefix)
+                .expect("read"),
+            Some(before)
+        );
     });
 }

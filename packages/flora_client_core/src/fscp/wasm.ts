@@ -1144,6 +1144,16 @@ export type FscpWasmV2Handle = {
   bootstrap_epoch(requestJson: string): Promise<string>;
   /** Drop a persisted bootstrap attempt without touching the local history. */
   bootstrap_discard(): Promise<void>;
+  /**
+   * Plaintext this device persisted when it sent `messageUuid`, or `null` when it holds none.
+   *
+   * The sender is not a recipient of its own send (`fscp_v2.md` §6.3), so a reload cannot decrypt
+   * its own wire; the store keeps the local copy instead. The Rust answer is `Option<String>`, so
+   * `None` may cross as `undefined`.
+   */
+  own_plaintext(messageUuid: string): Promise<string | null>;
+  /** Same lookup keyed by the wire prefix the caller holds (Rust truncates the wire itself). */
+  own_plaintext_for_wire(wire: string): Promise<string | null>;
 };
 
 /**

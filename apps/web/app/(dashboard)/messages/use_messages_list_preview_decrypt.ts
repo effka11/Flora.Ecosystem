@@ -9,6 +9,19 @@ function msgKeyFor(c: ConversationListItemDto): string {
   return (c.lastMessageEncryptedForMe ?? "").trim();
 }
 
+/**
+ * Sender account of the last message of a list row: the viewer wrote it, or the peer did.
+ *
+ * The `fscp2:` preview gate needs the sender pair and the row carries none, so the direction flag
+ * is the source; an own row then resolves through the locally persisted plaintext.
+ */
+export function previewSenderUserUuid(
+  c: ConversationListItemDto,
+  viewerNorm: string,
+): string {
+  return c.lastMessageIsFromMe ? viewerNorm : c.otherUserUuid;
+}
+
 export function useMessagesListPreviewDecrypt(
   conversations: ConversationListItemDto[],
   keysReady: boolean,
@@ -99,6 +112,7 @@ export function useMessagesListPreviewDecrypt(
         peerUuid: c.otherUserUuid,
         enc: c.lastMessageEncryptedForMe!.trim(),
         msgKey: msgKeyFor(c),
+        senderUserUuid: previewSenderUserUuid(c, viewerNorm),
       }));
 
     if (jobs.length === 0) return;

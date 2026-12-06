@@ -83,7 +83,9 @@ use fscp_crypto::random::SecureRandom;
 use uuid::Uuid;
 
 use super::WebSecureRandom;
-use super::fscp_v2_persist::{V2StatePlatform, decode_state, encode_state, web_v2_platform};
+use super::fscp_v2_persist::{
+    FSCP_V2_MAX_OWN_PLAINTEXTS, V2StatePlatform, decode_state, encode_state, web_v2_platform,
+};
 
 /// Why the web FCS-2 store refused an operation.
 #[derive(Debug, thiserror::Error)]
@@ -151,12 +153,31 @@ pub enum WebFscpV2StoreError {
     Persistence(#[source] Box<dyn std::error::Error>),
 }
 
+/// One plaintext this device sent.
+///
+/// §6.3 does not make the sending device a recipient of its own send and keeps the `bodyKey`
+/// local, so the own wire cannot be opened from its recipients. This record is the local copy
+/// that lets the thread and the preview re-render a sent message after a reload.
+#[derive(Clone, Debug)]
+pub(super) struct WebV2OwnPlaintext {
+    pub(super) message_uuid: Uuid,
+    pub(super) conversation_uuid: Uuid,
+    /// First [`FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS`](super::fscp_v2_persist::FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS)
+    /// characters of the exact `fscp2:` wire, the index the host looks a record up by.
+    pub(super) wire_prefix: String,
+    pub(super) created_at: String,
+    pub(super) plaintext: serde_json::Value,
+}
+
 /// Every map the ports write, plus the one device/epoch of private material.
 #[derive(Default)]
 pub(super) struct WebFscpV2State {
     pub(super) stored_inbound: BTreeMap<MessageReplayKeyV2, StoredInboundResultV2>,
     pub(super) ratchet_positions: BTreeSet<RatchetPositionV2>,
     pub(super) outbox: BTreeMap<Uuid, PersistedOutboundSendV2>,
+    /// Own sent plaintexts keyed by `messageUuid`, capped at
+    /// [`FSCP_V2_MAX_OWN_PLAINTEXTS`](super::fscp_v2_persist::FSCP_V2_MAX_OWN_PLAINTEXTS).
+    pub(super) own_plaintexts: BTreeMap<Uuid, WebV2OwnPlaintext>,
     pub(super) devices: BTreeMap<Uuid, FscpV2StoredDeviceRecord>,
     pub(super) sealed_identities: BTreeMap<Uuid, SealedAccountIdentityV2>,
     /// Directed sessions keyed by `sessionId` (base64url, 32 bytes).
@@ -400,6 +421,64 @@ impl WebFscpV2Store {
         self.write(|state| {
             state.device_material = None;
         })
+    }
+
+    /// Record the plaintext of a message this device sent, then prune to the newest entries.
+    ///
+    /// Insert-or-replace by `messageUuid`, then drop the smallest `(createdAt, messageUuid)` until
+    /// the map holds at most [`FSCP_V2_MAX_OWN_PLAINTEXTS`]. A taken borrow leaves no record: this
+    /// write only serves the local display of an already-persisted send, so it never fails a send.
+    pub(super) fn put_own_plaintext(&self, record: WebV2OwnPlaintext) {
+        let Ok(mut state) = self.borrowed_mut() else {
+            return;
+        };
+        state.own_plaintexts.insert(record.message_uuid, record);
+        while state.own_plaintexts.len() > FSCP_V2_MAX_OWN_PLAINTEXTS {
+            let oldest = state
+                .own_plaintexts
+                .iter()
+                .min_by(|left, right| {
+                    (left.1.created_at.as_str(), left.1.message_uuid)
+                        .cmp(&(right.1.created_at.as_str(), right.1.message_uuid))
+                })
+                .map(|(message_uuid, _)| *message_uuid);
+            let Some(oldest) = oldest else {
+                break;
+            };
+            state.own_plaintexts.remove(&oldest);
+        }
+    }
+
+    /// The plaintext this device sent as `message_uuid`; a taken borrow reads as absent.
+    pub(super) fn own_plaintext_record(&self, message_uuid: Uuid) -> Option<WebV2OwnPlaintext> {
+        self.read(|state| state.own_plaintexts.get(&message_uuid).cloned())
+            .ok()
+            .flatten()
+    }
+
+    /// The plaintext whose recorded wire prefix starts with `prefix`, newest `createdAt` first.
+    ///
+    /// A caller may pass a shorter slice of the same wire; an empty prefix matches nothing.
+    pub(super) fn own_plaintext_record_by_wire_prefix(
+        &self,
+        prefix: &str,
+    ) -> Option<WebV2OwnPlaintext> {
+        if prefix.is_empty() {
+            return None;
+        }
+        self.read(|state| {
+            state
+                .own_plaintexts
+                .values()
+                .filter(|record| record.wire_prefix.starts_with(prefix))
+                .max_by(|left, right| {
+                    (left.created_at.as_str(), left.message_uuid)
+                        .cmp(&(right.created_at.as_str(), right.message_uuid))
+                })
+                .cloned()
+        })
+        .ok()
+        .flatten()
     }
 
     fn check_owner(&self, owner_norm: &str) -> Result<(), WebFscpV2StoreError> {
@@ -1153,6 +1232,8 @@ impl FscpV2SessionStore for &WebFscpV2Store {
 
 #[cfg(test)]
 mod tests {
+    use crate::web::fscp_v2_persist::FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS;
+
     use super::*;
 
     // A borrow that is already taken must surface as `Borrowed`, not as a `RefCell` panic: the
@@ -1180,5 +1261,107 @@ mod tests {
             WebFscpV2Store::new("   "),
             Err(WebFscpV2StoreError::EmptyOwner)
         ));
+    }
+
+    fn own_plaintext(
+        message_uuid: Uuid,
+        wire_prefix_head: &str,
+        created_at: &str,
+    ) -> WebV2OwnPlaintext {
+        let mut wire_prefix = wire_prefix_head.to_owned();
+        assert!(wire_prefix.len() <= FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS);
+        wire_prefix
+            .push_str(&"w".repeat(FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS - wire_prefix.len()));
+        WebV2OwnPlaintext {
+            message_uuid,
+            conversation_uuid: Uuid::from_u128(0x900),
+            wire_prefix,
+            created_at: created_at.to_owned(),
+            plaintext: serde_json::json!({"type": "blocks", "version": 2}),
+        }
+    }
+
+    #[test]
+    fn own_plaintexts_replace_by_uuid_and_prune_the_oldest_entries() {
+        let store = WebFscpV2Store::new("11111111-1111-4111-8111-111111111111").expect("store");
+
+        // A second put of the same message replaces the record instead of growing the map.
+        let first = own_plaintext(
+            Uuid::from_u128(0x100),
+            "fscp2:first",
+            "2026-12-06T10:00:00.000Z",
+        );
+        store.put_own_plaintext(first);
+        store.put_own_plaintext(own_plaintext(
+            Uuid::from_u128(0x100),
+            "fscp2:first",
+            "2026-12-06T10:00:59.000Z",
+        ));
+        assert_eq!(store.state.borrow().own_plaintexts.len(), 1);
+        assert_eq!(
+            store
+                .own_plaintext_record(Uuid::from_u128(0x100))
+                .expect("replaced record")
+                .created_at,
+            "2026-12-06T10:00:59.000Z"
+        );
+
+        for index in 1..=FSCP_V2_MAX_OWN_PLAINTEXTS {
+            store.put_own_plaintext(own_plaintext(
+                Uuid::from_u128(0x100 + index as u128),
+                &format!("fscp2:{index}"),
+                &format!("2026-12-06T11:{:02}:{:02}.000Z", index / 60, index % 60),
+            ));
+        }
+        // 1 replaced record plus `FSCP_V2_MAX_OWN_PLAINTEXTS` fresh ones: the oldest
+        // `(createdAt, messageUuid)` is pruned, the newest survives.
+        assert_eq!(
+            store.state.borrow().own_plaintexts.len(),
+            FSCP_V2_MAX_OWN_PLAINTEXTS
+        );
+        assert!(
+            !store
+                .state
+                .borrow()
+                .own_plaintexts
+                .contains_key(&Uuid::from_u128(0x100))
+        );
+        assert!(
+            store
+                .state
+                .borrow()
+                .own_plaintexts
+                .contains_key(&Uuid::from_u128(0x100 + FSCP_V2_MAX_OWN_PLAINTEXTS as u128))
+        );
+    }
+
+    #[test]
+    fn own_plaintext_by_wire_prefix_prefers_the_newest_report() {
+        let store = WebFscpV2Store::new("11111111-1111-4111-8111-111111111111").expect("store");
+        store.put_own_plaintext(own_plaintext(
+            Uuid::from_u128(0x200),
+            "fscp2:shared",
+            "2026-12-06T10:00:00.000Z",
+        ));
+        store.put_own_plaintext(own_plaintext(
+            Uuid::from_u128(0x201),
+            "fscp2:shared",
+            "2026-12-06T10:00:01.000Z",
+        ));
+
+        // A shorter slice of the same wire still matches: the recorded prefix starts with it.
+        let hit = store
+            .own_plaintext_record_by_wire_prefix("fscp2:sh")
+            .expect("prefix hit");
+        assert_eq!(hit.message_uuid, Uuid::from_u128(0x201));
+        assert!(
+            store.own_plaintext_record_by_wire_prefix("").is_none(),
+            "an empty prefix must not match every record"
+        );
+        assert!(
+            store
+                .own_plaintext_record_by_wire_prefix("fscp2:absent")
+                .is_none()
+        );
     }
 }

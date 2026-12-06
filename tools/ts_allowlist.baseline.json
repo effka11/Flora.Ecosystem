@@ -427,6 +427,7 @@
     "apps/web/lib/message_stage.ts",
     "apps/web/lib/message_video_send_prepare.ts",
     "apps/web/lib/message_videos.ts",
+    "apps/web/lib/messages_list_preview_queue.test.ts",
     "apps/web/lib/messages_list_preview_queue.ts",
     "apps/web/lib/messages_list_scroll_activity.ts",
     "apps/web/lib/messages_open_conversation.ts",
@@ -646,6 +647,10 @@
     ],
     "apps/web/lib/fscp/v2_send_recipients.ts": [
       "@flora/client-core/fscp/v2"
+    ],
+    "apps/web/lib/messages_list_preview_queue.test.ts": [
+      "@flora/client-core/fscp",
+      "@flora/client-core/fscp/wasm"
     ],
     "apps/web/lib/messaging_media_v2_api.test.ts": [
       "@flora/client-core/fscp"

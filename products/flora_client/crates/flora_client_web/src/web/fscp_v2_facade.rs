@@ -58,7 +58,8 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::WebSecureRandom;
-use super::fscp_v2_store::{WebFscpV2Store, WebFscpV2StoreError};
+use super::fscp_v2_persist::FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS;
+use super::fscp_v2_store::{WebFscpV2Store, WebFscpV2StoreError, WebV2OwnPlaintext};
 
 /// Why one web FCS-2 facade operation was refused.
 #[derive(Debug, thiserror::Error)]
@@ -1323,7 +1324,58 @@ impl WebFscpV2Store {
 
         let mut store = self;
         let sent = send_dm_v2(&mut store, material.as_ref(), rng, &owner, &input, &policy).await?;
+        // The sending device is not a recipient of its own send (§6.3): without this record the
+        // reload would have to open its own wire as a foreign one. The write happens strictly
+        // after the kernel persisted the send, so a refused send leaves nothing behind.
+        self.put_own_plaintext(WebV2OwnPlaintext {
+            message_uuid: request.message_uuid,
+            conversation_uuid: request.conversation_uuid,
+            wire_prefix: sent
+                .built
+                .wire
+                .chars()
+                .take(FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS)
+                .collect(),
+            created_at: request.created_at.clone(),
+            plaintext: request.plaintext.clone(),
+        });
         Ok(sent.built.wire)
+    }
+
+    /// The plaintext this device sent as `message_uuid`, as the closed camelCase JSON record.
+    ///
+    /// §6.3 keeps the `bodyKey` on the sending device and does not make it a recipient, so this
+    /// local copy is what the thread and the preview show after a reload. Read-only: the store is
+    /// not mutated, and `None` means "this device did not send it" — the caller then falls back to
+    /// the receive path.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] when the record cannot be serialized.
+    pub fn own_plaintext(
+        &self,
+        message_uuid: Uuid,
+    ) -> Result<Option<String>, WebFscpV2FacadeError> {
+        self.own_plaintext_record(message_uuid)
+            .map(|record| own_plaintext_json(&record))
+            .transpose()
+    }
+
+    /// The plaintext this device sent whose exact wire starts with `prefix`.
+    ///
+    /// `prefix` may be a shorter slice of the wire; the store matches it against the recorded
+    /// 96-character index and prefers the most recent record when several match.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] when the record cannot be serialized.
+    pub fn own_plaintext_by_wire_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<Option<String>, WebFscpV2FacadeError> {
+        self.own_plaintext_record_by_wire_prefix(prefix)
+            .map(|record| own_plaintext_json(&record))
+            .transpose()
     }
 
     /// Decide what the upload layer does with the persisted wire of `message_uuid`.
@@ -1443,6 +1495,22 @@ impl WebFscpV2Store {
 }
 
 // ---------------------------------------------------------------------------
+// Own sent plaintext records
+// ---------------------------------------------------------------------------
+
+/// Closed camelCase JSON record of one own sent plaintext.
+fn own_plaintext_json(record: &WebV2OwnPlaintext) -> Result<String, WebFscpV2FacadeError> {
+    serde_json::to_string(&json!({
+        "messageUuid": record.message_uuid,
+        "conversationUuid": record.conversation_uuid,
+        "wirePrefix": record.wire_prefix,
+        "createdAt": record.created_at,
+        "plaintext": record.plaintext,
+    }))
+    .map_err(|_| WebFscpV2FacadeError::Malformed("ownPlaintext"))
+}
+
+// ---------------------------------------------------------------------------
 // First-contact inbound establishment
 // ---------------------------------------------------------------------------
 
@@ -1551,6 +1619,7 @@ mod wasm {
     use crate::web::fscp_v2_epoch::{
         WebV2BootstrapRequestV2, WebV2EpochApi, bootstrap_epoch_with, discard_pending_bootstrap,
     };
+    use crate::web::fscp_v2_persist::FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS;
     #[cfg(feature = "bindings")]
     use flora_client::TransportError;
     #[cfg(feature = "bindings")]
@@ -1715,6 +1784,40 @@ mod wasm {
                 .map_err(|error| js_error(&error))
         }
 
+        /// The plaintext this handle sent as `messageUuid`, as the JSON record or `null`.
+        ///
+        /// `null` means "this device did not send it": the caller then opens the wire on the
+        /// receive path. The read never mutates the store.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Malformed` code for a non-UUID id.
+        pub async fn own_plaintext(&self, message_uuid: &str) -> Result<Option<String>, JsValue> {
+            let message_uuid = uuid::Uuid::parse_str(message_uuid)
+                .map_err(|_| js_error(&WebFscpV2FacadeError::Malformed("messageUuid")))?;
+            self.inner
+                .own_plaintext(message_uuid)
+                .map_err(|error| js_error(&error))
+        }
+
+        /// The plaintext this handle sent for `wire`, as the JSON record or `null`.
+        ///
+        /// The 96-character index prefix is computed here from the exact wire, so the host never
+        /// slices the wire itself.
+        ///
+        /// # Errors
+        ///
+        /// Throws the same `Malformed` code as [`Self::own_plaintext`].
+        pub async fn own_plaintext_for_wire(&self, wire: &str) -> Result<Option<String>, JsValue> {
+            let prefix: String = wire
+                .chars()
+                .take(FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS)
+                .collect();
+            self.inner
+                .own_plaintext_by_wire_prefix(&prefix)
+                .map_err(|error| js_error(&error))
+        }
+
         /// Gate, verify and decrypt one DM; returns `{ outcome, plaintextJson }`.
         ///
         /// # Errors
@@ -1814,6 +1917,10 @@ pub use wasm::FscpV2Handle;
 mod tests {
     /// The browser artifact exposes exactly these methods; an unlisted export must fail the
     /// review instead of silently widening the Stage 2B allowlist.
+    ///
+    /// `own_plaintext` and `own_plaintext_for_wire` are the wave 68 local sender read path
+    /// (FCS-2 §6.3): the sending device is not a recipient of its own send, so its own plaintext
+    /// comes from the sealed store instead of the receive path.
     #[test]
     fn the_v2_wasm_exports_are_the_expected_set() {
         let source = include_str!("fscp_v2_facade.rs");
@@ -1846,6 +1953,8 @@ mod tests {
             "is_durable",
             "new",
             "open",
+            "own_plaintext",
+            "own_plaintext_for_wire",
             "persist",
             "receive_dm",
             "retry_pending_send",
