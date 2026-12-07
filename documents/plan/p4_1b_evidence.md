@@ -68,7 +68,7 @@ cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings  # o
 - **P0-E3 framework spike** не закрыт: этот срез доказывает только SSR-компоненты и wasm-compile hydrate-feature; формы, router, hydration mismatch, a11y/IME, CSP/TT и perf gates spike — отдельно.
 - **Hydration contract** (`data-flora-id`, adopt DOM, mismatch fail/telemetry, entry facade) — started in the P5-3 first slice ([`p5_3_evidence.md`](p5_3_evidence.md)); browser adoption E2E and G2 remain P5-4.
 - **Full component set** — остальные Tier 1 компоненты и их a11y matrix.
-- **Mobile artifacts** — Kotlin/Swift codegen из `design/*.json`/i18n; W9a consumer.
+- **Mobile artifacts** — Kotlin/Swift codegen добавлен для i18n keys (`generated/i18n_keys.kt`/`.swift`) и design tokens (`generated/design_tokens.kt`/`.swift`, P4-1b/P7-1 follow-up 2026-12-07); W9a/W9d consumer (Gradle/Xcode) остаётся.
 - **i18n signed review** — human-only; **waived by user decision 2026-11-22 (signatures not required)**; runtime MF1 parity evidence (§2) стоит; human-подпись не выдумывается.
 - **P5-3/G2** не начаты; P4 exit не объявлен.
 

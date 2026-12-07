@@ -1,10 +1,10 @@
 //! FCS-2 v2 device key material, hybrid signer and device bundles (`FCS2-5a`).
 //!
 //! One [`FscpV2DeviceMaterialV2`] holds the private halves of one v2 device of
-//! one key epoch and acts as the two signing ports the kernel expects:
-//! [`EnvelopeSignerV2`] for DM envelopes and [`EpochRotationSignerV2`] for the
-//! genesis/rotation device bundle. It also assembles the two published bundle
-//! forms:
+//! one key epoch and acts as the three signing ports the kernel expects:
+//! [`EnvelopeSignerV2`] for DM envelopes, [`EpochRotationSignerV2`] for the
+//! genesis/rotation device bundle and [`DeviceApproveSignerV2`] for the §3.4
+//! device approval. It also assembles the two published bundle forms:
 //!
 //! - [`FscpV2DeviceMaterialV2::pending_device_bundle`] — the §3.2 pending
 //!   `UserDeviceKey` (only `deviceSignature`, `bundleRevision` 1, no
@@ -47,11 +47,11 @@
 use std::collections::BTreeSet;
 
 use fscp_client::v2::{
-    DeviceIdentityError, EnvelopeSignerV2, EpochRotationErrorV2, EpochRotationSignerV2,
-    FSCP_V2_MAX_ONE_TIME_PREKEYS, PendingDeviceBundleV2, RotationDevicePublicKeysV2,
-    RotationOneTimePreKeyV2, RotationPreviewKeyV2, RotationSignatureHalvesV2,
-    build_rotation_device_bundle_v2, canonical_json_v2_bytes, device_key_id_v2,
-    encode_base64url_v2,
+    DeviceApproveHalvesV2, DeviceApproveSignerV2, DeviceIdentityError, EnvelopeSignerV2,
+    EpochRotationErrorV2, EpochRotationSignerV2, FSCP_V2_MAX_ONE_TIME_PREKEYS,
+    PendingDeviceBundleV2, RotationDevicePublicKeysV2, RotationOneTimePreKeyV2,
+    RotationPreviewKeyV2, RotationSignatureHalvesV2, build_rotation_device_bundle_v2,
+    canonical_json_v2_bytes, device_key_id_v2, encode_base64url_v2,
 };
 use fscp_core::v2::bundle::DEVICE_KEY_BUNDLE_DOMAIN;
 use fscp_core::v2::{SenderSignatureV2, SenderSigningPublicKeyV2};
@@ -1037,6 +1037,20 @@ impl EpochRotationSignerV2 for FscpV2DeviceMaterialV2 {
             &self.account_identity_ml_dsa,
             preimage,
         )
+    }
+}
+
+impl DeviceApproveSignerV2 for FscpV2DeviceMaterialV2 {
+    fn sign_device_approve(&self, preimage: &str) -> Result<DeviceApproveHalvesV2, String> {
+        let halves = signature_halves(
+            &self.signing_ed25519,
+            &self.signing_ml_dsa,
+            preimage.as_bytes(),
+        )?;
+        Ok(DeviceApproveHalvesV2 {
+            ed25519_base64_url: halves.ed25519_base64_url,
+            ml_dsa65_base64_url: halves.ml_dsa65_base64_url,
+        })
     }
 }
 

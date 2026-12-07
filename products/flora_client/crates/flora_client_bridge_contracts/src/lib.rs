@@ -23,8 +23,10 @@
 //! the FCS-2 directed-session surface (`fscp.v2.*` commands with their material/session/sent/
 //! received events), version 5 adds the device-bundle read surface (`fscp.v2.deviceBundles`
 //! with its `fscp.v2.bundles` event), and version 6 adds the safety-number v2 identity/request/
-//! result DTOs and the exact-wire send-retry request/result DTOs; none changes an earlier DTO,
-//! so the ABI version stays 1.
+//! result DTOs and the exact-wire send-retry request/result DTOs; version 7 adds the
+//! device-approval signing surface (`fscp.v2.signDeviceApproval` with
+//! `fscp.v2.deviceApproval` and the closed approver-status vocabulary); none changes an earlier
+//! DTO, so the ABI version stays 1.
 
 pub mod generated {
     include!("generated/bridge.rs");
@@ -37,21 +39,23 @@ pub use generated::{
     BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto,
+    FscpSyncOnLoginRequest, FscpV2DeviceApprovalDto, FscpV2DeviceApproverStatus,
+    FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto,
     FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
     FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest,
     FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto,
     FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome, FscpV2SendDmRequest,
     FscpV2SendRecipientDto, FscpV2SendRetryAction, FscpV2SendRetryDto, FscpV2SendRetryRequest,
-    FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto, SessionSignOutRequest,
-    SessionStateDto, SessionStateDtoChallengeError, StateSnapshotDto, StateSnapshotRequest,
+    FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
+    SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError, StateSnapshotDto,
+    StateSnapshotRequest,
 };
 
 /// ABI version of the bridge command/event surface (`bridge_abi_version`).
 pub const BRIDGE_ABI_VERSION: u32 = 1;
 
 /// Revision of the bridge payload schema in `artifacts/contracts/bridge/bridge.schema.json`.
-pub const BRIDGE_SCHEMA_VERSION: u32 = 6;
+pub const BRIDGE_SCHEMA_VERSION: u32 = 7;
 
 #[cfg(test)]
 mod tests {
@@ -70,7 +74,7 @@ mod tests {
     #[test]
     fn the_published_abi_and_schema_versions_are_pinned() {
         assert_eq!(BRIDGE_ABI_VERSION, 1);
-        assert_eq!(BRIDGE_SCHEMA_VERSION, 6);
+        assert_eq!(BRIDGE_SCHEMA_VERSION, 7);
     }
 
     #[test]
@@ -643,6 +647,87 @@ mod tests {
             ))
             .is_err(),
             "the send-retry action vocabulary is closed"
+        );
+    }
+
+    #[test]
+    fn the_device_approval_surface_signs_only_the_new_device_public_half() {
+        let request: FscpV2SignDeviceApprovalRequest =
+            serde_json::from_value(fixture("fscp_v2_sign_device_approval_request.green.json"))
+                .expect("the device-approval request parses");
+        assert_eq!(
+            request.owner_user_uuid,
+            "3f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b"
+        );
+        assert_eq!(
+            request.approving_device_uuid,
+            "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+        );
+        assert_eq!(
+            request.approving_device_status,
+            FscpV2DeviceApproverStatus::Active
+        );
+        assert_eq!(request.key_epoch_id, "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f");
+        assert_eq!(
+            request.new_device_uuid,
+            "9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b"
+        );
+        assert_eq!(
+            request.new_device_key_id,
+            "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f"
+        );
+        assert_eq!(
+            request.new_device_signing_ed25519_public_key_base64_url,
+            "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        );
+        assert_eq!(
+            request.new_device_signing_ml_dsa65_public_key_base64_url,
+            "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2SignDeviceApprovalRequest>(fixture(
+                "fscp_v2_sign_device_approval_request.red.unknown_status.json"
+            ))
+            .is_err(),
+            "the approver status vocabulary is closed"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2SignDeviceApprovalRequest>(fixture(
+                "fscp_v2_sign_device_approval_request.red.missing_new_device_key.json"
+            ))
+            .is_err(),
+            "every device-approval request field is required"
+        );
+
+        let approval: FscpV2DeviceApprovalDto =
+            serde_json::from_value(fixture("fscp_v2_device_approval.green.json"))
+                .expect("the device-approval event parses");
+        assert_eq!(approval.request_id, 43);
+        assert_eq!(
+            approval.approving_device_uuid,
+            "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+        );
+        assert_eq!(
+            approval.approval_signature_base64_url,
+            "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        );
+        assert_eq!(
+            approval.approval_ml_dsa65_signature_base64_url,
+            "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2DeviceApprovalDto>(fixture(
+                "fscp_v2_device_approval.red.unknown_field.json"
+            ))
+            .is_err(),
+            "the device-approval event is closed and carries no private key"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2DeviceApprovalDto>(fixture(
+                "fscp_v2_device_approval.red.negative_request_id.json"
+            ))
+            .is_err(),
+            "request ids are non-negative"
         );
     }
 }

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flora-bridge-contracts",
-  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged.",
-  "x-bridge-version": 6,
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged. Version 7 adds the device-approval signing surface (fscp.v2.signDeviceApproval and the fscp.v2.deviceApproval event) with the closed approver-status vocabulary; it is additive too: v6 kinds, payloads and layouts are unchanged.",
+  "x-bridge-version": 7,
   "$defs": {
     "BridgeHandshake": {
       "title": "BridgeHandshake",
@@ -1283,6 +1283,95 @@
           "type": "string"
         }
       }
+    },
+    "FscpV2DeviceApprovalDto": {
+      "title": "FscpV2DeviceApprovalDto",
+      "description": "Payload of the fscp.v2.deviceApproval event, correlated with the fscp.v2.signDeviceApproval request_id (ADR-27, fscp_v2.md 3.4): the approving device and both signature halves over the exact device-approve preimage. Private key material never crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approvalMlDsa65SignatureBase64Url",
+        "approvalSignatureBase64Url",
+        "approvingDeviceUuid",
+        "requestId"
+      ],
+      "properties": {
+        "approvalMlDsa65SignatureBase64Url": {
+          "description": "ML-DSA-65 half of the approval signature (base64url).",
+          "type": "string"
+        },
+        "approvalSignatureBase64Url": {
+          "description": "Ed25519 half of the approval signature (base64url).",
+          "type": "string"
+        },
+        "approvingDeviceUuid": {
+          "description": "Device whose stored signing keys produced both halves.",
+          "type": "string"
+        },
+        "requestId": {
+          "description": "request_id of the fscp.v2.signDeviceApproval command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "FscpV2DeviceApproverStatus": {
+      "title": "FscpV2DeviceApproverStatus",
+      "description": "Registry lifecycle of the approving device (fail-closed mirror of the kernel DeviceApproveApproverStatusV2, fscp_v2.md 3.4): only active may approve another device; pending and revoked are refused, and any other literal is refused too.",
+      "type": "string",
+      "enum": ["active", "pending", "revoked"]
+    },
+    "FscpV2SignDeviceApprovalRequest": {
+      "title": "FscpV2SignDeviceApprovalRequest",
+      "description": "Payload of the fscp.v2.signDeviceApproval command: the approving device signs the exact device-approve preimage (fscp_v2.md 3.4) with its stored identity keys for the new device enrollment. Only the new device public signing halves travel; private keys, passphrases and backup plaintext never cross the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approvingDeviceStatus",
+        "approvingDeviceUuid",
+        "keyEpochId",
+        "newDeviceKeyId",
+        "newDeviceSigningEd25519PublicKeyBase64Url",
+        "newDeviceSigningMlDsa65PublicKeyBase64Url",
+        "newDeviceUuid",
+        "ownerUserUuid"
+      ],
+      "properties": {
+        "approvingDeviceStatus": {
+          "$ref": "#/$defs/FscpV2DeviceApproverStatus"
+        },
+        "approvingDeviceUuid": {
+          "description": "Device that signs the approval with its stored identity keys.",
+          "type": "string"
+        },
+        "keyEpochId": {
+          "description": "Key epoch the approval is bound to.",
+          "type": "string"
+        },
+        "newDeviceKeyId": {
+          "description": "deviceKeyId the new device is enrolled under.",
+          "type": "string"
+        },
+        "newDeviceSigningEd25519PublicKeyBase64Url": {
+          "description": "Ed25519 signing public key of the new device (base64url); public half only.",
+          "type": "string"
+        },
+        "newDeviceSigningMlDsa65PublicKeyBase64Url": {
+          "description": "ML-DSA-65 signing public key of the new device (base64url); public half only.",
+          "type": "string"
+        },
+        "newDeviceUuid": {
+          "description": "Device being approved.",
+          "type": "string"
+        },
+        "ownerUserUuid": {
+          "description": "Account the new device is enrolled into.",
+          "type": "string"
+        }
+      }
     }
+
   }
 }

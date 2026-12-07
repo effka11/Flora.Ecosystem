@@ -32,8 +32,11 @@
 ## Codegen
 
 - `libs/flora_tokens/generated/i18n_keys.rs` — typed key constants + `LOCALES`/`ALL_KEYS`; генерируется из каталогов.
-- Ручные правки generated-файлов запрещены: drift-тест сравнивает файл с регенерацией.
+- `libs/flora_tokens/generated/i18n_keys.kt` — те же константы для Kotlin: object `FloraI18nKeys`, package `social.flora.i18n`.
+- `libs/flora_tokens/generated/i18n_keys.swift` — те же константы для Swift: enum `FloraI18nKeys`; имена зеркалят `i18n_keys.rs`.
+- Ручные правки generated-файлов запрещены: drift-тест сравнивает `i18n_keys.rs`, `i18n_keys.kt`, `i18n_keys.swift` (а также CSS и design Rust) с регенерацией.
 - Регенерация: `cargo run -p flora-tokens --bin flora-tokens-generate`.
+- Native consumer (Gradle/Xcode-подключение, runtime-форматтер на Kotlin/Swift) — отдельная волна P7-4b (W9d).
 - Runtime-форматтер — `flora-ui::i18n` (P4-1b, 2026-11-22): plain text, `{name}`, `plural`, `selectordinal`, `offset`, `#`, fallback `ru -> en`; `#` — структурный `MessagePart::Pound`, а не текст. Каталоги и ключи остаются host-neutral `libs/flora_tokens`.
 - Runtime не исполняет пользовательские format strings: сообщения парсятся из checked-in каталогов; неподдерживаемая конструкция — ошибка сборки/парсинга.
 

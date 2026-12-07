@@ -13,6 +13,7 @@
  */
 
 import type {
+  FscpV2DeviceApprovalDto,
   FscpV2DeviceBundlesDto,
   FscpV2DeviceRefDto,
   FscpV2MaterialEnsureRequest,
@@ -24,6 +25,7 @@ import type {
   FscpV2SendRetryDto,
   FscpV2SendRetryRequest,
   FscpV2SendRecipientDto,
+  FscpV2SignDeviceApprovalRequest,
 } from "./bridge";
 import type { FscpV2Commands } from "./v2";
 
@@ -86,6 +88,7 @@ export type FscpV2Host = {
   deviceBundles(ownerUserUuid: string): Promise<FscpV2DeviceBundlesDto>;
   safetyNumber(request: FscpV2SafetyNumberRequest): Promise<FscpV2SafetyNumberDto>;
   sendRetry(request: FscpV2SendRetryRequest): Promise<FscpV2SendRetryDto>;
+  signDeviceApproval(request: FscpV2SignDeviceApprovalRequest): Promise<FscpV2DeviceApprovalDto>;
   forgetSessions(ownerUserUuid?: string): void;
 };
 
@@ -363,6 +366,15 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
     return commands.deviceBundles({ ownerUserUuid });
   };
 
+  const signDeviceApproval = async (
+    request: FscpV2SignDeviceApprovalRequest,
+  ): Promise<FscpV2DeviceApprovalDto> => {
+    if (typeof request.ownerUserUuid !== "string" || request.ownerUserUuid.trim().length === 0) {
+      throw malformed("signDeviceApproval requires a non-empty ownerUserUuid");
+    }
+    return commands.signDeviceApproval(request);
+  };
+
   const forgetSessions = (ownerUserUuid?: string): void => {
     if (ownerUserUuid === undefined) {
       sessions.clear();
@@ -387,6 +399,7 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
     deviceBundles,
     safetyNumber: (request) => commands.safetyNumber(request),
     sendRetry: (request) => commands.sendRetry(request),
+    signDeviceApproval,
     forgetSessions,
   };
 }

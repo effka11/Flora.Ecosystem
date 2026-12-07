@@ -8,12 +8,12 @@
 
 1. **Min supported version уже реализован** серверным middleware (`FloraMobile:MinClientVersion`, `426 {error,minClientVersion}`) и клиентской обработкой в `@flora/client-core` → `/upgrade-required`; тесты существуют и перечислены ниже. Значение floor — операторское.
 2. **Expo-сборка теперь отправляет парсируемую версию и реальную платформу:** helper [`client_version_header.ts`](../../apps/mobile/lib/client_version_header.ts) снимает `-alpha`/`+build` суффиксы (`0.15.0-alpha` → `0.15.0`) и берёт `process.env.EXPO_OS` (Expo инлайнит его без cast); `api.ts` и `session_store.ts` используют helper. Тесты — `client_version_header.test.ts` (6 кейсов, включая 4-компонентную версию). W9d native shell отправляет числовую `MAJOR.MINOR.PATCH` напрямую.
-3. **Forced-update политика** записана: оператор поднимает floor, все API-вызовы через транспорт получают `426`, приложение уходит на экран обновления; ссылки на сторы — target (сегодня экран открывает `https://flora.social`).
+3. **Forced-update политика** записана: оператор поднимает floor, все API-вызовы через транспорт получают `426`, приложение уходит на экран обновления; экран ведёт Play-сборку Android в Google Play, iOS — в App Store по `FLORA_APP_STORE_URL` (fallback `https://flora.social` до фиксации листинга).
 4. **Kill switch — записанная политика, не реализация:** ни одного mobile kill-switch ключа код сегодня не читает; политика target до появления server-backed config.
 5. **Staged rollout/crash-free план** записан (internal → TestFlight/closed → 1% → 10% → 50% → 100%); числовые пороги помечены как target, их принимает оператор.
 6. **DPoP verifier реализован в `P7-1-1`** (ES256, `iat` ±60 s, `ath`, `jkt`, replay cache per `jkt`, `cnf.jkt` issuance, refresh family binding, native-only `flora-api` gate). Gate record — human (security + Mobile lead), owner/date пусты; production auth заблокирован до записи.
 7. **`fscp-mobile-ffi`** — четыре preview-символа (2 `extern "C"`, 2 JNI); единственный потребитель — secure-push preview в `apps/mobile` native-модулях; retirement target — W9e.
-8. **i18n ICU MF1:** SoT, Rust/CSS codegen и parity существуют (P4-1a/P4-1b); mobile Kotlin/Swift codegen и consumer отсутствуют — M1/W9d i18n-гейты текущей Expo-сборкой не выполнены.
+8. **i18n ICU MF1:** SoT, Rust/CSS codegen и parity существуют (P4-1a/P4-1b); Kotlin/Swift codegen добавлен (`generated/i18n_keys.kt`/`.swift`, 2026-12-07); mobile consumer отсутствует — M1/W9d i18n-гейты текущей Expo-сборкой не выполнены.
 
 ## 1. Минимальная поддерживаемая версия
 
@@ -59,7 +59,7 @@
 
 1. **Момент поднятия floor.** Оператор поднимает `FloraMobile:MinClientVersion` до версии нового релиза, когда в сторе уже доступна сборка с этой версией (или одновременно с публикацией), и перезапускает процесс: значение читается при `build_host`.
 2. **Что видит старый клиент.** Любой запрос транспорта `@flora/client-core` с распознанной устаревшей версией получает `426` и тело `{error,minClientVersion}`; транспорт вызывает `onUpgradeRequired`, приложение уходит на `/upgrade-required`. Экран не предлагает продолжить работу; повторный запрос снова возвращает `426`, поэтому обойти гейт данными нельзя. Жёсткая блокировка навигации (нельзя вернуться назад) текущей реализацией не гарантируется — это follow-up, не эта волна.
-3. **Store links (target).** Политика — ссылка в Google Play / App Store по платформе. Сегодня экран открывает `https://flora.social`; ссылки на сторы в коде отсутствуют. Production-профиль EAS — `app-bundle` с `FLORA_DISABLE_SIDELOAD_UPDATES=1` ([`../../apps/mobile/eas.json`](../../apps/mobile/eas.json), [`../../apps/mobile/app.config.ts`](../../apps/mobile/app.config.ts)), то есть Play-сборка обновляется через стор, а не APK-каналом.
+3. **Store links (implemented 2026-12-07).** Экран `/upgrade-required` выбирает ссылку по платформе через [`store_links.ts`](../../apps/mobile/lib/store_links.ts): Play-сборка Android (`extra.playStoreBuild`) открывает Google Play для runtime package (fallback `social.flora.mobile`), iOS — `extra.storeLinks.ios` (оператор задаёт `FLORA_APP_STORE_URL` до фиксации листинга/numeric id), dev/sideload Android и остальные платформы — прежний `https://flora.social`. Production-профиль EAS — `app-bundle` с `FLORA_DISABLE_SIDELOAD_UPDATES=1` ([`../../apps/mobile/eas.json`](../../apps/mobile/eas.json), [`../../apps/mobile/app.config.ts`](../../apps/mobile/app.config.ts)), то есть Play-сборка обновляется через стор, а не APK-каналом. Тесты — `store_links.test.ts` (10 кейсов).
 4. **Никакого silent downgrade.** Floor не понижается релизным конвейером молча. Понижение — только явный операторский rollback с записанной причиной; клиенты, уже получившие `426`, продолжают его получать до установки новой версии.
 5. **Связь с DPoP.** До закрытия DPoP gate на native listener работает прежний путь: plain Bearer разрешён с rate-limit ([`../media/signed_urls.md`](../media/signed_urls.md) §4.1). Version gate и DPoP gate независимы; после DPoP gate plain Bearer для native public запросов отклоняется (§5).
 6. **Наблюдаемость.** Доля `426` на native поверхности и распределение `X-Flora-Client`-версий — операторская метрика релиза; отдельного серверного счётчика эта волна не вводит.
@@ -174,13 +174,13 @@ Crate `fscp-mobile-ffi` ([`../../products/fscp/crates/fscp_mobile_ffi/Cargo.toml
 | --- | --- |
 | SoT | [`../../i18n/README.md`](../../i18n/README.md) — ICU MF1 subset, закрытый список конструкций (choice 42), локали `en`/`ru`/`ar`, fallback `ru → en`, missing key — build failure |
 | Каталоги | `i18n/{en,ru,ar}/common.json` |
-| Codegen | [`../../libs/flora_tokens/generated/i18n_keys.rs`](../../libs/flora_tokens/generated/i18n_keys.rs) — typed key constants; drift-тест; регенерация `cargo run -p flora-tokens --bin flora-tokens-generate` |
+| Codegen | [`../../libs/flora_tokens/generated/i18n_keys.rs`](../../libs/flora_tokens/generated/i18n_keys.rs) — typed key constants; [`../../libs/flora_tokens/generated/i18n_keys.kt`](../../libs/flora_tokens/generated/i18n_keys.kt) и [`../../libs/flora_tokens/generated/i18n_keys.swift`](../../libs/flora_tokens/generated/i18n_keys.swift) — те же константы для native (2026-12-07); drift-тест на все три файла; регенерация `cargo run -p flora-tokens --bin flora-tokens-generate` |
 | Parity | `cargo test -p flora-tokens` — keys/placeholders/обязательные CLDR-категории plural |
 | Runtime (web) | `flora-ui::i18n` (P4-1b): `Locale`/negotiate, `plural`/`selectordinal`/`offset`/`#` |
 
 | Чего нет | Факт |
 | --- | --- |
-| Mobile codegen | Kotlin/Swift артефактов в `libs/flora_tokens/generated` нет (`find` даёт только `i18n_keys.rs`); mobile consumer отсутствует |
+| Mobile consumer | Kotlin/Swift артефакты в `libs/flora_tokens/generated` есть (`i18n_keys.kt`/`.swift`, 2026-12-07); Gradle/Xcode-подключение и runtime-форматтер отсутствуют; mobile consumer отсутствует |
 | Локализация Expo-UI | `apps/mobile` содержит русские литералы и ручные плюрализаторы: `lib/last_seen_ru.ts` (`pluralRu`), `lib/group_chat_types.ts` (`formatGroupMembersLabel`); импортов i18n-каталога в приложении нет |
 | M1/W9d parity | i18n parity/plural — гейт `P7-3b`/`P7-5`; текущей Expo-сборкой он не выполнен |
 
@@ -201,7 +201,7 @@ Crate `fscp-mobile-ffi` ([`../../products/fscp/crates/fscp_mobile_ffi/Cargo.toml
 ## 9. Follow-ups (agent lane, не назначены этой волной)
 
 1. `P7-1-followup-version-format` — W9d native shell отправляет числовую `MAJOR.MINOR.PATCH` напрямую; contract per-platform floor.
-2. `P7-1-followup-426-client-test` — тест `onUpgradeRequired` в `packages/flora_client_core` (сейчас отсутствует).
+2. ~~`P7-1-followup-426-client-test`~~ — **закрыт (2026-12-07):** тесты `authFetch`/`authPostForm` → `onUpgradeRequired` once + throw 426 в [`client.auth.test.ts`](../../packages/flora_client_core/src/api/client.auth.test.ts) L1242–1300; прогон `npm run test` в `packages/flora_client_core` — 625 passed, 5 skipped.
 3. `P7-1-followup-killswitch` — server-backed config + reader + fail-closed/fail-open тесты + телеметрия (§3).
-4. `P7-1-followup-store-links` — ссылки Google Play / App Store на `/upgrade-required` (сейчас `https://flora.social`).
-5. `P7-1-followup-i18n-mobile` — Kotlin/Swift codegen и consumer для ICU MF1 (P4-1b/P7-5).
+4. ~~`P7-1-followup-store-links`~~ — **закрыт (2026-12-07):** [`store_links.ts`](../../apps/mobile/lib/store_links.ts) + `store_links.test.ts`; экран [`upgrade-required.tsx`](../../apps/mobile/app/upgrade-required.tsx) использует `upgradeStoreLink()`; `app.config.ts` пробрасывает `extra.storeLinks.ios` из `FLORA_APP_STORE_URL`.
+5. ~~`P7-1-followup-i18n-mobile`~~ — **codegen закрыт (2026-12-07):** `generate_i18n_kotlin`/`generate_i18n_swift` + checked-in `generated/i18n_keys.kt`/`.swift` (267 ключей, 3 локали), drift в `cargo test -p flora-tokens`; **consumer остаётся** — Gradle/Xcode-подключение и runtime-форматтер — P7-4b/W9d.

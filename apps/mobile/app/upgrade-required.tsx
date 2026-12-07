@@ -1,18 +1,20 @@
 import { useFloraTheme } from "@/lib/flora_theme_provider";
 import { Linking, StyleSheet, Text, View } from "react-native";
 import { liveGridStyles } from "@/lib/live_grid_styles";
+import { upgradeStoreLink } from "@/lib/store_links";
 import { floraColors, kegl, sPx } from "@/lib/theme";
 
 export default function UpgradeRequiredScreen() {
   useFloraTheme();
+  const link = upgradeStoreLink();
   return (
     <View style={styles.root}>
       <Text style={styles.title}>Требуется обновление</Text>
       <Text style={styles.text}>
         Ваша версия приложения больше не поддерживается. Установите последнюю версию Flora из магазина приложений.
       </Text>
-      <Text style={styles.link} onPress={() => Linking.openURL("https://flora.social")}>
-        Открыть flora.social
+      <Text style={styles.link} onPress={() => Linking.openURL(link.url)}>
+        {link.label}
       </Text>
     </View>
   );

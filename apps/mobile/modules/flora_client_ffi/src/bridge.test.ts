@@ -19,6 +19,7 @@ import type {
   CommandResultDto,
   FloraClientFfiFrame,
   FloraClientFfiNativeModule,
+  FscpV2DeviceApprovalDto,
   FscpV2DeviceBundlesDto,
   FscpV2DeviceBundlesRequest,
   FscpV2EstablishOutboundRequest,
@@ -30,6 +31,7 @@ import type {
   FscpV2SendRetryRequest,
   FscpV2SentDto,
   FscpV2SessionDto,
+  FscpV2SignDeviceApprovalRequest,
 } from "./bridge";
 
 type CommandCall = { kind: number; requestId: number; payload: string | null };
@@ -94,10 +96,11 @@ describe("the published ABI numbering", () => {
     expect(eventMask(EVENT_KIND.fscpV2Bundles)).toBe(1 << 13);
     expect(eventMask(EVENT_KIND.fscpV2SafetyNumber)).toBe(1 << 14);
     expect(eventMask(EVENT_KIND.fscpV2SendRetry)).toBe(1 << 15);
-    expect(ALL_EVENTS_MASK).toBe(0xffff);
+    expect(eventMask(EVENT_KIND.fscpV2DeviceApproval)).toBe(1 << 16);
+    expect(ALL_EVENTS_MASK).toBe(0x1ffff);
     expect(FFI_MAX_PAYLOAD).toBe(256 * 1024);
     expect(eventMask(0)).toBe(0);
-    expect(eventMask(EVENT_KIND.fscpV2SendRetry + 1)).toBe(0);
+    expect(eventMask(EVENT_KIND.fscpV2DeviceApproval + 1)).toBe(0);
   });
 
   it("refuses an unknown native status code instead of returning undefined", () => {
@@ -416,14 +419,14 @@ describe("the FCS-2 directed-session surface (bridge schema v4)", () => {
     };
     native.emit(frame(EVENT_KIND.fscpV2Bundles, bundles));
     native.emit(frame(EVENT_KIND.fscpV2SendRetry, {}));
-    native.emit(frame(EVENT_KIND.fscpV2SendRetry + 1, {}));
+    native.emit(frame(EVENT_KIND.fscpV2DeviceApproval + 1, {}));
 
     expect(seen.map((value) => value.kind)).toEqual([
       EVENT_KIND.fscpV2Bundles,
       EVENT_KIND.fscpV2SendRetry,
     ]);
 
-    native.pollEvents = () => [frame(EVENT_KIND.fscpV2SendRetry + 1, {})];
+    native.pollEvents = () => [frame(EVENT_KIND.fscpV2DeviceApproval + 1, {})];
     expect(() => bridge.pollEvents()).toThrow(/malformed event frame/);
   });
 
@@ -480,7 +483,7 @@ describe("the device-bundle read surface (bridge schema v5)", () => {
     expect(COMMAND_KIND.fscpV2DeviceBundles).toBe(17);
     expect(eventMask(EVENT_KIND.fscpV2Bundles)).toBe(1 << 13);
     expect(eventMask(EVENT_KIND.fscpV2Bundles) & ALL_EVENTS_MASK).toBe(1 << 13);
-    expect(eventMask(EVENT_KIND.fscpV2SendRetry + 1)).toBe(0);
+    expect(eventMask(EVENT_KIND.fscpV2DeviceApproval + 1)).toBe(0);
   });
 
   it("decodes the bundles event with both public bundles preserved", () => {
@@ -525,12 +528,12 @@ describe("the safety-number and send-retry surface (bridge schema v6)", () => {
     expect(COMMAND_KIND.fscpV2SendRetry).toBe(19);
   });
 
-  it("maps event 16 to mask bit 15 and refuses event 17", () => {
+  it("maps event 16 to mask bit 15 and refuses the next undefined kind", () => {
     expect(eventMask(EVENT_KIND.fscpV2SafetyNumber)).toBe(1 << 14);
     expect(eventMask(EVENT_KIND.fscpV2SendRetry)).toBe(1 << 15);
     expect(eventMask(EVENT_KIND.fscpV2SafetyNumber) & ALL_EVENTS_MASK).toBe(1 << 14);
     expect(eventMask(EVENT_KIND.fscpV2SendRetry) & ALL_EVENTS_MASK).toBe(1 << 15);
-    expect(eventMask(EVENT_KIND.fscpV2SendRetry + 1)).toBe(0);
+    expect(eventMask(EVENT_KIND.fscpV2DeviceApproval + 1)).toBe(0);
 
     const native = fakeNative();
     const bridge = createFloraClientFfiBridge(native);
@@ -541,7 +544,7 @@ describe("the safety-number and send-retry surface (bridge schema v6)", () => {
     bridge.subscribe([EVENT_KIND.fscpV2SendRetry]);
 
     native.emit(frame(EVENT_KIND.fscpV2SendRetry, {}));
-    native.emit(frame(EVENT_KIND.fscpV2SendRetry + 1, {}));
+    native.emit(frame(EVENT_KIND.fscpV2DeviceApproval + 1, {}));
 
     expect(seen.map((value) => value.kind)).toEqual([EVENT_KIND.fscpV2SendRetry]);
   });
@@ -609,6 +612,57 @@ describe("the safety-number and send-retry surface (bridge schema v6)", () => {
     ]);
     expect(JSON.parse(String(native.commands[0].payload))).toEqual(safetyRequest);
     expect(JSON.parse(String(native.commands[1].payload))).toEqual(retryRequest);
+  });
+});
+
+describe("the device-approval surface (bridge schema v7)", () => {
+  it("pins the device-approval event and command to the ABI numbering", () => {
+    expect(EVENT_KIND.fscpV2DeviceApproval).toBe(17);
+    expect(COMMAND_KIND.fscpV2SignDeviceApproval).toBe(20);
+    expect(eventMask(EVENT_KIND.fscpV2DeviceApproval)).toBe(1 << 16);
+    expect(eventMask(EVENT_KIND.fscpV2DeviceApproval) & ALL_EVENTS_MASK).toBe(1 << 16);
+    expect(ALL_EVENTS_MASK).toBe(0x1ffff);
+    expect(eventMask(EVENT_KIND.fscpV2DeviceApproval + 1)).toBe(0);
+  });
+
+  it("decodes the device-approval event into its contract DTO", () => {
+    const approval: FscpV2DeviceApprovalDto = {
+      requestId: 41,
+      approvingDeviceUuid: "approver-device",
+      approvalSignatureBase64Url: "ed25519-signature",
+      approvalMlDsa65SignatureBase64Url: "ml-dsa-65-signature",
+    };
+
+    const decoded = decodeBridgeEvent({
+      ...frame(EVENT_KIND.fscpV2DeviceApproval, approval),
+      kind: EVENT_KIND.fscpV2DeviceApproval,
+    });
+
+    expect(decoded).toEqual(approval);
+  });
+
+  it("serializes the signDeviceApproval command with its exact fields", () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const request: FscpV2SignDeviceApprovalRequest = {
+      ownerUserUuid: "owner-1",
+      approvingDeviceUuid: "approver-device",
+      approvingDeviceStatus: "active",
+      keyEpochId: "epoch-1",
+      newDeviceUuid: "new-device",
+      newDeviceKeyId: "new-device-key",
+      newDeviceSigningEd25519PublicKeyBase64Url: "ed-public",
+      newDeviceSigningMlDsa65PublicKeyBase64Url: "ml-dsa-public",
+    };
+
+    bridge.command(COMMAND_KIND.fscpV2SignDeviceApproval, request);
+
+    expect(native.commands[0]).toEqual({
+      kind: COMMAND_KIND.fscpV2SignDeviceApproval,
+      requestId: 1,
+      payload: JSON.stringify(request),
+    });
+    expect(JSON.parse(String(native.commands[0].payload))).toEqual(request);
   });
 });
 

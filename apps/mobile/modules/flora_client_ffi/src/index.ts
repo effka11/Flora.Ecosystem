@@ -9,6 +9,7 @@ import {
 
 export * from "./bridge";
 export * from "./v2";
+export * from "./v2_approve";
 export * from "./v2_enrollment";
 export * from "./v2_host";
 

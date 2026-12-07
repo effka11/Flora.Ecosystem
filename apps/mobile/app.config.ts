@@ -2,6 +2,8 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
 
 const PRODUCTION_PACKAGE = "social.flora.mobile";
 const DEVELOPMENT_PACKAGE = "social.flora.mobile.dev";
+/** Set by the operator as FLORA_APP_STORE_URL while the App Store listing / numeric id is not fixed in the repository. */
+const IOS_APP_STORE_URL = process.env.FLORA_APP_STORE_URL ?? "";
 
 const PROD_ICON = "./assets/images/icon.png";
 const DEV_ICON = "./assets/images/icon-dev.png";
@@ -79,6 +81,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       sideloadUpdates,
       /** EAS Play AAB — never prompt for install-unknown-apps. */
       playStoreBuild: playBuild,
+      /** App Store listing for the upgrade wall, empty until FLORA_APP_STORE_URL is set. */
+      storeLinks: { ios: IOS_APP_STORE_URL },
       /** Cloudflare Social and Gov CDN — Linking without a rebuild of host names. */
       floraPublicOrigins: {
         socialCdn: "https://social.flora-s.net",

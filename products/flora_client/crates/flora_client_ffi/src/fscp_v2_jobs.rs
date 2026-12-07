@@ -15,20 +15,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use flora_client_bridge_contracts::generated::FscpV2SafetyNumberDtoSafetyNumber;
 use flora_client_bridge_contracts::{
-    FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto,
-    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
-    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest,
-    FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
-    FscpV2SendAttemptOutcome, FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction,
-    FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto,
-    FscpV2SessionDto,
+    FscpV2DeviceApprovalDto, FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto,
+    FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto, FscpV2EstablishInboundRequest,
+    FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2MaterialEnsureRequest,
+    FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto,
+    FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome,
+    FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction, FscpV2SendRetryDto,
+    FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto,
+    FscpV2SignDeviceApprovalRequest,
 };
 use flora_client_native::{
     FscpV2DeviceMaterialSpecV2, FscpV2ReceiveOutcomeV2, HandshakeInputV2, NativeV2DeviceRef,
     NativeV2Handshake, NativeV2InboundSessionRequest, NativeV2ReceiveDmRequest,
     NativeV2SafetyIdentity, NativeV2SendAttemptOutcome, NativeV2SendDmRequest,
-    NativeV2SendRecipient, NativeV2SendRetryAction, NativeV2SenderDeviceStatus, NativeV2Stores,
-    encode_base64url_v2, safety_number_v2_hex,
+    NativeV2SendRecipient, NativeV2SendRetryAction, NativeV2SenderDeviceStatus,
+    NativeV2SignDeviceApproval, NativeV2Stores, encode_base64url_v2, safety_number_v2_hex,
 };
 use uuid::Uuid;
 
@@ -95,6 +96,46 @@ fn bundle_object(bundle: serde_json::Value) -> Option<serde_json::Map<String, se
     match bundle {
         serde_json::Value::Object(map) => Some(map),
         _ => None,
+    }
+}
+
+/// `fscp.v2.signDeviceApproval`: sign the exact §3.4 preimage with the stored device keys.
+///
+/// Only the approving uuid and both signature halves leave the store. The status literal is
+/// narrowed here, so an unknown value is refused before the kernel sees it (the bridge enum is
+/// already closed; this keeps the native parse explicit).
+pub(crate) fn sign_device_approval(
+    request_id: u64,
+    request: FscpV2SignDeviceApprovalRequest,
+) -> JobOutcome {
+    let store = match store_of(&request.owner_user_uuid) {
+        Ok(store) => store,
+        Err(error) => return blank_owner(error),
+    };
+    let approving_device_status = match request.approving_device_status {
+        FscpV2DeviceApproverStatus::Active => "active",
+        FscpV2DeviceApproverStatus::Pending => "pending",
+        FscpV2DeviceApproverStatus::Revoked => "revoked",
+    };
+    let store = lock_store(&store);
+    match store.sign_device_approval(NativeV2SignDeviceApproval {
+        approving_device_uuid: &request.approving_device_uuid,
+        approving_device_status,
+        key_epoch_id: &request.key_epoch_id,
+        new_device_uuid: &request.new_device_uuid,
+        new_device_key_id: &request.new_device_key_id,
+        new_device_signing_ed25519_public_key_base64_url: &request
+            .new_device_signing_ed25519_public_key_base64_url,
+        new_device_signing_ml_dsa65_public_key_base64_url: &request
+            .new_device_signing_ml_dsa65_public_key_base64_url,
+    }) {
+        Ok(approval) => JobOutcome::V2DeviceApproval(FscpV2DeviceApprovalDto {
+            request_id,
+            approving_device_uuid: approval.approving_device_uuid,
+            approval_signature_base64_url: approval.approval_signature_base64_url,
+            approval_ml_dsa65_signature_base64_url: approval.approval_ml_dsa65_signature_base64_url,
+        }),
+        Err(error) => failed("fscp.v2.signDeviceApproval", format!("{error}")),
     }
 }
 

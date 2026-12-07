@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use flora_tokens::{
-    ColorsDoc, GridDoc, generate_design_rust, generate_i18n_rust, generate_tokens_css,
+    ColorsDoc, GridDoc, generate_design_kotlin, generate_design_rust, generate_design_swift,
+    generate_i18n_kotlin, generate_i18n_rust, generate_i18n_swift, generate_tokens_css,
     parse_catalog, validate_catalogs,
 };
 
@@ -30,6 +31,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         generate_design_rust(&grid, &colors),
     )?;
     std::fs::write(
+        generated.join("design_tokens.kt"),
+        generate_design_kotlin(&grid, &colors),
+    )?;
+    std::fs::write(
+        generated.join("design_tokens.swift"),
+        generate_design_swift(&grid, &colors),
+    )?;
+    std::fs::write(
         generated.join("tokens.css"),
         generate_tokens_css(&grid, &colors),
     )?;
@@ -37,8 +46,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         generated.join("i18n_keys.rs"),
         generate_i18n_rust(&catalogs)?,
     )?;
+    std::fs::write(
+        generated.join("i18n_keys.kt"),
+        generate_i18n_kotlin(&catalogs)?,
+    )?;
+    std::fs::write(
+        generated.join("i18n_keys.swift"),
+        generate_i18n_swift(&catalogs)?,
+    )?;
     println!(
-        "flora-tokens: regenerated design_tokens.rs, tokens.css, i18n_keys.rs ({} keys, {} locales)",
+        "flora-tokens: regenerated design_tokens.rs, design_tokens.kt, design_tokens.swift, tokens.css, i18n_keys.rs, i18n_keys.kt, i18n_keys.swift ({} keys, {} locales)",
         en.len(),
         catalogs.len()
     );

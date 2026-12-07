@@ -108,8 +108,11 @@ pub mod event_kind {
     /// `fscp.v2.sendRetry`: retry decision of `fscp.v2.sendRetry`; payload is the bridge
     /// `FscpV2SendRetryDto`.
     pub const FSCP_V2_SEND_RETRY: u32 = 16;
+    /// `fscp.v2.deviceApproval`: both hybrid halves of one §3.4 device approval; payload is the
+    /// bridge `FscpV2DeviceApprovalDto`.
+    pub const FSCP_V2_DEVICE_APPROVAL: u32 = 17;
     /// Number of defined event kinds.
-    pub const COUNT: u32 = 16;
+    pub const COUNT: u32 = 17;
 }
 
 /// Numeric command kinds.
@@ -165,6 +168,9 @@ pub mod command_kind {
     /// `fscp.v2.sendRetry`: payload is the bridge `FscpV2SendRetryRequest`; asynchronous, answers
     /// with the `fscp.v2.sendRetry` event (`feature = "fcs2"`).
     pub const FSCP_V2_SEND_RETRY: u32 = 19;
+    /// `fscp.v2.signDeviceApproval`: payload is the bridge `FscpV2SignDeviceApprovalRequest`;
+    /// asynchronous, answers with the `fscp.v2.deviceApproval` event (`feature = "fcs2"`).
+    pub const FSCP_V2_SIGN_DEVICE_APPROVAL: u32 = 20;
 }
 
 /// One event frame header: a fixed `#[repr(C)]` prefix followed by `payload_len` UTF-8 JSON
@@ -279,9 +285,10 @@ mod tests {
         assert_eq!(event_mask(event_kind::FSCP_V2_BUNDLES), 1 << 13);
         assert_eq!(event_mask(event_kind::FSCP_V2_SAFETY_NUMBER), 1 << 14);
         assert_eq!(event_mask(event_kind::FSCP_V2_SEND_RETRY), 1 << 15);
-        assert_eq!(all_events_mask(), 0xffff);
+        assert_eq!(event_mask(event_kind::FSCP_V2_DEVICE_APPROVAL), 1 << 16);
+        assert_eq!(all_events_mask(), 0x1ffff);
         assert_eq!(event_mask(0), 0);
-        assert_eq!(event_mask(17), 0);
+        assert_eq!(event_mask(18), 0);
         assert_eq!(event_mask(event_kind::COUNT + 1), 0);
     }
 
@@ -290,13 +297,14 @@ mod tests {
         assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
         assert_eq!(
             event_kind::COUNT,
-            16,
-            "seven FCS-2 result events were appended"
+            17,
+            "eight FCS-2 result events were appended"
         );
         assert_eq!(command_kind::FSCP_V2_RECEIVE_DM, 16);
         assert_eq!(command_kind::FSCP_V2_DEVICE_BUNDLES, 17);
         assert_eq!(command_kind::FSCP_V2_SAFETY_NUMBER, 18);
         assert_eq!(command_kind::FSCP_V2_SEND_RETRY, 19);
+        assert_eq!(command_kind::FSCP_V2_SIGN_DEVICE_APPROVAL, 20);
         let header = include_str!("../include/flora_client_ffi.h");
         assert!(
             header.contains("FLORA_FFI_MAX_PAYLOAD (256u * 1024u)"),
@@ -386,6 +394,14 @@ mod tests {
         );
         assert!(
             header.contains("FLORA_FFI_COMMAND_FSCP_V2_SEND_RETRY = 19"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_EVENT_FSCP_V2_DEVICE_APPROVAL = 17"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_V2_SIGN_DEVICE_APPROVAL = 20"),
             "{header}"
         );
     }

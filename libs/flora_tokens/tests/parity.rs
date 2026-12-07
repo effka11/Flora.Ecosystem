@@ -7,7 +7,8 @@ use flora_tokens::{
     ColorsDoc, DESIGN_COLORS_JSON, DESIGN_GRID_JSON, GRID_FINE_PX, GRID_MOBILE_TEMPLATES,
     GRID_PRIMARY_PX, GRID_WEB_COLS, GRID_WEB_ROWS, GRID_WEB_SCALES, GridDoc, I18N_AR_COMMON,
     I18N_EN_COMMON, I18N_RU_COMMON, LOCALES, SILVER_LEVELS, SPX_LADDER, TOKENS_CSS,
-    generate_design_rust, generate_i18n_rust, generate_tokens_css, grid_step, grid_step_fine,
+    generate_design_kotlin, generate_design_rust, generate_design_swift, generate_i18n_kotlin,
+    generate_i18n_rust, generate_i18n_swift, generate_tokens_css, grid_step, grid_step_fine,
     parse_catalog, parse_message, validate_catalogs, web_canvas_size,
 };
 
@@ -107,6 +108,16 @@ fn generated_files_are_current() {
         normalize(include_str!("../generated/tokens.css")),
         "tokens.css is stale; run the generator"
     );
+    assert_eq!(
+        normalize(&generate_design_kotlin(&grid, &colors)),
+        normalize(include_str!("../generated/design_tokens.kt")),
+        "design_tokens.kt is stale; run the generator"
+    );
+    assert_eq!(
+        normalize(&generate_design_swift(&grid, &colors)),
+        normalize(include_str!("../generated/design_tokens.swift")),
+        "design_tokens.swift is stale; run the generator"
+    );
     let en = parse_catalog(I18N_EN_COMMON).expect("en");
     let ru = parse_catalog(I18N_RU_COMMON).expect("ru");
     let ar = parse_catalog(I18N_AR_COMMON).expect("ar");
@@ -115,6 +126,16 @@ fn generated_files_are_current() {
         normalize(&generate_i18n_rust(&catalogs).expect("i18n keys")),
         normalize(include_str!("../generated/i18n_keys.rs")),
         "i18n_keys.rs is stale; run the generator"
+    );
+    assert_eq!(
+        normalize(&generate_i18n_kotlin(&catalogs).expect("kotlin i18n keys")),
+        normalize(include_str!("../generated/i18n_keys.kt")),
+        "i18n_keys.kt is stale; run the generator"
+    );
+    assert_eq!(
+        normalize(&generate_i18n_swift(&catalogs).expect("swift i18n keys")),
+        normalize(include_str!("../generated/i18n_keys.swift")),
+        "i18n_keys.swift is stale; run the generator"
     );
 }
 

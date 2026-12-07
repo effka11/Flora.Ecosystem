@@ -21,6 +21,7 @@ import {
   type FloraClientFfiBridge,
   type FloraClientFfiCommandTicket,
   type FloraClientFfiFrame,
+  type FscpV2DeviceApprovalDto,
   type FscpV2DeviceBundlesDto,
   type FscpV2DeviceBundlesRequest,
   type FscpV2EstablishInboundRequest,
@@ -38,6 +39,7 @@ import {
   type FscpV2SendRetryRequest,
   type FscpV2SentDto,
   type FscpV2SessionDto,
+  type FscpV2SignDeviceApprovalRequest,
 } from "./bridge";
 
 /** Default wait for one v2 result event; matches the core transport wait (`ffi_abi.md` §2.1). */
@@ -90,6 +92,7 @@ export type FscpV2Commands = {
   deviceBundles(request: FscpV2DeviceBundlesRequest): Promise<FscpV2DeviceBundlesDto>;
   safetyNumber(request: FscpV2SafetyNumberRequest): Promise<FscpV2SafetyNumberDto>;
   sendRetry(request: FscpV2SendRetryRequest): Promise<FscpV2SendRetryDto>;
+  signDeviceApproval(request: FscpV2SignDeviceApprovalRequest): Promise<FscpV2DeviceApprovalDto>;
   cancel(requestId: number): void;
   dispose(): void;
   pendingCount(): number;
@@ -103,6 +106,7 @@ const V2_EVENT_KINDS: readonly FfiEventKind[] = [
   EVENT_KIND.fscpV2Bundles,
   EVENT_KIND.fscpV2SafetyNumber,
   EVENT_KIND.fscpV2SendRetry,
+  EVENT_KIND.fscpV2DeviceApproval,
   EVENT_KIND.commandCompleted,
 ];
 
@@ -258,6 +262,25 @@ function isSendRetry(payload: unknown, requestId: number): payload is FscpV2Send
   );
 }
 
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isDeviceApproval(
+  payload: unknown,
+  requestId: number,
+): payload is FscpV2DeviceApprovalDto {
+  if (!isRecord(payload)) {
+    return false;
+  }
+  return (
+    payload.requestId === requestId &&
+    isNonBlankString(payload.approvingDeviceUuid) &&
+    isNonBlankString(payload.approvalSignatureBase64Url) &&
+    isNonBlankString(payload.approvalMlDsa65SignatureBase64Url)
+  );
+}
+
 function isResultPayload(kind: number, payload: unknown, requestId: number): boolean {
   switch (kind) {
     case EVENT_KIND.fscpV2MaterialState:
@@ -274,6 +297,8 @@ function isResultPayload(kind: number, payload: unknown, requestId: number): boo
       return isSafetyNumber(payload, requestId);
     case EVENT_KIND.fscpV2SendRetry:
       return isSendRetry(payload, requestId);
+    case EVENT_KIND.fscpV2DeviceApproval:
+      return isDeviceApproval(payload, requestId);
     default:
       return false;
   }
@@ -301,7 +326,7 @@ function toFfiStatus(code: number | null): FfiStatus | null {
 /**
  * Bind the correlated layer to a bridge.
  *
- * Subscribes once to the seven v2 result kinds plus `command.completed`; every method returns a
+ * Subscribes once to the eight v2 result kinds plus `command.completed`; every method returns a
  * promise settled by the event carrying its `requestId`. Options are validated here, so a bad
  * `timeoutMs` fails before any native subscription exists.
  */
@@ -459,7 +484,7 @@ export function createFscpV2Commands(
     }
     if (
       frame.kind >= EVENT_KIND.fscpV2MaterialState &&
-      frame.kind <= EVENT_KIND.fscpV2SendRetry
+      frame.kind <= EVENT_KIND.fscpV2DeviceApproval
     ) {
       handleResultEvent(frame);
     }
@@ -552,6 +577,8 @@ export function createFscpV2Commands(
       run(COMMAND_KIND.fscpV2SafetyNumber, request, EVENT_KIND.fscpV2SafetyNumber),
     sendRetry: (request) =>
       run(COMMAND_KIND.fscpV2SendRetry, request, EVENT_KIND.fscpV2SendRetry),
+    signDeviceApproval: (request) =>
+      run(COMMAND_KIND.fscpV2SignDeviceApproval, request, EVENT_KIND.fscpV2DeviceApproval),
     cancel: (requestId) => {
       cancelBestEffort(requestId);
       const entry = pending.get(requestId);

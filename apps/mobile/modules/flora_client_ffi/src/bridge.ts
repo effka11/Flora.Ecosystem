@@ -3,7 +3,7 @@
  *
  * Contract: `documents/security/ffi_abi.md` (envelope, command/event kinds, delivery policy) and
  * `flora-client-bridge-contracts` (payload DTOs, `BRIDGE_ABI_VERSION = 1`,
- * `BRIDGE_SCHEMA_VERSION = 6`). This file is plain TypeScript without Expo imports so the wrapper
+ * `BRIDGE_SCHEMA_VERSION = 7`). This file is plain TypeScript without Expo imports so the wrapper
  * can be exercised with a fake native module; `index.ts` binds it to the real Expo module.
  *
  * Token-free by construction: the ABI never carries access tokens, keys, cookies or raw state to
@@ -20,8 +20,8 @@ export const FFI_ENVELOPE_SIZE = 24;
 /** Maximum JSON payload of one command or event (`FFI_MAX_PAYLOAD`, bridge v6: 256 KiB). */
 export const FFI_MAX_PAYLOAD = 256 * 1024;
 
-/** Mask of every defined event kind (`event_kind::COUNT = 16`). */
-export const ALL_EVENTS_MASK = 0xffff;
+/** Mask of every defined event kind (`event_kind::COUNT = 17`). */
+export const ALL_EVENTS_MASK = 0x1ffff;
 
 /** Return codes of the ABI (`flora_ffi_status`). */
 export const FFI_STATUS = {
@@ -59,6 +59,7 @@ export const EVENT_KIND = {
   fscpV2Bundles: 14,
   fscpV2SafetyNumber: 15,
   fscpV2SendRetry: 16,
+  fscpV2DeviceApproval: 17,
 } as const;
 
 export type FfiEventKind = (typeof EVENT_KIND)[keyof typeof EVENT_KIND];
@@ -84,13 +85,14 @@ export const COMMAND_KIND = {
   fscpV2DeviceBundles: 17,
   fscpV2SafetyNumber: 18,
   fscpV2SendRetry: 19,
+  fscpV2SignDeviceApproval: 20,
 } as const;
 
 export type FfiCommandKind = (typeof COMMAND_KIND)[keyof typeof COMMAND_KIND];
 
 /** Subscription bit of one event kind; `0` for an undefined kind. */
 export function eventMask(kind: number): number {
-  return kind >= 1 && kind <= EVENT_KIND.fscpV2SendRetry ? 1 << (kind - 1) : 0;
+  return kind >= 1 && kind <= EVENT_KIND.fscpV2DeviceApproval ? 1 << (kind - 1) : 0;
 }
 
 const FFI_STATUS_VALUES: readonly number[] = Object.values(FFI_STATUS);
@@ -473,6 +475,38 @@ export type FscpV2SendRetryDto = {
   wire: string | null;
 };
 
+/**
+ * `FscpV2DeviceApproverStatus` — registry lifecycle of the approving device; the kernel accepts
+ * only `active` as an approver and refuses `pending`, `revoked` and any other literal.
+ */
+export type FscpV2DeviceApproverStatus = "active" | "pending" | "revoked";
+
+/**
+ * `FscpV2SignDeviceApprovalRequest` — the approving device signs the exact device-approve
+ * preimage with its stored identity keys; only the new device public signing halves travel.
+ */
+export type FscpV2SignDeviceApprovalRequest = {
+  ownerUserUuid: string;
+  approvingDeviceUuid: string;
+  approvingDeviceStatus: FscpV2DeviceApproverStatus;
+  keyEpochId: string;
+  newDeviceUuid: string;
+  newDeviceKeyId: string;
+  newDeviceSigningEd25519PublicKeyBase64Url: string;
+  newDeviceSigningMlDsa65PublicKeyBase64Url: string;
+};
+
+/**
+ * `FscpV2DeviceApprovalDto` — the approving device and both signature halves over the exact
+ * device-approve preimage; private key material never crosses the bridge.
+ */
+export type FscpV2DeviceApprovalDto = {
+  requestId: number;
+  approvingDeviceUuid: string;
+  approvalSignatureBase64Url: string;
+  approvalMlDsa65SignatureBase64Url: string;
+};
+
 /** Payload type per event kind, mirroring the numeric ABI numbering. */
 export type BridgeEventPayloads = {
   // 1 bridge.ready
@@ -507,6 +541,8 @@ export type BridgeEventPayloads = {
   15: FscpV2SafetyNumberDto;
   // 16 fscp.v2.sendRetry
   16: FscpV2SendRetryDto;
+  // 17 fscp.v2.deviceApproval
+  17: FscpV2DeviceApprovalDto;
 };
 
 /** One drained frame: the ABI envelope header plus the UTF-8 JSON payload it carries. */
@@ -583,6 +619,7 @@ const ALL_EVENT_KINDS: readonly FfiEventKind[] = [
   EVENT_KIND.fscpV2Bundles,
   EVENT_KIND.fscpV2SafetyNumber,
   EVENT_KIND.fscpV2SendRetry,
+  EVENT_KIND.fscpV2DeviceApproval,
 ];
 
 /** Decode one frame payload into its contract DTO; throws on malformed JSON. */
@@ -601,7 +638,7 @@ function isFrame(value: unknown): value is FloraClientFfiFrame {
     typeof frame.kind === "number" &&
     Number.isInteger(frame.kind) &&
     frame.kind >= 1 &&
-    frame.kind <= EVENT_KIND.fscpV2SendRetry &&
+    frame.kind <= EVENT_KIND.fscpV2DeviceApproval &&
     typeof frame.generation === "number" &&
     Number.isSafeInteger(frame.generation) &&
     typeof frame.payloadVersion === "number" &&

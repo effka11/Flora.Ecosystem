@@ -22,7 +22,7 @@ use flora_client_bridge_contracts::{
 use flora_client_bridge_contracts::{
     FscpV2DeviceBundlesRequest, FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest,
     FscpV2MaterialEnsureRequest, FscpV2ReceiveDmRequest, FscpV2SafetyNumberRequest,
-    FscpV2SendDmRequest, FscpV2SendRetryRequest,
+    FscpV2SendDmRequest, FscpV2SendRetryRequest, FscpV2SignDeviceApprovalRequest,
 };
 use flora_client_native::{NativeClock, SessionController, SessionState};
 #[cfg(feature = "fcs2")]
@@ -315,6 +315,10 @@ impl Runtime {
             #[cfg(feature = "fcs2")]
             command_kind::FSCP_V2_SEND_RETRY => {
                 self.submit_async(request_id, payload, parse_v2_send_retry)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_SIGN_DEVICE_APPROVAL => {
+                self.submit_async(request_id, payload, parse_v2_sign_device_approval)
             }
             command_kind::TRANSPORT_RESPONSE => self.transport_response(request_id, payload),
             #[cfg(test)]
@@ -894,4 +898,11 @@ fn parse_v2_send_retry(payload: &[u8]) -> Option<AsyncJob> {
     serde_json::from_slice::<FscpV2SendRetryRequest>(payload)
         .ok()
         .map(AsyncJob::V2SendRetry)
+}
+
+#[cfg(feature = "fcs2")]
+fn parse_v2_sign_device_approval(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2SignDeviceApprovalRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2SignDeviceApproval)
 }

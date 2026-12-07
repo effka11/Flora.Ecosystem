@@ -30,12 +30,13 @@ use crate::generated::bridge_contracts::{
     BridgeHandshake, BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
-    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
-    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceivedDto,
-    FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendDmRequest,
-    FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SentDto, FscpV2SessionDto,
-    SessionSignOutRequest, SessionStateDto, StateSnapshotDto, StateSnapshotRequest,
+    FscpSyncOnLoginRequest, FscpV2DeviceApprovalDto, FscpV2DeviceBundlesDto,
+    FscpV2DeviceBundlesRequest, FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest,
+    FscpV2HandshakeDto, FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto,
+    FscpV2ReceiveDmRequest, FscpV2ReceivedDto, FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto,
+    FscpV2SafetyNumberRequest, FscpV2SendDmRequest, FscpV2SendRetryDto, FscpV2SendRetryRequest,
+    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest, SessionSignOutRequest,
+    SessionStateDto, StateSnapshotDto, StateSnapshotRequest,
 };
 use crate::generated::epoch_check::{FscpEpochCheckRequest, FscpEpochCheckResponse};
 use crate::generated::feed::{
@@ -291,6 +292,22 @@ pub const FSCP_V2_SEND_RETRY_GREEN: &str =
 /// `FscpV2SendRetryDto` with an undeclared action; must be rejected.
 pub const FSCP_V2_SEND_RETRY_UNKNOWN_ACTION: &str =
     "artifacts/contracts/bridge/fixtures/fscp_v2_send_retry.red.unknown_action.json";
+/// Valid `FscpV2SignDeviceApprovalRequest` (active approver, both new-device public halves).
+pub const FSCP_V2_SIGN_DEVICE_APPROVAL_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_sign_device_approval_request.green.json";
+/// `FscpV2SignDeviceApprovalRequest` with an undeclared approver status; must be rejected.
+pub const FSCP_V2_SIGN_DEVICE_APPROVAL_REQUEST_UNKNOWN_STATUS: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_sign_device_approval_request.red.unknown_status.json";
+/// `FscpV2SignDeviceApprovalRequest` without `newDeviceKeyId`; must be rejected.
+pub const FSCP_V2_SIGN_DEVICE_APPROVAL_REQUEST_MISSING_NEW_DEVICE_KEY: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_sign_device_approval_request.red.missing_new_device_key.json";
+/// Valid `FscpV2DeviceApprovalDto` (both approval signature halves).
+pub const FSCP_V2_DEVICE_APPROVAL_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_device_approval.green.json";
+/// `FscpV2DeviceApprovalDto` with an undeclared (private-key-shaped) field; must be rejected.
+pub const FSCP_V2_DEVICE_APPROVAL_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_device_approval.red.unknown_field.json";
+/// `FscpV2DeviceApprovalDto` with a negative request id; must be rejected.
+pub const FSCP_V2_DEVICE_APPROVAL_NEGATIVE_REQUEST_ID: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_device_approval.red.negative_request_id.json";
 /// Generated `FscpContractsManifest` schema.
 pub const FSCP_CONTRACTS_SCHEMA: &str = "artifacts/contracts/fscp-contracts.schema.json";
 
@@ -776,8 +793,9 @@ const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// camelCase (`ffi_abi.md` §2, ADR-22). Version 2 adds the async FSCP surface and the host
 /// transport seam; version 3 adds the local material lifecycle; version 4 the FCS-2
 /// directed-session surface; version 5 the device-bundle read surface; version 6 the
-/// safety-number v2 and exact-wire send-retry surfaces (`FCS2-5b`).
-const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 36] = [
+/// safety-number v2 and exact-wire send-retry surfaces; version 7 the device-approval signing
+/// surface (`FCS2-5b`).
+const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 38] = [
     ("BridgeHandshake", &["bridge_abi_version", "ui_build_id"]),
     (
         "BridgeTransportRequestDto",
@@ -851,6 +869,15 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 36] = [
             "ownerUserUuid",
             "preferBackupOverLocal",
             "skipKeyBackupUpload",
+        ],
+    ),
+    (
+        "FscpV2DeviceApprovalDto",
+        &[
+            "approvalMlDsa65SignatureBase64Url",
+            "approvalSignatureBase64Url",
+            "approvingDeviceUuid",
+            "requestId",
         ],
     ),
     (
@@ -998,6 +1025,19 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 36] = [
     ("FscpV2SentDto", &["messageUuid", "requestId", "wire"]),
     ("FscpV2SessionDto", &["handshake", "requestId", "sessionId"]),
     (
+        "FscpV2SignDeviceApprovalRequest",
+        &[
+            "approvingDeviceStatus",
+            "approvingDeviceUuid",
+            "keyEpochId",
+            "newDeviceKeyId",
+            "newDeviceSigningEd25519PublicKeyBase64Url",
+            "newDeviceSigningMlDsa65PublicKeyBase64Url",
+            "newDeviceUuid",
+            "ownerUserUuid",
+        ],
+    ),
+    (
         "SessionSignOutRequest",
         &["ownerUserUuid", "wipeLocalMaterial"],
     ),
@@ -1018,7 +1058,7 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 36] = [
     ("StateSnapshotRequest", &["kinds"]),
 ];
 /// The bridge command/event `$defs` enums and their closed vocabularies, in declaration order.
-const BRIDGE_ENUMS: [(&str, &[&str]); 14] = [
+const BRIDGE_ENUMS: [(&str, &[&str]); 15] = [
     ("BridgeCommandStatus", &["ok", "rejected", "cancelled"]),
     (
         "BridgeFscpBackupSkipReason",
@@ -1081,6 +1121,10 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 14] = [
         &["ok", "network", "timeout", "protocol"],
     ),
     (
+        "FscpV2DeviceApproverStatus",
+        &["active", "pending", "revoked"],
+    ),
+    (
         "FscpV2ReceiveOutcome",
         &["opened", "stored", "dropped", "rejected"],
     ),
@@ -1104,7 +1148,7 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 14] = [
     ),
 ];
 /// Bridge counter fields: non-negative `uint64` inside the JS safe-integer range.
-const BRIDGE_COUNTERS: [(&str, &str); 23] = [
+const BRIDGE_COUNTERS: [(&str, &str); 24] = [
     ("BridgeTransportRequestDto", "transportId"),
     ("BridgeTransportResponseDto", "transportId"),
     ("CommandResultDto", "requestId"),
@@ -1118,6 +1162,7 @@ const BRIDGE_COUNTERS: [(&str, &str); 23] = [
     ("FscpEpochEventDto", "requestId"),
     ("FscpEpochEventDto", "sequence"),
     ("FscpMaterialEventDto", "requestId"),
+    ("FscpV2DeviceApprovalDto", "requestId"),
     ("FscpV2DeviceBundlesDto", "requestId"),
     ("FscpV2MaterialStateDto", "requestId"),
     ("FscpV2ReceivedDto", "requestId"),
@@ -1612,11 +1657,12 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
 /// with explicit nulls, enums are closed, counters are JS-safe `uint64` and the snapshot
 /// request names its kinds (`ffi_abi.md` §1-§4, ADR-22). Version 2 adds the async FSCP commands
 /// and the host transport seam, version 3 the local material lifecycle, version 5 the
-/// device-bundle read surface and version 6 the safety-number v2 and exact-wire send-retry
-/// surfaces, without touching an earlier kind, field or layout.
+/// device-bundle read surface, version 6 the safety-number v2 and exact-wire send-retry
+/// surfaces and version 7 the device-approval signing surface, without touching an earlier
+/// kind, field or layout.
 fn assert_bridge_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(6) {
-        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 6");
+    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(7) {
+        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 7");
     }
     let defs = defs_of(BRIDGE_SCHEMA, schema)?;
     let mut inventory = BRIDGE_OBJECT_FIELDS
@@ -1731,6 +1777,7 @@ fn assert_bridge_contract(schema: &Value) -> Result<()> {
     assert_bridge_v2_surface(defs)?;
     assert_bridge_device_bundles(defs)?;
     assert_bridge_safety_and_retry(defs)?;
+    assert_bridge_device_approval(defs)?;
     Ok(())
 }
 
@@ -1844,6 +1891,64 @@ fn assert_bridge_safety_and_retry(defs: &serde_json::Map<String, Value>) -> Resu
         let property = property_of(BRIDGE_SCHEMA, defs, "FscpV2SendRetryDto", field)?;
         if !declares_nullable_string(property) {
             bail!("{BRIDGE_SCHEMA}: $defs.FscpV2SendRetryDto.{field} must be a string or null");
+        }
+    }
+    Ok(())
+}
+
+/// The device-approval signing surface (`FCS2-5b`, ADR-27): the approver status is the closed
+/// kernel vocabulary, both new-device signing keys travel as non-nullable public halves, and no
+/// private key, passphrase or backup plaintext may name a field (`ffi_abi.md` §2.4,
+/// `fscp_v2.md` §3.4).
+fn assert_bridge_device_approval(defs: &serde_json::Map<String, Value>) -> Result<()> {
+    let status = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2SignDeviceApprovalRequest",
+        "approvingDeviceStatus",
+    )?;
+    if status.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpV2DeviceApproverStatus") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2SignDeviceApprovalRequest.approvingDeviceStatus must reference FscpV2DeviceApproverStatus"
+        );
+    }
+    for (name, field) in [
+        (
+            "FscpV2SignDeviceApprovalRequest",
+            "newDeviceSigningEd25519PublicKeyBase64Url",
+        ),
+        (
+            "FscpV2SignDeviceApprovalRequest",
+            "newDeviceSigningMlDsa65PublicKeyBase64Url",
+        ),
+        ("FscpV2DeviceApprovalDto", "approvalSignatureBase64Url"),
+        (
+            "FscpV2DeviceApprovalDto",
+            "approvalMlDsa65SignatureBase64Url",
+        ),
+    ] {
+        let property = property_of(BRIDGE_SCHEMA, defs, name, field)?;
+        if property.get("type").and_then(Value::as_str) != Some("string") || declares_null(property)
+        {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.{field} must be a non-nullable base64url string");
+        }
+    }
+    for name in ["FscpV2SignDeviceApprovalRequest", "FscpV2DeviceApprovalDto"] {
+        let definition = schema_def(BRIDGE_SCHEMA, defs, name)?;
+        let properties = definition
+            .get("properties")
+            .and_then(Value::as_object)
+            .with_context(|| {
+                format!("{BRIDGE_SCHEMA}: $defs.{name}.properties must be an object")
+            })?;
+        for field in properties.keys() {
+            let lower = field.to_ascii_lowercase();
+            if lower.contains("private") || lower.contains("passphrase") || lower.contains("backup")
+            {
+                bail!(
+                    "{BRIDGE_SCHEMA}: $defs.{name}.{field} must not carry private key material, a passphrase or backup plaintext (ffi_abi.md §6)"
+                );
+            }
         }
     }
     Ok(())
@@ -2790,6 +2895,11 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
         // length and pattern as one contract.
         ("FscpV2SendRetryRequest", FSCP_V2_SEND_RETRY_REQUEST_GREEN),
         ("FscpV2SendRetryDto", FSCP_V2_SEND_RETRY_GREEN),
+        (
+            "FscpV2SignDeviceApprovalRequest",
+            FSCP_V2_SIGN_DEVICE_APPROVAL_REQUEST_GREEN,
+        ),
+        ("FscpV2DeviceApprovalDto", FSCP_V2_DEVICE_APPROVAL_GREEN),
     ] {
         accept_instance(BRIDGE_SCHEMA, schema, definition, fixture)?;
     }
@@ -2828,6 +2938,8 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<FscpV2SafetyNumberDto>(FSCP_V2_SAFETY_NUMBER_GREEN)?;
     accept_fixture::<FscpV2SendRetryRequest>(FSCP_V2_SEND_RETRY_REQUEST_GREEN)?;
     accept_fixture::<FscpV2SendRetryDto>(FSCP_V2_SEND_RETRY_GREEN)?;
+    accept_fixture::<FscpV2SignDeviceApprovalRequest>(FSCP_V2_SIGN_DEVICE_APPROVAL_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2DeviceApprovalDto>(FSCP_V2_DEVICE_APPROVAL_GREEN)?;
 
     for (definition, fixture, why) in [
         (
@@ -3041,6 +3153,26 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             FSCP_V2_SEND_RETRY_UNKNOWN_ACTION,
             "the send-retry action vocabulary is closed",
         ),
+        (
+            "FscpV2SignDeviceApprovalRequest",
+            FSCP_V2_SIGN_DEVICE_APPROVAL_REQUEST_UNKNOWN_STATUS,
+            "the device-approver status vocabulary is closed",
+        ),
+        (
+            "FscpV2SignDeviceApprovalRequest",
+            FSCP_V2_SIGN_DEVICE_APPROVAL_REQUEST_MISSING_NEW_DEVICE_KEY,
+            "every device-approval request field is required",
+        ),
+        (
+            "FscpV2DeviceApprovalDto",
+            FSCP_V2_DEVICE_APPROVAL_UNKNOWN_FIELD,
+            "the device-approval event is closed and carries no private key",
+        ),
+        (
+            "FscpV2DeviceApprovalDto",
+            FSCP_V2_DEVICE_APPROVAL_NEGATIVE_REQUEST_ID,
+            "request ids are non-negative",
+        ),
     ] {
         reject_instance(BRIDGE_SCHEMA, schema, definition, fixture, why)?;
     }
@@ -3153,6 +3285,22 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     reject_fixture::<FscpV2SendRetryDto>(
         FSCP_V2_SEND_RETRY_UNKNOWN_ACTION,
         "the send-retry action vocabulary is closed",
+    )?;
+    reject_fixture::<FscpV2SignDeviceApprovalRequest>(
+        FSCP_V2_SIGN_DEVICE_APPROVAL_REQUEST_UNKNOWN_STATUS,
+        "the device-approver status vocabulary is closed",
+    )?;
+    reject_fixture::<FscpV2SignDeviceApprovalRequest>(
+        FSCP_V2_SIGN_DEVICE_APPROVAL_REQUEST_MISSING_NEW_DEVICE_KEY,
+        "every device-approval request field is required",
+    )?;
+    reject_fixture::<FscpV2DeviceApprovalDto>(
+        FSCP_V2_DEVICE_APPROVAL_UNKNOWN_FIELD,
+        "the device-approval event is closed and carries no private key",
+    )?;
+    reject_fixture::<FscpV2DeviceApprovalDto>(
+        FSCP_V2_DEVICE_APPROVAL_NEGATIVE_REQUEST_ID,
+        "request ids are non-negative",
     )?;
     // `state_snapshot_request.red.empty_kinds.json` is rejected by the schema only: typify has
     // no `minItems` for a `Vec`, so the generated type accepts an empty list and the FFI

@@ -19,6 +19,7 @@ import type {
   FscpV2SafetyNumberRequest,
   FscpV2SendDmRequest,
   FscpV2SendRetryRequest,
+  FscpV2SignDeviceApprovalRequest,
 } from "./bridge";
 import { FscpV2BridgeError, createFscpV2Commands } from "./v2";
 import type { FscpV2Commands } from "./v2";
@@ -157,6 +158,17 @@ const RETRY_REQUEST: FscpV2SendRetryRequest = {
   regeneratedMessageUuid: "message-2",
 };
 
+const SIGN_APPROVAL_REQUEST: FscpV2SignDeviceApprovalRequest = {
+  ownerUserUuid: "owner-1",
+  approvingDeviceUuid: "approver-device",
+  approvingDeviceStatus: "active",
+  keyEpochId: "epoch-1",
+  newDeviceUuid: "new-device",
+  newDeviceKeyId: "new-device-key",
+  newDeviceSigningEd25519PublicKeyBase64Url: "ed-public",
+  newDeviceSigningMlDsa65PublicKeyBase64Url: "ml-dsa-public",
+};
+
 function materialState(requestId: number) {
   return {
     deviceKeyId: "device-key-1",
@@ -208,6 +220,15 @@ function sendRetryDto(requestId: number) {
   };
 }
 
+function deviceApprovalDto(requestId: number) {
+  return {
+    requestId,
+    approvingDeviceUuid: "approver-device",
+    approvalSignatureBase64Url: "ed25519-signature",
+    approvalMlDsa65SignatureBase64Url: "ml-dsa-65-signature",
+  };
+}
+
 function completed(requestId: number, status: "ok" | "rejected" | "cancelled", errorCode: number | null = null, error: string | null = null) {
   return frame(EVENT_KIND.commandCompleted, { requestId, status, errorCode, error });
 }
@@ -227,8 +248,9 @@ describe("the v2 command layer", () => {
       eventMask(EVENT_KIND.fscpV2Bundles) |
       eventMask(EVENT_KIND.fscpV2SafetyNumber) |
       eventMask(EVENT_KIND.fscpV2SendRetry) |
+      eventMask(EVENT_KIND.fscpV2DeviceApproval) |
       eventMask(EVENT_KIND.commandCompleted);
-    expect(expectedMask).toBe(0xfe08);
+    expect(expectedMask).toBe(0x1fe08);
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenCalledWith(expectedMask);
     expect(native.listenerCount()).toBe(1);
@@ -584,6 +606,64 @@ describe("the v2 command layer", () => {
     ).not.toThrow();
     await Promise.resolve();
     expect(commands.pendingCount()).toBe(0);
+  });
+
+  it("correlates signDeviceApproval by request id and hands over the payload", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const approval = commands.signDeviceApproval(SIGN_APPROVAL_REQUEST);
+
+    expect(native.commands).toEqual([
+      {
+        kind: COMMAND_KIND.fscpV2SignDeviceApproval,
+        requestId: 1,
+        payload: JSON.stringify(SIGN_APPROVAL_REQUEST),
+      },
+    ]);
+    expect(commands.pendingCount()).toBe(1);
+
+    native.emit(frame(EVENT_KIND.fscpV2DeviceApproval, deviceApprovalDto(1)));
+
+    await expect(approval).resolves.toEqual(deviceApprovalDto(1));
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
+  });
+
+  it("rejects a device-approval payload with a blank approver or signature", async () => {
+    const badPayloads: readonly unknown[] = [
+      { ...deviceApprovalDto(1), approvingDeviceUuid: "" },
+      { ...deviceApprovalDto(1), approvingDeviceUuid: "   " },
+      { ...deviceApprovalDto(1), approvalSignatureBase64Url: "" },
+      { ...deviceApprovalDto(1), approvalMlDsa65SignatureBase64Url: 42 },
+    ];
+
+    for (const payload of badPayloads) {
+      const native = fakeNative();
+      const bridge = createFloraClientFfiBridge(native);
+      const commands = createFscpV2Commands(bridge);
+
+      const approval = commands.signDeviceApproval(SIGN_APPROVAL_REQUEST);
+      const sent = commands.sendDm(SEND_REQUEST);
+      let sentSettled = false;
+      void sent.then(() => {
+        sentSettled = true;
+      });
+
+      const assertion = expect(approval).rejects.toMatchObject({ code: "malformed" });
+      native.emit(frame(EVENT_KIND.fscpV2DeviceApproval, payload));
+      await assertion;
+
+      await Promise.resolve();
+      expect(sentSettled).toBe(false);
+      expect(commands.pendingCount()).toBe(1);
+
+      native.emit(frame(EVENT_KIND.fscpV2Sent, sentDto(2)));
+      await expect(sent).resolves.toEqual(sentDto(2));
+      expect(commands.pendingCount()).toBe(0);
+      commands.dispose();
+    }
   });
 
   it("rejects as malformed when a result event carries a foreign request id", async () => {

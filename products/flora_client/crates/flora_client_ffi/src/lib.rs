@@ -1402,11 +1402,15 @@ mod tests {
         const A_EPOCH: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac";
         const A_EPOCH_NEXT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaae";
         const A_SIGNED_PRE_KEY: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaad";
+        const APPROVAL_TARGET_DEVICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaf";
+        const APPROVAL_TARGET_SIGNED_PRE_KEY: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab0";
 
         const B_USER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
         const B_DEVICE: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc";
         const B_EPOCH: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbd";
         const B_SIGNED_PRE_KEY: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbe";
+        const C_USER: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        const C_DEVICE: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccd";
 
         const CREATED_AT: &str = "2026-12-04T09:10:11.012Z";
         const RECEIVED_AT: i64 = 1_765_000_000;
@@ -1667,6 +1671,61 @@ mod tests {
                 handshake,
                 wire,
             }
+        }
+
+        /// The pending target of an approval: a second material of the same owner and epoch, so
+        /// `newDeviceKeyId` is the kernel's UUIDv5 derivation and both public halves are real.
+        struct ApprovalTarget {
+            device_uuid: String,
+            device_key_id: String,
+            ed25519_public_key_base64_url: String,
+            ml_dsa65_public_key_base64_url: String,
+        }
+
+        fn approval_target() -> ApprovalTarget {
+            let store = flora_client_native::NativeV2Stores::new(A_USER).expect("target store");
+            let material = store
+                .ensure_device_material(&flora_client_native::FscpV2DeviceMaterialSpecV2 {
+                    user_uuid: uuid::Uuid::parse_str(A_USER).expect("owner uuid"),
+                    device_uuid: uuid::Uuid::parse_str(APPROVAL_TARGET_DEVICE)
+                        .expect("target uuid"),
+                    key_epoch_id: uuid::Uuid::parse_str(A_EPOCH).expect("epoch uuid"),
+                    signed_pre_key_id: uuid::Uuid::parse_str(APPROVAL_TARGET_SIGNED_PRE_KEY)
+                        .expect("signed pre-key uuid"),
+                    one_time_pre_key_ids: Vec::new(),
+                })
+                .expect("target material");
+            ApprovalTarget {
+                device_uuid: material.device_uuid().to_string(),
+                device_key_id: material.device_key_id().to_string(),
+                ed25519_public_key_base64_url: encode_base64url_v2(
+                    &material.signing_ed25519_public_key(),
+                ),
+                ml_dsa65_public_key_base64_url: encode_base64url_v2(
+                    &material.signing_ml_dsa_65_public_key(),
+                ),
+            }
+        }
+
+        fn approval_request(
+            owner: &str,
+            approving_device_uuid: &str,
+            approving_device_status: &str,
+            key_epoch_id: &str,
+            target: &ApprovalTarget,
+        ) -> serde_json::Value {
+            serde_json::json!({
+                "ownerUserUuid": owner,
+                "approvingDeviceUuid": approving_device_uuid,
+                "approvingDeviceStatus": approving_device_status,
+                "keyEpochId": key_epoch_id,
+                "newDeviceUuid": target.device_uuid,
+                "newDeviceKeyId": target.device_key_id,
+                "newDeviceSigningEd25519PublicKeyBase64Url":
+                    target.ed25519_public_key_base64_url,
+                "newDeviceSigningMlDsa65PublicKeyBase64Url":
+                    target.ml_dsa65_public_key_base64_url,
+            })
         }
 
         #[test]
@@ -2152,13 +2211,128 @@ mod tests {
         }
 
         #[test]
+        fn the_sign_device_approval_command_returns_both_halves() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let facts = ensure(501, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                let target = approval_target();
+                let request = approval_request(
+                    A_USER,
+                    &facts.device_uuid,
+                    "active",
+                    &facts.key_epoch_id,
+                    &target,
+                );
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SIGN_DEVICE_APPROVAL,
+                        502,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(502);
+                let events = frames_of(&frames, event_kind::FSCP_V2_DEVICE_APPROVAL);
+                assert_eq!(events.len(), 1, "one approval event per command");
+                assert_eq!(events[0]["requestId"].as_u64(), Some(502));
+                assert_eq!(events[0]["approvingDeviceUuid"], facts.device_uuid);
+                let ed25519 = events[0]["approvalSignatureBase64Url"]
+                    .as_str()
+                    .expect("ed25519 half");
+                assert_eq!(
+                    decode_base64url_strict_v2(ed25519)
+                        .expect("the ed25519 half decodes")
+                        .len(),
+                    64
+                );
+                let ml_dsa65 = events[0]["approvalMlDsa65SignatureBase64Url"]
+                    .as_str()
+                    .expect("ml-dsa-65 half");
+                assert_eq!(
+                    decode_base64url_strict_v2(ml_dsa65)
+                        .expect("the ml-dsa-65 half decodes")
+                        .len(),
+                    3309
+                );
+                assert!(
+                    events[0].get("signingEd25519PublicKeyBase64Url").is_none(),
+                    "no private-key material crosses the bridge"
+                );
+                assert_eq!(
+                    completion_for(&frames, 502).expect("completion")["status"],
+                    "ok"
+                );
+            });
+        }
+
+        #[test]
+        fn a_pending_approving_device_is_rejected_without_an_event() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let facts = ensure(511, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                let target = approval_target();
+                let request = approval_request(
+                    A_USER,
+                    &facts.device_uuid,
+                    "pending",
+                    &facts.key_epoch_id,
+                    &target,
+                );
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SIGN_DEVICE_APPROVAL,
+                        512,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(512);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_DEVICE_APPROVAL).is_empty(),
+                    "a refused approval produces no result event"
+                );
+                let completion = completion_for(&frames, 512).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+            });
+        }
+
+        #[test]
+        fn signing_an_approval_without_material_is_rejected() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let target = approval_target();
+                let request = approval_request(C_USER, C_DEVICE, "active", A_EPOCH, &target);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SIGN_DEVICE_APPROVAL,
+                        521,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(521);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_DEVICE_APPROVAL).is_empty(),
+                    "a store without material produces no result event"
+                );
+                let completion = completion_for(&frames, 521).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+            });
+        }
+
+        #[test]
         fn v2_kinds_outside_the_table_and_oversized_payloads_are_refused() {
             scoped(|| {
                 assert_eq!(handshake(1), FFI_OK);
                 assert_eq!(
-                    command(20, 71, b"{}"),
+                    command(21, 71, b"{}"),
                     FFI_UNSUPPORTED_KIND,
-                    "the command table ends at fscp.v2.sendRetry"
+                    "the command table ends at fscp.v2.signDeviceApproval"
                 );
                 assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
                 let oversized = vec![b'x'; FFI_MAX_PAYLOAD + 1];

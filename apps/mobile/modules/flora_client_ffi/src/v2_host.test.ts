@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type {
+  FscpV2DeviceApprovalDto,
   FscpV2DeviceBundlesDto,
   FscpV2DeviceBundlesRequest,
   FscpV2DeviceRefDto,
@@ -17,6 +18,7 @@ import type {
   FscpV2SendRetryRequest,
   FscpV2SentDto,
   FscpV2SessionDto,
+  FscpV2SignDeviceApprovalRequest,
 } from "./bridge";
 import { FscpV2BridgeError } from "./v2";
 import type { FscpV2Commands } from "./v2";
@@ -111,6 +113,17 @@ const RETRY_REQUEST: FscpV2SendRetryRequest = {
   regeneratedMessageUuid: "message-2",
 };
 
+const SIGN_APPROVAL_REQUEST: FscpV2SignDeviceApprovalRequest = {
+  ownerUserUuid: OWNER,
+  approvingDeviceUuid: "approver-device",
+  approvingDeviceStatus: "active",
+  keyEpochId: "epoch-1",
+  newDeviceUuid: "new-device",
+  newDeviceKeyId: "new-device-key",
+  newDeviceSigningEd25519PublicKeyBase64Url: "ed-public",
+  newDeviceSigningMlDsa65PublicKeyBase64Url: "ml-dsa-public",
+};
+
 type EstablishOutboundHandler = (
   request: FscpV2EstablishOutboundRequest,
 ) => Promise<FscpV2SessionDto>;
@@ -158,6 +171,7 @@ class FakeV2Commands implements FscpV2Commands {
   readonly deviceBundlesCalls: FscpV2DeviceBundlesRequest[] = [];
   readonly safetyNumberCalls: FscpV2SafetyNumberRequest[] = [];
   readonly sendRetryCalls: FscpV2SendRetryRequest[] = [];
+  readonly signDeviceApprovalCalls: FscpV2SignDeviceApprovalRequest[] = [];
 
   establishHandler: EstablishOutboundHandler = (request) =>
     Promise.resolve(defaultSession(request));
@@ -227,6 +241,18 @@ class FakeV2Commands implements FscpV2Commands {
       newMessageUuid: null,
       requestId: 1,
       wire: null,
+    });
+  }
+
+  signDeviceApproval(
+    request: FscpV2SignDeviceApprovalRequest,
+  ): Promise<FscpV2DeviceApprovalDto> {
+    this.signDeviceApprovalCalls.push(request);
+    return Promise.resolve({
+      requestId: 1,
+      approvingDeviceUuid: request.approvingDeviceUuid,
+      approvalSignatureBase64Url: "ed25519-signature",
+      approvalMlDsa65SignatureBase64Url: "ml-dsa-65-signature",
     });
   }
 
@@ -701,5 +727,34 @@ describe("the v2 host facade", () => {
       wire: null,
     });
     expect(fake.sendRetryCalls).toEqual([RETRY_REQUEST]);
+  });
+
+  it("passes signDeviceApproval through unchanged", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+
+    const approval = await host.signDeviceApproval(SIGN_APPROVAL_REQUEST);
+
+    expect(approval).toEqual({
+      requestId: 1,
+      approvingDeviceUuid: "approver-device",
+      approvalSignatureBase64Url: "ed25519-signature",
+      approvalMlDsa65SignatureBase64Url: "ml-dsa-65-signature",
+    });
+    expect(fake.signDeviceApprovalCalls).toEqual([SIGN_APPROVAL_REQUEST]);
+  });
+
+  it("rejects a blank device-approval owner before any command call", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+
+    for (const ownerUserUuid of ["", "   ", "\t\n"]) {
+      const error = await host
+        .signDeviceApproval({ ...SIGN_APPROVAL_REQUEST, ownerUserUuid })
+        .catch((value: unknown) => value);
+      expect(error).toBeInstanceOf(FscpV2HostError);
+      expect(error).toMatchObject({ code: "malformed", name: "FscpV2HostError" });
+    }
+    expect(fake.signDeviceApprovalCalls).toEqual([]);
   });
 });

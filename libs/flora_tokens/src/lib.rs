@@ -5,8 +5,9 @@
 //! [`design/colors.json`](../../../design/colors.json) (ADR-04); i18n catalogs
 //! live in `i18n/<locale>/*.json` (ICU MF1 subset, `choice-42`).
 //!
-//! Generated Rust constants, typed i18n keys and CSS variables live under
-//! `generated/` and are checked in. Regenerate with
+//! Generated Rust design constants and CSS variables, their native Kotlin and
+//! Swift mirrors, plus typed i18n key constants for Rust, Kotlin and Swift,
+//! live under `generated/` and are checked in. Regenerate with
 //! `cargo run -p flora-tokens --bin flora-tokens-generate`; the parity test
 //! fails when a generated file is stale or hand-edited.
 

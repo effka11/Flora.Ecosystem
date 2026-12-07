@@ -56,6 +56,11 @@ pub use fscp_client::v2::{
     open_verified_dm_envelope_v2, recipient_entry_for_device_v2,
     restore_session_from_ratchet_state_v2, safety_number_v2, verify_dm_envelope_v2,
 };
+pub use fscp_client::v2::{
+    DeviceApproveApproverStatusV2, DeviceApproveApproverV2, DeviceApproveError,
+    DeviceApproveHalvesV2, DeviceApproveInputV2, DeviceApproveRecordV2, DeviceApproveSignerV2,
+    DeviceApproveTargetV2, build_device_approve_v2,
+};
 // `EnvelopeRecipientPolicyV2` names these per-device entries; hosts build the
 // policy snapshot, so the entry type is part of the same public surface.
 use fscp_core::v2::EnvelopeErrorV2;

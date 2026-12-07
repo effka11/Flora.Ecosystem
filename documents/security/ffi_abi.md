@@ -36,7 +36,7 @@ int32_t ffi_poll_events(uint8_t *buffer, size_t capacity, size_t *out_written);
 ### 1.1. Event kinds
 
 Номер — часть ABI: значение не переиспользуется и не перенумеровывается; breaking — новый номер и
-новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 16`, `all_events_mask = 0xffff`.
+новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 17`, `all_events_mask = 0x1ffff`.
 Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artifacts/contracts/bridge`, §2.4).
 
 | kind | событие | payload (bridge DTO) | семантика |
@@ -57,10 +57,11 @@ Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artif
 | 14 | `fscp.v2.bundles` | `FscpV2DeviceBundlesDto` | публичные §3.2 бандлы устройства: `pendingBundle` (enrollment) и `activeBundle` (approved) (`fcs2`) |
 | 15 | `fscp.v2.safetyNumber` | `FscpV2SafetyNumberDto` | §9 safety number: 128 lowercase hex SHA-512 (`fcs2`) |
 | 16 | `fscp.v2.sendRetry` | `FscpV2SendRetryDto` | решение retry/ack для сохранённого wire; точный wire — только у `retryPersistedWire` (`fcs2`) |
+| 17 | `fscp.v2.deviceApproval` | `FscpV2DeviceApprovalDto` | обе половины подписи approving device для нового enrollment (`fcs2`) |
 
-- Типизированный результат асинхронной команды (7–16) приходит отдельным событием непосредственно
+- Типизированный результат асинхронной команды (7–17) приходит отдельным событием непосредственно
   перед `command.completed`; оба replay-ятся при идемпотентном повторе `requestId`.
-- events 10–16 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
+- events 10–17 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
   закреплён), но такие события не эмитит никогда.
 
 ## 2. Command ABI
@@ -89,7 +90,7 @@ int32_t ffi_cancel(uint64_t request_id);
   ожидание транспорта прерывается; результат, который успел появиться, отбрасывается.
   Завершённый `request_id` — no-op, неизвестный — `FFI_UNKNOWN_REQUEST`.
 - Типизированный результат асинхронной команды приходит отдельным событием
-  (`fscp.bootstrap`/`fscp.epoch`/…/`fscp.v2.sendRetry`) непосредственно перед `command.completed`; оба
+  (`fscp.bootstrap`/`fscp.epoch`/…/`fscp.v2.sendRetry`/`fscp.v2.deviceApproval`) непосредственно перед `command.completed`; оба
   replay-ятся при идемпотентном повторе `request_id`. Полная таблица команд — §2.3.
 
 ### 2.1. Host transport seam
@@ -134,7 +135,7 @@ int32_t ffi_cancel(uint64_t request_id);
 
 ### 2.3. Command kinds
 
-Номер — часть ABI; значения 1–19 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
+Номер — часть ABI; значения 1–20 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
 `FFI_MAX_PAYLOAD` даёт `FFI_PAYLOAD_TOO_LARGE` до разбора.
 
 | kind | команда | payload | исполнение | результат |
@@ -158,10 +159,11 @@ int32_t ffi_cancel(uint64_t request_id);
 | 17 | `fscp.v2.deviceBundles` | `FscpV2DeviceBundlesRequest` | асинхронно, `fcs2` | `fscp.v2.bundles` → `command.completed` |
 | 18 | `fscp.v2.safetyNumber` | `FscpV2SafetyNumberRequest` | асинхронно, `fcs2` | `fscp.v2.safetyNumber` → `command.completed` |
 | 19 | `fscp.v2.sendRetry` | `FscpV2SendRetryRequest` | асинхронно, `fcs2` | `fscp.v2.sendRetry` → `command.completed` |
+| 20 | `fscp.v2.signDeviceApproval` | `FscpV2SignDeviceApprovalRequest` | асинхронно, `fcs2` | `fscp.v2.deviceApproval` → `command.completed` |
 
 #### FCS-2 (`fcs2`) behavior
 
-- **Feature gate.** Номера 12–19 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
+- **Feature gate.** Номера 12–20 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
   без неё тот же номер даёт `FFI_UNSUPPORTED_KIND` (−3), номер не переиспользуется и не
   смягчается до no-op (`an_unknown_command_kind_is_refused` в `flora_client_ffi/src/lib.rs`).
 - **Execution.** Команды идут на общий worker, подчиняются тому же in-flight limit (`FFI_ASYNC_INFLIGHT_LIMIT`
@@ -184,7 +186,9 @@ int32_t ffi_cancel(uint64_t request_id);
   с `newMessageUuid`, `rejected`/`messageUuidConflict` → `fail` с `code`; `newMessageUuid`/`wire`/
   `code` — явный `null`, когда действие их не несёт. Исход `rejected` — защитный: он ставится
   только на неизвестный вердикт ядра; отказ самого ядра приходит как `command.completed`
-  `rejected` + `FFI_FSCP_ERROR` без result-события.
+  `rejected` + `FFI_FSCP_ERROR` без result-события. `signDeviceApproval` подписывает точный
+  preimage §3.4 ключами approving device из stored material и возвращает обе половины подписи;
+  статус approval device вне `active|pending|revoked` — `rejected` без result-события.
 - **Граница секретов.** Через bridge в обе стороны не проходят приватные ключи, ratchet state и
   plaintext исходящего сообщения; plaintext входящего приходит только как исход `receiveDm`. Это
   правило то же, что для v1 material lifecycle (§2.2), и закреплено схемой (§2.4).
@@ -197,17 +201,31 @@ int32_t ffi_cancel(uint64_t request_id);
 - **Replay.** Завершённый `requestId` повторно отдаёт то же result-событие и `command.completed`
   (`a_completed_v2_request_id_replays_its_event`).
 
-### 2.4. Bridge schema v6
+### 2.4. Bridge schema v7
 
-Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 6`), Rust-константа
-`BRIDGE_SCHEMA_VERSION = 6` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1, DTO
+Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 7`), Rust-константа
+`BRIDGE_SCHEMA_VERSION = 7` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1, DTO
 генерируются из схемы (`cargo run -p flora-contracts-schema -- generate`), ручные зеркала запрещены.
 
 - Аддитивная цепь: v2 — асинхронные результаты FSCP и transport seam, v3 — material lifecycle и
   опциональный sign-out wipe, v4 — FCS-2 directed-session surface (`fscp.v2.*` с событиями
   material/session/sent/received), v5 — read surface device-бандлов (`fscp.v2.deviceBundles` с
-  событием `fscp.v2.bundles`), v6 — safety number v2 и exact-wire send retry. Ранние DTO,
-  kind-номера и layouts не менялись.
+  событием `fscp.v2.bundles`), v6 — safety number v2 и exact-wire send retry, v7 — подпись
+  device-approval. Ранние DTO, kind-номера и layouts не менялись.
+- Новые `$defs` v7: `FscpV2SignDeviceApprovalRequest` (закрытый: `ownerUserUuid`,
+  `approvingDeviceUuid`, `approvingDeviceStatus`, `keyEpochId`, `newDeviceUuid`, `newDeviceKeyId`
+  и обе публичные signing-половины нового устройства), `FscpV2DeviceApprovalDto` (`requestId`,
+  `approvingDeviceUuid` и обе половины подписи `approvalSignatureBase64Url`/
+  `approvalMlDsa65SignatureBase64Url`) и enum `FscpV2DeviceApproverStatus`
+  (`active|pending|revoked` — fail-closed зеркало kernel `DeviceApproveApproverStatusV2`; literal
+  вне трёх значений отклоняется десериализацией).
+- Device approval: approving device подписывает точный preimage §3.4 (`fscp_v2.md`) ключами из
+  stored material; `active` — единственный статус, которому разрешено одобрять, `pending`,
+  `revoked` и self/epoch-нарушения отклоняет ядро. Хост собирает DTO и POST-ит
+  `ApproveDeviceV2RequestDto`; перевод нового устройства в `active` — отдельный PUT bundle (D30).
+- Номера v7 закреплены в срезе 77a: команда 20 (`fscp.v2.signDeviceApproval`) и событие 17
+  (`fscp.v2.deviceApproval`); таблицы §1.1/§2.3 обновлены тогда же; `COUNT = 17`,
+  `all_events_mask = 0x1ffff`, ранние номера не менялись.
 - Новые `$defs` v6: `FscpV2SafetyIdentityDto` (публичная identity-пара `userUuid`/`keyEpochId` и обе
   половины account-identity ключа), `FscpV2SafetyNumberRequest` (conversation и две identity;
   порядок аргументов не важен — ядро сортирует identities по публичным ключам),
@@ -246,7 +264,9 @@ Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 6
 - Секреты не пересекают границу: в DTO v6 только публичные identity-ключи и точный сохранённый
   `fscp2:` wire; приватные ключи, ratchet state и plaintext исходящего сообщения не проходят.
   Это продолжает правило v4/v5: `plaintext` в `FscpV2SendDmRequest` — компактный объект конверта,
-  а не результат в событии (`FscpV2SentDto` несёт только `wire`).
+  а не результат в событии (`FscpV2SentDto` несёт только `wire`). v7 добавляет только публичные
+  signing-половины нового устройства и подписи approval; приватные ключи approving device,
+  passphrase и backup plaintext не проходят.
 
 ## 3. Доставка и backpressure
 

@@ -1679,6 +1679,82 @@ impl<'de> ::serde::Deserialize<'de> for FscpSyncOnLoginRequestOwnerUserUuid {
             })
     }
 }
+///Payload of the fscp.v2.deviceApproval event, correlated with the fscp.v2.signDeviceApproval request_id (ADR-27, fscp_v2.md 3.4): the approving device and both signature halves over the exact device-approve preimage. Private key material never crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2DeviceApprovalDto {
+    ///ML-DSA-65 half of the approval signature (base64url).
+    #[serde(rename = "approvalMlDsa65SignatureBase64Url")]
+    pub approval_ml_dsa65_signature_base64_url: ::std::string::String,
+    ///Ed25519 half of the approval signature (base64url).
+    #[serde(rename = "approvalSignatureBase64Url")]
+    pub approval_signature_base64_url: ::std::string::String,
+    ///Device whose stored signing keys produced both halves.
+    #[serde(rename = "approvingDeviceUuid")]
+    pub approving_device_uuid: ::std::string::String,
+    ///request_id of the fscp.v2.signDeviceApproval command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+}
+///Registry lifecycle of the approving device (fail-closed mirror of the kernel DeviceApproveApproverStatusV2, fscp_v2.md 3.4): only active may approve another device; pending and revoked are refused, and any other literal is refused too.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2DeviceApproverStatus {
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "revoked")]
+    Revoked,
+}
+impl ::std::fmt::Display for FscpV2DeviceApproverStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Active => f.write_str("active"),
+            Self::Pending => f.write_str("pending"),
+            Self::Revoked => f.write_str("revoked"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2DeviceApproverStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "active" => Ok(Self::Active),
+            "pending" => Ok(Self::Pending),
+            "revoked" => Ok(Self::Revoked),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2DeviceApproverStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2DeviceApproverStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///Payload of the fscp.v2.bundles event, correlated with the fscp.v2.deviceBundles command: the public signed §3.2 UserDeviceKey objects of this device. pendingBundle serves enrollment, activeBundle the approved state; private key material never crosses the bridge.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -2371,6 +2447,34 @@ pub struct FscpV2SessionDto {
     ///sessionId (base64url, 32 bytes) of the stored directed session.
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
+}
+///Payload of the fscp.v2.signDeviceApproval command: the approving device signs the exact device-approve preimage (fscp_v2.md 3.4) with its stored identity keys for the new device enrollment. Only the new device public signing halves travel; private keys, passphrases and backup plaintext never cross the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SignDeviceApprovalRequest {
+    #[serde(rename = "approvingDeviceStatus")]
+    pub approving_device_status: FscpV2DeviceApproverStatus,
+    ///Device that signs the approval with its stored identity keys.
+    #[serde(rename = "approvingDeviceUuid")]
+    pub approving_device_uuid: ::std::string::String,
+    ///Key epoch the approval is bound to.
+    #[serde(rename = "keyEpochId")]
+    pub key_epoch_id: ::std::string::String,
+    ///deviceKeyId the new device is enrolled under.
+    #[serde(rename = "newDeviceKeyId")]
+    pub new_device_key_id: ::std::string::String,
+    ///Ed25519 signing public key of the new device (base64url); public half only.
+    #[serde(rename = "newDeviceSigningEd25519PublicKeyBase64Url")]
+    pub new_device_signing_ed25519_public_key_base64_url: ::std::string::String,
+    ///ML-DSA-65 signing public key of the new device (base64url); public half only.
+    #[serde(rename = "newDeviceSigningMlDsa65PublicKeyBase64Url")]
+    pub new_device_signing_ml_dsa65_public_key_base64_url: ::std::string::String,
+    ///Device being approved.
+    #[serde(rename = "newDeviceUuid")]
+    pub new_device_uuid: ::std::string::String,
+    ///Account the new device is enrolled into.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
 }
 ///Optional payload of the session.sign_out command. wipeLocalMaterial erases the FSCP profile of ownerUserUuid, or every stored profile when ownerUserUuid is null; the command completes only after the erase. An empty payload keeps the v1 behavior: sign out without erasing local material.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]

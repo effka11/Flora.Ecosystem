@@ -60,7 +60,8 @@ typedef enum flora_ffi_event_kind {
     FLORA_FFI_EVENT_FSCP_V2_RECEIVED = 13,
     FLORA_FFI_EVENT_FSCP_V2_BUNDLES = 14,
     FLORA_FFI_EVENT_FSCP_V2_SAFETY_NUMBER = 15,
-    FLORA_FFI_EVENT_FSCP_V2_SEND_RETRY = 16
+    FLORA_FFI_EVENT_FSCP_V2_SEND_RETRY = 16,
+    FLORA_FFI_EVENT_FSCP_V2_DEVICE_APPROVAL = 17
 } flora_ffi_event_kind;
 
 typedef enum flora_ffi_command_kind {
@@ -82,7 +83,8 @@ typedef enum flora_ffi_command_kind {
     FLORA_FFI_COMMAND_FSCP_V2_RECEIVE_DM = 16,
     FLORA_FFI_COMMAND_FSCP_V2_DEVICE_BUNDLES = 17,
     FLORA_FFI_COMMAND_FSCP_V2_SAFETY_NUMBER = 18,
-    FLORA_FFI_COMMAND_FSCP_V2_SEND_RETRY = 19
+    FLORA_FFI_COMMAND_FSCP_V2_SEND_RETRY = 19,
+    FLORA_FFI_COMMAND_FSCP_V2_SIGN_DEVICE_APPROVAL = 20
 } flora_ffi_command_kind;
 
 /* Fixed prefix of every event frame; payload follows at offset 24. */

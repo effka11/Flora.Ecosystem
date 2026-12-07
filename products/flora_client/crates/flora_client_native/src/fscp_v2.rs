@@ -77,7 +77,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use flora_client::Rng;
 use flora_client_fscp::normalize_owner;
 use flora_client_fscp::v2::{
-    ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2,
+    ActiveDeviceBundleV2, DeviceApproveApproverStatusV2, DeviceApproveApproverV2,
+    DeviceApproveInputV2, DeviceApproveTargetV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2,
     FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES, FscpV2DeviceStore, FscpV2EstablishedInboundSessionV2,
     FscpV2EstablishedOutboundSessionV2, FscpV2FirstContactError, FscpV2OutboundError,
     FscpV2OutboxStore, FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2,
@@ -87,8 +88,8 @@ use flora_client_fscp::v2::{
     PqxdhError, RatchetPositionV2, SafetyNumberError, SafetyNumberIdentityV2,
     SealedAccountIdentityV2, SendAttemptOutcomeV2, SendRetryActionV2, SenderDeviceStatusV2,
     SenderInboundStateV2, StoredInboundResultV2, V2CryptoError, X25519PublicKey,
-    answer_inbound_handshake_v2, decode_base64url_strict_v2, receive_dm_v2, retry_outbound_send_v2,
-    safety_number_v2, send_dm_v2,
+    answer_inbound_handshake_v2, build_device_approve_v2, decode_base64url_strict_v2,
+    receive_dm_v2, retry_outbound_send_v2, safety_number_v2, send_dm_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2, FscpV2BackupVault};
 use flora_client_fscp::v2_bootstrap::{
@@ -1113,6 +1114,41 @@ pub struct NativeV2DeviceBundles {
     pub active: serde_json::Value,
 }
 
+/// Input of one §3.4 device approval.
+///
+/// The approving device is the store's own material: the host names its uuid and registry
+/// status, the epoch and the new device's public signing halves. `ownerUserUuid` is not a field
+/// because the store already binds the owner.
+pub struct NativeV2SignDeviceApproval<'a> {
+    /// `approvingDeviceUuid`; must be the stored material's device.
+    pub approving_device_uuid: &'a str,
+    /// `approvingDeviceStatus` (`active`/`pending`/`revoked`).
+    pub approving_device_status: &'a str,
+    /// `keyEpochId`; must be the stored material's epoch.
+    pub key_epoch_id: &'a str,
+    /// `newDeviceUuid` of the pending device.
+    pub new_device_uuid: &'a str,
+    /// `newDeviceKeyId` (UUIDv5 of user/device/epoch).
+    pub new_device_key_id: &'a str,
+    /// `newDeviceSigningEd25519PublicKeyBase64Url` (public half only).
+    pub new_device_signing_ed25519_public_key_base64_url: &'a str,
+    /// `newDeviceSigningMlDsa65PublicKeyBase64Url` (public half only).
+    pub new_device_signing_ml_dsa65_public_key_base64_url: &'a str,
+}
+
+/// The two hybrid halves of one §3.4 device approval plus the approving device.
+///
+/// Private signing keys never leave the store: only the signatures and the public uuid cross
+/// this boundary.
+pub struct NativeV2DeviceApproval {
+    /// Device whose stored signing keys produced both halves.
+    pub approving_device_uuid: String,
+    /// Ed25519 half over the exact §3.4 preimage (base64url, 64 bytes).
+    pub approval_signature_base64_url: String,
+    /// ML-DSA-65 half over the exact §3.4 preimage (base64url, 3309 bytes).
+    pub approval_ml_dsa65_signature_base64_url: String,
+}
+
 /// Failure of one native directed-session operation.
 ///
 /// Every variant carries ids or the kernel's own typed failure; none can print
@@ -1428,6 +1464,76 @@ impl NativeV2Stores {
         Ok(NativeV2DeviceBundles {
             pending: material.pending_device_bundle()?,
             active: material.active_device_bundle()?,
+        })
+    }
+
+    /// Sign one §3.4 device approval with the stored device signing keys.
+    ///
+    /// The approving device is this store's material, so `approvingDeviceUuid` and `keyEpochId`
+    /// must name it; the kernel then enforces `active` status, same-epoch, no self-approval, the
+    /// `newDeviceKeyId` UUIDv5 derivation and both target public key shapes before signing the
+    /// exact §3.4 preimage. Only the two signature halves and the approving uuid leave the
+    /// store; private keys never do.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2SessionError::MissingDeviceMaterial`] when the store holds no material,
+    /// [`NativeV2SessionError::Malformed`] for a non-UUID id, a uuid/epoch that is not the stored
+    /// material's, an unknown status literal, or any kernel approve rejection (wrong status,
+    /// self-approval, key-id derivation, key shape), and [`NativeV2SessionError::Store`] when the
+    /// store lock is poisoned.
+    pub fn sign_device_approval(
+        &self,
+        input: NativeV2SignDeviceApproval<'_>,
+    ) -> Result<NativeV2DeviceApproval, NativeV2SessionError> {
+        let material = self
+            .device_material()?
+            .ok_or(NativeV2SessionError::MissingDeviceMaterial)?;
+        let approving_device_uuid = Uuid::parse_str(input.approving_device_uuid)
+            .map_err(|_| NativeV2SessionError::Malformed("approvingDeviceUuid"))?;
+        let key_epoch_id = Uuid::parse_str(input.key_epoch_id)
+            .map_err(|_| NativeV2SessionError::Malformed("keyEpochId"))?;
+        let new_device_uuid = Uuid::parse_str(input.new_device_uuid)
+            .map_err(|_| NativeV2SessionError::Malformed("newDeviceUuid"))?;
+        let new_device_key_id = Uuid::parse_str(input.new_device_key_id)
+            .map_err(|_| NativeV2SessionError::Malformed("newDeviceKeyId"))?;
+        if approving_device_uuid != material.device_uuid() {
+            return Err(NativeV2SessionError::Malformed("approvingDeviceUuid"));
+        }
+        if key_epoch_id != material.key_epoch_id() {
+            return Err(NativeV2SessionError::Malformed("keyEpochId"));
+        }
+        let status = DeviceApproveApproverStatusV2::parse(input.approving_device_status)
+            .ok_or(NativeV2SessionError::Malformed("approvingDeviceStatus"))?;
+        let new_device = DeviceApproveTargetV2 {
+            device_uuid: new_device_uuid,
+            device_key_id: new_device_key_id,
+            signing_ed25519_public_key_base64_url: input
+                .new_device_signing_ed25519_public_key_base64_url
+                .to_owned(),
+            signing_ml_dsa_65_public_key_base64_url: input
+                .new_device_signing_ml_dsa65_public_key_base64_url
+                .to_owned(),
+        };
+        let approving_device = DeviceApproveApproverV2 {
+            device_uuid: approving_device_uuid,
+            key_epoch_id,
+            status,
+        };
+        let record = build_device_approve_v2(
+            &DeviceApproveInputV2 {
+                user_uuid: material.user_uuid(),
+                key_epoch_id,
+                new_device: &new_device,
+                approving_device: &approving_device,
+            },
+            material.as_ref(),
+        )
+        .map_err(|_| NativeV2SessionError::Malformed("deviceApprove"))?;
+        Ok(NativeV2DeviceApproval {
+            approving_device_uuid: record.payload.approving_device_uuid.to_string(),
+            approval_signature_base64_url: record.signature.ed25519_base64_url,
+            approval_ml_dsa65_signature_base64_url: record.signature.ml_dsa65_base64_url,
         })
     }
 
