@@ -59,6 +59,8 @@ import {
   resetBackgroundDecryptWindowUnits,
 } from "@/lib/background_decrypt_window";
 import { prefetchFrcImage } from "@/lib/frc_image";
+import { floraV2Runtime } from "@/lib/fscp/v2_runtime_expo";
+import { createV2ThreadReceive } from "@/lib/fscp/v2_thread_receive";
 import { mapIdleSliced, yieldToEventLoop, type IdleSlicedHandle } from "@/lib/idle_scroll_gate";
 import { getStoredImageRatio, rememberImageRatio } from "@/lib/image_ratio_store";
 import { isOptimisticPayloadSentinel } from "@/lib/message_birth_registry";
@@ -217,12 +219,20 @@ export function startChatThreadsPrefetch(queryClient: QueryClient): () => void {
   ): Promise<void> => {
     const items = queryClient.getQueryData<ThreadPage>(threadQueryKey(candidate))?.items;
     if (!items || items.length === 0) return;
+    const receiveV2Wire =
+      viewerUserUuid.length > 0
+        ? createV2ThreadReceive({
+            ownerUserUuid: viewerUserUuid,
+            host: () => floraV2Runtime.host(),
+          })
+        : undefined;
     await warmThreadDecryptRows({
       conversationUuid: candidate.conversationUuid,
       messages: messagesForBackgroundDecrypt(items, rank),
       isGroupChat: candidate.kind === "group",
       viewerUserUuid,
       decryptWirePlaintext,
+      receiveV2Wire,
       shouldContinue: () => !stopped,
     });
   };
@@ -289,12 +299,20 @@ export function startChatThreadsPrefetch(queryClient: QueryClient): () => void {
   ): Promise<void> => {
     const items = queryClient.getQueryData<ThreadPage>(threadQueryKey(candidate))?.items;
     if (!items || items.length === 0) return;
+    const receiveV2Wire =
+      viewerUserUuid.length > 0
+        ? createV2ThreadReceive({
+            ownerUserUuid: viewerUserUuid,
+            host: () => floraV2Runtime.host(),
+          })
+        : undefined;
     await warmThreadDecryptRows({
       conversationUuid: candidate.conversationUuid,
       messages: items.slice(-TEXT_MEASURE_WARM_ROWS),
       isGroupChat: candidate.kind === "group",
       viewerUserUuid,
       decryptWirePlaintext,
+      receiveV2Wire,
       shouldContinue: () => !stopped && getActiveMessageThread() == null,
     });
     warmCandidateTextLayout(candidate);

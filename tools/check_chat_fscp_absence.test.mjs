@@ -212,6 +212,7 @@ test("gate surface: chat file list, allowlists and forbidden symbols are populat
       "@/lib/fscp/facade",
       "@/lib/fscp/v2_send_flow",
       "@/lib/fscp/v2_media_message",
+      "@/lib/fscp/v2_thread_pins",
     ],
   );
   for (const symbol of [

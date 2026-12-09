@@ -16,9 +16,10 @@
 
 import type { FscpV2ReceiveDmRequest } from "../../modules/flora_client_ffi/src/bridge";
 import type { FscpV2Host } from "../../modules/flora_client_ffi/src/v2_host";
+import { FSCP_DECRYPT_ERROR_TEXT } from "./decrypt_text";
 
 /** The one user-facing text for every failed decrypt (no brackets, no period). */
-export const FSCP_V2_DECRYPT_ERROR_TEXT = "Не удалось расшифровать";
+export const FSCP_V2_DECRYPT_ERROR_TEXT = FSCP_DECRYPT_ERROR_TEXT;
 
 /** Closed render contract of one inbound DM: content, nothing to show, or the one error text. */
 export type V2ReceiveOutcome =

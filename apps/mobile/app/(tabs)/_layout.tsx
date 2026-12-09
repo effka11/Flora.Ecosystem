@@ -104,6 +104,7 @@ export default function TabsLayout() {
             }}
             options={{
               title: "Лента",
+              tabBarAccessibilityLabel: "Лента",
               headerShown: false,
               tabBarIcon: ({ size, focused }) => (
                 <TabBarIconWithBadge>
@@ -116,6 +117,7 @@ export default function TabsLayout() {
             name="music"
             options={{
               title: "Музыка",
+              tabBarAccessibilityLabel: "Музыка",
               headerShown: false,
               tabBarIcon: ({ size, focused }) => (
                 <TabBarIconWithBadge>
@@ -140,6 +142,7 @@ export default function TabsLayout() {
             }}
             options={({ route }) => ({
               title: "Сообщения",
+              tabBarAccessibilityLabel: "Сообщения",
               headerShown: false,
               tabBarStyle: messagesTabBarStyleForRoute(route, tabBarBottomInset),
               tabBarIcon: ({ size, focused }) => (
@@ -153,6 +156,7 @@ export default function TabsLayout() {
             name="notifications/index"
             options={{
               title: "Уведомления",
+              tabBarAccessibilityLabel: "Уведомления",
               headerShown: false,
               tabBarIcon: ({ size, focused }) => (
                 <SignalsTabBarIcon badgeKey="notificationsUnread">
@@ -205,6 +209,7 @@ export default function TabsLayout() {
             }}
             options={{
               title: "Профиль",
+              tabBarAccessibilityLabel: "Профиль",
               headerShown: false,
               tabBarIcon: ({ size, focused }) => (
                 <TabBarIconWithBadge>

@@ -15,6 +15,8 @@
  * открывается с финальной раскладкой.
  */
 import type { MsgMessageDto } from "@flora/client-core/contracts";
+import { floraV2Runtime } from "@/lib/fscp/v2_runtime_expo";
+import { createV2ThreadReceive } from "@/lib/fscp/v2_thread_receive";
 import { isOptimisticPayloadSentinel } from "@/lib/message_birth_registry";
 import {
   enqueueThreadTextMeasures,
@@ -150,6 +152,10 @@ export function warmChatOpenThreadAtPressIn(args: ChatOpenWarmTarget): void {
     viewerUserUuid,
     decryptWirePlaintext: (wire, viewer) =>
       useFscpStore.getState().decryptWirePlaintext(wire, viewer),
+    receiveV2Wire: createV2ThreadReceive({
+      ownerUserUuid: viewerUserUuid,
+      host: () => floraV2Runtime.host(),
+    }),
     // Микрозадачный yield вместо setTimeout: окно ≤16 строк, тап уже летит.
     // Каждая расшифровка сама уступает поток на переходе через мост.
     yieldBetweenSteps: () => Promise.resolve(),

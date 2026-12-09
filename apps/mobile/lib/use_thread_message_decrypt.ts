@@ -15,6 +15,7 @@ import {
   isOptimisticPayloadSentinel,
   takeClientMessageKey,
 } from "@/lib/message_birth_registry";
+import { isFscpV2WirePayload } from "@/lib/fscp/v2_wire";
 import { messageThreadDecryptCache } from "@/stores/message_thread_cache";
 
 const DECRYPT_BATCH = 4;
@@ -30,6 +31,8 @@ const DECRYPT_BATCH = 4;
 export const THREAD_REVEAL_WINDOW = 16;
 
 function isDecryptableFscpWire(enc: string | null | undefined): boolean {
+  // v1, group and `fscp2:` wires all belong to the thread lifecycle. `isFscpWirePayload`
+  // matches the v2 prefix too, so callers must branch on `isFscpV2WirePayload` first.
   const t = enc?.trim();
   if (!t) return false;
   return isFscpWirePayload(t) || isFscpGroupWirePayload(t);
@@ -96,6 +99,28 @@ function buildDecryptingRow(m: MsgMessageDto, isGroupChat: boolean): ThreadBubbl
     isFromMe: m.isFromMe,
     createdAt: m.createdAt,
     decryptState: "decrypting",
+    isRead: m.isRead,
+    senderUserUuid: m.senderUserUuid,
+    missingFrankReceipt: missingFrankReceiptFromDto(m, isGroupChat),
+  };
+}
+
+/**
+ * Terminal failed row: the message stays visible as failed instead of decrypting forever.
+ * Used for a v1 decrypt error and for an `fscp2:` wire the hook cannot open through the
+ * v2 receive seam.
+ */
+function buildFailedRow(m: MsgMessageDto, isGroupChat: boolean): ThreadBubbleItem {
+  return {
+    messageUuid: m.messageUuid,
+    clientMessageKey: takeClientMessageKey(m.messageUuid) ?? m.messageUuid,
+    text: "",
+    previewText: "",
+    imageBlocks: [],
+    voiceBlock: undefined,
+    isFromMe: m.isFromMe,
+    createdAt: m.createdAt,
+    decryptState: "failed",
     isRead: m.isRead,
     senderUserUuid: m.senderUserUuid,
     missingFrankReceipt: missingFrankReceiptFromDto(m, isGroupChat),
@@ -265,6 +290,8 @@ function rowsMergingCurrent(
  * Пишет в те же кэши, что и хук (`messageThreadDecryptCache`), ключи
  * идентичны (`messageDecryptCacheKey`). Ошибка расшифровки прерывает прогрев
  * молча — терминальный `failed` выставляет только сам хук при открытии.
+ * A `fscp2:` row is written only when the v2 seam opens it; the row is left to the hook
+ * when the seam is absent, returns null or throws.
  */
 export async function warmThreadDecryptRows(params: {
   conversationUuid: string;
@@ -273,6 +300,7 @@ export async function warmThreadDecryptRows(params: {
   isGroupChat: boolean;
   viewerUserUuid: string;
   decryptWirePlaintext: (wire: string, viewerUserUuid: string) => Promise<FscpMessagePlaintext>;
+  receiveV2Wire?: (m: MsgMessageDto) => Promise<FscpMessagePlaintext | null>;
   shouldContinue?: () => boolean;
   yieldBetweenSteps?: () => Promise<void>;
 }): Promise<void> {
@@ -300,7 +328,19 @@ export async function warmThreadDecryptRows(params: {
 
     const enc = m.encryptedPayload?.trim();
     let row: ThreadBubbleItem;
-    if (enc && isDecryptableFscpWire(enc)) {
+    if (enc && isFscpV2WirePayload(enc)) {
+      // Never hand the FCS-2 wire to the v1 decrypt. Without the seam, or without a
+      // plaintext result, the row stays unresolved for the hook.
+      const receiveV2Wire = params.receiveV2Wire;
+      if (!receiveV2Wire) continue;
+      try {
+        const plain = await receiveV2Wire(m);
+        if (!plain) continue;
+        row = rowFromPlaintext(m, plain, isGroupChat);
+      } catch {
+        return;
+      }
+    } else if (enc && isDecryptableFscpWire(enc)) {
       try {
         const plain = await decryptWireDeduped(
           cacheKey,
@@ -352,6 +392,7 @@ type Args = {
   fscpReady: boolean;
   fscpDecryptKey?: string | null;
   decryptWirePlaintext: (wire: string, viewerUserUuid: string) => Promise<FscpMessagePlaintext>;
+  receiveV2Wire?: (m: MsgMessageDto) => Promise<FscpMessagePlaintext | null>;
   /**
    * Пока true — стоят все волны, не кормящие окно показа (включая первую,
    * если окно уже терминально из прогрева). Каждая волна — setRows →
@@ -385,6 +426,7 @@ export function useThreadMessageDecrypt({
   fscpReady,
   fscpDecryptKey,
   decryptWirePlaintext,
+  receiveV2Wire,
   holdBackgroundWaves,
   shouldHoldBackgroundWaves,
 }: Args): ThreadBubbleItem[] {
@@ -393,6 +435,9 @@ export function useThreadMessageDecrypt({
 
   const decryptWirePlaintextRef = useRef(decryptWirePlaintext);
   decryptWirePlaintextRef.current = decryptWirePlaintext;
+
+  const receiveV2WireRef = useRef(receiveV2Wire);
+  receiveV2WireRef.current = receiveV2Wire;
 
   const holdBackgroundWavesRef = useRef(holdBackgroundWaves === true);
   holdBackgroundWavesRef.current = holdBackgroundWaves === true;
@@ -529,7 +574,23 @@ export function useThreadMessageDecrypt({
               next[index] = withMessageMeta(freshCached, m, isGroupChat);
               return;
             }
-            if (enc && isDecryptableFscpWire(enc)) {
+            if (enc && isFscpV2WirePayload(enc)) {
+              // The seam is the only v2 path: without it, or without a plaintext result,
+              // the row is terminally failed here.
+              const receiveV2Wire = receiveV2WireRef.current;
+              if (!receiveV2Wire) {
+                row = buildFailedRow(m, isGroupChat);
+              } else {
+                try {
+                  const plain = await receiveV2Wire(m);
+                  row = plain
+                    ? rowFromPlaintext(m, plain, isGroupChat)
+                    : buildFailedRow(m, isGroupChat);
+                } catch {
+                  row = buildFailedRow(m, isGroupChat);
+                }
+              }
+            } else if (enc && isDecryptableFscpWire(enc)) {
               try {
                 const plain = await decryptWireDeduped(
                   cacheKey,
@@ -539,20 +600,7 @@ export function useThreadMessageDecrypt({
                 );
                 row = rowFromPlaintext(m, plain, isGroupChat);
               } catch {
-                row = {
-                  messageUuid: m.messageUuid,
-                  clientMessageKey: takeClientMessageKey(m.messageUuid) ?? m.messageUuid,
-                  text: "",
-                  previewText: "",
-                  imageBlocks: [],
-                  voiceBlock: undefined,
-                  isFromMe: m.isFromMe,
-                  createdAt: m.createdAt,
-                  decryptState: "failed",
-                  isRead: m.isRead,
-                  senderUserUuid: m.senderUserUuid,
-                  missingFrankReceipt: missingFrankReceiptFromDto(m, isGroupChat),
-                };
+                row = buildFailedRow(m, isGroupChat);
               }
             } else if (isOptimisticPayloadSentinel(enc)) {
               const cached = messageThreadDecryptCache.getMessage(cacheKey);

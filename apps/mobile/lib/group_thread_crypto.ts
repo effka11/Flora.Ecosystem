@@ -7,6 +7,7 @@ import {
   type FscpLocalMaterial,
   type FscpMessagePlaintext,
 } from "@flora/client-core/fscp";
+import { isFscpV2WirePayload } from "@/lib/fscp/v2_wire";
 
 /** Route DM + group wires through the correct decrypt helper. */
 export async function decryptThreadWirePlaintext(params: {
@@ -15,6 +16,10 @@ export async function decryptThreadWirePlaintext(params: {
   material: FscpLocalMaterial;
 }): Promise<FscpMessagePlaintext> {
   const wire = params.wire.trim();
+  // FCS-2 wire has no receive parser here yet: reject it before any v1 helper touches the bytes.
+  if (isFscpV2WirePayload(wire)) {
+    throw new Error("FCS-2 wire requires the v2 receive path.");
+  }
   if (isFscpGroupWirePayload(wire)) {
     const decrypted = await decryptGroupMessageWire({
       wire,

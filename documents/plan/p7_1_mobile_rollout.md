@@ -193,7 +193,7 @@ Crate `fscp-mobile-ffi` ([`../../products/fscp/crates/fscp_mobile_ffi/Cargo.toml
 | Mobile route-list sign-off (W9a) | `W9d`/`W9e` не стартуют | Mobile owner + Product owner | — | `human wait-state (not signed)` |
 | DPoP gate record | production auth (`W9c1` production, `W9c2`) | security + Mobile lead | — | `human wait-state (not signed)` |
 | Store review | W9d store packaging/release | оператор / store console | — | `human wait-state (not started)` |
-| Device a11y/IME (M1/M2) | `P7-3b`/`P7-4b` | device lab | — | `human wait-state (not started)` |
+| Device a11y/IME (M1/M2) | `P7-3b`/`P7-4b` | device lab | — | `partial 2026-12-09` — structural a11y/IME/TalkBack pass, tab-label defect fixed; FCS-2 send/receive blocked on missing v2 UI wiring (`5b-mobile`), see [`p7_4b_device_evidence.md`](p7_4b_device_evidence.md) §6 |
 | Staged rollout/crash-free execution | release после W9d | оператор | — | `human wait-state (not started)` |
 
 Ни один гейт здесь не закрыт и не помечен выполненным; имена и даты не подставляются.

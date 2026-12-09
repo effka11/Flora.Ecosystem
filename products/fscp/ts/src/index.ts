@@ -38,4 +38,5 @@ export * from "./preview.js";
 export * from "./notification_preview.js";
 export * from "./messaging.js";
 export * from "./group_messaging.js";
+export * from "./wire_v2.js";
 export { RECOVERY_WORDLIST_ID, RECOVERY_WORDS_COUNT } from "./recovery_wordlist_en_v1.js";

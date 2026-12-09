@@ -277,6 +277,13 @@ import { useMessageComposeImages } from "@/lib/use_message_compose_images";
 import { useMessageComposeVoice } from "@/lib/use_message_compose_voice";
 import { useVoiceRecorder } from "@/lib/use_voice_recorder";
 import { useGroupChatThread } from "@/lib/use_group_chat_thread";
+import { getV2ActiveDevices } from "@/lib/fscp/v2_approve_api";
+import { createV2DmSend } from "@/lib/fscp/v2_dm_send";
+import { activeDeviceUuidFromBundles } from "@/lib/fscp/v2_runtime";
+import { floraV2Runtime } from "@/lib/fscp/v2_runtime_expo";
+import { createV2TextSendMessage } from "@/lib/fscp/v2_send_message";
+import { createV2SenderFactsResolver } from "@/lib/fscp/v2_sender_facts";
+import { createV2ThreadReceive } from "@/lib/fscp/v2_thread_receive";
 import { THREAD_REVEAL_WINDOW, messageDecryptCacheKey, useThreadMessageDecrypt } from "@/lib/use_thread_message_decrypt";
 import {
   messageThreadCache,
@@ -1637,6 +1644,22 @@ export function ThreadScreen({
     [messages],
   );
 
+  const receiveV2Wire = useMemo(() => {
+    if (!me?.userUuid) return undefined;
+    const senderFacts = createV2SenderFactsResolver({
+      getActiveDevices: (userUuid) => getV2ActiveDevices(userUuid),
+    });
+    return createV2ThreadReceive({
+      ownerUserUuid: me.userUuid,
+      host: () => floraV2Runtime.host(),
+      senderFacts,
+    });
+  }, [me?.userUuid]);
+
+  // v2-only environments (no v1 keys) still send over FCS-2, so compose stays enabled.
+  const v2RuntimeAvailable = useMemo(() => floraV2Runtime.available(), []);
+  const composeEnabled = isGroupChat ? canSend() : canSend() || v2RuntimeAvailable;
+
   const decrypted = useThreadMessageDecrypt({
     conversationUuid,
     messages,
@@ -1646,6 +1669,7 @@ export function ThreadScreen({
     fscpReady,
     fscpDecryptKey,
     decryptWirePlaintext,
+    receiveV2Wire,
     // Фоновая дорасшифровка истории — не просто после показа, а после паузы
     // (WAVES_RELEASE_DELAY_MS): волна, отпущенная в кадр показа, коммитила
     // десятки строк ровно в момент, когда пользователь начинает скроллить.
@@ -3010,6 +3034,32 @@ export function ThreadScreen({
     composeTextRef.current = text;
     typingEmitterRef.current?.onText(text);
   }, []);
+  /**
+   * One v2 text-send adapter per screen mount. The runtime host is resolved on every call,
+   * so a host that starts later still serves the same adapter, and a retry after a failed
+   * start needs no re-creation.
+   */
+  const v2DmSendRef = useRef<ReturnType<typeof createV2DmSend> | null>(null);
+  const getV2DmSend = () => {
+    let v2Send = v2DmSendRef.current;
+    if (v2Send === null) {
+      v2Send = createV2DmSend({
+        enabled: () => floraV2Runtime.host() !== null,
+        resolveSenderDeviceUuid: async (owner) => {
+          const host = floraV2Runtime.host();
+          if (!host) return null;
+          return activeDeviceUuidFromBundles(await host.deviceBundles(owner));
+        },
+        sendMessage: (params) => {
+          const host = floraV2Runtime.host();
+          if (!host) throw new Error("FCS-2 runtime is not available.");
+          return createV2TextSendMessage(host).sendMessage(params);
+        },
+      });
+      v2DmSendRef.current = v2Send;
+    }
+    return v2Send;
+  };
 
   const onSend = async (draft: string) => {
     if (sending) return;
@@ -3122,9 +3172,6 @@ export function ThreadScreen({
 
     if (!conversationUuid || !me?.userUuid || !otherUserUuid) return;
     if (!trimmed && composeImages.length === 0) return;
-    if (!canSend() || hasPendingPrepare) return;
-    const material = useFscpStore.getState().material;
-    if (!material) return;
 
     const imageSnapshot = composeImages.map((image) => ({
       uri: image.uri,
@@ -3132,6 +3179,144 @@ export function ThreadScreen({
     }));
     const activeReply = replyTo;
     const clientMessageKey = floraNewUuid();
+    /* v2 needs no v1 material, so a text DM attempts it before the v1 gates. */
+    const v2First =
+      trimmed.length > 0 && composeImages.length === 0 && floraV2Runtime.host() !== null;
+    if (!v2First) {
+      if (!canSend() || hasPendingPrepare) return;
+      if (!useFscpStore.getState().material) return;
+    }
+    /* Set while the v2 attempt owns the optimistic row; the legacy path below
+       reuses that row only when v2 rejected the wire suite alone. */
+    let optimisticReady = false;
+
+    if (v2First) {
+      const v2Blocks: FscpMessageBlock[] = [{ kind: "text", body: trimmed }];
+      typingEmitterRef.current?.stop();
+      setSending(true);
+      atBottomRef.current = true;
+      insertOptimisticOutgoingThreadMessage({
+        queryClient,
+        conversationUuid,
+        otherUserUuid,
+        senderUserUuid: me.userUuid,
+        clientMessageKey,
+        blocks: v2Blocks,
+        replyTo: activeReply ?? undefined,
+      });
+      optimisticReady = true;
+      seenMessageIdsRef.current.add(clientMessageKey);
+      pinListToBottom(false);
+      playChatListInsertLift(insertLiftSv, estimateBlocksInsertLiftPx(v2Blocks, outgoingLiftCtx));
+      if (draft.length > 0) composeRef.current?.clearText();
+
+      try {
+        const clientCreatedAt = new Date().toISOString();
+        const outcome = await getV2DmSend().send({
+          ownerUserUuid: me.userUuid,
+          conversationUuid,
+          recipientUserUuid: otherUserUuid,
+          text: trimmed,
+          messageUuid: clientMessageKey,
+          messageKeyId: floraNewUuid(),
+          clientCreatedAt,
+          replyTo: activeReply ?? undefined,
+        });
+
+        if (outcome.kind === "sent") {
+          setReplyTo(null);
+          setDeleteBarHeightPx(0);
+          replaceOptimisticOutgoingThreadMessage({
+            queryClient,
+            conversationUuid,
+            otherUserUuid,
+            senderUserUuid: me.userUuid,
+            clientMessageKey,
+            sent: {
+              messageUuid: outcome.messageUuid,
+              createdAt: clientCreatedAt,
+              encryptedForMe: outcome.encryptedForMe,
+            },
+            wire: outcome.encryptedForMe,
+            blocks: v2Blocks,
+            replyTo: activeReply ?? undefined,
+          });
+          seenMessageIdsRef.current.add(outcome.messageUuid);
+          setMenuTarget((prev) => {
+            if (!prev || prev.message.messageUuid !== clientMessageKey) return prev;
+            return {
+              ...prev,
+              message: {
+                ...prev.message,
+                messageUuid: outcome.messageUuid,
+                clientMessageKey,
+                sendStatus: undefined,
+              },
+            };
+          });
+          void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+          return;
+        }
+
+        if (outcome.kind === "pending") {
+          return;
+        }
+
+        if (outcome.kind === "rejected" && outcome.code !== "messaging.e2e.wire.unsupported_suite") {
+          removeOptimisticOutgoingThreadMessage({
+            queryClient,
+            conversationUuid,
+            otherUserUuid,
+            clientMessageKey,
+          });
+          optimisticReady = false;
+          restoreClearedText();
+          Alert.alert("Отправка", outcome.message);
+          return;
+        }
+
+        if (outcome.kind === "unsupported") {
+          /* Clean rollback; the legacy path below inserts its own optimistic row. */
+          removeOptimisticOutgoingThreadMessage({
+            queryClient,
+            conversationUuid,
+            otherUserUuid,
+            clientMessageKey,
+          });
+          optimisticReady = false;
+          restoreClearedText();
+        }
+      } catch (err) {
+        removeOptimisticOutgoingThreadMessage({
+          queryClient,
+          conversationUuid,
+          otherUserUuid,
+          clientMessageKey,
+        });
+        optimisticReady = false;
+        restoreClearedText();
+        const message = err instanceof Error ? err.message : "Не удалось отправить сообщение";
+        Alert.alert("Отправка", message);
+        return;
+      } finally {
+        setSending(false);
+      }
+    }
+
+    const material = useFscpStore.getState().material;
+    if (!canSend() || hasPendingPrepare || !material) {
+      if (optimisticReady) {
+        /* The suite rejection left the optimistic row; no legacy send follows. */
+        removeOptimisticOutgoingThreadMessage({
+          queryClient,
+          conversationUuid,
+          otherUserUuid,
+          clientMessageKey,
+        });
+        restoreClearedText();
+      }
+      return;
+    }
 
     const optimisticBlocks: FscpMessageBlock[] = [];
     if (trimmed) optimisticBlocks.push({ kind: "text", body: trimmed });
@@ -3146,24 +3331,93 @@ export function ThreadScreen({
     setSending(true);
     atBottomRef.current = true;
 
-    insertOptimisticOutgoingThreadMessage({
-      queryClient,
-      conversationUuid,
-      otherUserUuid,
-      senderUserUuid: me.userUuid,
-      clientMessageKey,
-      blocks: optimisticBlocks,
-      replyTo: activeReply ?? undefined,
-    });
-    seenMessageIdsRef.current.add(clientMessageKey);
-    pinListToBottom(false);
-    playChatListInsertLift(insertLiftSv, estimateBlocksInsertLiftPx(optimisticBlocks, outgoingLiftCtx));
+    if (!optimisticReady) {
+      insertOptimisticOutgoingThreadMessage({
+        queryClient,
+        conversationUuid,
+        otherUserUuid,
+        senderUserUuid: me.userUuid,
+        clientMessageKey,
+        blocks: optimisticBlocks,
+        replyTo: activeReply ?? undefined,
+      });
+      seenMessageIdsRef.current.add(clientMessageKey);
+      pinListToBottom(false);
+      playChatListInsertLift(insertLiftSv, estimateBlocksInsertLiftPx(optimisticBlocks, outgoingLiftCtx));
+    }
     /* Фото и текст уже в оптимистичной строке (локальные URI посеяны выше) —
        поле и полоса уходят сразу, не дожидаясь доставки. */
     if (imageDrafts.length > 0) clearImages();
     if (draft.length > 0) composeRef.current?.clearText();
 
     try {
+      /* The v2 attempt above already ran for this text DM; never repeat it here. */
+      if (!v2First && trimmed.length > 0 && composeImages.length === 0) {
+        const v2Send = getV2DmSend();
+        const clientCreatedAt = new Date().toISOString();
+        const outcome = await v2Send.send({
+          ownerUserUuid: me.userUuid,
+          conversationUuid,
+          recipientUserUuid: otherUserUuid,
+          text: trimmed,
+          messageUuid: clientMessageKey,
+          messageKeyId: floraNewUuid(),
+          clientCreatedAt,
+          replyTo: activeReply ?? undefined,
+        });
+
+        if (outcome.kind === "sent") {
+          setReplyTo(null);
+          setDeleteBarHeightPx(0);
+          replaceOptimisticOutgoingThreadMessage({
+            queryClient,
+            conversationUuid,
+            otherUserUuid,
+            senderUserUuid: me.userUuid,
+            clientMessageKey,
+            sent: {
+              messageUuid: outcome.messageUuid,
+              createdAt: clientCreatedAt,
+              encryptedForMe: outcome.encryptedForMe,
+            },
+            wire: outcome.encryptedForMe,
+            blocks: [{ kind: "text", body: trimmed }],
+            replyTo: activeReply ?? undefined,
+          });
+          seenMessageIdsRef.current.add(outcome.messageUuid);
+          setMenuTarget((prev) => {
+            if (!prev || prev.message.messageUuid !== clientMessageKey) return prev;
+            return {
+              ...prev,
+              message: {
+                ...prev.message,
+                messageUuid: outcome.messageUuid,
+                clientMessageKey,
+                sendStatus: undefined,
+              },
+            };
+          });
+          void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+          return;
+        }
+
+        if (outcome.kind === "pending") {
+          return;
+        }
+
+        if (outcome.kind === "rejected" && outcome.code !== "messaging.e2e.wire.unsupported_suite") {
+          removeOptimisticOutgoingThreadMessage({
+            queryClient,
+            conversationUuid,
+            otherUserUuid,
+            clientMessageKey,
+          });
+          restoreClearedText();
+          Alert.alert("Отправка", outcome.message);
+          return;
+        }
+      }
+
       const peerKey = await apiGetUserE2ePublicKey(otherUserUuid);
       if (!peerKey.publicKeyBase64) throw new Error("У собеседника нет E2E-ключа");
 
@@ -3574,7 +3828,7 @@ export function ThreadScreen({
             ref={composeRef}
             onSend={(draft) => void onSend(draft)}
             sending={sending}
-            disabled={!canSend() || (!isGroupChat && !otherUserUuid)}
+            disabled={!composeEnabled || (!isGroupChat && !otherUserUuid)}
             /* EditText — вне критического пути открытия: до показа ленты поле
                живёт фасадом (инпут absolute и в layout не участвует), тап по
                нему монтирует и фокусирует. Latch внутри — при переключении

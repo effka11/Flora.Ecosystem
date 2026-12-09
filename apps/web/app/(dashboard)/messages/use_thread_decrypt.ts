@@ -10,6 +10,7 @@ import {
 import { FSCP_DECRYPT_ERROR_TEXT } from "@flora/client-core/fscp/wasm";
 import { parseDemoPlaintextWire } from "@/lib/dev_local_demo_data";
 import { openGroupWire, openThreadEnvelope } from "@/lib/fscp/facade";
+import { resolveThreadWireSender } from "@/lib/fscp/v2_thread_pins";
 import {
   plaintextThreadKey,
   rememberMessagePlaintext,
@@ -63,13 +64,30 @@ async function decryptMessage(
       });
       return { messageUuid: message.messageUuid, wire, plain };
     }
+    // The thread decides the expected sender: the peer for an inbound row, the viewer for a
+    // self-copy row. A v2 wire pins the sender pair its top-level facts carry, and a pair that
+    // names the other side fails closed before the facade sees the wire.
+    const resolution = resolveThreadWireSender({
+      wire,
+      isFromMe: message.isFromMe,
+      viewerUserUuid,
+      peerUserUuid,
+    });
+    if (resolution.kind === "invalid") {
+      throw new Error("FSCP wire sender does not match the thread side");
+    }
+    const expectedSenderUserUuid =
+      resolution.kind === "v2"
+        ? resolution.senderUserUuid
+        : message.isFromMe
+          ? viewerUserUuid
+          : peerUserUuid;
     const plain = await openThreadEnvelope({
       ownerUserUuid: viewerUserUuid,
       wire,
-      // The thread decides the expected sender: the peer for an inbound row, the viewer for a
-      // self-copy row. A different sender fails closed in the facade (`senderMismatch`).
-      expectedSenderUserUuid: message.isFromMe ? viewerUserUuid : peerUserUuid,
-      expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+      expectedSenderUserUuid,
+      expectedSenderDeviceUuid:
+        resolution.kind === "v2" ? resolution.senderDeviceUuid : FSCP_BOOTSTRAP_DEVICE_UUID,
       // Own v2 rows are read from the locally persisted plaintext: the sender is not a recipient
       // of its own send, so receive cannot open them after a reload.
       messageUuid: message.messageUuid,

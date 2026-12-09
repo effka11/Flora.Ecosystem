@@ -1,3 +1,4 @@
+import { FSCP_DECRYPT_ERROR_TEXT } from "@/lib/fscp/decrypt_text";
 import { useFloraGrid } from "@/lib/flora_grid_provider";
 import { useFloraTheme } from "@/lib/flora_theme_provider";
 import { liveGridStyles } from "@/lib/live_grid_styles";
@@ -79,7 +80,7 @@ type Props = {
   onPress?: (message: ThreadBubbleItem, anchor: BubbleAnchorRect) => void;
 };
 
-const DECRYPT_FAIL_LABEL = "[ не удалось расшифровать ]";
+const DECRYPT_FAIL_LABEL = FSCP_DECRYPT_ERROR_TEXT;
 
 function PhotoTimePill({
   label,

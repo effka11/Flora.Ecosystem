@@ -76,3 +76,25 @@ size and a compressed size within the recorded numbers (zlib level 9 vs the reco
 3. Drive the browser cutover journey (gate → step-up or recovery → bootstrap → reload) on a local
    stack; this closes the `FCS2-5a` E2E residual.
 4. `5b-mobile` after `P7-4b`, then `FCS2-6` consolidated vectors and `FCS2-7a`.
+
+## 6. Android FFI cross-build — 2026-12-09
+
+- **Команда:** `ANDROID_NDK_HOME=<NDK 27.1.12297006> pwsh -NoProfile -File scripts/build_fscp_mobile_android.ps1`.
+- **Инструменты:** `cargo-ndk 4.1.2`, Android NDK `27.1.12297006`.
+- **Результат:** pass; `fscp-mobile-ffi` release собран для `arm64-v8a` (815 KB), `armeabi-v7a` (614 KB), `x86_64` (875 KB) под `apps/mobile/modules/flora_secure_push/android/src/main/jniLibs/`.
+- **Осталось:** iOS half (`scripts/build_fscp_mobile_ios.sh` — macOS/Xcode), PostgreSQL-наборы, browser journey, `5b-mobile` после `P7-4b`. `FCS2-G1` не закрыт.
+
+## 7. Device run — 2026-12-09 (Samsung SM-S931B)
+
+- **Стенд:** PostgreSQL `:55432`, `flora-api` `:5290` с `--features fcs2`, Metro `:8081`, adb reverse для 8081/5290; вход пользователя выполнен на устройстве.
+- **Подтверждено:** лента и список чатов грузятся пустыми состояниями; модалка восстановления ключей открывается; нижние табы и все кликабельные узлы треда имеют accessible name; TalkBack биндится, tutorial закрыт, обход треда свайпами выполнен; crash-free (нет FATAL/ANR).
+- **Найден blocker `5b-mobile`:** UI треда отправляет legacy-wire (`buildBlocksMessageWire`), а сервер с `fcs2` принимает только `fscp2:`: `POST /messages` → 400 `messaging.e2e.wire.unsupported_suite`. `createV2TextSendMessage` есть, но не подключён к экрану/стору. Receive-путь v2 также не подключён.
+- **Найден дефект default-профиля:** `GET /api/messaging/e2e/key-backup` → 500, потому что v1-
+  таблица `flora_core.user_e2e_key_backups` отсутствует в текущих миграциях. Local run должен
+  использовать `--features fcs2` (`local/run_api_fcs2.ps1`).
+- **PostgreSQL suites (2026-12-09, local PG 17.9):** `flora-messaging --features fcs2 --test fscp_v2_pg` — 6/8 pass; два red — pre-existing и не связаны с волнами: (1) сравнение `expiresAt` падает на Windows из-за 100-ns точности `OffsetDateTime` против micro-секунд PG; (2) `normal_rotation_cas_miss...` ожидает 0 idempotency-записей, хотя `create_epoch` genesis пишет одну. `flora-chat-organizer --features fcs2 --test organizer_v2_routes_pg` — 2/2 pass. Legacy-наборы `device_registry_pg` (0/4) и `franking_reports_pg` (2/7) падают на отсутствии v1-таблицы `flora_core.user_device_keys` в v2-only БД — эти наборы не входят в CI.
+- **CI:** у `c9fbb650` нет запуска; последние CI-run'ы на других коммитах — `failure`. CI-зелёность не подтверждена.
+- **Wiring 5b-mobile (waves 99–106, 2026-12-09):** mobile получил v2 runtime host, DM-send adapter, v2-wire guard, dispatch в экране треда с legacy-fallback, v2 text-send до v1-гейтов (v2-only composer), receive seam в хуке и фоновом прогреве, thread-receive адаптер с registry-backed sender facts, safety-state store и канонический текст ошибки. Mobile 1565/1565 (137 файлов); targeted v2 58/58 + 12/12. На устройстве (wave 100) dispatch исполнился, но вернул `unsupported` (active v2 bundle нет) и ушёл в legacy → тот же 400. Device send/receive остаётся blocked by ADR-27 (web bootstrap + approve + active bundle); web-тред теперь читает `fscp2:` с pin из wire (105b), browser E2E не выполнен.
+- **Вывод:** Android FFI half G1 закрыт сборкой; organizer PG — зелёный; messaging PG — два
+  pre-existing red. Device evidence для FCS-2 send/receive ждёт web-bootstrap и решения по
+  ADR-27 (active bundle на mobile). Детали — [`p7_4b_device_evidence.md`](p7_4b_device_evidence.md) §6.

@@ -1,3 +1,4 @@
+import { FSCP_DECRYPT_ERROR_TEXT } from "@/lib/fscp/decrypt_text";
 import { liveGridStyles } from "@/lib/live_grid_styles";
 import { useFloraTheme } from "@/lib/flora_theme_provider";
 import type { MsgConversationDto } from "@flora/client-core/contracts";
@@ -36,7 +37,7 @@ const LIST_PREVIEW_MAX_LEN = 80;
 const AVATAR_SIZE = () => floraSpacing.grid * 3;
 /** Как наполнение поста: padding карточки + contentInsetRight = 25px от края экрана. */
 const CONTENT_INSET_RIGHT_FROM_SCREEN = () => floraFeedPost.paddingHorizontal + floraFeedPost.contentInsetRight;
-const DECRYPT_FAIL_LABEL = "[ не удалось расшифровать ]";
+const DECRYPT_FAIL_LABEL = FSCP_DECRYPT_ERROR_TEXT;
 const LONG_PRESS_MS = 350;
 /** Как `iconButton` / «+» в TabScreenSearchHeader — центр бейджа под «+». */
 const HEADER_TRAILING_ICON_SLOT = () => 3 * floraSpacing.grid;

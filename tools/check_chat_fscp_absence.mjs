@@ -83,11 +83,14 @@ export const FORBIDDEN_SPECIFIER_PREFIX = "@/lib/fscp";
  *
  * `@/lib/fscp/v2_send_flow` and `@/lib/fscp/v2_media_message` only orchestrate the wasm facade
  * (no TypeScript FSCP crypto); they stay covered by the ts-allowlist and their unit tests.
+ * `@/lib/fscp/v2_thread_pins` is the same kind of pure helper: it reads the sender pair from an
+ * `fscp2:` wire through the TS SoT and never touches TS FSCP crypto.
  */
 export const ALLOWED_SPECIFIERS = Object.freeze([
   "@/lib/fscp/facade",
   "@/lib/fscp/v2_send_flow",
   "@/lib/fscp/v2_media_message",
+  "@/lib/fscp/v2_thread_pins",
 ]);
 
 /** Repo path the alias resolves to; relative specifiers are matched after resolution. */
