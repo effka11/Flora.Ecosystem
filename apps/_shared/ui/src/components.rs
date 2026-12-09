@@ -216,6 +216,57 @@ pub const COMPONENT_CSS: &str = r#"
 .flora-ui-breadcrumbs__link { color: var(--flora-accent); text-decoration: underline; text-underline-offset: var(--flora-sPx-3); }
 .flora-ui-breadcrumbs__current { color: var(--flora-text-secondary); }
 .flora-ui-progress { inline-size: 100%; block-size: var(--flora-sPx-8); accent-color: var(--flora-accent); }
+.flora-ui-tabs__list { display: flex; flex-wrap: wrap; gap: var(--flora-grid-step-fine); }
+.flora-ui-tabs__tab {
+  min-height: var(--flora-sPx-24);
+  padding: var(--flora-grid-step-fine) var(--flora-sPx-8);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--flora-text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.flora-ui-tabs__tab--active { border-color: var(--flora-accent); color: var(--flora-white-template); }
+.flora-ui-tooltip {
+  display: inline-block;
+  padding: var(--flora-grid-step-fine) var(--flora-sPx-8);
+  border-radius: var(--flora-sPx-8);
+  background: var(--flora-accent-dark);
+  color: var(--flora-white-template);
+}
+.flora-ui-dialog {
+  padding: var(--flora-grid-step);
+  background: var(--flora-accent-dark);
+  border-radius: var(--flora-sPx-8);
+}
+.flora-ui-dialog__title { margin: 0; font-weight: 600; color: var(--flora-white-template); }
+.flora-ui-dialog__body { margin: 0; color: var(--flora-text-secondary); }
+.flora-ui-menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+  padding: var(--flora-grid-step-fine);
+  background: var(--flora-accent-dark);
+  border-radius: var(--flora-sPx-8);
+}
+.flora-ui-menu__item {
+  text-align: start;
+  padding: var(--flora-grid-step-fine) var(--flora-sPx-8);
+  border: 0;
+  background: transparent;
+  color: var(--flora-white-template);
+  font: inherit;
+  cursor: pointer;
+}
+.flora-ui-menu__item--danger { color: var(--flora-signal); }
+.flora-ui-radio-group { display: flex; flex-direction: column; gap: var(--flora-grid-step-fine); }
+.flora-ui-radio-row { display: flex; align-items: center; gap: var(--flora-grid-step-fine); }
+.flora-ui-radio {
+  inline-size: var(--flora-sPx-18);
+  block-size: var(--flora-sPx-18);
+  accent-color: var(--flora-accent);
+}
+.flora-ui-radio__label { color: var(--flora-white-template); }
 "#;
 
 /// Component build error.
@@ -260,6 +311,21 @@ pub enum ComponentError {
     /// A progress bar lacks an accessible label or exceeds its 100 maximum.
     #[error("invalid progress: {0}")]
     InvalidProgress(String),
+    /// A tab list lacks a label or items, or a tab id/label/controls pair is unusable.
+    #[error("invalid tabs: {0}")]
+    InvalidTabs(String),
+    /// A tooltip lacks a safe id or text.
+    #[error("invalid tooltip: {0}")]
+    InvalidTooltip(String),
+    /// A dialog lacks a usable label, body, or title.
+    #[error("invalid dialog: {0}")]
+    InvalidDialog(String),
+    /// A menu lacks a usable label, item list, or item label.
+    #[error("invalid menu: {0}")]
+    InvalidMenu(String),
+    /// A radio group has an unusable name, options, or selection.
+    #[error("invalid radio group: {0}")]
+    InvalidRadioGroup(String),
 }
 
 /// Button visual variants.
@@ -2047,6 +2113,201 @@ pub fn progress(props: &ProgressProps) -> Result<Element, ComponentError> {
     Ok(element)
 }
 
+/// One tab inside [`TabsProps`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabItem {
+    /// Tab id; becomes the button `id` and must be a safe HTML identifier.
+    pub id: String,
+    /// Visible button label; must not be blank.
+    pub label: String,
+    /// Optional id of the panel this tab controls.
+    pub controls: Option<String>,
+}
+
+impl TabItem {
+    /// Tab with the given id and label.
+    #[must_use]
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            controls: None,
+        }
+    }
+
+    /// Tab that declares the id of its controlled panel.
+    #[must_use]
+    pub fn with_controls(mut self, controls: impl Into<String>) -> Self {
+        self.controls = Some(controls.into());
+        self
+    }
+}
+
+/// Tabs props: an accessible name, at least one tab and the active index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabsProps {
+    /// Accessible name of the `role="tablist"` row.
+    pub label: String,
+    /// Tabs rendered in order.
+    pub items: Vec<TabItem>,
+    /// Index of the active tab.
+    pub active: usize,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl TabsProps {
+    /// Tabs with the given accessible name, items and active index.
+    #[must_use]
+    pub fn new(label: impl Into<String>, items: Vec<TabItem>, active: usize) -> Self {
+        Self {
+            label: label.into(),
+            items,
+            active,
+            node_id: None,
+        }
+    }
+}
+
+/// Builds a tab list with `role="tab"` buttons.
+///
+/// The behaviour layer owns roving tabindex and panel switching, so this spec
+/// deliberately emits no `tabindex`.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidTabs`] for a blank label, no items, an
+/// out-of-range active index, a tab id that is not a safe HTML identifier, a
+/// blank tab label, duplicate tab ids, or a blank/malformed `controls` id.
+/// Returns [`ComponentError::Render`] when a class or attribute is rejected by
+/// the element contract.
+pub fn tabs(props: &TabsProps) -> Result<Element, ComponentError> {
+    let label = props.label.trim();
+    if label.is_empty() {
+        return Err(ComponentError::InvalidTabs("label is required".to_string()));
+    }
+    if props.items.is_empty() {
+        return Err(ComponentError::InvalidTabs(
+            "at least one item is required".to_string(),
+        ));
+    }
+    if props.active >= props.items.len() {
+        return Err(ComponentError::InvalidTabs(
+            "active index is out of range".to_string(),
+        ));
+    }
+    let mut seen_ids: Vec<&str> = Vec::with_capacity(props.items.len());
+    let mut list = Element::new(Tag::Div)
+        .class("flora-ui-tabs__list")?
+        .attr("role", "tablist")?
+        .attr("aria-label", label)?;
+    for (index, item) in props.items.iter().enumerate() {
+        let id = item.id.trim();
+        if !valid_field_identifier(id) {
+            return Err(ComponentError::InvalidTabs(
+                "tab id must be a safe HTML identifier".to_string(),
+            ));
+        }
+        let item_label = item.label.trim();
+        if item_label.is_empty() {
+            return Err(ComponentError::InvalidTabs(
+                "tab label is required".to_string(),
+            ));
+        }
+        if seen_ids.contains(&id) {
+            return Err(ComponentError::InvalidTabs(
+                "tab ids must be unique".to_string(),
+            ));
+        }
+        seen_ids.push(id);
+        let mut tab = Element::new(Tag::Button)
+            .class("flora-ui-tabs__tab")?
+            .attr("type", "button")?
+            .attr("role", "tab")?
+            .attr("id", id)?
+            .attr(
+                "aria-selected",
+                if index == props.active {
+                    "true"
+                } else {
+                    "false"
+                },
+            )?;
+        if index == props.active {
+            tab = tab.class("flora-ui-tabs__tab--active")?;
+        }
+        if let Some(controls) = item.controls.as_deref() {
+            let controls = controls.trim();
+            if controls.is_empty() || !valid_field_identifier(controls) {
+                return Err(ComponentError::InvalidTabs(
+                    "tab controls must be a safe HTML identifier".to_string(),
+                ));
+            }
+            tab = tab.attr("aria-controls", controls)?;
+        }
+        list = list.child(tab.text(item_label));
+    }
+    let mut element = Element::new(Tag::Div).class("flora-ui-tabs")?.child(list);
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Tooltip props: a safe id and the visible text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TooltipProps {
+    /// Tooltip id referenced by `aria-describedby`; must be a safe identifier.
+    pub id: String,
+    /// Visible tooltip text; must not be blank.
+    pub text: String,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl TooltipProps {
+    /// Tooltip with the given id and text.
+    #[must_use]
+    pub fn new(id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            node_id: None,
+        }
+    }
+}
+
+/// Builds a `role="tooltip"` span.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidTooltip`] for an id that is not a safe HTML
+/// identifier or blank text, or [`ComponentError::Render`] when a class or
+/// attribute is rejected by the element contract.
+pub fn tooltip(props: &TooltipProps) -> Result<Element, ComponentError> {
+    let id = props.id.trim();
+    if !valid_field_identifier(id) {
+        return Err(ComponentError::InvalidTooltip(
+            "id must be a safe HTML identifier".to_string(),
+        ));
+    }
+    let text = props.text.trim();
+    if text.is_empty() {
+        return Err(ComponentError::InvalidTooltip(
+            "text is required".to_string(),
+        ));
+    }
+    let mut element = Element::new(Tag::Span)
+        .class("flora-ui-tooltip")?
+        .attr("role", "tooltip")?
+        .attr("id", id)?
+        .text(text);
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
 /// Validates the `id`/`name` pair shared by all form controls.
 fn validate_field_identifiers(id: &str, name: &str) -> Result<(), ComponentError> {
     for value in [id, name] {
@@ -2335,6 +2596,330 @@ pub fn hidden_input(props: &HiddenInputProps) -> Result<Element, ComponentError>
         .attr("type", "hidden")?
         .attr("name", props.name.as_str())?
         .attr("value", props.value.as_str())?)
+}
+
+/// Dialog props: accessible label, optional title, body and modal flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogProps {
+    /// Accessible name of the dialog; must not be blank.
+    pub label: String,
+    /// Optional headline before the body; a present title must not be blank.
+    pub title: Option<String>,
+    /// Body text; must not be blank.
+    pub body: String,
+    /// Emit `aria-modal="true"`. A `true` value is the caller's promise that
+    /// the behaviour layer traps focus; this spec only emits the attribute.
+    pub modal: bool,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl DialogProps {
+    /// Modal dialog without a title.
+    #[must_use]
+    pub fn new(label: impl Into<String>, body: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            title: None,
+            body: body.into(),
+            modal: true,
+            node_id: None,
+        }
+    }
+}
+
+/// Builds a `role="dialog"` surface with an optional title above the body.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidDialog`] for a blank label, blank body, or a
+/// title that is blank after trimming. Returns [`ComponentError::Render`] when a
+/// class or attribute is rejected by the element contract.
+pub fn dialog(props: &DialogProps) -> Result<Element, ComponentError> {
+    let label = props.label.trim();
+    if label.is_empty() {
+        return Err(ComponentError::InvalidDialog(
+            "label is required".to_string(),
+        ));
+    }
+    let body = props.body.trim();
+    if body.is_empty() {
+        return Err(ComponentError::InvalidDialog(
+            "body is required".to_string(),
+        ));
+    }
+    let title = props.title.as_deref().map(str::trim);
+    if title.is_some_and(str::is_empty) {
+        return Err(ComponentError::InvalidDialog(
+            "title must not be blank".to_string(),
+        ));
+    }
+    let mut element = Element::new(Tag::Div)
+        .class("flora-ui-dialog")?
+        .attr("role", "dialog")?
+        .attr("aria-label", label)?;
+    if props.modal {
+        element = element.attr("aria-modal", "true")?;
+    }
+    if let Some(title) = title {
+        element = element.child(
+            Element::new(Tag::Paragraph)
+                .class("flora-ui-dialog__title")?
+                .text(title),
+        );
+    }
+    element = element.child(
+        Element::new(Tag::Paragraph)
+            .class("flora-ui-dialog__body")?
+            .text(body),
+    );
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// One menu item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItem {
+    /// Visible label; must not be blank.
+    pub label: String,
+    /// Render the destructive (`--flora-signal`) variant.
+    pub danger: bool,
+}
+
+impl MenuItem {
+    /// Regular menu item.
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            danger: false,
+        }
+    }
+
+    /// Marks the item as destructive.
+    #[must_use]
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+}
+
+/// Menu props: an accessible label and at least one item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuProps {
+    /// Accessible name of the `role="menu"` container.
+    pub label: String,
+    /// Items rendered in order.
+    pub items: Vec<MenuItem>,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl MenuProps {
+    /// Menu with the given accessible name and items.
+    #[must_use]
+    pub fn new(label: impl Into<String>, items: Vec<MenuItem>) -> Self {
+        Self {
+            label: label.into(),
+            items,
+            node_id: None,
+        }
+    }
+}
+
+/// Builds a `role="menu"` list of `role="menuitem"` buttons.
+///
+/// Menu keyboard handling and roving focus belong to the behaviour layer, so
+/// this spec deliberately emits no `tabindex`.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidMenu`] for a blank label, no items, or a
+/// blank item label. Returns [`ComponentError::Render`] when a class or
+/// attribute is rejected by the element contract.
+pub fn menu(props: &MenuProps) -> Result<Element, ComponentError> {
+    let label = props.label.trim();
+    if label.is_empty() {
+        return Err(ComponentError::InvalidMenu("label is required".to_string()));
+    }
+    if props.items.is_empty() {
+        return Err(ComponentError::InvalidMenu(
+            "at least one item is required".to_string(),
+        ));
+    }
+    let mut element = Element::new(Tag::Div)
+        .class("flora-ui-menu")?
+        .attr("role", "menu")?
+        .attr("aria-label", label)?;
+    for item in &props.items {
+        let item_label = item.label.trim();
+        if item_label.is_empty() {
+            return Err(ComponentError::InvalidMenu(
+                "menu item label is required".to_string(),
+            ));
+        }
+        let mut button = Element::new(Tag::Button)
+            .class("flora-ui-menu__item")?
+            .attr("type", "button")?
+            .attr("role", "menuitem")?;
+        if item.danger {
+            button = button.class("flora-ui-menu__item--danger")?;
+        }
+        element = element.child(button.text(item_label));
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// One radio option: input id, submitted value and visible label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadioOption {
+    /// Input and label id; must be a safe HTML identifier.
+    pub id: String,
+    /// Submitted value; must not be blank.
+    pub value: String,
+    /// Visible label; must not be blank.
+    pub label: String,
+    /// Mark this option as selected; at most one option may be checked.
+    pub checked: bool,
+}
+
+impl RadioOption {
+    /// Unchecked option with the given id, value and label.
+    #[must_use]
+    pub fn new(id: impl Into<String>, value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            value: value.into(),
+            label: label.into(),
+            checked: false,
+        }
+    }
+}
+
+/// Radio group props: an accessible label, a shared input name and options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadioGroupProps {
+    /// Accessible name of the `role="radiogroup"` container.
+    pub label: String,
+    /// Shared `name` of every radio input; must be a safe HTML identifier.
+    pub name: String,
+    /// Options rendered in order.
+    pub options: Vec<RadioOption>,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl RadioGroupProps {
+    /// Radio group with the given label, shared name and options.
+    #[must_use]
+    pub fn new(
+        label: impl Into<String>,
+        name: impl Into<String>,
+        options: Vec<RadioOption>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            name: name.into(),
+            options,
+            node_id: None,
+        }
+    }
+}
+
+/// Builds a `role="radiogroup"` container with one native radio row per option.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidRadioGroup`] for a blank label, an unsafe
+/// `name`, no options, an unsafe or duplicate option id, a blank value, a blank
+/// option label, or more than one checked option. Returns
+/// [`ComponentError::Render`] when a class or attribute is rejected by the
+/// element contract.
+pub fn radio_group(props: &RadioGroupProps) -> Result<Element, ComponentError> {
+    let label = props.label.trim();
+    if label.is_empty() {
+        return Err(ComponentError::InvalidRadioGroup(
+            "label is required".to_string(),
+        ));
+    }
+    if !valid_field_identifier(&props.name) {
+        return Err(ComponentError::InvalidRadioGroup(
+            "name must be a safe HTML identifier".to_string(),
+        ));
+    }
+    if props.options.is_empty() {
+        return Err(ComponentError::InvalidRadioGroup(
+            "at least one option is required".to_string(),
+        ));
+    }
+    let mut seen_ids: Vec<&str> = Vec::with_capacity(props.options.len());
+    let mut checked_count = 0_usize;
+    let mut element = Element::new(Tag::Div)
+        .class("flora-ui-radio-group")?
+        .attr("role", "radiogroup")?
+        .attr("aria-label", label)?;
+    for option in &props.options {
+        let id = option.id.trim();
+        if !valid_field_identifier(id) {
+            return Err(ComponentError::InvalidRadioGroup(
+                "option id must be a safe HTML identifier".to_string(),
+            ));
+        }
+        if seen_ids.contains(&id) {
+            return Err(ComponentError::InvalidRadioGroup(
+                "option ids must be unique".to_string(),
+            ));
+        }
+        seen_ids.push(id);
+        let value = option.value.trim();
+        if value.is_empty() {
+            return Err(ComponentError::InvalidRadioGroup(
+                "option value is required".to_string(),
+            ));
+        }
+        let option_label = option.label.trim();
+        if option_label.is_empty() {
+            return Err(ComponentError::InvalidRadioGroup(
+                "option label is required".to_string(),
+            ));
+        }
+        if option.checked {
+            checked_count += 1;
+        }
+        let mut input = Element::new(Tag::Input)
+            .class("flora-ui-radio")?
+            .attr("type", "radio")?
+            .attr("id", id)?
+            .attr("name", props.name.as_str())?
+            .attr("value", value)?;
+        if option.checked {
+            input = input.attr("checked", "")?;
+        }
+        let row = Element::new(Tag::Div)
+            .class("flora-ui-radio-row")?
+            .child(input)
+            .child(
+                Element::new(Tag::Label)
+                    .class("flora-ui-radio__label")?
+                    .attr("for", id)?
+                    .text(option_label),
+            );
+        element = element.child(row);
+    }
+    if checked_count > 1 {
+        return Err(ComponentError::InvalidRadioGroup(
+            "at most one option may be checked".to_string(),
+        ));
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
 }
 
 #[cfg(test)]
@@ -3721,5 +4306,542 @@ mod tests {
             "indeterminate progress renders no fallback text"
         );
         assert!(indeterminate.node_id().is_none());
+    }
+
+    #[test]
+    fn tabs_render_list_roles_and_active_state() {
+        let mut props = TabsProps::new(
+            " Inbox tabs ",
+            vec![
+                TabItem::new(" tab-unread ", " Unread "),
+                TabItem::new("tab-all", "All").with_controls(" panel-all "),
+                TabItem::new("tab-archived", "Archived"),
+            ],
+            1,
+        );
+        props.node_id = Some(NodeId::from_domain_key("tabs", "inbox", 0));
+        let element = tabs(&props).expect("tabs");
+        assert_eq!(element.tag(), Tag::Div);
+        assert_eq!(element.classes(), ["flora-ui-tabs"]);
+        assert!(element.attrs().is_empty());
+        assert!(element.node_id().is_some());
+
+        let [RenderNode::Element(list)] = element.children() else {
+            panic!("tabs list")
+        };
+        assert_eq!(list.tag(), Tag::Div);
+        assert_eq!(list.classes(), ["flora-ui-tabs__list"]);
+        assert_eq!(
+            list.attrs(),
+            [
+                ("role".to_string(), "tablist".to_string()),
+                ("aria-label".to_string(), "Inbox tabs".to_string()),
+            ]
+        );
+
+        let tab_nodes = list.children();
+        assert_eq!(tab_nodes.len(), 3);
+        let expected = [
+            ("tab-unread", "Unread", false, None),
+            ("tab-all", "All", true, Some("panel-all")),
+            ("tab-archived", "Archived", false, None),
+        ];
+        for (node, (id, label, active, controls)) in tab_nodes.iter().zip(expected) {
+            let RenderNode::Element(tab) = node else {
+                panic!("tab button")
+            };
+            assert_eq!(tab.tag(), Tag::Button);
+            if active {
+                assert_eq!(
+                    tab.classes(),
+                    ["flora-ui-tabs__tab", "flora-ui-tabs__tab--active"]
+                );
+            } else {
+                assert_eq!(tab.classes(), ["flora-ui-tabs__tab"]);
+            }
+            let mut attrs = vec![
+                ("type".to_string(), "button".to_string()),
+                ("role".to_string(), "tab".to_string()),
+                ("id".to_string(), id.to_string()),
+                (
+                    "aria-selected".to_string(),
+                    if active { "true" } else { "false" }.to_string(),
+                ),
+            ];
+            if let Some(controls) = controls {
+                attrs.push(("aria-controls".to_string(), controls.to_string()));
+            }
+            assert_eq!(tab.attrs(), attrs.as_slice(), "{id}");
+            assert_eq!(tab.children(), [RenderNode::Text(label.to_string())]);
+            assert!(
+                !tab.attrs().iter().any(|(name, _)| name == "tabindex"),
+                "the spec emits no roving tabindex for {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn tabs_reject_invalid_configuration() {
+        for label in ["", "   "] {
+            assert!(
+                matches!(
+                    tabs(&TabsProps::new(label, vec![TabItem::new("tab-a", "A")], 0)),
+                    Err(ComponentError::InvalidTabs(message)) if message == "label is required"
+                ),
+                "{label:?}"
+            );
+        }
+
+        assert!(matches!(
+            tabs(&TabsProps::new("Tabs", Vec::new(), 0)),
+            Err(ComponentError::InvalidTabs(message)) if message == "at least one item is required"
+        ));
+
+        assert!(matches!(
+            tabs(&TabsProps::new("Tabs", vec![TabItem::new("tab-a", "A")], 1)),
+            Err(ComponentError::InvalidTabs(message)) if message == "active index is out of range"
+        ));
+
+        for id in ["", "   ", "1tab", "tab a", "tab!"] {
+            assert!(
+                matches!(
+                    tabs(&TabsProps::new("Tabs", vec![TabItem::new(id, "A")], 0)),
+                    Err(ComponentError::InvalidTabs(message))
+                        if message == "tab id must be a safe HTML identifier"
+                ),
+                "{id:?}"
+            );
+        }
+
+        assert!(matches!(
+            tabs(&TabsProps::new("Tabs", vec![TabItem::new("tab-a", "  ")], 0)),
+            Err(ComponentError::InvalidTabs(message)) if message == "tab label is required"
+        ));
+
+        assert!(matches!(
+            tabs(&TabsProps::new(
+                "Tabs",
+                vec![TabItem::new("tab-a", "A"), TabItem::new(" tab-a ", "B")],
+                0,
+            )),
+            Err(ComponentError::InvalidTabs(message)) if message == "tab ids must be unique"
+        ));
+
+        for controls in ["", "   ", "panel one"] {
+            assert!(
+                matches!(
+                    tabs(&TabsProps::new(
+                        "Tabs",
+                        vec![TabItem::new("tab-a", "A").with_controls(controls)],
+                        0,
+                    )),
+                    Err(ComponentError::InvalidTabs(message))
+                        if message == "tab controls must be a safe HTML identifier"
+                ),
+                "{controls:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tooltip_renders_role_id_and_text() {
+        let mut props = TooltipProps::new(" tooltip-save ", " Saves the draft ");
+        props.node_id = Some(NodeId::from_domain_key("tooltip", "save", 0));
+        let element = tooltip(&props).expect("tooltip");
+        assert_eq!(element.tag(), Tag::Span);
+        assert_eq!(element.classes(), ["flora-ui-tooltip"]);
+        assert_eq!(
+            element.attrs(),
+            [
+                ("role".to_string(), "tooltip".to_string()),
+                ("id".to_string(), "tooltip-save".to_string()),
+            ]
+        );
+        assert_eq!(
+            element.children(),
+            [RenderNode::Text("Saves the draft".to_string())]
+        );
+        assert!(element.node_id().is_some());
+
+        let bare = tooltip(&TooltipProps::new("tooltip-save", "Saves")).expect("bare tooltip");
+        assert!(bare.node_id().is_none());
+    }
+
+    #[test]
+    fn tooltip_rejects_invalid_id_and_blank_text() {
+        for id in ["", "   ", "1-tooltip", "tooltip id"] {
+            assert!(
+                matches!(
+                    tooltip(&TooltipProps::new(id, "Text")),
+                    Err(ComponentError::InvalidTooltip(message))
+                        if message == "id must be a safe HTML identifier"
+                ),
+                "{id:?}"
+            );
+        }
+
+        for text in ["", "   "] {
+            assert!(
+                matches!(
+                    tooltip(&TooltipProps::new("tooltip-save", text)),
+                    Err(ComponentError::InvalidTooltip(message)) if message == "text is required"
+                ),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dialog_renders_label_title_body_and_modal_state() {
+        let mut props = DialogProps::new(" Confirm deletion ", " This cannot be undone. ");
+        props.title = Some(" Delete account ".to_string());
+        props.node_id = Some(NodeId::from_domain_key("dialog", "delete", 0));
+        let element = dialog(&props).expect("dialog");
+        assert_eq!(element.tag(), Tag::Div);
+        assert_eq!(element.classes(), ["flora-ui-dialog"]);
+        assert_eq!(
+            element.attrs(),
+            [
+                ("role".to_string(), "dialog".to_string()),
+                ("aria-label".to_string(), "Confirm deletion".to_string()),
+                ("aria-modal".to_string(), "true".to_string()),
+            ]
+        );
+        assert_eq!(
+            element.children(),
+            [
+                RenderNode::Element(
+                    Element::new(Tag::Paragraph)
+                        .class("flora-ui-dialog__title")
+                        .expect("title class")
+                        .text("Delete account"),
+                ),
+                RenderNode::Element(
+                    Element::new(Tag::Paragraph)
+                        .class("flora-ui-dialog__body")
+                        .expect("body class")
+                        .text("This cannot be undone."),
+                ),
+            ]
+        );
+        assert!(element.node_id().is_some());
+
+        let mut bare = DialogProps::new("Settings", "Section body");
+        bare.modal = false;
+        let element = dialog(&bare).expect("bare dialog");
+        assert_eq!(
+            element.attrs(),
+            [
+                ("role".to_string(), "dialog".to_string()),
+                ("aria-label".to_string(), "Settings".to_string()),
+            ],
+            "a non-modal dialog never emits aria-modal"
+        );
+        assert_eq!(
+            element.children(),
+            [RenderNode::Element(
+                Element::new(Tag::Paragraph)
+                    .class("flora-ui-dialog__body")
+                    .expect("body class")
+                    .text("Section body"),
+            )]
+        );
+        assert!(element.node_id().is_none());
+    }
+
+    #[test]
+    fn dialog_rejects_blank_label_body_and_title() {
+        for label in ["", "   "] {
+            assert!(
+                matches!(
+                    dialog(&DialogProps::new(label, "Body")),
+                    Err(ComponentError::InvalidDialog(message)) if message == "label is required"
+                ),
+                "{label:?}"
+            );
+        }
+
+        for body in ["", "   "] {
+            assert!(
+                matches!(
+                    dialog(&DialogProps::new("Dialog", body)),
+                    Err(ComponentError::InvalidDialog(message)) if message == "body is required"
+                ),
+                "{body:?}"
+            );
+        }
+
+        for title in ["", "   "] {
+            let mut props = DialogProps::new("Dialog", "Body");
+            props.title = Some(title.to_string());
+            assert!(
+                matches!(
+                    dialog(&props),
+                    Err(ComponentError::InvalidDialog(message))
+                        if message == "title must not be blank"
+                ),
+                "{title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn menu_renders_roles_and_danger_items_without_tabindex() {
+        let mut props = MenuProps::new(
+            " Account actions ",
+            vec![
+                MenuItem::new(" Open profile "),
+                MenuItem::new(" Delete account ").danger(),
+            ],
+        );
+        props.node_id = Some(NodeId::from_domain_key("menu", "account", 0));
+        let element = menu(&props).expect("menu");
+        assert_eq!(element.tag(), Tag::Div);
+        assert_eq!(element.classes(), ["flora-ui-menu"]);
+        assert_eq!(
+            element.attrs(),
+            [
+                ("role".to_string(), "menu".to_string()),
+                ("aria-label".to_string(), "Account actions".to_string()),
+            ]
+        );
+
+        let [RenderNode::Element(plain), RenderNode::Element(danger)] = element.children() else {
+            panic!("menu items")
+        };
+        assert_eq!(plain.tag(), Tag::Button);
+        assert_eq!(plain.classes(), ["flora-ui-menu__item"]);
+        assert_eq!(
+            plain.attrs(),
+            [
+                ("type".to_string(), "button".to_string()),
+                ("role".to_string(), "menuitem".to_string()),
+            ]
+        );
+        assert_eq!(
+            plain.children(),
+            [RenderNode::Text("Open profile".to_string())]
+        );
+        assert_eq!(danger.tag(), Tag::Button);
+        assert_eq!(
+            danger.classes(),
+            ["flora-ui-menu__item", "flora-ui-menu__item--danger"]
+        );
+        assert_eq!(danger.attrs(), plain.attrs());
+        assert_eq!(
+            danger.children(),
+            [RenderNode::Text("Delete account".to_string())]
+        );
+        assert!(
+            plain
+                .attrs()
+                .iter()
+                .chain(danger.attrs())
+                .all(|(name, _)| name != "tabindex"),
+            "the spec emits no roving tabindex for menu items"
+        );
+        assert!(element.node_id().is_some());
+
+        let bare = menu(&MenuProps::new("Actions", vec![MenuItem::new("Open")])).expect("bare");
+        assert!(bare.node_id().is_none());
+    }
+
+    #[test]
+    fn menu_rejects_blank_label_empty_items_and_blank_item_label() {
+        for label in ["", "   "] {
+            assert!(
+                matches!(
+                    menu(&MenuProps::new(label, vec![MenuItem::new("Open")])),
+                    Err(ComponentError::InvalidMenu(message)) if message == "label is required"
+                ),
+                "{label:?}"
+            );
+        }
+
+        assert!(matches!(
+            menu(&MenuProps::new("Actions", Vec::new())),
+            Err(ComponentError::InvalidMenu(message)) if message == "at least one item is required"
+        ));
+
+        for label in ["", "   "] {
+            assert!(
+                matches!(
+                    menu(&MenuProps::new("Actions", vec![MenuItem::new(label)])),
+                    Err(ComponentError::InvalidMenu(message))
+                        if message == "menu item label is required"
+                ),
+                "{label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn radio_group_renders_rows_and_single_checked_state() {
+        let mut express = RadioOption::new(" delivery-express ", " express ", " Express ");
+        express.checked = true;
+        let mut props = RadioGroupProps::new(
+            " Delivery speed ",
+            "delivery",
+            vec![
+                RadioOption::new(" delivery-standard ", " standard ", " Standard "),
+                express,
+            ],
+        );
+        props.node_id = Some(NodeId::from_domain_key("radio", "delivery", 0));
+        let element = radio_group(&props).expect("radio group");
+        assert_eq!(element.tag(), Tag::Div);
+        assert_eq!(element.classes(), ["flora-ui-radio-group"]);
+        assert_eq!(
+            element.attrs(),
+            [
+                ("role".to_string(), "radiogroup".to_string()),
+                ("aria-label".to_string(), "Delivery speed".to_string()),
+            ]
+        );
+        assert_eq!(element.children().len(), 2);
+
+        let expected = [
+            ("delivery-standard", "standard", "Standard", false),
+            ("delivery-express", "express", "Express", true),
+        ];
+        for (node, (id, value, label, checked)) in element.children().iter().zip(expected) {
+            let RenderNode::Element(row) = node else {
+                panic!("radio row")
+            };
+            assert_eq!(row.tag(), Tag::Div);
+            assert_eq!(row.classes(), ["flora-ui-radio-row"]);
+            let [RenderNode::Element(input), RenderNode::Element(input_label)] = row.children()
+            else {
+                panic!("radio row parts")
+            };
+            assert_eq!(input.tag(), Tag::Input);
+            assert_eq!(input.classes(), ["flora-ui-radio"]);
+            let mut attrs = vec![
+                ("type".to_string(), "radio".to_string()),
+                ("id".to_string(), id.to_string()),
+                ("name".to_string(), "delivery".to_string()),
+                ("value".to_string(), value.to_string()),
+            ];
+            if checked {
+                attrs.push(("checked".to_string(), String::new()));
+            }
+            assert_eq!(input.attrs(), attrs.as_slice(), "{id}");
+            assert_eq!(input_label.tag(), Tag::Label);
+            assert_eq!(input_label.classes(), ["flora-ui-radio__label"]);
+            assert_eq!(input_label.attrs(), [("for".to_string(), id.to_string())]);
+            assert_eq!(
+                input_label.children(),
+                [RenderNode::Text(label.to_string())]
+            );
+        }
+        assert!(element.node_id().is_some());
+
+        let bare = radio_group(&RadioGroupProps::new(
+            "Speed",
+            "speed",
+            vec![RadioOption::new("speed-slow", "slow", "Slow")],
+        ))
+        .expect("bare radio group");
+        assert!(bare.node_id().is_none());
+    }
+
+    #[test]
+    fn radio_group_rejects_invalid_configuration() {
+        let option = || RadioOption::new("speed-slow", "slow", "Slow");
+
+        for label in ["", "   "] {
+            assert!(
+                matches!(
+                    radio_group(&RadioGroupProps::new(label, "speed", vec![option()])),
+                    Err(ComponentError::InvalidRadioGroup(message))
+                        if message == "label is required"
+                ),
+                "{label:?}"
+            );
+        }
+
+        for name in ["", "   ", "1speed", "two words"] {
+            assert!(
+                matches!(
+                    radio_group(&RadioGroupProps::new("Speed", name, vec![option()])),
+                    Err(ComponentError::InvalidRadioGroup(message))
+                        if message == "name must be a safe HTML identifier"
+                ),
+                "{name:?}"
+            );
+        }
+
+        assert!(matches!(
+            radio_group(&RadioGroupProps::new("Speed", "speed", Vec::new())),
+            Err(ComponentError::InvalidRadioGroup(message))
+                if message == "at least one option is required"
+        ));
+
+        for id in ["", "   ", "1speed", "speed slow"] {
+            assert!(
+                matches!(
+                    radio_group(&RadioGroupProps::new(
+                        "Speed",
+                        "speed",
+                        vec![RadioOption::new(id, "slow", "Slow")],
+                    )),
+                    Err(ComponentError::InvalidRadioGroup(message))
+                        if message == "option id must be a safe HTML identifier"
+                ),
+                "{id:?}"
+            );
+        }
+
+        assert!(matches!(
+            radio_group(&RadioGroupProps::new(
+                "Speed",
+                "speed",
+                vec![
+                    RadioOption::new("speed-slow", "slow", "Slow"),
+                    RadioOption::new(" speed-slow ", "fast", "Fast"),
+                ],
+            )),
+            Err(ComponentError::InvalidRadioGroup(message)) if message == "option ids must be unique"
+        ));
+
+        for value in ["", "   "] {
+            assert!(
+                matches!(
+                    radio_group(&RadioGroupProps::new(
+                        "Speed",
+                        "speed",
+                        vec![RadioOption::new("speed-slow", value, "Slow")],
+                    )),
+                    Err(ComponentError::InvalidRadioGroup(message))
+                        if message == "option value is required"
+                ),
+                "{value:?}"
+            );
+        }
+
+        for label in ["", "   "] {
+            assert!(
+                matches!(
+                    radio_group(&RadioGroupProps::new(
+                        "Speed",
+                        "speed",
+                        vec![RadioOption::new("speed-slow", "slow", label)],
+                    )),
+                    Err(ComponentError::InvalidRadioGroup(message))
+                        if message == "option label is required"
+                ),
+                "{label:?}"
+            );
+        }
+
+        let mut first = RadioOption::new("speed-slow", "slow", "Slow");
+        first.checked = true;
+        let mut second = RadioOption::new("speed-fast", "fast", "Fast");
+        second.checked = true;
+        assert!(matches!(
+            radio_group(&RadioGroupProps::new("Speed", "speed", vec![first, second])),
+            Err(ComponentError::InvalidRadioGroup(message))
+                if message == "at most one option may be checked"
+        ));
     }
 }

@@ -11,9 +11,9 @@ use view_id::NodeId;
 
 use crate::{
     AlertTone, AvatarSize, BadgeTone, BreadcrumbItem, ButtonType, ButtonVariant, ChipTone,
-    DividerOrientation, FormMethod, Heading, InputType, LinkVariant, ListKind, PaginationLink,
-    SelectOption, SkeletonShape, SpinnerSize, StackDirection, StackGap, TableColumn, TableRow,
-    TextTone,
+    DividerOrientation, FormMethod, Heading, InputType, LinkVariant, ListKind, MenuItem,
+    PaginationLink, RadioOption, SelectOption, SkeletonShape, SpinnerSize, StackDirection,
+    StackGap, TabItem, TableColumn, TableRow, TextTone,
 };
 
 /// Accent-filled or secondary button.
@@ -855,6 +855,255 @@ pub fn Progress(
     }
 }
 
+/// Tab list with `role="tab"` buttons; the behaviour layer owns roving tabindex.
+#[component]
+pub fn Tabs(
+    #[prop(into)] label: String,
+    items: Vec<TabItem>,
+    active: usize,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!label.trim().is_empty(), "tabs label is required");
+    debug_assert!(!items.is_empty(), "tabs require at least one item");
+    debug_assert!(
+        active < items.len(),
+        "tabs active index must be within the items"
+    );
+    debug_assert!(
+        items
+            .iter()
+            .all(|item| crate::valid_field_identifier(item.id.trim())),
+        "tab id must be a safe HTML identifier"
+    );
+    debug_assert!(
+        items.iter().all(|item| !item.label.trim().is_empty()),
+        "tab label is required"
+    );
+    debug_assert!(
+        {
+            let mut ids: Vec<&str> = items.iter().map(|item| item.id.trim()).collect();
+            ids.sort_unstable();
+            ids.windows(2).all(|pair| pair[0] != pair[1])
+        },
+        "tab ids must be unique"
+    );
+    debug_assert!(
+        items
+            .iter()
+            .filter_map(|item| item.controls.as_deref())
+            .all(|controls| {
+                let controls = controls.trim();
+                !controls.is_empty() && crate::valid_field_identifier(controls)
+            }),
+        "tab controls must be a safe HTML identifier"
+    );
+    let label = label.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    let tab_views = items
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let id = item.id.trim().to_string();
+            let tab_label = item.label.trim().to_string();
+            let controls = item.controls.map(|value| value.trim().to_string());
+            let selected = if index == active { "true" } else { "false" };
+            let class = if index == active {
+                "flora-ui-tabs__tab flora-ui-tabs__tab--active"
+            } else {
+                "flora-ui-tabs__tab"
+            };
+            view! {
+                <button
+                    class=class
+                    type="button"
+                    role="tab"
+                    id=id
+                    aria-selected=selected
+                    aria-controls=controls
+                >{tab_label}</button>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="flora-ui-tabs" data-flora-id=data_id>
+            <div class="flora-ui-tabs__list" role="tablist" aria-label=label>{tab_views}</div>
+        </div>
+    }
+}
+
+/// Tooltip span referenced by `aria-describedby`.
+#[component]
+pub fn Tooltip(
+    #[prop(into)] id: String,
+    #[prop(into)] text: String,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(
+        crate::valid_field_identifier(id.trim()),
+        "tooltip id must be a safe HTML identifier"
+    );
+    debug_assert!(!text.trim().is_empty(), "tooltip text is required");
+    let id = id.trim().to_string();
+    let text = text.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    view! {
+        <span class="flora-ui-tooltip" role="tooltip" id=id data-flora-id=data_id>{text}</span>
+    }
+}
+
+/// Dialog surface; `modal` is the caller's guarantee that focus is trapped.
+#[component]
+pub fn Dialog(
+    #[prop(into)] label: String,
+    #[prop(into)] body: String,
+    #[prop(into, default = None)] title: Option<String>,
+    #[prop(default = true)] modal: bool,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!label.trim().is_empty(), "dialog label is required");
+    debug_assert!(!body.trim().is_empty(), "dialog body is required");
+    debug_assert!(
+        title
+            .as_deref()
+            .is_none_or(|title| !title.trim().is_empty()),
+        "dialog title must not be blank"
+    );
+    let label = label.trim().to_string();
+    let body = body.trim().to_string();
+    let title = title.map(|title| title.trim().to_string());
+    let aria_modal = modal.then_some("true");
+    let data_id = node_id.map(NodeId::dom_attr);
+    let title_view = title.map(|title| {
+        view! { <p class="flora-ui-dialog__title">{title}</p> }
+    });
+    view! {
+        <div
+            class="flora-ui-dialog"
+            role="dialog"
+            aria-label=label
+            aria-modal=aria_modal
+            data-flora-id=data_id
+        >
+            {title_view}
+            <p class="flora-ui-dialog__body">{body}</p>
+        </div>
+    }
+}
+
+/// Menu list; the behaviour layer owns keyboard handling and focus.
+#[component]
+pub fn Menu(
+    #[prop(into)] label: String,
+    items: Vec<MenuItem>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!label.trim().is_empty(), "menu label is required");
+    debug_assert!(!items.is_empty(), "menu requires at least one item");
+    debug_assert!(
+        items.iter().all(|item| !item.label.trim().is_empty()),
+        "menu item label is required"
+    );
+    let label = label.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    let item_views = items
+        .into_iter()
+        .map(|item| {
+            let item_label = item.label.trim().to_string();
+            let class = if item.danger {
+                "flora-ui-menu__item flora-ui-menu__item--danger"
+            } else {
+                "flora-ui-menu__item"
+            };
+            view! {
+                <button class=class type="button" role="menuitem">{item_label}</button>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="flora-ui-menu" role="menu" aria-label=label data-flora-id=data_id>
+            {item_views}
+        </div>
+    }
+}
+
+/// Radio group; the behaviour layer owns arrow-key navigation.
+#[component]
+pub fn RadioGroup(
+    #[prop(into)] label: String,
+    #[prop(into)] name: String,
+    options: Vec<RadioOption>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!label.trim().is_empty(), "radio group label is required");
+    debug_assert!(
+        crate::valid_field_identifier(&name),
+        "radio group name must be a safe HTML identifier"
+    );
+    debug_assert!(
+        !options.is_empty(),
+        "radio group requires at least one option"
+    );
+    debug_assert!(
+        options
+            .iter()
+            .all(|option| crate::valid_field_identifier(option.id.trim())),
+        "radio option id must be a safe HTML identifier"
+    );
+    debug_assert!(
+        {
+            let mut ids: Vec<&str> = options.iter().map(|option| option.id.trim()).collect();
+            ids.sort_unstable();
+            ids.windows(2).all(|pair| pair[0] != pair[1])
+        },
+        "radio option ids must be unique"
+    );
+    debug_assert!(
+        options.iter().all(|option| !option.value.trim().is_empty()),
+        "radio option value is required"
+    );
+    debug_assert!(
+        options.iter().all(|option| !option.label.trim().is_empty()),
+        "radio option label is required"
+    );
+    debug_assert!(
+        options.iter().filter(|option| option.checked).count() <= 1,
+        "at most one radio option may be checked"
+    );
+    let label = label.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    let row_views = options
+        .into_iter()
+        .map(|option| {
+            let id = option.id.trim().to_string();
+            let label_for = id.clone();
+            let input_name = name.clone();
+            let value = option.value.trim().to_string();
+            let option_label = option.label.trim().to_string();
+            view! {
+                <div class="flora-ui-radio-row">
+                    <input
+                        class="flora-ui-radio"
+                        type="radio"
+                        id=id
+                        name=input_name
+                        value=value
+                        checked=option.checked
+                    />
+                    <label class="flora-ui-radio__label" for=label_for>{option_label}</label>
+                </div>
+            }
+        })
+        .collect_view();
+    view! {
+        <div
+            class="flora-ui-radio-group"
+            role="radiogroup"
+            aria-label=label
+            data-flora-id=data_id
+        >{row_views}</div>
+    }
+}
+
 #[cfg(all(test, feature = "leptos-ssr"))]
 mod tests {
     use super::*;
@@ -1402,6 +1651,162 @@ mod tests {
         assert!(!html.contains("value=\""), "{html}");
         assert!(!html.contains("max=\""), "{html}");
         assert!(!html.contains("%</progress>"), "{html}");
+        assert!(!html.contains("data-flora-id"), "{html}");
+    }
+
+    #[test]
+    fn tabs_render_tablist_tabs_and_selected_state() {
+        let node_id = NodeId::from_domain_key("tabs", "inbox", 0);
+        let html = render(view! {
+            <Tabs
+                label=" Inbox tabs "
+                items=vec![
+                    TabItem::new(" tab-unread ", " Unread "),
+                    TabItem::new("tab-all", "All").with_controls("panel-all"),
+                ]
+                active=0
+                node_id=Some(node_id)
+            />
+        });
+        assert!(html.contains("class=\"flora-ui-tabs\""), "{html}");
+        assert!(html.contains("class=\"flora-ui-tabs__list\""), "{html}");
+        assert!(html.contains("role=\"tablist\""), "{html}");
+        assert!(html.contains("aria-label=\"Inbox tabs\""), "{html}");
+        assert!(html.contains("role=\"tab\""), "{html}");
+        assert!(html.contains("id=\"tab-unread\""), "{html}");
+        assert!(html.contains("aria-selected=\"true\""), "{html}");
+        assert!(html.contains("aria-selected=\"false\""), "{html}");
+        assert!(
+            html.contains("class=\"flora-ui-tabs__tab flora-ui-tabs__tab--active\""),
+            "{html}"
+        );
+        assert!(html.contains("aria-controls=\"panel-all\""), "{html}");
+        assert!(html.contains(">Unread</button>"), "{html}");
+        assert!(html.contains(">All</button>"), "{html}");
+        assert!(html.contains("data-flora-id=\""), "{html}");
+
+        let html = render(view! {
+            <Tabs label="Inbox tabs" items=vec![TabItem::new("tab-unread", "Unread")] active=0/>
+        });
+        assert!(!html.contains("aria-controls"), "{html}");
+        assert!(!html.contains("data-flora-id"), "{html}");
+        assert!(!html.contains("tabindex"), "{html}");
+    }
+
+    #[test]
+    fn tooltip_renders_role_id_and_trimmed_text() {
+        let node_id = NodeId::from_domain_key("tooltip", "save", 0);
+        let html = render(view! {
+            <Tooltip id=" tooltip-save " text=" Saves the draft " node_id=Some(node_id)/>
+        });
+        assert!(html.contains("class=\"flora-ui-tooltip\""), "{html}");
+        assert!(html.contains("role=\"tooltip\""), "{html}");
+        assert!(html.contains("id=\"tooltip-save\""), "{html}");
+        assert!(html.contains(">Saves the draft</span>"), "{html}");
+        assert!(html.contains("data-flora-id=\""), "{html}");
+
+        let html = render(view! { <Tooltip id="tooltip-save" text="Saves"/> });
+        assert!(html.contains(">Saves</span>"), "{html}");
+        assert!(!html.contains("data-flora-id"), "{html}");
+    }
+
+    #[test]
+    fn dialog_renders_role_label_title_body_and_modal_state() {
+        let node_id = NodeId::from_domain_key("dialog", "delete", 0);
+        let html = render(view! {
+            <Dialog
+                label=" Confirm deletion "
+                body=" This cannot be undone. "
+                title=Some(" Delete account ".to_string())
+                node_id=Some(node_id)
+            />
+        });
+        assert!(html.contains("class=\"flora-ui-dialog\""), "{html}");
+        assert!(html.contains("role=\"dialog\""), "{html}");
+        assert!(html.contains("aria-label=\"Confirm deletion\""), "{html}");
+        assert!(html.contains("aria-modal=\"true\""), "{html}");
+        assert!(html.contains("class=\"flora-ui-dialog__title\""), "{html}");
+        assert!(html.contains(">Delete account</p>"), "{html}");
+        assert!(html.contains("class=\"flora-ui-dialog__body\""), "{html}");
+        assert!(html.contains(">This cannot be undone.</p>"), "{html}");
+        assert!(html.contains("data-flora-id=\""), "{html}");
+
+        let html = render(view! {
+            <Dialog label="Settings" body="Section body" modal=false/>
+        });
+        assert!(html.contains("aria-label=\"Settings\""), "{html}");
+        assert!(!html.contains("aria-modal"), "{html}");
+        assert!(!html.contains("flora-ui-dialog__title"), "{html}");
+        assert!(html.contains(">Section body</p>"), "{html}");
+        assert!(!html.contains("data-flora-id"), "{html}");
+    }
+
+    #[test]
+    fn menu_renders_roles_and_danger_item() {
+        let node_id = NodeId::from_domain_key("menu", "account", 0);
+        let html = render(view! {
+            <Menu
+                label=" Account actions "
+                items=vec![
+                    MenuItem::new(" Open profile "),
+                    MenuItem::new(" Delete account ").danger(),
+                ]
+                node_id=Some(node_id)
+            />
+        });
+        assert!(html.contains("class=\"flora-ui-menu\""), "{html}");
+        assert!(html.contains("role=\"menu\""), "{html}");
+        assert!(html.contains("aria-label=\"Account actions\""), "{html}");
+        assert!(html.contains("type=\"button\""), "{html}");
+        assert!(html.contains("role=\"menuitem\""), "{html}");
+        assert!(html.contains(">Open profile</button>"), "{html}");
+        assert!(
+            html.contains("class=\"flora-ui-menu__item flora-ui-menu__item--danger\""),
+            "{html}"
+        );
+        assert!(html.contains(">Delete account</button>"), "{html}");
+        assert!(!html.contains("tabindex"), "{html}");
+        assert!(html.contains("data-flora-id=\""), "{html}");
+
+        let html = render(view! {
+            <Menu label="Actions" items=vec![MenuItem::new("Open")]/>
+        });
+        assert!(!html.contains("flora-ui-menu__item--danger"), "{html}");
+        assert!(!html.contains("data-flora-id"), "{html}");
+    }
+
+    #[test]
+    fn radio_group_renders_options_and_single_checked_state() {
+        let mut express = RadioOption::new(" delivery-express ", " express ", " Express ");
+        express.checked = true;
+        let html = render(view! {
+            <RadioGroup
+                label=" Delivery speed "
+                name="delivery"
+                options=vec![
+                    RadioOption::new(" delivery-standard ", " standard ", " Standard "),
+                    express,
+                ]
+            />
+        });
+        assert!(html.contains("class=\"flora-ui-radio-group\""), "{html}");
+        assert!(html.contains("role=\"radiogroup\""), "{html}");
+        assert!(html.contains("aria-label=\"Delivery speed\""), "{html}");
+        assert_eq!(html.matches("class=\"flora-ui-radio-row\"").count(), 2);
+        assert!(html.contains("class=\"flora-ui-radio\""), "{html}");
+        assert!(html.contains("type=\"radio\""), "{html}");
+        assert!(html.contains("id=\"delivery-standard\""), "{html}");
+        assert!(html.contains("id=\"delivery-express\""), "{html}");
+        assert_eq!(html.matches("name=\"delivery\"").count(), 2);
+        assert!(html.contains("value=\"standard\""), "{html}");
+        assert!(html.contains("value=\"express\""), "{html}");
+        assert!(html.contains("class=\"flora-ui-radio__label\""), "{html}");
+        assert!(html.contains("for=\"delivery-standard\""), "{html}");
+        assert!(html.contains("for=\"delivery-express\""), "{html}");
+        assert!(html.contains(">Standard</label>"), "{html}");
+        assert!(html.contains(">Express</label>"), "{html}");
+        assert_eq!(html.matches("checked").count(), 1, "{html}");
+        assert!(!html.contains("checked=\"false\""), "{html}");
         assert!(!html.contains("data-flora-id"), "{html}");
     }
 }

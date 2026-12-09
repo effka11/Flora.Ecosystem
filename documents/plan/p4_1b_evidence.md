@@ -389,3 +389,59 @@ pwsh ./tools/validate_architecture_rust.ps1            # Rust architecture valid
 ```
 
 Residual: подключение Progress к экранам/роутам — P6-1; a11y-прогон на screen-reader (объявление процента, indeterminate state) — M1/M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 15. Tabs / Tooltip slice (2026-12-09)
+
+Scope: **только component primitives** – spec, Leptos view-layer, CSS и тесты на существующих тегах `Div`/`Span`/`Button`; `render_contracts` не менялся. Роуты, shell-подключение, клиентское состояние, roving tabindex и переключение панелей – P6-1/behaviour layer.
+
+| Слой | Что добавлено |
+| --- | --- |
+| Contracts (`libs/render_contracts`) | без изменений – используются существующие `Tag::Div`/`Span`/`Button` и pass-through атрибуты `role`/`aria-*`/`id`/`type` |
+| Spec (`flora_ui::components`) | `TabItem` (`new(id, label)`, `with_controls`), `TabsProps` (`new(label, items, active)`), `tabs` – `<div class="flora-ui-tabs">` → `<div class="flora-ui-tabs__list" role="tablist" aria-label>`, кнопки `type="button" role="tab" id aria-selected` с `aria-controls` только при `Some(controls)`; trimmed label/id/controls, без `tabindex`; `TooltipProps` (`new(id, text)`), `tooltip` – `<span class="flora-ui-tooltip" role="tooltip" id>` с trimmed текстом; ошибки `ComponentError::InvalidTabs` (пустой label, нет items, active вне диапазона, невалидный/повторный id, пустой label, пустой/невалидный controls) и `ComponentError::InvalidTooltip` (невалидный id, пустой text); hydration root – по `node_id` |
+| Leptos (`leptos-ssr`/`leptos-hydrate`) | `Tabs` (`label`/`items`/`active`/`node_id`) с `debug_assert!` на все spec-инварианты и `collect_view()` для кнопок; `Tooltip` (`id`/`text`/`node_id`) с `debug_assert!`; hydration root – `data-flora-id` |
+| CSS | `.flora-ui-tabs__list` (`flex`/`wrap`/`gap` на `--flora-grid-step-fine`), `.flora-ui-tabs__tab` (`min-height --flora-sPx-24`, padding fine/8, transparent border/background, `--flora-text-secondary`, `font: inherit`, pointer), `.flora-ui-tabs__tab--active` (`--flora-accent`/`--flora-white-template`), `.flora-ui-tooltip` (inline-block, padding fine/8, radius `--flora-sPx-8`, `--flora-accent-dark`/`--flora-white-template`); только generated-токены |
+| Экспорт | `TabItem`/`TabsProps`/`tabs`, `TooltipProps`/`tooltip` добавлены в `pub use components::{...}` (`lib.rs`); `InvalidTabs`/`InvalidTooltip` – варианты `ComponentError` |
+
+Проверки:
+
+```sh
+cargo test -p render-contracts                         # 11 passed (baseline)
+cargo test -p flora-ui                                 # 52 passed (48 baseline + 4 spec)
+cargo test -p flora-ui --features leptos-ssr           # 77 passed (71 baseline + 4 spec + 2 SSR)
+cargo test -p flora-shell                              # 267 passed, 0 failed
+cargo clippy -p flora-ui --all-targets -- -D warnings  # ok
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown # ok
+cargo fmt --all --check                                # ok
+pwsh ./tools/validate_architecture_rust.ps1            # Rust architecture validation passed (79 crates)
+```
+
+Residual: подключение Tabs/Tooltip к экранам/роутам и behaviour layer (roving tabindex, переключение панелей, показ тултипа) – P6-1; a11y-прогон на screen-reader (tablist/tooltip semantics) – M1/M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 16. Dialog / Menu / RadioGroup slice (2026-12-09)
+
+Scope: **только component primitives** – spec, Leptos view-layer, CSS и тесты на существующих тегах `Div`/`Paragraph`/`Button`/`Input`/`Label`; `render_contracts` не менялся. Роуты, shell-подключение, клиентское поведение (focus trap, roving tabindex, keyboard-навигация меню) – behaviour layer/P6-1.
+
+| Слой | Что добавлено |
+| --- | --- |
+| Contracts (`libs/render_contracts`) | без изменений – используются существующие `Tag::Div`/`Paragraph`/`Button`/`Input`/`Label` и pass-through атрибуты `role`/`aria-*`/`id`/`for`/`type`/`name`/`value`/`checked` |
+| Spec (`flora_ui::components`) | `DialogProps` (`new(label, body)` → `title: None`, `modal: true`), `dialog` – `<div class="flora-ui-dialog" role="dialog" aria-label>` с `aria-modal="true"` только при `modal`, optional trimmed title перед trimmed body, hydration root; `MenuItem` (`new`, `danger`), `MenuProps` (`new`), `menu` – `<div class="flora-ui-menu" role="menu" aria-label>` с `<button class="flora-ui-menu__item[--danger]" type="button" role="menuitem">`, без `tabindex`; `RadioOption` (`new` → `checked: false`), `RadioGroupProps` (`new`), `radio_group` – `<div class="flora-ui-radio-group" role="radiogroup" aria-label>` с `<div class="flora-ui-radio-row">` → `<input class="flora-ui-radio" type="radio" id name value [checked]>` + `<label class="flora-ui-radio__label" for>`; ошибки `ComponentError::InvalidDialog`/`InvalidMenu`/`InvalidRadioGroup` на пустые label/body/title, пустой items/item label, невалидный/повторный option id, пустые value/label и более одного checked |
+| Leptos (`leptos-ssr`/`leptos-hydrate`) | `Dialog` (`label`/`body`/`title`/`modal`/`node_id`) с `debug_assert!` на все spec-инварианты и `Option`-вью для title; `Menu` (`label`/`items`/`node_id`) с `debug_assert!` и `collect_view()` для пунктов; `RadioGroup` (`label`/`name`/`options`/`node_id`) с `debug_assert!` и `collect_view()` для строк, `checked` передаётся как boolean-атрибут; hydration root – `data-flora-id` |
+| CSS | `.flora-ui-dialog` (`padding --flora-grid-step`, `--flora-accent-dark`, radius `--flora-sPx-8`), title/body; `.flora-ui-menu` (`flex column`, gap/padding fine, `--flora-accent-dark`, radius), `.flora-ui-menu__item` (start, padding fine/8, transparent, `font: inherit`, pointer), `--danger` на `--flora-signal`; `.flora-ui-radio-group`/`.flora-ui-radio-row`, `.flora-ui-radio` (`--flora-sPx-18`, `--flora-accent`), `.flora-ui-radio__label`; только generated-токены |
+| Экспорт | `DialogProps`/`dialog`, `MenuItem`/`MenuProps`/`menu`, `RadioOption`/`RadioGroupProps`/`radio_group` добавлены в `pub use components::{...}` (`lib.rs`); `InvalidDialog`/`InvalidMenu`/`InvalidRadioGroup` – варианты `ComponentError` |
+
+Проверки:
+
+```sh
+cargo test -p render-contracts                         # 11 passed (baseline)
+cargo test -p flora-ui                                 # 58 passed (52 baseline + 6 spec)
+cargo test -p flora-ui --features leptos-ssr           # 86 passed (77 baseline + 6 spec + 3 SSR)
+cargo test -p flora-shell                              # 267 passed, 0 failed
+cargo clippy -p flora-ui --all-targets -- -D warnings  # ok
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown # ok
+cargo fmt --all --check                                # ok
+pwsh ./tools/validate_architecture_rust.ps1            # Rust architecture validation passed (79 crates)
+```
+
+Residual: подключение Dialog/Menu/RadioGroup к экранам/роутам и behaviour layer (focus trap, roving tabindex, keyboard-навигация меню) – P6-1; a11y-прогон на screen-reader (dialog/menu/radiogroup semantics) – M1/M2; full Tier 1 остаётся. **Изменения не закоммичены.**
