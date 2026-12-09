@@ -117,6 +117,10 @@ mod epoch_rotation_tests;
 #[path = "organizer_tests.rs"]
 mod organizer_tests;
 
+#[cfg(test)]
+#[path = "vector_manifest_tests.rs"]
+mod vector_manifest_tests;
+
 pub use approve::{
     DEVICE_APPROVE_DOMAIN_V2, DeviceApproveApproverStatusV2, DeviceApproveApproverV2,
     DeviceApproveHalvesV2, DeviceApproveInputV2, DeviceApprovePayloadV2,

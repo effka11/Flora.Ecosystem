@@ -26,6 +26,8 @@ pub mod step_up;
 mod tests;
 pub mod types;
 pub mod unlock;
+#[cfg(test)]
+mod vector_tests;
 
 pub use backup::FscpV2BackupService;
 pub use d2d::FscpV2D2dService;

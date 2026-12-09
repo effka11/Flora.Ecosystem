@@ -32,10 +32,12 @@ use flora_client_fscp::v2::{
 };
 use fscp_client::v2::{
     DmEnvelopeInputV2, EnvelopeError, EnvelopeSignerV2, RecipientEnvelopeInputV2,
-    SenderDeviceStatusV2, build_dm_envelope_v2, device_key_id_v2, encode_base64url_v2,
+    SenderDeviceStatusV2, build_dm_envelope_v2, canonical_json_v2_bytes,
+    decode_base64url_strict_v2, device_key_id_v2, encode_base64url_v2,
 };
 use fscp_core::v2::{
-    DeviceKeyRefV2, SenderSignatureV2, SenderSigningPublicKeyV2, conversation_uuid_dm_v2,
+    DeviceKeyRefV2, EnvelopeErrorV2, FSCP_V2_WIRE_PREFIX, SenderSignatureV2,
+    SenderSigningPublicKeyV2, conversation_uuid_dm_v2,
 };
 use fscp_crypto::CryptoError;
 use fscp_crypto::ed25519::Ed25519Keypair;
@@ -853,4 +855,119 @@ fn a_session_store_failure_after_a_fresh_open_writes_no_replay_record() {
     );
     assert!(store.positions.is_empty(), "no ratchet position either");
     assert_eq!(store.stored_writes.get(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Host-level signature verification order
+// ---------------------------------------------------------------------------
+
+/// Flip one interior base64url character of `value`. The replacement preserves
+/// the string length and the decoded byte count, so the signature half stays
+/// structurally valid and only the signature bits change.
+fn flip_one_base64url_char(value: &str) -> String {
+    let mut chars: Vec<char> = value.chars().collect();
+    let index = chars.len() / 2;
+    chars[index] = if chars[index] == 'A' { 'B' } else { 'A' };
+    chars.into_iter().collect()
+}
+
+/// Rewrite one `senderSignature` half of a canonical `fscp2:` wire.
+///
+/// The unmodified canonical round-trip is asserted to reproduce the fixture
+/// payload exactly, so the rebuilt wire differs from the original only in the
+/// flipped signature character; every other field is byte-identical.
+fn tamper_signature_half(wire: &str, field: &'static str) -> String {
+    let payload = wire
+        .strip_prefix(FSCP_V2_WIRE_PREFIX)
+        .expect("fscp2 wire prefix");
+    let inner = decode_base64url_strict_v2(payload).expect("wire payload");
+    let envelope: Value = serde_json::from_slice(&inner).expect("envelope JSON");
+    assert_eq!(
+        canonical_json_v2_bytes(&envelope).expect("canonical envelope"),
+        inner,
+        "the fixture wire is already canonical"
+    );
+
+    let mut tampered = envelope;
+    let signature = tampered
+        .get_mut("senderSignature")
+        .and_then(Value::as_object_mut)
+        .expect("senderSignature object");
+    let original = signature
+        .get(field)
+        .and_then(Value::as_str)
+        .expect("signature half")
+        .to_owned();
+    signature.insert(field.to_owned(), json!(flip_one_base64url_char(&original)));
+
+    let body = canonical_json_v2_bytes(&tampered).expect("canonical envelope");
+    format!("{FSCP_V2_WIRE_PREFIX}{}", encode_base64url_v2(&body))
+}
+
+#[test]
+fn host_receive_verifies_the_sender_signature_before_any_session_access() {
+    let fixture = Fixture::new();
+    let established = fixture.established(message_uuid(7));
+    let sid = established.receiver_record.session_id.clone();
+
+    // Positive control: the untampered wire opens with the same fixture and the
+    // same persisted session, so a rejection below is caused by the flipped
+    // signature alone.
+    let mut control = MemoryStore::default();
+    control
+        .sessions
+        .insert(sid.clone(), established.receiver_record.clone());
+    let mut rng = SequentialRng::new(0x80);
+    let outcome = block_on(receive_dm_v2(
+        &mut control,
+        &fixture.receive_input(&established.wire),
+        &mut rng,
+    ))
+    .expect("positive control receive");
+    assert!(
+        matches!(outcome, FscpV2ReceiveOutcomeV2::Opened(_)),
+        "positive control must open, got {outcome:?}"
+    );
+
+    for field in ["ed25519Base64Url", "mlDsa65Base64Url"] {
+        let tampered = tamper_signature_half(&established.wire, field);
+        assert_ne!(tampered, established.wire, "{field}: the wire must change");
+        assert_eq!(
+            tampered.len(),
+            established.wire.len(),
+            "{field}: exactly one base64url character flips"
+        );
+
+        let mut store = MemoryStore::default();
+        store
+            .sessions
+            .insert(sid.clone(), established.receiver_record.clone());
+        let persisted = store.sessions.get(&sid).cloned();
+
+        let mut rng = SequentialRng::new(0x80);
+        let error = block_on(receive_dm_v2(
+            &mut store,
+            &fixture.receive_input(&tampered),
+            &mut rng,
+        ))
+        .expect_err("a flipped signature half must be refused");
+
+        match &error {
+            FscpV2ReceiveError::Envelope(EnvelopeError::Core(
+                EnvelopeErrorV2::SignatureRejected(_),
+            )) => {}
+            other => panic!("{field}: expected Envelope(Core(SignatureRejected)), got {other:?}"),
+        }
+
+        assert_eq!(store.session_reads.get(), 0, "{field}: no session read");
+        assert_eq!(store.session_writes.get(), 0, "{field}: no session write");
+        assert_eq!(store.stored_writes.get(), 0, "{field}: no replay write");
+        assert!(store.stored.is_empty(), "{field}: no replay record");
+        assert!(store.positions.is_empty(), "{field}: no ratchet position");
+        assert_eq!(
+            store.sessions.get(&sid).cloned(),
+            persisted,
+            "{field}: the persisted session is unchanged"
+        );
+    }
 }

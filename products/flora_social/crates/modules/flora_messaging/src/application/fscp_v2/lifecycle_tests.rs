@@ -5,7 +5,7 @@
 //! тестовыми Ed25519/ML-DSA-65 ключами и проверяются теми же `fscp_core::v2`
 //! верификаторами, что и в production-пути.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use flora_auth_contracts::{
     AccountRecoverySessionError, AccountRecoverySessionVerifier, BoxFuture as AuthBoxFuture,
@@ -40,10 +40,15 @@ use crate::application::fscp_v2::error::FscpV2LifecycleReject;
 use crate::application::fscp_v2::recovery_gate::RecoverySessionGate;
 use crate::application::fscp_v2::step_up::StepUpGate;
 use crate::application::fscp_v2::types::{
-    FscpV2AccountState, FscpV2ApproveWrite, FscpV2EpochIdentityWrite, FscpV2EpochRecord,
-    FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2GenesisDevice, FscpV2KeyBackupWrite,
-    FscpV2LeaseKey, FscpV2StateTransition, FscpV2Store, FscpV2StoredD2dEnvelope,
-    FscpV2StoredRecoveryBackup, FscpV2UnlockWrite, FscpV2UnlockWriteOutcome,
+    BoxFuture, FscpV2AcceptedSend, FscpV2AccountState, FscpV2ActiveDevice, FscpV2ApproveOutcome,
+    FscpV2ApproveWrite, FscpV2D2dEnvelopeWrite, FscpV2D2dStoreError, FscpV2DeviceBundleOutcome,
+    FscpV2DeviceBundleWrite, FscpV2DeviceRecord, FscpV2EpochIdentity, FscpV2EpochIdentityWrite,
+    FscpV2EpochRecord, FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2GenesisDevice,
+    FscpV2Idempotency, FscpV2KeyBackupWrite, FscpV2LeaseKey, FscpV2LeaseRow, FscpV2PendingDevice,
+    FscpV2PersistOutcome, FscpV2RecoveryBackupWrite, FscpV2ReserveLease, FscpV2ReserveOutcome,
+    FscpV2RetainedBundle, FscpV2StateTransition, FscpV2Store, FscpV2StoredApproval,
+    FscpV2StoredD2dEnvelope, FscpV2StoredKeyBackup, FscpV2StoredRecoveryBackup, FscpV2StoredSend,
+    FscpV2UnlockWrite, FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
 };
 use crate::application::fscp_v2::unlock::FscpV2UnlockService;
 use crate::infrastructure::E2eProofTokens;
@@ -847,6 +852,333 @@ fn recovery_rotation_to_a_new_key_id_keeps_one_v2_record() {
             "rotation keeps exactly one v2 record"
         );
     });
+}
+
+// ── Recovery pre-checks: recording store double (FCS2-6-A) ─────────────────
+
+/// Store double whose only lifecycle write is `put_recovery_backup`: every
+/// call is recorded and always answered with `Written`. An empty
+/// `write_attempts` therefore proves that a rejection came from the service
+/// pre-check, not from a store-side CAS decision.
+struct RecoveryPreCheckStore {
+    primary_epoch_id: Uuid,
+    last_recovery_revision: u64,
+    writes: Mutex<Vec<FscpV2RecoveryBackupWrite>>,
+}
+
+impl RecoveryPreCheckStore {
+    fn new(primary_epoch_id: Uuid, last_recovery_revision: u64) -> Arc<Self> {
+        Arc::new(Self {
+            primary_epoch_id,
+            last_recovery_revision,
+            writes: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn write_attempts(&self) -> Vec<FscpV2RecoveryBackupWrite> {
+        self.writes
+            .lock()
+            .expect("recovery pre-check store lock")
+            .clone()
+    }
+}
+
+impl FscpV2Store for RecoveryPreCheckStore {
+    fn stored_send<'a>(
+        &'a self,
+        _sender_user_uuid: Uuid,
+        _wire_message_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredSend>, String>> {
+        Box::pin(async { unreachable!("stored_send is outside the recovery pre-check slice") })
+    }
+
+    fn device_records<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        _device_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Vec<FscpV2DeviceRecord>, String>> {
+        Box::pin(async { unreachable!("device_records is outside the recovery pre-check slice") })
+    }
+
+    fn current_primary_epoch<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<Uuid>, String>> {
+        Box::pin(async {
+            unreachable!("current_primary_epoch is outside the recovery pre-check slice")
+        })
+    }
+
+    fn active_devices<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        _key_epoch_id: Uuid,
+    ) -> BoxFuture<'a, Result<Vec<FscpV2ActiveDevice>, String>> {
+        Box::pin(async { unreachable!("active_devices is outside the recovery pre-check slice") })
+    }
+
+    fn active_devices_outside_epoch<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        _key_epoch_id: Uuid,
+    ) -> BoxFuture<'a, Result<Vec<FscpV2ActiveDevice>, String>> {
+        Box::pin(async {
+            unreachable!("active_devices_outside_epoch is outside the recovery pre-check slice")
+        })
+    }
+
+    fn epoch_identity<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        _key_epoch_id: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2EpochIdentity>, String>> {
+        Box::pin(async { unreachable!("epoch_identity is outside the recovery pre-check slice") })
+    }
+
+    fn retained_bundle<'a>(
+        &'a self,
+        _key: FscpV2LeaseKey,
+        _bundle_revision: u64,
+    ) -> BoxFuture<'a, Result<Option<FscpV2RetainedBundle>, String>> {
+        Box::pin(async { unreachable!("retained_bundle is outside the recovery pre-check slice") })
+    }
+
+    fn lease<'a>(
+        &'a self,
+        _key: FscpV2LeaseKey,
+        _pre_key_id: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2LeaseRow>, String>> {
+        Box::pin(async { unreachable!("lease is outside the recovery pre-check slice") })
+    }
+
+    fn reserve_lease<'a>(
+        &'a self,
+        _request: FscpV2ReserveLease,
+    ) -> BoxFuture<'a, Result<FscpV2ReserveOutcome, String>> {
+        Box::pin(async { unreachable!("reserve_lease is outside the recovery pre-check slice") })
+    }
+
+    fn persist_accepted_send<'a>(
+        &'a self,
+        _accepted: FscpV2AcceptedSend,
+    ) -> BoxFuture<'a, Result<FscpV2PersistOutcome, String>> {
+        Box::pin(async {
+            unreachable!("persist_accepted_send is outside the recovery pre-check slice")
+        })
+    }
+
+    fn discard_expired_reserved<'a>(
+        &'a self,
+        _now: time::OffsetDateTime,
+    ) -> BoxFuture<'a, Result<u64, String>> {
+        Box::pin(async {
+            unreachable!("discard_expired_reserved is outside the recovery pre-check slice")
+        })
+    }
+
+    fn account_state<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2AccountState>, String>> {
+        // Same Active shape the existing fake store tests insert: the FSM gate
+        // must pass so only the recovery pre-checks remain under test.
+        Box::pin(async { Ok(Some(active_state())) })
+    }
+
+    fn epoch_records<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Vec<FscpV2EpochRecord>, String>> {
+        let primary = FscpV2EpochRecord {
+            key_epoch_id: self.primary_epoch_id,
+            status: EpochStatusV2::Active,
+            is_primary: true,
+            ed25519_public_key_base64_url: String::new(),
+            ml_dsa65_public_key_base64_url: String::new(),
+            last_backup_revision: 0,
+            last_recovery_revision: self.last_recovery_revision,
+            updated_at: now(),
+        };
+        Box::pin(async move { Ok(vec![primary]) })
+    }
+
+    fn key_backup<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredKeyBackup>, String>> {
+        Box::pin(async { unreachable!("key_backup is outside the recovery pre-check slice") })
+    }
+
+    fn recovery_backup<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredRecoveryBackup>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn put_key_backup<'a>(
+        &'a self,
+        _write: FscpV2KeyBackupWrite,
+    ) -> BoxFuture<'a, Result<FscpV2WriteOutcome, String>> {
+        Box::pin(async { unreachable!("put_key_backup is outside the recovery pre-check slice") })
+    }
+
+    fn put_recovery_backup<'a>(
+        &'a self,
+        write: FscpV2RecoveryBackupWrite,
+    ) -> BoxFuture<'a, Result<FscpV2WriteOutcome, String>> {
+        Box::pin(async move {
+            self.writes
+                .lock()
+                .expect("recovery pre-check store lock")
+                .push(write);
+            Ok(FscpV2WriteOutcome::Written)
+        })
+    }
+
+    fn create_epoch<'a>(
+        &'a self,
+        _write: FscpV2EpochWrite,
+    ) -> BoxFuture<'a, Result<FscpV2EpochWriteOutcome, String>> {
+        Box::pin(async { unreachable!("create_epoch is outside the recovery pre-check slice") })
+    }
+
+    fn unlock_complete<'a>(
+        &'a self,
+        _write: FscpV2UnlockWrite,
+    ) -> BoxFuture<'a, Result<FscpV2UnlockWriteOutcome, String>> {
+        Box::pin(async { unreachable!("unlock_complete is outside the recovery pre-check slice") })
+    }
+
+    fn idempotency<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        _idempotency_key: Uuid,
+        _operation: &'a str,
+        _body_hash: &'a str,
+    ) -> BoxFuture<'a, Result<FscpV2Idempotency, String>> {
+        Box::pin(async { unreachable!("idempotency is outside the recovery pre-check slice") })
+    }
+
+    fn pending_devices<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        _key_epoch_id: Uuid,
+    ) -> BoxFuture<'a, Result<Vec<FscpV2PendingDevice>, String>> {
+        Box::pin(async { unreachable!("pending_devices is outside the recovery pre-check slice") })
+    }
+
+    fn put_device_bundle<'a>(
+        &'a self,
+        _write: FscpV2DeviceBundleWrite,
+    ) -> BoxFuture<'a, Result<FscpV2DeviceBundleOutcome, String>> {
+        Box::pin(async {
+            unreachable!("put_device_bundle is outside the recovery pre-check slice")
+        })
+    }
+
+    fn approve_device<'a>(
+        &'a self,
+        _write: FscpV2ApproveWrite,
+    ) -> BoxFuture<'a, Result<FscpV2ApproveOutcome, String>> {
+        Box::pin(async { unreachable!("approve_device is outside the recovery pre-check slice") })
+    }
+
+    fn device_approval<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        _device_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredApproval>, String>> {
+        Box::pin(async { unreachable!("device_approval is outside the recovery pre-check slice") })
+    }
+
+    fn store_recovery_envelope_v2<'a>(
+        &'a self,
+        _write: FscpV2D2dEnvelopeWrite,
+    ) -> BoxFuture<'a, Result<time::OffsetDateTime, FscpV2D2dStoreError>> {
+        Box::pin(async {
+            unreachable!("store_recovery_envelope_v2 is outside the recovery pre-check slice")
+        })
+    }
+
+    fn recovery_envelope_v2<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        _key_epoch_id: Uuid,
+        _target_device_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredD2dEnvelope>, String>> {
+        Box::pin(async {
+            unreachable!("recovery_envelope_v2 is outside the recovery pre-check slice")
+        })
+    }
+}
+
+#[test]
+fn recovery_pre_check_revision_below_watermark_rejects_before_any_store_write() {
+    let store = RecoveryPreCheckStore::new(SENDER_EPOCH, 5);
+    let service = FscpV2BackupService::new(store.clone(), tokens());
+
+    let body = recovery_backup_body(Uuid::from_u128(0xdead_beef_0011), 4, 4);
+    expect_code(
+        block_on(service.put_recovery_backup(SENDER, body, now())),
+        FscpV2ErrorCode::RecoveryBackupRevisionBelowWatermark,
+    );
+    assert!(
+        store.write_attempts().is_empty(),
+        "the watermark rejection must happen in the service before put_recovery_backup"
+    );
+}
+
+#[test]
+fn recovery_pre_check_primary_epoch_mismatch_rejects_before_any_store_write() {
+    let store = RecoveryPreCheckStore::new(SENDER_EPOCH, 0);
+    let service = FscpV2BackupService::new(store.clone(), tokens());
+
+    let mut body = recovery_backup_body(Uuid::from_u128(0xdead_beef_0012), 1, 4);
+    body.primary_key_epoch_id = RECEIVER_EPOCH;
+    expect_code(
+        block_on(service.put_recovery_backup(SENDER, body, now())),
+        FscpV2ErrorCode::RecoveryBackupEpochMismatch,
+    );
+    assert!(
+        store.write_attempts().is_empty(),
+        "the epoch rejection must happen in the service before put_recovery_backup"
+    );
+}
+
+#[test]
+fn recovery_pre_check_first_revision_reaches_the_store_with_the_body_fields() {
+    let store = RecoveryPreCheckStore::new(SENDER_EPOCH, 0);
+    let service = FscpV2BackupService::new(store.clone(), tokens());
+
+    let body = recovery_backup_body(Uuid::from_u128(0xdead_beef_0013), 1, 4);
+    block_on(service.put_recovery_backup(SENDER, body.clone(), now())).expect("accepted write");
+
+    let writes = store.write_attempts();
+    assert_eq!(
+        writes.len(),
+        1,
+        "the accepted revision is written exactly once"
+    );
+    let write = &writes[0];
+    assert_eq!(write.user_uuid, SENDER);
+    assert_eq!(write.primary_key_epoch_id, body.primary_key_epoch_id);
+    assert_eq!(write.recovery_key_id, body.recovery_key_id);
+    assert_eq!(write.recovery_revision, body.recovery_revision);
+    assert_eq!(write.epoch_set_revision, body.epoch_set_revision);
+    assert_eq!(
+        write.epoch_set_hash_base64_url,
+        body.epoch_set_hash_base64_url
+    );
+    assert_eq!(write.now, now());
+
+    let expected = canonical_json_v2_bytes(&serde_json::to_value(&body).expect("body json"))
+        .expect("canonical body");
+    assert_eq!(
+        write.record_canonical_json.as_bytes(),
+        expected.as_slice(),
+        "the recorded canonical record is the request body"
+    );
 }
 
 // ── POST epochs ─────────────────────────────────────────────────────────────

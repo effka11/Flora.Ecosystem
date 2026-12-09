@@ -38,6 +38,7 @@ import pqxdh  # noqa: E402
 import ratchet  # noqa: E402
 import safety_number  # noqa: E402
 import secretstream  # noqa: E402
+import wire_validator  # noqa: E402
 
 CHECKS = 0
 
@@ -3107,6 +3108,91 @@ def test_organizer_v2() -> None:
         check(isinstance(case["expected"], str), f"client case label: {case['label']}")
 
 
+def test_wire_validator() -> None:
+    payload = wire_validator.build_vector()
+    again = wire_validator.build_vector()
+    check(
+        json.dumps(payload, ensure_ascii=False, indent=2)
+        == json.dumps(again, ensure_ascii=False, indent=2),
+        "wire validator payload is byte-identical across two builds",
+    )
+    check(
+        payload["vectorId"] == "fscp_v2_wire_validator_v1",
+        "wire validator vectorId",
+    )
+    check(payload["fscpProtocolVersion"] == 2, "wire validator protocol version")
+    check(payload["messageEnvelopeVersion"] == 2, "wire validator envelope version")
+    check(payload["fixtureSchema"] == 1, "wire validator fixture schema")
+    check(
+        payload["generator"] == "tools/fscp_harness/generate_goldens.py",
+        "wire validator generator path",
+    )
+
+    expected_constants = {
+        "maxWireChars": envelope.MAX_WIRE_CHARS,
+        "maxInnerBytes": envelope.MAX_INNER_BYTES,
+        "maxRecipients": envelope.MAX_RECIPIENTS,
+        "maxActiveDevicesPerEpoch": envelope.MAX_ACTIVE_DEVICES_PER_EPOCH,
+        "maxBodyCiphertextBytes": envelope.MAX_BODY_CIPHER_BYTES,
+        "minBodyCiphertextBytes": envelope.MIN_BODY_CIPHER_BYTES,
+        "maxRecipientEntryBytes": envelope.MAX_RECIPIENT_ENTRY_BYTES,
+        "freshnessSeconds": 300,
+        "retainedBundleRevisionWindowSeconds": 1800,
+        "maxCounter": envelope.MAX_COUNTER,
+    }
+    check(
+        payload["constants"] == expected_constants,
+        "wire validator constants match §7/§8",
+    )
+
+    resolved = wire_validator.resolve_fixtures(payload["fixtures"])
+    check(
+        sorted(resolved) == sorted(wire_validator.FIXTURE_NAMES),
+        "wire validator fixture set (F0-F18)",
+    )
+
+    cases = payload["cases"]
+    check(len(cases) == 56, "wire validator case count")
+    case_ids = [case["caseId"] for case in cases]
+    check(len(set(case_ids)) == len(case_ids), "wire validator caseId uniqueness")
+    check(
+        case_ids == list(wire_validator.CASE_IDS),
+        "wire validator case order matches §2.5",
+    )
+
+    for case in cases:
+        case_id = case["caseId"]
+        check(case["rule"] in wire_validator.ALLOWED_RULES, f"{case_id}: rule")
+        check(case["surface"] in wire_validator.SURFACES, f"{case_id}: surface")
+        check(case["fixture"] in resolved, f"{case_id}: fixture")
+        expected = case["expected"]
+        if expected["outcome"] == "reject":
+            check(
+                set(expected) == {"outcome", "httpStatus", "code"},
+                f"{case_id}: reject carries only httpStatus and code",
+            )
+            check(
+                expected["code"] in wire_validator.REJECT_CODES,
+                f"{case_id}: §16 code",
+            )
+            check(
+                expected["httpStatus"]
+                == wire_validator.REJECT_CODES[expected["code"]],
+                f"{case_id}: httpStatus matches §16",
+            )
+        else:
+            check(expected["outcome"] == "accept", f"{case_id}: outcome")
+            check(
+                set(expected) <= {"outcome", "replayed"},
+                f"{case_id}: accept carries no code",
+            )
+
+    check(
+        set(wire_validator.REQUIRED_DOMAINS) <= set(case_ids),
+        "wire validator required domains present",
+    )
+
+
 def test_determinism() -> None:
     scenario = backup_scenario()
     check(backup_scenario() is scenario, "backup scenario is built once per process")
@@ -3211,6 +3297,7 @@ def main() -> None:
         test_preview_v2,
         test_d2d_v2,
         test_organizer_v2,
+        test_wire_validator,
         test_determinism,
         test_provenance,
     ]

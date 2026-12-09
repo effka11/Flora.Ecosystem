@@ -29,6 +29,12 @@
 
 Consumer-тесты (обязательны, см. правила ниже): TS `@flora/fscp` — [`products/fscp/ts/src/golden_vectors.test.ts`](../../products/fscp/ts/src/golden_vectors.test.ts), `transcript_vector.test.ts`, `franking_vector.test.ts`, `franking_wire_vector_v1_1.test.ts`, `franking_disclosure_bundle_vector.test.ts`; Rust — `backend/tests/parity/tests/fscp_wire_vectors.rs`, `fscp_client_crypto_vectors.rs`, `fscp_transcript_vectors.rs`, `fscp_franking_vectors.rs`, `fscp_franking_wire_v1_1.rs` (RustCrypto + ed25519-dalek + canonical JSON `backend/tests/parity/src/canonical_json.rs`). C#-consumer `tests/Flora.GoldenVectors/*` снят с Фазой 5; текущий CI — `npm run test` / `cargo test`.
 
+## Файлы (FCS-2 v2)
+
+| Файл | Vector id | Назначение |
+| --- | --- | --- |
+| [fscp_v2_wire_validator_v1.json](fscp_v2_wire_validator_v1.json) | `fscp_v2_wire_validator_v1` | Серверная последовательность §7 FCS-2: 56 замороженных кейсов (`valid_baseline` + негативы: dual-wire, prefix/version/base64url/JSON, canonical-числа, лимиты, recipients, freshness, replay, lease, подписи), фикстуры registry/epoch/lease/stored send (F0–F18) и ожидания — только `{httpStatus, code}` из [fscp_v2.md](../security/fscp_v2.md) §16. Independent harness — `tools/fscp_harness/wire_validator.py`; writer — `_gen_fscp_v2_wire_validator_v1.py` |
+
 ## Регенерация
 
 `fscp-rke-wrap-key-v1.json`, `fscp-message-transcript-v1.json` и `franking-v1.json` — из каталога `documents/test-vectors/` (нужны `cryptography`, `PyNaCl`; franking читает транскрипт — порядок важен):
@@ -37,6 +43,12 @@ Consumer-тесты (обязательны, см. правила ниже): TS 
 python _gen_fscp_rke_v1.py
 python _gen_fscp_message_transcript_v1.py
 python _gen_fscp_franking_v1.py
+```
+
+`fscp_v2_wire_validator_v1.json` — из независимого harness (`tools/fscp_harness`; детерминированные seeds, повторный запуск обязан дать идентичный JSON):
+
+```bash
+python documents/test-vectors/_gen_fscp_v2_wire_validator_v1.py
 ```
 
 `fscp-wire-validator-v1.json` и `backend-parity/*` — **заморожены** (исторически из C#-эталона; `scripts/generate_golden_vectors.ps1` снят с Фазой 5 и сразу выходит с ошибкой).

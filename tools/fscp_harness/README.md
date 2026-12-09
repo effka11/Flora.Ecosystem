@@ -62,6 +62,7 @@ python tools/fscp_harness/kat.py        # only when re-pinning NIST vectors
 | `goldens/preview_v2.json` | §14 preview: pad buckets 128/256/512/768, padded text, AAD, referenced-wire digest, signature preimage, HKDF wrap key |
 | `goldens/organizer_v2.json` | §13 organizer v2: canonical unsigned envelope, body/key AAD lines, hybrid-signature preimage, `fscporg2:` wire, per-device wrap inputs, registry snapshot, owner bundles, server/client case tables, negatives (unsorted recipients, duplicate device, wrong lengths, wrong owner, revision 0, 17 recipients, bad signature) |
 | `goldens/d2d_v2.json` | §10.4 D2D recovery: AAD, source signature preimage, epoch material/plaintext epoch-set check, HKDF wrap key, envelope/epoch caps, single-envelope negatives |
+| `goldens/wire_validator_v2.json` | §7 server sequence: 56 cases (`fscp_v2_wire_validator_v1`), fixtures F0–F18, expected `{httpStatus, code}` from §16, §8 canonical/limit negatives and §7.7 replay-before-registry |
 
 `documents/test-vectors/**` remains regenerate-only and is not edited by this harness. These goldens are
 harness-owned pre-implementation artifacts for the Vectors lane; promotion goes through the owning
@@ -81,11 +82,14 @@ regeneration path.
   media STREAM framing and
   secretstream chunk AEAD (§11, cross-checked with libsodium), preview pad/AAD/preimage
   and wrap key (§14), organizer wire/AAD/preimage/wrap key and its negatives (§13),
-  D2D AAD/preimage/epoch-set/wrap key (§10.4), and pinned library
-  versions.
+  D2D AAD/preimage/epoch-set/wrap key (§10.4), the §7 wire-validator case table
+  (`fscp_v2_wire_validator_v1`: unique `caseId`, 56 cases, §16 codes and statuses,
+  fixture model, two byte-identical builds), and pinned library versions.
 
 ## Not yet covered (later FCS2 harness slices)
 
 - Franking and groups (`4c-franking` is post-G2, D68; groups are v2.1, D17).
 - Persisted replay store and key-backup merge/prune policies (`FCS2-3b-1`/`3b-2`).
-- Server-side §7 validation sequence and registry binding (`FCS2-3a-2`).
+
+The §7 server sequence itself is covered by `wire_validator.py` (case table and §16 codes); its
+Rust consumer, not the harness, proves that the production validator returns those codes.

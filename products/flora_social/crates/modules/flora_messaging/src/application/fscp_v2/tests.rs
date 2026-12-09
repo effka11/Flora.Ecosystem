@@ -81,7 +81,7 @@ fn golden_conversation() -> Uuid {
         .expect("uuid")
 }
 
-fn now() -> OffsetDateTime {
+pub(super) fn now() -> OffsetDateTime {
     datetime!(2026-11-27 12:35:00 UTC)
 }
 
@@ -171,7 +171,7 @@ fn epoch_identity() -> FscpV2EpochIdentity {
     }
 }
 
-fn record(
+pub(super) fn record(
     user_uuid: Uuid,
     key_epoch_id: Uuid,
     device_uuid: Uuid,
@@ -273,13 +273,13 @@ fn base_state() -> FakeState {
     state
 }
 
-fn store(state: FakeState) -> Arc<FakeStore> {
+pub(super) fn store(state: FakeState) -> Arc<FakeStore> {
     Arc::new(FakeStore {
         state: Mutex::new(state),
     })
 }
 
-fn send_service(store: Arc<FakeStore>, can_send: bool) -> FscpV2SendService {
+pub(super) fn send_service(store: Arc<FakeStore>, can_send: bool) -> FscpV2SendService {
     FscpV2SendService::new(store, Arc::new(FakeAccess(can_send)), franking_service())
 }
 
@@ -323,7 +323,7 @@ fn send(
     block_on(service.send(SENDER, conversation_uuid, wire, wire, at))
 }
 
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
+pub(super) fn block_on<F: std::future::Future>(future: F) -> F::Output {
     runtime().block_on(future)
 }
 
@@ -344,18 +344,18 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]
-struct FakeState {
-    records: Vec<FscpV2DeviceRecord>,
-    primaries: HashMap<Uuid, Uuid>,
-    identities: HashMap<(Uuid, Uuid), FscpV2EpochIdentity>,
+pub(super) struct FakeState {
+    pub(super) records: Vec<FscpV2DeviceRecord>,
+    pub(super) primaries: HashMap<Uuid, Uuid>,
+    pub(super) identities: HashMap<(Uuid, Uuid), FscpV2EpochIdentity>,
     retained: BTreeMap<RetainedKey, FscpV2RetainedBundle>,
-    leases: BTreeMap<LeaseTuple, FscpV2LeaseRow>,
-    stored: HashMap<(Uuid, Uuid), FscpV2StoredSend>,
+    pub(super) leases: BTreeMap<LeaseTuple, FscpV2LeaseRow>,
+    pub(super) stored: HashMap<(Uuid, Uuid), FscpV2StoredSend>,
     messages: Vec<FscpV2AcceptedSend>,
     /// Симуляция проигранной гонки: параллельный retry уже записал wire.
     race_replay_on_persist: Option<FscpV2StoredSend>,
     /// Время «внутри транзакции» для проверки истечения lease на persist.
-    persist_now: Option<OffsetDateTime>,
+    pub(super) persist_now: Option<OffsetDateTime>,
     // ── FCS2-3a-2b lifecycle ─────────────────────────────────────────────
     accounts: HashMap<Uuid, FscpV2AccountState>,
     epochs: Vec<FscpV2EpochRecord>,
@@ -375,7 +375,7 @@ struct FakeState {
     fail_current_primary_epoch: Option<String>,
 }
 
-struct FakeStore {
+pub(super) struct FakeStore {
     state: Mutex<FakeState>,
 }
 
@@ -2651,7 +2651,7 @@ fn nil_fields_in_the_lease_request_are_rejected_without_reservation() {
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]
-struct RecordingNotifier {
+pub(super) struct RecordingNotifier {
     calls: Mutex<Vec<MessageSentContext>>,
 }
 
@@ -2668,7 +2668,7 @@ impl MessageSentNotifier for RecordingNotifier {
     }
 }
 
-fn conversation_service(
+pub(super) fn conversation_service(
     store: Arc<FakeStore>,
     notifier: Arc<RecordingNotifier>,
 ) -> ConversationService {

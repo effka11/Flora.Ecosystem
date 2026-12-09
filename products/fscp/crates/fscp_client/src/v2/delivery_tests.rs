@@ -1351,6 +1351,117 @@ mod delivery {
     }
 
     #[test]
+    fn fscp_v2_replay_duplicate_no_compromise_survives_three_exact_replays() {
+        let (wire, own, keys, stored) = golden_inbound();
+        // The seam is pure classification: `classify_inbound_replay_v2` takes the
+        // store snapshot by value and exposes no store or counter handle, so the
+        // no-mutation check below is data-level: the stored result and both
+        // replay keys must stay byte-equal to these pre-replay snapshots.
+        let stored_bytes = serde_json::to_vec(&stored).expect("stored result serializes");
+        let keys_bytes = serde_json::to_vec(&keys).expect("replay keys serialize");
+
+        for replay_index in 1..=3 {
+            let wire_keys = inbound_replay_keys_v2(&wire, &own).unwrap_or_else(|error| {
+                panic!("replay {replay_index}: the stored wire must stay readable: {error:?}")
+            });
+            assert_eq!(
+                wire_keys, keys,
+                "replay {replay_index}: the wire must keep both replay keys"
+            );
+
+            let verdict = match classify_inbound_replay_v2(wire_keys, Some(stored.clone()), true) {
+                Ok(verdict) => verdict,
+                Err(error) => panic!(
+                    "replay {replay_index}: expected the stored exact replay, \
+                     got rejection {error:?}"
+                ),
+            };
+            assert!(verdict.is_duplicate(), "replay {replay_index}: duplicate");
+            let (got_keys, got_stored) = match &verdict {
+                InboundReplayVerdictV2::ExactStoredReplay { keys, stored } => {
+                    (keys.clone(), stored.clone())
+                }
+                other => panic!("replay {replay_index}: expected ExactStoredReplay, got {other:?}"),
+            };
+
+            // The stored payload is returned byte-identically, never re-derived.
+            assert_eq!(got_stored, stored, "replay {replay_index}: stored result");
+            assert_eq!(
+                got_stored.padded_plaintext, stored.padded_plaintext,
+                "replay {replay_index}: padded plaintext changed"
+            );
+            assert_eq!(
+                got_stored.plaintext_json, stored.plaintext_json,
+                "replay {replay_index}: plaintext JSON changed"
+            );
+            assert_eq!(
+                got_stored.keys, stored.keys,
+                "replay {replay_index}: stored keys changed"
+            );
+            assert_eq!(
+                serde_json::to_vec(&got_stored).expect("verdict stored result serializes"),
+                stored_bytes,
+                "replay {replay_index}: the stored result is not byte-identical"
+            );
+            assert_eq!(
+                got_keys, keys,
+                "replay {replay_index}: the verdict keys changed"
+            );
+            assert_eq!(
+                serde_json::to_vec(&got_keys).expect("verdict keys serialize"),
+                keys_bytes,
+                "replay {replay_index}: the verdict keys are not byte-identical"
+            );
+
+            let emit = replay_emit_v2(&verdict);
+            assert!(
+                emit.drop_before_unwrap,
+                "replay {replay_index}: duplicates drop before unwrap"
+            );
+            assert!(
+                !emit.increment_key_mismatch_suspect,
+                "replay {replay_index}: a duplicate must not increment key_mismatch_suspect"
+            );
+            assert!(
+                !emit.mark_compromised_local,
+                "replay {replay_index}: a duplicate must not mark the session compromised"
+            );
+            assert!(
+                !emit.key_change_warning,
+                "replay {replay_index}: a duplicate must not raise a key-change warning"
+            );
+        }
+
+        // Positive control: an unseen message UUID at an unseen ratchet position
+        // classifies as Fresh even with the store snapshot present, so the three
+        // stored replays above are store hits, not vacuous key-shape matches.
+        let mut fresh_keys = keys.clone();
+        fresh_keys.message.message_uuid =
+            Uuid::parse_str("0192f3a4-5b6c-7d8e-9f01-000000000000").expect("fresh message uuid");
+        fresh_keys.position.n += 1;
+        assert_ne!(fresh_keys.message, keys.message);
+        assert_ne!(fresh_keys.position, keys.position);
+        let fresh =
+            match classify_inbound_replay_v2(fresh_keys.clone(), Some(stored.clone()), false) {
+                Ok(verdict) => verdict,
+                Err(error) => panic!("fresh control: expected Fresh, got {error:?}"),
+            };
+        assert!(!fresh.is_duplicate(), "fresh control: not a duplicate");
+        match &fresh {
+            InboundReplayVerdictV2::Fresh {
+                keys: fresh_verdict_keys,
+            } => {
+                assert_eq!(fresh_verdict_keys, &fresh_keys, "fresh control: keys");
+            }
+            other => panic!("fresh control: expected Fresh, got {other:?}"),
+        }
+        assert!(
+            !replay_emit_v2(&fresh).drop_before_unwrap,
+            "fresh control: a fresh wire proceeds to unwrap"
+        );
+    }
+
+    #[test]
     fn message_uuid_conflict_and_position_only_duplicate() {
         let (_, _, keys, stored) = golden_inbound();
 

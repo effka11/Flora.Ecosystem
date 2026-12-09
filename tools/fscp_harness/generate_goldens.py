@@ -31,6 +31,7 @@ import ratchet  # noqa: E402
 import safety_number  # noqa: E402
 import secretstream  # noqa: E402
 import self_test  # noqa: E402
+import wire_validator  # noqa: E402
 
 
 def _hex(value: bytes) -> str:
@@ -1287,6 +1288,10 @@ def generate_organizer() -> None:
     )
 
 
+def generate_wire_validator() -> None:
+    _write("wire_validator_v2.json", wire_validator.build_vector())
+
+
 def main() -> None:
     self_test.main()
     generate_ids()
@@ -1302,6 +1307,7 @@ def main() -> None:
     generate_preview()
     generate_d2d()
     generate_organizer()
+    generate_wire_validator()
 
 
 if __name__ == "__main__":

@@ -272,6 +272,87 @@ mod envelope_golden {
         }
     }
 
+    fn recipient_policy_case<'a>(golden: &'a Value, label: &str) -> &'a Value {
+        golden["recipientPolicy"]["cases"]
+            .as_array()
+            .expect("policy cases")
+            .iter()
+            .find(|case| case["label"].as_str() == Some(label))
+            .unwrap_or_else(|| {
+                panic!("recipient policy case `{label}` is absent from envelope_v2.json")
+            })
+    }
+
+    fn check_recipient_policy_case(case: &Value) -> Result<(), EnvelopeErrorV2> {
+        let policy_value = &case["policy"];
+        let sender_devices = refs(&policy_value["senderDevices"]);
+        let receiver_devices = refs(&policy_value["receiverDevices"]);
+        let other_epoch = refs(&policy_value["senderOtherEpochDevices"]);
+        let policy = EnvelopeRecipientPolicyV2 {
+            sender_user_uuid: uuid(&policy_value["senderUserUuid"]),
+            sender_device_uuid: uuid(&policy_value["senderDeviceUuid"]),
+            receiver_user_uuid: uuid(&policy_value["receiverUserUuid"]),
+            sender_devices: &sender_devices,
+            receiver_devices: &receiver_devices,
+            sender_other_epoch_devices: &other_epoch,
+        };
+        check_envelope_recipients_v2(&policy, &refs(&case["recipients"]))
+    }
+
+    fn assert_recipient_policy_verdict(case: &Value, expected: &str) {
+        let label = case["label"].as_str().expect("label");
+        assert_eq!(
+            case["expected"].as_str().expect("expected verdict"),
+            expected,
+            "golden verdict for case `{label}` changed"
+        );
+        let result = check_recipient_policy_case(case);
+        if expected == "ok" {
+            assert!(result.is_ok(), "case `{label}` should pass: {result:?}");
+        } else {
+            assert_eq!(
+                result.expect_err("case must fail").code(),
+                expected,
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn fscp_v2_self_copy_count_accepts_32_recipients_with_the_sending_device() {
+        let golden = golden();
+        let case = recipient_policy_case(&golden, "32 recipients with the sending device");
+        assert_recipient_policy_verdict(case, "ok");
+    }
+
+    #[test]
+    fn fscp_v2_self_copy_count_accepts_31_recipients_without_the_sending_device() {
+        let golden = golden();
+        let case = recipient_policy_case(&golden, "31 recipients without the sending device");
+        assert_recipient_policy_verdict(case, "ok");
+    }
+
+    #[test]
+    fn fscp_v2_self_copy_count_rejects_a_missing_self_copy() {
+        let golden = golden();
+        let case = recipient_policy_case(&golden, "missing self-copy device");
+        assert_recipient_policy_verdict(case, "recipients_incomplete");
+    }
+
+    #[test]
+    fn fscp_v2_self_dm_accepts_every_device_including_the_sender() {
+        let golden = golden();
+        let case = recipient_policy_case(&golden, "self-DM with every device");
+        assert_recipient_policy_verdict(case, "ok");
+    }
+
+    #[test]
+    fn fscp_v2_self_dm_rejects_a_set_without_the_sending_device() {
+        let golden = golden();
+        let case = recipient_policy_case(&golden, "self-DM without the sending device");
+        assert_recipient_policy_verdict(case, "recipients_incomplete");
+    }
+
     #[test]
     fn harness_padding_round_trip_and_negatives() {
         let golden = golden();

@@ -24,14 +24,18 @@ use flora_client_fscp::v2::{
     FscpV2SendDmInputV2, FscpV2SendRecipientV2, FscpV2SessionError, FscpV2SessionRecordV2,
     FscpV2SessionStore, MessageReplayKeyV2, OwnEnvelopeRecipientV2, PersistedOutboundSendV2,
     RatchetPositionV2, SecureRandom, SenderInboundStateV2, StoredInboundResultV2,
-    answer_inbound_handshake_v2, encode_base64url_v2, receive_dm_v2, send_dm_v2,
+    answer_inbound_handshake_v2, decode_base64url_strict_v2, encode_base64url_v2, receive_dm_v2,
+    send_dm_v2,
 };
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialV2, FscpV2MaterialSessionError,
     FscpV2OneTimePreKeyPartsV2,
 };
 use fscp_client::v2::{EnvelopeError, SenderDeviceStatusV2};
-use fscp_core::v2::{DeviceKeyRefV2, conversation_uuid_dm_v2};
+use fscp_core::v2::{
+    DeviceKeyRefV2, EnvelopeErrorV2, FSCP_V2_WIRE_PREFIX, conversation_uuid_dm_v2,
+    encode_fscp2_wire_v2,
+};
 use fscp_crypto::CryptoError;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -739,4 +743,95 @@ fn an_empty_owner_is_not_masked() {
         "refused before any store read"
     );
     assert_eq!(store_b.session_writes.get(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Sender signature verification runs before the responder session is written
+// ---------------------------------------------------------------------------
+
+/// Re-encode `wire` with one base64url character of one hybrid signature half
+/// flipped. The round trip first proves every other field stays byte-identical.
+fn wire_with_a_tampered_sender_signature(wire: &str, half: &str) -> String {
+    let payload = wire
+        .strip_prefix(FSCP_V2_WIRE_PREFIX)
+        .expect("fscp2 wire prefix");
+    let inner = decode_base64url_strict_v2(payload).expect("canonical wire payload");
+    let mut envelope: Value = serde_json::from_slice(&inner).expect("inner envelope JSON");
+    assert_eq!(
+        encode_fscp2_wire_v2(&envelope).expect("round-tripped wire"),
+        wire,
+        "re-encoding must reproduce every untouched field byte-for-byte"
+    );
+    let signature = envelope["senderSignature"][half]
+        .as_str()
+        .expect("sender signature half")
+        .to_string();
+    let flipped = if signature.starts_with('A') { "B" } else { "A" };
+    envelope["senderSignature"][half] = json!(format!("{flipped}{}", &signature[1..]));
+    encode_fscp2_wire_v2(&envelope).expect("tampered wire")
+}
+
+#[test]
+fn host_first_contact_verifies_the_sender_signature_before_any_session_write() {
+    let contact = first_contact();
+    let announced = contact.announced_session_id();
+
+    // One case per hybrid half. A skipped signature check would still answer
+    // the untouched handshake fields and establish a responder session.
+    for half in ["ed25519Base64Url", "mlDsa65Base64Url"] {
+        let wire = wire_with_a_tampered_sender_signature(&contact.wire, half);
+        let mut store_b = MemoryStore::default();
+
+        let error = block_on(answer_inbound_handshake_v2(
+            &contact.b,
+            &mut store_b,
+            OWNER_B,
+            &wire,
+            &contact.own_b,
+            &announced,
+        ))
+        .expect_err("a tampered hybrid signature must be rejected");
+        assert!(
+            matches!(
+                &error,
+                FscpV2FirstContactError::Envelope(EnvelopeError::Core(
+                    EnvelopeErrorV2::SignatureRejected(_)
+                ))
+            ),
+            "{half}: expected Envelope(SignatureRejected), got {error:?}"
+        );
+        if let FscpV2FirstContactError::Envelope(envelope_error) = &error {
+            assert_eq!(
+                envelope_error.code(),
+                "envelope_rejected",
+                "{half}: the signature reject keeps its spec code"
+            );
+        }
+        assert!(store_b.sessions.is_empty(), "{half}: no session is stored");
+        assert_eq!(
+            store_b.session_reads.get(),
+            0,
+            "{half}: the signature is checked before the store is read"
+        );
+        assert_eq!(
+            store_b.session_writes.get(),
+            0,
+            "{half}: the signature is checked before the store is written"
+        );
+    }
+
+    // Control: the unmodified wire and fixture answer the same handshake and
+    // write exactly one responder session, so the zeros above are not vacuous.
+    let mut store_b = MemoryStore::default();
+    block_on(answer_inbound_handshake_v2(
+        &contact.b,
+        &mut store_b,
+        OWNER_B,
+        &contact.wire,
+        &contact.own_b,
+        &announced,
+    ))
+    .expect("the untampered wire answers its handshake");
+    assert_eq!(store_b.sessions.len(), 1, "one responder session");
+    assert_eq!(store_b.session_writes.get(), 1, "exactly one session write");
 }

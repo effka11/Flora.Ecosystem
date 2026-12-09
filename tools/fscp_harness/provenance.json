@@ -91,6 +91,17 @@
     "generateGoldens": "python tools/fscp_harness/generate_goldens.py",
     "refetchKat": "python tools/fscp_harness/kat.py"
   },
+  "wireValidator": {
+    "module": "tools/fscp_harness/wire_validator.py",
+    "version": 1,
+    "vector": "fscp_v2_wire_validator_v1",
+    "spec": "documents/security/fscp_v2.md §7, §16",
+    "plan": "documents/plan/fscp_v2_wire_validator_plan.md",
+    "fixtureSchema": 1,
+    "cases": 56,
+    "frozenArtifact": "documents/test-vectors/fscp_v2_wire_validator_v1.json",
+    "frozenArtifactWriter": "documents/test-vectors/_gen_fscp_v2_wire_validator_v1.py"
+  },
   "goldens": [
     "goldens/ids_v2.json",
     "goldens/pqxdh_v2.json",
@@ -104,7 +115,8 @@
     "goldens/media_v2.json",
     "goldens/preview_v2.json",
     "goldens/organizer_v2.json",
-    "goldens/d2d_v2.json"
+    "goldens/d2d_v2.json",
+    "goldens/wire_validator_v2.json"
   ],
   "boundaries": {
     "documentsTestVectors": "documents/test-vectors/** is not edited by this harness; those files are regenerate-only from the owning reference.",
