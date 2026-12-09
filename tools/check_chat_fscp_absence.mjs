@@ -7,10 +7,12 @@
 // (`isFscpWirePayload`, `normalizeFscpMessagePlaintext`, `dmConversationUuid`, ...) and types are
 // allowed and come from `@flora/client-core/fscp`.
 //
-// Non-chat production files are stricter: every FSCP import must come from one of the frozen
-// facade/v2 entries below, so neither a legacy subpath nor a direct `@flora/client-core/fscp*`
-// import can reintroduce the TypeScript crypto/FSM. The facade, its transport and the
-// transitional reset helper are the only implementation exceptions.
+// Non-chat production files are stricter: every `.ts`/`.tsx` file under `apps/web/app` and
+// `apps/web/lib` is scanned except the chat tree, the `apps/web/lib/fscp` implementation boundary
+// and tests. Every FSCP import must come from one of the frozen facade/v2 entries below, so
+// neither a legacy subpath nor a direct `@flora/client-core/fscp*` import can reintroduce the
+// TypeScript crypto/FSM. The facade, its transport and the transitional reset helper are the only
+// implementation exceptions.
 //
 // Usage: node tools/check_chat_fscp_absence.mjs
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -34,29 +36,19 @@ export const CHAT_FILES = Object.freeze([
 ]);
 
 /**
- * Non-chat production directories scanned recursively (`*.ts`/`*.tsx`, tests excluded).
+ * Production roots scanned recursively for non-chat `.ts`/`.tsx` files (tests excluded).
  *
  * Non-chat code consumes FSCP only through the frozen facade/v2 entries; every direct package
  * import or non-frozen `@/lib/fscp` subpath is a violation, so a TS crypto/FSM dependency cannot
  * creep back in while the legacy directory is retired.
  */
-export const NON_CHAT_DIRECTORIES = Object.freeze([
-  "apps/web/app/_dashboard",
-  "apps/web/app/login",
-  "apps/web/app/(dashboard)/settings",
-]);
+export const NON_CHAT_ROOTS = Object.freeze(["apps/web/app", "apps/web/lib"]);
 
-/** Single non-chat production files outside {@link NON_CHAT_DIRECTORIES}. */
-export const NON_CHAT_FILES = Object.freeze([
-  "apps/web/lib/auth.ts",
-  "apps/web/lib/closed_thread_refresh.ts",
-  "apps/web/lib/messaging_api.ts",
-  "apps/web/lib/messages_list_preview_queue.ts",
-  "apps/web/lib/thread_plaintext_warm.ts",
-]);
-
-/** `apps/web/lib/message_*.ts` helpers shared by chat widgets. */
-export const NON_CHAT_FILE_PREFIX = "apps/web/lib/message_";
+/**
+ * The `apps/web/lib/fscp` implementation boundary; its internal imports are covered by the
+ * ts-allowlist and purity checks, not by this gate.
+ */
+const FSCP_IMPLEMENTATION_DIRECTORY = "apps/web/lib/fscp";
 
 /**
  * The FSCP entries non-chat UI may import.
@@ -99,7 +91,7 @@ export const ALLOWED_SPECIFIERS = Object.freeze([
 ]);
 
 /** Repo path the alias resolves to; relative specifiers are matched after resolution. */
-const FORBIDDEN_RESOLVED_PREFIX = "apps/web/lib/fscp";
+const FORBIDDEN_RESOLVED_PREFIX = FSCP_IMPLEMENTATION_DIRECTORY;
 
 const ALLOWED_SPECIFIER_SET = new Set(ALLOWED_SPECIFIERS);
 
@@ -444,14 +436,29 @@ export function scanChatTree(root = repoRoot) {
   return { files, violations };
 }
 
-/** Every non-chat production file as repo-relative POSIX paths, sorted. */
+/**
+ * Every non-chat production file as repo-relative POSIX paths, sorted.
+ *
+ * The chat tree and the FSCP implementation boundary stay out of this gate; both are covered by
+ * their own rules. Test files are never production surface.
+ */
 export function collectNonChatFiles(root = repoRoot) {
   const files = [];
+  const chatFiles = new Set(CHAT_FILES);
+  const isExcluded = (relative) =>
+    relative === FSCP_IMPLEMENTATION_DIRECTORY ||
+    relative.startsWith(`${FSCP_IMPLEMENTATION_DIRECTORY}/`) ||
+    CHAT_DIRECTORIES.some(
+      (directory) =>
+        relative === directory || relative.startsWith(`${directory}/`),
+    ) ||
+    chatFiles.has(relative);
   const visit = (directory) => {
     const absolute = path.join(root, directory);
     if (!existsSync(absolute)) return;
     for (const entry of readdirSync(absolute, { withFileTypes: true })) {
       const relative = `${directory}/${entry.name}`;
+      if (isExcluded(relative)) continue;
       if (entry.isDirectory()) {
         visit(relative);
         continue;
@@ -462,22 +469,7 @@ export function collectNonChatFiles(root = repoRoot) {
       files.push(relative);
     }
   };
-  for (const directory of NON_CHAT_DIRECTORIES) visit(directory);
-  for (const file of NON_CHAT_FILES) {
-    if (existsSync(path.join(root, file))) files.push(file);
-  }
-  const libDirectory = path.join(root, "apps/web/lib");
-  if (existsSync(libDirectory)) {
-    for (const entry of readdirSync(libDirectory, { withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      const relative = `apps/web/lib/${entry.name}`;
-      if (!relative.startsWith(NON_CHAT_FILE_PREFIX)) continue;
-      if (!TS_EXTENSIONS.includes(path.extname(entry.name))) continue;
-      if (entry.name.endsWith(".test.ts") || entry.name.endsWith(".test.tsx"))
-        continue;
-      files.push(relative);
-    }
-  }
+  for (const directory of NON_CHAT_ROOTS) visit(directory);
   return [...new Set(files)].sort();
 }
 

@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   ALLOWED_SPECIFIERS,
@@ -7,12 +18,37 @@ import {
   CHAT_FILES,
   FORBIDDEN_SYMBOLS,
   NON_CHAT_ALLOWED_SPECIFIERS,
-  NON_CHAT_DIRECTORIES,
-  NON_CHAT_FILES,
   NON_CHAT_IMPLEMENTATION_FILES,
+  NON_CHAT_ROOTS,
+  collectChatFiles,
+  collectNonChatFiles,
+  scanChatTree,
   scanNonChatSource,
+  scanNonChatTree,
   scanSource,
 } from "./check_chat_fscp_absence.mjs";
+
+const TOOL_PATH = fileURLToPath(
+  new URL("./check_chat_fscp_absence.mjs", import.meta.url),
+);
+
+function withTemporaryTree(build, run) {
+  const root = mkdtempSync(path.join(tmpdir(), "flora-chat-fscp-"));
+  try {
+    build(root);
+    return run(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function writeTree(root, files) {
+  for (const [relative, source] of Object.entries(files)) {
+    const absolute = path.join(root, relative);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, source);
+  }
+}
 
 const PATH = "apps/web/app/(dashboard)/messages/fixture.ts";
 
@@ -281,10 +317,7 @@ test("non-chat: tests and boundary implementation files are exempt", () => {
 });
 
 test("non-chat: gate surface is populated", () => {
-  assert.ok(NON_CHAT_DIRECTORIES.includes("apps/web/app/_dashboard"));
-  assert.ok(NON_CHAT_DIRECTORIES.includes("apps/web/app/(dashboard)/settings"));
-  assert.ok(NON_CHAT_FILES.includes("apps/web/lib/auth.ts"));
-  assert.ok(NON_CHAT_FILES.includes("apps/web/lib/messaging_api.ts"));
+  assert.deepEqual([...NON_CHAT_ROOTS], ["apps/web/app", "apps/web/lib"]);
   assert.deepEqual(
     [...NON_CHAT_ALLOWED_SPECIFIERS],
     [
@@ -294,5 +327,130 @@ test("non-chat: gate surface is populated", () => {
       "@/lib/fscp/v2_device_identity",
       "@/lib/fscp/v2_facade",
     ],
+  );
+});
+
+const WIDENED_ROUTE_FILE = "apps/web/app/(dashboard)/feed/new_consumer.ts";
+
+test("non-chat scope: a new route file importing a legacy subpath is collected and reported", () => {
+  withTemporaryTree(
+    (root) =>
+      writeTree(root, {
+        [WIDENED_ROUTE_FILE]:
+          'import { buildFscpWireEnvelope } from "@/lib/fscp/envelope";',
+      }),
+    (root) => {
+      assert.ok(collectNonChatFiles(root).includes(WIDENED_ROUTE_FILE));
+      const violations = scanNonChatTree(root).violations;
+      assert.equal(violations.length, 1);
+      assert.equal(violations[0].path, WIDENED_ROUTE_FILE);
+      assert.equal(violations[0].line, 1);
+      assert.match(violations[0].reason, /@\/lib\/fscp/);
+    },
+  );
+});
+
+test("non-chat scope: the same new route file importing the facade is clean", () => {
+  withTemporaryTree(
+    (root) =>
+      writeTree(root, {
+        [WIDENED_ROUTE_FILE]:
+          'import { dmConversationUuid } from "@/lib/fscp/facade";',
+      }),
+    (root) => {
+      assert.ok(collectNonChatFiles(root).includes(WIDENED_ROUTE_FILE));
+      assert.deepEqual(scanNonChatTree(root).violations, []);
+    },
+  );
+});
+
+test("non-chat scope: a direct client-core FSCP import in a new route file is a violation", () => {
+  withTemporaryTree(
+    (root) =>
+      writeTree(root, {
+        [WIDENED_ROUTE_FILE]:
+          'import type { FscpMessagePlaintext } from "@flora/client-core/fscp";',
+      }),
+    (root) => {
+      const violations = scanNonChatTree(root).violations;
+      assert.equal(violations.length, 1);
+      assert.equal(violations[0].path, WIDENED_ROUTE_FILE);
+      assert.match(
+        violations[0].reason,
+        /non-chat FSCP must come from a frozen facade\/v2 entry/,
+      );
+    },
+  );
+});
+
+test("non-chat scope: the lib/fscp implementation boundary is not collected", () => {
+  const file = "apps/web/lib/fscp/v2_send.ts";
+  withTemporaryTree(
+    (root) =>
+      writeTree(root, {
+        [file]: 'import { ensureFscpSodium } from "./facade";',
+      }),
+    (root) => {
+      assert.deepEqual(collectNonChatFiles(root), []);
+      assert.deepEqual(scanNonChatTree(root), { files: [], violations: [] });
+    },
+  );
+});
+
+test("non-chat scope: chat files stay out of the non-chat collection", () => {
+  const file = "apps/web/app/(dashboard)/messages/legacy_chat.ts";
+  withTemporaryTree(
+    (root) =>
+      writeTree(root, {
+        [file]:
+          'import type { FscpMessagePlaintext } from "@flora/client-core/fscp";',
+      }),
+    (root) => {
+      assert.ok(!collectNonChatFiles(root).includes(file));
+      assert.ok(collectChatFiles(root).includes(file));
+      assert.ok(scanChatTree(root).files.includes(file));
+      assert.deepEqual(scanNonChatTree(root).violations, []);
+    },
+  );
+});
+
+test("non-chat scope: test files under the widened roots are excluded", () => {
+  withTemporaryTree(
+    (root) =>
+      writeTree(root, {
+        "apps/web/app/(dashboard)/feed/new_consumer.test.ts":
+          'import { buildFscpWireEnvelope } from "@/lib/fscp/envelope";',
+        "apps/web/lib/feed/new_consumer.test.tsx":
+          'import type { FscpMessagePlaintext } from "@flora/client-core/fscp";',
+      }),
+    (root) => {
+      assert.deepEqual(collectNonChatFiles(root), []);
+      assert.deepEqual(scanNonChatTree(root).violations, []);
+    },
+  );
+});
+
+test("non-chat scope: an empty non-chat scan still hard-fails the CLI", () => {
+  withTemporaryTree(
+    (root) => {
+      writeTree(root, {
+        "apps/web/app/(dashboard)/messages/chat.ts":
+          'import { isFscpWirePayload } from "@flora/client-core/fscp";',
+      });
+      mkdirSync(path.join(root, "tools"), { recursive: true });
+      copyFileSync(
+        TOOL_PATH,
+        path.join(root, "tools", "check_chat_fscp_absence.mjs"),
+      );
+    },
+    (root) => {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(root, "tools", "check_chat_fscp_absence.mjs")],
+        { encoding: "utf8" },
+      );
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /no non-chat files found/);
+    },
   );
 });

@@ -10,8 +10,10 @@ use leptos::prelude::*;
 use view_id::NodeId;
 
 use crate::{
-    AvatarSize, BadgeTone, ButtonType, ButtonVariant, FormMethod, Heading, InputType, LinkVariant,
-    ListKind, SelectOption, SkeletonShape, StackDirection, StackGap, TextTone,
+    AlertTone, AvatarSize, BadgeTone, BreadcrumbItem, ButtonType, ButtonVariant, ChipTone,
+    DividerOrientation, FormMethod, Heading, InputType, LinkVariant, ListKind, PaginationLink,
+    SelectOption, SkeletonShape, SpinnerSize, StackDirection, StackGap, TableColumn, TableRow,
+    TextTone,
 };
 
 /// Accent-filled or secondary button.
@@ -540,6 +542,319 @@ pub fn Skeleton(
     view! { <span class=classes aria-hidden="true" data-flora-id=data_id></span> }
 }
 
+/// Horizontal or vertical separator line.
+#[component]
+pub fn Divider(
+    #[prop(default = DividerOrientation::Horizontal)] orientation: DividerOrientation,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    let class = format!(
+        "flora-ui-divider flora-ui-divider--{}",
+        orientation.modifier()
+    );
+    let data_id = node_id.map(NodeId::dom_attr);
+    match orientation {
+        DividerOrientation::Horizontal => view! {
+            <div
+                class=class
+                role="separator"
+                aria-orientation="horizontal"
+                data-flora-id=data_id
+            ></div>
+        }
+        .into_any(),
+        DividerOrientation::Vertical => view! {
+            <div
+                class=class
+                role="separator"
+                aria-orientation="vertical"
+                data-flora-id=data_id
+            ></div>
+        }
+        .into_any(),
+    }
+}
+
+/// Loading spinner with a required accessible label.
+#[component]
+pub fn Spinner(
+    #[prop(into)] label: String,
+    #[prop(default = SpinnerSize::Medium)] size: SpinnerSize,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!label.trim().is_empty(), "spinner label is required");
+    let class = format!("flora-ui-spinner flora-ui-spinner--{}", size.modifier());
+    let label = label.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    view! {
+        <span class=class role="status" aria-label=label data-flora-id=data_id>
+            <span class="flora-ui-spinner__ring" aria-hidden="true"></span>
+        </span>
+    }
+}
+
+/// Empty state: title and an optional description paragraph.
+#[component]
+pub fn EmptyState(
+    #[prop(into)] title: String,
+    #[prop(into, default = None)] description: Option<String>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!title.trim().is_empty(), "empty state title is required");
+    let data_id = node_id.map(NodeId::dom_attr);
+    let title = title.trim().to_string();
+    let description = description
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let description_view = description.map(|text| {
+        view! { <p class="flora-ui-empty-state__description">{text}</p> }
+    });
+    view! {
+        <section class="flora-ui-empty-state" data-flora-id=data_id>
+            <h2 class="flora-ui-empty-state__title">{title}</h2>
+            {description_view}
+        </section>
+    }
+}
+
+/// Short label chip.
+#[component]
+pub fn Chip(
+    #[prop(into)] label: String,
+    #[prop(default = ChipTone::Neutral)] tone: ChipTone,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!label.trim().is_empty(), "chip label is required");
+    let class = format!("flora-ui-chip flora-ui-chip--{}", tone.modifier());
+    let label = label.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    view! { <span class=class data-flora-id=data_id>{label}</span> }
+}
+
+/// Alert banner with a tone-dependent live role.
+#[component]
+pub fn Alert(
+    #[prop(into)] message: String,
+    #[prop(default = AlertTone::Info)] tone: AlertTone,
+    #[prop(into, default = None)] title: Option<String>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!message.trim().is_empty(), "alert message is required");
+    let class = format!("flora-ui-alert flora-ui-alert--{}", tone.modifier());
+    let data_id = node_id.map(NodeId::dom_attr);
+    let message = message.trim().to_string();
+    let title_view = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|text| view! { <p class="flora-ui-alert__title">{text}</p> });
+    let message_view = view! { <p class="flora-ui-alert__message">{message}</p> };
+    match tone {
+        AlertTone::Info | AlertTone::Success => view! {
+            <div class=class role="status" data-flora-id=data_id>
+                {title_view}
+                {message_view}
+            </div>
+        }
+        .into_any(),
+        AlertTone::Warning | AlertTone::Error => view! {
+            <div class=class role="alert" data-flora-id=data_id>
+                {title_view}
+                {message_view}
+            </div>
+        }
+        .into_any(),
+    }
+}
+
+/// Pagination nav with optional previous and next links.
+#[component]
+pub fn Pagination(
+    #[prop(into)] label: String,
+    #[prop(default = None)] previous: Option<PaginationLink>,
+    #[prop(default = None)] next: Option<PaginationLink>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!label.trim().is_empty(), "pagination label is required");
+    debug_assert!(
+        previous.is_some() || next.is_some(),
+        "pagination requires at least one link"
+    );
+    let label = label.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    let link_view = |link: PaginationLink, rel: &'static str| {
+        let href = link.href.trim().to_string();
+        let label = link.label.trim().to_string();
+        debug_assert!(!href.is_empty(), "pagination link href is required");
+        debug_assert!(!label.is_empty(), "pagination link label is required");
+        view! {
+            <a class="flora-ui-pagination__link" rel=rel href=href>{label}</a>
+        }
+    };
+    let previous_view = previous.map(|link| link_view(link, "prev"));
+    let next_view = next.map(|link| link_view(link, "next"));
+    view! {
+        <nav class="flora-ui-pagination" aria-label=label data-flora-id=data_id>
+            {previous_view}
+            {next_view}
+        </nav>
+    }
+}
+
+/// Stat: one value above its label.
+#[component]
+pub fn Stat(
+    #[prop(into)] value: String,
+    #[prop(into)] label: String,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!value.trim().is_empty(), "stat value is required");
+    debug_assert!(!label.trim().is_empty(), "stat label is required");
+    let value = value.trim().to_string();
+    let label = label.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    view! {
+        <div class="flora-ui-stat" data-flora-id=data_id>
+            <span class="flora-ui-stat__value">{value}</span>
+            <span class="flora-ui-stat__label">{label}</span>
+        </div>
+    }
+}
+
+/// Table with a caption, column headers and body rows.
+#[component]
+pub fn Table(
+    #[prop(into)] caption: String,
+    columns: Vec<TableColumn>,
+    rows: Vec<TableRow>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!caption.trim().is_empty(), "table caption is required");
+    debug_assert!(!columns.is_empty(), "table columns are required");
+    debug_assert!(
+        columns.iter().all(|column| !column.label.trim().is_empty()),
+        "table column label is required"
+    );
+    debug_assert!(
+        rows.iter().all(|row| row.cells.len() == columns.len()),
+        "table row cell count must match the columns"
+    );
+    let caption = caption.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    let head_cells = columns
+        .iter()
+        .map(|column| {
+            let label = column.label.trim().to_string();
+            view! {
+                <th class="flora-ui-table__head" scope="col">{label}</th>
+            }
+        })
+        .collect_view();
+    let body_rows = rows
+        .into_iter()
+        .map(|row| {
+            let cells = row
+                .cells
+                .into_iter()
+                .map(|cell| view! { <td class="flora-ui-table__cell">{cell}</td> })
+                .collect_view();
+            view! { <tr>{cells}</tr> }
+        })
+        .collect_view();
+    view! {
+        <table class="flora-ui-table" data-flora-id=data_id>
+            <caption class="flora-ui-table__caption">{caption}</caption>
+            <thead><tr>{head_cells}</tr></thead>
+            <tbody>{body_rows}</tbody>
+        </table>
+    }
+}
+
+/// Breadcrumbs nav with links and an optional current-page entry.
+#[component]
+pub fn Breadcrumbs(
+    #[prop(into)] label: String,
+    items: Vec<BreadcrumbItem>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!label.trim().is_empty(), "breadcrumbs label is required");
+    debug_assert!(!items.is_empty(), "breadcrumbs require at least one item");
+    let last_index = items.len().saturating_sub(1);
+    debug_assert!(
+        items
+            .iter()
+            .enumerate()
+            .all(|(index, item)| index == last_index || item.href.is_some()),
+        "only the last breadcrumb item may be current"
+    );
+    let label = label.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    let item_views = items
+        .into_iter()
+        .map(|item| {
+            let item_label = item.label.trim().to_string();
+            debug_assert!(!item_label.is_empty(), "breadcrumb item label is required");
+            let content = match item.href {
+                Some(href) => {
+                    let href = href.trim().to_string();
+                    view! {
+                        <a class="flora-ui-breadcrumbs__link" href=href>{item_label}</a>
+                    }
+                    .into_any()
+                }
+                None => view! {
+                    <span class="flora-ui-breadcrumbs__current" aria-current="page">
+                        {item_label}
+                    </span>
+                }
+                .into_any(),
+            };
+            view! { <li class="flora-ui-breadcrumbs__item">{content}</li> }
+        })
+        .collect_view();
+    view! {
+        <nav class="flora-ui-breadcrumbs" aria-label=label data-flora-id=data_id>
+            <ol class="flora-ui-breadcrumbs__list">{item_views}</ol>
+        </nav>
+    }
+}
+
+/// Native progress bar, determinate when `value` is set.
+#[component]
+pub fn Progress(
+    #[prop(into)] label: String,
+    #[prop(default = None)] value: Option<u8>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!label.trim().is_empty(), "progress label is required");
+    debug_assert!(
+        value.is_none_or(|value| value <= 100),
+        "progress value must be at most 100"
+    );
+    let label = label.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    let value_attr = value.map(|value| value.to_string());
+    let fallback = value.map(|value| format!("{value}%"));
+    match value {
+        Some(_) => view! {
+            <progress
+                class="flora-ui-progress"
+                aria-label=label
+                value=value_attr
+                max="100"
+                data-flora-id=data_id
+            >{fallback}</progress>
+        }
+        .into_any(),
+        None => view! {
+            <progress class="flora-ui-progress" aria-label=label data-flora-id=data_id></progress>
+        }
+        .into_any(),
+    }
+}
+
 #[cfg(all(test, feature = "leptos-ssr"))]
 mod tests {
     use super::*;
@@ -823,5 +1138,270 @@ mod tests {
 
         let html = render(view! { <Skeleton shape=SkeletonShape::Block/> });
         assert!(html.contains("class=\"flora-ui-skeleton flora-ui-skeleton--block\""));
+    }
+
+    #[test]
+    fn divider_renders_orientation_and_separator_role() {
+        let html = render(view! { <Divider/> });
+        assert!(html.contains("class=\"flora-ui-divider flora-ui-divider--horizontal\""));
+        assert!(html.contains("role=\"separator\""));
+        assert!(html.contains("aria-orientation=\"horizontal\""));
+
+        let node_id = NodeId::from_domain_key("divider", "folders", 0);
+        let html = render(view! {
+            <Divider orientation=DividerOrientation::Vertical node_id=Some(node_id)/>
+        });
+        assert!(html.contains("class=\"flora-ui-divider flora-ui-divider--vertical\""));
+        assert!(html.contains("aria-orientation=\"vertical\""));
+        assert!(html.contains("data-flora-id=\""));
+    }
+
+    #[test]
+    fn spinner_renders_accessible_status_and_ring() {
+        let html = render(view! { <Spinner label="Loading" size=SpinnerSize::Large/> });
+        assert!(
+            html.contains("class=\"flora-ui-spinner flora-ui-spinner--lg\""),
+            "{html}"
+        );
+        assert!(html.contains("role=\"status\""));
+        assert!(html.contains("aria-label=\"Loading\""));
+        assert!(html.contains("class=\"flora-ui-spinner__ring\""));
+        assert!(html.contains("aria-hidden=\"true\""));
+
+        let html = render(view! { <Spinner label="Loading"/> });
+        assert!(html.contains("flora-ui-spinner--md"), "{html}");
+    }
+
+    #[test]
+    fn empty_state_renders_title_and_optional_description() {
+        let html = render(view! { <EmptyState title="Nothing here"/> });
+        assert!(html.contains("class=\"flora-ui-empty-state\""));
+        assert!(
+            html.contains("<h2 class=\"flora-ui-empty-state__title\">Nothing here</h2>"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("flora-ui-empty-state__description"),
+            "{html}"
+        );
+
+        let html = render(view! {
+            <EmptyState title="Nothing here" description=Some("Try another search.".to_string())/>
+        });
+        assert!(
+            html.contains("class=\"flora-ui-empty-state__description\">Try another search.</p>"),
+            "{html}"
+        );
+
+        let html = render(view! {
+            <EmptyState title="Nothing here" description=Some("   ".to_string())/>
+        });
+        assert!(
+            !html.contains("flora-ui-empty-state__description"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn chip_renders_tone_and_label() {
+        let html = render(view! { <Chip label=" New "/> });
+        assert!(html.contains("class=\"flora-ui-chip flora-ui-chip--neutral\""));
+        assert!(html.contains(">New</span>"));
+
+        let html = render(view! { <Chip label="Featured" tone=ChipTone::Accent/> });
+        assert!(html.contains("class=\"flora-ui-chip flora-ui-chip--accent\""));
+        assert!(html.contains(">Featured</span>"));
+    }
+
+    #[test]
+    fn alert_renders_tone_role_title_and_message() {
+        let node_id = NodeId::from_domain_key("alert", "settings", 0);
+        let html = render(view! {
+            <Alert
+                message="  Saved  "
+                tone=AlertTone::Success
+                title=Some(" Done ".to_string())
+                node_id=Some(node_id)
+            />
+        });
+        assert!(
+            html.contains("class=\"flora-ui-alert flora-ui-alert--success\""),
+            "{html}"
+        );
+        assert!(html.contains("role=\"status\""), "{html}");
+        assert!(html.contains("data-flora-id=\""), "{html}");
+        assert!(
+            html.contains("<p class=\"flora-ui-alert__title\">Done</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<p class=\"flora-ui-alert__message\">Saved</p>"),
+            "{html}"
+        );
+
+        let html = render(view! { <Alert message="Failed" tone=AlertTone::Error/> });
+        assert!(
+            html.contains("class=\"flora-ui-alert flora-ui-alert--error\""),
+            "{html}"
+        );
+        assert!(html.contains("role=\"alert\""), "{html}");
+        assert!(!html.contains("flora-ui-alert__title"), "{html}");
+    }
+
+    #[test]
+    fn pagination_renders_previous_then_next() {
+        let previous = PaginationLink::new(" /folders?page=1 ", " Newer ");
+        let next = PaginationLink::new("/folders?page=3", " Older ");
+        let html = render(view! {
+            <Pagination label=" Folder pages " previous=Some(previous) next=Some(next)/>
+        });
+        assert!(html.contains("<nav"), "{html}");
+        assert!(html.contains("class=\"flora-ui-pagination\""), "{html}");
+        assert!(html.contains("aria-label=\"Folder pages\""), "{html}");
+        assert!(html.contains("rel=\"prev\""), "{html}");
+        assert!(html.contains("href=\"/folders?page=1\""), "{html}");
+        assert!(html.contains(">Newer</a>"), "{html}");
+        assert!(html.contains("rel=\"next\""), "{html}");
+        assert!(html.contains("href=\"/folders?page=3\""), "{html}");
+        assert!(html.contains(">Older</a>"), "{html}");
+        let previous_at = html.find("rel=\"prev\"").expect("prev");
+        let next_at = html.find("rel=\"next\"").expect("next");
+        assert!(previous_at < next_at, "previous renders first: {html}");
+
+        let html = render(view! {
+            <Pagination label="Pages" next=Some(PaginationLink::new("/feed?page=2", "Next"))/>
+        });
+        assert!(!html.contains("rel=\"prev\""), "{html}");
+        assert!(html.contains("rel=\"next\""), "{html}");
+    }
+
+    #[test]
+    fn stat_renders_value_and_label() {
+        let html = render(view! { <Stat value=" 1 284 " label=" Members "/> });
+        assert!(html.contains("class=\"flora-ui-stat\""), "{html}");
+        assert!(
+            html.contains("<span class=\"flora-ui-stat__value\">1 284</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"flora-ui-stat__label\">Members</span>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn table_renders_caption_head_scope_and_body_cells() {
+        let node_id = NodeId::from_domain_key("table", "members", 0);
+        let html = render(view! {
+            <Table
+                caption=" Members "
+                columns=vec![
+                    TableColumn::new(" Name "),
+                    TableColumn::new("Role"),
+                ]
+                rows=vec![
+                    TableRow::new(vec!["Ada".to_string(), "Admin".to_string()]),
+                    TableRow::new(vec!["Bob".to_string(), "Member".to_string()]),
+                ]
+                node_id=Some(node_id)
+            />
+        });
+        assert!(html.contains("<table"), "{html}");
+        assert!(html.contains("class=\"flora-ui-table\""), "{html}");
+        assert!(
+            html.contains("<caption class=\"flora-ui-table__caption\">Members</caption>"),
+            "{html}"
+        );
+        assert!(html.contains("class=\"flora-ui-table__head\""), "{html}");
+        assert!(html.contains("scope=\"col\""), "{html}");
+        assert!(html.contains(">Name</th>"), "{html}");
+        assert!(html.contains(">Role</th>"), "{html}");
+        assert!(
+            html.contains("<td class=\"flora-ui-table__cell\">Ada</td>"),
+            "{html}"
+        );
+        assert!(html.contains(">Admin</td>"), "{html}");
+        assert!(
+            html.contains("<td class=\"flora-ui-table__cell\">Bob</td>"),
+            "{html}"
+        );
+        assert!(html.contains(">Member</td>"), "{html}");
+        assert!(html.contains("data-flora-id=\""), "{html}");
+        let head_at = html.find("<thead>").expect("thead");
+        let body_at = html.find("<tbody>").expect("tbody");
+        assert!(head_at < body_at, "thead precedes tbody: {html}");
+        let ada_at = html.find(">Ada</td>").expect("Ada");
+        let bob_at = html.find(">Bob</td>").expect("Bob");
+        assert!(ada_at < bob_at, "rows keep their order: {html}");
+    }
+
+    #[test]
+    fn breadcrumbs_render_links_and_current_page() {
+        let node_id = NodeId::from_domain_key("breadcrumbs", "docs", 0);
+        let html = render(view! {
+            <Breadcrumbs
+                label=" Docs path "
+                items=vec![
+                    BreadcrumbItem::link(" /docs ", " Docs "),
+                    BreadcrumbItem::current(" Breadcrumbs "),
+                ]
+                node_id=Some(node_id)
+            />
+        });
+        assert!(html.contains("<nav"), "{html}");
+        assert!(html.contains("class=\"flora-ui-breadcrumbs\""), "{html}");
+        assert!(html.contains("aria-label=\"Docs path\""), "{html}");
+        assert!(
+            html.contains("class=\"flora-ui-breadcrumbs__list\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("class=\"flora-ui-breadcrumbs__item\""),
+            "{html}"
+        );
+        assert!(html.contains("href=\"/docs\""), "{html}");
+        assert!(html.contains(">Docs</a>"), "{html}");
+        assert!(html.contains("aria-current=\"page\""), "{html}");
+        assert!(
+            html.contains("class=\"flora-ui-breadcrumbs__current\""),
+            "{html}"
+        );
+        assert!(html.contains(">Breadcrumbs</span>"), "{html}");
+        assert!(html.contains("data-flora-id=\""), "{html}");
+
+        let html = render(view! {
+            <Breadcrumbs
+                label="Path"
+                items=vec![
+                    BreadcrumbItem::link("/a", "A"),
+                    BreadcrumbItem::link("/b", "B"),
+                ]
+            />
+        });
+        assert!(!html.contains("aria-current"), "{html}");
+        assert!(html.contains("href=\"/b\""), "{html}");
+        assert!(html.contains(">B</a>"), "{html}");
+    }
+
+    #[test]
+    fn progress_renders_determinate_and_indeterminate_states() {
+        let node_id = NodeId::from_domain_key("progress", "upload", 0);
+        let html = render(view! {
+            <Progress label=" Upload progress " value=Some(42) node_id=Some(node_id)/>
+        });
+        assert!(html.contains("class=\"flora-ui-progress\""), "{html}");
+        assert!(html.contains("aria-label=\"Upload progress\""), "{html}");
+        assert!(html.contains("value=\"42\""), "{html}");
+        assert!(html.contains("max=\"100\""), "{html}");
+        assert!(html.contains(">42%</progress>"), "{html}");
+        assert!(html.contains("data-flora-id=\""), "{html}");
+
+        let html = render(view! { <Progress label=" Upload progress "/> });
+        assert!(html.contains("class=\"flora-ui-progress\""), "{html}");
+        assert!(html.contains("aria-label=\"Upload progress\""), "{html}");
+        assert!(!html.contains("value=\""), "{html}");
+        assert!(!html.contains("max=\""), "{html}");
+        assert!(!html.contains("%</progress>"), "{html}");
+        assert!(!html.contains("data-flora-id"), "{html}");
     }
 }

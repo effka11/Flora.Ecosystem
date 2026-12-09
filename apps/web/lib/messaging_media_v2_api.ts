@@ -17,7 +17,7 @@
  */
 
 import { throwApiRequestError } from "@flora/client-core/api";
-import type { FscpMediaStreamEncryptionV2 } from "@flora/client-core/fscp";
+import type { FscpMediaStreamEncryptionV2 } from "@/lib/fscp/facade";
 import { authorizedFetch } from "@/lib/authorized_fetch";
 import type { E2eV2Fetch } from "./messaging_e2e_v2_api";
 

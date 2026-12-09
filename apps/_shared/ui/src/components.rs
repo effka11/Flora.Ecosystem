@@ -133,6 +133,89 @@ pub const COMPONENT_CSS: &str = r#"
   block-size: calc(3 * var(--flora-grid-step));
   border-radius: 50%;
 }
+.flora-ui-divider { border: 0; }
+.flora-ui-divider--horizontal {
+  inline-size: 100%;
+  block-size: 1px;
+  background: var(--flora-text-secondary);
+  opacity: 0.4;
+}
+.flora-ui-divider--vertical {
+  inline-size: 1px;
+  align-self: stretch;
+  background: var(--flora-text-secondary);
+  opacity: 0.4;
+}
+.flora-ui-spinner { display: inline-flex; align-items: center; justify-content: center; }
+.flora-ui-spinner--sm { inline-size: var(--flora-sPx-18); block-size: var(--flora-sPx-18); }
+.flora-ui-spinner--md { inline-size: var(--flora-sPx-24); block-size: var(--flora-sPx-24); }
+.flora-ui-spinner--lg {
+  inline-size: calc(2 * var(--flora-sPx-18));
+  block-size: calc(2 * var(--flora-sPx-18));
+}
+.flora-ui-spinner__ring {
+  inline-size: 100%;
+  block-size: 100%;
+  border: 2px solid var(--flora-text-secondary);
+  border-block-start-color: var(--flora-accent);
+  border-radius: 50%;
+  animation: flora-ui-spin 0.8s linear infinite;
+}
+@keyframes flora-ui-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .flora-ui-spinner__ring { animation: none; } }
+.flora-ui-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--flora-grid-step-fine);
+  padding: var(--flora-grid-step);
+  text-align: center;
+}
+.flora-ui-empty-state__title { margin: 0; color: var(--flora-white-template); }
+.flora-ui-empty-state__description { margin: 0; color: var(--flora-text-secondary); }
+.flora-ui-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--flora-sPx-18);
+  padding: 0 var(--flora-grid-step-fine);
+  border-radius: var(--flora-sPx-8);
+}
+.flora-ui-chip--neutral { background: var(--flora-accent-dark); color: var(--flora-white-template); }
+.flora-ui-chip--accent { background: var(--flora-accent); color: var(--flora-on-accent); }
+.flora-ui-alert {
+  padding: var(--flora-grid-step-fine) var(--flora-grid-step);
+  border: 1px solid var(--flora-text-secondary);
+  border-radius: var(--flora-sPx-8);
+}
+.flora-ui-alert__title { margin: 0; font-weight: 600; color: var(--flora-white-template); }
+.flora-ui-alert__message { margin: 0; color: var(--flora-white-template); }
+.flora-ui-alert--info { border-color: var(--flora-text-secondary); }
+.flora-ui-alert--success { border-color: var(--flora-accent); }
+.flora-ui-alert--warning { border-color: var(--flora-signal); }
+.flora-ui-alert--error { border-color: var(--flora-signal-solid); }
+.flora-ui-pagination { display: flex; align-items: center; gap: var(--flora-grid-step-fine); }
+.flora-ui-pagination__link {
+  display: inline-block;
+  min-height: var(--flora-sPx-24);
+  padding: var(--flora-grid-step-fine) var(--flora-sPx-8);
+  border: 1px solid var(--flora-text-secondary);
+  border-radius: var(--flora-sPx-8);
+  color: var(--flora-white-template);
+  text-decoration: none;
+}
+.flora-ui-pagination__link:hover { border-color: var(--flora-accent); color: var(--flora-accent); }
+.flora-ui-stat { display: flex; flex-direction: column; gap: var(--flora-grid-step-fine); }
+.flora-ui-stat__value { color: var(--flora-white-template); font-size: var(--flora-sPx-18); font-weight: 600; }
+.flora-ui-stat__label { color: var(--flora-text-secondary); }
+.flora-ui-table { width: 100%; border-collapse: collapse; }
+.flora-ui-table__caption { margin-block-end: var(--flora-grid-step-fine); color: var(--flora-white-template); font-weight: 600; text-align: start; }
+.flora-ui-table__head, .flora-ui-table__cell { padding: var(--flora-grid-step-fine) var(--flora-sPx-8); border-block-end: 1px solid var(--flora-text-secondary); text-align: start; }
+.flora-ui-table__head { color: var(--flora-white-template); font-weight: 600; }
+.flora-ui-table__cell { color: var(--flora-white-template); }
+.flora-ui-breadcrumbs__list { display: flex; flex-wrap: wrap; align-items: center; gap: var(--flora-grid-step-fine); margin: 0; padding: 0; list-style: none; }
+.flora-ui-breadcrumbs__link { color: var(--flora-accent); text-decoration: underline; text-underline-offset: var(--flora-sPx-3); }
+.flora-ui-breadcrumbs__current { color: var(--flora-text-secondary); }
+.flora-ui-progress { inline-size: 100%; block-size: var(--flora-sPx-8); accent-color: var(--flora-accent); }
 "#;
 
 /// Component build error.
@@ -150,6 +233,33 @@ pub enum ComponentError {
     /// An avatar lacks a display name or a fallback when the image is absent.
     #[error("invalid avatar: {0}")]
     InvalidAvatar(String),
+    /// A spinner lacks an accessible label.
+    #[error("invalid spinner: {0}")]
+    InvalidSpinner(String),
+    /// An empty state lacks a title.
+    #[error("invalid empty state: {0}")]
+    InvalidEmptyState(String),
+    /// A chip lacks a visible label.
+    #[error("invalid chip: {0}")]
+    InvalidChip(String),
+    /// An alert lacks a message.
+    #[error("invalid alert: {0}")]
+    InvalidAlert(String),
+    /// A pagination nav lacks a label or a usable link.
+    #[error("invalid pagination: {0}")]
+    InvalidPagination(String),
+    /// A stat lacks a value or a label.
+    #[error("invalid stat: {0}")]
+    InvalidStat(String),
+    /// A table lacks a caption, columns, a column label, or row cells matching the columns.
+    #[error("invalid table: {0}")]
+    InvalidTable(String),
+    /// Breadcrumbs lack a nav label, items, an item label, or put the current item in the middle.
+    #[error("invalid breadcrumbs: {0}")]
+    InvalidBreadcrumbs(String),
+    /// A progress bar lacks an accessible label or exceeds its 100 maximum.
+    #[error("invalid progress: {0}")]
+    InvalidProgress(String),
 }
 
 /// Button visual variants.
@@ -1134,6 +1244,802 @@ pub fn skeleton(props: &SkeletonProps) -> Result<Element, ComponentError> {
         .attr("aria-hidden", "true")?;
     if !props.class.is_empty() {
         element = element.class(props.class.clone())?;
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Divider axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DividerOrientation {
+    /// Full-width separator between stacked content.
+    Horizontal,
+    /// Stretched separator between inline content.
+    Vertical,
+}
+
+impl DividerOrientation {
+    pub(crate) const fn modifier(self) -> &'static str {
+        match self {
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        }
+    }
+}
+
+/// Divider props.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DividerProps {
+    /// Separator axis.
+    pub orientation: DividerOrientation,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl DividerProps {
+    /// Divider with the given orientation.
+    #[must_use]
+    pub fn new(orientation: DividerOrientation) -> Self {
+        Self {
+            orientation,
+            node_id: None,
+        }
+    }
+}
+
+/// Spinner diameter taken from the spacing scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpinnerSize {
+    /// `18px` ring.
+    Small,
+    /// `24px` ring (default).
+    Medium,
+    /// `36px` ring.
+    Large,
+}
+
+impl SpinnerSize {
+    pub(crate) const fn modifier(self) -> &'static str {
+        match self {
+            Self::Small => "sm",
+            Self::Medium => "md",
+            Self::Large => "lg",
+        }
+    }
+}
+
+/// Spinner props: the accessible label is mandatory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpinnerProps {
+    /// Accessible name (`aria-label`); must not be blank.
+    pub label: String,
+    /// Ring diameter.
+    pub size: SpinnerSize,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl SpinnerProps {
+    /// Medium spinner with the given accessible label.
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            size: SpinnerSize::Medium,
+            node_id: None,
+        }
+    }
+}
+
+/// Empty state props: a title and an optional description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmptyStateProps {
+    /// Headline rendered as `<h2>`; must not be blank.
+    pub title: String,
+    /// Supporting text; blank or absent omits the paragraph.
+    pub description: Option<String>,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl EmptyStateProps {
+    /// Empty state with the given title and no description.
+    #[must_use]
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            description: None,
+            node_id: None,
+        }
+    }
+}
+
+/// Chip tones mapped to generated design tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipTone {
+    /// Muted surface chip.
+    Neutral,
+    /// Accent-filled chip.
+    Accent,
+}
+
+impl ChipTone {
+    pub(crate) const fn modifier(self) -> &'static str {
+        match self {
+            Self::Neutral => "neutral",
+            Self::Accent => "accent",
+        }
+    }
+}
+
+/// Chip props.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChipProps {
+    /// Visible label; must not be blank.
+    pub label: String,
+    /// Colour tone.
+    pub tone: ChipTone,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl ChipProps {
+    /// Neutral chip with the given label.
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            tone: ChipTone::Neutral,
+            node_id: None,
+        }
+    }
+}
+
+/// Builds a separator line without text or children.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::Render`] when a class or attribute is rejected by
+/// the element contract (static values are valid by construction).
+pub fn divider(props: &DividerProps) -> Result<Element, ComponentError> {
+    let modifier = props.orientation.modifier();
+    let mut element = Element::new(Tag::Div)
+        .class("flora-ui-divider")?
+        .class(format!("flora-ui-divider--{modifier}"))?
+        .attr("role", "separator")?
+        .attr("aria-orientation", modifier)?;
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Builds a loading spinner with a required accessible label.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidSpinner`] for a blank label, or
+/// [`ComponentError::Render`] when a class or attribute is rejected by the
+/// element contract.
+pub fn spinner(props: &SpinnerProps) -> Result<Element, ComponentError> {
+    let label = props.label.trim();
+    if label.is_empty() {
+        return Err(ComponentError::InvalidSpinner(
+            "label is required".to_string(),
+        ));
+    }
+    let ring = Element::new(Tag::Span)
+        .class("flora-ui-spinner__ring")?
+        .attr("aria-hidden", "true")?;
+    let mut element = Element::new(Tag::Span)
+        .class("flora-ui-spinner")?
+        .class(format!("flora-ui-spinner--{}", props.size.modifier()))?
+        .attr("role", "status")?
+        .attr("aria-label", label)?
+        .child(ring);
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Builds an empty state: a title and an optional description paragraph.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidEmptyState`] for a blank title, or
+/// [`ComponentError::Render`] when a class is rejected by the element contract.
+pub fn empty_state(props: &EmptyStateProps) -> Result<Element, ComponentError> {
+    let title = props.title.trim();
+    if title.is_empty() {
+        return Err(ComponentError::InvalidEmptyState(
+            "title is required".to_string(),
+        ));
+    }
+    let mut element = Element::new(Tag::Section)
+        .class("flora-ui-empty-state")?
+        .child(
+            Element::new(Tag::Heading2)
+                .class("flora-ui-empty-state__title")?
+                .text(title),
+        );
+    let description = props
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(description) = description {
+        element = element.child(
+            Element::new(Tag::Paragraph)
+                .class("flora-ui-empty-state__description")?
+                .text(description),
+        );
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Builds a short label chip.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidChip`] for a blank label, or
+/// [`ComponentError::Render`] when a class is rejected by the element contract.
+pub fn chip(props: &ChipProps) -> Result<Element, ComponentError> {
+    let label = props.label.trim();
+    if label.is_empty() {
+        return Err(ComponentError::InvalidChip("label is required".to_string()));
+    }
+    let mut element = Element::new(Tag::Span)
+        .class("flora-ui-chip")?
+        .class(format!("flora-ui-chip--{}", props.tone.modifier()))?;
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element.text(label))
+}
+
+/// Alert tones mapped to border tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertTone {
+    /// Neutral information (`role="status"`).
+    Info,
+    /// Successful outcome (`role="status"`).
+    Success,
+    /// Non-blocking warning (`role="alert"`).
+    Warning,
+    /// Blocking error (`role="alert"`).
+    Error,
+}
+
+impl AlertTone {
+    pub(crate) const fn modifier(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Success => "success",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// Alert props: one message with an optional title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertProps {
+    /// Tone; selects the border token and the live role.
+    pub tone: AlertTone,
+    /// Optional headline rendered before the message; blank omits it.
+    pub title: Option<String>,
+    /// Message text; must not be blank.
+    pub message: String,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl AlertProps {
+    /// Informational alert without a title.
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            tone: AlertTone::Info,
+            title: None,
+            message: message.into(),
+            node_id: None,
+        }
+    }
+}
+
+/// One previous/next link inside [`PaginationProps`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaginationLink {
+    /// Destination URL.
+    pub href: String,
+    /// Visible label; also the link accessible name.
+    pub label: String,
+}
+
+impl PaginationLink {
+    /// Link with the given destination and label.
+    #[must_use]
+    pub fn new(href: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            href: href.into(),
+            label: label.into(),
+        }
+    }
+}
+
+/// Pagination props: an accessible name and at least one link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaginationProps {
+    /// Accessible name of the `<nav>`.
+    pub label: String,
+    /// Link to the previous page.
+    pub previous: Option<PaginationLink>,
+    /// Link to the next page.
+    pub next: Option<PaginationLink>,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl PaginationProps {
+    /// Pagination without links; at least one must be added before rendering.
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            previous: None,
+            next: None,
+            node_id: None,
+        }
+    }
+}
+
+/// Stat props: one value and its label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatProps {
+    /// Displayed value; must not be blank.
+    pub value: String,
+    /// Caption under the value; must not be blank.
+    pub label: String,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl StatProps {
+    /// Stat with the given value and label.
+    #[must_use]
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+            node_id: None,
+        }
+    }
+}
+
+/// Builds an alert with a tone-dependent live role.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidAlert`] for a blank message, or
+/// [`ComponentError::Render`] when a class or attribute is rejected by the
+/// element contract.
+pub fn alert(props: &AlertProps) -> Result<Element, ComponentError> {
+    let message = props.message.trim();
+    if message.is_empty() {
+        return Err(ComponentError::InvalidAlert(
+            "message is required".to_string(),
+        ));
+    }
+    let role = match props.tone {
+        AlertTone::Warning | AlertTone::Error => "alert",
+        AlertTone::Info | AlertTone::Success => "status",
+    };
+    let mut element = Element::new(Tag::Div)
+        .class("flora-ui-alert")?
+        .class(format!("flora-ui-alert--{}", props.tone.modifier()))?
+        .attr("role", role)?;
+    let title = props
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(title) = title {
+        element = element.child(
+            Element::new(Tag::Paragraph)
+                .class("flora-ui-alert__title")?
+                .text(title),
+        );
+    }
+    element = element.child(
+        Element::new(Tag::Paragraph)
+            .class("flora-ui-alert__message")?
+            .text(message),
+    );
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Previous/next anchor with `rel` and trimmed fields.
+fn pagination_anchor(link: &PaginationLink, rel: &'static str) -> Result<Element, ComponentError> {
+    let href = link.href.trim();
+    let label = link.label.trim();
+    if href.is_empty() || label.is_empty() {
+        return Err(ComponentError::InvalidPagination(
+            "link href and label are required".to_string(),
+        ));
+    }
+    Ok(Element::new(Tag::Anchor)
+        .class("flora-ui-pagination__link")?
+        .attr("rel", rel)?
+        .attr("href", href)?
+        .text(label))
+}
+
+/// Builds a pagination nav with optional previous and next links.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidPagination`] for a blank label, no links,
+/// or a link with a blank href/label. Returns [`ComponentError::Render`] when a
+/// class or attribute is rejected by the element contract.
+pub fn pagination(props: &PaginationProps) -> Result<Element, ComponentError> {
+    let label = props.label.trim();
+    if label.is_empty() {
+        return Err(ComponentError::InvalidPagination(
+            "label is required".to_string(),
+        ));
+    }
+    if props.previous.is_none() && props.next.is_none() {
+        return Err(ComponentError::InvalidPagination(
+            "at least one link is required".to_string(),
+        ));
+    }
+    let mut element = Element::new(Tag::Nav)
+        .class("flora-ui-pagination")?
+        .attr("aria-label", label)?;
+    if let Some(previous) = &props.previous {
+        element = element.child(pagination_anchor(previous, "prev")?);
+    }
+    if let Some(next) = &props.next {
+        element = element.child(pagination_anchor(next, "next")?);
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Builds a stat: a value above its label.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidStat`] for a blank value or label, or
+/// [`ComponentError::Render`] when a class is rejected by the element contract.
+pub fn stat(props: &StatProps) -> Result<Element, ComponentError> {
+    let value = props.value.trim();
+    let label = props.label.trim();
+    if value.is_empty() || label.is_empty() {
+        return Err(ComponentError::InvalidStat(
+            "value and label are required".to_string(),
+        ));
+    }
+    let mut element = Element::new(Tag::Div)
+        .class("flora-ui-stat")?
+        .child(
+            Element::new(Tag::Span)
+                .class("flora-ui-stat__value")?
+                .text(value),
+        )
+        .child(
+            Element::new(Tag::Span)
+                .class("flora-ui-stat__label")?
+                .text(label),
+        );
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// One table column header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableColumn {
+    /// Visible header label; must not be blank.
+    pub label: String,
+}
+
+impl TableColumn {
+    /// Column with the given header label.
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+        }
+    }
+}
+
+/// One table body row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableRow {
+    /// Cells rendered in column order; the count must match the columns.
+    pub cells: Vec<String>,
+}
+
+impl TableRow {
+    /// Row with the given cells.
+    #[must_use]
+    pub fn new(cells: Vec<String>) -> Self {
+        Self { cells }
+    }
+}
+
+/// Table props: a caption, column headers and body rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableProps {
+    /// Caption rendered as `<caption>`; must not be blank.
+    pub caption: String,
+    /// Column headers; at least one is required.
+    pub columns: Vec<TableColumn>,
+    /// Body rows; each row must match the column count.
+    pub rows: Vec<TableRow>,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl TableProps {
+    /// Table with the given caption and no columns or rows.
+    #[must_use]
+    pub fn new(caption: impl Into<String>) -> Self {
+        Self {
+            caption: caption.into(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            node_id: None,
+        }
+    }
+}
+
+/// Builds a table with a caption, column headers and body rows.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidTable`] for a blank caption, no columns, a
+/// blank column label, or a row whose cell count does not match the columns.
+/// Returns [`ComponentError::Render`] when a class or attribute is rejected by
+/// the element contract.
+pub fn table(props: &TableProps) -> Result<Element, ComponentError> {
+    let caption = props.caption.trim();
+    if caption.is_empty() {
+        return Err(ComponentError::InvalidTable(
+            "caption is required".to_string(),
+        ));
+    }
+    if props.columns.is_empty() {
+        return Err(ComponentError::InvalidTable(
+            "columns are required".to_string(),
+        ));
+    }
+    let mut head_row = Element::new(Tag::TableRow);
+    for column in &props.columns {
+        let label = column.label.trim();
+        if label.is_empty() {
+            return Err(ComponentError::InvalidTable(
+                "column label is required".to_string(),
+            ));
+        }
+        head_row = head_row.child(
+            Element::new(Tag::TableHeader)
+                .class("flora-ui-table__head")?
+                .attr("scope", "col")?
+                .text(label),
+        );
+    }
+    let mut body = Element::new(Tag::TableBody);
+    for row in &props.rows {
+        if row.cells.len() != props.columns.len() {
+            return Err(ComponentError::InvalidTable(
+                "row cell count mismatch".to_string(),
+            ));
+        }
+        let mut row_element = Element::new(Tag::TableRow);
+        for cell in &row.cells {
+            row_element = row_element.child(
+                Element::new(Tag::TableCell)
+                    .class("flora-ui-table__cell")?
+                    .text(cell.clone()),
+            );
+        }
+        body = body.child(row_element);
+    }
+    let mut element = Element::new(Tag::Table)
+        .class("flora-ui-table")?
+        .child(
+            Element::new(Tag::Caption)
+                .class("flora-ui-table__caption")?
+                .text(caption),
+        )
+        .child(Element::new(Tag::TableHead).child(head_row))
+        .child(body);
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// One breadcrumb entry: a link or the current page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BreadcrumbItem {
+    /// Destination URL; `None` marks the current page (last item only).
+    pub href: Option<String>,
+    /// Visible label; must not be blank.
+    pub label: String,
+}
+
+impl BreadcrumbItem {
+    /// Link entry with the given destination and label.
+    #[must_use]
+    pub fn link(href: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            href: Some(href.into()),
+            label: label.into(),
+        }
+    }
+
+    /// Current-page entry without a destination.
+    #[must_use]
+    pub fn current(label: impl Into<String>) -> Self {
+        Self {
+            href: None,
+            label: label.into(),
+        }
+    }
+}
+
+/// Breadcrumbs props: an accessible name and at least one entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BreadcrumbsProps {
+    /// Accessible name of the `<nav>`.
+    pub label: String,
+    /// Entries rendered in order; the last one may be the current page.
+    pub items: Vec<BreadcrumbItem>,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl BreadcrumbsProps {
+    /// Breadcrumbs without items; at least one must be added before rendering.
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            items: Vec::new(),
+            node_id: None,
+        }
+    }
+}
+
+/// Builds a breadcrumbs nav with links and an optional current-page entry.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidBreadcrumbs`] for a blank nav label, no
+/// items, a blank item label, or a non-last item without a destination. Returns
+/// [`ComponentError::Render`] when a class or attribute is rejected by the
+/// element contract.
+pub fn breadcrumbs(props: &BreadcrumbsProps) -> Result<Element, ComponentError> {
+    let label = props.label.trim();
+    if label.is_empty() {
+        return Err(ComponentError::InvalidBreadcrumbs(
+            "label is required".to_string(),
+        ));
+    }
+    if props.items.is_empty() {
+        return Err(ComponentError::InvalidBreadcrumbs(
+            "at least one item is required".to_string(),
+        ));
+    }
+    let last_index = props.items.len() - 1;
+    let mut list = Element::new(Tag::OrderedList).class("flora-ui-breadcrumbs__list")?;
+    for (index, item) in props.items.iter().enumerate() {
+        let item_label = item.label.trim();
+        if item_label.is_empty() {
+            return Err(ComponentError::InvalidBreadcrumbs(
+                "item label is required".to_string(),
+            ));
+        }
+        let entry = match item.href.as_deref() {
+            Some(href) => Element::new(Tag::Anchor)
+                .class("flora-ui-breadcrumbs__link")?
+                .attr("href", href.trim())?
+                .text(item_label),
+            None => {
+                if index != last_index {
+                    return Err(ComponentError::InvalidBreadcrumbs(
+                        "only the last item may be current".to_string(),
+                    ));
+                }
+                Element::new(Tag::Span)
+                    .class("flora-ui-breadcrumbs__current")?
+                    .attr("aria-current", "page")?
+                    .text(item_label)
+            }
+        };
+        list = list.child(
+            Element::new(Tag::ListItem)
+                .class("flora-ui-breadcrumbs__item")?
+                .child(entry),
+        );
+    }
+    let mut element = Element::new(Tag::Nav)
+        .class("flora-ui-breadcrumbs")?
+        .attr("aria-label", label)?
+        .child(list);
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Progress props: an accessible label and an optional determinate value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressProps {
+    /// Accessible name (`aria-label`); must not be blank.
+    pub label: String,
+    /// Completion percentage; `None` renders the native indeterminate state.
+    pub value: Option<u8>,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl ProgressProps {
+    /// Indeterminate progress with the given accessible label.
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            value: None,
+            node_id: None,
+        }
+    }
+}
+
+/// Builds a native progress bar, determinate when `value` is set.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidProgress`] for a blank label or a value
+/// above 100, or [`ComponentError::Render`] when a class or attribute is
+/// rejected by the element contract.
+pub fn progress(props: &ProgressProps) -> Result<Element, ComponentError> {
+    let label = props.label.trim();
+    if label.is_empty() {
+        return Err(ComponentError::InvalidProgress(
+            "label is required".to_string(),
+        ));
+    }
+    if let Some(value) = props.value
+        && value > 100
+    {
+        return Err(ComponentError::InvalidProgress(
+            "value must be at most 100".to_string(),
+        ));
+    }
+    let mut element = Element::new(Tag::Progress)
+        .class("flora-ui-progress")?
+        .attr("aria-label", label)?;
+    if let Some(value) = props.value {
+        element = element
+            .attr("value", value.to_string())?
+            .attr("max", "100")?
+            .text(format!("{value}%"));
     }
     if let Some(node_id) = props.node_id {
         element = element.hydration_root(node_id);
@@ -2181,5 +3087,639 @@ mod tests {
                 "checkbox {id:?}/{name:?}"
             );
         }
+    }
+
+    #[test]
+    fn divider_renders_orientation_and_separator_role() {
+        let mut props = DividerProps::new(DividerOrientation::Horizontal);
+        props.node_id = Some(NodeId::from_domain_key("divider", "folders", 0));
+        let element = divider(&props).expect("divider");
+        assert_eq!(element.tag(), Tag::Div);
+        assert_eq!(
+            element.classes(),
+            ["flora-ui-divider", "flora-ui-divider--horizontal"]
+        );
+        assert_eq!(
+            element.attrs(),
+            [
+                ("role".to_string(), "separator".to_string()),
+                ("aria-orientation".to_string(), "horizontal".to_string()),
+            ]
+        );
+        assert!(element.children().is_empty(), "divider renders no text");
+        assert!(element.node_id().is_some());
+
+        let vertical = divider(&DividerProps::new(DividerOrientation::Vertical)).expect("vertical");
+        assert_eq!(
+            vertical.classes(),
+            ["flora-ui-divider", "flora-ui-divider--vertical"]
+        );
+        assert!(
+            vertical
+                .attrs()
+                .contains(&("aria-orientation".to_string(), "vertical".to_string()))
+        );
+        assert!(vertical.node_id().is_none());
+    }
+
+    #[test]
+    fn spinner_requires_label_and_renders_status_ring() {
+        assert!(matches!(
+            spinner(&SpinnerProps::new("   ")),
+            Err(ComponentError::InvalidSpinner(_))
+        ));
+
+        let mut props = SpinnerProps::new(" Loading ");
+        props.size = SpinnerSize::Large;
+        props.node_id = Some(NodeId::from_domain_key("spinner", "messages", 0));
+        let element = spinner(&props).expect("spinner");
+        assert_eq!(element.tag(), Tag::Span);
+        assert_eq!(
+            element.classes(),
+            ["flora-ui-spinner", "flora-ui-spinner--lg"]
+        );
+        assert_eq!(
+            element.attrs(),
+            [
+                ("role".to_string(), "status".to_string()),
+                ("aria-label".to_string(), "Loading".to_string()),
+            ]
+        );
+        assert!(element.node_id().is_some());
+
+        let [RenderNode::Element(ring)] = element.children() else {
+            panic!("spinner renders one ring")
+        };
+        assert_eq!(ring.classes(), ["flora-ui-spinner__ring"]);
+        assert!(
+            ring.attrs()
+                .contains(&("aria-hidden".to_string(), "true".to_string()))
+        );
+        assert!(ring.children().is_empty());
+
+        assert_eq!(SpinnerSize::Small.modifier(), "sm");
+        assert_eq!(SpinnerSize::Medium.modifier(), "md");
+    }
+
+    #[test]
+    fn empty_state_requires_title_and_optional_description() {
+        assert!(matches!(
+            empty_state(&EmptyStateProps::new("  ")),
+            Err(ComponentError::InvalidEmptyState(_))
+        ));
+
+        let minimal = empty_state(&EmptyStateProps::new(" Nothing here ")).expect("empty state");
+        assert_eq!(minimal.tag(), Tag::Section);
+        assert_eq!(minimal.classes(), ["flora-ui-empty-state"]);
+        let [RenderNode::Element(title)] = minimal.children() else {
+            panic!("title only")
+        };
+        assert_eq!(title.tag(), Tag::Heading2);
+        assert_eq!(title.classes(), ["flora-ui-empty-state__title"]);
+        assert_eq!(
+            title.children(),
+            [RenderNode::Text("Nothing here".to_string())]
+        );
+        assert!(minimal.node_id().is_none());
+
+        let mut described = EmptyStateProps::new("Nothing here");
+        described.description = Some("  Try another search.  ".to_string());
+        let element = empty_state(&described).expect("described state");
+        let children = element.children();
+        assert_eq!(children.len(), 2, "title + description");
+        let RenderNode::Element(description) = &children[1] else {
+            panic!("description second")
+        };
+        assert_eq!(description.tag(), Tag::Paragraph);
+        assert_eq!(description.classes(), ["flora-ui-empty-state__description"]);
+        assert_eq!(
+            description.children(),
+            [RenderNode::Text("Try another search.".to_string())]
+        );
+
+        let mut blank = EmptyStateProps::new("Nothing here");
+        blank.description = Some("   ".to_string());
+        let element = empty_state(&blank).expect("blank description");
+        assert_eq!(element.children().len(), 1, "blank description is omitted");
+    }
+
+    #[test]
+    fn chip_requires_label_and_renders_tone() {
+        assert!(matches!(
+            chip(&ChipProps::new("")),
+            Err(ComponentError::InvalidChip(_))
+        ));
+        assert!(matches!(
+            chip(&ChipProps::new("   ")),
+            Err(ComponentError::InvalidChip(_))
+        ));
+
+        let neutral = chip(&ChipProps::new(" New ")).expect("neutral chip");
+        assert_eq!(neutral.tag(), Tag::Span);
+        assert_eq!(
+            neutral.classes(),
+            ["flora-ui-chip", "flora-ui-chip--neutral"]
+        );
+        assert!(neutral.attrs().is_empty());
+        assert_eq!(neutral.children(), [RenderNode::Text("New".to_string())]);
+
+        let mut props = ChipProps::new("Featured");
+        props.tone = ChipTone::Accent;
+        props.node_id = Some(NodeId::from_domain_key("chip", "featured", 0));
+        let accent = chip(&props).expect("accent chip");
+        assert_eq!(accent.classes(), ["flora-ui-chip", "flora-ui-chip--accent"]);
+        assert_eq!(
+            accent.children(),
+            [RenderNode::Text("Featured".to_string())]
+        );
+        assert!(accent.node_id().is_some());
+    }
+
+    #[test]
+    fn alert_requires_message_and_maps_tone_to_role() {
+        for message in ["", "   "] {
+            assert!(
+                matches!(
+                    alert(&AlertProps::new(message)),
+                    Err(ComponentError::InvalidAlert(_))
+                ),
+                "{message:?}"
+            );
+        }
+        for (tone, role) in [
+            (AlertTone::Info, "status"),
+            (AlertTone::Success, "status"),
+            (AlertTone::Warning, "alert"),
+            (AlertTone::Error, "alert"),
+        ] {
+            let mut props = AlertProps::new("Body");
+            props.tone = tone;
+            let element = alert(&props).expect("alert");
+            assert_eq!(element.tag(), Tag::Div);
+            assert_eq!(element.classes()[0], "flora-ui-alert");
+            assert_eq!(
+                element.classes()[1],
+                format!("flora-ui-alert--{}", tone.modifier())
+            );
+            assert!(
+                element
+                    .attrs()
+                    .contains(&("role".to_string(), role.to_string())),
+                "{tone:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn alert_renders_optional_title_and_hydration_id() {
+        let mut props = AlertProps::new("  Session expires soon.  ");
+        let element = alert(&props).expect("alert");
+        let [RenderNode::Element(message)] = element.children() else {
+            panic!("message only")
+        };
+        assert_eq!(message.tag(), Tag::Paragraph);
+        assert_eq!(message.classes(), ["flora-ui-alert__message"]);
+        assert_eq!(
+            message.children(),
+            [RenderNode::Text("Session expires soon.".to_string())]
+        );
+        assert!(element.node_id().is_none());
+
+        props.title = Some("   ".to_string());
+        let element = alert(&props).expect("blank title");
+        assert_eq!(element.children().len(), 1, "blank title is omitted");
+
+        props.title = Some("  Heads up  ".to_string());
+        props.node_id = Some(NodeId::from_domain_key("alert", "session", 0));
+        let element = alert(&props).expect("titled alert");
+        assert!(element.node_id().is_some());
+        let children = element.children();
+        assert_eq!(children.len(), 2, "title + message");
+        let RenderNode::Element(title) = &children[0] else {
+            panic!("title first")
+        };
+        assert_eq!(title.tag(), Tag::Paragraph);
+        assert_eq!(title.classes(), ["flora-ui-alert__title"]);
+        assert_eq!(title.children(), [RenderNode::Text("Heads up".to_string())]);
+        let RenderNode::Element(message) = &children[1] else {
+            panic!("message second")
+        };
+        assert_eq!(message.classes(), ["flora-ui-alert__message"]);
+    }
+
+    #[test]
+    fn pagination_requires_label_links_and_usable_fields() {
+        assert!(matches!(
+            pagination(&PaginationProps::new("   ")),
+            Err(ComponentError::InvalidPagination(_))
+        ));
+
+        assert!(matches!(
+            pagination(&PaginationProps::new("Pages")),
+            Err(ComponentError::InvalidPagination(_))
+        ));
+
+        let mut blank_href = PaginationProps::new("Pages");
+        blank_href.previous = Some(PaginationLink::new("   ", "Newer"));
+        assert!(matches!(
+            pagination(&blank_href),
+            Err(ComponentError::InvalidPagination(_))
+        ));
+
+        let mut blank_link_label = PaginationProps::new("Pages");
+        blank_link_label.next = Some(PaginationLink::new("/feed?page=2", "  "));
+        assert!(matches!(
+            pagination(&blank_link_label),
+            Err(ComponentError::InvalidPagination(_))
+        ));
+    }
+
+    #[test]
+    fn pagination_renders_previous_then_next_with_rel() {
+        let mut props = PaginationProps::new(" Folder pages ");
+        props.previous = Some(PaginationLink::new(" /folders?page=1 ", " Newer "));
+        props.next = Some(PaginationLink::new("/folders?page=3", " Older "));
+        props.node_id = Some(NodeId::from_domain_key("pagination", "folders", 0));
+        let element = pagination(&props).expect("pagination");
+        assert_eq!(element.tag(), Tag::Nav);
+        assert_eq!(element.classes(), ["flora-ui-pagination"]);
+        assert_eq!(
+            element.attrs(),
+            [("aria-label".to_string(), "Folder pages".to_string())]
+        );
+        assert!(element.node_id().is_some());
+
+        let children = element.children();
+        assert_eq!(children.len(), 2);
+        let RenderNode::Element(previous) = &children[0] else {
+            panic!("previous first")
+        };
+        assert_eq!(previous.tag(), Tag::Anchor);
+        assert_eq!(previous.classes(), ["flora-ui-pagination__link"]);
+        assert_eq!(
+            previous.attrs(),
+            [
+                ("rel".to_string(), "prev".to_string()),
+                ("href".to_string(), "/folders?page=1".to_string()),
+            ]
+        );
+        assert_eq!(previous.children(), [RenderNode::Text("Newer".to_string())]);
+
+        let RenderNode::Element(next) = &children[1] else {
+            panic!("next second")
+        };
+        assert!(
+            next.attrs()
+                .contains(&("rel".to_string(), "next".to_string()))
+        );
+        assert_eq!(next.children(), [RenderNode::Text("Older".to_string())]);
+
+        let mut only_next = PaginationProps::new("Pages");
+        only_next.next = Some(PaginationLink::new("/feed?page=2", "Next"));
+        let element = pagination(&only_next).expect("next only");
+        let [RenderNode::Element(link)] = element.children() else {
+            panic!("one link")
+        };
+        assert!(
+            link.attrs()
+                .contains(&("rel".to_string(), "next".to_string()))
+        );
+    }
+
+    #[test]
+    fn stat_requires_value_and_label_and_renders_parts() {
+        assert!(matches!(
+            stat(&StatProps::new("   ", "Members")),
+            Err(ComponentError::InvalidStat(_))
+        ));
+        assert!(matches!(
+            stat(&StatProps::new("1284", "   ")),
+            Err(ComponentError::InvalidStat(_))
+        ));
+
+        let mut props = StatProps::new(" 1 284 ", " Members ");
+        props.node_id = Some(NodeId::from_domain_key("stat", "members", 0));
+        let element = stat(&props).expect("stat");
+        assert_eq!(element.tag(), Tag::Div);
+        assert_eq!(element.classes(), ["flora-ui-stat"]);
+        assert!(element.node_id().is_some());
+
+        let children = element.children();
+        assert_eq!(children.len(), 2);
+        let RenderNode::Element(value) = &children[0] else {
+            panic!("value first")
+        };
+        assert_eq!(value.tag(), Tag::Span);
+        assert_eq!(value.classes(), ["flora-ui-stat__value"]);
+        assert_eq!(value.children(), [RenderNode::Text("1 284".to_string())]);
+        let RenderNode::Element(label) = &children[1] else {
+            panic!("label second")
+        };
+        assert_eq!(label.tag(), Tag::Span);
+        assert_eq!(label.classes(), ["flora-ui-stat__label"]);
+        assert_eq!(label.children(), [RenderNode::Text("Members".to_string())]);
+    }
+
+    #[test]
+    fn table_renders_caption_head_scope_and_body_cells() {
+        let mut props = TableProps::new(" Members ");
+        props.columns = vec![
+            TableColumn::new(" Name "),
+            TableColumn::new("Role"),
+            TableColumn::new("Note"),
+        ];
+        props.rows = vec![
+            TableRow::new(vec!["Ada".to_string(), "Admin".to_string(), String::new()]),
+            TableRow::new(vec![
+                "Bob".to_string(),
+                "Member".to_string(),
+                "Invited".to_string(),
+            ]),
+        ];
+        props.node_id = Some(NodeId::from_domain_key("table", "members", 0));
+        let element = table(&props).expect("table");
+        assert_eq!(element.tag(), Tag::Table);
+        assert_eq!(element.classes(), ["flora-ui-table"]);
+        assert!(element.attrs().is_empty());
+        assert!(element.node_id().is_some());
+
+        let children = element.children();
+        assert_eq!(children.len(), 3, "caption + thead + tbody");
+        let RenderNode::Element(caption) = &children[0] else {
+            panic!("caption first")
+        };
+        assert_eq!(caption.tag(), Tag::Caption);
+        assert_eq!(caption.classes(), ["flora-ui-table__caption"]);
+        assert_eq!(
+            caption.children(),
+            [RenderNode::Text("Members".to_string())]
+        );
+
+        let RenderNode::Element(thead) = &children[1] else {
+            panic!("thead second")
+        };
+        assert_eq!(thead.tag(), Tag::TableHead);
+        let [RenderNode::Element(head_row)] = thead.children() else {
+            panic!("head row")
+        };
+        assert_eq!(head_row.tag(), Tag::TableRow);
+        let head_cells = head_row.children();
+        assert_eq!(head_cells.len(), 3);
+        for (cell, label) in head_cells.iter().zip(["Name", "Role", "Note"]) {
+            let RenderNode::Element(cell) = cell else {
+                panic!("head cell")
+            };
+            assert_eq!(cell.tag(), Tag::TableHeader);
+            assert_eq!(cell.classes(), ["flora-ui-table__head"]);
+            assert_eq!(cell.attrs(), [("scope".to_string(), "col".to_string())]);
+            assert_eq!(cell.children(), [RenderNode::Text(label.to_string())]);
+        }
+
+        let RenderNode::Element(tbody) = &children[2] else {
+            panic!("tbody third")
+        };
+        assert_eq!(tbody.tag(), Tag::TableBody);
+        let body_rows = tbody.children();
+        assert_eq!(body_rows.len(), 2);
+        let RenderNode::Element(first_row) = &body_rows[0] else {
+            panic!("first row")
+        };
+        assert_eq!(first_row.tag(), Tag::TableRow);
+        let cells = first_row.children();
+        assert_eq!(cells.len(), 3);
+        let RenderNode::Element(first_cell) = &cells[0] else {
+            panic!("first cell")
+        };
+        assert_eq!(first_cell.tag(), Tag::TableCell);
+        assert_eq!(first_cell.classes(), ["flora-ui-table__cell"]);
+        assert_eq!(first_cell.children(), [RenderNode::Text("Ada".to_string())]);
+        let RenderNode::Element(empty_cell) = &cells[2] else {
+            panic!("empty cell")
+        };
+        assert_eq!(empty_cell.children(), [RenderNode::Text(String::new())]);
+    }
+
+    #[test]
+    fn table_requires_caption_columns_and_matching_rows() {
+        for caption in ["", "   "] {
+            assert!(
+                matches!(
+                    table(&TableProps::new(caption)),
+                    Err(ComponentError::InvalidTable(message)) if message == "caption is required"
+                ),
+                "{caption:?}"
+            );
+        }
+
+        let mut no_columns = TableProps::new("Members");
+        no_columns.rows = vec![TableRow::new(Vec::new())];
+        assert!(matches!(
+            table(&no_columns),
+            Err(ComponentError::InvalidTable(message)) if message == "columns are required"
+        ));
+
+        let mut blank_column = TableProps::new("Members");
+        blank_column.columns = vec![TableColumn::new("Name"), TableColumn::new("  ")];
+        assert!(matches!(
+            table(&blank_column),
+            Err(ComponentError::InvalidTable(message)) if message == "column label is required"
+        ));
+
+        let mut mismatch = TableProps::new("Members");
+        mismatch.columns = vec![TableColumn::new("Name"), TableColumn::new("Role")];
+        mismatch.rows = vec![TableRow::new(vec!["Ada".to_string()])];
+        assert!(matches!(
+            table(&mismatch),
+            Err(ComponentError::InvalidTable(message)) if message == "row cell count mismatch"
+        ));
+
+        let mut empty_cell = TableProps::new("Members");
+        empty_cell.columns = vec![TableColumn::new("Name")];
+        empty_cell.rows = vec![TableRow::new(vec![String::new()])];
+        assert!(table(&empty_cell).is_ok(), "empty cell strings are allowed");
+    }
+
+    #[test]
+    fn breadcrumbs_require_label_items_and_usable_links() {
+        assert!(matches!(
+            breadcrumbs(&BreadcrumbsProps::new("   ")),
+            Err(ComponentError::InvalidBreadcrumbs(_))
+        ));
+
+        assert!(matches!(
+            breadcrumbs(&BreadcrumbsProps::new("Path")),
+            Err(ComponentError::InvalidBreadcrumbs(_))
+        ));
+
+        let mut blank_item = BreadcrumbsProps::new("Path");
+        blank_item.items = vec![BreadcrumbItem::link("/docs", "  ")];
+        assert!(matches!(
+            breadcrumbs(&blank_item),
+            Err(ComponentError::InvalidBreadcrumbs(_))
+        ));
+
+        let mut mid_current = BreadcrumbsProps::new("Path");
+        mid_current.items = vec![
+            BreadcrumbItem::current("Here"),
+            BreadcrumbItem::link("/next", "Next"),
+        ];
+        assert!(matches!(
+            breadcrumbs(&mid_current),
+            Err(ComponentError::InvalidBreadcrumbs(_))
+        ));
+    }
+
+    #[test]
+    fn breadcrumbs_render_links_and_current_page() {
+        let mut props = BreadcrumbsProps::new(" Docs path ");
+        props.items = vec![
+            BreadcrumbItem::link(" /docs ", " Docs "),
+            BreadcrumbItem::link("/docs/ui", "UI"),
+            BreadcrumbItem::current(" Breadcrumbs "),
+        ];
+        props.node_id = Some(NodeId::from_domain_key("breadcrumbs", "docs", 0));
+        let element = breadcrumbs(&props).expect("breadcrumbs");
+        assert_eq!(element.tag(), Tag::Nav);
+        assert_eq!(element.classes(), ["flora-ui-breadcrumbs"]);
+        assert_eq!(
+            element.attrs(),
+            [("aria-label".to_string(), "Docs path".to_string())]
+        );
+        assert!(element.node_id().is_some());
+
+        let [RenderNode::Element(list)] = element.children() else {
+            panic!("single list")
+        };
+        assert_eq!(list.tag(), Tag::OrderedList);
+        assert_eq!(list.classes(), ["flora-ui-breadcrumbs__list"]);
+        let children = list.children();
+        assert_eq!(children.len(), 3);
+
+        let RenderNode::Element(first) = &children[0] else {
+            panic!("first item")
+        };
+        assert_eq!(first.tag(), Tag::ListItem);
+        assert_eq!(first.classes(), ["flora-ui-breadcrumbs__item"]);
+        let [RenderNode::Element(first_link)] = first.children() else {
+            panic!("first link")
+        };
+        assert_eq!(first_link.tag(), Tag::Anchor);
+        assert_eq!(first_link.classes(), ["flora-ui-breadcrumbs__link"]);
+        assert_eq!(
+            first_link.attrs(),
+            [("href".to_string(), "/docs".to_string())]
+        );
+        assert_eq!(
+            first_link.children(),
+            [RenderNode::Text("Docs".to_string())]
+        );
+
+        let RenderNode::Element(last) = &children[2] else {
+            panic!("last item")
+        };
+        let [RenderNode::Element(current)] = last.children() else {
+            panic!("current")
+        };
+        assert_eq!(current.tag(), Tag::Span);
+        assert_eq!(current.classes(), ["flora-ui-breadcrumbs__current"]);
+        assert_eq!(
+            current.attrs(),
+            [("aria-current".to_string(), "page".to_string())]
+        );
+        assert_eq!(
+            current.children(),
+            [RenderNode::Text("Breadcrumbs".to_string())]
+        );
+
+        let mut linked_last = BreadcrumbsProps::new("Path");
+        linked_last.items = vec![
+            BreadcrumbItem::link("/a", "A"),
+            BreadcrumbItem::link("/b", "B"),
+        ];
+        let element = breadcrumbs(&linked_last).expect("linked last");
+        let [RenderNode::Element(list)] = element.children() else {
+            panic!("single list")
+        };
+        let children = list.children();
+        let RenderNode::Element(last) = &children[1] else {
+            panic!("last item")
+        };
+        let [RenderNode::Element(last_link)] = last.children() else {
+            panic!("last link")
+        };
+        assert_eq!(last_link.tag(), Tag::Anchor);
+        assert_eq!(last_link.attrs(), [("href".to_string(), "/b".to_string())]);
+    }
+
+    #[test]
+    fn progress_requires_label_and_valid_value() {
+        for label in ["", "   "] {
+            assert!(
+                matches!(
+                    progress(&ProgressProps::new(label)),
+                    Err(ComponentError::InvalidProgress(_))
+                ),
+                "{label:?}"
+            );
+        }
+
+        let mut too_high = ProgressProps::new("Upload");
+        too_high.value = Some(101);
+        assert!(matches!(
+            progress(&too_high),
+            Err(ComponentError::InvalidProgress(_))
+        ));
+
+        for value in [0, 100] {
+            let mut props = ProgressProps::new("Upload");
+            props.value = Some(value);
+            let element = progress(&props).expect("boundary value");
+            assert_eq!(element.tag(), Tag::Progress);
+            assert!(
+                element
+                    .attrs()
+                    .contains(&("value".to_string(), value.to_string())),
+                "{value}"
+            );
+            assert_eq!(
+                element.children(),
+                [RenderNode::Text(format!("{value}%"))],
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn progress_renders_determinate_and_indeterminate_states() {
+        let mut props = ProgressProps::new("  Upload progress  ");
+        props.value = Some(42);
+        props.node_id = Some(NodeId::from_domain_key("progress", "upload", 0));
+        let element = progress(&props).expect("determinate progress");
+        assert_eq!(element.tag(), Tag::Progress);
+        assert_eq!(element.classes(), ["flora-ui-progress"]);
+        assert_eq!(
+            element.attrs(),
+            [
+                ("aria-label".to_string(), "Upload progress".to_string()),
+                ("value".to_string(), "42".to_string()),
+                ("max".to_string(), "100".to_string()),
+            ]
+        );
+        assert_eq!(element.children(), [RenderNode::Text("42%".to_string())]);
+        assert!(element.node_id().is_some());
+
+        let indeterminate =
+            progress(&ProgressProps::new(" Upload progress ")).expect("indeterminate progress");
+        assert_eq!(indeterminate.tag(), Tag::Progress);
+        assert_eq!(indeterminate.classes(), ["flora-ui-progress"]);
+        assert_eq!(
+            indeterminate.attrs(),
+            [("aria-label".to_string(), "Upload progress".to_string())]
+        );
+        assert!(
+            indeterminate.children().is_empty(),
+            "indeterminate progress renders no fallback text"
+        );
+        assert!(indeterminate.node_id().is_none());
     }
 }

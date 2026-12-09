@@ -166,7 +166,7 @@ export async function hasStoredV2Material(ownerUserUuid: string): Promise<boolea
  * `@flora/client-core/fscp` directly.
  */
 export { openFscpMediaStreamV2 } from "@flora/client-core/fscp";
-export type { FscpMediaEncryption } from "@flora/client-core/fscp";
+export type { FscpMediaEncryption, FscpMediaStreamEncryptionV2 } from "@flora/client-core/fscp";
 
 /**
  * Origin namespace of the sealed facade store.

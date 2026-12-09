@@ -282,3 +282,110 @@ cargo fmt --all --check                                 # ok
 ```
 
 Residual: подключение к Messages/ленте — P6-1/экранные срезы; client-side инициалы/цвет/`onError` — не в примитиве; screen-reader прогон — M1/M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 11. Divider / Spinner / EmptyState / Chip slice (2026-12-09)
+
+Scope: **только component primitives** — spec, Leptos view-layer, CSS, тесты. Роуты, shell-подключение и экраны — P6-1. Новые HTML-теги/Tag-варианты не вводились.
+
+| Слой | Что добавлено |
+| --- | --- |
+| Spec (`flora_ui::components`) | `DividerOrientation`/`DividerProps`/`divider` — `<div role="separator" aria-orientation>`, без текста и children, `Horizontal`/`Vertical`; `SpinnerSize`/`SpinnerProps`/`spinner` — `role="status"` + непустой `aria-label` (trim), внутреннее кольцо `aria-hidden`, пустой label — `InvalidSpinner`; `EmptyStateProps`/`empty_state` — `<section>` + `<h2>`, `<p>` только при непустом description, пустой title — `InvalidEmptyState`; `ChipTone`/`ChipProps`/`chip` — `<span>` с tone-классом, пустой label — `InvalidChip`; hydration root — по `node_id` у всех четырёх |
+| Leptos (`leptos-ssr`/`leptos-hydrate`) | `Divider` (branches `horizontal`/`vertical` через `.into_any()`), `Spinner`, `EmptyState`, `Chip` с теми же инвариантами (`debug_assert!`); описание description — `#[prop(into, default = None)] Option<String>` (значение передаётся как `Option<String>`) |
+| CSS | `.flora-ui-divider(--horizontal/--vertical)` на `--flora-text-secondary`; `.flora-ui-spinner(--sm/md/lg)` на `--flora-sPx-18`/`--flora-sPx-24` (для `lg` — `calc(2 * var(--flora-sPx-18))`, токена `--flora-sPx-36` нет), кольцо `--flora-text-secondary`/`--flora-accent`, `@keyframes flora-ui-spin` + `prefers-reduced-motion`; `.flora-ui-empty-state` на `--flora-grid-step(-fine)`/`--flora-white-template`/`--flora-text-secondary`; `.flora-ui-chip` на `--flora-accent-dark`/`--flora-accent`/`--flora-on-accent`; только generated-токены |
+| Экспорт | Четыре компонента и типы добавлены в `pub use components::{...}` (`lib.rs`): без crate-root re-export `clippy -D warnings` падает на `dead_code`, а новые примитивы недостижимы для экранов |
+
+Проверки:
+
+```sh
+cargo test -p flora-ui                                  # 37 passed (33 baseline + 4 spec)
+cargo test -p flora-ui --features leptos-ssr            # 54 passed (46 baseline + 4 spec + 4 SSR)
+cargo clippy -p flora-ui --all-targets -- -D warnings   # ok
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown # ok
+cargo fmt --all --check                                 # ok
+```
+
+Residual: подключение к экранам/роутам — P6-1; a11y-прогон на screen-reader (роль `status`, объявление загрузки, separator в списках) — M1/M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 12. Alert / Pagination / Stat slice (2026-12-09)
+
+Scope: **только component primitives** — spec, Leptos view-layer, CSS, тесты. Роуты, shell-подключение и экраны — P6-1; клиентское состояние и action-slot у alert не вводились; новые HTML-теги/Tag-варианты не добавлялись (`<nav>`, `<div>`, `<p>`, `<span>`, `<a>` уже есть в `render_contracts`).
+
+| Слой | Что добавлено |
+| --- | --- |
+| Spec (`flora_ui::components`) | `AlertTone`/`AlertProps`/`alert` — root `<div>` с tone-классом, `role="alert"` для Warning/Error и `role="status"` для Info/Success, опциональный trimmed `<p class="flora-ui-alert__title">` перед обязательным `<p class="flora-ui-alert__message">`, пустой message — `InvalidAlert`; `PaginationLink`/`PaginationProps`/`pagination` — `<nav aria-label>`, previous/next только при наличии, trimmed href/label, `rel="prev"`/`rel="next"`, пустой label, отсутствие обеих ссылок и пустые поля ссылки — `InvalidPagination`; `StatProps`/`stat` — `<div>` с `<span class="flora-ui-stat__value">` и `<span class="flora-ui-stat__label">`, trimmed поля, пустое значение/подпись — `InvalidStat`; hydration root — по `node_id` у всех трёх |
+| Leptos (`leptos-ssr`/`leptos-hydrate`) | `Alert` (role через `match` + `.into_any()`), `Pagination`, `Stat` с теми же инвариантами (`debug_assert!`); title — `#[prop(into, default = None)] Option<String>` |
+| CSS | `.flora-ui-alert(--info/success/warning/error)` на `--flora-text-secondary`/`--flora-accent`/`--flora-signal`/`--flora-signal-solid`, title/message на `--flora-white-template`; `.flora-ui-pagination` на `--flora-grid-step-fine`, link на `--flora-sPx-24`/`--flora-sPx-8`/`--flora-text-secondary` с hover на `--flora-accent`; `.flora-ui-stat` на `--flora-grid-step-fine`, value `--flora-sPx-18`, label `--flora-text-secondary`; только generated-токены |
+| Экспорт | `AlertTone`/`AlertProps`/`PaginationLink`/`PaginationProps`/`StatProps` и `alert`/`pagination`/`stat` добавлены в `pub use components::{...}` (`lib.rs`) — без crate-root re-export `clippy -D warnings` падает на `dead_code` |
+
+Проверки:
+
+```sh
+cargo test -p flora-ui                                  # 42 passed (37 baseline + 5 spec)
+cargo test -p flora-ui --features leptos-ssr            # 62 passed (54 baseline + 5 spec + 3 SSR)
+cargo clippy -p flora-ui --all-targets -- -D warnings   # ok
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown # ok
+cargo fmt --all --check                                 # ok
+pwsh ./tools/validate_architecture_rust.ps1             # Rust architecture validation passed (79 crates)
+```
+
+Residual: подключение к экранам/роутам и серверный рендер ссылок пагинации — P6-1; a11y-прогон на screen-reader (live-роль alert/status, nav landmark, порядок ссылок) — M1/M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 13. Table / Breadcrumbs slice (2026-12-09)
+
+Scope: **только component primitives** — spec, Leptos view-layer, CSS, тесты и аддитивное расширение `render_contracts::Tag`. Роуты, shell-подключение, клиентское состояние и экраны — P6-1. `Table` использует новые native table tags, `Breadcrumbs` — существующие `Tag::Nav`/`OrderedList`/`ListItem`/`Anchor`/`Span`.
+
+| Слой | Что добавлено |
+| --- | --- |
+| Contracts (`libs/render_contracts`) | `Tag::Table`/`Caption`/`TableHead`/`TableBody`/`TableRow`/`TableHeader`/`TableCell` + `as_str` (`table`/`caption`/`thead`/`tbody`/`tr`/`th`/`td`); два additive-теста: имена вариантов и порядок сериализации table-дерева |
+| Spec (`flora_ui::components`) | `TableColumn` (`new(label)`), `TableRow` (`new(cells)`), `TableProps` (`new(caption)`), `table` — `<table class="flora-ui-table">`, trimmed `<caption class="flora-ui-table__caption">`, `<thead><tr><th class="flora-ui-table__head" scope="col">`, `<tbody><tr><td class="flora-ui-table__cell">`; пустой caption, пустые columns, пустой column label и несовпадение числа cell/columns — `ComponentError::InvalidTable`; пустые cell разрешены; hydration root — по `node_id`; `BreadcrumbItem` (`link`/`current`), `BreadcrumbsProps` (`new(label)`), `breadcrumbs` — `<nav aria-label>`/`<ol>`/`<li>`, ссылка или current-span с `aria-current="page"`, ошибки `ComponentError::InvalidBreadcrumbs`, last с href остаётся ссылкой |
+| Leptos (`leptos-ssr`/`leptos-hydrate`) | `Table` (`caption`/`columns`/`rows`/`node_id`) с `debug_assert!` на все spec-инварианты, loops `view!` для head/body; `Breadcrumbs` (`label`/`items`/`node_id`) с `match` по `href` на link/current; hydration root — `data-flora-id` |
+| CSS | `.flora-ui-table` (`width`/`border-collapse`), caption, head/cell (`padding`/`border-block-end`/`text-align`), head/cell colors; `.flora-ui-breadcrumbs__list` на `--flora-grid-step-fine`, link на `--flora-accent`/`--flora-sPx-3`, current на `--flora-text-secondary`; только generated-токены |
+| Экспорт | `TableColumn`/`TableRow`/`TableProps`/`table`, `BreadcrumbItem`/`BreadcrumbsProps`/`breadcrumbs` добавлены в `pub use components::{...}` (`lib.rs`) — без crate-root re-export `clippy -D warnings` падает на `dead_code` |
+
+Проверки:
+
+```sh
+cargo test -p render-contracts                         # 10 passed (8 baseline + 2)
+cargo test -p flora-ui                                 # 46 passed (42 baseline + 2 Table + 2 Breadcrumbs)
+cargo test -p flora-ui --features leptos-ssr           # 68 passed (62 baseline + 4 spec + 2 SSR)
+cargo test -p flora-shell                              # 267 passed, 0 failed
+cargo clippy -p render-contracts --all-targets -- -D warnings # ok
+cargo clippy -p flora-ui --all-targets -- -D warnings  # ok
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown # ok
+cargo fmt --all --check                                # ok
+pwsh ./tools/validate_architecture_rust.ps1            # Rust architecture validation passed (79 crates)
+```
+
+Residual: подключение Table/Breadcrumbs к экранам и роутам — P6-1; a11y-прогон на screen-reader (table semantics, nav landmark, `aria-current`) — M1/M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 14. Progress slice (2026-12-09)
+
+Scope: **только component primitives** — spec, Leptos view-layer, CSS, тесты и аддитивное расширение `render_contracts::Tag`. Роуты, shell-подключение, клиентское состояние и экраны — P6-1. `Progress` использует новый native tag `<progress>`.
+
+| Слой | Что добавлено |
+| --- | --- |
+| Contracts (`libs/render_contracts`) | `Tag::Progress` + `as_str` (`progress`); additive-тест `progress_tag_is_part_of_the_tag_set` |
+| Spec (`flora_ui::components`) | `ProgressProps` (`new(label)` даёт indeterminate по умолчанию), `progress` — `<progress class="flora-ui-progress" aria-label>` с trimmed label; `Some(v)` добавляет `value`/`max="100"` и fallback-текст `{v}%`, `None` — без value/max и без текста; пустой label и value > 100 — `ComponentError::InvalidProgress`; `0` и `100` принимаются; hydration root — по `node_id` |
+| Leptos (`leptos-ssr`/`leptos-hydrate`) | `Progress` (`label`/`value`/`node_id`) с `debug_assert!` на непустой label и value <= 100; determinate/indeterminate branches через `match` + `.into_any()`, `value` передаётся как `Option<String>` |
+| CSS | `.flora-ui-progress` на `--flora-sPx-8`/`--flora-accent` (`inline-size: 100%`); только generated-токены |
+| Экспорт | `ProgressProps`/`progress` добавлены в `pub use components::{...}` (`lib.rs`); `InvalidProgress` — вариант `ComponentError` |
+
+Проверки:
+
+```sh
+cargo test -p render-contracts                         # 11 passed (10 baseline + 1)
+cargo test -p flora-ui                                 # 48 passed (46 baseline + 2 spec)
+cargo test -p flora-ui --features leptos-ssr           # 71 passed (68 baseline + 2 spec + 1 SSR)
+cargo test -p flora-shell                              # 267 passed, 0 failed
+cargo clippy -p render-contracts --all-targets -- -D warnings # ok
+cargo clippy -p flora-ui --all-targets -- -D warnings  # ok
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown # ok
+cargo fmt --all --check                                # ok
+pwsh ./tools/validate_architecture_rust.ps1            # Rust architecture validation passed (79 crates)
+```
+
+Residual: подключение Progress к экранам/роутам — P6-1; a11y-прогон на screen-reader (объявление процента, indeterminate state) — M1/M2; full Tier 1 остаётся. **Изменения не закоммичены.**

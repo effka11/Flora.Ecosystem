@@ -86,6 +86,22 @@ pub enum Tag {
     Select,
     /// `<option>`
     Option,
+    /// `<table>`
+    Table,
+    /// `<caption>`
+    Caption,
+    /// `<thead>`
+    TableHead,
+    /// `<tbody>`
+    TableBody,
+    /// `<tr>`
+    TableRow,
+    /// `<th>`
+    TableHeader,
+    /// `<td>`
+    TableCell,
+    /// `<progress>`
+    Progress,
 }
 
 impl Tag {
@@ -117,6 +133,14 @@ impl Tag {
             Self::Textarea => "textarea",
             Self::Select => "select",
             Self::Option => "option",
+            Self::Table => "table",
+            Self::Caption => "caption",
+            Self::TableHead => "thead",
+            Self::TableBody => "tbody",
+            Self::TableRow => "tr",
+            Self::TableHeader => "th",
+            Self::TableCell => "td",
+            Self::Progress => "progress",
         }
     }
 }
@@ -990,5 +1014,71 @@ mod tests {
         assert_eq!(Tag::Textarea.as_str(), "textarea");
         assert_eq!(Tag::Select.as_str(), "select");
         assert_eq!(Tag::Option.as_str(), "option");
+    }
+
+    #[test]
+    fn progress_tag_is_part_of_the_tag_set() {
+        assert_eq!(Tag::Progress.as_str(), "progress");
+    }
+
+    #[test]
+    fn table_tags_are_part_of_the_tag_set() {
+        assert_eq!(Tag::Table.as_str(), "table");
+        assert_eq!(Tag::Caption.as_str(), "caption");
+        assert_eq!(Tag::TableHead.as_str(), "thead");
+        assert_eq!(Tag::TableBody.as_str(), "tbody");
+        assert_eq!(Tag::TableRow.as_str(), "tr");
+        assert_eq!(Tag::TableHeader.as_str(), "th");
+        assert_eq!(Tag::TableCell.as_str(), "td");
+    }
+
+    #[test]
+    fn table_elements_serialize_in_document_order() {
+        let mut page = Page::new("Flora", "en", Direction::Ltr).expect("page");
+        page.push(
+            Element::new(Tag::Table)
+                .class("flora-ui-table")
+                .expect("class")
+                .child(
+                    Element::new(Tag::Caption)
+                        .class("flora-ui-table__caption")
+                        .expect("caption class")
+                        .text("Members"),
+                )
+                .child(
+                    Element::new(Tag::TableHead).child(
+                        Element::new(Tag::TableRow).child(
+                            Element::new(Tag::TableHeader)
+                                .attr("scope", "col")
+                                .expect("scope"),
+                        ),
+                    ),
+                )
+                .child(
+                    Element::new(Tag::TableBody)
+                        .child(Element::new(Tag::TableRow).child(Element::new(Tag::TableCell))),
+                ),
+        );
+
+        let mut renderer = DebugRenderer { seen: Vec::new() };
+        let seen = renderer.render(&page).expect("render");
+        assert_eq!(
+            seen,
+            vec![
+                ("table".to_string(), None, "flora-ui-table".to_string()),
+                (
+                    "caption".to_string(),
+                    None,
+                    "flora-ui-table__caption".to_string()
+                ),
+                ("text".to_string(), None, "Members".to_string()),
+                ("thead".to_string(), None, String::new()),
+                ("tr".to_string(), None, String::new()),
+                ("th".to_string(), None, String::new()),
+                ("tbody".to_string(), None, String::new()),
+                ("tr".to_string(), None, String::new()),
+                ("td".to_string(), None, String::new()),
+            ]
+        );
     }
 }
