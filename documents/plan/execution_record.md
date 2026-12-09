@@ -164,11 +164,11 @@
 - [ ] ADR-04 accept/waive (design + web; статус — [`ADR-04`](../adr/adr_04_design_sot.md)) — **waived 2026-11-22**
 - [ ] Shell media sign DTO placement (architect + web; варианты — [`p4_security_signoff.md`](p4_security_signoff.md) §6)
 - [ ] KMS-backed `kid` distribution/rotation (infrastructure + security; before P4-4 closure)
-- [ ] M1/M2 gate sign-off
-- [ ] Route-list sign-off: Web Tier 1; Gov W8; Mobile W9a
+- [ ] M1/M2 gate sign-off — **signature waived (user decision 2026-12-09)**; evidence pack stays
+- [ ] Route-list sign-off: Web Tier 1 (signature waived 2026-11-26); Gov W8 (signature waived 2026-11-26); Mobile W9a (**signature waived 2026-12-09**)
 - [ ] Residual-topology acceptance (security + web + product)
 - [ ] W9e supported residual consumer (security + web + product; owner/date)
-- [ ] DPoP gate (owner security + mobile lead; date; evidence = P7-1 DPoP topology/failure-mode tests + gate record)
+- [ ] DPoP gate (owner security + mobile lead; date; evidence = P7-1 DPoP topology/failure-mode tests + gate record) — **signature waived (user decision 2026-12-09)**; technical evidence + operator `Api:Dpop:Enforced` remain
 - [ ] P6-3b sealed vault wipe data-loss acceptance (security + FSCP; owner/date; residual registry)
 - [ ] W2c1b-chat 30-day canary exit (wait-state, owner/date)
 - [ ] P3-G staged canary 1%→10%→50%→100% (wait-state, owner/date; FSCP + security)

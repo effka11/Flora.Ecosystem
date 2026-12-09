@@ -135,11 +135,11 @@
 
 | Gate | Owner | Date | Status |
 | --- | --- | --- | --- |
-| DPoP token binding gate | security + Mobile lead | — | `human wait-state (not signed)` |
+| DPoP token binding gate | security + Mobile lead | — | **signature waived (user decision 2026-12-09)**; technical evidence §5.2 stays hard |
 
-- Production auth заблокирован до записи gate: `W9c1` — internal/TestFlight-only, `W9c2` не стартует ([`implementation_plan.md`](implementation_plan.md) §10 `P7-3`/`P7-4`).
-- После gate: plain Bearer для native public запросов отклоняется; до gate: legacy native Bearer с rate-limit.
-- Evidence для записи — тесты §5.2 + topology/failure-mode запись; сама запись остаётся human-действием, агент её не подменяет.
+- Production auth заблокирован до **технической** evidence: §5.2 тесты зелёные в release-артефакте + оператор включает `Api:Dpop:Enforced`; signature-record снят решением пользователя 2026-12-09 ([`human_gates_closure.md`](human_gates_closure.md) row 28). `W9c1` — internal/TestFlight-only, `W9c2` не стартует до этой же технической evidence ([`implementation_plan.md`](implementation_plan.md) §10 `P7-3`/`P7-4`).
+- После включения: plain Bearer для native public запросов отклоняется; до включения: legacy native Bearer с rate-limit.
+- Evidence для записи — тесты §5.2 + topology/failure-mode запись; signature-компонент снят, evidence-компонент остаётся обязательным.
 
 ## 6. `fscp-mobile-ffi` — инвентаризация preview-символов
 
@@ -190,13 +190,14 @@ Crate `fscp-mobile-ffi` ([`../../products/fscp/crates/fscp_mobile_ffi/Cargo.toml
 
 | Wait-state | Гейт | Owner | Date | Status |
 | --- | --- | --- | --- | --- |
-| Mobile route-list sign-off (W9a) | `W9d`/`W9e` не стартуют | Mobile owner + Product owner | — | `human wait-state (not signed)` |
-| DPoP gate record | production auth (`W9c1` production, `W9c2`) | security + Mobile lead | — | `human wait-state (not signed)` |
+| Mobile route-list sign-off (W9a) | `W9d`/`W9e` не стартуют | Mobile owner + Product owner | — | `waived (user decision 2026-12-09)`; route list — evidence |
+| DPoP gate record | production auth (`W9c1` production, `W9c2`) | security + Mobile lead | — | **signature waived (user decision 2026-12-09)**; hard gate — техническая evidence §5.2 + `Api:Dpop:Enforced` |
 | Store review | W9d store packaging/release | оператор / store console | — | `human wait-state (not started)` |
 | Device a11y/IME (M1/M2) | `P7-3b`/`P7-4b` | device lab | — | `partial 2026-12-09` — structural a11y/IME/TalkBack pass, tab-label defect fixed; FCS-2 send/receive blocked on missing v2 UI wiring (`5b-mobile`), see [`p7_4b_device_evidence.md`](p7_4b_device_evidence.md) §6 |
+| M1/M2 sign-offs (`P7-3b`/`P7-4b`) | W9d/W9e | architect + product owner | — | `waived (user decision 2026-12-09)`; evidence — §8 a11y/IME строка + parity/E2E/media/budgets |
 | Staged rollout/crash-free execution | release после W9d | оператор | — | `human wait-state (not started)` |
 
-Ни один гейт здесь не закрыт и не помечен выполненным; имена и даты не подставляются.
+Подписи waived решением пользователя 2026-12-09; evidence-компоненты и операторские действия остаются открытыми; имена и даты не подставляются.
 
 ## 9. Follow-ups (agent lane, не назначены этой волной)
 

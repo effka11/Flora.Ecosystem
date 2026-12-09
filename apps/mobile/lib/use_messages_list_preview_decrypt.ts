@@ -1,5 +1,5 @@
 import type { MsgConversationDto } from "@flora/client-core/contracts";
-import { isFscpWirePayload } from "@flora/client-core/fscp";
+import { isFscpV2WirePayload, isFscpWirePayload } from "@flora/client-core/fscp";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { mapIdleSliced, type IdleSlicedDeps } from "@/lib/idle_scroll_gate";
 import { useFscpStore } from "@/stores/fscp_store";
@@ -72,9 +72,48 @@ export function warmMessagesListPreviews(
   return { cancel, done };
 }
 
+/** Render-state inputs of one list-preview decrypt, shared by the hook and its tests. */
+export type MessagesListPreviewDecryptState = Readonly<{
+  viewerUserUuid: string | undefined;
+  fscpReady: boolean;
+  hasMaterial: boolean;
+  decryptPreview: (encryptedPayload: string, viewerUserUuid: string) => Promise<string | null>;
+  previewV2?: (wire: string) => Promise<string | null>;
+}>;
+
+/**
+ * One list preview.
+ *
+ * Content and non-FSCP rows keep their existing texts. An `fscp2:` wire runs through the v2
+ * preview seam ahead of the v1 readiness gate and never reaches the v1 decrypt: a missing seam
+ * keeps the placeholder, and a seam without text keeps it too. A v1 wire keeps the v1 branch
+ * unchanged and ignores the v2 seam.
+ */
+export async function decryptConversationPreview(
+  item: MsgConversationDto,
+  state: MessagesListPreviewDecryptState,
+): Promise<string> {
+  if (item.lastMessageContent?.trim()) {
+    return item.lastMessageContent;
+  }
+  const enc = item.lastMessageEncryptedForMe?.trim();
+  if (!enc) return "Нет сообщений";
+  if (!isFscpWirePayload(enc)) return enc;
+  if (isFscpV2WirePayload(enc)) {
+    if (!state.previewV2) return "…";
+    return (await state.previewV2(enc)) ?? "…";
+  }
+  if (!state.viewerUserUuid || !state.fscpReady || !state.hasMaterial) {
+    return "Расшифровка…";
+  }
+  const preview = await state.decryptPreview(enc, state.viewerUserUuid);
+  return preview ?? "…";
+}
+
 export function useMessagesListPreviewDecrypt(
   conversations: MsgConversationDto[],
   viewerUserUuid: string | undefined,
+  previewV2?: (wire: string) => Promise<string | null>,
 ) {
   const fscpReady = useFscpStore((s) => s.status === "ready");
   const material = useFscpStore((s) => s.material);
@@ -102,20 +141,15 @@ export function useMessagesListPreviewDecrypt(
   }, [fscpReady]);
 
   const decryptOne = useCallback(
-    async (item: MsgConversationDto): Promise<string> => {
-      if (item.lastMessageContent?.trim()) {
-        return item.lastMessageContent;
-      }
-      const enc = item.lastMessageEncryptedForMe?.trim();
-      if (!enc) return "Нет сообщений";
-      if (!isFscpWirePayload(enc)) return enc;
-      if (!viewerUserUuid || !fscpReady || !material) {
-        return "Расшифровка…";
-      }
-      const preview = await decryptPreview(enc, viewerUserUuid);
-      return preview ?? "…";
-    },
-    [decryptPreview, fscpReady, material, viewerUserUuid],
+    (item: MsgConversationDto): Promise<string> =>
+      decryptConversationPreview(item, {
+        viewerUserUuid,
+        fscpReady,
+        hasMaterial: material !== null,
+        decryptPreview,
+        previewV2,
+      }),
+    [decryptPreview, fscpReady, material, previewV2, viewerUserUuid],
   );
 
   useEffect(() => {

@@ -101,6 +101,8 @@ import { threadFirstPageQueryKey } from "@/lib/thread_first_page";
 import { messageDecryptCacheKey } from "@/lib/use_thread_message_decrypt";
 import { PagerOverlayScroll } from "@/lib/pager_flash_list_scroll";
 import { openGroupChat } from "@/lib/open_group_chat";
+import { createV2Preview } from "@/lib/fscp/v2_preview";
+import { floraV2Runtime } from "@/lib/fscp/v2_runtime_expo";
 import { useMessagesListPreviewDecrypt } from "@/lib/use_messages_list_preview_decrypt";
 
 import { useSPx } from "@/lib/flora_grid_provider";
@@ -399,7 +401,17 @@ export default function MessagesScreen() {
   const { pullRefreshing, onRefresh: onPullRefresh } = usePullToRefresh(pullMessages);
 
   const items = query.data?.items ?? EMPTY_CONVERSATIONS;
-  const previews = useMessagesListPreviewDecrypt(items, me?.userUuid);
+  const previewV2 = useMemo(
+    () =>
+      me?.userUuid
+        ? createV2Preview({
+            ownerUserUuid: me.userUuid,
+            host: () => floraV2Runtime.host(),
+          })
+        : undefined,
+    [me?.userUuid],
+  );
+  const previews = useMessagesListPreviewDecrypt(items, me?.userUuid, previewV2);
 
   useEffect(() => {
     if (!groupsQuery.isSuccess || !groupsQuery.data) return;

@@ -105,11 +105,11 @@ Gov не входит в Tier 1/2 Web. Это отдельное приложе�
 
 ## Mobile — committed routes (W9a gate)
 
-**Статус:** инвентаризация записана 2026-12-01 (agent); подпись — human wait-state (`Mobile owner`, `Product owner`), статус `not signed`. Запись не объявляет `W9a` закрытым; до подписи `W9d`/`W9e` не стартуют. Имена и даты не выдумываются.
+**Статус:** инвентаризация записана 2026-12-01 (agent); подпись **waived (user decision 2026-12-09)** — `W9d`/`W9e` больше не блокируются подписью; список остаётся записанным inventory floor и evidence-компонентом W9a. Имена и даты не выдумываются. Реестр — [`human_gates_closure.md`](human_gates_closure.md) row 27.
 
 Mobile не входит в Web Tier 1/2/3. Это отдельное committed-приложение `apps/mobile` (ADR-22: нативный UI — Kotlin/Compose + Swift/SwiftUI, Rust core `flora-client-ffi`). Целевые пути нативного UI — `apps/mobile/android` (сегодня Expo prebuild Android host) и `apps/mobile/ios` (target: каталога ещё нет); текущий Expo/RN UI до `W9d` описывает [`apps/mobile/AGENTS.md`](../../apps/mobile/AGENTS.md).
 
-**Inventory floor.** Список зафиксирован по `find apps/mobile/app -name "*.tsx"` — **47 файлов**, срез 2026-12-01. Ни один маршрут не выброшен: все 47 строк ниже. После подписи этот список — signed `W9a` baseline; экран вне его добавляется только отдельной wave-записью (правило «новая страница без tier-строки не коммитится»).
+**Inventory floor.** Список зафиксирован по `find apps/mobile/app -name "*.tsx"` — **47 файлов**, срез 2026-12-01. Ни один маршрут не выброшен: все 47 строк ниже. Этот список — `W9a` baseline; экран вне его добавляется только отдельной wave-записью (правило «новая страница без tier-строки не коммитится»).
 
 ### Инвентаризация — 47 файлов
 
@@ -173,20 +173,20 @@ Mobile не входит в Web Tier 1/2/3. Это отдельное committed-
 | Auxiliary | 12 | root `_layout`/`+html`/`+not-found`/`index`; legacy redirects `compose`, `people`, `profile/[username]`, `music/index`, `communities/index`, `communities/[slug]`; `upgrade-required`; `(tabs)/contribute` |
 | **Итого** | **47** | покрывает весь `find apps/mobile/app -name "*.tsx"` (2026-12-01) |
 
-План называет `W9c3` как feed/profile/settings; music, communities, notifications, people и community settings входят в inventory floor и привязаны к `W9c3` как ближайшей committed-группе — их включение в scope фиксирует подпись `W9a`. `contribute` — скрытая вкладка поддержки (Boosty), в W9c1–W9c3 не входит и остаётся auxiliary; отдельная продуктовая строка ей не назначается.
+План называет `W9c3` как feed/profile/settings; music, communities, notifications, people и community settings входят в inventory floor и привязаны к `W9c3` как ближайшей committed-группе — их включение в scope фиксирует `W9a`. `contribute` — скрытая вкладка поддержки (Boosty), в W9c1–W9c3 не входит и остаётся auxiliary; отдельная продуктовая строка ей не назначается.
 
 ### Подписи W9a
 
 | Подпись | Owner | Date | Status |
 | --- | --- | --- | --- |
-| Mobile owner | — | — | `human wait-state (not signed)` |
-| Product owner | — | — | `human wait-state (not signed)` |
+| Mobile owner | — | — | `waived (user decision 2026-12-09)` |
+| Product owner | — | — | `waived (user decision 2026-12-09)` |
 
-Поля Owner/Date пусты: подпись — human-действие, имена и даты не подставляются. До подписи список остаётся recorded inventory floor; после — signed `W9a` baseline. Гейт-запись политики (min version, forced update, kill switch, staged rollout, DPoP) — [`p7_1_mobile_rollout.md`](p7_1_mobile_rollout.md).
+Поля Owner/Date пусты: имена не подставляются. Список остаётся recorded inventory floor и evidence-компонентом `W9a`; подпись не требуется. Гейт-запись политики (min version, forced update, kill switch, staged rollout, DPoP) — [`p7_1_mobile_rollout.md`](p7_1_mobile_rollout.md).
 
 ## Closure over committed scope (rev 20.4)
 
-- **W2d/chat committed (2026-11-12).** W2d — domain mirrors only; production Web `/messages` — Leptos UI in W7b2a2 on the isolated messaging origin; Mobile chat — native UI W9c2; no TS/Expo residual для Web committed route list (Tier 1 + chat); Mobile — signed W9a list (см. выше); `products/fscp/ts` removed at W2c1b-security (non-chat; after fallback window, not gated on W7b2a2); `@flora/client-core`/`packages/flora_design` at W9e; `products/fgce/bindings/ts` — existing generated, W9e conditional when no supported residual consumer.
+- **W2d/chat committed (2026-11-12).** W2d — domain mirrors only; production Web `/messages` — Leptos UI in W7b2a2 on the isolated messaging origin; Mobile chat — native UI W9c2; no TS/Expo residual для Web committed route list (Tier 1 + chat); Mobile — W9a list (signature waived 2026-12-09); `products/fscp/ts` removed at W2c1b-security (non-chat; after fallback window, not gated on W7b2a2); `@flora/client-core`/`packages/flora_design` at W9e; `products/fgce/bindings/ts` — existing generated, W9e conditional when no supported residual consumer.
 
 - **Chat origin.** Production Web `/messages` (W7b2a2) живёт на изолированном messaging origin (`messaging.<domain>`); W2d не выпускает production chat; Mobile chat — native Kotlin/Swift UI + Rust core; E2E-ключи не живут на shell origin; isolation mandatory, waiver not allowed for production chat.
 - **Gov.** W8 — отдельное committed-приложение; Tier 3 Web-маршруты остаются deferred и не входят в W8 DoD.

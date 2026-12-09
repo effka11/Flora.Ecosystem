@@ -13,7 +13,7 @@ use crate::{
     AlertTone, AvatarSize, BadgeTone, BreadcrumbItem, ButtonType, ButtonVariant, ChipTone,
     DividerOrientation, FormMethod, Heading, InputType, LinkVariant, ListKind, MenuItem,
     PaginationLink, RadioOption, SelectOption, SkeletonShape, SpinnerSize, StackDirection,
-    StackGap, TabItem, TableColumn, TableRow, TextTone,
+    StackGap, TabItem, TableColumn, TableRow, TextTone, ToastTone,
 };
 
 /// Accent-filled or secondary button.
@@ -426,6 +426,36 @@ pub fn Checkbox(
     }
 }
 
+/// Toggle switch: a native checkbox with `role="switch"` and a decorative track.
+#[component]
+pub fn Switch(
+    #[prop(into)] label: String,
+    #[prop(into)] name: String,
+    #[prop(default = false)] checked: bool,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!label.trim().is_empty(), "switch label is required");
+    debug_assert!(
+        crate::valid_field_identifier(&name),
+        "switch name must be a safe HTML identifier"
+    );
+    let label = label.trim().to_string();
+    let data_id = node_id.map(NodeId::dom_attr);
+    view! {
+        <label class="flora-ui-switch" data-flora-id=data_id>
+            <input
+                class="flora-ui-switch__input"
+                type="checkbox"
+                role="switch"
+                name=name
+                checked=checked
+            />
+            <span class="flora-ui-switch__track" aria-hidden="true"></span>
+            <span class="flora-ui-switch__label">{label}</span>
+        </label>
+    }
+}
+
 /// Form wrapper; the shell owns submission and CSRF handling.
 #[component]
 pub fn Form(
@@ -660,6 +690,49 @@ pub fn Alert(
         }
         .into_any(),
         AlertTone::Warning | AlertTone::Error => view! {
+            <div class=class role="alert" data-flora-id=data_id>
+                {title_view}
+                {message_view}
+            </div>
+        }
+        .into_any(),
+    }
+}
+
+/// Toast surface with a tone-dependent live role; the behaviour layer owns
+/// dismissal and timers.
+#[component]
+pub fn Toast(
+    #[prop(into)] message: String,
+    #[prop(default = ToastTone::Info)] tone: ToastTone,
+    #[prop(into, default = None)] title: Option<String>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(!message.trim().is_empty(), "toast message is required");
+    debug_assert!(
+        title
+            .as_deref()
+            .is_none_or(|title| !title.trim().is_empty()),
+        "toast title must not be blank"
+    );
+    let class = format!("flora-ui-toast flora-ui-toast--{}", tone.modifier());
+    let data_id = node_id.map(NodeId::dom_attr);
+    let message = message.trim().to_string();
+    let title_view = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|text| view! { <p class="flora-ui-toast__title">{text}</p> });
+    let message_view = view! { <p class="flora-ui-toast__message">{message}</p> };
+    match tone {
+        ToastTone::Info | ToastTone::Success => view! {
+            <div class=class role="status" data-flora-id=data_id>
+                {title_view}
+                {message_view}
+            </div>
+        }
+        .into_any(),
+        ToastTone::Warning | ToastTone::Error => view! {
             <div class=class role="alert" data-flora-id=data_id>
                 {title_view}
                 {message_view}
@@ -1330,6 +1403,35 @@ mod tests {
     }
 
     #[test]
+    fn switch_renders_input_track_and_label() {
+        let node_id = NodeId::from_domain_key("switch", "notifications", 0);
+        let html = render(view! {
+            <Switch label=" Notifications " name="notifications" checked=true node_id=Some(node_id)/>
+        });
+        assert!(html.contains("class=\"flora-ui-switch\""), "{html}");
+        assert!(html.contains("class=\"flora-ui-switch__input\""), "{html}");
+        assert!(html.contains("type=\"checkbox\""), "{html}");
+        assert!(html.contains("role=\"switch\""), "{html}");
+        assert!(html.contains("name=\"notifications\""), "{html}");
+        assert!(html.contains("checked"), "{html}");
+        assert!(
+            html.contains("class=\"flora-ui-switch__track\" aria-hidden=\"true\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"flora-ui-switch__label\">Notifications</span>"),
+            "{html}"
+        );
+        assert!(html.contains("data-flora-id=\""), "{html}");
+        assert!(!html.contains("tabindex"), "{html}");
+        assert!(!html.contains("style=\""), "{html}");
+
+        let html = render(view! { <Switch label="Notifications" name="notifications"/> });
+        assert!(!html.contains("checked"), "{html}");
+        assert!(!html.contains("data-flora-id"), "{html}");
+    }
+
+    #[test]
     fn badge_renders_label_and_dot_state() {
         let html = render(view! { <Badge label="3" tone=BadgeTone::Accent/> });
         assert!(html.contains("class=\"flora-ui-badge flora-ui-badge--accent\""));
@@ -1495,6 +1597,42 @@ mod tests {
         );
         assert!(html.contains("role=\"alert\""), "{html}");
         assert!(!html.contains("flora-ui-alert__title"), "{html}");
+    }
+
+    #[test]
+    fn toast_renders_tone_role_title_and_message() {
+        let node_id = NodeId::from_domain_key("toast", "draft", 0);
+        let html = render(view! {
+            <Toast
+                message="  Draft saved.  "
+                tone=ToastTone::Warning
+                title=Some(" Heads up ".to_string())
+                node_id=Some(node_id)
+            />
+        });
+        assert!(
+            html.contains("class=\"flora-ui-toast flora-ui-toast--warning\""),
+            "{html}"
+        );
+        assert!(html.contains("role=\"alert\""), "{html}");
+        assert!(html.contains("data-flora-id=\""), "{html}");
+        assert!(
+            html.contains("<p class=\"flora-ui-toast__title\">Heads up</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<p class=\"flora-ui-toast__message\">Draft saved.</p>"),
+            "{html}"
+        );
+
+        let html = render(view! { <Toast message="Synced" tone=ToastTone::Info/> });
+        assert!(
+            html.contains("class=\"flora-ui-toast flora-ui-toast--info\""),
+            "{html}"
+        );
+        assert!(html.contains("role=\"status\""), "{html}");
+        assert!(!html.contains("flora-ui-toast__title"), "{html}");
+        assert!(!html.contains("data-flora-id"), "{html}");
     }
 
     #[test]

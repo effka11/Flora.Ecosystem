@@ -279,6 +279,7 @@ import { useVoiceRecorder } from "@/lib/use_voice_recorder";
 import { useGroupChatThread } from "@/lib/use_group_chat_thread";
 import { getV2ActiveDevices } from "@/lib/fscp/v2_approve_api";
 import { createV2DmSend } from "@/lib/fscp/v2_dm_send";
+import { createV2OwnReceive } from "@/lib/fscp/v2_own_receive";
 import { activeDeviceUuidFromBundles } from "@/lib/fscp/v2_runtime";
 import { floraV2Runtime } from "@/lib/fscp/v2_runtime_expo";
 import { createV2TextSendMessage } from "@/lib/fscp/v2_send_message";
@@ -1649,11 +1650,12 @@ export function ThreadScreen({
     const senderFacts = createV2SenderFactsResolver({
       getActiveDevices: (userUuid) => getV2ActiveDevices(userUuid),
     });
-    return createV2ThreadReceive({
+    const base = createV2ThreadReceive({
       ownerUserUuid: me.userUuid,
       host: () => floraV2Runtime.host(),
       senderFacts,
     });
+    return createV2OwnReceive({ ownerUserUuid: me.userUuid, base });
   }, [me?.userUuid]);
 
   // v2-only environments (no v1 keys) still send over FCS-2, so compose stays enabled.

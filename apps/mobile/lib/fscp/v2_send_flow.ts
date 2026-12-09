@@ -19,6 +19,9 @@
  *   replaces;
  * - a `sendRetry` failure is not a server verdict: it propagates and rejects the call.
  *
+ * A completed send also records its text in the process-local own-plaintext cache, so the thread
+ * can read the own row back without the host (§6.3).
+ *
  * No UI, no HTTP adapter, no persistence; the sender, the transport and the clock/id sources are
  * injected, so the layer runs in node vitest and in Hermes.
  */
@@ -30,6 +33,7 @@ import type {
 } from "../../modules/flora_client_ffi/src/bridge";
 import type { FscpV2Host } from "../../modules/flora_client_ffi/src/v2_host";
 import { floraNewUuid } from "../flora_uuid";
+import { recordV2OwnPlaintext } from "./v2_own_plaintext";
 import type { V2TextSendOutcome, V2TextSendParams } from "./v2_send_text";
 
 /** Transport retries of one stored wire after the first upload attempt. */
@@ -224,6 +228,14 @@ export function createV2TextSendFlow<T>(
           return { kind: "rejected", code: "unknown", status: 0, message: errorMessage(error) };
         }
 
+        // The server accepted this wire; remember the own plaintext even if the kernel
+        // report below throws, so the own row stays readable after a reload.
+        recordV2OwnPlaintext(owner, {
+          messageUuid,
+          wire: outgoing,
+          text: current.text,
+          createdAt: current.clientCreatedAt,
+        });
         await report(messageUuid, "acked");
         return { kind: "sent", sent, messageUuid };
       }

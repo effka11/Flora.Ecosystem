@@ -45,9 +45,12 @@
 | 21 | P6-2 canary consumer | P6-3b | operator release (после cut) |
 | 22 | P6-3b 30-day canary | W7c | operator release wait-state |
 | 23 | W7c time-to-change/defect-rate | P6-5 | operator release measurement |
-| 24 | Mobile M1/M2, DPoP, device a11y, store | P7 | operator/device lab |
+| 24 | Mobile M1/M2, DPoP, device a11y, store | P7 | operator/device lab; **signature components waived 2026-12-09** (rows 27–29); technical evidence + operator actions stay hard |
 | 25 | W9e supported residual consumer | P7-6 | record обязателен; signature waived |
 | 26 | **FCS2-G0** | P-FCS2 code start (`FCS2-2`) | **closed 2026-11-28** (revision 21): final independent panel — FCS-2 reviewer + security reviewer + architect (all approve; 0 blockers / 0 majors); reviewed state — revision 21 (M54–M56 security-panel errata, M57–M58 `e2e_security.md` sync; no new D, no new wire); evidence — `execution_record.md`; closure owner — FCS-2 program owner (product owner role, D47/D53); historical — closed 2026-11-27 at revision 13 (role-owner, D47), re-opened 2026-11-27 (D53) because revision 14 changed normative bytes without independent review, re-closed at revision 21; code starts at `FCS2-2`; `FCS2-G1/G2` open (G2 human-only: D50–D52, D12); signature waiver не заменяет review; имена/даты не выдумываются |
+| 27 | Mobile route-list sign-off (W9a) | W9d/W9e start | **waived (user decision 2026-12-09)**; route-list content in `committed_routes.md` §Mobile stays as evidence |
+| 28 | DPoP gate record (signature) | production auth (`W9c1` production, `W9c2`) | **signature waived (user decision 2026-12-09)**; hard gate stays technical: `dpop_gate`/`dpop_boundary`/`refresh_binding` tests green, replay-cache topology record, operator flips `Api:Dpop:Enforced` |
+| 29 | M1/M2 sign-offs (`P7-3b`/`P7-4b`) | W9d/W9e | **waived (user decision 2026-12-09)**; evidence (device shell, a11y/IME, cold start, crash-free, parity matrix, E2E FSCP, native media sign, budgets) stays hard |
 
 ## 2. Применённые записи
 
@@ -79,6 +82,13 @@ state, if discovered, is accepted with a residual record before the wipe.
 
 P6-5: residual-topology acceptance recorded 2026-11-26 for the current residual list with no open
 P1/P2; production release stays with the operator.
+
+Mobile sign-offs: waived by user decision 2026-12-09 ("signatures not required; just record it"). The
+Mobile route-list sign-off (W9a), the DPoP gate record signature and the M1/M2 sign-offs
+(`P7-3b`/`P7-4b`) are recorded as waived; evidence components stay hard. Production auth still
+requires the technical evidence (DPoP enforcement tests + operator config `Api:Dpop:Enforced`,
+replay-cache topology) and the operator release checklist; store review, device a11y/IME evidence
+and staged rollout execution remain operator/device-lab items. No signer names or dates invented.
 
 FCS2-G0: historical closure 2026-11-27 (role-owner, D47) after revision 13 and final FCSp/security/architect
 re-review; **re-opened 2026-11-27 (D53)** because revision 14 changed normative bytes after closure without
@@ -160,7 +170,7 @@ date is recorded in `execution_record.md`. No named individual is invented here.
 | P6-3b 30-day canary | один релиз после cut; exit/abort — `transition.md` §13 |
 | W7c time-to-change/defect-rate | production-история после cut; P0-B2 metric |
 | P4-4 media plaintext signed URL | release-чеклист §4.2 |
-| Mobile M1/M2, DPoP, device a11y, store review | P7, device lab |
+| Mobile M1/M2, DPoP, device a11y, store review | P7, device lab; signatures waived 2026-12-09 — technical evidence + operator execution остаются |
 | W9e supported residual consumer | P7-6; named record (signature waived) |
 
 ## 6. Как это записано в плане

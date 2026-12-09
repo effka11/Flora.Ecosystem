@@ -24,11 +24,12 @@ pub use components::{
     InputType, LinkProps, LinkVariant, ListKind, ListProps, MenuItem, MenuProps, PaginationLink,
     PaginationProps, ProgressProps, RadioGroupProps, RadioOption, SelectOption, SelectProps,
     SkeletonProps, SkeletonShape, SpinnerProps, SpinnerSize, StackDirection, StackGap, StackProps,
-    StatProps, TabItem, TableColumn, TableProps, TableRow, TabsProps, TextProps, TextTone,
-    TextareaProps, TooltipProps, alert, avatar, badge, breadcrumbs, button, card, checkbox, chip,
-    dialog, divider, empty_state, field, form, hidden_input, link, list, list_item, menu,
-    pagination, progress, radio_group, select, skeleton, spinner, stack, stat, table, tabs, text,
-    textarea, tone_token, tooltip, valid_field_identifier,
+    StatProps, SwitchProps, TabItem, TableColumn, TableProps, TableRow, TabsProps, TextProps,
+    TextTone, TextareaProps, ToastProps, ToastTone, TooltipProps, alert, avatar, badge,
+    breadcrumbs, button, card, checkbox, chip, dialog, divider, empty_state, field, form,
+    hidden_input, link, list, list_item, menu, pagination, progress, radio_group, select, skeleton,
+    spinner, stack, stat, switch, table, tabs, text, textarea, toast, tone_token, tooltip,
+    valid_field_identifier,
 };
 pub use i18n::{
     Catalog, I18nError, Locale, parse_catalog, plural_category, render, render_with_fallback,

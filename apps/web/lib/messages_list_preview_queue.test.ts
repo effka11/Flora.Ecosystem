@@ -27,6 +27,22 @@ const V2_PLAINTEXT_JSON = JSON.stringify({
   clientCreatedAt: "2026-12-05T10:00:00.000Z",
 });
 
+const OWN_STORE_PLAINTEXT = {
+  type: "blocks",
+  version: 1,
+  blocks: [{ kind: "text", body: "own local preview" }],
+  clientCreatedAt: "2026-12-05T10:05:00.000Z",
+} as const;
+
+/** Closed shape of the local copy the store keeps for an own send (`fscp_v2.md` §6.3). */
+const OWN_STORE_RECORD_JSON = JSON.stringify({
+  messageUuid: "66666666-6666-4666-8666-666666666666",
+  conversationUuid: CONVERSATION,
+  wirePrefix: "fscp2:store-index",
+  createdAt: "2026-12-05T10:05:00.000Z",
+  plaintext: OWN_STORE_PLAINTEXT,
+});
+
 const V1_PLAINTEXT: FscpOpenedPlaintext = {
   type: "blocks",
   version: 1,
@@ -59,8 +75,11 @@ const SUMMARY: FscpProfileSummary = {
   hasDeviceHalves: false,
 };
 
+/** Local copy one fake store answers for an own wire; the default store holds none. */
+type FakeOwnStoreRecord = Readonly<{ wire: string; recordJson: string }>;
+
 /** Install a fake v2 store and return the raw `receive_dm` requests it recorded. */
-function installV2Store(): string[] {
+function installV2Store(own?: FakeOwnStoreRecord): string[] {
   const receives: string[] = [];
 
   class FakeV2Handle {
@@ -81,13 +100,14 @@ function installV2Store(): string[] {
       return JSON.stringify({ outcome: "opened", plaintextJson: V2_PLAINTEXT_JSON });
     }
 
-    /** No local copy: the own row falls through to receive, which is what the test observes. */
+    /** No message-id copy: the preview path keys the local lookup by wire. */
     async own_plaintext(): Promise<string | null> {
       return null;
     }
 
-    async own_plaintext_for_wire(): Promise<string | null> {
-      return null;
+    /** The seeded local copy of one own wire, or `null` when the store holds none. */
+    async own_plaintext_for_wire(wire: string): Promise<string | null> {
+      return own !== undefined && wire === own.wire ? own.recordJson : null;
     }
   }
 
@@ -178,6 +198,30 @@ test("an fscp2 preview carries the row sender and the bootstrap sentinel device"
     for (const request of requests) {
       assert.equal(request.senderDeviceUuid, FSCP_BOOTSTRAP_DEVICE_UUID);
     }
+  } finally {
+    run.cancel();
+    resetHarnesses();
+  }
+});
+
+test("an own fscp2 preview opens the stored local copy and never calls receive_dm", async () => {
+  const receives = installV2Store({ wire: OWN_WIRE, recordJson: OWN_STORE_RECORD_JSON });
+  const run = runJobs([
+    { peerUuid: PEER, enc: OWN_WIRE, msgKey: "own-key", senderUserUuid: VIEWER },
+    { peerUuid: OTHER_PEER, enc: PEER_WIRE, msgKey: "peer-key", senderUserUuid: OTHER_PEER },
+  ]);
+  try {
+    await waitFor(() => run.successes.length + run.failures.length === 2, "both previews");
+
+    assert.deepEqual(run.failures, []);
+    assert.equal(run.successes.length, 2);
+
+    const ownPreview = run.successes.find((entry) => entry.peerUuid === PEER);
+    assert.deepEqual(ownPreview?.plain.blocks, OWN_STORE_PLAINTEXT.blocks);
+
+    // Only the inbound row falls through to the store gate; the own row is served locally.
+    const requestWires = receives.map((raw) => (JSON.parse(raw) as Readonly<{ wire: string }>).wire);
+    assert.deepEqual(requestWires, [PEER_WIRE]);
   } finally {
     run.cancel();
     resetHarnesses();

@@ -445,3 +445,94 @@ pwsh ./tools/validate_architecture_rust.ps1            # Rust architecture valid
 ```
 
 Residual: подключение Dialog/Menu/RadioGroup к экранам/роутам и behaviour layer (focus trap, roving tabindex, keyboard-навигация меню) – P6-1; a11y-прогон на screen-reader (dialog/menu/radiogroup semantics) – M1/M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 17. Switch / Toast slice (2026-12-09)
+
+Scope: **только component primitives** – spec, Leptos view-layer, CSS и тесты на существующих тегах `Label`/`Input`/`Span`/`Div`/`Paragraph`; `render_contracts` не менялся. Роуты, shell-подключение и поведение (auto-dismiss, timers, focus management) – behaviour layer/P6-1.
+
+| Слой | Что добавлено |
+| --- | --- |
+| Contracts (`libs/render_contracts`) | без изменений – используются существующие `Tag::Label`/`Input`/`Span`/`Div`/`Paragraph` и pass-through атрибуты `type`/`role`/`name`/`checked`/`aria-hidden` |
+| Spec (`flora_ui::components`) | `SwitchProps` (`new(label, name)` → `checked: false`), `switch` – `<label class="flora-ui-switch">` → `<input class="flora-ui-switch__input" type="checkbox" role="switch" name [checked]>` + `<span class="flora-ui-switch__track" aria-hidden="true">` + trimmed `<span class="flora-ui-switch__label">`, без `tabindex` и inline style; пустой label и невалидный name – `ComponentError::InvalidSwitch`; `ToastTone` (`Info`/`Success`/`Warning`/`Error`, `modifier`), `ToastProps` (`new(tone, message)` → `title: None`, `with_title`), `toast` – `<div class="flora-ui-toast flora-ui-toast--<tone>" role>` (`alert` для Warning/Error, `status` для Info/Success), optional trimmed `<p class="flora-ui-toast__title">` перед обязательным trimmed `<p class="flora-ui-toast__message">`; пустой message и blank title – `ComponentError::InvalidToast`; hydration root – по `node_id` |
+| Leptos (`leptos-ssr`/`leptos-hydrate`) | `Switch` (`label`/`name`/`checked`/`node_id`) с `debug_assert!` на непустой label и безопасный name; `Toast` (`message`/`tone`/`title`/`node_id`) с `debug_assert!` и role через `match` + `.into_any()`; hydration root – `data-flora-id` |
+| CSS | `.flora-ui-switch`/`__input`/`__track`/`__track::after`/`__label` на `--flora-grid-step-fine`/`--flora-sPx-2`/`--flora-sPx-18`/`--flora-sPx-10`/`--flora-gray`/`--flora-white-template`/`--flora-accent`, включённое состояние и focus-ring через соседний sibling (`:checked`, `:focus-visible`); `.flora-ui-toast(--info/success/warning/error)` на `--flora-grid-step(-fine)`/`--flora-sPx-8`/`--flora-accent-dark`/`--flora-text-secondary`/`--flora-accent`/`--flora-signal`/`--flora-signal-solid`; только generated-токены |
+| Экспорт | `SwitchProps`/`switch`, `ToastProps`/`ToastTone`/`toast` добавлены в `pub use components::{...}` (`lib.rs`); `InvalidSwitch`/`InvalidToast` – варианты `ComponentError` |
+
+Проверки:
+
+```sh
+cargo test -p flora-ui                                 # 63 passed (58 baseline + 5 spec)
+cargo test -p flora-ui --features leptos-ssr           # 93 passed (86 baseline + 5 spec + 2 SSR)
+cargo clippy -p flora-ui --all-targets -- -D warnings  # ok
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo check --target wasm32-unknown-unknown -p flora-ui --features leptos-hydrate # ok
+cargo fmt --all --check                                # ok
+pwsh ./tools/validate_architecture_rust.ps1            # Rust architecture validation passed (79 crates)
+node tools/check_path_names.mjs                        # ok (3517 paths; baseline 0)
+node tools/doc_lint.mjs                                # 152 files, 0 broken
+```
+
+Residual: подключение Switch/Toast к экранам/роутам и behaviour layer (auto-dismiss, timers, focus management, live-region announcements) – P6-1; a11y-прогон на screen-reader (switch role, live role alert/status) – M1/M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 18. i18n MF1 parity matrix (2026-12-09)
+
+Scope: **только тесты** – новый integration test `apps/_shared/ui/tests/i18n_mf1_parity.rs` поверх публичного API `flora_ui::i18n` (`parse_catalog`, `render`, `render_with_fallback`, `Catalog`, `I18nError`, `Locale`) и `flora_tokens::parse_message`; новых зависимостей нет. Форматтер и существующие unit-тесты `apps/_shared/ui/src/i18n.rs`, `libs/flora_tokens/**`, `render_contracts`, компоненты и README не менялись; закрытый MF1-список (P4-1a, choice 42) не расширялся.
+
+| Линза матрицы | Что покрыто |
+| --- | --- |
+| Cardinal en | 0/1/2 → `one` только для 1, остальные `other` |
+| Cardinal ru | 1 `one`, 2/4 `few`, 5/11/25/111 `many`, 21/101 `one` (последняя цифра 1, кроме 11), 22 `few`, 1.5 `other` |
+| Cardinal ar | 0 `zero`, 1 `one`, 2 `two`, 3/10/103 `few`, 11/99 `many`, 100/101 `other` |
+| `#` и offset | `#` печатает effective-число после `offset` (`offset:2`, count 3 → `1`, count 4 → `2`); целые без дробной части (`1.0` → `1`), дроби сохраняются (`2.5`) |
+| Exact `=N` | `=1`/`=2` перекрывают CLDR-категорию в en и ar (в ar `=2` перекрывает `two`) |
+| Ordinal en | 1 `one`, 2 `two`, 3 `few`, 4/11/12/13 `other`, 21 `one`, 22 `two`, 23 `few` |
+| Ordinal ru/ar | все проверенные значения (ru 1–23, ar 1–103) → `other` |
+| Полные case-наборы | en `one/other`, ru `one/few/many/other`, ar `zero/one/two/few/many/other` – точная строка рендера, включая русские и арабские формы |
+| Placeholder / plain text | `{name}` и plain text проходят без изменений во всех локалях; два плейсхолдера и повторное использование имени; плейсхолдер внутри plural-кейса |
+| Fallback | ключ только в en → `render_with_fallback(Locale::Ru, ru, Some(en), …)` рендерит en с английскими plural-правилами (21 → `# items`, не ru `one`); присутствующий ru-ключ приоритетнее fallback |
+| Fallback ar / missing key | для `ar` fallback не определён → `I18nError::MissingKey` даже при наличии en-каталога; ключ отсутствует в обоих каталогах → `I18nError::MissingKey`; у `en` fallback тоже нет |
+| Ошибки рендера | отсутствующее значение plural/placeholder → `I18nError::MissingPlaceholder`; нечисловой plural-аргумент → `I18nError::InvalidNumber` |
+| Закрытый парсер | `{n, select, …}`, `{n, number}`, `{d, date}`, `{t, time}`, markup `<b>…</b>`, `#` вне plural, plural без `other` → `parse_catalog` = `I18nError::Catalog`; валидный JSON-каталог с `{name}` парсится и рендерится |
+
+Расхождений реализации с CLDR-категориями en/ru/ar в матрице не обнаружено: все ожидания заданы по CLDR и прошли без правок форматтера. Тесты разбиты по темам (13 `#[test]`), имена английские.
+
+Проверки:
+
+```sh
+CARGO_INCREMENTAL=0 cargo test -p flora-ui                                              # 63 + 13 passed
+CARGO_INCREMENTAL=0 cargo test -p flora-ui --features leptos-ssr                        # 93 + 13 passed
+CARGO_INCREMENTAL=0 cargo clippy -p flora-ui --all-targets -- -D warnings               # ok
+CARGO_INCREMENTAL=0 cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo fmt --all && cargo fmt --all --check                                              # ok
+node tools/doc_lint.mjs                                                                 # 152 files, 0 broken
+node tools/check_path_names.mjs                                                         # ok (baseline 0)
+```
+
+Residual: integration матрицы в поведение экранов (роуты, server adapter, negotiated locale) и a11y-прогон – P6-1/M1-M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 19. Token-only CSS gate (2026-12-09)
+
+Scope: **только тесты** – новый integration test `apps/_shared/ui/tests/token_only_css.rs` поверх публичного `flora_ui::COMPONENT_CSS`; новых зависимостей нет. `src/components.rs`, `src/style_props.rs`, `src/leptos_view.rs`, `src/lib.rs`, существующие unit-тесты и README не менялись; CSS не правился – гейт прошёл на текущем `COMPONENT_CSS`.
+
+| Линза гейта | Что проверяется |
+| --- | --- |
+| Наличие токенов | `COMPONENT_CSS` непустой и содержит `var(--flora-` |
+| Raw-цвета | нет `#` + 3/4/6/8 hex-цифр; нет `rgb(`/`rgba(`/`hsl(`/`hsla(` без учёта регистра |
+| Внешние ресурсы / CSP | нет `url(`, `@import`, `expression(` без учёта регистра |
+| Диагностика | сообщение о падении содержит номер строки CSS и фрагмент вокруг найденного места |
+
+Hex-сканирование идёт по байтам (`#` + run из `is_ascii_hexdigit`), текстовые запреты – по ASCII-lowercase копии (`match_indices`), поэтому регистр не влияет на результат. `expression(` включён как script-in-CSS устаревшего IE: он нарушает тот же CSP-safe контракт, что и внешние ресурсы. Гейт разбит на 3 `#[test]` с английскими именами и дополняет unit-тест `component_css_uses_only_generated_tokens` (тот проверяет, что каждый `var(--…)` определён в `flora-tokens`).
+
+Проверки:
+
+```sh
+CARGO_INCREMENTAL=0 cargo test -p flora-ui                                              # 63 + 13 + 3 passed
+CARGO_INCREMENTAL=0 cargo test -p flora-ui --features leptos-ssr                        # 93 + 13 + 3 passed
+CARGO_INCREMENTAL=0 cargo clippy -p flora-ui --all-targets -- -D warnings               # ok
+CARGO_INCREMENTAL=0 cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo fmt --all && cargo fmt --all --check                                              # ok
+node tools/doc_lint.mjs                                                                 # 152 markdown files, 0 broken links, 32 legacy FIRA link(s) allowlisted, 0 numeric TTL violations, 0 cross-doc violations
+node tools/check_path_names.mjs                                                         # path-names: ok (3521 paths; baseline 0)
+```
+
+Residual: генерация CSS/паритет токенов с `apps/web` и a11y-прогон – P4-1b/P6-1/M1-M2; full Tier 1 остаётся. **Изменения не закоммичены.**

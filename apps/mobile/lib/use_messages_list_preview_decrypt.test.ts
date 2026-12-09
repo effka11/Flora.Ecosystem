@@ -1,7 +1,11 @@
 import type { MsgConversationDto } from "@flora/client-core/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { messagePreviewCache, messagePreviewKey } from "@/stores/message_preview_cache";
-import { warmMessagesListPreviews } from "./use_messages_list_preview_decrypt";
+import {
+  decryptConversationPreview,
+  type MessagesListPreviewDecryptState,
+  warmMessagesListPreviews,
+} from "./use_messages_list_preview_decrypt";
 
 vi.mock("@/stores/fscp_store", () => ({
   useFscpStore: () => {
@@ -185,5 +189,97 @@ describe("warmMessagesListPreviews", () => {
     scroll.setSettled(true);
     await expect(handle.done).resolves.toEqual({ c1: "one", c2: "two" });
     expect(decryptOne).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("decryptConversationPreview", () => {
+  const V1_WIRE = "fscp1:AAECAwQFBgc";
+  const V2_WIRE = "fscp2:AAECAwQFBgc";
+
+  function decryptState(
+    overrides: Partial<MessagesListPreviewDecryptState> = {},
+  ): MessagesListPreviewDecryptState {
+    return {
+      viewerUserUuid: "viewer-1",
+      fscpReady: true,
+      hasMaterial: true,
+      decryptPreview: async () => "v1 preview",
+      ...overrides,
+    };
+  }
+
+  function previewOf(wire: string | null): MsgConversationDto {
+    return conversation("c1", { lastMessageEncryptedForMe: wire });
+  }
+
+  it("uses the seam for a v2 wire without v1 readiness and never calls the v1 decrypt", async () => {
+    const decryptPreview = vi.fn(async () => "v1 preview");
+    const previewV2 = vi.fn(async () => "v2 preview");
+
+    const text = await decryptConversationPreview(
+      previewOf(V2_WIRE),
+      decryptState({
+        viewerUserUuid: undefined,
+        fscpReady: false,
+        hasMaterial: false,
+        decryptPreview,
+        previewV2,
+      }),
+    );
+
+    expect(text).toBe("v2 preview");
+    expect(previewV2).toHaveBeenCalledTimes(1);
+    expect(previewV2).toHaveBeenCalledWith(V2_WIRE);
+    expect(decryptPreview).not.toHaveBeenCalled();
+  });
+
+  it("returns the placeholder for a v2 wire when the seam is missing", async () => {
+    const decryptPreview = vi.fn(async () => "v1 preview");
+
+    const text = await decryptConversationPreview(
+      previewOf(V2_WIRE),
+      decryptState({ decryptPreview }),
+    );
+
+    expect(text).toBe("…");
+    expect(decryptPreview).not.toHaveBeenCalled();
+  });
+
+  it("returns the placeholder when the v2 seam yields no text", async () => {
+    const text = await decryptConversationPreview(
+      previewOf(V2_WIRE),
+      decryptState({ previewV2: async () => null }),
+    );
+
+    expect(text).toBe("…");
+  });
+
+  it("keeps a v1 wire on the v1 preview and ignores the seam", async () => {
+    const previewV2 = vi.fn(async () => "v2 preview");
+    const decryptPreview = vi.fn(async () => "v1 preview");
+
+    const text = await decryptConversationPreview(
+      previewOf(V1_WIRE),
+      decryptState({ decryptPreview, previewV2 }),
+    );
+
+    expect(text).toBe("v1 preview");
+    expect(decryptPreview).toHaveBeenCalledTimes(1);
+    expect(decryptPreview).toHaveBeenCalledWith(V1_WIRE, "viewer-1");
+    expect(previewV2).not.toHaveBeenCalled();
+  });
+
+  it("keeps the v1 readiness placeholder for a v1 wire and ignores the seam", async () => {
+    const previewV2 = vi.fn(async () => "v2 preview");
+    const decryptPreview = vi.fn(async () => "v1 preview");
+
+    const text = await decryptConversationPreview(
+      previewOf(V1_WIRE),
+      decryptState({ fscpReady: false, decryptPreview, previewV2 }),
+    );
+
+    expect(text).toBe("Расшифровка…");
+    expect(decryptPreview).not.toHaveBeenCalled();
+    expect(previewV2).not.toHaveBeenCalled();
   });
 });

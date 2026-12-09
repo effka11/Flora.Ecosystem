@@ -11,6 +11,7 @@ import { sharedPresenceStore } from "@flora/client-core/presence";
 import { create } from "zustand";
 import { clearSecurePushMaterial } from "flora-secure-push";
 import { mobileFscpKeyStorage } from "@/lib/fscp/storage";
+import { clearV2OwnPlaintexts } from "@/lib/fscp/v2_own_plaintext";
 import { getQueryClientRef } from "@/lib/query_client_ref";
 import { clearChatPickPending } from "@/lib/chat_pick_pending";
 import { forgetChatSurface } from "@/lib/chat_surface_record";
@@ -129,6 +130,8 @@ mobileSessionController.subscribe((next) => {
     getQueryClientRef()?.clear();
     messagePreviewCache.clear();
     messageThreadCache.clear();
+    // Own-send plaintexts are message text: they must not survive the account.
+    clearV2OwnPlaintexts();
     wipeChatDiskCache();
     wipeDecryptWarmDisk();
     // Замеры пузырей — это тексты сообщений: ни в памяти, ни на диске они не

@@ -267,6 +267,57 @@ pub const COMPONENT_CSS: &str = r#"
   accent-color: var(--flora-accent);
 }
 .flora-ui-radio__label { color: var(--flora-white-template); }
+.flora-ui-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--flora-grid-step-fine);
+  cursor: pointer;
+}
+.flora-ui-switch__input {
+  position: absolute;
+  inline-size: var(--flora-sPx-2);
+  block-size: var(--flora-sPx-2);
+  opacity: 0;
+}
+.flora-ui-switch__track {
+  position: relative;
+  flex-shrink: 0;
+  inline-size: calc(2 * var(--flora-sPx-18));
+  block-size: var(--flora-sPx-18);
+  border-radius: var(--flora-sPx-10);
+  background: var(--flora-gray);
+}
+.flora-ui-switch__track::after {
+  content: "";
+  position: absolute;
+  inset-block-start: var(--flora-sPx-2);
+  inset-inline-start: var(--flora-sPx-2);
+  inline-size: calc(var(--flora-sPx-18) - 2 * var(--flora-sPx-2));
+  block-size: calc(var(--flora-sPx-18) - 2 * var(--flora-sPx-2));
+  border-radius: 50%;
+  background: var(--flora-white-template);
+}
+.flora-ui-switch__input:checked + .flora-ui-switch__track { background: var(--flora-accent); }
+.flora-ui-switch__input:checked + .flora-ui-switch__track::after {
+  inset-inline-start: calc(var(--flora-sPx-18) + var(--flora-sPx-2));
+}
+.flora-ui-switch__input:focus-visible + .flora-ui-switch__track {
+  outline: 1px solid var(--flora-accent);
+}
+.flora-ui-switch__label { color: var(--flora-white-template); }
+.flora-ui-toast {
+  padding: var(--flora-grid-step-fine) var(--flora-grid-step);
+  border: 1px solid var(--flora-text-secondary);
+  border-radius: var(--flora-sPx-8);
+  background: var(--flora-accent-dark);
+}
+.flora-ui-toast__title { margin: 0; font-weight: 600; color: var(--flora-white-template); }
+.flora-ui-toast__message { margin: 0; color: var(--flora-text-secondary); }
+.flora-ui-toast--info { border-color: var(--flora-text-secondary); }
+.flora-ui-toast--success { border-color: var(--flora-accent); }
+.flora-ui-toast--warning { border-color: var(--flora-signal); }
+.flora-ui-toast--error { border-color: var(--flora-signal-solid); }
 "#;
 
 /// Component build error.
@@ -326,6 +377,12 @@ pub enum ComponentError {
     /// A radio group has an unusable name, options, or selection.
     #[error("invalid radio group: {0}")]
     InvalidRadioGroup(String),
+    /// A switch lacks a label or has an unusable name.
+    #[error("invalid switch: {0}")]
+    InvalidSwitch(String),
+    /// A toast lacks a message or has a blank title.
+    #[error("invalid toast: {0}")]
+    InvalidToast(String),
 }
 
 /// Button visual variants.
@@ -2922,6 +2979,183 @@ pub fn radio_group(props: &RadioGroupProps) -> Result<Element, ComponentError> {
     Ok(element)
 }
 
+/// Switch props: one checkbox input rendered as `role="switch"`, its label and
+/// the decorative track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchProps {
+    /// Visible label (escaped by the renderer); must not be blank.
+    pub label: String,
+    /// Form field name submitted by the browser; must be a safe HTML identifier.
+    pub name: String,
+    /// Checked state (`checked` attribute).
+    pub checked: bool,
+    /// Optional hydration root id on the label wrapper.
+    pub node_id: Option<NodeId>,
+}
+
+impl SwitchProps {
+    /// Unchecked switch with the given label and name.
+    #[must_use]
+    pub fn new(label: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            name: name.into(),
+            checked: false,
+            node_id: None,
+        }
+    }
+}
+
+/// Builds a toggle switch: a `<label>` wrapping a native checkbox with
+/// `role="switch"`, an `aria-hidden` track and the visible label text.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidSwitch`] for a blank label or a `name` that
+/// is not a safe HTML identifier, or [`ComponentError::Render`] when a class or
+/// attribute is rejected by the element contract.
+pub fn switch(props: &SwitchProps) -> Result<Element, ComponentError> {
+    let label = props.label.trim();
+    if label.is_empty() {
+        return Err(ComponentError::InvalidSwitch(
+            "label is required".to_string(),
+        ));
+    }
+    if !valid_field_identifier(&props.name) {
+        return Err(ComponentError::InvalidSwitch(
+            "name must be a safe HTML identifier".to_string(),
+        ));
+    }
+    let mut input = Element::new(Tag::Input)
+        .class("flora-ui-switch__input")?
+        .attr("type", "checkbox")?
+        .attr("role", "switch")?
+        .attr("name", props.name.as_str())?;
+    if props.checked {
+        input = input.attr("checked", "")?;
+    }
+    let track = Element::new(Tag::Span)
+        .class("flora-ui-switch__track")?
+        .attr("aria-hidden", "true")?;
+    let mut element = Element::new(Tag::Label)
+        .class("flora-ui-switch")?
+        .child(input)
+        .child(track)
+        .child(
+            Element::new(Tag::Span)
+                .class("flora-ui-switch__label")?
+                .text(label),
+        );
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Toast tones mapped to border tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastTone {
+    /// Neutral information (`role="status"`).
+    Info,
+    /// Successful outcome (`role="status"`).
+    Success,
+    /// Non-blocking warning (`role="alert"`).
+    Warning,
+    /// Blocking error (`role="alert"`).
+    Error,
+}
+
+impl ToastTone {
+    pub(crate) const fn modifier(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Success => "success",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// Toast props: one message with an optional title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToastProps {
+    /// Tone; selects the border token and the live role.
+    pub tone: ToastTone,
+    /// Optional headline rendered before the message; blank is rejected.
+    pub title: Option<String>,
+    /// Message text; must not be blank.
+    pub message: String,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl ToastProps {
+    /// Toast without a title.
+    #[must_use]
+    pub fn new(tone: ToastTone, message: impl Into<String>) -> Self {
+        Self {
+            tone,
+            title: None,
+            message: message.into(),
+            node_id: None,
+        }
+    }
+
+    /// Toast with a title above the message.
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+}
+
+/// Builds a toast with a tone-dependent live role. Dismissal, timers and focus
+/// management belong to the behaviour layer, so this spec emits markup only.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidToast`] for a blank message or a title that
+/// is blank after trimming. Returns [`ComponentError::Render`] when a class or
+/// attribute is rejected by the element contract.
+pub fn toast(props: &ToastProps) -> Result<Element, ComponentError> {
+    let message = props.message.trim();
+    if message.is_empty() {
+        return Err(ComponentError::InvalidToast(
+            "message is required".to_string(),
+        ));
+    }
+    let title = props.title.as_deref().map(str::trim);
+    if title.is_some_and(str::is_empty) {
+        return Err(ComponentError::InvalidToast(
+            "title must not be blank".to_string(),
+        ));
+    }
+    let role = match props.tone {
+        ToastTone::Warning | ToastTone::Error => "alert",
+        ToastTone::Info | ToastTone::Success => "status",
+    };
+    let mut element = Element::new(Tag::Div)
+        .class("flora-ui-toast")?
+        .class(format!("flora-ui-toast--{}", props.tone.modifier()))?
+        .attr("role", role)?;
+    if let Some(title) = title {
+        element = element.child(
+            Element::new(Tag::Paragraph)
+                .class("flora-ui-toast__title")?
+                .text(title),
+        );
+    }
+    element = element.child(
+        Element::new(Tag::Paragraph)
+            .class("flora-ui-toast__message")?
+            .text(message),
+    );
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4843,5 +5077,177 @@ mod tests {
             Err(ComponentError::InvalidRadioGroup(message))
                 if message == "at most one option may be checked"
         ));
+    }
+
+    #[test]
+    fn switch_renders_input_track_and_label() {
+        let mut props = SwitchProps::new(" Notifications ", "notifications");
+        props.node_id = Some(NodeId::from_domain_key("switch", "notifications", 0));
+        let element = switch(&props).expect("switch");
+        assert_eq!(element.tag(), Tag::Label);
+        assert_eq!(element.classes(), ["flora-ui-switch"]);
+        assert!(element.attrs().is_empty());
+        assert!(element.node_id().is_some());
+
+        let children = element.children();
+        assert_eq!(children.len(), 3, "input + track + label");
+        let RenderNode::Element(input) = &children[0] else {
+            panic!("input first")
+        };
+        assert_eq!(input.tag(), Tag::Input);
+        assert_eq!(input.classes(), ["flora-ui-switch__input"]);
+        assert_eq!(
+            input.attrs(),
+            [
+                ("type".to_string(), "checkbox".to_string()),
+                ("role".to_string(), "switch".to_string()),
+                ("name".to_string(), "notifications".to_string()),
+            ]
+        );
+        assert!(input.children().is_empty());
+
+        let RenderNode::Element(track) = &children[1] else {
+            panic!("track second")
+        };
+        assert_eq!(track.tag(), Tag::Span);
+        assert_eq!(track.classes(), ["flora-ui-switch__track"]);
+        assert_eq!(
+            track.attrs(),
+            [("aria-hidden".to_string(), "true".to_string())]
+        );
+        assert!(track.children().is_empty());
+
+        let RenderNode::Element(label) = &children[2] else {
+            panic!("label third")
+        };
+        assert_eq!(label.tag(), Tag::Span);
+        assert_eq!(label.classes(), ["flora-ui-switch__label"]);
+        assert_eq!(
+            label.children(),
+            [RenderNode::Text("Notifications".to_string())]
+        );
+
+        props.checked = true;
+        let checked = switch(&props).expect("checked switch");
+        let RenderNode::Element(input) = &checked.children()[0] else {
+            panic!("checked input")
+        };
+        assert!(
+            input
+                .attrs()
+                .contains(&("checked".to_string(), String::new()))
+        );
+        assert!(
+            !input.attrs().iter().any(|(name, _)| name == "tabindex"),
+            "switch emits no tabindex"
+        );
+        assert!(
+            !input.attrs().iter().any(|(name, _)| name == "style"),
+            "switch emits no inline style"
+        );
+    }
+
+    #[test]
+    fn switch_rejects_blank_label_and_unsafe_name() {
+        for label in ["", "   "] {
+            assert!(
+                matches!(
+                    switch(&SwitchProps::new(label, "notifications")),
+                    Err(ComponentError::InvalidSwitch(message)) if message == "label is required"
+                ),
+                "{label:?}"
+            );
+        }
+        for name in ["", "   ", "1notifications", "two words"] {
+            assert!(
+                matches!(
+                    switch(&SwitchProps::new("Notifications", name)),
+                    Err(ComponentError::InvalidSwitch(message))
+                        if message == "name must be a safe HTML identifier"
+                ),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn toast_maps_tone_to_role_and_renders_message() {
+        for (tone, role) in [
+            (ToastTone::Info, "status"),
+            (ToastTone::Success, "status"),
+            (ToastTone::Warning, "alert"),
+            (ToastTone::Error, "alert"),
+        ] {
+            let props = ToastProps::new(tone, "Body");
+            let element = toast(&props).expect("toast");
+            assert_eq!(element.tag(), Tag::Div);
+            assert_eq!(element.classes()[0], "flora-ui-toast");
+            assert_eq!(
+                element.classes()[1],
+                format!("flora-ui-toast--{}", tone.modifier())
+            );
+            assert!(
+                element
+                    .attrs()
+                    .contains(&("role".to_string(), role.to_string())),
+                "{tone:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn toast_renders_optional_title_and_hydration_id() {
+        let mut props = ToastProps::new(ToastTone::Success, "  Draft saved.  ");
+        let element = toast(&props).expect("toast");
+        let [RenderNode::Element(message)] = element.children() else {
+            panic!("message only")
+        };
+        assert_eq!(message.tag(), Tag::Paragraph);
+        assert_eq!(message.classes(), ["flora-ui-toast__message"]);
+        assert_eq!(
+            message.children(),
+            [RenderNode::Text("Draft saved.".to_string())]
+        );
+        assert!(element.node_id().is_none());
+
+        props = props.with_title("  Saved  ");
+        props.node_id = Some(NodeId::from_domain_key("toast", "draft", 0));
+        let element = toast(&props).expect("titled toast");
+        assert!(element.node_id().is_some());
+        let children = element.children();
+        assert_eq!(children.len(), 2, "title + message");
+        let RenderNode::Element(title) = &children[0] else {
+            panic!("title first")
+        };
+        assert_eq!(title.tag(), Tag::Paragraph);
+        assert_eq!(title.classes(), ["flora-ui-toast__title"]);
+        assert_eq!(title.children(), [RenderNode::Text("Saved".to_string())]);
+        let RenderNode::Element(message) = &children[1] else {
+            panic!("message second")
+        };
+        assert_eq!(message.classes(), ["flora-ui-toast__message"]);
+    }
+
+    #[test]
+    fn toast_rejects_blank_message_and_title() {
+        for message in ["", "   "] {
+            assert!(
+                matches!(
+                    toast(&ToastProps::new(ToastTone::Info, message)),
+                    Err(ComponentError::InvalidToast(reason)) if reason == "message is required"
+                ),
+                "{message:?}"
+            );
+        }
+        for title in ["", "   "] {
+            let props = ToastProps::new(ToastTone::Info, "Body").with_title(title);
+            assert!(
+                matches!(
+                    toast(&props),
+                    Err(ComponentError::InvalidToast(reason)) if reason == "title must not be blank"
+                ),
+                "{title:?}"
+            );
+        }
     }
 }

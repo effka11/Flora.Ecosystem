@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { ApiRequestError } from "@flora/client-core/api";
 import type {
@@ -12,6 +12,7 @@ import {
   type V2TextSendFlowResult,
   type V2TextSendFlowSender,
 } from "./v2_send_flow";
+import { clearV2OwnPlaintexts, readV2OwnPlaintext } from "./v2_own_plaintext";
 import type { V2TextSendOutcome, V2TextSendParams } from "./v2_send_text";
 
 const OWNER = "owner-1";
@@ -561,5 +562,102 @@ describe("createV2TextSendFlow", () => {
     });
     expect(h.host.requests).toEqual([]);
     expect(h.upload.wires).toEqual([WIRE]);
+  });
+});
+
+describe("createV2TextSendFlow own plaintext cache", () => {
+  beforeEach(() => {
+    clearV2OwnPlaintexts();
+  });
+
+  it("records the text and the exact wire after a sent outcome", async () => {
+    const h = harness<Uploaded>({
+      outcomes: [{ kind: "sent", messageUuid: MESSAGE, wire: WIRE }],
+      decisions: [decision({ action: "clearStored" })],
+      uploads: [{ id: 1 }],
+    });
+
+    const result = await run(h);
+
+    expect(result.kind).toBe("sent");
+    const expected = {
+      messageUuid: MESSAGE,
+      wirePrefix: WIRE,
+      text: TEXT,
+      createdAt: CREATED_AT,
+    };
+    expect(readV2OwnPlaintext(OWNER, { messageUuid: MESSAGE })).toEqual(expected);
+    expect(readV2OwnPlaintext(OWNER, { wire: WIRE })).toEqual(expected);
+  });
+
+  it("records the last uploaded wire when a transport retry succeeds", async () => {
+    const h = harness<Uploaded>({
+      outcomes: [{ kind: "sent", messageUuid: MESSAGE, wire: WIRE }],
+      decisions: [
+        decision({ action: "retryPersistedWire", messageUuid: MESSAGE, wire: "w-retry" }),
+        decision({ action: "clearStored" }),
+      ],
+      uploads: [new TypeError("fetch failed"), { id: 2 }],
+    });
+
+    const result = await run(h);
+
+    expect(result.kind).toBe("sent");
+    expect(readV2OwnPlaintext(OWNER, { messageUuid: MESSAGE })?.wirePrefix).toBe("w-retry");
+  });
+
+  it("records the rebuilt wire after a sent rebuild", async () => {
+    const h = harness<Uploaded>({
+      outcomes: [
+        { kind: "sent", messageUuid: MESSAGE, wire: WIRE },
+        { kind: "sent", messageUuid: "m2", wire: "w2" },
+      ],
+      decisions: [
+        decision({ action: "rebuild", messageUuid: MESSAGE, newMessageUuid: "m2" }),
+        decision({ action: "clearStored", messageUuid: "m2" }),
+      ],
+      uploads: [new ApiRequestError(409, "stale", RECIPIENTS_INCOMPLETE), { id: 3 }],
+    });
+
+    const result = await run(h);
+
+    expect(result.kind).toBe("sent");
+    expect(readV2OwnPlaintext(OWNER, { messageUuid: "m2" })).toEqual({
+      messageUuid: "m2",
+      wirePrefix: "w2",
+      text: TEXT,
+      createdAt: REBUILT_AT,
+    });
+    expect(readV2OwnPlaintext(OWNER, { wire: "w2" })?.text).toBe(TEXT);
+    expect(readV2OwnPlaintext(OWNER, { messageUuid: MESSAGE })).toBeNull();
+    expect(readV2OwnPlaintext(OWNER, { wire: WIRE })).toBeNull();
+  });
+
+  it("leaves no record after a pending outcome", async () => {
+    const h = harness<Uploaded>({
+      outcomes: [{ kind: "sent", messageUuid: MESSAGE, wire: WIRE }],
+      decisions: [decision({ action: "fail", code: "wire_expired" })],
+      uploads: [new TypeError("fetch failed")],
+    });
+
+    const result = await run(h);
+
+    expect(result.kind).toBe("pending");
+    expect(readV2OwnPlaintext(OWNER, { messageUuid: MESSAGE })).toBeNull();
+    expect(readV2OwnPlaintext(OWNER, { wire: WIRE })).toBeNull();
+  });
+
+  it("leaves no record after a rejected outcome", async () => {
+    const h = harness<Uploaded>({
+      outcomes: [{ kind: "sent", messageUuid: MESSAGE, wire: WIRE }],
+      decisions: [decision({ action: "fail", code: "message_uuid_conflict" })],
+      uploads: [new ApiRequestError(409, "uuid conflict", MESSAGE_UUID_CONFLICT)],
+    });
+
+    const result = await run(h);
+
+    expect(result.kind).toBe("rejected");
+    expect(readV2OwnPlaintext(OWNER, { messageUuid: MESSAGE })).toBeNull();
+    expect(readV2OwnPlaintext(OWNER, { wire: WIRE })).toBeNull();
   });
 });
