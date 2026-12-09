@@ -80,6 +80,12 @@ pub enum Tag {
     Label,
     /// `<input>`
     Input,
+    /// `<textarea>`
+    Textarea,
+    /// `<select>`
+    Select,
+    /// `<option>`
+    Option,
 }
 
 impl Tag {
@@ -108,6 +114,9 @@ impl Tag {
             Self::Form => "form",
             Self::Label => "label",
             Self::Input => "input",
+            Self::Textarea => "textarea",
+            Self::Select => "select",
+            Self::Option => "option",
         }
     }
 }
@@ -974,5 +983,12 @@ mod tests {
     #[test]
     fn ordered_lists_are_part_of_the_tag_set() {
         assert_eq!(Tag::OrderedList.as_str(), "ol");
+    }
+
+    #[test]
+    fn form_control_tags_are_part_of_the_tag_set() {
+        assert_eq!(Tag::Textarea.as_str(), "textarea");
+        assert_eq!(Tag::Select.as_str(), "select");
+        assert_eq!(Tag::Option.as_str(), "option");
     }
 }

@@ -10,8 +10,8 @@ P4-1a: scaffold-крейт и регистрация есть.
 | --- | --- | --- |
 | `flora-ui` scaffold: CSP-safe `StyleProps`, компоненты Button/Text/Card/Stack, token-константы | P4-1a | сделан |
 | регистрация крейта в `tools/architecture.toml` + substrate `leptos` + red fixture второго framework | P4-1a | сделан |
-| полный набор компонентов и Leptos view-layer | P4-1b | не начат |
-| i18n runtime-форматтер | P4-1b | не начат |
+| полный набор компонентов и Leptos view-layer | P4-1b | частично: Button/Text/Card/Stack/Link/List/Form/Field/HiddenInput/Textarea/Select/Checkbox/Badge/Avatar/Skeleton + SSR/hydrate; full Tier 1 остаётся |
+| i18n runtime-форматтер | P4-1b | сделан (2026-11-22) |
 
 UI substrate один — Leptos; второй framework-крейт запрещён `[[edge_ban]]` в `tools/architecture.toml` без записанного решения framework spike ([`ADR-23`](../../../documents/adr/adr_23_framework_contingency.md)). Токены — не здесь: единственный token-крейт `libs/flora_tokens` (P4-1a). Shell — [`../server/README.md`](../server/README.md).
 

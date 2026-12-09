@@ -67,7 +67,7 @@ cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings  # o
 
 - **P0-E3 framework spike** не закрыт: этот срез доказывает только SSR-компоненты и wasm-compile hydrate-feature; формы, router, hydration mismatch, a11y/IME, CSP/TT и perf gates spike — отдельно.
 - **Hydration contract** (`data-flora-id`, adopt DOM, mismatch fail/telemetry, entry facade) — started in the P5-3 first slice ([`p5_3_evidence.md`](p5_3_evidence.md)); browser adoption E2E and G2 remain P5-4.
-- **Full component set** — остальные Tier 1 компоненты и их a11y matrix.
+- **Full component set** — остальные Tier 1 компоненты и их a11y matrix; form controls Textarea/Select/Checkbox добавлены 2026-12-07 (§9), Badge/Avatar/Skeleton — §10.
 - **Mobile artifacts** — Kotlin/Swift codegen добавлен для i18n keys (`generated/i18n_keys.kt`/`.swift`) и design tokens (`generated/design_tokens.kt`/`.swift`, P4-1b/P7-1 follow-up 2026-12-07); W9a/W9d consumer (Gradle/Xcode) остаётся.
 - **i18n signed review** — human-only; **waived by user decision 2026-11-22 (signatures not required)**; runtime MF1 parity evidence (§2) стоит; human-подпись не выдумывается.
 - **P5-3/G2** не начаты; P4 exit не объявлен.
@@ -114,7 +114,7 @@ Artifact после изменений (wasm-bindgen output): release build `36c
 
 Chromium smoke на пересобранном артефакте (`--chromium-only`, два прогона): все сценарии — pass; `web-ci` 71/71 ms cold, 22/33 ms warm; `web-mobile-low-end` cold 1 739/1 774 ms (информационная transfer-метрика по `budgets.md`), warm **266 ms и 308 ms** — тонкая маржа вокруг 300 ms. Это не регрессия форм, но аргумент для P5-5 (`wasm-opt`/brotli) до G2; бюджет не менялся.
 
-Ограничение: ни одна страница ещё не использует форму, поэтому SSR↔Leptos identity для формы будет пройдена первым form-route в P6-1 через существующий hydration contract. Текстарея/select/checkbox и i18n parity tooling — следующие срезы; P0-E3 остаётся open.
+Ограничение: ни одна страница ещё не использует форму, поэтому SSR↔Leptos identity для формы будет пройдена первым form-route в P6-1 через существующий hydration contract. Textarea/select/checkbox добавлены отдельным срезом — §9; i18n parity tooling остаётся; P0-E3 остаётся open.
 
 ## 8. Router slice — A2 named TT policy, transport green (2026-11-22)
 
@@ -232,3 +232,53 @@ Raw артефакта уменьшился на ~105 KB относительн�
 | `documents/security/csp.md` | директива `trusted-types`, per-engine allowlist |
 | `documents/plan/p4_1b_evidence.md` | этот раздел |
 | `documents/plan/implementation_plan.md` | строка P4-1b + wave record |
+
+## 9. Form controls slice — Textarea/Select/Checkbox (2026-12-07)
+
+Scope: **только component primitives** — spec, Leptos view-layer, CSS, тесты. Роуты/endpoint'ы и shell-подключение — P6-1.
+
+| Слой | Что добавлено |
+| --- | --- |
+| Spec (`flora_ui::components`) | `TextareaProps`/`textarea` (rows, maxlength, placeholder, autocomplete, value как текст), `SelectOption`/`SelectProps`/`select` (нативные `<option>`, selected/disabled), `CheckboxProps`/`checkbox` (checked/value, row + label); общие helper'ы described-by/hint/error/wrapper/label — `field` переведён на них без изменения HTML; invalid id/name → `ComponentError::InvalidFieldIdentifier` |
+| Contracts | `render_contracts::Tag::Textarea/Select/Option` + `as_str` + тест |
+| Leptos (`leptos-ssr`/`leptos-hydrate`) | `Textarea`, `Select`, `Checkbox` с тем же aria-контрактом (`aria-describedby`, `aria-invalid`, `role="alert"`) |
+| CSS | `.flora-ui-select`, `.flora-ui-checkbox-row`, `.flora-ui-checkbox`, `.flora-ui-checkbox--invalid` — только generated tokens; `.flora-ui-textarea` уже существовал |
+
+Проверки:
+
+```sh
+cargo test -p render-contracts                          # 8 passed
+cargo test -p flora-ui                                  # 27 passed
+cargo test -p flora-ui --features leptos-ssr            # 37 passed
+cargo test -p flora-shell                            # 6 passed (form-control serialization test)
+cargo test -p social-web-server                         # 16 + 4 integration, 0 failed
+cargo clippy -p render-contracts --all-targets -- -D warnings              # ok
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown # ok
+cargo fmt --all --check                                 # ok
+```
+
+Residual: identity формы на реальном route/redirect — P6-1; a11y/IME-матрица на устройстве — M1/M2; остальные Tier 1 компоненты — следующие срезы; P0-E3/P4 exit не закрываются. SSR-рендерер покрыт тестом `form_control_tags_serialize_with_closing_tags` (`textarea`/`select`/`option` — не void, закрывающие теги). **Изменения не закоммичены.**
+
+## 10. Badge / Avatar / Skeleton slice (2026-12-07)
+
+Scope: **component primitives** по фактическому использованию: unread/status badge в Messages, `FloraAvatar` (image/initials, accessible name), conversation-list skeleton. Клиентские derivation/загрузка изображения остаются на уровне приложения.
+
+| Слой | Что добавлено |
+| --- | --- |
+| Spec (`flora_ui::components`) | `BadgeTone`/`BadgeProps`/`badge` — текст или dot; dot требует `aria-label`, dot с текстом и пустой текст-бейдж — `InvalidBadge`; `AvatarSize`/`AvatarProps`/`avatar` — root `role="img"` + `aria-label`, image (`alt=""`) или initials fallback (`aria-hidden`), пустые имя/инициалы — `InvalidAvatar`; `SkeletonShape`/`SkeletonProps`/`skeleton` — line/block/circle, `aria-hidden`, extra class (валидируется `Element::class`) |
+| Leptos (`leptos-ssr`/`leptos-hydrate`) | `Badge`, `Avatar`, `Skeleton` с теми же инвариантами (`debug_assert!`) |
+| CSS | badge tone/dot на `--flora-accent`/`--flora-signal`/`--flora-text-secondary`; avatar `calc(k * var(--flora-grid-step))` + initials на `--flora-accent-dark`; skeleton на `--flora-accent-dark`; только generated-токены (`--flora-white-template-rgb` не используется) |
+
+Проверки:
+
+```sh
+cargo test -p flora-ui                                  # 33 passed
+cargo test -p flora-ui --features leptos-ssr            # 46 passed
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo clippy -p flora-ui --all-targets -- -D warnings   # ok
+cargo check -p flora-ui --features leptos-hydrate --target wasm32-unknown-unknown # ok
+cargo fmt --all --check                                 # ok
+```
+
+Residual: подключение к Messages/ленте — P6-1/экранные срезы; client-side инициалы/цвет/`onError` — не в примитиве; screen-reader прогон — M1/M2; full Tier 1 остаётся. **Изменения не закоммичены.**

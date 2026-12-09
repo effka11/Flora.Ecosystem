@@ -71,9 +71,68 @@ pub const COMPONENT_CSS: &str = r#"
 }
 .flora-ui-input--invalid { border-color: var(--flora-signal); }
 .flora-ui-textarea { min-height: calc(var(--flora-grid-step) * 6); resize: vertical; }
+.flora-ui-select { cursor: pointer; }
+.flora-ui-checkbox-row { display: flex; align-items: center; gap: var(--flora-grid-step-fine); }
+.flora-ui-checkbox { inline-size: var(--flora-sPx-18); block-size: var(--flora-sPx-18); accent-color: var(--flora-accent); }
+.flora-ui-checkbox--invalid { outline: 1px solid var(--flora-signal); }
 .flora-ui-field__hint { margin: 0; color: var(--flora-text-secondary); }
 .flora-ui-field__error { margin: 0; color: var(--flora-signal); }
 .flora-ui-form__actions { display: flex; flex-wrap: wrap; gap: var(--flora-grid-step-fine); }
+.flora-ui-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--flora-text-secondary);
+}
+.flora-ui-badge--accent { color: var(--flora-accent); }
+.flora-ui-badge--signal { color: var(--flora-signal); }
+.flora-ui-badge--dot {
+  inline-size: var(--flora-sPx-8);
+  block-size: var(--flora-sPx-8);
+  border-radius: 50%;
+  background: currentColor;
+}
+.flora-ui-avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+  inline-size: calc(3 * var(--flora-grid-step));
+  block-size: calc(3 * var(--flora-grid-step));
+  border-radius: 50%;
+  overflow: hidden;
+  vertical-align: top;
+}
+.flora-ui-avatar--small {
+  inline-size: calc(2 * var(--flora-grid-step));
+  block-size: calc(2 * var(--flora-grid-step));
+}
+.flora-ui-avatar--large {
+  inline-size: calc(4 * var(--flora-grid-step));
+  block-size: calc(4 * var(--flora-grid-step));
+}
+.flora-ui-avatar__image { display: block; inline-size: 100%; block-size: 100%; object-fit: cover; }
+.flora-ui-avatar__initials {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 100%;
+  block-size: 100%;
+  background: var(--flora-accent-dark);
+  color: var(--flora-accent);
+  font-weight: 300;
+  font-size: var(--flora-sPx-12);
+}
+.flora-ui-avatar--small .flora-ui-avatar__initials { font-size: var(--flora-sPx-10); }
+.flora-ui-avatar--large .flora-ui-avatar__initials { font-size: var(--flora-sPx-16); }
+.flora-ui-skeleton { display: block; border-radius: var(--flora-grid-step-fine); background: var(--flora-accent-dark); }
+.flora-ui-skeleton--line { block-size: calc(2 * var(--flora-grid-step-fine)); }
+.flora-ui-skeleton--block { min-block-size: calc(3 * var(--flora-grid-step)); }
+.flora-ui-skeleton--circle {
+  inline-size: calc(3 * var(--flora-grid-step));
+  block-size: calc(3 * var(--flora-grid-step));
+  border-radius: 50%;
+}
 "#;
 
 /// Component build error.
@@ -85,6 +144,12 @@ pub enum ComponentError {
     /// A form field id/name is not a safe HTML identifier.
     #[error("invalid form field identifier {0:?}")]
     InvalidFieldIdentifier(String),
+    /// A badge contradicts its own contract (dot with text, empty label).
+    #[error("invalid badge: {0}")]
+    InvalidBadge(String),
+    /// An avatar lacks a display name or a fallback when the image is absent.
+    #[error("invalid avatar: {0}")]
+    InvalidAvatar(String),
 }
 
 /// Button visual variants.
@@ -489,6 +554,170 @@ pub struct HiddenInputProps {
     pub value: String,
 }
 
+/// Multiline text field props: label, `<textarea>`, optional hint and error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextareaProps {
+    /// DOM id of the control; also used for `<label for>` and error/hint ids.
+    pub id: String,
+    /// Form field name submitted by the browser.
+    pub name: String,
+    /// Visible label (escaped by the renderer).
+    pub label: String,
+    /// Current value rendered as the textarea text; `None` leaves it empty.
+    pub value: Option<String>,
+    /// Placeholder shown while the field is empty.
+    pub placeholder: Option<String>,
+    /// Visible row count (`rows` attribute).
+    pub rows: u32,
+    /// Maximum accepted length (`maxlength` attribute).
+    pub max_length: Option<u32>,
+    /// Required field (native validation + `required` attribute).
+    pub required: bool,
+    /// `autocomplete` token.
+    pub autocomplete: Option<String>,
+    /// Helper text under the control (`aria-describedby`).
+    pub hint: Option<String>,
+    /// Validation error (`aria-invalid`, `role="alert"`, signal border).
+    pub error: Option<String>,
+    /// Disabled control.
+    pub disabled: bool,
+    /// Optional hydration root id on the field wrapper.
+    pub node_id: Option<NodeId>,
+}
+
+impl TextareaProps {
+    /// Textarea with the given id/name/label and four rows.
+    #[must_use]
+    pub fn new(id: impl Into<String>, name: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            label: label.into(),
+            value: None,
+            placeholder: None,
+            rows: 4,
+            max_length: None,
+            required: false,
+            autocomplete: None,
+            hint: None,
+            error: None,
+            disabled: false,
+            node_id: None,
+        }
+    }
+}
+
+/// One `<option>` inside [`SelectProps`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectOption {
+    /// Submitted value (`value` attribute).
+    pub value: String,
+    /// Visible label (escaped by the renderer).
+    pub label: String,
+    /// Preselected option (`selected` attribute).
+    pub selected: bool,
+    /// Option cannot be picked (`disabled` attribute).
+    pub disabled: bool,
+}
+
+impl SelectOption {
+    /// Unselected, enabled option with the given value and label.
+    #[must_use]
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+            selected: false,
+            disabled: false,
+        }
+    }
+}
+
+/// Select field props: label, `<select>`, options, optional hint and error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectProps {
+    /// DOM id of the control; also used for `<label for>` and error/hint ids.
+    pub id: String,
+    /// Form field name submitted by the browser.
+    pub name: String,
+    /// Visible label (escaped by the renderer).
+    pub label: String,
+    /// Options rendered in order.
+    pub options: Vec<SelectOption>,
+    /// Required field (native validation + `required` attribute).
+    pub required: bool,
+    /// Disabled control.
+    pub disabled: bool,
+    /// Helper text under the control (`aria-describedby`).
+    pub hint: Option<String>,
+    /// Validation error (`aria-invalid`, `role="alert"`, signal border).
+    pub error: Option<String>,
+    /// Optional hydration root id on the field wrapper.
+    pub node_id: Option<NodeId>,
+}
+
+impl SelectProps {
+    /// Empty select with the given id/name/label.
+    #[must_use]
+    pub fn new(id: impl Into<String>, name: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            label: label.into(),
+            options: Vec::new(),
+            required: false,
+            disabled: false,
+            hint: None,
+            error: None,
+            node_id: None,
+        }
+    }
+}
+
+/// Checkbox field props: one checkbox input, its label, optional hint and error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckboxProps {
+    /// DOM id of the input; also used for `<label for>` and error/hint ids.
+    pub id: String,
+    /// Form field name submitted by the browser.
+    pub name: String,
+    /// Visible label (escaped by the renderer).
+    pub label: String,
+    /// Submitted value; `None` leaves the attribute off.
+    pub value: Option<String>,
+    /// Checked state (`checked` attribute).
+    pub checked: bool,
+    /// Required field (native validation + `required` attribute).
+    pub required: bool,
+    /// Disabled control.
+    pub disabled: bool,
+    /// Helper text under the control (`aria-describedby`).
+    pub hint: Option<String>,
+    /// Validation error (`aria-invalid`, `role="alert"`, signal outline).
+    pub error: Option<String>,
+    /// Optional hydration root id on the field wrapper.
+    pub node_id: Option<NodeId>,
+}
+
+impl CheckboxProps {
+    /// Unchecked checkbox with the given id/name/label.
+    #[must_use]
+    pub fn new(id: impl Into<String>, name: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            label: label.into(),
+            value: None,
+            checked: false,
+            required: false,
+            disabled: false,
+            hint: None,
+            error: None,
+            node_id: None,
+        }
+    }
+}
+
 /// Field ids become `<label for>` targets and `aria-describedby` references,
 /// so they must stay a single HTML-safe identifier.
 #[must_use]
@@ -642,6 +871,347 @@ pub fn stack(props: &StackProps) -> Result<Element, ComponentError> {
     Ok(element)
 }
 
+/// Badge tones mapped to generated design tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadgeTone {
+    /// Muted secondary text.
+    Neutral,
+    /// Accent-coloured count.
+    Accent,
+    /// Signal-coloured status.
+    Signal,
+}
+
+impl BadgeTone {
+    pub(crate) const fn modifier(self) -> &'static str {
+        match self {
+            Self::Neutral => "neutral",
+            Self::Accent => "accent",
+            Self::Signal => "signal",
+        }
+    }
+}
+
+/// Badge props: either a short text label or an unlabeled status dot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadgeProps {
+    /// Visible text; empty for a dot badge.
+    pub label: String,
+    /// Colour tone.
+    pub tone: BadgeTone,
+    /// Renders a status dot instead of text (`aria-label` becomes mandatory).
+    pub dot: bool,
+    /// Accessible name; required by the dot badge.
+    pub aria_label: Option<String>,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl BadgeProps {
+    /// Neutral text badge with the given label.
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            tone: BadgeTone::Neutral,
+            dot: false,
+            aria_label: None,
+            node_id: None,
+        }
+    }
+}
+
+/// Avatar diameter taken from the grid quantum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvatarSize {
+    /// Two primary cells.
+    Small,
+    /// Three primary cells (default).
+    Medium,
+    /// Four primary cells.
+    Large,
+}
+
+impl AvatarSize {
+    pub(crate) const fn modifier(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+}
+
+/// Avatar props: an image, or initials when the image is absent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvatarProps {
+    /// Human readable name; becomes the accessible name of the root.
+    pub display_name: String,
+    /// Image source; blank or absent falls back to initials.
+    pub image_url: Option<String>,
+    /// Initials shown when no image is available.
+    pub initials: Option<String>,
+    /// Diameter.
+    pub size: AvatarSize,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl AvatarProps {
+    /// Medium avatar with initials fallback left unset.
+    #[must_use]
+    pub fn new(display_name: impl Into<String>) -> Self {
+        Self {
+            display_name: display_name.into(),
+            image_url: None,
+            initials: None,
+            size: AvatarSize::Medium,
+            node_id: None,
+        }
+    }
+}
+
+/// Skeleton silhouette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkeletonShape {
+    /// One text line.
+    Line,
+    /// Multi-line block.
+    Block,
+    /// Round avatar placeholder.
+    Circle,
+}
+
+impl SkeletonShape {
+    pub(crate) const fn modifier(self) -> &'static str {
+        match self {
+            Self::Line => "line",
+            Self::Block => "block",
+            Self::Circle => "circle",
+        }
+    }
+}
+
+/// Skeleton props.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkeletonProps {
+    /// Silhouette.
+    pub shape: SkeletonShape,
+    /// Extra layout class from the host page; ignored when empty.
+    pub class: String,
+    /// Optional hydration root id.
+    pub node_id: Option<NodeId>,
+}
+
+impl SkeletonProps {
+    /// Skeleton of the given shape without an extra class.
+    #[must_use]
+    pub fn new(shape: SkeletonShape) -> Self {
+        Self {
+            shape,
+            class: String::new(),
+            node_id: None,
+        }
+    }
+}
+
+/// Builds a badge: a text count/status or an unlabeled status dot.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidBadge`] when a dot badge carries text,
+/// lacks an accessible name, or a text badge has an empty label.
+/// Returns [`ComponentError::Render`] when an attribute is rejected by the
+/// element contract.
+pub fn badge(props: &BadgeProps) -> Result<Element, ComponentError> {
+    let label = props.label.trim();
+    if props.dot {
+        if !label.is_empty() {
+            return Err(ComponentError::InvalidBadge(
+                "dot badge must not carry text".to_string(),
+            ));
+        }
+        if !props
+            .aria_label
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            return Err(ComponentError::InvalidBadge(
+                "dot badge requires an aria-label".to_string(),
+            ));
+        }
+    } else if label.is_empty() {
+        return Err(ComponentError::InvalidBadge(
+            "badge requires a label".to_string(),
+        ));
+    }
+
+    let mut element = Element::new(Tag::Span)
+        .class("flora-ui-badge")?
+        .class(format!("flora-ui-badge--{}", props.tone.modifier()))?;
+    if props.dot {
+        element = element.class("flora-ui-badge--dot")?;
+    }
+    if let Some(aria_label) = &props.aria_label
+        && !aria_label.trim().is_empty()
+    {
+        element = element.attr("aria-label", aria_label.as_str())?;
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    if !props.dot {
+        element = element.text(props.label.clone());
+    }
+    Ok(element)
+}
+
+/// Builds an avatar: the image inside a labeled root, or initials fallback.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidAvatar`] when the display name is blank or
+/// the initials fallback is blank while no image is set. Returns
+/// [`ComponentError::Render`] when an attribute is rejected by the element
+/// contract.
+pub fn avatar(props: &AvatarProps) -> Result<Element, ComponentError> {
+    let display_name = props.display_name.trim();
+    if display_name.is_empty() {
+        return Err(ComponentError::InvalidAvatar(
+            "display name is required".to_string(),
+        ));
+    }
+
+    let mut element = Element::new(Tag::Span)
+        .class("flora-ui-avatar")?
+        .class(format!("flora-ui-avatar--{}", props.size.modifier()))?
+        .attr("role", "img")?
+        .attr("aria-label", display_name)?;
+
+    let image_url = props
+        .image_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(src) = image_url {
+        let image = Element::new(Tag::Image)
+            .class("flora-ui-avatar__image")?
+            .attr("src", src)?
+            .attr("alt", "")?;
+        element = element.child(image);
+    } else {
+        let initials = props
+            .initials
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ComponentError::InvalidAvatar(
+                    "initials are required when the image is absent".to_string(),
+                )
+            })?;
+        let fallback = Element::new(Tag::Span)
+            .class("flora-ui-avatar__initials")?
+            .attr("aria-hidden", "true")?
+            .text(initials);
+        element = element.child(fallback);
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Builds a decorative loading skeleton.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::Render`] when the extra class is malformed.
+pub fn skeleton(props: &SkeletonProps) -> Result<Element, ComponentError> {
+    let mut element = Element::new(Tag::Span)
+        .class("flora-ui-skeleton")?
+        .class(format!("flora-ui-skeleton--{}", props.shape.modifier()))?
+        .attr("aria-hidden", "true")?;
+    if !props.class.is_empty() {
+        element = element.class(props.class.clone())?;
+    }
+    if let Some(node_id) = props.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
+}
+
+/// Validates the `id`/`name` pair shared by all form controls.
+fn validate_field_identifiers(id: &str, name: &str) -> Result<(), ComponentError> {
+    for value in [id, name] {
+        if !valid_field_identifier(value) {
+            return Err(ComponentError::InvalidFieldIdentifier(value.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// Space-joined `aria-describedby` ids for the hint and error paragraphs.
+fn control_described_by(id: &str, hint: &Option<String>, error: &Option<String>) -> Option<String> {
+    let mut ids = Vec::new();
+    if hint.is_some() {
+        ids.push(format!("{id}-hint"));
+    }
+    if error.is_some() {
+        ids.push(format!("{id}-error"));
+    }
+    (!ids.is_empty()).then(|| ids.join(" "))
+}
+
+/// Hint paragraph, or nothing.
+fn hint_element(id: &str, hint: &Option<String>) -> Result<Option<Element>, ComponentError> {
+    hint.as_ref()
+        .map(|text| {
+            Ok(Element::new(Tag::Paragraph)
+                .class("flora-ui-field__hint")?
+                .attr("id", format!("{id}-hint"))?
+                .text(text.clone()))
+        })
+        .transpose()
+}
+
+/// Error paragraph (`role="alert"`), or nothing.
+fn error_element(id: &str, error: &Option<String>) -> Result<Option<Element>, ComponentError> {
+    error
+        .as_ref()
+        .map(|text| {
+            Ok(Element::new(Tag::Paragraph)
+                .class("flora-ui-field__error")?
+                .attr("id", format!("{id}-error"))?
+                .attr("role", "alert")?
+                .text(text.clone()))
+        })
+        .transpose()
+}
+
+/// `div.flora-ui-field` wrapper with the optional hydration root.
+fn field_wrapper(
+    node_id: Option<NodeId>,
+    parts: impl IntoIterator<Item = Element>,
+) -> Result<Element, ComponentError> {
+    let mut wrapper = Element::new(Tag::Div).class("flora-ui-field")?;
+    for part in parts {
+        wrapper = wrapper.child(part);
+    }
+    if let Some(node_id) = node_id {
+        wrapper = wrapper.hydration_root(node_id);
+    }
+    Ok(wrapper)
+}
+
+/// Label bound to the control `id`.
+fn field_label(id: &str, label: &str) -> Result<Element, ComponentError> {
+    Ok(Element::new(Tag::Label)
+        .class("flora-ui-field__label")?
+        .attr("for", id)?
+        .text(label))
+}
+
 /// Builds one form field: label, input, optional hint and error.
 ///
 /// # Errors
@@ -650,23 +1220,8 @@ pub fn stack(props: &StackProps) -> Result<Element, ComponentError> {
 /// safe HTML identifier, or [`ComponentError::Render`] when an attribute is
 /// rejected by the element contract.
 pub fn field(props: &FieldProps) -> Result<Element, ComponentError> {
-    for value in [&props.id, &props.name] {
-        if !valid_field_identifier(value) {
-            return Err(ComponentError::InvalidFieldIdentifier(value.clone()));
-        }
-    }
-    let mut described_by = Vec::new();
-    if props.hint.is_some() {
-        described_by.push(format!("{}-hint", props.id));
-    }
-    if props.error.is_some() {
-        described_by.push(format!("{}-error", props.id));
-    }
-
-    let label = Element::new(Tag::Label)
-        .class("flora-ui-field__label")?
-        .attr("for", props.id.as_str())?
-        .text(props.label.clone());
+    validate_field_identifiers(&props.id, &props.name)?;
+    let described_by = control_described_by(&props.id, &props.hint, &props.error);
 
     let mut input = Element::new(Tag::Input)
         .class("flora-ui-input")?
@@ -677,8 +1232,8 @@ pub fn field(props: &FieldProps) -> Result<Element, ComponentError> {
         input = input.class("flora-ui-input--invalid")?;
         input = input.attr("aria-invalid", "true")?;
     }
-    if !described_by.is_empty() {
-        input = input.attr("aria-describedby", described_by.join(" "))?;
+    if let Some(described_by) = described_by {
+        input = input.attr("aria-describedby", described_by)?;
     }
     if let Some(value) = &props.value {
         input = input.attr("value", value.as_str())?;
@@ -693,31 +1248,149 @@ pub fn field(props: &FieldProps) -> Result<Element, ComponentError> {
         input = input.attr("disabled", "")?;
     }
 
-    let mut wrapper = Element::new(Tag::Div)
-        .class("flora-ui-field")?
-        .child(label)
-        .child(input);
-    if let Some(hint) = &props.hint {
-        wrapper = wrapper.child(
-            Element::new(Tag::Paragraph)
-                .class("flora-ui-field__hint")?
-                .attr("id", format!("{}-hint", props.id))?
-                .text(hint.clone()),
-        );
+    let mut parts = vec![field_label(&props.id, &props.label)?, input];
+    parts.extend(hint_element(&props.id, &props.hint)?);
+    parts.extend(error_element(&props.id, &props.error)?);
+    field_wrapper(props.node_id, parts)
+}
+
+/// Builds a multiline text field.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidFieldIdentifier`] when `id`/`name` is not a
+/// safe HTML identifier, or [`ComponentError::Render`] for a rejected attribute.
+pub fn textarea(props: &TextareaProps) -> Result<Element, ComponentError> {
+    validate_field_identifiers(&props.id, &props.name)?;
+    let described_by = control_described_by(&props.id, &props.hint, &props.error);
+
+    let mut control = Element::new(Tag::Textarea)
+        .class("flora-ui-input")?
+        .class("flora-ui-textarea")?
+        .attr("id", props.id.as_str())?
+        .attr("name", props.name.as_str())?
+        .attr("rows", props.rows.to_string())?;
+    if props.error.is_some() {
+        control = control.class("flora-ui-input--invalid")?;
+        control = control.attr("aria-invalid", "true")?;
     }
-    if let Some(error) = &props.error {
-        wrapper = wrapper.child(
-            Element::new(Tag::Paragraph)
-                .class("flora-ui-field__error")?
-                .attr("id", format!("{}-error", props.id))?
-                .attr("role", "alert")?
-                .text(error.clone()),
-        );
+    if let Some(described_by) = described_by {
+        control = control.attr("aria-describedby", described_by)?;
     }
-    if let Some(node_id) = props.node_id {
-        wrapper = wrapper.hydration_root(node_id);
+    if props.required {
+        control = control.attr("required", "")?;
     }
-    Ok(wrapper)
+    if props.disabled {
+        control = control.attr("disabled", "")?;
+    }
+    if let Some(autocomplete) = &props.autocomplete {
+        control = control.attr("autocomplete", autocomplete.as_str())?;
+    }
+    if let Some(placeholder) = &props.placeholder {
+        control = control.attr("placeholder", placeholder.as_str())?;
+    }
+    if let Some(max_length) = props.max_length {
+        control = control.attr("maxlength", max_length.to_string())?;
+    }
+    if let Some(value) = &props.value {
+        control = control.text(value.clone());
+    }
+
+    let mut parts = vec![field_label(&props.id, &props.label)?, control];
+    parts.extend(hint_element(&props.id, &props.hint)?);
+    parts.extend(error_element(&props.id, &props.error)?);
+    field_wrapper(props.node_id, parts)
+}
+
+/// Builds a select with native `<option>` children.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidFieldIdentifier`] when `id`/`name` is not a
+/// safe HTML identifier, or [`ComponentError::Render`] for a rejected attribute.
+pub fn select(props: &SelectProps) -> Result<Element, ComponentError> {
+    validate_field_identifiers(&props.id, &props.name)?;
+    let described_by = control_described_by(&props.id, &props.hint, &props.error);
+
+    let mut control = Element::new(Tag::Select)
+        .class("flora-ui-input")?
+        .class("flora-ui-select")?
+        .attr("id", props.id.as_str())?
+        .attr("name", props.name.as_str())?;
+    if props.error.is_some() {
+        control = control.class("flora-ui-input--invalid")?;
+        control = control.attr("aria-invalid", "true")?;
+    }
+    if let Some(described_by) = described_by {
+        control = control.attr("aria-describedby", described_by)?;
+    }
+    if props.required {
+        control = control.attr("required", "")?;
+    }
+    if props.disabled {
+        control = control.attr("disabled", "")?;
+    }
+    for option in &props.options {
+        let mut element = Element::new(Tag::Option).attr("value", option.value.as_str())?;
+        if option.selected {
+            element = element.attr("selected", "")?;
+        }
+        if option.disabled {
+            element = element.attr("disabled", "")?;
+        }
+        control = control.child(element.text(option.label.clone()));
+    }
+
+    let mut parts = vec![field_label(&props.id, &props.label)?, control];
+    parts.extend(hint_element(&props.id, &props.hint)?);
+    parts.extend(error_element(&props.id, &props.error)?);
+    field_wrapper(props.node_id, parts)
+}
+
+/// Builds a checkbox row: native checkbox input plus its label.
+///
+/// # Errors
+///
+/// Returns [`ComponentError::InvalidFieldIdentifier`] when `id`/`name` is not a
+/// safe HTML identifier, or [`ComponentError::Render`] for a rejected attribute.
+pub fn checkbox(props: &CheckboxProps) -> Result<Element, ComponentError> {
+    validate_field_identifiers(&props.id, &props.name)?;
+    let described_by = control_described_by(&props.id, &props.hint, &props.error);
+
+    let mut input = Element::new(Tag::Input)
+        .class("flora-ui-checkbox")?
+        .attr("type", "checkbox")?
+        .attr("id", props.id.as_str())?
+        .attr("name", props.name.as_str())?;
+    if props.error.is_some() {
+        input = input.class("flora-ui-checkbox--invalid")?;
+        input = input.attr("aria-invalid", "true")?;
+    }
+    if let Some(described_by) = described_by {
+        input = input.attr("aria-describedby", described_by)?;
+    }
+    if props.checked {
+        input = input.attr("checked", "")?;
+    }
+    if let Some(value) = &props.value {
+        input = input.attr("value", value.as_str())?;
+    }
+    if props.required {
+        input = input.attr("required", "")?;
+    }
+    if props.disabled {
+        input = input.attr("disabled", "")?;
+    }
+
+    let row = Element::new(Tag::Div)
+        .class("flora-ui-checkbox-row")?
+        .child(input)
+        .child(field_label(&props.id, &props.label)?);
+
+    let mut parts = vec![row];
+    parts.extend(hint_element(&props.id, &props.hint)?);
+    parts.extend(error_element(&props.id, &props.error)?);
+    field_wrapper(props.node_id, parts)
 }
 
 /// Builds a form.
@@ -1086,5 +1759,427 @@ mod tests {
                 .attrs()
                 .contains(&("type".to_string(), "submit".to_string()))
         );
+    }
+
+    #[test]
+    fn textarea_wires_rows_text_hint_and_error() {
+        let mut props = TextareaProps::new("settings-bio", "bio", "Bio");
+        props.value = Some("Hello".to_string());
+        props.placeholder = Some("Tell us about yourself".to_string());
+        props.rows = 6;
+        props.max_length = Some(280);
+        props.required = true;
+        props.autocomplete = Some("off".to_string());
+        props.hint = Some("Up to 280 characters.".to_string());
+        props.error = Some("Bio is too long.".to_string());
+        props.node_id = Some(NodeId::from_domain_key("field", "bio", 0));
+        let element = textarea(&props).expect("textarea");
+        assert_eq!(element.tag(), Tag::Div);
+        assert_eq!(element.classes(), ["flora-ui-field"]);
+        assert!(element.node_id().is_some());
+
+        let children = element.children();
+        assert_eq!(children.len(), 4, "label + textarea + hint + error");
+        let RenderNode::Element(label) = &children[0] else {
+            panic!("label first")
+        };
+        assert!(
+            label
+                .attrs()
+                .contains(&("for".to_string(), "settings-bio".to_string()))
+        );
+
+        let RenderNode::Element(control) = &children[1] else {
+            panic!("textarea second")
+        };
+        assert_eq!(control.tag(), Tag::Textarea);
+        assert_eq!(
+            control.classes(),
+            [
+                "flora-ui-input",
+                "flora-ui-textarea",
+                "flora-ui-input--invalid"
+            ]
+        );
+        for expected in [
+            ("id", "settings-bio"),
+            ("name", "bio"),
+            ("rows", "6"),
+            ("required", ""),
+            ("autocomplete", "off"),
+            ("placeholder", "Tell us about yourself"),
+            ("maxlength", "280"),
+            ("aria-invalid", "true"),
+            ("aria-describedby", "settings-bio-hint settings-bio-error"),
+        ] {
+            assert!(
+                control
+                    .attrs()
+                    .contains(&(expected.0.to_string(), expected.1.to_string())),
+                "{expected:?}"
+            );
+        }
+        assert_eq!(control.children(), [RenderNode::Text("Hello".to_string())]);
+    }
+
+    #[test]
+    fn textarea_without_value_stays_empty() {
+        let element = textarea(&TextareaProps::new("bio", "bio", "Bio")).expect("textarea");
+        let RenderNode::Element(control) = &element.children()[1] else {
+            panic!("textarea")
+        };
+        assert_eq!(control.classes(), ["flora-ui-input", "flora-ui-textarea"]);
+        assert!(control.children().is_empty());
+        assert_eq!(
+            control
+                .attrs()
+                .iter()
+                .find(|(name, _)| name == "rows")
+                .map(|(_, value)| value.as_str()),
+            Some("4")
+        );
+    }
+
+    #[test]
+    fn select_renders_native_options() {
+        let mut props = SelectProps::new("settings-locale", "locale", "Locale");
+        props.required = true;
+        let mut ru = SelectOption::new("ru", "Russian");
+        ru.selected = true;
+        let mut en = SelectOption::new("en", "English");
+        en.disabled = true;
+        props.options = vec![ru, en];
+        let element = select(&props).expect("select");
+        assert_eq!(element.tag(), Tag::Div);
+
+        let children = element.children();
+        let RenderNode::Element(control) = &children[1] else {
+            panic!("select second")
+        };
+        assert_eq!(control.tag(), Tag::Select);
+        assert_eq!(control.classes(), ["flora-ui-input", "flora-ui-select"]);
+        assert!(
+            control
+                .attrs()
+                .contains(&("required".to_string(), String::new()))
+        );
+        let options = control.children();
+        assert_eq!(options.len(), 2);
+        let RenderNode::Element(first) = &options[0] else {
+            panic!("first option")
+        };
+        assert_eq!(first.tag(), Tag::Option);
+        assert!(
+            first
+                .attrs()
+                .contains(&("value".to_string(), "ru".to_string()))
+        );
+        assert!(
+            first
+                .attrs()
+                .contains(&("selected".to_string(), String::new()))
+        );
+        assert_eq!(first.children(), [RenderNode::Text("Russian".to_string())]);
+        let RenderNode::Element(second) = &options[1] else {
+            panic!("second option")
+        };
+        assert!(
+            !second.attrs().iter().any(|(name, _)| name == "selected"),
+            "only the selected option carries the attribute"
+        );
+        assert!(
+            second
+                .attrs()
+                .contains(&("disabled".to_string(), String::new()))
+        );
+    }
+
+    #[test]
+    fn checkbox_renders_row_state_and_aria() {
+        let mut props = CheckboxProps::new("settings-news", "news", "Newsletter");
+        props.value = Some("yes".to_string());
+        props.checked = true;
+        props.required = true;
+        props.hint = Some("Weekly digest.".to_string());
+        props.error = Some("Consent is required.".to_string());
+        let element = checkbox(&props).expect("checkbox");
+        assert_eq!(element.tag(), Tag::Div);
+        assert_eq!(element.classes(), ["flora-ui-field"]);
+
+        let children = element.children();
+        assert_eq!(children.len(), 3, "row + hint + error");
+        let RenderNode::Element(row) = &children[0] else {
+            panic!("row first")
+        };
+        assert_eq!(row.classes(), ["flora-ui-checkbox-row"]);
+
+        let row_children = row.children();
+        assert_eq!(row_children.len(), 2);
+        let RenderNode::Element(input) = &row_children[0] else {
+            panic!("input first")
+        };
+        assert_eq!(input.tag(), Tag::Input);
+        assert_eq!(
+            input.classes(),
+            ["flora-ui-checkbox", "flora-ui-checkbox--invalid"]
+        );
+        for expected in [
+            ("type", "checkbox"),
+            ("id", "settings-news"),
+            ("name", "news"),
+            ("checked", ""),
+            ("value", "yes"),
+            ("required", ""),
+            ("aria-invalid", "true"),
+            ("aria-describedby", "settings-news-hint settings-news-error"),
+        ] {
+            assert!(
+                input
+                    .attrs()
+                    .contains(&(expected.0.to_string(), expected.1.to_string())),
+                "{expected:?}"
+            );
+        }
+
+        let RenderNode::Element(label) = &row_children[1] else {
+            panic!("label second")
+        };
+        assert_eq!(label.tag(), Tag::Label);
+        assert!(
+            label
+                .attrs()
+                .contains(&("for".to_string(), "settings-news".to_string()))
+        );
+    }
+
+    #[test]
+    fn badge_renders_label_tone_and_dot_state() {
+        let mut props = BadgeProps::new("3");
+        props.tone = BadgeTone::Accent;
+        let element = badge(&props).expect("badge");
+        assert_eq!(element.tag(), Tag::Span);
+        assert_eq!(
+            element.classes(),
+            ["flora-ui-badge", "flora-ui-badge--accent"]
+        );
+        assert!(element.attrs().is_empty());
+        assert_eq!(element.children(), [RenderNode::Text("3".to_string())]);
+
+        let neutral = badge(&BadgeProps::new("new")).expect("neutral badge");
+        assert_eq!(
+            neutral.classes(),
+            ["flora-ui-badge", "flora-ui-badge--neutral"]
+        );
+
+        let mut dot = BadgeProps::new("");
+        dot.dot = true;
+        dot.tone = BadgeTone::Signal;
+        dot.aria_label = Some("Online".to_string());
+        dot.node_id = Some(NodeId::from_domain_key("badge", "online", 0));
+        let element = badge(&dot).expect("dot badge");
+        assert_eq!(
+            element.classes(),
+            [
+                "flora-ui-badge",
+                "flora-ui-badge--signal",
+                "flora-ui-badge--dot",
+            ]
+        );
+        assert!(
+            element
+                .attrs()
+                .contains(&("aria-label".to_string(), "Online".to_string()))
+        );
+        assert!(element.node_id().is_some());
+        assert!(element.children().is_empty(), "dot badge renders no text");
+    }
+
+    #[test]
+    fn badge_rejects_inconsistent_configuration() {
+        let mut dot_with_text = BadgeProps::new("7");
+        dot_with_text.dot = true;
+        dot_with_text.aria_label = Some("Online".to_string());
+        assert!(matches!(
+            badge(&dot_with_text),
+            Err(ComponentError::InvalidBadge(_))
+        ));
+
+        let mut dot_without_label = BadgeProps::new("");
+        dot_without_label.dot = true;
+        assert!(matches!(
+            badge(&dot_without_label),
+            Err(ComponentError::InvalidBadge(_))
+        ));
+
+        let mut blank_dot_label = BadgeProps::new("");
+        blank_dot_label.dot = true;
+        blank_dot_label.aria_label = Some("   ".to_string());
+        assert!(matches!(
+            badge(&blank_dot_label),
+            Err(ComponentError::InvalidBadge(_))
+        ));
+
+        assert!(matches!(
+            badge(&BadgeProps::new("   ")),
+            Err(ComponentError::InvalidBadge(_))
+        ));
+    }
+
+    #[test]
+    fn avatar_renders_image_or_initials_with_accessible_name() {
+        let mut props = AvatarProps::new(" Ada Lovelace ");
+        props.image_url = Some(" https://cdn.example/ada.png ".to_string());
+        props.size = AvatarSize::Large;
+        props.node_id = Some(NodeId::from_domain_key("avatar", "ada", 0));
+        let element = avatar(&props).expect("avatar image");
+        assert_eq!(element.tag(), Tag::Span);
+        assert_eq!(
+            element.classes(),
+            ["flora-ui-avatar", "flora-ui-avatar--large"]
+        );
+        assert!(
+            element
+                .attrs()
+                .contains(&("role".to_string(), "img".to_string()))
+        );
+        assert!(
+            element
+                .attrs()
+                .contains(&("aria-label".to_string(), "Ada Lovelace".to_string()))
+        );
+        assert!(element.node_id().is_some());
+
+        let [RenderNode::Element(image)] = element.children() else {
+            panic!("avatar renders one child")
+        };
+        assert_eq!(image.tag(), Tag::Image);
+        assert_eq!(image.classes(), ["flora-ui-avatar__image"]);
+        assert!(
+            image
+                .attrs()
+                .contains(&("src".to_string(), "https://cdn.example/ada.png".to_string()))
+        );
+        assert!(image.attrs().contains(&("alt".to_string(), String::new())));
+
+        let mut fallback = AvatarProps::new("Ada");
+        fallback.initials = Some(" AL ".to_string());
+        fallback.size = AvatarSize::Small;
+        let element = avatar(&fallback).expect("avatar initials");
+        assert_eq!(
+            element.classes(),
+            ["flora-ui-avatar", "flora-ui-avatar--small"]
+        );
+        let [RenderNode::Element(initials)] = element.children() else {
+            panic!("avatar renders one child")
+        };
+        assert_eq!(initials.tag(), Tag::Span);
+        assert_eq!(initials.classes(), ["flora-ui-avatar__initials"]);
+        assert!(
+            initials
+                .attrs()
+                .contains(&("aria-hidden".to_string(), "true".to_string()))
+        );
+        assert_eq!(initials.children(), [RenderNode::Text("AL".to_string())]);
+    }
+
+    #[test]
+    fn avatar_requires_display_name_and_fallback() {
+        assert!(matches!(
+            avatar(&AvatarProps::new("   ")),
+            Err(ComponentError::InvalidAvatar(_))
+        ));
+
+        assert!(matches!(
+            avatar(&AvatarProps::new("Ada")),
+            Err(ComponentError::InvalidAvatar(_))
+        ));
+
+        let mut blank_initials = AvatarProps::new("Ada");
+        blank_initials.initials = Some("   ".to_string());
+        assert!(matches!(
+            avatar(&blank_initials),
+            Err(ComponentError::InvalidAvatar(_))
+        ));
+
+        let mut blank_image = AvatarProps::new("Ada");
+        blank_image.image_url = Some("   ".to_string());
+        blank_image.initials = Some("AL".to_string());
+        let element = avatar(&blank_image).expect("blank image falls back to initials");
+        let [RenderNode::Element(initials)] = element.children() else {
+            panic!("initials fallback")
+        };
+        assert_eq!(initials.classes(), ["flora-ui-avatar__initials"]);
+    }
+
+    #[test]
+    fn skeleton_renders_shape_extra_class_and_hidden_state() {
+        let mut props = SkeletonProps::new(SkeletonShape::Circle);
+        props.class = "flora-ui-skeleton-test".to_string();
+        props.node_id = Some(NodeId::from_domain_key("skeleton", "avatar", 0));
+        let element = skeleton(&props).expect("skeleton");
+        assert_eq!(element.tag(), Tag::Span);
+        assert_eq!(
+            element.classes(),
+            [
+                "flora-ui-skeleton",
+                "flora-ui-skeleton--circle",
+                "flora-ui-skeleton-test",
+            ]
+        );
+        assert!(
+            element
+                .attrs()
+                .contains(&("aria-hidden".to_string(), "true".to_string()))
+        );
+        assert!(element.node_id().is_some());
+        assert!(element.children().is_empty());
+
+        let line = skeleton(&SkeletonProps::new(SkeletonShape::Line)).expect("line");
+        assert_eq!(
+            line.classes(),
+            ["flora-ui-skeleton", "flora-ui-skeleton--line"]
+        );
+        let block = skeleton(&SkeletonProps::new(SkeletonShape::Block)).expect("block");
+        assert_eq!(
+            block.classes(),
+            ["flora-ui-skeleton", "flora-ui-skeleton--block"]
+        );
+    }
+
+    #[test]
+    fn skeleton_rejects_malformed_extra_class() {
+        let mut props = SkeletonProps::new(SkeletonShape::Block);
+        props.class = "two classes".to_string();
+        assert!(matches!(
+            skeleton(&props),
+            Err(ComponentError::Render(RenderError::InvalidClass(_)))
+        ));
+    }
+
+    #[test]
+    fn form_controls_reject_unsafe_identifiers() {
+        for (id, name) in [("bad id", "q"), ("ok", "a<b"), ("", "q"), ("1st", "q")] {
+            assert!(
+                matches!(
+                    textarea(&TextareaProps::new(id, name, "Label")),
+                    Err(ComponentError::InvalidFieldIdentifier(_))
+                ),
+                "textarea {id:?}/{name:?}"
+            );
+            assert!(
+                matches!(
+                    select(&SelectProps::new(id, name, "Label")),
+                    Err(ComponentError::InvalidFieldIdentifier(_))
+                ),
+                "select {id:?}/{name:?}"
+            );
+            assert!(
+                matches!(
+                    checkbox(&CheckboxProps::new(id, name, "Label")),
+                    Err(ComponentError::InvalidFieldIdentifier(_))
+                ),
+                "checkbox {id:?}/{name:?}"
+            );
+        }
     }
 }

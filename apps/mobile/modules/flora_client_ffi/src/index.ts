@@ -9,9 +9,11 @@ import {
 
 export * from "./bridge";
 export * from "./v2";
+export * from "./v2_activation";
 export * from "./v2_approve";
 export * from "./v2_enrollment";
 export * from "./v2_host";
+export * from "./v2_send_recipients";
 
 const NATIVE_MODULE_NAME = "FloraClientFfi";
 const MISSING_MODULE_REASON =

@@ -1114,6 +1114,47 @@ mod tests {
     }
 
     #[test]
+    fn form_control_tags_serialize_with_closing_tags() {
+        let mut page = page();
+        page.push(
+            Element::new(Tag::Textarea)
+                .class("flora-ui-input")
+                .expect("class")
+                .attr("name", "bio")
+                .expect("name")
+                .text("Hello"),
+        );
+        page.push(
+            Element::new(Tag::Select)
+                .class("flora-ui-input")
+                .expect("class")
+                .attr("name", "locale")
+                .expect("name")
+                .child(
+                    Element::new(Tag::Option)
+                        .attr("value", "ru")
+                        .expect("value")
+                        .attr("selected", "")
+                        .expect("selected")
+                        .text("Russian"),
+                ),
+        );
+        let mut renderer = HtmlRenderer::new("0123456789abcdef", "body{}").expect("renderer");
+        let html = renderer.render(&page).expect("render");
+
+        assert!(
+            html.contains("<textarea class=\"flora-ui-input\" name=\"bio\">Hello</textarea>"),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                "<select class=\"flora-ui-input\" name=\"locale\"><option value=\"ru\" selected=\"\">Russian</option></select>"
+            ),
+            "{html}"
+        );
+    }
+
+    #[test]
     fn renderer_rejects_unsafe_stylesheets_and_nonces() {
         assert!(matches!(
             HtmlRenderer::new("short", "body{}"),

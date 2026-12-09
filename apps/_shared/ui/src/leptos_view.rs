@@ -10,8 +10,8 @@ use leptos::prelude::*;
 use view_id::NodeId;
 
 use crate::{
-    ButtonType, ButtonVariant, FormMethod, Heading, InputType, LinkVariant, ListKind,
-    StackDirection, StackGap, TextTone,
+    AvatarSize, BadgeTone, ButtonType, ButtonVariant, FormMethod, Heading, InputType, LinkVariant,
+    ListKind, SelectOption, SkeletonShape, StackDirection, StackGap, TextTone,
 };
 
 /// Accent-filled or secondary button.
@@ -208,6 +208,222 @@ pub fn Field(
     }
 }
 
+/// Multiline text field: label, textarea, optional hint and error.
+#[component]
+#[allow(clippy::too_many_arguments)]
+pub fn Textarea(
+    #[prop(into)] id: String,
+    #[prop(into)] name: String,
+    #[prop(into)] label: String,
+    #[prop(default = None)] value: Option<String>,
+    #[prop(default = None)] placeholder: Option<String>,
+    #[prop(default = 4)] rows: u32,
+    #[prop(default = None)] max_length: Option<u32>,
+    #[prop(default = false)] required: bool,
+    #[prop(default = None)] autocomplete: Option<String>,
+    #[prop(default = None)] hint: Option<String>,
+    #[prop(default = None)] error: Option<String>,
+    #[prop(default = false)] disabled: bool,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(
+        crate::valid_field_identifier(&id),
+        "textarea id must be a safe HTML identifier"
+    );
+    debug_assert!(
+        crate::valid_field_identifier(&name),
+        "textarea name must be a safe HTML identifier"
+    );
+    let label_for = id.clone();
+    let control_id = id.clone();
+    let control_class = if error.is_some() {
+        "flora-ui-input flora-ui-textarea flora-ui-input--invalid"
+    } else {
+        "flora-ui-input flora-ui-textarea"
+    };
+    let hint_id = hint.as_ref().map(|_| format!("{id}-hint"));
+    let error_id = error.as_ref().map(|_| format!("{id}-error"));
+    let described_by = [hint_id.clone(), error_id.clone()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let described_by = (!described_by.is_empty()).then_some(described_by);
+    let aria_invalid = error.is_some().then_some("true");
+    let rows = rows.to_string();
+    let max_length = max_length.map(|limit| limit.to_string());
+    let data_id = node_id.map(NodeId::dom_attr);
+    let value = value.unwrap_or_default();
+    let hint_view = hint.zip(hint_id).map(|(text, hint_id)| {
+        view! { <p class="flora-ui-field__hint" id=hint_id>{text}</p> }
+    });
+    let error_view = error.zip(error_id).map(|(text, error_id)| {
+        view! { <p class="flora-ui-field__error" id=error_id role="alert">{text}</p> }
+    });
+    view! {
+        <div class="flora-ui-field" data-flora-id=data_id>
+            <label class="flora-ui-field__label" for=label_for>{label}</label>
+            <textarea
+                class=control_class
+                id=control_id
+                name=name
+                rows=rows
+                required=required
+                disabled=disabled
+                autocomplete=autocomplete
+                placeholder=placeholder
+                maxlength=max_length
+                aria-invalid=aria_invalid
+                aria-describedby=described_by
+            >{value}</textarea>
+            {hint_view}
+            {error_view}
+        </div>
+    }
+}
+
+/// Select field: label, select with native options, optional hint and error.
+#[component]
+#[allow(clippy::too_many_arguments)]
+pub fn Select(
+    #[prop(into)] id: String,
+    #[prop(into)] name: String,
+    #[prop(into)] label: String,
+    #[prop(default = Vec::new())] options: Vec<SelectOption>,
+    #[prop(default = false)] required: bool,
+    #[prop(default = false)] disabled: bool,
+    #[prop(default = None)] hint: Option<String>,
+    #[prop(default = None)] error: Option<String>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(
+        crate::valid_field_identifier(&id),
+        "select id must be a safe HTML identifier"
+    );
+    debug_assert!(
+        crate::valid_field_identifier(&name),
+        "select name must be a safe HTML identifier"
+    );
+    let label_for = id.clone();
+    let control_id = id.clone();
+    let control_class = if error.is_some() {
+        "flora-ui-input flora-ui-select flora-ui-input--invalid"
+    } else {
+        "flora-ui-input flora-ui-select"
+    };
+    let hint_id = hint.as_ref().map(|_| format!("{id}-hint"));
+    let error_id = error.as_ref().map(|_| format!("{id}-error"));
+    let described_by = [hint_id.clone(), error_id.clone()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let described_by = (!described_by.is_empty()).then_some(described_by);
+    let aria_invalid = error.is_some().then_some("true");
+    let data_id = node_id.map(NodeId::dom_attr);
+    let hint_view = hint.zip(hint_id).map(|(text, hint_id)| {
+        view! { <p class="flora-ui-field__hint" id=hint_id>{text}</p> }
+    });
+    let error_view = error.zip(error_id).map(|(text, error_id)| {
+        view! { <p class="flora-ui-field__error" id=error_id role="alert">{text}</p> }
+    });
+    let option_views = options
+        .into_iter()
+        .map(|option| {
+            view! {
+                <option value=option.value selected=option.selected disabled=option.disabled>
+                    {option.label}
+                </option>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="flora-ui-field" data-flora-id=data_id>
+            <label class="flora-ui-field__label" for=label_for>{label}</label>
+            <select
+                class=control_class
+                id=control_id
+                name=name
+                required=required
+                disabled=disabled
+                aria-invalid=aria_invalid
+                aria-describedby=described_by
+            >{option_views}</select>
+            {hint_view}
+            {error_view}
+        </div>
+    }
+}
+
+/// Checkbox field: one checkbox input plus its label in a row.
+#[component]
+#[allow(clippy::too_many_arguments)]
+pub fn Checkbox(
+    #[prop(into)] id: String,
+    #[prop(into)] name: String,
+    #[prop(into)] label: String,
+    #[prop(default = None)] value: Option<String>,
+    #[prop(default = false)] checked: bool,
+    #[prop(default = false)] required: bool,
+    #[prop(default = false)] disabled: bool,
+    #[prop(default = None)] hint: Option<String>,
+    #[prop(default = None)] error: Option<String>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(
+        crate::valid_field_identifier(&id),
+        "checkbox id must be a safe HTML identifier"
+    );
+    debug_assert!(
+        crate::valid_field_identifier(&name),
+        "checkbox name must be a safe HTML identifier"
+    );
+    let label_for = id.clone();
+    let input_id = id.clone();
+    let input_class = if error.is_some() {
+        "flora-ui-checkbox flora-ui-checkbox--invalid"
+    } else {
+        "flora-ui-checkbox"
+    };
+    let hint_id = hint.as_ref().map(|_| format!("{id}-hint"));
+    let error_id = error.as_ref().map(|_| format!("{id}-error"));
+    let described_by = [hint_id.clone(), error_id.clone()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let described_by = (!described_by.is_empty()).then_some(described_by);
+    let aria_invalid = error.is_some().then_some("true");
+    let data_id = node_id.map(NodeId::dom_attr);
+    let hint_view = hint.zip(hint_id).map(|(text, hint_id)| {
+        view! { <p class="flora-ui-field__hint" id=hint_id>{text}</p> }
+    });
+    let error_view = error.zip(error_id).map(|(text, error_id)| {
+        view! { <p class="flora-ui-field__error" id=error_id role="alert">{text}</p> }
+    });
+    view! {
+        <div class="flora-ui-field" data-flora-id=data_id>
+            <div class="flora-ui-checkbox-row">
+                <input
+                    class=input_class
+                    type="checkbox"
+                    id=input_id
+                    name=name
+                    value=value
+                    checked=checked
+                    required=required
+                    disabled=disabled
+                    aria-invalid=aria_invalid
+                    aria-describedby=described_by
+                />
+                <label class="flora-ui-field__label" for=label_for>{label}</label>
+            </div>
+            {hint_view}
+            {error_view}
+        </div>
+    }
+}
+
 /// Form wrapper; the shell owns submission and CSRF handling.
 #[component]
 pub fn Form(
@@ -234,6 +450,94 @@ pub fn Form(
 #[component]
 pub fn HiddenInput(#[prop(into)] name: String, #[prop(into)] value: String) -> impl IntoView {
     view! { <input type="hidden" name=name value=value/> }
+}
+
+/// Text badge or an unlabeled status dot.
+#[component]
+pub fn Badge(
+    #[prop(into)] label: String,
+    #[prop(default = BadgeTone::Neutral)] tone: BadgeTone,
+    #[prop(default = false)] dot: bool,
+    #[prop(default = None)] aria_label: Option<String>,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(
+        !dot || label.trim().is_empty(),
+        "dot badge must not carry text"
+    );
+    debug_assert!(
+        dot || !label.trim().is_empty(),
+        "text badge requires a label"
+    );
+    debug_assert!(
+        !dot || aria_label
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty()),
+        "dot badge requires an aria-label"
+    );
+    let mut class = format!("flora-ui-badge flora-ui-badge--{}", tone.modifier());
+    if dot {
+        class.push_str(" flora-ui-badge--dot");
+    }
+    let data_id = node_id.map(NodeId::dom_attr);
+    let text = (!dot).then_some(label);
+    view! { <span class=class aria-label=aria_label data-flora-id=data_id>{text}</span> }
+}
+
+/// Circular avatar with an image or an initials fallback.
+#[component]
+pub fn Avatar(
+    #[prop(into)] display_name: String,
+    #[prop(default = None)] image_url: Option<String>,
+    #[prop(default = None)] initials: Option<String>,
+    #[prop(default = AvatarSize::Medium)] size: AvatarSize,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    debug_assert!(
+        !display_name.trim().is_empty(),
+        "avatar display name is required"
+    );
+    let class = format!("flora-ui-avatar flora-ui-avatar--{}", size.modifier());
+    let data_id = node_id.map(NodeId::dom_attr);
+    let image_src = image_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let initials = initials.unwrap_or_default();
+    let art = match image_src {
+        Some(src) => view! { <img class="flora-ui-avatar__image" src=src alt=""/> }.into_any(),
+        None => {
+            debug_assert!(
+                !initials.trim().is_empty(),
+                "avatar initials are required when the image is absent"
+            );
+            let initials = initials.trim().to_string();
+            view! {
+                <span class="flora-ui-avatar__initials" aria-hidden="true">{initials}</span>
+            }
+            .into_any()
+        }
+    };
+    view! {
+        <span class=class role="img" aria-label=display_name data-flora-id=data_id>{art}</span>
+    }
+}
+
+/// Decorative loading placeholder.
+#[component]
+pub fn Skeleton(
+    #[prop(default = SkeletonShape::Line)] shape: SkeletonShape,
+    #[prop(into, default = String::new())] class: String,
+    #[prop(default = None)] node_id: Option<NodeId>,
+) -> impl IntoView {
+    let mut classes = format!("flora-ui-skeleton flora-ui-skeleton--{}", shape.modifier());
+    if !class.is_empty() {
+        classes.push(' ');
+        classes.push_str(&class);
+    }
+    let data_id = node_id.map(NodeId::dom_attr);
+    view! { <span class=classes aria-hidden="true" data-flora-id=data_id></span> }
 }
 
 #[cfg(all(test, feature = "leptos-ssr"))]
@@ -355,5 +659,169 @@ mod tests {
         assert!(html.contains("value=\"token-value\""));
         assert!(html.contains("id=\"display_name\""));
         assert!(html.contains("type=\"submit\""));
+    }
+
+    #[test]
+    fn textarea_renders_rows_text_and_aria() {
+        let html = render(view! {
+            <Textarea
+                id="settings-bio"
+                name="bio"
+                label="Bio"
+                value=Some("Hello".to_string())
+                placeholder=Some("Tell us about yourself".to_string())
+                rows=6
+                max_length=Some(280)
+                required=true
+                hint=Some("Up to 280 characters.".to_string())
+                error=Some("Bio is too long.".to_string())
+            />
+        });
+        assert!(html.contains("class=\"flora-ui-field\""));
+        assert!(html.contains("<textarea"));
+        assert!(
+            html.contains("class=\"flora-ui-input flora-ui-textarea flora-ui-input--invalid\"")
+        );
+        assert!(html.contains("for=\"settings-bio\""));
+        assert!(html.contains("id=\"settings-bio\""));
+        assert!(html.contains("name=\"bio\""));
+        assert!(html.contains("rows=\"6\""));
+        assert!(html.contains("maxlength=\"280\""));
+        assert!(html.contains("placeholder=\"Tell us about yourself\""));
+        assert!(html.contains(">Hello</textarea>"));
+        assert!(
+            html.contains("aria-describedby=\"settings-bio-hint settings-bio-error\""),
+            "{html}"
+        );
+        assert!(html.contains("aria-invalid=\"true\""));
+        assert!(html.contains("id=\"settings-bio-hint\""));
+        assert!(html.contains("id=\"settings-bio-error\""));
+        assert!(html.contains("role=\"alert\""));
+    }
+
+    #[test]
+    fn select_renders_options_and_selection() {
+        let mut ru = SelectOption::new("ru", "Russian");
+        ru.selected = true;
+        let mut en = SelectOption::new("en", "English");
+        en.disabled = true;
+        let html = render(view! {
+            <Select
+                id="settings-locale"
+                name="locale"
+                label="Locale"
+                options=vec![ru, en]
+                required=true
+                hint=Some("Interface language.".to_string())
+            />
+        });
+        assert!(html.contains("<select"));
+        assert!(html.contains("class=\"flora-ui-input flora-ui-select\""));
+        assert!(html.contains("for=\"settings-locale\""));
+        assert!(html.contains("id=\"settings-locale\""));
+        assert!(
+            html.contains("><option") || html.contains("<option "),
+            "{html}"
+        );
+        assert!(html.contains("value=\"ru\""));
+        assert!(html.contains(">Russian</option>"));
+        assert!(html.contains("selected"), "{html}");
+        assert!(html.contains("value=\"en\""));
+        assert!(html.contains(">English</option>"));
+        assert!(html.contains("disabled"), "{html}");
+        assert!(
+            html.contains("aria-describedby=\"settings-locale-hint\""),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn checkbox_renders_input_row_and_label() {
+        let html = render(view! {
+            <Checkbox
+                id="settings-news"
+                name="news"
+                label="Newsletter"
+                value=Some("yes".to_string())
+                checked=true
+                required=true
+                error=Some("Consent is required.".to_string())
+            />
+        });
+        assert!(html.contains("class=\"flora-ui-checkbox-row\""));
+        assert!(html.contains("<input"));
+        assert!(html.contains("type=\"checkbox\""));
+        assert!(html.contains("class=\"flora-ui-checkbox flora-ui-checkbox--invalid\""));
+        assert!(html.contains("id=\"settings-news\""));
+        assert!(html.contains("name=\"news\""));
+        assert!(html.contains("value=\"yes\""));
+        assert!(html.contains("checked"), "{html}");
+        assert!(html.contains("for=\"settings-news\""));
+        assert!(
+            html.contains("aria-describedby=\"settings-news-error\""),
+            "{html}"
+        );
+        assert!(html.contains("aria-invalid=\"true\""));
+        assert!(html.contains("id=\"settings-news-error\""));
+    }
+
+    #[test]
+    fn badge_renders_label_and_dot_state() {
+        let html = render(view! { <Badge label="3" tone=BadgeTone::Accent/> });
+        assert!(html.contains("class=\"flora-ui-badge flora-ui-badge--accent\""));
+        assert!(html.contains(">3</span>"));
+
+        let html = render(view! {
+            <Badge label="" tone=BadgeTone::Signal dot=true aria_label=Some("Online".to_string())/>
+        });
+        assert!(
+            html.contains("class=\"flora-ui-badge flora-ui-badge--signal flora-ui-badge--dot\""),
+            "{html}"
+        );
+        assert!(html.contains("aria-label=\"Online\""));
+        assert!(
+            !html.contains(">Online<"),
+            "dot badge renders no text: {html}"
+        );
+    }
+
+    #[test]
+    fn avatar_renders_image_or_initials() {
+        let html = render(view! {
+            <Avatar
+                display_name="Ada Lovelace"
+                image_url=Some("https://cdn.example/ada.png".to_string())
+                size=AvatarSize::Large
+            />
+        });
+        assert!(html.contains("class=\"flora-ui-avatar flora-ui-avatar--large\""));
+        assert!(html.contains("role=\"img\""));
+        assert!(html.contains("aria-label=\"Ada Lovelace\""));
+        assert!(html.contains("class=\"flora-ui-avatar__image\""));
+        assert!(html.contains("src=\"https://cdn.example/ada.png\""));
+        assert!(html.contains("alt=\"\""));
+
+        let html = render(view! { <Avatar display_name="Ada" initials=Some("AL".to_string())/> });
+        assert!(html.contains("class=\"flora-ui-avatar flora-ui-avatar--medium\""));
+        assert!(html.contains("class=\"flora-ui-avatar__initials\""));
+        assert!(html.contains("aria-hidden=\"true\""));
+        assert!(html.contains(">AL</span>"));
+    }
+
+    #[test]
+    fn skeleton_renders_shape_extra_class_and_hidden_state() {
+        let html = render(view! {
+            <Skeleton shape=SkeletonShape::Circle class="flora-ui-skeleton-test"/>
+        });
+        assert!(
+            html.contains(
+                "class=\"flora-ui-skeleton flora-ui-skeleton--circle flora-ui-skeleton-test\""
+            ),
+            "{html}"
+        );
+        assert!(html.contains("aria-hidden=\"true\""));
+
+        let html = render(view! { <Skeleton shape=SkeletonShape::Block/> });
+        assert!(html.contains("class=\"flora-ui-skeleton flora-ui-skeleton--block\""));
     }
 }
