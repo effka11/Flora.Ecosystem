@@ -43,6 +43,23 @@ const OWN_STORE_RECORD_JSON = JSON.stringify({
   plaintext: OWN_STORE_PLAINTEXT,
 });
 
+/**
+ * Closed-shape store record whose own `plaintext` is unrealizable: `type: "blocks"` without the
+ * `blocks` array (an empty array would normalize to a block-less preview instead of failing).
+ *
+ * The record shape is closed on purpose. Raw invalid JSON at the `own_plaintext_for_wire` seam
+ * throws inside the wasm wrapper, where `readOwnV2Plaintext` treats any store failure as a miss and
+ * falls back to `receive_dm`; only a well-formed record with a malformed `plaintext` is the
+ * authoritative fail-closed branch (`malformedPlaintext`).
+ */
+const MALFORMED_OWN_STORE_RECORD_JSON = JSON.stringify({
+  messageUuid: "77777777-7777-4777-8777-777777777777",
+  conversationUuid: CONVERSATION,
+  wirePrefix: "fscp2:store-index",
+  createdAt: "2026-12-05T10:06:00.000Z",
+  plaintext: { type: "blocks" },
+});
+
 const V1_PLAINTEXT: FscpOpenedPlaintext = {
   type: "blocks",
   version: 1,
@@ -220,6 +237,31 @@ test("an own fscp2 preview opens the stored local copy and never calls receive_d
     assert.deepEqual(ownPreview?.plain.blocks, OWN_STORE_PLAINTEXT.blocks);
 
     // Only the inbound row falls through to the store gate; the own row is served locally.
+    const requestWires = receives.map((raw) => (JSON.parse(raw) as Readonly<{ wire: string }>).wire);
+    assert.deepEqual(requestWires, [PEER_WIRE]);
+  } finally {
+    run.cancel();
+    resetHarnesses();
+  }
+});
+
+test("a closed-shape store record with an invalid plaintext fails the own fscp2 preview closed and never calls receive_dm", async () => {
+  const receives = installV2Store({
+    wire: OWN_WIRE,
+    recordJson: MALFORMED_OWN_STORE_RECORD_JSON,
+  });
+  const run = runJobs([
+    { peerUuid: PEER, enc: OWN_WIRE, msgKey: "own-key", senderUserUuid: VIEWER },
+    { peerUuid: OTHER_PEER, enc: PEER_WIRE, msgKey: "peer-key", senderUserUuid: OTHER_PEER },
+  ]);
+  try {
+    await waitFor(() => run.successes.length + run.failures.length === 2, "both previews");
+
+    // The authoritative local copy fails the own row; the inbound row of the same batch still opens.
+    assert.deepEqual(run.failures, [`${PEER}:own-key`]);
+    assert.deepEqual(run.successes.map((entry) => entry.peerUuid), [OTHER_PEER]);
+
+    // Fail closed: the malformed own wire never falls through to the store gate.
     const requestWires = receives.map((raw) => (JSON.parse(raw) as Readonly<{ wire: string }>).wire);
     assert.deepEqual(requestWires, [PEER_WIRE]);
   } finally {

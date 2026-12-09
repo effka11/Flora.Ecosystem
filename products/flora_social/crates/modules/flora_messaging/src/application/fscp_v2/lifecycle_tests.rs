@@ -42,8 +42,8 @@ use crate::application::fscp_v2::step_up::StepUpGate;
 use crate::application::fscp_v2::types::{
     FscpV2AccountState, FscpV2ApproveWrite, FscpV2EpochIdentityWrite, FscpV2EpochRecord,
     FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2GenesisDevice, FscpV2KeyBackupWrite,
-    FscpV2LeaseKey, FscpV2StateTransition, FscpV2Store, FscpV2StoredRecoveryBackup,
-    FscpV2UnlockWrite, FscpV2UnlockWriteOutcome,
+    FscpV2LeaseKey, FscpV2StateTransition, FscpV2Store, FscpV2StoredD2dEnvelope,
+    FscpV2StoredRecoveryBackup, FscpV2UnlockWrite, FscpV2UnlockWriteOutcome,
 };
 use crate::application::fscp_v2::unlock::FscpV2UnlockService;
 use crate::infrastructure::E2eProofTokens;
@@ -691,6 +691,162 @@ fn recovery_backup_kdf_minimum_is_four_iterations() {
         block_on(service.put_recovery_backup(SENDER, body, now())),
         FscpV2ErrorCode::RecoveryBackupKdfNotAllowed,
     );
+}
+
+// ── Recovery negatives: watermark, primary epoch, rotation (FCS2-6-A) ───────
+
+/// Current recovery watermark on the sender's primary epoch row.
+fn recovery_watermark(state: &FakeState) -> u64 {
+    state
+        .epochs
+        .iter()
+        .find(|epoch| {
+            state.epoch_owners.get(&epoch.key_epoch_id) == Some(&SENDER) && epoch.is_primary
+        })
+        .expect("sender primary epoch")
+        .last_recovery_revision
+}
+
+#[test]
+fn recovery_revision_below_watermark_is_rejected_without_a_write() {
+    let identity = TestSigner::from_seed(8);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    let store = store(state);
+    let service = backup_service(store.clone());
+
+    let recovery_key = Uuid::from_u128(0xdead_beef_0002);
+    block_on(service.put_recovery_backup(SENDER, recovery_backup_body(recovery_key, 1, 4), now()))
+        .expect("revision 1");
+    block_on(service.put_recovery_backup(SENDER, recovery_backup_body(recovery_key, 2, 4), now()))
+        .expect("revision 2");
+
+    let stored_before = block_on(store.recovery_backup(SENDER))
+        .expect("store")
+        .expect("current record");
+    assert_eq!(stored_before.recovery_revision, 2);
+    assert_eq!(store.with(|state| recovery_watermark(state)), 2);
+
+    // Revision 1 is below the watermark 2: rejected before the CAS baseline.
+    expect_code(
+        block_on(service.put_recovery_backup(
+            SENDER,
+            recovery_backup_body(recovery_key, 1, 4),
+            now(),
+        )),
+        FscpV2ErrorCode::RecoveryBackupRevisionBelowWatermark,
+    );
+
+    let stored_after = block_on(store.recovery_backup(SENDER))
+        .expect("store")
+        .expect("current record");
+    assert_eq!(
+        stored_after.recovery_revision, 2,
+        "rejected write keeps the stored revision"
+    );
+    assert_eq!(stored_after.recovery_key_id, recovery_key);
+    assert_eq!(
+        stored_after.record_canonical_json, stored_before.record_canonical_json,
+        "rejected write keeps the stored body byte-identical"
+    );
+    store.with(|state| {
+        assert_eq!(
+            state.recovery_backups.len(),
+            1,
+            "rejected write adds no record"
+        );
+        assert_eq!(
+            recovery_watermark(state),
+            2,
+            "rejected write keeps the watermark"
+        );
+    });
+}
+
+#[test]
+fn recovery_primary_epoch_mismatch_is_rejected_without_a_write() {
+    let identity = TestSigner::from_seed(9);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    let store = store(state);
+    let service = backup_service(store.clone());
+
+    let mut body = recovery_backup_body(Uuid::from_u128(0xdead_beef_0003), 1, 4);
+    body.primary_key_epoch_id = RECEIVER_EPOCH;
+    expect_code(
+        block_on(service.put_recovery_backup(SENDER, body, now())),
+        FscpV2ErrorCode::RecoveryBackupEpochMismatch,
+    );
+
+    assert!(
+        block_on(store.recovery_backup(SENDER))
+            .expect("store")
+            .is_none(),
+        "epoch mismatch writes no record"
+    );
+    store.with(|state| {
+        assert!(
+            state.recovery_backups.is_empty(),
+            "epoch mismatch leaves the store empty"
+        );
+        assert_eq!(
+            recovery_watermark(state),
+            0,
+            "epoch mismatch keeps the watermark"
+        );
+    });
+}
+
+#[test]
+fn recovery_rotation_to_a_new_key_id_keeps_one_v2_record() {
+    let identity = TestSigner::from_seed(10);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    let store = store(state);
+    let service = backup_service(store.clone());
+
+    let first_key = Uuid::from_u128(0xdead_beef_0004);
+    let rotated_key = Uuid::from_u128(0xdead_beef_0005);
+    block_on(service.put_recovery_backup(SENDER, recovery_backup_body(first_key, 1, 4), now()))
+        .expect("first key");
+
+    let rotated = recovery_backup_body(rotated_key, 2, 4);
+    block_on(service.put_recovery_backup(SENDER, rotated.clone(), now())).expect("rotation");
+
+    // The fake store exposes only the single current v2 record per user and has
+    // no legacy v1 row to seed, so v1 hiding is not asserted here.
+    expect_code(
+        block_on(service.get_recovery_backup(SENDER, first_key)),
+        FscpV2ErrorCode::RecoveryBackupNotFound,
+    );
+    let fetched =
+        block_on(service.get_recovery_backup(SENDER, rotated_key)).expect("rotated record");
+    assert_eq!(fetched.recovery_backup.recovery_revision, 2);
+    assert_eq!(fetched.recovery_backup.recovery_key_id, rotated_key);
+    assert_eq!(fetched.watermark.last_recovery_revision, 2);
+
+    let stored = block_on(store.recovery_backup(SENDER))
+        .expect("store")
+        .expect("current record");
+    assert_eq!(stored.recovery_key_id, rotated_key);
+    assert_eq!(stored.recovery_revision, 2);
+    let expected = canonical_json_v2_bytes(&serde_json::to_value(&rotated).expect("rotated json"))
+        .expect("canonical json");
+    assert_eq!(
+        stored.record_canonical_json,
+        String::from_utf8(expected).expect("utf8"),
+        "the single stored record is the rotated body"
+    );
+    store.with(|state| {
+        assert_eq!(
+            state.recovery_backups.len(),
+            1,
+            "rotation keeps exactly one v2 record"
+        );
+    });
 }
 
 // ── POST epochs ─────────────────────────────────────────────────────────────
@@ -1952,6 +2108,60 @@ fn d2d_single_envelope_is_stored_and_fetched() {
     let fetched = block_on(service.get_envelope(SENDER, RECEIVER_EPOCH, RECEIVER_DEVICE))
         .expect("get envelope");
     assert_eq!(fetched.envelope, envelope);
+}
+
+/// §10.4/§17: the 15-minute transport TTL is enforced on the store read. An
+/// envelope past its `expiresAt` is a typed 404 and the failed read leaves the
+/// stored row and the replay map byte-equal (nothing is applied or rewritten).
+#[test]
+fn server_expired_d2d_envelope_is_rejected_without_writing() {
+    let source = TestSigner::from_seed(40);
+    let target = TestSigner::from_seed(41);
+    let mut state = d2d_state(&source, &target);
+    let envelope = d2d_envelope(&source, RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH, 1);
+    let canonical = canonical_json_v2_bytes(&envelope).expect("canonical envelope");
+    let key = (SENDER, RECEIVER_EPOCH, RECEIVER_DEVICE);
+    let stored = FscpV2StoredD2dEnvelope {
+        source_device_uuid: SENDER_DEVICE,
+        recovery_request_id: Uuid::from_u128(0x0d2d),
+        transferred_key_epoch_ids: vec![RECEIVER_EPOCH],
+        envelope_canonical_json: String::from_utf8(canonical).expect("utf8 envelope"),
+        created_at: now() - time::Duration::minutes(16),
+        expires_at: now() - time::Duration::minutes(1),
+    };
+    state.envelopes.insert(key, stored.clone());
+    state.d2d_now = Some(now());
+    let store = store(state);
+    let service = d2d_service(store.clone());
+    let snapshot = |state: &mut FakeState| {
+        (
+            state.accounts.clone(),
+            state.records.clone(),
+            state.envelopes.clone(),
+            state.envelope_bodies.clone(),
+        )
+    };
+    let before = store.with(snapshot);
+
+    let error = block_on(service.get_envelope(SENDER, RECEIVER_EPOCH, RECEIVER_DEVICE))
+        .expect_err("an expired envelope is not served");
+    assert_eq!(
+        error,
+        FscpV2LifecycleReject::NotFound("Recovery envelope not found or expired.".into())
+    );
+    assert_eq!(error.status(), 404);
+    assert!(error.code().is_none(), "the 404 branch carries no §16 code");
+
+    let after = store.with(snapshot);
+    assert_eq!(
+        before, after,
+        "an expired read leaves registry, FSM, and replay state byte-equal"
+    );
+    assert_eq!(
+        after.2.get(&key),
+        Some(&stored),
+        "the expired row stays byte-identical"
+    );
 }
 
 #[test]

@@ -369,6 +369,8 @@ struct FakeState {
     pending_created: HashMap<(Uuid, Uuid, Uuid), OffsetDateTime>,
     envelopes: HashMap<(Uuid, Uuid, Uuid), FscpV2StoredD2dEnvelope>,
     envelope_bodies: HashMap<Uuid, String>,
+    /// Test clock of the D2D envelope TTL (`None` → wall clock, as in production).
+    d2d_now: Option<OffsetDateTime>,
     /// Injected store failure for the recipient device-list read.
     fail_current_primary_epoch: Option<String>,
 }
@@ -1476,7 +1478,9 @@ impl FscpV2Store for FakeStore {
         write: FscpV2D2dEnvelopeWrite,
     ) -> BoxFuture<'a, Result<OffsetDateTime, FscpV2D2dStoreError>> {
         Box::pin(async move {
-            let now = OffsetDateTime::now_utc();
+            let now = self
+                .with(|state| state.d2d_now)
+                .unwrap_or_else(OffsetDateTime::now_utc);
             let mut outcome = Err(FscpV2D2dStoreError::Internal("unset".into()));
             self.with(|state| {
                 let key = (
@@ -1528,7 +1532,9 @@ impl FscpV2Store for FakeStore {
         target_device_uuid: Uuid,
     ) -> BoxFuture<'a, Result<Option<FscpV2StoredD2dEnvelope>, String>> {
         Box::pin(async move {
-            let now = OffsetDateTime::now_utc();
+            let now = self
+                .with(|state| state.d2d_now)
+                .unwrap_or_else(OffsetDateTime::now_utc);
             Ok(self.with(|state| {
                 state
                     .envelopes

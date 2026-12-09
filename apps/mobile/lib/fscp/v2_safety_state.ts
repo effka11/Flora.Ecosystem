@@ -35,7 +35,11 @@ export type V2SafetyStateStoreDeps = Readonly<{
   storage: V2SafetyStateStorage;
 }>;
 
-const KEY_PREFIX = "fscp.v2.safety.v1.";
+/**
+ * Prefix of every persisted safety-state key. The session-end wipe deletes by this prefix, so the
+ * key shape has exactly one owner.
+ */
+export const V2_SAFETY_STATE_KEY_PREFIX = "fscp.v2.safety.v1.";
 
 /** The body of a valid safety number; the length check enforces the exact 128 characters. */
 const SAFETY_NUMBER_HEX_PATTERN = /^[0-9a-f]+$/;
@@ -47,7 +51,7 @@ function storageKey(ownerUserUuid: string, conversationUuid: string): string | n
   if (owner.length === 0 || conversation.length === 0) {
     return null;
   }
-  return `${KEY_PREFIX}${owner}.${conversation}`;
+  return `${V2_SAFETY_STATE_KEY_PREFIX}${owner}.${conversation}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

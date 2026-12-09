@@ -536,3 +536,120 @@ node tools/check_path_names.mjs                                                 
 ```
 
 Residual: генерация CSS/паритет токенов с `apps/web` и a11y-прогон – P4-1b/P6-1/M1-M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 20. Shipped i18n catalog structural gate (2026-12-09)
+
+Scope: **только тесты** – новый integration test `apps/_shared/ui/tests/i18n_catalog_gate.rs` поверх публичного `flora_ui::i18n::{parse_catalog, Catalog}` и типа `flora_tokens::MessagePart`; новых зависимостей нет. Каталоги `i18n/{en,ru,ar}/common.json`, форматтер `apps/_shared/ui/src/i18n.rs`, существующие тесты, `Cargo.toml` и README не менялись; закрытый MF1-список (P4-1a, choice 42) не расширялся.
+
+Контракт: каталоги грузятся `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../i18n/<locale>/common.json"))`, то есть ровно shipped-файлы, а не embedded-копии `flora-tokens`. Ошибка парсинга паникует с локалью и сообщением `I18nError::Catalog`.
+
+| Линза гейта | Что проверяется |
+| --- | --- |
+| Парсинг | каждый из трёх каталогов парсится `flora_ui::i18n::parse_catalog` внутри закрытого MF1-подмножества |
+| Непустота | каждый каталог содержит хотя бы один ключ |
+| Key parity | наборы ключей `en`/`ru`/`ar` совпадают; при расхождении сообщение перечисляет missing/extra keys для `ru` и `ar` относительно `en` |
+| Placeholder parity | по каждому ключу множество `{name}` собирается рекурсивно по `Vec<MessagePart>`, включая placeholder'ы внутри plural-кейсов |
+| Plural parity | по каждому ключу множество `Plural { var, ordinal }` собирается рекурсивно, включая вложенные plural |
+| Locale-specific | case-наборы и CLDR-категории (`en one/other`, `ru one/few/many/other`, `ar zero/one/two/few/many/other`) не сравниваются |
+| Negative self-check | синтетическая пара каталогов: отсутствующий ключ, отсутствующий `{name}`, переименованная plural-переменная – каждый компаратор обязан назвать ключ; идентичные каталоги дают пустой список |
+
+На shipped-каталогах (267 ключей в каждом, единственный plural-ключ – `chat.items.count` с переменной `count`) гейт зелёный: 4 `#[test]` с английскими именами. Известное поведение: placeholder, встречающийся только в locale-exclusive plural-кейсе (например, `ar zero`), гейт посчитает drift'ом; сегодня таких placeholder'ов в каталогах нет.
+
+Проверки:
+
+```sh
+CARGO_INCREMENTAL=0 cargo test -p flora-ui                                              # 63 + 4 + 13 + 3 passed
+CARGO_INCREMENTAL=0 cargo test -p flora-ui --features leptos-ssr                        # 93 + 4 + 13 + 3 passed
+CARGO_INCREMENTAL=0 cargo clippy -p flora-ui --all-targets -- -D warnings               # ok
+CARGO_INCREMENTAL=0 cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings # ok
+cargo fmt --all --check                                                                 # ok
+node tools/doc_lint.mjs                                                                 # 152 markdown files, 0 broken links, 32 legacy FIRA link(s) allowlisted, 0 numeric TTL violations, 0 cross-doc violations
+node tools/check_path_names.mjs                                                         # path-names: ok (3522 paths; baseline 0)
+```
+
+Residual: RTL/long strings и negotiated-locale рендер на экранах – P6-1/M1-M2; parity Kotlin/Swift-каталогов – P7-4b; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 21. People view: Avatar / EmptyState adoption + ssr-only test profile repair (2026-12-09)
+
+Scope: **только adoption** уже отгруженных `flora-ui` primitives в существующем SSR-маршруте `/people` и ремонт дефолтного тестового профиля крейта `social-web-view`. Компоненты `apps/_shared/ui/**` заморожены и не менялись; `Avatar` (`apps/_shared/ui/src/leptos_view.rs` L521) и `EmptyState` (L628) подключены как есть. Новых компонентов, пропсов, зависимостей, маршрутов и изменений CSS/спеки нет; разметка notifications/feed/profile не тронута.
+
+| Файл | Изменение |
+| --- | --- |
+| `apps/social_web/view/src/leptos_view.rs` | `person_card` внутри существующих `Card`/`Stack` теперь первым ребёнком рендерит `<Avatar display_name=person.name.clone() initials=avatar_initials(&person.name)/>` (default Medium). Приватный `avatar_initials(name: &str) -> Option<String>` берёт первый `char` до двух whitespace-слов и uppercas'ит их (Unicode-safe); пустое имя даёт `None`. Имя/хэндл/био/ссылка и hydration-ids не менялись. |
+| `apps/social_web/view/src/leptos_view.rs` | `people_children` при `Some(empty)` рендерит `<EmptyState title=empty/>` (нативные `<section><h2 class="flora-ui-empty-state__title">`) вместо прежнего `<p class="flora-page__intro">`. `found`-абзац, clear-ссылка, форма, `list id` и разметка списка не менялись. |
+| `apps/social_web/view/src/leptos_view.rs` (tests) | Добавлен SSR-тест `people_render_avatars_and_the_empty_state`: непустая выдача – 3 карточки с `flora-ui-avatar flora-ui-avatar--medium`, `role="img" aria-label="Alice"`, fallback-инициал `A`, аватар стоит перед именем в карточке; `q=nobody` – `<section class="flora-ui-empty-state">` с `<h2 class="flora-ui-empty-state__title">`, `Found: 0`, списка нет. Существующие тесты и их assertions не изменялись. |
+| `apps/social_web/view/src/content.rs` (tests) | `settings_resolve_security_forms_and_redact_secrets` и `post_redirect_status_selects_a_localized_notice` помечены `#[cfg(feature = "leptos-ssr")]`: оба вызывают `resolve(Route::Settings)`, который в дефолтном профиле намеренно возвращает `ContentError::MissingSettingsForm` (`#[cfg(not(feature = "leptos-ssr"))]`). Тесты не удалены и не ослаблены; под `--features leptos-ssr` выполняются и проходят. Уникальных helper'ов у них нет – общий `data` не гейтился. |
+
+Проверки (2026-12-09):
+
+```sh
+CARGO_INCREMENTAL=0 cargo test -p social-web-view
+# running 29 tests ... test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+# (baseline: 29 passed / 2 failed – ssr-only тесты; дефолтный профиль теперь зелёный)
+
+CARGO_INCREMENTAL=0 cargo test -p social-web-view --features leptos-ssr
+# running 43 tests ... test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+# (42 до добавления people-теста; оба ssr-gated content-теста выполняются)
+
+CARGO_INCREMENTAL=0 cargo clippy -p social-web-view --all-targets -- -D warnings
+# Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.15s
+
+CARGO_INCREMENTAL=0 cargo clippy -p social-web-view --features leptos-ssr --all-targets -- -D warnings
+# Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.01s
+
+CARGO_INCREMENTAL=0 cargo check -p social-web-view --features leptos-hydrate
+# Finished `dev` profile [unoptimized + debuginfo] target(s) in 11.28s
+
+cargo fmt --all --check
+# ok (exit 0)
+
+node tools/doc_lint.mjs
+# doc-lint: 152 markdown files, 0 broken links, 32 legacy FIRA link(s) allowlisted, 0 numeric TTL violations, 0 cross-doc violations
+
+node tools/check_path_names.mjs
+# path-names: ok (3522 paths; baseline 0)
+```
+
+Residual: `PersonCard` не несёт image URL, поэтому Avatar всегда рендерит initials-fallback; реальные аватары ждут контракт данных. Визуальная проверка RTL/long-name на экране – P6-1/M1-M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 22. Profile view: Avatar / EmptyState adoption on `/profile`, own `/profile` and `/feed` (2026-12-09)
+
+Scope: **только adoption** уже отгруженных `flora-ui` primitives в существующих SSR-маршрутах `/profile`, own `/profile` и `/feed` (P4-1b adoption slice 2, follow-up of §21). Компоненты `apps/_shared/ui/**` заморожены и не менялись; `Avatar` (`apps/_shared/ui/src/leptos_view.rs` L521) и `EmptyState` (L628) подключены как есть. Content model (`content.rs`), notifications, compose-форма, people-маркап, манифесты и i18n-каталоги не менялись; новых компонентов, пропсов, зависимостей и маршрутов нет.
+
+| Файл | Изменение |
+| --- | --- |
+| `apps/social_web/view/src/leptos_view.rs` | `profile_children`: первым ребёнком перед `heading(name)` рендерится `<Avatar display_name=name.clone() initials=avatar_initials(&name)/>` (default Medium); используется существующий приватный helper из §21. `h1`, handle/bio/posts-заголовок, список, back-ссылка и hydration ids не менялись. |
+| `apps/social_web/view/src/leptos_view.rs` | `profile_own_children`: тот же `<Avatar .../>` перед `heading(name)`; viewer-заголовок, public/people/settings-ссылки, список и hydration ids не менялись. |
+| `apps/social_web/view/src/leptos_view.rs` | `feed_children`, `profile_children`, `profile_own_children`: при `Some(empty)` рендерится `<EmptyState title=empty/>` (нативные `<section class="flora-ui-empty-state">` + `<h2 class="flora-ui-empty-state__title">`) вместо прежнего `<p class="flora-page__intro">{empty}</p>`. Абзацы `intro`/`found`, пагинация, compose-ссылка, `list id` и разметка списков не менялись. |
+| `apps/social_web/view/src/leptos_view.rs` (tests) | Добавлен SSR-тест `profiles_render_the_owner_avatar_and_the_empty_state`: (a) `/profile/alice` и own `/profile` рендерят `flora-ui-avatar flora-ui-avatar--medium` с `role="img" aria-label="Alice"` и fallback-инициалом `A`; (b) аватар стоит перед `<h1` в обоих случаях; (c) пустая лента (page 3, end-to-end через `resolve`) рендерит `<section class="flora-ui-empty-state">` с `<h2 ...>No posts yet</h2>` и без `flora-ui-list flora-feed__list`; пустые profile/own-profile ветки (pilot-фикстуры всегда с постами) рендерятся напрямую из content model и дают EmptyState без списка. Существующие тесты и их assertions не изменялись. |
+
+Замечание по post cards: аватары в карточки ленты не добавлены намеренно – `PostCard.author` это URL-сегмент, а не display name; источник display name для ленты – отдельное решение контракта данных.
+
+Проверки (2026-12-09):
+
+```sh
+CARGO_INCREMENTAL=0 cargo test -p social-web-view
+# running 29 tests ... test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+# (leptos_view feature-gated в дефолтном профиле – счётчик не менялся)
+
+CARGO_INCREMENTAL=0 cargo test -p social-web-view --features leptos-ssr
+# running 44 tests ... test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+# (43 до добавления profile-теста)
+
+CARGO_INCREMENTAL=0 cargo clippy -p social-web-view --all-targets -- -D warnings
+# Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.16s
+
+CARGO_INCREMENTAL=0 cargo clippy -p social-web-view --features leptos-ssr --all-targets -- -D warnings
+# Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.05s
+
+cargo fmt --all --check
+# ok (exit 0)
+
+node tools/doc_lint.mjs
+# doc-lint: 153 markdown files, 0 broken links, 32 legacy FIRA link(s) allowlisted, 0 numeric TTL violations, 0 cross-doc violations
+
+node tools/check_path_names.mjs
+# path-names: ok (3523 paths; baseline 0)
+```
+
+Residual: `ProfileContent`/`ProfileOwnContent` не несут image URL, поэтому Avatar всегда рендерит initials-fallback; реальные аватары ждут контракт данных. Визуальная проверка RTL/long-name на экране – P6-1/M1-M2; full Tier 1 остаётся. **Изменения не закоммичены.**

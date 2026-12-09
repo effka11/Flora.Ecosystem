@@ -7,10 +7,13 @@
 
 #[cfg(test)]
 mod delivery {
+    use std::collections::BTreeSet;
+
     use fscp_core::v2::{
-        decode_base64url_strict_v2, device_key_id_v2, encode_base64url_v2, parse_fscp2_wire_v2,
+        EnvelopeErrorV2, decode_base64url_strict_v2, device_key_id_v2, encode_base64url_v2,
+        encode_fscp2_wire_v2, parse_fscp2_wire_v2,
     };
-    use fscp_crypto::v2::{RootKey, X25519Keypair, X25519PublicKey, X25519SecretKey};
+    use fscp_crypto::v2::{MessageKey, RootKey, X25519Keypair, X25519PublicKey, X25519SecretKey};
     use serde_json::{Value, json};
     use uuid::Uuid;
 
@@ -20,7 +23,11 @@ mod delivery {
         check_active_device_activation_v2, device_approve_preimage_v2, plan_re_enrollment_v2,
         validate_pending_device_bundle_shape_v2,
     };
-    use crate::v2::envelope::{OwnEnvelopeRecipientV2, recipient_entry_for_device_v2};
+    use crate::v2::envelope::{
+        OpenedDmEnvelopeV2, OwnEnvelopeRecipientV2, open_verified_dm_envelope_with_message_key_v2,
+        recipient_entry_for_device_v2, verify_dm_envelope_v2,
+    };
+    use crate::v2::error::EnvelopeError;
     use crate::v2::identity::{
         AccountIdentityPublicV2, IdentityBindingVerdictV2, SenderBundleCheckV2, SenderBundleError,
         SenderBundleVerdictV2, check_sender_device_bundle_v2, classify_account_identity_binding_v2,
@@ -31,10 +38,11 @@ mod delivery {
         retry_wire_v2, send_retry_action_v2,
     };
     use crate::v2::peer_sessions::FscpV2PeerSessions;
-    use crate::v2::pqxdh::PqxdhSessionContext;
+    use crate::v2::pqxdh::{PqxdhInitiatorInput, PqxdhSessionContext, derive_pqxdh_initiator};
     use crate::v2::prekeys::{
         LeaseBundleExpectationV2, LeaseFailureV2, LeaseRecoveryV2, PreKeyLeaseError,
-        PreKeyLeaseRequestV2, lease_failure_recovery_v2, verify_prekey_lease_v2,
+        PreKeyLeaseRequestV2, VerifiedPreKeyLeaseV2, lease_failure_recovery_v2,
+        verify_prekey_lease_v2,
     };
     use crate::v2::replay::{
         InboundRejectV2, InboundReplayRejectionV2, InboundReplayVerdictV2, SenderDeviceStatusV2,
@@ -45,6 +53,9 @@ mod delivery {
     use crate::v2::retention::{
         ConsumedPreKeyRetentionV2, PreKeyRetentionError, ReservedPreKeyPrivateHalfV2,
         SignedPreKeyRetentionV2,
+    };
+    use crate::v2::safety_number::{
+        SAFETY_NUMBER_ML_DSA_65_PUBLIC_KEY_BYTES, SafetyNumberIdentityV2, safety_number_v2,
     };
     use crate::v2::session::FscpV2SessionState;
 
@@ -479,6 +490,278 @@ mod delivery {
         ));
     }
 
+    #[test]
+    fn rebind_flow_rejects_the_envelope_and_resets_the_verified_safety_state() {
+        let fixture = SenderFixture::from_golden();
+        let conversation =
+            Uuid::parse_str("44444444-4444-4444-8444-444444444444").expect("conversation");
+        let own = SafetyNumberIdentityV2 {
+            user_uuid: Uuid::parse_str("55555555-5555-4555-8555-555555555555").expect("own user"),
+            key_epoch_id: Uuid::parse_str("66666666-6666-4666-8666-666666666666")
+                .expect("own epoch"),
+            ed25519_public_key: [1_u8; 32],
+            ml_dsa_65_public_key: vec![2_u8; SAFETY_NUMBER_ML_DSA_65_PUBLIC_KEY_BYTES],
+        };
+
+        // The verified safety state: the sender identity the user confirmed
+        // out of band, and the §9 number derived from it.
+        let verified_identity =
+            AccountIdentityPublicV2::from_public_keys([9_u8; 32], vec![7_u8; 1952])
+                .expect("verified identity");
+        let verified_sender = SafetyNumberIdentityV2 {
+            user_uuid: fixture.user,
+            key_epoch_id: fixture.epoch,
+            ed25519_public_key: *verified_identity.ed25519_public_key(),
+            ml_dsa_65_public_key: verified_identity.ml_dsa_65_public_key().to_vec(),
+        };
+        let verified_number =
+            safety_number_v2(&conversation, &own, &verified_sender).expect("verified number");
+        let mut safety_verified = true;
+        let mut safety_key_changed = false;
+
+        // The envelope's sender bundle carries another account identity for the
+        // same (senderUserUuid, keyEpochId): a §6.5 identity rebind (D54).
+        let bundle_identity = AccountIdentityPublicV2::from_active_bundle(&fixture.bundle)
+            .expect("verified bundle identity");
+        let verdict =
+            classify_account_identity_binding_v2(&bundle_identity, Some(&verified_identity), None);
+        assert_eq!(verdict, IdentityBindingVerdictV2::Rebind);
+        assert_eq!(
+            fixture.check(Some(&verified_identity), None),
+            Err(SenderBundleError::IdentityRebind)
+        );
+        assert_eq!(SenderBundleError::IdentityRebind.code(), "identity_rebind");
+
+        // The typed verdict drives the surface: reject, key-change warning and
+        // a verified/safety reset.
+        let action = identity_verdict_action_v2(verdict);
+        assert!(action.reject);
+        safety_key_changed |= action.key_change_warning;
+        safety_verified &= !action.reset_verified_state;
+
+        // The number the user verified no longer matches the bundle identity.
+        let current_sender = SafetyNumberIdentityV2 {
+            user_uuid: fixture.user,
+            key_epoch_id: fixture.epoch,
+            ed25519_public_key: *bundle_identity.ed25519_public_key(),
+            ml_dsa_65_public_key: bundle_identity.ml_dsa_65_public_key().to_vec(),
+        };
+        let current_number =
+            safety_number_v2(&conversation, &own, &current_sender).expect("current number");
+        assert!(!verified_number.matches(current_number.as_str()));
+
+        assert!(!safety_verified);
+        assert!(safety_key_changed);
+    }
+
+    // -----------------------------------------------------------------------
+    // Client verify order (§6.4/§6.5, FCS2-6-B)
+    // -----------------------------------------------------------------------
+
+    fn golden_envelope_value() -> Value {
+        envelope_golden()["message"]["envelope"].clone()
+    }
+
+    fn golden_wire() -> String {
+        envelope_golden()["message"]["wire"]
+            .as_str()
+            .expect("golden wire")
+            .to_string()
+    }
+
+    /// The handshake-carrying recipient of the golden envelope: own entry,
+    /// `sessionId` and the one-time pre-key the sender selected.
+    fn golden_handshake_recipient() -> (OwnEnvelopeRecipientV2, String, String) {
+        let golden = envelope_golden();
+        let entry = &golden["message"]["envelope"]["recipients"][1];
+        let own = OwnEnvelopeRecipientV2 {
+            user_uuid: uuid(&entry["userUuid"]),
+            device_uuid: uuid(&entry["deviceUuid"]),
+            device_key_id: uuid(&entry["recipientDeviceKeyId"]),
+        };
+        let session_id = entry["ratchetHeader"]["sessionIdBase64Url"]
+            .as_str()
+            .expect("golden session id")
+            .to_string();
+        let one_time_pre_key_id = entry["handshake"]["recipientOneTimePreKeyId"]
+            .as_str()
+            .expect("golden one-time pre-key id")
+            .to_string();
+        (own, session_id, one_time_pre_key_id)
+    }
+
+    fn golden_handshake_message_key() -> MessageKey {
+        let golden = envelope_golden();
+        let message_key_hex = golden["message"]["recipients"][1]["messageKeyHex"]
+            .as_str()
+            .expect("golden message key");
+        MessageKey::from_bytes(
+            hex::decode(message_key_hex)
+                .expect("message key hex")
+                .try_into()
+                .expect("message key length"),
+        )
+    }
+
+    /// Test-local host that mirrors the documented client order with the live
+    /// production entry points: the sender verify yields the only token the
+    /// unwrap accepts, so a rejected wire cannot reach the responder KEM or the
+    /// body unwrap. The counters live here because the crate exposes no host
+    /// trait.
+    #[derive(Default)]
+    struct CountingInboundHost {
+        unwrap_attempts: usize,
+        decapsulation_attempts: usize,
+        consumed_pre_keys: ConsumedPreKeyRetentionV2,
+    }
+
+    impl CountingInboundHost {
+        fn new() -> Self {
+            Self::default()
+        }
+
+        fn receive(
+            &mut self,
+            wire: &str,
+            own: &OwnEnvelopeRecipientV2,
+            message_key: &MessageKey,
+        ) -> Result<OpenedDmEnvelopeV2, EnvelopeError> {
+            let verified = verify_dm_envelope_v2(wire)?;
+            let recipient = recipient_entry_for_device_v2(verified.envelope(), own)?.clone();
+            if recipient.handshake.is_some() {
+                self.decapsulation_attempts += 1;
+            }
+            self.unwrap_attempts += 1;
+            let opened =
+                open_verified_dm_envelope_with_message_key_v2(&verified, own, message_key)?;
+            if let Some(handshake) = &recipient.handshake
+                && let Some(pre_key_id) = handshake.recipient_one_time_pre_key_id
+            {
+                self.consumed_pre_keys
+                    .note_referencing_message(
+                        &pre_key_id.to_string(),
+                        verified.envelope().sender_device_uuid,
+                        &recipient.ratchet_header.session_id_base64_url,
+                    )
+                    .expect("first reference to a consumed one-time pre-key");
+            }
+            Ok(opened)
+        }
+    }
+
+    #[test]
+    fn invalid_sender_signature_is_rejected_before_unwrap_and_consumes_no_opk() {
+        let (own, session_id, one_time_pre_key_id) = golden_handshake_recipient();
+        let message_key = golden_handshake_message_key();
+        let mut host = CountingInboundHost::new();
+
+        // Both hybrid halves are covered: the Ed25519 half complements the
+        // ML-DSA-65 tamper exercised by the envelope module tests.
+        let envelope = golden_envelope_value();
+        for field in ["ed25519Base64Url", "mlDsa65Base64Url"] {
+            let mut tampered = envelope.clone();
+            let signature = tampered["senderSignature"][field]
+                .as_str()
+                .expect("signature half")
+                .to_string();
+            let first = if signature.starts_with('A') { "B" } else { "A" };
+            tampered["senderSignature"][field] = json!(format!("{first}{}", &signature[1..]));
+            let wire = encode_fscp2_wire_v2(&tampered).expect("tampered wire");
+
+            let error = host
+                .receive(&wire, &own, &message_key)
+                .expect_err("a tampered hybrid signature must be rejected");
+            assert!(
+                matches!(
+                    &error,
+                    EnvelopeError::Core(EnvelopeErrorV2::SignatureRejected(_))
+                ),
+                "{field}: expected SignatureRejected, got {error:?}"
+            );
+            assert_eq!(error.code(), "envelope_rejected", "{field}");
+            assert_eq!(host.unwrap_attempts, 0, "{field}: no unwrap before verify");
+            assert_eq!(
+                host.decapsulation_attempts, 0,
+                "{field}: no KEM decapsulation before verify"
+            );
+            assert!(
+                host.consumed_pre_keys.retained_pre_key_ids().is_empty(),
+                "{field}: a rejected wire consumes no one-time pre-key"
+            );
+            assert_eq!(
+                host.consumed_pre_keys
+                    .undecrypted_references(&one_time_pre_key_id),
+                0,
+                "{field}: the one-time pre-key counters stay unchanged"
+            );
+        }
+
+        // Control: the same host opens the untampered golden wire, so the zero
+        // counters above are not vacuous.
+        host.receive(&golden_wire(), &own, &message_key)
+            .expect("golden wire opens");
+        assert_eq!(host.unwrap_attempts, 1);
+        assert_eq!(host.decapsulation_attempts, 1);
+        assert_eq!(
+            host.consumed_pre_keys
+                .undecrypted_references(&one_time_pre_key_id),
+            1
+        );
+        assert_eq!(
+            host.consumed_pre_keys
+                .owning_handshake(&one_time_pre_key_id),
+            Some((
+                Uuid::parse_str("22222222-2222-4222-8222-222222222222").expect("sender device"),
+                session_id.as_str(),
+            ))
+        );
+    }
+
+    #[test]
+    fn bundle_identity_mismatch_is_rejected_before_unwrap() {
+        let (own, _, one_time_pre_key_id) = golden_handshake_recipient();
+        let message_key = golden_handshake_message_key();
+        let mut host = CountingInboundHost::new();
+
+        // The tampered field also breaks the signature preimage, yet the bundle
+        // identity check reports first: a signature error here would mean the
+        // §6.4 bundle-before-signature order was lost.
+        for (field, foreign) in [
+            ("senderUserUuid", "99999999-9999-4999-8999-999999999999"),
+            ("senderDeviceUuid", "88888888-8888-4888-8888-888888888888"),
+            ("keyEpochId", "cccccccc-cccc-4ccc-8ccc-cccccccccccc"),
+        ] {
+            let mut tampered = golden_envelope_value();
+            tampered[field] = json!(foreign);
+            let wire = encode_fscp2_wire_v2(&tampered).expect("tampered wire");
+
+            let error = host
+                .receive(&wire, &own, &message_key)
+                .expect_err("a foreign sender identity must be rejected");
+            assert_eq!(
+                error,
+                EnvelopeError::Core(EnvelopeErrorV2::Malformed(
+                    "senderDeviceKeyBundle identity differs from the envelope"
+                )),
+                "{field}: the bundle identity check must run before the signature"
+            );
+            assert_eq!(host.unwrap_attempts, 0, "{field}: no unwrap");
+            assert_eq!(
+                host.decapsulation_attempts, 0,
+                "{field}: no KEM decapsulation"
+            );
+            assert!(
+                host.consumed_pre_keys.retained_pre_key_ids().is_empty(),
+                "{field}: no one-time pre-key is consumed"
+            );
+            assert_eq!(
+                host.consumed_pre_keys
+                    .undecrypted_references(&one_time_pre_key_id),
+                0
+            );
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Pre-key lease (§3.3, D43/D55/D63)
     // -----------------------------------------------------------------------
@@ -592,6 +875,140 @@ mod delivery {
             verify_prekey_lease_v2(&bundle, &bad_date, &expectation, None).err(),
             Some(PreKeyLeaseError::Malformed("expiresAt"))
         );
+    }
+
+    /// Test-local sender that keeps the lease token as the only way to reach
+    /// Encaps: the real PQXDH initiator derivation runs only after
+    /// [`verify_prekey_lease_v2`] accepted the bundle, owner, expiry and the
+    /// signed one-time pre-key.
+    struct LeaseSenderFake {
+        available_one_time_pre_keys: BTreeSet<String>,
+        encapsulation_attempts: usize,
+        consumed_one_time_pre_keys: Vec<String>,
+    }
+
+    impl LeaseSenderFake {
+        fn new(one_time_pre_key_id: &str) -> Self {
+            Self {
+                available_one_time_pre_keys: BTreeSet::from([one_time_pre_key_id.to_string()]),
+                encapsulation_attempts: 0,
+                consumed_one_time_pre_keys: Vec::new(),
+            }
+        }
+
+        fn send_with_lease(
+            &mut self,
+            bundle: &Value,
+            lease: &Value,
+            expectation: &LeaseBundleExpectationV2,
+        ) -> Result<VerifiedPreKeyLeaseV2, PreKeyLeaseError> {
+            let verified = verify_prekey_lease_v2(bundle, lease, expectation, None)?;
+            let pre_key_id = verified.pre_key_id_string();
+            assert!(
+                self.available_one_time_pre_keys.contains(&pre_key_id),
+                "encapsulation targets an available one-time pre-key"
+            );
+            self.encapsulation_attempts += 1;
+            let material = verified
+                .bundle()
+                .pqxdh_public_material(Some(&pre_key_id))
+                .expect("the leased pre-key is inside the signed bundle");
+            derive_pqxdh_initiator(&PqxdhInitiatorInput {
+                sender_user_uuid: Uuid::parse_str("99999999-9999-4999-8999-999999999999")
+                    .expect("sender user"),
+                sender_device_uuid: expectation.sender_device_uuid,
+                sender_key_epoch_id: Uuid::parse_str("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+                    .expect("sender epoch"),
+                recipient_user_uuid: expectation.recipient_user_uuid,
+                recipient_device_uuid: expectation.recipient_device_uuid,
+                recipient_key_epoch_id: verified.bundle().key_epoch_id(),
+                initiator_identity_dh_secret_key: &X25519SecretKey::from_bytes([2_u8; 32]),
+                initiator_ephemeral_dh_secret_key: &X25519SecretKey::from_bytes([3_u8; 32]),
+                recipient: &material,
+                ml_kem_encapsulation_random: [4_u8; 32],
+            })
+            .expect("encapsulation");
+            assert!(
+                self.available_one_time_pre_keys.remove(&pre_key_id),
+                "a successful Encaps consumes the one-time pre-key"
+            );
+            self.consumed_one_time_pre_keys.push(pre_key_id);
+            Ok(verified)
+        }
+    }
+
+    #[test]
+    fn foreign_lease_aborts_before_encapsulation_and_consumes_no_opk() {
+        let bundle = published_bundle();
+        let pre_key_id = "66666666-6666-4666-8666-666666666666";
+        let lease = lease_descriptor(pre_key_id, sender_device_uuid(), "2026-12-01T00:00:00.000Z");
+        let expectation = lease_expectation();
+
+        // Control: the matching lease reaches the real Encaps and consumes the
+        // leased one-time pre-key, so the zero counters below are not vacuous.
+        let mut sender = LeaseSenderFake::new(pre_key_id);
+        let verified = sender
+            .send_with_lease(&bundle, &lease, &expectation)
+            .expect("a matching lease encapsulates");
+        assert_eq!(verified.pre_key_id_string(), pre_key_id);
+        assert_eq!(sender.encapsulation_attempts, 1);
+        assert_eq!(
+            sender.consumed_one_time_pre_keys,
+            vec![pre_key_id.to_string()]
+        );
+        assert!(sender.available_one_time_pre_keys.is_empty());
+
+        let mut foreign_owner = lease.clone();
+        foreign_owner["reservedByDeviceUuid"] = json!(Uuid::nil().to_string());
+        let mut foreign_device = expectation;
+        foreign_device.recipient_device_uuid = Uuid::nil();
+        let mut foreign_user = expectation;
+        foreign_user.recipient_user_uuid = Uuid::nil();
+        let mut foreign_device_key = expectation;
+        foreign_device_key.requested_device_key_id = Uuid::nil();
+
+        for (case, expectation, lease, expected) in [
+            (
+                "lease reserved by a foreign device",
+                expectation,
+                foreign_owner,
+                PreKeyLeaseError::LeaseOwnerMismatch,
+            ),
+            (
+                "bundle of a foreign device",
+                foreign_device,
+                lease.clone(),
+                PreKeyLeaseError::DeviceMismatch,
+            ),
+            (
+                "bundle of a foreign user",
+                foreign_user,
+                lease.clone(),
+                PreKeyLeaseError::UserMismatch,
+            ),
+            (
+                "bundle with a foreign deviceKeyId",
+                foreign_device_key,
+                lease.clone(),
+                PreKeyLeaseError::DeviceKeyIdMismatch,
+            ),
+        ] {
+            let mut sender = LeaseSenderFake::new(pre_key_id);
+            let error = sender
+                .send_with_lease(&bundle, &lease, &expectation)
+                .expect_err("a foreign lease must abort the send");
+            assert_eq!(error, expected, "{case}");
+            assert_eq!(sender.encapsulation_attempts, 0, "{case}: no Encaps");
+            assert!(
+                sender.consumed_one_time_pre_keys.is_empty(),
+                "{case}: no one-time pre-key is consumed"
+            );
+            assert_eq!(
+                sender.available_one_time_pre_keys,
+                BTreeSet::from([pre_key_id.to_string()]),
+                "{case}: the one-time pre-key stays available"
+            );
+        }
     }
 
     #[test]

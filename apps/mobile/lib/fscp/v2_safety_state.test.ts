@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { V2SafetyIdentity } from "./v2_safety_number";
 import {
   createV2SafetyStateStore,
+  V2_SAFETY_STATE_KEY_PREFIX,
   type V2SafetyStateStorage,
   type V2SafetyStoredState,
 } from "./v2_safety_state";
@@ -167,6 +168,18 @@ describe("createV2SafetyStateStore", () => {
 
     expect([...entries.keys()]).toEqual([KEY]);
     expect(await store.load(` ${OWNER} `, `${CONVERSATION}\t`)).toEqual(STORED);
+  });
+
+  it("exports the key prefix and builds the key from it", async () => {
+    expect(V2_SAFETY_STATE_KEY_PREFIX).toBe("fscp.v2.safety.v1.");
+    const { storage, entries } = fakeStorage();
+
+    await createV2SafetyStateStore({ storage }).save(OWNER, CONVERSATION, STORED);
+
+    expect([...entries.keys()]).toEqual([
+      `${V2_SAFETY_STATE_KEY_PREFIX}${OWNER}.${CONVERSATION}`,
+    ]);
+    expect([...entries.keys()]).toEqual([KEY]);
   });
 
   it("treats a blank owner or conversation as no record and no storage call", async () => {

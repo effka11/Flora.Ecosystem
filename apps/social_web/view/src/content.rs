@@ -2047,6 +2047,7 @@ mod tests {
         assert!(body.error.is_some());
     }
 
+    #[cfg(feature = "leptos-ssr")]
     #[test]
     fn settings_resolve_security_forms_and_redact_secrets() {
         let mut request = data(Route::Settings);
@@ -2128,6 +2129,7 @@ mod tests {
         assert!(matches!(error, ContentError::MissingSettingsForm));
     }
 
+    #[cfg(feature = "leptos-ssr")]
     #[test]
     fn post_redirect_status_selects_a_localized_notice() {
         assert_eq!(

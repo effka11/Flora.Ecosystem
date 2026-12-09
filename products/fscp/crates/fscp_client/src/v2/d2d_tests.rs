@@ -39,6 +39,8 @@ mod d2d {
     };
     use crate::v2::device::PendingDeviceBundleV2;
     use crate::v2::error::{D2dRecoveryError, DeviceApproveError};
+    use crate::v2::prekeys::{LeaseBundleExpectationV2, PreKeyLeaseError, verify_prekey_lease_v2};
+    use crate::v2::retention::ReservedPreKeyPrivateHalfV2;
 
     // -----------------------------------------------------------------------
     // Fixtures
@@ -155,6 +157,7 @@ mod d2d {
         identity_dh_public_key_base64_url: String,
         signed_pre_key_ml_kem_public_key_base64_url: String,
         signed_pre_key_id: Uuid,
+        one_time_pre_key_ids: Vec<Uuid>,
     }
 
     /// A signed `UserDeviceKey` v2: pending when `identity` is `None`.
@@ -175,7 +178,17 @@ mod d2d {
             "signedPreKeyDhPublicKeyBase64Url": encode_base64url_v2(&[0x22; 32]),
             "signedPreKeyMlKemPublicKeyBase64Url":
                 spec.signed_pre_key_ml_kem_public_key_base64_url,
-            "oneTimePreKeys": [],
+            "oneTimePreKeys": spec
+                .one_time_pre_key_ids
+                .iter()
+                .map(|pre_key_id| {
+                    json!({
+                        "preKeyId": pre_key_id.to_string(),
+                        "dhPublicKeyBase64Url": encode_base64url_v2(&[0x26; 32]),
+                        "mlKemPublicKeyBase64Url": encode_base64url_v2(&[0x27; 1184]),
+                    })
+                })
+                .collect::<Vec<Value>>(),
             "previewKey": Value::Null,
         });
         if let Some(identity) = spec.identity {
@@ -264,6 +277,7 @@ mod d2d {
                 identity_dh_public_key_base64_url: target_secrets.dh_public(),
                 signed_pre_key_ml_kem_public_key_base64_url: target_secrets.kem_public(),
                 signed_pre_key_id: uuid(40),
+                one_time_pre_key_ids: Vec::new(),
             });
             let source_bundle = device_bundle(&BundleSpec {
                 user_uuid: user(),
@@ -274,6 +288,7 @@ mod d2d {
                 identity_dh_public_key_base64_url: encode_base64url_v2(&[0x24; 32]),
                 signed_pre_key_ml_kem_public_key_base64_url: encode_base64url_v2(&[0x25; 1184]),
                 signed_pre_key_id: uuid(41),
+                one_time_pre_key_ids: Vec::new(),
             });
             Self {
                 source_key,
@@ -1200,6 +1215,117 @@ mod d2d {
             error.code(),
             "messaging.e2e.devices.recover_key_envelope_invalid"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Pre-key lease snapshot (§17 `fscp_v2_prekey_lease_snapshot`)
+    // -----------------------------------------------------------------------
+
+    /// One signed snapshot carries the whole published pool. An empty pool
+    /// cannot contain the leased OPK, and an OPK appended after signing is
+    /// outside the snapshot signature: both fail the pre-Encapsulation verifier
+    /// with a typed error and leave the reserved private half untouched.
+    #[test]
+    fn empty_opk_pool_snapshot_is_rejected_before_encapsulation() {
+        let device_key = HybridKey::new(0x2b);
+        let identity = HybridKey::new(0x2c);
+        let secrets = TargetSecrets::new(0x2d);
+        let signed_empty = device_bundle(&BundleSpec {
+            user_uuid: user(),
+            device_uuid: target_device(),
+            key_epoch_id: epoch(),
+            device_key: &device_key,
+            identity: Some(&identity),
+            identity_dh_public_key_base64_url: secrets.dh_public(),
+            signed_pre_key_ml_kem_public_key_base64_url: secrets.kem_public(),
+            signed_pre_key_id: uuid(40),
+            one_time_pre_key_ids: Vec::new(),
+        });
+        let expectation = LeaseBundleExpectationV2 {
+            recipient_user_uuid: user(),
+            recipient_device_uuid: target_device(),
+            requested_device_key_id: device_key_id_v2(&user(), &target_device(), &epoch()),
+            sender_device_uuid: source_device(),
+            now_unix_seconds: 1_700_000_000,
+        };
+        let reserved = ReservedPreKeyPrivateHalfV2::new(&uuid(61).to_string());
+        let reserved_before = reserved.clone();
+        let lease = json!({
+            "leaseId": uuid(60).to_string(),
+            "reservedByDeviceUuid": source_device().to_string(),
+            "expiresAt": "2026-12-01T00:00:00.000Z",
+            "preKeyId": reserved.pre_key_id(),
+        });
+        let snapshot_bytes =
+            canonical_json_v2_bytes(&signed_empty).expect("signed snapshot canonical");
+
+        let error = verify_prekey_lease_v2(&signed_empty, &lease, &expectation, None)
+            .expect_err("an empty pool cannot contain the leased pre-key");
+        assert_eq!(error, PreKeyLeaseError::PreKeyNotInSignedBundle);
+        assert_eq!(error.code(), "prekey_lease_request_invalid");
+        assert_eq!(
+            canonical_json_v2_bytes(&signed_empty).expect("signed snapshot canonical"),
+            snapshot_bytes,
+            "a rejected snapshot stays byte-identical"
+        );
+        assert_eq!(
+            reserved, reserved_before,
+            "no OPK is consumed before Encaps"
+        );
+        assert!(!reserved.may_delete());
+
+        // The signature covers the pool itself: a pool entry appended after
+        // signing makes the snapshot forged and is rejected by the bundle
+        // verifier before the lease descriptor is read.
+        let mut forged = signed_empty.clone();
+        forged["oneTimePreKeys"] = json!([{
+            "preKeyId": reserved.pre_key_id(),
+            "dhPublicKeyBase64Url": encode_base64url_v2(&[0x28; 32]),
+            "mlKemPublicKeyBase64Url": encode_base64url_v2(&[0x29; 1184]),
+        }]);
+        let error = verify_prekey_lease_v2(&forged, &lease, &expectation, None)
+            .expect_err("an appended pool entry breaks the snapshot signature");
+        assert_eq!(
+            error,
+            PreKeyLeaseError::BundleRejected(
+                "pqxdh: device bundle rejected: FCS-2 hybrid signature: Ed25519 verification failed"
+                    .into()
+            )
+        );
+        assert_eq!(error.code(), "envelope_rejected");
+        assert_eq!(
+            reserved, reserved_before,
+            "a forged snapshot consumes no OPK"
+        );
+        assert!(!reserved.may_delete());
+
+        // Control: the same snapshot shape with a signed pool verifies, so the
+        // negatives above are about the pool and its signature, not the shape.
+        let opk = uuid(62);
+        let signed_with_pool = device_bundle(&BundleSpec {
+            user_uuid: user(),
+            device_uuid: target_device(),
+            key_epoch_id: epoch(),
+            device_key: &device_key,
+            identity: Some(&identity),
+            identity_dh_public_key_base64_url: secrets.dh_public(),
+            signed_pre_key_ml_kem_public_key_base64_url: secrets.kem_public(),
+            signed_pre_key_id: uuid(40),
+            one_time_pre_key_ids: vec![opk],
+        });
+        let verified = verify_prekey_lease_v2(
+            &signed_with_pool,
+            &json!({
+                "leaseId": uuid(63).to_string(),
+                "reservedByDeviceUuid": source_device().to_string(),
+                "expiresAt": "2026-12-01T00:00:00.000Z",
+                "preKeyId": opk.to_string(),
+            }),
+            &expectation,
+            None,
+        )
+        .expect("a signed pool verifies");
+        assert_eq!(verified.pre_key_id(), opk);
     }
 
     // -----------------------------------------------------------------------

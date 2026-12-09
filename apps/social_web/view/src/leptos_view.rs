@@ -7,7 +7,9 @@
 //! [`HydrationAttributes`], so localization, list identity and the hydration
 //! signature cannot drift between server and client.
 
-use flora_ui::leptos_view::{Button, Card, Field, Form, HiddenInput, List, Stack, Text};
+use flora_ui::leptos_view::{
+    Avatar, Button, Card, EmptyState, Field, Form, HiddenInput, List, Stack, Text,
+};
 use flora_ui::{
     ButtonType, ButtonVariant, FormMethod, Heading, InputType, ListKind, StackGap, TextTone,
 };
@@ -285,7 +287,7 @@ fn feed_children(route_key: &str, feed: FeedContent) -> Vec<AnyView> {
         );
     }
     if let Some(empty) = empty {
-        children.push(view! { <p class="flora-page__intro">{empty}</p> }.into_any());
+        children.push(view! { <EmptyState title=empty/> }.into_any());
     }
     if !posts.is_empty() {
         let items: Vec<AnyView> = posts.into_iter().map(post_card).collect();
@@ -348,13 +350,14 @@ fn profile_children(route_key: &str, profile: ProfileContent) -> Vec<AnyView> {
         back_label,
     } = profile;
     let mut children = vec![
+        view! { <Avatar display_name=name.clone() initials=avatar_initials(&name)/> }.into_any(),
         heading(name),
         view! { <p class="flora-page__intro">{handle}</p> }.into_any(),
         view! { <p class="flora-profile__bio">{bio}</p> }.into_any(),
         view! { <Text content=posts_label.clone() heading=Some(Heading::H2)/> }.into_any(),
     ];
     if let Some(empty) = empty {
-        children.push(view! { <p class="flora-page__intro">{empty}</p> }.into_any());
+        children.push(view! { <EmptyState title=empty/> }.into_any());
     }
     if let Some(list) = profile_posts_list(route_key, "profile", posts_label, posts) {
         children.push(list);
@@ -378,13 +381,14 @@ fn profile_own_children(route_key: &str, profile: ProfileOwnContent) -> Vec<AnyV
         back_label,
     } = profile;
     let mut children = vec![
+        view! { <Avatar display_name=name.clone() initials=avatar_initials(&name)/> }.into_any(),
         heading(name),
         view! { <p class="flora-page__intro">{handle}</p> }.into_any(),
         view! { <p class="flora-profile__bio">{bio}</p> }.into_any(),
         view! { <Text content=posts_label.clone() heading=Some(Heading::H2)/> }.into_any(),
     ];
     if let Some(empty) = empty {
-        children.push(view! { <p class="flora-page__intro">{empty}</p> }.into_any());
+        children.push(view! { <EmptyState title=empty/> }.into_any());
     }
     if let Some(list) = profile_posts_list(route_key, "profile-own", posts_label, posts) {
         children.push(list);
@@ -620,7 +624,7 @@ fn people_children(route_key: &str, people: PeopleContent) -> Vec<AnyView> {
     }
     children.push(view! { <p class="flora-page__intro">{found}</p> }.into_any());
     if let Some(empty) = empty {
-        children.push(view! { <p class="flora-page__intro">{empty}</p> }.into_any());
+        children.push(view! { <EmptyState title=empty/> }.into_any());
     }
     if !people.is_empty() {
         let items: Vec<AnyView> = people.into_iter().map(person_card).collect();
@@ -637,14 +641,28 @@ fn people_children(route_key: &str, people: PeopleContent) -> Vec<AnyView> {
     children
 }
 
+/// Uppercases the first character of up to two whitespace-separated words.
+fn avatar_initials(name: &str) -> Option<String> {
+    let mut words = name.split_whitespace();
+    let first = words.next()?.chars().next()?;
+    let mut initials = String::with_capacity(8);
+    initials.extend(first.to_uppercase());
+    if let Some(second) = words.next().and_then(|word| word.chars().next()) {
+        initials.extend(second.to_uppercase());
+    }
+    Some(initials)
+}
+
 fn person_card(person: PersonCard) -> AnyView {
     let handle = person.handle.clone();
     let item_id = hydration::item_node("person", &handle).dom_attr();
     let link_id = hydration::link_node_scoped("person-profile", &person.href, &handle).dom_attr();
+    let initials = avatar_initials(&person.name);
     view! {
         <li data-flora-id=item_id>
             <Card>
                 <Stack gap=StackGap::Fine>
+                    <Avatar display_name=person.name.clone() initials=initials/>
                     <h2 class="flora-post__title">{person.name}</h2>
                     <p class="flora-post__meta">{handle}</p>
                     <p class="flora-post__excerpt">{person.bio}</p>
@@ -1093,6 +1111,171 @@ mod tests {
         assert!(profile_html.contains("href=\"/feed\""));
         assert!(profile_html.contains("class=\"flora-ui-list flora-profile__posts\""));
         assert!(profile_html.contains("data-flora-id=\""));
+    }
+
+    #[test]
+    fn people_render_avatars_and_the_empty_state() {
+        let origin = "https://social.flora-s.net".to_string();
+        let data = PageData::new(
+            Route::People { query: None },
+            Locale::En,
+            origin.clone(),
+            Theme::Dark,
+        );
+        let html = body(
+            resolve(&data).expect("people"),
+            hydration::attributes(&data).expect("hydration"),
+        )
+        .into_view()
+        .to_html();
+        assert!(html.contains("class=\"flora-ui-list flora-people__list\""));
+        assert!(html.contains("Found: 3"));
+        assert_eq!(
+            html.matches("class=\"flora-ui-avatar flora-ui-avatar--medium\"")
+                .count(),
+            3,
+            "one avatar per pilot profile"
+        );
+        assert!(html.contains("role=\"img\" aria-label=\"Alice\""));
+        assert!(
+            html.contains(">A</span>"),
+            "Alice falls back to one initial"
+        );
+        let avatar_at = html.find("flora-ui-avatar").expect("avatar");
+        let name_at = html
+            .find("<h2 class=\"flora-post__title\">Alice")
+            .expect("card name");
+        assert!(avatar_at < name_at, "the avatar precedes the card name");
+
+        let empty_data = PageData::new(
+            Route::People {
+                query: Some("nobody".to_string()),
+            },
+            Locale::En,
+            origin,
+            Theme::Dark,
+        );
+        let empty_html = body(
+            resolve(&empty_data).expect("empty people"),
+            hydration::attributes(&empty_data).expect("hydration"),
+        )
+        .into_view()
+        .to_html();
+        assert!(empty_html.contains("<section class=\"flora-ui-empty-state\""));
+        assert!(empty_html.contains("<h2 class=\"flora-ui-empty-state__title\""));
+        assert!(empty_html.contains("Found: 0"));
+        assert!(!empty_html.contains("flora-ui-list flora-people__list"));
+    }
+
+    #[test]
+    fn profiles_render_the_owner_avatar_and_the_empty_state() {
+        let origin = "https://social.flora-s.net".to_string();
+        let profile_data = PageData::new(
+            Route::Profile {
+                username: "alice".to_string(),
+            },
+            Locale::En,
+            origin.clone(),
+            Theme::Dark,
+        );
+        let html = body(
+            resolve(&profile_data).expect("profile"),
+            hydration::attributes(&profile_data).expect("hydration"),
+        )
+        .into_view()
+        .to_html();
+        assert!(html.contains("class=\"flora-ui-avatar flora-ui-avatar--medium\""));
+        assert!(html.contains("role=\"img\" aria-label=\"Alice\""));
+        assert!(
+            html.contains(">A</span>"),
+            "Alice falls back to one initial"
+        );
+        let avatar_at = html.find("flora-ui-avatar").expect("avatar");
+        let heading_at = html.find("<h1").expect("profile heading");
+        assert!(
+            avatar_at < heading_at,
+            "the owner avatar precedes the profile heading"
+        );
+        assert!(html.contains("class=\"flora-ui-list flora-profile__posts\""));
+
+        let mut own_data = PageData::new(Route::ProfileOwn, Locale::En, origin, Theme::Dark);
+        own_data.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        let own_html = body(
+            resolve(&own_data).expect("own profile"),
+            hydration::attributes(&own_data).expect("hydration"),
+        )
+        .into_view()
+        .to_html();
+        assert!(own_html.contains("class=\"flora-ui-avatar flora-ui-avatar--medium\""));
+        assert!(own_html.contains("role=\"img\" aria-label=\"Alice\""));
+        let own_avatar_at = own_html.find("flora-ui-avatar").expect("own avatar");
+        let own_heading_at = own_html.find("<h1").expect("own profile heading");
+        assert!(
+            own_avatar_at < own_heading_at,
+            "the owner avatar precedes the own-profile heading"
+        );
+
+        // Page three is past the pilot feed: it renders the native empty state
+        // instead of a list.
+        let empty_feed = feed_request(3);
+        let empty_html = body(
+            resolve(&empty_feed).expect("empty feed"),
+            hydration::attributes(&empty_feed).expect("hydration"),
+        )
+        .into_view()
+        .to_html();
+        assert!(empty_html.contains("<section class=\"flora-ui-empty-state\""));
+        assert!(empty_html.contains("<h2 class=\"flora-ui-empty-state__title\">No posts yet</h2>"));
+        assert!(
+            !empty_html.contains("flora-ui-list flora-feed__list"),
+            "an empty feed renders no list"
+        );
+
+        // The pilot profiles all have posts, so the profile empty branches are
+        // rendered from their content model directly.
+        let empty_profile_html = profile_children(
+            "profile",
+            ProfileContent {
+                name: "Dana".to_string(),
+                handle: "@dana".to_string(),
+                bio: "New here.".to_string(),
+                posts_label: "Posts".to_string(),
+                empty: Some("No posts yet".to_string()),
+                posts: Vec::new(),
+                back_label: "Back to feed".to_string(),
+            },
+        )
+        .into_view()
+        .to_html();
+        assert!(empty_profile_html.contains("<section class=\"flora-ui-empty-state\""));
+        assert!(
+            empty_profile_html
+                .contains("<h2 class=\"flora-ui-empty-state__title\">No posts yet</h2>")
+        );
+        assert!(!empty_profile_html.contains("flora-ui-list flora-profile__posts"));
+
+        let empty_own_html = profile_own_children(
+            "profile-own",
+            ProfileOwnContent {
+                name: "Dana".to_string(),
+                handle: "@dana".to_string(),
+                bio: "New here.".to_string(),
+                posts_label: "Your posts".to_string(),
+                empty: Some("No posts yet".to_string()),
+                posts: Vec::new(),
+                public_label: "Public profile".to_string(),
+                public_href: "/profile/dana".to_string(),
+                people_label: "People".to_string(),
+                settings_label: "Settings".to_string(),
+                back_label: "Back to feed".to_string(),
+            },
+        )
+        .into_view()
+        .to_html();
+        assert!(empty_own_html.contains("<section class=\"flora-ui-empty-state\""));
+        assert!(!empty_own_html.contains("flora-ui-list flora-profile__posts"));
     }
 
     #[test]

@@ -41,10 +41,10 @@ mod backup {
     use crate::v2::ratchet_backup::restore_session_from_ratchet_state_v2;
     use crate::v2::recovery::{
         EpochUnlockSignatureHalvesV2, RECOVERY_WORDLIST_EN, RECOVERY_WORDLIST_ID_V2,
-        RECOVERY_WORDLIST_WORDS_V2, RecoverySealInputV2, UnlockCompleteSignerV2,
-        build_unlock_complete_v2, generate_recovery_phrase_v2, open_recovery_v2, seal_recovery_v2,
-        unlock_complete_assembly_v2, validate_recovery_phrase_v2,
-        verify_unlock_complete_payload_v2,
+        RECOVERY_WORDLIST_WORDS_V2, RecoverySealInputV2, UNLOCK_COMPLETE_PAYLOAD_DOMAIN_V2,
+        UnlockCompleteSignerV2, build_unlock_complete_v2, generate_recovery_phrase_v2,
+        open_recovery_v2, seal_recovery_v2, unlock_complete_assembly_v2,
+        validate_recovery_phrase_v2, verify_unlock_complete_payload_v2,
     };
 
     const GOLDEN: &str =
@@ -1813,6 +1813,154 @@ mod backup {
                 &bundle,
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn unlock_payload_rejects_swapped_backup_key_id_and_epoch_set_revision() {
+        let golden = golden();
+        let (reset, challenge, recovered, bundle) = golden_unlock_inputs(&golden);
+        let plaintext = &golden["plaintext"]["object"];
+        let payload = golden["unlockComplete"]["payload"]
+            .as_str()
+            .expect("payload");
+
+        // Payload field indexes: domain, userUuid, resetRequestId, challengeId,
+        // backupKeyId, backupRevision, primaryKeyEpochId, epochSetRevision, ...
+        for (field, swapped, payload_index, swapped_text) in [
+            (
+                "backupKeyId",
+                json!("00000000-0000-4000-8000-000000000099"),
+                4,
+                "00000000-0000-4000-8000-000000000099",
+            ),
+            ("epochSetRevision", json!(3), 7, "3"),
+        ] {
+            let mut tampered = golden["backup"]["record"].clone();
+            tampered[field] = swapped;
+
+            // The claimed golden payload no longer binds the record.
+            assert_eq!(
+                verify_unlock_complete_payload_v2(
+                    payload,
+                    &tampered,
+                    plaintext,
+                    reset,
+                    challenge,
+                    Some(&recovered),
+                    &bundle,
+                ),
+                Err(UnlockCompleteError::BackupBinding),
+                "{field}"
+            );
+
+            // The commitment runs from the record too: the payload rebuilt over
+            // the swap differs in exactly that field and does not verify
+            // against the untampered record.
+            let rebuilt = unlock_complete_assembly_v2(
+                &tampered,
+                plaintext,
+                reset,
+                challenge,
+                Some(&recovered),
+                &bundle,
+            )
+            .expect("assembly over the swapped record");
+            let mut fields: Vec<&str> = payload.split(" | ").collect();
+            fields[payload_index] = swapped_text;
+            assert_eq!(rebuilt.payload, fields.join(" | "), "{field}");
+            assert_eq!(
+                verify_unlock_complete_payload_v2(
+                    &rebuilt.payload,
+                    &golden["backup"]["record"],
+                    plaintext,
+                    reset,
+                    challenge,
+                    Some(&recovered),
+                    &bundle,
+                ),
+                Err(UnlockCompleteError::BackupBinding),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn unlock_payload_rejects_a_v1_payload_on_the_v2_path() {
+        let golden = golden();
+        let (reset, challenge, recovered, bundle) = golden_unlock_inputs(&golden);
+        let plaintext = &golden["plaintext"]["object"];
+        let record = &golden["backup"]["record"];
+        let fields = &golden["unlockComplete"]["fields"];
+
+        // Frozen server contract (v1): domain | userUuid | resetRequestId |
+        // challengeId | backupKeyId | backupRevision | epochSetHashBase64Url |
+        // recoveredKeyEpochIds_sorted. It has no slot for primaryKeyEpochId,
+        // epochSetRevision or the two v2 hashes.
+        let backup_revision = record["backupRevision"]
+            .as_u64()
+            .expect("backupRevision")
+            .to_string();
+        let mut recovered_ids: Vec<String> = fields["recoveredKeyEpochIds"]
+            .as_array()
+            .expect("ids")
+            .iter()
+            .map(|value| value.as_str().expect("id").to_string())
+            .collect();
+        recovered_ids.sort();
+        let recovered_joined = recovered_ids.join(",");
+        let v1_payload = [
+            "flora.messaging.unlock-complete.v1",
+            fields["userUuid"].as_str().expect("userUuid"),
+            fields["resetRequestId"].as_str().expect("resetRequestId"),
+            fields["challengeId"].as_str().expect("challengeId"),
+            record["backupKeyId"].as_str().expect("backupKeyId"),
+            backup_revision.as_str(),
+            record["epochSetHashBase64Url"]
+                .as_str()
+                .expect("epochSetHashBase64Url"),
+            recovered_joined.as_str(),
+        ]
+        .join(" | ");
+        assert!(v1_payload.starts_with("flora.messaging.unlock-complete.v1 | "));
+        assert!(!v1_payload.starts_with(UNLOCK_COMPLETE_PAYLOAD_DOMAIN_V2));
+        assert_ne!(
+            UNLOCK_COMPLETE_PAYLOAD_DOMAIN_V2,
+            "flora.messaging.unlock-complete.v1"
+        );
+
+        assert_eq!(
+            verify_unlock_complete_payload_v2(
+                &v1_payload,
+                record,
+                plaintext,
+                reset,
+                challenge,
+                Some(&recovered),
+                &bundle,
+            ),
+            Err(UnlockCompleteError::BackupBinding)
+        );
+
+        // A v2 payload whose domain line is swapped for the v1 domain is
+        // rejected the same way: the domain and field list are part of the
+        // exact-byte commitment.
+        let payload = golden["unlockComplete"]["payload"]
+            .as_str()
+            .expect("payload");
+        let mut swapped_domain_fields: Vec<&str> = payload.split(" | ").collect();
+        swapped_domain_fields[0] = "flora.messaging.unlock-complete.v1";
+        assert_eq!(
+            verify_unlock_complete_payload_v2(
+                &swapped_domain_fields.join(" | "),
+                record,
+                plaintext,
+                reset,
+                challenge,
+                Some(&recovered),
+                &bundle,
+            ),
+            Err(UnlockCompleteError::BackupBinding)
         );
     }
 
