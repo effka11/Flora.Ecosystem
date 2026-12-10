@@ -12,6 +12,7 @@ import {
   apiGetFrankingServerKey,
   type FrankingReviewerResult,
 } from "@flora/client-core/api";
+import type { FscpKeyStorageAdapter } from "@flora/client-core/fscp";
 import {
   FscpFacadeError,
   initFscpFacade,
@@ -78,6 +79,29 @@ let facadePromise: Promise<FscpFacade> | null = null;
 /** Install or remove the test facade and drop the singleton. Production never calls this. */
 export function setGovFscpFacadeForTests(facade: FscpFacade | null): void {
   facadePromise = facade === null ? null : Promise.resolve(facade);
+}
+
+let keyStorageForTests: FscpKeyStorageAdapter | null = null;
+
+/** Install or remove the key storage seam; production never calls this. */
+export function setGovFscpKeyStorageForTests(storage: FscpKeyStorageAdapter | null): void {
+  keyStorageForTests = storage;
+}
+
+function keyStorage(): FscpKeyStorageAdapter {
+  return keyStorageForTests ?? govFscpKeyStorage;
+}
+
+type GovFscpFrankingApi = Readonly<{
+  disclosure: typeof apiGetFrankingDisclosure;
+  serverKey: typeof apiGetFrankingServerKey;
+}>;
+
+let frankingApiForTests: GovFscpFrankingApi | null = null;
+
+/** Install or remove the franking API seam; production never calls this. */
+export function setGovFscpFrankingApiForTests(api: GovFscpFrankingApi | null): void {
+  frankingApiForTests = api;
 }
 
 /** The one facade of this page, with the Gov host transport installed exactly once. */
@@ -169,9 +193,11 @@ export async function govReviewFrankingDisclosure(
 ): Promise<FrankingReviewerResult> {
   // The getters use the configured client-core session, exactly like the rest of Gov.
   initGovApiClient();
+  const disclosureApi = frankingApiForTests?.disclosure ?? apiGetFrankingDisclosure;
+  const serverKeyApi = frankingApiForTests?.serverKey ?? apiGetFrankingServerKey;
   const [disclosure, serverKey] = await Promise.all([
-    apiGetFrankingDisclosure(input.reportUuid),
-    apiGetFrankingServerKey(),
+    disclosureApi(input.reportUuid),
+    serverKeyApi(),
   ]);
 
   const facade = await initGovFscpFacade();
@@ -214,7 +240,7 @@ export async function govClearFscpProfile(ownerUserUuid: string): Promise<void> 
     // The sealed store may be unavailable; the legacy wipe below still prevents resurrection.
   }
   try {
-    await govFscpKeyStorage.clearProfile(owner);
+    await keyStorage().clearProfile(owner);
   } catch {
     // The vault may be unavailable; the sealed store was already asked to drop its copy.
   }
@@ -234,7 +260,7 @@ export async function govClearAllFscpProfiles(): Promise<void> {
     // The sealed store may be unavailable; the legacy wipe below still runs.
   }
   try {
-    await govFscpKeyStorage.clearAllProfiles();
+    await keyStorage().clearAllProfiles();
   } catch {
     // The vault may be unavailable; the sealed store was already asked to drop its copies.
   }
@@ -265,14 +291,14 @@ async function migrateLegacyProfile(facade: FscpFacade, ownerUserUuid: string): 
     profileId: GOV_FSCP_PROFILE_ID,
   });
   if (stored !== null) return;
-  const legacyRecord = await govFscpKeyStorage.getProfile(ownerUserUuid);
+  const legacyRecord = await keyStorage().getProfile(ownerUserUuid);
   if (!legacyRecord) return;
   await facade.profilePersist({
     ownerUserUuid,
     profileId: GOV_FSCP_PROFILE_ID,
     recordJson: JSON.stringify(legacyRecord),
   });
-  await govFscpKeyStorage.clearProfile(ownerUserUuid);
+  await keyStorage().clearProfile(ownerUserUuid);
 }
 
 function projectBootstrap(projection: FscpBootstrapProjection): GovFscpBootstrap {

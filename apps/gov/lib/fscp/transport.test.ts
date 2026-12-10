@@ -1,9 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { ApiRequestError } from "@flora/client-core/api";
 import type { FscpTransportRequest } from "@flora/client-core/fscp/wasm";
 import { createGovFscpTransport, type GovFscpTransportFetch } from "./transport";
-
-vi.mock("../gov_api_client", () => ({ initGovApiClient: vi.fn() }));
 
 type FetchCall = Readonly<{ path: string; init?: RequestInit }>;
 
@@ -26,10 +25,6 @@ function recordingFetch(
 }
 
 describe("createGovFscpTransport", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   const operations: ReadonlyArray<{
     name: string;
     request: FscpTransportRequest;
@@ -85,16 +80,16 @@ describe("createGovFscpTransport", () => {
 
       const answer = await handler(operation.request);
 
-      expect(answer).toEqual({ ok: true, body: { ok: true } });
-      expect(calls).toHaveLength(1);
+      assert.deepEqual(answer, { ok: true, body: { ok: true } });
+      assert.equal(calls.length, 1);
       const call = calls[0]!;
-      expect(call.path).toBe(operation.path);
-      expect(call.init?.method).toBe(operation.method);
+      assert.equal(call.path, operation.path);
+      assert.equal(call.init?.method, operation.method);
       if (operation.method === "POST") {
-        expect(call.init?.headers).toEqual({ "content-type": "application/json" });
-        expect(JSON.parse(String(call.init?.body))).toEqual(operation.payload);
+        assert.deepEqual(call.init?.headers, { "content-type": "application/json" });
+        assert.deepEqual(JSON.parse(String(call.init?.body)), operation.payload);
       } else {
-        expect(call.init?.body).toBeUndefined();
+        assert.equal(call.init?.body, undefined);
       }
     });
   }
@@ -103,7 +98,7 @@ describe("createGovFscpTransport", () => {
     const { fetchImpl } = recordingFetch(() => jsonResponse({ error: "missing" }, 404));
     const handler = createGovFscpTransport(fetchImpl);
 
-    await expect(handler({ op: "getKeyBackup" })).resolves.toEqual({
+    assert.deepEqual(await handler({ op: "getKeyBackup" }), {
       ok: false,
       error: { status: 404 },
     });
@@ -114,7 +109,7 @@ describe("createGovFscpTransport", () => {
       throw new ApiRequestError(409, "conflict");
     };
 
-    await expect(createGovFscpTransport(fetchImpl)({ op: "getE2eState" })).resolves.toEqual({
+    assert.deepEqual(await createGovFscpTransport(fetchImpl)({ op: "getE2eState" }), {
       ok: false,
       error: { status: 409 },
     });
@@ -125,7 +120,7 @@ describe("createGovFscpTransport", () => {
       throw new TypeError("fetch failed");
     };
 
-    await expect(createGovFscpTransport(fetchImpl)({ op: "getE2eState" })).resolves.toEqual({
+    assert.deepEqual(await createGovFscpTransport(fetchImpl)({ op: "getE2eState" }), {
       ok: false,
       error: "network",
     });
@@ -138,7 +133,7 @@ describe("createGovFscpTransport", () => {
       throw error;
     };
 
-    await expect(createGovFscpTransport(fetchImpl)({ op: "getE2eState" })).resolves.toEqual({
+    assert.deepEqual(await createGovFscpTransport(fetchImpl)({ op: "getE2eState" }), {
       ok: false,
       error: "deadline",
     });
@@ -149,7 +144,7 @@ describe("createGovFscpTransport", () => {
       throw new Error("unexpected");
     };
 
-    await expect(createGovFscpTransport(fetchImpl)({ op: "getE2eState" })).resolves.toEqual({
+    assert.deepEqual(await createGovFscpTransport(fetchImpl)({ op: "getE2eState" }), {
       ok: false,
       error: "protocol",
     });
@@ -158,15 +153,16 @@ describe("createGovFscpTransport", () => {
   it("answers an empty 204 as a null body", async () => {
     const { fetchImpl } = recordingFetch(() => new Response(null, { status: 204 }));
 
-    await expect(createGovFscpTransport(fetchImpl)({ op: "putKeyBackup", payload: {} })).resolves.toEqual(
-      { ok: true, body: null },
-    );
+    assert.deepEqual(await createGovFscpTransport(fetchImpl)({ op: "putKeyBackup", payload: {} }), {
+      ok: true,
+      body: null,
+    });
   });
 
   it("answers an empty 200 as a null body", async () => {
     const { fetchImpl } = recordingFetch(() => new Response("   ", { status: 200 }));
 
-    await expect(createGovFscpTransport(fetchImpl)({ op: "getE2eState" })).resolves.toEqual({
+    assert.deepEqual(await createGovFscpTransport(fetchImpl)({ op: "getE2eState" }), {
       ok: true,
       body: null,
     });
@@ -175,7 +171,7 @@ describe("createGovFscpTransport", () => {
   it("answers a non-JSON 2xx as protocol", async () => {
     const { fetchImpl } = recordingFetch(() => new Response("not json", { status: 200 }));
 
-    await expect(createGovFscpTransport(fetchImpl)({ op: "getE2eState" })).resolves.toEqual({
+    assert.deepEqual(await createGovFscpTransport(fetchImpl)({ op: "getE2eState" }), {
       ok: false,
       error: "protocol",
     });
@@ -186,7 +182,7 @@ describe("createGovFscpTransport", () => {
     const handler = createGovFscpTransport(fetchImpl);
     const unknown = { op: "subscribeEverything" } as unknown as FscpTransportRequest;
 
-    await expect(handler(unknown)).resolves.toEqual({ ok: false, error: "protocol" });
-    expect(calls).toHaveLength(0);
+    assert.deepEqual(await handler(unknown), { ok: false, error: "protocol" });
+    assert.equal(calls.length, 0);
   });
 });

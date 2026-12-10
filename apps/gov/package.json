@@ -10,7 +10,7 @@
     "start": "next start --port 3001",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "node --import tsx --test lib/flora_api_proxy.test.ts lib/flora_document_title.test.ts lib/gov_session_store.test.ts lib/gov_auth_gate.test.ts lib/fscp/storage.test.ts \"app/(civic)/moderation/moderation_queue.test.ts\" \"app/(civic)/moderation/moderation_format.test.ts\" \"app/(civic)/moderation/moderation_sanctions.test.ts\" \"app/(civic)/moderation/moderation_disclosure.test.ts\" \"app/(civic)/moderation/moderation_labels.test.ts\""
+    "test": "node --import tsx --test lib/flora_api_proxy.test.ts lib/flora_document_title.test.ts lib/gov_session_store.test.ts lib/gov_auth_gate.test.ts lib/fscp/storage.test.ts lib/fscp/transport.test.ts lib/fscp/wasm_facade.test.ts \"app/(civic)/moderation/moderation_queue.test.ts\" \"app/(civic)/moderation/moderation_format.test.ts\" \"app/(civic)/moderation/moderation_sanctions.test.ts\" \"app/(civic)/moderation/moderation_disclosure.test.ts\" \"app/(civic)/moderation/moderation_labels.test.ts\""
   },
   "dependencies": {
     "@flora/client-core": "file:../../packages/flora_client_core",

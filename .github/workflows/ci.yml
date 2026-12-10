@@ -302,11 +302,10 @@ jobs:
       # apps/web is not a root npm workspace, so root `npm run ci` never runs it.
       - name: Test Web
         run: npm --prefix apps/web test
-      # TODO: включить после погашения eslint-долга в apps/web (~121 ошибок
-      # react-hooks/* после Next 16.4 / React 19.3 — чинить отдельной задачей, не в рамках настройки CI):
-      # - name: Lint
-      #   working-directory: apps/web
-      #   run: npm run lint
+      # `eslint .` fails only on errors; the current warning debt is non-gating.
+      - name: Lint
+        working-directory: apps/web
+        run: npm run lint
 
   gov:
     name: gov
@@ -386,8 +385,8 @@ jobs:
       # and cover the client/server crates that compile under `fcs2` as well.
       - name: Clippy and test FCS-2 profile
         run: |
-          cargo clippy -p fscp-core -p fscp-crypto -p fscp-client -p flora-client-fscp -p flora-messaging -p flora-notifications -p flora-chat-organizer -p flora-client-native -p flora-client-web -p flora-client-ffi --all-targets --features fcs2 --locked -- -D warnings
-          cargo test -p fscp-core -p fscp-crypto -p fscp-client -p flora-client-fscp -p flora-messaging -p flora-notifications -p flora-chat-organizer -p flora-client-native -p flora-client-web -p flora-client-ffi --features fcs2 --locked
+          cargo clippy -p fscp-core -p fscp-crypto -p fscp-client -p flora-client-fscp -p flora-messaging -p flora-notifications -p flora-chat-organizer -p flora-client-native -p flora-client-web -p flora-client-ffi -p flora-api -p flora-social --all-targets --features fcs2 --locked -- -D warnings
+          cargo test -p fscp-core -p fscp-crypto -p fscp-client -p flora-client-fscp -p flora-messaging -p flora-notifications -p flora-chat-organizer -p flora-client-native -p flora-client-web -p flora-client-ffi -p flora-api -p flora-social --features fcs2 --locked
       - name: Prepare disposable cutover schema
         run: >-
           psql --set=ON_ERROR_STOP=1

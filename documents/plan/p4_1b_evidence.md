@@ -739,6 +739,8 @@ node tools/check_path_names.mjs
 
 Residual: live-region adoption на `/notifications` (замена hand-rolled `<ul aria-live="polite">`), browser/a11y проверка объявления списка и обновления — P6-1/M1-M2. **Изменения не закоммичены.**
 
+2026-12-10 (decision): adoption `List` на `/notifications` — **won't-do**. Hand-rolled `<ul>` уже несёт `id`, `aria-label`, `aria-live="polite"` и `data-flora-label-error`, на котором держится live-refresh (`apps/social_web/view/src/leptos_view.rs:720-728`); компонент `List` умеет `node_id`/`aria_live`, но не умеет `data-flora-label-error`. Расширять общий контракт ради одного маршрута не оправдано; повторное рассмотрение — только если появится второй потребитель или generic `data_attrs` prop в `List`.
+
 ## 25. Pagination `status` / `class` / per-link `node_id` contract (2026-12-09)
 
 Scope: additive-расширение замороженного `Pagination` под Tier 1 `/feed`, где вид рендерит видимый статус «Page N of M» между ссылками и `data-flora-id` на каждой ссылке (`apps/social_web/view/src/leptos_view.rs:938-963`). Компонент менялся только в `Pagination*`; adoption на `/feed` — следующий срез.
@@ -776,3 +778,84 @@ node tools/check_path_names.mjs
 ```
 
 Residual: adoption `Pagination` на `/feed` (class=`flora-pagination`, сохранение статуса и hydration ids), решение по `aria-live` для асинхронного статуса и возможный общий helper деривации link id — следующие срезы P4-1b/P6-1. **Изменения не закоммичены.**
+
+2026-12-10 (decision): `Pagination` на `/feed` — **не adopt'ить chip-скин; оставить hand-rolled и добавить `rel="prev"/"next"`**. Hand-rolled уже даёт `<nav aria-label>`, порядок `previous → status → next` и `data-flora-id`; не хватает только `rel`, который компонент добавляет (`components.rs:1821-1837`). Adopt сменил бы видимый скин на chip с рамкой (`.flora-ui-pagination__link`, border/padding) и потребовал бы `link_class` в контракте — это продуктово-дизайновая дельта, не техническая необходимость. Реализация `rel` в `pagination_view` (`apps/social_web/view/src/leptos_view.rs:938-963`) — следующий шаг, решением не выполняется; если chip-скин будет выбран продуктово — adopt с аддитивным `link_class`.
+
+## 26. W6b component/snapshot + a11y component matrix (2026-12-09)
+
+Scope: закрыть артефакты ADR-04, которых не было после wave 120b — `component/snapshot` эталон и a11y-матрица компонентов. Production-код, CSS, i18n и маршруты не менялись.
+
+| Файл | Изменение |
+| --- | --- |
+| `apps/_shared/ui/tests/component_artifacts.rs` (new) | 2 integration-теста: `component_html_snapshot_matches_golden` — канонический `Element` каждого из 33 builder'ов сериализуется детерминированно и сравнивается с golden побайтно; `component_a11y_matrix` — статическая матрица (root tag + role/aria + exact-count потомков) проверяется обходом `Element`-дерева. Alternate-состояния: `alert[info]`, `avatar[initials]`, `badge[dot]`, `divider[horizontal]`, `progress[indeterminate]`, `toast[error]`. Golden обновляется только `FLORA_UI_UPDATE_SNAPSHOTS=1`; на чтении нормализуется только `CRLF→LF`. |
+| `apps/_shared/ui/tests/snapshots/component_html.txt` (new) | Golden: 33 секции `## <component>` в алфавитном порядке, LF, 7392 B; mini `data-flora-id` закрепляет `NodeId::from_domain_key`. |
+| `documents/plan/flora_ui_a11y_matrix.md` (new) | Таблица 33 строк: Component, Root tag, Role/ARIA contract, Evidence `component_a11y_matrix[<component>]`. |
+
+Проверки (2026-12-09):
+
+```sh
+cargo test -p flora-ui --quiet
+# 67 + 2 + 4 + 13 + 3 = 89 passed; 0 failed
+
+cargo test -p flora-ui --features leptos-ssr --quiet
+# 102 + 2 + 4 + 13 + 3 = 124 passed; 0 failed
+
+cargo clippy -p flora-ui --all-targets -- -D warnings
+# pass
+
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings
+# pass
+
+cargo fmt --all --check
+# ok
+
+node tools/doc_lint.mjs
+# doc-lint: 157 markdown files, 0 broken links, 0 numeric TTL, 0 cross-doc
+
+node tools/check_path_names.mjs
+# path-names: ok (3535 paths; baseline 0)
+```
+
+Residual: golden чувствителен к любой правке `components.rs` (регенерация с review диффа); void-набор и escaping дублируют host-рендерер в тесте (вынос в `render_contracts` — отдельное решение). **Изменения не закоммичены.**
+
+2026-12-09 (wave 125a): добавлен тест `a11y_matrix_doc_lists_every_component` — таблица `documents/plan/flora_ui_a11y_matrix.md` сверяется с `EXPECTED_COMPONENTS`; flora-ui 90/0 и 125/0 (`leptos-ssr`).
+
+## 27. Shell a11y smoke for adopted textarea/list (2026-12-09)
+
+Scope: закрыть browser/a11y residual wave 121 — `/feed/compose` (adopted `Textarea`) и `/notifications` (live-list) на реальном Rust shell, не только SSR-тестами.
+
+```sh
+node tools/a11y/ax_smoke.mjs --spawn-shell --session --axe --chromium-only --out artifacts/wave-124/ax-smoke
+# chromium 159.0.8154.6: AX structure 30/30, unnamedLinks=0; tab=A(flora-skip-link), skipFocus=true/true, skipEnter=#flora-main/flora-main, linkEnter=/profile/alice
+# axe chromium: 0 violation(s), critical/serious=0
+# report: artifacts/wave-124/ax-smoke/ax_smoke.json
+```
+
+Результат: `/feed/compose` и `/notifications` входят в auth-набор маршрутов smoke и прошли структурный AX/axe-гейт. Это не screen-reader сессия: человеческая озвучка и IME остаются M1/M2. Артефакт отчёта — generated, вручную не редактируется. **Изменения не закоммичены.**
+
+2026-12-10 (decision): human screen-reader по `/feed/compose` и `/notifications` — **плановый гейт M1/M2, не блокер текущих волн**. Structural AX/axe уже зелёный (30/30, 0 violations); человеческая озвучка проверяется на milestone-гейте, когда UI-срезы стабилизируются.
+
+## 28. Gov FSCP transport/facade tests on node:test (2026-12-10)
+
+Scope: два тест-файла `apps/gov` были написаны под vitest и не запускались — test-скрипт gov использует `node --import tsx --test` с явным списком.
+
+```sh
+npm --prefix apps/gov test
+# tests 96, suites 6, pass 96, fail 0 (12 files; transport 15, wasm_facade 11)
+
+npm --prefix apps/gov run typecheck
+# pass
+
+npm --prefix apps/gov run lint
+# 0 errors, 2 pre-existing warnings (generated flora-client d.ts)
+
+node tools/doc_lint.mjs
+# 157 markdown files, 0 broken, 0 numeric TTL, 0 cross-doc
+
+node tools/check_path_names.mjs
+# ok (3535 paths; baseline 0)
+```
+
+Механизм: `apps/gov/lib/fscp/{transport.test.ts,wasm_facade.test.ts}` переведены на `node:test`/`node:assert/strict` 1:1 (все кейсы и точные ожидания сохранены; проверки вызовов — полный массив аргументов). Vitest module mocks заменены двумя test-seam'ами в `wasm_facade.ts` в стиле `setGovFscpFacadeForTests`: `setGovFscpKeyStorageForTests` и `setGovFscpFrankingApiForTests`; production-фолбэк — реальные `govFscpKeyStorage` и franking API, поведение не меняется. Оба файла добавлены в test-список `apps/gov/package.json`.
+
+Residual: CI-запуск на GitHub не выполнялся; `apps/gov` остаётся вне root workspaces by design (per-app lockfile). **Изменения не закоммичены.**
