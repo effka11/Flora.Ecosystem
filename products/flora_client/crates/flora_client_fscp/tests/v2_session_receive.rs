@@ -655,6 +655,162 @@ fn an_exact_replay_returns_the_stored_result_without_touching_the_session() {
 }
 
 #[test]
+fn fscp_v2_replay_duplicate_no_compromise_host_store_three_exact_replays_change_nothing() {
+    let fixture = Fixture::new();
+    let established = fixture.established(message_uuid(1));
+    let sid = established.receiver_record.session_id.clone();
+
+    // Positive control: the unmodified wire still opens on a fresh host store,
+    // so the stored replays below are real replay-gate hits.
+    let mut control = MemoryStore::default();
+    control
+        .sessions
+        .insert(sid.clone(), established.receiver_record.clone());
+    let mut rng = SequentialRng::new(0x80);
+    let outcome = block_on(receive_dm_v2(
+        &mut control,
+        &fixture.receive_input(&established.wire),
+        &mut rng,
+    ))
+    .expect("positive control receive");
+    assert!(
+        matches!(outcome, FscpV2ReceiveOutcomeV2::Opened(_)),
+        "the positive control must open, got {outcome:?}"
+    );
+
+    // One host store holds the persisted session, the replay records and the
+    // outbox, as a single vault does. Seed the outbox with the real record the
+    // fixture send persisted so the no-mutation check below is not vacuous.
+    let mut store = MemoryStore::default();
+    store
+        .sessions
+        .insert(sid.clone(), established.receiver_record.clone());
+    store.sends = established.sender_store.sends.clone();
+
+    let mut rng = SequentialRng::new(0x80);
+    let first = block_on(receive_dm_v2(
+        &mut store,
+        &fixture.receive_input(&established.wire),
+        &mut rng,
+    ))
+    .expect("first receive");
+    let first = match first {
+        FscpV2ReceiveOutcomeV2::Opened(opened) => opened,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    // Snapshot everything an exact replay must leave untouched. The stored
+    // record and the session `state` are also captured as canonical JSON bytes
+    // so the assertions below are byte-level, not just field-level.
+    let stored_key = first.stored.keys.message;
+    let expected_result = first.stored.clone();
+    let session_snapshot = store.sessions.get(&sid).cloned().expect("session");
+    let stored_snapshot = store.stored.clone();
+    let positions_snapshot = store.positions.clone();
+    let outbox_snapshot = store.sends.clone();
+    let session_state_bytes =
+        serde_json::to_vec(&session_snapshot.state).expect("session state serializes");
+    let stored_record_bytes = serde_json::to_vec(
+        stored_snapshot
+            .get(&stored_key)
+            .expect("stored replay record"),
+    )
+    .expect("stored replay record serializes");
+    let stored_writes = store.stored_writes.get();
+    let session_writes = store.session_writes.get();
+    let session_reads = store.session_reads.get();
+    assert_eq!(stored_snapshot.len(), 1, "one replay record after the open");
+    assert_eq!(
+        positions_snapshot.len(),
+        1,
+        "one ratchet position after the open"
+    );
+    assert_eq!(outbox_snapshot.len(), 1, "the seeded outbox record is kept");
+
+    for replay in 1..=3 {
+        let outcome = block_on(receive_dm_v2(
+            &mut store,
+            &fixture.receive_input(&established.wire),
+            &mut rng,
+        ))
+        .expect("exact replay");
+        let stored = match outcome {
+            FscpV2ReceiveOutcomeV2::Stored(stored) => stored,
+            other => panic!("replay {replay}: expected Stored, got {other:?}"),
+        };
+        assert_eq!(
+            stored, expected_result,
+            "replay {replay}: the stored result is returned unchanged"
+        );
+        assert_eq!(
+            store.stored, stored_snapshot,
+            "replay {replay}: no replay key or record appears"
+        );
+        assert_eq!(
+            store.positions, positions_snapshot,
+            "replay {replay}: no ratchet position appears"
+        );
+        assert_eq!(
+            store.sends, outbox_snapshot,
+            "replay {replay}: the outbox is unchanged"
+        );
+
+        let session = store.sessions.get(&sid).expect("session after replay");
+        assert_eq!(
+            session, &session_snapshot,
+            "replay {replay}: the session record is unchanged"
+        );
+        assert_eq!(
+            serde_json::to_vec(&session.state).expect("session state serializes"),
+            session_state_bytes,
+            "replay {replay}: the persisted session state is not byte-identical"
+        );
+        assert_eq!(
+            session.status,
+            FscpV2SessionStatus::Ready,
+            "replay {replay}: the session never becomes compromised_local"
+        );
+        assert_eq!(
+            session.consecutive_key_mismatches, 0,
+            "replay {replay}: a replay never counts key_mismatch_suspect"
+        );
+
+        let stored_record = store
+            .stored
+            .get(&stored_key)
+            .expect("stored replay record after replay");
+        assert_eq!(
+            stored_record,
+            stored_snapshot
+                .get(&stored_key)
+                .expect("stored replay record"),
+            "replay {replay}: the stored replay record is unchanged"
+        );
+        assert_eq!(
+            serde_json::to_vec(stored_record).expect("stored replay record serializes"),
+            stored_record_bytes,
+            "replay {replay}: the stored replay record is not byte-identical"
+        );
+
+        assert_eq!(
+            store.stored_writes.get(),
+            stored_writes,
+            "replay {replay}: no stored result is rewritten"
+        );
+        assert_eq!(
+            store.session_writes.get(),
+            session_writes,
+            "replay {replay}: no session is rewritten"
+        );
+        assert_eq!(
+            store.session_reads.get(),
+            session_reads,
+            "replay {replay}: the session store is not read"
+        );
+    }
+}
+
+#[test]
 fn an_unknown_session_is_refused_without_recording() {
     let fixture = Fixture::new();
     let established = fixture.established(message_uuid(1));

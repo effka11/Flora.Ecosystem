@@ -474,6 +474,9 @@ pub enum D2dRecoveryError {
     /// Target-local `envelope_rejected` with a dynamic detail.
     #[error("d2d: envelope_rejected ({0})")]
     EnvelopeRejectedOwned(String),
+    /// The stored envelope reached the target at or after its server TTL (§10.4).
+    #[error("d2d: the envelope expired")]
+    Expired,
     /// A `pending` target arrived without an approve record (§10.4).
     #[error("d2d: a pending target requires an approve record")]
     ApprovalRequired,
@@ -509,6 +512,7 @@ impl D2dRecoveryError {
             Self::EnvelopeTooLarge(_) => "messaging.e2e.devices.recover_key_envelope_too_large",
             Self::EnvelopeRejected(_)
             | Self::EnvelopeRejectedOwned(_)
+            | Self::Expired
             | Self::ApprovalRequired
             | Self::ConfirmationRequired
             | Self::FingerprintMismatch

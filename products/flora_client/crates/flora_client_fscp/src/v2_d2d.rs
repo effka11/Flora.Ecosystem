@@ -44,6 +44,8 @@ use fscp_client::v2::{
     build_d2d_recovery_v2, encode_base64url_v2, open_d2d_recovery_v2, resolve_d2d_target_v2,
 };
 use serde_json::Value;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 use crate::keys::normalize_owner;
@@ -579,19 +581,24 @@ where
 
 /// Open the stored envelope and apply its material in one transaction.
 ///
-/// Nothing is written until every §10.4 target check passed; the envelope is
-/// dropped only after the apply succeeded.
+/// The server's RFC 3339 `expires_at` is compared with `now_unix_seconds`
+/// before the envelope is opened: at or past the TTL the call fails with
+/// [`D2dRecoveryError::Expired`] and nothing is written. Nothing is written
+/// until every §10.4 target check passed; the envelope is dropped only after
+/// the apply succeeded.
 ///
 /// # Errors
 ///
-/// [`FscpV2D2dError::D2d`] for a rejected envelope (ids, source signature, epoch
-/// set, caps), [`FscpV2D2dError::Storage`] for the store/vault.
+/// [`FscpV2D2dError::D2d`] for a rejected envelope (expired TTL, malformed
+/// `expiresAt`, ids, source signature, epoch set, caps),
+/// [`FscpV2D2dError::Storage`] for the store/vault.
 pub async fn apply_d2d_recovery_v2<S, V>(
     store: &mut S,
     vault: &mut V,
     owner_user_uuid: &str,
     source_bundle: &ActiveDeviceBundleV2,
     expectation: &D2dTargetExpectationV2,
+    now_unix_seconds: i64,
     keys: &D2dTargetPrivateKeysV2<'_>,
 ) -> Result<FscpV2D2dApplyOutcomeV2, FscpV2D2dError<S::Error>>
 where
@@ -609,7 +616,14 @@ where
     else {
         return Ok(FscpV2D2dApplyOutcomeV2::NoEnvelope);
     };
-    let opened = open_d2d_recovery_v2(&stored.envelope, expectation, source_bundle, keys)
+    let expires_at = OffsetDateTime::parse(&stored.expires_at, &Rfc3339)
+        .map_err(|_| D2dRecoveryError::Malformed("expiresAt"))?;
+    let expectation = D2dTargetExpectationV2 {
+        expires_at_unix_seconds: expires_at.unix_timestamp(),
+        now_unix_seconds,
+        ..*expectation
+    };
+    let opened = open_d2d_recovery_v2(&stored.envelope, &expectation, source_bundle, keys)
         .map_err(FscpV2D2dError::D2d)?;
     let epochs_applied = opened.epochs().len();
     let recovery_request_id = opened.recovery_request_id();

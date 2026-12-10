@@ -653,3 +653,126 @@ node tools/check_path_names.mjs
 ```
 
 Residual: `ProfileContent`/`ProfileOwnContent` не несут image URL, поэтому Avatar всегда рендерит initials-fallback; реальные аватары ждут контракт данных. Визуальная проверка RTL/long-name на экране – P6-1/M1-M2; full Tier 1 остаётся. **Изменения не закоммичены.**
+
+## 23. Compose view: Textarea adoption on `/feed/compose` (2026-12-09)
+
+Scope: **только adoption** уже отгруженного `flora-ui` primitive `Textarea` в существующем SSR-маршруте `/feed/compose` (P4-1b adoption slice, plan part 121a). Компоненты `apps/_shared/ui/**` заморожены и не менялись; `Textarea` (`apps/_shared/ui/src/leptos_view.rs` L216) подключён как есть. `apps/social_web/view/src/content.rs`, `apps/social_web/server/**`, i18n-каталоги, CSS, маршруты и манифесты не менялись; новых компонентов, пропсов, зависимостей и маршрутов нет.
+
+| Файл | Изменение |
+| --- | --- |
+| `apps/social_web/view/src/leptos_view.rs` | `compose_children` вместо ручных `<label>`/`<textarea>`/`<p hint>`/`<p error>` рендерит `<Textarea id="compose-content" name="content" label=label.clone() value=Some(value) rows=8 max_length=Some(u32::try_from(max_length).unwrap_or(u32::MAX)) required=true hint=Some(hint) error=error/>`. Компонент сам выводит `compose-content-hint`/`compose-content-error`, `role="alert"` на ошибке, `aria-describedby` только из существующих id и `aria-invalid="true"` только при ошибке. `Form` (action, POST, `aria-label`), порядок четырёх hidden-полей (`__flora_form_id`, `__flora_form_token`, `__flora_csrf`, `__flora_website=""`), submit-`Button`, cancel-ссылка, heading/intro и hydration-атрибуты не менялись. Единственный визуальный delta – класс `flora-ui-input--invalid` в error-состоянии (token-only CSS уже отгружен). |
+| `apps/social_web/view/src/leptos_view.rs` | Импорт `Textarea` вынесен в `#[cfg(feature = "leptos-ssr")] use flora_ui::leptos_view::Textarea;`: compose SSR-only, без гейта `cargo check --features leptos-hydrate` даёт unused import warning. |
+| `apps/social_web/view/src/leptos_view.rs` (tests) | Добавлен SSR-тест `compose_renders_the_shared_textarea_with_the_error_contract`: error-случай – классы `flora-ui-input flora-ui-textarea flora-ui-input--invalid`, `for`/`id`/`name`/`rows="8"`/`maxlength="5000"`, `required`, `aria-invalid="true"`, `aria-describedby="compose-content-hint compose-content-error"`, id hint/error, тексты `Up to 5000 characters.` и `Write something before publishing.`, `role="alert"`, черновик `Draft text` в `<textarea>`, hidden-поля в исходном порядке, `action="/feed/compose"`, `method="post"`, `aria-label="Post text"`, ровно один submit внутри compose-формы с `Publish`, cancel-ссылка `/feed`; no-error случай – классы без invalid, `aria-invalid` отсутствует, `aria-describedby="compose-content-hint"` и нет `compose-content-error`. Существующие тесты не изменялись и не ослаблялись. |
+
+Server-тест `the_page_is_private_ssr_only_and_renders_one_form` (`apps/social_web/server/src/compose.rs`) продолжает проверять `<textarea`, `name="content"` и `maxlength="5000"` на реальном SSR-ответе и проходит.
+
+Проверки (2026-12-09):
+
+```sh
+cargo test -p social-web-view --quiet
+# running 29 tests ... test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+# (baseline 29 – дефолтный профиль без leptos_view tests)
+
+cargo test -p social-web-view --features leptos-ssr --quiet
+# running 45 tests ... test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+# (44 до нового compose-теста)
+
+cargo clippy -p social-web-view --all-targets -- -D warnings
+# Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.19s
+
+cargo clippy -p social-web-view --features leptos-ssr --all-targets -- -D warnings
+# Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.89s
+
+cargo check -p social-web-view --features leptos-hydrate
+# Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s
+
+cargo test -p social-web-server --quiet
+# 62 + 6 + 1 + 7 + 16 + 4 passed; 0 failed across all test binaries
+
+cargo fmt --all --check
+# ok (exit 0)
+
+node tools/doc_lint.mjs
+# doc-lint: 156 markdown files, 0 broken links, 32 legacy FIRA link(s) allowlisted, 0 numeric TTL violations, 0 cross-doc violations
+
+node tools/check_path_names.mjs
+# path-names: ok (3532 paths; baseline 0)
+```
+
+Residual: браузерная/a11y-проверка `/feed/compose` (пустой/валидный/превышающий лимит ввод, фокус и hint/error wiring в реальном DOM) **не выполнена** – dev server в этой сессии не поднимался. Визуальный delta ограничен invalid-классом на уже отгруженном token-only CSS; скриншот-проверка остаётся за P6-1/M1-M2. **Изменения не закоммичены.**
+
+## 24. List `aria_live` contract extension (2026-12-09)
+
+Scope: additive-расширение замороженного `List` под Tier 1 `/notifications` («SSR inbox + live refresh», `documents/plan/committed_routes.md:25`). Компонент уже отгружен; менялись только `ListProps`/`List` и их тесты. Потребитель (`/notifications`) в этом срезе **не подключён** — adoption остаётся следующим P6-1/P4-1b срезом.
+
+| Файл | Изменение |
+| --- | --- |
+| `apps/_shared/ui/src/components.rs` | `ListProps.aria_live: Option<String>` (после `aria_label`; `Default` → `None`); `list()` эмитит `aria-live` только для непустого после `trim` значения, пустое/пробельное молча пропускается (как у `aria_label`). Новый тест `list_emits_aria_live_only_for_a_non_blank_value`: `polite`, `None`, пробелы, `assertive` с trim. |
+| `apps/_shared/ui/src/leptos_view.rs` | `List` получает `#[prop(default = None)] aria_live: Option<String>`; та же trim/empty-гейт-логика; `aria-live` на обеих ветках `<ul>`/`<ol>`. Два новых SSR-теста: unordered и ordered — `Some("polite")`, `None`, пустая строка, padded `assertive`. |
+
+`aria_label`, `plain`, `class`, `node_id`, children и классы списка не менялись; CSS/i18n/маршруты/зависимости не тронуты. Spec-путь и Leptos-путь дают одинаковый атрибут для непустого токена; контрол-символы остаются валидацией spec-пути.
+
+Проверки (2026-12-09):
+
+```sh
+cargo test -p flora-ui --quiet
+# 64 + 4 + 13 + 3 passed; 0 failed (84, +1 spec-тест; baseline 83)
+
+cargo test -p flora-ui --features leptos-ssr --quiet
+# 96 + 4 + 13 + 3 passed; 0 failed (116, +3; baseline 113)
+
+cargo clippy -p flora-ui --all-targets -- -D warnings
+# pass
+
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings
+# pass
+
+cargo fmt --all --check
+# ok
+
+node tools/doc_lint.mjs
+# doc-lint: 156 markdown files, 0 broken links, 0 numeric TTL, 0 cross-doc
+
+node tools/check_path_names.mjs
+# path-names: ok (3532 paths; baseline 0)
+```
+
+Residual: live-region adoption на `/notifications` (замена hand-rolled `<ul aria-live="polite">`), browser/a11y проверка объявления списка и обновления — P6-1/M1-M2. **Изменения не закоммичены.**
+
+## 25. Pagination `status` / `class` / per-link `node_id` contract (2026-12-09)
+
+Scope: additive-расширение замороженного `Pagination` под Tier 1 `/feed`, где вид рендерит видимый статус «Page N of M» между ссылками и `data-flora-id` на каждой ссылке (`apps/social_web/view/src/leptos_view.rs:938-963`). Компонент менялся только в `Pagination*`; adoption на `/feed` — следующий срез.
+
+| Файл | Изменение |
+| --- | --- |
+| `apps/_shared/ui/src/components.rs` | `PaginationLink.node_id: Option<NodeId>` (`new` → `None`, builder `with_node_id`); `PaginationProps.status: Option<String>` и `class: String`; `pagination_anchor` пишет `data-flora-id`; `pagination` рендерит `previous → status → next`, status-спан `<span class="flora-ui-pagination__status">` только для непустого после trim, `class` добавляется к `flora-ui-pagination`. 3 новых spec-теста: status/class/per-link id, отсутствие status при `None`/пробелах, link без id. |
+| `apps/_shared/ui/src/leptos_view.rs` | `Pagination` получает `#[prop(default = None)] status` и `#[prop(into, default = String::new())] class`; тот же порядок/класс/`data-flora-id`; 3 новых SSR-теста (status + ids + класс, `None`/blank status, link без id). |
+
+`rel="prev"/"next"`, `flora-ui-pagination__link`, trim href/label, `InvalidPagination` и порядок prev/next сохранены. `COMPONENT_CSS`/`PAGE_CSS`, i18n, маршруты и зависимости не менялись; status-спан пока без нового CSS-правила (как и текущий `.flora-pagination__status`).
+
+Проверки (2026-12-09):
+
+```sh
+cargo test -p flora-ui --quiet
+# 67 + 4 + 13 + 3 passed; 0 failed (87, +3 spec-теста; baseline 84)
+
+cargo test -p flora-ui --features leptos-ssr --quiet
+# 102 + 4 + 13 + 3 passed; 0 failed (122, +3 spec + 3 Leptos; baseline 116)
+
+cargo clippy -p flora-ui --all-targets -- -D warnings
+# pass
+
+cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings
+# pass
+
+cargo fmt --all --check
+# ok
+
+node tools/doc_lint.mjs
+# 156 markdown files, 0 broken links, 0 numeric TTL, 0 cross-doc
+
+node tools/check_path_names.mjs
+# ok (3532 paths; baseline 0)
+```
+
+Residual: adoption `Pagination` на `/feed` (class=`flora-pagination`, сохранение статуса и hydration ids), решение по `aria-live` для асинхронного статуса и возможный общий helper деривации link id — следующие срезы P4-1b/P6-1. **Изменения не закоммичены.**

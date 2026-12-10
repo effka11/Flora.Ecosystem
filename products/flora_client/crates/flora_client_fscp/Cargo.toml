@@ -40,6 +40,9 @@ zeroize = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# `expires_at` of a stored D2D envelope is an RFC 3339 wire value; the host
+# parses it to Unix seconds before the kernel's TTL check.
+time = { workspace = true }
 # Epoch/device ids are UUIDs at the wire boundary: enrollment parses the backup's
 # `primaryKeyEpochId` and refuses a malformed id before any server call.
 uuid = { workspace = true }

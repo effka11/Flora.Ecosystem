@@ -1700,6 +1700,94 @@ fn exact_replay_works_for_a_revoked_sender_device() {
 }
 
 #[test]
+fn pending_sender_exact_replay_returns_the_stored_result_without_state_change() {
+    let wire = golden_wire();
+    let accepted_store = store(base_state());
+    let service = send_service(accepted_store.clone(), true);
+
+    // First acceptance persists the message and consumes the single OPK.
+    let stored = send(&service, &wire, golden_conversation(), now()).expect("accepted");
+    assert!(!stored.replayed);
+
+    // Re-enrollment leaves the persisted sender device `pending` before approve.
+    accepted_store.with(|state| {
+        let record = state
+            .records
+            .iter_mut()
+            .find(|record| record.user_uuid == SENDER && record.device_uuid == SENDER_DEVICE)
+            .expect("sender device record");
+        record.status = DeviceKeyStatusV2::Pending;
+    });
+
+    let fingerprint = accepted_store.with(|state| {
+        (
+            state.records.clone(),
+            state.leases.clone(),
+            state.stored.clone(),
+            state.messages.len(),
+        )
+    });
+
+    // §7.7: exact replay runs before the active-device registry check.
+    let replayed = send(&service, &wire, golden_conversation(), now()).expect("stored result");
+    assert!(replayed.replayed, "replay marker");
+    assert_eq!(
+        replayed,
+        FscpV2Accepted {
+            replayed: true,
+            ..stored.clone()
+        }
+    );
+
+    assert_eq!(
+        fingerprint,
+        accepted_store.with(|state| {
+            (
+                state.records.clone(),
+                state.leases.clone(),
+                state.stored.clone(),
+                state.messages.len(),
+            )
+        }),
+        "exact replay must not mutate the fixture state"
+    );
+    accepted_store.with(|state| {
+        assert_eq!(state.messages.len(), 1, "no second message");
+        assert_eq!(state.stored.len(), 1, "no second stored record");
+        assert_eq!(state.leases.len(), 1, "no second OPK consumed");
+        let lease = state
+            .leases
+            .get(&(RECEIVER, RECEIVER_EPOCH, RECEIVER_DEVICE, RECEIVER_OPK))
+            .expect("receiver OPK lease");
+        assert_eq!(lease.state, PreKeyStateV2::Consumed);
+        assert_eq!(lease.consumed_sender_device_uuid, Some(SENDER_DEVICE));
+    });
+
+    // Same `messageUuid`, different bytes: 409 even from a pending sender device.
+    let conflict = mutated_wire(|envelope| {
+        envelope["ciphertextBase64Url"] = json!("AAECAwQFBgcICQoLDA0ODw");
+    });
+    expect_send_code(
+        send(&service, &conflict, golden_conversation(), now()),
+        FscpV2ErrorCode::WireMessageUuidConflict,
+    );
+
+    // Without a stored record the pending sender is rejected on §7.5, before persist.
+    let mut pending_state = base_state();
+    pending_state
+        .records
+        .iter_mut()
+        .find(|record| record.user_uuid == SENDER && record.device_uuid == SENDER_DEVICE)
+        .expect("sender device record")
+        .status = DeviceKeyStatusV2::Pending;
+    let fresh_service = send_service(store(pending_state), true);
+    expect_send_code(
+        send(&fresh_service, &wire, golden_conversation(), now()),
+        FscpV2ErrorCode::WireMalformedEnvelope,
+    );
+}
+
+#[test]
 fn same_message_uuid_with_a_different_wire_is_a_conflict() {
     let wire = golden_wire();
     let mut state = base_state();

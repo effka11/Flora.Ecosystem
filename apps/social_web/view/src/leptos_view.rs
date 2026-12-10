@@ -7,6 +7,8 @@
 //! [`HydrationAttributes`], so localization, list identity and the hydration
 //! signature cannot drift between server and client.
 
+#[cfg(feature = "leptos-ssr")]
+use flora_ui::leptos_view::Textarea;
 use flora_ui::leptos_view::{
     Avatar, Button, Card, EmptyState, Field, Form, HiddenInput, List, Stack, Text,
 };
@@ -794,17 +796,6 @@ fn compose_children(compose: ComposeContent) -> Vec<AnyView> {
         form_token,
         csrf_token,
     } = compose;
-    let hint_id = "compose-content-hint";
-    let error_id = "compose-content-error";
-    let aria_invalid = error.as_ref().map(|_| "true");
-    let described_by = if error.is_some() {
-        format!("{hint_id} {error_id}")
-    } else {
-        hint_id.to_string()
-    };
-    let error_view = error.map(|text| {
-        view! { <p class="flora-ui-field__error" id=error_id role="alert">{text}</p> }
-    });
     let form_label = label.clone();
     vec![
         heading(heading_text),
@@ -815,23 +806,17 @@ fn compose_children(compose: ComposeContent) -> Vec<AnyView> {
                 <HiddenInput name="__flora_form_token" value=form_token/>
                 <HiddenInput name="__flora_csrf" value=csrf_token/>
                 <HiddenInput name="__flora_website" value=""/>
-                <div class="flora-ui-field">
-                    <label class="flora-ui-field__label" for="compose-content">{label}</label>
-                    <textarea
-                        class="flora-ui-input flora-ui-textarea"
-                        id="compose-content"
-                        name="content"
-                        rows="8"
-                        maxlength=max_length.to_string()
-                        required
-                        aria-invalid=aria_invalid
-                        aria-describedby=described_by
-                    >
-                        {value}
-                    </textarea>
-                    <p class="flora-ui-field__hint" id=hint_id>{hint}</p>
-                    {error_view}
-                </div>
+                <Textarea
+                    id="compose-content"
+                    name="content"
+                    label=label.clone()
+                    value=Some(value)
+                    rows=8
+                    max_length=Some(u32::try_from(max_length).unwrap_or(u32::MAX))
+                    required=true
+                    hint=Some(hint)
+                    error=error
+                />
                 <div class="flora-ui-form__actions">
                     <Button label=submit_label button_type=ButtonType::Submit/>
                 </div>
@@ -1540,5 +1525,95 @@ mod tests {
             !html.contains("data-flora-payload") && !html.contains("data-flora-view"),
             "an SSR-only route must not carry a hydration payload"
         );
+    }
+
+    #[test]
+    fn compose_renders_the_shared_textarea_with_the_error_contract() {
+        fn compose_html(error: Option<crate::content::ComposeErrorKind>, value: &str) -> String {
+            let mut data = PageData::new(
+                Route::Compose,
+                Locale::En,
+                "https://social.flora-s.net".to_string(),
+                Theme::Dark,
+            );
+            data.account = Some(AccountRender {
+                csrf_token: "csrf-value".to_string(),
+            });
+            data.compose = Some(crate::content::ComposeRender {
+                action: "/feed/compose".to_string(),
+                form_id: "compose".to_string(),
+                form_token: "compose.token".to_string(),
+                csrf_token: "csrf-value".to_string(),
+                error,
+                value: value.to_string(),
+            });
+            body(
+                resolve(&data).expect("compose"),
+                HydrationAttributes::ssr_only(),
+            )
+            .into_view()
+            .to_html()
+        }
+
+        fn compose_form(html: &str) -> &str {
+            let action_at = html
+                .find("action=\"/feed/compose\"")
+                .expect("compose action");
+            let form_at = html[..action_at].rfind("<form").expect("compose form");
+            let form_end = form_at + html[form_at..].find("</form>").expect("compose form close");
+            &html[form_at..form_end]
+        }
+
+        let error_html = compose_html(Some(crate::content::ComposeErrorKind::Empty), "Draft text");
+        let error_form = compose_form(&error_html);
+        assert!(error_form.contains("method=\"post\""));
+        assert!(error_form.contains("aria-label=\"Post text\""));
+        assert!(error_form.contains("for=\"compose-content\""));
+        assert!(error_form.contains("id=\"compose-content\""));
+        assert!(error_form.contains("name=\"content\""));
+        assert!(error_form.contains("rows=\"8\""));
+        assert!(error_form.contains("maxlength=\"5000\""));
+        assert!(error_form.contains("required"));
+        assert!(
+            error_form
+                .contains("class=\"flora-ui-input flora-ui-textarea flora-ui-input--invalid\"")
+        );
+        assert!(error_form.contains("aria-invalid=\"true\""));
+        assert!(
+            error_form.contains("aria-describedby=\"compose-content-hint compose-content-error\"")
+        );
+        assert!(error_form.contains("id=\"compose-content-hint\""));
+        assert!(error_form.contains("Up to 5000 characters."));
+        assert!(error_form.contains("id=\"compose-content-error\""));
+        assert!(error_form.contains("role=\"alert\""));
+        assert!(error_form.contains("Write something before publishing."));
+        assert!(error_form.contains(">Draft text</textarea>"));
+
+        let hidden_fields = [
+            "name=\"__flora_form_id\" value=\"compose\"",
+            "name=\"__flora_form_token\" value=\"compose.token\"",
+            "name=\"__flora_csrf\" value=\"csrf-value\"",
+            "name=\"__flora_website\" value=\"\"",
+        ];
+        let mut cursor = 0;
+        for field in hidden_fields {
+            let at = error_form[cursor..]
+                .find(field)
+                .unwrap_or_else(|| panic!("missing or out of order: {field}"));
+            cursor += at + field.len();
+        }
+        assert_eq!(error_form.matches("type=\"submit\"").count(), 1);
+        assert!(error_form.contains(">Publish</button>"));
+        assert!(error_html.contains("href=\"/feed\""));
+        assert!(error_html.contains("Back to feed"));
+
+        let plain_html = compose_html(None, "");
+        let plain_form = compose_form(&plain_html);
+        assert!(plain_form.contains("class=\"flora-ui-input flora-ui-textarea\""));
+        assert!(!plain_form.contains("flora-ui-input--invalid"));
+        assert!(!plain_form.contains("aria-invalid"));
+        assert!(plain_form.contains("aria-describedby=\"compose-content-hint\""));
+        assert!(!plain_form.contains("compose-content-error"));
+        assert!(plain_form.contains("Up to 5000 characters."));
     }
 }

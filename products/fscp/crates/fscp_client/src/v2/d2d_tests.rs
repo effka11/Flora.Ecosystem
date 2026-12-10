@@ -424,6 +424,11 @@ mod d2d {
     const D2D_GOLDEN: &str =
         include_str!("../../../../../../tools/fscp_harness/goldens/d2d_v2.json");
 
+    /// Server TTL used by the open fixtures, Unix seconds.
+    const EXPIRES_AT_UNIX_SECONDS: i64 = 1_800_000_000;
+    /// Fixture acceptance time: one second before the TTL boundary.
+    const NOW_UNIX_SECONDS: i64 = EXPIRES_AT_UNIX_SECONDS - 1;
+
     /// A small but structurally valid §10.1 session object.
     fn session(seed: u8, skipped: usize) -> Value {
         let session_id = encode_base64url_v2(&[seed; 32]);
@@ -549,6 +554,8 @@ mod d2d {
             device_key_id: device_key_id_v2(&user(), &target_device(), &epoch()),
             recovery_request_id: recovery_request(),
             source_device_uuid: source_device(),
+            expires_at_unix_seconds: EXPIRES_AT_UNIX_SECONDS,
+            now_unix_seconds: NOW_UNIX_SECONDS,
         }
     }
 
@@ -1020,6 +1027,69 @@ mod d2d {
         assert_eq!(opened.epochs()[0].conversation_sessions().len(), 1);
         assert_eq!(opened.epochs()[1].root_key.as_bytes(), &[0x81; 32]);
         assert_eq!(opened.epochs()[1].conversation_sessions().len(), 1);
+    }
+
+    #[test]
+    fn d2d_client_expiry_opens_one_second_before_the_boundary() {
+        let world = World::new();
+        let target = resolved_target(&world);
+        let fixtures = vec![EpochFixture::new(epoch(), 0x81, Vec::new())];
+        let built = build(&world, &target, &fixtures, Some(&confirmed(&target))).expect("build");
+        let expectation = D2dTargetExpectationV2 {
+            now_unix_seconds: EXPIRES_AT_UNIX_SECONDS - 1,
+            ..expectation()
+        };
+        let opened = open_d2d_recovery_v2(
+            built.envelope(),
+            &expectation,
+            &world.source_active_bundle,
+            &world.target_secrets.keys(),
+        )
+        .expect("the TTL boundary is exclusive");
+        assert_eq!(opened.epochs().len(), 1);
+        assert_eq!(opened.epochs()[0].root_key.as_bytes(), &[0x81; 32]);
+    }
+
+    #[test]
+    fn d2d_client_expiry_rejects_at_and_after_the_boundary() {
+        let world = World::new();
+        let target = resolved_target(&world);
+        let fixtures = vec![EpochFixture::new(epoch(), 0x81, Vec::new())];
+        let built = build(&world, &target, &fixtures, Some(&confirmed(&target))).expect("build");
+        for now in [EXPIRES_AT_UNIX_SECONDS, EXPIRES_AT_UNIX_SECONDS + 1] {
+            let expectation = D2dTargetExpectationV2 {
+                now_unix_seconds: now,
+                ..expectation()
+            };
+            let error = open_d2d_recovery_v2(
+                built.envelope(),
+                &expectation,
+                &world.source_active_bundle,
+                &world.target_secrets.keys(),
+            )
+            .expect_err("the TTL boundary rejects");
+            assert_eq!(error, D2dRecoveryError::Expired);
+            assert_eq!(error.code(), "envelope_rejected");
+        }
+    }
+
+    #[test]
+    fn d2d_client_expiry_is_checked_before_the_envelope_is_parsed() {
+        // An expired expectation wins over a structurally invalid envelope: no
+        // parse, signature check or unwrap may run before the TTL check.
+        let world = World::new();
+        let expectation = D2dTargetExpectationV2 {
+            now_unix_seconds: EXPIRES_AT_UNIX_SECONDS,
+            ..expectation()
+        };
+        let error = open_d2d_recovery_v2(
+            &json!({}),
+            &expectation,
+            &world.source_active_bundle,
+            &world.target_secrets.keys(),
+        )
+        .expect_err("expired");
+        assert_eq!(error, D2dRecoveryError::Expired);
     }
 
     #[test]
@@ -1641,6 +1711,8 @@ mod d2d {
             device_key_id: uuid_at(&envelope, "targetDeviceKeyId"),
             recovery_request_id: uuid_at(&envelope, "recoveryRequestId"),
             source_device_uuid: uuid_at(&envelope, "sourceDeviceUuid"),
+            expires_at_unix_seconds: EXPIRES_AT_UNIX_SECONDS,
+            now_unix_seconds: NOW_UNIX_SECONDS,
         };
         let world = World::new();
         let error = open_d2d_recovery_v2(

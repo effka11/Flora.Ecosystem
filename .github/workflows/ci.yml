@@ -382,11 +382,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # FCS-2 (`fcs2`) is a build-time feature and off by default, so the workspace
       # gates above do not compile the v2 crypto/client modules. Both profiles are
-      # required by `FCS2-G1`; keep this step in lockstep with the workspace gates.
+      # required by `FCS2-G1`; keep this step in lockstep with the workspace gates
+      # and cover the client/server crates that compile under `fcs2` as well.
       - name: Clippy and test FCS-2 profile
         run: |
-          cargo clippy -p fscp-core -p fscp-crypto -p fscp-client --all-targets --features fcs2 --locked -- -D warnings
-          cargo test -p fscp-core -p fscp-crypto -p fscp-client --features fcs2 --locked
+          cargo clippy -p fscp-core -p fscp-crypto -p fscp-client -p flora-client-fscp -p flora-messaging -p flora-notifications -p flora-chat-organizer -p flora-client-native -p flora-client-web -p flora-client-ffi --all-targets --features fcs2 --locked -- -D warnings
+          cargo test -p fscp-core -p fscp-crypto -p fscp-client -p flora-client-fscp -p flora-messaging -p flora-notifications -p flora-chat-organizer -p flora-client-native -p flora-client-web -p flora-client-ffi --features fcs2 --locked
       - name: Prepare disposable cutover schema
         run: >-
           psql --set=ON_ERROR_STOP=1

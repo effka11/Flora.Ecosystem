@@ -55,6 +55,7 @@
 | `client-state` / `fscp-legacy-import` | **нет** | — | wiring в P1-10; green — P3-4/P3-6 | CI job green на P3 exit | не создавались в P1 |
 | architecture validator | **есть job `architecture`** | `tools/validate_architecture_rust.ps1` | P1-8 | 60 крейтов; `-SelfTest` 11/11 | правила читаются из `tools/architecture.toml` |
 | supply-chain (slopsquat) | **есть** | job `supply-chain` | — | `npm run test:slopsquat` | |
+| `fcs2` profile (clippy + tests) | **шаг расширен:** базовые `fscp-core`/`fscp-crypto`/`fscp-client` + client/server крейты `flora-client-fscp`, `flora-messaging`, `flora-notifications`, `flora-chat-organizer`, `flora-client-native`, `flora-client-web`, `flora-client-ffi` | [`ci.yml`](../../.github/workflows/ci.yml), job `rust`, step `Clippy and test FCS-2 profile` | FCS2-G1 (part 120a) | clippy с `--features fcs2 --locked -- -D warnings` + tests с `--features fcs2 --locked` | зеленеет локально; CI этим item-ом не прогонялся. Вне шага остаются env-gated: FFI cross-build (Android NDK/iOS), wasm budgets, PostgreSQL-сьюты, browser E2E |
 
 ## 3. Где что гоняется
 

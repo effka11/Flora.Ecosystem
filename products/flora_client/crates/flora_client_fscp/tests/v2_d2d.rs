@@ -24,11 +24,12 @@ use flora_client_fscp::v2_d2d::{
     send_d2d_recovery_v2,
 };
 use fscp_client::v2::{
-    ActiveDeviceBundleV2, D2dEpochInputV2, D2dEpochMaterialV2, D2dRecoveryPhraseReasonV2,
-    D2dRecoverySignerV2, D2dSealParamsV2, D2dSignatureHalvesV2, D2dTargetApprovalV2,
-    D2dTargetExpectationV2, D2dTargetPrivateKeysV2, D2dTargetV2, D2dUserConfirmationV2,
-    DeviceApproveApproverStatusV2, DeviceApproveApproverV2, DeviceApproveHalvesV2,
-    DeviceApproveInputV2, DeviceApproveSignerV2, DeviceApproveTargetV2, build_device_approve_v2,
+    ActiveDeviceBundleV2, D2dEpochInputV2, D2dEpochMaterialV2, D2dRecoveryError,
+    D2dRecoveryPhraseReasonV2, D2dRecoverySignerV2, D2dSealParamsV2, D2dSignatureHalvesV2,
+    D2dTargetApprovalV2, D2dTargetExpectationV2, D2dTargetPrivateKeysV2, D2dTargetV2,
+    D2dUserConfirmationV2, DeviceApproveApproverStatusV2, DeviceApproveApproverV2,
+    DeviceApproveHalvesV2, DeviceApproveInputV2, DeviceApproveSignerV2, DeviceApproveTargetV2,
+    build_device_approve_v2,
 };
 use fscp_core::v2::bundle::{ACCOUNT_DEVICE_BINDING_DOMAIN, DEVICE_KEY_BUNDLE_DOMAIN};
 use fscp_core::v2::{canonical_json_v2_bytes, device_key_id_v2, encode_base64url_v2};
@@ -135,6 +136,8 @@ fn uuid(seed: u8) -> Uuid {
 }
 
 const OWNER: &str = "user@example.test";
+/// Server expiry of the stored test envelope, RFC 3339 as the host receives it.
+const EXPIRES_AT: &str = "2026-11-29T00:15:00.000Z";
 
 fn user() -> Uuid {
     uuid(1)
@@ -560,7 +563,17 @@ fn expectation() -> D2dTargetExpectationV2 {
         device_key_id: device_key_id_v2(&user(), &target_device(), &epoch()),
         recovery_request_id: recovery_request(),
         source_device_uuid: source_device(),
+        expires_at_unix_seconds: expires_unix(),
+        now_unix_seconds: expires_unix() - 1,
     }
+}
+
+/// Unix second of the fixture expiry: the same RFC 3339 the host parses, so the
+/// fixture cannot drift from the boundary the tests assert.
+fn expires_unix() -> i64 {
+    time::OffsetDateTime::parse(EXPIRES_AT, &time::format_description::well_known::Rfc3339)
+        .expect("fixture expiry")
+        .unix_timestamp()
 }
 
 fn seal() -> D2dSealParamsV2 {
@@ -962,7 +975,7 @@ fn fetch_keeps_the_envelope_and_an_empty_registry_clears_it() {
             envelope,
             source_device_uuid: source_device(),
             recovery_request_id: recovery_request(),
-            expires_at: "2026-11-29T00:15:00.000Z".into(),
+            expires_at: EXPIRES_AT.into(),
             trusted_device_approval_token: Some("token".into()),
         }),
         posted: std::cell::RefCell::new(Vec::new()),
@@ -1019,7 +1032,7 @@ fn apply_writes_the_whole_epoch_set_once_and_clears_the_envelope() {
             envelope: built_envelope(&fixture, &target),
             source_device_uuid: source_device(),
             recovery_request_id: recovery_request(),
-            expires_at: "2026-11-29T00:15:00.000Z".into(),
+            expires_at: EXPIRES_AT.into(),
             trusted_device_approval_token: None,
         }),
         puts: 0,
@@ -1032,6 +1045,7 @@ fn apply_writes_the_whole_epoch_set_once_and_clears_the_envelope() {
         OWNER,
         &fixture.source_active,
         &expectation(),
+        expires_unix() - 1,
         &fixture.target_secrets.keys(),
     ))
     .expect("apply");
@@ -1068,7 +1082,7 @@ fn apply_applies_nothing_when_the_vault_fails() {
             envelope: built_envelope(&fixture, &target),
             source_device_uuid: source_device(),
             recovery_request_id: recovery_request(),
-            expires_at: "2026-11-29T00:15:00.000Z".into(),
+            expires_at: EXPIRES_AT.into(),
             trusted_device_approval_token: None,
         }),
         puts: 0,
@@ -1084,6 +1098,7 @@ fn apply_applies_nothing_when_the_vault_fails() {
         OWNER,
         &fixture.source_active,
         &expectation(),
+        expires_unix() - 1,
         &fixture.target_secrets.keys(),
     ))
     .expect_err("vault refused");
@@ -1114,7 +1129,7 @@ fn apply_rejects_a_foreign_source_signature_without_touching_the_vault() {
             envelope: built_envelope(&fixture, &target),
             source_device_uuid: source_device(),
             recovery_request_id: recovery_request(),
-            expires_at: "2026-11-29T00:15:00.000Z".into(),
+            expires_at: EXPIRES_AT.into(),
             trusted_device_approval_token: None,
         }),
         puts: 0,
@@ -1138,6 +1153,7 @@ fn apply_rejects_a_foreign_source_signature_without_touching_the_vault() {
         OWNER,
         &other_source,
         &expectation(),
+        expires_unix() - 1,
         &fixture.target_secrets.keys(),
     ))
     .expect_err("foreign source");
@@ -1162,11 +1178,158 @@ fn apply_without_a_stored_envelope_is_a_no_op() {
         OWNER,
         &fixture.source_active,
         &expectation(),
+        expires_unix() - 1,
         &fixture.target_secrets.keys(),
     ))
     .expect("no envelope");
     assert_eq!(outcome, FscpV2D2dApplyOutcomeV2::NoEnvelope);
     assert!(vault.applied.is_empty());
+}
+
+#[test]
+fn d2d_client_expiry_rejects_at_and_after_the_boundary_without_a_vault_write() {
+    let fixture = Fixture::new();
+    let target = block_on(prepare_d2d_target_v2::<_, HostError>(
+        &{
+            let mut devices = FakeDevices::default();
+            devices.put_bundle(
+                target_device(),
+                fixture.active_bundle(target_device()),
+                FscpV2StoredDeviceStatus::Active,
+            );
+            devices
+        },
+        &target_lookup(),
+    ))
+    .expect("target");
+    let mut store = MemoryEnvelopeStore {
+        pending: Some(FscpV2D2dStoredEnvelopeV2 {
+            envelope: built_envelope(&fixture, &target),
+            source_device_uuid: source_device(),
+            recovery_request_id: recovery_request(),
+            expires_at: EXPIRES_AT.into(),
+            trusted_device_approval_token: None,
+        }),
+        puts: 0,
+        clears: 0,
+    };
+    let mut vault = RecordingVault::default();
+    for now in [expires_unix(), expires_unix() + 1] {
+        let error = block_on(apply_d2d_recovery_v2(
+            &mut store,
+            &mut vault,
+            OWNER,
+            &fixture.source_active,
+            &expectation(),
+            now,
+            &fixture.target_secrets.keys(),
+        ))
+        .expect_err("the TTL boundary rejects");
+        assert!(matches!(
+            error,
+            FscpV2D2dError::D2d(D2dRecoveryError::Expired)
+        ));
+        assert!(vault.applied.is_empty(), "no epoch may be written");
+        assert!(store.pending.is_some(), "the envelope survives for a retry");
+    }
+    assert_eq!(store.clears, 0);
+}
+
+#[test]
+fn d2d_client_expiry_opens_one_second_before_the_boundary() {
+    let fixture = Fixture::new();
+    let target = block_on(prepare_d2d_target_v2::<_, HostError>(
+        &{
+            let mut devices = FakeDevices::default();
+            devices.put_bundle(
+                target_device(),
+                fixture.active_bundle(target_device()),
+                FscpV2StoredDeviceStatus::Active,
+            );
+            devices
+        },
+        &target_lookup(),
+    ))
+    .expect("target");
+    let mut store = MemoryEnvelopeStore {
+        pending: Some(FscpV2D2dStoredEnvelopeV2 {
+            envelope: built_envelope(&fixture, &target),
+            source_device_uuid: source_device(),
+            recovery_request_id: recovery_request(),
+            expires_at: EXPIRES_AT.into(),
+            trusted_device_approval_token: None,
+        }),
+        puts: 0,
+        clears: 0,
+    };
+    let mut vault = RecordingVault::default();
+    let outcome = block_on(apply_d2d_recovery_v2(
+        &mut store,
+        &mut vault,
+        OWNER,
+        &fixture.source_active,
+        &expectation(),
+        expires_unix() - 1,
+        &fixture.target_secrets.keys(),
+    ))
+    .expect("the TTL boundary is exclusive");
+    assert_eq!(
+        outcome,
+        FscpV2D2dApplyOutcomeV2::Applied {
+            recovery_request_id: recovery_request(),
+            epochs_applied: 1,
+            envelope_cleared: true,
+        }
+    );
+    assert_eq!(vault.applied, vec![vec![epoch()]]);
+    assert!(store.pending.is_none());
+}
+
+#[test]
+fn d2d_client_expiry_rejects_a_malformed_expires_at() {
+    let fixture = Fixture::new();
+    let target = block_on(prepare_d2d_target_v2::<_, HostError>(
+        &{
+            let mut devices = FakeDevices::default();
+            devices.put_bundle(
+                target_device(),
+                fixture.active_bundle(target_device()),
+                FscpV2StoredDeviceStatus::Active,
+            );
+            devices
+        },
+        &target_lookup(),
+    ))
+    .expect("target");
+    let mut store = MemoryEnvelopeStore {
+        pending: Some(FscpV2D2dStoredEnvelopeV2 {
+            envelope: built_envelope(&fixture, &target),
+            source_device_uuid: source_device(),
+            recovery_request_id: recovery_request(),
+            expires_at: "not-a-timestamp".into(),
+            trusted_device_approval_token: None,
+        }),
+        puts: 0,
+        clears: 0,
+    };
+    let mut vault = RecordingVault::default();
+    let error = block_on(apply_d2d_recovery_v2(
+        &mut store,
+        &mut vault,
+        OWNER,
+        &fixture.source_active,
+        &expectation(),
+        expires_unix() - 1,
+        &fixture.target_secrets.keys(),
+    ))
+    .expect_err("malformed expiry");
+    assert!(matches!(
+        error,
+        FscpV2D2dError::D2d(D2dRecoveryError::Malformed("expiresAt"))
+    ));
+    assert!(vault.applied.is_empty(), "no epoch may be written");
+    assert!(store.pending.is_some(), "the envelope survives for a retry");
+    assert_eq!(store.clears, 0);
 }
 
 #[test]

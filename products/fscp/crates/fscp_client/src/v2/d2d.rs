@@ -33,11 +33,13 @@
 //! expressed: [`D2dUserConfirmationV2`] has no default and must carry the hex
 //! fingerprint of the verified target.
 //!
-//! [`open_d2d_recovery_v2`] verifies both source signature halves against the
-//! **account-bound source bundle** (never `sourceSigningPublicKey` from the
-//! envelope), then the user/target ids and the epoch set, and only then unwraps.
-//! The returned [`OpenedD2dRecoveryV2`] is applied atomically by the caller's
-//! vault; nothing is written here.
+//! [`open_d2d_recovery_v2`] first compares the caller-supplied acceptance time
+//! with the server TTL of the stored envelope (at or past it the call fails
+//! with [`D2dRecoveryError::Expired`]). It then verifies both source signature
+//! halves against the **account-bound source bundle** (never
+//! `sourceSigningPublicKey` from the envelope), then the user/target ids and the
+//! epoch set, and only then unwraps. The returned [`OpenedD2dRecoveryV2`] is
+//! applied atomically by the caller's vault; nothing is written here.
 //!
 //! # AEAD AAD
 //!
@@ -780,6 +782,10 @@ pub struct D2dTargetExpectationV2 {
     pub recovery_request_id: Uuid,
     /// `sourceDeviceUuid` the transport reported.
     pub source_device_uuid: Uuid,
+    /// Server expiry of the stored envelope, Unix seconds (§10.4 TTL ≤ 15 min).
+    pub expires_at_unix_seconds: i64,
+    /// Caller-supplied acceptance time, Unix seconds; the kernel owns no clock.
+    pub now_unix_seconds: i64,
 }
 
 /// Private halves the target uses to unwrap.
@@ -925,14 +931,19 @@ impl core::fmt::Debug for OpenedD2dRecoveryV2 {
     }
 }
 
-/// Open a G1/G2 envelope: ids, epoch set, both source signatures against the
-/// account-bound source bundle, then unwrap and exact epoch-set validation.
+/// Open a G1/G2 envelope: the caller's acceptance time against the envelope
+/// TTL, ids, epoch set, both source signatures against the account-bound source
+/// bundle, then unwrap and exact epoch-set validation.
 ///
-/// No material is returned until every check passed; the caller applies the
-/// epochs in one transaction.
+/// The TTL check runs before the envelope is parsed, so an expired envelope
+/// never reaches signature verification, key agreement or decrypt. No material
+/// is returned until every check passed; the caller applies the epochs in one
+/// transaction.
 ///
 /// # Errors
 ///
+/// [`D2dRecoveryError::Expired`] when `now_unix_seconds >=
+/// expires_at_unix_seconds` (client-local `envelope_rejected`),
 /// [`D2dRecoveryError::EnvelopeInvalid`] for a v1/unknown version or a
 /// structural violation, [`D2dRecoveryError::EnvelopeTooLarge`] over the 4 MiB /
 /// 2 MiB / 8 MiB caps, and [`D2dRecoveryError::EnvelopeRejected`] for an id
@@ -945,6 +956,11 @@ pub fn open_d2d_recovery_v2(
     source_bundle: &ActiveDeviceBundleV2,
     keys: &D2dTargetPrivateKeysV2<'_>,
 ) -> Result<OpenedD2dRecoveryV2, D2dRecoveryError> {
+    // Client-side TTL: an expired server-stored envelope never reaches parsing,
+    // signature verification or unwrap.
+    if expectation.now_unix_seconds >= expectation.expires_at_unix_seconds {
+        return Err(D2dRecoveryError::Expired);
+    }
     let parsed = D2dEnvelopeV2::from_json_v2(envelope)?;
     if parsed.user_uuid != expectation.user_uuid {
         return Err(D2dRecoveryError::EnvelopeRejected("userUuid"));

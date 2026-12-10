@@ -109,6 +109,7 @@ pub fn Stack(
 pub fn List(
     #[prop(default = ListKind::Unordered)] kind: ListKind,
     #[prop(default = None)] aria_label: Option<String>,
+    #[prop(default = None)] aria_live: Option<String>,
     #[prop(default = false)] plain: bool,
     #[prop(into, default = String::new())] class: String,
     #[prop(default = None)] node_id: Option<NodeId>,
@@ -123,14 +124,20 @@ pub fn List(
     }
     let class = classes.join(" ");
     let data_id = node_id.map(NodeId::dom_attr);
+    // A blank politeness token carries no meaning, so it is skipped like an
+    // absent value; the spec renderer applies the same gate and trim.
+    let aria_live = aria_live.and_then(|value| {
+        let value = value.trim();
+        (!value.is_empty()).then(|| value.to_owned())
+    });
     let children = children();
     match kind {
         ListKind::Unordered => view! {
-            <ul class=class aria-label=aria_label data-flora-id=data_id>{children}</ul>
+            <ul class=class aria-label=aria_label aria-live=aria_live data-flora-id=data_id>{children}</ul>
         }
         .into_any(),
         ListKind::Ordered => view! {
-            <ol class=class aria-label=aria_label data-flora-id=data_id>{children}</ol>
+            <ol class=class aria-label=aria_label aria-live=aria_live data-flora-id=data_id>{children}</ol>
         }
         .into_any(),
     }
@@ -748,6 +755,8 @@ pub fn Pagination(
     #[prop(into)] label: String,
     #[prop(default = None)] previous: Option<PaginationLink>,
     #[prop(default = None)] next: Option<PaginationLink>,
+    #[prop(default = None)] status: Option<String>,
+    #[prop(into, default = String::new())] class: String,
     #[prop(default = None)] node_id: Option<NodeId>,
 ) -> impl IntoView {
     debug_assert!(!label.trim().is_empty(), "pagination label is required");
@@ -757,20 +766,36 @@ pub fn Pagination(
     );
     let label = label.trim().to_string();
     let data_id = node_id.map(NodeId::dom_attr);
+    let mut nav_class = String::from("flora-ui-pagination");
+    if !class.is_empty() {
+        nav_class.push(' ');
+        nav_class.push_str(&class);
+    }
     let link_view = |link: PaginationLink, rel: &'static str| {
         let href = link.href.trim().to_string();
         let label = link.label.trim().to_string();
         debug_assert!(!href.is_empty(), "pagination link href is required");
         debug_assert!(!label.is_empty(), "pagination link label is required");
+        let data_id = link.node_id.map(NodeId::dom_attr);
         view! {
-            <a class="flora-ui-pagination__link" rel=rel href=href>{label}</a>
+            <a class="flora-ui-pagination__link" rel=rel href=href data-flora-id=data_id>{label}</a>
         }
     };
     let previous_view = previous.map(|link| link_view(link, "prev"));
     let next_view = next.map(|link| link_view(link, "next"));
+    // A blank status text carries no meaning, so it is skipped like an absent
+    // value; the spec renderer applies the same gate and trim.
+    let status_view = status.and_then(|value| {
+        let value = value.trim();
+        (!value.is_empty()).then(|| value.to_owned())
+    });
+    let status_view = status_view.map(|status| {
+        view! { <span class="flora-ui-pagination__status">{status}</span> }
+    });
     view! {
-        <nav class="flora-ui-pagination" aria-label=label data-flora-id=data_id>
+        <nav class=nav_class aria-label=label data-flora-id=data_id>
             {previous_view}
+            {status_view}
             {next_view}
         </nav>
     }
@@ -1245,6 +1270,58 @@ mod tests {
     }
 
     #[test]
+    fn unordered_list_announces_politeness_only_for_a_non_blank_value() {
+        let html = render(view! {
+            <List aria_live=Some("polite".to_string())>
+                <ListItem><Text content="one"/></ListItem>
+            </List>
+        });
+        assert!(html.contains("<ul"));
+        assert!(html.contains("aria-live=\"polite\""), "{html}");
+
+        let html = render(view! {
+            <List aria_live=None>
+                <ListItem><Text content="one"/></ListItem>
+            </List>
+        });
+        assert!(html.contains("<ul"));
+        assert!(!html.contains("aria-live"), "{html}");
+
+        let html = render(view! {
+            <List aria_live=Some("   ".to_string())>
+                <ListItem><Text content="one"/></ListItem>
+            </List>
+        });
+        assert!(!html.contains("aria-live"), "{html}");
+    }
+
+    #[test]
+    fn ordered_list_announces_politeness_only_for_a_non_blank_value() {
+        let html = render(view! {
+            <List kind=ListKind::Ordered aria_live=Some("polite".to_string())>
+                <ListItem><Text content="one"/></ListItem>
+            </List>
+        });
+        assert!(html.contains("<ol"));
+        assert!(html.contains("aria-live=\"polite\""), "{html}");
+
+        let html = render(view! {
+            <List kind=ListKind::Ordered aria_live=None>
+                <ListItem><Text content="one"/></ListItem>
+            </List>
+        });
+        assert!(html.contains("<ol"));
+        assert!(!html.contains("aria-live"), "{html}");
+
+        let html = render(view! {
+            <List kind=ListKind::Ordered aria_live=Some("  assertive  ".to_string())>
+                <ListItem><Text content="one"/></ListItem>
+            </List>
+        });
+        assert!(html.contains("aria-live=\"assertive\""), "{html}");
+    }
+
+    #[test]
     fn field_renders_the_label_input_and_error_contract() {
         let html = render(view! {
             <Field
@@ -1660,6 +1737,72 @@ mod tests {
         });
         assert!(!html.contains("rel=\"prev\""), "{html}");
         assert!(html.contains("rel=\"next\""), "{html}");
+    }
+
+    #[test]
+    fn pagination_renders_status_class_and_link_ids() {
+        let previous_id = NodeId::from_domain_key("pagination", "/feed?page=1", 0);
+        let next_id = NodeId::from_domain_key("pagination", "/feed?page=3", 0);
+        let previous = PaginationLink::new(" /feed?page=1 ", " Newer ").with_node_id(previous_id);
+        let next = PaginationLink::new(" /feed?page=3 ", " Older ").with_node_id(next_id);
+        let html = render(view! {
+            <Pagination
+                label=" Feed pages "
+                previous=Some(previous)
+                next=Some(next)
+                status=Some(" Page 2 of 5 ".to_string())
+                class="flora-ui-pagination-test"
+            />
+        });
+        assert!(
+            html.contains("class=\"flora-ui-pagination flora-ui-pagination-test\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"flora-ui-pagination__status\">Page 2 of 5</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains(&format!("data-flora-id=\"{}\"", previous_id.dom_attr())),
+            "{html}"
+        );
+        assert!(
+            html.contains(&format!("data-flora-id=\"{}\"", next_id.dom_attr())),
+            "{html}"
+        );
+        let previous_at = html.find("rel=\"prev\"").expect("prev");
+        let status_at = html.find("flora-ui-pagination__status").expect("status");
+        let next_at = html.find("rel=\"next\"").expect("next");
+        assert!(
+            previous_at < status_at && status_at < next_at,
+            "previous then status then next: {html}"
+        );
+    }
+
+    #[test]
+    fn pagination_omits_absent_and_blank_status() {
+        let previous = PaginationLink::new("/feed?page=1", "Newer");
+        let html = render(view! {
+            <Pagination label="Feed pages" previous=Some(previous)/>
+        });
+        assert!(!html.contains("flora-ui-pagination__status"), "{html}");
+
+        let next = PaginationLink::new("/feed?page=2", "Older");
+        let html = render(view! {
+            <Pagination label="Feed pages" next=Some(next) status=Some("   ".to_string())/>
+        });
+        assert!(!html.contains("flora-ui-pagination__status"), "{html}");
+        assert!(html.contains("class=\"flora-ui-pagination\""), "{html}");
+    }
+
+    #[test]
+    fn pagination_links_without_node_id_stay_unhydrated() {
+        let next = PaginationLink::new("/feed?page=2", "Older");
+        assert!(next.node_id.is_none());
+        let html = render(view! {
+            <Pagination label="Feed pages" next=Some(next)/>
+        });
+        assert!(!html.contains("data-flora-id"), "{html}");
     }
 
     #[test]

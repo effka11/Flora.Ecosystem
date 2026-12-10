@@ -640,6 +640,8 @@ pub struct ListProps {
     pub kind: ListKind,
     /// Optional accessible name.
     pub aria_label: Option<String>,
+    /// Optional live-region politeness token (`off`, `polite` or `assertive`).
+    pub aria_live: Option<String>,
     /// Removes the default marker/padding (`list-style: none`).
     pub plain: bool,
     /// Optional hydration root id.
@@ -653,6 +655,7 @@ impl Default for ListProps {
         Self {
             kind: ListKind::Unordered,
             aria_label: None,
+            aria_live: None,
             plain: false,
             node_id: None,
             children: Vec::new(),
@@ -990,8 +993,8 @@ pub fn link(props: &LinkProps) -> Result<Element, ComponentError> {
 ///
 /// # Errors
 ///
-/// Returns [`ComponentError`] when the element contract rejects a class or the
-/// optional accessible name.
+/// Returns [`ComponentError`] when the element contract rejects a class, the
+/// optional accessible name or the live-region attribute.
 pub fn list(props: &ListProps) -> Result<Element, ComponentError> {
     let tag = match props.kind {
         ListKind::Unordered => Tag::List,
@@ -1003,6 +1006,14 @@ pub fn list(props: &ListProps) -> Result<Element, ComponentError> {
     }
     if let Some(label) = &props.aria_label {
         element = element.attr("aria-label", label.as_str())?;
+    }
+    // A blank politeness token carries no meaning, so it is skipped like an
+    // absent value; `aria_label` likewise has no emptiness gate of its own.
+    if let Some(live) = &props.aria_live {
+        let live = live.trim();
+        if !live.is_empty() {
+            element = element.attr("aria-live", live)?;
+        }
     }
     if let Some(node_id) = props.node_id {
         element = element.hydration_root(node_id);
@@ -1683,6 +1694,8 @@ pub struct PaginationLink {
     pub href: String,
     /// Visible label; also the link accessible name.
     pub label: String,
+    /// Optional hydration id for the anchor.
+    pub node_id: Option<NodeId>,
 }
 
 impl PaginationLink {
@@ -1692,7 +1705,15 @@ impl PaginationLink {
         Self {
             href: href.into(),
             label: label.into(),
+            node_id: None,
         }
+    }
+
+    /// Link carrying the given hydration id.
+    #[must_use]
+    pub fn with_node_id(mut self, node_id: NodeId) -> Self {
+        self.node_id = Some(node_id);
+        self
     }
 }
 
@@ -1705,6 +1726,10 @@ pub struct PaginationProps {
     pub previous: Option<PaginationLink>,
     /// Link to the next page.
     pub next: Option<PaginationLink>,
+    /// Optional page status text between the links; blank is omitted.
+    pub status: Option<String>,
+    /// Extra layout class from the host page; ignored when empty.
+    pub class: String,
     /// Optional hydration root id.
     pub node_id: Option<NodeId>,
 }
@@ -1717,6 +1742,8 @@ impl PaginationProps {
             label: label.into(),
             previous: None,
             next: None,
+            status: None,
+            class: String::new(),
             node_id: None,
         }
     }
@@ -1799,11 +1826,15 @@ fn pagination_anchor(link: &PaginationLink, rel: &'static str) -> Result<Element
             "link href and label are required".to_string(),
         ));
     }
-    Ok(Element::new(Tag::Anchor)
+    let mut element = Element::new(Tag::Anchor)
         .class("flora-ui-pagination__link")?
         .attr("rel", rel)?
         .attr("href", href)?
-        .text(label))
+        .text(label);
+    if let Some(node_id) = link.node_id {
+        element = element.hydration_root(node_id);
+    }
+    Ok(element)
 }
 
 /// Builds a pagination nav with optional previous and next links.
@@ -1828,8 +1859,23 @@ pub fn pagination(props: &PaginationProps) -> Result<Element, ComponentError> {
     let mut element = Element::new(Tag::Nav)
         .class("flora-ui-pagination")?
         .attr("aria-label", label)?;
+    if !props.class.is_empty() {
+        element = element.class(props.class.clone())?;
+    }
     if let Some(previous) = &props.previous {
         element = element.child(pagination_anchor(previous, "prev")?);
+    }
+    let status = props
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(status) = status {
+        element = element.child(
+            Element::new(Tag::Span)
+                .class("flora-ui-pagination__status")?
+                .text(status),
+        );
     }
     if let Some(next) = &props.next {
         element = element.child(pagination_anchor(next, "next")?);
@@ -3298,6 +3344,36 @@ mod tests {
     }
 
     #[test]
+    fn list_emits_aria_live_only_for_a_non_blank_value() {
+        let mut props = ListProps {
+            aria_live: Some("polite".to_string()),
+            ..ListProps::default()
+        };
+        let element = list(&props).expect("list");
+        assert!(
+            element
+                .attrs()
+                .contains(&("aria-live".to_string(), "polite".to_string()))
+        );
+
+        props.aria_live = None;
+        let element = list(&props).expect("list");
+        assert!(!element.attrs().iter().any(|(name, _)| name == "aria-live"));
+
+        props.aria_live = Some("   ".to_string());
+        let element = list(&props).expect("list");
+        assert!(!element.attrs().iter().any(|(name, _)| name == "aria-live"));
+
+        props.aria_live = Some("  assertive  ".to_string());
+        let element = list(&props).expect("list");
+        assert!(
+            element
+                .attrs()
+                .contains(&("aria-live".to_string(), "assertive".to_string()))
+        );
+    }
+
+    #[test]
     fn component_css_uses_only_generated_tokens() {
         let defined: std::collections::BTreeSet<&str> = flora_tokens::TOKENS_CSS
             .lines()
@@ -4203,6 +4279,73 @@ mod tests {
             link.attrs()
                 .contains(&("rel".to_string(), "next".to_string()))
         );
+    }
+
+    #[test]
+    fn pagination_renders_status_class_and_per_link_ids() {
+        let previous_id = NodeId::from_domain_key("pagination", "/feed?page=1", 0);
+        let next_id = NodeId::from_domain_key("pagination", "/feed?page=3", 0);
+        let mut props = PaginationProps::new(" Feed pages ");
+        props.previous =
+            Some(PaginationLink::new(" /feed?page=1 ", " Newer ").with_node_id(previous_id));
+        props.next = Some(PaginationLink::new(" /feed?page=3 ", " Older ").with_node_id(next_id));
+        props.status = Some("  Page 2 of 5  ".to_string());
+        props.class = "flora-ui-pagination-test".to_string();
+        let element = pagination(&props).expect("pagination");
+        assert_eq!(
+            element.classes(),
+            ["flora-ui-pagination", "flora-ui-pagination-test"]
+        );
+
+        let children = element.children();
+        assert_eq!(children.len(), 3, "previous + status + next");
+        let RenderNode::Element(previous) = &children[0] else {
+            panic!("previous first")
+        };
+        assert_eq!(previous.node_id(), Some(previous_id));
+
+        let RenderNode::Element(status) = &children[1] else {
+            panic!("status second")
+        };
+        assert_eq!(status.tag(), Tag::Span);
+        assert_eq!(status.classes(), ["flora-ui-pagination__status"]);
+        assert_eq!(
+            status.children(),
+            [RenderNode::Text("Page 2 of 5".to_string())]
+        );
+
+        let RenderNode::Element(next) = &children[2] else {
+            panic!("next third")
+        };
+        assert_eq!(next.node_id(), Some(next_id));
+    }
+
+    #[test]
+    fn pagination_omits_absent_and_blank_status() {
+        let mut props = PaginationProps::new("Pages");
+        props.previous = Some(PaginationLink::new("/feed?page=1", "Newer"));
+        props.next = Some(PaginationLink::new("/feed?page=3", "Older"));
+        let element = pagination(&props).expect("pagination");
+        assert_eq!(element.children().len(), 2, "links only");
+        assert_eq!(element.classes(), ["flora-ui-pagination"]);
+
+        props.status = Some("   ".to_string());
+        let element = pagination(&props).expect("blank status");
+        assert_eq!(element.children().len(), 2, "blank status is omitted");
+    }
+
+    #[test]
+    fn pagination_link_without_node_id_stays_unhydrated() {
+        let link = PaginationLink::new("/feed?page=1", "Newer");
+        assert!(link.node_id.is_none());
+
+        let mut props = PaginationProps::new("Pages");
+        props.previous = Some(link);
+        let element = pagination(&props).expect("pagination");
+        let RenderNode::Element(previous) = &element.children()[0] else {
+            panic!("previous")
+        };
+        assert!(previous.node_id().is_none());
     }
 
     #[test]
