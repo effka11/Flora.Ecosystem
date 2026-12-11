@@ -131,7 +131,9 @@ int32_t ffi_cancel(uint64_t request_id);
   очищается, материал остаётся.
 - Добавление additive: номера событий/команд v1–v2 не менялись, `FFI_ABI_VERSION` остаётся 1,
   revision контракта — `BRIDGE_SCHEMA_VERSION`. Версия 3 добавила material lifecycle
-  (status/clear/wipe и опциональный sign-out wipe), версия 4 — FCS-2 directed-session surface (§2.4).
+  (status/clear/wipe и опциональный sign-out wipe), версия 4 — FCS-2 directed-session surface
+  (§2.4); версии 5–8 — device-bundle read surface, safety number v2/exact-wire send retry,
+  device-approval и D54-вердикт на `fscp.v2.received` (там же).
 
 ### 2.3. Command kinds
 
@@ -176,7 +178,12 @@ int32_t ffi_cancel(uint64_t request_id);
   `sessionId`; `handshake` не `null` только у исходящей сессии — блок, который обязан объявить
   первый `fscp2:`-wire. `sendDm` возвращает точный wire, который хост загружает без изменений.
   `receiveDm` — `opened`/`stored`/`dropped`/`rejected`; `plaintextJson` есть только у
-  `opened`/`stored`, `rejection` — только у `rejected`. `deviceBundles` отдаёт оба публичных §3.2
+  `opened`/`stored`, `rejection` — только у `rejected`. `identityVerdict`/`senderIdentity` не-null
+  ровно у `opened`, чей проверенный конверт нёс `senderDeviceKeyBundle`: вердикт `bound`
+  (anchor совпал) или `firstContact` (anchor отсутствовал) и публичные половины проверенной
+  account identity; у bundle-less/replay/stored/duplicate/dropped/rejected — оба `null`.
+  Rebind — ошибка приёма, не значение вердикта: `command.completed` `rejected` с
+  `FFI_FSCP_IDENTITY_REBIND` (−12) без result-события. `deviceBundles` отдаёт оба публичных §3.2
   бандла сохранённого материала (`pendingBundle` без `accountIdentity`, `activeBundle` с ним);
   отсутствие материала — `rejected` + `FFI_FSCP_ERROR` без result-события. `safetyNumber` считает
   §9 number ядром от двух публичных identity-пар и возвращает ровно 128 lowercase hex; порядок
@@ -197,21 +204,38 @@ int32_t ffi_cancel(uint64_t request_id);
   сохраняет материал (`signing_out_with_wipe_clears_the_v2_store`).
 - **Failures.** Сбой до типизированного исхода (fault стора, отказ энтропии, отказ бандла) —
   `command.completed` со статусом `rejected` и `FFI_FSCP_ERROR` (−11); диагностическая строка — только
-  для логов, typed-статус приходит result-событием, когда операция до него дошла.
+  для логов, typed-статус приходит result-событием, когда операция до него дошла. Исключение —
+  D54 identity rebind на `fscp.v2.receiveDm`: проверенный sender bundle несёт другую account
+  identity, чем anchor того же `(senderUserUuid, keyEpochId)`, поэтому команда завершается
+  `command.completed` `rejected` с `FFI_FSCP_IDENTITY_REBIND` (−12) и без result-события; wire не
+  расшифровывается, plaintext не возникает, ничего не записывается. Код −12 зарезервирован только
+  за этой командой, generic-отказ остаётся −11.
 - **Replay.** Завершённый `requestId` повторно отдаёт то же result-событие и `command.completed`
   (`a_completed_v2_request_id_replays_its_event`).
 
-### 2.4. Bridge schema v7
+### 2.4. Bridge schema v8
 
-Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 7`), Rust-константа
-`BRIDGE_SCHEMA_VERSION = 7` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1, DTO
+Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 8`), Rust-константа
+`BRIDGE_SCHEMA_VERSION = 8` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1, DTO
 генерируются из схемы (`cargo run -p flora-contracts-schema -- generate`), ручные зеркала запрещены.
 
 - Аддитивная цепь: v2 — асинхронные результаты FSCP и transport seam, v3 — material lifecycle и
   опциональный sign-out wipe, v4 — FCS-2 directed-session surface (`fscp.v2.*` с событиями
   material/session/sent/received), v5 — read surface device-бандлов (`fscp.v2.deviceBundles` с
   событием `fscp.v2.bundles`), v6 — safety number v2 и exact-wire send retry, v7 — подпись
-  device-approval. Ранние DTO, kind-номера и layouts не менялись.
+  device-approval, v8 — проверенная sender identity и D54-вердикт на `fscp.v2.received`. Ранние
+  DTO, kind-номера и layouts не менялись.
+- Новые `$defs` v8: `FscpV2IdentityBindingVerdict` (`bound|firstContact` — успешный D54-вердикт;
+  rebind событием не бывает, это ошибка приёма). `FscpV2ReceivedDto` получает обязательные
+  nullable-поля `identityVerdict` и `senderIdentity` (`FscpV2SafetyIdentityDto | null`); оба не-null
+  ровно у `opened`, чей проверенный конверт нёс `senderDeviceKeyBundle` — `userUuid`/`keyEpochId`
+  берутся из verified envelope, ключи — обе публичные половины account identity. Native
+  `receive_dm_with_identity` возвращает `NativeV2ReceiveDmV2 { outcome, identity, account_identity }`,
+  FFI отказывает при несогласованной паре (вердикт без identity, identity без вердикта, identity
+  не у `opened`) и при `Rebind` в успешном результате; `receive_dm` остаётся тонкой обёрткой над
+  `outcome`. D54 rebind — не значение вердикта, а стабильный код отказа:
+  `FFI_FSCP_IDENTITY_REBIND = −12` в `command.completed` `rejected`, без result-события, без
+  plaintext и без записи; прочие отказы `receiveDm` остаются `FFI_FSCP_ERROR = −11`.
 - Новые `$defs` v7: `FscpV2SignDeviceApprovalRequest` (закрытый: `ownerUserUuid`,
   `approvingDeviceUuid`, `approvingDeviceStatus`, `keyEpochId`, `newDeviceUuid`, `newDeviceKeyId`
   и обе публичные signing-половины нового устройства), `FscpV2DeviceApprovalDto` (`requestId`,

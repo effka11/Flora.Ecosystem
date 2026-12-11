@@ -265,6 +265,33 @@ export class FscpV2Handle {
      */
     receive_dm(request_json: string): Promise<string>;
     /**
+     * Gate, verify, check the D54 sender identity and decrypt one DM.
+     *
+     * Returns the closed checked-outcome object
+     * (`outcome`/`plaintextJson`/`identity`/`keyChangeWarning`/`resetVerifiedState`/
+     * `resetSafetyNumber`). A rejected or rebinding sender bundle throws the
+     * `SenderIdentityRebind` code (11).
+     *
+     * # Errors
+     *
+     * Throws the `Store`/`Receive`/`Malformed`/`MissingDeviceMaterial` code, and
+     * `SenderIdentityRebind` for a rejected or rebinding sender bundle.
+     */
+    receive_dm_checked(request_json: string): Promise<string>;
+    /**
+     * Checked receive that persists nothing, for a chat-list preview.
+     *
+     * Returns the same closed checked-outcome object as [`Self::receive_dm_checked`] but runs
+     * against a discarded store snapshot, so the base engine keeps its replay rows, sessions
+     * and identity anchors. A later real receive of the same wire still reports `firstContact`.
+     *
+     * # Errors
+     *
+     * Throws the same codes as [`Self::receive_dm_checked`], including `SenderIdentityRebind`
+     * (11) for a rejected or rebinding sender bundle.
+     */
+    receive_dm_preview(request_json: string): Promise<string>;
+    /**
      * Decide the retry for a persisted send; returns the closed retry-action JSON.
      *
      * `outcome` is one of `acked|transportFailure|recipientsIncomplete|messageUuidConflict|
@@ -933,6 +960,8 @@ export interface InitOutput {
     readonly fscpv2handle_own_plaintext_for_wire: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_persist: (a: number) => any;
     readonly fscpv2handle_receive_dm: (a: number, b: number, c: number) => any;
+    readonly fscpv2handle_receive_dm_checked: (a: number, b: number, c: number) => any;
+    readonly fscpv2handle_receive_dm_preview: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_retry_pending_send: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
     readonly fscpv2handle_send_dm: (a: number, b: number, c: number) => any;
     readonly planShadowImport: (a: number, b: number) => [number, number, number, number];

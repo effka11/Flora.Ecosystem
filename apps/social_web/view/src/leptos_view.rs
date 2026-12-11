@@ -944,12 +944,12 @@ fn pagination_view(pagination: Pagination) -> AnyView {
     } = pagination;
     let previous = previous.map(|link| {
         let id = hydration::link_node("pagination", &link.href).dom_attr();
-        view! { <a class="flora-nav-link" href=link.href data-flora-id=id>{link.label}</a> }
+        view! { <a class="flora-nav-link" href=link.href rel="prev" data-flora-id=id>{link.label}</a> }
             .into_any()
     });
     let next = next.map(|link| {
         let id = hydration::link_node("pagination", &link.href).dom_attr();
-        view! { <a class="flora-nav-link" href=link.href data-flora-id=id>{link.label}</a> }
+        view! { <a class="flora-nav-link" href=link.href rel="next" data-flora-id=id>{link.label}</a> }
             .into_any()
     });
     view! {
@@ -1615,5 +1615,54 @@ mod tests {
         assert!(plain_form.contains("aria-describedby=\"compose-content-hint\""));
         assert!(!plain_form.contains("compose-content-error"));
         assert!(plain_form.contains("Up to 5000 characters."));
+    }
+
+    #[test]
+    fn feed_pagination_links_carry_rel_prev_and_next() {
+        use crate::content::NavLink;
+
+        fn pagination(previous: Option<NavLink>, next: Option<NavLink>) -> Pagination {
+            Pagination {
+                aria_label: "Feed pages".to_string(),
+                previous,
+                next,
+                status: "Page 2 of 3".to_string(),
+            }
+        }
+
+        fn link(href: &str, label: &str) -> NavLink {
+            NavLink {
+                href: href.to_string(),
+                label: label.to_string(),
+            }
+        }
+
+        let both = pagination(
+            Some(link("/feed?page=1", "Previous")),
+            Some(link("/feed?page=3", "Next")),
+        );
+        let both_html = pagination_view(both).into_view().to_html();
+        assert_eq!(both_html.matches("rel=\"prev\"").count(), 1);
+        assert_eq!(both_html.matches("rel=\"next\"").count(), 1);
+        assert!(both_html.contains("href=\"/feed?page=1\""));
+        assert!(both_html.contains("href=\"/feed?page=3\""));
+        assert!(both_html.contains("Page 2 of 3"));
+
+        let previous_only = pagination(Some(link("/feed?page=1", "Previous")), None);
+        let previous_html = pagination_view(previous_only).into_view().to_html();
+        assert_eq!(previous_html.matches("rel=\"prev\"").count(), 1);
+        assert!(!previous_html.contains("rel=\"next\""));
+
+        let next_only = pagination(None, Some(link("/feed?page=3", "Next")));
+        let next_html = pagination_view(next_only).into_view().to_html();
+        assert_eq!(next_html.matches("rel=\"next\"").count(), 1);
+        assert!(!next_html.contains("rel=\"prev\""));
+
+        let none_html = pagination_view(pagination(None, None))
+            .into_view()
+            .to_html();
+        assert!(!none_html.contains("rel=\"prev\""));
+        assert!(!none_html.contains("rel=\"next\""));
+        assert!(none_html.contains("Page 2 of 3"));
     }
 }

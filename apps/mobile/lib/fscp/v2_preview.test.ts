@@ -72,12 +72,16 @@ const DROPPED_RESULT: FscpV2HostReceiveResult = {
   outcome: "dropped",
   plaintext: null,
   rejection: null,
+  senderIdentity: null,
+  identityVerdict: null,
 };
 
 const REJECTED_RESULT: FscpV2HostReceiveResult = {
   outcome: "rejected",
   plaintext: null,
   rejection: "key_mismatch_suspect: secret",
+  senderIdentity: null,
+  identityVerdict: null,
 };
 
 describe("createV2Preview", () => {
@@ -94,6 +98,8 @@ describe("createV2Preview", () => {
         clientCreatedAt: CREATED_AT,
       },
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
     const { preview } = adapterOf({ host });
 
@@ -111,6 +117,8 @@ describe("createV2Preview", () => {
         clientCreatedAt: CREATED_AT,
       },
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
     const { preview } = adapterOf({ host });
 
@@ -122,6 +130,8 @@ describe("createV2Preview", () => {
       outcome: "opened",
       plaintext: { type: "text", body: "ignored" },
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
     const { preview, hostFactoryCalls } = adapterOf({ host });
 
@@ -137,6 +147,8 @@ describe("createV2Preview", () => {
       outcome: "opened",
       plaintext: { type: "text", body: "ignored" },
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
     const { preview, hostFactoryCalls } = adapterOf({ host });
 
@@ -166,6 +178,8 @@ describe("createV2Preview", () => {
       outcome: "opened",
       plaintext: {},
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
     const { preview } = adapterOf({ host });
 
@@ -194,6 +208,8 @@ describe("createV2Preview", () => {
         clientCreatedAt: CREATED_AT,
       },
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
     const { preview } = adapterOf({ host });
 
@@ -220,6 +236,8 @@ describe("createV2Preview", () => {
       outcome: "opened",
       plaintext: { type: "text", body: "ignored" },
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
     const { preview, hostFactoryCalls } = adapterOf({ host });
 
@@ -254,6 +272,8 @@ describe("createV2Preview with the own-send cache", () => {
         clientCreatedAt: CREATED_AT,
       },
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
   }
 

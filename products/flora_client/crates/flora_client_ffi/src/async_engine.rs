@@ -235,6 +235,8 @@ enum Completion {
     Done,
     /// The command failed before any typed outcome existed.
     Failed(String),
+    /// The command failed with a stable non-generic code and no typed result event.
+    FailedCode { code: i32, detail: String },
     /// `ffi_cancel` won over the result.
     Cancelled,
 }
@@ -275,6 +277,13 @@ pub(crate) enum JobOutcome {
     /// A local operation with nothing to report beyond the `ok` completion.
     Done,
     Failed(String),
+    /// A typed rejection carrying a stable ABI code instead of the generic `FFI_FSCP_ERROR`.
+    /// Only the `fcs2` commands construct it today.
+    #[cfg_attr(not(feature = "fcs2"), allow(dead_code))]
+    FailedCode {
+        code: i32,
+        detail: String,
+    },
 }
 
 #[cfg_attr(not(feature = "fcs2"), allow(unused_variables))]
@@ -448,6 +457,7 @@ fn build_completion(request_id: u64, outcome: JobOutcome) -> Completion {
         }
         JobOutcome::Done => Completion::Done,
         JobOutcome::Failed(error) => Completion::Failed(error),
+        JobOutcome::FailedCode { code, detail } => Completion::FailedCode { code, detail },
     }
 }
 
@@ -580,53 +590,11 @@ fn material_event(
 }
 
 fn finish(request_id: u64, outcome: Completion) {
-    let (event, completion) = match outcome {
-        Completion::Event { kind, payload } => (
-            Some((kind, payload)),
-            CommandResultDto {
-                request_id,
-                status: BridgeCommandStatus::Ok,
-                error_code: None,
-                error: None,
-            },
-        ),
-        Completion::Failed(error) => (
-            None,
-            CommandResultDto {
-                request_id,
-                status: BridgeCommandStatus::Rejected,
-                error_code: Some(FFI_FSCP_ERROR),
-                error: CommandResultDtoError::try_from(truncate(&error, 256)).ok(),
-            },
-        ),
-        Completion::Done => (
-            None,
-            CommandResultDto {
-                request_id,
-                status: BridgeCommandStatus::Ok,
-                error_code: None,
-                error: None,
-            },
-        ),
-        Completion::Cancelled => (
-            None,
-            CommandResultDto {
-                request_id,
-                status: BridgeCommandStatus::Cancelled,
-                error_code: None,
-                error: None,
-            },
-        ),
-    };
+    let event = completion_event(&outcome);
+    let completion = result_dto(request_id, &outcome);
     {
         let mut runtime = crate::lock_runtime();
-        runtime.complete_async(
-            request_id,
-            event
-                .as_ref()
-                .map(|(kind, payload)| (*kind, payload.clone())),
-            completion.clone(),
-        );
+        runtime.complete_async(request_id, event.clone(), completion.clone());
     }
     if let Some((kind, payload)) = event
         && !emit_blocking(kind, &payload)
@@ -635,6 +603,40 @@ fn finish(request_id: u64, outcome: Completion) {
     }
     if let Ok(payload) = serde_json::to_string(&completion) {
         emit_blocking(event_kind::COMMAND_COMPLETED, &payload);
+    }
+}
+
+/// The typed result event of a completion; only [`Completion::Event`] carries one.
+fn completion_event(outcome: &Completion) -> Option<(u32, String)> {
+    match outcome {
+        Completion::Event { kind, payload } => Some((*kind, payload.clone())),
+        _ => None,
+    }
+}
+
+/// The `command.completed` payload of a completion.
+fn result_dto(request_id: u64, outcome: &Completion) -> CommandResultDto {
+    let rejected = |error_code: i32, detail: &str| CommandResultDto {
+        request_id,
+        status: BridgeCommandStatus::Rejected,
+        error_code: Some(error_code),
+        error: CommandResultDtoError::try_from(truncate(detail, 256)).ok(),
+    };
+    match outcome {
+        Completion::Event { .. } | Completion::Done => CommandResultDto {
+            request_id,
+            status: BridgeCommandStatus::Ok,
+            error_code: None,
+            error: None,
+        },
+        Completion::Failed(detail) => rejected(FFI_FSCP_ERROR, detail),
+        Completion::FailedCode { code, detail } => rejected(*code, detail),
+        Completion::Cancelled => CommandResultDto {
+            request_id,
+            status: BridgeCommandStatus::Cancelled,
+            error_code: None,
+            error: None,
+        },
     }
 }
 
@@ -867,5 +869,50 @@ pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
             Poll::Ready(output) => return output,
             Poll::Pending => thread::park(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abi::{FFI_FSCP_ERROR, FFI_FSCP_IDENTITY_REBIND};
+
+    #[test]
+    fn a_failed_code_outcome_is_rejected_with_its_code_and_no_result_event() {
+        let completion = build_completion(
+            7,
+            JobOutcome::FailedCode {
+                code: FFI_FSCP_IDENTITY_REBIND,
+                detail: "fscp.v2.receiveDm: identity rebind".to_owned(),
+            },
+        );
+        assert!(
+            completion_event(&completion).is_none(),
+            "a coded failure must not emit a typed result event"
+        );
+
+        let dto = result_dto(7, &completion);
+        assert_eq!(dto.request_id, 7);
+        assert_eq!(dto.status, BridgeCommandStatus::Rejected);
+        assert_eq!(dto.error_code, Some(FFI_FSCP_IDENTITY_REBIND));
+        assert!(
+            dto.error
+                .as_ref()
+                .is_some_and(|error| error.contains("identity rebind")),
+            "{dto:?}"
+        );
+    }
+
+    #[test]
+    fn a_plain_failure_stays_on_the_generic_fscp_error_code() {
+        let completion = build_completion(
+            8,
+            JobOutcome::Failed("fscp.v2.receiveDm: bad envelope".to_owned()),
+        );
+        assert!(completion_event(&completion).is_none());
+
+        let dto = result_dto(8, &completion);
+        assert_eq!(dto.status, BridgeCommandStatus::Rejected);
+        assert_eq!(dto.error_code, Some(FFI_FSCP_ERROR));
     }
 }

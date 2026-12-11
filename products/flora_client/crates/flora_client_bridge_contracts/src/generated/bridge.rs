@@ -1858,6 +1858,61 @@ pub struct FscpV2HandshakeDto {
     #[serde(rename = "recipientSignedPreKeyId")]
     pub recipient_signed_pre_key_id: ::std::string::String,
 }
+///Successful D54 identity-binding verdict of a verified sender bundle: bound means the known anchor for (senderUserUuid, keyEpochId) matched; firstContact means no anchor existed yet. A rebind is never an event: it is a receive error.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2IdentityBindingVerdict {
+    #[serde(rename = "bound")]
+    Bound,
+    #[serde(rename = "firstContact")]
+    FirstContact,
+}
+impl ::std::fmt::Display for FscpV2IdentityBindingVerdict {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Bound => f.write_str("bound"),
+            Self::FirstContact => f.write_str("firstContact"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2IdentityBindingVerdict {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "bound" => Ok(Self::Bound),
+            "firstContact" => Ok(Self::FirstContact),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2IdentityBindingVerdict {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2IdentityBindingVerdict {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///Payload of the fscp.v2.materialEnsure command (FCS2-5b): the device identity and the pre-key ids the v2 device material is generated for. The core stores the material once per device and epoch; a second call returns the stored ids unchanged. Private keys never cross the bridge.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -1995,6 +2050,12 @@ impl ::std::convert::TryFrom<::std::string::String> for FscpV2ReceiveOutcome {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct FscpV2ReceivedDto {
+    ///D54 identity-binding verdict of the verified sender bundle: bound (the known anchor for senderUserUuid/keyEpochId matched) or firstContact (no anchor existed yet). Non-null exactly for an opened outcome whose wire carried a checked senderDeviceKeyBundle; null for a bundle-less wire, stored replay, duplicate, dropped or rejected outcome.
+    #[serde(
+        rename = "identityVerdict",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub identity_verdict: ::std::option::Option<FscpV2IdentityBindingVerdict>,
     pub outcome: FscpV2ReceiveOutcome,
     ///Decrypted compact JSON text for opened and stored outcomes; null for dropped and rejected.
     #[serde(
@@ -2008,6 +2069,12 @@ pub struct FscpV2ReceivedDto {
     ///request_id of the fscp.v2.receiveDm command.
     #[serde(rename = "requestId")]
     pub request_id: u64,
+    ///Public halves of the verified sender account identity. Non-null exactly when identityVerdict is non-null; null for a bundle-less wire, stored replay, duplicate, dropped or rejected outcome. userUuid and keyEpochId are the verified envelope's senderUserUuid and keyEpochId.
+    #[serde(
+        rename = "senderIdentity",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub sender_identity: ::std::option::Option<FscpV2SafetyIdentityDto>,
 }
 ///Public identity of one endpoint of a 1:1 conversation for the safety-number v2 derivation (fscp_v2.md 9): the user, the key epoch used in this conversation and both account-identity public keys. Private key material never crosses the bridge.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]

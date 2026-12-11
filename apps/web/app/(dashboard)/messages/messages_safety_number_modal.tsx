@@ -3,12 +3,14 @@
 /**
  * 1:1 safety number (documents/fscp/FSCP.md §Safety number, compliance item 6): both clients must
  * show the same 64 hex characters for the same inputs; the check is out-of-band. The number is
- * computed by the wasm facade (`safetyNumber`, v1: SHA-256 over the order-independent epoch
- * identity pair) instead of the TypeScript crypto.
+ * computed by the wasm facade instead of the TypeScript crypto.
  *
- * Identity keys: the viewer's signing public key comes from the facade profile summary; the peer's
- * key is TOFU from the last successfully opened inbound wire (`senderSigningPublicKeyBase64Url`).
- * Before the first inbound message the session is not `ready` and the modal shows a hint.
+ * The v2 number (128 hex, both `(userUuid, keyEpochId, Ed25519, ML-DSA-65)` identity pairs) wins
+ * whenever the peer identity is available; v1 stays as the fallback while only the TOFU Ed25519
+ * key is known. Identity keys: the viewer's v2 identity comes from the local device bundle (the
+ * v1 signing key from the facade profile summary); the peer's identity is TOFU from the last
+ * successfully opened inbound wire. Before the first inbound message the session is not `ready`
+ * and the modal shows a hint.
  */
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -16,6 +18,8 @@ import {
   dmConversationUuid,
   formatSafetyNumberGroups,
   safetyNumber as computeSafetyNumber,
+  safetyNumberV2,
+  type SafetyNumberV2Identity,
 } from "@/lib/fscp/facade";
 import styles from "./messages.module.css";
 
@@ -29,6 +33,10 @@ type MessagesSafetyNumberModalProps = {
   keysReady: boolean;
   /** Peer Ed25519 key from the last opened inbound wire; null until the session is ready. */
   peerIdentityPublicKeyBase64Url: string | null;
+  /** Full v2 peer identity from the newest applicable inbound wire; preferred over v1 when set. */
+  peerV2Identity: SafetyNumberV2Identity | null;
+  /** Own v2 identity from the local device bundle; null when this device has no bundled material. */
+  loadViewerV2Identity: () => Promise<SafetyNumberV2Identity | null>;
   onClose: () => void;
 };
 
@@ -42,6 +50,8 @@ export function MessagesSafetyNumberModal({
   peerUserUuid,
   keysReady,
   peerIdentityPublicKeyBase64Url,
+  peerV2Identity,
+  loadViewerV2Identity,
   onClose,
 }: MessagesSafetyNumberModalProps) {
   const titleId = useId();
@@ -75,39 +85,62 @@ export function MessagesSafetyNumberModal({
   }, [close, open]);
 
   useEffect(() => {
-    if (!open || !keysReady || !peerIdentityPublicKeyBase64Url || !conversationUuid) {
+    if (!open || !keysReady || !conversationUuid) {
+      setSafetyNumber({ hex: null, error: null });
+      return;
+    }
+    if (peerV2Identity === null && !peerIdentityPublicKeyBase64Url) {
       setSafetyNumber({ hex: null, error: null });
       return;
     }
     let cancelled = false;
     setSafetyNumber({ hex: null, error: null });
-    void computeSafetyNumber({
-      ownerUserUuid: viewerUserUuid,
-      conversationUuid,
-      peerIdentityPublicKeyBase64Url,
-    })
-      .then((hex) => {
-        if (!cancelled) setSafetyNumber({ hex, error: null });
-      })
-      .catch((error: unknown) => {
+    void (async () => {
+      if (peerV2Identity !== null) {
+        const viewer = await loadViewerV2Identity();
         if (cancelled) return;
-        setSafetyNumber({
-          hex: null,
-          error:
-            error instanceof Error && error.message.trim()
-              ? error.message
-              : "Не удалось вычислить safety number.",
-        });
+        if (viewer === null) {
+          setSafetyNumber({ hex: null, error: "Не удалось получить ключи этого устройства." });
+          return;
+        }
+        const hex = await safetyNumberV2({ conversationUuid, first: viewer, second: peerV2Identity });
+        if (!cancelled) setSafetyNumber({ hex, error: null });
+        return;
+      }
+      if (!peerIdentityPublicKeyBase64Url) return;
+      const hex = await computeSafetyNumber({
+        ownerUserUuid: viewerUserUuid,
+        conversationUuid,
+        peerIdentityPublicKeyBase64Url,
       });
+      if (!cancelled) setSafetyNumber({ hex, error: null });
+    })().catch((error: unknown) => {
+      if (cancelled) return;
+      setSafetyNumber({
+        hex: null,
+        error:
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : "Не удалось вычислить safety number.",
+      });
+    });
     return () => {
       cancelled = true;
     };
-  }, [conversationUuid, keysReady, open, peerIdentityPublicKeyBase64Url, viewerUserUuid]);
+  }, [
+    conversationUuid,
+    keysReady,
+    loadViewerV2Identity,
+    open,
+    peerIdentityPublicKeyBase64Url,
+    peerV2Identity,
+    viewerUserUuid,
+  ]);
 
   if (!open) return null;
 
   const name = peerDisplayName.trim() || "собеседником";
-  const notReady = !peerIdentityPublicKeyBase64Url;
+  const notReady = !peerIdentityPublicKeyBase64Url && peerV2Identity === null;
   const hex = safetyNumber.hex;
   const groups = hex ? formatSafetyNumberGroups(hex) : null;
 

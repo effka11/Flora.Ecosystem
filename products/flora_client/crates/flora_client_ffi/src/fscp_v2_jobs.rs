@@ -17,22 +17,24 @@ use flora_client_bridge_contracts::generated::FscpV2SafetyNumberDtoSafetyNumber;
 use flora_client_bridge_contracts::{
     FscpV2DeviceApprovalDto, FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto,
     FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto, FscpV2EstablishInboundRequest,
-    FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2MaterialEnsureRequest,
-    FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto,
-    FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome,
-    FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction, FscpV2SendRetryDto,
-    FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto,
-    FscpV2SignDeviceApprovalRequest,
+    FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2IdentityBindingVerdict,
+    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest,
+    FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto,
+    FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome, FscpV2SendDmRequest,
+    FscpV2SendRecipientDto, FscpV2SendRetryAction, FscpV2SendRetryDto, FscpV2SendRetryRequest,
+    FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
 };
 use flora_client_native::{
-    FscpV2DeviceMaterialSpecV2, FscpV2ReceiveOutcomeV2, HandshakeInputV2, NativeV2DeviceRef,
-    NativeV2Handshake, NativeV2InboundSessionRequest, NativeV2ReceiveDmRequest,
-    NativeV2SafetyIdentity, NativeV2SendAttemptOutcome, NativeV2SendDmRequest,
-    NativeV2SendRecipient, NativeV2SendRetryAction, NativeV2SenderDeviceStatus,
+    AccountIdentityPublicV2, FscpV2DeviceMaterialSpecV2, FscpV2ReceiveOutcomeV2, HandshakeInputV2,
+    IdentityBindingVerdictV2, NativeV2DeviceRef, NativeV2Handshake, NativeV2InboundSessionRequest,
+    NativeV2ReceiveDmRequest, NativeV2ReceiveDmV2, NativeV2SafetyIdentity,
+    NativeV2SendAttemptOutcome, NativeV2SendDmRequest, NativeV2SendRecipient,
+    NativeV2SendRetryAction, NativeV2SenderDeviceStatus, NativeV2SessionError,
     NativeV2SignDeviceApproval, NativeV2Stores, encode_base64url_v2, safety_number_v2_hex,
 };
 use uuid::Uuid;
 
+use crate::abi::FFI_FSCP_IDENTITY_REBIND;
 use crate::async_engine::{JobOutcome, block_on};
 
 /// `fscp.v2.materialEnsure`: generate the device material once, then echo the stored identity.
@@ -331,8 +333,17 @@ pub(crate) fn receive_dm(request_id: u64, request: FscpV2ReceiveDmRequest) -> Jo
         Err(error) => return failed("fscp.v2.receiveDm", error),
     };
     let mut store = lock_store(&store);
-    match block_on(store.receive_dm(native)) {
-        Ok(outcome) => JobOutcome::V2Received(received_dto(request_id, outcome)),
+    match block_on(store.receive_dm_with_identity(native)) {
+        Ok(received) => match received_dto(request_id, received) {
+            Ok(dto) => JobOutcome::V2Received(dto),
+            Err(error) => failed("fscp.v2.receiveDm", error),
+        },
+        // A D54 rebind has its own stable code: the UI must be able to tell a key change apart
+        // from a generic decrypt refusal. Nothing was decrypted or written on this path.
+        Err(NativeV2SessionError::SenderIdentityRebind(error)) => JobOutcome::FailedCode {
+            code: FFI_FSCP_IDENTITY_REBIND,
+            detail: format!("fscp.v2.receiveDm: {error}"),
+        },
         Err(error) => failed("fscp.v2.receiveDm", format!("{error}")),
     }
 }
@@ -504,36 +515,235 @@ fn receive_request(request: FscpV2ReceiveDmRequest) -> Result<NativeV2ReceiveDmR
     })
 }
 
-/// The replay verdict as the bridge reports it.
+/// The replay verdict as the bridge reports it, with the D54 sender-identity result.
 ///
 /// Only a fresh wire and an exact replay carry the plaintext: a consumed ratchet position without
 /// a stored result is dropped silently, and a refusal never reaches this function (the facade
-/// reports it as an error).
-fn received_dto(request_id: u64, outcome: FscpV2ReceiveOutcomeV2) -> FscpV2ReceivedDto {
-    let (outcome, plaintext_json, rejection) = match outcome {
+/// reports it as an error). The verdict and the verified account identity travel together and
+/// only with an opened outcome; an inconsistent combination is refused instead of being papered
+/// over, and a rebind is never an accepted receive.
+fn received_dto(
+    request_id: u64,
+    received: NativeV2ReceiveDmV2,
+) -> Result<FscpV2ReceivedDto, String> {
+    let NativeV2ReceiveDmV2 {
+        outcome,
+        identity,
+        account_identity,
+    } = received;
+    let identity_verdict = identity_verdict(identity)?;
+    let (outcome, plaintext_json, rejection, envelope) = match outcome {
         FscpV2ReceiveOutcomeV2::Opened(opened) => (
             FscpV2ReceiveOutcome::Opened,
             Some(opened.opened.plaintext_json),
             None,
+            Some((
+                opened.opened.envelope.sender_user_uuid,
+                opened.opened.envelope.key_epoch_id,
+            )),
         ),
         FscpV2ReceiveOutcomeV2::Stored(stored) => (
             FscpV2ReceiveOutcome::Stored,
             Some(stored.plaintext_json),
             None,
+            None,
         ),
-        FscpV2ReceiveOutcomeV2::Duplicate => (FscpV2ReceiveOutcome::Dropped, None, None),
+        FscpV2ReceiveOutcomeV2::Duplicate => (FscpV2ReceiveOutcome::Dropped, None, None, None),
         // The kernel verdict enum is non-exhaustive; a future variant is refused, not treated as
         // an open message.
         other => (
             FscpV2ReceiveOutcome::Rejected,
             None,
             Some(format!("unknown receive verdict {other:?}")),
+            None,
         ),
     };
-    FscpV2ReceivedDto {
+    if identity_verdict.is_some() != account_identity.is_some() {
+        return Err(
+            "the D54 identity verdict and the verified sender account identity must be present together"
+                .to_owned(),
+        );
+    }
+    let sender_identity = match (envelope, account_identity) {
+        (Some((user_uuid, key_epoch_id)), Some(identity)) => {
+            Some(sender_identity_dto(user_uuid, key_epoch_id, &identity))
+        }
+        (Some(_), None) => None,
+        (None, Some(_)) => {
+            return Err(
+                "the verified sender account identity is only reported for an opened outcome"
+                    .to_owned(),
+            );
+        }
+        (None, None) => None,
+    };
+    Ok(FscpV2ReceivedDto {
         request_id,
         outcome,
         plaintext_json,
         rejection,
+        identity_verdict,
+        sender_identity,
+    })
+}
+
+/// The successful D54 verdict as the bridge vocabulary; a rebind is a receive error.
+fn identity_verdict(
+    identity: Option<IdentityBindingVerdictV2>,
+) -> Result<Option<FscpV2IdentityBindingVerdict>, String> {
+    match identity {
+        None => Ok(None),
+        Some(IdentityBindingVerdictV2::Bound) => Ok(Some(FscpV2IdentityBindingVerdict::Bound)),
+        Some(IdentityBindingVerdictV2::FirstContact) => {
+            Ok(Some(FscpV2IdentityBindingVerdict::FirstContact))
+        }
+        Some(IdentityBindingVerdictV2::Rebind) => Err(
+            "the checked receive accepted a wire whose sender identity is a D54 rebind".to_owned(),
+        ),
+        // The verdict enum is non-exhaustive: a future variant is refused instead of being
+        // reported as a known binding.
+        Some(other) => Err(format!("unknown D54 identity verdict {other:?}")),
+    }
+}
+
+/// The verified account identity of the sender as the bridge reports it.
+fn sender_identity_dto(
+    user_uuid: Uuid,
+    key_epoch_id: Uuid,
+    identity: &AccountIdentityPublicV2,
+) -> FscpV2SafetyIdentityDto {
+    FscpV2SafetyIdentityDto {
+        user_uuid: user_uuid.to_string(),
+        key_epoch_id: key_epoch_id.to_string(),
+        ed25519_public_key_base64_url: encode_base64url_v2(identity.ed25519_public_key()),
+        ml_dsa65_public_key_base64_url: encode_base64url_v2(identity.ml_dsa_65_public_key()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user_uuid() -> Uuid {
+        Uuid::parse_str("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").expect("user uuid")
+    }
+
+    fn key_epoch_id() -> Uuid {
+        Uuid::parse_str("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac").expect("epoch uuid")
+    }
+
+    fn account_identity() -> AccountIdentityPublicV2 {
+        AccountIdentityPublicV2::from_public_keys([0x26; 32], vec![0x27; 1952])
+            .expect("account identity public keys")
+    }
+
+    fn received(
+        outcome: FscpV2ReceiveOutcomeV2,
+        identity: Option<IdentityBindingVerdictV2>,
+        account_identity: Option<AccountIdentityPublicV2>,
+    ) -> NativeV2ReceiveDmV2 {
+        NativeV2ReceiveDmV2 {
+            outcome,
+            identity,
+            account_identity,
+        }
+    }
+
+    #[test]
+    fn the_d54_verdict_maps_to_the_bridge_vocabulary() {
+        assert_eq!(identity_verdict(None).expect("no verdict"), None);
+        assert_eq!(
+            identity_verdict(Some(IdentityBindingVerdictV2::Bound)).expect("bound"),
+            Some(FscpV2IdentityBindingVerdict::Bound)
+        );
+        assert_eq!(
+            identity_verdict(Some(IdentityBindingVerdictV2::FirstContact)).expect("first contact"),
+            Some(FscpV2IdentityBindingVerdict::FirstContact)
+        );
+        let error = identity_verdict(Some(IdentityBindingVerdictV2::Rebind))
+            .expect_err("a rebind is not an accepted receive");
+        assert!(error.contains("rebind"), "{error}");
+    }
+
+    #[test]
+    fn the_verified_identity_carries_both_public_halves() {
+        let dto = sender_identity_dto(user_uuid(), key_epoch_id(), &account_identity());
+        assert_eq!(dto.user_uuid, user_uuid().to_string());
+        assert_eq!(dto.key_epoch_id, key_epoch_id().to_string());
+        assert_eq!(
+            dto.ed25519_public_key_base64_url,
+            encode_base64url_v2(&[0x26; 32])
+        );
+        assert_eq!(
+            dto.ml_dsa65_public_key_base64_url,
+            encode_base64url_v2(&[0x27; 1952])
+        );
+    }
+
+    #[test]
+    fn a_terminal_replay_carries_no_verdict_and_no_identity() {
+        let dto = received_dto(7, received(FscpV2ReceiveOutcomeV2::Duplicate, None, None))
+            .expect("a duplicate maps");
+        assert_eq!(dto.request_id, 7);
+        assert_eq!(dto.outcome, FscpV2ReceiveOutcome::Dropped);
+        assert!(dto.plaintext_json.is_none());
+        assert!(dto.identity_verdict.is_none());
+        assert!(dto.sender_identity.is_none());
+    }
+
+    #[test]
+    fn a_rebind_never_maps_to_an_accepted_receive() {
+        let error = received_dto(
+            7,
+            received(
+                FscpV2ReceiveOutcomeV2::Duplicate,
+                Some(IdentityBindingVerdictV2::Rebind),
+                None,
+            ),
+        )
+        .expect_err("a rebind must fail the command");
+        assert!(error.contains("rebind"), "{error}");
+    }
+
+    #[test]
+    fn a_verdict_without_an_identity_is_refused() {
+        let error = received_dto(
+            7,
+            received(
+                FscpV2ReceiveOutcomeV2::Duplicate,
+                Some(IdentityBindingVerdictV2::Bound),
+                None,
+            ),
+        )
+        .expect_err("the verdict and the identity travel together");
+        assert!(error.contains("together"), "{error}");
+    }
+
+    #[test]
+    fn an_identity_without_a_verdict_is_refused() {
+        let error = received_dto(
+            7,
+            received(
+                FscpV2ReceiveOutcomeV2::Duplicate,
+                None,
+                Some(account_identity()),
+            ),
+        )
+        .expect_err("the verdict and the identity travel together");
+        assert!(error.contains("together"), "{error}");
+    }
+
+    #[test]
+    fn an_identity_on_a_non_opened_outcome_is_refused() {
+        let error = received_dto(
+            7,
+            received(
+                FscpV2ReceiveOutcomeV2::Duplicate,
+                Some(IdentityBindingVerdictV2::Bound),
+                Some(account_identity()),
+            ),
+        )
+        .expect_err("only an opened outcome carries the sender identity");
+        assert!(error.contains("opened"), "{error}");
     }
 }

@@ -25,8 +25,9 @@
 //! with its `fscp.v2.bundles` event), and version 6 adds the safety-number v2 identity/request/
 //! result DTOs and the exact-wire send-retry request/result DTOs; version 7 adds the
 //! device-approval signing surface (`fscp.v2.signDeviceApproval` with
-//! `fscp.v2.deviceApproval` and the closed approver-status vocabulary); none changes an earlier
-//! DTO, so the ABI version stays 1.
+//! `fscp.v2.deviceApproval` and the closed approver-status vocabulary); version 8 adds the
+//! verified sender account identity and the D54 identity-binding verdict to the
+//! `fscp.v2.received` event; none changes an earlier DTO, so the ABI version stays 1.
 
 pub mod generated {
     include!("generated/bridge.rs");
@@ -42,20 +43,20 @@ pub use generated::{
     FscpSyncOnLoginRequest, FscpV2DeviceApprovalDto, FscpV2DeviceApproverStatus,
     FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto,
     FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
-    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest,
-    FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto,
-    FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome, FscpV2SendDmRequest,
-    FscpV2SendRecipientDto, FscpV2SendRetryAction, FscpV2SendRetryDto, FscpV2SendRetryRequest,
-    FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
-    SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError, StateSnapshotDto,
-    StateSnapshotRequest,
+    FscpV2IdentityBindingVerdict, FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto,
+    FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyIdentityDto,
+    FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome,
+    FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction, FscpV2SendRetryDto,
+    FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto,
+    FscpV2SignDeviceApprovalRequest, SessionSignOutRequest, SessionStateDto,
+    SessionStateDtoChallengeError, StateSnapshotDto, StateSnapshotRequest,
 };
 
 /// ABI version of the bridge command/event surface (`bridge_abi_version`).
 pub const BRIDGE_ABI_VERSION: u32 = 1;
 
 /// Revision of the bridge payload schema in `artifacts/contracts/bridge/bridge.schema.json`.
-pub const BRIDGE_SCHEMA_VERSION: u32 = 7;
+pub const BRIDGE_SCHEMA_VERSION: u32 = 8;
 
 #[cfg(test)]
 mod tests {
@@ -74,7 +75,7 @@ mod tests {
     #[test]
     fn the_published_abi_and_schema_versions_are_pinned() {
         assert_eq!(BRIDGE_ABI_VERSION, 1);
-        assert_eq!(BRIDGE_SCHEMA_VERSION, 7);
+        assert_eq!(BRIDGE_SCHEMA_VERSION, 8);
     }
 
     #[test]
@@ -484,7 +485,15 @@ mod tests {
         assert_eq!(received.outcome, FscpV2ReceiveOutcome::Stored);
         assert!(received.plaintext_json.is_some());
         assert!(received.rejection.is_none());
+        // A stored replay is decided before the anchors: no D54 verdict or identity.
+        assert!(received.identity_verdict.is_none());
+        assert!(received.sender_identity.is_none());
         assert!(FscpV2ReceiveOutcome::from_str("opened").is_ok());
+        assert!(matches!(
+            FscpV2IdentityBindingVerdict::from_str("firstContact"),
+            Ok(FscpV2IdentityBindingVerdict::FirstContact)
+        ));
+        assert!(FscpV2IdentityBindingVerdict::from_str("rebind").is_err());
         assert!(
             serde_json::from_value::<FscpV2ReceivedDto>(fixture(
                 "fscp_v2_received.red.unknown_outcome.json"

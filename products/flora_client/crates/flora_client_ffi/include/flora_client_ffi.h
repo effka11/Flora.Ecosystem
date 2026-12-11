@@ -41,7 +41,8 @@ typedef enum flora_ffi_status {
     FLORA_FFI_SUBSCRIPTION_LIMIT = -8,
     FLORA_FFI_BACKPRESSURE = -9,
     FLORA_FFI_UNSUPPORTED_ABI_VERSION = -10,
-    FLORA_FFI_FSCP_ERROR = -11
+    FLORA_FFI_FSCP_ERROR = -11,
+    FLORA_FFI_FSCP_IDENTITY_REBIND = -12
 } flora_ffi_status;
 
 typedef enum flora_ffi_event_kind {

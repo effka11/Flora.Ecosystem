@@ -72,7 +72,7 @@ test("allowed chat modules pass; other @/lib/fscp modules still fail", () => {
       specifier,
     );
   }
-  for (const specifier of ["@/lib/fscp/v2_send", "@/lib/fscp/v2_facade"]) {
+  for (const specifier of ["@/lib/fscp/v2_send", "@/lib/fscp/v2_bootstrap"]) {
     const violations = scanSource(PATH, `import { x } from "${specifier}";`);
     assert.equal(violations.length, 1, specifier);
     assert.match(violations[0].reason, /@\/lib\/fscp/);
@@ -210,8 +210,11 @@ test("gate surface: chat file list, allowlists and forbidden symbols are populat
     [...ALLOWED_SPECIFIERS],
     [
       "@/lib/fscp/facade",
-      "@/lib/fscp/v2_send_flow",
+      "@/lib/fscp/v2_facade",
+      "@/lib/fscp/v2_identity_warning_events",
       "@/lib/fscp/v2_media_message",
+      "@/lib/fscp/v2_safety_number_identity",
+      "@/lib/fscp/v2_send_flow",
       "@/lib/fscp/v2_thread_pins",
     ],
   );

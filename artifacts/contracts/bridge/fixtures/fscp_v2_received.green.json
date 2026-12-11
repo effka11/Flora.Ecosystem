@@ -2,5 +2,7 @@
   "requestId": 106,
   "outcome": "stored",
   "plaintextJson": "{\"type\":\"blocks\",\"version\":2}",
-  "rejection": null
+  "rejection": null,
+  "identityVerdict": null,
+  "senderIdentity": null
 }

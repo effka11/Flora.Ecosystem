@@ -12,8 +12,10 @@
 
 import {
   fscpV2DecryptErrorText,
+  FSCP_V2_FACADE_ERROR_CODES,
   FscpV2FacadeError,
   initFscpV2,
+  type FscpV2CheckedReceiveOutcome,
   type FscpV2Facade,
   type FscpV2MaterialSpec,
   type FscpV2MaterialState,
@@ -27,6 +29,7 @@ import { loadFscpWasm, type FscpWasmGlue } from "@flora/client-core/fscp/wasm";
 import { FSCP_V2_PRODUCTION_PROFILE_ID } from "./constants";
 import { FscpFacadeProfileError } from "./facade_error";
 import { normalizeOwnerNorm } from "./legacy_sources";
+import { emitV2IdentityWarning } from "./v2_identity_warning_events";
 
 /**
  * Origin namespace of the sealed v2 (`fscp.v2`) store.
@@ -45,6 +48,64 @@ let harness: FscpV2FacadeHarness | null = null;
 const facadePromises = new Map<string, Promise<FscpV2Facade>>();
 
 /**
+ * Out-of-band sender-identity notice of one checked v2 receive (D54).
+ *
+ * `firstContact` means the store held no identity anchor for the sender account and the UI may
+ * warn once; `rebind` means the sender bundle named a different account identity than the stored
+ * anchor, so the receive failed with `senderIdentityRebind` and nothing was decrypted.
+ */
+export type FscpV2IdentityWarning = Readonly<{
+  /** Account the sender bundle named. */
+  peerUserUuid: string;
+  /** Device of the sender bundle. */
+  senderDeviceUuid: string;
+  /** Which identity check produced the notice. */
+  kind: "firstContact" | "rebind";
+}>;
+
+/** Oldest warnings are dropped once one owner queue holds this many distinct entries. */
+const IDENTITY_WARNING_CAP = 100;
+
+/** Owner-normalized identity warnings recorded by {@link receiveV2}. */
+const identityWarnings = new Map<string, FscpV2IdentityWarning[]>();
+
+/** Append one warning unless the same `(peer, device, kind)` already sits in the owner queue. */
+function recordV2IdentityWarning(ownerUserUuid: string, warning: FscpV2IdentityWarning): void {
+  const owner = normalizeOwnerNorm(ownerUserUuid);
+  if (!owner) return;
+  let queue = identityWarnings.get(owner);
+  if (queue === undefined) {
+    queue = [];
+    identityWarnings.set(owner, queue);
+  }
+  const duplicate = queue.some(
+    (queued) =>
+      queued.peerUserUuid === warning.peerUserUuid &&
+      queued.senderDeviceUuid === warning.senderDeviceUuid &&
+      queued.kind === warning.kind,
+  );
+  if (duplicate) return;
+  queue.push(warning);
+  emitV2IdentityWarning(owner, warning);
+  if (queue.length > IDENTITY_WARNING_CAP) queue.shift();
+}
+
+/**
+ * Take the identity warnings recorded for `ownerUserUuid` and clear them.
+ *
+ * The queue is process-local and owner-scoped (`trim().toLowerCase()`): the UI drains it next to
+ * the receive that filled it. A blank owner has no queue and returns `[]`.
+ */
+export function drainV2IdentityWarnings(ownerUserUuid: string): FscpV2IdentityWarning[] {
+  const owner = normalizeOwnerNorm(ownerUserUuid);
+  if (!owner) return [];
+  const queue = identityWarnings.get(owner);
+  if (queue === undefined) return [];
+  identityWarnings.delete(owner);
+  return queue;
+}
+
+/**
  * Install or remove the test harness and drop every cached handle.
  *
  * Production never calls this: the singleton then loads {@link loadFscpWasm}.
@@ -54,13 +115,14 @@ export function setFscpV2FacadeHarnessForTests(next: FscpV2FacadeHarness | null)
   forgetV2Facades();
 }
 
-/** Drop the cached per-owner handles; called on logout and account switch. */
+/** Drop the cached per-owner handles and their identity warnings; called on logout and account switch. */
 export function forgetV2Facades(): void {
   // Best-effort release: a handle whose init is still in flight is freed right after it resolves.
   for (const pending of facadePromises.values()) {
     void pending.then((facade) => facade.free()).catch(() => undefined);
   }
   facadePromises.clear();
+  identityWarnings.clear();
 }
 
 /**
@@ -119,15 +181,60 @@ export async function sendV2(
   return wire;
 }
 
-/** Gate, verify and decrypt one inbound DM, then persist the replay/ratchet state. */
+/**
+ * Gate, verify and decrypt one inbound DM with the D54 identity check, then persist the
+ * replay/ratchet state.
+ *
+ * The public answer stays the plain receive outcome: the identity verdict is recorded out-of-band
+ * for {@link drainV2IdentityWarnings}. A `senderIdentityRebind` failure is queued as a `rebind`
+ * warning and rethrown unchanged, so the caller keeps the typed code-11 flow.
+ */
 export async function receiveV2(
   ownerUserUuid: string,
   request: FscpV2ReceiveRequest,
 ): Promise<FscpV2ReceiveOutcome> {
   const facade = await getV2Facade(ownerUserUuid);
-  const outcome = await facade.receiveDm(request);
+  let checked: FscpV2CheckedReceiveOutcome;
+  try {
+    checked = await facade.receiveDmChecked(request);
+  } catch (error) {
+    if (
+      error instanceof FscpV2FacadeError &&
+      error.code === FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind
+    ) {
+      recordV2IdentityWarning(ownerUserUuid, {
+        peerUserUuid: request.senderUserUuid,
+        senderDeviceUuid: request.senderDeviceUuid,
+        kind: "rebind",
+      });
+    }
+    throw error;
+  }
+  if (checked.identity === "firstContact" && checked.keyChangeWarning) {
+    recordV2IdentityWarning(ownerUserUuid, {
+      peerUserUuid: request.senderUserUuid,
+      senderDeviceUuid: request.senderDeviceUuid,
+      kind: "firstContact",
+    });
+  }
   await facade.persist();
-  return outcome;
+  return { outcome: checked.outcome, plaintextJson: checked.plaintextJson };
+}
+
+/**
+ * Decrypt one inbound DM as a read-only preview: never persists and never queues identity warnings.
+ *
+ * The preview path routes through `receive_dm_preview`, so no replay, session or TOFU identity
+ * anchor is written; the rendered thread read is the single durable accept. Errors — including a
+ * `senderIdentityRebind` — propagate unchanged and nothing is queued.
+ */
+export async function receiveV2Preview(
+  ownerUserUuid: string,
+  request: FscpV2ReceiveRequest,
+): Promise<FscpV2ReceiveOutcome> {
+  const facade = await getV2Facade(ownerUserUuid);
+  const preview = await facade.receiveDmPreview(request);
+  return { outcome: preview.outcome, plaintextJson: preview.plaintextJson };
 }
 
 /**

@@ -39,13 +39,15 @@
 //! [`Debug`]: core::fmt::Debug
 
 use flora_client_fscp::v2::{
-    ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FscpV2FirstContactError,
+    AccountIdentityPublicV2, ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2,
+    FscpV2CheckedReceiveError, FscpV2FirstContactError, FscpV2IdentityAnchorSourceV2,
     FscpV2OutboundError, FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2,
     FscpV2SendDmInputV2, FscpV2SendError, FscpV2SendRecipientV2, FscpV2SendRetryV2,
-    HandshakeInputV2, MlKem768Ciphertext, OwnEnvelopeRecipientV2, PqxdhError, SecureRandom,
-    SenderDeviceStatusV2, SenderInboundStateV2, V2CryptoError, X25519PublicKey,
-    answer_inbound_handshake_v2, decode_base64url_strict_v2, encode_base64url_v2, receive_dm_v2,
-    retry_outbound_send_v2, send_dm_v2,
+    HandshakeInputV2, IdentityBindingVerdictV2, IdentityVerdictActionV2, MlKem768Ciphertext,
+    OwnEnvelopeRecipientV2, PqxdhError, SecureRandom, SenderBundleError, SenderDeviceStatusV2,
+    SenderInboundStateV2, V2CryptoError, X25519PublicKey, answer_inbound_handshake_v2,
+    decode_base64url_strict_v2, encode_base64url_v2, identity_verdict_action_v2,
+    receive_dm_checked_v2, receive_dm_v2, retry_outbound_send_v2, send_dm_v2,
 };
 // The outcome/action vocabulary is defined by the v2 kernel; the facade names those kernel types
 // directly, as `fscp_facade` already does for the v1/v2 wire helpers.
@@ -95,6 +97,9 @@ pub enum WebFscpV2FacadeError {
     /// The first-epoch bootstrap was refused or failed.
     #[error(transparent)]
     Bootstrap(#[from] FscpV2BootstrapError<WebFscpV2StoreError>),
+    /// The fresh envelope's sender bundle did not verify or rebinds the account identity (D54).
+    #[error(transparent)]
+    SenderIdentityRebind(#[from] SenderBundleError),
 }
 
 /// Stable numeric category of [`WebFscpV2FacadeError`] thrown across the wasm boundary.
@@ -124,6 +129,8 @@ pub enum WebFscpV2FacadeErrorCode {
     MissingDeviceMaterial = 9,
     /// [`WebFscpV2FacadeError::Bootstrap`].
     Bootstrap = 10,
+    /// [`WebFscpV2FacadeError::SenderIdentityRebind`].
+    SenderIdentityRebind = 11,
 }
 
 impl WebFscpV2FacadeError {
@@ -141,6 +148,7 @@ impl WebFscpV2FacadeError {
             Self::Crypto(_) => WebFscpV2FacadeErrorCode::Crypto,
             Self::MissingDeviceMaterial => WebFscpV2FacadeErrorCode::MissingDeviceMaterial,
             Self::Bootstrap(_) => WebFscpV2FacadeErrorCode::Bootstrap,
+            Self::SenderIdentityRebind(_) => WebFscpV2FacadeErrorCode::SenderIdentityRebind,
         }
     }
 }
@@ -792,6 +800,90 @@ impl core::fmt::Debug for WebV2ReceiveOutcome {
                 &self.plaintext_json.as_ref().map(|_| "<redacted>"),
             )
             .finish()
+    }
+}
+
+/// Result of one checked inbound DM: the plain outcome plus the D54 account-identity verdict.
+///
+/// [`Debug`] redacts the `plaintextJson` like [`WebV2ReceiveOutcome`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct WebV2CheckedReceiveOutcome {
+    /// Verdict and decrypted compact JSON of the kernel replay gate.
+    pub outcome: WebV2ReceiveOutcome,
+    /// D54 identity verdict when the fresh envelope carried `senderDeviceKeyBundle`; `None`
+    /// for a bundle-less wire and for both terminal replay outcomes.
+    pub identity: Option<IdentityBindingVerdictV2>,
+    /// Action to apply for [`Self::identity`]; every flag is false when `identity` is `None`.
+    pub action: IdentityVerdictActionV2,
+}
+
+impl WebV2CheckedReceiveOutcome {
+    /// Serialize to the closed camelCase object.
+    ///
+    /// `identity: null` always serializes all three action flags as `false`; a refused identity
+    /// rebind never reaches this type.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let identity = self.identity.and_then(|verdict| match verdict {
+            IdentityBindingVerdictV2::Bound => Some("bound"),
+            IdentityBindingVerdictV2::FirstContact => Some("firstContact"),
+            // A refused rebind is an error and a future verdict is not named to TS.
+            _ => None,
+        });
+        let (key_change_warning, reset_verified_state, reset_safety_number) = match identity {
+            Some(_) => (
+                self.action.key_change_warning,
+                self.action.reset_verified_state,
+                self.action.reset_safety_number,
+            ),
+            None => (false, false, false),
+        };
+        json!({
+            "outcome": self.outcome.outcome.as_str(),
+            "plaintextJson": self.outcome.plaintext_json,
+            "identity": identity,
+            "keyChangeWarning": key_change_warning,
+            "resetVerifiedState": reset_verified_state,
+            "resetSafetyNumber": reset_safety_number,
+        })
+    }
+}
+
+impl core::fmt::Debug for WebV2CheckedReceiveOutcome {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WebV2CheckedReceiveOutcome")
+            .field("outcome", &self.outcome.outcome)
+            .field(
+                "plaintext_json",
+                &self.outcome.plaintext_json.as_ref().map(|_| "<redacted>"),
+            )
+            .field("identity", &self.identity)
+            .field("action", &self.action)
+            .finish()
+    }
+}
+
+/// The web receive path supplies only the in-memory anchor cache.
+///
+/// Residual: the web host has no device-registry identity source yet, so
+/// `registry_account_identity` answers `None` and the D54 comparison relies on
+/// the locally cached anchor alone. A first contact stays reachable on every
+/// fresh sender epoch until a registry anchor is wired in.
+impl FscpV2IdentityAnchorSourceV2 for &WebFscpV2Store {
+    fn cached_account_identity(
+        &self,
+        sender_user_uuid: Uuid,
+        key_epoch_id: Uuid,
+    ) -> Option<AccountIdentityPublicV2> {
+        self.cached_sender_identity(sender_user_uuid, key_epoch_id)
+    }
+
+    fn registry_account_identity(
+        &self,
+        _sender_user_uuid: Uuid,
+        _key_epoch_id: Uuid,
+    ) -> Option<AccountIdentityPublicV2> {
+        None
     }
 }
 
@@ -1503,6 +1595,180 @@ impl WebFscpV2Store {
             _ => Err(WebFscpV2FacadeError::Malformed("outcome")),
         }
     }
+
+    /// [`Self::receive_dm`] with the D54 account-identity check on a fresh wire.
+    ///
+    /// The kernel resolves `(senderUserUuid, keyEpochId)` from the verified envelope and compares
+    /// the sender bundle's account identity with this store's in-memory anchor cache. On a fresh
+    /// `Opened` that carried a verified bundle, the extracted account identity is recorded as the
+    /// anchor for the next receive; `Stored`/`Dropped` never touch the cache. A rebind or a
+    /// rejected bundle is [`WebFscpV2FacadeError::SenderIdentityRebind`]. First-contact recovery
+    /// matches [`Self::receive_dm`]: a wire announcing an unknown session is answered through its
+    /// PQXDH handshake, then the checked receive is retried.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material,
+    /// [`WebFscpV2FacadeError::Receive`] wrapping every kernel receive refusal, and
+    /// [`WebFscpV2FacadeError::SenderIdentityRebind`] when the fresh sender bundle does not verify
+    /// or rebinds the cached account identity.
+    pub async fn receive_dm_checked(
+        &self,
+        request: WebV2ReceiveRequest,
+    ) -> Result<WebV2CheckedReceiveOutcome, WebFscpV2FacadeError> {
+        self.receive_dm_checked_with_rng(&mut WebSecureRandom, request)
+            .await
+    }
+
+    /// [`Self::receive_dm_checked`] with an explicit host entropy source.
+    ///
+    /// # Errors
+    ///
+    /// The same variants as [`Self::receive_dm_checked`]; an outcome this build does not know is
+    /// refused as [`WebFscpV2FacadeError::Malformed`] instead of being treated as fresh.
+    pub async fn receive_dm_checked_with_rng<R>(
+        &self,
+        rng: &mut R,
+        request: WebV2ReceiveRequest,
+    ) -> Result<WebV2CheckedReceiveOutcome, WebFscpV2FacadeError>
+    where
+        R: SecureRandom + ?Sized,
+    {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        let owner = self.owner_norm().to_owned();
+        let own = OwnEnvelopeRecipientV2 {
+            user_uuid: material.user_uuid(),
+            device_uuid: material.device_uuid(),
+            device_key_id: material.device_key_id(),
+        };
+        let sender = SenderInboundStateV2 {
+            status: request.sender_device_status.into(),
+            epoch_current: request.sender_epoch_current,
+            bundle_revision_retained: request.sender_bundle_revision_retained,
+        };
+        let input = FscpV2ReceiveDmInputV2 {
+            wire: &request.wire,
+            owner_user_uuid: &owner,
+            own: &own,
+            sender: &sender,
+            received_at_unix_seconds: request.received_at_unix_seconds,
+        };
+
+        let mut store = self;
+        // The anchor source borrows this store's in-memory cache; the store is passed separately
+        // as a replay/session port, matching `receive_dm_v2`'s split of state and ports.
+        let checked =
+            match receive_dm_checked_v2::<_, _, &WebFscpV2Store>(&mut store, &input, &self, rng)
+                .await
+            {
+                Ok(checked) => checked,
+                // First contact: the wire announces a PQXDH handshake this device has not answered
+                // yet. The kernel answers it from the verified envelope, then the checked receive runs
+                // again and re-checks the identity on the now-verified retry.
+                Err(FscpV2CheckedReceiveError::Receive(FscpV2ReceiveError::MissingSession {
+                    session_id,
+                })) => {
+                    answer_inbound_handshake_v2(
+                        &material,
+                        &mut store,
+                        &owner,
+                        &request.wire,
+                        &own,
+                        &session_id,
+                    )
+                    .await
+                    .map_err(map_first_contact_error)?;
+                    receive_dm_checked_v2::<_, _, &WebFscpV2Store>(&mut store, &input, &self, rng)
+                        .await
+                        .map_err(map_checked_receive_error)?
+                }
+                Err(error) => return Err(map_checked_receive_error(error)),
+            };
+
+        let action = checked.identity.map_or(
+            IdentityVerdictActionV2 {
+                reject: false,
+                key_change_warning: false,
+                reset_verified_state: false,
+                reset_safety_number: false,
+            },
+            identity_verdict_action_v2,
+        );
+        let outcome = match checked.outcome {
+            FscpV2ReceiveOutcomeV2::Opened(opened) => {
+                // Only a fresh open that carried a verified bundle yields an account identity.
+                // The verified envelope names the exact cache key, so no second wire parse is
+                // needed here.
+                if let Some(account_identity) = checked.account_identity {
+                    self.record_sender_identity(
+                        opened.opened.envelope.sender_user_uuid,
+                        opened.opened.envelope.key_epoch_id,
+                        account_identity,
+                    );
+                }
+                WebV2ReceiveOutcome {
+                    outcome: WebV2ReceiveOutcomeKind::Opened,
+                    plaintext_json: Some(opened.opened.plaintext_json),
+                }
+            }
+            FscpV2ReceiveOutcomeV2::Stored(stored) => WebV2ReceiveOutcome {
+                outcome: WebV2ReceiveOutcomeKind::Stored,
+                plaintext_json: Some(stored.plaintext_json),
+            },
+            FscpV2ReceiveOutcomeV2::Duplicate => WebV2ReceiveOutcome {
+                outcome: WebV2ReceiveOutcomeKind::Dropped,
+                plaintext_json: None,
+            },
+            // A future kernel verdict is not treated as fresh: an unknown result must not be
+            // reported as an opened message.
+            _ => return Err(WebFscpV2FacadeError::Malformed("outcome")),
+        };
+        Ok(WebV2CheckedReceiveOutcome {
+            outcome,
+            identity: checked.identity,
+            action,
+        })
+    }
+
+    /// Non-persisting [`Self::receive_dm_checked`] for a chat-list preview.
+    ///
+    /// Runs the exact checked-receive logic against a [`WebFscpV2Store::preview_clone`] and
+    /// discards it, so the D54 verdict and session decryption match a real receive while this
+    /// store keeps no anchor, replay row, session advance or outbox write and never persists. The
+    /// base state stays byte-identical, so a later [`Self::receive_dm_checked`] on the same wire
+    /// still reports `firstContact` instead of a `Stored` replay.
+    ///
+    /// # Errors
+    ///
+    /// The same variants as [`Self::receive_dm_checked`]; a rebind is still
+    /// [`WebFscpV2FacadeError::SenderIdentityRebind`].
+    pub async fn receive_dm_preview(
+        &self,
+        request: WebV2ReceiveRequest,
+    ) -> Result<WebV2CheckedReceiveOutcome, WebFscpV2FacadeError> {
+        self.receive_dm_preview_with_rng(&mut WebSecureRandom, request)
+            .await
+    }
+
+    /// [`Self::receive_dm_preview`] with an explicit host entropy source.
+    ///
+    /// # Errors
+    ///
+    /// The same variants as [`Self::receive_dm_checked_with_rng`], including
+    /// [`WebFscpV2FacadeError::Store`] when the base state is already borrowed.
+    pub async fn receive_dm_preview_with_rng<R>(
+        &self,
+        rng: &mut R,
+        request: WebV2ReceiveRequest,
+    ) -> Result<WebV2CheckedReceiveOutcome, WebFscpV2FacadeError>
+    where
+        R: SecureRandom + ?Sized,
+    {
+        let preview = self.preview_clone()?;
+        preview.receive_dm_checked_with_rng(rng, request).await
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1537,6 +1803,22 @@ fn map_first_contact_error(
         FscpV2FirstContactError::Material(error) => WebFscpV2FacadeError::Session(error),
         // A future kernel variant is refused instead of being treated as a known answer.
         _ => WebFscpV2FacadeError::Malformed("firstContact"),
+    }
+}
+
+/// Map the kernel checked-receive refusal onto the facade error.
+///
+/// Every replay/session/store failure keeps the [`WebFscpV2FacadeError::Receive`] mapping
+/// [`WebFscpV2Store::receive_dm`] already uses; a rejected or rebinding sender bundle is the
+/// checked path's own category.
+fn map_checked_receive_error(
+    error: FscpV2CheckedReceiveError<WebFscpV2StoreError>,
+) -> WebFscpV2FacadeError {
+    match error {
+        FscpV2CheckedReceiveError::Receive(error) => WebFscpV2FacadeError::Receive(error),
+        FscpV2CheckedReceiveError::SenderBundle(error) => {
+            WebFscpV2FacadeError::SenderIdentityRebind(error)
+        }
     }
 }
 
@@ -1780,6 +2062,49 @@ mod wasm {
             to_js_json(&outcome.to_json()).map_err(|error| js_error(&error))
         }
 
+        /// Gate, verify, check the D54 sender identity and decrypt one DM.
+        ///
+        /// Returns the closed checked-outcome object
+        /// (`outcome`/`plaintextJson`/`identity`/`keyChangeWarning`/`resetVerifiedState`/
+        /// `resetSafetyNumber`). A rejected or rebinding sender bundle throws the
+        /// `SenderIdentityRebind` code (11).
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Store`/`Receive`/`Malformed`/`MissingDeviceMaterial` code, and
+        /// `SenderIdentityRebind` for a rejected or rebinding sender bundle.
+        pub async fn receive_dm_checked(&self, request_json: &str) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2ReceiveRequest::from_json)
+                .map_err(|error| js_error(&error))?;
+            let outcome = self
+                .inner
+                .receive_dm_checked(request)
+                .await
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&outcome.to_json()).map_err(|error| js_error(&error))
+        }
+
+        /// Checked receive that persists nothing, for a chat-list preview.
+        ///
+        /// Returns the same closed checked-outcome object as [`Self::receive_dm_checked`] but runs
+        /// against a discarded store snapshot, so the base engine keeps its replay rows, sessions
+        /// and identity anchors. A later real receive of the same wire still reports `firstContact`.
+        ///
+        /// # Errors
+        ///
+        /// Throws the same codes as [`Self::receive_dm_checked`], including `SenderIdentityRebind`
+        /// (11) for a rejected or rebinding sender bundle.
+        pub async fn receive_dm_preview(&self, request_json: &str) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2ReceiveRequest::from_json)
+                .map_err(|error| js_error(&error))?;
+            let outcome = self
+                .inner
+                .receive_dm_preview(request)
+                .await
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&outcome.to_json()).map_err(|error| js_error(&error))
+        }
+
         /// Decide the retry for a persisted send; returns the closed retry-action JSON.
         ///
         /// `outcome` is one of `acked|transportFailure|recipientsIncomplete|messageUuidConflict|
@@ -1903,6 +2228,8 @@ mod tests {
             "own_plaintext_for_wire",
             "persist",
             "receive_dm",
+            "receive_dm_checked",
+            "receive_dm_preview",
             "retry_pending_send",
             "send_dm",
         ];
@@ -1912,5 +2239,27 @@ mod tests {
         }
         expected.sort_unstable();
         assert_eq!(actual, expected);
+    }
+
+    /// The numeric codes are frozen across the wasm boundary; new categories extend the table
+    /// without renumbering the existing ones.
+    #[test]
+    fn the_v2_facade_error_codes_are_frozen() {
+        use super::WebFscpV2FacadeErrorCode as Code;
+        for (code, expected) in [
+            (Code::Store, 1),
+            (Code::Material, 2),
+            (Code::Session, 3),
+            (Code::Send, 4),
+            (Code::Receive, 5),
+            (Code::Bundle, 6),
+            (Code::Malformed, 7),
+            (Code::Crypto, 8),
+            (Code::MissingDeviceMaterial, 9),
+            (Code::Bootstrap, 10),
+            (Code::SenderIdentityRebind, 11),
+        ] {
+            assert_eq!(code as u32, expected);
+        }
     }
 }

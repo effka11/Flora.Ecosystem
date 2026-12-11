@@ -95,9 +95,13 @@ const SUMMARY: FscpProfileSummary = {
 /** Local copy one fake store answers for an own wire; the default store holds none. */
 type FakeOwnStoreRecord = Readonly<{ wire: string; recordJson: string }>;
 
-/** Install a fake v2 store and return the raw `receive_dm` requests it recorded. */
-function installV2Store(own?: FakeOwnStoreRecord): string[] {
+/** Fake v2 store log: raw receive requests and the number of `persist()` calls. */
+type FakeV2Store = Readonly<{ receives: string[]; persists: () => number }>;
+
+/** Install a fake v2 store and return the raw receive requests it recorded. */
+function installV2Store(own?: FakeOwnStoreRecord): FakeV2Store {
   const receives: string[] = [];
+  let persists = 0;
 
   class FakeV2Handle {
     constructor(_ownerUserUuid: string) {}
@@ -110,11 +114,30 @@ function installV2Store(own?: FakeOwnStoreRecord): string[] {
       return true;
     }
 
-    async persist(): Promise<void> {}
+    async persist(): Promise<void> {
+      persists += 1;
+    }
 
     async receive_dm(requestJson: string): Promise<string> {
+      return this.receive_dm_checked(requestJson);
+    }
+
+    /** The preview path must land here: a read-only decrypt that records nothing. */
+    async receive_dm_preview(requestJson: string): Promise<string> {
+      return this.receive_dm_checked(requestJson);
+    }
+
+    /** Checked receive answer of the closed six-key shape; the plain parser ignores the extras. */
+    async receive_dm_checked(requestJson: string): Promise<string> {
       receives.push(requestJson);
-      return JSON.stringify({ outcome: "opened", plaintextJson: V2_PLAINTEXT_JSON });
+      return JSON.stringify({
+        outcome: "opened",
+        plaintextJson: V2_PLAINTEXT_JSON,
+        identity: null,
+        keyChangeWarning: false,
+        resetVerifiedState: false,
+        resetSafetyNumber: false,
+      });
     }
 
     /** No message-id copy: the preview path keys the local lookup by wire. */
@@ -130,7 +153,7 @@ function installV2Store(own?: FakeOwnStoreRecord): string[] {
 
   const glue = { FscpV2Handle: FakeV2Handle } as unknown as FscpWasmGlue;
   setFscpV2FacadeHarnessForTests({ loadGlue: async () => glue });
-  return receives;
+  return { receives, persists: () => persists };
 }
 
 /** Install a store-backed v1 profile whose unpinned read always answers `V1_PLAINTEXT`. */
@@ -185,7 +208,7 @@ function runJobs(jobs: MessagesListPreviewJob[]): Recorded {
 }
 
 test("an fscp2 preview carries the row sender and the bootstrap sentinel device", async () => {
-  const receives = installV2Store();
+  const store = installV2Store();
   const own: MessagesListPreviewJob = {
     peerUuid: PEER,
     enc: OWN_WIRE,
@@ -205,7 +228,7 @@ test("an fscp2 preview carries the row sender and the bootstrap sentinel device"
     assert.deepEqual(run.failures, []);
     assert.equal(run.successes.length, 2);
 
-    const requests = receives.map(
+    const requests = store.receives.map(
       (raw) => JSON.parse(raw) as Readonly<{ wire: string; senderUserUuid: string; senderDeviceUuid: string }>,
     );
     const ownRequest = requests.find((request) => request.wire === OWN_WIRE);
@@ -215,6 +238,8 @@ test("an fscp2 preview carries the row sender and the bootstrap sentinel device"
     for (const request of requests) {
       assert.equal(request.senderDeviceUuid, FSCP_BOOTSTRAP_DEVICE_UUID);
     }
+    // The preview decrypt is read-only and must never persist.
+    assert.equal(store.persists(), 0);
   } finally {
     run.cancel();
     resetHarnesses();
@@ -222,7 +247,7 @@ test("an fscp2 preview carries the row sender and the bootstrap sentinel device"
 });
 
 test("an own fscp2 preview opens the stored local copy and never calls receive_dm", async () => {
-  const receives = installV2Store({ wire: OWN_WIRE, recordJson: OWN_STORE_RECORD_JSON });
+  const store = installV2Store({ wire: OWN_WIRE, recordJson: OWN_STORE_RECORD_JSON });
   const run = runJobs([
     { peerUuid: PEER, enc: OWN_WIRE, msgKey: "own-key", senderUserUuid: VIEWER },
     { peerUuid: OTHER_PEER, enc: PEER_WIRE, msgKey: "peer-key", senderUserUuid: OTHER_PEER },
@@ -237,8 +262,9 @@ test("an own fscp2 preview opens the stored local copy and never calls receive_d
     assert.deepEqual(ownPreview?.plain.blocks, OWN_STORE_PLAINTEXT.blocks);
 
     // Only the inbound row falls through to the store gate; the own row is served locally.
-    const requestWires = receives.map((raw) => (JSON.parse(raw) as Readonly<{ wire: string }>).wire);
+    const requestWires = store.receives.map((raw) => (JSON.parse(raw) as Readonly<{ wire: string }>).wire);
     assert.deepEqual(requestWires, [PEER_WIRE]);
+    assert.equal(store.persists(), 0);
   } finally {
     run.cancel();
     resetHarnesses();
@@ -246,7 +272,7 @@ test("an own fscp2 preview opens the stored local copy and never calls receive_d
 });
 
 test("a closed-shape store record with an invalid plaintext fails the own fscp2 preview closed and never calls receive_dm", async () => {
-  const receives = installV2Store({
+  const store = installV2Store({
     wire: OWN_WIRE,
     recordJson: MALFORMED_OWN_STORE_RECORD_JSON,
   });
@@ -262,8 +288,9 @@ test("a closed-shape store record with an invalid plaintext fails the own fscp2 
     assert.deepEqual(run.successes.map((entry) => entry.peerUuid), [OTHER_PEER]);
 
     // Fail closed: the malformed own wire never falls through to the store gate.
-    const requestWires = receives.map((raw) => (JSON.parse(raw) as Readonly<{ wire: string }>).wire);
+    const requestWires = store.receives.map((raw) => (JSON.parse(raw) as Readonly<{ wire: string }>).wire);
     assert.deepEqual(requestWires, [PEER_WIRE]);
+    assert.equal(store.persists(), 0);
   } finally {
     run.cancel();
     resetHarnesses();

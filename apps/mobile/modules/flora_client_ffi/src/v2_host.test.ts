@@ -182,7 +182,14 @@ class FakeV2Commands implements FscpV2Commands {
       wire: `fscp2:${request.messageUuid}`,
     });
   receiveHandler: ReceiveDmHandler = () =>
-    Promise.resolve({ outcome: "dropped", plaintextJson: null, rejection: null, requestId: 1 });
+    Promise.resolve({
+      identityVerdict: null,
+      outcome: "dropped",
+      plaintextJson: null,
+      rejection: null,
+      requestId: 1,
+      senderIdentity: null,
+    });
 
   ensureMaterial(request: FscpV2MaterialEnsureRequest): Promise<FscpV2MaterialStateDto> {
     this.ensureMaterialCalls.push(request);
@@ -560,23 +567,36 @@ describe("the v2 host facade", () => {
 
     fake.receiveHandler = () =>
       Promise.resolve({
+        identityVerdict: null,
         outcome: "opened",
         plaintextJson: JSON.stringify({ blocks: [], type: "blocks", version: 2 }),
         rejection: null,
         requestId: 3,
+        senderIdentity: null,
       });
     await expect(host.receiveDm(RECEIVE_REQUEST)).resolves.toEqual({
       outcome: "opened",
       plaintext: { blocks: [], type: "blocks", version: 2 },
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
 
     fake.receiveHandler = () =>
-      Promise.resolve({ outcome: "stored", plaintextJson: "{\"key\":1}", rejection: null, requestId: 4 });
+      Promise.resolve({
+        identityVerdict: null,
+        outcome: "stored",
+        plaintextJson: "{\"key\":1}",
+        rejection: null,
+        requestId: 4,
+        senderIdentity: null,
+      });
     await expect(host.receiveDm(RECEIVE_REQUEST)).resolves.toEqual({
       outcome: "stored",
       plaintext: { key: 1 },
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
 
     expect(fake.receiveCalls).toEqual([RECEIVE_REQUEST, RECEIVE_REQUEST]);
@@ -587,32 +607,99 @@ describe("the v2 host facade", () => {
     const host = createFscpV2Host(fake);
 
     fake.receiveHandler = () =>
-      Promise.resolve({ outcome: "dropped", plaintextJson: null, rejection: null, requestId: 5 });
+      Promise.resolve({
+        identityVerdict: null,
+        outcome: "dropped",
+        plaintextJson: null,
+        rejection: null,
+        requestId: 5,
+        senderIdentity: null,
+      });
     await expect(host.receiveDm(RECEIVE_REQUEST)).resolves.toEqual({
       outcome: "dropped",
       plaintext: null,
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
 
     fake.receiveHandler = () =>
       Promise.resolve({
+        identityVerdict: null,
         outcome: "rejected",
         plaintextJson: null,
         rejection: "signature-invalid",
         requestId: 6,
+        senderIdentity: null,
       });
     await expect(host.receiveDm(RECEIVE_REQUEST)).resolves.toEqual({
       outcome: "rejected",
       plaintext: null,
       rejection: "signature-invalid",
+      senderIdentity: null,
+      identityVerdict: null,
     });
 
     fake.receiveHandler = () =>
-      Promise.resolve({ outcome: "rejected", plaintextJson: null, rejection: null, requestId: 7 });
+      Promise.resolve({
+        identityVerdict: null,
+        outcome: "rejected",
+        plaintextJson: null,
+        rejection: null,
+        requestId: 7,
+        senderIdentity: null,
+      });
     await expect(host.receiveDm(RECEIVE_REQUEST)).resolves.toEqual({
       outcome: "rejected",
       plaintext: null,
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
+    });
+  });
+
+  it("forwards the verified sender identity and verdict from the kernel verdict", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+    const senderIdentity = {
+      ed25519PublicKeyBase64Url: "ed-public",
+      keyEpochId: "epoch-1",
+      mlDsa65PublicKeyBase64Url: "ml-dsa-public",
+      userUuid: "sender-1",
+    };
+
+    fake.receiveHandler = () =>
+      Promise.resolve({
+        identityVerdict: "firstContact",
+        outcome: "opened",
+        plaintextJson: "{\"key\":1}",
+        rejection: null,
+        requestId: 9,
+        senderIdentity,
+      });
+    await expect(host.receiveDm(RECEIVE_REQUEST)).resolves.toEqual({
+      outcome: "opened",
+      plaintext: { key: 1 },
+      rejection: null,
+      senderIdentity,
+      identityVerdict: "firstContact",
+    });
+
+    fake.receiveHandler = () =>
+      Promise.resolve({
+        identityVerdict: null,
+        outcome: "dropped",
+        plaintextJson: null,
+        rejection: null,
+        requestId: 10,
+        senderIdentity: null,
+      });
+    await expect(host.receiveDm(RECEIVE_REQUEST)).resolves.toEqual({
+      outcome: "dropped",
+      plaintext: null,
+      rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
   });
 
@@ -623,7 +710,14 @@ describe("the v2 host facade", () => {
       const fake = new FakeV2Commands();
       const host = createFscpV2Host(fake);
       fake.receiveHandler = () =>
-        Promise.resolve({ outcome: "opened", plaintextJson, rejection: null, requestId: 8 });
+        Promise.resolve({
+          identityVerdict: null,
+          outcome: "opened",
+          plaintextJson,
+          rejection: null,
+          requestId: 8,
+          senderIdentity: null,
+        });
 
       await expect(host.receiveDm(RECEIVE_REQUEST)).rejects.toBeInstanceOf(FscpV2HostError);
     }

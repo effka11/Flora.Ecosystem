@@ -29,8 +29,10 @@ import {
   type FscpV2MaterialEnsureRequest,
   type FscpV2MaterialStateDto,
   type FscpV2ReceiveDmRequest,
+  type FscpV2ReceiveIdentityVerdict,
   type FscpV2ReceiveOutcome,
   type FscpV2ReceivedDto,
+  type FscpV2SafetyIdentityDto,
   type FscpV2SafetyNumberDto,
   type FscpV2SafetyNumberRequest,
   type FscpV2SendDmRequest,
@@ -203,6 +205,26 @@ function isSent(payload: unknown, requestId: number): payload is FscpV2SentDto {
   );
 }
 
+function isIdentityVerdictOrNull(value: unknown): value is FscpV2ReceiveIdentityVerdict | null {
+  return value === null || value === "bound" || value === "firstContact";
+}
+
+function isSafetyIdentity(value: unknown): value is FscpV2SafetyIdentityDto {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonBlankString(value.ed25519PublicKeyBase64Url) &&
+    isNonBlankString(value.keyEpochId) &&
+    isNonBlankString(value.mlDsa65PublicKeyBase64Url) &&
+    isNonBlankString(value.userUuid)
+  );
+}
+
+function isSafetyIdentityOrNull(value: unknown): value is FscpV2SafetyIdentityDto | null {
+  return value === null || isSafetyIdentity(value);
+}
+
 function isReceived(payload: unknown, requestId: number): payload is FscpV2ReceivedDto {
   if (!isRecord(payload)) {
     return false;
@@ -211,7 +233,9 @@ function isReceived(payload: unknown, requestId: number): payload is FscpV2Recei
     payload.requestId === requestId &&
     isReceiveOutcome(payload.outcome) &&
     isStringOrNull(payload.plaintextJson) &&
-    isStringOrNull(payload.rejection)
+    isStringOrNull(payload.rejection) &&
+    isIdentityVerdictOrNull(payload.identityVerdict) &&
+    isSafetyIdentityOrNull(payload.senderIdentity)
   );
 }
 

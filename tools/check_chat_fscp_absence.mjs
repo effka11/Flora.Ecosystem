@@ -84,12 +84,19 @@ export const FORBIDDEN_SPECIFIER_PREFIX = "@/lib/fscp";
  * `@/lib/fscp/v2_send_flow` and `@/lib/fscp/v2_media_message` only orchestrate the wasm facade
  * (no TypeScript FSCP crypto); they stay covered by the ts-allowlist and their unit tests.
  * `@/lib/fscp/v2_thread_pins` is the same kind of pure helper: it reads the sender pair from an
- * `fscp2:` wire through the TS SoT and never touches TS FSCP crypto.
+ * `fscp2:` wire through the TS SoT and never touches TS FSCP crypto. `@/lib/fscp/v2_facade` is
+ * the lazy owner-bound handle over the wasm v2 facade itself; `v2_identity_warning_events` is a
+ * process-local notice emitter and `v2_safety_number_identity` is a pure `fscp2:`/bundle reader
+ * over the portable FSCP TypeScript SoT. None of them carries TS FSCP crypto, and the forbidden
+ * symbol scan below stays in force.
  */
 export const ALLOWED_SPECIFIERS = Object.freeze([
   "@/lib/fscp/facade",
-  "@/lib/fscp/v2_send_flow",
+  "@/lib/fscp/v2_facade",
+  "@/lib/fscp/v2_identity_warning_events",
   "@/lib/fscp/v2_media_message",
+  "@/lib/fscp/v2_safety_number_identity",
+  "@/lib/fscp/v2_send_flow",
   "@/lib/fscp/v2_thread_pins",
 ]);
 

@@ -15,8 +15,10 @@
  * pair checked on the authenticated envelope before any plaintext leaves this module.
  *
  * Reads: rendered thread messages use the pinned `openDmEnvelope` (an unexpected sender fails with
- * `senderMismatch`). `openPreviewEnvelope` deliberately uses the unpinned entry and exists for the
- * chat-list preview only. Group rows use `openGroupWire` and the chat-list organizer uses
+ * `senderMismatch`). `openPreviewEnvelope` deliberately uses the unpinned v1 entry and, for `fscp2:`
+ * wires, the read-only v2 preview decrypt that never anchors or consumes replay; it exists for the
+ * chat-list preview only, and the rendered thread read stays the single durable v2 accept. Group
+ * rows use `openGroupWire` and the chat-list organizer uses
  * `buildOrganizerWire`/`openOrganizerWire`; the TS group and organizer crypto is not called by the
  * chat any more.
  */
@@ -46,6 +48,7 @@ import {
   type FscpSessionState,
   type FscpSyncOnLoginParams,
   type FscpSyncOnLoginResult,
+  type SafetyNumberV2Params,
 } from "@flora/client-core/fscp/wasm";
 import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
 import type { FscpV2SenderDeviceStatus } from "@flora/client-core/fscp/v2";
@@ -86,6 +89,8 @@ export type {
   FscpGroupRecipientRef,
   FscpMessagePayload,
   FscpOrganizerState,
+  SafetyNumberV2Identity,
+  SafetyNumberV2Params,
 } from "@flora/client-core/fscp/wasm";
 import { FSCP_BOOTSTRAP_KEY_EPOCH_ID, FSCP_PRODUCTION_PROFILE_ID } from "./constants";
 import type {
@@ -97,11 +102,13 @@ import { FscpFacadeProfileError } from "./facade_error";
 import { normalizeOwnerNorm } from "./legacy_sources";
 import { readStoredProfileRecordJson } from "./storage";
 import { createWebFscpTransport } from "./transport";
-import { getV2Facade, receiveV2 } from "./v2_facade";
+import { getV2Facade, receiveV2, receiveV2Preview } from "./v2_facade";
 import {
   FSCP_V2_FACADE_ERROR_CODES,
   FscpV2FacadeError,
   type FscpV2OwnPlaintext,
+  type FscpV2ReceiveOutcome,
+  type FscpV2ReceiveRequest,
 } from "@flora/client-core/fscp/v2";
 
 /**
@@ -785,7 +792,8 @@ type OwnV2PlaintextLookup = Readonly<{ messageUuid?: string; wire?: string }>;
  *
  * The id is tried before the wire: a thread row carries the server-persisted `messageUuid`, which
  * v2 mints independently of the `messageUuid` inside the wire, so only the wire is a reliable key
- * there. `null` means "the store has nothing to offer" and the caller falls back to `receiveV2`: an
+ * there. `null` means "the store has nothing to offer" and the caller falls back to its receive
+ * entry: the checked receive for a rendered thread, the read-only preview decrypt for a preview. An
  * absent record, an unusable lookup and any store failure land there. A record the store does
  * return is authoritative, so a malformed one fails as `malformedPlaintext` rather than being
  * re-read from the wire, which cannot open an own send (`fscp_v2.md` §6.3).
@@ -823,12 +831,22 @@ async function readOwnV2Plaintext(
 /**
  * Open one `fscp2:` wire through the durable v2 store and normalize its plaintext.
  *
+ * `mode` picks the receive entry. `"thread"` is the rendered read: the checked receive persists
+ * replay/session and records the TOFU identity anchor, the single durable accept. `"preview"` is
+ * the chat-list and media read: the preview decrypt writes nothing, so a preview never binds the
+ * sender anchor or consumes the replay before the thread read.
+ *
  * The sender pins cross into the receive request (the v2 envelope authenticates the sender, so the
  * pins are checked inside the kernel); a dropped wire or an empty plaintext is a decrypt failure,
  * and a plaintext that is not JSON of the frozen block shape is `malformedPlaintext`.
  *
- * An own send is read from the local copy first (`fscp_v2.md` §6.3: this device is not a recipient
- * of its own message, so `receive` cannot open it after a reload); a miss falls back to receive.
+ * An own send is read from the local copy first in both modes (`fscp_v2.md` §6.3: this device is
+ * not a recipient of its own message, so `receive` cannot open it after a reload); a miss falls
+ * back to the receive entry of `mode`.
+ *
+ * A `senderIdentityRebind` failure (D54) is a decrypt failure in both modes: it maps onto
+ * `bodyDecryptFailed` so the UI shows the canonical text, while any warning stays in the v2 module
+ * queue. Every other `FscpV2FacadeError` crosses as-is and the UI maps it by code.
  */
 async function openV2Envelope(
   ownerUserUuid: string,
@@ -836,14 +854,14 @@ async function openV2Envelope(
   senderUserUuid: string,
   senderDeviceUuid: string,
   context: OpenThreadEnvelopeV2Context | undefined,
+  mode: "thread" | "preview",
   own?: OwnV2PlaintextLookup,
 ): Promise<FscpMessagePlaintext> {
   if (senderUserUuid.trim().toLowerCase() === ownerUserUuid.trim().toLowerCase()) {
     const stored = await readOwnV2Plaintext(ownerUserUuid, own ?? {});
     if (stored !== null) return stored;
   }
-  // FscpV2FacadeError from the store crosses as-is; the UI maps it by code.
-  const outcome = await receiveV2(ownerUserUuid, {
+  const request: FscpV2ReceiveRequest = {
     wire,
     senderUserUuid: senderUserUuid.trim().toLowerCase(),
     senderDeviceUuid: senderDeviceUuid.trim().toLowerCase(),
@@ -854,7 +872,25 @@ async function openV2Envelope(
     // the gate before this flag is read. A caller that knows the revision is evicted passes false.
     senderBundleRevisionRetained: context?.senderBundleRevisionRetained ?? true,
     receivedAtUnixSeconds: context?.receivedAtUnixSeconds ?? Math.floor(Date.now() / 1000),
-  });
+  };
+  let outcome: FscpV2ReceiveOutcome;
+  try {
+    outcome =
+      mode === "preview"
+        ? await receiveV2Preview(ownerUserUuid, request)
+        : await receiveV2(ownerUserUuid, request);
+  } catch (error) {
+    if (
+      error instanceof FscpV2FacadeError &&
+      error.code === FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind
+    ) {
+      throw new FscpFacadeError(
+        "FSCP v2 sender identity changed",
+        FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
+      );
+    }
+    throw error;
+  }
   if (outcome.outcome === "dropped" || outcome.plaintextJson === null) {
     throw new FscpFacadeError(
       "FSCP v2 wire was already consumed",
@@ -893,6 +929,7 @@ export async function openThreadEnvelope(
       params.expectedSenderUserUuid,
       params.expectedSenderDeviceUuid,
       params.v2,
+      "thread",
       // The wire is the reliable key: a v2 thread row carries a server-minted id, not the one
       // inside the wire the store recorded.
       { messageUuid: params.messageUuid, wire: params.wire },
@@ -987,9 +1024,10 @@ export type OpenPreviewEnvelopeParams = Readonly<{
  * list derives from the direction of the row's last message. Rendered threads must call
  * {@link openThreadEnvelope} instead.
  *
- * An `fscp2:` wire goes through the durable v2 store with the sender pair the caller names in
- * {@link OpenPreviewEnvelopeParams.v2}; a missing pair fails as a decrypt failure rather than
- * opening a wire with an empty sender context.
+ * An `fscp2:` wire decrypts through the read-only preview entry with the sender pair the caller
+ * names in {@link OpenPreviewEnvelopeParams.v2}: nothing is persisted, so a preview never binds a
+ * sender anchor or consumes the replay the thread read needs. A missing pair fails as a decrypt
+ * failure rather than opening a wire with an empty sender context.
  */
 export async function openPreviewEnvelope(
   params: OpenPreviewEnvelopeParams,
@@ -1012,6 +1050,7 @@ export async function openPreviewEnvelope(
       context.senderUserUuid,
       context.senderDeviceUuid,
       context,
+      "preview",
       { wire: params.wire },
     );
   }
@@ -1117,6 +1156,17 @@ export async function safetyNumber(params: FacadeSafetyNumberParams): Promise<st
     identityPublicKeyA: profile.summary.signingPublicKeyBase64Url,
     identityPublicKeyB: params.peerIdentityPublicKeyBase64Url,
   });
+}
+
+/**
+ * Safety number v2 (`fscp_v2.md` §9): 128 lowercase hex characters.
+ *
+ * Both identity pairs travel in `params`, so the call is stateless: no profile is loaded and the
+ * lazy wasm facade is the only dependency. The argument order does not affect the number.
+ */
+export async function safetyNumberV2(params: SafetyNumberV2Params): Promise<string> {
+  const facade = await getFscpFacade();
+  return facade.safetyNumberV2(params);
 }
 
 /** Narrow the facade plaintext root onto the frozen v1 block model the UI renders. */

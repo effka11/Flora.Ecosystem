@@ -3,7 +3,7 @@
  *
  * Contract: `documents/security/ffi_abi.md` (envelope, command/event kinds, delivery policy) and
  * `flora-client-bridge-contracts` (payload DTOs, `BRIDGE_ABI_VERSION = 1`,
- * `BRIDGE_SCHEMA_VERSION = 7`). This file is plain TypeScript without Expo imports so the wrapper
+ * `BRIDGE_SCHEMA_VERSION = 8`). This file is plain TypeScript without Expo imports so the wrapper
  * can be exercised with a fake native module; `index.ts` binds it to the real Expo module.
  *
  * Token-free by construction: the ABI never carries access tokens, keys, cookies or raw state to
@@ -37,6 +37,8 @@ export const FFI_STATUS = {
   backpressure: -9,
   unsupportedAbiVersion: -10,
   fscpError: -11,
+  /** Mirror of `FFI_FSCP_IDENTITY_REBIND` in `flora-client-ffi`: D54 sender-identity rebind, only for `fscp.v2.receiveDm`. */
+  identityRebind: -12,
 } as const;
 
 export type FfiStatus = (typeof FFI_STATUS)[keyof typeof FFI_STATUS];
@@ -396,12 +398,27 @@ export type FscpV2ReceiveDmRequest = {
 /** `FscpV2ReceiveOutcome` — verdict of one inbound DM. */
 export type FscpV2ReceiveOutcome = "opened" | "stored" | "dropped" | "rejected";
 
-/** `FscpV2ReceivedDto` — inbound verdict; `plaintextJson` only for opened/stored outcomes. */
+/**
+ * `FscpV2ReceiveIdentityVerdict` — how the verified sender identity of an opened DM relates to
+ * the pinned anchor: `bound` when it matched, `firstContact` when no anchor existed yet. A rebind
+ * is an error, never a verdict.
+ */
+export type FscpV2ReceiveIdentityVerdict = "bound" | "firstContact";
+
+/**
+ * `FscpV2ReceivedDto` — inbound verdict; `plaintextJson` only for opened/stored outcomes.
+ *
+ * `senderIdentity` and `identityVerdict` are non-null exactly when `outcome` is `opened` and the
+ * verified envelope carried a `senderDeviceKeyBundle`; a bundle-less open and every stored,
+ * dropped or rejected verdict carry null for both.
+ */
 export type FscpV2ReceivedDto = {
+  identityVerdict: FscpV2ReceiveIdentityVerdict | null;
   outcome: FscpV2ReceiveOutcome;
   plaintextJson: string | null;
   rejection: string | null;
   requestId: number;
+  senderIdentity: FscpV2SafetyIdentityDto | null;
 };
 
 /** `FscpV2DeviceBundlesRequest` — owner whose public device bundles the UI reads. */

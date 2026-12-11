@@ -63,6 +63,10 @@ pub const FFI_UNSUPPORTED_ABI_VERSION: i32 = -10;
 /// An FSCP operation failed before producing a typed outcome (store fault, failed read, refused
 /// entropy); the diagnostic is for logs, the typed status arrives as a result event.
 pub const FFI_FSCP_ERROR: i32 = -11;
+/// The verified sender bundle of a `fscp.v2.receiveDm` wire is a D54 identity rebind: the account
+/// identity differs from the one anchored for the same sender epoch. Reserved for that command
+/// only: the wire is never decrypted, nothing is written and no typed result event is emitted.
+pub const FFI_FSCP_IDENTITY_REBIND: i32 = -12;
 
 /// Numeric event kinds; bit `kind - 1` is the subscription mask bit.
 pub mod event_kind {
@@ -324,6 +328,11 @@ mod tests {
             "{header}"
         );
         assert!(header.contains("FLORA_FFI_FSCP_ERROR = -11"), "{header}");
+        assert!(
+            header.contains("FLORA_FFI_FSCP_IDENTITY_REBIND = -12"),
+            "{header}"
+        );
+        assert_eq!(FFI_FSCP_IDENTITY_REBIND, -12);
         assert!(
             header.contains("FLORA_FFI_EVENT_TRANSPORT_REQUEST = 6"),
             "{header}"

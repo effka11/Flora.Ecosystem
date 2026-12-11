@@ -859,3 +859,36 @@ node tools/check_path_names.mjs
 Механизм: `apps/gov/lib/fscp/{transport.test.ts,wasm_facade.test.ts}` переведены на `node:test`/`node:assert/strict` 1:1 (все кейсы и точные ожидания сохранены; проверки вызовов — полный массив аргументов). Vitest module mocks заменены двумя test-seam'ами в `wasm_facade.ts` в стиле `setGovFscpFacadeForTests`: `setGovFscpKeyStorageForTests` и `setGovFscpFrankingApiForTests`; production-фолбэк — реальные `govFscpKeyStorage` и franking API, поведение не меняется. Оба файла добавлены в test-список `apps/gov/package.json`.
 
 Residual: CI-запуск на GitHub не выполнялся; `apps/gov` остаётся вне root workspaces by design (per-app lockfile). **Изменения не закоммичены.**
+
+## 29. Feed pagination `rel` (2026-12-10)
+
+Scope: hand-rolled `/feed` pagination per the 2026-12-10 decision — no `Pagination` chip-skin adoption, no `link_class` contract. Only the missing crawl hint is added.
+
+Change: `pagination_view` (`apps/social_web/view/src/leptos_view.rs`) now emits `rel="prev"` on the previous link and `rel="next"` on the next link. Classes (`flora-nav-link`), `data-flora-id`, the `previous → status → next` order, `aria-label`, hrefs and labels are unchanged; `Pagination`/`NavLink` and CSS are untouched.
+
+Test: `feed_pagination_links_carry_rel_prev_and_next` (SSR module) asserts both links (`rel` values, hrefs, status), previous-only (no `rel="next"`), next-only (no `rel="prev"`), and both-absent (neither `rel`, status still rendered).
+
+Gates:
+
+```sh
+cargo test -p social-web-view
+# 29 passed; 0 failed
+
+cargo test -p social-web-view --features leptos-ssr
+# 46 passed; 0 failed (45 before this slice)
+
+cargo clippy -p social-web-view --all-targets -- -D warnings
+cargo clippy -p social-web-view --all-targets --features leptos-ssr -- -D warnings
+# 0 warnings
+
+cargo fmt --all -- --check
+# pass
+
+node tools/doc_lint.mjs
+# 157 markdown files, 0 broken, 0 numeric TTL, 0 cross-doc
+
+node tools/check_path_names.mjs
+# ok (3535 paths; baseline 0)
+```
+
+`rel` is a non-visual crawl attribute; no browser/a11y smoke was run for this slice. Residual: v2 read-wiring (D54 `check_sender_device_bundle_v2` on receive) remains the next technical step; chip-skin adoption remains a product decision. **Изменения не закоммичены.**

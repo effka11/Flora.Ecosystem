@@ -177,6 +177,14 @@ function makeV2Class(log: Log, options: FakeOptions): FscpWasmGlue["FscpV2Handle
       throw new Error("receive_dm must not be called by the send flow");
     }
 
+    async receive_dm_checked(requestJson: string): Promise<string> {
+      return this.receive_dm(requestJson);
+    }
+
+    async receive_dm_preview(requestJson: string): Promise<string> {
+      return this.receive_dm(requestJson);
+    }
+
     async retry_pending_send(
       messageUuid: string,
       outcome: FscpV2SendAttemptOutcome,

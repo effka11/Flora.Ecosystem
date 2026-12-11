@@ -49,24 +49,32 @@ const OPENED_RESULT: FscpV2HostReceiveResult = {
   outcome: "opened",
   plaintext: PLAINTEXT_RAW,
   rejection: null,
+  senderIdentity: null,
+  identityVerdict: null,
 };
 
 const STORED_RESULT: FscpV2HostReceiveResult = {
   outcome: "stored",
   plaintext: PLAINTEXT_RAW,
   rejection: null,
+  senderIdentity: null,
+  identityVerdict: null,
 };
 
 const DROPPED_RESULT: FscpV2HostReceiveResult = {
   outcome: "dropped",
   plaintext: null,
   rejection: null,
+  senderIdentity: null,
+  identityVerdict: null,
 };
 
 const REJECTED_RESULT: FscpV2HostReceiveResult = {
   outcome: "rejected",
   plaintext: null,
   rejection: "key_mismatch_suspect: secret",
+  senderIdentity: null,
+  identityVerdict: null,
 };
 
 type ThreadHost = Pick<FscpV2Host, "receiveDm">;
@@ -220,6 +228,8 @@ describe("createV2ThreadReceive", () => {
       outcome: "opened",
       plaintext: {},
       rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
     });
     const { receive } = adapterOf({ host });
 

@@ -29,6 +29,14 @@
 //! zeroizing; they leave through the kernel's ports, never as copied halves. [`Debug`] for the
 //! store prints the owner and the material's public `deviceKeyId`, nothing else.
 //!
+//! # Sender identity anchors
+//!
+//! [`WebFscpV2Store::record_sender_identity`] caches the account identity a sender presented for
+//! `(senderUserUuid, keyEpochId)` in [`WebFscpV2State`]. The anchors are public key halves and are
+//! sealed by [`WebFscpV2Store::persist`] with the rest of the state; [`WebFscpV2Store::open`]
+//! restores them, so the D54 comparison keeps its anchor across a reload. Stores of different
+//! owners share nothing.
+//!
 //! # Entropy
 //!
 //! [`WebFscpV2Store::ensure_device_material`] draws every key from [`WebSecureRandom`], which is
@@ -63,9 +71,9 @@ use zeroize::Zeroizing;
 
 use flora_client_fscp::normalize_owner;
 use flora_client_fscp::v2::{
-    FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore, FscpV2SessionRecordV2,
-    FscpV2SessionStore, FscpV2StoredDeviceRecord, MessageReplayKeyV2, PersistedOutboundSendV2,
-    RatchetPositionV2, SealedAccountIdentityV2, StoredInboundResultV2,
+    AccountIdentityPublicV2, FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore,
+    FscpV2SessionRecordV2, FscpV2SessionStore, FscpV2StoredDeviceRecord, MessageReplayKeyV2,
+    PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2, StoredInboundResultV2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
 use flora_client_fscp::v2_bootstrap::{
@@ -194,6 +202,39 @@ pub(super) struct WebFscpV2State {
     pub(super) watermark: Option<BackupWatermarkV2>,
     /// Private v2 device material of this store's one device/epoch, shared with signers by `Rc`.
     pub(super) device_material: Option<Rc<FscpV2DeviceMaterialV2>>,
+    /// Account identity a sender presented, keyed by `(senderUserUuid, keyEpochId)`.
+    pub(super) identity_anchors: BTreeMap<(Uuid, Uuid), AccountIdentityPublicV2>,
+}
+
+/// Receive-relevant snapshot of [`WebFscpV2State`].
+///
+/// Every map a receive reads — the replay rows and ratchet positions, the directed sessions, the
+/// device records and sealed identities, the device material `Rc`, the sender identity anchors,
+/// plus the local send caches — is cloned here. The epoch-vault fields
+/// (`pending_rotation`/`pending_bootstrap`/`applied_epochs`) are left empty: their kernel types
+/// own zeroizing private epoch halves and are deliberately not `Clone`, only rebuilt costfully and
+/// fallibly by the vault getters ([`WebFscpV2Store::copy_pending_rotation`] and friends). A receive
+/// preview never reads that vault, so the clone stays infallible and its only failure is a taken
+/// borrow.
+impl Clone for WebFscpV2State {
+    fn clone(&self) -> Self {
+        Self {
+            stored_inbound: self.stored_inbound.clone(),
+            ratchet_positions: self.ratchet_positions.clone(),
+            outbox: self.outbox.clone(),
+            own_plaintexts: self.own_plaintexts.clone(),
+            devices: self.devices.clone(),
+            sealed_identities: self.sealed_identities.clone(),
+            sessions: self.sessions.clone(),
+            pending_rotation: None,
+            pending_bootstrap: None,
+            applied_epochs: BTreeMap::new(),
+            revision_pin: self.revision_pin,
+            watermark: self.watermark,
+            device_material: self.device_material.clone(),
+            identity_anchors: self.identity_anchors.clone(),
+        }
+    }
 }
 
 /// The FCS-2 storage ports over one bounded map, realm-local or vault-backed.
@@ -314,6 +355,26 @@ impl WebFscpV2Store {
         &self.owner_norm
     }
 
+    /// A realm-local copy of this store for a non-persisting receive preview.
+    ///
+    /// The copy keeps the same owner and a snapshot of the current state (device material, replay
+    /// rows, directed sessions and sender identity anchors), so a D54 verdict and session-based
+    /// decryption behave exactly as they would against this store. Because it carries no platform,
+    /// nothing it writes can reach this store or the vault: a preview leaves the base state
+    /// byte-identical.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed.
+    pub(super) fn preview_clone(&self) -> Result<Self, WebFscpV2StoreError> {
+        let state = WebFscpV2State::clone(&*self.borrowed()?);
+        Ok(Self {
+            owner_norm: self.owner_norm.clone(),
+            state: RefCell::new(state),
+            platform: None,
+        })
+    }
+
     /// The v2 device material this store holds, or `None` before generation/import.
     ///
     /// # Errors
@@ -421,6 +482,58 @@ impl WebFscpV2Store {
         self.write(|state| {
             state.device_material = None;
         })
+    }
+
+    /// The cached account identity of `(sender_user_uuid, key_epoch_id)`, if this store recorded
+    /// one.
+    ///
+    /// The anchor map lives in the sealed state: [`Self::persist`] writes it and [`Self::open`]
+    /// restores it. A taken borrow also reads as absent, matching the other local caches.
+    #[must_use]
+    pub fn cached_sender_identity(
+        &self,
+        sender_user_uuid: Uuid,
+        key_epoch_id: Uuid,
+    ) -> Option<AccountIdentityPublicV2> {
+        self.read(|state| {
+            state
+                .identity_anchors
+                .get(&(sender_user_uuid, key_epoch_id))
+                .cloned()
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// Record the account identity a sender presented for `(sender_user_uuid, key_epoch_id)`,
+    /// replacing any earlier value for the same key.
+    ///
+    /// The anchor is part of the sealed state, so the next [`Self::persist`] writes it. Taking
+    /// `&self` follows the store's [`RefCell`] interior-mutability pattern; a taken borrow leaves
+    /// the map unchanged.
+    pub fn record_sender_identity(
+        &self,
+        sender_user_uuid: Uuid,
+        key_epoch_id: Uuid,
+        identity: AccountIdentityPublicV2,
+    ) {
+        let Ok(mut state) = self.borrowed_mut() else {
+            return;
+        };
+        state
+            .identity_anchors
+            .insert((sender_user_uuid, key_epoch_id), identity);
+    }
+
+    /// Wipe every sender identity anchor this store holds.
+    ///
+    /// The wipe is part of the sealed state and is written by the next [`Self::persist`]. A taken
+    /// borrow leaves the map unchanged.
+    pub fn clear_sender_identities(&self) {
+        let Ok(mut state) = self.borrowed_mut() else {
+            return;
+        };
+        state.identity_anchors.clear();
     }
 
     /// Record the plaintext of a message this device sent, then prune to the newest entries.

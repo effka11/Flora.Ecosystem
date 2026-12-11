@@ -42,9 +42,11 @@ export function scheduleMessagesListPreviewBatch(options: BatchOptions): () => v
       batch.map(async (job) => {
         if (cancelled) return;
         try {
-          // Preview-only read: the row has no sender pin, so the preview carries the sender the
-          // row names plus the bootstrap device. An own `fscp2:` wire then resolves through the
-          // locally persisted plaintext inside the facade. Rendered threads use the pinned read.
+          // Read-only preview: the row has no sender pin, so the preview names the sender it can
+          // derive plus the bootstrap device. An own `fscp2:` wire resolves through the locally
+          // persisted plaintext before the preview decrypt; a peer wire decrypts without
+          // persisting replay, session or identity anchor. Rendered threads use the pinned checked
+          // read, which is the single durable accept.
           const plain = await openPreviewEnvelope({
             ownerUserUuid: options.viewerNorm,
             wire: job.enc,

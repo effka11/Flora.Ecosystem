@@ -40,6 +40,15 @@
 //! ensures explicitly. The store seals nothing: durability belongs to the host keystore adapter
 //! behind the same seam.
 //!
+//! # Sender identity anchors are a process-local cache
+//!
+//! [`NativeV2Stores::record_sender_identity`] keeps the public account identity of a sender for
+//! one `(senderUserUuid, keyEpochId)` pair, and [`NativeV2Stores::cached_sender_identity`]
+//! returns it to the D54 comparison on a later receive. [`NativeV2Stores::receive_dm`] checks a
+//! fresh wire's sender bundle against the cached anchor and records the verified identity after
+//! a successful open. The map is neither serialized nor exported: only
+//! [`NativeV2Stores::clear_sender_identities`] drops it, and rotation/bootstrap do not touch it.
+//!
 //! # Sessions are ratchet material
 //!
 //! [`FscpV2SessionStore`] keeps a §10.1 session snapshot as-is: the store does no crypto and never
@@ -77,19 +86,21 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use flora_client::Rng;
 use flora_client_fscp::normalize_owner;
 use flora_client_fscp::v2::{
-    ActiveDeviceBundleV2, DeviceApproveApproverStatusV2, DeviceApproveApproverV2,
-    DeviceApproveInputV2, DeviceApproveTargetV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2,
-    FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES, FscpV2DeviceStore, FscpV2EstablishedInboundSessionV2,
-    FscpV2EstablishedOutboundSessionV2, FscpV2FirstContactError, FscpV2OutboundError,
-    FscpV2OutboxStore, FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2,
-    FscpV2ReplayStore, FscpV2SendDmInputV2, FscpV2SendError, FscpV2SendRecipientV2, FscpV2SentDmV2,
+    AccountIdentityPublicV2, ActiveDeviceBundleV2, DeviceApproveApproverStatusV2,
+    DeviceApproveApproverV2, DeviceApproveInputV2, DeviceApproveTargetV2, DeviceKeyRefV2,
+    EnvelopeRecipientPolicyV2, FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES, FscpV2CheckedReceiveError,
+    FscpV2DeviceStore, FscpV2EstablishedInboundSessionV2, FscpV2EstablishedOutboundSessionV2,
+    FscpV2FirstContactError, FscpV2IdentityAnchorSourceV2, FscpV2OutboundError, FscpV2OutboxStore,
+    FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2ReplayStore,
+    FscpV2SendDmInputV2, FscpV2SendError, FscpV2SendRecipientV2, FscpV2SentDmV2,
     FscpV2SessionRecordV2, FscpV2SessionStore, FscpV2StoredDeviceRecord, HandshakeInputV2,
-    MessageReplayKeyV2, MlKem768Ciphertext, OwnEnvelopeRecipientV2, PersistedOutboundSendV2,
-    PqxdhError, RatchetPositionV2, SafetyNumberError, SafetyNumberIdentityV2,
-    SealedAccountIdentityV2, SendAttemptOutcomeV2, SendRetryActionV2, SenderDeviceStatusV2,
-    SenderInboundStateV2, StoredInboundResultV2, V2CryptoError, X25519PublicKey,
-    answer_inbound_handshake_v2, build_device_approve_v2, decode_base64url_strict_v2,
-    receive_dm_v2, retry_outbound_send_v2, safety_number_v2, send_dm_v2,
+    IdentityBindingVerdictV2, MessageReplayKeyV2, MlKem768Ciphertext, OwnEnvelopeRecipientV2,
+    PersistedOutboundSendV2, PqxdhError, RatchetPositionV2, SafetyNumberError,
+    SafetyNumberIdentityV2, SealedAccountIdentityV2, SendAttemptOutcomeV2, SendRetryActionV2,
+    SenderBundleError, SenderDeviceStatusV2, SenderInboundStateV2, StoredInboundResultV2,
+    V2CryptoError, X25519PublicKey, answer_inbound_handshake_v2, build_device_approve_v2,
+    decode_base64url_strict_v2, receive_dm_checked_v2, retry_outbound_send_v2, safety_number_v2,
+    send_dm_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2, FscpV2BackupVault};
 use flora_client_fscp::v2_bootstrap::{
@@ -172,6 +183,11 @@ struct NativeV2State {
     sessions: BTreeMap<String, FscpV2SessionRecordV2>,
     /// Private v2 device material of this store's one device/epoch, shared with signers by `Arc`.
     device_material: Option<Arc<FscpV2DeviceMaterialV2>>,
+    /// Cached sender account identities keyed by `(senderUserUuid, keyEpochId)` (D54).
+    ///
+    /// Process-local and never serialized: this is the trust anchor a later checked receive
+    /// compares a sender bundle against, not durable state.
+    identity_anchors: BTreeMap<(Uuid, Uuid), AccountIdentityPublicV2>,
 }
 
 /// The FCS-2 storage ports over a process-local map bound to one normalized owner.
@@ -313,6 +329,66 @@ impl NativeV2Stores {
         })
     }
 
+    /// Cached account identity of `(sender_user_uuid, key_epoch_id)`, if one was recorded.
+    ///
+    /// A poisoned lock is a cache miss instead of a panic: the anchor only feeds the D54
+    /// identity comparison, so losing it never gates storage or crypto.
+    #[must_use]
+    pub fn cached_sender_identity(
+        &self,
+        sender_user_uuid: Uuid,
+        key_epoch_id: Uuid,
+    ) -> Option<AccountIdentityPublicV2> {
+        let state = self.lock().ok()?;
+        state
+            .identity_anchors
+            .get(&(sender_user_uuid, key_epoch_id))
+            .cloned()
+    }
+
+    /// Record the verified account identity of `(sender_user_uuid, key_epoch_id)`.
+    ///
+    /// Insert-or-overwrite under the store lock. The value never leaves process memory, no v2
+    /// payload or snapshot carries it, and a poisoned lock turns the write into a no-op instead
+    /// of a panic.
+    pub fn record_sender_identity(
+        &self,
+        sender_user_uuid: Uuid,
+        key_epoch_id: Uuid,
+        identity: AccountIdentityPublicV2,
+    ) {
+        if let Ok(mut state) = self.lock() {
+            state
+                .identity_anchors
+                .insert((sender_user_uuid, key_epoch_id), identity);
+        }
+    }
+
+    /// Drop every cached sender account identity.
+    ///
+    /// Only the anchors are wiped; replay records, sessions, devices, backup state and device
+    /// material stay as they were. A poisoned lock turns the wipe into a no-op instead of a
+    /// panic.
+    pub fn clear_sender_identities(&self) {
+        if let Ok(mut state) = self.lock() {
+            state.identity_anchors.clear();
+        }
+    }
+
+    /// Clone the sender account-identity anchors for one checked receive.
+    ///
+    /// [`receive_dm_checked_v2`] takes the store as `&mut NativeV2Stores`, so its anchor source
+    /// cannot borrow the same store; the map is copied under the lock before the call and never
+    /// sees this receive's own record. A poisoned lock yields an empty snapshot: the anchors only
+    /// feed the D54 comparison, and the receive reports the poisoned store through its own port
+    /// call.
+    fn identity_anchors_snapshot(&self) -> SnapshotIdentityAnchors {
+        match self.lock() {
+            Ok(state) => SnapshotIdentityAnchors(state.identity_anchors.clone()),
+            Err(_) => SnapshotIdentityAnchors(BTreeMap::new()),
+        }
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, NativeV2State>, NativeV2StoreError> {
         self.state.lock().map_err(|_| NativeV2StoreError::Poisoned)
     }
@@ -430,6 +506,32 @@ impl NativeV2Stores {
             "responderKeyEpochId"
         };
         Uuid::parse_str(state.get(epoch_field)?.as_str()?).ok()
+    }
+}
+
+/// Read-only copy of the sender anchors for one checked receive.
+///
+/// [`receive_dm_checked_v2`] borrows the store mutably, so the anchor source cannot read the
+/// store's own map; [`NativeV2Stores::receive_dm`] clones it into this snapshot first. The
+/// registry is always `None`: this seam has no device-registry client, so D54 compares only the
+/// cached anchor (documented residual) until the host supplies one.
+struct SnapshotIdentityAnchors(BTreeMap<(Uuid, Uuid), AccountIdentityPublicV2>);
+
+impl FscpV2IdentityAnchorSourceV2 for SnapshotIdentityAnchors {
+    fn cached_account_identity(
+        &self,
+        sender_user_uuid: Uuid,
+        key_epoch_id: Uuid,
+    ) -> Option<AccountIdentityPublicV2> {
+        self.0.get(&(sender_user_uuid, key_epoch_id)).cloned()
+    }
+
+    fn registry_account_identity(
+        &self,
+        _sender_user_uuid: Uuid,
+        _key_epoch_id: Uuid,
+    ) -> Option<AccountIdentityPublicV2> {
+        None
     }
 }
 
@@ -1083,6 +1185,23 @@ impl core::fmt::Debug for NativeV2ReceiveDmRequest {
     }
 }
 
+/// One checked inbound DM: the replay verdict plus the D54 sender-identity result.
+///
+/// [`NativeV2Stores::receive_dm_with_identity`] returns this;
+/// [`NativeV2Stores::receive_dm`] returns only the outcome.
+#[derive(Debug, Clone)]
+pub struct NativeV2ReceiveDmV2 {
+    /// The same outcome [`NativeV2Stores::receive_dm`] returns.
+    pub outcome: FscpV2ReceiveOutcomeV2,
+    /// D54 verdict when the fresh envelope carried `senderDeviceKeyBundle`; `None` for a
+    /// bundle-less wire and for both terminal replay outcomes.
+    pub identity: Option<IdentityBindingVerdictV2>,
+    /// Account identity extracted from the verified sender bundle when the check ran; `None`
+    /// for a bundle-less wire and for both terminal replay outcomes. A host caches this value
+    /// as its anchor for the next receive.
+    pub account_identity: Option<AccountIdentityPublicV2>,
+}
+
 /// Everything the native host hands over to answer one PQXDH handshake.
 #[derive(Debug)]
 pub struct NativeV2InboundSessionRequest<'a> {
@@ -1174,6 +1293,11 @@ pub enum NativeV2SessionError {
     /// The directed-session receive was refused.
     #[error(transparent)]
     Receive(#[from] FscpV2ReceiveError<NativeV2StoreError>),
+    /// The directed-session receive was refused because a fresh wire's sender bundle failed
+    /// the §6.5 check: a D54 identity rebind or a rejected bundle. The wire is rejected before
+    /// any session read or write, unwrap or replay record, so nothing is written.
+    #[error(transparent)]
+    SenderIdentityRebind(#[from] SenderBundleError),
     /// The outbound retry policy was refused (missing persisted send, policy or store error).
     #[error(transparent)]
     Outbound(#[from] FscpV2OutboundError<NativeV2StoreError>),
@@ -1186,6 +1310,17 @@ pub enum NativeV2SessionError {
     /// A crypto field is malformed (for example the ML-KEM-768 ciphertext length).
     #[error(transparent)]
     Crypto(#[from] V2CryptoError),
+}
+
+impl From<FscpV2CheckedReceiveError<NativeV2StoreError>> for NativeV2SessionError {
+    fn from(error: FscpV2CheckedReceiveError<NativeV2StoreError>) -> Self {
+        // The kernel enum is exhaustive: a future checked-receive variant fails the build here
+        // instead of silently dropping the D54 verdict.
+        match error {
+            FscpV2CheckedReceiveError::Receive(error) => Self::Receive(error),
+            FscpV2CheckedReceiveError::SenderBundle(error) => Self::SenderIdentityRebind(error),
+        }
+    }
 }
 
 /// One participant of a 1:1 conversation for the §9 safety number.
@@ -1721,16 +1856,21 @@ impl NativeV2Stores {
     ///
     /// This device's recipient view is built from the stored material ids, so
     /// the recipient entry is located without the host naming its own key. The
-    /// kernel owns the replay gate, verification, unwrap and both persistence
-    /// writes. A wire announcing a session this device does not hold yet is a
-    /// first contact: its PQXDH handshake is answered from the verified envelope,
-    /// then the same wire is opened.
+    /// kernel owns the replay gate, verification, the D54 sender-identity check,
+    /// unwrap and both persistence writes. A wire announcing a session this
+    /// device does not hold yet is a first contact: its PQXDH handshake is
+    /// answered from the verified envelope, then the same wire is opened. A
+    /// fresh open whose sender bundle carries an account identity records it as
+    /// the anchor for `(senderUserUuid, keyEpochId)`; replays and duplicates
+    /// carry no identity and write nothing.
     ///
     /// # Errors
     ///
     /// [`NativeV2SessionError::MissingDeviceMaterial`] when the store holds no
     /// material, [`NativeV2SessionError::Store`] when the material lookup fails,
-    /// and [`NativeV2SessionError::Receive`] wrapping every kernel receive
+    /// [`NativeV2SessionError::SenderIdentityRebind`] when a fresh wire's sender
+    /// bundle fails the §6.5 check (a D54 rebind; nothing is written), and
+    /// [`NativeV2SessionError::Receive`] wrapping every kernel receive
     /// refusal (replay conflict, rejected sender, envelope). A first-contact
     /// answer failure maps as [`NativeV2SessionError::Receive`] for an envelope
     /// refusal, [`NativeV2SessionError::Malformed`] for a bad handshake field and
@@ -1739,6 +1879,29 @@ impl NativeV2Stores {
         &mut self,
         request: NativeV2ReceiveDmRequest,
     ) -> Result<FscpV2ReceiveOutcomeV2, NativeV2SessionError> {
+        Ok(self.receive_dm_with_identity(request).await?.outcome)
+    }
+
+    /// Gate, verify, decrypt and record one inbound DM, returning the D54 verdict too.
+    ///
+    /// Same checks and writes as [`NativeV2Stores::receive_dm`]: the device recipient view is
+    /// built from the stored material ids, the kernel owns the replay gate, verification, the
+    /// D54 sender-identity check, unwrap and both persistence writes, a first contact is
+    /// answered from the verified envelope, and a fresh open whose sender bundle carries an
+    /// account identity records it as the anchor for `(senderUserUuid, keyEpochId)`; replays
+    /// and duplicates carry no identity and write nothing. The returned
+    /// [`NativeV2ReceiveDmV2`] adds the §6.5 verdict and the verified account identity of a
+    /// fresh envelope that carried `senderDeviceKeyBundle`.
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`NativeV2Stores::receive_dm`], including
+    /// [`NativeV2SessionError::SenderIdentityRebind`] when a fresh wire's sender bundle fails
+    /// the §6.5 check (a D54 rebind; nothing is written).
+    pub async fn receive_dm_with_identity(
+        &mut self,
+        request: NativeV2ReceiveDmRequest,
+    ) -> Result<NativeV2ReceiveDmV2, NativeV2SessionError> {
         let material = self
             .device_material()?
             .ok_or(NativeV2SessionError::MissingDeviceMaterial)?;
@@ -1760,17 +1923,22 @@ impl NativeV2Stores {
             sender: &sender,
             received_at_unix_seconds: request.received_at_unix_seconds,
         };
+        // The checked receive borrows the store mutably, so the D54 anchors are raised into a
+        // read-only snapshot first; it never includes this receive's own record.
+        let anchors = self.identity_anchors_snapshot();
 
         let mut rng = NativeCryptoRng;
         let mut random = |dst: &mut [u8]| {
             fill_from_rng(&mut rng, dst);
             Ok(())
         };
-        let outcome = match receive_dm_v2(self, &input, &mut random).await {
-            Ok(outcome) => outcome,
+        let checked = match receive_dm_checked_v2(self, &input, &anchors, &mut random).await {
+            Ok(checked) => checked,
             // First contact: the wire announces a PQXDH handshake this device has not answered
             // yet. The kernel answers it from the verified envelope, then the same wire is opened.
-            Err(FscpV2ReceiveError::MissingSession { session_id }) => {
+            Err(FscpV2CheckedReceiveError::Receive(FscpV2ReceiveError::MissingSession {
+                session_id,
+            })) => {
                 answer_inbound_handshake_v2(
                     &material,
                     self,
@@ -1781,11 +1949,26 @@ impl NativeV2Stores {
                 )
                 .await
                 .map_err(map_first_contact_error)?;
-                receive_dm_v2(self, &input, &mut random).await?
+                receive_dm_checked_v2(self, &input, &anchors, &mut random).await?
             }
             Err(error) => return Err(error.into()),
         };
-        Ok(outcome)
+        // D54: the verified bundle's account identity becomes the anchor for the next receive
+        // from this sender epoch. Replays and duplicates carry no identity and write nothing.
+        if let Some(identity) = checked.account_identity.as_ref()
+            && let FscpV2ReceiveOutcomeV2::Opened(opened) = &checked.outcome
+        {
+            self.record_sender_identity(
+                opened.opened.envelope.sender_user_uuid,
+                opened.opened.envelope.key_epoch_id,
+                identity.clone(),
+            );
+        }
+        Ok(NativeV2ReceiveDmV2 {
+            outcome: checked.outcome,
+            identity: checked.identity,
+            account_identity: checked.account_identity,
+        })
     }
 
     /// Decide the retry for one persisted outbound wire (§7.16a, D37/D42).

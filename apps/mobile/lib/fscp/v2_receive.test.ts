@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { FscpV2ReceiveDmRequest } from "../../modules/flora_client_ffi/src/bridge";
+import {
+  FFI_STATUS,
+  type FscpV2ReceiveDmRequest,
+} from "../../modules/flora_client_ffi/src/bridge";
+import { FscpV2BridgeError } from "../../modules/flora_client_ffi/src/v2";
 import {
   FscpV2HostError,
   type FscpV2HostReceiveResult,
@@ -86,16 +90,32 @@ describe("createV2Receive", () => {
       version: 2,
       blocks: [{ kind: "text", body: "hello" }],
     };
-    const { host } = recordingHost({ outcome: "opened", plaintext, rejection: null });
+    const { host } = recordingHost({
+      identityVerdict: null,
+      outcome: "opened",
+      plaintext,
+      rejection: null,
+      senderIdentity: null,
+    });
 
     const outcome = await createV2Receive(host).receive(request());
 
-    expect(outcome).toEqual({ kind: "opened", plaintext });
+    expect(outcome).toEqual({
+      kind: "opened",
+      plaintext,
+      identityVerdict: null,
+      senderIdentity: null,
+    });
     if (outcome.kind === "opened" || outcome.kind === "stored") {
       expect(outcome.plaintext).toBe(plaintext);
     }
     expect(outcome).not.toHaveProperty("rejection");
-    expect(Object.keys(outcome).sort()).toEqual(["kind", "plaintext"]);
+    expect(Object.keys(outcome).sort()).toEqual([
+      "identityVerdict",
+      "kind",
+      "plaintext",
+      "senderIdentity",
+    ]);
   });
 
   it("passes a stored plaintext object through by reference", async () => {
@@ -104,20 +124,42 @@ describe("createV2Receive", () => {
       version: 2,
       blocks: [{ kind: "text", body: "stored hello" }],
     };
-    const { host } = recordingHost({ outcome: "stored", plaintext, rejection: null });
+    const { host } = recordingHost({
+      identityVerdict: null,
+      outcome: "stored",
+      plaintext,
+      rejection: null,
+      senderIdentity: null,
+    });
 
     const outcome = await createV2Receive(host).receive(request());
 
-    expect(outcome).toEqual({ kind: "stored", plaintext });
+    expect(outcome).toEqual({
+      kind: "stored",
+      plaintext,
+      identityVerdict: null,
+      senderIdentity: null,
+    });
     if (outcome.kind === "opened" || outcome.kind === "stored") {
       expect(outcome.plaintext).toBe(plaintext);
     }
     expect(outcome).not.toHaveProperty("rejection");
-    expect(Object.keys(outcome).sort()).toEqual(["kind", "plaintext"]);
+    expect(Object.keys(outcome).sort()).toEqual([
+      "identityVerdict",
+      "kind",
+      "plaintext",
+      "senderIdentity",
+    ]);
   });
 
   it("maps a dropped verdict to the dropped outcome", async () => {
-    const { host } = recordingHost({ outcome: "dropped", plaintext: null, rejection: null });
+    const { host } = recordingHost({
+      identityVerdict: null,
+      outcome: "dropped",
+      plaintext: null,
+      rejection: null,
+      senderIdentity: null,
+    });
 
     const outcome = await createV2Receive(host).receive(request());
 
@@ -129,9 +171,11 @@ describe("createV2Receive", () => {
 
   it("maps a rejected verdict to the one text and never leaks the rejection", async () => {
     const { host } = recordingHost({
+      identityVerdict: null,
       outcome: "rejected",
       plaintext: null,
       rejection: REJECTION,
+      senderIdentity: null,
     });
 
     const outcome = await createV2Receive(host).receive(request());
@@ -170,6 +214,43 @@ describe("createV2Receive", () => {
     expect(JSON.stringify(outcome)).not.toContain("plaintext is not valid JSON");
   });
 
+  it("maps the stable identity-rebind code to the rebind outcome without a text", async () => {
+    const failure = new FscpV2BridgeError(
+      "rejected",
+      "flora-client-ffi: v2 command 1 was rejected (error code -12): secret",
+      {
+        errorCode: FFI_STATUS.identityRebind,
+        ffiStatus: FFI_STATUS.identityRebind,
+      },
+    );
+    const { host } = failingHost(failure);
+
+    const outcome = await createV2Receive(host).receive(request());
+
+    expect(outcome).toEqual({ kind: "rebind" });
+    expect(outcome).not.toHaveProperty("text");
+    expect(Object.keys(outcome)).toEqual(["kind"]);
+    expect(JSON.stringify(outcome)).not.toContain("secret");
+  });
+
+  it("keeps the one decrypt text for the generic FSCP error and other codes", async () => {
+    for (const code of [FFI_STATUS.fscpError, FFI_STATUS.invalidArgument, null]) {
+      const failure = new FscpV2BridgeError(
+        "rejected",
+        "flora-client-ffi: v2 command 1 was rejected",
+        { errorCode: code, ffiStatus: null },
+      );
+      const { host } = failingHost(failure);
+
+      const outcome = await createV2Receive(host).receive(request());
+
+      expect(outcome).toEqual(FAILED_OUTCOME);
+      if (outcome.kind === "failed") {
+        expect(outcome.text).toBe(FSCP_V2_DECRYPT_ERROR_TEXT);
+      }
+    }
+  });
+
   it("fails closed on a verdict outside the frozen outcome set", async () => {
     const unknown = unknownOutcomeHost({
       outcome: "unexpected",
@@ -180,6 +261,36 @@ describe("createV2Receive", () => {
 
     await expect(createV2Receive(unknown).receive(request())).resolves.toEqual(FAILED_OUTCOME);
     await expect(createV2Receive(absent).receive(request())).resolves.toEqual(FAILED_OUTCOME);
+  });
+
+  it("carries the verified sender identity and verdict of an opened verdict", async () => {
+    const plaintext: Record<string, unknown> = {
+      type: "blocks",
+      version: 2,
+      blocks: [{ kind: "text", body: "hello" }],
+    };
+    const senderIdentity = {
+      ed25519PublicKeyBase64Url: "ed-public",
+      keyEpochId: "epoch-1",
+      mlDsa65PublicKeyBase64Url: "ml-dsa-public",
+      userUuid: SENDER,
+    };
+    const { host } = recordingHost({
+      identityVerdict: "bound",
+      outcome: "opened",
+      plaintext,
+      rejection: null,
+      senderIdentity,
+    });
+
+    const outcome = await createV2Receive(host).receive(request());
+
+    expect(outcome).toEqual({
+      kind: "opened",
+      plaintext,
+      identityVerdict: "bound",
+      senderIdentity,
+    });
   });
 
   it("keeps the canonical text exact: no em dash, brackets or trailing period", () => {
@@ -194,8 +305,20 @@ describe("createV2Receive", () => {
     const { host, requests } = answeringHost((received) =>
       Promise.resolve(
         received.wire === WIRE
-          ? { outcome: "opened", plaintext: { body: "first" }, rejection: null }
-          : { outcome: "dropped", plaintext: null, rejection: null },
+          ? {
+              identityVerdict: null,
+              outcome: "opened",
+              plaintext: { body: "first" },
+              rejection: null,
+              senderIdentity: null,
+            }
+          : {
+              identityVerdict: null,
+              outcome: "dropped",
+              plaintext: null,
+              rejection: null,
+              senderIdentity: null,
+            },
       ),
     );
     const receive = createV2Receive(host).receive;

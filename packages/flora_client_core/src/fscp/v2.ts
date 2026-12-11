@@ -64,6 +64,8 @@ export const FSCP_V2_FACADE_ERROR_CODES = Object.freeze({
   missingDeviceMaterial: 9,
   /** The first-epoch bootstrap was refused or failed (`WebFscpV2FacadeErrorCode::Bootstrap`). */
   bootstrap: 10,
+  /** The sender bundle rebinds a different account identity than the stored anchor (D54). */
+  senderIdentityRebind: 11,
 } as const);
 
 /** Union of the known stable v2 codes; a newer wasm build may report a number outside it. */
@@ -74,8 +76,8 @@ export type FscpV2FacadeErrorCode =
  * v2 codes that are a decrypt-class failure (`fscp_v2.md` §16).
  *
  * `receive` is the gated read path and `crypto` is a primitive failure inside it; both end at the
- * canonical decrypt text. Build, store, session, material and bundle codes keep their typed flows
- * and are absent.
+ * canonical decrypt text. Every other code — build, store, session, material, bundle and the D54
+ * `senderIdentityRebind` — keeps its typed flow and is absent.
  */
 export const FSCP_V2_DECRYPT_ERROR_CODES: readonly number[] = Object.freeze([
   FSCP_V2_FACADE_ERROR_CODES.receive,
@@ -266,6 +268,30 @@ export type FscpV2ReceiveOutcome = Readonly<{
   plaintextJson: string | null;
 }>;
 
+/**
+ * Result of one checked inbound DM, mirroring `WebV2CheckedReceiveOutcome` (D54).
+ *
+ * `identity` is the binding verdict of the envelope's sender bundle: `bound` when it matches the
+ * stored anchor, `firstContact` when no anchor exists yet, `null` for a replay or a bundle-less
+ * message. The three flags are the store actions the verdict demands; `firstContact` warns once
+ * (`keyChangeWarning`) and never resets, while `bound`/`null` set all three flags false. A rebind
+ * is a `senderIdentityRebind` failure, not an outcome.
+ */
+export type FscpV2CheckedReceiveOutcome = Readonly<{
+  /** Verdict of the kernel replay gate. */
+  outcome: FscpV2ReceiveOutcomeKind;
+  /** Decrypted compact JSON for `opened` and `stored`; `null` for `dropped`. */
+  plaintextJson: string | null;
+  /** Binding verdict of the sender bundle; `null` when the check did not run. */
+  identity: "bound" | "firstContact" | null;
+  /** Whether the UI must warn about a first contact; false for every other verdict. */
+  keyChangeWarning: boolean;
+  /** Whether the host must drop verified state; false in this contract. */
+  resetVerifiedState: boolean;
+  /** Whether the host must drop the stored safety number; false in this contract. */
+  resetSafetyNumber: boolean;
+}>;
+
 /** Outcome of one upload attempt for a persisted wire, mirroring `WebV2SendAttemptOutcome`. */
 export type FscpV2SendAttemptOutcome =
   | "acked"
@@ -419,6 +445,17 @@ export type FscpV2Facade = {
   sendDm(request: FscpV2SendRequest): Promise<string>;
   /** Gate, verify and decrypt one DM. */
   receiveDm(request: FscpV2ReceiveRequest): Promise<FscpV2ReceiveOutcome>;
+  /**
+   * Same receive path as {@link receiveDm} plus the D54 sender-identity check; the answer names
+   * the binding verdict and the store actions it demands alongside the replay verdict.
+   */
+  receiveDmChecked(request: FscpV2ReceiveRequest): Promise<FscpV2CheckedReceiveOutcome>;
+  /**
+   * Read-only preview of one DM: the same checked answer shape, but nothing is persisted — no
+   * replay consumption, no session advance and no TOFU identity anchor. The rendered thread must
+   * keep using {@link receiveDmChecked}, the single durable accept.
+   */
+  receiveDmPreview(request: FscpV2ReceiveRequest): Promise<FscpV2CheckedReceiveOutcome>;
   /**
    * Decide what the upload layer does with the persisted wire of `messageUuid` and, for a
    * transport failure, return the exact stored bytes to resend unchanged.
@@ -702,6 +739,65 @@ function parseReceiveOutcome(raw: string): FscpV2ReceiveOutcome {
   return { outcome, plaintextJson };
 }
 
+/** Exact closed key set of a checked receive outcome. */
+const CHECKED_RECEIVE_KEYS = [
+  "outcome",
+  "plaintextJson",
+  "identity",
+  "keyChangeWarning",
+  "resetVerifiedState",
+  "resetSafetyNumber",
+] as const;
+
+/**
+ * Parse the closed checked-receive answer, rejecting a missing/extra key, a value of the wrong
+ * JSON type, an unknown identity verdict and a flag set the verdict forbids (D54).
+ */
+function parseCheckedReceiveOutcome(raw: string): FscpV2CheckedReceiveOutcome {
+  const what = "checked receive outcome";
+  const record = parseJsonObject(raw, what);
+  if (!hasClosedKeys(record, CHECKED_RECEIVE_KEYS)) {
+    throw malformedAnswer(what);
+  }
+  const outcome = record.outcome;
+  if (outcome !== "opened" && outcome !== "stored" && outcome !== "dropped") {
+    throw malformedAnswer(what);
+  }
+  const plaintextJson = record.plaintextJson;
+  if (plaintextJson !== null && typeof plaintextJson !== "string") {
+    throw malformedAnswer(what);
+  }
+  const identity = record.identity;
+  if (identity !== null && identity !== "bound" && identity !== "firstContact") {
+    throw malformedAnswer(what);
+  }
+  const keyChangeWarning = record.keyChangeWarning;
+  const resetVerifiedState = record.resetVerifiedState;
+  const resetSafetyNumber = record.resetSafetyNumber;
+  if (
+    typeof keyChangeWarning !== "boolean" ||
+    typeof resetVerifiedState !== "boolean" ||
+    typeof resetSafetyNumber !== "boolean"
+  ) {
+    throw malformedAnswer(what);
+  }
+  if (identity === "firstContact") {
+    if (!keyChangeWarning || resetVerifiedState || resetSafetyNumber) {
+      throw malformedAnswer(what);
+    }
+  } else if (keyChangeWarning || resetVerifiedState || resetSafetyNumber) {
+    throw malformedAnswer(what);
+  }
+  return {
+    outcome,
+    plaintextJson,
+    identity,
+    keyChangeWarning,
+    resetVerifiedState,
+    resetSafetyNumber,
+  };
+}
+
 /** Exact closed key set of a retry action; anything else is malformed. */
 const SEND_RETRY_ACTION_KEYS = [
   "action",
@@ -897,6 +993,16 @@ function createFacade(raw: FscpWasmV2Handle, glue: FscpWasmGlue): FscpV2Facade {
       guardedAsync(async () => {
         const answer = await raw.receive_dm(serializeReceiveRequest(request));
         return parseReceiveOutcome(answer);
+      }),
+    receiveDmChecked: (request) =>
+      guardedAsync(async () => {
+        const answer = await raw.receive_dm_checked(serializeReceiveRequest(request));
+        return parseCheckedReceiveOutcome(answer);
+      }),
+    receiveDmPreview: (request) =>
+      guardedAsync(async () => {
+        const answer = await raw.receive_dm_preview(serializeReceiveRequest(request));
+        return parseCheckedReceiveOutcome(answer);
       }),
     retryPendingSend: (messageUuid, outcome, regeneratedMessageUuid) =>
       guardedAsync(async () =>

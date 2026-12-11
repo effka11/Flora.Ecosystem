@@ -1530,7 +1530,7 @@ fn persisted_payload_records_the_applied_pin_watermark_and_epoch_material() {
 
         let rotation_envelope = vault.slot.borrow().clone().expect("rotation envelope");
         let rotation_payload = open_persisted_payload(&rotation_envelope).await;
-        assert_eq!(rotation_payload["version"].as_u64(), Some(2));
+        assert_eq!(rotation_payload["version"].as_u64(), Some(3));
         assert_persisted_pin_and_watermark(
             &rotation_payload,
             rotation_applied.reset.revision_pin,
@@ -1571,7 +1571,7 @@ fn persisted_payload_records_the_applied_pin_watermark_and_epoch_material() {
 
         let bootstrap_envelope = vault.slot.borrow().clone().expect("bootstrap envelope");
         let bootstrap_payload = open_persisted_payload(&bootstrap_envelope).await;
-        assert_eq!(bootstrap_payload["version"].as_u64(), Some(2));
+        assert_eq!(bootstrap_payload["version"].as_u64(), Some(3));
         assert_persisted_pin_and_watermark(
             &bootstrap_payload,
             bootstrap_pending.revision_pin,

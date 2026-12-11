@@ -20,16 +20,18 @@
 //!
 //! # Format
 //!
-//! The payload is versioned camelCase JSON. Version 2 is
-//! `{"version":2,"material":…|null,"sessions":[…],"storedInbound":[…],"ratchetPositions":[…],
+//! The payload is versioned camelCase JSON. Version 3 is
+//! `{"version":3,"material":…|null,"sessions":[…],"storedInbound":[…],"ratchetPositions":[…],
 //! "outbox":[…],"ownPlaintexts":[…],"devices":[…],"sealedIdentities":[…],
 //! "pendingRotation":…|null,"pendingBootstrap":…|null,"appliedEpochs":[…],
-//! "revisionPin":…|null,"watermark":…|null}`.
+//! "revisionPin":…|null,"watermark":…|null,"senderIdentityAnchors":[…]}`.
+//! Version 2 payloads are still read: they carry no sender identity anchors (absent or empty).
 //! Version 1 payloads are still read: their epoch state and own plaintexts are absent (or empty)
-//! and rebuild an empty counterpart. Every byte and secret key is strict unpadded base64url;
-//! private halves are deserialized straight into [`Zeroizing`] buffers, so no base64 `String`
-//! survives in the rebuilt state. An unknown version, an unknown field, a bad key length or a
-//! duplicated map key fails closed: the store is never silently reset to empty.
+//! and rebuild an empty counterpart. Anchors are public account identity halves, written once and
+//! sorted by `(senderUserUuid, keyEpochId)`. Every byte and secret key is strict unpadded
+//! base64url; private halves are deserialized straight into [`Zeroizing`] buffers, so no base64
+//! `String` survives in the rebuilt state. An unknown version, an unknown field, a bad key length
+//! or a duplicated map key fails closed: the store is never silently reset to empty.
 //!
 //! # At rest
 //!
@@ -43,9 +45,10 @@ use std::rc::Rc;
 
 use flora_client_fscp::normalize_owner;
 use flora_client_fscp::v2::{
-    FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
-    MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2,
-    StoredInboundResultV2, decode_base64url_strict_v2, encode_base64url_v2,
+    AccountIdentityPublicV2, FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2StoredDeviceRecord,
+    FscpV2StoredDeviceStatus, MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2,
+    SealedAccountIdentityV2, StoredInboundResultV2, decode_base64url_strict_v2,
+    encode_base64url_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
 use flora_client_fscp::v2_bootstrap::FscpV2PendingBootstrapV2;
@@ -81,10 +84,13 @@ pub const FSCP_V2_KIND: StateKind = StateKind::FscpV2;
 pub const FSCP_V2_DEK_ID: &str = "fscp-v2-dek-v1";
 
 /// Format version of the sealed `fscp.v2` payload this build reads and writes.
-const STATE_VERSION: u8 = 2;
+const STATE_VERSION: u8 = 3;
 
 /// First format version, still readable: it has no epoch state.
 const STATE_VERSION_V1: u8 = 1;
+
+/// Second format version, still readable: it has no sender identity anchors.
+const STATE_VERSION_V2: u8 = 2;
 
 /// Upper bound of own sent plaintexts kept for the local sender read path.
 pub(super) const FSCP_V2_MAX_OWN_PLAINTEXTS: usize = 256;
@@ -98,6 +104,9 @@ const OWN_PLAINTEXT_CREATED_AT_MAX_CHARS: usize = 64;
 
 /// ML-DSA-65 signing-key seed length (FIPS 204 `ξ`).
 const ML_DSA_65_SEED_BYTES: usize = 32;
+
+/// Ed25519 public-key length.
+const ED25519_PUBLIC_KEY_BYTES: usize = 32;
 
 /// AES-256-GCM nonce length.
 const AES_GCM_NONCE_BYTES: usize = 12;
@@ -371,6 +380,8 @@ struct PersistedV2StateV2 {
     revision_pin: Option<PersistedRevisionPinV2>,
     #[serde(default)]
     watermark: Option<PersistedWatermarkV2>,
+    #[serde(default, rename = "senderIdentityAnchors")]
+    sender_identity_anchors: Vec<PersistedSenderIdentityAnchorV2>,
 }
 
 /// Private halves of [`FscpV2DeviceMaterialV2`]; all secrets are [`Zeroizing`].
@@ -577,6 +588,18 @@ struct PersistedPendingRotationV2 {
     reset: PersistedEpochResetV2,
     new_device: PersistedDeviceRecordV2,
     epoch_material: PersistedEpochMaterialV2,
+}
+
+/// Public account identity a sender presented for one `(senderUserUuid, keyEpochId)`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedSenderIdentityAnchorV2 {
+    sender_user_uuid: Uuid,
+    key_epoch_id: Uuid,
+    #[serde(with = "base64_bytes")]
+    ed25519_public_key_base64_url: Vec<u8>,
+    #[serde(with = "base64_bytes")]
+    ml_dsa_65_public_key_base64_url: Vec<u8>,
 }
 
 /// One bootstrap persisted before the first `POST .../epochs`.
@@ -912,6 +935,34 @@ impl PersistedPendingBootstrapV2 {
     }
 }
 
+impl PersistedSenderIdentityAnchorV2 {
+    fn from_anchor(
+        (sender_user_uuid, key_epoch_id): (Uuid, Uuid),
+        identity: &AccountIdentityPublicV2,
+    ) -> Self {
+        Self {
+            sender_user_uuid,
+            key_epoch_id,
+            ed25519_public_key_base64_url: identity.ed25519_public_key().to_vec(),
+            ml_dsa_65_public_key_base64_url: identity.ml_dsa_65_public_key().to_vec(),
+        }
+    }
+
+    fn into_anchor(self) -> Result<((Uuid, Uuid), AccountIdentityPublicV2), WebFscpV2StoreError> {
+        let ed25519_public_key: [u8; ED25519_PUBLIC_KEY_BYTES] = self
+            .ed25519_public_key_base64_url
+            .as_slice()
+            .try_into()
+            .map_err(|_| WebFscpV2StoreError::Corrupt)?;
+        let identity = AccountIdentityPublicV2::from_public_keys(
+            ed25519_public_key,
+            self.ml_dsa_65_public_key_base64_url,
+        )
+        .map_err(|_| WebFscpV2StoreError::Corrupt)?;
+        Ok(((self.sender_user_uuid, self.key_epoch_id), identity))
+    }
+}
+
 /// Serialize the whole store into the sealed payload.
 pub(super) fn encode_state(
     state: &WebFscpV2State,
@@ -984,6 +1035,13 @@ pub(super) fn encode_state(
             .watermark
             .as_ref()
             .map(PersistedWatermarkV2::from_watermark),
+        // `BTreeMap` order is ascending `(senderUserUuid, keyEpochId)`, the order the encoder must
+        // write for a deterministic payload.
+        sender_identity_anchors: state
+            .identity_anchors
+            .iter()
+            .map(|(key, identity)| PersistedSenderIdentityAnchorV2::from_anchor(*key, identity))
+            .collect(),
     };
     serde_json::to_string(&persisted)
         .map(Zeroizing::new)
@@ -997,21 +1055,29 @@ pub(super) fn decode_state(
 ) -> Result<WebFscpV2State, WebFscpV2StoreError> {
     let persisted: PersistedV2StateV2 =
         serde_json::from_slice(plaintext).map_err(|_| WebFscpV2StoreError::Corrupt)?;
-    if persisted.version != STATE_VERSION && persisted.version != STATE_VERSION_V1 {
+    if !matches!(
+        persisted.version,
+        STATE_VERSION_V1 | STATE_VERSION_V2 | STATE_VERSION
+    ) {
         return Err(WebFscpV2StoreError::UnsupportedVersion {
             found: persisted.version,
         });
     }
-    // Version 1 has no epoch state: every field added in version 2 must be absent or empty, and
-    // anything else is a forged shape hidden behind the old version number.
+    // Version 1 has no epoch state and no anchors: every field added in a later version must be
+    // absent or empty, and anything else is a forged shape hidden behind the old version number.
     if persisted.version == STATE_VERSION_V1
         && (persisted.pending_rotation.is_some()
             || persisted.pending_bootstrap.is_some()
             || !persisted.applied_epochs.is_empty()
             || persisted.revision_pin.is_some()
             || persisted.watermark.is_some()
-            || !persisted.own_plaintexts.is_empty())
+            || !persisted.own_plaintexts.is_empty()
+            || !persisted.sender_identity_anchors.is_empty())
     {
+        return Err(WebFscpV2StoreError::Corrupt);
+    }
+    // Version 2 added the epoch state and own plaintexts but not the anchors.
+    if persisted.version == STATE_VERSION_V2 && !persisted.sender_identity_anchors.is_empty() {
         return Err(WebFscpV2StoreError::Corrupt);
     }
 
@@ -1113,6 +1179,13 @@ pub(super) fn decode_state(
     state.watermark = persisted
         .watermark
         .map(PersistedWatermarkV2::into_watermark);
+
+    for anchor in persisted.sender_identity_anchors {
+        let (key, identity) = anchor.into_anchor()?;
+        if state.identity_anchors.insert(key, identity).is_some() {
+            return Err(WebFscpV2StoreError::Corrupt);
+        }
+    }
 
     Ok(state)
 }
@@ -1316,6 +1389,10 @@ impl core::fmt::Debug for PersistedV2StateV2 {
             .field("applied_epochs", &self.applied_epochs.len())
             .field("has_revision_pin", &self.revision_pin.is_some())
             .field("has_watermark", &self.watermark.is_some())
+            .field(
+                "sender_identity_anchors",
+                &self.sender_identity_anchors.len(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -1345,6 +1422,9 @@ mod tests {
     const OTHER_EPOCH: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const ROTATION_IDEMPOTENCY: &str = "12345678-1234-4234-8234-123456789abc";
     const BOOTSTRAP_IDEMPOTENCY: &str = "87654321-4321-4432-8432-210987654321";
+    const ANCHOR_SENDER: &str = "fefefefe-fefe-4efe-8efe-fefefefefefe";
+    const ANCHOR_EPOCH_LOW: &str = "01010101-0101-4101-8101-010101010101";
+    const ANCHOR_EPOCH_HIGH: &str = "02020202-0202-4202-8202-020202020202";
 
     fn uuid(value: &str) -> Uuid {
         Uuid::parse_str(value).expect("fixture uuid")
@@ -1434,6 +1514,16 @@ mod tests {
         }
     }
 
+    fn anchor_identity_a() -> AccountIdentityPublicV2 {
+        AccountIdentityPublicV2::from_public_keys([0x71; 32], vec![0x72; 1952])
+            .expect("fixture anchor identity")
+    }
+
+    fn anchor_identity_b() -> AccountIdentityPublicV2 {
+        AccountIdentityPublicV2::from_public_keys([0x73; 32], vec![0x74; 1952])
+            .expect("fixture anchor identity")
+    }
+
     fn assert_material_eq(
         left: &FscpV2RotationEpochMaterialV2,
         right: &FscpV2RotationEpochMaterialV2,
@@ -1456,14 +1546,14 @@ mod tests {
     #[test]
     fn an_unknown_version_fails_closed() {
         let error = decode_state(
-            br#"{"version":3,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
+            br#"{"version":4,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
             "owner",
         )
         .err()
-        .expect("version 3 must be rejected");
+        .expect("version 4 must be rejected");
         assert!(matches!(
             error,
-            WebFscpV2StoreError::UnsupportedVersion { found: 3 }
+            WebFscpV2StoreError::UnsupportedVersion { found: 4 }
         ));
     }
 
@@ -1564,7 +1654,7 @@ mod tests {
 
         let encoded = encode_state(&state).expect("encode");
         let value: Value = serde_json::from_str(encoded.as_str()).expect("json");
-        assert_eq!(value["version"], json!(2));
+        assert_eq!(value["version"], json!(3));
 
         let decoded = decode_state(encoded.as_bytes(), OWNER).expect("decode");
         let expected_rotation = pending_rotation(new_epoch, previous_epoch);
@@ -1696,6 +1786,91 @@ mod tests {
         let payload = serde_json::to_string(&value).expect("reserialize");
         let decoded = decode_state(payload.as_bytes(), OWNER).expect("older v2 decode");
         assert!(decoded.own_plaintexts.is_empty());
+    }
+
+    #[test]
+    fn sender_identity_anchors_round_trip_sorted() {
+        let sender = uuid(ANCHOR_SENDER);
+        let low = uuid(ANCHOR_EPOCH_LOW);
+        let high = uuid(ANCHOR_EPOCH_HIGH);
+        let state = WebFscpV2State {
+            identity_anchors: BTreeMap::from([
+                ((sender, high), anchor_identity_b()),
+                ((sender, low), anchor_identity_a()),
+            ]),
+            ..WebFscpV2State::default()
+        };
+
+        let encoded = encode_state(&state).expect("encode");
+        let value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        assert_eq!(value["version"], json!(STATE_VERSION));
+        let anchors = value["senderIdentityAnchors"]
+            .as_array()
+            .expect("senderIdentityAnchors array");
+        assert_eq!(anchors.len(), 2);
+        // Inserted in descending epoch order: the encoder must write ascending keys.
+        assert_eq!(anchors[0]["senderUserUuid"], json!(ANCHOR_SENDER));
+        assert_eq!(anchors[0]["keyEpochId"], json!(ANCHOR_EPOCH_LOW));
+        assert_eq!(anchors[1]["keyEpochId"], json!(ANCHOR_EPOCH_HIGH));
+        assert_eq!(
+            anchors[0]["ed25519PublicKeyBase64Url"],
+            json!(encode_base64url_v2(&[0x71; ED25519_PUBLIC_KEY_BYTES]))
+        );
+        assert_eq!(
+            anchors[0]["mlDsa65PublicKeyBase64Url"],
+            json!(encode_base64url_v2(&[0x72; 1952]))
+        );
+
+        let decoded = decode_state(encoded.as_bytes(), OWNER).expect("decode");
+        assert_eq!(decoded.identity_anchors.len(), 2);
+        assert_eq!(
+            decoded.identity_anchors.get(&(sender, low)),
+            Some(&anchor_identity_a())
+        );
+        assert_eq!(
+            decoded.identity_anchors.get(&(sender, high)),
+            Some(&anchor_identity_b())
+        );
+    }
+
+    #[test]
+    fn sender_identity_anchors_are_only_valid_in_version_three() {
+        let state = WebFscpV2State {
+            identity_anchors: BTreeMap::from([(
+                (uuid(ANCHOR_SENDER), uuid(ANCHOR_EPOCH_LOW)),
+                anchor_identity_a(),
+            )]),
+            ..WebFscpV2State::default()
+        };
+        let encoded = encode_state(&state).expect("encode");
+        let base: Value = serde_json::from_str(encoded.as_str()).expect("json");
+
+        for version in [STATE_VERSION_V1, STATE_VERSION_V2] {
+            let mut value = base.clone();
+            value["version"] = json!(version);
+            let payload = serde_json::to_string(&value).expect("reserialize");
+            assert!(
+                matches!(
+                    decode_state(payload.as_bytes(), OWNER),
+                    Err(WebFscpV2StoreError::Corrupt)
+                ),
+                "version {version} accepted non-empty anchors"
+            );
+        }
+
+        let mut without_anchors = base;
+        without_anchors
+            .as_object_mut()
+            .expect("payload object")
+            .remove("senderIdentityAnchors");
+        for version in [STATE_VERSION_V1, STATE_VERSION_V2] {
+            let mut value = without_anchors.clone();
+            value["version"] = json!(version);
+            let payload = serde_json::to_string(&value).expect("reserialize");
+            let decoded = decode_state(payload.as_bytes(), OWNER)
+                .expect("an older version without anchors decodes");
+            assert!(decoded.identity_anchors.is_empty());
+        }
     }
 
     #[test]
@@ -1841,6 +2016,7 @@ mod tests {
             ))],
             revision_pin: None,
             watermark: None,
+            sender_identity_anchors: Vec::new(),
         };
         let debug = format!("{persisted:?}");
         for secret in [[0x31_u8; 32], [0x32_u8; 32], [0x51_u8; 32], [0x52_u8; 32]] {

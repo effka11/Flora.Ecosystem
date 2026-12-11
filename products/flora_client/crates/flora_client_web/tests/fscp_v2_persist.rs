@@ -16,10 +16,10 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
-    FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore, FscpV2SessionRecordV2,
-    FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
-    MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2,
-    SecureRandom, StoredInboundResultV2, encode_base64url_v2,
+    AccountIdentityPublicV2, FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore,
+    FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord,
+    FscpV2StoredDeviceStatus, MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2,
+    SealedAccountIdentityV2, SecureRandom, StoredInboundResultV2, encode_base64url_v2,
 };
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialV2, FscpV2OneTimePreKeyPartsV2,
@@ -81,6 +81,10 @@ const PEER_ONE_TIME_ML_KEM_SEED: &[u8] = &[0x49; 64];
 
 const SEAL_KEY: [u8; 32] = [0x5a; 32];
 const WRONG_KEY: [u8; 32] = [0x5b; 32];
+
+const ANCHOR_SENDER: &str = "fefefefe-fefe-4efe-8efe-fefefefefefe";
+const ANCHOR_EPOCH_LOW: &str = "01010101-0101-4101-8101-010101010101";
+const ANCHOR_EPOCH_HIGH: &str = "02020202-0202-4202-8202-020202020202";
 
 // ---------------------------------------------------------------------------
 // Deterministic executor
@@ -304,6 +308,36 @@ fn uuid(value: &str) -> Uuid {
     Uuid::parse_str(value).expect("fixture uuid")
 }
 
+/// Open the sealed payload of `vault` with the fixture key and parse its JSON.
+fn sealed_payload_value(vault: &MemoryVault) -> Value {
+    let envelope = vault.stored().expect("stored envelope");
+    let plaintext = block_on(flora_client_state::open(
+        &XorAead,
+        &SEAL_KEY,
+        FSCP_V2_KIND,
+        &envelope,
+        USER,
+        PROFILE,
+    ))
+    .expect("open the sealed payload");
+    serde_json::from_slice(&plaintext).expect("payload json")
+}
+
+/// Seal `payload` into a fresh vault and expect the store to reject it as corrupt.
+fn expect_corrupt_payload(payload: &Value) {
+    let vault = MemoryVault::default();
+    sealed_payload(
+        &vault,
+        &serde_json::to_string(payload).expect("reserialize"),
+    );
+    let error = block_on(WebFscpV2Store::open_with_platform(
+        USER,
+        platform(&vault, SEAL_KEY),
+    ))
+    .expect_err("a malformed payload must fail closed");
+    assert!(matches!(error, WebFscpV2StoreError::Corrupt));
+}
+
 fn import_into(store: &WebFscpV2Store) -> Rc<FscpV2DeviceMaterialV2> {
     let one_time = [FscpV2OneTimePreKeyPartsV2 {
         pre_key_id: uuid(ONE_TIME_PRE_KEY),
@@ -375,6 +409,16 @@ fn outbound() -> PersistedOutboundSendV2 {
         created_at: "2026-12-04T09:00:00.000Z".to_owned(),
         acknowledged: false,
     }
+}
+
+fn anchor_identity_a() -> AccountIdentityPublicV2 {
+    AccountIdentityPublicV2::from_public_keys([0x71; 32], vec![0x72; 1952])
+        .expect("test anchor identity")
+}
+
+fn anchor_identity_b() -> AccountIdentityPublicV2 {
+    AccountIdentityPublicV2::from_public_keys([0x73; 32], vec![0x74; 1952])
+        .expect("test anchor identity")
 }
 
 // ---------------------------------------------------------------------------
@@ -589,14 +633,14 @@ fn an_unsupported_version_and_an_unknown_field_fail_closed() {
         let vault = MemoryVault::default();
         sealed_payload(
             &vault,
-            r#"{"version":3,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
+            r#"{"version":4,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
         );
         let error = WebFscpV2Store::open_with_platform(USER, platform(&vault, SEAL_KEY))
             .await
-            .expect_err("version 3 must fail closed");
+            .expect_err("version 4 must fail closed");
         assert!(matches!(
             error,
-            WebFscpV2StoreError::UnsupportedVersion { found: 3 }
+            WebFscpV2StoreError::UnsupportedVersion { found: 4 }
         ));
 
         let vault = MemoryVault::default();
@@ -742,6 +786,174 @@ fn material_of_another_owner_fails_closed() {
             .expect_err("foreign material must fail closed");
         assert!(matches!(error, WebFscpV2StoreError::ForeignOwner));
     });
+}
+
+// ---------------------------------------------------------------------------
+// Sender identity anchors: D54 anchors inside the sealed payload
+// ---------------------------------------------------------------------------
+
+#[test]
+fn sender_identity_anchors_survive_persist_and_reopen() {
+    let vault = MemoryVault::default();
+    let sender = uuid(ANCHOR_SENDER);
+    let low = uuid(ANCHOR_EPOCH_LOW);
+    let high = uuid(ANCHOR_EPOCH_HIGH);
+
+    block_on(async {
+        let store = WebFscpV2Store::open_with_platform(USER, platform(&vault, SEAL_KEY))
+            .await
+            .expect("open empty");
+        // Inserted in descending epoch order: the encoder must write ascending keys.
+        store.record_sender_identity(sender, high, anchor_identity_b());
+        store.record_sender_identity(sender, low, anchor_identity_a());
+        store.persist().await.expect("persist");
+    });
+
+    let value = sealed_payload_value(&vault);
+    assert_eq!(value["version"], json!(3));
+    let anchors = value["senderIdentityAnchors"]
+        .as_array()
+        .expect("senderIdentityAnchors array");
+    assert_eq!(anchors.len(), 2);
+    assert_eq!(anchors[0]["senderUserUuid"], json!(ANCHOR_SENDER));
+    assert_eq!(anchors[0]["keyEpochId"], json!(ANCHOR_EPOCH_LOW));
+    assert_eq!(anchors[1]["keyEpochId"], json!(ANCHOR_EPOCH_HIGH));
+    assert_eq!(
+        anchors[0]["ed25519PublicKeyBase64Url"],
+        json!(encode_base64url_v2(&[0x71; 32]))
+    );
+    assert_eq!(
+        anchors[0]["mlDsa65PublicKeyBase64Url"],
+        json!(encode_base64url_v2(&[0x72; 1952]))
+    );
+
+    let reopened = block_on(WebFscpV2Store::open_with_platform(
+        USER,
+        platform(&vault, SEAL_KEY),
+    ))
+    .expect("reopen the same owner");
+    assert_eq!(
+        reopened.cached_sender_identity(sender, low),
+        Some(anchor_identity_a())
+    );
+    assert_eq!(
+        reopened.cached_sender_identity(sender, high),
+        Some(anchor_identity_b())
+    );
+    assert!(
+        reopened
+            .cached_sender_identity(uuid(PEER_USER), low)
+            .is_none(),
+        "an unrecorded pair stays empty after the reopen"
+    );
+    let debug = format!("{reopened:?}");
+    assert!(!debug.contains(&encode_base64url_v2(&[0x71; 32])));
+
+    block_on(reopened.persist()).expect("the restored document is decodable and writable");
+    assert_eq!(
+        vault.stored().expect("envelope").revision,
+        2,
+        "the revision is strictly monotonic"
+    );
+}
+
+#[test]
+fn sender_identity_anchors_are_only_accepted_in_version_three() {
+    let vault = MemoryVault::default();
+    let sender = uuid(ANCHOR_SENDER);
+    let low = uuid(ANCHOR_EPOCH_LOW);
+    block_on(async {
+        let store = WebFscpV2Store::open_with_platform(USER, platform(&vault, SEAL_KEY))
+            .await
+            .expect("open empty");
+        store.record_sender_identity(sender, low, anchor_identity_a());
+        store.persist().await.expect("persist");
+    });
+    let base = sealed_payload_value(&vault);
+
+    for version in [1_u8, 2_u8] {
+        let mut value = base.clone();
+        value["version"] = json!(version);
+        expect_corrupt_payload(&value);
+    }
+
+    let mut without_anchors = base.clone();
+    without_anchors
+        .as_object_mut()
+        .expect("payload object")
+        .remove("senderIdentityAnchors");
+    for version in [1_u8, 2_u8] {
+        let mut value = without_anchors.clone();
+        value["version"] = json!(version);
+        let vault = MemoryVault::default();
+        sealed_payload(&vault, &serde_json::to_string(&value).expect("reserialize"));
+        let store = block_on(WebFscpV2Store::open_with_platform(
+            USER,
+            platform(&vault, SEAL_KEY),
+        ))
+        .expect("an older version without anchors decodes");
+        assert!(store.cached_sender_identity(sender, low).is_none());
+    }
+
+    // An empty list is the absent-or-empty shape an older version may legitimately carry.
+    let mut empty_anchors = base;
+    empty_anchors["version"] = json!(2);
+    empty_anchors["senderIdentityAnchors"] = json!([]);
+    let vault = MemoryVault::default();
+    sealed_payload(
+        &vault,
+        &serde_json::to_string(&empty_anchors).expect("reserialize"),
+    );
+    block_on(WebFscpV2Store::open_with_platform(
+        USER,
+        platform(&vault, SEAL_KEY),
+    ))
+    .expect("an empty version-2 anchor list decodes");
+}
+
+#[test]
+fn malformed_sender_identity_anchors_fail_closed() {
+    let vault = MemoryVault::default();
+    block_on(async {
+        let store = WebFscpV2Store::open_with_platform(USER, platform(&vault, SEAL_KEY))
+            .await
+            .expect("open empty");
+        store.record_sender_identity(
+            uuid(ANCHOR_SENDER),
+            uuid(ANCHOR_EPOCH_LOW),
+            anchor_identity_a(),
+        );
+        store.persist().await.expect("persist");
+    });
+    let base = sealed_payload_value(&vault);
+
+    let mutations: [(&str, Value); 6] = [
+        ("senderUserUuid", json!("not-a-uuid")),
+        ("keyEpochId", json!("00000000-0000-4000-8000-00000000000z")),
+        ("ed25519PublicKeyBase64Url", json!("***")),
+        (
+            "ed25519PublicKeyBase64Url",
+            json!(encode_base64url_v2(&[0x71; 31])),
+        ),
+        ("mlDsa65PublicKeyBase64Url", json!("***")),
+        (
+            "mlDsa65PublicKeyBase64Url",
+            json!(encode_base64url_v2(&[0x72; 1951])),
+        ),
+    ];
+    for (field, bad_value) in mutations {
+        let mut value = base.clone();
+        value["senderIdentityAnchors"][0][field] = bad_value;
+        expect_corrupt_payload(&value);
+    }
+
+    let mut duplicate = base;
+    let first = duplicate["senderIdentityAnchors"][0].clone();
+    duplicate["senderIdentityAnchors"]
+        .as_array_mut()
+        .expect("anchor array")
+        .push(first);
+    expect_corrupt_payload(&duplicate);
 }
 
 // ---------------------------------------------------------------------------

@@ -113,10 +113,10 @@ pub use fscp_v2_epoch::{
 pub use fscp_v2_facade::FscpV2Handle;
 #[cfg(feature = "fcs2")]
 pub use fscp_v2_facade::{
-    WebFscpV2FacadeError, WebFscpV2FacadeErrorCode, WebV2DeviceRef, WebV2Handshake,
-    WebV2InboundRequest, WebV2MaterialSpec, WebV2MaterialState, WebV2ReceiveOutcome,
-    WebV2ReceiveOutcomeKind, WebV2ReceiveRequest, WebV2SendRecipient, WebV2SendRequest,
-    WebV2SenderDeviceStatus,
+    WebFscpV2FacadeError, WebFscpV2FacadeErrorCode, WebV2CheckedReceiveOutcome, WebV2DeviceRef,
+    WebV2Handshake, WebV2InboundRequest, WebV2MaterialSpec, WebV2MaterialState,
+    WebV2ReceiveOutcome, WebV2ReceiveOutcomeKind, WebV2ReceiveRequest, WebV2SendRecipient,
+    WebV2SendRequest, WebV2SenderDeviceStatus,
 };
 #[cfg(feature = "fcs2")]
 pub use fscp_v2_persist::{

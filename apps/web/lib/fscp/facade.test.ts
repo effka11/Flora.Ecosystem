@@ -33,6 +33,8 @@ import type {
   OpenFscpGroupWireParams,
   OpenFscpOrganizerWireParams,
   SafetyNumberParams,
+  SafetyNumberV2Identity,
+  SafetyNumberV2Params,
 } from "@flora/client-core/fscp/wasm";
 import type { FscpWasmGlue, FscpWasmV2Handle } from "@flora/client-core/fscp/wasm";
 import { FSCP_BOOTSTRAP_DEVICE_UUID, FSCP_BOOTSTRAP_KEY_EPOCH_ID } from "./constants";
@@ -56,10 +58,15 @@ import {
   openThreadEnvelope,
   resolveMaterial,
   safetyNumber,
+  safetyNumberV2,
   setFscpFacadeHarnessForTests,
   syncOnLogin,
 } from "./facade.js";
 import { FSCP_V2_PROFILE_ID, setFscpV2FacadeHarnessForTests } from "./v2_facade.js";
+import {
+  v2OwnIdentityFromDeviceBundle,
+  v2PeerIdentityFromWire,
+} from "./v2_safety_number_identity.js";
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
 const PEER = "22222222-2222-4222-8222-222222222222";
@@ -185,6 +192,7 @@ type FakeFacade = Readonly<{
   pinned: OpenDmEnvelopeParams[];
   unpinned: OpenFscpDmUnpinnedParams[];
   numbers: SafetyNumberParams[];
+  numbersV2: SafetyNumberV2Params[];
   resolveCalls: FscpResolveMaterialParams[];
   syncCalls: FscpSyncOnLoginParams[];
   ensureCalls: FscpEnsureKeyBackupParams[];
@@ -216,6 +224,7 @@ function createFakeFacade(
   const pinned: OpenDmEnvelopeParams[] = [];
   const unpinned: OpenFscpDmUnpinnedParams[] = [];
   const numbers: SafetyNumberParams[] = [];
+  const numbersV2: SafetyNumberV2Params[] = [];
   const resolveCalls: FscpResolveMaterialParams[] = [];
   const syncCalls: FscpSyncOnLoginParams[] = [];
   const ensureCalls: FscpEnsureKeyBackupParams[] = [];
@@ -303,6 +312,10 @@ function createFakeFacade(
       numbers.push(params);
       return "ab".repeat(32);
     },
+    safetyNumberV2: (params: SafetyNumberV2Params) => {
+      numbersV2.push(params);
+      return "cd".repeat(64);
+    },
     recoveryPhraseGenerate: () => {
       recoveryGenerations += 1;
       return "abandon ability";
@@ -345,6 +358,7 @@ function createFakeFacade(
     pinned,
     unpinned,
     numbers,
+    numbersV2,
     resolveCalls,
     syncCalls,
     ensureCalls,
@@ -365,18 +379,24 @@ function installHarness(fake: FakeFacade, recordJson: string | null): void {
 
 /** Calls the fake v2 store records, asserted per test. */
 type FakeV2 = Readonly<{
-  /** Raw `receive_dm` request JSON, in order. */
+  /** Raw receive request JSON, in order (plain, checked and preview entries share the log). */
   receives: string[];
   /** `(profileId, ownerUserUuid)` of every durable open. */
   opened: Array<readonly [profileId: string, ownerUserUuid: string]>;
   /** `(kind, key)` of every locally persisted own-plaintext lookup. */
   ownLookups: Array<readonly [kind: "uuid" | "wire", key: string]>;
+  /** Number of `persist()` calls the store recorded. */
+  persists: () => number;
   freed: () => number;
 }>;
 
 type FakeV2Options = Readonly<{
   /** Answer of `receive_dm`; absent fails the test if a v2 wire reaches the store. */
   receive?: (requestJson: string) => string;
+  /** Answer of `receive_dm_checked`; falls back to {@link receive} for the existing dispatch tests. */
+  checkedReceive?: (requestJson: string) => string;
+  /** Answer of `receive_dm_preview`; falls back to {@link receive} for the existing preview tests. */
+  previewReceive?: (requestJson: string) => string;
   /** Answer of the own-plaintext lookup; absent fails the test if one is attempted. */
   own?: (kind: "uuid" | "wire", key: string) => string | null | undefined;
 }>;
@@ -391,6 +411,7 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
   const receives: string[] = [];
   const opened: Array<readonly [string, string]> = [];
   const ownLookups: Array<readonly ["uuid" | "wire", string]> = [];
+  let persists = 0;
   let freed = 0;
 
   class FakeV2Handle implements FscpWasmV2Handle {
@@ -405,7 +426,9 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
       return true;
     }
 
-    async persist(): Promise<void> {}
+    async persist(): Promise<void> {
+      persists += 1;
+    }
 
     ensure_material(): string {
       return "{}";
@@ -431,6 +454,20 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
       receives.push(requestJson);
       if (!options.receive) throw new Error("receive_dm must not be called by the v1 branch");
       return options.receive(requestJson);
+    }
+
+    async receive_dm_checked(requestJson: string): Promise<string> {
+      receives.push(requestJson);
+      const answer = options.checkedReceive ?? options.receive;
+      if (!answer) throw new Error("receive_dm_checked must not be called by this test");
+      return answer(requestJson);
+    }
+
+    async receive_dm_preview(requestJson: string): Promise<string> {
+      receives.push(requestJson);
+      const answer = options.previewReceive ?? options.receive;
+      if (!answer) throw new Error("receive_dm_preview must not be called by this test");
+      return answer(requestJson);
     }
 
     async retry_pending_send(): Promise<string> {
@@ -508,12 +545,23 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
     FscpV2Handle: FakeV2Handle,
   };
   setFscpV2FacadeHarnessForTests({ loadGlue: async () => glue });
-  return { receives, opened, ownLookups, freed: () => freed };
+  return { receives, opened, ownLookups, persists: () => persists, freed: () => freed };
 }
 
-/** A `receive_dm` answer of the closed `{ outcome, plaintextJson }` shape. */
+/**
+ * A checked receive answer of the closed six-key shape with no identity verdict.
+ *
+ * The plain `receive_dm` parser ignores the extra keys, so both entries share this answer.
+ */
 function receiveOutcome(outcome: "opened" | "stored" | "dropped", plaintextJson: string | null): string {
-  return JSON.stringify({ outcome, plaintextJson });
+  return JSON.stringify({
+    outcome,
+    plaintextJson,
+    identity: null,
+    keyChangeWarning: false,
+    resetVerifiedState: false,
+    resetSafetyNumber: false,
+  });
 }
 
 /** Assert a rejection is the focused `FscpFacadeError` with the given code. */
@@ -1056,6 +1104,68 @@ test("openThreadEnvelope maps a malformed v2 plaintext to malformedPlaintext", a
   }
 });
 
+test("openThreadEnvelope opens a checked v2 wire with a bound sender", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({
+    checkedReceive: () =>
+      JSON.stringify({
+        outcome: "opened",
+        plaintextJson: V2_OPENED_JSON,
+        identity: "bound",
+        keyChangeWarning: false,
+        resetVerifiedState: false,
+        resetSafetyNumber: false,
+      }),
+  });
+  try {
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:BOUND",
+      expectedSenderUserUuid: PEER,
+      expectedSenderDeviceUuid: PEER_DEVICE,
+    });
+
+    assert.deepEqual(plaintext.blocks, [{ kind: "text", body: "v2 hello" }]);
+    assert.equal(v2.receives.length, 1);
+    // The rendered thread read is the durable accept: it persists the replay/identity state.
+    assert.equal(v2.persists(), 1);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openThreadEnvelope maps a v2 sender identity rebind to bodyDecryptFailed", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({
+    checkedReceive: () => {
+      throw FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind;
+    },
+  });
+  try {
+    const error = await assertFacadeError(
+      () =>
+        openThreadEnvelope({
+          ownerUserUuid: OWNER,
+          wire: "fscp2:REBIND",
+          expectedSenderUserUuid: PEER,
+          expectedSenderDeviceUuid: PEER_DEVICE,
+        }),
+      FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
+    );
+
+    assert.equal(error.message, "FSCP v2 sender identity changed");
+    assert.equal(v2.receives.length, 1);
+    assert.equal(v2.persists(), 0);
+    assert.equal(v1.loads.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
 test("an fscp1 wire never reaches the v2 store", async () => {
   const fake = createFakeFacade([null, SUMMARY]);
   installHarness(fake, RECORD_JSON);
@@ -1130,6 +1240,57 @@ test("openPreviewEnvelope opens an fscp2 preview with the named sender", async (
       receivedAtUnixSeconds: 1_700_000_001,
     });
     assert.equal(v1.unpinned.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openPreviewEnvelope routes an fscp2 wire through the preview entry and never persists", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({
+    checkedReceive: () => {
+      throw new Error("an fscp2 preview must use the preview receive");
+    },
+    previewReceive: () => receiveOutcome("opened", V2_OPENED_JSON),
+  });
+  try {
+    const plaintext = await openPreviewEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:PREVIEW",
+      v2: { senderUserUuid: PEER, senderDeviceUuid: PEER_DEVICE },
+    });
+
+    assert.deepEqual(plaintext.blocks, [{ kind: "text", body: "v2 hello" }]);
+    assert.equal(v2.receives.length, 1);
+    // The preview decrypt is read-only: it never persists replay, session or identity state.
+    assert.equal(v2.persists(), 0);
+    assert.equal(v1.unpinned.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openPreviewEnvelope maps a v2 sender identity rebind to bodyDecryptFailed", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  installV2Harness({
+    previewReceive: () => {
+      throw FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind;
+    },
+  });
+  try {
+    await assertFacadeError(
+      () =>
+        openPreviewEnvelope({
+          ownerUserUuid: OWNER,
+          wire: "fscp2:REBINDPREVIEW",
+          v2: { senderUserUuid: PEER, senderDeviceUuid: PEER_DEVICE },
+        }),
+      FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
+    );
   } finally {
     setFscpV2FacadeHarnessForTests(null);
     setFscpFacadeHarnessForTests(null);
@@ -1746,4 +1907,177 @@ test("createRecoveryBackupFromProfile seals the stored profile inside Rust", asy
   } finally {
     setFscpFacadeHarnessForTests(null);
   }
+});
+
+const ED25519_PUBLIC_KEY_B64 = Buffer.alloc(32).toString("base64url");
+const ML_DSA_65_PUBLIC_KEY_B64 = Buffer.alloc(1952, 7).toString("base64url");
+
+const SELF_IDENTITY: SafetyNumberV2Identity = {
+  userUuid: OWNER,
+  keyEpochId: FSCP_BOOTSTRAP_KEY_EPOCH_ID,
+  ed25519PublicKey: ED25519_PUBLIC_KEY_B64,
+  mlDsa65PublicKey: ML_DSA_65_PUBLIC_KEY_B64,
+};
+
+const PEER_IDENTITY: SafetyNumberV2Identity = {
+  ...SELF_IDENTITY,
+  userUuid: PEER,
+};
+
+/** Envelope-copy `UserDeviceKey` bundle as `fscp2:` wires and `deviceBundle()` carry it. */
+function v2IdentityBundle(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    userUuid: PEER,
+    keyEpochId: FSCP_BOOTSTRAP_KEY_EPOCH_ID,
+    accountIdentity: {
+      ed25519PublicKeyBase64Url: ED25519_PUBLIC_KEY_B64,
+      mlDsa65PublicKeyBase64Url: ML_DSA_65_PUBLIC_KEY_B64,
+    },
+    ...overrides,
+  };
+}
+
+function v2WireOf(envelope: Record<string, unknown>): string {
+  return `fscp2:${Buffer.from(JSON.stringify(envelope)).toString("base64url")}`;
+}
+
+test("safetyNumberV2 delegates both identities without touching the profile", async () => {
+  const fake = createFakeFacade([SUMMARY]);
+  installHarness(fake, RECORD_JSON);
+  try {
+    const number = await safetyNumberV2({
+      conversationUuid: CONVERSATION,
+      first: SELF_IDENTITY,
+      second: PEER_IDENTITY,
+    });
+    assert.equal(number, "cd".repeat(64));
+    assert.deepEqual(fake.numbersV2, [
+      { conversationUuid: CONVERSATION, first: SELF_IDENTITY, second: PEER_IDENTITY },
+    ]);
+    // Stateless: neither the profile load nor the vault migration may run.
+    assert.equal(fake.loads.length, 0);
+    assert.equal(fake.persists.length, 0);
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("v2PeerIdentityFromWire reads the sender bundle identity", () => {
+  const wire = v2WireOf({
+    senderUserUuid: PEER,
+    senderDeviceKeyBundle: v2IdentityBundle(),
+  });
+  assert.deepEqual(v2PeerIdentityFromWire(`  ${wire}\n`), PEER_IDENTITY);
+});
+
+test("v2PeerIdentityFromWire accepts a padded standard base64 body", () => {
+  const json = JSON.stringify({ senderDeviceKeyBundle: v2IdentityBundle() });
+  const wire = `fscp2:${Buffer.from(json).toString("base64")}`;
+  assert.deepEqual(v2PeerIdentityFromWire(wire), PEER_IDENTITY);
+});
+
+test("v2PeerIdentityFromWire rejects a wrong prefix, broken base64 and non-JSON", () => {
+  const body = Buffer.from(JSON.stringify({ senderDeviceKeyBundle: v2IdentityBundle() }));
+  assert.equal(v2PeerIdentityFromWire(`fscp1:${body.toString("base64url")}`), null);
+  assert.equal(v2PeerIdentityFromWire(`FSCP2:${body.toString("base64url")}`), null);
+  assert.equal(v2PeerIdentityFromWire("fscp2:!!!!"), null);
+  assert.equal(
+    v2PeerIdentityFromWire(`fscp2:${Buffer.from("not json").toString("base64url")}`),
+    null,
+  );
+  assert.equal(v2PeerIdentityFromWire(`fscp2:${Buffer.from("[]").toString("base64url")}`), null);
+  assert.equal(v2PeerIdentityFromWire(""), null);
+});
+
+test("v2PeerIdentityFromWire requires an object senderDeviceKeyBundle", () => {
+  assert.equal(v2PeerIdentityFromWire(v2WireOf({})), null);
+  assert.equal(v2PeerIdentityFromWire(v2WireOf({ senderDeviceKeyBundle: null })), null);
+  assert.equal(v2PeerIdentityFromWire(v2WireOf({ senderDeviceKeyBundle: "bundle" })), null);
+});
+
+test("v2PeerIdentityFromWire reconciles the envelope sender with the bundle", () => {
+  const mismatched = v2WireOf({
+    senderUserUuid: OWNER,
+    senderDeviceKeyBundle: v2IdentityBundle(),
+  });
+  assert.equal(v2PeerIdentityFromWire(mismatched), null);
+
+  for (const senderUserUuid of [undefined, "", PEER]) {
+    const envelope: Record<string, unknown> = { senderDeviceKeyBundle: v2IdentityBundle() };
+    if (senderUserUuid !== undefined) envelope.senderUserUuid = senderUserUuid;
+    assert.deepEqual(v2PeerIdentityFromWire(v2WireOf(envelope)), PEER_IDENTITY);
+  }
+});
+
+test("v2PeerIdentityFromWire rejects keys of the wrong length or with padding", () => {
+  const cases = [
+    {
+      ed25519PublicKeyBase64Url: Buffer.alloc(31).toString("base64url"),
+      mlDsa65PublicKeyBase64Url: ML_DSA_65_PUBLIC_KEY_B64,
+    },
+    {
+      ed25519PublicKeyBase64Url: ED25519_PUBLIC_KEY_B64,
+      mlDsa65PublicKeyBase64Url: Buffer.alloc(1951).toString("base64url"),
+    },
+    {
+      ed25519PublicKeyBase64Url: `${ED25519_PUBLIC_KEY_B64}=`,
+      mlDsa65PublicKeyBase64Url: ML_DSA_65_PUBLIC_KEY_B64,
+    },
+  ];
+  for (const accountIdentity of cases) {
+    const wire = v2WireOf({
+      senderDeviceKeyBundle: v2IdentityBundle({ accountIdentity }),
+    });
+    assert.equal(v2PeerIdentityFromWire(wire), null);
+  }
+});
+
+test("v2PeerIdentityFromWire rejects a non-canonical bundle UUID", () => {
+  for (const userUuid of [
+    "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+    ` ${PEER}`,
+    "not-a-uuid",
+    "",
+  ]) {
+    const wire = v2WireOf({ senderDeviceKeyBundle: v2IdentityBundle({ userUuid }) });
+    assert.equal(v2PeerIdentityFromWire(wire), null, String(userUuid));
+  }
+  const badEpoch = v2WireOf({
+    senderDeviceKeyBundle: v2IdentityBundle({
+      keyEpochId: "00000000-0000-4000-8000-00000000000A",
+    }),
+  });
+  assert.equal(v2PeerIdentityFromWire(badEpoch), null);
+});
+
+test("v2OwnIdentityFromDeviceBundle reads the own account identity", () => {
+  assert.deepEqual(v2OwnIdentityFromDeviceBundle(v2IdentityBundle()), PEER_IDENTITY);
+});
+
+test("v2OwnIdentityFromDeviceBundle rejects a missing account identity or bad keys", () => {
+  const { accountIdentity: _omitted, ...withoutAccountIdentity } = v2IdentityBundle();
+  assert.equal(v2OwnIdentityFromDeviceBundle(withoutAccountIdentity), null);
+  assert.equal(v2OwnIdentityFromDeviceBundle(v2IdentityBundle({ accountIdentity: {} })), null);
+  assert.equal(
+    v2OwnIdentityFromDeviceBundle(
+      v2IdentityBundle({
+        accountIdentity: {
+          ed25519PublicKeyBase64Url: ED25519_PUBLIC_KEY_B64,
+          mlDsa65PublicKeyBase64Url: Buffer.alloc(1951).toString("base64url"),
+        },
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    v2OwnIdentityFromDeviceBundle(
+      v2IdentityBundle({
+        accountIdentity: {
+          ed25519PublicKeyBase64Url: 42,
+          mlDsa65PublicKeyBase64Url: ML_DSA_65_PUBLIC_KEY_B64,
+        },
+      }),
+    ),
+    null,
+  );
 });

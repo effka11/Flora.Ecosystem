@@ -156,6 +156,14 @@ function makeKernelClass(log: Log, options: FakeKernelOptions): FscpWasmGlue["Fs
       throw new Error("receive_dm must not be called by the media send");
     }
 
+    async receive_dm_checked(_requestJson: string): Promise<string> {
+      return this.receive_dm();
+    }
+
+    async receive_dm_preview(_requestJson: string): Promise<string> {
+      return this.receive_dm();
+    }
+
     async retry_pending_send(
       messageUuid: string,
       outcome: string,

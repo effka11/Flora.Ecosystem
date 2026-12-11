@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flora-bridge-contracts",
-  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged. Version 7 adds the device-approval signing surface (fscp.v2.signDeviceApproval and the fscp.v2.deviceApproval event) with the closed approver-status vocabulary; it is additive too: v6 kinds, payloads and layouts are unchanged.",
-  "x-bridge-version": 7,
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged. Version 7 adds the device-approval signing surface (fscp.v2.signDeviceApproval and the fscp.v2.deviceApproval event) with the closed approver-status vocabulary; it is additive too: v6 kinds, payloads and layouts are unchanged. Version 8 adds the verified sender account identity and the D54 identity-binding verdict to the fscp.v2.received event; it is additive too: v7 kinds, payloads and layouts are unchanged.",
+  "x-bridge-version": 8,
   "$defs": {
     "BridgeHandshake": {
       "title": "BridgeHandshake",
@@ -1036,6 +1036,12 @@
       "type": "string",
       "enum": ["opened", "stored", "dropped", "rejected"]
     },
+    "FscpV2IdentityBindingVerdict": {
+      "title": "FscpV2IdentityBindingVerdict",
+      "description": "Successful D54 identity-binding verdict of a verified sender bundle: bound means the known anchor for (senderUserUuid, keyEpochId) matched; firstContact means no anchor existed yet. A rebind is never an event: it is a receive error.",
+      "type": "string",
+      "enum": ["bound", "firstContact"]
+    },
     "FscpV2SenderDeviceStatus": {
       "title": "FscpV2SenderDeviceStatus",
       "description": "Registry status of the sender device as the host verified it (client mirror of the kernel vocabulary).",
@@ -1099,7 +1105,14 @@
       "description": "Payload of the fscp.v2.received event, correlated with the fscp.v2.receiveDm request_id. plaintextJson carries the decrypted compact JSON text for opened and stored outcomes and is null otherwise; rejection carries a short code or reason when the outcome is rejected.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requestId", "outcome", "plaintextJson", "rejection"],
+      "required": [
+        "requestId",
+        "outcome",
+        "plaintextJson",
+        "rejection",
+        "identityVerdict",
+        "senderIdentity"
+      ],
       "properties": {
         "requestId": {
           "description": "request_id of the fscp.v2.receiveDm command.",
@@ -1118,6 +1131,28 @@
         "rejection": {
           "description": "Short code or reason for a rejected outcome; null otherwise.",
           "type": ["string", "null"]
+        },
+        "identityVerdict": {
+          "description": "D54 identity-binding verdict of the verified sender bundle: bound (the known anchor for senderUserUuid/keyEpochId matched) or firstContact (no anchor existed yet). Non-null exactly for an opened outcome whose wire carried a checked senderDeviceKeyBundle; null for a bundle-less wire, stored replay, duplicate, dropped or rejected outcome.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FscpV2IdentityBindingVerdict"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "senderIdentity": {
+          "description": "Public halves of the verified sender account identity. Non-null exactly when identityVerdict is non-null; null for a bundle-less wire, stored replay, duplicate, dropped or rejected outcome. userUuid and keyEpochId are the verified envelope's senderUserUuid and keyEpochId.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FscpV2SafetyIdentityDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

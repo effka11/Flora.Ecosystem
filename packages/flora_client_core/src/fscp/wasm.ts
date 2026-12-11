@@ -1136,6 +1136,17 @@ export type FscpWasmV2Handle = {
   establish_inbound(requestJson: string): Promise<string>;
   send_dm(requestJson: string): Promise<string>;
   receive_dm(requestJson: string): Promise<string>;
+  /**
+   * D54 checked receive: opens one DM like {@link receive_dm} and also answers the sender
+   * account-identity verdict, key-change warning and verified-state reset flags.
+   */
+  receive_dm_checked(requestJson: string): Promise<string>;
+  /**
+   * Read-only preview receive: decrypts one DM without persisting anything — no replay consumption,
+   * no session advance and no TOFU identity anchor. The rendered thread must use
+   * {@link receive_dm_checked}, which is the single durable accept.
+   */
+  receive_dm_preview(requestJson: string): Promise<string>;
   retry_pending_send(
     messageUuid: string,
     outcome: string,

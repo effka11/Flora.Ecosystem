@@ -794,7 +794,8 @@ const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// transport seam; version 3 adds the local material lifecycle; version 4 the FCS-2
 /// directed-session surface; version 5 the device-bundle read surface; version 6 the
 /// safety-number v2 and exact-wire send-retry surfaces; version 7 the device-approval signing
-/// surface (`FCS2-5b`).
+/// surface (`FCS2-5b`); version 8 the verified sender identity and the D54 binding verdict on the
+/// `fscp.v2.received` event.
 const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 38] = [
     ("BridgeHandshake", &["bridge_abi_version", "ui_build_id"]),
     (
@@ -956,7 +957,14 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 38] = [
     ),
     (
         "FscpV2ReceivedDto",
-        &["outcome", "plaintextJson", "rejection", "requestId"],
+        &[
+            "identityVerdict",
+            "outcome",
+            "plaintextJson",
+            "rejection",
+            "requestId",
+            "senderIdentity",
+        ],
     ),
     (
         "FscpV2SafetyIdentityDto",
@@ -1058,7 +1066,7 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 38] = [
     ("StateSnapshotRequest", &["kinds"]),
 ];
 /// The bridge command/event `$defs` enums and their closed vocabularies, in declaration order.
-const BRIDGE_ENUMS: [(&str, &[&str]); 15] = [
+const BRIDGE_ENUMS: [(&str, &[&str]); 16] = [
     ("BridgeCommandStatus", &["ok", "rejected", "cancelled"]),
     (
         "BridgeFscpBackupSkipReason",
@@ -1124,6 +1132,7 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 15] = [
         "FscpV2DeviceApproverStatus",
         &["active", "pending", "revoked"],
     ),
+    ("FscpV2IdentityBindingVerdict", &["bound", "firstContact"]),
     (
         "FscpV2ReceiveOutcome",
         &["opened", "stored", "dropped", "rejected"],
@@ -1661,8 +1670,8 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
 /// surfaces and version 7 the device-approval signing surface, without touching an earlier
 /// kind, field or layout.
 fn assert_bridge_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(7) {
-        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 7");
+    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(8) {
+        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 8");
     }
     let defs = defs_of(BRIDGE_SCHEMA, schema)?;
     let mut inventory = BRIDGE_OBJECT_FIELDS
@@ -1824,6 +1833,18 @@ fn assert_bridge_v2_surface(defs: &serde_json::Map<String, Value>) -> Result<()>
     if outcome.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpV2ReceiveOutcome") {
         bail!(
             "{BRIDGE_SCHEMA}: $defs.FscpV2ReceivedDto.outcome must reference FscpV2ReceiveOutcome"
+        );
+    }
+    let verdict = property_of(BRIDGE_SCHEMA, defs, "FscpV2ReceivedDto", "identityVerdict")?;
+    if !declares_null(verdict) || !refers_to(verdict, "FscpV2IdentityBindingVerdict") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2ReceivedDto.identityVerdict must allow FscpV2IdentityBindingVerdict or null"
+        );
+    }
+    let sender_identity = property_of(BRIDGE_SCHEMA, defs, "FscpV2ReceivedDto", "senderIdentity")?;
+    if !declares_null(sender_identity) || !refers_to(sender_identity, "FscpV2SafetyIdentityDto") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2ReceivedDto.senderIdentity must allow FscpV2SafetyIdentityDto or null"
         );
     }
     let pre_keys = property_of(

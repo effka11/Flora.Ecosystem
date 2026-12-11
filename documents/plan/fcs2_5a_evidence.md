@@ -19,17 +19,17 @@ brotli sizes are node `zlib` defaults:
 | `fscp` | `cargo build -p flora-client-web --target wasm32-unknown-unknown --release --features fscp` | 678 953 B | 138 510 B | 85 122 B |
 | `fscp,fcs2` | same with `--features fscp,fcs2` | 2 005 144 B | 571 071 B | 398 643 B |
 | `fscp,bindings` | same with `--features fscp,bindings`, then `wasm-bindgen --target web` | 1 730 627 B | 570 921 B | 427 589 B |
-| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 2 938 645 B | 912 540 B | 653 457 B |
+| `fscp,fcs2,bindings` | same with `--features fscp,fcs2,bindings`, then `wasm-bindgen --target web` | 3 006 427 B | 933 798 B | 665 884 B |
 
-Delta of the served shape (`fscp,bindings` → `fscp,fcs2,bindings`): +914 432 B raw (+52.8 %),
-+255 045 B gzip (+44.7 %), +169 136 B brotli (+39.6 %). The delta is the FCS-2 feature set itself:
+Delta of the served shape (`fscp,bindings` → `fscp,fcs2,bindings`): +1 275 800 B raw (+73.7 %),
++362 877 B gzip (+63.6 %), +238 295 B brotli (+55.7 %). The delta is the FCS-2 feature set itself:
 `fcs2` enables `fscp-core/fcs2` + `fscp-crypto/fcs2` (PQXDH, ML-KEM-768, ML-DSA-65) and `ml-dsa` on
 top of `fscp`, plus the directed-session orchestration and the `FscpV2Handle` entry.
 
 Two families are listed because they answer different questions: the plain `cargo` rows are the
 exact commands the plan names, and the `bindings` rows are the shape the browser loads (`fscp` is
 shipped with the additive `bindings` feature). The budget applies to the served shape, so that row
-is the comparison of record: 912 540 B gzip / 653 457 B brotli, under the `fscp` budget of ≤ 1.1 MB
+is the comparison of record: 933 798 B gzip / 665 884 B brotli, under the `fscp` budget of ≤ 1.1 MB
 compressed. Slice 4/5 added the sealed IndexedDB adapter and the durable `open`/`persist` handle
 entries: +93 010 B raw / +52 835 B gzip / +35 389 B brotli over the 2026-12-04 served shape. Slice
 12a added the `device_bundle` wasm entry that exposes the stored active bundle as the §3.3
@@ -42,15 +42,22 @@ gzip / +4 626 B brotli over the same slice-12a build). Slices 18–20b linked th
 `bootstrap_epoch`/`bootstrap_discard` entries): +244 466 B raw / +65 283 B gzip / +46 110 B brotli
 over the slice-13 served shape. Slice 68 added the `own_plaintext`/`own_plaintext_for_wire`
 entries (local sender copy, §6.3): +49 120 B raw / +21 291 B gzip / +10 622 B brotli over the
-2026-12-05 bootstrap served shape (the 891 249 B gzip figure above).
+2026-12-05 bootstrap served shape (the 891 249 B gzip figure above). Wave 129 added the
+`receive_dm_checked` entry (D54 sender-identity check with the local anchor cache; the served row
+was re-measured 2026-12-11): +37 173 B raw / +11 209 B gzip / +6 837 B brotli over the wave-68
+served shape. Wave 131a moved the sender-identity anchors into the sealed payload
+(`STATE_VERSION = 3`) and consolidated the TS handle surface: +10 780 B raw / +5 229 B gzip /
++1 519 B brotli over the wave-129 served shape. Wave 137 added the `receive_dm_preview` entry
+(non-persisting chat-list preview): +19 829 B raw / +4 820 B gzip / +4 071 B brotli over the
+wave-131 served shape.
 
 `node tools/check_client_web_features.mjs`: feature map exact (`default`, `bindings`, `core`,
 `fscp`, `fcs2`), 4 host profiles and 4 wasm32 profiles built, the `core` profile links no FSCP
 crate and no `[native-session]` feature.
 
 The checked-in artifact `apps/web/public/flora-client/fscp/flora_client_web_bg.wasm` was rebuilt
-on 2026-12-05 by `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2`; its `.d.ts` carries
-`FscpV2Handle.open/persist/is_durable/device_bundle/retry_pending_send/bootstrap_epoch/bootstrap_discard`
+on 2026-12-11 by `tsx ./scripts/build_flora_client_wasm.ts fscp fcs2`; its `.d.ts` carries
+`FscpV2Handle.open/persist/is_durable/device_bundle/retry_pending_send/bootstrap_epoch/bootstrap_discard/receive_dm_checked/receive_dm_preview`
 plus the wave-68 `own_plaintext`/`own_plaintext_for_wire` local sender reads. Historical: the 2026-12-02 artifact (1 757 488 B raw /
 579 806 B gzip) predated the v2 facade, and the `execution_record.md` baseline (2026-11-30:
 980 612 B / 328 602 B gzip) predated the full facade as well.
@@ -77,7 +84,7 @@ the kernel sees it; `plaintext` must be an object; a `receiveDm` outcome this bu
 
 | Scan | Command | Result |
 |---|---|---|
-| chat has no TypeScript FSCP crypto | `npm run check:chat-fscp` | 63 chat + 53 non-chat files scanned, 0 violations (+ 15 `node:test` cases) |
+| chat has no TypeScript FSCP crypto | `npm run check:chat-fscp` | 71 chat + 274 non-chat files scanned, 0 violations (+ 24 `node:test` cases) |
 | FSCP crate purity | `node tools/check_fscp_purity.mjs` | 3 crates, 130 files, 0 violations |
 | v1 symbols in Rust v2 paths | `grep -rn "fscp1:\|FSCP_WIRE_PREFIX\|buildFscpWireEnvelope\|decryptFscpWireEnvelope" products/fscp/crates/fscp_core/src/v2 products/fscp/crates/fscp_crypto/src/v2 products/fscp/crates/fscp_client/src/v2` | only `preview_tests.rs:114` — the negative case asserting that the v2 preview digest rejects a `fscp1:` wire |
 | v1 symbols in server v2 paths | `grep -rn "fscp1:\|v1::\|crate::envelope::" products/flora_social/crates/modules/flora_messaging/src/application/fscp_v2 products/flora_social/crates/modules/flora_messaging/src/infrastructure/fscp_v2.rs` | no matches |
@@ -209,5 +216,72 @@ profile.
 - The server persists its own thread `messageUuid`, which differs from the `messageUuid` inside the
   accepted wire; the local lookup therefore keys on the wire prefix, with the row id only as a
   first try. A future server change that stops echoing the exact wire would break the index.
-  Push previews stay native-only (`D28`); only the in-app list preview resolves on web.
+- A 2026-12-11 local-stack browser run (Chromium via Playwright MCP, PostgreSQL on host port
+  55432, `flora-api --features fcs2` on :5290, `next dev` on :3000) closed the D54 surfacing
+  smoke: the first-contact banner and the safety-number modal rendered in a real two-account DM,
+  the number matched on both sides and survived a reload. Details, the dedupe/reload evidence and
+  the preview-first gap found by that run (fixed in wave 137) are in §7.
+
+## 7. D54 sender-identity check and surfacing (waves 128–135)
+
+Scope: the checked receive, its anchors and the user-visible surfacing on web and on the mobile
+bridge. The artifact budget did not change with this slice; §1 remains the budget of record.
+
+| Requirement | Mechanism | Test location |
+|---|---|---|
+| Replay is decided before anchors; a rebind rejects with zero session reads/writes, no plaintext and no stored record | `receive_dm_checked_v2`: gate → verify → anchors → bundle check → shared fresh-open tail | `products/flora_client/crates/flora_client_fscp/tests/v2_checked_receive.rs` (7, real PQXDH/ratchet/AEAD) |
+| Web anchors are durable and owner-bound; a reopen restores them | sealed payload `STATE_VERSION = 3`, strict `senderIdentityAnchors` (canonical UUIDs, unpadded base64url 32 B / 1952 B, duplicate → `Corrupt`, v1/v2 with anchors → `Corrupt`, sorted encode) | `flora_client_web/tests/fscp_v2_epoch_state.rs`, `fscp_v2_identity_anchors.rs`, E2E anchor → persist → reopen → `Bound` in `fscp_v2_checked_receive.rs` |
+| Native anchors are process-local and the native receive performs the same D54 check | `identity_anchors` in `NativeV2State`, private snapshot source for the `&mut` checked call, anchor written only after a fresh `Opened` | `flora_client_native/tests/fscp_v2_checked_receive.rs` (10), `fscp_v2_identity_anchors.rs` (5) |
+| The production web read path uses the checked entry and keeps its public answer | `receiveV2` → `receiveDmChecked`; `firstContact`/rebind queued as data; code 11 → `bodyDecryptFailed` canonical text | `apps/web/lib/fscp/v2_facade.test.ts` (queue, drain, owner isolation), `facade.test.ts` (code 11) |
+| Preview reads never bind an identity or consume replay | `receive_dm_preview` runs the checked receive against a realm-local snapshot of the store and discards it (no anchor, replay row, session advance or persist); the rendered thread stays the single durable accept | `flora_client_web/tests/fscp_v2_preview.rs` (4), `apps/web/lib/fscp/v2_facade.test.ts`, `facade.test.ts`, `messages_list_preview_queue.test.ts` |
+| Notices reach the chat UI once per `(peer, device, kind)` | process-local emitter, drain-seeded hook, in-flow `role="alert"` banner in the open DM, «Проверить код» opens the safety-number modal | `apps/web/lib/fscp/v2_identity_warning_events.test.ts`, `apps/web/app/(dashboard)/messages/messages_identity_warnings.test.ts` |
+| Safety number v2 in the web modal, no silent v1 downgrade | portable readers in `products/fscp/ts/src/account_identity_v2.ts`; `safetyNumberV2` stateless wrapper; v2 chosen when the peer identity exists, otherwise legacy v1 | `products/fscp/ts/src/account_identity_v2.test.ts` (16), `apps/web/lib/fscp/facade.test.ts` (parser/wrapper), `safety_number_source.test.ts` (5) |
+| Mobile bridge carries the verified sender identity and the D54 verdict | bridge schema v8 (`identityVerdict`, `senderIdentity`, both null outside a bundle-carrying opened receive); stable `FFI_FSCP_IDENTITY_REBIND = -12` on a rebind | `flora_client_native` 95/0 (fcs2), `flora_client_ffi` 67/0 (fcs2, incl. real A2-wire rebind), mobile vitest 1620/0 + FFI module 137/0 |
+
+Frozen decisions of this slice:
+
+- Anchors are resolved after envelope verification through a source keyed by `(senderUserUuid,
+  keyEpochId)`; there is no second wire verification.
+- A bundle-less wire keeps the identity check off: `fscp_v2.md` §6.5 binds the check to a non-null
+  `senderDeviceKeyBundle`, and the established session already authenticates the message.
+- `FirstContact` cannot overwrite an anchor by construction: the kernel returns it only when both
+the cached and the registry identity are absent.
+- Web anchors survive logout by design (owner-sealed payload, TOFU continuity); process-local
+  warning queues die with the process.
+- Rebind is an error on every layer: web code 11, FFI completion code −12, mobile outcome
+  `rebind`; no plaintext, no stored record and no typed result event.
+
+Not covered here: a client-side registry anchor source (the receive path has no device-registry
+client; the server validates the registry on send), native anchor persistence (native sessions
+are process-local too), and mobile native UI (`P7-4b`). The live-browser smoke of the warning
+banner and safety-number modal, previously listed here, is covered by the 2026-12-11 run below.
+- **Covered by the 2026-12-11 browser run:** first-contact banner and «Проверить код» → safety
+  number in a live two-account DM (16 groups × 8 hex = 128 hex, identical on both sides),
+  dedupe after a second message (banner count stayed 1), durable anchors across reload (messages
+  still decrypt, safety number still resolves; the process-local warning queue is gone), and an
+  empty/whitespace compose no-op. Screenshots: `local/e2e_136_bob_first_contact.png`,
+  `local/e2e_136_bob_safety_number.png`, `local/e2e_136_alice_safety_number.png` (machine-local).
+- **Wave-136 finding, fixed in wave 137:** when the chat-list preview decrypted a sender's wire
+  before the thread was opened, the old preview called the persisting checked receive, wrote the
+  TOFU anchor and consumed replay; the later pinned thread read then returned `Stored` with
+  `identity: null`, so no `firstContact` banner appeared for that peer. The safety-number modal
+  still resolved a number in that state, but the number is parsed from the decrypted wire's
+  identity — it was **not** evidence of an anchor (the earlier wording overstated it). Wave 137
+  replaced the preview path with the non-persisting `receive_dm_preview`: a realm-local state
+  snapshot runs the same checked receive and is discarded, so the base store keeps no anchor,
+  replay row or session advance and the rendered thread read stays fresh.
+- **Wave-137 browser acceptance (2026-12-11):** with a fresh receiver (Frank) and sender (Dave),
+  the chat-list preview decrypted both prekey messages before the thread was ever opened; opening
+  the thread then showed «Ключ шифрования E2E Dave получен впервые…» and both messages opened (the
+  fix target). Safety numbers were identical on both sides: `755d5328 2a951192 dffcea59 f7c8434c
+  02656cc4 a08da382 f4a86a66 0fc64ea6 d650e3ef 0c3b308f 7a968cf7 fa10f944 b8067112 6e411799
+  46891258 d8915cc2` (16 × 8 hex). After the thread persisted a session, a reload + preview of a
+  third message still decrypted in the list. Not re-observed in this run: live delivery into an
+  already-open thread (needed a reload, so the dedupe count after a fresh inbound message was not
+  re-measured; the wave-136 run and the unit tests remain that evidence), and the sender's own
+  banner for a bundle-less reply (D54 warns on bundle-carrying checked receives only).
+- **Still not covered:** a browser rebind (no UI/API lever to publish a different
+  `accountIdentity` for the same `(senderUserUuid, keyEpochId)`; the Rust/FFI tests of waves
+  128/135 remain the coverage), groups (no DM-banner check in a group thread), and mobile UI
+  (`P7-4b`).
 - `FCS2-5a`, `FCS2-5b`, `FCS2-G1`/`G2` stay open.

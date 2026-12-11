@@ -442,10 +442,12 @@ describe("the FCS-2 directed-session surface (bridge schema v4)", () => {
     const session: FscpV2SessionDto = { handshake: null, requestId: 4, sessionId: "session" };
     const sent: FscpV2SentDto = { messageUuid: "message", requestId: 5, wire: "fscp2:wire" };
     const received: FscpV2ReceivedDto = {
+      identityVerdict: null,
       outcome: "rejected",
       plaintextJson: null,
       rejection: "unknown-version",
       requestId: 6,
+      senderIdentity: null,
     };
 
     const decode = <K extends 10 | 11 | 12 | 13>(kind: K, payload: unknown) =>

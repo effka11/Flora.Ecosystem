@@ -791,6 +791,56 @@
   color: color-mix(in srgb, #f6a8a8 92%, var(--flora-text-primary) 8%);
 }
 
+.messagesIdentityWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--flora-grid-step-fine);
+  box-sizing: border-box;
+  padding: var(--g20) var(--g20) 0;
+  flex-shrink: 0;
+  color: color-mix(in srgb, var(--flora-signal) 92%, var(--flora-text-primary) 8%);
+  font-size: max(1px, var(--flora-sPx-14));
+  line-height: 1.35;
+}
+
+.messagesIdentityWarningText {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.messagesIdentityWarningAction {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.messagesIdentityWarningDismiss {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: max(1px, var(--flora-sPx-20));
+  height: max(1px, var(--flora-sPx-20));
+  padding: 0;
+  border: 0;
+  border-radius: var(--flora-sPx-4);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.messagesIdentityWarningDismiss:hover {
+  opacity: 1;
+}
+
 .messagesConversationList {
   list-style: none;
   margin: 0;

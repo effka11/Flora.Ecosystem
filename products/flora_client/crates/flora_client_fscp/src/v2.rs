@@ -56,6 +56,14 @@ pub use fscp_client::v2::{
     open_verified_dm_envelope_v2, recipient_entry_for_device_v2,
     restore_session_from_ratchet_state_v2, safety_number_v2, verify_dm_envelope_v2,
 };
+// D54 account-identity binding surface: hosts compare a sender bundle against
+// cached/registry anchors and act on the verdict. Re-exported so platform
+// adapters reach the kernel through this crate (`next_architecture.md` §8.1).
+pub use fscp_client::v2::{
+    AccountIdentityPublicV2, IdentityBindingVerdictV2, IdentityVerdictActionV2,
+    SenderBundleCheckV2, SenderBundleError, SenderBundleVerdictV2, check_sender_device_bundle_v2,
+    classify_account_identity_binding_v2, identity_verdict_action_v2,
+};
 pub use fscp_client::v2::{
     DeviceApproveApproverStatusV2, DeviceApproveApproverV2, DeviceApproveError,
     DeviceApproveHalvesV2, DeviceApproveInputV2, DeviceApproveRecordV2, DeviceApproveSignerV2,
@@ -1086,6 +1094,88 @@ pub enum FscpV2ReceiveError<E: Error + 'static> {
     Envelope(#[from] EnvelopeError),
 }
 
+/// Cached and registry account-identity anchors for one sender epoch (D54).
+///
+/// This is the simple [`FscpV2IdentityAnchorSourceV2`] implementation for
+/// callers that already know the sender epoch (tests, single-sender wiring):
+/// it returns the two values regardless of the resolved keys.
+#[derive(Debug)]
+pub struct FscpV2IdentityAnchorsV2<'a> {
+    /// Account identity cached by the host for `(senderUserUuid, keyEpochId)`.
+    pub cached: Option<&'a AccountIdentityPublicV2>,
+    /// Account identity from the device registry for
+    /// `(senderUserUuid, keyEpochId)`.
+    pub registry: Option<&'a AccountIdentityPublicV2>,
+}
+
+/// Source of the D54 account-identity anchors for one sender epoch.
+///
+/// [`receive_dm_checked_v2`] resolves `(senderUserUuid, keyEpochId)` from the
+/// verified envelope and asks the host for the two anchors, so a host never has
+/// to parse or verify the wire ahead of the call. Implementations read their
+/// own trust store: the cached value is the locally pinned identity, the
+/// registry value the device-registry identity.
+pub trait FscpV2IdentityAnchorSourceV2 {
+    /// Locally cached account identity for `(sender_user_uuid, key_epoch_id)`.
+    fn cached_account_identity(
+        &self,
+        sender_user_uuid: Uuid,
+        key_epoch_id: Uuid,
+    ) -> Option<AccountIdentityPublicV2>;
+
+    /// Device-registry account identity for `(sender_user_uuid, key_epoch_id)`.
+    fn registry_account_identity(
+        &self,
+        sender_user_uuid: Uuid,
+        key_epoch_id: Uuid,
+    ) -> Option<AccountIdentityPublicV2>;
+}
+
+impl FscpV2IdentityAnchorSourceV2 for FscpV2IdentityAnchorsV2<'_> {
+    fn cached_account_identity(
+        &self,
+        _sender_user_uuid: Uuid,
+        _key_epoch_id: Uuid,
+    ) -> Option<AccountIdentityPublicV2> {
+        self.cached.cloned()
+    }
+
+    fn registry_account_identity(
+        &self,
+        _sender_user_uuid: Uuid,
+        _key_epoch_id: Uuid,
+    ) -> Option<AccountIdentityPublicV2> {
+        self.registry.cloned()
+    }
+}
+
+/// Result of one checked inbound DM wire.
+#[derive(Debug, Clone)]
+pub struct FscpV2CheckedDmV2 {
+    /// The same outcome [`receive_dm_v2`] returns.
+    pub outcome: FscpV2ReceiveOutcomeV2,
+    /// D54 verdict when the fresh envelope carried `senderDeviceKeyBundle`;
+    /// `None` for a bundle-less wire and for both terminal replay outcomes.
+    pub identity: Option<IdentityBindingVerdictV2>,
+    /// Account identity extracted from the verified sender bundle when the
+    /// check ran (`Bound` or `FirstContact`); `None` for a bundle-less wire
+    /// and for both terminal replay outcomes. A host caches this value as its
+    /// anchor for the next receive.
+    pub account_identity: Option<AccountIdentityPublicV2>,
+}
+
+/// Failure of the checked DM receive.
+#[derive(Debug, thiserror::Error)]
+pub enum FscpV2CheckedReceiveError<E: Error + 'static> {
+    /// The replay gate, session access, unwrap or store write failed.
+    #[error(transparent)]
+    Receive(#[from] FscpV2ReceiveError<E>),
+    /// The fresh envelope's sender bundle was rejected, including a D54
+    /// identity rebind; checked before any session access.
+    #[error(transparent)]
+    SenderBundle(#[from] SenderBundleError),
+}
+
 /// Gate, verify, decrypt and record one inbound DM over a persisted session.
 ///
 /// The steps run strictly in this order:
@@ -1163,11 +1253,32 @@ where
     }
 
     let verified = verify_dm_envelope_v2(input.wire)?;
+    let opened = open_fresh_dm_v2(store, &owner_norm, input, verified, rng).await?;
+    Ok(FscpV2ReceiveOutcomeV2::Opened(opened))
+}
+
+/// Load, open and record a fresh verified envelope.
+///
+/// Shared by [`receive_dm_v2`] and [`receive_dm_checked_v2`]. The caller has
+/// already run the replay gate and envelope verification; this helper performs
+/// exactly the session load, unwrap, session persist and replay record, in that
+/// order.
+async fn open_fresh_dm_v2<S, R>(
+    store: &mut S,
+    owner_norm: &str,
+    input: &FscpV2ReceiveDmInputV2<'_>,
+    verified: VerifiedDmEnvelopeV2,
+    rng: &mut R,
+) -> Result<FscpV2OpenedDmV2, FscpV2ReceiveError<<S as FscpV2ReplayStore>::Error>>
+where
+    S: FscpV2ReplayStore + FscpV2SessionStore<Error = <S as FscpV2ReplayStore>::Error>,
+    R: SecureRandom + ?Sized,
+{
     let recipient = recipient_entry_for_device_v2(verified.envelope(), input.own)?;
     let session_id = recipient.ratchet_header.session_id_base64_url.clone();
 
     let Some(record) = store
-        .get_session(&owner_norm, &session_id)
+        .get_session(owner_norm, &session_id)
         .await
         .map_err(FscpV2ReceiveError::SessionStore)?
     else {
@@ -1180,15 +1291,12 @@ where
         Ok(opened) => {
             let advanced = FscpV2SessionRecordV2::from_session(input.own.device_uuid, &session)?;
             store
-                .put_session(&owner_norm, &advanced)
+                .put_session(owner_norm, &advanced)
                 .await
                 .map_err(FscpV2ReceiveError::SessionStore)?;
             let stored =
                 record_opened_inbound_dm_v2(store, &opened, input.received_at_unix_seconds).await?;
-            Ok(FscpV2ReceiveOutcomeV2::Opened(FscpV2OpenedDmV2 {
-                opened,
-                stored,
-            }))
+            Ok(FscpV2OpenedDmV2 { opened, stored })
         }
         Err(error) => {
             // A duplicate is a silent drop (D37): never count a mismatch.
@@ -1199,12 +1307,133 @@ where
             // AEAD failed, so the snapshot is persisted for both outcomes.
             let snapshot = FscpV2SessionRecordV2::from_session(input.own.device_uuid, &session)?;
             store
-                .put_session(&owner_norm, &snapshot)
+                .put_session(owner_norm, &snapshot)
                 .await
                 .map_err(FscpV2ReceiveError::SessionStore)?;
             Err(FscpV2ReceiveError::Envelope(error))
         }
     }
+}
+
+/// Gate, verify, check the sender account identity and decrypt one inbound DM.
+///
+/// This is [`receive_dm_v2`] plus the §3.2/§6.5 (D54) account-identity check on
+/// a fresh wire, in this strict order:
+///
+/// 1. the owner id is normalized; an empty owner is refused before any store
+///    access;
+/// 2. the replay and sender-credential gate runs **before** signature
+///    verification and unwrap (D37/§6.5); both terminal outcomes are returned
+///    with `identity: None`, ignoring the anchors (a replay is decided before
+///    anchors, D37/D42);
+/// 3. the fresh wire is verified (bundle, `senderSigningPublicKey`, both
+///    signatures);
+/// 4. when the envelope carries `senderDeviceKeyBundle`, the cached and
+///    registry anchors are resolved through
+///    [`FscpV2IdentityAnchorSourceV2`] with the verified envelope's
+///    `senderUserUuid` and `keyEpochId`, and the bundle is checked against
+///    those ids, the envelope `senderSigningPublicKey` and the anchors. Any
+///    failure, including an identity rebind, returns
+///    [`FscpV2CheckedReceiveError::SenderBundle`] with no session read or
+///    write, no unwrap and no replay record. A first contact or a bound
+///    identity is reported in [`FscpV2CheckedDmV2::identity`], and the
+///    account identity extracted from the already verified bundle (no second
+///    wire parse) in [`FscpV2CheckedDmV2::account_identity`]; a bundle-less
+///    wire leaves both `None`;
+/// 5. the rest is exactly [`receive_dm_v2`]: session load, unwrap, session
+///    persist, replay record.
+///
+/// Both ports must report one store error type, as a single host vault does.
+///
+/// # Errors
+///
+/// [`FscpV2CheckedReceiveError::Receive`] carries every [`receive_dm_v2`]
+/// failure; [`FscpV2CheckedReceiveError::SenderBundle`] is returned for a fresh
+/// envelope whose sender bundle fails verification or is an identity rebind.
+pub async fn receive_dm_checked_v2<S, R, A>(
+    store: &mut S,
+    input: &FscpV2ReceiveDmInputV2<'_>,
+    anchors: &A,
+    rng: &mut R,
+) -> Result<FscpV2CheckedDmV2, FscpV2CheckedReceiveError<<S as FscpV2ReplayStore>::Error>>
+where
+    S: FscpV2ReplayStore + FscpV2SessionStore<Error = <S as FscpV2ReplayStore>::Error>,
+    R: SecureRandom + ?Sized,
+    A: FscpV2IdentityAnchorSourceV2 + ?Sized,
+{
+    let owner_norm = normalize_owner(input.owner_user_uuid);
+    if owner_norm.is_empty() {
+        return Err(FscpV2ReceiveError::EmptyOwner.into());
+    }
+
+    // D37/D42: the gate decides replays before verification and before the
+    // anchors are consulted; both duplicate verdicts mutate nothing.
+    match gate_inbound_dm_v2(store, input.wire, input.own, input.sender)
+        .await
+        .map_err(FscpV2ReceiveError::Inbound)?
+    {
+        InboundReplayVerdictV2::ExactStoredReplay { stored, .. } => {
+            return Ok(FscpV2CheckedDmV2 {
+                outcome: FscpV2ReceiveOutcomeV2::Stored(stored),
+                identity: None,
+                account_identity: None,
+            });
+        }
+        InboundReplayVerdictV2::DuplicateWithoutStoredResult { .. } => {
+            return Ok(FscpV2CheckedDmV2 {
+                outcome: FscpV2ReceiveOutcomeV2::Duplicate,
+                identity: None,
+                account_identity: None,
+            });
+        }
+        InboundReplayVerdictV2::Fresh { .. } => {}
+        // A future kernel verdict is not treated as fresh: an unknown result
+        // must not reach verification, unwrap or storage.
+        _ => return Err(FscpV2ReceiveError::UnexpectedVerdict.into()),
+    }
+
+    let verified = verify_dm_envelope_v2(input.wire).map_err(FscpV2ReceiveError::Envelope)?;
+    let envelope = verified.envelope();
+    let (identity, account_identity) = match envelope.sender_device_key_bundle.as_ref() {
+        Some(bundle) => {
+            // D54: the host is asked for the anchors only after verification,
+            // keyed by the ids the verified envelope actually carries.
+            let cached_identity =
+                anchors.cached_account_identity(envelope.sender_user_uuid, envelope.key_epoch_id);
+            let registry_identity =
+                anchors.registry_account_identity(envelope.sender_user_uuid, envelope.key_epoch_id);
+            let verdict = check_sender_device_bundle_v2(&SenderBundleCheckV2 {
+                bundle,
+                sender_user_uuid: envelope.sender_user_uuid,
+                sender_device_uuid: envelope.sender_device_uuid,
+                key_epoch_id: envelope.key_epoch_id,
+                signing_ed25519_public_key: &envelope.sender_signing_public_key.ed25519_public_key,
+                signing_ml_dsa_65_public_key: &envelope
+                    .sender_signing_public_key
+                    .ml_dsa_65_public_key,
+                cached_account_identity: cached_identity.as_ref(),
+                registry_account_identity: registry_identity.as_ref(),
+            })?;
+            // The §6.5 check above already verified this bundle; expose its
+            // account identity without re-parsing the wire.
+            let verified_bundle = ActiveDeviceBundleV2::verify(bundle)
+                .map_err(|error| SenderBundleError::Rejected(error.to_string()))?;
+            (
+                Some(verdict.identity),
+                Some(AccountIdentityPublicV2::from_verified_bundle(
+                    &verified_bundle,
+                )),
+            )
+        }
+        None => (None, None),
+    };
+
+    let opened = open_fresh_dm_v2(store, &owner_norm, input, verified, rng).await?;
+    Ok(FscpV2CheckedDmV2 {
+        outcome: FscpV2ReceiveOutcomeV2::Opened(opened),
+        identity,
+        account_identity,
+    })
 }
 
 // ---------------------------------------------------------------------------

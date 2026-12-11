@@ -15,6 +15,7 @@ import {
   newFscpV2,
   type FscpV2BootstrapOutcome,
   type FscpV2BootstrapRequest,
+  type FscpV2CheckedReceiveOutcome,
   type FscpV2Handshake,
   type FscpV2InboundRequest,
   type FscpV2MaterialSpec,
@@ -122,6 +123,8 @@ type FakeOptions = {
   inbound?: (requestJson: string) => string;
   send?: (requestJson: string) => string;
   receive?: (requestJson: string) => string;
+  checkedReceive?: (requestJson: string) => string;
+  previewReceive?: (requestJson: string) => string;
   retry?: (
     messageUuid: string,
     outcome: string,
@@ -186,6 +189,14 @@ function makeV2Class(stats: FakeStats, options: FakeOptions): FscpWasmGlue["Fscp
 
     async receive_dm(requestJson: string): Promise<string> {
       return options.receive ? options.receive(requestJson) : "{}";
+    }
+
+    async receive_dm_checked(requestJson: string): Promise<string> {
+      return options.checkedReceive ? options.checkedReceive(requestJson) : "{}";
+    }
+
+    async receive_dm_preview(requestJson: string): Promise<string> {
+      return options.previewReceive ? options.previewReceive(requestJson) : "{}";
     }
 
     async retry_pending_send(
@@ -864,6 +875,260 @@ describe("receiveDm", () => {
       name: "FscpV2FacadeError",
       code: FSCP_V2_FACADE_ERROR_CODES.receive,
     });
+  });
+});
+
+describe("receiveDmPreview", () => {
+  it("sends exactly the seven receive fields and returns the checked answer shape", async () => {
+    let sent = "";
+    const answer: FscpV2CheckedReceiveOutcome = {
+      outcome: "opened",
+      plaintextJson: '{"body":"hi"}',
+      identity: null,
+      keyChangeWarning: false,
+      resetVerifiedState: false,
+      resetSafetyNumber: false,
+    };
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        previewReceive: (requestJson) => {
+          sent = requestJson;
+          return JSON.stringify(answer);
+        },
+      }),
+    );
+
+    const result = await newFscpV2(glue, OWNER).receiveDmPreview(RECEIVE_REQUEST);
+
+    const parsed = JSON.parse(sent) as Record<string, unknown>;
+    expect(Object.keys(parsed)).toEqual([
+      "wire",
+      "senderUserUuid",
+      "senderDeviceUuid",
+      "senderDeviceStatus",
+      "senderEpochCurrent",
+      "senderBundleRevisionRetained",
+      "receivedAtUnixSeconds",
+    ]);
+    expect(parsed).toEqual({
+      wire: RECEIVE_REQUEST.wire,
+      senderUserUuid: RECEIVE_REQUEST.senderUserUuid,
+      senderDeviceUuid: RECEIVE_REQUEST.senderDeviceUuid,
+      senderDeviceStatus: RECEIVE_REQUEST.senderDeviceStatus,
+      senderEpochCurrent: RECEIVE_REQUEST.senderEpochCurrent,
+      senderBundleRevisionRetained: RECEIVE_REQUEST.senderBundleRevisionRetained,
+      receivedAtUnixSeconds: RECEIVE_REQUEST.receivedAtUnixSeconds,
+    });
+    expect(result).toEqual(answer);
+  });
+});
+
+describe("receiveDmChecked", () => {
+  it("sends exactly the seven receive fields and parses opened, stored and dropped", async () => {
+    const cases: readonly FscpV2CheckedReceiveOutcome[] = [
+      {
+        outcome: "opened",
+        plaintextJson: '{"body":"hi"}',
+        identity: null,
+        keyChangeWarning: false,
+        resetVerifiedState: false,
+        resetSafetyNumber: false,
+      },
+      {
+        outcome: "stored",
+        plaintextJson: '{"body":"hi"}',
+        identity: null,
+        keyChangeWarning: false,
+        resetVerifiedState: false,
+        resetSafetyNumber: false,
+      },
+      {
+        outcome: "dropped",
+        plaintextJson: null,
+        identity: null,
+        keyChangeWarning: false,
+        resetVerifiedState: false,
+        resetSafetyNumber: false,
+      },
+    ];
+
+    for (const answer of cases) {
+      let sent = "";
+      const glue = makeGlue(
+        makeV2Class(freshStats(), {
+          durable: false,
+          checkedReceive: (requestJson) => {
+            sent = requestJson;
+            return JSON.stringify(answer);
+          },
+        }),
+      );
+
+      const result = await newFscpV2(glue, OWNER).receiveDmChecked(RECEIVE_REQUEST);
+
+      const parsed = JSON.parse(sent) as Record<string, unknown>;
+      expect(Object.keys(parsed)).toEqual([
+        "wire",
+        "senderUserUuid",
+        "senderDeviceUuid",
+        "senderDeviceStatus",
+        "senderEpochCurrent",
+        "senderBundleRevisionRetained",
+        "receivedAtUnixSeconds",
+      ]);
+      expect(parsed).toEqual({
+        wire: RECEIVE_REQUEST.wire,
+        senderUserUuid: RECEIVE_REQUEST.senderUserUuid,
+        senderDeviceUuid: RECEIVE_REQUEST.senderDeviceUuid,
+        senderDeviceStatus: RECEIVE_REQUEST.senderDeviceStatus,
+        senderEpochCurrent: RECEIVE_REQUEST.senderEpochCurrent,
+        senderBundleRevisionRetained: RECEIVE_REQUEST.senderBundleRevisionRetained,
+        receivedAtUnixSeconds: RECEIVE_REQUEST.receivedAtUnixSeconds,
+      });
+      expect(result).toEqual(answer);
+    }
+  });
+
+  it("parses bound, firstContact and absent identity with the flags each verdict implies", async () => {
+    const cases: readonly FscpV2CheckedReceiveOutcome[] = [
+      {
+        outcome: "opened",
+        plaintextJson: '{"body":"hi"}',
+        identity: "bound",
+        keyChangeWarning: false,
+        resetVerifiedState: false,
+        resetSafetyNumber: false,
+      },
+      {
+        outcome: "opened",
+        plaintextJson: '{"body":"hi"}',
+        identity: "firstContact",
+        keyChangeWarning: true,
+        resetVerifiedState: false,
+        resetSafetyNumber: false,
+      },
+      {
+        outcome: "opened",
+        plaintextJson: '{"body":"hi"}',
+        identity: null,
+        keyChangeWarning: false,
+        resetVerifiedState: false,
+        resetSafetyNumber: false,
+      },
+    ];
+
+    for (const answer of cases) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), {
+          durable: false,
+          checkedReceive: () => JSON.stringify(answer),
+        }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).receiveDmChecked(RECEIVE_REQUEST),
+      ).resolves.toEqual(answer);
+    }
+  });
+
+  it("rejects a missing/extra key, a wrong type, an unknown verdict and inconsistent flags", async () => {
+    const base = {
+      outcome: "opened",
+      plaintextJson: '{"body":"hi"}',
+      identity: "bound",
+      keyChangeWarning: false,
+      resetVerifiedState: false,
+      resetSafetyNumber: false,
+    };
+    const answers = [
+      JSON.stringify({ ...base, extra: true }),
+      JSON.stringify({
+        outcome: base.outcome,
+        plaintextJson: base.plaintextJson,
+        identity: base.identity,
+        keyChangeWarning: base.keyChangeWarning,
+        resetVerifiedState: base.resetVerifiedState,
+      }),
+      JSON.stringify({ ...base, outcome: "closed" }),
+      JSON.stringify({ ...base, plaintextJson: 7 }),
+      JSON.stringify({ ...base, identity: "rebound" }),
+      JSON.stringify({ ...base, keyChangeWarning: "false" }),
+      JSON.stringify({ ...base, resetVerifiedState: 0 }),
+      JSON.stringify({ ...base, resetSafetyNumber: null }),
+      JSON.stringify({ ...base, identity: null, keyChangeWarning: true }),
+      JSON.stringify({ ...base, identity: "bound", resetSafetyNumber: true }),
+      JSON.stringify({ ...base, identity: "firstContact" }),
+      JSON.stringify({
+        ...base,
+        identity: "firstContact",
+        keyChangeWarning: true,
+        resetVerifiedState: true,
+      }),
+      JSON.stringify({
+        ...base,
+        identity: "firstContact",
+        keyChangeWarning: true,
+        resetSafetyNumber: true,
+      }),
+      "not-json",
+      "[]",
+    ];
+
+    for (const answer of answers) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), {
+          durable: false,
+          checkedReceive: () => answer,
+        }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).receiveDmChecked(RECEIVE_REQUEST),
+      ).rejects.toMatchObject({
+        name: "FscpV2FacadeError",
+        code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+      });
+    }
+  });
+
+  it("maps the rebind glue error onto code 11 and keeps it off the decrypt text", async () => {
+    expect(FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind).toBe(11);
+
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        checkedReceive: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind;
+        },
+      }),
+    );
+
+    await expect(newFscpV2(glue, OWNER).receiveDmChecked(RECEIVE_REQUEST)).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: 11,
+    });
+    expect(fscpV2DecryptErrorText(FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind)).toBeNull();
+  });
+
+  it("keeps the other numeric codes unchanged", async () => {
+    for (const code of [FSCP_V2_FACADE_ERROR_CODES.receive, FSCP_V2_FACADE_ERROR_CODES.malformed]) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), {
+          durable: false,
+          checkedReceive: () => {
+            throw code;
+          },
+        }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).receiveDmChecked(RECEIVE_REQUEST),
+      ).rejects.toMatchObject({
+        name: "FscpV2FacadeError",
+        code,
+      });
+    }
   });
 });
 

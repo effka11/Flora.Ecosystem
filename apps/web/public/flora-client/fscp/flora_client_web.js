@@ -577,6 +577,47 @@ export class FscpV2Handle {
         return ret;
     }
     /**
+     * Gate, verify, check the D54 sender identity and decrypt one DM.
+     *
+     * Returns the closed checked-outcome object
+     * (`outcome`/`plaintextJson`/`identity`/`keyChangeWarning`/`resetVerifiedState`/
+     * `resetSafetyNumber`). A rejected or rebinding sender bundle throws the
+     * `SenderIdentityRebind` code (11).
+     *
+     * # Errors
+     *
+     * Throws the `Store`/`Receive`/`Malformed`/`MissingDeviceMaterial` code, and
+     * `SenderIdentityRebind` for a rejected or rebinding sender bundle.
+     * @param {string} request_json
+     * @returns {Promise<string>}
+     */
+    receive_dm_checked(request_json) {
+        const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_receive_dm_checked(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
+     * Checked receive that persists nothing, for a chat-list preview.
+     *
+     * Returns the same closed checked-outcome object as [`Self::receive_dm_checked`] but runs
+     * against a discarded store snapshot, so the base engine keeps its replay rows, sessions
+     * and identity anchors. A later real receive of the same wire still reports `firstContact`.
+     *
+     * # Errors
+     *
+     * Throws the same codes as [`Self::receive_dm_checked`], including `SenderIdentityRebind`
+     * (11) for a rejected or rebinding sender bundle.
+     * @param {string} request_json
+     * @returns {Promise<string>}
+     */
+    receive_dm_preview(request_json) {
+        const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_receive_dm_preview(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
      * Decide the retry for a persisted send; returns the closed retry-action JSON.
      *
      * `outcome` is one of `acked|transportFailure|recipientsIncomplete|messageUuidConflict|
@@ -2038,7 +2079,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 405, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 418, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },

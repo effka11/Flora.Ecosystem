@@ -19,6 +19,8 @@ import type {
   FscpV2MaterialEnsureRequest,
   FscpV2MaterialStateDto,
   FscpV2ReceiveDmRequest,
+  FscpV2ReceiveIdentityVerdict,
+  FscpV2SafetyIdentityDto,
   FscpV2SafetyNumberDto,
   FscpV2SafetyNumberRequest,
   FscpV2SendDmRequest,
@@ -63,11 +65,34 @@ export type FscpV2HostSendTextParams = Readonly<{
 /** The kernel-built wire and the message id it was sealed under. */
 export type FscpV2HostSent = Readonly<{ messageUuid: string; wire: string }>;
 
-/** One inbound verdict: plaintext only for opened/stored. */
+/**
+ * One inbound verdict: plaintext only for opened/stored.
+ *
+ * `senderIdentity` and `identityVerdict` mirror the kernel verdict: non-null only for an opened
+ * envelope that carried a `senderDeviceKeyBundle`; every other verdict carries null for both.
+ */
 export type FscpV2HostReceiveResult =
-  | Readonly<{ outcome: "opened" | "stored"; plaintext: Record<string, unknown>; rejection: null }>
-  | Readonly<{ outcome: "dropped"; plaintext: null; rejection: null }>
-  | Readonly<{ outcome: "rejected"; plaintext: null; rejection: string | null }>;
+  | Readonly<{
+      outcome: "opened" | "stored";
+      plaintext: Record<string, unknown>;
+      rejection: null;
+      senderIdentity: FscpV2SafetyIdentityDto | null;
+      identityVerdict: FscpV2ReceiveIdentityVerdict | null;
+    }>
+  | Readonly<{
+      outcome: "dropped";
+      plaintext: null;
+      rejection: null;
+      senderIdentity: FscpV2SafetyIdentityDto | null;
+      identityVerdict: FscpV2ReceiveIdentityVerdict | null;
+    }>
+  | Readonly<{
+      outcome: "rejected";
+      plaintext: null;
+      rejection: string | null;
+      senderIdentity: FscpV2SafetyIdentityDto | null;
+      identityVerdict: FscpV2ReceiveIdentityVerdict | null;
+    }>;
 
 /** Typed failure of the portable host facade; raised before any bridge call or on a bad verdict. */
 export class FscpV2HostError extends Error {
@@ -347,11 +372,25 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
           outcome: received.outcome,
           plaintext: parseReceivedPlaintext(received.plaintextJson),
           rejection: null,
+          senderIdentity: received.senderIdentity,
+          identityVerdict: received.identityVerdict,
         };
       case "dropped":
-        return { outcome: "dropped", plaintext: null, rejection: null };
+        return {
+          outcome: "dropped",
+          plaintext: null,
+          rejection: null,
+          senderIdentity: received.senderIdentity,
+          identityVerdict: received.identityVerdict,
+        };
       case "rejected":
-        return { outcome: "rejected", plaintext: null, rejection: received.rejection };
+        return {
+          outcome: "rejected",
+          plaintext: null,
+          rejection: received.rejection,
+          senderIdentity: received.senderIdentity,
+          identityVerdict: received.identityVerdict,
+        };
       default: {
         const unexpected: never = received.outcome;
         throw malformed(`receive result carries an unknown outcome: ${String(unexpected)}`);

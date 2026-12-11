@@ -190,10 +190,12 @@ function sentDto(requestId: number) {
 
 function receivedDto(requestId: number) {
   return {
+    identityVerdict: null,
     outcome: "opened",
     plaintextJson: "{\"text\":\"hi\"}",
     rejection: null,
     requestId,
+    senderIdentity: null,
   };
 }
 
@@ -453,6 +455,24 @@ describe("the v2 command layer", () => {
       code: "rejected",
       ffiStatus: FFI_STATUS.fscpError,
       errorCode: FFI_STATUS.fscpError,
+    });
+  });
+
+  it("maps the identity-rebind completion code to the FFI status", async () => {
+    expect(FFI_STATUS.identityRebind).toBe(-12);
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const promise = commands.receiveDm(RECEIVE_REQUEST);
+    native.emit(completed(1, "rejected", FFI_STATUS.identityRebind, "D54 identity rebind"));
+    const error = await promise.catch((value: unknown) => value);
+
+    expect(error).toBeInstanceOf(FscpV2BridgeError);
+    expect(error).toMatchObject({
+      code: "rejected",
+      ffiStatus: FFI_STATUS.identityRebind,
+      errorCode: FFI_STATUS.identityRebind,
     });
   });
 
@@ -804,15 +824,109 @@ describe("the v2 command layer", () => {
     const commands = createFscpV2Commands(bridge);
 
     const payload = {
+      identityVerdict: null,
       outcome: "rejected",
       plaintextJson: null,
       rejection: "unknown-version",
       requestId: 1,
+      senderIdentity: null,
     };
     const promise = commands.receiveDm(RECEIVE_REQUEST);
     native.emit(frame(EVENT_KIND.fscpV2Received, payload));
 
     await expect(promise).resolves.toEqual(payload);
+  });
+
+  it("resolves an opened v8 inbound verdict with the verified sender identity", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const payload = {
+      identityVerdict: "bound",
+      outcome: "opened",
+      plaintextJson: "{\"text\":\"hi\"}",
+      rejection: null,
+      requestId: 1,
+      senderIdentity: {
+        ed25519PublicKeyBase64Url: "ed-public",
+        keyEpochId: "epoch-1",
+        mlDsa65PublicKeyBase64Url: "ml-dsa-public",
+        userUuid: "sender-1",
+      },
+    };
+    const promise = commands.receiveDm(RECEIVE_REQUEST);
+    native.emit(frame(EVENT_KIND.fscpV2Received, payload));
+
+    await expect(promise).resolves.toEqual(payload);
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
+  });
+
+  it("accepts a null sender identity and identity verdict", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const payload = {
+      identityVerdict: null,
+      outcome: "dropped",
+      plaintextJson: null,
+      rejection: null,
+      requestId: 1,
+      senderIdentity: null,
+    };
+    const promise = commands.receiveDm(RECEIVE_REQUEST);
+    native.emit(frame(EVENT_KIND.fscpV2Received, payload));
+
+    await expect(promise).resolves.toEqual(payload);
+  });
+
+  it("rejects v8 inbound payloads with a bad identity verdict or sender identity", async () => {
+    const identity = {
+      ed25519PublicKeyBase64Url: "ed-public",
+      keyEpochId: "epoch-1",
+      mlDsa65PublicKeyBase64Url: "ml-dsa-public",
+      userUuid: "sender-1",
+    };
+    const base = {
+      outcome: "opened",
+      plaintextJson: "{\"text\":\"hi\"}",
+      rejection: null,
+      requestId: 1,
+    };
+    const badPayloads: readonly unknown[] = [
+      { ...base, identityVerdict: "rebound", senderIdentity: identity },
+      { ...base, identityVerdict: 1, senderIdentity: identity },
+      { ...base, identityVerdict: "bound", senderIdentity: "identity" },
+      { ...base, identityVerdict: "bound", senderIdentity: [] },
+      { ...base, identityVerdict: "bound", senderIdentity: { ...identity, userUuid: 7 } },
+      { ...base, identityVerdict: "bound", senderIdentity: { ...identity, keyEpochId: "" } },
+      {
+        ...base,
+        identityVerdict: "bound",
+        senderIdentity: {
+          ed25519PublicKeyBase64Url: "ed-public",
+          keyEpochId: "epoch-1",
+          mlDsa65PublicKeyBase64Url: "ml-dsa-public",
+        },
+      },
+      { ...base, identityVerdict: "bound" },
+      { ...base, senderIdentity: identity },
+    ];
+
+    for (const payload of badPayloads) {
+      const native = fakeNative();
+      const bridge = createFloraClientFfiBridge(native);
+      const commands = createFscpV2Commands(bridge);
+
+      const promise = commands.receiveDm(RECEIVE_REQUEST);
+      const assertion = expect(promise).rejects.toMatchObject({ code: "malformed" });
+      native.emit(frame(EVENT_KIND.fscpV2Received, payload));
+      await assertion;
+      expect(commands.pendingCount()).toBe(0);
+      commands.dispose();
+    }
   });
 
   it("times out and asks the core to cancel", async () => {

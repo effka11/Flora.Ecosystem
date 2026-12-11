@@ -33,7 +33,10 @@ import {
   hasStoredV2Material,
   openGroupWire,
   plaintextPreview,
+  type SafetyNumberV2Identity,
 } from "@/lib/fscp/facade";
+import { getV2Facade } from "@/lib/fscp/v2_facade";
+import { v2OwnIdentityFromDeviceBundle } from "@/lib/fscp/v2_safety_number_identity";
 import { sendV2DmWithRetry } from "@/lib/fscp/v2_send_flow";
 import { sendMediaDmV2, type V2MediaSource } from "@/lib/fscp/v2_media_message";
 import { fetchGroupRecipientRefs } from "@/lib/chat_fscp/group_recipient_refs";
@@ -130,7 +133,9 @@ import { ImageMessageCard } from "./image_message_card";
 import { MessageImageCollage } from "./message_image_collage";
 import { MessageBubbleAnchor } from "./message_bubble_more_menu";
 import { MessagesDeleteConversationModal } from "./messages_delete_conversation_modal";
+import { MessagesIdentityWarningsBanner } from "./messages_identity_warnings_banner";
 import { MessagesSafetyNumberModal } from "./messages_safety_number_modal";
+import { peerV2IdentityFromThread } from "./safety_number_source";
 import { MessageBubbleReplyQuote } from "./message_bubble_reply_quote";
 import { MessageBubbleText } from "./message_bubble_text";
 import { MessageComposeReplyBar } from "./message_compose_reply_bar";
@@ -146,8 +151,10 @@ import {
   plaintextToPreview,
 } from "./message_blocks";
 import { attachReplyToPayload, replyDraftFromMessage, type MessageReplyDraft } from "./message_reply";
+import { identityWarningsForPeer } from "./messages_identity_warnings";
 import { MusicTrackKindIcon } from "@/app/(dashboard)/music/music_track_kind_icon";
 import { useMessageComposeDraft, type DraftVoice } from "./use_message_compose_draft";
+import { useV2IdentityWarnings } from "./use_v2_identity_warnings";
 import { useVoiceRecorder, type RecordedVoiceDraft } from "./use_voice_recorder";
 import { buildInlineComposeWaveform } from "./voice_waveform";
 import {
@@ -646,6 +653,8 @@ function MessagesChatInner() {
     useCurrentUser();
   /** Local E2E material of either suite is usable: v1 unlock or stored FCS-2 device material. */
   const localE2eReady = fscpReady || fscpV2Ready;
+  const { warnings: identityWarnings, dismiss: dismissIdentityWarning } =
+    useV2IdentityWarnings(me?.userUuid ?? null);
   const searchParams = useSearchParams();
   const router = useRouter();
   const [conversations, setConversations] = useState<ConversationListItemDto[]>(() => {
@@ -2842,6 +2851,27 @@ function MessagesChatInner() {
     return null;
   }, [decryptedById, pendingSafetyNumber, selectedOtherUuid, threadMessages]);
 
+  /**
+   * Full v2 peer identity for the safety number: the newest decrypted inbound `fscp2:` wire that
+   * carries the sender device-key bundle. Null keeps the modal on the v1 Ed25519 path.
+   */
+  const peerV2Identity = useMemo(() => {
+    if (!pendingSafetyNumber || pendingSafetyNumber.peerUuid !== selectedOtherUuid) return null;
+    return peerV2IdentityFromThread(threadMessages, decryptedById);
+  }, [decryptedById, pendingSafetyNumber, selectedOtherUuid, threadMessages]);
+
+  /** Own v2 identity of the open device bundle; null when the material is absent or unreadable. */
+  const loadViewerV2Identity = useCallback(async (): Promise<SafetyNumberV2Identity | null> => {
+    const viewer = me?.userUuid?.trim();
+    if (!viewer) return null;
+    try {
+      const facade = await getV2Facade(viewer);
+      return v2OwnIdentityFromDeviceBundle(facade.deviceBundle());
+    } catch {
+      return null;
+    }
+  }, [me?.userUuid]);
+
   useEffect(() => {
     setReplyTo(null);
   }, [selectedOtherUuid, selectedGroupUuid]);
@@ -4442,6 +4472,18 @@ function MessagesChatInner() {
                 </p>
               ) : null}
               {threadLoading ? <p className={emptyHintStyles.hint}>Загрузка…</p> : null}
+              {openChatHeader.kind === "dm" ? (
+                <MessagesIdentityWarningsBanner
+                  warnings={identityWarningsForPeer(identityWarnings, selectedOtherUuid ?? "")}
+                  peerDisplayName={openChatHeader.title}
+                  onDismiss={dismissIdentityWarning}
+                  onVerify={
+                    selectedOtherUuid
+                      ? () => openSafetyNumberModal(selectedOtherUuid, openChatHeader.title)
+                      : undefined
+                  }
+                />
+              ) : null}
             </div>
 
             <div className={styles.messagesChatScrollShell}>
@@ -5177,6 +5219,8 @@ function MessagesChatInner() {
         peerUserUuid={pendingSafetyNumber?.peerUuid ?? ""}
         keysReady={localE2eReady}
         peerIdentityPublicKeyBase64Url={peerIdentityPublicKeyB64}
+        peerV2Identity={peerV2Identity}
+        loadViewerV2Identity={loadViewerV2Identity}
         onClose={closeSafetyNumberModal}
       />
 

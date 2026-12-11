@@ -124,6 +124,8 @@ function fakeFacade(log: FacadeLog, options: FakeFacadeOptions = {}): FscpV2Faca
     establishInbound: async () => unexpected("establishInbound"),
     sendDm: async () => unexpected("sendDm"),
     receiveDm: async () => unexpected("receiveDm"),
+    receiveDmChecked: async () => unexpected("receiveDmChecked"),
+    receiveDmPreview: async () => unexpected("receiveDmPreview"),
     retryPendingSend: async () => unexpected("retryPendingSend"),
     setTransport: (handler) => {
       log.order.push("transport");
