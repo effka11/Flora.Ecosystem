@@ -1,6 +1,6 @@
 # Flora — сетка UI (квант и шаблоны)
 
-**Статус:** действует для DOM-шеллов `apps/web` и `apps/gov` (CSS-раскладка) и их view-layer. Решение DOM-first — [`next_architecture.md`](../../next_architecture.md) §7.2: FGCE Trellis применяется к кастомным визуальным поверхностям и островам, а не к DOM-страницам. Квант 5/15 и `s = k / 5` сохраняются. Закон пикселя — [`fgce.md`](../fgce/fgce.md): целый sPx, без `round(N × s)` как определения единицы, без дробного origin и без полуклетки.
+**Статус:** действует для DOM-шеллов `apps/web` и `apps/gov` (CSS-раскладка) и их view-layer. Решение DOM-first — [`next_architecture.md`](../../next_architecture.md) §7.2: FGCE Trellis применяется к кастомным визуальным поверхностям и островам, а не к DOM-страницам. Квант 5/15 и `s = k / 5` сохраняются. Закон пикселя — [`fgce.md`](../fgce/fgce.md): целый sPx, без `round(N × s)` как определения единицы, без дробного origin и без полуклетки. **Размещение клиентского UI — [`client_trellis.md`](client_trellis.md) (ADR-28): край бокса по умолчанию на fine-линии, nudge — только явное исключение из ledger.**
 
 Ниже сохранены прежние правила CSS-раскладки: квант 5/15, эталонный чертёж web, дискретное масштабирование `s`, семьи шаблонов. Числа шаблонов (список `s`, пороги mobile) живут только в машинном SoT — [`packages/flora_design`](../../packages/flora_design) (`@flora/design`, `flora_grid_templates.ts`). Здесь — правила, не вторая таблица.
 
@@ -70,6 +70,7 @@
 | Слой | Файл | Роль |
 |------|------|------|
 | Закон | этот документ | квант, семьи, камера, запреты |
+| Закон размещения | [`client_trellis.md`](client_trellis.md) | рёбра, nudge, дерево боксов, гейты (ADR-28) |
 | Design-SoT | `design/grid.json` | machine-readable источник кванта, шаблонов и `sPx`-лестницы (ADR-04, P4-1a) |
 | Генерация | `libs/flora_tokens` | Rust/CSS-константы из `design/grid.json`; parity/drift-тесты |
 | Runtime TS (переходный) | `packages/flora_design` (`flora_grid_templates.ts`) | `pickGridTemplate`, `placeGridCanvas`, `sPx`; список шаблонов читается из SoT при генерации |

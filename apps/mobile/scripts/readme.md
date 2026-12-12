@@ -16,12 +16,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File apps/mobile/scripts/build_fl
 The script runs the equivalent of
 
 ```text
-cargo build -p flora-client-ffi --release --target aarch64-linux-android
-cargo build -p flora-client-ffi --release --target armv7-linux-androideabi
-cargo build -p flora-client-ffi --release --target x86_64-linux-android
+cargo build -p flora-client-ffi --release --features fcs2 --target aarch64-linux-android
+cargo build -p flora-client-ffi --release --features fcs2 --target armv7-linux-androideabi
+cargo build -p flora-client-ffi --release --features fcs2 --target x86_64-linux-android
 ```
 
-and copies `libflora_client_ffi.so` into `modules/flora_client_ffi/android/src/main/jniLibs/`
+The `fcs2` feature is required for the v2 command/event ABI; a default-feature build yields a
+library without v2 dispatch.
+
+The script copies `libflora_client_ffi.so` into `modules/flora_client_ffi/android/src/main/jniLibs/`
 (`arm64-v8a`, `armeabi-v7a`, `x86_64`). It fails with an actionable message when the NDK, a Rust
 target or `cargo-ndk` is missing.
 

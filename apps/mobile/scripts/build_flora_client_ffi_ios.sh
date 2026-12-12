@@ -35,9 +35,10 @@ fi
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 
 pushd "$repo" >/dev/null
-cargo build -p flora-client-ffi --release --target aarch64-apple-ios
-cargo build -p flora-client-ffi --release --target aarch64-apple-ios-sim
-cargo build -p flora-client-ffi --release --target x86_64-apple-ios
+# `--features fcs2` is required for the v2 command/event ABI; a default-feature build has no v2 dispatch.
+cargo build -p flora-client-ffi --release --features fcs2 --target aarch64-apple-ios
+cargo build -p flora-client-ffi --release --features fcs2 --target aarch64-apple-ios-sim
+cargo build -p flora-client-ffi --release --features fcs2 --target x86_64-apple-ios
 popd >/dev/null
 
 mkdir -p "$headers" "$target_dir/ios-simulator-universal/release"

@@ -1,4 +1,4 @@
-//! Порт `Flora.Shared` — низкоуровневые утилиты без бизнес-логики (AGENTS.md).
+//! Порт `Flora.Shared` — низкоуровневые утилиты без бизнес-логики (agents.md).
 //!
 //! Паритет с C# доказывается golden-векторами `documents/test-vectors/backend-parity/`
 //! (генерация из эталона: `scripts/generate_golden_vectors.ps1`).

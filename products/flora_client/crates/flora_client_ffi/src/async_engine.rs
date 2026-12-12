@@ -91,6 +91,9 @@ pub(crate) enum AsyncJob {
     /// `fscp.v2.receiveDm` (`feature = "fcs2"`).
     #[cfg(feature = "fcs2")]
     V2ReceiveDm(FscpV2ReceiveDmRequest),
+    /// `fscp.v2.receivePreview` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2ReceiveDmPreview(FscpV2ReceiveDmRequest),
     /// `fscp.v2.deviceBundles` (`feature = "fcs2"`).
     #[cfg(feature = "fcs2")]
     V2DeviceBundles(FscpV2DeviceBundlesRequest),
@@ -262,6 +265,9 @@ pub(crate) enum JobOutcome {
     /// The verdict of a v2 receive.
     #[cfg(feature = "fcs2")]
     V2Received(FscpV2ReceivedDto),
+    /// The verdict of a non-persisting v2 receive preview.
+    #[cfg(feature = "fcs2")]
+    V2ReceivedPreview(FscpV2ReceivedDto),
     /// The two public §3.2 device bundles of a v2 read.
     #[cfg(feature = "fcs2")]
     V2DeviceBundles(FscpV2DeviceBundlesDto),
@@ -306,6 +312,9 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
         }
         AsyncJob::V2ReceiveDm(request) => {
             return crate::fscp_v2_jobs::receive_dm(request_id, request);
+        }
+        AsyncJob::V2ReceiveDmPreview(request) => {
+            return crate::fscp_v2_jobs::receive_dm_preview(request_id, request);
         }
         AsyncJob::V2DeviceBundles(request) => {
             return crate::fscp_v2_jobs::device_bundles(request_id, request);
@@ -398,6 +407,7 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
         | AsyncJob::V2EstablishInbound(_)
         | AsyncJob::V2SendDm(_)
         | AsyncJob::V2ReceiveDm(_)
+        | AsyncJob::V2ReceiveDmPreview(_)
         | AsyncJob::V2DeviceBundles(_)
         | AsyncJob::V2SafetyNumber(_)
         | AsyncJob::V2SendRetry(_)
@@ -443,6 +453,10 @@ fn build_completion(request_id: u64, outcome: JobOutcome) -> Completion {
         JobOutcome::V2Sent(event) => event_completion(event_kind::FSCP_V2_SENT, &event),
         #[cfg(feature = "fcs2")]
         JobOutcome::V2Received(event) => event_completion(event_kind::FSCP_V2_RECEIVED, &event),
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2ReceivedPreview(event) => {
+            event_completion(event_kind::FSCP_V2_RECEIVED_PREVIEW, &event)
+        }
         #[cfg(feature = "fcs2")]
         JobOutcome::V2DeviceBundles(event) => event_completion(event_kind::FSCP_V2_BUNDLES, &event),
         #[cfg(feature = "fcs2")]

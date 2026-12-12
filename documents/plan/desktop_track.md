@@ -21,7 +21,7 @@
 
 | Входит | Не входит |
 | --- | --- |
-| `apps/social_desktop` / `apps/gov_desktop` — host, окно, ввод, платформа (reserved) | `apps/social_web`, `apps/gov_web`, `apps/social-mobile` |
+| `apps/social_desktop` / `apps/gov_desktop` — host, окно, ввод, платформа (reserved) | `apps/social_web`, `apps/gov_web`, `apps/mobile` |
 | `fgce` + `fgce-wasm` — единственный engine | второй движок/растр |
 | `libs/ui-contracts` (`canvas`, `text`) | Track A-зависимость от contracts |
 | `libs/fgui` features `min`/`full` | FGCE/fgui на Mobile |

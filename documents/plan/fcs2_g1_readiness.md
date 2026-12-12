@@ -100,7 +100,9 @@ checkout form.
   gate → step-up → bootstrap → reload journey is not recorded as one run.
 - **No device evidence for FCS-2 send/receive.** Mobile UI (`5b-mobile`) and `P7-4b` need
   devices; the device path stays blocked by ADR-27 (web bootstrap + approve + active bundle),
-  and wave 137 notes that live delivery into an already open thread needs a reload.
+  and wave 137 notes that live delivery into an already open thread needs a reload. Wave 143
+  mounted the identity-warning and safety-number UI in the DM screen (§10); the open item is
+  device evidence, not UI code.
 - **No CI confirmation.** No CI run was observed for the current tree; the last observed runs
   on other commits were `failure`. Local gates are the only green evidence recorded here.
   `FCS2-G1` closes only after the environment-gated items and the FFI cross-build are green.
@@ -183,3 +185,48 @@ checkout form.
   or `ANR` in logcat.
 - **Non-claims.** iOS FFI, CI, the browser cutover journey and a 16 KiB ffmpeg-kit replacement are
   unchanged/outstanding. `FCS2-G1` stays open.
+
+## 10. Wave 143 delta: mobile UI и FFI-артефакт (2026-12-12)
+
+- **Mobile UI смонтирован.** В `apps/mobile/app/(tabs)/messages/[conversationUuid].tsx` подключены
+  оба слоя: `onIdentity` пишет предупреждения в process-local очередь, peer-scoped список питает
+  `V2IdentityWarningBanner`, пункт меню открывает `V2SafetyNumberModal`, а состояние
+  `idle|loading|ready|unavailable|error` собирается через `createV2ChatSafetyController` +
+  `createV2SafetyService` + `createV2SafetyStateStorage`; wire собеседника – новейший inbound
+  `fscp2:` из загруженных сообщений. Новые контроллеры `v2_chat_warnings.ts` и `v2_chat_safety.ts`
+  покрыты 26 тестами; full mobile 1713/1713 (147 файлов), typecheck pass, eslint 0 errors
+  (8 pre-existing warnings). Это UI-гейт: device E2E им не закрывается.
+- **FFI-артефакт и дефект build-скриптов.** `apps/mobile/scripts/build_flora_client_ffi_android.ps1`
+  и `..._ios.sh` собирали `flora-client-ffi` без `--features fcs2`, поэтому собранная скриптом
+  библиотека не содержала v2 dispatch (event 18 / command 21 и все более ранние v2-команды).
+  В `android/src/main/jniLibs` файла `libflora_client_ffi.so` не было вовсе (gitignored output),
+  и dev-APK от 2026-12-12 11:17 его не содержал, то есть `floraV2Runtime.available()` на
+  устройстве был бы false. Wave 143 пересобрала три ABI с `--features fcs2` (`cargo ndk`):
+  `arm64-v8a` 3 427 696 B, `armeabi-v7a` 2 400 180 B, `x86_64` 3 556 080 B, `LOAD Align 0x4000`;
+  wave 143d добавила `--features fcs2` в оба скрипта, README обновлён.
+- **Device-проверка остаётся blocked.** `adb devices` пуст; упаковка `libflora_client_ffi.so` в APK
+  теперь доказана (wave 145b, 6/6 библиотек), а install guard не даёт переустановить APK со старой
+  библиотекой (wave 145a); при этом APK не установлен и не запущен, device E2E по-прежнему blocked.
+- **Workspace-гейты (wave 144a, 2026-12-12).** Полный прогон на текущем дереве: `cargo fmt --all --check` pass; clippy workspace `--all-targets` default и `--features fcs2` — 0 warnings; workspace tests default **3201 passed / 0 failed / 7 ignored**, fcs2 **4025 / 0 / 7**; `cargo deny check` — advisories/bans/licenses/sources ok; архитектура 79 crates; purity 3 crates / 133 файла / 0 нарушений; feature map exact, self-test 48/48; `npm run ci` — 5 workspaces, **2708 passed / 0 failed / 5 skipped**; paths 3566/0; doc-lint 157/0. Числа mobile выше – из acceptance wave 143.
+- **APK и install guard (wave 145).** `scripts/mobile_android_env.ps1` получил
+  `Test-FloraClientFfiAndroidNativePresent` (существование
+  `apps/mobile/modules/flora_client_ffi/android/src/main/jniLibs/arm64-v8a/libflora_client_ffi.so`
+  + freshness к `Cargo.lock`, `products/flora_client/crates/flora_client_native`,
+  `products/flora_client/crates/flora_client_ffi`) и `Ensure-FloraClientFfiAndroidNative`
+  (пересборка через `apps/mobile/scripts/build_flora_client_ffi_android.ps1`, post-build проверка),
+  а `scripts/mobile_install_debug_android.ps1` вызывает guard до Gradle и учитывает
+  `$clientFfiJustBuilt` в skip- и uninstall-условиях. Обе функции резолвятся, `present=True` на
+  текущем дереве, PowerShell parse 0 ошибок у обоих файлов, `git diff --check` clean; сам
+  install-скрипт не запускался (нет adb-устройства, скрипт делает destructive prebuild). Упаковка
+  проверена сборкой: development debug APK собран из этого дерева без устройства machine-local
+  wrapper `local/build_dev_apk_wave145.ps1` (env init, `APP_VARIANT=development`, NDK
+  27.1.12297006, prebuild, `gradlew :app:assembleDebug`) – `BUILD SUCCESSFUL in 4m 51s`
+  (894 tasks, exit 0), APK `apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`
+  443 014 146 B, mtime 2026-12-12 13:27:55. `zipinfo` – 6/6 ожидаемых библиотек:
+  `lib/{arm64-v8a,armeabi-v7a,x86_64}/libflora_client_ffi.so` и `libfscp_mobile_ffi.so`. После
+  сборки `apps/mobile/android` возвращён к HEAD (untracked `java/social/flora/mobile/dev/` и
+  `libs/ffmpeg-kit-full-gpl.aar` удалены), `git status --porcelain -- apps/mobile/android` пуст;
+  сгенерированного dev-flavor в дереве нет, поэтому `assembleDebug` повторяется тем же
+  wrapper-скриптом, готовый APK остаётся на диске и не коммитится.
+- **Статус.** `FCS2-5b` остаётся `partial`, `FCS2-5a` открыт по mobile device evidence,
+  `FCS2-G1`/`FCS2-G2` не закрыты.

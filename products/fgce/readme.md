@@ -18,7 +18,7 @@ FGCE рисует по одному кадру: хост отправляет з
 | [`changelog.md`](changelog.md) | история версий и ограничения `0.2.1` |
 | [`docs/migration_0.2.0.md`](docs/migration_0.2.0.md) | переход с `0.1.0-alpha`: палитра, `Center`, `Peak`, дробная ширина, подписи, иконки |
 | [`release.md`](release.md) | чек-лист выпуска, ворота и запись проверки |
-| [`LICENSE`](LICENSE) | GNU AGPL v3 only (AGPL-3.0-only) |
+| [`LICENSE`](license) | GNU AGPL v3 only (AGPL-3.0-only) |
 | [`notice.md`](notice.md) | copyright, условия AGPLv3 §7 и товарные знаки |
 
 ## Состав
@@ -105,5 +105,5 @@ fgce = { path = "third_party/fgce", version = "=0.2.1" }
 (`tests/conformance`) — части этого workspace. Геометрия страниц, измерение
 текста, ввод и презентация принадлежат хосту и здесь не поставляются.
 
-`LICENSE` и `notice.md` лежат в каталоге крейта и едут вместе с ним: копия
+`license` и `notice.md` лежат в каталоге крейта и едут вместе с ним: копия
 `crates/fgce` остаётся лицензионно полной без корня репозитория.

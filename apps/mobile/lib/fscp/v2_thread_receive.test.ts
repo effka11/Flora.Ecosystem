@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { MsgMessageDto } from "@flora/client-core/contracts";
 import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
@@ -10,6 +10,7 @@ import type {
 } from "../../modules/flora_client_ffi/src/v2_host";
 import type { V2SenderFacts } from "./v2_sender_facts";
 import { createV2ThreadReceive, type V2ThreadReceiveDeps } from "./v2_thread_receive";
+import type { V2ReceiveIdentityInfo } from "./v2_wire_receive";
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
 const SENDER = "22222222-2222-4222-8222-222222222222";
@@ -51,6 +52,19 @@ const OPENED_RESULT: FscpV2HostReceiveResult = {
   rejection: null,
   senderIdentity: null,
   identityVerdict: null,
+};
+
+const OPENED_FIRST_CONTACT_RESULT: FscpV2HostReceiveResult = {
+  outcome: "opened",
+  plaintext: PLAINTEXT_RAW,
+  rejection: null,
+  senderIdentity: {
+    ed25519PublicKeyBase64Url: "ed-public",
+    keyEpochId: "epoch-1",
+    mlDsa65PublicKeyBase64Url: "ml-dsa-public",
+    userUuid: SENDER,
+  },
+  identityVerdict: "firstContact",
 };
 
 const STORED_RESULT: FscpV2HostReceiveResult = {
@@ -128,6 +142,7 @@ function adapterOf(options: {
   host?: ThreadHost | null;
   nowUnixSeconds?: () => number;
   senderFacts?: SenderFactsSeam;
+  onIdentity?: (info: V2ReceiveIdentityInfo) => void;
 }): Adapter {
   const hostFactoryCalls = { count: 0 };
   const deps: V2ThreadReceiveDeps = {
@@ -140,6 +155,7 @@ function adapterOf(options: {
       ? { nowUnixSeconds: options.nowUnixSeconds }
       : {}),
     ...(options.senderFacts !== undefined ? { senderFacts: options.senderFacts } : {}),
+    ...(options.onIdentity !== undefined ? { onIdentity: options.onIdentity } : {}),
   };
   return {
     receive: createV2ThreadReceive(deps),
@@ -337,6 +353,32 @@ describe("createV2ThreadReceive", () => {
     };
     expect(rejection.requests).toEqual([expectedRequest]);
     expect(syncThrow.requests).toEqual([expectedRequest]);
+  });
+
+  it("forwards the identity sink through the row adapter", async () => {
+    const { host } = recordingHost(OPENED_FIRST_CONTACT_RESULT);
+    const sink = vi.fn<(info: V2ReceiveIdentityInfo) => void>();
+    const { receive } = adapterOf({ host, onIdentity: sink });
+
+    await expect(receive(message(WIRE))).resolves.toEqual(PLAINTEXT);
+
+    expect(sink).toHaveBeenCalledTimes(1);
+    expect(sink).toHaveBeenCalledWith({
+      verdict: "firstContact",
+      userUuid: SENDER,
+      deviceUuid: SENDER_DEVICE,
+    });
+  });
+
+  it("does not report a row without a wire", async () => {
+    const { host, requests } = recordingHost(OPENED_FIRST_CONTACT_RESULT);
+    const sink = vi.fn<(info: V2ReceiveIdentityInfo) => void>();
+    const { receive } = adapterOf({ host, onIdentity: sink });
+
+    await expect(receive(message("   "))).resolves.toBeNull();
+
+    expect(sink).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
   });
 
   it("does not ask the resolver for a non-v2 wire", async () => {

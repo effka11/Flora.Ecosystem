@@ -35,7 +35,7 @@
 | 23 | Migration manifest | import/discard per kind | FSCP owner | pre-execution §4 | |
 | 24 | `tools/architecture.toml` | schema + owner + generator | architect | pre-execution §6 | |
 | 25 | Execution plan | agent waves + review + verification budget | architect | pre-execution §1 | 2026-11-12 |
-| 26 | Route list | Tier 1 = 9 screens + root; Stage 2A consumers `/feed` + `/login`; `/messages` Tier 2 committed: W2d domain-only, production W7b2a2; Tier 2 non-chat after G2 (outside W7c DoD); Gov W8; Tier 3 deferred | web lead + product owner | `committed_routes.md` | 2026-11-12 |
+| 26 | Route list | Tier 1 = 9 screens + root; Stage 2A consumers `/feed` + `/login`; `/messages` Tier 2 committed: W2d domain-only, production W7b2a2; Tier 2 non-chat after G2 (outside W7c DoD); Gov W8; Tier 3 deferred. **Superseded 2026-12-12: §1.2 item 44 (Tier 2 — committed, ADR-29).** | web lead + product owner | `committed_routes.md` | 2026-11-12 |
 | 27 | Execution capacity | AI-implemented; speed not priority; agent waves/review/verification/context budget fixed; verification not cut | architect | ADR-20 §1; transition W0a | 2026-11-12 |
 | 28 | Chat wasm budget | `chat` ≤1.3 MB compressed / startup ≤300 ms target; **UI sub-budget ≤0.7 MB compressed inside 2.0 MB route group**; W0a spike must measure full `chat+UI` route group; fallback — lazy crypto worker/module, route-group split or ADR; no silent increase | Flora.Client owner + perf owner | `budgets.md` feasibility note | 2026-11-12 |
 | 29 | Execution errata (B) | `W2c1` split: `W2c1a` Stage 2A; `W2c1b` Stage 2B after `W7b2a2`; `W7c` depends on `W2c1b`; estimates re-scope pending; no product scope change | architect + FSCP owner + product owner | this record; transition | 2026-11-12 |
@@ -52,22 +52,32 @@
 | 33 | Baseline rows 1–29 | Web/Mobile baseline filled and signed (измерено или `N/A (new artifact)` по `baseline_capture.md` §1.8); Desktop rows 30–32 — не W0b blocker | perf/CI | `baseline_capture.md` | pending |
 | 34 | Normative doc sign-off | `legacy_state_migration.md` (FSCP + client + security), `client_state_envelope.md` (item 20/23), `signed_urls.md` (media + security; ADR-10 accepted 2026-11-22 content) | FSCP + client + security + media | sign-off tables | ADR-10 content 2026-11-22; sign-offs pending |
 | 35 | Native media sign | `flora-api` native public `POST /media/sign` (Bearer/rate-limit/access); media origin cookie-free; media-byte internal | media + security | `signed_urls.md` §4.1 | W0a target |
-| 36 | Residual topology | После `W7c` Rust shell — единственная browser auth edge; Next.js — upstream renderer за shell; Tier 2 non-chat/Tier 3 вне 0-TS DoD; `W7b2a1` — Tier 1 only | web + product | `committed_routes.md` | W0a target |
+| 36 | Residual topology | После `W7c` Rust shell — единственная browser auth edge; Next.js — upstream renderer за shell; Tier 2 non-chat/Tier 3 вне 0-TS DoD; `W7b2a1` — Tier 1 only. **Superseded 2026-12-12: §1.2 item 45 (Tier 2 committed; W7b2a1 — Tier 1 + Tier 2).** | web + product | `committed_routes.md` | W0a target |
 | 37 | StateKind registry | `tools/architecture.toml` `state_kinds` + CI uniqueness/owner | architect | item 24 extension | W0a target |
 | 38 | `profile_id` / key meta | `profile_id` per origin; `ClientStateKeyMeta` MAC includes `account_id`/`profile_id` | client + security | `client_state_envelope.md` §3/§4 | W0a target |
 | 39 | Next.js transitional security | Owner web + security; critical/high CVE patch SLA fixed in W0a; Next.js supported until `W7c`; decommission gate | web + security | `next_architecture.md` §9.2; W7c | pending |
+
+## 1.2. 2026-12-12 end-state errata (append-only)
+
+Items 26/36 остаются историческим baseline 2026-11-12 и не переписываются; действующие значения — строки ниже.
+
+| # | Item | Decision | Owner | Evidence | Date |
+| --- | --- | --- | --- | --- | --- |
+| 44 | Route list end-state (errata к item 26) | Tier 2 non-chat — committed, входит в `W7b2a1`/`W7c` 0-TS DoD; `apps/web/app` — 22 page-файла, Gov — 10; Tier 3 — вне DoD; `committed_routes.md` обновлён | web lead + product owner | [`ADR-29`](../adr/adr_29_client_end_state.md); `implementation_plan.md` §18 | 2026-12-12 |
+| 45 | Residual topology (errata к item 36) | После `W7c` Next.js остаётся только для Tier 3; `W7b2a1` — Tier 1 + Tier 2 non-chat; no residual для инвентаря | web + product | [`ADR-29`](../adr/adr_29_client_end_state.md); `committed_routes.md` | 2026-12-12 |
+| 46 | Client trellis + visual parity | Размещение web/Gov/mobile — fine-клетки, nudge — только ledger; visual parity и data-plane parity — гейты cutover | design + web + mobile | [`ADR-28`](../adr/adr_28_client_trellis.md), [`visual_parity.md`](visual_parity.md) | 2026-12-12 |
 
 ## 2. W0b entry checklist
 
 **Граница:** чек-лист смешивает entry criteria и первые W0b-коммиты. Decision/baseline/signature-пункты закрывает W0a (P0); scaffold-пункты (`artifacts/contracts`, `apps/_shared`, `architecture.toml`, CI scopes, validator) — первые коммиты W0b (P1). Разграничение — [`implementation_plan.md`](implementation_plan.md) §3–§4.
 
 - [ ] Все W0a items closed или waived с owner/date; **ADR-10/11/14 accepted 2026-11-22 (content; named sign-off pending); ADR-09/12/13/15 acceptance/waiver recorded (item 30)**; **items 31–39 гейтят зависимые волны: ADR-10 accepted before chat; ADR-04 accepted before W6b; native media/residual/state-kind/profile/Next.js SLA — before their waves.**
-- [ ] Stage 2A full + W2d/chat committed записаны; **W2d — domain-only, production chat W7b2a2**; W9e removal — committed route list (Tier 1 + chat), residual отсутствует.
+- [ ] Stage 2A full + W2d/chat committed записаны; **W2d — domain-only, production chat W7b2a2**; W9e removal — committed route list (Tier 1 + Tier 2 + chat), residual отсутствует.
 - [ ] FSCP cutover consumer/rollback decision signed; legacy migration spec + fixtures (`fscp.profile`/`fscp.session`/`fscp.keyBackup`).
 - [ ] Media signing per media-owning module + requester access + media-byte route internal; logout refresh revocation.
 - [ ] Crate/feature budget accepted; OTA/migration manifest/architecture.toml/execution plan closed.
 - [x] ADR-16 rev 20 + errata accepted; ADR-20 accepted.
-- [x] Web Tier 1 signed; Gov Tier 1 — W8 start gate.
+- [x] Web Tier 1 — recorded; signature waived 2026-11-26 (§1.2); Gov Tier 1 — recorded; signature waived 2026-11-26.
 - [ ] `artifacts/contracts` scaffold создан; `artifacts/contracts/{shell,bff,bridge}` SoT paths зафиксированы.
 - [ ] `apps/_shared` split выполнен (web/desktop).
 - [ ] `tools/architecture.toml` schema + owner генератора.
@@ -192,6 +202,7 @@ Append-only: items 1–39 не переписываются. Директива 
 | P6-3b wipe | Sealed-vault wipe data-loss pre-accepted для состояния, покрытого key-backup restore; непокрытое состояние — residual-запись до wipe | user directive 2026-11-26 | 2026-11-26 |
 | P6-5 residual topology | Текущий residual list принят на closure без открытых P1/P2; production release — оператор | user directive 2026-11-26 | 2026-11-26 |
 | P3-G / P0-B6 / provisioning / canaries / W7c | Release-чеклист оператора (production import, RPO/drill, messaging/media origin, Redis HA, KMS, 30-day canary, W7c-измерения); не блокируют реализацию | user directive 2026-11-26 | 2026-11-26 |
+| End-state scope | Tier 2 non-chat (инвентарь `apps/web/app`, 22 page-файла) и Mobile auxiliary (47 файлов) входят в DoD; visual parity с TS-версией — обязательный гейт | user directive 2026-12-12 | 2026-12-12 |
 
 Следствие: P6-2/P6-3a/P6-3b/P6-5/P6-6 code slices идут без ожидания production-гейтов;
 production cutover не объявляется агентом. Реестр — [`human_gates_closure.md`](human_gates_closure.md).

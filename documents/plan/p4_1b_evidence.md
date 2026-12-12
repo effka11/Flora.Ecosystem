@@ -82,7 +82,7 @@ cargo clippy -p flora-ui --features leptos-ssr --all-targets -- -D warnings  # o
 | `apps/_shared/ui/src/components.rs` | spec Link/List/ListItem + CSS |
 | `apps/_shared/ui/src/lib.rs` | public modules/exports |
 | `apps/social_web/view/src/i18n.rs` | server adapter on `flora-ui`; moved into `social-web-view` by P5-3 |
-| `i18n/README.md` | runtime contract |
+| `i18n/readme.md` | runtime contract |
 | `Cargo.toml` / `apps/_shared/ui/Cargo.toml` / `Cargo.lock` | Leptos dependency/features |
 | `documents/plan/implementation_plan.md` | P4-1b wave record |
 

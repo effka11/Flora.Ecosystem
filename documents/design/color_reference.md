@@ -38,7 +38,7 @@
 Монитор приводится к этим условиям и проверяется страницей `tools/monitor_calibration/index.html`
 (генерация: `node tools/monitor_calibration/build.mjs`). Тесты: чёрный и белый клиппинг, гамма 2.2 по шахматке,
 нейтраль серого клина, тёмная лестница токенов, градиенты, 1 px сетка и текст 15 px. Критерии, порядок
-настройки и журнал значений OSD — [`tools/monitor_calibration/README.md`](../../tools/monitor_calibration/README.md).
+настройки и журнал значений OSD — [`tools/monitor_calibration/readme.md`](../../tools/monitor_calibration/readme.md).
 
 Страница показывает канонические sRGB-заливки из `globals.css` и `FLORA_THEME_TOKENS` и сверяет бренд-цвета
 этого документа. Заливки не измеряются: страница проверяет видимость ступеней и отсутствие искажений, абсолютная

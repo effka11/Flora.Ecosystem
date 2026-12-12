@@ -25,6 +25,7 @@ function makeHost(): FakeHost {
     ensureMaterial: unused,
     sendText: unused,
     receiveDm: unused,
+    receiveDmPreview: unused,
     deviceBundles: unused,
     safetyNumber: unused,
     sendRetry: unused,

@@ -2,6 +2,10 @@
 
 **Назначение:** журнал изменений [`next_architecture.md`](../../next_architecture.md). Нормативные решения — в ADR; карта и инварианты — в самом документе. Журнал не является источником истины для текущей архитектуры.
 
+## End-state: full web + mobile migration — 2026-12-12 (ADR-29)
+
+Директива пользователя 2026-12-12: end-state включает полный инвентарь web (Tier 1 + Tier 2 + chat, 22 page-файла), Gov (10) и mobile (47 файлов, включая auxiliary); визуальный паритет с TS-версией и data-plane parity — обязательные гейты. Зафиксировано [`ADR-29`](../adr/adr_29_client_end_state.md): Tier 2 входит в `W7b2a1`/`W7c`, Gov `/moderation` — живой data plane в W8, mobile auxiliary — в `W9c3`/`W9d`; новые страницы после freeze — только Rust/native. Геометрия — [`ADR-28`](../adr/adr_28_client_trellis.md). Evidence — [`visual_parity.md`](visual_parity.md), [`client_trellis.md`](../design/client_trellis.md). Синхронизированы `transition.md`, `committed_routes.md`, `stage2b_rust_ui.md`, `status_matrix.md`, `target_summary.md`, `estimates.md`.
+
 ## Naming rule — ADR-25 — 2026-11-22 (docs-only)
 
 Введено правило путей; product scope, волны и DoD не меняются, кроме добавленной naming-волны.
@@ -9,7 +13,7 @@
 - **ADR-25 accepted.** Все файлы и каталоги — `snake_case`, включая `products/` и `apps/`; `Qwer.Qwer` и аббревиатуры — только отображаемые имена продуктов/проектов; исключения — обязательный формат/generated/frozen/замороженные публичные адреса (`tools/path_names.allowlist.json`).
 - **Волна нормализации — `W6c` / `P6-0`**, посреди плана: после стабилизации путей P4-1b/P5-3 и до `P6-1`/`W7b2a1`; не гейтится G2; mid-wave rename вне неё запрещён; exit — `check_path_names` с пустым baseline.
 - **Не меняются:** HTTP routes, wire/contract IDs, package/crate names, env/DB/i18n/CSS identifiers, `documents/test-vectors/**`, `artifacts/contract-fixtures/**`; корень `Flora.Ecosystem` переименовывает пользователь.
-- **Синхронизированы:** `architecture.md` §1.1/§2.1/§2.8/§4.9/§12, `implementation_plan.md` §0/§2/§2.1/§9/§11.1/§12/§15–§17, `transition.md` §11, `execution_record.md` §1/§4, `status_matrix.md`, `AGENTS.md`, `stage2b_rust_ui.md` §2, ADR-01, `documents/adr/README.md`.
+- **Синхронизированы:** `architecture.md` §1.1/§2.1/§2.8/§4.9/§12, `implementation_plan.md` §0/§2/§2.1/§9/§11.1/§12/§15–§17, `transition.md` §11, `execution_record.md` §1/§4, `status_matrix.md`, `agents.md`, `stage2b_rust_ui.md` §2, ADR-01, `documents/adr/readme.md`.
 
 ## Choices closure rev 21.3 — 2026-11-15 (docs-only)
 
@@ -60,7 +64,7 @@
 - **0 TS.** Web — Leptos; Mobile — native Kotlin/Swift; TS/Expo удаляются до `W9d`/`W9e`; Kotlin/Swift UI — target, не residual. `products/fscp/ts` — W2c1b; `@flora/client-core`/`packages/flora_design` — W9e.
 - **W9 re-scope.** W9a core/FFI + bridge + native shell; W9b native modules; W9c1 native auth/tabs (M1); W9c2 native messages; W9c3 native feed/profile/settings (M2); W9d cutover/Expo removal; W9e TS removal.
 - **Оценки.** Mobile native ×2 — rebaseline в W0a; числа — только `estimates.md`; Stage 1 + Stage 2A — первая ценность.
-- **Синхронизированы:** `next_architecture.md` (rev 21), `ADR-22`, `ADR-19`, `ADR-17`, `documents/adr/README.md`, `status_matrix.md`, `target_summary.md`, `transition.md`, `estimates.md`, `implementation_plan.md`.
+- **Синхронизированы:** `next_architecture.md` (rev 21), `ADR-22`, `ADR-19`, `ADR-17`, `documents/adr/readme.md`, `status_matrix.md`, `target_summary.md`, `transition.md`, `estimates.md`, `implementation_plan.md`.
 - **Review revision (2026-11-14):** key lifecycle clarified (plaintext/raw keys never leave origin; encrypted device-recovery envelope allowed per §9.2.2); native token binding gate clarified (W9c1 non-production until closed); FFI event delivery fixed as callback wake-only + `ffi_poll_events`; lazy crypto worker — ADR/exception only; §5 Stage 2A/2B seam split; §8.1 feature composition rename; §8.2 W2c1a/W2c1b gate split; doc-drift fixes (duplicate rev 21 labels, budgets §12, Desktop ADR-22, target-summary paths/numbers, architecture duplicate row).
 
 ## Review closure rev 21.1 — 2026-11-14 (docs-only)
@@ -205,7 +209,7 @@ Product scope, числа и статусы ADR не меняются. Пров�
 
 ## Review closure rev 20.1 — 2026-11-11
 
-Независимое ревью rev 20 закрыло остаточные швы без смены product scope. **End-state closure:** W7c удаляет Next.js только для committed non-chat routes; chat residual без W2d; Gov — отдельное committed W8; `@flora/client-core` removal tracks last TS consumer. **Auth edge:** Rust shell — front-door с W7a; Next.js — upstream renderer с signed `UpstreamContext` (`aud=web-upstream`, TTL ≤ 30 s) и `/_internal/upstream/*`; no cookies/CSP/CSRF from Next.js. **DEK keyring:** DEK per `kind`, `ClientStateKeyMeta` per kind, `writes`/limit/state per kind, KEK shared; mixed-kind rotation тест. **Entry contract:** production `wasm-entry` экспортирует только `start`/`hydrate`/`on_sw_message`/`on_browser_event` + `entry_abi_version`; Mobile `flora-client-host` — отдельный entry contract. **Ownership:** `bff-contract` — behavior/policy; `shell-contract` — wire + SSE envelope + `UpstreamContext`. **No-JS auth:** proactive refresh перед любым запросом incl. POST; no replay после upstream 401; CSRF stable per session. **CSP/TT:** spike/G1/G2 gates `style-src-attr 'none'` + TT. **FCS split:** W1a — FCS-1 only; ML-KEM/ML-DSA — feature `fcs2`. **UI budget:** route-group 2.0 MB cap + UI sub-budget W0a + full-route-group spike. **Logout/isolation/epoch:** `bridge:lock/logout`; `flora-api` separate endpoint mandatory; FSCP restore epoch check. Обновлены `next_architecture.md` §0.5/§1/§5/§7.2/§8/§9.2/§10.1/§12–13, ADR-16/18/19/20, `documents/adr/README.md`, `stage2b_rust_ui.md`, `committed_routes.md`, `pre_execution_decisions.md`, `status_matrix.md`, `transition.md`, `budgets.md`, `signed_urls.md`, `client_state_envelope.md`, `target_summary.md`, `reading_order.md`.
+Независимое ревью rev 20 закрыло остаточные швы без смены product scope. **End-state closure:** W7c удаляет Next.js только для committed non-chat routes; chat residual без W2d; Gov — отдельное committed W8; `@flora/client-core` removal tracks last TS consumer. **Auth edge:** Rust shell — front-door с W7a; Next.js — upstream renderer с signed `UpstreamContext` (`aud=web-upstream`, TTL ≤ 30 s) и `/_internal/upstream/*`; no cookies/CSP/CSRF from Next.js. **DEK keyring:** DEK per `kind`, `ClientStateKeyMeta` per kind, `writes`/limit/state per kind, KEK shared; mixed-kind rotation тест. **Entry contract:** production `wasm-entry` экспортирует только `start`/`hydrate`/`on_sw_message`/`on_browser_event` + `entry_abi_version`; Mobile `flora-client-host` — отдельный entry contract. **Ownership:** `bff-contract` — behavior/policy; `shell-contract` — wire + SSE envelope + `UpstreamContext`. **No-JS auth:** proactive refresh перед любым запросом incl. POST; no replay после upstream 401; CSRF stable per session. **CSP/TT:** spike/G1/G2 gates `style-src-attr 'none'` + TT. **FCS split:** W1a — FCS-1 only; ML-KEM/ML-DSA — feature `fcs2`. **UI budget:** route-group 2.0 MB cap + UI sub-budget W0a + full-route-group spike. **Logout/isolation/epoch:** `bridge:lock/logout`; `flora-api` separate endpoint mandatory; FSCP restore epoch check. Обновлены `next_architecture.md` §0.5/§1/§5/§7.2/§8/§9.2/§10.1/§12–13, ADR-16/18/19/20, `documents/adr/readme.md`, `stage2b_rust_ui.md`, `committed_routes.md`, `pre_execution_decisions.md`, `status_matrix.md`, `transition.md`, `budgets.md`, `signed_urls.md`, `client_state_envelope.md`, `target_summary.md`, `reading_order.md`.
 
 ## Spec revision rev 20.2 — 2026-11-12
 
@@ -295,7 +299,7 @@ Product scope, числа и статусы ADR не меняются. Пров�
 
 ## Ревизия 3 — 2026-11-10
 
-Ревизия 3 закрывает дыры независимого ревью по осям «простота / чистота / оптимизация»: canvas-трек урезан до minimum engine set, введено разделение Track A (DOM) / Track B (canvas), добавлен общий `ui-driver`, read-only порты вместо копий `Snapshot`, зафиксирован SEC-1 хранения ключей, добавлен event-ABI для FFI, снят one-frame lag текста, бюджеты переведены в абсолютные цели W0a, добавлены dehydrated cache и cookie-контракт, пересчитан Mobile и добавлена модель трудозатрат. Решения, ещё не закреплённые ADR, помечены **«предложено (ADR-01…06)»**; каталог ADR — [`documents/adr/`](../adr/README.md).
+Ревизия 3 закрывает дыры независимого ревью по осям «простота / чистота / оптимизация»: canvas-трек урезан до minimum engine set, введено разделение Track A (DOM) / Track B (canvas), добавлен общий `ui-driver`, read-only порты вместо копий `Snapshot`, зафиксирован SEC-1 хранения ключей, добавлен event-ABI для FFI, снят one-frame lag текста, бюджеты переведены в абсолютные цели W0a, добавлены dehydrated cache и cookie-контракт, пересчитан Mobile и добавлена модель трудозатрат. Решения, ещё не закреплённые ADR, помечены **«предложено (ADR-01…06)»**; каталог ADR — [`documents/adr/`](../adr/readme.md).
 
 ## Ревизия 2 — 2026-11-10
 

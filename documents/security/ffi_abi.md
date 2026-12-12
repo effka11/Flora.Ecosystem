@@ -36,7 +36,7 @@ int32_t ffi_poll_events(uint8_t *buffer, size_t capacity, size_t *out_written);
 ### 1.1. Event kinds
 
 Номер — часть ABI: значение не переиспользуется и не перенумеровывается; breaking — новый номер и
-новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 17`, `all_events_mask = 0x1ffff`.
+новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 18`, `all_events_mask = 0x3ffff`.
 Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artifacts/contracts/bridge`, §2.4).
 
 | kind | событие | payload (bridge DTO) | семантика |
@@ -58,10 +58,11 @@ Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artif
 | 15 | `fscp.v2.safetyNumber` | `FscpV2SafetyNumberDto` | §9 safety number: 128 lowercase hex SHA-512 (`fcs2`) |
 | 16 | `fscp.v2.sendRetry` | `FscpV2SendRetryDto` | решение retry/ack для сохранённого wire; точный wire — только у `retryPersistedWire` (`fcs2`) |
 | 17 | `fscp.v2.deviceApproval` | `FscpV2DeviceApprovalDto` | обе половины подписи approving device для нового enrollment (`fcs2`) |
+| 18 | `fscp.v2.receivedPreview` | `FscpV2ReceivedDto` | тот же вердикт приёма, что у `fscp.v2.receiveDm`, вычисленный без записи в стор (`fcs2`) |
 
-- Типизированный результат асинхронной команды (7–17) приходит отдельным событием непосредственно
+- Типизированный результат асинхронной команды (7–18) приходит отдельным событием непосредственно
   перед `command.completed`; оба replay-ятся при идемпотентном повторе `requestId`.
-- events 10–17 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
+- events 10–18 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
   закреплён), но такие события не эмитит никогда.
 
 ## 2. Command ABI
@@ -137,7 +138,7 @@ int32_t ffi_cancel(uint64_t request_id);
 
 ### 2.3. Command kinds
 
-Номер — часть ABI; значения 1–20 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
+Номер — часть ABI; значения 1–21 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
 `FFI_MAX_PAYLOAD` даёт `FFI_PAYLOAD_TOO_LARGE` до разбора.
 
 | kind | команда | payload | исполнение | результат |
@@ -162,10 +163,11 @@ int32_t ffi_cancel(uint64_t request_id);
 | 18 | `fscp.v2.safetyNumber` | `FscpV2SafetyNumberRequest` | асинхронно, `fcs2` | `fscp.v2.safetyNumber` → `command.completed` |
 | 19 | `fscp.v2.sendRetry` | `FscpV2SendRetryRequest` | асинхронно, `fcs2` | `fscp.v2.sendRetry` → `command.completed` |
 | 20 | `fscp.v2.signDeviceApproval` | `FscpV2SignDeviceApprovalRequest` | асинхронно, `fcs2` | `fscp.v2.deviceApproval` → `command.completed` |
+| 21 | `fscp.v2.receivePreview` | `FscpV2ReceiveDmRequest` | асинхронно, `fcs2` | `fscp.v2.receivedPreview` → `command.completed` |
 
 #### FCS-2 (`fcs2`) behavior
 
-- **Feature gate.** Номера 12–20 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
+- **Feature gate.** Номера 12–21 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
   без неё тот же номер даёт `FFI_UNSUPPORTED_KIND` (−3), номер не переиспользуется и не
   смягчается до no-op (`an_unknown_command_kind_is_refused` в `flora_client_ffi/src/lib.rs`).
 - **Execution.** Команды идут на общий worker, подчиняются тому же in-flight limit (`FFI_ASYNC_INFLIGHT_LIMIT`
@@ -183,7 +185,12 @@ int32_t ffi_cancel(uint64_t request_id);
   (anchor совпал) или `firstContact` (anchor отсутствовал) и публичные половины проверенной
   account identity; у bundle-less/replay/stored/duplicate/dropped/rejected — оба `null`.
   Rebind — ошибка приёма, не значение вердикта: `command.completed` `rejected` с
-  `FFI_FSCP_IDENTITY_REBIND` (−12) без result-события. `deviceBundles` отдаёт оба публичных §3.2
+  `FFI_FSCP_IDENTITY_REBIND` (−12) без result-события. `receivePreview` принимает тот же
+  `FscpV2ReceiveDmRequest` и отвечает тем же `FscpV2ReceivedDto`, что `receiveDm`: новых DTO нет,
+  `BRIDGE_SCHEMA_VERSION` остаётся 8, `BRIDGE_ABI_VERSION` — 1. Ядро считает вердикт против копии
+  receive-состояния и не пишет в базовый стор — ни replay-строки, ни сессии, ни D54-anchor;
+  последующий `receiveDm` того же wire по-прежнему `opened`/`firstContact`/`bound`, а не `stored`;
+  ошибки те же, включая rebind −12. `deviceBundles` отдаёт оба публичных §3.2
   бандла сохранённого материала (`pendingBundle` без `accountIdentity`, `activeBundle` с ним);
   отсутствие материала — `rejected` + `FFI_FSCP_ERROR` без result-события. `safetyNumber` считает
   §9 number ядром от двух публичных identity-пар и возвращает ровно 128 lowercase hex; порядок
@@ -236,6 +243,10 @@ Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 8
   `outcome`. D54 rebind — не значение вердикта, а стабильный код отказа:
   `FFI_FSCP_IDENTITY_REBIND = −12` в `command.completed` `rejected`, без result-события, без
   plaintext и без записи; прочие отказы `receiveDm` остаются `FFI_FSCP_ERROR = −11`.
+- Номера preview закреплены в срезе 142a: команда 21 (`fscp.v2.receivePreview`) и событие 18
+  (`fscp.v2.receivedPreview`); таблицы §1.1/§2.3 обновлены тогда же, `COUNT = 18`,
+  `all_events_mask = 0x3ffff`. Payload DTO переиспользованы (`FscpV2ReceiveDmRequest` →
+  `FscpV2ReceivedDto`), новых `$defs` нет, `x-bridge-version` остаётся 8.
 - Новые `$defs` v7: `FscpV2SignDeviceApprovalRequest` (закрытый: `ownerUserUuid`,
   `approvingDeviceUuid`, `approvingDeviceStatus`, `keyEpochId`, `newDeviceUuid`, `newDeviceKeyId`
   и обе публичные signing-половины нового устройства), `FscpV2DeviceApprovalDto` (`requestId`,

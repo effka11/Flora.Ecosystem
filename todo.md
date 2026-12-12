@@ -2,7 +2,7 @@
 
 ## Sideload APK auto-update
 
-Реализовано (см. `Apps/mobile/README.md` § Sideload auto-update):
+Реализовано (см. `apps/mobile/readme.md` § Sideload auto-update):
 
 - Broadcast `app_update` шлёт data-only HIGH FCM + inbox/SSE
 - Native `UpdateCoordinator`: DownloadManager → SHA-256 → WorkManager 10s foreground gate → silent PackageInstaller

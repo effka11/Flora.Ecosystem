@@ -2249,6 +2249,90 @@ mod tests {
             });
         }
 
+        /// The chat-list preview: same DTO and verdict as `receiveDm`, but no replay/session
+        /// consumption, so the thread read still opens the wire.
+        #[test]
+        fn a_receive_preview_matches_the_receive_dto_without_consuming_the_wire() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+
+                let sent = sent_dm(601);
+                let receive = receive_request(&sent.facts_b, &sent.wire, &sent.facts_a);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_RECEIVE_DM_PREVIEW,
+                        605,
+                        &payload(&receive)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(605);
+                let preview = frames_of(&frames, event_kind::FSCP_V2_RECEIVED_PREVIEW);
+                assert_eq!(preview.len(), 1, "one preview event per command");
+                assert_eq!(preview[0]["requestId"].as_u64(), Some(605));
+                assert_eq!(preview[0]["outcome"], "opened");
+                assert_eq!(preview[0]["identityVerdict"], "firstContact");
+                assert!(preview[0]["rejection"].is_null());
+                let preview_plaintext = preview[0]["plaintextJson"]
+                    .as_str()
+                    .expect("the previewed plaintext")
+                    .to_owned();
+                assert!(
+                    preview_plaintext.contains("FCS-2 over the bridge"),
+                    "{preview_plaintext}"
+                );
+                assert_eq!(
+                    completion_for(&frames, 605).expect("completion")["status"],
+                    "ok"
+                );
+
+                // The preview wrote nothing: the thread read opens a fresh first contact with
+                // the same result DTO shape and plaintext.
+                assert_eq!(
+                    command(command_kind::FSCP_V2_RECEIVE_DM, 606, &payload(&receive)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(606);
+                let received = frames_of(&frames, event_kind::FSCP_V2_RECEIVED);
+                assert_eq!(received.len(), 1);
+                assert_eq!(received[0]["outcome"], "opened");
+                assert_eq!(
+                    received[0]["identityVerdict"], "firstContact",
+                    "the preview must not consume the first contact"
+                );
+                assert_eq!(received[0]["plaintextJson"], preview_plaintext.as_str());
+                assert_eq!(
+                    preview[0]
+                        .as_object()
+                        .expect("preview object")
+                        .keys()
+                        .collect::<Vec<_>>(),
+                    received[0]
+                        .as_object()
+                        .expect("receive object")
+                        .keys()
+                        .collect::<Vec<_>>(),
+                    "the preview reuses the receive bridge DTO"
+                );
+
+                // The command table gained kind 21; 19 stays in it and 22 is outside.
+                let retry = serde_json::json!({
+                    "ownerUserUuid": sent.facts_a.user_uuid,
+                    "messageUuid": MESSAGE_UUID,
+                    "outcome": "acked",
+                    "regeneratedMessageUuid": "0192f3a4-5b6c-7d8e-9f01-0000000006a5",
+                });
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SEND_RETRY, 607, &payload(&retry)),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(607);
+                assert_eq!(frames_of(&frames, event_kind::FSCP_V2_SEND_RETRY).len(), 1);
+                assert_eq!(command(22, 608, b"{}"), FFI_UNSUPPORTED_KIND);
+            });
+        }
+
         #[test]
         fn a_completed_v2_request_id_replays_its_event() {
             scoped(|| {
@@ -2647,9 +2731,9 @@ mod tests {
             scoped(|| {
                 assert_eq!(handshake(1), FFI_OK);
                 assert_eq!(
-                    command(21, 71, b"{}"),
+                    command(22, 71, b"{}"),
                     FFI_UNSUPPORTED_KIND,
-                    "the command table ends at fscp.v2.signDeviceApproval"
+                    "the command table ends at fscp.v2.receivePreview"
                 );
                 assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
                 let oversized = vec![b'x'; FFI_MAX_PAYLOAD + 1];

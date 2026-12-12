@@ -91,6 +91,7 @@ export type FscpV2Commands = {
   establishInbound(request: FscpV2EstablishInboundRequest): Promise<FscpV2SessionDto>;
   sendDm(request: FscpV2SendDmRequest): Promise<FscpV2SentDto>;
   receiveDm(request: FscpV2ReceiveDmRequest): Promise<FscpV2ReceivedDto>;
+  receiveDmPreview(request: FscpV2ReceiveDmRequest): Promise<FscpV2ReceivedDto>;
   deviceBundles(request: FscpV2DeviceBundlesRequest): Promise<FscpV2DeviceBundlesDto>;
   safetyNumber(request: FscpV2SafetyNumberRequest): Promise<FscpV2SafetyNumberDto>;
   sendRetry(request: FscpV2SendRetryRequest): Promise<FscpV2SendRetryDto>;
@@ -109,6 +110,7 @@ const V2_EVENT_KINDS: readonly FfiEventKind[] = [
   EVENT_KIND.fscpV2SafetyNumber,
   EVENT_KIND.fscpV2SendRetry,
   EVENT_KIND.fscpV2DeviceApproval,
+  EVENT_KIND.fscpV2ReceivedPreview,
   EVENT_KIND.commandCompleted,
 ];
 
@@ -323,6 +325,8 @@ function isResultPayload(kind: number, payload: unknown, requestId: number): boo
       return isSendRetry(payload, requestId);
     case EVENT_KIND.fscpV2DeviceApproval:
       return isDeviceApproval(payload, requestId);
+    case EVENT_KIND.fscpV2ReceivedPreview:
+      return isReceived(payload, requestId);
     default:
       return false;
   }
@@ -350,7 +354,7 @@ function toFfiStatus(code: number | null): FfiStatus | null {
 /**
  * Bind the correlated layer to a bridge.
  *
- * Subscribes once to the eight v2 result kinds plus `command.completed`; every method returns a
+ * Subscribes once to the nine v2 result kinds plus `command.completed`; every method returns a
  * promise settled by the event carrying its `requestId`. Options are validated here, so a bad
  * `timeoutMs` fails before any native subscription exists.
  */
@@ -508,7 +512,7 @@ export function createFscpV2Commands(
     }
     if (
       frame.kind >= EVENT_KIND.fscpV2MaterialState &&
-      frame.kind <= EVENT_KIND.fscpV2DeviceApproval
+      frame.kind <= EVENT_KIND.fscpV2ReceivedPreview
     ) {
       handleResultEvent(frame);
     }
@@ -595,6 +599,8 @@ export function createFscpV2Commands(
       run(COMMAND_KIND.fscpV2EstablishInbound, request, EVENT_KIND.fscpV2Session),
     sendDm: (request) => run(COMMAND_KIND.fscpV2SendDm, request, EVENT_KIND.fscpV2Sent),
     receiveDm: (request) => run(COMMAND_KIND.fscpV2ReceiveDm, request, EVENT_KIND.fscpV2Received),
+    receiveDmPreview: (request) =>
+      run(COMMAND_KIND.fscpV2ReceiveDmPreview, request, EVENT_KIND.fscpV2ReceivedPreview),
     deviceBundles: (request) =>
       run(COMMAND_KIND.fscpV2DeviceBundles, request, EVENT_KIND.fscpV2Bundles),
     safetyNumber: (request) =>

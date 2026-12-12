@@ -5,7 +5,7 @@
 **Copyright (c) 2026 Egor Ozerskikh (Егор Озерских).**
 
 FGCE source code is licensed under the GNU Affero General Public License,
-version 3 only (AGPL-3.0-only). The full text is in [`LICENSE`](LICENSE).
+version 3 only (AGPL-3.0-only). The full text is in [`LICENSE`](license).
 Commercial licensing of the Flora Ecosystem is available from the copyright
 holder (e.ozerskikh@gmail.com); it is a separate written agreement and is not
 granted by this file.

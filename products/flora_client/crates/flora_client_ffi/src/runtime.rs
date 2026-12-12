@@ -305,6 +305,10 @@ impl Runtime {
                 self.submit_async(request_id, payload, parse_v2_receive_dm)
             }
             #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_RECEIVE_DM_PREVIEW => {
+                self.submit_async(request_id, payload, parse_v2_receive_dm_preview)
+            }
+            #[cfg(feature = "fcs2")]
             command_kind::FSCP_V2_DEVICE_BUNDLES => {
                 self.submit_async(request_id, payload, parse_v2_device_bundles)
             }
@@ -877,6 +881,13 @@ fn parse_v2_receive_dm(payload: &[u8]) -> Option<AsyncJob> {
     serde_json::from_slice::<FscpV2ReceiveDmRequest>(payload)
         .ok()
         .map(AsyncJob::V2ReceiveDm)
+}
+
+#[cfg(feature = "fcs2")]
+fn parse_v2_receive_dm_preview(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2ReceiveDmRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2ReceiveDmPreview)
 }
 
 #[cfg(feature = "fcs2")]

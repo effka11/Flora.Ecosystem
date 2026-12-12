@@ -6,7 +6,7 @@
 - Amends (частично): [`ADR-00`](adr_00_program_premise.md) (UI substrate), [`ADR-02`](adr_02_mobile_ui.md) (Mobile UI substrate; FFI model retained), [`ADR-16`](adr_16_target_v14_stage1_product.md) (target rev 21 boundary), [`ADR-20`](adr_20_pre_execution_closure.md) (Mobile IPC/UI substrate)
 - Related: [`ADR-18`](adr_18_rust_web_ui_committed.md) (Web Leptos remains committed)
 - Supersedes: [`ADR-19`](adr_19_rust_mobile_ui.md) (Mobile Rust UI in WebView); [`ADR-17`](adr_17_desktop_product_start.md) (Desktop product start — deferred/reserved)
-- Связанные разделы: [`next_architecture.md`](../../next_architecture.md) §0, §1, §2, §5, §7, §8.1, §10, §13; [`transition.md`](../plan/transition.md) §11; [`estimates.md`](../plan/estimates.md); [`status_matrix.md`](../plan/status_matrix.md); [`apps/mobile/AGENTS.md`](../../apps/mobile/AGENTS.md)
+- Связанные разделы: [`next_architecture.md`](../../next_architecture.md) §0, §1, §2, §5, §7, §8.1, §10, §13; [`transition.md`](../plan/transition.md) §11; [`estimates.md`](../plan/estimates.md); [`status_matrix.md`](../plan/status_matrix.md); [`apps/mobile/agents.md`](../../apps/mobile/agents.md)
 
 ## Контекст
 
@@ -50,7 +50,7 @@ Product decision 2026-11-14 фиксирует языковую цель: **core
 - WebView threat model для Mobile заменяется native mobile security: OS keystore/secure enclave, app sandbox, deep link/intent validation, markdown sanitizer, FFI payload validation, no secrets in UI, wipe on logout.
 - Desktop перестаёт быть committed продуктом; ADR-17 deferred; `desktop_track.md` — future-reference; reserved shells — `apps/social_desktop` + `apps/gov_desktop`; `W3/W4/W5a/W5b/W6` не планируются.
 - Оценки Mobile требуют rebaseline (native ×2); числа — только `estimates.md`.
-- Документы `status-matrix`, `target-summary`, `transition`, `estimates`, `apps/mobile/AGENTS.md` синхронизируются с rev 21.
+- Документы `status-matrix`, `target-summary`, `transition`, `estimates`, `apps/mobile/agents.md` синхронизируются с rev 21.
 
 ## Rev 21.3 errata (2026-11-15)
 

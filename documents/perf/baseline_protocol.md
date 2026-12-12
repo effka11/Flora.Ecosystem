@@ -2,7 +2,7 @@
 
 **Статус:** операционный протокол для P0-B1/P0-B2 (**draft**: подтверждает perf/CI owner + architect; пороги и absolute — только [`budgets.md`](budgets.md)).
 
-**Связка:** профили — [`budgets.md`](budgets.md) §Reference profiles; протокол измерений — §Measurement protocol; строки и статусы — [`baseline_capture.md`](baseline_capture.md); инструмент — [`tools/baseline`](../../tools/baseline/README.md).
+**Связка:** профили — [`budgets.md`](budgets.md) §Reference profiles; протокол измерений — §Measurement protocol; строки и статусы — [`baseline_capture.md`](baseline_capture.md); инструмент — [`tools/baseline`](../../tools/baseline/readme.md).
 
 ## 1. Что автоматизировано, что нет
 
@@ -33,7 +33,7 @@
 1. `node tools/baseline/run_baseline.mjs --self-test` — контрольная проверка инструмента (loopback, без сети).
 2. web-строки: `--profile web-ci --url <page>` → `artifacts/baseline/` (cold), затем warm-прогон в отдельный `--out`.
 3. `server-ref`: `--profile server-ref --url <shell route> --sse-url <sse route> --runs 10000`.
-4. Vitals: внешний Lighthouse/Playwright → JSON → `--vitals <file>` (формат — [`README`](../../tools/baseline/README.md)).
+4. Vitals: внешний Lighthouse/Playwright → JSON → `--vitals <file>` (формат — [`README`](../../tools/baseline/readme.md)).
 5. Каждый прогон даёт `manifest.json` с sha256; хеш переносится в колонку `Report hash` файла `baseline_capture.md`.
 
 Параметры протокола: warmup 5, measurement 30 (кроме `server-ref`: p95 по 10k запросов), отчёт p50/p95/p99.

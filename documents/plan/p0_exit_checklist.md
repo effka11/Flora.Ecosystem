@@ -31,7 +31,7 @@
 | P0-E5 `tools/architecture.toml` (schema/owner, decision IDs, `state_kinds`) | [`tools/architecture.toml`](../../tools/architecture.toml) + [`architecture.schema.md`](../../tools/architecture.schema.md) |
 | P0-E6 scaffold plan | [`w0b_scaffold_plan.md`](w0b_scaffold_plan.md) |
 | P0-B3 baseline new-artifact rows (4–11, 13, 16, 22–27) | [`baseline_capture.md`](../perf/baseline_capture.md) §2 |
-| P0-B1/B2 measurement tooling | [`baseline_protocol.md`](../perf/baseline_protocol.md), [`tools/baseline`](../../tools/baseline/README.md) — браузерный путь проверен на loopback (INP 120 ms / TBT 70 ms / CDP 150 ms) |
+| P0-B1/B2 measurement tooling | [`baseline_protocol.md`](../perf/baseline_protocol.md), [`tools/baseline`](../../tools/baseline/readme.md) — браузерный путь проверен на loopback (INP 120 ms / TBT 70 ms / CDP 150 ms) |
 | P0-D7 source-doc sync (содержание) | split `W2c1b` в `next_architecture.md`/`architecture.md`/`transition.md`/`committed_routes.md`/`pre_execution_decisions.md`/`stage2b_rust_ui.md`/`legacy_state_migration.md`; Bearer→DPoP в `signed_urls.md`; errata W0a item 14 |
 | P0-D10/D11 drafts | [`form_token_contract_draft.md`](../security/form_token_contract_draft.md) |
 | P0-B6 draft | [`key_backup_rpo_draft.md`](../security/key_backup_rpo_draft.md) |

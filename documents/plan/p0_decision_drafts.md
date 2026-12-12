@@ -38,13 +38,13 @@
 
 ### 3.1 item 12 — gRPC/protos archive + dual-run sunset plan
 
-**Факты.** `infrastructure/flora_grpc/` содержит только `.proto` (`protos/auth.proto`, `protos/verification.proto`) и `README.md`; C# gRPC host удалён (Phase 5), `.csproj`/сгенерированных C#-стабов нет. Protos остаются wire-контрактами для Rust-модулей (например `flora-verification` `build.rs`) и будущих сервисов.
+**Факты.** `infrastructure/flora_grpc/` содержит только `.proto` (`protos/auth.proto`, `protos/verification.proto`) и `readme.md`; C# gRPC host удалён (Phase 5), `.csproj`/сгенерированных C#-стабов нет. Protos остаются wire-контрактами для Rust-модулей (например `flora-verification` `build.rs`) и будущих сервисов.
 
 **Draft плана (решение — architect):**
 
 1. **Archive:** `.proto` не архивируются и не переносятся — они остаются wire-SoT; архивируется только исторический C#-хост (уже удалён). Правило «не добавлять `.csproj`/C#-стабы» сохраняется.
 2. **Consumers:** каждый `.proto` имеет named consumer; новый consumer добавляет запись в README, а не новый host-проект.
-3. **Dual-run sunset (Next.js ↔ Rust shell):** per-route окно dual-run фиксируется при `P6-1`; sunset — `P6-5` по [`committed_routes.md`](committed_routes.md): per-route evidence, no route dropped, Next.js entry/dependency удалён для списка. Tier 2 non-chat/Tier 3 остаются upstream за Rust shell (вне 0-TS DoD).
+3. **Dual-run sunset (Next.js ↔ Rust shell):** per-route окно dual-run фиксируется при `P6-1`; sunset — `P6-5` по [`committed_routes.md`](committed_routes.md): per-route evidence, no route dropped, Next.js entry/dependency удалён для списка. Tier 3 остаётся upstream за Rust shell (вне 0-TS DoD); Tier 2 non-chat — в DoD ([`ADR-29`](../adr/adr_29_client_end_state.md)).
 4. **Связь с `W2c1b-chat`:** chat sunset не может опережать 30-day canary (`P6-3b`); `W7c` зависит от обеих фаз.
 
 **Заполнить:** decision `accept/modify`; owner architect; date.

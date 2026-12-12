@@ -1,6 +1,6 @@
 # optimization — perf на будущее
 
-Не [`documents/known/`](../known/README.md): это не открытая дыра и не допущение продукта. Задачи ниже — следующие проходы после уже смерженного среза. Новый проход начинается с замера на устройстве (release-like, без Metro), не с угадывания по dev-логам. Методика Android: [`apps/mobile/AGENTS.md`](../../apps/mobile/AGENTS.md), [`apps/mobile/docs/android_swipe_performance.md`](../../apps/mobile/docs/android_swipe_performance.md).
+Не [`documents/known/`](../known/readme.md): это не открытая дыра и не допущение продукта. Задачи ниже — следующие проходы после уже смерженного среза. Новый проход начинается с замера на устройстве (release-like, без Metro), не с угадывания по dev-логам. Методика Android: [`apps/mobile/agents.md`](../../apps/mobile/agents.md), [`apps/mobile/docs/android_swipe_performance.md`](../../apps/mobile/docs/android_swipe_performance.md).
 
 Статусы: `отложено` · `в работе` · `снято`.
 

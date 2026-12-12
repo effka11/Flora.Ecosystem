@@ -32,7 +32,7 @@ try {
         throw "package.json: version = $($package.version), ожидалось $Version"
     }
 
-    foreach ($file in @("LICENSE", "notice.md", "crates/fgce/LICENSE", "crates/fgce/notice.md", "crates/fgce_wasm/LICENSE", "crates/fgce_wasm/notice.md")) {
+    foreach ($file in @("license", "notice.md", "crates/fgce/license", "crates/fgce/notice.md", "crates/fgce_wasm/license", "crates/fgce_wasm/notice.md")) {
         if (-not (Test-Path $file)) {
             throw "Не найден обязательный файл поставки: $file"
         }

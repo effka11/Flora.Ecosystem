@@ -102,6 +102,8 @@ import { ChatGroupThreadHeader } from "@/components/messages/chat_group_thread_h
 import { ChatMoreMenu } from "@/components/messages/chat_more_menu";
 import { ChatReportMessageModal } from "@/components/messages/chat_report_message_modal";
 import { GroupMembersSheet } from "@/components/messages/group_members_sheet";
+import { V2IdentityWarningBanner } from "@/components/messages/v2_identity_warning_banner";
+import { V2SafetyNumberModal } from "@/components/messages/v2_safety_number_modal";
 import {
   MessageBubbleMoreMenu,
   useOpenMessageMenuUuid,
@@ -278,10 +280,25 @@ import { useMessageComposeVoice } from "@/lib/use_message_compose_voice";
 import { useVoiceRecorder } from "@/lib/use_voice_recorder";
 import { useGroupChatThread } from "@/lib/use_group_chat_thread";
 import { getV2ActiveDevices } from "@/lib/fscp/v2_approve_api";
+import { createV2ChatSafetyController, selectPeerSafetyWire } from "@/lib/fscp/v2_chat_safety";
+import {
+  filterV2IdentityWarnings,
+  isV2IdentityWarningForPeer,
+  mergeV2IdentityWarning,
+} from "@/lib/fscp/v2_chat_warnings";
 import { createV2DmSend } from "@/lib/fscp/v2_dm_send";
+import {
+  drainV2IdentityWarnings,
+  recordV2IdentityWarning,
+  subscribeV2IdentityWarnings,
+  type V2IdentityWarning,
+} from "@/lib/fscp/v2_identity_warnings";
 import { createV2OwnReceive } from "@/lib/fscp/v2_own_receive";
 import { activeDeviceUuidFromBundles } from "@/lib/fscp/v2_runtime";
 import { floraV2Runtime } from "@/lib/fscp/v2_runtime_expo";
+import { createV2SafetyService } from "@/lib/fscp/v2_safety_service";
+import { createV2SafetyStateStorage } from "@/lib/fscp/v2_safety_state_storage";
+import type { V2SafetyViewState } from "@/lib/fscp/v2_safety_ui";
 import { createV2TextSendMessage } from "@/lib/fscp/v2_send_message";
 import { createV2SenderFactsResolver } from "@/lib/fscp/v2_sender_facts";
 import { createV2ThreadReceive } from "@/lib/fscp/v2_thread_receive";
@@ -1645,15 +1662,62 @@ export function ThreadScreen({
     [messages],
   );
 
+  const [identityWarnings, setIdentityWarnings] = useState<readonly V2IdentityWarning[]>([]);
+  const [safetyModalOpen, setSafetyModalOpen] = useState(false);
+  const [safetyViewState, setSafetyViewState] = useState<"idle" | "loading" | V2SafetyViewState>(
+    "idle",
+  );
+
+  useEffect(() => {
+    const owner = me?.userUuid;
+    if (!owner || isGroupChat || !otherUserUuid) {
+      setIdentityWarnings([]);
+      return;
+    }
+    setIdentityWarnings(filterV2IdentityWarnings(drainV2IdentityWarnings(owner), otherUserUuid));
+    return subscribeV2IdentityWarnings(owner, (warning) => {
+      if (!isV2IdentityWarningForPeer(warning, otherUserUuid)) return;
+      setIdentityWarnings((current) => mergeV2IdentityWarning(current, warning));
+    });
+  }, [isGroupChat, me?.userUuid, otherUserUuid]);
+
+  const runSafetyAction = useCallback(
+    (mode: "open" | "verify") => {
+      if (isGroupChat) return;
+      const owner = me?.userUuid;
+      const host = floraV2Runtime.host();
+      const peerWire = selectPeerSafetyWire(messages);
+      if (!owner || !host || !peerWire) {
+        setSafetyViewState({ kind: "unavailable", reason: "params" });
+        setSafetyModalOpen(true);
+        return;
+      }
+      const controller = createV2ChatSafetyController({
+        service: createV2SafetyService(host, {
+          ownerUserUuid: owner,
+          storage: createV2SafetyStateStorage(),
+        }),
+        conversationUuid,
+        peerWire: () => peerWire,
+      });
+      setSafetyModalOpen(true);
+      setSafetyViewState("loading");
+      void (mode === "verify" ? controller.verify() : controller.open()).then(setSafetyViewState);
+    },
+    [conversationUuid, isGroupChat, me?.userUuid, messages],
+  );
+
   const receiveV2Wire = useMemo(() => {
     if (!me?.userUuid) return undefined;
+    const ownerUserUuid = me.userUuid;
     const senderFacts = createV2SenderFactsResolver({
       getActiveDevices: (userUuid) => getV2ActiveDevices(userUuid),
     });
     const base = createV2ThreadReceive({
-      ownerUserUuid: me.userUuid,
+      ownerUserUuid,
       host: () => floraV2Runtime.host(),
       senderFacts,
+      onIdentity: (info) => recordV2IdentityWarning(ownerUserUuid, info),
     });
     return createV2OwnReceive({ ownerUserUuid: me.userUuid, base });
   }, [me?.userUuid]);
@@ -3637,6 +3701,15 @@ export function ThreadScreen({
           <Text style={styles.blockedText}>{decryptFailHint}</Text>
         </Pressable>
       ) : null}
+
+      {!isGroupChat ? (
+        <V2IdentityWarningBanner
+          warnings={identityWarnings}
+          peerDisplayName={peerDisplayName}
+          onVerify={() => runSafetyAction("open")}
+          onDismiss={() => setIdentityWarnings([])}
+        />
+      ) : null}
         {menuTarget != null ? (
           <Pressable
             accessibilityRole="button"
@@ -3926,6 +3999,7 @@ export function ThreadScreen({
         kind={isGroupChat ? "groupChat" : "dm"}
         isMuted={conversationMuted}
         isArchived={isGroupChat ? groupIsArchived : false}
+        onSafetyNumber={isGroupChat ? undefined : () => runSafetyAction("open")}
         onMuteForever={() => {
           if (otherUserUuid && conversationUuid) {
             clearTemporaryMute(otherUserUuid);
@@ -4036,6 +4110,15 @@ export function ThreadScreen({
         visible={unlockOpen}
         userUuid={me?.userUuid ?? null}
         onClose={() => setUnlockOpen(false)}
+      />
+
+      <V2SafetyNumberModal
+        visible={safetyModalOpen}
+        peerDisplayName={peerDisplayName}
+        state={safetyViewState}
+        onClose={() => setSafetyModalOpen(false)}
+        onVerify={() => runSafetyAction("verify")}
+        onRetry={() => runSafetyAction("open")}
       />
 
       <ChatReportMessageModal

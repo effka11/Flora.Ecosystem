@@ -8,8 +8,9 @@
  * ids and an unavailable host all resolve to `null` without a host call.
  *
  * The public API stays the thread-shaped one: the sender-fact seam is re-exported from the wire
- * layer, so existing callers keep their imports. No protocol, storage, retry, logging or caching
- * here, so the module runs in node vitest and in Hermes.
+ * layer, so existing callers keep their imports. The optional identity sink is forwarded to the
+ * wire layer unchanged; a row without a wire never reaches it. No protocol, storage, retry,
+ * logging or caching here, so the module runs in node vitest and in Hermes.
  */
 
 import type { MsgMessageDto } from "@flora/client-core/contracts";
@@ -18,17 +19,19 @@ import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
 import type { FscpV2Host } from "../../modules/flora_client_ffi/src/v2_host";
 import {
   createV2WireReceive,
+  type V2ReceiveIdentityInfo,
   type V2ThreadSenderFactsSeam,
 } from "./v2_wire_receive";
 
 export type { V2ThreadSenderFactsSeam };
 
-/** The owner whose key material opens the wire, plus the lazy host and clock seams. */
+/** The owner whose key material opens the wire, plus the lazy host, clock and identity seams. */
 export type V2ThreadReceiveDeps = Readonly<{
   ownerUserUuid: string;
   host: () => Pick<FscpV2Host, "receiveDm"> | null;
   nowUnixSeconds?: () => number;
   senderFacts?: V2ThreadSenderFactsSeam;
+  onIdentity?: (info: V2ReceiveIdentityInfo) => void;
 }>;
 
 /**

@@ -1852,6 +1852,57 @@ impl NativeV2Stores {
         Ok(sent)
     }
 
+    /// A disposable copy of the receive-relevant state for a non-persisting preview.
+    ///
+    /// [`NativeV2Stores::receive_dm_preview`] runs the exact checked-receive logic against this
+    /// copy and drops it, so a chat-list preview reports the same verdict and plaintext as a real
+    /// receive while the base store keeps its replay rows, sessions and D54 anchors. Only the
+    /// state a checked receive reads is copied: stored inbound results, consumed ratchet
+    /// positions, device records, directed sessions, the shared device material and the sender
+    /// anchors. The epoch vault (outbox, sealed identities, backup pin/watermark, pending
+    /// rotation/bootstrap and applied epochs) is not read on the receive path and stays empty in
+    /// the copy.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2StoreError::Poisoned`] when another thread panicked while holding the lock.
+    pub fn preview_clone(&self) -> Result<NativeV2Stores, NativeV2StoreError> {
+        let state = self.lock()?;
+        Ok(Self {
+            owner_norm: self.owner_norm.clone(),
+            state: Mutex::new(NativeV2State {
+                stored_inbound: state.stored_inbound.clone(),
+                ratchet_positions: state.ratchet_positions.clone(),
+                devices: state.devices.clone(),
+                sessions: state.sessions.clone(),
+                device_material: state.device_material.clone(),
+                identity_anchors: state.identity_anchors.clone(),
+                // The epoch vault is never read on the receive path; the copy starts empty.
+                ..NativeV2State::default()
+            }),
+        })
+    }
+
+    /// Gate, verify, decrypt and record one inbound DM against a discarded store copy.
+    ///
+    /// Same checks and result as [`NativeV2Stores::receive_dm`], including the first-contact
+    /// handshake answer and the D54 verdict, but every write lands in a
+    /// [`preview_clone`](NativeV2Stores::preview_clone) that is dropped when this returns. The
+    /// base store keeps its replay records, sessions and anchors, so a later real receive of the
+    /// same wire still opens it (`firstContact`/`bound`) instead of reporting `Stored`.
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`NativeV2Stores::receive_dm`]; the base store is unchanged on every
+    /// path, including a refused wire.
+    pub async fn receive_dm_preview(
+        &mut self,
+        request: NativeV2ReceiveDmRequest,
+    ) -> Result<NativeV2ReceiveDmV2, NativeV2SessionError> {
+        let mut preview = self.preview_clone()?;
+        preview.receive_dm_with_identity(request).await
+    }
+
     /// Gate, verify, decrypt and record one inbound DM.
     ///
     /// This device's recipient view is built from the stored material ids, so

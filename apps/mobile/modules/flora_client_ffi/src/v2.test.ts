@@ -251,8 +251,9 @@ describe("the v2 command layer", () => {
       eventMask(EVENT_KIND.fscpV2SafetyNumber) |
       eventMask(EVENT_KIND.fscpV2SendRetry) |
       eventMask(EVENT_KIND.fscpV2DeviceApproval) |
+      eventMask(EVENT_KIND.fscpV2ReceivedPreview) |
       eventMask(EVENT_KIND.commandCompleted);
-    expect(expectedMask).toBe(0x1fe08);
+    expect(expectedMask).toBe(0x3fe08);
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenCalledWith(expectedMask);
     expect(native.listenerCount()).toBe(1);
@@ -310,6 +311,29 @@ describe("the v2 command layer", () => {
     await expect(sent).resolves.toEqual(sentDto(4));
     await expect(received).resolves.toEqual(receivedDto(5));
     expect(commands.pendingCount()).toBe(0);
+  });
+
+  it("correlates receiveDmPreview by request id and round-trips the command payload", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const preview = commands.receiveDmPreview(RECEIVE_REQUEST);
+
+    expect(native.commands).toEqual([
+      {
+        kind: COMMAND_KIND.fscpV2ReceiveDmPreview,
+        requestId: 1,
+        payload: JSON.stringify(RECEIVE_REQUEST),
+      },
+    ]);
+    expect(JSON.parse(String(native.commands[0].payload))).toEqual(RECEIVE_REQUEST);
+
+    native.emit(frame(EVENT_KIND.fscpV2ReceivedPreview, receivedDto(1)));
+
+    await expect(preview).resolves.toEqual(receivedDto(1));
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
   });
 
   it("correlates deviceBundles by request id and hands over the owner", async () => {
@@ -923,6 +947,67 @@ describe("the v2 command layer", () => {
       const promise = commands.receiveDm(RECEIVE_REQUEST);
       const assertion = expect(promise).rejects.toMatchObject({ code: "malformed" });
       native.emit(frame(EVENT_KIND.fscpV2Received, payload));
+      await assertion;
+      expect(commands.pendingCount()).toBe(0);
+      commands.dispose();
+    }
+  });
+
+  it("resolves a receive-preview opened verdict with the verified sender identity", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const payload = {
+      identityVerdict: "firstContact",
+      outcome: "opened",
+      plaintextJson: "{\"text\":\"hi\"}",
+      rejection: null,
+      requestId: 1,
+      senderIdentity: {
+        ed25519PublicKeyBase64Url: "ed-public",
+        keyEpochId: "epoch-1",
+        mlDsa65PublicKeyBase64Url: "ml-dsa-public",
+        userUuid: "sender-1",
+      },
+    };
+    const promise = commands.receiveDmPreview(RECEIVE_REQUEST);
+    native.emit(frame(EVENT_KIND.fscpV2ReceivedPreview, payload));
+
+    await expect(promise).resolves.toEqual(payload);
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
+  });
+
+  it("rejects malformed receive-preview payloads with the strict received validator", async () => {
+    const badPayloads: readonly unknown[] = [
+      {
+        identityVerdict: null,
+        outcome: "exploded",
+        plaintextJson: null,
+        rejection: null,
+        requestId: 1,
+        senderIdentity: null,
+      },
+      {
+        identityVerdict: null,
+        outcome: "opened",
+        plaintextJson: 7,
+        rejection: null,
+        requestId: 1,
+        senderIdentity: null,
+      },
+      { outcome: "opened", plaintextJson: null, rejection: null, requestId: 1, senderIdentity: null },
+    ];
+
+    for (const payload of badPayloads) {
+      const native = fakeNative();
+      const bridge = createFloraClientFfiBridge(native);
+      const commands = createFscpV2Commands(bridge);
+
+      const promise = commands.receiveDmPreview(RECEIVE_REQUEST);
+      const assertion = expect(promise).rejects.toMatchObject({ code: "malformed" });
+      native.emit(frame(EVENT_KIND.fscpV2ReceivedPreview, payload));
       await assertion;
       expect(commands.pendingCount()).toBe(0);
       commands.dispose();

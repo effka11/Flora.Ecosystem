@@ -54,7 +54,8 @@
 ## Именование путей (ADR-25, 2026-11-22)
 
 - **Все файлы и каталоги — `snake_case`**, включая `products/` и `apps/`: `products/flora_social`, `products/flora_client`, `products/fscp`, `apps/web`, `apps/gov`, `apps/mobile`, `apps/www`, `apps/social_web`, `apps/gov_web`, `infrastructure/flora_grpc`, `packages/flora_client_core` (имя пакета `@flora/client-core` не меняется). `Qwer.Qwer`/аббревиатуры остаются только в тексте как отображаемые имена (`Flora.Social`, `FSCP`), не в путях.
-- Исключения — только объективные: обязательный формат (`Cargo.toml`, `package.json`, Next.js reserved files, `AndroidManifest.xml`, `Info.plist`, `README.md`, `AGENTS.md`, `SKILL.md`), generated/frozen (`target/`, `node_modules/`, `artifacts/`, `documents/test-vectors`, contract fixtures), идентификаторы (HTTP routes, wire/contract IDs, package/crate names, env/DB/i18n/CSS), замороженные публичные URL/static assets. Точный список — `tools/path_names.allowlist.json` (создаётся в `W6c`).
+- **Регистр — нижний, включая документацию.** Новые файлы и каталоги называются строчными: `readme.md`, `agents.md`, `claude.md`, `notice.md`, `license`. Uppercase-написания (`README.md`, `AGENTS.md`, `CLAUDE.md`, `NOTICE`, `LICENSE`) для новых путей запрещены; extensions — тоже lowercase. Дерево вне frozen-деревьев нормализовано 2026-12-12; новые uppercase-имена, включая документацию, не создаются.
+- Исключения — только объективные: обязательный формат внешнего инструмента (`Cargo.toml`, `package.json`, Next.js reserved files, `AndroidManifest.xml`, `Info.plist`, Zed-манифест скилла `SKILL.md`), generated/frozen (`target/`, `node_modules/`, `artifacts/`, `documents/test-vectors`, contract fixtures), идентификаторы (HTTP routes, wire/contract IDs, package/crate names, env/DB/i18n/CSS), замороженные публичные URL/static assets. Точный список — `tools/path_names.allowlist.json` и `tools/check_path_names.mjs`.
 - Новые пути — `snake_case` **сейчас**; не создавать новые kebab/camel/Pascal/пути с точками. Существующие нарушения не переименовывать точечно — они нормализуются волной **`W6c` / `P6-0`**; mid-wave rename вне неё запрещён.
 - Корневую папку `Flora.Ecosystem` переименовывает пользователь; в правило/gate она не входит.
 - Проверка: `node tools/check_path_names.mjs` (baseline пуст; гейт `check:paths` в `npm run ci`). Детали — [`ADR-25`](documents/adr/adr_25_naming_snake_case.md), [`architecture.md`](architecture.md) §2.8.
@@ -105,6 +106,14 @@ pwsh ./tools/validate_architecture_rust.ps1
 
 Прогоняй релевантную проверку после изменений: `cargo test -p <crate>` (+ clippy) для Rust; `npm run typecheck` (+ lint/test нужного workspace) для TS.
 
+## Диск и build-кэш (`target/`)
+
+- `target/` — регенерируемый build-кэш; агент чистит его **сам**, не останавливая работу и не спрашивая пользователя. Повод: `os error 112 — Недостаточно места на диске`, rustc/linker падает на записи артефактов, свободно меньше ~20 ГБ перед `--workspace`-прогоном.
+- Очистка — только через cargo: `cargo clean -p <пакет>` → `cargo clean --profile dev` (убирает `target/debug`, включая `incremental`) → `cargo clean` (весь `target`, последний шаг). `target/rust-analyzer` тоже регенерируется. `rm -rf` по `target` может блокироваться security-rule агента — этим путём не ходить.
+- Тяжёлые Rust-прогоны (`cargo clippy/test --workspace`) запускай с `CARGO_INCREMENTAL=0`, чтобы incremental-кэш не забил диск снова.
+- Вне `target/` ничего не удалять: исходники, `local/`, gitignored-генераты приложений (`apps/web/public/flora_client/` и т.п.) не трогать.
+- После очистки — перезапустить прерванные проверки целиком и указать в отчёте, что удалено и сколько места освобождено.
+
 ## Правила apps/web
 
 - **Только TypeScript**: `*.ts`, `*.tsx`, `*.d.ts`. Новые `*.js`/`*.jsx` запрещены. Legacy JS — сначала миграция в TS, потом функциональные изменения.
@@ -118,7 +127,7 @@ pwsh ./tools/validate_architecture_rust.ps1
 
 ## Правила apps/mobile
 
-См. `apps/mobile/AGENTS.md` перед любыми изменениями в мобильном приложении.
+См. `apps/mobile/agents.md` перед любыми изменениями в мобильном приложении.
 
 ## FSCP и E2E
 

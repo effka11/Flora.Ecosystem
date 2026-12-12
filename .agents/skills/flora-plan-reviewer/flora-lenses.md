@@ -2,7 +2,7 @@
 
 Load always (Flora-first). Check whether the **plan** acknowledges these rules; read cited paths (shared ≤10 budget with Goal axis). Do not fish the uncited codebase.
 
-Source of truth for live policy: repo root [`AGENTS.md`](../../../AGENTS.md). This file is a compact review checklist, not a replacement.
+Source of truth for live policy: repo root [`agents.md`](../../../agents.md). This file is a compact review checklist, not a replacement.
 
 ## 1) Dependency direction
 
@@ -49,8 +49,8 @@ If the plan touches a zone but does not name the required skill/doc → `flora_s
 | `apps/web` positioning (`top` / margin / absolute / fixed) | `/apps-web-grid-placement` |
 | `apps/web` messages chat | `/apps-web-messages-chat` |
 | Messaging / FSCP E2E | `/flora-fscp-e2e` |
-| `apps/mobile` | `apps/mobile/AGENTS.md` (+ Expo v56 docs) |
-| `backend/` host cutover context | `AGENTS.md` + `architecture.md` §2.3, §6.0 |
+| `apps/mobile` | `apps/mobile/agents.md` (+ Expo v56 docs) |
+| `backend/` host cutover context | `agents.md` + `architecture.md` §2.3, §6.0 |
 
 ## 5) Gates by stack
 

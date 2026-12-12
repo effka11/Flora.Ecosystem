@@ -1,15 +1,17 @@
 # Committed route list — Tier 1/2/3
 
-**Статус:** W0a baseline rev 20.6. **Web Tier 1 approved by product owner 2026-11-12** (9 экранов + root; architect/security named sign-off waived 2026-11-22, item 4 closed 2026-11-26); Tier 2 non-chat — post-G2 expansion, не часть W7c 0-TS DoD до отдельного commitment; Tier 3 Web — deferred; **Gov Tier 1 — W8 start gate, не W0a**. **W2d/chat committed 2026-11-12; W2d — domain-only, production chat — W7b2a2.** Источник путей — `apps/web/app/**/page.tsx` и `apps/gov/app/**/page.tsx` (срез 2026-11-11).
+**Статус:** W0a baseline rev 20.6. **Web Tier 1 approved by product owner 2026-11-12** (9 экранов + root; architect/security named sign-off waived 2026-11-22, item 4 closed 2026-11-26); **Tier 2 non-chat — committed 2026-12-12 (user decision): входит в W7c 0-TS DoD; floor — инвентарь `apps/web/app` (22 page-файла) на cutover, ни один маршрут не выброшен;** Tier 3 Web — deferred; **Gov Tier 1 — W8 start gate, не W0a**. **W2d/chat committed 2026-11-12; W2d — domain-only, production chat — W7b2a2.** Источник путей — `apps/web/app/**/page.tsx` и `apps/gov/app/**/page.tsx` (срез 2026-11-11).
 
 ## Правила
 
-- **Tier 1** — committed route list Stage 2B для 0-TS/Next.js-removal DoD; каждая страница проходит G1/G2 (SSR/hydration, a11y/IME/SEO, no-JS где применимо). Tier 1 — shell route group (non-chat) + messaging route group (`chat`); страница грузит один артефакт на route group; Tier 2 route groups добавляются отдельным ADR.
-- **Tier 2** — после G2, по одной route group; non-chat Tier 2 **не входит** в W7c 0-TS DoD до отдельного commitment; **chat — committed exception: production UI + messaging origin W7b2a2**. **W7b2a1 — Tier 1 non-chat only;** Tier 2 non-chat — отдельный ADR/commitment.
-- **Tier 3** — Web-маршруты вне committed scope; остаются Next.js/TS до отдельного решения. **Gov — не Tier 3:** это отдельное committed-приложение W8 со своим route list, который фиксируется и подписывается на старте W8; до этого Gov — announced, не committed-closed.
+- **Tier 1** — committed route list Stage 2B для 0-TS/Next.js-removal DoD; каждая страница проходит G1/G2 (SSR/hydration, a11y/IME/SEO, no-JS где применимо). Tier 1 — shell route group (non-chat) + messaging route group (`chat`); страница грузит один артефакт на route group; Tier 2 non-chat зафиксирован [`ADR-29`](../adr/adr_29_client_end_state.md) (2026-12-12), отдельных route-group ADR не требуется.
+- **Tier 2** — committed 2026-12-12 (user decision); по одной route group; non-chat Tier 2 **входит** в W7c 0-TS DoD (floor — инвентарь `apps/web/app` на cutover, ни один маршрут не выброшен); **chat — committed exception: production UI + messaging origin W7b2a2**. **W7b2a1 — Tier 1 + Tier 2 non-chat.**
+- **Tier 3** — Web-маршруты вне committed scope; остаются Next.js/TS до отдельного решения. **Gov — не Tier 3:** это отдельное committed-приложение W8 со своим route list, который фиксируется на старте W8 (`recorded; signature waived 2026-11-26`); до этого Gov — announced, не committed-closed.
 - Новая страница без tier-строки не коммитится.
 - Gov — отдельное приложение; W8 идёт после Social G2; Gov-страницы не входят в Tier 1.
 - Root `/` — redirect/entry, не экран; входит в smoke, не в a11y/SEO-матрицу как страница.
+
+**Визуальный паритет (ADR-29, 2026-12-12).** Каждый маршрут получает side-by-side паритет с TS-сборкой на baseline commit: default/loading/empty/error, формы — validation/server error, focus/disabled/overflow/200% zoom/reduced motion/offline; темы light/dark/`flora`, где существуют; `ru` — reference, `en`/`ar` — проверка layout/токенов/RTL; вьюпорты 360×780 / 768 / 1280; gate — 0 blockers/majors, minors с owner/date; артефакт — [`visual_parity.md`](visual_parity.md). Mobile — те же состояния на SM-S931B, font scale 100%/200%; iOS — smoke перед W9d. `visual_parity` (скриншоты) и `trellis:conformance` (рёбра) — разные гейты.
 
 ## Tier 1 — Stage 2B pilot (Web)
 
@@ -50,24 +52,24 @@ Read-only routes без wasm для G1; зафиксированы web lead 2026
 
 **P6-2f срез 2026-11-24 (agent):** реальный data plane на messaging origin — список 1:1 диалогов и тред читаются через bridge proxy (`/api/messaging/conversations*`), `POST …/read`, retry и revision-guard; composer остаётся заперт до FSCP unlock. DTO — generated `chat.schema.json` → `flora-client-api-contracts`; messaging-страница получает полный design-token stylesheet. SSE, cross-tab/logout ack и provisioning — residual. Evidence — [`p6_2_evidence.md`](p6_2_evidence.md).
 
-## Tier 2 — после G2 (Web)
+## Tier 2 — committed 2026-12-12 (Web)
 
 | Route | Тип | Условие |
 | --- | --- | --- |
-| `/communities` | список сообществ | после G2, отдельная route group |
-| `/communities/[communityId]` | детальная | после G2 |
-| `/communities/own` | свои сообщества | после G2 |
-| `/communities/[communityId]/settings` | формы | после G2 |
-| `/compose` | глобальный композер | после G2; DOM/CSS, без canvas |
+| `/communities` | список сообществ | committed; отдельная route group |
+| `/communities/[communityId]` | детальная | committed |
+| `/communities/own` | свои сообщества | committed |
+| `/communities/[communityId]/settings` | формы | committed |
+| `/compose` | глобальный композер | committed; DOM/CSS, без canvas |
 | `/messages` | чат | **committed: W2d — domain-only; production UI + messaging origin — W7b2a2**; `chat`-профиль; Leptos UI; no TS residual. |
-| `/music` | музыкальный хаб | после G2; DOM/SVG, без canvas |
-| `/music/artist/[artistId]` | артист | после G2 |
-| `/music/genre/[genreId]` | жанр | после G2 |
-| `/music/genre/[genreId]/[subgenreId]` | поджанр | после G2 |
-| `/music/playlist/[playlistId]` | плейлист | после G2 |
-| `/download` | статика | после G2; no-JS |
+| `/music` | музыкальный хаб | committed; DOM/SVG, без canvas |
+| `/music/artist/[artistId]` | артист | committed |
+| `/music/genre/[genreId]` | жанр | committed |
+| `/music/genre/[genreId]/[subgenreId]` | поджанр | committed |
+| `/music/playlist/[playlistId]` | плейлист | committed |
+| `/download` | статика | committed; no-JS |
 
-**Tier 2 = 12 экранов.** Chat — committed exception (W2d domain-only; production UI W7b2a2). Non-chat Tier 2 — post-G2 expansion; их TS/Next.js не считается residual и не входит в W7c DoD до отдельного commitment.
+**Tier 2 = 12 экранов.** Chat — committed exception (W2d domain-only; production UI W7b2a2). Non-chat Tier 2 — committed 2026-12-12 (user decision): входят в W7b2a1/W7c, floor — инвентарь `apps/web/app` на cutover (22 page-файла), ни один маршрут не выброшен; visual parity обязателен.
 
 ## Tier 3 — deferred
 
@@ -80,7 +82,7 @@ Read-only routes без wasm для G1; зафиксированы web lead 2026
 
 ## Gov — отдельное committed-приложение (W8)
 
-Gov не входит в Tier 1/2 Web. Это отдельное приложение `apps/gov` с собственным route list, который фиксируется и подписывается на старте W8 после Social G2 (ADR-18/20). До этого Gov — announced, не committed-closed; **без signed route list W8 не планируется и не оценивается**; W8 DoD — `hand-written production TS в Gov = 0` для этого route list; public-sector a11y/no-JS/store-grade — отдельный риск W8, не Tier 3 Web.
+Gov не входит в Tier 1/2 Web. Это отдельное приложение `apps/gov` с собственным route list, который фиксируется на старте W8 после Social G2 (`recorded; signature waived 2026-11-26`; ADR-18/20, ADR-29). До этого Gov — announced, не committed-closed; **без recorded route list W8 не планируется и не оценивается**; W8 DoD — `hand-written production TS в Gov = 0` для этого route list; public-sector a11y/no-JS/store-grade — отдельный риск W8, не Tier 3 Web.
 
 **2026-11-26 — W8 старт: route list записан, подпись waived.** Список зафиксирован по inventory floor `apps/gov/app/**/page.tsx` (10 маршрутов, срез 2026-11-26); ни один маршрут не выброшен. Signature component waived (user decision 2026-11-26): подписанты не изобретаются и не записываются. **Статус списка: `recorded; signature waived 2026-11-26`.** Machine-checked mirror — `apps/gov_web/server/src/routes.rs` (`COMMITTED_ROUTES`); тест фиксирует 10 путей, route group и mounted/remaining статусы.
 
@@ -91,7 +93,7 @@ Gov не входит в Tier 1/2 Web. Это отдельное приложе�
 | `/circles` | `(civic)` | `apps/gov/app/(civic)/circles/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_CIRCLES=off` |
 | `/constitution` | `(civic)` | `apps/gov/app/(civic)/constitution/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_CONSTITUTION=off` |
 | `/journal` | `(civic)` | `apps/gov/app/(civic)/journal/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_JOURNAL=off` |
-| `/moderation` | `(civic)` | `apps/gov/app/(civic)/moderation/page.tsx` | **mounted** — SSR no-JS civic page: очереди/категории/статусы/раскрытие/блокировка; живая очередь и действия остаются в Next.js; rollback `SHELL_ROUTE_MODERATION=off` |
+| `/moderation` | `(civic)` | `apps/gov/app/(civic)/moderation/page.tsx` | **mounted** — SSR no-JS civic page: очереди/категории/статусы/раскрытие/блокировка; статика смонтирована; живой data plane (franking queue/get/claim/release/resolve/audit/disclosure) — обязательный остаток W8 (P6-6) до Gov-DoD; Next.js-действия не остаются; rollback `SHELL_ROUTE_MODERATION=off` |
 | `/overview` | `(civic)` | `apps/gov/app/(civic)/overview/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_OVERVIEW=off` |
 | `/proposals` | `(civic)` | `apps/gov/app/(civic)/proposals/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_PROPOSALS=off` |
 | `/sortition` | `(civic)` | `apps/gov/app/(civic)/sortition/page.tsx` | **mounted** — SSR no-JS civic page; rollback `SHELL_ROUTE_SORTITION=off` |
@@ -99,7 +101,7 @@ Gov не входит в Tier 1/2 Web. Это отдельное приложе�
 
 **Shell slice P6-6 substep 1 (2026-11-26, agent):** `/`, `/overview`, `/constitution` смонтированы в `apps/gov_web/server` на общем shell (`flora-shell::render` + `ShellPolicy::gov()`): SSR-only civic-страницы без wasm-артефакта и без script-тега, текст портирован из `apps/gov/app/(civic)/**` (ru); 200 — `public, max-age=60` + `Vary: Accept-Language`, civic 404 — `no-store` + `noindex,nofollow` без canonical; CSP/COOP/Referrer-Policy/nosniff/Permissions-Policy — из общего render-пути. Не смонтированные Gov-пути отдают civic 404; при включённом front door router fallback заменяется Next.js upstream. Остаются: `/login` (no-JS auth: proactive refresh до POST, no replay после 401), шесть civic-маршрутов, Gov a11y/IME/SEO/Lighthouse parity. Gates: `cargo fmt -p gov-web-server -- --check`, `cargo clippy -p gov-web-server --all-targets -- -D warnings`, `cargo test -p gov-web-server` (6 unit + 1 binary smoke + 8 HTTP-conformance).
 
-**Shell slice P6-6 substep 2 (2026-11-28, agent):** весь floor (10/10) смонтирован в `apps/gov_web/server`. `/login` — shell-owned SSR no-JS форма на общих примитивах `flora-shell` (form-token TTL 60 min, same-origin, session CSRF, honeypot, min-fill, single-use/idempotency, anonymous per-IP limit), `__Host-` session+CSRF cookies, 2FA challenge, `303 /overview`, typed-ошибки на re-render, без script/hydration. `/circles`, `/journal`, `/moderation`, `/proposals`, `/sortition`, `/treasury` — SSR no-JS civic-страницы, текст портирован из `apps/gov/app/(civic)/**`; `/moderation` отдаёт статический словарь очередей/категорий/статусов/решения, живая очередь и действия остаются в Next.js. `/` ведёт на `/login` (как `apps/gov/app/page.tsx`), форма уводит живую сессию на `/overview`. Gates: `cargo fmt -p gov-web-server -- --check`, `cargo clippy -p gov-web-server --all-targets -- -D warnings`, `cargo test -p gov-web-server` (10 unit + 1 binary smoke + 8 login HTTP + 10 civic/route HTTP). **P6-6 не закрыт:** Gov a11y/IME/SEO/Lighthouse parity, живой data plane `/moderation`, session email gate, security review (no-JS auth/cookies/CSRF/refresh-replay) и production cutover остаются.
+**Shell slice P6-6 substep 2 (2026-11-28, agent):** весь floor (10/10) смонтирован в `apps/gov_web/server`. `/login` — shell-owned SSR no-JS форма на общих примитивах `flora-shell` (form-token TTL 60 min, same-origin, session CSRF, honeypot, min-fill, single-use/idempotency, anonymous per-IP limit), `__Host-` session+CSRF cookies, 2FA challenge, `303 /overview`, typed-ошибки на re-render, без script/hydration. `/circles`, `/journal`, `/moderation`, `/proposals`, `/sortition`, `/treasury` — SSR no-JS civic-страницы, текст портирован из `apps/gov/app/(civic)/**`; `/moderation` отдаёт статический словарь очередей/категорий/статусов/решения; живой data plane (franking queue/get/claim/release/resolve/audit/disclosure) — W8 item P6-6, Next.js-действия в DoD не остаются. `/` ведёт на `/login` (как `apps/gov/app/page.tsx`), форма уводит живую сессию на `/overview`. Gates: `cargo fmt -p gov-web-server -- --check`, `cargo clippy -p gov-web-server --all-targets -- -D warnings`, `cargo test -p gov-web-server` (10 unit + 1 binary smoke + 8 login HTTP + 10 civic/route HTTP). **P6-6 не закрыт:** Gov a11y/IME/SEO/Lighthouse parity, живой data plane `/moderation`, session email gate, security review (no-JS auth/cookies/CSRF/refresh-replay) и production cutover остаются.
 
 **Header nav — slice decision.** Nav показывает исходные `GOV_NAV_ITEMS` (`/overview`, `/moderation`) в исходном порядке: все записанные маршруты смонтированы, вкладка не ведёт в 404. Остальные civic-страницы — shell-страницы вне шапки, как в `apps/gov/app/_shell/gov_navigation.ts`; civic 404 перечисляет все смонтированные разделы, чтобы маршрут без вкладки оставался достижимым. Civic 404 отдаётся только путям вне floor.
 
@@ -107,9 +109,11 @@ Gov не входит в Tier 1/2 Web. Это отдельное приложе�
 
 **Статус:** инвентаризация записана 2026-12-01 (agent); подпись **waived (user decision 2026-12-09)** — `W9d`/`W9e` больше не блокируются подписью; список остаётся записанным inventory floor и evidence-компонентом W9a. Имена и даты не выдумываются. Реестр — [`human_gates_closure.md`](human_gates_closure.md) row 27.
 
-Mobile не входит в Web Tier 1/2/3. Это отдельное committed-приложение `apps/mobile` (ADR-22: нативный UI — Kotlin/Compose + Swift/SwiftUI, Rust core `flora-client-ffi`). Целевые пути нативного UI — `apps/mobile/android` (сегодня Expo prebuild Android host) и `apps/mobile/ios` (target: каталога ещё нет); текущий Expo/RN UI до `W9d` описывает [`apps/mobile/AGENTS.md`](../../apps/mobile/AGENTS.md).
+Mobile не входит в Web Tier 1/2/3. Это отдельное committed-приложение `apps/mobile` (ADR-22: нативный UI — Kotlin/Compose + Swift/SwiftUI, Rust core `flora-client-ffi`). Целевые пути нативного UI — `apps/mobile/android` (сегодня Expo prebuild Android host) и `apps/mobile/ios` (каталог-заглушка есть; native Xcode project создаётся в W9c1); текущий Expo/RN UI до `W9d` описывает [`apps/mobile/agents.md`](../../apps/mobile/agents.md).
 
 **Inventory floor.** Список зафиксирован по `find apps/mobile/app -name "*.tsx"` — **47 файлов**, срез 2026-12-01. Ни один маршрут не выброшен: все 47 строк ниже. Этот список — `W9a` baseline; экран вне его добавляется только отдельной wave-записью (правило «новая страница без tier-строки не коммитится»).
+
+**File classes.** 47 — file inventory, не surface inventory: `_layout.tsx` (9), `+html.tsx`, root entry и legacy redirects не являются отдельными экранами; для client trellis они маппятся на родительский surface или помечаются `N/A`. Surface inventory — экраны, имеющие `design/layout/<platform>/<surface>.json`; `design/layout/surfaces.json` фиксирует route → layout/`N/A`.
 
 ### Инвентаризация — 47 файлов
 
@@ -123,7 +127,7 @@ Mobile не входит в Web Tier 1/2/3. Это отдельное committed-
 | `apps/mobile/app/(tabs)/communities/[slug].tsx` | `/communities/[slug]` | `(tabs)/communities` | stack | W9c3 | Экран сообщества |
 | `apps/mobile/app/(tabs)/communities/_layout.tsx` | — | `(tabs)/communities` | stack | W9c3 | Layout стека communities (`index`, `[slug]`) |
 | `apps/mobile/app/(tabs)/communities/index.tsx` | `/communities` | `(tabs)/communities` | tab | W9c3 | Список сообществ (скрытая вкладка) |
-| `apps/mobile/app/(tabs)/contribute.tsx` | `/contribute` | `(tabs)` | tab | auxiliary | Скрытая вкладка поддержки (Boosty); вне W9c1–W9c3 |
+| `apps/mobile/app/(tabs)/contribute.tsx` | `/contribute` | `(tabs)` | tab | auxiliary | Скрытая вкладка поддержки (Boosty); auxiliary; закрывается в `W9c3` |
 | `apps/mobile/app/(tabs)/feed/_layout.tsx` | — | `(tabs)/feed` | stack | W9c3 | Stack вкладки; `compose` — `transparentModal`, таб-бар скрыт |
 | `apps/mobile/app/(tabs)/feed/compose.tsx` | `/feed/compose` | `(tabs)/feed` | modal | W9c3 | Композер поста |
 | `apps/mobile/app/(tabs)/feed/index.tsx` | `/feed` | `(tabs)/feed` | tab | W9c3 | Лента |
@@ -169,11 +173,13 @@ Mobile не входит в Web Tier 1/2/3. Это отдельное committed-
 | --- | --- | --- |
 | `W9c1` — auth/tabs | 5 | `(auth)` — 4 (`_layout`, `login`, `register`, `complete-profile`); `(tabs)/_layout` — 1 |
 | `W9c2` — messages/chat | 3 | `(tabs)/messages` — `_layout`, `index`, `[conversationUuid]` |
-| `W9c3` — feed/profile/settings | 27 | feed 3, profile 3, settings 9, music 6, notifications 1, communities 3, people 1, community settings 1 |
+| `W9c3` — feed/profile/settings/communities/music/notifications/people | 27 | feed 3, profile 3, settings 9, music 6, notifications 1, communities 3, people 1, community settings 1 |
 | Auxiliary | 12 | root `_layout`/`+html`/`+not-found`/`index`; legacy redirects `compose`, `people`, `profile/[username]`, `music/index`, `communities/index`, `communities/[slug]`; `upgrade-required`; `(tabs)/contribute` |
 | **Итого** | **47** | покрывает весь `find apps/mobile/app -name "*.tsx"` (2026-12-01) |
 
-План называет `W9c3` как feed/profile/settings; music, communities, notifications, people и community settings входят в inventory floor и привязаны к `W9c3` как ближайшей committed-группе — их включение в scope фиксирует `W9a`. `contribute` — скрытая вкладка поддержки (Boosty), в W9c1–W9c3 не входит и остаётся auxiliary; отдельная продуктовая строка ей не назначается.
+**Auxiliary (12 файлов) — committed 2026-12-12 (user decision):** экраны — `+not-found`, `upgrade-required`, `(tabs)/contribute` (3) — портируются в нативный UI в `W9c3`; оболочки/redirects/entry — root `_layout`, `+html`, legacy redirects и `index` (9) — маппятся на нативную навигацию/родительский surface или удаляются в `W9c3`–`W9d`; `+html` на native не исполняется и удаляется. Ни один маршрут не выброшен. Target-колонка не переписывается (auxiliary — группа, а не исключение из scope).
+
+План фиксирует `W9c3` как native feed/profile/settings **и** communities, music, notifications, people, community settings — все 27 файлов строки `W9c3`, без отложенного решения на `W9a`. `contribute` — скрытая вкладка поддержки (Boosty); входит в auxiliary floor: экран портируется в `W9c3`; cleanup оболочек/redirects группы auxiliary (9 файлов) завершается в `W9c3`–`W9d`.
 
 ### Подписи W9a
 
@@ -186,7 +192,7 @@ Mobile не входит в Web Tier 1/2/3. Это отдельное committed-
 
 ## Closure over committed scope (rev 20.4)
 
-- **W2d/chat committed (2026-11-12).** W2d — domain mirrors only; production Web `/messages` — Leptos UI in W7b2a2 on the isolated messaging origin; Mobile chat — native UI W9c2; no TS/Expo residual для Web committed route list (Tier 1 + chat); Mobile — W9a list (signature waived 2026-12-09); `products/fscp/ts` removed at W2c1b-security (non-chat; after fallback window, not gated on W7b2a2); `@flora/client-core`/`packages/flora_design` at W9e; `products/fgce/bindings/ts` — existing generated, W9e conditional when no supported residual consumer.
+- **W2d/chat committed (2026-11-12).** W2d — domain mirrors only; production Web `/messages` — Leptos UI in W7b2a2 on the isolated messaging origin; Mobile chat — native UI W9c2; no TS/Expo residual для полного web-инвентаря (Tier 1 + Tier 2 + chat); Mobile — W9a list (signature waived 2026-12-09); `products/fscp/ts` removed at W2c1b-security (non-chat; after fallback window, not gated on W7b2a2); `@flora/client-core`/`packages/flora_design` at W9e; `products/fgce/bindings/ts` — existing generated, W9e conditional when no supported residual consumer.
 
 - **Chat origin.** Production Web `/messages` (W7b2a2) живёт на изолированном messaging origin (`messaging.<domain>`); W2d не выпускает production chat; Mobile chat — native Kotlin/Swift UI + Rust core; E2E-ключи не живут на shell origin; isolation mandatory, waiver not allowed for production chat.
 - **Gov.** W8 — отдельное committed-приложение; Tier 3 Web-маршруты остаются deferred и не входят в W8 DoD.
@@ -194,8 +200,8 @@ Mobile не входит в Web Tier 1/2/3. Это отдельное committed-
 
 ## Post-W7c residual topology (rev 20.6)
 
-- **Один auth edge.** Rust shell остаётся единственной browser auth edge. Next.js, если остаётся для Tier 2 non-chat/Tier 3, — **read-only upstream renderer за Rust shell** (`UpstreamContext` read-only, form-scoped `RenderContext`, no cookies/CSP/CSRF session token), не второй shell; residual — signed acceptance + compromised-upstream test.
-- **Scope.** Tier 2 non-chat/Tier 3 — вне 0-TS/Next.js-removal DoD; `W7b2a1` — Tier 1 non-chat only; Tier 2 non-chat — отдельный ADR/commitment.
+- **Один auth edge.** Rust shell остаётся единственной browser auth edge. Next.js, если остаётся для Tier 3, — **read-only upstream renderer за Rust shell** (`UpstreamContext` read-only, form-scoped `RenderContext`, no cookies/CSP/CSRF session token), не второй shell; residual — signed acceptance + compromised-upstream test.
+- **Scope.** Tier 2 non-chat — committed 2026-12-12 (user decision), входит в 0-TS/Next.js-removal DoD; `W7b2a1` — Tier 1 + Tier 2 non-chat; Tier 3 — вне DoD, upstream за Rust shell.
 - **Dependency removal.** `products/fscp/ts` removal at `W2c1b-security` unconditionally; `@flora/client-core`/`packages/flora_design`/`products/fgce/bindings/ts` at W9e — только при отсутствии supported residual consumer; иначе removal split/deferred с owner/date, residual consumer записан.
 
 ## Связь

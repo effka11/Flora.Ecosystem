@@ -1,7 +1,7 @@
 //! ICU MessageFormat 1 subset: catalog loading, closed-construct validation,
 //! key/plural parity and typed-key generation.
 //!
-//! The closed list is documented in `i18n/README.md`: plain text, `{name}`
+//! The closed list is documented in `i18n/readme.md`: plain text, `{name}`
 //! placeholders, `plural`/`selectordinal` with CLDR categories, `#` inside
 //! plural cases. `select`, number/date/time arguments and markup are rejected.
 

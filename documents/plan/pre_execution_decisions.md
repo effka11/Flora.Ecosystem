@@ -6,13 +6,15 @@
 
 ## 1. Route list и execution capacity
 
-**Решение:** committed Stage 2B ограничивается **Tier 1** — 9 экранов Web + root redirect; Tier 2 — после G2 по одной route group; Tier 3 — deferred. **Web Tier 1 подписывается в W0a; Gov Tier 1 — W8 start gate, не W0a.** Список и правила — [`committed_routes.md`](committed_routes.md).
+**Решение:** committed Stage 2B ограничивается **Tier 1** — 9 экранов Web + root redirect; Tier 2 — после G2 по одной route group; Tier 3 — deferred. **2026-12-12 errata:** Tier 2 non-chat — committed ([`ADR-29`](../adr/adr_29_client_end_state.md)); см. ниже. **Web Tier 1 подписывается в W0a; Gov Tier 1 — W8 start gate, не W0a.** Список и правила — [`committed_routes.md`](committed_routes.md).
+
+**2026-12-12 (user decision, errata):** end-state расширяет scope до Tier 2 non-chat (11 экранов; полный инвентарь `apps/web/app` — 22 page-файла, Tier 1 + Tier 2 + chat) и Mobile auxiliary (12 файлов; всего 47); `W7b2a1` — Tier 1 + Tier 2; Tier 3 остаётся вне DoD; visual parity с TS-версией — обязательный гейт. Запись — [`implementation_plan.md`](implementation_plan.md) §18.
 
 **Execution capacity:** W0a фиксирует **agent waves**, владельца review, verification budget и context budget на волну; human review — обязательный ресурс. Один агент без независимого ревью не допускается для crypto/security-путей.
 
 **Почему:** при ИИ-реализации узкое место — не набор кода, а проверка. Каждый лишний маршрут добавляет a11y/IME/SEO-матрицу, contract surface, regression surface и ревью. Tier 1 покрывает все швы Stage 2B (SSR, hydration, формы, динамический маршрут, список, SSE, no-JS), не втягивая chat/messaging origin, Gov public-sector и music/media.
 
-**Пересмотр:** Tier 2 добавляется по одному route group после G2; chat — committed W2d; Gov — после G2 + W8. Расширение route list — отдельным решением, не «заодно».
+**Пересмотр (обновлён 2026-12-12):** Tier 2 non-chat — committed решением пользователя ([`ADR-29`](../adr/adr_29_client_end_state.md)), входит в `W7b2a1`/`W7c`; отдельный route-group ADR не требуется; Tier 3 — deferred; chat — committed W2d, production UI — W7b2a2; Gov — после G2 + W8.
 
 ## 2. Framework: Leptos product preference, Dioxus only after hard fail + explicit decision
 
@@ -180,7 +182,7 @@ flowchart LR
 | Profile MAC key | `ClientStateKeyMeta.mac_key_id`; KEK rotation re-MAC всех kind | W0a/W2c2 |
 | FSCP epoch contract | server DTO `flora-messaging-contracts` (owner); generated copy `flora-client-api-contracts`; `fscp-core` validates primitives, `flora-messaging` maps; epoch store `flora-messaging`; маршрут: клиент → shell `/api/fscp/epoch-check` (auth/CSRF/rate-limit; bff/shell route table) → `flora-api` internal route | W2c2 |
 | Bridge schema | SoT `artifacts/contracts/bridge`; generated Rust/TS/Kotlin/Swift; Rust — `flora-client-bridge-contracts`; host/ffi consumers; hand-written DTO запрещены | W0b/W9a |
-| Gov Tier 1 | W8 start gate: route list fixed and signed; до этого Gov announced | W8 |
+| Gov Tier 1 | W8 start gate: route list recorded; signature waived 2026-11-26; до этого Gov announced | W8 |
 | Hop budget | **Callback Next.js → shell selected (2026-11-12);** shell-prefetch не выбран; прямой `Next.js → flora-api` запрещён; числа — `budgets.md` | W0a/W7a |
 | Stage 2A scope | **Full committed 2026-11-12:** retention review/collapse в per-route Stage 2B не применяются; W0a ратифицирует ADR-16 rev 20 + errata как запись решения | W0a |
 | Stage 1 consumer | `/feed` — production-потребитель generated contracts; `/login` — auth/BFF smoke | W2a1 |
@@ -189,7 +191,7 @@ flowchart LR
 | Rev 20.6: W2c1a | Code SoT + shadow import `<origin>.shadow.v1`; production envelope write/legacy wipe — только `W2c2` после keyring/meta MAC + `FscpEpochCheck` | W2c1a/W2c2 |
 | Rev 20.6: profile/key meta | `profile_id` per origin; `ClientStateKeyMeta` MAC включает `account_id`/`profile_id`; cross-account meta swap — fail closed | W0b/W2c2 |
 | Rev 20.6: native media | `flora-api` native public `POST /media/sign`; media origin cookie-free; media-byte internal | W0a/W7a3/W9c2 |
-| Rev 20.6: residual topology | После `W7c` Rust shell — единственная browser auth edge; Next.js — upstream renderer за shell; Tier 2 non-chat/Tier 3 вне 0-TS DoD; `W7b2a1` — Tier 1 only | W7b2a1/W7c/W9e |
+| Rev 20.6: residual topology | После `W7c` Rust shell — единственная browser auth edge; Next.js — upstream renderer за shell; **superseded 2026-12-12:** Tier 2 non-chat — committed ([`ADR-29`](../adr/adr_29_client_end_state.md)); вне 0-TS DoD только Tier 3; `W7b2a1` — Tier 1 + Tier 2 | W7b2a1/W7c/W9e |
 | Rev 20.6: StateKind registry | `tools/architecture.toml` `state_kinds` + CI uniqueness/owner | W0a item 24 |
 | Rev 20.6: baseline/sign-off | Baseline rows 1–29 signed; named architect/security; `legacy_state_migration.md` sign-off | W0a/W0b |
 

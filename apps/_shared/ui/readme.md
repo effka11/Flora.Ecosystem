@@ -13,10 +13,10 @@ P4-1a: scaffold-крейт и регистрация есть.
 | полный набор компонентов и Leptos view-layer | P4-1b | частично: Button/Text/Card/Stack/Link/List/Form/Field/HiddenInput/Textarea/Select/Checkbox/Badge/Avatar/Skeleton/Divider/Spinner/EmptyState/Chip/Alert/Pagination/Stat/Table/Breadcrumbs/Progress/Tabs/Tooltip/Dialog/Menu/RadioGroup/Switch/Toast + SSR/hydrate; full Tier 1 остаётся |
 | i18n runtime-форматтер | P4-1b | сделан (2026-11-22) |
 
-UI substrate один — Leptos; второй framework-крейт запрещён `[[edge_ban]]` в `tools/architecture.toml` без записанного решения framework spike ([`ADR-23`](../../../documents/adr/adr_23_framework_contingency.md)). Токены — не здесь: единственный token-крейт `libs/flora_tokens` (P4-1a). Shell — [`../server/README.md`](../server/README.md).
+UI substrate один — Leptos; второй framework-крейт запрещён `[[edge_ban]]` в `tools/architecture.toml` без записанного решения framework spike ([`ADR-23`](../../../documents/adr/adr_23_framework_contingency.md)). Токены — не здесь: единственный token-крейт `libs/flora_tokens` (P4-1a). Shell — [`../server/readme.md`](../server/readme.md).
 
 ## Ссылки
 
-- [`../README.md`](../README.md) — split `apps/_shared`, не создаваемые пути
+- [`../readme.md`](../readme.md) — split `apps/_shared`, не создаваемые пути
 - [`documents/plan/implementation_plan.md`](../../../documents/plan/implementation_plan.md) — §7 (P4-1a, P4-1b)
-- [`design/README.md`](../../../design/README.md), [`i18n/README.md`](../../../i18n/README.md) — SoT и закрытый MF1-список
+- [`design/readme.md`](../../../design/readme.md), [`i18n/readme.md`](../../../i18n/readme.md) — SoT и закрытый MF1-список

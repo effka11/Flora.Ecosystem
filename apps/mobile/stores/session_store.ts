@@ -11,6 +11,7 @@ import { sharedPresenceStore } from "@flora/client-core/presence";
 import { create } from "zustand";
 import { clearSecurePushMaterial } from "flora-secure-push";
 import { mobileFscpKeyStorage } from "@/lib/fscp/storage";
+import { clearV2IdentityWarnings } from "@/lib/fscp/v2_identity_warnings";
 import { clearV2OwnPlaintexts } from "@/lib/fscp/v2_own_plaintext";
 import { clearV2SafetyStates } from "@/lib/fscp/v2_safety_state_storage";
 import { getQueryClientRef } from "@/lib/query_client_ref";
@@ -133,6 +134,8 @@ mobileSessionController.subscribe((next) => {
     messageThreadCache.clear();
     // Own-send plaintexts are message text: they must not survive the account.
     clearV2OwnPlaintexts();
+    // Identity warnings name the previous peers: the next account must not see them.
+    clearV2IdentityWarnings();
     // Safety-state records name the owner and conversation: the next account must not see them.
     clearV2SafetyStates();
     wipeChatDiskCache();

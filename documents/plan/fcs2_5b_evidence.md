@@ -2,9 +2,12 @@
 
 Status: evidence recorded 2026-12-09 on the working tree HEAD `c588746d` (`109`) plus the
 uncommitted wave 110 changes; refreshed 2026-12-11 against HEAD `e3b3f3cc` (`137`), with waves
-123–137 committed and wave 138 accepted. Scope: the `5b-evidence` substep of `FCS2-5b`, which the
+123–137 committed and wave 138 accepted; refreshed 2026-12-12 on HEAD `0ef222d4` (`1`) with the
+uncommitted waves 142–143. Scope: the `5b-evidence` substep of `FCS2-5b`, which the
 plan defines as budgets and E2E evidence for the mobile/native lane. Wave 138 delivered the
-mobile safety-number service composition (138a) and this evidence refresh (138b).
+mobile safety-number service composition (138a) and this evidence refresh (138b); waves 142–143
+mounted the identity-warning and safety-number UI in the DM screen and fixed the `fcs2` FFI build
+scripts (§9).
 **This record is partial: implementation evidence is green; E2E, budget, iOS and device evidence
 are blocked by the environment and by ADR-27. `FCS2-5b` is not closed.**
 Every figure below comes from the execution log ([`implementation_plan.md`](implementation_plan.md),
@@ -19,9 +22,9 @@ Wave numbers are the log headings. Identifiers keep their English spelling. "Mob
 
 | Substep | Contents | Exit | State on this tree |
 | --- | --- | --- | --- |
-| `5b-native` | FFI and native facade: process-local stores, vault ports, directed sessions, send/receive orchestration, device material, bridge schema v4–v8 (typing 69a; v5 74a; v6 76a; v7 77a; v8 134a), FFI commands/events, safety number, retry policy, approval signing, bootstrap vault; device lifecycle chain 82–86 (enrollment/approval/activation plus the integration test), sender-bundle resolution (73a), safetyNumber/sendRetry runtime (76b), device approval signing (77b), checked receive with identity anchors (130b), stable rebind code `FFI_FSCP_IDENTITY_REBIND = -12` (135a) | FFI cross-build | Android half passed (wave 98, 2026-12-09); iOS half blocked (needs macOS/Xcode) |
-| `5b-mobile` | Mobile path: bridge typing (69a), correlated command layer (70a), host facade (73b), HTTP adapters, portable choreographers, device lifecycle (82–86), text send with exact-wire retry (89a), v2 runtime host (99a), DM send adapter (99b), wire guard (99c), screen send wiring with legacy fallback (99d/104a/104c), receive seam and registry sender facts (101b/101c/102a/103), own-plaintext session cache (107b), incoming list preview and seam (107a/108b), canonical decrypt text (106a), safety-number layer/state store/MMKV adapter/session-end clear (96b/104b/109a/110a), bridge receive verdict types v8 (134b), typed rebind outcome (135a), portable identity readers (133b), safety-number service composition (138a) | exact-string, storage and safety tests | green: typecheck and full mobile suite 1636/1636 (142 files) at wave 138 acceptance; FFI-module suite 137/137 at wave 135; the safety service has no UI consumer yet (the next slice) |
-| `5b-evidence` | Budgets and E2E evidence | budgets + E2E evidence | partial: this document; latest recorded gates are mobile 1636/1636, FFI-module 137/137, apps/web 497/497 and the Rust crate suites in §4.2; E2E, budget, iOS and device evidence are blocked (§5) |
+| `5b-native` | FFI and native facade: process-local stores, vault ports, directed sessions, send/receive orchestration, device material, bridge schema v4–v8 (typing 69a; v5 74a; v6 76a; v7 77a; v8 134a), FFI commands/events, safety number, retry policy, approval signing, bootstrap vault; device lifecycle chain 82–86 (enrollment/approval/activation plus the integration test), sender-bundle resolution (73a), safetyNumber/sendRetry runtime (76b), device approval signing (77b), checked receive with identity anchors (130b), stable rebind code `FFI_FSCP_IDENTITY_REBIND = -12` (135a), non-persisting preview receive event 18/command 21 (142a) | FFI cross-build | Android half passed (wave 98, 2026-12-09); iOS half blocked (needs macOS/Xcode) |
+| `5b-mobile` | Mobile path: bridge typing (69a), correlated command layer (70a), host facade (73b), HTTP adapters, portable choreographers, device lifecycle (82–86), text send with exact-wire retry (89a), v2 runtime host (99a), DM send adapter (99b), wire guard (99c), screen send wiring with legacy fallback (99d/104a/104c), receive seam and registry sender facts (101b/101c/102a/103), own-plaintext session cache (107b), incoming list preview and seam (107a/108b), canonical decrypt text (106a), safety-number layer/state store/MMKV adapter/session-end clear (96b/104b/109a/110a), bridge receive verdict types v8 (134b), typed rebind outcome (135a), portable identity readers (133b), safety-number service composition (138a), non-persisting list preview (142b), identity sink and warning queue (142c), safety-number UI logic (142d), DM-screen identity-warning and safety-number wiring (143a/143c), `--features fcs2` in the `flora_client_ffi` build scripts (143d) | exact-string, storage and safety tests | green: typecheck and full mobile suite 1713/1713 (147 files) at wave 143 acceptance; FFI-module suite 137/137 at wave 135; the identity-warning banner and the safety-number modal are mounted in the DM screen (§9); device evidence is still missing |
+| `5b-evidence` | Budgets and E2E evidence | budgets + E2E evidence | partial: this document; latest recorded gates are mobile 1713/1713 (147 files), FFI-module 137/137, apps/web 497/497 and the Rust crate suites in §4.2; E2E, budget, iOS and device evidence are blocked (§5) |
 
 In scope:
 
@@ -231,7 +234,8 @@ architecture validator), PostgreSQL suites, mobile device/emulator suites and br
 mobile lane were not re-run for this 138b document refresh. Their latest recorded results are in
 §4.2 and §5: wave 138 baseline for the mobile suite, waves 128–137 for the Rust and web suites,
 wave 98 for PostgreSQL and the device run. Browser D54 journeys on the web lane were run in waves
-136–137 (§5); a browser rebind remains unreproducible.
+136–137 (§5); a browser rebind remains unreproducible. For the 2026-12-12 refresh, the wave
+142–143 mobile and FFI results in §9 are likewise acceptance-recorded, not re-run here.
 
 ## 5. Platform and evidence status
 
@@ -244,7 +248,7 @@ wave 98 for PostgreSQL and the device run. Browser D54 journeys on the web lane 
 | Device human gates | partial | wave 98: app launch, crash-free, IME, TalkBack bind and accessible names verified; actual TTS announcements and FCS-2 send/receive/media not closed. The 2026-12-09 user decision waived only signature components (wave 107); `P7-4b`/M2 are not closed |
 | PostgreSQL suites | environment-gated | wave 98 on local PG 17.9: `fscp_v2_pg` 6/8 (two pre-existing red: Windows 100-ns timestamp precision and the idempotency assertion), `organizer_v2_routes_pg` 2/2; legacy `device_registry_pg` 0/4 and `franking_reports_pg` 2/7, both failing on the missing v1 table. Docker/PG were unavailable at wave 138 baseline; the suites were not re-run after wave 98 |
 | Browser E2E | partial | the web D54 journey passed on the local stack in waves 136–137: first-contact banner, «Проверить код» → safety number on both sides, dedupe, reload with durable anchors, and the wave 137 non-persisting preview fix ([`fcs2_5a_evidence.md`](fcs2_5a_evidence.md) §7). A browser rebind is not reproducible, groups were not checked, and mobile browser/device E2E was not performed. This is cross-lane evidence; `FCS2-5a` remains open |
-| Mobile, FFI and web suites | green | mobile 1636/1636 (142 files) at wave 138 acceptance; FFI-module 137/137 at wave 135; apps/web 497/497 at wave 137; Rust crate counts in §4.2 |
+| Mobile, FFI and web suites | green | mobile 1713/1713 (147 files) at wave 143 acceptance; FFI-module 137/137 at wave 135; apps/web 497/497 at wave 137; Rust crate counts in §4.2; the mobile UI wiring is in §9 |
 | Mobile FFI budget | blocked | the log and the plan define no numeric mobile FFI budget. The only measured figures are the Android release `.so` sizes above; the dev-run PSS about 807 MB and the dev APK 208/140 MB are informational and are not a release budget |
 | CI greenness at HEAD | unconfirmed | the log records no CI result for `e3b3f3cc` (`137`); earlier runs on other commits are `failure` (wave 98) |
 
@@ -257,18 +261,22 @@ evidence, not an exit. `FCS2-G1` remains open.
 **`5b-evidence` is partial: implementation evidence is green, E2E/budget/device evidence is
 blocked, therefore `FCS2-5b` is not closed.** The remaining items:
 
-1. **Mobile safety UI is absent and the `P7-4b`/W9d gate is open.** Safety number, safety state,
-   the MMKV adapter and the device lifecycle host have no screen or component consumer; Expo
-   screens are frozen until W9d, and the native P7 lane was stopped by the user decision of
-   2026-12-09. That decision waived signature components only; the evidence components remain hard.
+1. **Mobile safety and identity-warning UI is mounted (waves 142–143), and the `P7-4b`/W9d
+   device gate is open.** `V2IdentityWarningBanner`, `V2SafetyNumberModal`, the process-local
+   warning queue and the chat-screen safety controller are wired into the DM screen (§9); what is
+   missing is device evidence, not UI code. The native P7 lane was stopped by the user decision of
+   2026-12-09; that decision waived signature components only, and the evidence components remain
+   hard.
 2. **Device send/receive is blocked by ADR-27.** With no web bootstrap and no second active
    device, the phone cannot create the v2 epoch or publish an active bundle. The wave 100 device
    dispatch returned `unsupported` and fell back to legacy; approval and enrollment themselves
    are not blocked.
-3. **The mobile safety-number service composition is accepted (138a) but has no UI consumer.**
+3. **The mobile safety-number service composition (138a) now has a screen consumer (143c).**
    `v2_safety_service.ts` composes the portable identity readers, the derivation layer and the
-   safety-state store; the UI wiring stays behind the `P7-4b`/`W9d` gate. The safety-state store and the MMKV adapter are
-   tested but have no screen consumer, and the session-end clear runs invisibly.
+   safety-state store; the DM screen builds it through `createV2ChatSafetyController` with
+   `createV2SafetyStateStorage` and the newest inbound `fscp2:` peer wire (§9). The safety-state
+   store and the MMKV adapter are tested and consumed; the session-end clear still runs invisibly,
+   and device E2E remains missing.
 4. **Native v2 state is process-local.** Sessions, outbox, material, replay and identity anchors
    live in the native process; native anchors are not persisted and have no session-end clear.
    Web anchors are durable in sealed payload v3. The own-plaintext cache is process-local (256
@@ -316,11 +324,11 @@ blocked, therefore `FCS2-5b` is not closed.** The remaining items:
 | FFI and bridge (Rust) | `flora_client_ffi/src/{abi,runtime,async_engine,fscp_v2_jobs}.rs`, [`include/flora_client_ffi.h`](../../products/flora_client/crates/flora_client_ffi/include/flora_client_ffi.h); schema v8 in [`artifacts/contracts/bridge/bridge.schema.json`](../../artifacts/contracts/bridge/bridge.schema.json), `fixtures/**`, `flora_client_bridge_contracts/src/generated/bridge.rs` |
 | Bridge and portable TS | [`modules/flora_client_ffi/src/bridge.ts`](../../apps/mobile/modules/flora_client_ffi/src/bridge.ts), [`v2.ts`](../../apps/mobile/modules/flora_client_ffi/src/v2.ts), `v2_host.ts`, `v2_enrollment.ts`, `v2_approve.ts`, `v2_activation.ts`, `v2_send_recipients.ts`, `index.ts` |
 | Mobile HTTP adapters | `lib/fscp/v2_enrollment_api.ts`, `v2_approve_api.ts`, `v2_activation_api.ts`, `v2_prekey_lease_api.ts`, `v2_device_identity_core.ts`, `v2_device_identity.ts` |
-| Mobile composition | `lib/fscp/v2_device_host.ts`, `v2_device_linking_core.ts`, `v2_device_linking.ts`, `v2_send_text.ts`, `v2_send_flow.ts`, `v2_send_upload.ts`, `v2_send_message.ts`, `v2_dm_send.ts`, `v2_receive.ts`, `v2_wire_receive.ts`, `v2_thread_receive.ts`, `v2_preview.ts`, `v2_own_plaintext.ts`, `v2_own_receive.ts`, `v2_sender_facts.ts`, `v2_runtime.ts`, `v2_runtime_expo.ts` |
+| Mobile composition | `lib/fscp/v2_device_host.ts`, `v2_device_linking_core.ts`, `v2_device_linking.ts`, `v2_send_text.ts`, `v2_send_flow.ts`, `v2_send_upload.ts`, `v2_send_message.ts`, `v2_dm_send.ts`, `v2_receive.ts`, `v2_wire_receive.ts`, `v2_thread_receive.ts`, `v2_preview.ts`, `v2_own_plaintext.ts`, `v2_own_receive.ts`, `v2_sender_facts.ts`, `v2_runtime.ts`, `v2_runtime_expo.ts`, `v2_identity_warnings.ts`, `v2_chat_warnings.ts` |
 | Wire helpers and text | `lib/fscp/v2_wire.ts`, `lib/fscp/decrypt_text.ts`; TS SoT [`products/fscp/ts/src/wire_v2.ts`](../../products/fscp/ts/src/wire_v2.ts) and portable identity readers [`products/fscp/ts/src/account_identity_v2.ts`](../../products/fscp/ts/src/account_identity_v2.ts) |
-| Safety | `lib/fscp/v2_safety_number.ts`, `lib/fscp/v2_safety_state.ts`, `lib/fscp/v2_safety_state_storage.ts`, `lib/fscp/v2_safety_service.ts` (wave 138a; no UI consumer yet) |
-| Hooks, screens, stores | `lib/use_thread_message_decrypt.ts`, `lib/use_messages_list_preview_decrypt.ts`, `lib/chat_threads_prefetch.ts`, `lib/chat_open_layout_warm.ts`, `lib/group_thread_crypto.ts`; `app/(tabs)/messages/index.tsx`, `app/(tabs)/messages/[conversationUuid].tsx`; `components/chat_message_bubble.tsx`, `components/conversation_list_row.tsx`; [`stores/session_store.ts`](../../apps/mobile/stores/session_store.ts) |
-| Normative and plan docs | [`fscp_v2.md`](../security/fscp_v2.md) §6.3/§6.5/§9/§14/§17; [`ADR-27`](../adr/adr_27_fcs2_mobile_bootstrap_secret_boundary.md); [`implementation_plan.md`](implementation_plan.md) waves 32–137; [`fcs2_g1_readiness.md`](fcs2_g1_readiness.md); [`p7_4b_device_evidence.md`](p7_4b_device_evidence.md); [`fcs2_5a_evidence.md`](fcs2_5a_evidence.md) §7 |
+| Safety | `lib/fscp/v2_safety_number.ts`, `lib/fscp/v2_safety_state.ts`, `lib/fscp/v2_safety_state_storage.ts`, `lib/fscp/v2_safety_service.ts`, `lib/fscp/v2_safety_ui.ts`, `lib/fscp/v2_chat_safety.ts`; `components/messages/v2_safety_number_modal.tsx` (waves 142d/143a/143c; mounted in the DM screen) |
+| Hooks, screens, stores | `lib/use_thread_message_decrypt.ts`, `lib/use_messages_list_preview_decrypt.ts`, `lib/chat_threads_prefetch.ts`, `lib/chat_open_layout_warm.ts`, `lib/group_thread_crypto.ts`; `app/(tabs)/messages/index.tsx`, `app/(tabs)/messages/[conversationUuid].tsx`; `components/chat_message_bubble.tsx`, `components/conversation_list_row.tsx`, `components/messages/v2_identity_warning_banner.tsx`; [`stores/session_store.ts`](../../apps/mobile/stores/session_store.ts) |
+| Normative and plan docs | [`fscp_v2.md`](../security/fscp_v2.md) §6.3/§6.5/§9/§14/§17; [`ADR-27`](../adr/adr_27_fcs2_mobile_bootstrap_secret_boundary.md); [`implementation_plan.md`](implementation_plan.md) waves 32–143; [`fcs2_g1_readiness.md`](fcs2_g1_readiness.md); [`p7_4b_device_evidence.md`](p7_4b_device_evidence.md); [`fcs2_5a_evidence.md`](fcs2_5a_evidence.md) §7 |
 
 ## 8. Wave 140 human-gate run: PostgreSQL, browser, device (2026-12-11)
 
@@ -387,3 +395,88 @@ after the 2026-12-12 run.
 
 Status: the browser live-delivery and PostgreSQL items above are closed; `5b-mobile` remains open
 behind `P7-4b`/W9d, so `FCS2-5b` and `FCS2-G1` stay open.
+
+## 9. Waves 142–145: mobile preview, identity warnings, safety modal, FFI artifact, install guard, APK (2026-12-12)
+
+Waves 142–143 answer the wave 138 residual "the service has no UI consumer": the identity-warning
+layer and the safety-number UI are mounted in the open DM screen, and the list preview no longer
+persists state. The figures below are the wave acceptance results; this document slice re-ran only
+the documentation gates (§4), and the full workspace gates are not re-measured here. Waves 145 add
+the install guard and the APK packaging proof.
+
+**Preview receive (wave 142).** Native `NativeV2Stores::preview_clone` and
+`receive_dm_preview` run the checked receive on a disposable copy of the receive state, and the
+FFI surface gained event 18 `FSCP_V2_RECEIVED_PREVIEW` / command 21
+`FSCP_V2_RECEIVE_DM_PREVIEW` with `ALL_EVENTS_MASK = 0x3ffff`. The TS bridge, `v2.ts` and
+`v2_host.ts` expose `receiveDmPreview`; `v2_preview.ts` calls it through a host wrapper
+`{receiveDm: receiveDmPreview}`, so the list path no longer persists session, replay, stored-wire
+or anchor state. The same wave added the `onIdentity` sink with the process-local warning queue
+(dedupe by `(peerUserUuid, senderDeviceUuid, kind)`, cap 20) and the props-only banner, plus the
+safety-number UI logic and the props-only modal. Full mobile at wave 142 acceptance: 1687/1687
+(145 files).
+
+**DM-screen wiring (wave 143).** Both layers are wired in
+`apps/mobile/app/(tabs)/messages/[conversationUuid].tsx`: `onIdentity` records warnings, the
+peer-scoped local list feeds `V2IdentityWarningBanner`, the `ChatMoreMenu` item opens
+`V2SafetyNumberModal`, and the modal state machine `idle|loading|ready|unavailable|error` runs
+through `createV2ChatSafetyController` + `createV2SafetyService` + `createV2SafetyStateStorage`.
+The peer wire is the newest inbound `fscp2:` payload from the loaded messages. New controllers
+`v2_chat_warnings.ts` and `v2_chat_safety.ts` carry 26 tests (11 + 15). Full mobile: 1713/1713
+(147 files, +2 files and +26 tests over 1687); typecheck pass; eslint 0 errors (8 pre-existing
+warnings).
+
+**FFI artifact (waves 143b/143d).** The cross-build scripts
+`apps/mobile/scripts/build_flora_client_ffi_android.ps1` and `..._ios.sh` built
+`flora-client-ffi` without `--features fcs2`, so a script-built library had no v2 dispatch at all:
+event 18 / command 21 and every earlier v2 command were absent. The module's
+`android/src/main/jniLibs` had no `libflora_client_ffi.so` (gitignored output), and the dev APK
+built on 2026-12-12 11:17 also lacked it, so `floraV2Runtime.available()` would be false on the
+device. Wave 143 rebuilt the three ABIs with `--features fcs2` (`cargo ndk`): `arm64-v8a`
+3 427 696 B, `armeabi-v7a` 2 400 180 B, `x86_64` 3 556 080 B, `LOAD Align 0x4000`; wave 143d added
+`--features fcs2` to both scripts and updated the README.
+
+**Install guard (wave 145a).** `scripts/mobile_android_env.ps1` gained
+`Test-FloraClientFfiAndroidNativePresent($repoRoot)` and
+`Ensure-FloraClientFfiAndroidNative($repoRoot)`. The test requires
+`apps/mobile/modules/flora_client_ffi/android/src/main/jniLibs/arm64-v8a/libflora_client_ffi.so` to
+exist and to be no older than `Cargo.lock`, `products/flora_client/crates/flora_client_native` and
+`products/flora_client/crates/flora_client_ffi`; the ensure helper rebuilds the three ABIs through
+`apps/mobile/scripts/build_flora_client_ffi_android.ps1` when the library is missing or stale and
+re-checks existence after the build. `scripts/mobile_install_debug_android.ps1` calls the guard
+before Gradle, adds `$clientFfiJustBuilt` to the skip and uninstall conditions, and prints the
+reinstall reason, so a missing or stale library forces an APK reinstall. Acceptance (wave 145a):
+the two functions resolve, `present=True` on this tree, PowerShell `ParseFile` reports 0 errors for
+both scripts, `git diff --check` clean. The install script itself was not executed: there is no adb
+device, and it performs a destructive prebuild.
+
+**APK packaging proof (wave 145b).** A development-variant debug APK was built from this tree
+without a device through the machine-local wrapper `local/build_dev_apk_wave145.ps1` (environment
+init, `APP_VARIANT=development`, NDK `27.1.12297006`, `expo prebuild`,
+`gradlew :app:assembleDebug`): `BUILD SUCCESSFUL in 4m 51s`, 894 tasks, exit 0. The APK is
+`apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`, 443 014 146 B, mtime 2026-12-12
+13:27:55. `zipinfo` lists all six expected libraries: `lib/arm64-v8a`, `lib/armeabi-v7a` and
+`lib/x86_64` each carry `libflora_client_ffi.so` and `libfscp_mobile_ffi.so`. Afterwards
+`apps/mobile/android` was restored to HEAD (`git checkout -- apps/mobile/android`, then removal of
+the untracked `java/social/flora/mobile/dev/` and `libs/ffmpeg-kit-full-gpl.aar`);
+`git status --porcelain -- apps/mobile/android` is empty. Install and launch were not performed: no
+device.
+
+**Residual.**
+
+- Device install and E2E remain blocked: `adb devices` is empty, so the wave 145b APK was neither
+  installed nor launched and the v2 path is still unverified on hardware.
+- The restored `apps/mobile/android` contains no generated dev flavor, so `assembleDebug` must be
+  repeated with the same machine-local wrapper (`local/build_dev_apk_wave145.ps1`) before a device
+  run; the wrapper itself is not committed.
+- The 443 014 146 B APK stays on disk under the gitignored
+  `apps/mobile/android/app/build/outputs/apk/debug/` and is not committed; a clean checkout does not
+  contain it.
+- The groups path still shows no identity warning (v1-only, D17); the warning queue remains
+  process-local, and the owner-wide `drain` seed stays the recorded limitation.
+- The full workspace gates were re-run on this tree by wave 144a (2026-12-12): `fmt` pass; clippy
+  workspace default and `--features fcs2` 0 warnings; workspace tests default 3201 passed / 0 failed
+  / 7 ignored and fcs2 4025 / 0 / 7; `cargo deny` ok; architecture 79 crates; purity 133 files / 0;
+  feature-map self-test 48/48; `npm run ci` 2708 passed / 0 failed / 5 skipped; paths 3566/0;
+  doc-lint 157/0.
+- `FCS2-5b` stays `partial` (UI mounted and the APK packaging proven at wave 145b, no device install
+  or E2E); `FCS2-5a` stays open on mobile device evidence; `FCS2-G1` and `FCS2-G2` stay open.

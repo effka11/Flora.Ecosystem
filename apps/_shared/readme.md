@@ -10,8 +10,8 @@ apps/_shared/
   ui/              # flora-ui (DOM/browser)
 ```
 
-- `server/` — канонический путь shell: `apps/_shared/server`, без промежуточного `web/`. Подробнее — [`server/README.md`](server/README.md).
-- `ui/` — место `flora-ui` (DOM/browser-specific). Подробнее — [`ui/README.md`](ui/README.md).
+- `server/` — канонический путь shell: `apps/_shared/server`, без промежуточного `web/`. Подробнее — [`server/readme.md`](server/readme.md).
+- `ui/` — место `flora-ui` (DOM/browser-specific). Подробнее — [`ui/readme.md`](ui/readme.md).
 
 ## Что не создаётся
 

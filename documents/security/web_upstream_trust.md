@@ -74,9 +74,9 @@ Shell применяет allowlist streaming rewriter к upstream HTML:
 - Fail mode: malformed/unsupported upstream HTML or rewriter error → shell fail closed (503/maintenance); raw pass-through запрещён.
 - Kill switch: per-route `upstream_enabled=false` + global disable; shell serves 503/maintenance; committed Rust routes unaffected; after W7a production closure / W7c no rollback to Next.js auth edge; revoke upstream key ring/rotate signing key on incident.
 
-## 4. Residual Tier 2/3
+## 4. Residual Tier 3
 
-После `W7c` Next.js может остаться upstream для Tier 2 non-chat/Tier 3. Read-only `UpstreamContext` и form-scoped CSRF уменьшают blast radius, но компрометация Next.js остаётся auth-edge incident. Для residual маршрутов требуется:
+После `W7c` Next.js может остаться upstream только для Tier 3 (маршруты вне инвентаря на cutover); Tier 2 non-chat — в 0-TS DoD ([`ADR-29`](../adr/adr_29_client_end_state.md)). Read-only `UpstreamContext` и form-scoped CSRF уменьшают blast radius, но компрометация Next.js остаётся auth-edge incident. Для residual маршрутов требуется:
 
 - signed residual-risk acceptance (security + web + product);
 - per-route read scope allowlist;

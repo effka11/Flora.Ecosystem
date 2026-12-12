@@ -64,3 +64,9 @@ ADR-01 (web substrate) и ADR-02 (mobile UI) остаются `proposed` и ут
 
 - **W2d — domain-only:** production chat surface + messaging origin — `W7b2a2`; «production consumer» в Rev 20.4 читается как domain consumer; product scope не меняется.
 - **«Full committed route list»** читается как Tier 1 + committed chat; Tier 2 non-chat/Tier 3 — вне 0-TS DoD до отдельного commitment.
+
+## Rev 21.4 errata (user decision 2026-12-12)
+
+- **Tier 2 non-chat — committed.** Действующий end-state — полный инвентарь `apps/web/app` на cutover (Tier 1 + Tier 2 non-chat + chat), `apps/gov/app` (10 page-файлов) и все 47 файлов `apps/mobile/app`; Tier 3 остаётся вне 0-TS/Next.js-removal DoD. Решение — [`ADR-29`](adr_29_client_end_state.md); Rev 20.5 остаётся историческим baseline 2026-11-12 и не переписывается.
+- **Геометрия клиентского UI.** Размещение web/Gov/mobile — по [`ADR-28`](adr_28_client_trellis.md): рёбра на fine-клетках, добавленные пиксели — только явный nudge из ledger.
+- **Visual parity.** Визуальный паритет с TS-сборкой — обязательный гейт cutover-срезов; артефакт — [`visual_parity.md`](../plan/visual_parity.md).

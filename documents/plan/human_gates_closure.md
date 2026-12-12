@@ -2,7 +2,8 @@
 
 **Директива пользователя 2026-11-26.** Строим всю архитектуру и приложения сейчас; календарных
 рамок нет; production release выполняет product owner после неформальных тестов; правки плана в
-части способа реализации разрешены; новых архитектурных решений не вводится. Production-only
+части способа реализации разрешены; новых архитектурных решений не вводится (кроме записанных
+ADR-28/ADR-29 от 2026-12-12 — user directive). Production-only
 гейты — release-чеклист оператора, не блокеры реализации.
 
 **Правила.**
@@ -184,7 +185,7 @@ date is recorded in `execution_record.md`. No named individual is invented here.
 | `implementation_plan.md` §13/§17 | release у оператора; signature-компоненты waived |
 | `w0a_decision_record.md` §10/§11 | закрытия и директива append-only |
 | `budgets.md` | G2 rows: measurement definition остаётся, gate снят |
-| `adr_04_design_sot.md`, `adr/README.md`, `architecture.toml`, `status_matrix.md` | ADR-04 accepted (content); generated registry перегенерирован |
+| `adr_04_design_sot.md`, `adr/readme.md`, `architecture.toml`, `status_matrix.md` | ADR-04 accepted (content); generated registry перегенерирован |
 | `transition.md`, `stage2b_rust_ui.md`, `committed_routes.md`, `target_summary.md`, `execution_record.md` | директива implementation-first; G2/P0-D13/P0-E3 закрыты; production — оператор |
 
 ## 7. Остаточные риски (не гейты)

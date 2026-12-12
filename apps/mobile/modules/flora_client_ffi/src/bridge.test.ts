@@ -97,10 +97,11 @@ describe("the published ABI numbering", () => {
     expect(eventMask(EVENT_KIND.fscpV2SafetyNumber)).toBe(1 << 14);
     expect(eventMask(EVENT_KIND.fscpV2SendRetry)).toBe(1 << 15);
     expect(eventMask(EVENT_KIND.fscpV2DeviceApproval)).toBe(1 << 16);
-    expect(ALL_EVENTS_MASK).toBe(0x1ffff);
+    expect(eventMask(EVENT_KIND.fscpV2ReceivedPreview)).toBe(1 << 17);
+    expect(ALL_EVENTS_MASK).toBe(0x3ffff);
     expect(FFI_MAX_PAYLOAD).toBe(256 * 1024);
     expect(eventMask(0)).toBe(0);
-    expect(eventMask(EVENT_KIND.fscpV2DeviceApproval + 1)).toBe(0);
+    expect(eventMask(EVENT_KIND.fscpV2ReceivedPreview + 1)).toBe(0);
   });
 
   it("refuses an unknown native status code instead of returning undefined", () => {
@@ -419,14 +420,14 @@ describe("the FCS-2 directed-session surface (bridge schema v4)", () => {
     };
     native.emit(frame(EVENT_KIND.fscpV2Bundles, bundles));
     native.emit(frame(EVENT_KIND.fscpV2SendRetry, {}));
-    native.emit(frame(EVENT_KIND.fscpV2DeviceApproval + 1, {}));
+    native.emit(frame(EVENT_KIND.fscpV2ReceivedPreview + 1, {}));
 
     expect(seen.map((value) => value.kind)).toEqual([
       EVENT_KIND.fscpV2Bundles,
       EVENT_KIND.fscpV2SendRetry,
     ]);
 
-    native.pollEvents = () => [frame(EVENT_KIND.fscpV2DeviceApproval + 1, {})];
+    native.pollEvents = () => [frame(EVENT_KIND.fscpV2ReceivedPreview + 1, {})];
     expect(() => bridge.pollEvents()).toThrow(/malformed event frame/);
   });
 
@@ -485,7 +486,7 @@ describe("the device-bundle read surface (bridge schema v5)", () => {
     expect(COMMAND_KIND.fscpV2DeviceBundles).toBe(17);
     expect(eventMask(EVENT_KIND.fscpV2Bundles)).toBe(1 << 13);
     expect(eventMask(EVENT_KIND.fscpV2Bundles) & ALL_EVENTS_MASK).toBe(1 << 13);
-    expect(eventMask(EVENT_KIND.fscpV2DeviceApproval + 1)).toBe(0);
+    expect(eventMask(EVENT_KIND.fscpV2ReceivedPreview + 1)).toBe(0);
   });
 
   it("decodes the bundles event with both public bundles preserved", () => {
@@ -535,7 +536,7 @@ describe("the safety-number and send-retry surface (bridge schema v6)", () => {
     expect(eventMask(EVENT_KIND.fscpV2SendRetry)).toBe(1 << 15);
     expect(eventMask(EVENT_KIND.fscpV2SafetyNumber) & ALL_EVENTS_MASK).toBe(1 << 14);
     expect(eventMask(EVENT_KIND.fscpV2SendRetry) & ALL_EVENTS_MASK).toBe(1 << 15);
-    expect(eventMask(EVENT_KIND.fscpV2DeviceApproval + 1)).toBe(0);
+    expect(eventMask(EVENT_KIND.fscpV2ReceivedPreview + 1)).toBe(0);
 
     const native = fakeNative();
     const bridge = createFloraClientFfiBridge(native);
@@ -546,7 +547,7 @@ describe("the safety-number and send-retry surface (bridge schema v6)", () => {
     bridge.subscribe([EVENT_KIND.fscpV2SendRetry]);
 
     native.emit(frame(EVENT_KIND.fscpV2SendRetry, {}));
-    native.emit(frame(EVENT_KIND.fscpV2DeviceApproval + 1, {}));
+    native.emit(frame(EVENT_KIND.fscpV2ReceivedPreview + 1, {}));
 
     expect(seen.map((value) => value.kind)).toEqual([EVENT_KIND.fscpV2SendRetry]);
   });
@@ -623,8 +624,8 @@ describe("the device-approval surface (bridge schema v7)", () => {
     expect(COMMAND_KIND.fscpV2SignDeviceApproval).toBe(20);
     expect(eventMask(EVENT_KIND.fscpV2DeviceApproval)).toBe(1 << 16);
     expect(eventMask(EVENT_KIND.fscpV2DeviceApproval) & ALL_EVENTS_MASK).toBe(1 << 16);
-    expect(ALL_EVENTS_MASK).toBe(0x1ffff);
-    expect(eventMask(EVENT_KIND.fscpV2DeviceApproval + 1)).toBe(0);
+    expect(ALL_EVENTS_MASK).toBe(0x3ffff);
+    expect(eventMask(EVENT_KIND.fscpV2ReceivedPreview + 1)).toBe(0);
   });
 
   it("decodes the device-approval event into its contract DTO", () => {
@@ -665,6 +666,69 @@ describe("the device-approval surface (bridge schema v7)", () => {
       payload: JSON.stringify(request),
     });
     expect(JSON.parse(String(native.commands[0].payload))).toEqual(request);
+  });
+});
+
+describe("the receive-preview surface (bridge schema v8, additive kinds)", () => {
+  it("pins the preview event and command to the ABI numbering", () => {
+    expect(EVENT_KIND.fscpV2ReceivedPreview).toBe(18);
+    expect(COMMAND_KIND.fscpV2ReceiveDmPreview).toBe(21);
+    expect(eventMask(EVENT_KIND.fscpV2ReceivedPreview)).toBe(1 << 17);
+    expect(eventMask(EVENT_KIND.fscpV2ReceivedPreview) & ALL_EVENTS_MASK).toBe(1 << 17);
+    expect(ALL_EVENTS_MASK).toBe(0x3ffff);
+    expect(eventMask(EVENT_KIND.fscpV2ReceivedPreview + 1)).toBe(0);
+  });
+
+  it("subscribes to every kind by default, including the preview kind", () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const subscribe = vi.spyOn(native, "subscribe");
+
+    bridge.subscribe();
+
+    expect(subscribe).toHaveBeenCalledWith(ALL_EVENTS_MASK);
+    expect(ALL_EVENTS_MASK & (1 << 17)).toBe(1 << 17);
+  });
+
+  it("decodes the preview event into the v8 received DTO", () => {
+    const received: FscpV2ReceivedDto = {
+      identityVerdict: "firstContact",
+      outcome: "opened",
+      plaintextJson: "{\"text\":\"hi\"}",
+      rejection: null,
+      requestId: 12,
+      senderIdentity: {
+        ed25519PublicKeyBase64Url: "ed-public",
+        keyEpochId: "epoch-1",
+        mlDsa65PublicKeyBase64Url: "ml-dsa-public",
+        userUuid: "sender-1",
+      },
+    };
+
+    const decoded = decodeBridgeEvent({
+      ...frame(EVENT_KIND.fscpV2ReceivedPreview, received),
+      kind: EVENT_KIND.fscpV2ReceivedPreview,
+    });
+
+    expect(decoded).toEqual(received);
+  });
+
+  it("accepts a preview frame and rejects the next undefined kind", () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const seen: FloraClientFfiFrame[] = [];
+    bridge.onEvent((value) => {
+      seen.push(value);
+    });
+    bridge.subscribe([EVENT_KIND.fscpV2ReceivedPreview]);
+
+    native.emit(frame(EVENT_KIND.fscpV2ReceivedPreview, {}));
+    native.emit(frame(EVENT_KIND.fscpV2ReceivedPreview + 1, {}));
+
+    expect(seen.map((value) => value.kind)).toEqual([EVENT_KIND.fscpV2ReceivedPreview]);
+
+    native.pollEvents = () => [frame(EVENT_KIND.fscpV2ReceivedPreview + 1, {})];
+    expect(() => bridge.pollEvents()).toThrow(/malformed event frame/);
   });
 });
 

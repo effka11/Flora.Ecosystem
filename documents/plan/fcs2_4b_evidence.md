@@ -289,7 +289,7 @@ deletion запрещён. Без этого G2 не может утвержда
   не создаётся. Полная v2 franking — post-G2 (D68).
 - **Параллельный workstream:** во время выполнения в рабочем дереве появились tracked-изменения
   `products/fscp/crates/fscp_client/{Cargo.toml,src/v2/{bundle,error,mod}.rs}`, `Cargo.lock`,
-  `AGENTS.md`/skills и новые `fscp_client/src/v2/{approve,d2d,d2d_tests}.rs`. Это не изменения этого
+  `agents.md`/skills и новые `fscp_client/src/v2/{approve,d2d,d2d_tests}.rs`. Это не изменения этого
   substep; они не редактировались, не откатывались и не входят в evidence set. Scoped status
   этого substep — только два новых файла (§7).
 - v1 franking routes и v1 receipt остаются в `flora-messaging` до `FCS2-7a`; их удаление — G2
@@ -310,7 +310,7 @@ deletion запрещён. Без этого G2 не может утвержда
 
 - Полный `git status --porcelain` в общем рабочем дереве нестабилен из-за параллельного
   workstream. На момент проверки он дополнительно содержал `M` для `.agents/skills/*`,
-  `AGENTS.md`, `Cargo.lock`, `products/fscp/crates/fscp_client/{Cargo.toml,src/v2/{bundle,error,mod}.rs}`
+  `agents.md`, `Cargo.lock`, `products/fscp/crates/fscp_client/{Cargo.toml,src/v2/{bundle,error,mod}.rs}`
   и `??` для `products/fscp/crates/fscp_client/src/v2/{approve,d2d,d2d_tests}.rs`. Ни один из этих путей не
   входит в change set этого substep и не редактировался здесь.
 

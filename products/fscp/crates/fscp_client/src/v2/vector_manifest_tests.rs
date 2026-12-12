@@ -10,6 +10,7 @@
 
 #[cfg(test)]
 mod manifest {
+    use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
@@ -742,6 +743,33 @@ mod manifest {
         "fscp_v2_preview_pad",
     ];
 
+    /// Integrity pin for the 14 harness goldens: lowercase hex SHA-256 over the
+    /// LF-normalized file bytes, sorted by repo-relative path. The pin watches
+    /// the existing golden files only; it does not freeze a consolidated vector
+    /// and does not reclassify any identifier in `MANIFEST`.
+    #[rustfmt::skip]
+    const GOLDEN_DIGESTS: &[(&str, &str)] = &[
+        ("tools/fscp_harness/goldens/backup_v2.json", "ea3a4bcd93d53da6d3f10e4cfb1e1a421e5e012fa9129ef14eed2ee8a0924163"),
+        ("tools/fscp_harness/goldens/canonical_v2.json", "1accb2f7de85193bad39e2c6323483156def38f4dc4d21921f76af52f181cc32"),
+        ("tools/fscp_harness/goldens/d2d_v2.json", "a2a7bd88dcbd0be8707b00f39b72762d48741864da403b34299ab42e9dc66d54"),
+        ("tools/fscp_harness/goldens/device_bundle_v2.json", "2d3a676df3297280eae70ad2433193c1dcaee9bc03bff851c6a906ffeb1b441f"),
+        ("tools/fscp_harness/goldens/envelope_v2.json", "1558ab83f55bb9c66a262c411238a827772bad7e205cc81a339a35dcc30f02c7"),
+        ("tools/fscp_harness/goldens/ids_v2.json", "f4e55336af5f4ac427f3fd11a54518458384d918dfe4007c6e29aef86bc18c73"),
+        ("tools/fscp_harness/goldens/media_v2.json", "c45c4d561c2b4ad78503ed2d9ae4dd19185bc9bea670042a42e18a82ff88b959"),
+        ("tools/fscp_harness/goldens/normal_epoch_rotation_v2.json", "d0f3612ea008406880bfa79e3a0ed7fc360d77d25fd163177ad7c012fafae542"),
+        ("tools/fscp_harness/goldens/organizer_v2.json", "7f3431727111ee9fe5e4db09a519cf06fc29e31ba2b07fcac232f703f6302bda"),
+        ("tools/fscp_harness/goldens/pqxdh_v2.json", "b82bf021d63c0f42457261285fe22441892f975752b72d8780dd6921b262af12"),
+        ("tools/fscp_harness/goldens/preview_v2.json", "769ffe2021a8269b3f472877c306548687d8fb7c93da020bc002529e474344ec"),
+        ("tools/fscp_harness/goldens/ratchet_v2.json", "3451224c7dc40963636b4ef2a519a50a3a7fe611843587cbe4ae5a9ab1245672"),
+        ("tools/fscp_harness/goldens/safety_number_v2.json", "533385f26e5a8c01204246cec1da8a224e5b94869368a1cf1392e37a34f0d9a4"),
+        ("tools/fscp_harness/goldens/wire_validator_v2.json", "580fc245a19f70af40da6ce159d34f4f865ea4043ae1631e62d74bfef1fecb25"),
+    ];
+
+    /// SHA-256 over `path + "\0" + sha256 + "\n"` for every row of
+    /// [`GOLDEN_DIGESTS`] in table order, as UTF-8 bytes.
+    const CONSOLIDATED_GOLDEN_DIGEST: &str =
+        "ae88c7d7d91b49a8e61ec2e564e2278bad5a4b8c9f6cbcafe75716603643f978";
+
     /// `CARGO_MANIFEST_DIR` is `products/fscp/crates/fscp_client`; four ancestors
     /// up is the repository root.
     fn repo_root() -> PathBuf {
@@ -843,6 +871,60 @@ mod manifest {
             MANIFEST.len(),
             EXPECTED_IDENTIFIERS.len(),
             "manifest and audit identifier counts diverge"
+        );
+    }
+
+    /// Integrity pin over the existing harness goldens: this is not a
+    /// consolidated vector freeze and it reclassifies no identifier, it only
+    /// detects silent edits to the 14 golden files. The comparison is
+    /// CRLF-insensitive because the canonical Git blob is LF while Windows
+    /// checkouts are CRLF.
+    #[test]
+    fn fcs2_golden_digests_match_the_integrity_pin() {
+        let root = repo_root();
+        assert_eq!(
+            GOLDEN_DIGESTS.len(),
+            14,
+            "the integrity pin must cover every harness golden"
+        );
+
+        for pair in GOLDEN_DIGESTS.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "GOLDEN_DIGESTS is not sorted by path: `{}` precedes `{}`",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+
+        for &(path, expected) in GOLDEN_DIGESTS {
+            assert!(
+                path.starts_with(GOLDEN_PREFIX),
+                "`{path}` is not under {GOLDEN_PREFIX}"
+            );
+            let full_path = root.join(path);
+            let raw = std::fs::read_to_string(&full_path).unwrap_or_else(|error| {
+                panic!("cannot read golden {}: {error}", full_path.display())
+            });
+            let normalized = raw.replace("\r\n", "\n");
+            let actual = format!("{:x}", Sha256::digest(normalized.as_bytes()));
+            assert_eq!(
+                actual, expected,
+                "golden `{path}` no longer matches its integrity pin"
+            );
+        }
+
+        let mut aggregate_input = String::new();
+        for &(path, digest) in GOLDEN_DIGESTS {
+            aggregate_input.push_str(path);
+            aggregate_input.push('\0');
+            aggregate_input.push_str(digest);
+            aggregate_input.push('\n');
+        }
+        let aggregate = format!("{:x}", Sha256::digest(aggregate_input.as_bytes()));
+        assert_eq!(
+            aggregate, CONSOLIDATED_GOLDEN_DIGEST,
+            "the consolidated golden digest changed"
         );
     }
 }

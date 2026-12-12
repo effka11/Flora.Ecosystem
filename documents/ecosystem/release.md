@@ -73,7 +73,7 @@ npm run ci
 
 Или одной командой после сборки: `.\scripts\mobile_release_android.ps1 -PublishChannel -BroadcastUpdate`
 
-Подробности broadcast и silent update — [`apps/mobile/README.md`](../../apps/mobile/README.md).
+Подробности broadcast и silent update — [`apps/mobile/readme.md`](../../apps/mobile/readme.md).
 
 ## Чеклист
 

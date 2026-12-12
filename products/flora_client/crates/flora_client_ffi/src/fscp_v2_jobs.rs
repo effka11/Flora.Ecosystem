@@ -348,6 +348,36 @@ pub(crate) fn receive_dm(request_id: u64, request: FscpV2ReceiveDmRequest) -> Jo
     }
 }
 
+/// `fscp.v2.receivePreview`: compute the receive verdict against a discarded store copy.
+///
+/// The payload and result DTOs are the same as `fscp.v2.receiveDm`: the preview only changes the
+/// storage target, so a chat-list warm-up cannot consume the replay/session state a later thread
+/// read needs.
+pub(crate) fn receive_dm_preview(request_id: u64, request: FscpV2ReceiveDmRequest) -> JobOutcome {
+    let store = match store_of(&request.owner_user_uuid) {
+        Ok(store) => store,
+        Err(error) => return blank_owner(error),
+    };
+    let native = match receive_request(request) {
+        Ok(native) => native,
+        Err(error) => return failed("fscp.v2.receivePreview", error),
+    };
+    let mut store = lock_store(&store);
+    match block_on(store.receive_dm_preview(native)) {
+        Ok(received) => match received_dto(request_id, received) {
+            Ok(dto) => JobOutcome::V2ReceivedPreview(dto),
+            Err(error) => failed("fscp.v2.receivePreview", error),
+        },
+        // The preview runs the same checked receive, so a D54 rebind keeps the same stable code
+        // as `fscp.v2.receiveDm`; nothing was decrypted or written on either path.
+        Err(NativeV2SessionError::SenderIdentityRebind(error)) => JobOutcome::FailedCode {
+            code: FFI_FSCP_IDENTITY_REBIND,
+            detail: format!("fscp.v2.receivePreview: {error}"),
+        },
+        Err(error) => failed("fscp.v2.receivePreview", format!("{error}")),
+    }
+}
+
 /// The store of one owner; a blank owner is a rejection, not a new store.
 fn store_of(owner_user_uuid: &str) -> Result<Arc<Mutex<NativeV2Stores>>, String> {
     crate::lock_runtime()

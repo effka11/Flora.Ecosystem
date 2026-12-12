@@ -274,6 +274,46 @@ function Ensure-FscpSecurePushAndroidNative([string]$repoRoot) {
     }
 }
 
+function Test-FloraClientFfiAndroidNativePresent([string]$repoRoot) {
+    $so = Join-Path $repoRoot "apps\mobile\modules\flora_client_ffi\android\src\main\jniLibs\arm64-v8a\libflora_client_ffi.so"
+    if (-not (Test-Path $so)) { return $false }
+    $soTime = (Get-Item $so).LastWriteTimeUtc
+    $inputs = @(
+        (Join-Path $repoRoot "Cargo.lock"),
+        (Join-Path $repoRoot "products\flora_client\crates\flora_client_native"),
+        (Join-Path $repoRoot "products\flora_client\crates\flora_client_ffi")
+    )
+    foreach ($input in $inputs) {
+        if ((Test-Path $input -PathType Leaf) -and (Get-Item $input).LastWriteTimeUtc -gt $soTime) {
+            return $false
+        }
+        if (Test-Path $input -PathType Container) {
+            $newer = Get-ChildItem $input -Recurse -File |
+                Where-Object { $_.Extension -eq ".rs" -or $_.Name -eq "Cargo.toml" } |
+                Where-Object { $_.LastWriteTimeUtc -gt $soTime } |
+                Select-Object -First 1
+            if ($newer) { return $false }
+        }
+    }
+    return $true
+}
+
+function Ensure-FloraClientFfiAndroidNative([string]$repoRoot) {
+    if (Test-FloraClientFfiAndroidNativePresent $repoRoot) {
+        Write-Host "Flora client FFI native (libflora_client_ffi.so) present."
+        return
+    }
+    Write-Host "Building flora-client-ffi Android libs (cargo-ndk, fcs2) ..."
+    & (Join-Path $repoRoot "apps\mobile\scripts\build_flora_client_ffi_android.ps1")
+    if ($LASTEXITCODE -ne 0) {
+        throw "build_flora_client_ffi_android.ps1 failed (need cargo-ndk + Android NDK)."
+    }
+    $so = Join-Path $repoRoot "apps\mobile\modules\flora_client_ffi\android\src\main\jniLibs\arm64-v8a\libflora_client_ffi.so"
+    if (-not (Test-Path $so)) {
+        throw "Flora client FFI native build finished but libflora_client_ffi.so is still missing."
+    }
+}
+
 function Get-FreeSubstDrive {
     foreach ($letter in @('Z', 'Y', 'X', 'W', 'V', 'U', 'T', 'S', 'R', 'Q', 'P', 'O', 'N', 'M', 'L', 'K', 'J', 'I', 'H', 'G', 'F', 'E', 'D')) {
         $drive = "${letter}:"

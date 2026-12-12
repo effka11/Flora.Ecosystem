@@ -223,7 +223,7 @@ Alias-таблица (repo-relative от корня репозитория):
 
 ## 4. Freeze / non-claim
 
-- **Консолидированные v2-векторы не заморожены.** `documents/test-vectors/**` не изменялся: `git status --porcelain documents/test-vectors` на этом дереве пуст. `tools/fscp_harness/goldens/**` не изменялся (status пуст); новые голдены не создавались, манифест 115a только читает существующие файлы.
+- **Консолидированные v2-векторы не заморожены.** `documents/test-vectors/**` не изменялся: `git status --porcelain documents/test-vectors` на этом дереве пуст. `tools/fscp_harness/goldens/**` не изменялся (status пуст); новые голдены не создавались, манифест 115a только читает существующие файлы. **Дельта 2026-12-12 (wave 147):** добавлен тест-пин целостности 14 harness-goldens (`fcs2_golden_digests_match_the_integrity_pin`, см. §5); это детекция дрейфа, а не freeze консолидированного набора — набор по-прежнему не заморожен.
 - **`documents/test-vectors/**` не тронут**; v1-артефакт `fscp-wire-validator-v1.json` остаётся v1 и не выдаётся за v2.
 - **Ни один тест не удалён, не подогнан и не ослаблен.** Диффы волн аддитивные (см. §3); минусовые строки — import/clock reflow по тексту приёмки. 115b переиспользует существующие helper-функции, исходные тесты не удалялись; 116c не меняет существующий fake store. Манифест 115a ловит удаление/переименование привязанных тестов и файлов.
 - **CI не объявляется зелёным сверх перечисленных гейтов.** Исполнялись только per-crate тесты/clippy, fmt, doc-lint, paths (и purity в 115a). Workspace-wide `cargo test`/`clippy`, `cargo deny`, архитектурный валидатор, `npm run ci`, wasm/FFI-сборки и бюджеты в волнах 113–116 не запускались; см. §6.
@@ -266,6 +266,35 @@ git cat-file blob HEAD:documents/test-vectors/fscp_v2_wire_validator_v1.json | s
 
 - **CRLF-оговорка:** Windows-checkout с `core.autocrlf` может дать `w/crlf` в `git ls-files --eol`; тогда `sha256sum` файла на диске даёт `63284c50…`, 3 848 860 B. Это форма checkout, а не дрейф артефакта: канонические метрики считаются по blob; для проверки на диске нужно нормализовать в LF (`git cat-file`) или перегенерировать артефакт wrapper'ом. Baseline волны 139 зафиксировал `w/crlf` и `63284c50…` / 3 848 860 B; на момент этой проверки (2026-12-11) рабочая копия была LF и совпадала с blob (`sha256sum` = `580fc245…`, 3 847 014 B). Дисковая форма зависит от checkout/перегенерации; канон: blob.
 - **Provenance и consumer:** артефакт генерируется `tools/fscp_harness/wire_validator.py` через `documents/test-vectors/_gen_fscp_v2_wire_validator_v1.py` (единственный writer), повторный прогон byte-identical; consumer `products/flora_social/crates/modules/flora_messaging/src/application/fscp_v2/vector_tests.rs::fscp_v2_wire_validator_v1_artifact_cases_match_the_server_codes` исполняет 56/56 кейсов (wave 118). D71 требует independent review (FCS2-G1 panel); freeze не закрывает `FCS2-6`.
+
+### Freeze record: harness goldens integrity pin (wave 147, 2026-12-12)
+
+Механическая фиксация целостности всех 14 tracked goldens `tools/fscp_harness/goldens/**`. Это **не** freeze консолидированного набора и **не** новый `vectorId`: новых байтов, файлов и решений (`D`) не создано; нормативные вопросы консолидированного freeze (считать ли digest-над-goldens набором, входят ли harness-goldens в §17-реестр, допустим ли freeze до `FCS2-5a/5b`, нужен ли independent review) остаются за спекой/пользователем.
+
+- **Consumer:** `products/fscp/crates/fscp_client/src/v2/vector_manifest_tests.rs::fcs2_golden_digests_match_the_integrity_pin` — читает каждый файл, нормализует `\r\n → \n` и сверяет per-file SHA-256, затем агрегат по отсортированным строкам `path\0sha256\n`. Существующие 93 записи манифеста не переклассифицированы.
+- **CRLF-оговорка:** канон — Git blob (LF); Windows-checkout даёт CRLF, поэтому тест нормализует переводы строк. Все 14 LF-нормализованных файлов совпали с `git cat-file blob HEAD:<path>`.
+
+| Golden | SHA-256 (LF) |
+| --- | --- |
+| `backup_v2.json` | `ea3a4bcd93d53da6d3f10e4cfb1e1a421e5e012fa9129ef14eed2ee8a0924163` |
+| `canonical_v2.json` | `1accb2f7de85193bad39e2c6323483156def38f4dc4d21921f76af52f181cc32` |
+| `d2d_v2.json` | `a2a7bd88dcbd0be8707b00f39b72762d48741864da403b34299ab42e9dc66d54` |
+| `device_bundle_v2.json` | `2d3a676df3297280eae70ad2433193c1dcaee9bc03bff851c6a906ffeb1b441f` |
+| `envelope_v2.json` | `1558ab83f55bb9c66a262c411238a827772bad7e205cc81a339a35dcc30f02c7` |
+| `ids_v2.json` | `f4e55336af5f4ac427f3fd11a54518458384d918dfe4007c6e29aef86bc18c73` |
+| `media_v2.json` | `c45c4d561c2b4ad78503ed2d9ae4dd19185bc9bea670042a42e18a82ff88b959` |
+| `normal_epoch_rotation_v2.json` | `d0f3612ea008406880bfa79e3a0ed7fc360d77d25fd163177ad7c012fafae542` |
+| `organizer_v2.json` | `7f3431727111ee9fe5e4db09a519cf06fc29e31ba2b07fcac232f703f6302bda` |
+| `pqxdh_v2.json` | `b82bf021d63c0f42457261285fe22441892f975752b72d8780dd6921b262af12` |
+| `preview_v2.json` | `769ffe2021a8269b3f472877c306548687d8fb7c93da020bc002529e474344ec` |
+| `ratchet_v2.json` | `3451224c7dc40963636b4ef2a519a50a3a7fe611843587cbe4ae5a9ab1245672` |
+| `safety_number_v2.json` | `533385f26e5a8c01204246cec1da8a224e5b94869368a1cf1392e37a34f0d9a4` |
+| `wire_validator_v2.json` | `580fc245a19f70af40da6ce159d34f4f865ea4043ae1631e62d74bfef1fecb25` |
+
+**Агрегат:** `ae88c7d7d91b49a8e61ec2e564e2278bad5a4b8c9f6cbcafe75716603643f978`.
+
+- **Post-G2 не входит:** `fscp_v2_d2d_subset_transfer`, groups, franking receipt/server keys остаются вне G1 и вне этого пина; `organizer_v2.json` запинен как существующий файл, но route-level PG-доказательство остаётся env-gated.
+- **Freeze консолидированного набора остаётся открытым:** `FCS2-6` не закрыт, `documents/test-vectors/**` не изменялся, новые `fscp_v2_*` имена не вводились.
 
 ### Environment (G1 workspace/FFI/wasm/budgets)
 

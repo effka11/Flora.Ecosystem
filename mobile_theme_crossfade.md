@@ -22,7 +22,7 @@ store содержит транзиентное состояние (`pendingThem
 
 Кроссфейд между двумя состояниями UI возможен только когда оба состояния существуют в пикселях.
 Рендерить дерево дважды нельзя, анимировать цвета каждого узла нельзя (Fabric: `color` текста —
-перемер Paragraph на каждый кадр, см. `apps/mobile/AGENTS.md`). Значит — снимок старого кадра
+перемер Paragraph на каждый кадр, см. `apps/mobile/agents.md`). Значит — снимок старого кадра
 поверх нового, но **снимок должен быть нативным и жить в памяти**, а не на диске.
 
 ### 2.1 Нативный модуль `flora-theme-crossfade` (Android, Expo Module)
@@ -110,7 +110,7 @@ tap ─► selectTheme: set({ previewThemeId })                      галоч�
 
 - `apps/mobile/components/settings/customization_settings_tab.tsx` — убрать `onPressIn`-prefetch и `useFloraThemeActions`
 - `apps/mobile/package.json` — `+ flora-theme-crossfade`, `− react-native-view-shot`; `package-lock.json` через `npm install`
-- `apps/mobile/AGENTS.md` — раздел «Темы» под новый механизм
+- `apps/mobile/agents.md` — раздел «Темы» под новый механизм
 
 Удалить:
 
@@ -164,7 +164,7 @@ tap ─► selectTheme: set({ previewThemeId })                      галоч�
    fallback при `freeze → false`/reject, без модуля).
 5. **Проверки**: `tsc --noEmit` ✓; `vitest run` — 96 файлов / 1027 тестов ✓; `eslint` по изменённым файлам ✓
    (0 предупреждений); `npm install` обновил `package-lock.json`.
-6. `apps/mobile/AGENTS.md` → раздел «Темы» описывает новый механизм.
+6. `apps/mobile/agents.md` → раздел «Темы» описывает новый механизм.
 
 Осталось на стороне устройства: пересобрать dev-клиент (новый нативный модуль) —
 `npm run install:android:debug` или `npx expo run:android` в `apps/mobile`, затем ручной прогон п. 4.

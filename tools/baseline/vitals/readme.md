@@ -1,6 +1,6 @@
 # `tools/baseline/vitals` — Lighthouse → vitals adapter
 
-Opt-in adapter for [`tools/baseline`](../README.md). It converts a standard **Lighthouse JSON report** into the vitals contract consumed by `run_baseline.mjs --vitals`.
+Opt-in adapter for [`tools/baseline`](../readme.md). It converts a standard **Lighthouse JSON report** into the vitals contract consumed by `run_baseline.mjs --vitals`.
 
 Not an npm workspace: this directory is outside `"workspaces"` (root: `apps/mobile`, `packages/*`, `products/fscp`, `products/frc`), so **root `package.json` and `package-lock.json` are untouched** and no dependency version is invented here.
 

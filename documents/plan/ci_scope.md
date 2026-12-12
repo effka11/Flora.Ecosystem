@@ -4,7 +4,7 @@
 
 **Область:** что уже есть в CI, что входит в P0-E4 (feature-matrix CI, auth adversarial suite, Next.js maintenance owner/SLA, `doc-lint` numeric/cross-doc) и каким item-ом это закрывается. Значения SLA и пороги здесь не выдумываются: они остаются за P0-D6/item 39.
 
-**Нормативная база:** [`implementation_plan.md`](implementation_plan.md) §3.3 (P0-E4), §4 (P1-5/P1-7/P1-8/P1-10), §5.1 (P2-S3); [`w0a_decision_record.md`](w0a_decision_record.md) items 13 и 39; [`AGENTS.md`](../../AGENTS.md) «Команды».
+**Нормативная база:** [`implementation_plan.md`](implementation_plan.md) §3.3 (P0-E4), §4 (P1-5/P1-7/P1-8/P1-10), §5.1 (P2-S3); [`w0a_decision_record.md`](w0a_decision_record.md) items 13 и 39; [`agents.md`](../../agents.md) «Команды».
 
 ## 1. Существующий CI (факт на 2026-12-10)
 
@@ -38,7 +38,7 @@
 
 Отдельный workflow [`security_audit.yml`](../../.github/workflows/security_audit.yml) — weekly + `workflow_dispatch`, jobs `web-audit`/`gov-audit` (`npm audit --audit-level=high --omit=dev`). Он **не merge gate** и в required contexts не входит: сейчас красный из-за pre-existing critical Next.js CVE; разблокировка — патч Next.js (owner web + security).
 
-Локальные команды — `AGENTS.md` «Команды»: `npm run typecheck`, `npm run lint`, `npm run test`, `npm run ci`, `npm run test:slopsquat`, `cargo fmt/clippy/test`, `cargo deny check`, `pwsh ./tools/validate_architecture_rust.ps1`.
+Локальные команды — `agents.md` «Команды»: `npm run typecheck`, `npm run lint`, `npm run test`, `npm run ci`, `npm run test:slopsquat`, `cargo fmt/clippy/test`, `cargo deny check`, `pwsh ./tools/validate_architecture_rust.ps1`.
 
 ## 2. P0-E4 scope items
 
@@ -58,6 +58,8 @@
 | architecture validator | **есть job `architecture`** | `tools/validate_architecture_rust.ps1` | P1-8 | 60 крейтов; `-SelfTest` 11/11 | правила читаются из `tools/architecture.toml` |
 | supply-chain (slopsquat) | **есть** | job `supply-chain` | — | `npm run test:slopsquat` | |
 | `fcs2` profile (clippy + tests) | **шаг расширен:** базовые `fscp-core`/`fscp-crypto`/`fscp-client` + client/server крейты `flora-client-fscp`, `flora-messaging`, `flora-notifications`, `flora-chat-organizer`, `flora-client-native`, `flora-client-web`, `flora-client-ffi` + host-крейты `flora-api`, `flora-social` — 12 пакетов в clippy и test | [`ci.yml`](../../.github/workflows/ci.yml), job `rust`, step `Clippy and test FCS-2 profile` | FCS2-G1 (parts 120a, 123b) | clippy с `--features fcs2 --locked -- -D warnings` + tests с `--features fcs2 --locked` | локальный прогон зелёный (part 123b); CI этим item-ом не прогонялся. Вне шага остаются env-gated и не меняются: FFI cross-build (Android NDK/iOS), wasm budgets, PostgreSQL-сьюты, browser E2E |
+| Client trellis jobs (`trellis:validate`/`coverage`/`drift`/`conformance`) | **нет** | `libs/flora_trellis`, `libs/flora_tokens`, `tools/trellis/*` | G-1 | `cargo test -p flora-trellis`; `node tools/trellis/cli.mjs --job validate/coverage/drift`; count-тест `committed_routes.json` (22/10/47) против `committed_routes.md`; conformance fixtures (web Playwright, mobile Compose/XCUITest) | owner design + CI; jobs добавляются в `ci.yml` в G-1, red/green fixtures |
+| `visual_parity` harness | **нет** | `tools/visual_parity/*`, `documents/plan/visual_parity.md` | G-2/G-3 | Playwright screenshots (web/Gov), device screenshots (mobile), baseline commit + hash; matrix rows | screenshots — отдельный gate; edges — `trellis:conformance`, не смешивать |
 
 ## 3. Где что гоняется
 

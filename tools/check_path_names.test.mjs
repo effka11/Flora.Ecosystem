@@ -37,7 +37,11 @@ test("classifyPath names objective exceptions", () => {
   assert.equal(classifyPath("apps/mobile/modules/flora_apk_updater/src/FloraModule.kt"), "native-type");
   assert.equal(classifyPath("apps/web/public/logo.svg"), "frozen-subtree");
   assert.equal(classifyPath("tools/path_names.allowlist.json"), "ok");
-  assert.equal(classifyPath("README.md"), "mandatory");
+  assert.equal(classifyPath("readme.md"), "ok");
+  assert.equal(classifyPath("agents.md"), "ok");
+  assert.equal(classifyPath("README.md"), "not-snake");
+  assert.equal(classifyPath("AGENTS.md"), "not-snake");
+  assert.equal(classifyPath("LICENSE"), "not-snake");
   assert.equal(classifyPath("apps/Web/lib/apiClient.ts"), "not-snake");
   assert.equal(classifyPath("docs/x-y.md"), "not-snake");
 });

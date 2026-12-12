@@ -10,7 +10,7 @@ P4-2a foundation + P4-2b + P4-3 + P4-3 live + P4-4 (agent-часть): крей�
 
 P4-3 live: `front_door` — opt-in render path для residual Next.js public pages. Монтируется как fallback `public_router` только при `SHELL_FRONT_DOOR_UPSTREAM` + `SHELL_FRONT_DOOR_ROUTES`; деплой без конфига ведёт себя как раньше, `/_internal/upstream/*` data plane и cutover не включались.
 
-P4-4 host: проверка service identity вынесена в host-neutral `libs/service_auth`, и `flora-api` монтирует guard на `/_internal/*` тем же кодом ([`libs/service_auth`](../../../libs/service_auth/README.md)). Публичный API этого крейта не изменился: константы, `ServiceClaims` и `ServiceTokenError` реэкспортируются, issuer/refresh/rotation остаются здесь.
+P4-4 host: проверка service identity вынесена в host-neutral `libs/service_auth`, и `flora-api` монтирует guard на `/_internal/*` тем же кодом ([`libs/service_auth`](../../../libs/service_auth/readme.md)). Публичный API этого крейта не изменился: константы, `ServiceClaims` и `ServiceTokenError` реэкспортируются, issuer/refresh/rotation остаются здесь.
 
 | Что | Пункт плана | Статус |
 | --- | --- | --- |
@@ -45,7 +45,7 @@ P4-4 host: проверка service identity вынесена в host-neutral `l
 | per-module media signing/access, `/_internal/media/sign`, native `/media/sign`, media-byte route, media origin | P4-4 | **не начат**: media-id registry/kind resolution требует решения; listener split и provisioning — host/infra |
 | Redis HA provisioning, KMS key distribution, security review | human/infra | отложено; см. [`shell_degradation.md`](../../../documents/security/shell_degradation.md) |
 
-`flora-ui` и токены сюда не попадают: UI — [`../ui/README.md`](../ui/README.md), единственный token-крейт — `libs/flora_tokens` (P4-1a).
+`flora-ui` и токены сюда не попадают: UI — [`../ui/readme.md`](../ui/readme.md), единственный token-крейт — `libs/flora_tokens` (P4-1a).
 
 ## Модули
 
@@ -94,8 +94,8 @@ Redis-adapter проверяется только на живом dev-инста
 
 ## Ссылки
 
-- [`schema/README.md`](schema/README.md) — сгенерированные контракты shell/bff
-- [`../README.md`](../README.md) — split `apps/_shared`, не создаваемые пути
+- [`schema/readme.md`](schema/readme.md) — сгенерированные контракты shell/bff
+- [`../readme.md`](../readme.md) — split `apps/_shared`, не создаваемые пути
 - [`documents/security/web_upstream_trust.md`](../../../documents/security/web_upstream_trust.md) — контексты/форма/header hygiene
 - [`documents/security/shell_degradation.md`](../../../documents/security/shell_degradation.md) — матрица деградации и runbook
 - [`documents/security/csp.md`](../../../documents/security/csp.md) — CSP baseline

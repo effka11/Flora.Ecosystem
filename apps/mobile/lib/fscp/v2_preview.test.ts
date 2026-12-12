@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { FscpV2Host, FscpV2HostReceiveResult } from "../../modules/flora_client_ffi/src/v2_host";
 import { clearV2OwnPlaintexts, recordV2OwnPlaintext } from "./v2_own_plaintext";
-import { createV2Preview } from "./v2_preview";
-import type { V2WireReceiveDeps } from "./v2_wire_receive";
+import { createV2Preview, type V2PreviewDeps } from "./v2_preview";
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
 const SENDER = "22222222-2222-4222-8222-222222222222";
@@ -14,23 +13,30 @@ const V1_WIRE = "fscp1:AAECAwQFBgc";
 const BROKEN_V2_WIRE = "fscp2:!!not-base64!!";
 const NO_SENDER_IDS_WIRE = v2Wire({ version: 2 });
 
-type PreviewHost = Pick<FscpV2Host, "receiveDm">;
+type PreviewHost = Pick<FscpV2Host, "receiveDmPreview">;
 
 type RecordingHost = Readonly<{
   host: PreviewHost;
   requests: unknown[];
+  /** Calls that reached the persisting `receiveDm`; a list preview must never produce one. */
+  persistedCalls: () => number;
 }>;
 
-/** A host whose one verdict answers every call; the requests it saw are recorded. */
+/** A host whose one verdict answers every preview call; both receive methods are recorded. */
 function recordingHost(result: FscpV2HostReceiveResult): RecordingHost {
   const requests: unknown[] = [];
-  const host: PreviewHost = {
-    receiveDm: (request) => {
+  const persisted = { count: 0 };
+  const host: PreviewHost & Pick<FscpV2Host, "receiveDm"> = {
+    receiveDm: () => {
+      persisted.count += 1;
+      return Promise.resolve(result);
+    },
+    receiveDmPreview: (request) => {
       requests.push(request);
       return Promise.resolve(result);
     },
   };
-  return { host, requests };
+  return { host, requests, persistedCalls: () => persisted.count };
 }
 
 type Adapter = Readonly<{
@@ -41,7 +47,7 @@ type Adapter = Readonly<{
 /** Build the seam with a counted host factory; a missing `host` option resolves to `null`. */
 function adapterOf(options: { host?: PreviewHost | null } = {}): Adapter {
   const hostFactoryCalls = { count: 0 };
-  const deps: V2WireReceiveDeps = {
+  const deps: V2PreviewDeps = {
     ownerUserUuid: OWNER,
     host: () => {
       hostFactoryCalls.count += 1;
@@ -165,6 +171,26 @@ describe("createV2Preview", () => {
     await expect(preview(WIRE)).resolves.toBeNull();
   });
 
+  it("opens through receiveDmPreview and never the persisting receiveDm", async () => {
+    const { host, requests, persistedCalls } = recordingHost({
+      outcome: "opened",
+      plaintext: {
+        type: "blocks",
+        version: 2,
+        blocks: [{ kind: "text", body: "preview text" }],
+        clientCreatedAt: CREATED_AT,
+      },
+      rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
+    });
+    const { preview } = adapterOf({ host });
+
+    await expect(preview(WIRE)).resolves.toBe("preview text");
+    expect(requests).toHaveLength(1);
+    expect(persistedCalls()).toBe(0);
+  });
+
   it("resolves dropped and rejected verdicts to null", async () => {
     const dropped = adapterOf({ host: recordingHost(DROPPED_RESULT).host });
     const rejected = adapterOf({ host: recordingHost(REJECTED_RESULT).host });
@@ -216,13 +242,13 @@ describe("createV2Preview", () => {
     await expect(preview(WIRE)).resolves.toBeNull();
   });
 
-  it("collapses a throwing receiveDm to null instead of throwing", async () => {
+  it("collapses a throwing receiveDmPreview to null instead of throwing", async () => {
     const failure = new Error("host exploded");
     const rejecting: PreviewHost = {
-      receiveDm: () => Promise.reject(failure),
+      receiveDmPreview: () => Promise.reject(failure),
     };
     const throwing: PreviewHost = {
-      receiveDm: () => {
+      receiveDmPreview: () => {
         throw failure;
       },
     };
@@ -284,7 +310,7 @@ describe("createV2Preview with the own-send cache", () => {
       text: OWN_TEXT,
       createdAt: CREATED_AT,
     });
-    const { host, requests } = openedHost(HOST_TEXT);
+    const { host, requests, persistedCalls } = openedHost(HOST_TEXT);
     const { preview, hostFactoryCalls } = adapterOf({ host });
 
     await expect(preview(WIRE)).resolves.toBe(OWN_TEXT);
@@ -292,6 +318,7 @@ describe("createV2Preview with the own-send cache", () => {
 
     expect(hostFactoryCalls()).toBe(0);
     expect(requests).toHaveLength(0);
+    expect(persistedCalls()).toBe(0);
   });
 
   it("opens the receive path when the own cache has no record", async () => {

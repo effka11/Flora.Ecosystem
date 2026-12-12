@@ -30,7 +30,7 @@
 
 Manifest `FCS2-6-E` привязывает идентификатор к одному поведенческому тесту: `fscp_v2_wire_validator_v1 → tests.rs::missing_pending_or_revoked_sender_record_is_malformed`, `golden: None` ([`vector_manifest_tests.rs:205-210`](../../products/fscp/crates/fscp_client/src/v2/vector_manifest_tests.rs)). Сам manifest проверяет лишь существование файла и функции ([`vector_manifest_tests.rs:762-806`](../../products/fscp/crates/fscp_client/src/v2/vector_manifest_tests.rs)); поле `golden` допускает только префикс `tools/fscp_harness/goldens/` ([`vector_manifest_tests.rs:794-799`](../../products/fscp/crates/fscp_client/src/v2/vector_manifest_tests.rs)), поэтому артефакт `documents/test-vectors/**` в текущей схеме выразить нельзя. Manifest — индекс покрытия, а не вектор. Аудит отдельно фиксирует, что ни один тест не привязан к имени `fscp_v2_*` ([`fcs2_6_vectors_audit.md:27`](fcs2_6_vectors_audit.md)).
 
-Исторический `fscp-wire-validator-v1.json` — v1-артефакт: `fscpProtocolVersion: 1`, `messageEnvelopeVersion: 1`, 27 кейсов (`cases[]`, ключ на строке 8), `expectedError` — точные русские строки из снятого C#-эталона ([`fscp-wire-validator-v1.json:5`](../test-vectors/fscp-wire-validator-v1.json), [`fscp-wire-validator-v1.json:8`](../test-vectors/fscp-wire-validator-v1.json)). Файл **заморожен**; `generate_golden_vectors.ps1` снят с Фазой 5 ([`README.md:42`](../test-vectors/README.md)). Rust-потребитель сравнивает строку байт-в-байт ([`fscp_wire_vectors.rs:59-66`](../../backend/tests/parity/tests/fscp_wire_vectors.rs)). Для v2 этот путь не воспроизводим и не должен повторяться: строки `error` не являются стабильным контрактом.
+Исторический `fscp-wire-validator-v1.json` — v1-артефакт: `fscpProtocolVersion: 1`, `messageEnvelopeVersion: 1`, 27 кейсов (`cases[]`, ключ на строке 8), `expectedError` — точные русские строки из снятого C#-эталона ([`fscp-wire-validator-v1.json:5`](../test-vectors/fscp-wire-validator-v1.json), [`fscp-wire-validator-v1.json:8`](../test-vectors/fscp-wire-validator-v1.json)). Файл **заморожен**; `generate_golden_vectors.ps1` снят с Фазой 5 ([`readme.md:42`](../test-vectors/README.md)). Rust-потребитель сравнивает строку байт-в-байт ([`fscp_wire_vectors.rs:59-66`](../../backend/tests/parity/tests/fscp_wire_vectors.rs)). Для v2 этот путь не воспроизводим и не должен повторяться: строки `error` не являются стабильным контрактом.
 
 Итог: существующие тесты + manifest binding доказывают наличие поведения, но не наличие артефакта. Требование §17 остаётся невыполненным.
 
@@ -40,7 +40,7 @@ Manifest `FCS2-6-E` привязывает идентификатор к одн�
 
 1. Набор кейсов выводится из нумерованной последовательности §7 ([`fscp_v2.md:467-491`](../security/fscp_v2.md)), по одному первому нарушенному правилу на кейс.
 2. Ожидаемое значение пишется из §16 **до** запуска чего-либо: `{httpStatus, code}` ([`fscp_v2.md:1081-1082`](../security/fscp_v2.md)).
-3. Harness не вызывает Rust, не импортирует production-модули и не читает вывод сервера; его независимость зафиксирована в [`provenance.json:4-9`](../../tools/fscp_harness/provenance.json) и [`README.md:21-24`](../../tools/fscp_harness/README.md).
+3. Harness не вызывает Rust, не импортирует production-модули и не читает вывод сервера; его независимость зафиксирована в [`provenance.json:4-9`](../../tools/fscp_harness/provenance.json) и [`readme.md:21-24`](../../tools/fscp_harness/readme.md).
 4. Потребитель утверждает замороженное значение. Расхождение чинится в коде или эскалируется как spec-спор; артефакт **не редактируется** под наблюдаемый вывод.
 5. Нельзя удалить падающий кейс, ослабить `expected` или заменить код на «фактический». Любое изменение замороженного набора — новый `vectorId`/файл (`fscp_v2_wire_validator_v2`).
 
@@ -298,20 +298,20 @@ Manifest `FCS2-6-E` привязывает идентификатор к одн�
 
 Независимость и provenance:
 
-- `wire_validator.py` не импортирует Rust, `ctypes`, `cffi`, `subprocess`; `self_test.py` уже проверяет это для модулей harness ([`README.md:21-24`](../../tools/fscp_harness/README.md)).
+- `wire_validator.py` не импортирует Rust, `ctypes`, `cffi`, `subprocess`; `self_test.py` уже проверяет это для модулей harness ([`readme.md:21-24`](../../tools/fscp_harness/readme.md)).
 - `provenance.json` дополняется записью `goldens/wire_validator_v2.json` и версией модуля; граница «harness не редактирует `documents/test-vectors/**`» сохраняется ([`provenance.json:109-112`](../../tools/fscp_harness/provenance.json)).
-- `README.md` harness получает строку в таблице Goldens; текущая запись «Not yet covered: Server-side §7 validation sequence» ([`README.md:87-91`](../../tools/fscp_harness/README.md)) удаляется/заменяется.
+- `readme.md` harness получает строку в таблице Goldens; текущая запись «Not yet covered: Server-side §7 validation sequence» ([`readme.md:87-91`](../../tools/fscp_harness/readme.md)) удаляется/заменяется.
 
 Детерминизм и self-test:
 
 - `self_test.py` импортирует `wire_validator` и добавляет проверки: уникальность `caseId`; `rule` из фиксированного списка шагов §7; каждый reject имеет код из литерального списка §16 и правильный статус; каждый accept не имеет кода; все обязательные домены присутствуют; два построения дают идентичные байты.
-- `generate_goldens.py` запускает self-test первым и отказывается писать при провале ([`README.md:46`](../../tools/fscp_harness/README.md)).
+- `generate_goldens.py` запускает self-test первым и отказывается писать при провале ([`readme.md:46`](../../tools/fscp_harness/readme.md)).
 
 Freeze / promotion:
 
 - Рабочий golden: `tools/fscp_harness/goldens/wire_validator_v2.json` (regenerate-only).
 - Замороженный артефакт: `documents/test-vectors/fscp_v2_wire_validator_v1.json`. Его пишет только новый `documents/test-vectors/_gen_fscp_v2_wire_validator_v1.py`: импортирует `tools/fscp_harness/wire_validator.py`, вызывает `build_vector()`, сериализует `json.dumps(..., ensure_ascii=False, indent=2) + "\n"`. Wrapper — owning regeneration path; harness остаётся в своей границе.
-- Ручные правки запрещены: повторный запуск обязан дать идентичный JSON (правило [`README.md:53-59`](../test-vectors/README.md)); изменение набора — только новый `vectorId`/файл.
+- Ручные правки запрещены: повторный запуск обязан дать идентичный JSON (правило [`readme.md:53-59`](../test-vectors/README.md)); изменение набора — только новый `vectorId`/файл.
 
 ## 4. Consumer plan
 
@@ -337,7 +337,7 @@ Manifest: запись `fscp_v2_wire_validator_v1` меняет цель с `tes
 
 ### 5.1 v1-строки против v2-кодов
 
-Риск: повторить v1-подход с точными русскими строками, которые уже сняты вместе с C#-эталоном ([`README.md:42`](../test-vectors/README.md), [`fscp-wire-validator-v1.json:5`](../test-vectors/fscp-wire-validator-v1.json)).
+Риск: повторить v1-подход с точными русскими строками, которые уже сняты вместе с C#-эталоном ([`readme.md:42`](../test-vectors/README.md), [`fscp-wire-validator-v1.json:5`](../test-vectors/fscp-wire-validator-v1.json)).
 Решение: замораживать `{httpStatus, code}`; `error` не хранить. Это соответствует §16 и `FscpV2ErrorCode` ([`errors.rs:81-89`](../../products/flora_social/crates/modules/flora_messaging_contracts/src/fscp_v2/errors.rs)) и не привязывает вектор к локали.
 
 ### 5.2 Дублирование серверной логики в harness
@@ -390,7 +390,7 @@ Harness конструирует кейсы; он не реализует вто
 ### 6.1 Zone
 
 - `tools/fscp_harness/wire_validator.py` — новый модуль.
-- `tools/fscp_harness/generate_goldens.py`, `self_test.py`, `provenance.json`, `README.md` — аддитивные правки.
+- `tools/fscp_harness/generate_goldens.py`, `self_test.py`, `provenance.json`, `readme.md` — аддитивные правки.
 - `tools/fscp_harness/goldens/wire_validator_v2.json` — generated.
 - `documents/test-vectors/_gen_fscp_v2_wire_validator_v1.py` — новый wrapper.
 - `documents/test-vectors/fscp_v2_wire_validator_v1.json` — generated.

@@ -168,6 +168,7 @@ class FakeV2Commands implements FscpV2Commands {
   readonly establishCalls: FscpV2EstablishOutboundRequest[] = [];
   readonly sendCalls: FscpV2SendDmRequest[] = [];
   readonly receiveCalls: FscpV2ReceiveDmRequest[] = [];
+  readonly receivePreviewCalls: FscpV2ReceiveDmRequest[] = [];
   readonly deviceBundlesCalls: FscpV2DeviceBundlesRequest[] = [];
   readonly safetyNumberCalls: FscpV2SafetyNumberRequest[] = [];
   readonly sendRetryCalls: FscpV2SendRetryRequest[] = [];
@@ -219,6 +220,11 @@ class FakeV2Commands implements FscpV2Commands {
 
   receiveDm(request: FscpV2ReceiveDmRequest): Promise<FscpV2ReceivedDto> {
     this.receiveCalls.push(request);
+    return this.receiveHandler(request);
+  }
+
+  receiveDmPreview(request: FscpV2ReceiveDmRequest): Promise<FscpV2ReceivedDto> {
+    this.receivePreviewCalls.push(request);
     return this.receiveHandler(request);
   }
 
@@ -721,6 +727,82 @@ describe("the v2 host facade", () => {
 
       await expect(host.receiveDm(RECEIVE_REQUEST)).rejects.toBeInstanceOf(FscpV2HostError);
     }
+  });
+
+  it("reads a preview through receiveDmPreview and maps an opened verdict", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+    fake.receiveHandler = () =>
+      Promise.resolve({
+        identityVerdict: "firstContact",
+        outcome: "opened",
+        plaintextJson: JSON.stringify({ blocks: [], type: "blocks", version: 2 }),
+        rejection: null,
+        requestId: 6,
+        senderIdentity: {
+          ed25519PublicKeyBase64Url: "ed-public",
+          keyEpochId: "epoch-1",
+          mlDsa65PublicKeyBase64Url: "ml-dsa-public",
+          userUuid: "sender-1",
+        },
+      });
+
+    await expect(host.receiveDmPreview(RECEIVE_REQUEST)).resolves.toEqual({
+      outcome: "opened",
+      plaintext: { blocks: [], type: "blocks", version: 2 },
+      rejection: null,
+      senderIdentity: {
+        ed25519PublicKeyBase64Url: "ed-public",
+        keyEpochId: "epoch-1",
+        mlDsa65PublicKeyBase64Url: "ml-dsa-public",
+        userUuid: "sender-1",
+      },
+      identityVerdict: "firstContact",
+    });
+    expect(fake.receivePreviewCalls).toEqual([RECEIVE_REQUEST]);
+    expect(fake.receiveCalls).toHaveLength(0);
+  });
+
+  it("maps stored and rejected preview verdicts exactly like receiveDm", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+
+    fake.receiveHandler = () =>
+      Promise.resolve({
+        identityVerdict: null,
+        outcome: "stored",
+        plaintextJson: JSON.stringify({ key: "stored" }),
+        rejection: null,
+        requestId: 7,
+        senderIdentity: null,
+      });
+    await expect(host.receiveDmPreview(RECEIVE_REQUEST)).resolves.toEqual({
+      outcome: "stored",
+      plaintext: { key: "stored" },
+      rejection: null,
+      senderIdentity: null,
+      identityVerdict: null,
+    });
+
+    fake.receiveHandler = () =>
+      Promise.resolve({
+        identityVerdict: null,
+        outcome: "rejected",
+        plaintextJson: null,
+        rejection: "unknown-version",
+        requestId: 8,
+        senderIdentity: null,
+      });
+    await expect(host.receiveDmPreview(RECEIVE_REQUEST)).resolves.toEqual({
+      outcome: "rejected",
+      plaintext: null,
+      rejection: "unknown-version",
+      senderIdentity: null,
+      identityVerdict: null,
+    });
+
+    expect(fake.receivePreviewCalls).toEqual([RECEIVE_REQUEST, RECEIVE_REQUEST]);
+    expect(fake.receiveCalls).toHaveLength(0);
   });
 
   it("forgets one owner's sessions, all sessions when omitted, and ignores a blank owner", async () => {

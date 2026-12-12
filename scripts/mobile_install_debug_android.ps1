@@ -35,12 +35,15 @@ $frcINativeJustBuilt = -not $hadFrcINative
 $hadFscpPushNative = Test-FscpSecurePushAndroidNativePresent $root
 Ensure-FscpSecurePushAndroidNative $root
 $fscpPushNativeJustBuilt = -not $hadFscpPushNative
+$hadClientFfiNative = Test-FloraClientFfiAndroidNativePresent $root
+Ensure-FloraClientFfiAndroidNative $root
+$clientFfiJustBuilt = -not $hadClientFfiNative
 
 $env:APP_VARIANT = "development"
 
 $hasDevClient = Test-FloraDevClientInstalled
 
-if ($hasDevClient -and -not $ReplaceExisting -and -not $frcINativeJustBuilt -and -not $fscpPushNativeJustBuilt) {
+if ($hasDevClient -and -not $ReplaceExisting -and -not $frcINativeJustBuilt -and -not $fscpPushNativeJustBuilt -and -not $clientFfiJustBuilt) {
     Write-Host "Flora Dev already installed on $serial ($devPackage). Skipping Gradle build."
     Write-Host "Reinstall: .\scripts\mobile_install_debug_android.ps1 -ReplaceExisting"
     Write-Host "If FRI photos are blank, reinstall so libfrc_i_mobile_ffi.so is packaged into the APK."
@@ -51,7 +54,11 @@ if ($frcINativeJustBuilt -and $hasDevClient -and -not $ReplaceExisting) {
     Write-Host "FRC-I native was just built - reinstalling Flora Dev so .so is in the APK ..."
 }
 
-if (($ReplaceExisting -or $frcINativeJustBuilt -or $fscpPushNativeJustBuilt) -and (Test-FloraPackageInstalled -Variant development)) {
+if ($clientFfiJustBuilt) {
+    Write-Host "Flora client FFI native was just built - reinstalling Flora Dev so libflora_client_ffi.so is packaged and the v2 runtime (event 18 / command 21) is available on device ..."
+}
+
+if (($ReplaceExisting -or $frcINativeJustBuilt -or $fscpPushNativeJustBuilt -or $clientFfiJustBuilt) -and (Test-FloraPackageInstalled -Variant development)) {
     Write-Host "Removing existing Flora Dev ($devPackage) ..."
     Invoke-Adb uninstall $devPackage | Out-Null
 }

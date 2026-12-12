@@ -84,9 +84,9 @@ and the `wasm32-unknown-unknown` target installed:
 - Kernel: copy `crates/fgce` as a directory; depend on it with
   `fgce = { path = "...", version = "=0.2.1" }`.
 - Full product source: copy `products/fgce` (kernel, adapter, TS binding,
-  conformance, docs, `LICENSE`, `notice.md`).
+  conformance, docs, `license`, `notice.md`).
 - `publish = false` on every crate: this release is not on crates.io.
-- `LICENSE` and `notice.md` must travel with the kernel directory; the same two
+- `license` and `notice.md` must travel with the kernel directory; the same two
   files are in `crates/fgce_wasm`.
 
 ## Tag

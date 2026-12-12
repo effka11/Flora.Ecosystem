@@ -4,11 +4,13 @@
  * The messages list needs one line of text per conversation, while the receive stack yields the
  * whole normalized plaintext. This layer gates the wire with the SoT predicate, answers a wire
  * this device sent itself from the owner-scoped read-only plaintext cache, and opens any other
- * wire through {@link createV2WireReceive}, picking the first non-blank text block. The cache
- * holds only own accepted sends and is queried by the exact wire (its 96-character prefix); this
- * layer never writes to it. No text block, a dropped or rejected verdict, unreadable sender
- * facts, an unavailable host and every host failure yield `null`, so the list keeps its own
- * placeholder. A non-`fscp2:` wire stays `null` without a host call.
+ * wire through {@link createV2WireReceive}, picking the first non-blank text block. The receive
+ * runs on the non-persisting `fscp.v2.receivePreview` command, so a list preview never writes
+ * sessions, replay state or identity anchors. The cache holds only own accepted sends and is
+ * queried by the exact wire (its 96-character prefix); this layer never writes to it. No text
+ * block, a dropped or rejected verdict, unreadable sender facts, an unavailable host and every
+ * host failure yield `null`, so the list keeps its own placeholder. A non-`fscp2:` wire stays
+ * `null` without a host call.
  *
  * This layer owns no storage, retry or logging of its own: the wire receive owns the host
  * contract and `v2_own_plaintext` owns the owner-scoped records.
@@ -16,8 +18,26 @@
 
 import { isFscpV2WirePayload } from "@flora/client-core/fscp";
 
+import type { FscpV2Host } from "../../modules/flora_client_ffi/src/v2_host";
 import { readV2OwnPlaintext } from "./v2_own_plaintext";
-import { createV2WireReceive, type V2WireReceiveDeps } from "./v2_wire_receive";
+import {
+  createV2WireReceive,
+  type V2ThreadSenderFactsSeam,
+  type V2WireReceiveDeps,
+} from "./v2_wire_receive";
+
+/**
+ * The owner whose key material opens the wire, plus the lazy preview host and clock seams.
+ *
+ * The host exposes only the non-persisting `receiveDmPreview`; the durable `receiveDm` is not
+ * part of this seam on purpose, so the list preview cannot reach the persisting path.
+ */
+export type V2PreviewDeps = Readonly<{
+  ownerUserUuid: string;
+  host: () => Pick<FscpV2Host, "receiveDmPreview"> | null;
+  nowUnixSeconds?: () => number;
+  senderFacts?: V2ThreadSenderFactsSeam;
+}>;
 
 /**
  * Bind the preview entry to one owner.
@@ -27,9 +47,18 @@ import { createV2WireReceive, type V2WireReceiveDeps } from "./v2_wire_receive";
  * to a plaintext yields the trimmed body of its first text block with non-blank body.
  */
 export function createV2Preview(
-  deps: V2WireReceiveDeps,
+  deps: V2PreviewDeps,
 ): (wire: string) => Promise<string | null> {
-  const receiveWire = createV2WireReceive(deps);
+  const receiveDeps: V2WireReceiveDeps = {
+    ownerUserUuid: deps.ownerUserUuid,
+    host: () => {
+      const host = deps.host();
+      return host === null ? null : { receiveDm: (request) => host.receiveDmPreview(request) };
+    },
+    nowUnixSeconds: deps.nowUnixSeconds,
+    senderFacts: deps.senderFacts,
+  };
+  const receiveWire = createV2WireReceive(receiveDeps);
 
   return async (wire: string): Promise<string | null> => {
     const trimmed = wire.trim();

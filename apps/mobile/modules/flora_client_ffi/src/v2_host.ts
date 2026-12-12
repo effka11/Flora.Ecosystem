@@ -1,10 +1,10 @@
 /**
  * Portable host facade over `createFscpV2Commands`.
  *
- * Turns UI text into exactly one `fscp.v2.sendDm` command, reads `fscp.v2.receiveDm` results and
- * exposes the public pending/active §3.2 device bundles: §6.2 text-only plaintext assembly, the
- * per-owner directed-session cache (sessionId plus the first-message handshake), canonical recipient
- * order/dedupe and the send choreography.
+ * Turns UI text into exactly one `fscp.v2.sendDm` command, reads `fscp.v2.receiveDm` /
+ * `fscp.v2.receivePreview` results and exposes the public pending/active §3.2 device bundles:
+ * §6.2 text-only plaintext assembly, the per-owner directed-session cache (sessionId plus the
+ * first-message handshake), canonical recipient order/dedupe and the send choreography.
  *
  * No HTTP, no persistence and no Expo/React Native import, so the layer runs in node vitest and
  * inside Hermes. The kernel pads the plaintext and the native send writes the exact-wire outbox
@@ -20,6 +20,7 @@ import type {
   FscpV2MaterialStateDto,
   FscpV2ReceiveDmRequest,
   FscpV2ReceiveIdentityVerdict,
+  FscpV2ReceivedDto,
   FscpV2SafetyIdentityDto,
   FscpV2SafetyNumberDto,
   FscpV2SafetyNumberRequest,
@@ -110,6 +111,7 @@ export type FscpV2Host = {
   ensureMaterial(request: FscpV2MaterialEnsureRequest): Promise<FscpV2MaterialStateDto>;
   sendText(params: FscpV2HostSendTextParams): Promise<FscpV2HostSent>;
   receiveDm(request: FscpV2ReceiveDmRequest): Promise<FscpV2HostReceiveResult>;
+  receiveDmPreview(request: FscpV2ReceiveDmRequest): Promise<FscpV2HostReceiveResult>;
   deviceBundles(ownerUserUuid: string): Promise<FscpV2DeviceBundlesDto>;
   safetyNumber(request: FscpV2SafetyNumberRequest): Promise<FscpV2SafetyNumberDto>;
   sendRetry(request: FscpV2SendRetryRequest): Promise<FscpV2SendRetryDto>;
@@ -361,10 +363,11 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
     return { messageUuid: sent.messageUuid, wire: sent.wire };
   };
 
-  const receiveDm = async (
-    request: FscpV2ReceiveDmRequest,
-  ): Promise<FscpV2HostReceiveResult> => {
-    const received = await commands.receiveDm(request);
+  /**
+   * Map one kernel receive verdict to the host result; both the durable receive and the preview
+   * receive share this contract, so neither can drift from the other.
+   */
+  const mapReceiveResult = (received: FscpV2ReceivedDto): FscpV2HostReceiveResult => {
     switch (received.outcome) {
       case "opened":
       case "stored":
@@ -397,6 +400,14 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
       }
     }
   };
+
+  const receiveDm = async (
+    request: FscpV2ReceiveDmRequest,
+  ): Promise<FscpV2HostReceiveResult> => mapReceiveResult(await commands.receiveDm(request));
+
+  const receiveDmPreview = async (
+    request: FscpV2ReceiveDmRequest,
+  ): Promise<FscpV2HostReceiveResult> => mapReceiveResult(await commands.receiveDmPreview(request));
 
   const deviceBundles = async (ownerUserUuid: string): Promise<FscpV2DeviceBundlesDto> => {
     if (typeof ownerUserUuid !== "string" || ownerUserUuid.trim().length === 0) {
@@ -435,6 +446,7 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
     ensureMaterial: (request) => commands.ensureMaterial(request),
     sendText,
     receiveDm,
+    receiveDmPreview,
     deviceBundles,
     safetyNumber: (request) => commands.safetyNumber(request),
     sendRetry: (request) => commands.sendRetry(request),

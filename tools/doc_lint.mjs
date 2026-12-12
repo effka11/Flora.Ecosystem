@@ -26,7 +26,7 @@ const fixtureDir = join(scriptDir, "doc_lint_fixtures");
 const roots = [
   "next_architecture.md",
   "architecture.md",
-  "AGENTS.md",
+  "agents.md",
   "documents",
   "design",
   "i18n",

@@ -70,15 +70,9 @@ export const MANDATORY_BASENAMES = Object.freeze([
   "Package.resolved",
   "expo-module.config.json",
   "unimodule.json",
-  "AGENTS.md",
-  "CLAUDE.md",
   "SKILL.md",
-  "README.md",
-  "readme.md",
-  "LICENSE",
-  "license",
-  "NOTICE",
-  "notice.md",
+  // Documentation/legal names are lowercase (agents.md, ADR-25); snake stems pass
+  // without allowlisting, so an uppercase README/AGENTS/CLAUDE/LICENSE is a violation.
   "version",
   "config.toml",
   "hooks.json",

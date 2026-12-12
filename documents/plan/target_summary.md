@@ -4,7 +4,7 @@
 
 **Статус:** target rev 21.3 = product decision 2026-11-14 + review closure 2026-11-14 + execution closure 2026-11-15: **Web/Gov — Leptos (Rust); Mobile — native Kotlin/Compose + Swift/SwiftUI + Rust core; Desktop shell — not developed, reserved; core — Rust everywhere.** ADR-18 (web) remains accepted; ADR-22 (platform UI substrates) accepted; ADR-19 superseded; ADR-17 deferred/reserved; ADR-23 framework contingency — accepted (2026-11-15). Stage 1/2A/2B scope, FSCP, contracts and security model unchanged. W0a/W0b gates сохраняются; W0b blocked until W0a entry checklist is closed.
 
-**Ссылки:** accepted product ADR — [ADR-01](../adr/adr_01_web_substrate.md)/[ADR-18](../adr/adr_18_rust_web_ui_committed.md)/[ADR-22](../adr/adr_22_platform_ui_substrates.md)/[ADR-21](../adr/adr_21_crypto_suite_pq_migration.md); статусы — [`status_matrix.md`](status_matrix.md); карта — [`next_architecture.md`](../../next_architecture.md); Stage 2B — [`stage2b_rust_ui.md`](stage2b_rust_ui.md); Desktop future — [`desktop_track.md`](desktop_track.md); client state — [`client_state_envelope.md`](../security/client_state_envelope.md); media — [`signed_urls.md`](../media/signed_urls.md); BFF — `artifacts/contracts/bff`; bridge — `artifacts/contracts/bridge`.
+**Ссылки:** accepted product ADR — [ADR-01](../adr/adr_01_web_substrate.md)/[ADR-18](../adr/adr_18_rust_web_ui_committed.md)/[ADR-22](../adr/adr_22_platform_ui_substrates.md)/[ADR-29](../adr/adr_29_client_end_state.md)/[ADR-21](../adr/adr_21_crypto_suite_pq_migration.md); статусы — [`status_matrix.md`](status_matrix.md); карта — [`next_architecture.md`](../../next_architecture.md); Stage 2B — [`stage2b_rust_ui.md`](stage2b_rust_ui.md); Desktop future — [`desktop_track.md`](desktop_track.md); client state — [`client_state_envelope.md`](../security/client_state_envelope.md); media — [`signed_urls.md`](../media/signed_urls.md); BFF — `artifacts/contracts/bff`; bridge — `artifacts/contracts/bridge`.
 
 **Главное решение rev 21.2:** **Rust core везде; UI — per platform.** Web — Leptos + Rust DOM/SSR; Mobile — native Kotlin/Swift UI + Rust core; Desktop shell — не разрабатывается (FGCE engine/bindings существуют). TS/React UI уходит; Kotlin/Swift UI на Mobile — target, не residual. WebView/Tauri Mobile UI не используются. Mobile UI↔core — один FFI/bridge contract; `flora-client-ffi` — UI path; `flora-client-host` удалён. Первая ценность — Stage 1 + Stage 2A; Stage 2B — web; W9 — Mobile.
 
@@ -54,7 +54,7 @@
 | Wasm | `apps/<App>/wasm-entry` (shell, non-chat) + messaging `wasm-entry` (`chat`) — отдельные `cdylib` route groups |
 | Design | `design/*.json` → `flora-tokens` → Rust/CSS; W6b — critical path |
 | Auth | Rust shell — единственная browser auth edge; Next.js — read-only upstream renderer с `UpstreamContext` (read-only) / form-scoped `RenderContext` / `/_internal/upstream/*`, без cookies/CSP/CSRF; session CSRF не покидает shell; KMS-backed key ring + Next.js public-key distribution; **callback hop selected; shell-prefetch not selected**; прямой `Next.js → flora-api` запрещён; W7a rollback — previous Next.js front-door + cookie/CSRF fixture; Next.js удаляется per-route |
-| Residual routes | После `W7c` Next.js, если остаётся для Tier 2 non-chat/Tier 3, — read-only upstream renderer за Rust shell, не второй shell; Tier 2 non-chat/Tier 3 — вне 0-TS DoD; `W7b2a1` — Tier 1 only; residual — signed acceptance + compromised-upstream test |
+| Residual routes | После `W7c` Next.js, если остаётся для Tier 3, — read-only upstream renderer за Rust shell, не второй shell; Tier 2 non-chat — в 0-TS DoD (2026-12-12, [ADR-29](../adr/adr_29_client_end_state.md)); Tier 3 — вне DoD; `W7b2a1` — Tier 1 + Tier 2; visual parity + trellis gates |
 | JS | Только wasm loader, SW, browser adapters, generated bindings; бюджет — `budgets.md` |
 | Гейты | G1 SSR / G2 hydrated — quality gates; провал — capped remediation, не возврат TS UI |
 
@@ -62,8 +62,8 @@
 
 | Слой | Target |
 | --- | --- |
-| UI | Native: Kotlin/Compose (Android), Swift/SwiftUI (iOS); `apps/social-mobile/android`/`ios`; `flora-tokens` Kotlin/Swift; no WebView/Tauri |
-| Host | `apps/social-mobile/host` — Kotlin/Swift host glue: lifecycle, permissions, camera, push, audio, files, secure storage, background, packaging; no UI screens |
+| UI | Native: Kotlin/Compose (Android), Swift/SwiftUI (iOS); `apps/mobile/android`/`ios`; `flora-tokens` Kotlin/Swift; no WebView/Tauri |
+| Host | `apps/mobile/host` — Kotlin/Swift host glue: lifecycle, permissions, camera, push, audio, files, secure storage, background, packaging; no UI screens |
 | Core | `flora-client-ffi` — native core/auth/session/fscp/state + background; UI не видит токены/ключи; `flora-client-native`; `TokenStore`/`SessionTransport`; FFI critical/droppable + snapshot/resync |
 | Bridge | `artifacts/contracts/bridge` — SoT; FFI — единственный транспорт; generated Rust/Kotlin/Swift/TS; `flora-client-bridge-contracts`; bounded queue/backpressure/cancel; critical kinds non-droppable; `state.snapshot`/resync; `bridge_abi_version`/`ui_build_id` |
 | Гейты | M1 native shell + 2–3 screens/a11y/IME; M2 full route list/INP/startup/memory/store |
@@ -95,7 +95,7 @@
 | SSR data | authenticated — buffered SSR + snapshot; public/SEO — streaming opt-in без snapshot |
 | Remediation | ≤2 цикла на гейт, затем продуктовое решение |
 | Execution | AI-implemented; speed not priority; W0a фиксирует agent waves/review/verification; Tier 1 route list |
-| Route list | Web Tier 1 signed в W0a; Tier 2 non-chat — после G2, не входит в W7c 0-TS DoD; Tier 3 Web — deferred; Gov Tier 1 — W8 start gate; Mobile route list — W9 start |
+| Route list | Web Tier 1 — recorded; signature waived 2026-11-26; Tier 2 non-chat — committed 2026-12-12, входит в W7c 0-TS DoD; Tier 3 Web — deferred; Gov Tier 1 — recorded; signature waived 2026-11-26; Mobile route list — recorded at W9 start (47 файлов, включая auxiliary; signature waived 2026-12-09) |
 | Rev 21.2: UI substrates | Web — Leptos; Mobile — native; Desktop shell — reserved; 0 TS; Kotlin/Swift UI — target Mobile; Next.js upstream — read-only |
 | Rev 20.1: auth/entry | Rust shell front-door; Next.js upstream `UpstreamContext` + `RenderContext`; production entry exports only facade; Mobile — native app + FFI |
 | Rev 20.1: state/crypto | DEK per kind + keyring meta per kind; FCS-2 — отдельный `P-FCS2`; FCS-1 retired by ADR-26; ML-KEM/ML-DSA — FCS-2 core |
@@ -137,7 +137,7 @@ flowchart TB
     TS --> S2B["Stage 2B: W6b → W7a → W7b2a1 → W7b2a2"]
     S2A -->|TS fallback live| CSEC["W2c1b-security: non-chat TS removal after fallback window"]
     S2B --> C["W2c1b-chat: 30-day canary + chat TS removal after W7b2a2"]
-    CSEC --> W7c["W7c (after W7b2b): committed route list (Tier 1 + chat); TS UI removed"]
+    CSEC --> W7c["W7c (after W7b2b): full inventory (Tier 1 + Tier 2 + chat); TS UI removed"]
     C --> W7c
     W0b -->|committed 2026-11-12| W2d[W2d domain mirrors, no production chat]
     W2d -->|domain| S2B
@@ -146,7 +146,7 @@ flowchart TB
     M1 --> M2[M2 full route list + store]
 ```
 
-Stage 1 + Stage 2A + Stage 2B + Mobile + W2d/chat — committed target; Desktop — not developed. G1/G2/M1/M2 — quality gates с capped remediation (≤2 цикла, ADR-20): провал ведёт к capped remediation/route-list cut, не к возврату TS/WebView. `W2c1a` (Stage 2A) — code SoT cutover + shadow import `<origin>.shadow.v1` с живым TS fallback; **production envelope write — после `W2c2` keyring/meta MAC + `FscpEpochCheck`**; `W2c1b-security` — non-chat TS removal after fallback window; `W2c1b-chat` — 30-day canary после `W7b2a2`, удаление chat TS crypto/FSM, обязательное условие `W7c`; **W2d — domain-only, production web chat — W7b2a2; mobile chat — W9c2**. Next.js/React — transitional до `W7c`/`W8` для committed route list (Tier 1 + chat); Tier 2 non-chat/Tier 3 — вне 0-TS DoD; Expo/RN — до `W9d`.
+Stage 1 + Stage 2A + Stage 2B + Mobile + W2d/chat — committed target; Desktop — not developed. G1/G2/M1/M2 — quality gates с capped remediation (≤2 цикла, ADR-20): провал ведёт к capped remediation/route-list cut, не к возврату TS/WebView. `W2c1a` (Stage 2A) — code SoT cutover + shadow import `<origin>.shadow.v1` с живым TS fallback; **production envelope write — после `W2c2` keyring/meta MAC + `FscpEpochCheck`**; `W2c1b-security` — non-chat TS removal after fallback window; `W2c1b-chat` — 30-day canary после `W7b2a2`, удаление chat TS crypto/FSM, обязательное условие `W7c`; **W2d — domain-only, production web chat — W7b2a2; mobile chat — W9c2**. Next.js/React — transitional до `W7c`/`W8` для полного web-инвентаря (Tier 1 + Tier 2 + chat; user decision 2026-12-12); Tier 3 — вне 0-TS DoD; Expo/RN — до `W9d`. Visual parity — [`visual_parity.md`](visual_parity.md).
 
 ## 5. Ссылки
 

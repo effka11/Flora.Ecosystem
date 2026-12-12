@@ -55,7 +55,7 @@ impl Locale {
     }
 
     /// Locale used when a key is absent; only `ru -> en` is defined by
-    /// `i18n/README.md`.
+    /// `i18n/readme.md`.
     #[must_use]
     pub const fn fallback(self) -> Option<Self> {
         match self {

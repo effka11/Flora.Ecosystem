@@ -16,6 +16,11 @@
  * `failed`, so a broken native module never stalls the caller and no raw rejection leaves this
  * layer.
  *
+ * The optional identity sink reports the D54 sender-identity verdict of the wire that reached the
+ * host: `bound`/`firstContact` for an opened or stored envelope that carried a verified sender
+ * bundle, and `rebind` for the stable key-change code. The sink is isolated, so a throwing
+ * listener never changes the returned plaintext and never turns a success into `null`.
+ *
  * No protocol, storage, retry, logging or caching here, and the host is a lazy injected seam, so
  * the module runs in node vitest and in Hermes.
  */
@@ -40,12 +45,23 @@ export type V2ThreadSenderFactsSeam = Readonly<{
   ): Promise<V2SenderFacts>;
 }>;
 
-/** The owner whose key material opens the wire, plus the lazy host and clock seams. */
+/**
+ * The D54 verdict of one receive, as the warning layer needs it: the sender pair and the relation
+ * of the verified identity to the pinned anchor. `rebind` is the stable key-change error.
+ */
+export type V2ReceiveIdentityInfo = Readonly<{
+  verdict: "bound" | "firstContact" | "rebind";
+  userUuid: string;
+  deviceUuid: string;
+}>;
+
+/** The owner whose key material opens the wire, plus the lazy host, clock and identity seams. */
 export type V2WireReceiveDeps = Readonly<{
   ownerUserUuid: string;
   host: () => Pick<FscpV2Host, "receiveDm"> | null;
   nowUnixSeconds?: () => number;
   senderFacts?: V2ThreadSenderFactsSeam;
+  onIdentity?: (info: V2ReceiveIdentityInfo) => void;
 }>;
 
 /** Solid sender facts the web path ships: the accepting server already checked them. */
@@ -81,11 +97,32 @@ async function readSenderFacts(
 }
 
 /**
+ * Report one identity verdict without letting a listener break the receive.
+ *
+ * The warning queue is best-effort: its failure must neither replace the plaintext nor turn a
+ * successful open into `null`, so the sink runs in its own guard.
+ */
+function notifyIdentity(
+  sink: ((info: V2ReceiveIdentityInfo) => void) | undefined,
+  info: V2ReceiveIdentityInfo,
+): void {
+  if (sink === undefined) {
+    return;
+  }
+  try {
+    sink(info);
+  } catch {
+    // A broken warning sink never changes the receive result.
+  }
+}
+
+/**
  * Bind the receive entry to one owner.
  *
  * Only an `fscp2:` wire with readable sender facts reaches the host; every other wire is `null`
  * without a host call. The request carries the resolver facts or the solid defaults, and every
- * failure stays inside this layer as `null`.
+ * failure stays inside this layer as `null`. The identity sink sees only a verdict the host
+ * actually produced: `opened`/`stored` with a verified bundle, or the stable rebind code.
  */
 export function createV2WireReceive(
   deps: V2WireReceiveDeps,
@@ -128,8 +165,24 @@ export function createV2WireReceive(
       };
 
       const outcome = await createV2Receive(host).receive(request);
+      if (outcome.kind === "rebind") {
+        notifyIdentity(deps.onIdentity, {
+          verdict: "rebind",
+          userUuid: facts.senderUserUuid,
+          deviceUuid: facts.senderDeviceUuid,
+        });
+        return null;
+      }
       if (outcome.kind !== "opened" && outcome.kind !== "stored") {
         return null;
+      }
+
+      if (outcome.identityVerdict !== null && outcome.senderIdentity !== null) {
+        notifyIdentity(deps.onIdentity, {
+          verdict: outcome.identityVerdict,
+          userUuid: outcome.senderIdentity.userUuid,
+          deviceUuid: facts.senderDeviceUuid,
+        });
       }
 
       return normalizeFscpMessagePlaintext(outcome.plaintext);

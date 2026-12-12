@@ -113,7 +113,7 @@ Gov — non-chat (P6-6), но использует тот же TS SoT и тот 
 | `sodium.ts` | crypto | `react-native-libsodium` → `configureSodiumLoader` |
 | `storage.ts` | store | `expo-secure-store`, `flora.fscp.profile.v1.<owner>` |
 
-**31 файл** `apps/mobile/**` импортирует `@flora/client-core/fscp` (thread/compose/preview/group/store/settings). Это прямой потребитель TS-крипто: mobile сейчас **не** на FFI, хотя `apps/mobile/AGENTS.md` объявляет `flora-client-ffi` единственным владельцем auth/session/fscp. В репозитории нет ни Kotlin/Swift glue, ни JS-обёртки FFI.
+**31 файл** `apps/mobile/**` импортирует `@flora/client-core/fscp` (thread/compose/preview/group/store/settings). Это прямой потребитель TS-крипто: mobile сейчас **не** на FFI, хотя `apps/mobile/agents.md` объявляет `flora-client-ffi` единственным владельцем auth/session/fscp. В репозитории нет ни Kotlin/Swift glue, ни JS-обёртки FFI.
 
 ### 1.5 `packages/flora_client_core` — реэкспорт и прямые потребители SoT
 

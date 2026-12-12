@@ -62,7 +62,7 @@ by a Flora Ecosystem commercial license. Notable items:
   v3.0**;
 - **@ffmpeg/core (ffmpeg.wasm)** builds used by the web app may include GPL-licensed codecs;
 - the mobile app was originally bootstrapped from the **Expo template** (MIT) — see the attribution
-  in [`apps/mobile/LICENSE`](apps/mobile/LICENSE).
+  in [`apps/mobile/license`](apps/mobile/license).
 
 ## 5. Trademarks and names
 

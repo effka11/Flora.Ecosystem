@@ -1,7 +1,7 @@
 # P7-1 — W9a Mobile: min version, forced update, kill switch, staged rollout, DPoP gate
 
 **Статус:** policy record + client header helper (agent, 2026-12-01). Серверные маршруты и контракты не менялись; созданы этот файл, Mobile-раздел [`committed_routes.md`](committed_routes.md), helper [`client_version_header.ts`](../../apps/mobile/lib/client_version_header.ts), его тест и две точки, которые ранее хардкодили version/platform (`api.ts`, `session_store.ts`). Остальные потребители (`avatar_upload.ts`, `community_avatar_upload.ts`, `multipart_upload.ts`) берут identity из `getApiClientConfig()`. Ни один human gate не объявляется закрытым.
-**Норматив:** [`implementation_plan.md`](implementation_plan.md) §10 `P7-1`; [`committed_routes.md`](committed_routes.md) §Mobile; [`transition.md`](transition.md) W9a/W9c1–W9c3; [`human_gates_closure.md`](human_gates_closure.md); [`../security/token_lifecycle.md`](../security/token_lifecycle.md) §3; [`../media/signed_urls.md`](../media/signed_urls.md) §4.1; [`../perf/budgets.md`](../perf/budgets.md) (Mobile); [`../../apps/mobile/AGENTS.md`](../../apps/mobile/AGENTS.md) (ADR-22).
+**Норматив:** [`implementation_plan.md`](implementation_plan.md) §10 `P7-1`; [`committed_routes.md`](committed_routes.md) §Mobile; [`transition.md`](transition.md) W9a/W9c1–W9c3; [`human_gates_closure.md`](human_gates_closure.md); [`../security/token_lifecycle.md`](../security/token_lifecycle.md) §3; [`../media/signed_urls.md`](../media/signed_urls.md) §4.1; [`../perf/budgets.md`](../perf/budgets.md) (Mobile); [`../../apps/mobile/agents.md`](../../apps/mobile/agents.md) (ADR-22).
 **Границы волны:** без новых endpoint'ов, без правок `backend/**`, `products/**`, `packages/**`; mobile runtime — только helper и две точки, ранее хардкодившие заголовок; подписи и имена не выдумываются; production auth/release агентом не объявляется.
 
 ## 0. Итог
@@ -172,7 +172,7 @@ Crate `fscp-mobile-ffi` ([`../../products/fscp/crates/fscp_mobile_ffi/Cargo.toml
 
 | Что есть | Факт |
 | --- | --- |
-| SoT | [`../../i18n/README.md`](../../i18n/README.md) — ICU MF1 subset, закрытый список конструкций (choice 42), локали `en`/`ru`/`ar`, fallback `ru → en`, missing key — build failure |
+| SoT | [`../../i18n/readme.md`](../../i18n/readme.md) — ICU MF1 subset, закрытый список конструкций (choice 42), локали `en`/`ru`/`ar`, fallback `ru → en`, missing key — build failure |
 | Каталоги | `i18n/{en,ru,ar}/common.json` |
 | Codegen | [`../../libs/flora_tokens/generated/i18n_keys.rs`](../../libs/flora_tokens/generated/i18n_keys.rs) — typed key constants; [`../../libs/flora_tokens/generated/i18n_keys.kt`](../../libs/flora_tokens/generated/i18n_keys.kt) и [`../../libs/flora_tokens/generated/i18n_keys.swift`](../../libs/flora_tokens/generated/i18n_keys.swift) — те же константы для native (2026-12-07); drift-тест на все три файла; регенерация `cargo run -p flora-tokens --bin flora-tokens-generate` |
 | Parity | `cargo test -p flora-tokens` — keys/placeholders/обязательные CLDR-категории plural |

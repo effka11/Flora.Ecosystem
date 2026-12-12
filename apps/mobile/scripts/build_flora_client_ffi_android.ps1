@@ -3,10 +3,14 @@ $ErrorActionPreference = "Stop"
 # Cross-builds the flora-client-ffi cdylib for every Android ABI the module packages and copies
 # the result into modules/flora_client_ffi/android/src/main/jniLibs/<abi>/.
 #
+# The build enables `--features fcs2`: the mobile app needs the v2 command/event ABI, and a
+# default-feature build has no v2 dispatch (the v2 commands and events are compiled only with
+# that feature).
+#
 # Equivalent raw command per ABI (what cargo-ndk runs with the NDK linkers configured):
-#   cargo build -p flora-client-ffi --release --target aarch64-linux-android
-#   cargo build -p flora-client-ffi --release --target armv7-linux-androideabi
-#   cargo build -p flora-client-ffi --release --target x86_64-linux-android
+#   cargo build -p flora-client-ffi --release --features fcs2 --target aarch64-linux-android
+#   cargo build -p flora-client-ffi --release --features fcs2 --target armv7-linux-androideabi
+#   cargo build -p flora-client-ffi --release --features fcs2 --target x86_64-linux-android
 
 $module = Join-Path $PSScriptRoot "../modules/flora_client_ffi"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "../../..")).Path
@@ -48,7 +52,7 @@ foreach ($target in $targets) {
 
 Push-Location $repo
 try {
-    cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o $jniLibs build -p flora-client-ffi --release
+    cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o $jniLibs build -p flora-client-ffi --release --features fcs2
     if ($LASTEXITCODE -ne 0) {
         throw "cargo ndk build -p flora-client-ffi failed with exit code $LASTEXITCODE"
     }
