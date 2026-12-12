@@ -62,7 +62,13 @@ const VALID = {
     "dep:thiserror",
     "dep:uuid",
   ],
-  fcs2: ["fscp", "fscp-client/fcs2"],
+  fcs2: [
+    "fscp",
+    "fscp-client/fcs2",
+    "flora-client-fscp/fcs2",
+    "dep:serde",
+    "dep:zeroize",
+  ],
 };
 
 function withTemporaryTree(build, run) {
@@ -90,7 +96,13 @@ describe("EXPECTED_FEATURES", () => {
     assert.deepEqual(EXPECTED_FEATURES.default, []);
     assert.deepEqual(EXPECTED_FEATURES.bindings, ["core"]);
     assert.ok(EXPECTED_FEATURES.fscp.includes("core"));
-    assert.deepEqual(EXPECTED_FEATURES.fcs2, ["fscp", "fscp-client/fcs2"]);
+    assert.deepEqual(EXPECTED_FEATURES.fcs2, [
+      "fscp",
+      "fscp-client/fcs2",
+      "flora-client-fscp/fcs2",
+      "dep:serde",
+      "dep:zeroize",
+    ]);
     assert.ok(!Object.hasOwn(EXPECTED_FEATURES, "chat"));
   });
 });

@@ -17,6 +17,12 @@ endif()
 add_library(flora_client_ffi_jni SHARED flora_client_ffi_jni.c)
 target_include_directories(flora_client_ffi_jni PRIVATE "${FLORA_FFI_INCLUDE_DIR}")
 
+# Android 15+ devices may use 16 KiB memory pages; NDK r27 still links 4 KiB by
+# default. Align the JNI shim like the Rust FFI libraries (see .cargo/config.toml).
+if(ANDROID)
+  target_link_options(flora_client_ffi_jni PRIVATE "-Wl,-z,max-page-size=16384")
+endif()
+
 set_target_properties(flora_client_ffi_jni PROPERTIES
   C_STANDARD 11
   C_STANDARD_REQUIRED ON)

@@ -220,6 +220,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      - name: Add wasm target
+        run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
@@ -228,6 +230,10 @@ jobs:
           node-version-file: .nvmrc
       - name: Feature map + profile builds
         run: node tools/check_client_web_features.mjs
+      # The checker gate was green while its inline expectations drifted; run the unit
+      # tests so stale fixtures fail the job instead of living unnoticed.
+      - name: Detector self-test
+        run: node --test tools/check_client_web_features.test.mjs
 
   # Клиентская поверхность FSCP остаётся I/O-free (INV-25): banned deps и banned tokens.
   fscp-purity:

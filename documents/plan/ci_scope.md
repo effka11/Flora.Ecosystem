@@ -24,7 +24,7 @@
 | `contract-parity` | `cargo test -p flora-contracts-schema -p fscp-contracts --locked` (consumer parity — P2-S2) |
 | `client-state` | `cargo test -p flora-client-api-contracts -p flora-client-state -p flora-client --locked` |
 | `fscp-legacy-import` | `cargo test -p flora-client-fscp-state --locked`; driver fixtures `node --import tsx --test` в `apps/web` |
-| `feature-matrix` | `node tools/check_client_web_features.mjs` (3 profile builds) |
+| `feature-matrix` | `rustup target add wasm32-unknown-unknown`; `node tools/check_client_web_features.mjs` (3 profile builds); `node --test tools/check_client_web_features.test.mjs` |
 | `fscp-purity` | `node tools/check_fscp_purity.mjs` + `--self-test` |
 | `ts` | `npm ci`; `npm run ci` (= `doc:lint` + `check:paths` + `check:chat-fscp` + `typecheck` + `lint` + `test` по workspaces); `npm run test --workspace=@flora/mobile` |
 | `supply-chain` | `npm run test:slopsquat` |

@@ -72,4 +72,20 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   return context.resolveRequest(context, moduleName, platform);
 };
 
+// Metro watches the whole workspace. Build outputs under target/ are large and churn during
+// cargo/Android builds, which crashes the fallback file watcher on Windows (ENOENT on a
+// transient rustc file). Keep them out of the resolver/watcher file map.
+const existingBlockList = config.resolver.blockList;
+config.resolver.blockList = [
+  ...(Array.isArray(existingBlockList)
+    ? existingBlockList
+    : existingBlockList
+      ? [existingBlockList]
+      : []),
+  /[\\/]target[\\/].*/,
+  // expo prebuild runs in a staging folder under apps/mobile while Metro may be up; the folder
+  // disappears right after the sync, which crashes the fallback watcher (ENOENT).
+  /[\\/]\.prebuild-stage[^\\/]*[\\/].*/,
+];
+
 module.exports = config;

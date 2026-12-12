@@ -1,8 +1,8 @@
 # FCS2-6 evidence — консолидированные v2-векторы и тесты
 
-Статус: evidence-запись; **не** закрытие `FCS2-6`. Дата: 2026-12-09. Дерево: HEAD `d636cbfd` (волна 118) плюс незакоммиченные волны 119–122; журнал волн 112–122 и аудит §6 находятся в рабочем дереве. `FCS2-6` остаётся открытым (§7).
+Статус: evidence-запись; **не** закрытие `FCS2-6`. Дата обновления: 2026-12-11; исходный снимок: 2026-12-09. Дерево: HEAD `e3b3f3cc` (волна 137) плюс незакоммиченные волна 138 и финальные dependency patch-bumps (`Cargo.lock`: `ecdsa 0.17.1`, `lettre 0.11.26`, `email-encoding 0.4.4`); волны 119–137 вошли в историю HEAD. Журнал волн 117–139: [`implementation_plan.md`](implementation_plan.md); дельта аудита: [`fcs2_6_vectors_audit.md`](fcs2_6_vectors_audit.md) §7. `FCS2-6` остаётся открытым (§7).
 
-Все числа ниже — из журнала исполнения ([`implementation_plan.md`](implementation_plan.md), волны 112–122) или из прогонов, перечисленных в §6. Ни один Rust/TS набор не исполнялся специально для этого документа; тесты, добавленные волнами 113–116, проверены по исходникам read-only, их имена и файлы совпадают с журналом.
+Все числа исторического снимка (2026-12-09): из журнала исполнения ([`implementation_plan.md`](implementation_plan.md), волны 112–122) или из прогонов, перечисленных в §6; актуальные числа на 2026-12-11: в §6.1. Ни один Rust/TS набор не исполнялся специально для этого документа; тесты, добавленные волнами 113–119, проверены по исходникам read-only, их имена и файлы совпадают с журналом; гейты 2026-12-11 взяты из baseline волны 139.
 
 ## 1. Scope and method
 
@@ -252,6 +252,21 @@ Alias-таблица (repo-relative от корня репозитория):
 - **D2D subset transfer.** Отказ multi-subset в G1/G2 покрыт; сам transfer/completion/partial-failure/TTL — post-G2 (D64/D67), вне G1.
 - **Production call-site rebind-проверки.** Волна 113 (находка 4): `check_sender_device_bundle_v2` (D54 identity rebind) имеет в Rust только реэкспорт и тесты, продакшен-вызовов нет; вопрос уровня host/gateway, прод не менялся. **Решение 2026-12-10:** вызов отложен до волны v2 read-wiring (`FCS2-5a`), где появится production-путь `open_dm_envelope_v2`; в DoD той волны — `check_sender_device_bundle_v2` на receive, reject при rebind, key-change warning и reset verified/safety-number. Сейчас вызов был бы мёртвым кодом: production web читает v1 (`openDmEnvelope`/`openDmEnvelopeUnpinned`), у `open_dm_envelope_v2` нет host-binding.
 
+### Freeze record: `fscp_v2_wire_validator_v1` (D71, 2026-12-10)
+
+- **Канон:** `vectorId` остаётся `fscp_v2_wire_validator_v1`; golden заморожен as-is: **3 847 014 B**, SHA-256 `580fc245a19f70af40da6ce159d34f4f865ea4043ae1631e62d74bfef1fecb25` (решение D71, [`fcs2_decision_record.md`](fcs2_decision_record.md)). Freeze покрывает только server-validator golden; консолидированный набор v2-векторов не заморожен.
+- **Проверка** из корня репозитория, по Git blob, а не по checkout-форме:
+
+```sh
+git cat-file -s HEAD:documents/test-vectors/fscp_v2_wire_validator_v1.json
+git cat-file blob HEAD:documents/test-vectors/fscp_v2_wire_validator_v1.json | sha256sum
+```
+
+Ожидание: `3847014` и `580fc245a19f70af40da6ce159d34f4f865ea4043ae1631e62d74bfef1fecb25`.
+
+- **CRLF-оговорка:** Windows-checkout с `core.autocrlf` может дать `w/crlf` в `git ls-files --eol`; тогда `sha256sum` файла на диске даёт `63284c50…`, 3 848 860 B. Это форма checkout, а не дрейф артефакта: канонические метрики считаются по blob; для проверки на диске нужно нормализовать в LF (`git cat-file`) или перегенерировать артефакт wrapper'ом. Baseline волны 139 зафиксировал `w/crlf` и `63284c50…` / 3 848 860 B; на момент этой проверки (2026-12-11) рабочая копия была LF и совпадала с blob (`sha256sum` = `580fc245…`, 3 847 014 B). Дисковая форма зависит от checkout/перегенерации; канон: blob.
+- **Provenance и consumer:** артефакт генерируется `tools/fscp_harness/wire_validator.py` через `documents/test-vectors/_gen_fscp_v2_wire_validator_v1.py` (единственный writer), повторный прогон byte-identical; consumer `products/flora_social/crates/modules/flora_messaging/src/application/fscp_v2/vector_tests.rs::fscp_v2_wire_validator_v1_artifact_cases_match_the_server_codes` исполняет 56/56 кейсов (wave 118). D71 требует independent review (FCS2-G1 panel); freeze не закрывает `FCS2-6`.
+
 ### Environment (G1 workspace/FFI/wasm/budgets)
 
 - **Workspace/CI-гейты волн 113–116 не запускались; wave 117 их прогнал.** Результаты — §6 и read-only отчёт 117c; `cargo deny` был красным и исправлен bump до `serde_json` 1.0.157. FFI/wasm/бюджеты не входят в эти гейты.
@@ -260,7 +275,7 @@ Alias-таблица (repo-relative от корня репозитория):
 
 ## 6. Gates
 
-Точные команды и числа волн 113–118 (журнал). «Оркестратор» — перезапуск при приёмке волны; «субагент» — гейт слайса.
+Таблица ниже: исторический срез волн 113–118 (2026-12-09); актуальные числа на 2026-12-11: в §6.1. «Оркестратор»: перезапуск при приёмке волны; «субагент»: гейт слайса.
 
 | Гейт | Команда | Результат (финальное дерево волны 116) | Кто запускал |
 | --- | --- | --- | --- |
@@ -288,6 +303,37 @@ Alias-таблица (repo-relative от корня репозитория):
 
 Гейты этой записи (после создания файла): `node tools/doc_lint.mjs` — `doc-lint: 155 markdown files, 0 broken links, 32 legacy FIRA link(s) allowlisted, 0 numeric TTL violations, 0 cross-doc violations`; `node tools/check_path_names.mjs` — `path-names: ok (3526 paths; baseline 0)`. До создания документа журнал фиксировал 154/0 и 3525/0.
 
+### 6.1. Gates delta 2026-12-11 (waves 117–139)
+
+Источник: baseline волны 139 ([`implementation_plan.md`](implementation_plan.md), Wave 139) и приёмка волны 138. Прогоны локальные; GitHub Actions не запускался.
+
+| Гейт | Команда | Результат (2026-12-11) |
+| --- | --- | --- |
+| fmt | `cargo fmt --all --check` | pass |
+| clippy, workspace default | `cargo clippy --workspace --all-targets -- -D warnings` | 0 |
+| clippy, workspace fcs2 | `cargo clippy --workspace --all-targets --features fcs2 -- -D warnings` | 0 |
+| tests, workspace default | `cargo test --workspace` | **3201 passed / 0 failed / 7 ignored** (284 тестовых бинаря; захвачено волной 139b) |
+| tests, workspace fcs2 | `cargo test --workspace --features fcs2` | **4020 passed / 0 failed / 7 ignored** (284 бинаря; захвачено волной 139b) |
+| deny | `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` (после patch-bumps `ecdsa 0.17.1`, `lettre 0.11.26`, `email-encoding 0.4.4`) |
+| architecture | `pwsh ./tools/validate_architecture_rust.ps1` | pass, 79 crates |
+| purity | `node tools/check_fscp_purity.mjs` | 3 crates / 133 files / 0 |
+| feature map | `node tools/check_client_web_features.mjs` | exact 5 features; 4 host + 4 wasm профиля |
+| chat-fscp | `npm run check:chat-fscp` | 71 chat + 274 non-chat / 0 violations |
+| doc-lint | `node tools/doc_lint.mjs` | 157/0 |
+| paths | `node tools/check_path_names.mjs` | 3554/0 |
+| ts-allowlist | `node tools/ts_allowlist.mjs --job ts-allowlist` и остальные 4 job (`js-allowlist`, `native-bridge-allowlist`, `ts-import-boundary`, `loc-ratchet`) | 5/5 ok; 479 hand-written / 4 generated / 483 on disk; 73 accepted boundary; loc 479/479 |
+| apps/web | `npm --prefix apps/web run typecheck`; `npm --prefix apps/web test`; `npm --prefix apps/web run lint` | typecheck pass; 497/0; lint 0 errors / 154 pre-existing warnings |
+| apps/mobile | `npm --prefix apps/mobile run typecheck`; `npm --prefix apps/mobile test` | typecheck pass; 142 files / 1636 tests |
+| `fscp` | `cargo test -p fscp`; `cargo test -p fscp --features fcs2` | 160/0 default; 296/0 fcs2 |
+| `flora-client-web` | `cargo test -p flora-client-web --features fscp,fcs2` | 200/0 |
+| `flora-client-native` | `cargo test -p flora-client-native --features fcs2` | 95/0 |
+| `flora-client-ffi` | `cargo test -p flora-client-ffi --features fcs2` | 67/0 |
+| `flora-contracts-schema` | `cargo test -p flora-contracts-schema` | 55/0 |
+| `products/fscp` | `npm --prefix products/fscp test` | 302/0 |
+| client-core | `npm --prefix packages/flora_client_core test` | 665/5 skip |
+
+Не запускались: GitHub Actions (CI), PG-наборы `FLORA_FCS2_PG=1`, browser/device E2E (кроме живых прогонов волн 136–137), iOS FFI cross-build, FFI/wasm-бюджеты. Эти пункты остаются environment-gated и не объявляются зелёными.
+
 ## 7. FCS2-6 remains open
 
 **`FCS2-6` остаётся открытым.** Запись доказывает покрытие доменов и фиксирует остатки, но не выполняет DoD задачи:
@@ -300,3 +346,14 @@ Alias-таблица (repo-relative от корня репозитория):
 6. **CI не объявлен зелёным**, а `FCS2-G1`/`FCS2-G2` не закрыты; активация v2-only не включена (D15).
 
 Следовательно, эта запись — evidence для ревью и для будущего gate `FCS2-6`, а не closure declaration и не замена `FCS2-G1`.
+
+### Delta 2026-12-11 (waves 117–139)
+
+- **`FCS2-6` остаётся открытым.** Ledger не менялся с wave 122: 85 covered / 3 partial / 2 env-gated / 0 open (90 строк; §2 и аудит §7). Открытых GAP нет, но partial и env-gated остатки ниже блокируют closure.
+- **Консолидированный набор зависит от `FCS2-5a`/`FCS2-5b`.** Волны 128–138 добавили срезы: checked receive (128a), web/native anchors (128b/128c), web checked facade (129a/130a), durable web anchors (131a), identity warnings UI (132a/135b), safety-number foundation и модалку (132b/133a/133b), bridge schema v8 и mobile verdict (134a/134b), rebind-код −12 (135a), non-persisting preview (137a/137b), mobile safety service (138a). При этом `FCS2-5a`/`FCS2-5b` остаются открытыми: mobile UI/FFI surfacing, browser rebind, registry anchor. Консолидированные векторы исполняются после web/mobile wiring, поэтому набор не заморожен.
+- **Server-validator golden заморожен по D71.** Freeze покрывает только `fscp_v2_wire_validator_v1` (3 847 014 B, SHA-256 `580fc245…`; §5); остальные v2-векторы не заморожены.
+- **PG-only остатки.** Legacy v1 hidden в recovery records (`current recovery record`, `fscp_v2_recovery_records`) требует PG-фикстуры; organizer route evidence (`organizer/organizer server/client verify`, `fscp_v2_organizer*`) исполняется только при `FLORA_FCS2_PG=1`. PG-наборы не входили в гейты волн 117–139; локальный PostgreSQL поднимался только для browser E2E wave 136. Запись readiness §7 (organizer 2/2, 2026-12-09) остаётся локальной и не является CI-доказательством.
+- **Post-G2.** `fscp_v2_d2d_subset_transfer` (transfer/completion/partial-failure/TTL) остаётся за D64/D67; группы и franking исключены D17/D68.
+- **`FCS2-G1`/`FCS2-G2` открыты.** Wave 139 baseline прогнал workspace-гейты (§6.1), но G1 остаётся environment-gated по FFI/wasm/бюджетам, device/PG/browser E2E; G2: human-only cutover (D15/D50–D52).
+- **CI не подтверждён.** GitHub Actions не запускался; зелёные только локальные прогоны из §6.1. D71 требует independent review (FCS2-G1 panel).
+- **Проверка freeze на диске.** На 2026-12-11 рабочая копия была LF и совпадала с blob (`sha256sum` = `580fc245…`, 3 847 014 B). При checkout с `core.autocrlf` Git предупреждает о замене LF на CRLF, поэтому freeze проверяется по blob-командам из §5, а не по `sha256sum` checkout-формы.

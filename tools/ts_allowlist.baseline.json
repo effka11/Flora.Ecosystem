@@ -162,6 +162,9 @@
     "apps/web/app/(dashboard)/messages/messages_conversation_mute_icon.tsx",
     "apps/web/app/(dashboard)/messages/messages_conversation_mute_indicator.tsx",
     "apps/web/app/(dashboard)/messages/messages_delete_conversation_modal.tsx",
+    "apps/web/app/(dashboard)/messages/messages_identity_warnings.test.ts",
+    "apps/web/app/(dashboard)/messages/messages_identity_warnings.ts",
+    "apps/web/app/(dashboard)/messages/messages_identity_warnings_banner.tsx",
     "apps/web/app/(dashboard)/messages/messages_list_scope_nav.tsx",
     "apps/web/app/(dashboard)/messages/messages_open_trace.ts",
     "apps/web/app/(dashboard)/messages/messages_safety_number_modal.tsx",
@@ -170,6 +173,8 @@
     "apps/web/app/(dashboard)/messages/optimistic_decrypt.ts",
     "apps/web/app/(dashboard)/messages/page.tsx",
     "apps/web/app/(dashboard)/messages/pending_voice_outgoing.ts",
+    "apps/web/app/(dashboard)/messages/safety_number_source.test.ts",
+    "apps/web/app/(dashboard)/messages/safety_number_source.ts",
     "apps/web/app/(dashboard)/messages/thread_message_groups.test.ts",
     "apps/web/app/(dashboard)/messages/thread_message_groups.ts",
     "apps/web/app/(dashboard)/messages/thread_open_snapshot.ts",
@@ -179,6 +184,7 @@
     "apps/web/app/(dashboard)/messages/use_preload_conversation_threads.ts",
     "apps/web/app/(dashboard)/messages/use_preload_thread_message_media.ts",
     "apps/web/app/(dashboard)/messages/use_thread_decrypt.ts",
+    "apps/web/app/(dashboard)/messages/use_v2_identity_warnings.ts",
     "apps/web/app/(dashboard)/messages/use_voice_recorder.ts",
     "apps/web/app/(dashboard)/messages/video_message_card.tsx",
     "apps/web/app/(dashboard)/messages/voice_capture.ts",
@@ -401,8 +407,11 @@
     "apps/web/lib/fscp/v2_device_identity.ts",
     "apps/web/lib/fscp/v2_facade.test.ts",
     "apps/web/lib/fscp/v2_facade.ts",
+    "apps/web/lib/fscp/v2_identity_warning_events.test.ts",
+    "apps/web/lib/fscp/v2_identity_warning_events.ts",
     "apps/web/lib/fscp/v2_media_message.test.ts",
     "apps/web/lib/fscp/v2_media_message.ts",
+    "apps/web/lib/fscp/v2_safety_number_identity.ts",
     "apps/web/lib/fscp/v2_send.test.ts",
     "apps/web/lib/fscp/v2_send.ts",
     "apps/web/lib/fscp/v2_send_flow.test.ts",
@@ -514,6 +523,7 @@
       "@flora/client-core/fscp/wasm"
     ],
     "apps/gov/lib/fscp/wasm_facade.ts": [
+      "@flora/client-core/fscp",
       "@flora/client-core/fscp/wasm"
     ],
     "apps/web/app/(dashboard)/messages/chat_list_insert_lift.ts": [
@@ -622,6 +632,10 @@
     ],
     "apps/web/lib/fscp/v2_media_message.ts": [
       "@flora/client-core/fscp"
+    ],
+    "apps/web/lib/fscp/v2_safety_number_identity.ts": [
+      "@flora/client-core/fscp",
+      "@flora/client-core/fscp/wasm"
     ],
     "apps/web/lib/fscp/v2_send.test.ts": [
       "@flora/client-core/fscp/v2",
