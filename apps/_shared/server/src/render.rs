@@ -88,12 +88,14 @@ impl<'a> FramePolicy<'a> {
     }
 }
 
-/// Stylesheet for shell-owned pages: generated tokens, component CSS, layout.
+/// Stylesheet for shell-owned pages: generated tokens, trellis classes,
+/// component CSS, layout.
 #[must_use]
 pub fn stylesheet() -> String {
     format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         flora_tokens::TOKENS_CSS,
+        flora_tokens::TRELLIS_CSS,
         flora_ui::COMPONENT_CSS,
         PAGE_CSS
     )
@@ -563,6 +565,33 @@ a:hover { color: var(--flora-white-template); }
   padding: 0;
   list-style: none;
 }
+/* Client trellis pilot: /feed scopes the generated web-feed box classes. */
+.flora-page.flora-trellis-web-feed { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-feed .flora-page__title,
+.flora-trellis-web-feed .flora-page__intro,
+.flora-trellis-web-feed .flora-profile__links,
+.flora-trellis-web-feed .flora-pagination { margin: 0; overflow: hidden; }
+.flora-trellis-web-feed .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-feed .flora-feed__list { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); row-gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
+.flora-trellis-web-feed .flora-feed__list > li { overflow: hidden; }
+.flora-trellis-web-feed .flora-pagination { display: flex; align-items: center; }
+/* Client trellis: /rules scopes the generated web-rules box classes. */
+.flora-page.flora-trellis-web-rules { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-rules .flora-page__title,
+.flora-trellis-web-rules .flora-page__intro { margin: 0; overflow: hidden; }
+.flora-trellis-web-rules .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-rules .flora-rules__list { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); row-gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
+.flora-trellis-web-rules .flora-rules__list > li { margin: 0; overflow: hidden; }
+/* Client trellis: /profile/{username} scopes the generated web-profile_username box classes. */
+.flora-page.flora-trellis-web-profile_username { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-profile_username .flora-page__title,
+.flora-trellis-web-profile_username .flora-page__intro,
+.flora-trellis-web-profile_username .flora-profile__bio,
+.flora-trellis-web-profile_username .flora-profile__links,
+.flora-trellis-web-profile_username .flora-profile__back { margin: 0; overflow: hidden; }
+.flora-trellis-web-profile_username .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-profile_username .flora-profile__posts { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); row-gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
+.flora-trellis-web-profile_username .flora-profile__posts > li { margin: 0; overflow: hidden; }
 .flora-people__clear { margin: 0 0 var(--flora-grid-step); }
 .flora-account { margin-inline-start: auto; }
 .flora-account .flora-ui-form { max-width: none; margin: 0; }
@@ -1290,6 +1319,7 @@ mod tests {
     fn stylesheet_uses_only_defined_tokens() {
         let defined: std::collections::BTreeSet<&str> = flora_tokens::TOKENS_CSS
             .lines()
+            .chain(flora_tokens::TRELLIS_CSS.lines())
             .filter_map(|line| line.trim().strip_prefix("--"))
             .filter_map(|line| line.split_once(':'))
             .map(|(name, _)| name)
@@ -1302,5 +1332,7 @@ mod tests {
             assert!(defined.contains(name), "undefined token --{name}");
         }
         assert!(seen > 0);
+        assert!(css.contains("/* Generated from design/layout SoT"));
+        assert!(css.contains(".flora-trellis-web-feed-title"));
     }
 }

@@ -95,6 +95,12 @@ mod tests {
             "the body comes from the Leptos view"
         );
         assert!(body.contains("id=\"flora-main\""));
+        assert!(body.contains("class=\"flora-page flora-trellis-web-feed\""));
+        assert!(body.contains("flora-trellis-web-feed-title"));
+        assert!(body.contains("flora-trellis-web-feed-intro"));
+        assert!(body.contains("flora-feed__list flora-trellis-web-feed-list"));
+        assert!(body.contains("class=\"flora-trellis-web-feed-post\""));
+        assert!(body.contains("flora-pagination flora-trellis-web-feed-pagination"));
         assert!(body.contains("data-flora-payload=\""));
         assert!(body.contains("data-flora-view=\""));
         assert!(body.contains("href=\"/feed?page=1\""));
@@ -109,6 +115,23 @@ mod tests {
         });
         assert!(profile.title().contains("Alice"));
         assert!(profile_body.contains("href=\"/feed\""));
+        assert!(profile_body.contains("class=\"flora-page flora-trellis-web-profile_username\""));
+        for class in [
+            "flora-trellis-web-profile_username-avatar",
+            "flora-page__title flora-trellis-web-profile_username-title",
+            "flora-page__intro flora-trellis-web-profile_username-handle",
+            "flora-profile__bio flora-trellis-web-profile_username-bio",
+            "flora-trellis-web-profile_username-posts_heading",
+            "flora-profile__posts flora-trellis-web-profile_username-list",
+            "flora-trellis-web-profile_username-back",
+        ] {
+            assert!(
+                profile_body.contains(class),
+                "missing profile class {class}"
+            );
+        }
+        assert!(!profile_body.contains("flora-trellis-web-feed"));
+        assert!(!profile_body.contains("flora-trellis-web-rules"));
 
         let mut rtl = data(Route::Rules);
         rtl.locale = Locale::Ar;
@@ -118,6 +141,12 @@ mod tests {
         assert_eq!(rules.dir().as_str(), "rtl");
         let body = body(&content, &hydration);
         assert!(body.contains("<ol"));
+        assert!(body.contains("class=\"flora-page flora-trellis-web-rules\""));
+        assert!(body.contains("flora-trellis-web-rules-title"));
+        assert!(body.contains("flora-trellis-web-rules-intro"));
+        assert!(body.contains("flora-rules__list flora-trellis-web-rules-list"));
+        assert!(body.contains("class=\"flora-trellis-web-rules-rule\""));
+        assert!(!body.contains("flora-trellis-web-feed"));
         assert_eq!(
             body.matches("<li").count(),
             8,

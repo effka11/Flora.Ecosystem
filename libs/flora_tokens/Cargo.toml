@@ -14,7 +14,12 @@ workspace = true
 name = "flora-tokens-generate"
 path = "src/generate.rs"
 
+[[bin]]
+name = "flora-tokens-trellis"
+path = "src/trellis_cli.rs"
+
 [dependencies]
+flora-trellis = { path = "../flora_trellis" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

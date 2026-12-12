@@ -577,3 +577,33 @@ jobs:
         run: cargo test -p frc-i-integration --locked
       - name: Check FRC-V on wasm32
         run: cargo check -p frc-v --target wasm32-unknown-unknown --locked
+
+  # Client trellis gates (G-1): crate tests for the edge validator/resolver plus the
+  # Node CLI over design/layout SoT. coverage stays non-strict (pending layouts) until
+  # G-2/G-3 and gains --strict in G-4; the drift step arrives with the generator in 150a.
+  # npm ci is not needed: the CLI uses Node builtins only.
+  trellis:
+    name: trellis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - name: Trellis crate tests
+        run: cargo test -p flora-trellis --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Coverage gate (non-strict until G-2/G-3)
+        run: node tools/trellis/cli.mjs --job coverage
+      - name: Layout and nudge ledger validation
+        run: node tools/trellis/cli.mjs --job validate
+      - name: Generated artifacts drift
+        run: node tools/trellis/cli.mjs --job drift
+      - name: Coverage self-test
+        run: node tools/trellis/cli.mjs --job coverage --self-test
+      - name: CLI unit tests
+        run: node --test tools/trellis/cli.test.mjs

@@ -1,0 +1,13 @@
+[package]
+name = "flora-trellis"
+description = "Client trellis (ADR-28): box tree types, edge validator, integer cell resolver and conformance comparator for web/Gov/mobile layouts (host-neutral libs; build/CI only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

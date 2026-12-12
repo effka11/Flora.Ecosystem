@@ -6,7 +6,7 @@
 
 **Нормативная база:** [`implementation_plan.md`](implementation_plan.md) §3.3 (P0-E4), §4 (P1-5/P1-7/P1-8/P1-10), §5.1 (P2-S3); [`w0a_decision_record.md`](w0a_decision_record.md) items 13 и 39; [`agents.md`](../../agents.md) «Команды».
 
-## 1. Существующий CI (факт на 2026-12-10)
+## 1. Существующий CI (факт на 2026-12-12)
 
 Единственный workflow — [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
 
@@ -35,6 +35,7 @@
 | `fep-wasm` | `cargo check -p flora-economy-crypto -p flora-economy-wasm --target wasm32-unknown-unknown` |
 | `fgp-wasm` | `cargo check -p flora-governance-crypto --target wasm32-unknown-unknown` |
 | `codecs-frc` | `cargo check` FRC-крейтов под wasm; `cargo test -p frc-i-integration` |
+| `trellis` | `cargo test -p flora-trellis --locked`; `node tools/trellis/cli.mjs --job coverage` + `--job validate` + `--job drift` + `--job coverage --self-test`; `node --test tools/trellis/cli.test.mjs` |
 
 Отдельный workflow [`security_audit.yml`](../../.github/workflows/security_audit.yml) — weekly + `workflow_dispatch`, jobs `web-audit`/`gov-audit` (`npm audit --audit-level=high --omit=dev`). Он **не merge gate** и в required contexts не входит: сейчас красный из-за pre-existing critical Next.js CVE; разблокировка — патч Next.js (owner web + security).
 
@@ -58,7 +59,7 @@
 | architecture validator | **есть job `architecture`** | `tools/validate_architecture_rust.ps1` | P1-8 | 60 крейтов; `-SelfTest` 11/11 | правила читаются из `tools/architecture.toml` |
 | supply-chain (slopsquat) | **есть** | job `supply-chain` | — | `npm run test:slopsquat` | |
 | `fcs2` profile (clippy + tests) | **шаг расширен:** базовые `fscp-core`/`fscp-crypto`/`fscp-client` + client/server крейты `flora-client-fscp`, `flora-messaging`, `flora-notifications`, `flora-chat-organizer`, `flora-client-native`, `flora-client-web`, `flora-client-ffi` + host-крейты `flora-api`, `flora-social` — 12 пакетов в clippy и test | [`ci.yml`](../../.github/workflows/ci.yml), job `rust`, step `Clippy and test FCS-2 profile` | FCS2-G1 (parts 120a, 123b) | clippy с `--features fcs2 --locked -- -D warnings` + tests с `--features fcs2 --locked` | локальный прогон зелёный (part 123b); CI этим item-ом не прогонялся. Вне шага остаются env-gated и не меняются: FFI cross-build (Android NDK/iOS), wasm budgets, PostgreSQL-сьюты, browser E2E |
-| Client trellis jobs (`trellis:validate`/`coverage`/`drift`/`conformance`) | **нет** | `libs/flora_trellis`, `libs/flora_tokens`, `tools/trellis/*` | G-1 | `cargo test -p flora-trellis`; `node tools/trellis/cli.mjs --job validate/coverage/drift`; count-тест `committed_routes.json` (22/10/47) против `committed_routes.md`; conformance fixtures (web Playwright, mobile Compose/XCUITest) | owner design + CI; jobs добавляются в `ci.yml` в G-1, red/green fixtures |
+| Client trellis gates (`trellis:validate`/`coverage`/`drift`/`conformance`) | **есть job `trellis`** (G-1, waves 149c/150a) | `libs/flora_trellis`, `libs/flora_tokens`, `tools/trellis/*` | G-1 | `cargo test -p flora-trellis --locked`; `node tools/trellis/cli.mjs --job coverage`; `--job validate`; `--job drift`; `--job coverage --self-test`; `node --test tools/trellis/cli.test.mjs`; count-тест `committed_routes.json` (22/10/47) против `committed_routes.md` | coverage non-strict до G-2/G-3 (layout-файлы pending, exit 0); `--strict` — в G-4; drift сравнивает `generated/trellis.*` с SoT (EOL-нормализация, `.gitattributes` eol=lf); conformance fixtures (web Playwright, mobile Compose/XCUITest) — отдельный gate; owner design + CI; **CI-прогон не подтверждён — локальные гейты wave 149/150 acceptance** |
 | `visual_parity` harness | **нет** | `tools/visual_parity/*`, `documents/plan/visual_parity.md` | G-2/G-3 | Playwright screenshots (web/Gov), device screenshots (mobile), baseline commit + hash; matrix rows | screenshots — отдельный gate; edges — `trellis:conformance`, не смешивать |
 
 ## 3. Где что гоняется

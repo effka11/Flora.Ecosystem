@@ -127,6 +127,21 @@ async fn feed_renders_server_side_without_javascript() {
     let html = body_text(response).await;
     assert!(html.contains("<html lang=\"en\" dir=\"ltr\">"));
     assert!(html.contains("id=\"flora-main\""));
+    assert!(html.contains("class=\"flora-page flora-trellis-web-feed\""));
+    let body = html
+        .split("<body>")
+        .nth(1)
+        .and_then(|rest| rest.split("</body>").next())
+        .expect("body");
+    assert!(body.contains(
+        "class=\"flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-feed-title\""
+    ));
+    assert!(body.contains(
+        "class=\"flora-ui-text flora-ui-text--secondary flora-page__intro flora-trellis-web-feed-intro\""
+    ));
+    assert!(body.contains("class=\"flora-ui-list flora-feed__list flora-trellis-web-feed-list\""));
+    assert!(body.contains("class=\"flora-trellis-web-feed-post\""));
+    assert!(body.contains("class=\"flora-pagination flora-trellis-web-feed-pagination\""));
     assert!(html.contains("class=\"flora-skip-link\""));
     assert!(html.contains("<h1"));
     assert!(html.contains("href=\"/profile/alice\""));
@@ -141,6 +156,41 @@ async fn feed_renders_server_side_without_javascript() {
     assert!(!html.contains("<script"));
     assert!(!html.contains(" style=\""));
     assert!(!html.contains(" onclick="));
+}
+
+#[tokio::test]
+async fn signed_in_feed_carries_the_trellis_compose_box() {
+    let response = request_on(
+        &state_with_session(),
+        "/feed",
+        &[(
+            "cookie",
+            "__Host-flora_refresh=session-1; __Host-flora_csrf=csrf-1",
+        )],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("href=\"/feed/compose\""));
+    assert!(
+        html.contains("class=\"flora-profile__links flora-trellis-web-feed-compose\""),
+        "the signed-in composer link is the compose trellis box"
+    );
+}
+
+#[tokio::test]
+async fn other_routes_stay_outside_the_feed_trellis_scope() {
+    for uri in ["/profile/alice", "/people", "/rules"] {
+        let response = request("GET", uri, &[]).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let html = body_text(response).await;
+        let body = html
+            .split("<body>")
+            .nth(1)
+            .and_then(|rest| rest.split("</body>").next())
+            .expect("body");
+        assert!(!body.contains("flora-trellis-web-feed"), "{uri}");
+    }
 }
 
 #[tokio::test]
@@ -202,16 +252,89 @@ async fn profile_has_dynamic_seo_and_a_localized_not_found() {
 }
 
 #[tokio::test]
+async fn profile_carries_the_trellis_profile_username_scope() {
+    let response = request("GET", "/profile/alice", &[]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("class=\"flora-page flora-trellis-web-profile_username\""));
+    for class in [
+        "flora-trellis-web-profile_username-avatar",
+        "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-profile_username-title",
+        "flora-page__intro flora-trellis-web-profile_username-handle",
+        "flora-profile__bio flora-trellis-web-profile_username-bio",
+        "flora-ui-text flora-ui-text--primary flora-trellis-web-profile_username-posts_heading",
+        "flora-ui-list flora-profile__posts flora-trellis-web-profile_username-list",
+        "flora-profile__back flora-trellis-web-profile_username-back",
+    ] {
+        assert!(html.contains(class), "missing profile class {class}");
+    }
+    assert_eq!(
+        html.matches("class=\"flora-ui-card flora-trellis-web-profile_username-profile_post\"")
+            .count(),
+        3,
+        "one generated box class per Alice post"
+    );
+}
+
+#[tokio::test]
+async fn feed_rules_and_people_stay_outside_the_profile_username_trellis_scope() {
+    for uri in ["/feed", "/rules", "/people"] {
+        let response = request("GET", uri, &[]).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let html = body_text(response).await;
+        let body = html
+            .split("<body>")
+            .nth(1)
+            .and_then(|rest| rest.split("</body>").next())
+            .expect("body");
+        assert!(
+            !body.contains("flora-trellis-web-profile_username"),
+            "{uri}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn rules_are_static_and_canonical() {
     let response = request("GET", "/rules", &[]).await;
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
-    assert!(html.contains("class=\"flora-ui-list flora-rules__list\""));
+    assert!(html.contains("class=\"flora-page flora-trellis-web-rules\""));
+    assert!(html.contains(
+        "class=\"flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-rules-title\""
+    ));
+    assert!(html.contains(
+        "class=\"flora-ui-text flora-ui-text--secondary flora-page__intro flora-trellis-web-rules-intro\""
+    ));
+    assert!(
+        html.contains("class=\"flora-ui-list flora-rules__list flora-trellis-web-rules-list\"")
+    );
+    assert_eq!(
+        html.matches("class=\"flora-trellis-web-rules-rule\"")
+            .count(),
+        5,
+        "one generated box class per rule"
+    );
     let list_items = html.matches("<li>").count() + html.matches("<li ").count();
     assert_eq!(list_items, 8, "three nav items + five rules");
     assert!(html.contains("Treat people with respect."));
     assert!(html.contains("https://social.flora-s.net/rules"));
     assert!(html.contains("index,follow"));
+}
+
+#[tokio::test]
+async fn feed_and_people_stay_outside_the_rules_trellis_scope() {
+    for uri in ["/feed", "/people", "/profile/alice"] {
+        let response = request("GET", uri, &[]).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let html = body_text(response).await;
+        let body = html
+            .split("<body>")
+            .nth(1)
+            .and_then(|rest| rest.split("</body>").next())
+            .expect("body");
+        assert!(!body.contains("flora-trellis-web-rules"), "{uri}");
+    }
 }
 
 #[tokio::test]

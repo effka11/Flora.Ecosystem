@@ -13,6 +13,7 @@ members = [
     "backend/tests/parity",
     # Host-neutral libraries (Stage 2B P4-1a)
     "libs/flora_tokens",
+    "libs/flora_trellis",
     "libs/render_contracts",
     "libs/service_auth",
     "libs/view_id",

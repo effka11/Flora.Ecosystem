@@ -776,6 +776,16 @@ status = "existing"
 note = "sole token/i18n codegen crate; design/*.json SoT; Kotlin/Swift codegen W9a"
 
 [[crate]]
+name = "flora-trellis"
+path = "libs/flora_trellis"
+category = "libs"
+product = "host"
+owner = "web lead + design"
+platform = "portable"
+status = "existing"
+note = "client trellis validator/resolver + conformance compare (ADR-28); pure Rust, no deps; build/CI only, not runtime"
+
+[[crate]]
 name = "view-id"
 path = "libs/view_id"
 category = "libs"

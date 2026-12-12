@@ -1,0 +1,207 @@
+/* Generated from design/layout SoT by flora-tokens; do not edit. */
+.flora-trellis-web-feed-title {
+  grid-column: 49 / span 288;
+  grid-row: 4 / span 9;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 3;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 9;
+}
+
+.flora-trellis-web-feed-intro {
+  grid-column: 49 / span 288;
+  grid-row: 16 / span 5;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 15;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 5;
+}
+
+.flora-trellis-web-feed-compose {
+  grid-column: 49 / span 288;
+  grid-row: 24 / span 5;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 23;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 5;
+}
+
+.flora-trellis-web-feed-list {
+  grid-column: 49 / span 288;
+  grid-row: 32 / span 148;
+  --flora-trellis-kind: container;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 31;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 148;
+  --flora-trellis-repeat-axis: y;
+  --flora-trellis-repeat-item: post;
+  --flora-trellis-repeat-item-h: 28;
+  --flora-trellis-repeat-gap: 2;
+  --flora-trellis-repeat-fill: false;
+}
+
+.flora-trellis-web-feed-post {
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 0;
+  --flora-trellis-anchor-right: 0;
+  --flora-trellis-size-h: 28;
+  --flora-trellis-item-h: 28;
+}
+
+.flora-trellis-web-feed-pagination {
+  grid-column: 49 / span 288;
+  grid-row: 182 / span 6;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 181;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 6;
+}
+
+.flora-trellis-web-profile_username-avatar {
+  grid-column: 49 / span 24;
+  grid-row: 4 / span 12;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 3;
+  --flora-trellis-size-w: 24;
+  --flora-trellis-size-h: 12;
+}
+
+.flora-trellis-web-profile_username-title {
+  grid-column: 49 / span 288;
+  grid-row: 19 / span 9;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 18;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 9;
+}
+
+.flora-trellis-web-profile_username-handle {
+  grid-column: 49 / span 288;
+  grid-row: 31 / span 5;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 30;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 5;
+}
+
+.flora-trellis-web-profile_username-bio {
+  grid-column: 49 / span 288;
+  grid-row: 39 / span 7;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 38;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 7;
+}
+
+.flora-trellis-web-profile_username-posts_heading {
+  grid-column: 49 / span 288;
+  grid-row: 49 / span 8;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 48;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 8;
+}
+
+.flora-trellis-web-profile_username-list {
+  grid-column: 49 / span 288;
+  grid-row: 60 / span 88;
+  --flora-trellis-kind: container;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 59;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 88;
+  --flora-trellis-repeat-axis: y;
+  --flora-trellis-repeat-item: profile_post;
+  --flora-trellis-repeat-item-h: 16;
+  --flora-trellis-repeat-gap: 2;
+  --flora-trellis-repeat-fill: false;
+}
+
+.flora-trellis-web-profile_username-profile_post {
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 0;
+  --flora-trellis-anchor-right: 0;
+  --flora-trellis-size-h: 16;
+  --flora-trellis-item-h: 16;
+}
+
+.flora-trellis-web-profile_username-back {
+  grid-column: 49 / span 288;
+  grid-row: 160 / span 6;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 159;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 6;
+}
+
+.flora-trellis-web-rules-title {
+  grid-column: 49 / span 288;
+  grid-row: 4 / span 9;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 3;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 9;
+}
+
+.flora-trellis-web-rules-intro {
+  grid-column: 49 / span 288;
+  grid-row: 16 / span 5;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 15;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 5;
+}
+
+.flora-trellis-web-rules-list {
+  grid-column: 49 / span 288;
+  grid-row: 24 / span 156;
+  --flora-trellis-kind: container;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 48;
+  --flora-trellis-anchor-top: 23;
+  --flora-trellis-anchor-right: 48;
+  --flora-trellis-size-h: 156;
+  --flora-trellis-repeat-axis: y;
+  --flora-trellis-repeat-item: rule;
+  --flora-trellis-repeat-item-h: 6;
+  --flora-trellis-repeat-gap: 1;
+  --flora-trellis-repeat-fill: false;
+}
+
+.flora-trellis-web-rules-rule {
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 0;
+  --flora-trellis-anchor-right: 0;
+  --flora-trellis-size-h: 6;
+  --flora-trellis-item-h: 6;
+}

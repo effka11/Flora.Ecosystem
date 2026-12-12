@@ -42,7 +42,14 @@ pub fn body(content: PageContent, hydration: HydrationAttributes) -> AnyView {
     let account = content.account.clone();
     let route_key = content.route_key.clone();
     let theme = content.theme;
-    let main = main_element(&route_key, theme.as_str(), &hydration, main_body(content));
+    let trellis = TrellisSurface::of(&content.body);
+    let main = main_element(
+        &route_key,
+        theme.as_str(),
+        &hydration,
+        main_body(content),
+        trellis,
+    );
     let skip = skip_link(&chrome);
     let header = site_header(&chrome, active, account.as_ref());
     let footer = site_footer(&chrome);
@@ -224,13 +231,52 @@ fn site_footer(chrome: &Chrome) -> AnyView {
     view! { <footer class="flora-site-footer"><p>{site}</p></footer> }.into_any()
 }
 
+/// Web surface laid out by the client trellis.
+///
+/// The generated box classes only resolve inside the matching scope class on
+/// `<main>`, so every laid-out surface selects exactly one scope and every
+/// other surface keeps the plain page class.
+#[derive(Clone, Copy)]
+enum TrellisSurface {
+    /// No authored layout: the plain shared page.
+    Plain,
+    /// `/feed` pilot (wave 152).
+    Feed,
+    /// `/rules` (wave 153).
+    Rules,
+    /// `/profile/{username}` (wave 153b).
+    ProfileUsername,
+}
+
+impl TrellisSurface {
+    fn of(body: &Body) -> Self {
+        match body {
+            Body::Feed(_) => Self::Feed,
+            Body::Rules(_) => Self::Rules,
+            Body::Profile(_) => Self::ProfileUsername,
+            _ => Self::Plain,
+        }
+    }
+
+    const fn class(self) -> &'static str {
+        match self {
+            Self::Plain => "flora-page",
+            Self::Feed => "flora-page flora-trellis-web-feed",
+            Self::Rules => "flora-page flora-trellis-web-rules",
+            Self::ProfileUsername => "flora-page flora-trellis-web-profile_username",
+        }
+    }
+}
+
 fn main_element(
     route_key: &str,
     theme: &str,
     hydration: &HydrationAttributes,
     children: Vec<AnyView>,
+    trellis: TrellisSurface,
 ) -> AnyView {
     let id = hydration::main_node(route_key).dom_attr();
+    let class = trellis.class();
     // An SSR-only route carries no payload/signature: the router then treats a
     // click as a native navigation instead of adopting a root it cannot hydrate.
     let hydratable = hydration.hydratable();
@@ -238,7 +284,7 @@ fn main_element(
     let signature = hydratable.then(|| hydration.signature.clone());
     view! {
         <main
-            class="flora-page"
+            class=class
             id=MAIN_ELEMENT_ID
             tabindex="-1"
             data-flora-theme=theme
@@ -266,6 +312,30 @@ fn intro(content: String) -> AnyView {
     .into_any()
 }
 
+/// Feed pilot H1: the shared title plus its generated trellis box class.
+fn feed_heading(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            heading=Some(Heading::H1)
+            class="flora-page__title flora-trellis-web-feed-title"
+        />
+    }
+    .into_any()
+}
+
+/// Feed pilot intro: the shared intro plus its generated trellis box class.
+fn feed_intro(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            tone=TextTone::Secondary
+            class="flora-page__intro flora-trellis-web-feed-intro"
+        />
+    }
+    .into_any()
+}
+
 fn feed_children(route_key: &str, feed: FeedContent) -> Vec<AnyView> {
     let FeedContent {
         heading: heading_text,
@@ -276,17 +346,30 @@ fn feed_children(route_key: &str, feed: FeedContent) -> Vec<AnyView> {
         pagination,
         compose,
     } = feed;
-    let mut children = vec![heading(heading_text), intro(intro_text)];
-    if let Some(compose) = compose {
-        let compose_id = hydration::link_node("feed-compose", &compose.href).dom_attr();
-        children.push(
+    let mut children = vec![feed_heading(heading_text), feed_intro(intro_text)];
+    match compose {
+        Some(compose) => {
+            let compose_id = hydration::link_node("feed-compose", &compose.href).dom_attr();
+            children.push(
+                view! {
+                    <p class="flora-profile__links flora-trellis-web-feed-compose">
+                        <a href=compose.href data-flora-id=compose_id>{compose.label}</a>
+                    </p>
+                }
+                .into_any(),
+            );
+        }
+        // The declared trellis compose box keeps its grid row in the signed-out
+        // state, so the /feed geometry is identical for both session states.
+        None => children.push(
             view! {
-                <p class="flora-profile__links">
-                    <a href=compose.href data-flora-id=compose_id>{compose.label}</a>
-                </p>
+                <p
+                    class="flora-profile__links flora-trellis-web-feed-compose"
+                    aria-hidden="true"
+                ></p>
             }
             .into_any(),
-        );
+        ),
     }
     if let Some(empty) = empty {
         children.push(view! { <EmptyState title=empty/> }.into_any());
@@ -296,7 +379,11 @@ fn feed_children(route_key: &str, feed: FeedContent) -> Vec<AnyView> {
         let list_id = hydration::list_node(route_key, "feed");
         children.push(
             view! {
-                <List class="flora-feed__list" aria_label=Some(posts_label) node_id=Some(list_id)>
+                <List
+                    class="flora-feed__list flora-trellis-web-feed-list"
+                    aria_label=Some(posts_label)
+                    node_id=Some(list_id)
+                >
                     {items}
                 </List>
             }
@@ -326,7 +413,7 @@ fn post_card(post: PostCard) -> AnyView {
         excerpt,
     } = post;
     view! {
-        <li data-flora-id=item_id>
+        <li class="flora-trellis-web-feed-post" data-flora-id=item_id>
             <Card>
                 <Stack gap=StackGap::Fine>
                     <h2 class="flora-post__title">{title}</h2>
@@ -352,19 +439,54 @@ fn profile_children(route_key: &str, profile: ProfileContent) -> Vec<AnyView> {
         back_label,
     } = profile;
     let mut children = vec![
-        view! { <Avatar display_name=name.clone() initials=avatar_initials(&name)/> }.into_any(),
-        heading(name),
-        view! { <p class="flora-page__intro">{handle}</p> }.into_any(),
-        view! { <p class="flora-profile__bio">{bio}</p> }.into_any(),
-        view! { <Text content=posts_label.clone() heading=Some(Heading::H2)/> }.into_any(),
+        view! {
+            <div class="flora-trellis-web-profile_username-avatar">
+                <Avatar display_name=name.clone() initials=avatar_initials(&name)/>
+            </div>
+        }
+        .into_any(),
+        view! {
+            <Text
+                content=name
+                heading=Some(Heading::H1)
+                class="flora-page__title flora-trellis-web-profile_username-title"
+            />
+        }
+        .into_any(),
+        view! {
+            <p class="flora-page__intro flora-trellis-web-profile_username-handle">{handle}</p>
+        }
+        .into_any(),
+        view! {
+            <p class="flora-profile__bio flora-trellis-web-profile_username-bio">{bio}</p>
+        }
+        .into_any(),
+        view! {
+            <Text
+                content=posts_label.clone()
+                heading=Some(Heading::H2)
+                class="flora-trellis-web-profile_username-posts_heading"
+            />
+        }
+        .into_any(),
     ];
     if let Some(empty) = empty {
         children.push(view! { <EmptyState title=empty/> }.into_any());
     }
-    if let Some(list) = profile_posts_list(route_key, "profile", posts_label, posts) {
+    // The authored profile layout keeps a list row even when a profile has no
+    // posts, so the public surface renders an empty list instead of omitting it.
+    if let Some(list) = profile_posts_list(
+        route_key,
+        "profile",
+        posts_label,
+        posts,
+        "flora-trellis-web-profile_username-list",
+        "flora-trellis-web-profile_username-profile_post",
+        true,
+    ) {
         children.push(list);
     }
-    children.push(back_link(back_label));
+    children.push(profile_back_link(back_label));
     children
 }
 
@@ -392,7 +514,9 @@ fn profile_own_children(route_key: &str, profile: ProfileOwnContent) -> Vec<AnyV
     if let Some(empty) = empty {
         children.push(view! { <EmptyState title=empty/> }.into_any());
     }
-    if let Some(list) = profile_posts_list(route_key, "profile-own", posts_label, posts) {
+    if let Some(list) =
+        profile_posts_list(route_key, "profile-own", posts_label, posts, "", "", false)
+    {
         children.push(list);
     }
     let public_id = hydration::link_node("profile-own-public", &public_href).dom_attr();
@@ -414,22 +538,32 @@ fn profile_own_children(route_key: &str, profile: ProfileOwnContent) -> Vec<AnyV
     children
 }
 
-/// Profile post list; `None` when the profile has no posts.
+/// Profile post list; `None` when the profile has no posts and `required` is
+/// false. `list_class` and `item_class` carry generated trellis box classes for
+/// the public profile; the own profile passes empty strings.
 fn profile_posts_list(
     route_key: &str,
     kind: &str,
     label: String,
     posts: Vec<ProfilePost>,
+    list_class: &str,
+    item_class: &str,
+    required: bool,
 ) -> Option<AnyView> {
-    if posts.is_empty() {
+    if posts.is_empty() && !required {
         return None;
     }
     let items: Vec<AnyView> = posts
         .into_iter()
         .map(|post| {
             let item_id = hydration::item_node("profile-post", &post.title).dom_attr();
+            let class = if item_class.is_empty() {
+                "flora-ui-card".to_string()
+            } else {
+                format!("flora-ui-card {item_class}")
+            };
             view! {
-                <li class="flora-ui-card" data-flora-id=item_id>
+                <li class=class data-flora-id=item_id>
                     <h2 class="flora-post__title">{post.title}</h2>
                     <p class="flora-post__excerpt">{post.excerpt}</p>
                 </li>
@@ -438,14 +572,30 @@ fn profile_posts_list(
         })
         .collect();
     let list_id = hydration::list_node(route_key, kind);
+    let class = if list_class.is_empty() {
+        "flora-profile__posts".to_string()
+    } else {
+        format!("flora-profile__posts {list_class}")
+    };
     Some(
         view! {
-            <List class="flora-profile__posts" aria_label=Some(label) node_id=Some(list_id)>
+            <List class=class aria_label=Some(label) node_id=Some(list_id)>
                 {items}
             </List>
         }
         .into_any(),
     )
+}
+
+/// Public profile back link: the shared paragraph plus its generated box class.
+fn profile_back_link(label: String) -> AnyView {
+    let id = hydration::link_node("back", FEED_HREF).dom_attr();
+    view! {
+        <p class="flora-profile__back flora-trellis-web-profile_username-back">
+            <a class="flora-nav-link" href=FEED_HREF data-flora-id=id>{label}</a>
+        </p>
+    }
+    .into_any()
 }
 
 #[cfg(feature = "leptos-ssr")]
@@ -751,6 +901,30 @@ fn notifications_children(_route_key: &str, notifications: NotificationsContent)
     children
 }
 
+/// Rules page H1: the shared title plus its generated trellis box class.
+fn rules_heading(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            heading=Some(Heading::H1)
+            class="flora-page__title flora-trellis-web-rules-title"
+        />
+    }
+    .into_any()
+}
+
+/// Rules page intro: the shared intro plus its generated trellis box class.
+fn rules_intro(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            tone=TextTone::Secondary
+            class="flora-page__intro flora-trellis-web-rules-intro"
+        />
+    }
+    .into_any()
+}
+
 fn rules_children(route_key: &str, rules: RulesContent) -> Vec<AnyView> {
     let RulesContent {
         heading: heading_text,
@@ -762,15 +936,20 @@ fn rules_children(route_key: &str, rules: RulesContent) -> Vec<AnyView> {
         .enumerate()
         .map(|(index, rule)| {
             let item_id = hydration::item_node("rule", &index.to_string()).dom_attr();
-            view! { <li data-flora-id=item_id>{rule}</li> }.into_any()
+            view! { <li class="flora-trellis-web-rules-rule" data-flora-id=item_id>{rule}</li> }
+                .into_any()
         })
         .collect();
     let list_id = hydration::list_node(route_key, "rules");
     let children = vec![
-        heading(heading_text),
-        intro(intro_text),
+        rules_heading(heading_text),
+        rules_intro(intro_text),
         view! {
-            <List kind=ListKind::Ordered class="flora-rules__list" node_id=Some(list_id)>
+            <List
+                kind=ListKind::Ordered
+                class="flora-rules__list flora-trellis-web-rules-list"
+                node_id=Some(list_id)
+            >
                 {items}
             </List>
         }
@@ -953,7 +1132,7 @@ fn pagination_view(pagination: Pagination) -> AnyView {
             .into_any()
     });
     view! {
-        <nav class="flora-pagination" aria-label=aria_label>
+        <nav class="flora-pagination flora-trellis-web-feed-pagination" aria-label=aria_label>
             {previous}
             <span class="flora-pagination__status">{status}</span>
             {next}
@@ -1000,10 +1179,169 @@ mod tests {
             hydration::SIGNATURE_ATTR,
             hydration.signature
         )));
-        assert!(html.contains("class=\"flora-ui-list flora-feed__list\""));
+        assert!(
+            html.contains("class=\"flora-ui-list flora-feed__list flora-trellis-web-feed-list\"")
+        );
+        assert!(html.contains("class=\"flora-trellis-web-feed-post\""));
         assert!(html.matches("data-flora-id=\"").count() > 5);
         assert!(!html.contains("<script"));
         assert!(!html.contains(" style=\""));
+    }
+
+    #[test]
+    fn feed_body_carries_the_trellis_web_pilot_classes() {
+        let mut data = feed_request(1);
+        data.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        let content = resolve(&data).expect("content");
+        let Body::Feed(feed) = &content.body else {
+            panic!("feed body");
+        };
+        let expected_posts = feed.posts.len();
+        let hydration = hydration::attributes(&data).expect("hydration");
+        let html = body(content, hydration).into_view().to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-feed\""));
+        for class in [
+            "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-feed-title",
+            "flora-ui-text flora-ui-text--secondary flora-page__intro flora-trellis-web-feed-intro",
+            "flora-profile__links flora-trellis-web-feed-compose",
+            "flora-ui-list flora-feed__list flora-trellis-web-feed-list",
+            "class=\"flora-trellis-web-feed-post\"",
+            "flora-pagination flora-trellis-web-feed-pagination",
+        ] {
+            assert!(html.contains(class), "missing pilot class {class}");
+        }
+        assert_eq!(
+            html.matches("class=\"flora-trellis-web-feed-post\"")
+                .count(),
+            expected_posts,
+            "one generated box class per rendered post"
+        );
+    }
+
+    #[test]
+    fn other_surfaces_stay_outside_the_feed_trellis_scope() {
+        for route in [
+            Route::Profile {
+                username: "alice".to_string(),
+            },
+            Route::People { query: None },
+            Route::Rules,
+        ] {
+            let mut data = feed_request(1);
+            data.route = route;
+            let content = resolve(&data).expect("content");
+            let hydration = hydration::attributes(&data).expect("hydration");
+            let html = body(content, hydration).into_view().to_html();
+            assert!(
+                !html.contains("flora-trellis-web-feed"),
+                "{} must not carry the feed pilot scope",
+                data.route.key()
+            );
+        }
+    }
+
+    #[test]
+    fn rules_body_carries_the_trellis_web_rules_classes() {
+        let mut data = feed_request(1);
+        data.route = Route::Rules;
+        let content = resolve(&data).expect("content");
+        let Body::Rules(rules) = &content.body else {
+            panic!("rules body");
+        };
+        let expected_rules = rules.rules.len();
+        let hydration = hydration::attributes(&data).expect("hydration");
+        let html = body(content, hydration).into_view().to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-rules\""));
+        for class in [
+            "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-rules-title",
+            "flora-ui-text flora-ui-text--secondary flora-page__intro flora-trellis-web-rules-intro",
+            "flora-ui-list flora-rules__list flora-trellis-web-rules-list",
+        ] {
+            assert!(html.contains(class), "missing rules class {class}");
+        }
+        assert_eq!(
+            html.matches("class=\"flora-trellis-web-rules-rule\"")
+                .count(),
+            expected_rules,
+            "one generated box class per rendered rule"
+        );
+    }
+
+    #[test]
+    fn profile_body_carries_the_trellis_web_profile_username_classes() {
+        let mut data = feed_request(1);
+        data.route = Route::Profile {
+            username: "alice".to_string(),
+        };
+        let content = resolve(&data).expect("content");
+        let Body::Profile(profile) = &content.body else {
+            panic!("profile body");
+        };
+        let expected_posts = profile.posts.len();
+        let hydration = hydration::attributes(&data).expect("hydration");
+        let html = body(content, hydration).into_view().to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-profile_username\""));
+        for class in [
+            "flora-trellis-web-profile_username-avatar",
+            "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-profile_username-title",
+            "flora-page__intro flora-trellis-web-profile_username-handle",
+            "flora-profile__bio flora-trellis-web-profile_username-bio",
+            "flora-ui-text flora-ui-text--primary flora-trellis-web-profile_username-posts_heading",
+            "flora-ui-list flora-profile__posts flora-trellis-web-profile_username-list",
+            "flora-profile__back flora-trellis-web-profile_username-back",
+        ] {
+            assert!(html.contains(class), "missing profile class {class}");
+        }
+        assert_eq!(
+            html.matches("class=\"flora-ui-card flora-trellis-web-profile_username-profile_post\"")
+                .count(),
+            expected_posts,
+            "one generated box class per rendered profile post"
+        );
+    }
+
+    #[test]
+    fn non_profile_surfaces_stay_outside_the_profile_username_trellis_scope() {
+        for route in [
+            Route::Feed { page: 1 },
+            Route::Rules,
+            Route::People { query: None },
+        ] {
+            let mut data = feed_request(1);
+            data.route = route;
+            let content = resolve(&data).expect("content");
+            let hydration = hydration::attributes(&data).expect("hydration");
+            let html = body(content, hydration).into_view().to_html();
+            assert!(
+                !html.contains("flora-trellis-web-profile_username"),
+                "{} must not carry the profile trellis scope",
+                data.route.key()
+            );
+        }
+    }
+
+    #[test]
+    fn non_rules_surfaces_stay_outside_the_rules_trellis_scope() {
+        for route in [
+            Route::Feed { page: 1 },
+            Route::Profile {
+                username: "alice".to_string(),
+            },
+            Route::People { query: None },
+        ] {
+            let mut data = feed_request(1);
+            data.route = route;
+            let content = resolve(&data).expect("content");
+            let hydration = hydration::attributes(&data).expect("hydration");
+            let html = body(content, hydration).into_view().to_html();
+            assert!(
+                !html.contains("flora-trellis-web-rules"),
+                "{} must not carry the rules trellis scope",
+                data.route.key()
+            );
+        }
     }
 
     #[test]
@@ -1094,7 +1432,9 @@ mod tests {
         .into_view()
         .to_html();
         assert!(profile_html.contains("href=\"/feed\""));
-        assert!(profile_html.contains("class=\"flora-ui-list flora-profile__posts\""));
+        assert!(profile_html.contains(
+            "class=\"flora-ui-list flora-profile__posts flora-trellis-web-profile_username-list\""
+        ));
         assert!(profile_html.contains("data-flora-id=\""));
     }
 
@@ -1181,7 +1521,9 @@ mod tests {
             avatar_at < heading_at,
             "the owner avatar precedes the profile heading"
         );
-        assert!(html.contains("class=\"flora-ui-list flora-profile__posts\""));
+        assert!(html.contains(
+            "class=\"flora-ui-list flora-profile__posts flora-trellis-web-profile_username-list\""
+        ));
 
         let mut own_data = PageData::new(Route::ProfileOwn, Locale::En, origin, Theme::Dark);
         own_data.account = Some(AccountRender {
@@ -1239,7 +1581,13 @@ mod tests {
             empty_profile_html
                 .contains("<h2 class=\"flora-ui-empty-state__title\">No posts yet</h2>")
         );
-        assert!(!empty_profile_html.contains("flora-ui-list flora-profile__posts"));
+        assert!(empty_profile_html.contains(
+            "class=\"flora-ui-list flora-profile__posts flora-trellis-web-profile_username-list\""
+        ));
+        assert!(
+            !empty_profile_html.contains("flora-trellis-web-profile_username-profile_post"),
+            "an empty profile list has no rows"
+        );
 
         let empty_own_html = profile_own_children(
             "profile-own",
@@ -1283,7 +1631,10 @@ mod tests {
         .into_view()
         .to_html();
         assert!(rules_html.contains("<ol"));
-        assert!(rules_html.contains("class=\"flora-ui-list flora-rules__list\""));
+        assert!(
+            rules_html
+                .contains("class=\"flora-ui-list flora-rules__list flora-trellis-web-rules-list\"")
+        );
         assert_eq!(
             rules_html.matches("<li").count(),
             8,

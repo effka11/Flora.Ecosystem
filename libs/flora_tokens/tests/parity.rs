@@ -2,13 +2,15 @@
 //! snapshot and i18n key/plural parity.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use flora_tokens::{
     ColorsDoc, DESIGN_COLORS_JSON, DESIGN_GRID_JSON, GRID_FINE_PX, GRID_MOBILE_TEMPLATES,
     GRID_PRIMARY_PX, GRID_WEB_COLS, GRID_WEB_ROWS, GRID_WEB_SCALES, GridDoc, I18N_AR_COMMON,
     I18N_EN_COMMON, I18N_RU_COMMON, LOCALES, SILVER_LEVELS, SPX_LADDER, TOKENS_CSS,
     generate_design_kotlin, generate_design_rust, generate_design_swift, generate_i18n_kotlin,
-    generate_i18n_rust, generate_i18n_swift, generate_tokens_css, grid_step, grid_step_fine,
+    generate_i18n_rust, generate_i18n_swift, generate_tokens_css, generate_trellis_css,
+    generate_trellis_kotlin, generate_trellis_swift, grid_step, grid_step_fine, load_trellis,
     parse_catalog, parse_message, validate_catalogs, web_canvas_size,
 };
 
@@ -136,6 +138,24 @@ fn generated_files_are_current() {
         normalize(&generate_i18n_swift(&catalogs).expect("swift i18n keys")),
         normalize(include_str!("../generated/i18n_keys.swift")),
         "i18n_keys.swift is stale; run the generator"
+    );
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let trellis = load_trellis(&repo_root).expect("placement SoT loads");
+    assert_eq!(
+        normalize(&generate_trellis_css(&trellis)),
+        normalize(include_str!("../generated/trellis.css")),
+        "trellis.css is stale; run the generator"
+    );
+    assert_eq!(
+        normalize(&generate_trellis_kotlin(&trellis)),
+        normalize(include_str!("../generated/trellis.kt")),
+        "trellis.kt is stale; run the generator"
+    );
+    assert_eq!(
+        normalize(&generate_trellis_swift(&trellis)),
+        normalize(include_str!("../generated/trellis.swift")),
+        "trellis.swift is stale; run the generator"
     );
 }
 

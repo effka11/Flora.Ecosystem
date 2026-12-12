@@ -1955,10 +1955,15 @@ dependencies = [
 name = "flora-tokens"
 version = "0.15.0-alpha"
 dependencies = [
+ "flora-trellis",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
 ]
+
+[[package]]
+name = "flora-trellis"
+version = "0.15.0-alpha"
 
 [[package]]
 name = "flora-ui"
