@@ -5,9 +5,11 @@ import {
   assignRepeatIds,
   boxSelector,
   classPrefix,
+  DEFAULT_LOGIN_MIN_FILL_SECONDS,
   measurementDocument,
   parseArguments,
   rectRelativeTo,
+  redactSecret,
 } from "./measure_web.mjs";
 
 function validArgs(extra = []) {
@@ -74,13 +76,7 @@ test("parseArguments: --help wins before required values are checked", () => {
 });
 
 test("parseArguments: missing required flags are rejected", () => {
-  for (const missing of [
-    "--url",
-    "--surface",
-    "--platform",
-    "--k",
-    "--out",
-  ]) {
+  for (const missing of ["--url", "--surface", "--platform", "--k", "--out"]) {
     const argv = [];
     for (let index = 0; index < validArgs().length; index += 2) {
       if (validArgs()[index] !== missing) {
@@ -130,6 +126,108 @@ test("parseArguments: platform, surface, k and url are validated", () => {
   }
 });
 
+test("parseArguments: login flags are both-or-neither with a default fill delay", () => {
+  const anonymous = parseArguments(validArgs());
+  assert.equal(anonymous.ok, true);
+  assert.equal(anonymous.options.login, undefined);
+
+  const signedIn = parseArguments(
+    validArgs([
+      "--login-identifier",
+      "alice@example.com",
+      "--login-password",
+      "secret",
+    ]),
+  );
+  assert.equal(signedIn.ok, true);
+  assert.deepEqual(signedIn.options.login, {
+    identifier: "alice@example.com",
+    password: "secret",
+    minFillSeconds: DEFAULT_LOGIN_MIN_FILL_SECONDS,
+  });
+  assert.equal(DEFAULT_LOGIN_MIN_FILL_SECONDS, 3);
+
+  for (const partial of [
+    ["--login-identifier", "alice@example.com"],
+    ["--login-password", "secret"],
+    ["--login-min-fill-seconds", "5"],
+  ]) {
+    const parsed = parseArguments(validArgs(partial));
+    assert.equal(parsed.ok, false, partial.join(" "));
+    assert.match(parsed.message, /--login/);
+  }
+});
+
+test("parseArguments: login min-fill is a non-negative integer", () => {
+  const explicit = parseArguments(
+    validArgs([
+      "--login-identifier",
+      "alice@example.com",
+      "--login-password",
+      "secret",
+      "--login-min-fill-seconds",
+      "7",
+    ]),
+  );
+  assert.equal(explicit.ok, true);
+  assert.equal(explicit.options.login.minFillSeconds, 7);
+
+  for (const value of ["2.5", "-1", "abc", "99999999999999999999"]) {
+    const parsed = parseArguments(
+      validArgs([
+        "--login-identifier",
+        "alice@example.com",
+        "--login-password",
+        "secret",
+        "--login-min-fill-seconds",
+        value,
+      ]),
+    );
+    assert.equal(parsed.ok, false, `min fill ${value}`);
+    assert.match(parsed.message, /non-negative integer/);
+  }
+});
+
+test("parseArguments: login flags follow the strict duplicate and value rules", () => {
+  const cases = [
+    validArgs([
+      "--login-identifier",
+      "a",
+      "--login-identifier",
+      "b",
+      "--login-password",
+      "s",
+    ]),
+    validArgs(["--login-identifier", "a", "--login-password"]),
+    validArgs(["--login-identifier", "", "--login-password", "s"]),
+    validArgs(["--login-identifier", "a", "--login-password", ""]),
+    validArgs([
+      "--login-identifier",
+      "a",
+      "--login-password",
+      "s",
+      "--login-min-fill-seconds",
+      "1",
+      "--login-min-fill-seconds",
+      "2",
+    ]),
+  ];
+  for (const argv of cases) {
+    const parsed = parseArguments(argv);
+    assert.equal(parsed.ok, false, argv.join(" "));
+    assert.equal(typeof parsed.message, "string");
+  }
+});
+
+test("redactSecret removes every copy of the secret", () => {
+  assert.equal(
+    redactSecret("bad secret here: secret", "secret"),
+    "bad [redacted] here: [redacted]",
+  );
+  assert.equal(redactSecret("clean message", "secret"), "clean message");
+  assert.equal(redactSecret("clean message", ""), "clean message");
+});
+
 // ---------------------------------------------------------------------------
 // class names and repeat ids
 // ---------------------------------------------------------------------------
@@ -137,7 +235,10 @@ test("parseArguments: platform, surface, k and url are validated", () => {
 test("classPrefix and boxSelector match the generated trellis classes", () => {
   const prefix = classPrefix("web", "feed");
   assert.equal(prefix, "flora-trellis-web-feed-");
-  assert.equal(boxSelector(prefix, "post_text"), ".flora-trellis-web-feed-post_text");
+  assert.equal(
+    boxSelector(prefix, "post_text"),
+    ".flora-trellis-web-feed-post_text",
+  );
   assert.equal(
     boxSelector(classPrefix("gov", "overview"), "header"),
     ".flora-trellis-gov-overview-header",
@@ -200,7 +301,12 @@ test("measurementDocument has the exact conformance shape", () => {
       { id: "post[0]", left: 240, top: 155, right: 1920, bottom: 305 },
     ],
   });
-  assert.deepEqual(Object.keys(document), ["surface", "platform", "k", "boxes"]);
+  assert.deepEqual(Object.keys(document), [
+    "surface",
+    "platform",
+    "k",
+    "boxes",
+  ]);
   assert.deepEqual(Object.keys(document.boxes[0]), [
     "id",
     "left",

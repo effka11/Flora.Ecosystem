@@ -60,7 +60,11 @@ pub fn body(content: &PageContent, hydration: &HydrationAttributes) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use social_web_view::content::{ErrorKind, PageData, Route, Theme, resolve};
+    use social_web_view::content::{
+        AccountRender, ComposeErrorKind, ComposeRender, EnrollmentRender, ErrorKind,
+        LoginErrorKind, LoginRender, PageData, Route, SettingsErrorKind, SettingsFormRender,
+        SettingsNotice, SettingsRender, Theme, resolve,
+    };
     use social_web_view::hydration;
     use social_web_view::i18n::Locale;
 
@@ -155,10 +159,385 @@ mod tests {
     }
 
     #[test]
+    fn download_page_is_indexable_and_ssr_only() {
+        let data = data(Route::Download);
+        let content = resolve(&data).expect("download");
+        let page = page(&content).expect("page");
+        assert_eq!(page.title(), "Скачать – Flora");
+        assert_eq!(page.head().len(), 8);
+        assert!(
+            page.body().is_empty(),
+            "the body comes from the Leptos view"
+        );
+
+        let body = body(
+            &content,
+            &social_web_view::hydration::HydrationAttributes::ssr_only(),
+        );
+        assert!(body.contains("class=\"flora-page flora-trellis-web-download\""));
+        for class in [
+            "flora-trellis-web-download-title",
+            "flora-trellis-web-download-intro",
+            "flora-trellis-web-download-cta",
+            "flora-trellis-web-download-meta",
+            "flora-trellis-web-download-versions_heading",
+            "flora-trellis-web-download-versions_list",
+        ] {
+            assert!(body.contains(class), "missing download class {class}");
+        }
+        assert_eq!(
+            body.matches("class=\"flora-download__row flora-trellis-web-download-version\"")
+                .count(),
+            17,
+            "one generated box class per older release"
+        );
+        assert!(body.contains("Скачать Flora Social"));
+        assert!(body.contains("aria-label=\"Скачать для Android\""));
+        assert!(body.contains("Другие версии"));
+        assert!(!body.contains("data-flora-payload"));
+        assert!(!body.contains("data-flora-view"));
+        assert!(!body.contains("<script"));
+        assert!(!body.contains(" style=\""));
+    }
+
+    #[test]
+    fn people_page_has_spine_head_and_people_trellis_body() {
+        let (page, body) = build(Route::People { query: None });
+        assert_eq!(page.title(), "People – Flora");
+        assert!(
+            page.body().is_empty(),
+            "the body comes from the Leptos view"
+        );
+        assert!(body.contains("id=\"flora-main\""));
+        assert!(body.contains("class=\"flora-page flora-trellis-web-people\""));
+        assert!(body.contains("flora-trellis-web-people-title"));
+        assert!(body.contains("flora-trellis-web-people-intro"));
+        assert!(body.contains("class=\"flora-trellis-web-people-search\""));
+        assert!(body.contains("class=\"flora-trellis-web-people-summary\""));
+        assert!(body.contains("flora-people__list flora-trellis-web-people-list"));
+        assert!(body.contains("class=\"flora-trellis-web-people-person\""));
+        assert!(!body.contains("flora-trellis-web-feed"));
+        assert!(!body.contains(" style=\""));
+    }
+
+    #[test]
+    fn login_page_has_spine_head_and_login_trellis_body() {
+        let mut data = data(Route::Login);
+        data.login = Some(LoginRender {
+            action: "/login".to_string(),
+            form_id: "login".to_string(),
+            form_token: "f1.token".to_string(),
+            csrf_token: "csrf-1".to_string(),
+            error: Some(LoginErrorKind::InvalidCredentials),
+            two_factor: false,
+        });
+        let content = resolve(&data).expect("content");
+        let hydration = hydration::attributes(&data).expect("hydration");
+        let page = page(&content).expect("page");
+        let body = body(&content, &hydration);
+        assert_eq!(page.title(), "Log in – Flora");
+        assert!(
+            page.body().is_empty(),
+            "the body comes from the Leptos view"
+        );
+        assert!(body.contains("id=\"flora-main\""));
+        assert!(body.contains("class=\"flora-page flora-trellis-web-login\""));
+        assert!(body.contains("flora-trellis-web-login-title"));
+        assert!(body.contains("flora-trellis-web-login-intro"));
+        assert!(body.contains("class=\"flora-trellis-web-login-form\""));
+        assert!(
+            body.contains("role=\"alert\" class=\"flora-form__error\""),
+            "the failure message keeps its class and role inside the form box"
+        );
+        assert!(body.contains("action=\"/login\""));
+        assert!(!body.contains("flora-trellis-web-feed"));
+        assert!(!body.contains(" style=\""));
+    }
+
+    #[test]
+    fn compose_error_state_adds_no_grid_child() {
+        let mut data = data(Route::Compose);
+        data.compose = Some(ComposeRender {
+            action: "/feed/compose".to_string(),
+            form_id: "feed-compose".to_string(),
+            form_token: "f1.token".to_string(),
+            csrf_token: "csrf-1".to_string(),
+            error: None,
+            value: String::new(),
+        });
+        let quiet = resolve(&data).expect("compose");
+        let quiet_body = body(
+            &quiet,
+            &social_web_view::hydration::HydrationAttributes::ssr_only(),
+        );
+        data.compose.as_mut().expect("compose").error = Some(ComposeErrorKind::Empty);
+        let failing = resolve(&data).expect("compose error");
+        let failing_body = body(
+            &failing,
+            &social_web_view::hydration::HydrationAttributes::ssr_only(),
+        );
+
+        assert!(failing_body.contains("class=\"flora-ui-field__error\""));
+        assert_eq!(
+            main_direct_children(&quiet_body),
+            main_direct_children(&failing_body),
+            "the conditional field error must not become a grid child of main"
+        );
+        assert_eq!(
+            main_direct_children(&quiet_body),
+            ["h1", "p", "div", "p"],
+            "title, intro, form box and cancel paragraph are the four grid items"
+        );
+
+        let box_start = failing_body
+            .find("flora-trellis-web-feed_compose-form")
+            .expect("form box");
+        let form_start = box_start + failing_body[box_start..].find("<form").expect("form tag");
+        let error_at = box_start
+            + failing_body[box_start..]
+                .find("flora-ui-field__error")
+                .expect("field error");
+        let form_end = box_start
+            + failing_body[box_start..]
+                .find("</form>")
+                .expect("form close");
+        assert!(
+            form_start < error_at && error_at < form_end,
+            "the field error stays inside the form box"
+        );
+    }
+
+    /// Tag names of the direct element children of `<main>`, in document order.
+    fn main_direct_children(body: &str) -> Vec<String> {
+        let start = body.find("<main").expect("main tag");
+        let open_end = start + body[start..].find('>').expect("main open") + 1;
+        let close = body.rfind("</main>").expect("main close");
+        let inner = &body[open_end..close];
+        let mut index = 0_usize;
+        let mut depth = 0_usize;
+        let mut children = Vec::new();
+        while index < inner.len() {
+            if inner.as_bytes()[index] != b'<' {
+                index += 1;
+                continue;
+            }
+            let rest = &inner[index..];
+            if rest.starts_with("<!--") || rest.starts_with("<!") {
+                // Hydration anchors are comments and carry no elements.
+                index += rest.find('>').map_or(rest.len(), |at| at + 1);
+                continue;
+            }
+            let closing = rest.starts_with("</");
+            let name_start = if closing { 2 } else { 1 };
+            let mut name_end = name_start;
+            while name_end < rest.len()
+                && !rest.as_bytes()[name_end].is_ascii_whitespace()
+                && rest.as_bytes()[name_end] != b'>'
+                && rest.as_bytes()[name_end] != b'/'
+            {
+                name_end += 1;
+            }
+            let name = rest[name_start..name_end].to_ascii_lowercase();
+            let mut cursor = name_end;
+            let mut quote = None;
+            while cursor < rest.len() {
+                let byte = rest.as_bytes()[cursor];
+                match quote {
+                    Some(expected) if byte == expected => quote = None,
+                    Some(_) => {}
+                    None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+                    None if byte == b'>' => break,
+                    None => {}
+                }
+                cursor += 1;
+            }
+            let self_closing = rest[..cursor].ends_with('/');
+            let void = matches!(
+                name.as_str(),
+                "input" | "br" | "img" | "meta" | "link" | "hr"
+            );
+            index += cursor + 1;
+            if closing {
+                depth = depth.saturating_sub(1);
+            } else if !void && !self_closing {
+                if depth == 0 {
+                    children.push(name);
+                }
+                depth += 1;
+            }
+        }
+        children
+    }
+
+    #[test]
     fn errors_are_noindex_without_canonical() {
         let (page, _) = build(Route::Error {
             kind: ErrorKind::InvalidPage,
         });
         assert_eq!(page.head().len(), 6);
+    }
+
+    /// A complete settings render; the three stateful parts stay optional so
+    /// each state is one variant of the same request.
+    fn settings_render() -> SettingsRender {
+        SettingsRender {
+            action: "/settings".to_string(),
+            csrf_token: "csrf-1".to_string(),
+            error: None,
+            notice: None,
+            enrollment: None,
+            setup: SettingsFormRender {
+                form_id: "settings-2fa-setup".to_string(),
+                form_token: "setup.token".to_string(),
+            },
+            enable: Some(SettingsFormRender {
+                form_id: "settings-2fa-enable".to_string(),
+                form_token: "enable.token".to_string(),
+            }),
+            disable: SettingsFormRender {
+                form_id: "settings-2fa-disable".to_string(),
+                form_token: "disable.token".to_string(),
+            },
+        }
+    }
+
+    /// SSR body of `/settings` in one state; the route is SSR-only.
+    fn settings_body(render: SettingsRender) -> String {
+        let mut data = data(Route::Settings);
+        data.account = Some(AccountRender {
+            csrf_token: "csrf-1".to_string(),
+        });
+        data.settings = Some(render);
+        let content = resolve(&data).expect("settings");
+        body(
+            &content,
+            &social_web_view::hydration::HydrationAttributes::ssr_only(),
+        )
+    }
+
+    #[test]
+    fn settings_status_messages_stay_inside_the_alerts_box() {
+        let clean = settings_body(settings_render());
+        assert!(clean.contains("class=\"flora-page flora-trellis-web-settings\""));
+        for class in [
+            "flora-page__title flora-trellis-web-settings-title",
+            "flora-page__intro flora-trellis-web-settings-intro",
+            "class=\"flora-trellis-web-settings-alerts\"",
+            "flora-trellis-web-settings-security_heading",
+            "flora-page__intro flora-trellis-web-settings-security_intro",
+            "flora-settings__section flora-trellis-web-settings-setup",
+            "flora-settings__section flora-trellis-web-settings-disable",
+            "flora-profile__back flora-trellis-web-settings-back",
+        ] {
+            assert!(clean.contains(class), "missing settings class {class}");
+        }
+        // The declared boxes are the only direct grid children of `<main>`.
+        let boxes = ["h1", "p", "div", "h2", "p", "section", "section", "p"];
+        assert_eq!(main_direct_children(&clean), boxes);
+        assert!(
+            !alerts_div(&clean).contains("role="),
+            "the clean state renders the alerts box empty"
+        );
+
+        let mut rendered = settings_render();
+        rendered.error = Some(SettingsErrorKind::InvalidConfirmation);
+        rendered.notice = Some(SettingsNotice::Disabled);
+        let messages = settings_body(rendered);
+        assert_eq!(
+            main_direct_children(&messages),
+            boxes,
+            "the error and the notice add no grid child of main"
+        );
+        let alerts = alerts_div(&messages);
+        for role in ["role=\"alert\"", "role=\"status\""] {
+            assert!(alerts.contains(role), "the alerts box holds {role}");
+        }
+    }
+
+    /// Markup of the alerts container, which holds nothing but the two messages.
+    fn alerts_div(html: &str) -> &str {
+        let open = html
+            .find("flora-trellis-web-settings-alerts")
+            .expect("alerts box");
+        let close = open + html[open..].find("</div>").expect("alerts close");
+        &html[open..close]
+    }
+
+    #[test]
+    fn settings_enrolment_stays_inside_the_setup_section() {
+        let mut rendered = settings_render();
+        rendered.enrollment = Some(EnrollmentRender {
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            otpauth_uri: "otpauth://totp/Flora:alice?secret=JBSWY3DPEHPK3PXP".to_string(),
+        });
+        let html = settings_body(rendered);
+        assert_eq!(
+            main_direct_children(&html),
+            ["h1", "p", "div", "h2", "p", "section", "section", "p"],
+            "the enrolment adds no grid child of main"
+        );
+        assert_eq!(
+            html.matches("</section>").count(),
+            3,
+            "setup + enable + disable"
+        );
+        let setup_at = html
+            .find("flora-settings__section flora-trellis-web-settings-setup")
+            .expect("setup box");
+        let disable_at = html
+            .find("flora-settings__section flora-trellis-web-settings-disable")
+            .expect("disable box");
+        for marker in [
+            "JBSWY3DPEHPK3PXP",
+            "otpauth://totp/Flora:alice",
+            "settings-2fa-enable",
+        ] {
+            let at = html.find(marker).expect(marker);
+            assert!(
+                setup_at < at && at < disable_at,
+                "{marker} renders between the setup and disable sections"
+            );
+            assert!(
+                !html[setup_at..at].contains("</section>"),
+                "{marker} stays inside the setup section"
+            );
+        }
+        // Both surfaces keep their hydration ids.
+        for class in [
+            "flora-settings__section flora-trellis-web-settings-setup",
+            "flora-settings__section flora-trellis-web-settings-disable",
+        ] {
+            let at = html.find(class).expect(class);
+            let open = html[..at].rfind("<section").expect("section tag");
+            let tag_end = open + html[open..].find('>').expect("section tag end");
+            assert!(
+                html[open..tag_end].contains("data-flora-id=\""),
+                "section {class} keeps its hydration id"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_setup_section_scrolls_its_enrolment() {
+        // The declared setup box is 36 fine cells tall while a one-time
+        // enrolment (secret, otpauth URI, confirmation form) is taller: the
+        // section scrolls vertically instead of clipping the tail.
+        let selector = ".flora-trellis-web-settings .flora-settings__section {";
+        let css = flora_shell::render::PAGE_CSS;
+        let start = css.find(selector).expect("the scoped settings rule");
+        let end = start + css[start..].find('}').expect("rule close");
+        let rule = &css[start..end];
+        assert!(
+            rule.contains("overflow-y: auto"),
+            "the setup section scrolls: {rule}"
+        );
+        assert!(
+            rule.contains("overflow-x: hidden"),
+            "the setup section has no horizontal scroll: {rule}"
+        );
+        assert!(
+            !rule.contains("overflow: hidden"),
+            "the clipped rule is gone: {rule}"
+        );
     }
 }

@@ -100,6 +100,15 @@ struct HtmlRoute {
     current_tab: Option<&'static str>,
 }
 
+/// Classes of the civic `<h1>`: the plain page title plus the generated box
+/// class when the surface has an authored Gov layout.
+fn civic_title_class(path: &str) -> String {
+    match content::trellis_surface(path) {
+        Some(surface) => format!("flora-page__title flora-trellis-gov-{surface}-title"),
+        None => "flora-page__title".to_owned(),
+    }
+}
+
 fn html_routes() -> Vec<HtmlRoute> {
     let mut routes: Vec<HtmlRoute> = content::CIVIC_PAGES
         .iter()
@@ -135,6 +144,34 @@ fn between<'a>(html: &'a str, open: &str, close: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing {close}"))
         + start;
     &html[start..end]
+}
+
+/// Names of the direct child elements of a fragment. The civic article holds
+/// no void elements, so a depth counter over the tags is enough.
+fn direct_tags(html: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    let mut depth = 0_usize;
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start..];
+        let Some(end) = rest.find('>') else { break };
+        let tag = &rest[1..end];
+        rest = &rest[end + 1..];
+        if tag.starts_with('/') {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        let name = tag
+            .split(|character: char| character.is_whitespace() || character == '/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if depth == 0 {
+            tags.push(name);
+        }
+        depth += 1;
+    }
+    tags
 }
 
 /// Attribute value from a single rendered start tag.
@@ -325,9 +362,19 @@ fn assert_document_contract(route: &HtmlRoute, html: &str) {
             "{uri} navigation has an accessible name"
         );
     }
+    let main_class = if route.path == content::LOGIN_PATH {
+        "flora-page flora-trellis-gov-login".to_owned()
+    } else {
+        match content::trellis_surface(route.path) {
+            Some(surface) => {
+                format!("flora-page flora-trellis-gov-{surface} flora-trellis-gov-civic")
+            }
+            None => "flora-page".to_owned(),
+        }
+    };
     assert!(
         html.contains(&format!(
-            "<main class=\"flora-page\" id=\"{}\" tabindex=\"-1\">",
+            "<main class=\"{main_class}\" id=\"{}\" tabindex=\"-1\">",
             content::MAIN_ID
         )),
         "{uri} main is the skip target"
@@ -642,7 +689,11 @@ async fn overview_renders_the_civic_content_without_javascript() {
     assert!(html.contains("<meta name=\"robots\" content=\"index,follow\">"));
     assert!(html.contains("<meta property=\"og:locale\" content=\"ru_RU\">"));
     assert!(html.contains("id=\"flora-main\""));
-    assert!(html.contains("<h1 class=\"flora-page__title\">Обзор</h1>"));
+    assert!(
+        html.contains(
+            "<h1 class=\"flora-page__title flora-trellis-gov-overview-title\">Обзор</h1>"
+        )
+    );
     assert!(html.contains(
         "<a class=\"flora-nav-link\" href=\"/overview\" aria-current=\"page\">Обзор</a>"
     ));
@@ -675,17 +726,44 @@ async fn constitution_renders_the_structured_civic_content() {
     assert!(
         html.contains("<link rel=\"canonical\" href=\"https://gov.flora-s.net/constitution\">")
     );
-    assert!(html.contains("<h2>Жёсткие права</h2>"));
-    assert!(html.contains("<h2>Не-полномочия</h2>"));
-    assert!(html.contains("<h2>Идентичность</h2>"));
-    assert!(html.contains("<h2>Право на форк</h2>"));
+    for (index, heading) in [
+        (2, "Жёсткие права"),
+        (4, "Не-полномочия"),
+        (7, "Идентичность"),
+        (9, "Право на форк"),
+    ] {
+        assert!(
+            html.contains(&format!(
+                "<h2 class=\"flora-trellis-gov-constitution-block{index}\">{heading}</h2>"
+            )),
+            "missing block heading: {heading}"
+        );
+    }
+    assert_eq!(html.matches("<li>").count(), 2, "two nav items");
     assert_eq!(
-        html.matches("<li>").count(),
-        17,
-        "two nav items + seven hard rights + eight no-powers"
+        html.matches("class=\"flora-trellis-gov-constitution-block3_item\"")
+            .count(),
+        7,
+        "seven hard rights"
     );
-    assert_eq!(html.matches("<ul>").count(), 1, "hard rights");
-    assert_eq!(html.matches("<ol>").count(), 1, "no-powers");
+    assert_eq!(
+        html.matches("class=\"flora-trellis-gov-constitution-block6_item\"")
+            .count(),
+        8,
+        "eight no-powers"
+    );
+    assert_eq!(
+        html.matches("<ul class=\"flora-trellis-gov-constitution-block3\">")
+            .count(),
+        1,
+        "hard rights"
+    );
+    assert_eq!(
+        html.matches("<ol class=\"flora-trellis-gov-constitution-block6\">")
+            .count(),
+        1,
+        "no-powers"
+    );
     // Literal sentinels from the ported source page, not only the content module.
     assert!(html.contains("Тайна переписки."));
     assert!(html.contains("приватизировать код или данные"));
@@ -753,7 +831,8 @@ async fn the_remaining_civic_routes_render_ported_no_js_pages() {
         );
         assert!(
             html.contains(&format!(
-                "<h1 class=\"flora-page__title\">{}</h1>",
+                "<h1 class=\"{}\">{}</h1>",
+                civic_title_class(page.path),
                 page.label
             )),
             "{}",
@@ -876,6 +955,102 @@ async fn paths_outside_the_floor_answer_a_civic_404() {
         }
         assert!(!html.contains("<script"), "{uri}");
     }
+}
+
+#[tokio::test]
+async fn civic_trellis_pages_carry_their_scope_and_block_classes_in_order() {
+    let app = router();
+    for (page, surface) in [
+        (&content::OVERVIEW, "overview"),
+        (&content::JOURNAL, "journal"),
+        (&content::PROPOSALS, "proposals"),
+        (&content::SORTITION, "sortition"),
+        (&content::TREASURY, "treasury"),
+        (&content::CIRCLES, "circles"),
+        (&content::MODERATION, "moderation"),
+    ] {
+        let html = body_text(get(&app, page.path).await).await;
+        assert!(
+            html.contains(&format!(
+                "<main class=\"flora-page flora-trellis-gov-{surface} flora-trellis-gov-civic\" id=\"{}\" tabindex=\"-1\">",
+                content::MAIN_ID
+            )),
+            "{}: main carries the civic scope",
+            page.path
+        );
+        assert!(
+            html.contains(&format!(
+                "<article class=\"flora-trellis-gov-{surface}-content\">"
+            )),
+            "{}: the article is the content box",
+            page.path
+        );
+        assert!(
+            html.contains(&format!(
+                "<h1 class=\"flora-page__title flora-trellis-gov-{surface}-title\">{}</h1>",
+                page.label
+            )),
+            "{}: the H1 is the title box",
+            page.path
+        );
+        let mut previous = html
+            .find(&format!("flora-trellis-gov-{surface}-title"))
+            .expect("title box");
+        for index in 1..=page.blocks.len() {
+            let class = format!("class=\"flora-trellis-gov-{surface}-block{index}\"");
+            let at = html
+                .find(&class)
+                .unwrap_or_else(|| panic!("{}: missing {class}", page.path));
+            assert!(
+                previous < at,
+                "{}: block classes follow the reading order",
+                page.path
+            );
+            previous = at;
+        }
+    }
+
+    let constitution = body_text(get(&app, content::CONSTITUTION_PATH).await).await;
+    assert!(
+        constitution.contains(&format!(
+            "<main class=\"flora-page flora-trellis-gov-constitution flora-trellis-gov-civic\" id=\"{}\" tabindex=\"-1\">",
+            content::MAIN_ID
+        )),
+        "constitution: main carries the civic scope"
+    );
+    assert!(
+        constitution.contains(&format!(
+            "<h1 class=\"flora-page__title flora-trellis-gov-constitution-title\">{}</h1>",
+            content::CONSTITUTION.label
+        )),
+        "constitution: the H1 is the title box"
+    );
+    assert!(
+        !constitution.contains("flora-trellis-gov-constitution-scroll"),
+        "constitution: the article declares no scroll wrapper"
+    );
+    let article = between(
+        &constitution,
+        "<article class=\"flora-trellis-gov-constitution-content\">",
+        "</article>",
+    );
+    assert_eq!(
+        direct_tags(article),
+        ["h1", "p", "h2", "ul", "h2", "p", "ol", "h2", "p", "h2", "p"],
+        "constitution: the title and exactly ten block children sit on the article grid in reading order"
+    );
+    for index in 1..=content::CONSTITUTION.blocks.len() {
+        assert!(
+            article.contains(&format!("flora-trellis-gov-constitution-block{index}\"")),
+            "constitution: missing direct block box {index}"
+        );
+    }
+
+    let login = body_text(get(&app, content::LOGIN_PATH).await).await;
+    assert!(
+        !between(&login, "<body>", "</body>").contains("flora-trellis-gov-civic"),
+        "the auth screen is not a civic trellis page"
+    );
 }
 
 #[tokio::test]

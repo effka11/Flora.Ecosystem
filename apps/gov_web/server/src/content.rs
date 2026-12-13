@@ -178,6 +178,26 @@ pub fn document_title(label: &str) -> String {
     format!("{BRAND}{TITLE_SEPARATOR}{label}")
 }
 
+/// Trellis surface id of a civic page that has an authored Gov layout.
+///
+/// The id names `design/layout/gov/<id>.json` and the generated
+/// `flora-trellis-gov-<id>-*` box classes. Civic pages without an authored
+/// layout return `None` and keep the plain article markup.
+#[must_use]
+pub fn trellis_surface(path: &str) -> Option<&'static str> {
+    match path {
+        OVERVIEW_PATH => Some("overview"),
+        JOURNAL_PATH => Some("journal"),
+        PROPOSALS_PATH => Some("proposals"),
+        SORTITION_PATH => Some("sortition"),
+        TREASURY_PATH => Some("treasury"),
+        CIRCLES_PATH => Some("circles"),
+        MODERATION_PATH => Some("moderation"),
+        CONSTITUTION_PATH => Some("constitution"),
+        _ => None,
+    }
+}
+
 /// `/overview` — civic portal overview (`apps/gov/app/(civic)/overview/page.tsx`).
 pub static OVERVIEW: CivicPage = CivicPage {
     path: OVERVIEW_PATH,

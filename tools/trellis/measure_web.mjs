@@ -5,10 +5,16 @@
 //
 //   node tools/trellis/measure_web.mjs --url <url> --surface <id> \
 //     --platform <web|gov|mobile> --k <int> --out <file> \
-//     [--root <path>] [--cookie name=value]...
+//     [--root <path>] [--cookie name=value]... \
+//     [--login-identifier <value> --login-password <value> \
+//      [--login-min-fill-seconds <int>]]
 //
-// Exit codes: 0 measurements written; 2 bad arguments, missing layout or DOM
-// element, Playwright unavailable, or IO failure.
+// With `--login-*` the harness signs in through the shell's `/login` form in
+// Playwright, verifies the signed-in chrome and measures the target with the
+// same context cookies. Without them the anonymous path is unchanged.
+//
+// Exit codes: 0 measurements written; 2 bad arguments, sign-in failure, missing
+// layout or DOM element, Playwright unavailable, or IO failure.
 //
 // Law: documents/design/client_trellis.md §4 (frame-relative conformance).
 
@@ -19,6 +25,12 @@ import { fileURLToPath } from "node:url";
 
 export const PLATFORMS = Object.freeze(["web", "gov", "mobile"]);
 export const MAIN_SELECTOR = "#flora-main";
+export const DEFAULT_LOGIN_MIN_FILL_SECONDS = 3;
+
+const LOGIN_PATH = "/login";
+const SIGNED_IN_MARKER = 'form[action="/logout"]';
+// The shell compares whole seconds, so submit a little after the minimum.
+const LOGIN_MIN_FILL_MARGIN_MS = 250;
 
 // Surface and box ids become CSS class tokens and layout file names.
 const NAME_PATTERN = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
@@ -30,6 +42,9 @@ const VALUE_FLAGS = new Set([
   "--platform",
   "--k",
   "--out",
+  "--login-identifier",
+  "--login-password",
+  "--login-min-fill-seconds",
 ]);
 
 const USAGE = [
@@ -41,6 +56,10 @@ const USAGE = [
   "  --k <int>            fine-cell step in sPx (CSS px at browser zoom 100%)",
   "  --out <file>         measurements JSON path, relative to --root",
   "  --cookie name=value  cookie for the target origin (repeatable)",
+  "  --login-identifier <value>  sign in through /login before measuring",
+  "  --login-password <value>    password for --login-identifier; never printed",
+  "  --login-min-fill-seconds <int>  delay before the login submit (default 3)",
+  "  (start the shell for --login-* with SHELL_PUBLIC_ORIGIN=<origin>, or the login POST gets 403)",
   "  --help               print this help",
 ].join("\n");
 
@@ -64,6 +83,9 @@ export function parseArguments(argv) {
     cookies: [],
   };
   const seen = new Set();
+  let loginIdentifier = null;
+  let loginPassword = null;
+  let loginMinFillSeconds = null;
 
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -104,18 +126,65 @@ export function parseArguments(argv) {
     else if (argument === "--surface") options.surface = value;
     else if (argument === "--platform") options.platform = value;
     else if (argument === "--k") options.k = value;
-    else options.out = value;
+    else if (argument === "--login-identifier") loginIdentifier = value;
+    else if (argument === "--login-password") loginPassword = value;
+    else if (argument === "--login-min-fill-seconds") {
+      loginMinFillSeconds = value;
+    } else options.out = value;
   }
 
   if (options.help) return { ok: true, options };
 
   if (options.url === null) return { ok: false, message: "--url is required" };
-  if (options.surface === null) return { ok: false, message: "--surface is required" };
+  if (options.surface === null)
+    return { ok: false, message: "--surface is required" };
   if (options.platform === null) {
     return { ok: false, message: "--platform is required" };
   }
   if (options.k === null) return { ok: false, message: "--k is required" };
   if (options.out === null) return { ok: false, message: "--out is required" };
+
+  if ((loginIdentifier === null) !== (loginPassword === null)) {
+    return {
+      ok: false,
+      message: "--login-identifier and --login-password must be given together",
+    };
+  }
+  if (loginIdentifier !== null) {
+    if (loginIdentifier.length === 0) {
+      return { ok: false, message: "--login-identifier must not be empty" };
+    }
+    if (loginPassword.length === 0) {
+      return { ok: false, message: "--login-password must not be empty" };
+    }
+    let minFillSeconds = DEFAULT_LOGIN_MIN_FILL_SECONDS;
+    if (loginMinFillSeconds !== null) {
+      if (!/^\d+$/.test(loginMinFillSeconds)) {
+        return {
+          ok: false,
+          message: "--login-min-fill-seconds must be a non-negative integer",
+        };
+      }
+      minFillSeconds = Number(loginMinFillSeconds);
+      if (!Number.isSafeInteger(minFillSeconds)) {
+        return {
+          ok: false,
+          message: "--login-min-fill-seconds must be a non-negative integer",
+        };
+      }
+    }
+    options.login = {
+      identifier: loginIdentifier,
+      password: loginPassword,
+      minFillSeconds,
+    };
+  } else if (loginMinFillSeconds !== null) {
+    return {
+      ok: false,
+      message:
+        "--login-min-fill-seconds requires --login-identifier and --login-password",
+    };
+  }
 
   if (!PLATFORMS.includes(options.platform)) {
     return {
@@ -145,6 +214,12 @@ export function parseArguments(argv) {
   }
 
   return { ok: true, options };
+}
+
+/** Removes every copy of a secret from a message before it is printed. */
+export function redactSecret(message, secret) {
+  if (typeof secret !== "string" || secret.length === 0) return message;
+  return message.split(secret).join("[redacted]");
 }
 
 /** CSS class prefix shared by every box of a surface. */
@@ -200,7 +275,9 @@ function normalizeBox(box, index, layoutPath) {
     throw new Error(`layout ${layoutPath}: box #${index} must be an object`);
   }
   if (typeof box.id !== "string" || !NAME_PATTERN.test(box.id)) {
-    throw new Error(`layout ${layoutPath}: box #${index} needs a snake_case "id"`);
+    throw new Error(
+      `layout ${layoutPath}: box #${index} needs a snake_case "id"`,
+    );
   }
   let repeat = null;
   if (box.repeat !== undefined) {
@@ -357,7 +434,10 @@ function assembleDocument({ surface, platform, k }, raw) {
   for (const record of raw.boxes) {
     boxes.push({ id: record.id, ...rectRelativeTo(record.rect, raw.origin) });
     if (record.repeat) {
-      const ids = assignRepeatIds(record.repeat.item, record.repeat.rows.length);
+      const ids = assignRepeatIds(
+        record.repeat.item,
+        record.repeat.rows.length,
+      );
       for (let index = 0; index < ids.length; index += 1) {
         boxes.push({
           id: ids[index],
@@ -367,6 +447,42 @@ function assembleDocument({ surface, platform, k }, raw) {
     }
   }
   return measurementDocument({ surface, platform, k, boxes });
+}
+
+// Signs in through the shell's no-JS form so the measurement context carries
+// the shell session cookies. The password never leaves this function in errors.
+async function signIn(page, options) {
+  const { identifier, password, minFillSeconds } = options.login;
+  const loginUrl = `${new URL(options.url).origin}${LOGIN_PATH}`;
+  try {
+    await page.goto(loginUrl);
+    await page.waitForSelector("#login-identifier");
+    await page.fill("#login-identifier", identifier);
+    await page.fill("#login-password", password);
+    await page.waitForTimeout(minFillSeconds * 1000 + LOGIN_MIN_FILL_MARGIN_MS);
+    const navigation = page.waitForNavigation({ waitUntil: "load" });
+    await page.locator('form[action="/login"] button[type="submit"]').click();
+    const response = await navigation;
+    const status = response === null ? null : response.status();
+    if (new URL(page.url()).pathname === LOGIN_PATH) {
+      const detail = status === null ? "" : ` (HTTP ${status})`;
+      throw new Error(
+        `still on ${LOGIN_PATH}${detail}; check the credentials, --login-min-fill-seconds and that --url is the shell origin`,
+      );
+    }
+    if (status === null || status < 200 || status >= 400) {
+      const detail = status === null ? "missing" : `HTTP ${status}`;
+      throw new Error(`landing response ${detail} is not 2xx/3xx`);
+    }
+    if ((await page.locator(SIGNED_IN_MARKER).count()) === 0) {
+      throw new Error(
+        `the landing page carries no signed-in marker ${SIGNED_IN_MARKER}`,
+      );
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`sign-in failed: ${redactSecret(message, password)}`);
+  }
 }
 
 async function measurePage({ root, options, layout, prefix }) {
@@ -382,6 +498,9 @@ async function measurePage({ root, options, layout, prefix }) {
       await context.addCookies(cookieObjects(options.cookies, options.url));
     }
     const page = await context.newPage();
+    if (options.login) {
+      await signIn(page, options);
+    }
     await page.goto(options.url);
     await page.waitForSelector(MAIN_SELECTOR);
     await page.waitForLoadState("networkidle");

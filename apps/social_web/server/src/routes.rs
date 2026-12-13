@@ -51,6 +51,8 @@ pub struct RouteFlags {
     pub profile_public: bool,
     /// Mount `/rules` on this shell.
     pub rules: bool,
+    /// Mount the public `/download` page on this shell.
+    pub download: bool,
     /// Mount `/people` on this shell.
     pub people: bool,
     /// Mount the signed-in `/profile` page on this shell.
@@ -76,6 +78,7 @@ impl RouteFlags {
             feed: !disabled("SHELL_ROUTE_FEED"),
             profile_public: !disabled("SHELL_ROUTE_PROFILE_PUBLIC"),
             rules: !disabled("SHELL_ROUTE_RULES"),
+            download: !disabled("SHELL_ROUTE_DOWNLOAD"),
             people: !disabled("SHELL_ROUTE_PEOPLE"),
             profile: !disabled("SHELL_ROUTE_PROFILE"),
             settings: !disabled("SHELL_ROUTE_SETTINGS"),
@@ -94,6 +97,7 @@ impl RouteFlags {
             feed: true,
             profile_public: true,
             rules: true,
+            download: true,
             people: true,
             profile: true,
             settings: true,
@@ -134,6 +138,9 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
     }
     if flags.rules {
         router = router.route("/rules", get(rules));
+    }
+    if flags.download {
+        router = router.route("/download", get(download));
     }
     if flags.people {
         router = router.route("/people", get(people));
@@ -270,6 +277,22 @@ async fn rules(State(state): State<ShellState>, headers: HeaderMap) -> Response 
     };
     respond(
         page_data(&session, &state, Route::Rules, locale(&headers)),
+        &session,
+        &state,
+        StatusCode::OK,
+    )
+}
+
+/// `/download` is the public, Russian-only APK channel page. The source page
+/// reads `releases.json`; this SSR slice renders the recorded channel snapshot
+/// from the content model, so the document language is pinned to Russian instead
+/// of negotiating a locale the page does not have.
+async fn download(State(state): State<ShellState>, headers: HeaderMap) -> Response {
+    let Ok(session) = page_session(&state, &headers) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    respond(
+        page_data(&session, &state, Route::Download, Locale::Ru),
         &session,
         &state,
         StatusCode::OK,
@@ -491,15 +514,17 @@ pub(crate) fn respond(
     state: &ShellState,
     status: StatusCode,
 ) -> Response {
-    // `/notifications` is SSR-only: its rows are per-user data normalized from
-    // the inbox upstream, not route data the client entry could re-render from
-    // the payload. The live script owns the in-place refresh, and the wasm
-    // loader is not linked on this page at all.
-    let live = matches!(data.route, Route::Notifications);
+    // `/notifications` and `/download` are SSR-only. The notification rows are
+    // per-user data normalized from the inbox upstream, not route data the
+    // client entry could re-render from the payload; `/download` renders a
+    // static channel snapshot with no client router state. Neither page links
+    // the wasm loader, and the live script belongs to notifications only.
+    let ssr_only = matches!(data.route, Route::Notifications | Route::Download);
+    let live_script = matches!(data.route, Route::Notifications);
     let Ok(content) = content::resolve(&data) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let hydration = if live {
+    let hydration = if ssr_only {
         hydration::HydrationAttributes::ssr_only()
     } else {
         let Ok(hydration) = hydration::attributes(&data) else {
@@ -510,13 +535,13 @@ pub(crate) fn respond(
     let Ok(mut page) = view::page(&content) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    if live {
+    if live_script {
         page.push_head(crate::notifications::live_script_head_tag());
     }
     // The hydrated route group carries exactly one external, SRI-pinned loader
     // tag; without the opt-in asset registry the pages stay script-free.
     if let Some(assets) = &state.assets
-        && !live
+        && !ssr_only
     {
         page.push_head(assets.head_tag().clone());
     }
@@ -680,6 +705,7 @@ mod tests {
         assert!(all.feed);
         assert!(all.profile_public);
         assert!(all.rules);
+        assert!(all.download);
         assert!(all.people);
         assert!(all.profile);
         assert!(all.settings);
@@ -787,6 +813,23 @@ mod tests {
         assert_eq!(rules.status(), StatusCode::NOT_FOUND);
         let feed = app.oneshot(get("/feed", None)).await.expect("feed");
         assert_eq!(feed.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_download_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags {
+            download: false,
+            ..RouteFlags::all()
+        })
+        .with_state(state());
+        let download = app
+            .clone()
+            .oneshot(get("/download", None))
+            .await
+            .expect("download");
+        assert_eq!(download.status(), StatusCode::NOT_FOUND);
+        let rules = app.oneshot(get("/rules", None)).await.expect("rules");
+        assert_eq!(rules.status(), StatusCode::OK);
     }
 
     #[tokio::test]

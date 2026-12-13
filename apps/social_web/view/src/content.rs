@@ -94,6 +94,8 @@ pub enum Route {
     Notifications,
     /// `/rules`.
     Rules,
+    /// `/download` (public static APK channel page; SSR-only).
+    Download,
     /// `/login` (SSR-only no-JS auth form; not part of the hydrated group).
     Login,
     /// Localized error page.
@@ -119,6 +121,7 @@ impl Route {
             },
             Self::Notifications => "notifications".to_string(),
             Self::Rules => "rules".to_string(),
+            Self::Download => "download".to_string(),
             Self::Login => "login".to_string(),
             Self::Error { kind } => format!("error:{}", error_key(*kind)),
         }
@@ -466,6 +469,126 @@ pub const COMPOSE_HREF: &str = "/feed/compose";
 
 /// Maximum post text accepted by the composer and by the create-post contract.
 pub const COMPOSE_MAX_CHARS: usize = 5000;
+
+/// Latest Flora APK channel release rendered by `/download`.
+///
+/// The Next.js source reads `releases.json` at request time. The shell route is
+/// SSR-only without a channel upstream, so the first Tier 2 slice renders this
+/// recorded catalog; data-plane parity with the live channel remains a W7b2a1
+/// residual. Tuple fields: version, published label (`ru-RU`), size label, APK URL.
+const DOWNLOAD_LATEST: (&str, &str, &str, &str) = (
+    "0.15.0-alpha",
+    "8 ноября 2026 г.",
+    "~140 МБ",
+    "https://social.flora-s.net/apk/flora-v0.15.0-alpha.apk",
+);
+
+/// Older Flora APK channel releases, newest first (same snapshot as
+/// [`DOWNLOAD_LATEST`]).
+const DOWNLOAD_OLDER: [(&str, &str, &str, &str); 17] = [
+    (
+        "0.14.0-alpha",
+        "9 октября 2026 г.",
+        "~140 МБ",
+        "https://social.flora-s.net/apk/flora-v0.14.0-alpha.apk",
+    ),
+    (
+        "0.13.3-alpha",
+        "28 августа 2026 г.",
+        "~139 МБ",
+        "https://social.flora-s.net/apk/flora-v0.13.3-alpha.apk",
+    ),
+    (
+        "0.13.2-alpha",
+        "27 августа 2026 г.",
+        "~139 МБ",
+        "https://social.flora-s.net/apk/flora-v0.13.2-alpha.apk",
+    ),
+    (
+        "0.13.1-alpha",
+        "27 августа 2026 г.",
+        "~139 МБ",
+        "https://social.flora-s.net/apk/flora-v0.13.1-alpha.apk",
+    ),
+    (
+        "0.13.0-alpha",
+        "26 августа 2026 г.",
+        "~139 МБ",
+        "https://social.flora-s.net/apk/flora-v0.13.0-alpha.apk",
+    ),
+    (
+        "0.12.0-alpha",
+        "16 августа 2026 г.",
+        "~139 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.12.0-alpha-android-b0de0e53.apk",
+    ),
+    (
+        "0.11.0-alpha",
+        "8 августа 2026 г.",
+        "~139 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.11.0-alpha-android.apk",
+    ),
+    (
+        "0.10.0-alpha",
+        "3 августа 2026 г.",
+        "~139 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.10.0-alpha-android.apk",
+    ),
+    (
+        "0.9.0-alpha",
+        "27 июля 2026 г.",
+        "~138 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.9.0-alpha-android.apk",
+    ),
+    (
+        "0.8.0-alpha",
+        "21 июля 2026 г.",
+        "~137 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.8.0-alpha-android.apk",
+    ),
+    (
+        "0.7.0-alpha",
+        "19 июля 2026 г.",
+        "~137 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.7.0-alpha-android.apk",
+    ),
+    (
+        "0.6.0-alpha",
+        "17 июля 2026 г.",
+        "~137 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.6.0-alpha-android.apk",
+    ),
+    (
+        "0.5.0-alpha",
+        "11 июля 2026 г.",
+        "~131 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.5.0-alpha-android.apk",
+    ),
+    (
+        "0.4.0-alpha",
+        "4 июля 2026 г.",
+        "~131 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.4.0-alpha-android.apk",
+    ),
+    (
+        "0.3.0-alpha",
+        "30 июня 2026 г.",
+        "~250 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.3.0-alpha-android.apk",
+    ),
+    (
+        "0.2.0-alpha",
+        "25 июня 2026 г.",
+        "~250 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.2.0-alpha-android.apk",
+    ),
+    (
+        "0.1.0-alpha",
+        "20 июня 2026 г.",
+        "~250 МБ",
+        "https://social.flora-s.net/apk/flora.social-v0.1.0-alpha-android.apk",
+    ),
+];
 
 /// Sign-in entry used by the signed-out header.
 pub const LOGIN_HREF: &str = "/login";
@@ -888,6 +1011,40 @@ pub struct RulesContent {
     pub rules: Vec<String>,
 }
 
+/// One APK channel release rendered by `/download`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadRelease {
+    /// Channel version.
+    pub version: String,
+    /// Meta sentence: the primary release carries the `Версия …` prefix, a row
+    /// carries only the date and size, exactly as the source page renders it.
+    pub meta: String,
+    /// Immutable channel APK URL.
+    pub apk_url: String,
+}
+
+/// Download page body (`/download`, SSR-only).
+///
+/// The page is Russian-only in the source; the shell route pins that locale
+/// instead of translating the channel UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadContent {
+    /// H1.
+    pub heading: String,
+    /// Intro paragraph.
+    pub intro: String,
+    /// Accessible name of the primary section and the CTA label.
+    pub primary_label: String,
+    /// Latest channel release.
+    pub latest: DownloadRelease,
+    /// Heading of the older-releases section.
+    pub older_heading: String,
+    /// Label of every row link.
+    pub download_label: String,
+    /// Older releases, newest first.
+    pub older: Vec<DownloadRelease>,
+}
+
 /// Error page body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorContent {
@@ -984,6 +1141,8 @@ pub enum Body {
     Notifications(NotificationsContent),
     /// `/rules`
     Rules(RulesContent),
+    /// `/download` (SSR-only)
+    Download(DownloadContent),
     /// `/login`
     Login(LoginContent),
     /// Localized error page.
@@ -1487,6 +1646,47 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                     unread_template,
                     refresh_error: t(locale, "notifications.refresh_error")?,
                     items,
+                }),
+            })
+        }
+        Route::Download => {
+            let latest = DownloadRelease {
+                version: DOWNLOAD_LATEST.0.to_string(),
+                meta: format!(
+                    "Версия {} · {} · {}",
+                    DOWNLOAD_LATEST.0, DOWNLOAD_LATEST.1, DOWNLOAD_LATEST.2
+                ),
+                apk_url: DOWNLOAD_LATEST.3.to_string(),
+            };
+            let older = DOWNLOAD_OLDER
+                .iter()
+                .map(|(version, published, size, apk_url)| DownloadRelease {
+                    version: (*version).to_string(),
+                    meta: format!("{published} · {size}"),
+                    apk_url: (*apk_url).to_string(),
+                })
+                .collect();
+            Ok(PageContent {
+                route_key: data.route.key(),
+                locale,
+                dir: locale.dir(),
+                active: Active::None,
+                chrome,
+                title: format!("{} – {site_name}", "Скачать"),
+                description: "Скачать Flora Social для Android – официальный APK с канала Flora."
+                    .to_string(),
+                canonical: Some(format!("{}/download", data.origin.trim_end_matches('/'))),
+                robots: Robots::IndexFollow,
+                theme: data.theme,
+                account,
+                body: Body::Download(DownloadContent {
+                    heading: "Скачать Flora Social".to_string(),
+                    intro: "Официальный релиз от Flora.".to_string(),
+                    primary_label: "Скачать для Android".to_string(),
+                    latest,
+                    older_heading: "Другие версии".to_string(),
+                    download_label: "Скачать".to_string(),
+                    older,
                 }),
             })
         }
@@ -2168,6 +2368,42 @@ mod tests {
                 .is_some_and(|text| text.contains("enabled"))
         );
         assert!(body.enrollment.is_none());
+    }
+
+    #[test]
+    fn download_renders_the_channel_snapshot_and_canonical() {
+        let content = resolve(&data(Route::Download)).expect("download");
+        assert_eq!(content.title, "Скачать – Flora");
+        assert_eq!(
+            content.canonical.as_deref(),
+            Some("https://social.flora-s.net/download")
+        );
+        assert_eq!(content.robots, Robots::IndexFollow);
+        assert_eq!(content.active, Active::None);
+        assert_eq!(content.route_key, "download");
+        assert!(!content.title.contains('\u{2014}'));
+
+        let Body::Download(body) = &content.body else {
+            panic!("download body");
+        };
+        assert_eq!(body.heading, "Скачать Flora Social");
+        assert_eq!(body.intro, "Официальный релиз от Flora.");
+        assert_eq!(body.primary_label, "Скачать для Android");
+        assert_eq!(body.older_heading, "Другие версии");
+        assert_eq!(body.download_label, "Скачать");
+        assert_eq!(body.latest.version, "0.15.0-alpha");
+        assert_eq!(
+            body.latest.meta,
+            "Версия 0.15.0-alpha · 8 ноября 2026 г. · ~140 МБ"
+        );
+        assert_eq!(body.older.len(), 17);
+        assert_eq!(body.older[0].version, "0.14.0-alpha");
+        assert_eq!(body.older[16].version, "0.1.0-alpha");
+        assert!(
+            body.older
+                .iter()
+                .all(|release| release.meta.contains(" · ~"))
+        );
     }
 
     #[test]

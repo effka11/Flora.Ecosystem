@@ -582,6 +582,16 @@ a:hover { color: var(--flora-white-template); }
 .flora-trellis-web-rules .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
 .flora-trellis-web-rules .flora-rules__list { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); row-gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
 .flora-trellis-web-rules .flora-rules__list > li { margin: 0; overflow: hidden; }
+/* Client trellis: /profile scopes the generated web-profile box classes. */
+.flora-page.flora-trellis-web-profile { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-profile .flora-page__title,
+.flora-trellis-web-profile .flora-page__intro,
+.flora-trellis-web-profile .flora-profile__bio,
+.flora-trellis-web-profile .flora-profile__links,
+.flora-trellis-web-profile .flora-profile__back { margin: 0; overflow: hidden; }
+.flora-trellis-web-profile .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-profile .flora-profile__posts { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); row-gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
+.flora-trellis-web-profile .flora-profile__posts > li { margin: 0; overflow: hidden; }
 /* Client trellis: /profile/{username} scopes the generated web-profile_username box classes. */
 .flora-page.flora-trellis-web-profile_username { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
 .flora-trellis-web-profile_username .flora-page__title,
@@ -592,6 +602,129 @@ a:hover { color: var(--flora-white-template); }
 .flora-trellis-web-profile_username .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
 .flora-trellis-web-profile_username .flora-profile__posts { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); row-gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
 .flora-trellis-web-profile_username .flora-profile__posts > li { margin: 0; overflow: hidden; }
+/* Client trellis: /people scopes the generated web-people box classes. */
+.flora-page.flora-trellis-web-people { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-people .flora-page__title,
+.flora-trellis-web-people .flora-page__intro,
+.flora-trellis-web-people .flora-trellis-web-people-summary { margin: 0; overflow: hidden; }
+.flora-trellis-web-people .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-people .flora-trellis-web-people-search .flora-ui-form { max-width: none; margin: 0; }
+.flora-trellis-web-people .flora-trellis-web-people-search .flora-people__clear { margin: 0; }
+.flora-trellis-web-people .flora-people__list { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); row-gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
+.flora-trellis-web-people .flora-people__list > li { margin: 0; overflow: hidden; }
+.flora-trellis-web-people .flora-people__list > li > .flora-ui-card { padding-block: var(--flora-grid-step-fine); }
+.flora-trellis-web-people .flora-people__list > li p { margin: 0; }
+/* Client trellis: /login scopes the generated web-login box classes. */
+.flora-page.flora-trellis-web-login { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-login .flora-page__title,
+.flora-trellis-web-login .flora-page__intro { margin: 0; overflow: hidden; }
+.flora-trellis-web-login .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-login .flora-trellis-web-login-form { margin: 0; }
+.flora-trellis-web-login .flora-trellis-web-login-form .flora-ui-form { max-width: none; margin: 0; }
+/* Client trellis: Gov /login scopes the generated gov-login box classes.
+   The article is the declared `content` box and lays out the H1, intro and
+   form wrapper on the fine grid; the wrapper keeps the error inside it. */
+.flora-page.flora-trellis-gov-login { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-gov-login .flora-trellis-gov-login-content { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); margin: 0; padding: 0; }
+.flora-trellis-gov-login .flora-page__title,
+.flora-trellis-gov-login .flora-page__intro { margin: 0; overflow: hidden; }
+.flora-trellis-gov-login .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-gov-login .flora-trellis-gov-login-form { margin: 0; }
+.flora-trellis-gov-login .flora-trellis-gov-login-form .flora-ui-form { max-width: none; margin: 0; }
+/* Client trellis: Gov civic pages scope the generated gov-<surface> box classes.
+   The article is the declared `content` box: it lays out the H1 (`title`) and
+   every body block (`block1`, `block2`, ...) on the fine grid. Paragraph and
+   subheading boxes are `content`; a list box is a container whose rows repeat
+   its `block<i>_item` template, so the list owns the row rhythm and every list
+   item fills one template row. */
+.flora-page.flora-trellis-gov-civic { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-gov-civic > article { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); block-size: calc(189 * var(--flora-grid-step-fine)); margin: 0; padding: 0; }
+.flora-trellis-gov-civic .flora-page__title,
+.flora-trellis-gov-civic > article > p,
+.flora-trellis-gov-civic > article > h2 { margin: 0; overflow: hidden; }
+.flora-trellis-gov-civic .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-gov-civic > article > ul,
+.flora-trellis-gov-civic > article > ol { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); row-gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); margin: 0; padding: 0; overflow: hidden; list-style: disc; list-style-position: inside; }
+.flora-trellis-gov-civic > article > ol { list-style-type: decimal; }
+.flora-trellis-gov-civic > article > ul > li,
+.flora-trellis-gov-civic > article > ol > li { margin: 0; overflow: hidden; }
+/* Client trellis: /feed/compose scopes the generated web-feed_compose box classes. */
+.flora-page.flora-trellis-web-feed_compose { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-feed_compose .flora-page__title,
+.flora-trellis-web-feed_compose .flora-page__intro,
+.flora-trellis-web-feed_compose .flora-profile__links { margin: 0; overflow: hidden; }
+.flora-trellis-web-feed_compose .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-feed_compose .flora-trellis-web-feed_compose-form { margin: 0; }
+.flora-trellis-web-feed_compose .flora-trellis-web-feed_compose-form .flora-ui-form { max-width: none; margin: 0; }
+.flora-trellis-web-feed_compose .flora-trellis-web-feed_compose-form .flora-ui-textarea { box-sizing: border-box; inline-size: 100%; }
+/* Client trellis: /settings scopes the generated web-settings box classes. */
+.flora-page.flora-trellis-web-settings { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-settings .flora-page__title,
+.flora-trellis-web-settings .flora-page__intro,
+.flora-trellis-web-settings .flora-trellis-web-settings-security_heading,
+.flora-trellis-web-settings .flora-profile__back { margin: 0; overflow: hidden; }
+.flora-trellis-web-settings .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+/* The setup box keeps its declared 36-cell height: a one-time enrolment
+   (secret, otpauth URI, confirmation form) scrolls inside the section. */
+.flora-trellis-web-settings .flora-settings__section { margin: 0; overflow-x: hidden; overflow-y: auto; }
+.flora-trellis-web-settings .flora-settings__section .flora-ui-form { max-width: none; margin: 0; }
+.flora-trellis-web-settings .flora-trellis-web-settings-alerts { display: flex; flex-direction: column; margin: 0; overflow: hidden; }
+.flora-trellis-web-settings .flora-trellis-web-settings-alerts .flora-form__error,
+.flora-trellis-web-settings .flora-trellis-web-settings-alerts .flora-form__notice { margin: 0; }
+/* Client trellis: /notifications scopes the generated web-notifications box classes. */
+.flora-page.flora-trellis-web-notifications { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-notifications .flora-page__title,
+.flora-trellis-web-notifications .flora-page__intro,
+.flora-trellis-web-notifications .flora-notifications__unread { margin: 0; overflow: hidden; }
+.flora-trellis-web-notifications .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-notifications .flora-notifications__list { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); row-gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
+.flora-trellis-web-notifications .flora-notifications__list > li { margin: 0; overflow: hidden; }
+.flora-trellis-web-notifications .flora-notifications__list > li .flora-post__title { margin: 0; }
+/* The empty sentence and the refresh status stay unboxed: each is visible only
+   when the unread badge is hidden, so both borrow the badge's row and span and
+   never add an auto-placed grid item to the measured state. */
+.flora-trellis-web-notifications .flora-notifications__empty,
+.flora-trellis-web-notifications .flora-notifications__status { grid-column: 49 / span 288; grid-row: 21 / span 5; margin: 0; overflow: hidden; }
+/* Client trellis: /download scopes the generated web-download box classes.
+   The source groups the CTA/meta and the heading/list in sections with an
+   accessible name; `display: contents` keeps that semantics while every boxed
+   element stays a direct grid item of `<main>`. */
+.flora-page.flora-trellis-web-download { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-download .flora-download__primary,
+.flora-trellis-web-download .flora-download__versions { display: contents; }
+.flora-trellis-web-download .flora-page__title,
+.flora-trellis-web-download .flora-page__intro,
+.flora-trellis-web-download .flora-download__meta,
+.flora-trellis-web-download .flora-download__versions-heading { margin: 0; overflow: hidden; }
+.flora-trellis-web-download .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-download .flora-download__cta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--flora-grid-step-fine);
+  box-sizing: border-box;
+  padding: 0 calc(2 * var(--flora-grid-step));
+  border: 1px solid var(--flora-accent-dark);
+  border-radius: calc(0.6 * var(--flora-grid-step));
+  background: var(--flora-accent-dark);
+  color: var(--flora-accent);
+  font-size: var(--flora-sPx-15);
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.flora-trellis-web-download .flora-download__cta:hover { border-color: var(--flora-accent); color: var(--flora-white-template); }
+.flora-trellis-web-download .flora-download__cta-icon { inline-size: calc(1.2 * var(--flora-grid-step)); block-size: calc(1.2 * var(--flora-grid-step)); flex: none; }
+.flora-trellis-web-download .flora-download__meta { color: var(--flora-text-secondary); font-size: var(--flora-sPx-14); line-height: 1.5; }
+.flora-trellis-web-download .flora-download__versions-heading { color: var(--flora-white-template); font-size: var(--flora-sPx-18); font-weight: 500; line-height: 1.35; }
+.flora-trellis-web-download .flora-download__list { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); row-gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; overflow: hidden; }
+.flora-trellis-web-download .flora-download__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--flora-grid-step-fine); align-items: center; margin: 0; padding: 0; border-top: 1px solid var(--flora-accent-dark); overflow: hidden; }
+.flora-trellis-web-download .flora-download__row:last-of-type { border-bottom: 1px solid var(--flora-accent-dark); }
+.flora-trellis-web-download .flora-download__row-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--flora-grid-step-fine); min-inline-size: 0; }
+.flora-trellis-web-download .flora-download__row-version { color: var(--flora-white-template); font-size: var(--flora-sPx-15); }
+.flora-trellis-web-download .flora-download__row-meta { color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); }
+.flora-trellis-web-download .flora-download__row-link { margin-inline-end: calc(2 * var(--flora-grid-step)); color: var(--flora-accent); font-size: var(--flora-sPx-14); text-decoration: none; white-space: nowrap; }
+.flora-trellis-web-download .flora-download__row-link:hover { color: var(--flora-gray-hover); }
 .flora-people__clear { margin: 0 0 var(--flora-grid-step); }
 .flora-account { margin-inline-start: auto; }
 .flora-account .flora-ui-form { max-width: none; margin: 0; }
@@ -666,6 +799,7 @@ a:hover { color: var(--flora-white-template); }
   border-block-start: 1px solid var(--flora-text-secondary);
   color: var(--flora-text-secondary);
 }
+.flora-site-footer p { margin: 0; }
 .flora-visually-hidden {
   position: absolute;
   inline-size: 1px;
@@ -1334,5 +1468,6 @@ mod tests {
         assert!(seen > 0);
         assert!(css.contains("/* Generated from design/layout SoT"));
         assert!(css.contains(".flora-trellis-web-feed-title"));
+        assert!(css.contains(".flora-page.flora-trellis-web-notifications"));
     }
 }

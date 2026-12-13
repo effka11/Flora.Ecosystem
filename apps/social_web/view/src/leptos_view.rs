@@ -13,20 +13,22 @@ use flora_ui::leptos_view::{
     Avatar, Button, Card, EmptyState, Field, Form, HiddenInput, List, Stack, Text,
 };
 use flora_ui::{
-    ButtonType, ButtonVariant, FormMethod, Heading, InputType, ListKind, StackGap, TextTone,
+    AvatarSize, ButtonType, ButtonVariant, FormMethod, Heading, InputType, ListKind, StackGap,
+    TextTone,
 };
 use leptos::prelude::*;
 
 use crate::content::{
-    AccountChrome, Active, Body, Chrome, ErrorContent, FEED_HREF, FeedContent, LOGIN_HREF,
-    LOGOUT_ACTION, LoginContent, NOTIFICATIONS_EMPTY_ID, NOTIFICATIONS_HREF, NOTIFICATIONS_LIST_ID,
-    NOTIFICATIONS_STATUS_ID, NOTIFICATIONS_UNREAD_ID, NotificationsContent, PEOPLE_HREF,
-    PROFILE_HREF, PageContent, Pagination, PeopleContent, PersonCard, PostCard, ProfileContent,
-    ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent, SETTINGS_HREF,
+    AccountChrome, Active, Body, Chrome, DownloadContent, ErrorContent, FEED_HREF, FeedContent,
+    LOGIN_HREF, LOGOUT_ACTION, LoginContent, NOTIFICATIONS_EMPTY_ID, NOTIFICATIONS_HREF,
+    NOTIFICATIONS_LIST_ID, NOTIFICATIONS_STATUS_ID, NOTIFICATIONS_UNREAD_ID, NotificationsContent,
+    PEOPLE_HREF, PROFILE_HREF, PageContent, Pagination, PeopleContent, PersonCard, PostCard,
+    ProfileContent, ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent, SETTINGS_HREF,
 };
 #[cfg(feature = "leptos-ssr")]
 use crate::content::{
-    ComposeContent, SettingsContent, SettingsField, SettingsFieldKind, SettingsForm,
+    ComposeContent, EnrollmentContent, SettingsContent, SettingsField, SettingsFieldKind,
+    SettingsForm,
 };
 use crate::hydration::{self, HydrationAttributes, MAIN_ELEMENT_ID};
 
@@ -89,6 +91,7 @@ pub fn main_body(content: PageContent) -> Vec<AnyView> {
         Body::People(people) => people_children(&route_key, people),
         Body::Notifications(notifications) => notifications_children(&route_key, notifications),
         Body::Rules(rules) => rules_children(&route_key, rules),
+        Body::Download(download) => download_children(&route_key, download),
         Body::Login(login) => login_children(login),
         Body::Error(error) => error_children(error),
     }
@@ -246,6 +249,20 @@ enum TrellisSurface {
     Rules,
     /// `/profile/{username}` (wave 153b).
     ProfileUsername,
+    /// `/profile` own profile (wave 156).
+    ProfileOwn,
+    /// `/people` (wave 154a).
+    People,
+    /// `/login` (wave 155).
+    Login,
+    /// `/feed/compose` (wave 157).
+    FeedCompose,
+    /// `/settings` (wave 158).
+    Settings,
+    /// `/notifications` (wave 159).
+    Notifications,
+    /// `/download` (wave 163).
+    Download,
 }
 
 impl TrellisSurface {
@@ -254,6 +271,15 @@ impl TrellisSurface {
             Body::Feed(_) => Self::Feed,
             Body::Rules(_) => Self::Rules,
             Body::Profile(_) => Self::ProfileUsername,
+            Body::ProfileOwn(_) => Self::ProfileOwn,
+            Body::People(_) => Self::People,
+            Body::Login(_) => Self::Login,
+            // The variant exists in both builds; only the payload type is
+            // SSR-only, so one arm selects the scope for server and hydrate.
+            Body::Compose(_) => Self::FeedCompose,
+            Body::Settings(_) => Self::Settings,
+            Body::Notifications(_) => Self::Notifications,
+            Body::Download(_) => Self::Download,
             _ => Self::Plain,
         }
     }
@@ -264,6 +290,13 @@ impl TrellisSurface {
             Self::Feed => "flora-page flora-trellis-web-feed",
             Self::Rules => "flora-page flora-trellis-web-rules",
             Self::ProfileUsername => "flora-page flora-trellis-web-profile_username",
+            Self::ProfileOwn => "flora-page flora-trellis-web-profile",
+            Self::People => "flora-page flora-trellis-web-people",
+            Self::Login => "flora-page flora-trellis-web-login",
+            Self::FeedCompose => "flora-page flora-trellis-web-feed_compose",
+            Self::Settings => "flora-page flora-trellis-web-settings",
+            Self::Notifications => "flora-page flora-trellis-web-notifications",
+            Self::Download => "flora-page flora-trellis-web-download",
         }
     }
 }
@@ -305,6 +338,8 @@ fn heading(content: String) -> AnyView {
     .into_any()
 }
 
+/// Shared secondary paragraph used by the SSR-only enrolment block.
+#[cfg(feature = "leptos-ssr")]
 fn intro(content: String) -> AnyView {
     view! {
         <Text content=content tone=TextTone::Secondary class="flora-page__intro"/>
@@ -475,17 +510,15 @@ fn profile_children(route_key: &str, profile: ProfileContent) -> Vec<AnyView> {
     }
     // The authored profile layout keeps a list row even when a profile has no
     // posts, so the public surface renders an empty list instead of omitting it.
-    if let Some(list) = profile_posts_list(
+    children.push(profile_posts_list(
         route_key,
         "profile",
         posts_label,
         posts,
         "flora-trellis-web-profile_username-list",
         "flora-trellis-web-profile_username-profile_post",
-        true,
-    ) {
-        children.push(list);
-    }
+        None,
+    ));
     children.push(profile_back_link(back_label));
     children
 }
@@ -505,26 +538,51 @@ fn profile_own_children(route_key: &str, profile: ProfileOwnContent) -> Vec<AnyV
         back_label,
     } = profile;
     let mut children = vec![
-        view! { <Avatar display_name=name.clone() initials=avatar_initials(&name)/> }.into_any(),
-        heading(name),
-        view! { <p class="flora-page__intro">{handle}</p> }.into_any(),
-        view! { <p class="flora-profile__bio">{bio}</p> }.into_any(),
-        view! { <Text content=posts_label.clone() heading=Some(Heading::H2)/> }.into_any(),
+        view! {
+            <div class="flora-trellis-web-profile-avatar">
+                <Avatar display_name=name.clone() initials=avatar_initials(&name)/>
+            </div>
+        }
+        .into_any(),
+        view! {
+            <Text
+                content=name
+                heading=Some(Heading::H1)
+                class="flora-page__title flora-trellis-web-profile-title"
+            />
+        }
+        .into_any(),
+        view! {
+            <p class="flora-page__intro flora-trellis-web-profile-handle">{handle}</p>
+        }
+        .into_any(),
+        view! { <p class="flora-profile__bio flora-trellis-web-profile-bio">{bio}</p> }.into_any(),
+        view! {
+            <Text
+                content=posts_label.clone()
+                heading=Some(Heading::H2)
+                class="flora-trellis-web-profile-posts_heading"
+            />
+        }
+        .into_any(),
     ];
-    if let Some(empty) = empty {
-        children.push(view! { <EmptyState title=empty/> }.into_any());
-    }
-    if let Some(list) =
-        profile_posts_list(route_key, "profile-own", posts_label, posts, "", "", false)
-    {
-        children.push(list);
-    }
+    // The authored layout keeps one list box in every state; the empty state is
+    // a row inside it, so no conditional direct grid child can shift the grid.
+    children.push(profile_posts_list(
+        route_key,
+        "profile-own",
+        posts_label,
+        posts,
+        "flora-trellis-web-profile-list",
+        "flora-trellis-web-profile-profile_post",
+        empty,
+    ));
     let public_id = hydration::link_node("profile-own-public", &public_href).dom_attr();
     let people_id = hydration::link_node("profile-own-people", PEOPLE_HREF).dom_attr();
     let settings_id = hydration::link_node("profile-own-settings", SETTINGS_HREF).dom_attr();
     children.push(
         view! {
-            <p class="flora-profile__links">
+            <p class="flora-profile__links flora-trellis-web-profile-links">
                 <a href=public_href data-flora-id=public_id>{public_label}</a>
                 " "
                 <a href=PEOPLE_HREF data-flora-id=people_id>{people_label}</a>
@@ -534,13 +592,12 @@ fn profile_own_children(route_key: &str, profile: ProfileOwnContent) -> Vec<AnyV
         }
         .into_any(),
     );
-    children.push(back_link(back_label));
+    children.push(profile_own_back_link(back_label));
     children
 }
 
-/// Profile post list; `None` when the profile has no posts and `required` is
-/// false. `list_class` and `item_class` carry generated trellis box classes for
-/// the public profile; the own profile passes empty strings.
+/// Profile post list box. `list_class` and `item_class` carry generated trellis
+/// box classes; `empty` renders the empty state as a row inside the list box.
 fn profile_posts_list(
     route_key: &str,
     kind: &str,
@@ -548,11 +605,16 @@ fn profile_posts_list(
     posts: Vec<ProfilePost>,
     list_class: &str,
     item_class: &str,
-    required: bool,
-) -> Option<AnyView> {
-    if posts.is_empty() && !required {
-        return None;
-    }
+    empty: Option<String>,
+) -> AnyView {
+    let empty_row = empty.map(|title| {
+        view! {
+            <li class="flora-profile__posts-empty">
+                <EmptyState title=title/>
+            </li>
+        }
+        .into_any()
+    });
     let items: Vec<AnyView> = posts
         .into_iter()
         .map(|post| {
@@ -577,14 +639,24 @@ fn profile_posts_list(
     } else {
         format!("flora-profile__posts {list_class}")
     };
-    Some(
-        view! {
-            <List class=class aria_label=Some(label) node_id=Some(list_id)>
-                {items}
-            </List>
-        }
-        .into_any(),
-    )
+    view! {
+        <List class=class aria_label=Some(label) node_id=Some(list_id)>
+            {empty_row}
+            {items}
+        </List>
+    }
+    .into_any()
+}
+
+/// Own profile back link: the shared paragraph plus its generated box class.
+fn profile_own_back_link(label: String) -> AnyView {
+    let id = hydration::link_node("back", FEED_HREF).dom_attr();
+    view! {
+        <p class="flora-profile__back flora-trellis-web-profile-back">
+            <a class="flora-nav-link" href=FEED_HREF data-flora-id=id>{label}</a>
+        </p>
+    }
+    .into_any()
 }
 
 /// Public profile back link: the shared paragraph plus its generated box class.
@@ -594,6 +666,58 @@ fn profile_back_link(label: String) -> AnyView {
         <p class="flora-profile__back flora-trellis-web-profile_username-back">
             <a class="flora-nav-link" href=FEED_HREF data-flora-id=id>{label}</a>
         </p>
+    }
+    .into_any()
+}
+
+/// `/settings` H1: the shared title plus its generated trellis box class.
+#[cfg(feature = "leptos-ssr")]
+fn settings_heading(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            heading=Some(Heading::H1)
+            class="flora-page__title flora-trellis-web-settings-title"
+        />
+    }
+    .into_any()
+}
+
+/// `/settings` intro: the shared intro plus its generated trellis box class.
+#[cfg(feature = "leptos-ssr")]
+fn settings_intro(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            tone=TextTone::Secondary
+            class="flora-page__intro flora-trellis-web-settings-intro"
+        />
+    }
+    .into_any()
+}
+
+/// Security section heading inside its declared box.
+#[cfg(feature = "leptos-ssr")]
+fn settings_security_heading(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            heading=Some(Heading::H2)
+            class="flora-trellis-web-settings-security_heading"
+        />
+    }
+    .into_any()
+}
+
+/// Security section intro inside its declared box.
+#[cfg(feature = "leptos-ssr")]
+fn settings_security_intro(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            tone=TextTone::Secondary
+            class="flora-page__intro flora-trellis-web-settings-security_intro"
+        />
     }
     .into_any()
 }
@@ -614,26 +738,32 @@ fn settings_children(settings: SettingsContent) -> Vec<AnyView> {
         disable,
         back_label,
     } = settings;
-    let mut children = vec![heading(heading_text), intro(intro_text)];
-    if let Some(error) = error {
-        children.push(view! { <p class="flora-form__error" role="alert">{error}</p> }.into_any());
+    // Both status messages are conditional, so they render inside one
+    // always-present container under the intro: the box keeps its declared
+    // height in the clean state, and neither message can become a direct grid
+    // child of `<main>` and shift the boxes below it.
+    let error_view = error
+        .map(|error| view! { <p class="flora-form__error" role="alert">{error}</p> }.into_any());
+    let notice_view = notice.map(|notice| {
+        view! { <p class="flora-form__notice" role="status">{notice}</p> }.into_any()
+    });
+    let alerts = view! {
+        <div class="flora-trellis-web-settings-alerts">{error_view}{notice_view}</div>
     }
-    if let Some(notice) = notice {
-        children
-            .push(view! { <p class="flora-form__notice" role="status">{notice}</p> }.into_any());
-    }
-    children.push(view! { <Text content=security_heading heading=Some(Heading::H2)/> }.into_any());
-    children.push(intro(security_intro));
-    children.push(settings_form_view("setup", setup, &csrf_token, &action));
-    if let Some(enrollment) = enrollment {
-        let intro_text = enrollment.intro.clone();
-        let secret_label = enrollment.secret_label.clone();
-        let secret = enrollment.secret.clone();
-        let uri_label = enrollment.uri_label.clone();
-        let uri = enrollment.uri.clone();
-        let enable = enrollment.enable;
-        children.push(intro(intro_text));
-        children.push(
+    .into_any();
+    // The one-time enrolment belongs to the setup flow, so it renders as the
+    // tail of the setup section: the enrolment state adds no grid child either.
+    let enrollment_views = enrollment.map_or_else(Vec::new, |enrollment| {
+        let EnrollmentContent {
+            intro: enrollment_intro,
+            secret_label,
+            secret,
+            uri_label,
+            uri,
+            enable,
+        } = enrollment;
+        vec![
+            intro(enrollment_intro),
             view! {
                 <p class="flora-post__meta">{secret_label}</p>
                 <p><code class="flora-settings__secret">{secret}</code></p>
@@ -641,24 +771,61 @@ fn settings_children(settings: SettingsContent) -> Vec<AnyView> {
                 <p><code class="flora-settings__secret">{uri}</code></p>
             }
             .into_any(),
-        );
-        children.push(settings_form_view("enable", enable, &csrf_token, &action));
-    }
-    children.push(settings_form_view("disable", disable, &csrf_token, &action));
-    let back_id = hydration::link_node("settings-back", PROFILE_HREF).dom_attr();
-    children.push(
-        view! {
-            <p class="flora-profile__back">
-                <a class="flora-nav-link" href=PROFILE_HREF data-flora-id=back_id>{back_label}</a>
-            </p>
-        }
-        .into_any(),
-    );
-    children
+            settings_form_view("enable", enable, &csrf_token, &action, "", Vec::new()),
+        ]
+    });
+    vec![
+        settings_heading(heading_text),
+        settings_intro(intro_text),
+        alerts,
+        settings_security_heading(security_heading),
+        settings_security_intro(security_intro),
+        settings_form_view(
+            "setup",
+            setup,
+            &csrf_token,
+            &action,
+            "flora-trellis-web-settings-setup",
+            enrollment_views,
+        ),
+        settings_form_view(
+            "disable",
+            disable,
+            &csrf_token,
+            &action,
+            "flora-trellis-web-settings-disable",
+            Vec::new(),
+        ),
+        settings_back_link(back_label),
+    ]
 }
 
+/// Settings back link: the shared paragraph plus its generated box class.
 #[cfg(feature = "leptos-ssr")]
-fn settings_form_view(key: &str, form: SettingsForm, csrf_token: &str, action: &str) -> AnyView {
+fn settings_back_link(label: String) -> AnyView {
+    let id = hydration::link_node("settings-back", PROFILE_HREF).dom_attr();
+    view! {
+        <p class="flora-profile__back flora-trellis-web-settings-back">
+            <a class="flora-nav-link" href=PROFILE_HREF data-flora-id=id>{label}</a>
+        </p>
+    }
+    .into_any()
+}
+
+/// One settings `<section>`: legend, form and any trailing section content.
+///
+/// `box_class` is the generated trellis box of a declared section; the
+/// enrolment's confirmation form passes an empty class because it is not a
+/// surface box and lives inside the setup section.
+#[cfg(feature = "leptos-ssr")]
+fn settings_form_view(
+    key: &str,
+    form: SettingsForm,
+    csrf_token: &str,
+    action: &str,
+    box_class: &str,
+    trailing: Vec<AnyView>,
+) -> AnyView {
     let SettingsForm {
         legend,
         form_id,
@@ -712,12 +879,18 @@ fn settings_form_view(key: &str, form: SettingsForm, csrf_token: &str, action: &
     form_children
         .push(view! { <Button label=submit_label button_type=ButtonType::Submit/> }.into_any());
     let section_id = hydration::item_node("settings-form", key).dom_attr();
+    let class = if box_class.is_empty() {
+        "flora-settings__section".to_string()
+    } else {
+        format!("flora-settings__section {box_class}")
+    };
     view! {
-        <section class="flora-settings__section" data-flora-id=section_id>
+        <section class=class data-flora-id=section_id>
             <Text content=legend.clone() heading=Some(Heading::H3)/>
             <Form action=action.to_string() method=FormMethod::Post aria_label=Some(legend)>
                 {form_children}
             </Form>
+            {trailing}
         </section>
     }
     .into_any()
@@ -752,38 +925,53 @@ fn people_children(route_key: &str, people: PeopleContent) -> Vec<AnyView> {
     }
     .into_any();
     let submit = view! { <Button label=submit_label button_type=ButtonType::Submit/> }.into_any();
-    let mut children = vec![
-        heading(heading_text),
-        intro(intro_text),
+    // The clear link is conditional, so it lives inside the search form instead
+    // of being a direct grid child of `<main>`: a missing grid item would shift
+    // every later box. It shares the action row with the submit button.
+    let clear = has_query.then(|| {
+        let clear_id = hydration::link_node("people-clear", PEOPLE_HREF).dom_attr();
         view! {
-            <Form action=PEOPLE_HREF method=FormMethod::Get>
-                {search}
-                {submit}
-            </Form>
+            <p class="flora-people__clear">
+                <a class="flora-nav-link" href=PEOPLE_HREF data-flora-id=clear_id>{clear_label}</a>
+            </p>
+        }
+        .into_any()
+    });
+    let mut children = vec![
+        people_heading(heading_text),
+        people_intro(intro_text),
+        view! {
+            <div class="flora-trellis-web-people-search">
+                <Form action=PEOPLE_HREF method=FormMethod::Get>
+                    {search}
+                    <div class="flora-ui-form__actions">
+                        {submit}
+                        {clear}
+                    </div>
+                </Form>
+            </div>
         }
         .into_any(),
     ];
-    if has_query {
-        let clear_id = hydration::link_node("people-clear", PEOPLE_HREF).dom_attr();
-        children.push(
-            view! {
-                <p class="flora-people__clear">
-                    <a class="flora-nav-link" href=PEOPLE_HREF data-flora-id=clear_id>{clear_label}</a>
-                </p>
-            }
-            .into_any(),
-        );
-    }
-    children.push(view! { <p class="flora-page__intro">{found}</p> }.into_any());
+    // The result sentence and the conditional empty state share one wrapper so
+    // the empty state never becomes a direct grid child of `<main>`.
+    let mut summary: Vec<AnyView> =
+        vec![view! { <p class="flora-page__intro">{found}</p> }.into_any()];
     if let Some(empty) = empty {
-        children.push(view! { <EmptyState title=empty/> }.into_any());
+        summary.push(view! { <EmptyState title=empty/> }.into_any());
     }
+    children
+        .push(view! { <div class="flora-trellis-web-people-summary">{summary}</div> }.into_any());
     if !people.is_empty() {
         let items: Vec<AnyView> = people.into_iter().map(person_card).collect();
         let list_id = hydration::list_node(route_key, "people");
         children.push(
             view! {
-                <List class="flora-people__list" aria_label=Some(results_label) node_id=Some(list_id)>
+                <List
+                    class="flora-people__list flora-trellis-web-people-list"
+                    aria_label=Some(results_label)
+                    node_id=Some(list_id)
+                >
                     {items}
                 </List>
             }
@@ -791,6 +979,30 @@ fn people_children(route_key: &str, people: PeopleContent) -> Vec<AnyView> {
         );
     }
     children
+}
+
+/// People page H1: the shared title plus its generated trellis box class.
+fn people_heading(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            heading=Some(Heading::H1)
+            class="flora-page__title flora-trellis-web-people-title"
+        />
+    }
+    .into_any()
+}
+
+/// People page intro: the shared intro plus its generated trellis box class.
+fn people_intro(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            tone=TextTone::Secondary
+            class="flora-page__intro flora-trellis-web-people-intro"
+        />
+    }
+    .into_any()
 }
 
 /// Uppercases the first character of up to two whitespace-separated words.
@@ -811,10 +1023,14 @@ fn person_card(person: PersonCard) -> AnyView {
     let link_id = hydration::link_node_scoped("person-profile", &person.href, &handle).dom_attr();
     let initials = avatar_initials(&person.name);
     view! {
-        <li data-flora-id=item_id>
+        <li class="flora-trellis-web-people-person" data-flora-id=item_id>
             <Card>
                 <Stack gap=StackGap::Fine>
-                    <Avatar display_name=person.name.clone() initials=initials/>
+                    <Avatar
+                        display_name=person.name.clone()
+                        initials=initials
+                        size=AvatarSize::Small
+                    />
                     <h2 class="flora-post__title">{person.name}</h2>
                     <p class="flora-post__meta">{handle}</p>
                     <p class="flora-post__excerpt">{person.bio}</p>
@@ -824,6 +1040,30 @@ fn person_card(person: PersonCard) -> AnyView {
                 </Stack>
             </Card>
         </li>
+    }
+    .into_any()
+}
+
+/// `/notifications` H1: the shared title plus its generated trellis box class.
+fn notifications_heading(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            heading=Some(Heading::H1)
+            class="flora-page__title flora-trellis-web-notifications-title"
+        />
+    }
+    .into_any()
+}
+
+/// `/notifications` intro: the shared intro plus its generated trellis box class.
+fn notifications_intro(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            tone=TextTone::Secondary
+            class="flora-page__intro flora-trellis-web-notifications-intro"
+        />
     }
     .into_any()
 }
@@ -841,11 +1081,14 @@ fn notifications_children(_route_key: &str, notifications: NotificationsContent)
         items,
     } = notifications;
     let is_empty = items.is_empty();
-    let mut children = vec![heading(heading_text), intro(intro_text)];
+    let mut children = vec![
+        notifications_heading(heading_text),
+        notifications_intro(intro_text),
+    ];
     children.push(
         view! {
             <p id=NOTIFICATIONS_UNREAD_ID
-                class="flora-notifications__unread"
+                class="flora-notifications__unread flora-trellis-web-notifications-unread"
                 data-flora-unread-template=unread_template
                 hidden=unread_count == 0>
                 {unread_label}
@@ -858,7 +1101,7 @@ fn notifications_children(_route_key: &str, notifications: NotificationsContent)
         .map(|item| {
             let unread = if item.unread { "true" } else { "false" };
             view! {
-                <li class="flora-notifications__item"
+                <li class="flora-notifications__item flora-trellis-web-notifications-notification"
                     data-flora-notification=item.uuid
                     data-flora-unread=unread>
                     <p class="flora-post__title">{item.text}</p>
@@ -872,7 +1115,7 @@ fn notifications_children(_route_key: &str, notifications: NotificationsContent)
     children.push(
         view! {
             <ul id=NOTIFICATIONS_LIST_ID
-                class="flora-notifications__list"
+                class="flora-notifications__list flora-trellis-web-notifications-list"
                 aria-label=list_label
                 aria-live="polite"
                 data-flora-label-error=refresh_error>
@@ -958,6 +1201,150 @@ fn rules_children(route_key: &str, rules: RulesContent) -> Vec<AnyView> {
     children
 }
 
+/// Download page H1: the shared title plus its generated trellis box class.
+fn download_heading(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            heading=Some(Heading::H1)
+            class="flora-page__title flora-trellis-web-download-title"
+        />
+    }
+    .into_any()
+}
+
+/// Download page intro: the shared intro plus its generated trellis box class.
+fn download_intro(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            tone=TextTone::Secondary
+            class="flora-page__intro flora-trellis-web-download-intro"
+        />
+    }
+    .into_any()
+}
+
+/// Download page body: the primary CTA, its version meta and the older rows.
+///
+/// The source groups the CTA and meta in `section[aria-label]` and the heading
+/// and list in `section[aria-labelledby]`. Both sections keep that semantics and
+/// are layout-transparent (`display: contents`), so every generated box class
+/// still lands on a direct grid item of `<main>` and keeps the frame-relative
+/// rectangles declared by the layout.
+fn download_children(route_key: &str, download: DownloadContent) -> Vec<AnyView> {
+    let DownloadContent {
+        heading: heading_text,
+        intro: intro_text,
+        primary_label,
+        latest,
+        older_heading,
+        download_label,
+        older,
+    } = download;
+    let cta_label = primary_label.clone();
+    let rows: Vec<AnyView> = older
+        .into_iter()
+        .map(|release| {
+            let item_id = hydration::item_node("download-version", &release.version).dom_attr();
+            let link_id =
+                hydration::link_node_scoped("download-apk", &release.apk_url, &release.version)
+                    .dom_attr();
+            let label = download_label.clone();
+            view! {
+                <li
+                    class="flora-download__row flora-trellis-web-download-version"
+                    data-flora-id=item_id
+                >
+                    <div class="flora-download__row-main">
+                        <span class="flora-download__row-version">{release.version}</span>
+                        <span class="flora-download__row-meta">{release.meta}</span>
+                    </div>
+                    <a
+                        class="flora-download__row-link"
+                        href=release.apk_url
+                        rel="noopener noreferrer"
+                        data-flora-id=link_id
+                    >
+                        {label}
+                    </a>
+                </li>
+            }
+            .into_any()
+        })
+        .collect();
+    let list_id = hydration::list_node(route_key, "download").dom_attr();
+    vec![
+        download_heading(heading_text),
+        download_intro(intro_text),
+        view! {
+            <section class="flora-download__primary" aria-label=primary_label>
+                <a
+                    class="flora-download__cta flora-trellis-web-download-cta"
+                    href=latest.apk_url
+                    rel="noopener noreferrer"
+                >
+                    <svg
+                        class="flora-download__cta-icon"
+                        viewBox="0 0 24 24"
+                        fill="currentColor"
+                        aria-hidden="true"
+                    >
+                        <path d="M17.6 9.48 19.44 6.3a.55.55 0 0 0-.95-.55l-1.88 3.26A11.3 11.3 0 0 0 12 8.4c-1.64 0-3.18.37-4.61 1.01L5.51 5.75a.55.55 0 1 0-.95.55L6.4 9.48C3.94 11.02 2.4 13.5 2.4 16.4v.4c0 .66.54 1.2 1.2 1.2h16.8c.66 0 1.2-.54 1.2-1.2v-.4c0-2.9-1.54-5.38-4-6.92ZM8.1 14.2a.9.9 0 1 1 0-1.8.9.9 0 0 1 0 1.8Zm7.8 0a.9.9 0 1 1 0-1.8.9.9 0 0 1 0 1.8Z"/>
+                    </svg>
+                    {cta_label}
+                </a>
+                <p class="flora-download__meta flora-trellis-web-download-meta">
+                    {latest.meta}
+                </p>
+            </section>
+        }
+        .into_any(),
+        view! {
+            <section class="flora-download__versions" aria-labelledby="other-versions-heading">
+                <h2
+                    id="other-versions-heading"
+                    class="flora-download__versions-heading flora-trellis-web-download-versions_heading"
+                >
+                    {older_heading}
+                </h2>
+                <ul
+                    class="flora-download__list flora-trellis-web-download-versions_list"
+                    data-flora-id=list_id
+                >
+                    {rows}
+                </ul>
+            </section>
+        }
+        .into_any(),
+    ]
+}
+
+#[cfg(feature = "leptos-ssr")]
+fn compose_heading(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            heading=Some(Heading::H1)
+            class="flora-page__title flora-trellis-web-feed_compose-title"
+        />
+    }
+    .into_any()
+}
+
+/// Compose intro: the shared intro plus its generated trellis box class.
+#[cfg(feature = "leptos-ssr")]
+fn compose_intro(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            tone=TextTone::Secondary
+            class="flora-page__intro flora-trellis-web-feed_compose-intro"
+        />
+    }
+    .into_any()
+}
+
 #[cfg(feature = "leptos-ssr")]
 fn compose_children(compose: ComposeContent) -> Vec<AnyView> {
     let ComposeContent {
@@ -977,38 +1364,69 @@ fn compose_children(compose: ComposeContent) -> Vec<AnyView> {
     } = compose;
     let form_label = label.clone();
     vec![
-        heading(heading_text),
-        view! { <p class="flora-page__intro">{intro}</p> }.into_any(),
+        compose_heading(heading_text),
+        compose_intro(intro),
+        // The wrapper owns the generated form box. Field errors render inside
+        // the field, so the conditional error state never becomes a direct grid
+        // child of `<main>` and never shifts the declared rectangle.
         view! {
-            <Form action=action method=FormMethod::Post aria_label=Some(form_label)>
-                <HiddenInput name="__flora_form_id" value=form_id/>
-                <HiddenInput name="__flora_form_token" value=form_token/>
-                <HiddenInput name="__flora_csrf" value=csrf_token/>
-                <HiddenInput name="__flora_website" value=""/>
-                <Textarea
-                    id="compose-content"
-                    name="content"
-                    label=label.clone()
-                    value=Some(value)
-                    rows=8
-                    max_length=Some(u32::try_from(max_length).unwrap_or(u32::MAX))
-                    required=true
-                    hint=Some(hint)
-                    error=error
-                />
-                <div class="flora-ui-form__actions">
-                    <Button label=submit_label button_type=ButtonType::Submit/>
-                </div>
-            </Form>
+            <div class="flora-trellis-web-feed_compose-form">
+                <Form action=action method=FormMethod::Post aria_label=Some(form_label)>
+                    <HiddenInput name="__flora_form_id" value=form_id/>
+                    <HiddenInput name="__flora_form_token" value=form_token/>
+                    <HiddenInput name="__flora_csrf" value=csrf_token/>
+                    <HiddenInput name="__flora_website" value=""/>
+                    <Textarea
+                        id="compose-content"
+                        name="content"
+                        label=label.clone()
+                        value=Some(value)
+                        rows=8
+                        max_length=Some(u32::try_from(max_length).unwrap_or(u32::MAX))
+                        required=true
+                        hint=Some(hint)
+                        error=error
+                    />
+                    <div class="flora-ui-form__actions">
+                        <Button label=submit_label button_type=ButtonType::Submit/>
+                    </div>
+                </Form>
+            </div>
         }
         .into_any(),
+        // The cancel paragraph is a 34 px inline-block link; its box carries
+        // seven fine cells so the whole link stays visible.
         view! {
-            <p class="flora-profile__links">
-                <a href=FEED_HREF>{cancel_label}</a>
+            <p class="flora-profile__links flora-trellis-web-feed_compose-cancel">
+                <a class="flora-nav-link" href=FEED_HREF>{cancel_label}</a>
             </p>
         }
         .into_any(),
     ]
+}
+
+/// Login page H1: the shared title plus its generated trellis box class.
+fn login_heading(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            heading=Some(Heading::H1)
+            class="flora-page__title flora-trellis-web-login-title"
+        />
+    }
+    .into_any()
+}
+
+/// Login page intro: the shared intro plus its generated trellis box class.
+fn login_intro(content: String) -> AnyView {
+    view! {
+        <Text
+            content=content
+            tone=TextTone::Secondary
+            class="flora-page__intro flora-trellis-web-login-intro"
+        />
+    }
+    .into_any()
 }
 
 fn login_children(login: LoginContent) -> Vec<AnyView> {
@@ -1029,10 +1447,6 @@ fn login_children(login: LoginContent) -> Vec<AnyView> {
         csrf_token,
         two_factor,
     } = login;
-    let mut children = vec![heading(heading_text), intro(intro_text)];
-    if let Some(error) = error {
-        children.push(view! { <p class="flora-form__error" role="alert">{error}</p> }.into_any());
-    }
     let mut form_children: Vec<AnyView> = vec![
         view! { <HiddenInput name="__flora_form_id" value=form_id/> }.into_any(),
         view! { <HiddenInput name="__flora_form_token" value=form_token/> }.into_any(),
@@ -1079,7 +1493,15 @@ fn login_children(login: LoginContent) -> Vec<AnyView> {
     }
     form_children
         .push(view! { <Button label=submit_label button_type=ButtonType::Submit/> }.into_any());
-    children.push(
+    // The failure message is conditional, so it lives inside the form box above
+    // the <Form>: a direct grid child that exists only in the error state would
+    // shift the declared form rectangle. The box is sized for the largest state
+    // (identifier + password + two-factor + hints + submit + error).
+    let mut form_box: Vec<AnyView> = Vec::new();
+    if let Some(error) = error {
+        form_box.push(view! { <p class="flora-form__error" role="alert">{error}</p> }.into_any());
+    }
+    form_box.push(
         view! {
             <Form action=action method=FormMethod::Post aria_label=Some(form_label)>
                 {form_children}
@@ -1087,7 +1509,11 @@ fn login_children(login: LoginContent) -> Vec<AnyView> {
         }
         .into_any(),
     );
-    children
+    vec![
+        login_heading(heading_text),
+        login_intro(intro_text),
+        view! { <div class="flora-trellis-web-login-form">{form_box}</div> }.into_any(),
+    ]
 }
 
 fn error_children(error: ErrorContent) -> Vec<AnyView> {
@@ -1270,6 +1696,64 @@ mod tests {
     }
 
     #[test]
+    fn download_body_carries_the_trellis_web_download_classes() {
+        let mut data = feed_request(1);
+        data.route = Route::Download;
+        let content = resolve(&data).expect("content");
+        let Body::Download(download) = &content.body else {
+            panic!("download body");
+        };
+        let expected_rows = download.older.len();
+        let hydration = hydration::attributes(&data).expect("hydration");
+        let html = body(content, hydration).into_view().to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-download\""));
+        for class in [
+            "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-download-title",
+            "flora-ui-text flora-ui-text--secondary flora-page__intro flora-trellis-web-download-intro",
+            "flora-download__cta flora-trellis-web-download-cta",
+            "flora-download__meta flora-trellis-web-download-meta",
+            "flora-download__versions-heading flora-trellis-web-download-versions_heading",
+            "flora-download__list flora-trellis-web-download-versions_list",
+        ] {
+            assert!(html.contains(class), "missing download class {class}");
+        }
+        assert_eq!(
+            html.matches("class=\"flora-download__row flora-trellis-web-download-version\"")
+                .count(),
+            expected_rows,
+            "one generated box class per rendered older release"
+        );
+        assert!(html.contains("aria-label=\"Скачать для Android\""));
+        assert!(html.contains("aria-labelledby=\"other-versions-heading\""));
+        assert!(html.contains("id=\"other-versions-heading\""));
+        assert!(html.contains("Скачать Flora Social"));
+        assert!(html.contains("Другие версии"));
+    }
+
+    #[test]
+    fn non_download_surfaces_stay_outside_the_download_trellis_scope() {
+        for route in [
+            Route::Feed { page: 1 },
+            Route::Rules,
+            Route::People { query: None },
+            Route::Profile {
+                username: "alice".to_string(),
+            },
+        ] {
+            let mut data = feed_request(1);
+            data.route = route;
+            let content = resolve(&data).expect("content");
+            let hydration = hydration::attributes(&data).expect("hydration");
+            let html = body(content, hydration).into_view().to_html();
+            assert!(
+                !html.contains("flora-trellis-web-download"),
+                "{} must not carry the download scope",
+                data.route.key()
+            );
+        }
+    }
+
+    #[test]
     fn profile_body_carries_the_trellis_web_profile_username_classes() {
         let mut data = feed_request(1);
         data.route = Route::Profile {
@@ -1345,6 +1829,117 @@ mod tests {
     }
 
     #[test]
+    fn people_body_carries_the_trellis_web_people_classes() {
+        let mut data = feed_request(1);
+        data.route = Route::People { query: None };
+        let content = resolve(&data).expect("content");
+        let Body::People(people) = &content.body else {
+            panic!("people body");
+        };
+        let expected_people = people.people.len();
+        let hydration = hydration::attributes(&data).expect("hydration");
+        let html = body(content, hydration).into_view().to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-people\""));
+        for class in [
+            "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-people-title",
+            "flora-ui-text flora-ui-text--secondary flora-page__intro flora-trellis-web-people-intro",
+            "flora-trellis-web-people-search",
+            "flora-trellis-web-people-summary",
+            "flora-ui-list flora-people__list flora-trellis-web-people-list",
+        ] {
+            assert!(html.contains(class), "missing people class {class}");
+        }
+        assert_eq!(
+            html.matches("class=\"flora-trellis-web-people-person\"")
+                .count(),
+            expected_people,
+            "one generated box class per rendered person"
+        );
+    }
+
+    #[test]
+    fn people_conditional_elements_stay_inside_their_boxes() {
+        let origin = "https://social.flora-s.net".to_string();
+        let filtered = PageData::new(
+            Route::People {
+                query: Some("ali".to_string()),
+            },
+            Locale::En,
+            origin.clone(),
+            Theme::Dark,
+        );
+        let filtered_html = body(
+            resolve(&filtered).expect("filtered people"),
+            hydration::attributes(&filtered).expect("hydration"),
+        )
+        .into_view()
+        .to_html();
+        let form_start = filtered_html.find("<form").expect("search form");
+        let form_end = form_start
+            + filtered_html[form_start..]
+                .find("</form>")
+                .expect("form end");
+        let clear_at = filtered_html
+            .find("flora-people__clear")
+            .expect("clear link");
+        assert!(
+            clear_at > form_start && clear_at < form_end,
+            "the clear-search link belongs to the search form"
+        );
+
+        let empty = PageData::new(
+            Route::People {
+                query: Some("nobody".to_string()),
+            },
+            Locale::En,
+            origin,
+            Theme::Dark,
+        );
+        let empty_html = body(
+            resolve(&empty).expect("empty people"),
+            hydration::attributes(&empty).expect("hydration"),
+        )
+        .into_view()
+        .to_html();
+        let summary_open = empty_html
+            .find("class=\"flora-trellis-web-people-summary\"")
+            .expect("summary wrapper");
+        let summary_close = summary_open
+            + empty_html[summary_open..]
+                .find("</div>")
+                .expect("summary end");
+        let empty_state_at = empty_html
+            .find("flora-ui-empty-state")
+            .expect("empty state");
+        assert!(
+            empty_state_at > summary_open && empty_state_at < summary_close,
+            "the empty state belongs to the summary wrapper"
+        );
+    }
+
+    #[test]
+    fn non_people_surfaces_stay_outside_the_people_trellis_scope() {
+        for route in [
+            Route::Feed { page: 1 },
+            Route::Rules,
+            Route::Profile {
+                username: "alice".to_string(),
+            },
+        ] {
+            let mut data = feed_request(1);
+            data.route = route;
+            let content = resolve(&data).expect("content");
+            let hydration = hydration::attributes(&data).expect("hydration");
+            let html = body(content, hydration).into_view().to_html();
+            assert!(
+                !html.contains("flora-trellis-web-people"),
+                "{} must not carry the people trellis scope",
+                data.route.key()
+            );
+        }
+    }
+
+    #[test]
     fn body_wraps_the_router_hydration_root() {
         // The client router adopts `main_body` after replacing `<main>`; the
         // served main must be exactly that view, or every route transition
@@ -1384,6 +1979,19 @@ mod tests {
                 account: Some(AccountRender {
                     csrf_token: "csrf-value".to_string(),
                 }),
+                settings: None,
+                compose: None,
+                notifications: None,
+            },
+            PageData {
+                route: Route::People {
+                    query: Some("ali".to_string()),
+                },
+                locale: Locale::En,
+                origin: "https://social.flora-s.net".to_string(),
+                theme: Theme::Dark,
+                login: None,
+                account: None,
                 settings: None,
                 compose: None,
                 notifications: None,
@@ -1453,13 +2061,17 @@ mod tests {
         )
         .into_view()
         .to_html();
-        assert!(html.contains("class=\"flora-ui-list flora-people__list\""));
+        assert!(
+            html.contains(
+                "class=\"flora-ui-list flora-people__list flora-trellis-web-people-list\""
+            )
+        );
         assert!(html.contains("Found: 3"));
         assert_eq!(
-            html.matches("class=\"flora-ui-avatar flora-ui-avatar--medium\"")
+            html.matches("class=\"flora-ui-avatar flora-ui-avatar--small\"")
                 .count(),
             3,
-            "one avatar per pilot profile"
+            "one compact avatar per pilot profile"
         );
         assert!(html.contains("role=\"img\" aria-label=\"Alice\""));
         assert!(
@@ -1490,6 +2102,76 @@ mod tests {
         assert!(empty_html.contains("<h2 class=\"flora-ui-empty-state__title\""));
         assert!(empty_html.contains("Found: 0"));
         assert!(!empty_html.contains("flora-ui-list flora-people__list"));
+    }
+
+    #[test]
+    fn person_cards_keep_every_field_and_link_inside_the_list_item() {
+        let data = PageData::new(
+            Route::People { query: None },
+            Locale::En,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        let html = body(
+            resolve(&data).expect("people"),
+            hydration::attributes(&data).expect("hydration"),
+        )
+        .into_view()
+        .to_html();
+        let mut cursor = 0;
+        for (name, handle, bio, href) in [
+            (
+                "Alice",
+                "@alice",
+                "Building small tools and reading too much.",
+                "/profile/alice",
+            ),
+            (
+                "Bob",
+                "@bob",
+                "Coffee, code, and long walks.",
+                "/profile/bob",
+            ),
+            (
+                "Carol",
+                "@carol",
+                "Design systems and typography.",
+                "/profile/carol",
+            ),
+        ] {
+            let class_at = html[cursor..]
+                .find("class=\"flora-trellis-web-people-person\"")
+                .map(|at| cursor + at)
+                .expect("person list item class");
+            let start = html[..class_at].rfind("<li ").expect("person list item");
+            let end = start + html[start..].find("</li>").expect("person item end");
+            let item = &html[start..end];
+            assert!(
+                item.contains("class=\"flora-ui-avatar flora-ui-avatar--small\""),
+                "{name} keeps the compact avatar inside the list item"
+            );
+            assert!(
+                item.contains(&format!("<h2 class=\"flora-post__title\">{name}</h2>")),
+                "{name} keeps the name inside the list item"
+            );
+            assert!(
+                item.contains(&format!("<p class=\"flora-post__meta\">{handle}</p>")),
+                "{name} keeps the handle inside the list item"
+            );
+            assert!(
+                item.contains(&format!("<p class=\"flora-post__excerpt\">{bio}</p>")),
+                "{name} keeps the bio inside the list item"
+            );
+            assert!(
+                item.contains(&format!("href=\"{href}\"")),
+                "{name} keeps the profile link inside the list item"
+            );
+            assert!(
+                item.contains(&format!("Open profile of {name}</a>")),
+                "{name} keeps the visible profile link label inside the list item"
+            );
+            cursor = end;
+        }
     }
 
     #[test]
@@ -1608,7 +2290,13 @@ mod tests {
         .into_view()
         .to_html();
         assert!(empty_own_html.contains("<section class=\"flora-ui-empty-state\""));
-        assert!(!empty_own_html.contains("flora-ui-list flora-profile__posts"));
+        assert!(empty_own_html.contains(
+            "class=\"flora-ui-list flora-profile__posts flora-trellis-web-profile-list\""
+        ));
+        assert!(
+            !empty_own_html.contains("flora-trellis-web-profile-profile_post"),
+            "an empty own profile list has no rows"
+        );
     }
 
     #[test]
@@ -1690,7 +2378,11 @@ mod tests {
             .to_html();
         assert!(html.contains("href=\"/notifications\""));
         assert!(html.contains("aria-current=\"page\""));
-        assert!(html.contains("class=\"flora-notifications__list\""));
+        assert!(
+            html.contains(
+                "class=\"flora-notifications__list flora-trellis-web-notifications-list\""
+            )
+        );
         assert!(html.contains("data-flora-notification=\"44444444-4444-4444-8444-444444444444\""));
         assert!(html.contains("data-flora-unread=\"true\""));
         assert!(html.contains("data-flora-unread-template=\"Unread: {count}\""));
@@ -1718,6 +2410,95 @@ mod tests {
     }
 
     #[test]
+    fn notifications_body_carries_the_trellis_web_notifications_classes() {
+        let origin = "https://social.flora-s.net".to_string();
+        let mut data = PageData::new(Route::Notifications, Locale::En, origin, Theme::Dark);
+        data.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        data.notifications = Some(NotificationsRender {
+            items: vec![
+                NotificationRow {
+                    uuid: "44444444-4444-4444-8444-444444444444".to_string(),
+                    text: "Alice liked your post".to_string(),
+                    is_read: false,
+                },
+                NotificationRow {
+                    uuid: "55555555-5555-4555-8555-555555555555".to_string(),
+                    text: "Bob started following you".to_string(),
+                    is_read: false,
+                },
+            ],
+            unread: 2,
+        });
+        let hydration = hydration::attributes(&data).expect("hydration");
+        let html = body(resolve(&data).expect("notifications"), hydration)
+            .into_view()
+            .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-notifications\""));
+        for class in [
+            "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-notifications-title",
+            "flora-ui-text flora-ui-text--secondary flora-page__intro flora-trellis-web-notifications-intro",
+            "flora-notifications__unread flora-trellis-web-notifications-unread",
+            "flora-notifications__list flora-trellis-web-notifications-list",
+        ] {
+            assert!(html.contains(class), "missing notifications class {class}");
+        }
+        assert_eq!(
+            html.matches(
+                "class=\"flora-notifications__item flora-trellis-web-notifications-notification\""
+            )
+            .count(),
+            2,
+            "one generated box class per rendered notification"
+        );
+        // The empty label and the refresh status stay unboxed: the live refresh
+        // owns them by id, and a generated class there would place a hidden
+        // element on the trellis.
+        assert!(!html.contains("flora-trellis-web-notifications-empty"));
+        assert!(!html.contains("flora-trellis-web-notifications-status"));
+        for id in [
+            NOTIFICATIONS_LIST_ID,
+            NOTIFICATIONS_EMPTY_ID,
+            NOTIFICATIONS_UNREAD_ID,
+            NOTIFICATIONS_STATUS_ID,
+        ] {
+            assert!(html.contains(&format!("id=\"{id}\"")), "missing {id}");
+        }
+        assert!(html.contains("aria-live=\"polite\""));
+        assert!(html.contains("data-flora-unread-template=\"Unread: {count}\""));
+        assert!(html.contains("data-flora-label-error="));
+        assert!(html.contains("data-flora-unread=\"true\""));
+        assert!(html.contains("Unread: 2"));
+    }
+
+    #[test]
+    fn non_notifications_surfaces_stay_outside_the_notifications_trellis_scope() {
+        for route in [
+            Route::Feed { page: 1 },
+            Route::Profile {
+                username: "alice".to_string(),
+            },
+            Route::People { query: None },
+            Route::Rules,
+            Route::Error {
+                kind: ErrorKind::NotFound,
+            },
+        ] {
+            let mut data = feed_request(1);
+            data.route = route;
+            let content = resolve(&data).expect("content");
+            let hydration = hydration::attributes(&data).expect("hydration");
+            let html = body(content, hydration).into_view().to_html();
+            assert!(
+                !html.contains("flora-trellis-web-notifications"),
+                "{} must not carry the notifications trellis scope",
+                data.route.key()
+            );
+        }
+    }
+
+    #[test]
     fn the_own_profile_renders_viewer_posts_and_linked_chrome() {
         let mut data = PageData::new(
             Route::ProfileOwn,
@@ -1737,9 +2518,12 @@ mod tests {
         assert!(html.contains("Alice"));
         assert!(html.contains("@alice"));
         assert!(html.contains("Your posts"));
-        assert!(html.contains("class=\"flora-ui-list flora-profile__posts\""));
+        assert!(html.contains(
+            "class=\"flora-ui-list flora-profile__posts flora-trellis-web-profile-list\""
+        ));
         assert_eq!(
-            html.matches("class=\"flora-ui-card\"").count(),
+            html.matches("class=\"flora-ui-card flora-trellis-web-profile-profile_post\"")
+                .count(),
             3,
             "the viewer fixture has three posts"
         );
@@ -1765,6 +2549,48 @@ mod tests {
         assert!(
             !signed_out.contains("href=\"/profile\""),
             "signed-out chrome must not advertise the authenticated route"
+        );
+    }
+
+    #[test]
+    fn own_profile_body_carries_the_trellis_web_profile_classes() {
+        let mut data = PageData::new(
+            Route::ProfileOwn,
+            Locale::En,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        data.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        let html = body(
+            resolve(&data).expect("own profile"),
+            hydration::attributes(&data).expect("hydration"),
+        )
+        .into_view()
+        .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-profile\""));
+        for class in [
+            "class=\"flora-trellis-web-profile-avatar\"",
+            "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-profile-title",
+            "flora-page__intro flora-trellis-web-profile-handle",
+            "flora-profile__bio flora-trellis-web-profile-bio",
+            "flora-ui-text flora-ui-text--primary flora-trellis-web-profile-posts_heading",
+            "flora-ui-list flora-profile__posts flora-trellis-web-profile-list",
+            "flora-profile__links flora-trellis-web-profile-links",
+            "flora-profile__back flora-trellis-web-profile-back",
+        ] {
+            assert!(html.contains(class), "missing own profile class {class}");
+        }
+        assert_eq!(
+            html.matches("class=\"flora-ui-card flora-trellis-web-profile-profile_post\"")
+                .count(),
+            3,
+            "one generated box class per viewer post"
+        );
+        assert!(
+            !html.contains("flora-trellis-web-profile_username"),
+            "the own profile must not carry the public profile scope"
         );
     }
 
@@ -1821,6 +2647,19 @@ mod tests {
         assert!(html.contains("role=\"alert\""));
         assert!(html.contains("JBSWY3DPEHPK3PXP"));
         assert!(html.contains("otpauth://totp/Flora:alice"));
+        assert!(html.contains("class=\"flora-page flora-trellis-web-settings\""));
+        for class in [
+            "flora-page__title flora-trellis-web-settings-title",
+            "flora-page__intro flora-trellis-web-settings-intro",
+            "class=\"flora-trellis-web-settings-alerts\"",
+            "flora-trellis-web-settings-security_heading",
+            "flora-page__intro flora-trellis-web-settings-security_intro",
+            "flora-settings__section flora-trellis-web-settings-setup",
+            "flora-settings__section flora-trellis-web-settings-disable",
+            "flora-profile__back flora-trellis-web-settings-back",
+        ] {
+            assert!(html.contains(class), "missing settings class {class}");
+        }
         assert!(
             !html.contains("href=\"otpauth://"),
             "the setup link is rendered as text, not as navigation"
@@ -1876,6 +2715,175 @@ mod tests {
             !html.contains("data-flora-payload") && !html.contains("data-flora-view"),
             "an SSR-only route must not carry a hydration payload"
         );
+    }
+
+    fn login_request(error: Option<LoginErrorKind>, two_factor: bool) -> PageData {
+        let mut data = PageData::new(
+            Route::Login,
+            Locale::En,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        data.login = Some(LoginRender {
+            action: "/login".to_string(),
+            form_id: if two_factor {
+                "login-two-factor"
+            } else {
+                "login"
+            }
+            .to_string(),
+            form_token: "f1.token".to_string(),
+            csrf_token: "csrf-token".to_string(),
+            error,
+            two_factor,
+        });
+        data
+    }
+
+    /// Tag names of the fragment's top-level elements, in document order.
+    ///
+    /// Text, Leptos `<!>` anchors and comments are skipped; tags are scanned
+    /// with quote awareness so an attribute value cannot break the depth count.
+    fn top_level_tags(html: &str) -> Vec<String> {
+        const VOID: [&str; 6] = ["input", "img", "br", "hr", "meta", "link"];
+        let bytes = html.as_bytes();
+        let mut tags = Vec::new();
+        let mut depth = 0_usize;
+        let mut index = 0_usize;
+        while index < bytes.len() {
+            if bytes[index] != b'<' {
+                index += 1;
+                continue;
+            }
+            if html[index..].starts_with("<!") {
+                index += html[index..].find('>').map_or(1, |end| end + 1);
+                continue;
+            }
+            let closing = html[index..].starts_with("</");
+            let name_start = index + if closing { 2 } else { 1 };
+            let mut cursor = name_start;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_alphanumeric() {
+                cursor += 1;
+            }
+            let name = html[name_start..cursor].to_ascii_lowercase();
+            let mut tag_end = cursor;
+            let mut quote = None;
+            while tag_end < bytes.len() {
+                let byte = bytes[tag_end];
+                match quote {
+                    Some(expected) => {
+                        if byte == expected {
+                            quote = None;
+                        }
+                    }
+                    None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+                    None if byte == b'>' => break,
+                    None => {}
+                }
+                tag_end += 1;
+            }
+            let self_closing = html[cursor..tag_end].trim_end().ends_with('/');
+            if closing {
+                depth = depth.saturating_sub(1);
+            } else if self_closing || VOID.contains(&name.as_str()) {
+                if depth == 0 {
+                    tags.push(name);
+                }
+            } else {
+                if depth == 0 {
+                    tags.push(name.clone());
+                }
+                depth += 1;
+            }
+            index = tag_end + 1;
+        }
+        tags
+    }
+
+    /// Slice of the element carrying `class`, from its opening tag to its
+    /// closing tag, counting nested elements of the same name.
+    fn element_slice<'a>(html: &'a str, tag: &str, class: &str) -> &'a str {
+        let marker = format!("<{tag} class=\"{class}\"");
+        let start = html.find(&marker).expect("element opening tag");
+        let open = format!("<{tag}");
+        let close = format!("</{tag}>");
+        let mut depth = 1_usize;
+        let mut cursor = start + html[start..].find('>').expect("opening tag end") + 1;
+        loop {
+            let next_open = html[cursor..].find(&open).map(|at| cursor + at);
+            let next_close = html[cursor..].find(&close).map(|at| cursor + at);
+            let open_first = match (next_open, next_close) {
+                (Some(open_at), Some(close_at)) => open_at < close_at,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => panic!("element {tag}.{class} is not closed"),
+            };
+            if open_first {
+                depth += 1;
+                cursor = next_open.expect("opening tag") + open.len();
+            } else {
+                depth -= 1;
+                let close_at = next_close.expect("closing tag");
+                if depth == 0 {
+                    return &html[start..close_at + close.len()];
+                }
+                cursor = close_at + close.len();
+            }
+        }
+    }
+
+    #[test]
+    fn login_body_carries_the_trellis_web_login_classes() {
+        let data = login_request(Some(LoginErrorKind::InvalidCredentials), false);
+        let content = resolve(&data).expect("login");
+        let html = body(content.clone(), HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-login\""));
+        for class in [
+            "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-login-title",
+            "flora-ui-text flora-ui-text--secondary flora-page__intro flora-trellis-web-login-intro",
+            "class=\"flora-trellis-web-login-form\"",
+        ] {
+            assert!(html.contains(class), "missing login class {class}");
+        }
+        let main_html = main_body_html(content);
+        let form_box = element_slice(&main_html, "div", "flora-trellis-web-login-form");
+        let error_at = form_box.find("class=\"flora-form__error\"").expect("error");
+        let form_at = form_box.find("<form").expect("credential form");
+        assert!(
+            error_at < form_at,
+            "the failure message sits above the form inside its box"
+        );
+        assert!(form_box.contains("id=\"login-identifier\""));
+        assert!(form_box.contains("id=\"login-password\""));
+        assert!(form_box.contains("type=\"submit\""));
+    }
+
+    #[test]
+    fn login_two_factor_state_keeps_the_extra_field_inside_the_form_box() {
+        let ordinary = main_body_html(resolve(&login_request(None, false)).expect("login"));
+        let challenge = main_body_html(
+            resolve(&login_request(Some(LoginErrorKind::InvalidTwoFactor), true))
+                .expect("two-factor login"),
+        );
+        for html in [&ordinary, &challenge] {
+            assert_eq!(
+                top_level_tags(html),
+                ["h1", "p", "div"],
+                "the login page always has exactly three grid children of main"
+            );
+        }
+        let form_box = element_slice(&challenge, "div", "flora-trellis-web-login-form");
+        assert!(
+            form_box.contains("id=\"login-two-factor\""),
+            "the TOTP field belongs to the same form box as the credentials"
+        );
+        assert!(
+            form_box.contains("role=\"alert\" class=\"flora-form__error\""),
+            "the failure message stays inside the form box"
+        );
+        assert!(form_box.contains("type=\"submit\""));
     }
 
     #[test]
