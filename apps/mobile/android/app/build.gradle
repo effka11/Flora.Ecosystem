@@ -130,6 +130,7 @@ android {
     }
     buildTypes {
         debug {
+            applicationIdSuffix ".dev"
             signingConfig signingConfigs.debug
         }
         release {
@@ -155,6 +156,13 @@ android {
     }
     buildFeatures {
         compose true
+    }
+    sourceSets {
+        debug {
+            // Generated Kotlin tokens consumed by the debug Compose shell
+            // (FloraDesignTokens.GRID_FINE_PX is the single fine-cell step).
+            java.srcDir file("../../../../libs/flora_tokens/generated")
+        }
     }
 }
 

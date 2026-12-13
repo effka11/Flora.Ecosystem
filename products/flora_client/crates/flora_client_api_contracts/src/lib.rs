@@ -34,6 +34,11 @@
 //!   (`NotificationItemDto`/`NotificationsPageDto`/`NotificationsUnreadDto`) from
 //!   `artifacts/contracts/notifications/notifications.schema.json`. Owner
 //!   `flora-notifications-contracts`; the Rust shell consumes it (P6-2m).
+//! - [`generated::communities`] — generated copy of the communities recommendation page
+//!   (`RecommendedCommunitiesDto`/`CommunityCardDto`) from
+//!   `artifacts/contracts/communities/communities.schema.json`. Owner `flora-content`
+//!   (`CommunityRecommendationService`); the shell and the mobile UI read
+//!   `/api/auth/communities/recommended` (165a).
 //!
 //! Deliberately absent in this scaffold (`documents/plan/w0b_scaffold_plan.md` §3, item P1-2):
 //!
@@ -49,6 +54,7 @@ pub mod generated {
     include!("generated/auth.rs");
     include!("generated/epoch_check.rs");
     include!("generated/feed.rs");
+    include!("generated/communities.rs");
 
     /// Origin-bridge exchange DTOs; a nested module keeps its generated
     /// `error::ConversionError` from colliding with the feed copy.
@@ -80,10 +86,10 @@ pub use generated::notifications::{
     NotificationItemDto, NotificationsPageDto, NotificationsUnreadDto,
 };
 pub use generated::{
-    CreatePostRequest, CreatePostResponse, DisableTwoFactorRequest, FeedPageDto, FeedPostDto,
-    FollowedReposterDto, FscpEpochCheckRequest, FscpEpochCheckResponse, LoginRequest,
-    LoginResponse, MeResponse, PostVideoDto, PostVideoStatus, RefreshRequest,
-    TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
+    CommunityCardDto, CreatePostRequest, CreatePostResponse, DisableTwoFactorRequest, FeedPageDto,
+    FeedPostDto, FollowedReposterDto, FscpEpochCheckRequest, FscpEpochCheckResponse, LoginRequest,
+    LoginResponse, MeResponse, PostVideoDto, PostVideoStatus, RecommendedCommunitiesDto,
+    RefreshRequest, TwoFactorChallengeResponse, TwoFactorCodeRequest, TwoFactorPasswordRequest,
     TwoFactorSetupResponse,
 };
 
@@ -176,6 +182,77 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    fn communities_fixture(name: &str) -> String {
+        let path = format!(
+            "{}/../../../../artifacts/contracts/communities/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    #[test]
+    fn communities_recommendation_fixtures_round_trip_through_the_generated_copy() {
+        for name in ["recommended.green.json", "recommended.empty.green.json"] {
+            let expected: serde_json::Value =
+                serde_json::from_str(&communities_fixture(name)).expect("fixture is JSON");
+            let page: RecommendedCommunitiesDto = serde_json::from_value(expected.clone())
+                .unwrap_or_else(|error| panic!("{name}: fixture rejected: {error}"));
+            assert_eq!(
+                serde_json::to_value(&page).expect("page serializes"),
+                expected,
+                "{name} does not round-trip"
+            );
+        }
+    }
+
+    #[test]
+    fn communities_card_keeps_an_explicit_null_avatar_and_an_unsigned_counter() {
+        let page: RecommendedCommunitiesDto =
+            serde_json::from_str(&communities_fixture("recommended.green.json"))
+                .expect("green page parses");
+
+        assert_eq!(page.items.len(), 2);
+        assert!(page.items[0].avatar_uuid.is_some());
+        assert!(page.items[1].avatar_uuid.is_none());
+        assert_eq!(page.items[0].member_count, 48);
+        assert_eq!(page.items[1].member_count, 0);
+        let serialized = serde_json::to_value(&page).expect("page serializes");
+        assert_eq!(
+            serialized["items"][1]["avatarUuid"],
+            serde_json::Value::Null
+        );
+
+        let empty: RecommendedCommunitiesDto =
+            serde_json::from_str(&communities_fixture("recommended.empty.green.json"))
+                .expect("empty page parses");
+        assert!(empty.items.is_empty());
+    }
+
+    #[test]
+    fn communities_red_fixtures_are_rejected_by_the_generated_copy() {
+        assert!(
+            serde_json::from_str::<RecommendedCommunitiesDto>(&communities_fixture(
+                "recommended.red.unknown_field.json",
+            ))
+            .is_err(),
+            "the recommendation page is closed"
+        );
+        assert!(
+            serde_json::from_str::<CommunityCardDto>(&communities_fixture(
+                "community_card.red.missing_slug.json",
+            ))
+            .is_err(),
+            "slug is required"
+        );
+        assert!(
+            serde_json::from_str::<CommunityCardDto>(&communities_fixture(
+                "community_card.red.negative_member_count.json",
+            ))
+            .is_err(),
+            "memberCount is unsigned"
+        );
     }
 
     #[test]

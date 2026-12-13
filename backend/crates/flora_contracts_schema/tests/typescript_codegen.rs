@@ -5,7 +5,7 @@ use std::fs;
 
 use flora_contracts_schema::schema;
 
-const GENERATED_TS: [(&str, &str); 4] = [
+const GENERATED_TS: [(&str, &str); 5] = [
     (
         schema::AUTH_SCHEMA,
         "packages/flora_client_core/src/contracts/generated/auth.ts",
@@ -21,6 +21,10 @@ const GENERATED_TS: [(&str, &str); 4] = [
     (
         schema::FEED_SCHEMA,
         "packages/flora_client_core/src/contracts/generated/feed.ts",
+    ),
+    (
+        schema::COMMUNITIES_SCHEMA,
+        "packages/flora_client_core/src/contracts/generated/communities.ts",
     ),
 ];
 
@@ -95,6 +99,18 @@ fn contracts_index_exports_the_feed_module_as_a_namespace() {
 
     assert!(
         index.contains("export * as feedWire from \"./generated/feed.js\";"),
+        "{index}"
+    );
+}
+
+#[test]
+fn contracts_index_exports_the_communities_module_as_a_namespace() {
+    // `contracts/communities.ts` is the normalized, tolerant client view; the generated wire copy
+    // would collide with its `CommunityListItemDto` family if it were re-exported flat.
+    let index = read_generated("packages/flora_client_core/src/contracts/index.ts");
+
+    assert!(
+        index.contains("export * as communitiesWire from \"./generated/communities.js\";"),
         "{index}"
     );
 }

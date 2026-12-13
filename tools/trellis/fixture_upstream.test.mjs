@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
   classifyRequest,
+  COMMUNITIES_RECOMMENDED_BODY,
   createFixtureServer,
   DEFAULT_PORT,
   FIXTURE_PASSWORD,
@@ -146,6 +147,32 @@ test("the fixture inbox is the non-empty measured state", () => {
   assert.deepEqual(JSON.parse(NOTIFICATIONS_UNREAD_BODY), { unreadCount: 2 });
 });
 
+test("the fixture recommendation page is the two-card measured state", () => {
+  const page = JSON.parse(COMMUNITIES_RECOMMENDED_BODY);
+  assert.deepEqual(Object.keys(page).sort(), [
+    "expiresAt",
+    "generatedAt",
+    "items",
+  ]);
+  assert.equal(
+    page.items.length,
+    2,
+    "the repeat rule needs two measurable rows",
+  );
+  assert.equal(page.items[0].memberCount, 48);
+  assert.equal(page.items[1].memberCount, 0);
+  assert.equal(page.items[1].avatarUuid, null);
+  for (const card of page.items) {
+    assert.deepEqual(Object.keys(card).sort(), [
+      "avatarUuid",
+      "communityId",
+      "memberCount",
+      "name",
+      "slug",
+    ]);
+  }
+});
+
 test("classifyRequest maps the upstream routes", () => {
   assert.equal(classifyRequest("POST", "/api/auth/login"), "login");
   assert.equal(classifyRequest("POST", "/api/auth/refresh"), "refresh");
@@ -160,6 +187,10 @@ test("classifyRequest maps the upstream routes", () => {
     "notifications-unread",
   );
   assert.equal(classifyRequest("GET", "/api/notifications"), "notifications");
+  assert.equal(
+    classifyRequest("GET", "/api/auth/communities/recommended"),
+    "communities-recommended",
+  );
   assert.equal(classifyRequest("GET", "/api/auth/me/2fa"), "not-found");
   assert.equal(classifyRequest("POST", "/api/auth/notifications"), "not-found");
 });
@@ -247,6 +278,14 @@ test("the fixture serves the frozen upstream routes", async (context) => {
   const alias = await fetch(json("/api/notifications"));
   assert.equal(alias.status, 200);
   assert.deepEqual(await alias.json(), rows);
+
+  const recommended = await fetch(
+    json("/api/auth/communities/recommended?take=30"),
+  );
+  assert.equal(recommended.status, 200);
+  const recommendationPage = await recommended.json();
+  assert.equal(recommendationPage.items.length, 2);
+  assert.equal(recommendationPage.items[0].name, "Rustaceans");
 
   const logout = await fetch(json("/api/auth/logout"), { method: "POST" });
   assert.equal(logout.status, 204);

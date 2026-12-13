@@ -15,3 +15,5 @@ export * from "./franking.js";
 export * from "./generated/index.js";
 // Wire copy of `/feed`; a flat re-export would collide with the normalized `./feed.js` types.
 export * as feedWire from "./generated/feed.js";
+// Wire copy of `/communities/recommended`; the normalized `./communities.js` types keep their semantics.
+export * as communitiesWire from "./generated/communities.js";

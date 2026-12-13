@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -24,8 +25,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -34,32 +39,29 @@ import social.flora.mobile.shell.auth.DebugShellAuthGateway
 import social.flora.mobile.shell.auth.ShellSessionController
 import social.flora.mobile.shell.auth.ShellSessionState
 
-private enum class FloraShellScreen {
-    Welcome,
-    SignIn,
-    Tabs,
-    About,
-}
-
 /**
- * Debug-only native shell: Welcome -> SignIn/Tabs/About over a pure session
- * reducer. Authentication is not implemented; [DebugShellAuthGateway] always
- * reports `Unavailable` until the DPoP token-binding gate closes.
+ * Debug-only native shell: Welcome -> SignIn/Tabs/About/NotFound/UpgradeRequired/
+ * Contribute/CompleteProfile over a pure session reducer. Authentication is not
+ * implemented; [DebugShellAuthGateway] always reports `Unavailable` until the DPoP
+ * token-binding gate closes.
+ *
+ * Navigation state is hoisted to the host (`FloraShellActivity`), so the
+ * debug-only `flora_shell_screen` intent extra can start and re-target the shell
+ * deterministically.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
-fun FloraShellApp() {
+internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShellScreen) -> Unit) {
     val session = remember { mutableStateOf<ShellSessionState>(ShellSessionState.SignedOut) }
     val controller = remember {
         ShellSessionController(DebugShellAuthGateway) { next -> session.value = next }
     }
     val scope = rememberCoroutineScope()
 
-    var screen by remember { mutableStateOf(FloraShellScreen.Welcome) }
     var tab by remember { mutableStateOf(FloraShellTab.Chats) }
 
     fun returnToWelcome() {
-        screen = FloraShellScreen.Welcome
+        onScreenChange(FloraShellScreen.Welcome)
     }
 
     BackHandler(enabled = screen != FloraShellScreen.Welcome) {
@@ -67,11 +69,18 @@ fun FloraShellApp() {
     }
 
     Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .semantics { testTagsAsResourceId = true }
+            .testTag("shell_root"),
         topBar = {
             TopAppBar(
+                modifier = Modifier
+                    .height(FloraShellGrid.cells(FloraShellGrid.TOP_BAR_HEIGHT))
+                    .testTag("top_bar"),
                 title = { Text(titleFor(screen)) },
                 navigationIcon = {
-                    if (screen == FloraShellScreen.SignIn || screen == FloraShellScreen.About) {
+                    if (screen != FloraShellScreen.Welcome && screen != FloraShellScreen.Tabs) {
                         IconButton(onClick = { returnToWelcome() }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -94,9 +103,9 @@ fun FloraShellApp() {
         when (screen) {
             FloraShellScreen.Welcome -> WelcomeScreen(
                 modifier = contentModifier,
-                onSignIn = { screen = FloraShellScreen.SignIn },
-                onContinue = { screen = FloraShellScreen.Tabs },
-                onAbout = { screen = FloraShellScreen.About },
+                onSignIn = { onScreenChange(FloraShellScreen.SignIn) },
+                onContinue = { onScreenChange(FloraShellScreen.Tabs) },
+                onAbout = { onScreenChange(FloraShellScreen.About) },
             )
 
             FloraShellScreen.SignIn -> SignInScreen(
@@ -111,7 +120,7 @@ fun FloraShellApp() {
                 modifier = contentModifier,
                 tab = tab,
                 session = session.value,
-                onSignIn = { screen = FloraShellScreen.SignIn },
+                onSignIn = { onScreenChange(FloraShellScreen.SignIn) },
                 onSignOut = {
                     controller.signOut()
                     returnToWelcome()
@@ -119,6 +128,20 @@ fun FloraShellApp() {
             )
 
             FloraShellScreen.About -> AboutScreen(modifier = contentModifier)
+
+            FloraShellScreen.NotFound -> NotFoundScreen(
+                modifier = contentModifier,
+                onHome = { returnToWelcome() },
+            )
+
+            FloraShellScreen.UpgradeRequired -> UpgradeRequiredScreen(modifier = contentModifier)
+
+            FloraShellScreen.Contribute -> ContributeScreen(modifier = contentModifier)
+
+            FloraShellScreen.CompleteProfile -> CompleteProfileScreen(
+                modifier = contentModifier,
+                onBack = { onScreenChange(FloraShellScreen.SignIn) },
+            )
         }
     }
 }
@@ -129,6 +152,10 @@ private fun titleFor(screen: FloraShellScreen): String = stringResource(
         FloraShellScreen.Welcome, FloraShellScreen.Tabs -> R.string.flora_shell_title
         FloraShellScreen.SignIn -> R.string.flora_shell_sign_in_title
         FloraShellScreen.About -> R.string.flora_shell_about_title
+        FloraShellScreen.NotFound -> R.string.flora_shell_not_found_bar_title
+        FloraShellScreen.UpgradeRequired -> R.string.flora_shell_upgrade_bar_title
+        FloraShellScreen.Contribute -> R.string.flora_shell_contribute_bar_title
+        FloraShellScreen.CompleteProfile -> R.string.flora_shell_complete_profile_bar_title
     },
 )
 

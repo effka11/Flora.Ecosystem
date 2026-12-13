@@ -50,6 +50,7 @@ pub mod auth_upstream;
 pub mod bridge_gate;
 pub mod bridge_ticket;
 pub mod bridge_token;
+pub mod communities_upstream;
 pub mod content_upstream;
 pub mod cookies;
 pub mod csp;
@@ -111,6 +112,11 @@ pub use bridge_token::{
     BRIDGE_TOKEN_AUDIENCE, BRIDGE_TOKEN_TTL_SECONDS, BridgeTokenBinding, BridgeTokenError,
     BridgeTokenRequest, bridge_e2e_public_key_path, bridge_scope_allows, issue_bridge_token,
     verify_bridge_token,
+};
+pub use communities_upstream::{
+    COMMUNITIES_RECOMMENDED_PATH, COMMUNITIES_UPSTREAM_MAX_BODY_BYTES,
+    COMMUNITIES_UPSTREAM_TIMEOUT_SECONDS, CommunitiesOutcome, CommunitiesUpstream,
+    CommunitiesUpstreamError, ReqwestCommunitiesUpstream,
 };
 pub use content_upstream::{
     CONTENT_CREATE_POST_PATH, CONTENT_UPSTREAM_MAX_BODY_BYTES, CONTENT_UPSTREAM_TIMEOUT_SECONDS,

@@ -114,6 +114,8 @@
   "error.invalid_query_text": "نص البحث طويل جداً أو يحتوي على محارف غير مدعومة.",
   "error.notifications_unavailable": "الإشعارات غير متاحة",
   "error.notifications_unavailable_text": "تعذّر تحميل الإشعارات. حاول مرة أخرى.",
+  "error.communities_unavailable": "المجتمعات غير متاحة",
+  "error.communities_unavailable_text": "تعذّر تحميل المجتمعات. حاول مرة أخرى.",
   "error.back": "العودة إلى الخلاصة",
   "feed.compose": "كتابة منشور",
   "compose.title": "منشور جديد",

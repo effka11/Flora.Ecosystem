@@ -32,6 +32,9 @@ pub enum ErrorKind {
     /// The notification inbox upstream is unavailable or broke its contract.
     /// The page fails closed with a retry link instead of showing an empty inbox.
     NotificationsUnavailable,
+    /// The communities upstream is unavailable or broke its contract.
+    /// The page fails closed with a retry link instead of showing an empty list.
+    CommunitiesUnavailable,
 }
 
 /// Login failure shown on the re-rendered form.
@@ -82,8 +85,13 @@ pub enum Route {
     ProfileOwn,
     /// `/settings` (authenticated account and security forms).
     Settings,
-    /// `/feed/compose` (authenticated no-JS composer; SSR-only).
+    /// `/feed/compose` and its `/compose` alias (authenticated no-JS composer;
+    /// SSR-only).
     Compose,
+    /// `/communities` (authenticated recommended-communities list; SSR-only).
+    Communities,
+    /// `/communities/own` (empty owned-communities surface; SSR-only).
+    CommunitiesOwn,
     /// `/people` or `/people?q=…`.
     People {
         /// Search text; absent when the list is unfiltered.
@@ -115,6 +123,8 @@ impl Route {
             Self::ProfileOwn => "profile-own".to_string(),
             Self::Settings => "settings".to_string(),
             Self::Compose => "compose".to_string(),
+            Self::Communities => "communities".to_string(),
+            Self::CommunitiesOwn => "communities_own".to_string(),
             Self::People { query } => match query {
                 Some(query) => format!("people:{query}"),
                 None => "people".to_string(),
@@ -135,6 +145,7 @@ const fn error_key(kind: ErrorKind) -> &'static str {
         ErrorKind::InvalidPage => "invalid-page",
         ErrorKind::InvalidQuery => "invalid-query",
         ErrorKind::NotificationsUnavailable => "notifications-unavailable",
+        ErrorKind::CommunitiesUnavailable => "communities-unavailable",
     }
 }
 
@@ -187,8 +198,9 @@ pub struct PageData {
     pub settings: Option<SettingsRender>,
     /// Render-only composer state (tokens, action, draft, error).
     ///
-    /// Never part of the hydration payload: `/feed/compose` carries single-use
-    /// form tokens and is SSR-only, like `/login` and `/settings`.
+    /// Never part of the hydration payload: `/feed/compose` and its `/compose`
+    /// alias carry single-use form tokens and are SSR-only, like `/login` and
+    /// `/settings`.
     pub compose: Option<ComposeRender>,
     /// Render-only notification inbox rows and unread counter.
     ///
@@ -261,9 +273,34 @@ pub struct SettingsRender {
     pub disable: SettingsFormRender,
 }
 
+/// Authored trellis surface of the shared no-JS composer.
+///
+/// `/feed/compose` and `/compose` render the same form but resolve different
+/// layout trees, so the surface travels with the render-only form state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposeSurface {
+    /// `/feed/compose` (layout `feed_compose`).
+    FeedCompose,
+    /// `/compose` alias (layout `compose`).
+    Compose,
+}
+
+impl ComposeSurface {
+    /// Layout surface name used by the generated box classes.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FeedCompose => "feed_compose",
+            Self::Compose => "compose",
+        }
+    }
+}
+
 /// Render-only composer state supplied by the shell route.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ComposeRender {
+    /// Authored trellis surface rendered for this request.
+    pub surface: ComposeSurface,
     /// Same-origin form action.
     pub action: String,
     /// Shell schema form id (`__flora_form_id`).
@@ -1091,9 +1128,11 @@ pub struct LoginContent {
     pub two_factor: bool,
 }
 
-/// Composer page body (`/feed/compose`, SSR-only).
+/// Composer page body (`/feed/compose` and `/compose`, SSR-only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposeContent {
+    /// Authored trellis surface of this composer URL.
+    pub surface: ComposeSurface,
     /// H1.
     pub heading: String,
     /// Intro paragraph.
@@ -1122,6 +1161,52 @@ pub struct ComposeContent {
     pub csrf_token: String,
 }
 
+/// One recommended community card on `/communities`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunityCard {
+    /// Community display name.
+    pub name: String,
+    /// Localized member counter (`N участников`).
+    pub members: String,
+}
+
+/// Recommended-communities page body (`/communities`, SSR-only).
+///
+/// The cards are read from the recommendation upstream per session, so the page
+/// renders once on the server and carries no hydration payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunitiesContent {
+    /// H1.
+    pub heading: String,
+    /// Accessible name of the recommendation list.
+    pub list_label: String,
+    /// Empty-state sentence from the source page.
+    pub empty: String,
+    /// Link label to the viewer's own communities.
+    pub own_label: String,
+    /// Link target (`/communities/own`).
+    pub own_href: String,
+    /// Recommended community cards in rank order.
+    pub items: Vec<CommunityCard>,
+}
+
+/// Empty owned-communities surface (`/communities/own`, SSR-only).
+///
+/// The source page lists owned communities and redirects to the first one;
+/// this slice has no communities data plane, so the SSR page renders the
+/// source "not found" sentence with a link back to the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunitiesOwnContent {
+    /// H1.
+    pub heading: String,
+    /// Empty-state sentence.
+    pub empty: String,
+    /// Link label back to the communities list.
+    pub link_label: String,
+    /// Link target.
+    pub link_href: String,
+}
+
 /// Route body variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
@@ -1133,8 +1218,12 @@ pub enum Body {
     ProfileOwn(ProfileOwnContent),
     /// `/settings`
     Settings(Box<SettingsContent>),
-    /// `/feed/compose` (SSR-only)
+    /// `/feed/compose` and `/compose` (SSR-only)
     Compose(ComposeContent),
+    /// `/communities` (SSR-only)
+    Communities(CommunitiesContent),
+    /// `/communities/own` (SSR-only)
+    CommunitiesOwn(CommunitiesOwnContent),
     /// `/people`
     People(PeopleContent),
     /// `/notifications`
@@ -1206,22 +1295,9 @@ pub enum ContentError {
 /// names an unknown username.
 pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
     let locale = data.locale;
-    let site_name = t(locale, "site.name")?;
-    let chrome = Chrome {
-        site_name: site_name.clone(),
-        skip_label: t(locale, "a11y.skip")?,
-        nav_aria: t(locale, "nav.primary")?,
-        feed_label: t(locale, "nav.feed")?,
-        people_label: t(locale, "nav.people")?,
-        profile_label: t(locale, "nav.profile")?,
-        notifications_label: t(locale, "nav.notifications")?,
-        rules_label: t(locale, "nav.rules")?,
-        sign_in_label: t(locale, "account.sign_in")?,
-        logout_label: t(locale, "account.sign_out")?,
-    };
-    let account = data.account.as_ref().map(|state| AccountChrome {
-        csrf_token: state.csrf_token.clone(),
-    });
+    let chrome = chrome(locale)?;
+    let site_name = chrome.site_name.clone();
+    let account = account_chrome(data);
 
     match &data.route {
         Route::Feed { page } => {
@@ -1520,6 +1596,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 theme: data.theme,
                 account,
                 body: Body::Compose(ComposeContent {
+                    surface: render.surface,
                     heading,
                     intro: t(locale, "compose.intro")?,
                     label: t(locale, "compose.label")?,
@@ -1690,6 +1767,31 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 }),
             })
         }
+        Route::Communities => communities_page(data, chrome, account, Vec::new()),
+        Route::CommunitiesOwn => {
+            let heading = "Ваши сообщества".to_string();
+            Ok(PageContent {
+                route_key: data.route.key(),
+                locale,
+                dir: locale.dir(),
+                active: Active::None,
+                chrome,
+                title: format!("{heading} – {site_name}"),
+                description: "Ваши сообщества во Flora.".to_string(),
+                // The source page is a protected redirect/empty state; this
+                // surface renders no user data and is not indexable.
+                canonical: None,
+                robots: Robots::NoIndexNoFollow,
+                theme: data.theme,
+                account,
+                body: Body::CommunitiesOwn(CommunitiesOwnContent {
+                    heading,
+                    empty: "Сообщество не найдено.".to_string(),
+                    link_label: "К списку".to_string(),
+                    link_href: "/communities".to_string(),
+                }),
+            })
+        }
         Route::Rules => {
             let rules = (1..=5)
                 .map(|index| t(locale, &format!("rules.rule.{index}")))
@@ -1759,6 +1861,9 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 ErrorKind::NotificationsUnavailable => {
                     Some(t(locale, "error.notifications_unavailable_text")?)
                 }
+                ErrorKind::CommunitiesUnavailable => {
+                    Some(t(locale, "error.communities_unavailable_text")?)
+                }
                 ErrorKind::NotFound | ErrorKind::ProfileNotFound => None,
             };
             Ok(PageContent {
@@ -1768,6 +1873,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 active: match kind {
                     ErrorKind::InvalidQuery => Active::People,
                     ErrorKind::NotificationsUnavailable => Active::Notifications,
+                    ErrorKind::CommunitiesUnavailable => Active::None,
                     ErrorKind::NotFound | ErrorKind::ProfileNotFound | ErrorKind::InvalidPage => {
                         Active::Feed
                     }
@@ -1787,6 +1893,92 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
             })
         }
     }
+}
+
+/// Shared chrome labels resolved from the catalog.
+fn chrome(locale: Locale) -> Result<Chrome, I18nError> {
+    Ok(Chrome {
+        site_name: t(locale, "site.name")?,
+        skip_label: t(locale, "a11y.skip")?,
+        nav_aria: t(locale, "nav.primary")?,
+        feed_label: t(locale, "nav.feed")?,
+        people_label: t(locale, "nav.people")?,
+        profile_label: t(locale, "nav.profile")?,
+        notifications_label: t(locale, "nav.notifications")?,
+        rules_label: t(locale, "nav.rules")?,
+        sign_in_label: t(locale, "account.sign_in")?,
+        logout_label: t(locale, "account.sign_out")?,
+    })
+}
+
+fn account_chrome(data: &PageData) -> Option<AccountChrome> {
+    data.account.as_ref().map(|state| AccountChrome {
+        csrf_token: state.csrf_token.clone(),
+    })
+}
+
+/// Resolves `/communities` with the cards read from the recommendation upstream.
+///
+/// The cards are per-user upstream data and must not enter the hydration
+/// payload; the shell route calls this instead of [`resolve`], whose bare
+/// [`Route::Communities`] arm renders the empty state.
+///
+/// # Errors
+///
+/// Returns [`ContentError`] when a catalog key is missing.
+pub fn resolve_communities(
+    data: &PageData,
+    items: Vec<CommunityCard>,
+) -> Result<PageContent, ContentError> {
+    communities_page(data, chrome(data.locale)?, account_chrome(data), items)
+}
+
+fn communities_page(
+    data: &PageData,
+    chrome: Chrome,
+    account: Option<AccountChrome>,
+    items: Vec<CommunityCard>,
+) -> Result<PageContent, ContentError> {
+    let locale = data.locale;
+    let heading = "Сообщества".to_string();
+    let title = format!("{heading} – {}", chrome.site_name);
+    Ok(PageContent {
+        route_key: data.route.key(),
+        locale,
+        dir: locale.dir(),
+        active: Active::None,
+        chrome,
+        title,
+        description: "Рекомендованные сообщества Flora.".to_string(),
+        // A per-account page is not indexable and carries no canonical URL.
+        canonical: None,
+        robots: Robots::NoIndexNoFollow,
+        theme: data.theme,
+        account,
+        body: Body::Communities(CommunitiesContent {
+            heading,
+            list_label: "Рекомендации".to_string(),
+            empty: "Пока нет рекомендаций. Загляните позже или создайте своё во вкладке «Ваши сообщества»."
+                .to_string(),
+            own_label: "Ваши сообщества".to_string(),
+            own_href: "/communities/own".to_string(),
+            items,
+        }),
+    })
+}
+
+/// Russian member counter with the source `toLocaleString("ru-RU")` grouping.
+#[must_use]
+pub fn member_count_label(count: u64) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.char_indices() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push('\u{a0}');
+        }
+        grouped.push(digit);
+    }
+    format!("{grouped} участников")
 }
 
 /// Profile posts of one author as view cards (empty when the author has none).
@@ -1829,6 +2021,7 @@ fn error_heading(kind: ErrorKind) -> &'static str {
         ErrorKind::InvalidPage => "error.invalid_page",
         ErrorKind::InvalidQuery => "error.invalid_query",
         ErrorKind::NotificationsUnavailable => "error.notifications_unavailable",
+        ErrorKind::CommunitiesUnavailable => "error.communities_unavailable",
     }
 }
 
@@ -2404,6 +2597,107 @@ mod tests {
                 .iter()
                 .all(|release| release.meta.contains(" · ~"))
         );
+    }
+
+    #[test]
+    fn communities_own_resolves_the_source_empty_state() {
+        let content = resolve(&data(Route::CommunitiesOwn)).expect("communities own");
+        assert_eq!(content.title, "Ваши сообщества – Flora");
+        assert!(content.canonical.is_none());
+        assert_eq!(content.robots, Robots::NoIndexNoFollow);
+        assert_eq!(content.active, Active::None);
+        assert_eq!(content.route_key, "communities_own");
+
+        let Body::CommunitiesOwn(body) = &content.body else {
+            panic!("communities own body");
+        };
+        assert_eq!(body.heading, "Ваши сообщества");
+        assert_eq!(body.empty, "Сообщество не найдено.");
+        assert_eq!(body.link_label, "К списку");
+        assert_eq!(body.link_href, "/communities");
+    }
+
+    #[test]
+    fn communities_resolve_the_source_empty_state_without_cards() {
+        let content = resolve(&data(Route::Communities)).expect("communities empty");
+        assert_eq!(content.title, "Сообщества – Flora");
+        assert!(content.canonical.is_none());
+        assert_eq!(content.robots, Robots::NoIndexNoFollow);
+        assert_eq!(content.active, Active::None);
+        assert_eq!(content.route_key, "communities");
+
+        let Body::Communities(body) = &content.body else {
+            panic!("communities body");
+        };
+        assert_eq!(body.heading, "Сообщества");
+        assert_eq!(body.list_label, "Рекомендации");
+        assert_eq!(
+            body.empty,
+            "Пока нет рекомендаций. Загляните позже или создайте своё во вкладке «Ваши сообщества»."
+        );
+        assert_eq!(body.own_label, "Ваши сообщества");
+        assert_eq!(body.own_href, "/communities/own");
+        assert!(body.items.is_empty());
+    }
+
+    #[test]
+    fn communities_render_the_recommended_cards_and_the_ru_member_count() {
+        let content = resolve_communities(
+            &data(Route::Communities),
+            vec![
+                CommunityCard {
+                    name: "Rustaceans".to_string(),
+                    members: member_count_label(48),
+                },
+                CommunityCard {
+                    name: "Quiet Corner".to_string(),
+                    members: member_count_label(0),
+                },
+            ],
+        )
+        .expect("communities loaded");
+        let Body::Communities(body) = &content.body else {
+            panic!("communities body");
+        };
+        assert_eq!(body.items.len(), 2);
+        assert_eq!(body.items[0].name, "Rustaceans");
+        assert_eq!(body.items[0].members, "48 участников");
+        assert_eq!(body.items[1].name, "Quiet Corner");
+        assert_eq!(body.items[1].members, "0 участников");
+        assert_eq!(member_count_label(1234), "1\u{a0}234 участников");
+        assert!(!body.items[0].members.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn the_compose_surface_selects_the_authored_layout() {
+        fn compose(surface: ComposeSurface) -> PageData {
+            let mut request = data(Route::Compose);
+            request.compose = Some(ComposeRender {
+                surface,
+                action: COMPOSE_HREF.to_string(),
+                form_id: "feed-compose".to_string(),
+                form_token: "compose.token".to_string(),
+                csrf_token: "csrf-value".to_string(),
+                error: None,
+                value: String::new(),
+            });
+            request
+        }
+
+        let feed = resolve(&compose(ComposeSurface::FeedCompose)).expect("feed compose");
+        let Body::Compose(feed) = &feed.body else {
+            panic!("feed compose body");
+        };
+        assert_eq!(feed.surface, ComposeSurface::FeedCompose);
+        assert_eq!(feed.action, "/feed/compose");
+
+        let alias = resolve(&compose(ComposeSurface::Compose)).expect("compose alias");
+        assert_eq!(alias.route_key, "compose");
+        let Body::Compose(alias) = &alias.body else {
+            panic!("compose alias body");
+        };
+        assert_eq!(alias.surface, ComposeSurface::Compose);
+        assert_eq!(alias.action, "/feed/compose");
     }
 
     #[test]

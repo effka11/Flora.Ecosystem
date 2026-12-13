@@ -114,6 +114,8 @@
   "error.invalid_query_text": "The search text is too long or contains unsupported characters.",
   "error.notifications_unavailable": "Notifications are unavailable",
   "error.notifications_unavailable_text": "The inbox could not be loaded. Try again.",
+  "error.communities_unavailable": "Communities are unavailable",
+  "error.communities_unavailable_text": "The communities could not be loaded. Try again.",
   "error.back": "Back to feed",
   "feed.compose": "Compose",
   "compose.title": "Compose",

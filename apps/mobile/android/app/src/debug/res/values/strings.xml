@@ -40,4 +40,43 @@
     <string name="flora_shell_about_shell_label">Native M1 shell</string>
     <string name="flora_shell_about_application">Application: social.flora.mobile</string>
     <string name="flora_shell_about_slice">Slice: Compose shell, i18n, session state</string>
+
+    <!-- Auxiliary surfaces (not_found, upgrade_required). The copies below are
+         verbatim from the Expo screens (+not-found.tsx, upgrade-required.tsx)
+         and from the root stack title (app/_layout.tsx), so both locales
+         intentionally carry the same text. -->
+    <string name="flora_shell_not_found_bar_title">Oops!</string>
+    <string name="flora_shell_not_found_title">This screen doesn\'t exist.</string>
+    <string name="flora_shell_not_found_home">Go to home screen!</string>
+
+    <string name="flora_shell_upgrade_bar_title">Обновление</string>
+    <string name="flora_shell_upgrade_title">Требуется обновление</string>
+    <string name="flora_shell_upgrade_body">Ваша версия приложения больше не поддерживается. Установите последнюю версию Flora из магазина приложений.</string>
+    <string name="flora_shell_upgrade_link">Открыть flora.social</string>
+
+    <!-- Contribute surface (tabs/contribute.tsx). The Expo screen has no locale
+         split, so the verbatim source strings below are the same in both files. -->
+    <string name="flora_shell_contribute_bar_title">Помощь проекту</string>
+    <string name="flora_shell_contribute_tab_development">Разработка</string>
+    <string name="flora_shell_contribute_tab_donations">Пожертвования</string>
+    <string name="flora_shell_contribute_development_lead">Код Flora открытый. Можно просто посмотреть, как всё устроено.</string>
+    <string name="flora_shell_contribute_development_note">Можно написать про ошибку или помочь с разработкой, если захочется.</string>
+    <string name="flora_shell_contribute_development_action">Открыть на GitHub</string>
+    <string name="flora_shell_contribute_donations_lead">Рекламы у нас нет и не будет. Ваши данные мы не продаём.</string>
+    <string name="flora_shell_contribute_donations_note">Можно поддержать, если захочется, а можно просто пользоваться дальше. Flora открыта для всех.</string>
+    <string name="flora_shell_contribute_donations_action">Пожертвовать на Boosty</string>
+
+    <!-- Complete-profile surface (app/(auth)/complete-profile.tsx). The Expo
+         screen has no locale split, so the verbatim source strings below are
+         the same in both files. The Expo auth stack hides its header; the debug
+         shell always has a top bar, so its title is the neutral screen name. -->
+    <string name="flora_shell_complete_profile_bar_title">Профиль</string>
+    <string name="flora_shell_complete_profile_name_placeholder">Имя</string>
+    <string name="flora_shell_complete_profile_username_placeholder">Никнейм</string>
+    <string name="flora_shell_complete_profile_submit">Продолжить</string>
+    <string name="flora_shell_complete_profile_back">Назад к аутентификации</string>
+    <string name="flora_shell_complete_profile_error_name_required">Введите имя</string>
+    <string name="flora_shell_complete_profile_error_username_required">Введите никнейм</string>
+    <string name="flora_shell_complete_profile_error_username_invalid">Никнейм: строчная латиница, цифры и _, от 3 до 50 символов</string>
+    <string name="flora_shell_complete_profile_error_save">Не удалось сохранить профиль</string>
 </resources>

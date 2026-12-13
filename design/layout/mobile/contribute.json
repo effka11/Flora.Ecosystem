@@ -1,0 +1,12 @@
+{
+  "surface": "contribute",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "tabs", "parent": null, "kind": "content", "anchor": { "left": 3, "top": 22, "right": 3 }, "size": { "h": 12 } },
+    { "id": "lead", "parent": null, "kind": "content", "anchor": { "left": 3, "top": 40, "right": 3 }, "size": { "h": 20 } },
+    { "id": "note", "parent": null, "kind": "content", "anchor": { "left": 3, "top": 63, "right": 3 }, "size": { "h": 24 } },
+    { "id": "action", "parent": null, "kind": "content", "anchor": { "left": 3, "top": 93, "right": 3 }, "size": { "h": 12 } }
+  ]
+}

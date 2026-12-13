@@ -61,9 +61,9 @@ pub fn body(content: &PageContent, hydration: &HydrationAttributes) -> String {
 mod tests {
     use super::*;
     use social_web_view::content::{
-        AccountRender, ComposeErrorKind, ComposeRender, EnrollmentRender, ErrorKind,
-        LoginErrorKind, LoginRender, PageData, Route, SettingsErrorKind, SettingsFormRender,
-        SettingsNotice, SettingsRender, Theme, resolve,
+        AccountRender, ComposeErrorKind, ComposeRender, ComposeSurface, EnrollmentRender,
+        ErrorKind, LoginErrorKind, LoginRender, PageData, Route, SettingsErrorKind,
+        SettingsFormRender, SettingsNotice, SettingsRender, Theme, resolve,
     };
     use social_web_view::hydration;
     use social_web_view::i18n::Locale;
@@ -201,6 +201,38 @@ mod tests {
     }
 
     #[test]
+    fn communities_own_page_is_an_empty_noindex_surface() {
+        let data = data(Route::CommunitiesOwn);
+        let content = resolve(&data).expect("communities own");
+        assert_eq!(content.title, "Ваши сообщества – Flora");
+        assert!(content.canonical.is_none());
+        let page = page(&content).expect("page");
+        // No canonical/og:url pair: the protected source page is not indexable.
+        assert_eq!(page.head().len(), 6);
+        assert!(
+            page.body().is_empty(),
+            "the body comes from the Leptos view"
+        );
+
+        let body = body(
+            &content,
+            &social_web_view::hydration::HydrationAttributes::ssr_only(),
+        );
+        assert!(body.contains("class=\"flora-page flora-trellis-web-communities_own\""));
+        assert!(body.contains("flora-trellis-web-communities_own-title"));
+        assert!(
+            body.contains("class=\"flora-page__empty flora-trellis-web-communities_own-empty\"")
+        );
+        assert!(body.contains("Ваши сообщества"));
+        assert!(body.contains("Сообщество не найдено."));
+        assert!(body.contains("href=\"/communities\""));
+        assert!(body.contains(">К списку</a>"));
+        assert!(!body.contains("data-flora-payload"));
+        assert!(!body.contains("data-flora-view"));
+        assert!(!body.contains(" style=\""));
+    }
+
+    #[test]
     fn people_page_has_spine_head_and_people_trellis_body() {
         let (page, body) = build(Route::People { query: None });
         assert_eq!(page.title(), "People – Flora");
@@ -258,6 +290,7 @@ mod tests {
     fn compose_error_state_adds_no_grid_child() {
         let mut data = data(Route::Compose);
         data.compose = Some(ComposeRender {
+            surface: ComposeSurface::FeedCompose,
             action: "/feed/compose".to_string(),
             form_id: "feed-compose".to_string(),
             form_token: "f1.token".to_string(),

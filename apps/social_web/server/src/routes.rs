@@ -22,7 +22,7 @@ use flora_shell::render::{
 use flora_shell::session_is_live;
 use serde::Deserialize;
 use social_web_view::content::{
-    self, AccountRender, ErrorKind, LOGIN_HREF, PageData, Route, Theme,
+    self, AccountRender, ErrorKind, LOGIN_HREF, PageContent, PageData, Route, Theme,
 };
 use social_web_view::hydration;
 use social_web_view::i18n::Locale;
@@ -60,8 +60,13 @@ pub struct RouteFlags {
     /// Mount the signed-in `/settings` pages on this shell.
     /// Mount `/settings` pages on this shell.
     pub settings: bool,
-    /// Mount the `/feed/compose` composer on this shell.
+    /// Mount the `/feed/compose` composer and its `/compose` alias on this
+    /// shell.
     pub compose: bool,
+    /// Mount `/communities/own` on this shell.
+    pub communities_own: bool,
+    /// Mount `/communities` on this shell.
+    pub communities: bool,
     /// Mount `/notifications` on this shell.
     pub notifications: bool,
     /// Mount the shell `/messages` opener and its script on this shell.
@@ -83,6 +88,8 @@ impl RouteFlags {
             profile: !disabled("SHELL_ROUTE_PROFILE"),
             settings: !disabled("SHELL_ROUTE_SETTINGS"),
             compose: !disabled("SHELL_ROUTE_COMPOSE"),
+            communities_own: !disabled("SHELL_ROUTE_COMMUNITIES_OWN"),
+            communities: !disabled("SHELL_ROUTE_COMMUNITIES"),
             notifications: !disabled("SHELL_ROUTE_NOTIFICATIONS"),
             messages: !disabled("SHELL_ROUTE_MESSAGES"),
         }
@@ -102,6 +109,8 @@ impl RouteFlags {
             profile: true,
             settings: true,
             compose: true,
+            communities_own: true,
+            communities: true,
             notifications: true,
             messages: true,
         }
@@ -155,10 +164,18 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
         );
     }
     if flags.compose {
-        router = router.route(
-            "/feed/compose",
-            get(crate::compose::show).post(crate::compose::submit),
-        );
+        router = router
+            .route(
+                "/feed/compose",
+                get(crate::compose::show).post(crate::compose::submit),
+            )
+            .route("/compose", get(crate::compose::show_alias));
+    }
+    if flags.communities_own {
+        router = router.route("/communities/own", get(crate::communities::show_own));
+    }
+    if flags.communities {
+        router = router.route("/communities", get(crate::communities::show));
     }
     if flags.notifications {
         router = router
@@ -514,20 +531,44 @@ pub(crate) fn respond(
     state: &ShellState,
     status: StatusCode,
 ) -> Response {
-    // `/notifications` and `/download` are SSR-only. The notification rows are
-    // per-user data normalized from the inbox upstream, not route data the
-    // client entry could re-render from the payload; `/download` renders a
-    // static channel snapshot with no client router state. Neither page links
-    // the wasm loader, and the live script belongs to notifications only.
-    let ssr_only = matches!(data.route, Route::Notifications | Route::Download);
-    let live_script = matches!(data.route, Route::Notifications);
     let Ok(content) = content::resolve(&data) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    respond_content(&data, content, session, state, status)
+}
+
+/// Renders one already-resolved page.
+///
+/// `/communities` reads per-user cards after the plain resolver ran, so its
+/// route builds the content itself and hands it here; the cache policy, the
+/// SSR-only decision and the response assembly stay identical to [`respond`].
+pub(crate) fn respond_content(
+    data: &PageData,
+    content: PageContent,
+    session: &PageSession,
+    state: &ShellState,
+    status: StatusCode,
+) -> Response {
+    // `/notifications`, `/download`, the composers and both `/communities`
+    // surfaces are SSR-only. The notification and recommendation rows are
+    // per-user data read from upstreams, not route data the client entry could
+    // re-render from the payload; `/download` and `/communities/own` render
+    // static snapshots with no client router state; the composer carries
+    // single-use form tokens. None of these pages links the wasm loader, and the
+    // live script belongs to notifications only.
+    let ssr_only = matches!(
+        data.route,
+        Route::Communities
+            | Route::CommunitiesOwn
+            | Route::Notifications
+            | Route::Download
+            | Route::Compose
+    );
+    let live_script = matches!(data.route, Route::Notifications);
     let hydration = if ssr_only {
         hydration::HydrationAttributes::ssr_only()
     } else {
-        let Ok(hydration) = hydration::attributes(&data) else {
+        let Ok(hydration) = hydration::attributes(data) else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
         hydration
@@ -710,6 +751,8 @@ mod tests {
         assert!(all.profile);
         assert!(all.settings);
         assert!(all.compose);
+        assert!(all.communities_own);
+        assert!(all.communities);
         assert!(all.notifications);
         assert!(all.messages);
     }
@@ -939,8 +982,31 @@ mod tests {
             .await
             .expect("compose");
         assert_eq!(compose.status(), StatusCode::NOT_FOUND);
+        let alias = app
+            .clone()
+            .oneshot(get("/compose", None))
+            .await
+            .expect("compose alias");
+        assert_eq!(alias.status(), StatusCode::NOT_FOUND);
         let feed = app.oneshot(get("/feed", None)).await.expect("feed");
         assert_eq!(feed.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_communities_own_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags {
+            communities_own: false,
+            ..RouteFlags::all()
+        })
+        .with_state(state());
+        let own = app
+            .clone()
+            .oneshot(get("/communities/own", None))
+            .await
+            .expect("communities own");
+        assert_eq!(own.status(), StatusCode::NOT_FOUND);
+        let rules = app.oneshot(get("/rules", None)).await.expect("rules");
+        assert_eq!(rules.status(), StatusCode::OK);
     }
 
     #[tokio::test]

@@ -230,6 +230,8 @@ fn i18n_keys_and_plural_categories_are_parity() {
             "compose.submit",
             "compose.title",
             "error.back",
+            "error.communities_unavailable",
+            "error.communities_unavailable_text",
             "error.heading",
             "error.invalid_page",
             "error.invalid_page_text",

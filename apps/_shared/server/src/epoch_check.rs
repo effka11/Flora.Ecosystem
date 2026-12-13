@@ -156,6 +156,9 @@ pub struct ShellState {
     pub notifications: Option<Arc<dyn crate::notifications_upstream::NotificationsUpstream>>,
     /// Fixed-window limit for the `/api/notifications` refresh route.
     pub notifications_rate: Arc<RateLimiter>,
+    /// Community recommendation upstream; `None` keeps the recommendations read
+    /// unmounted (fail closed).
+    pub communities: Option<Arc<dyn crate::communities_upstream::CommunitiesUpstream>>,
 }
 
 impl ShellState {
@@ -191,6 +194,7 @@ impl ShellState {
             sse: None,
             notifications: None,
             notifications_rate,
+            communities: None,
         }
     }
 
@@ -264,6 +268,16 @@ impl ShellState {
         notifications: Arc<dyn crate::notifications_upstream::NotificationsUpstream>,
     ) -> Self {
         self.notifications = Some(notifications);
+        self
+    }
+
+    /// Mounts the community recommendation upstream used by `/communities`.
+    #[must_use]
+    pub fn with_communities(
+        mut self,
+        communities: Arc<dyn crate::communities_upstream::CommunitiesUpstream>,
+    ) -> Self {
+        self.communities = Some(communities);
         self
     }
 }
@@ -718,6 +732,7 @@ mod tests {
                 sse: None,
                 notifications: None,
                 notifications_rate: Arc::new(RateLimiter::new(120)),
+                communities: None,
             },
             upstream,
         )

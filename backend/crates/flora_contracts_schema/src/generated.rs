@@ -1,9 +1,9 @@
 //! Checked-in `typify` output.
 //!
 //! The bridge and FSCP manifest files live in `generated/` (outside `src/`), the shared-shell
-//! contract modules live in `apps/_shared/server/schema/`, and the client epoch-check and feed
-//! copies live in `flora_client_api_contracts/src/generated/`; all are pulled in with
-//! `include!`, so `cargo fmt --all` never reformats generated code. Regenerate with
+//! contract modules live in `apps/_shared/server/schema/`, and the client epoch-check, feed,
+//! messaging, notification and communities copies live in `flora_client_api_contracts/src/generated/`;
+//! all are pulled in with `include!`, so `cargo fmt --all` never reformats generated code. Regenerate with
 //! `cargo run -p flora-contracts-schema -- generate`; `generate --check` fails on drift.
 //!
 //! The `allow` attributes cover output that only a consumer of the DTOs needs: the
@@ -109,6 +109,21 @@ pub mod bridge_contracts {
 pub mod feed {
     include!(
         "../../../../products/flora_client/crates/flora_client_api_contracts/src/generated/feed.rs"
+    );
+}
+
+/// Generated copy owned by `flora-client-api-contracts`; included by path so both the producer's
+/// fixture tests and the client crate compile exactly the checked-in bytes.
+#[allow(
+    dead_code,
+    unused_qualifications,
+    non_camel_case_types,
+    rustdoc::broken_intra_doc_links,
+    clippy::all
+)]
+pub mod communities {
+    include!(
+        "../../../../products/flora_client/crates/flora_client_api_contracts/src/generated/communities.rs"
     );
 }
 

@@ -21,6 +21,7 @@
 //   GET  /api/auth/notifications                 -> 200 [two unread items]
 //   GET  /api/auth/notifications/unread-count    -> 200 {"unreadCount":2}
 //   GET  /api/notifications                      -> 200 [two unread items] (alias)
+//   GET  /api/auth/communities/recommended       -> 200 RecommendedCommunitiesDto (two cards)
 //   anything else                                -> 404 {"error":"not_found"}
 //
 // Exit codes: 0 on --help or SIGINT/SIGTERM; 2 bad arguments or bind failure.
@@ -46,6 +47,7 @@ const TWO_FACTOR_PATH = "/api/auth/me/2fa";
 const NOTIFICATIONS_PATH = "/api/auth/notifications";
 const NOTIFICATIONS_UNREAD_PATH = "/api/auth/notifications/unread-count";
 const NOTIFICATIONS_ALIAS_PATH = "/api/notifications";
+const COMMUNITIES_RECOMMENDED_PATH = "/api/auth/communities/recommended";
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -159,6 +161,33 @@ export const NOTIFICATIONS_LIST_BODY = JSON.stringify([
 ]);
 export const NOTIFICATIONS_UNREAD_BODY = '{"unreadCount":2}';
 
+/**
+ * Recommendation page for the `/communities` conformance pass.
+ *
+ * Two cards make the repeat rows measurable; the second card has no avatar so
+ * the nullable field stays exercised and the member counter reaches zero.
+ */
+export const COMMUNITIES_RECOMMENDED_BODY = JSON.stringify({
+  items: [
+    {
+      avatarUuid: "9d7c0f2e-5a3b-4c8d-8e1f-2b3a4c5d6e7f",
+      communityId: "0b5a1d5e-1f4e-4d59-9f2a-6c1f2a7f4c11",
+      memberCount: 48,
+      name: "Rustaceans",
+      slug: "rustaceans",
+    },
+    {
+      avatarUuid: null,
+      communityId: "1c6b2e6f-2a5f-4e6a-8f3b-7d2f3b8f5d22",
+      memberCount: 0,
+      name: "Quiet Corner",
+      slug: "quiet-corner",
+    },
+  ],
+  generatedAt: "2026-12-13T10:00:00.000Z",
+  expiresAt: "2026-12-13T10:05:00.000Z",
+});
+
 /** Maps a request to the fixture route it serves. */
 export function classifyRequest(method, pathname) {
   if (method === "POST" && pathname === LOGIN_PATH) return "login";
@@ -182,6 +211,9 @@ export function classifyRequest(method, pathname) {
   }
   if (method === "GET" && pathname === NOTIFICATIONS_ALIAS_PATH) {
     return "notifications";
+  }
+  if (method === "GET" && pathname === COMMUNITIES_RECOMMENDED_PATH) {
+    return "communities-recommended";
   }
   return "not-found";
 }
@@ -289,6 +321,9 @@ export function createFixtureServer({ now = () => Date.now() } = {}) {
           return;
         case "notifications-unread":
           sendJson(response, 200, JSON.parse(NOTIFICATIONS_UNREAD_BODY));
+          return;
+        case "communities-recommended":
+          sendJson(response, 200, JSON.parse(COMMUNITIES_RECOMMENDED_BODY));
           return;
         default:
           sendJson(response, 404, { error: "not_found" });

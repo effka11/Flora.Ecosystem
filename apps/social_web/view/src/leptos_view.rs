@@ -19,11 +19,12 @@ use flora_ui::{
 use leptos::prelude::*;
 
 use crate::content::{
-    AccountChrome, Active, Body, Chrome, DownloadContent, ErrorContent, FEED_HREF, FeedContent,
-    LOGIN_HREF, LOGOUT_ACTION, LoginContent, NOTIFICATIONS_EMPTY_ID, NOTIFICATIONS_HREF,
-    NOTIFICATIONS_LIST_ID, NOTIFICATIONS_STATUS_ID, NOTIFICATIONS_UNREAD_ID, NotificationsContent,
-    PEOPLE_HREF, PROFILE_HREF, PageContent, Pagination, PeopleContent, PersonCard, PostCard,
-    ProfileContent, ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent, SETTINGS_HREF,
+    AccountChrome, Active, Body, Chrome, CommunitiesContent, CommunitiesOwnContent, CommunityCard,
+    ComposeSurface, DownloadContent, ErrorContent, FEED_HREF, FeedContent, LOGIN_HREF,
+    LOGOUT_ACTION, LoginContent, NOTIFICATIONS_EMPTY_ID, NOTIFICATIONS_HREF, NOTIFICATIONS_LIST_ID,
+    NOTIFICATIONS_STATUS_ID, NOTIFICATIONS_UNREAD_ID, NotificationsContent, PEOPLE_HREF,
+    PROFILE_HREF, PageContent, Pagination, PeopleContent, PersonCard, PostCard, ProfileContent,
+    ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent, SETTINGS_HREF,
 };
 #[cfg(feature = "leptos-ssr")]
 use crate::content::{
@@ -88,6 +89,8 @@ pub fn main_body(content: PageContent) -> Vec<AnyView> {
         Body::Compose(compose) => compose_children(compose),
         #[cfg(not(feature = "leptos-ssr"))]
         Body::Compose(_) => Vec::new(),
+        Body::Communities(communities) => communities_children(communities),
+        Body::CommunitiesOwn(own) => communities_own_children(own),
         Body::People(people) => people_children(&route_key, people),
         Body::Notifications(notifications) => notifications_children(&route_key, notifications),
         Body::Rules(rules) => rules_children(&route_key, rules),
@@ -257,12 +260,18 @@ enum TrellisSurface {
     Login,
     /// `/feed/compose` (wave 157).
     FeedCompose,
+    /// `/compose` alias of the composer (wave 164).
+    Compose,
     /// `/settings` (wave 158).
     Settings,
     /// `/notifications` (wave 159).
     Notifications,
     /// `/download` (wave 163).
     Download,
+    /// `/communities` recommended list (wave 167).
+    Communities,
+    /// `/communities/own` (wave 164).
+    CommunitiesOwn,
 }
 
 impl TrellisSurface {
@@ -276,10 +285,17 @@ impl TrellisSurface {
             Body::Login(_) => Self::Login,
             // The variant exists in both builds; only the payload type is
             // SSR-only, so one arm selects the scope for server and hydrate.
-            Body::Compose(_) => Self::FeedCompose,
+            // Both composer URLs share `Body::Compose`; the render-only surface
+            // selects the authored layout (`feed_compose` or `compose`).
+            Body::Compose(compose) => match compose.surface {
+                ComposeSurface::FeedCompose => Self::FeedCompose,
+                ComposeSurface::Compose => Self::Compose,
+            },
             Body::Settings(_) => Self::Settings,
             Body::Notifications(_) => Self::Notifications,
             Body::Download(_) => Self::Download,
+            Body::Communities(_) => Self::Communities,
+            Body::CommunitiesOwn(_) => Self::CommunitiesOwn,
             _ => Self::Plain,
         }
     }
@@ -294,9 +310,12 @@ impl TrellisSurface {
             Self::People => "flora-page flora-trellis-web-people",
             Self::Login => "flora-page flora-trellis-web-login",
             Self::FeedCompose => "flora-page flora-trellis-web-feed_compose",
+            Self::Compose => "flora-page flora-trellis-web-compose",
             Self::Settings => "flora-page flora-trellis-web-settings",
             Self::Notifications => "flora-page flora-trellis-web-notifications",
             Self::Download => "flora-page flora-trellis-web-download",
+            Self::Communities => "flora-page flora-trellis-web-communities",
+            Self::CommunitiesOwn => "flora-page flora-trellis-web-communities_own",
         }
     }
 }
@@ -1321,26 +1340,20 @@ fn download_children(route_key: &str, download: DownloadContent) -> Vec<AnyView>
 }
 
 #[cfg(feature = "leptos-ssr")]
-fn compose_heading(content: String) -> AnyView {
+fn compose_heading(content: String, surface: &str) -> AnyView {
+    let class = format!("flora-page__title flora-trellis-web-{surface}-title");
     view! {
-        <Text
-            content=content
-            heading=Some(Heading::H1)
-            class="flora-page__title flora-trellis-web-feed_compose-title"
-        />
+        <Text content=content heading=Some(Heading::H1) class=class/>
     }
     .into_any()
 }
 
 /// Compose intro: the shared intro plus its generated trellis box class.
 #[cfg(feature = "leptos-ssr")]
-fn compose_intro(content: String) -> AnyView {
+fn compose_intro(content: String, surface: &str) -> AnyView {
+    let class = format!("flora-page__intro flora-trellis-web-{surface}-intro");
     view! {
-        <Text
-            content=content
-            tone=TextTone::Secondary
-            class="flora-page__intro flora-trellis-web-feed_compose-intro"
-        />
+        <Text content=content tone=TextTone::Secondary class=class/>
     }
     .into_any()
 }
@@ -1348,6 +1361,7 @@ fn compose_intro(content: String) -> AnyView {
 #[cfg(feature = "leptos-ssr")]
 fn compose_children(compose: ComposeContent) -> Vec<AnyView> {
     let ComposeContent {
+        surface,
         heading: heading_text,
         intro,
         label,
@@ -1362,15 +1376,18 @@ fn compose_children(compose: ComposeContent) -> Vec<AnyView> {
         form_token,
         csrf_token,
     } = compose;
+    let surface = surface.as_str();
     let form_label = label.clone();
+    let form_class = format!("flora-trellis-web-{surface}-form");
+    let cancel_class = format!("flora-profile__links flora-trellis-web-{surface}-cancel");
     vec![
-        compose_heading(heading_text),
-        compose_intro(intro),
+        compose_heading(heading_text, surface),
+        compose_intro(intro, surface),
         // The wrapper owns the generated form box. Field errors render inside
         // the field, so the conditional error state never becomes a direct grid
         // child of `<main>` and never shifts the declared rectangle.
         view! {
-            <div class="flora-trellis-web-feed_compose-form">
+            <div class=form_class>
                 <Form action=action method=FormMethod::Post aria_label=Some(form_label)>
                     <HiddenInput name="__flora_form_id" value=form_id/>
                     <HiddenInput name="__flora_form_token" value=form_token/>
@@ -1397,8 +1414,113 @@ fn compose_children(compose: ComposeContent) -> Vec<AnyView> {
         // The cancel paragraph is a 34 px inline-block link; its box carries
         // seven fine cells so the whole link stays visible.
         view! {
-            <p class="flora-profile__links flora-trellis-web-feed_compose-cancel">
+            <p class=cancel_class>
                 <a class="flora-nav-link" href=FEED_HREF>{cancel_label}</a>
+            </p>
+        }
+        .into_any(),
+    ]
+}
+
+/// `/communities` H1, repeat list, empty hint and the link to the owned
+/// communities. The cards are server-rendered upstream data; the page is
+/// SSR-only, so no element carries a hydration node id.
+fn communities_children(communities: CommunitiesContent) -> Vec<AnyView> {
+    let CommunitiesContent {
+        heading: heading_text,
+        list_label,
+        empty,
+        own_label,
+        own_href,
+        items,
+    } = communities;
+    let is_empty = items.is_empty();
+    let cards: Vec<AnyView> = items.into_iter().map(community_card).collect();
+    vec![
+        view! {
+            <Text
+                content=heading_text
+                heading=Some(Heading::H1)
+                class="flora-page__title flora-trellis-web-communities-title"
+            />
+        }
+        .into_any(),
+        view! {
+            <ul
+                class="flora-communities__list flora-trellis-web-communities-list"
+                aria-label=list_label
+            >
+                {cards}
+            </ul>
+        }
+        .into_any(),
+        // The empty box stays in the grid in both states so the declared
+        // rectangle does not jump; the scoped CSS keeps a hidden hint out of
+        // sight while its box remains measurable.
+        view! {
+            <p
+                class="flora-page__empty flora-communities__empty flora-trellis-web-communities-empty"
+                hidden=!is_empty
+            >
+                {empty}
+            </p>
+        }
+        .into_any(),
+        view! {
+            <p class="flora-communities__own flora-trellis-web-communities-own">
+                <a class="flora-nav-link" href=own_href>{own_label}</a>
+            </p>
+        }
+        .into_any(),
+    ]
+}
+
+/// First character of the community name, as the source avatar fallback.
+fn community_initial(name: &str) -> Option<String> {
+    let first = name.split_whitespace().next()?.chars().next()?;
+    Some(first.to_uppercase().collect())
+}
+
+fn community_card(card: CommunityCard) -> AnyView {
+    let initial = community_initial(&card.name).unwrap_or_default();
+    view! {
+        <li class="flora-communities__card flora-trellis-web-communities-card">
+            <span class="flora-communities__avatar" aria-hidden="true">
+                {initial}
+            </span>
+            <span class="flora-communities__body">
+                <span class="flora-communities__name">{card.name}</span>
+                <span class="flora-communities__members">{card.members}</span>
+            </span>
+        </li>
+    }
+    .into_any()
+}
+
+/// Owned-communities empty surface: the H1 and the source "not found"
+/// sentence with its link back to the list. No data is fetched.
+fn communities_own_children(own: CommunitiesOwnContent) -> Vec<AnyView> {
+    let CommunitiesOwnContent {
+        heading: heading_text,
+        empty,
+        link_label,
+        link_href,
+    } = own;
+    vec![
+        view! {
+            <Text
+                content=heading_text
+                heading=Some(Heading::H1)
+                class="flora-page__title flora-trellis-web-communities_own-title"
+            />
+        }
+        .into_any(),
+        // The trailing space keeps the source sentence and the link in one
+        // text run: "Сообщество не найдено. К списку".
+        view! {
+            <p class="flora-page__empty flora-trellis-web-communities_own-empty">
+                {format!("{empty} ")}
+                <a class="flora-nav-link" href=link_href>{link_label}</a>
             </p>
         }
         .into_any(),
@@ -1571,9 +1693,9 @@ fn pagination_view(pagination: Pagination) -> AnyView {
 mod tests {
     use super::*;
     use crate::content::{
-        AccountRender, EnrollmentRender, ErrorKind, LoginErrorKind, LoginRender, NotificationRow,
-        NotificationsRender, PageData, Route, SettingsErrorKind, SettingsFormRender,
-        SettingsRender, Theme, resolve,
+        AccountRender, CommunityCard, EnrollmentRender, ErrorKind, LoginErrorKind, LoginRender,
+        NotificationRow, NotificationsRender, PageData, Route, SettingsErrorKind,
+        SettingsFormRender, SettingsRender, Theme, resolve, resolve_communities,
     };
     use crate::i18n::Locale;
 
@@ -2899,6 +3021,7 @@ mod tests {
                 csrf_token: "csrf-value".to_string(),
             });
             data.compose = Some(crate::content::ComposeRender {
+                surface: crate::content::ComposeSurface::FeedCompose,
                 action: "/feed/compose".to_string(),
                 form_id: "compose".to_string(),
                 form_token: "compose.token".to_string(),
@@ -2974,6 +3097,193 @@ mod tests {
         assert!(plain_form.contains("aria-describedby=\"compose-content-hint\""));
         assert!(!plain_form.contains("compose-content-error"));
         assert!(plain_form.contains("Up to 5000 characters."));
+    }
+
+    #[test]
+    fn compose_alias_body_carries_the_trellis_web_compose_classes() {
+        let mut data = PageData::new(
+            Route::Compose,
+            Locale::En,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        data.account = Some(AccountRender {
+            csrf_token: "csrf-value".to_string(),
+        });
+        data.compose = Some(crate::content::ComposeRender {
+            surface: crate::content::ComposeSurface::Compose,
+            action: "/feed/compose".to_string(),
+            form_id: "feed-compose".to_string(),
+            form_token: "compose.token".to_string(),
+            csrf_token: "csrf-value".to_string(),
+            error: None,
+            value: String::new(),
+        });
+        let html = body(
+            resolve(&data).expect("compose alias"),
+            HydrationAttributes::ssr_only(),
+        )
+        .into_view()
+        .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-compose\""));
+        for class in [
+            "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-compose-title",
+            "flora-ui-text flora-ui-text--secondary flora-page__intro flora-trellis-web-compose-intro",
+            "class=\"flora-trellis-web-compose-form\"",
+            "flora-profile__links flora-trellis-web-compose-cancel",
+        ] {
+            assert!(html.contains(class), "missing compose alias class {class}");
+        }
+        assert!(html.contains("action=\"/feed/compose\""));
+        assert!(!html.contains("flora-trellis-web-feed_compose"));
+        assert!(!html.contains("data-flora-payload=\""));
+    }
+
+    #[test]
+    fn communities_body_carries_the_trellis_web_communities_classes() {
+        let data = PageData::new(
+            Route::Communities,
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        let content = resolve_communities(
+            &data,
+            vec![
+                CommunityCard {
+                    name: "Rustaceans".to_string(),
+                    members: "48 участников".to_string(),
+                },
+                CommunityCard {
+                    name: "Quiet Corner".to_string(),
+                    members: "0 участников".to_string(),
+                },
+            ],
+        )
+        .expect("communities");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-communities\""));
+        assert!(html.contains("flora-page__title flora-trellis-web-communities-title"));
+        assert!(
+            html.contains("class=\"flora-communities__list flora-trellis-web-communities-list\"")
+        );
+        assert_eq!(
+            html.matches("class=\"flora-communities__card flora-trellis-web-communities-card\"")
+                .count(),
+            2,
+            "one generated box class per recommended card"
+        );
+        assert!(html.contains("Rustaceans"));
+        assert!(html.contains("48 участников"));
+        assert!(html.contains("Quiet Corner"));
+        assert!(html.contains("0 участников"));
+        assert!(
+            html.contains("class=\"flora-communities__own flora-trellis-web-communities-own\"")
+        );
+        assert!(html.contains("href=\"/communities/own\""));
+        assert!(html.contains(">Ваши сообщества</a>"));
+        assert!(html.contains("flora-trellis-web-communities-empty"));
+        assert!(!html.contains("flora-trellis-web-communities_own"));
+        assert!(!html.contains("data-flora-payload=\""));
+        assert!(!html.contains("data-flora-view=\""));
+    }
+
+    #[test]
+    fn an_empty_communities_list_renders_the_source_hint() {
+        let data = PageData::new(
+            Route::Communities,
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        let content = resolve(&data).expect("communities empty");
+        let Body::Communities(page) = &content.body else {
+            panic!("communities body");
+        };
+        assert!(page.items.is_empty());
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("Пока нет рекомендаций"));
+        assert!(!html.contains("flora-trellis-web-communities-card"));
+    }
+
+    #[test]
+    fn non_communities_surfaces_stay_outside_the_communities_trellis_scope() {
+        for route in [
+            Route::Feed { page: 1 },
+            Route::Rules,
+            Route::Download,
+            Route::People { query: None },
+            Route::CommunitiesOwn,
+        ] {
+            let mut data = feed_request(1);
+            data.route = route;
+            let content = resolve(&data).expect("content");
+            let html = body(content, HydrationAttributes::ssr_only())
+                .into_view()
+                .to_html();
+            assert!(
+                !html.contains("class=\"flora-page flora-trellis-web-communities\""),
+                "{} must not carry the communities trellis scope",
+                data.route.key()
+            );
+        }
+    }
+
+    #[test]
+    fn communities_own_body_carries_the_trellis_web_communities_own_classes() {
+        let data = PageData::new(
+            Route::CommunitiesOwn,
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        let html = body(
+            resolve(&data).expect("communities own"),
+            HydrationAttributes::ssr_only(),
+        )
+        .into_view()
+        .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-communities_own\""));
+        assert!(html.contains("flora-page__title flora-trellis-web-communities_own-title"));
+        assert!(
+            html.contains("class=\"flora-page__empty flora-trellis-web-communities_own-empty\"")
+        );
+        assert!(html.contains("Ваши сообщества"));
+        assert!(html.contains("Сообщество не найдено."));
+        assert!(html.contains("href=\"/communities\""));
+        assert!(html.contains(">К списку</a>"));
+        assert!(!html.contains("data-flora-payload=\""));
+    }
+
+    #[test]
+    fn other_surfaces_stay_outside_the_new_tier_two_trellis_scopes() {
+        for route in [
+            Route::Feed { page: 1 },
+            Route::Rules,
+            Route::Download,
+            Route::People { query: None },
+        ] {
+            let mut data = feed_request(1);
+            data.route = route;
+            let content = resolve(&data).expect("content");
+            let html = body(content, HydrationAttributes::ssr_only())
+                .into_view()
+                .to_html();
+            assert!(
+                !html.contains("flora-trellis-web-compose"),
+                "{} must not carry the compose alias scope",
+                data.route.key()
+            );
+            assert!(
+                !html.contains("flora-trellis-web-communities_own"),
+                "{} must not carry the communities_own scope",
+                data.route.key()
+            );
+        }
     }
 
     #[test]

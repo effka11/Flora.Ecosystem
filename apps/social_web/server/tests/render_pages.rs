@@ -6,14 +6,19 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use ed25519_dalek::SigningKey;
-use flora_client_api_contracts::{NotificationItemDto, NotificationsPageDto};
+use flora_client_api_contracts::{
+    CommunityCardDto, NotificationItemDto, NotificationsPageDto, RecommendedCommunitiesDto,
+};
 use flora_shell::epoch_check::{
     BoxFuture, EpochCheckResponse, EpochCheckUpstream, SessionStore, ShellState, UpstreamError,
 };
 use flora_shell::policy::ShellPolicy;
 use flora_shell::sessions::{MemorySessions, SessionTokens};
 use flora_shell::upstream_context::UpstreamKeyRing;
-use flora_shell::{NotificationsOutcome, NotificationsUpstream, NotificationsUpstreamError};
+use flora_shell::{
+    CommunitiesOutcome, CommunitiesUpstream, CommunitiesUpstreamError, NotificationsOutcome,
+    NotificationsUpstream, NotificationsUpstreamError,
+};
 use social_web_server::{PEOPLE_QUERY_MAX_CHARS, RouteFlags, app, app_with};
 use tower::util::ServiceExt;
 
@@ -1012,6 +1017,157 @@ async fn other_routes_stay_outside_the_compose_trellis_scope() {
 }
 
 #[tokio::test]
+async fn compose_alias_renders_the_same_form_under_the_compose_scope() {
+    let response = request_on(
+        &state_with_session(),
+        "/compose",
+        &[(
+            "cookie",
+            "__Host-flora_refresh=session-1; __Host-flora_csrf=csrf-1",
+        )],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_value(&response, header::CACHE_CONTROL),
+        "private, no-store"
+    );
+    let html = body_text(response).await;
+    assert!(html.contains("class=\"flora-page flora-trellis-web-compose\""));
+    for class in [
+        "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-compose-title",
+        "flora-ui-text flora-ui-text--secondary flora-page__intro flora-trellis-web-compose-intro",
+        "class=\"flora-trellis-web-compose-form\"",
+        "flora-profile__links flora-trellis-web-compose-cancel",
+    ] {
+        assert!(html.contains(class), "missing compose alias class {class}");
+    }
+    let body = html
+        .split("<body>")
+        .nth(1)
+        .and_then(|rest| rest.split("</body>").next())
+        .expect("body");
+    assert!(body.contains("action=\"/feed/compose\""));
+    assert!(body.contains("id=\"compose-content\""));
+    assert!(body.contains("name=\"content\""));
+    assert!(body.contains("rows=\"8\""));
+    assert!(body.contains("required"));
+    assert!(body.contains("maxlength=\"5000\""));
+    assert!(body.contains("name=\"__flora_form_token\""));
+    for label in ["Post text", "Publish", "Back to feed"] {
+        assert!(body.contains(label), "missing compose label {label}");
+    }
+    assert!(!body.contains("flora-trellis-web-feed_compose"));
+    assert!(!html.contains("data-flora-payload="));
+    assert!(!html.contains("data-flora-view="));
+}
+
+#[tokio::test]
+async fn compose_alias_requires_a_live_session() {
+    let response = request("GET", "/compose", &[]).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(header_value(&response, header::LOCATION), "/login");
+    assert_eq!(header_value(&response, header::CACHE_CONTROL), "no-store");
+}
+
+#[tokio::test]
+async fn communities_own_renders_the_empty_surface_with_trellis_scope() {
+    let response = request("GET", "/communities/own", &[]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(header_value(&response, header::CONTENT_TYPE).starts_with("text/html; charset=utf-8"));
+    assert_eq!(header_value(&response, header::CONTENT_LANGUAGE), "ru");
+    assert_eq!(
+        header_value(&response, header::VARY),
+        "Cookie, Accept-Language"
+    );
+
+    let html = body_text(response).await;
+    assert!(html.contains("<html lang=\"ru\" dir=\"ltr\">"));
+    assert!(html.contains("class=\"flora-page flora-trellis-web-communities_own\""));
+    assert!(html.contains(
+        "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-communities_own-title"
+    ));
+    assert!(html.contains("class=\"flora-page__empty flora-trellis-web-communities_own-empty\""));
+    assert!(html.contains("Ваши сообщества"));
+    assert!(html.contains("Сообщество не найдено."));
+    assert!(html.contains("href=\"/communities\""));
+    assert!(html.contains(">К списку</a>"));
+    assert!(html.contains("name=\"robots\" content=\"noindex,nofollow\""));
+    assert!(!html.contains("<link rel=\"canonical\""));
+    assert!(!html.contains("data-flora-payload="));
+    assert!(!html.contains("data-flora-view="));
+    assert!(!html.contains("<script"));
+    assert!(!html.contains(" style=\""));
+    assert!(!html.contains('\u{2014}'));
+}
+
+#[tokio::test]
+async fn other_routes_stay_outside_the_compose_alias_trellis_scope() {
+    for uri in ["/feed", "/people", "/rules", "/communities/own"] {
+        let response = request("GET", uri, &[]).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let html = body_text(response).await;
+        let body = html
+            .split("<body>")
+            .nth(1)
+            .and_then(|rest| rest.split("</body>").next())
+            .expect("body");
+        assert!(!body.contains("flora-trellis-web-compose"), "{uri}");
+    }
+    let response = request_on(
+        &state_with_session(),
+        "/feed/compose",
+        &[(
+            "cookie",
+            "__Host-flora_refresh=session-1; __Host-flora_csrf=csrf-1",
+        )],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK, "/feed/compose");
+    let html = body_text(response).await;
+    let body = html
+        .split("<body>")
+        .nth(1)
+        .and_then(|rest| rest.split("</body>").next())
+        .expect("body");
+    assert!(!body.contains("flora-trellis-web-compose"));
+}
+
+#[tokio::test]
+async fn other_routes_stay_outside_the_communities_own_trellis_scope() {
+    for uri in ["/feed", "/people", "/rules", "/profile/alice"] {
+        let response = request("GET", uri, &[]).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let html = body_text(response).await;
+        let body = html
+            .split("<body>")
+            .nth(1)
+            .and_then(|rest| rest.split("</body>").next())
+            .expect("body");
+        assert!(!body.contains("flora-trellis-web-communities_own"), "{uri}");
+    }
+    for uri in ["/compose", "/feed/compose"] {
+        let response = request_on(
+            &state_with_session(),
+            uri,
+            &[(
+                "cookie",
+                "__Host-flora_refresh=session-1; __Host-flora_csrf=csrf-1",
+            )],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let html = body_text(response).await;
+        let body = html
+            .split("<body>")
+            .nth(1)
+            .and_then(|rest| rest.split("</body>").next())
+            .expect("body");
+        assert!(!body.contains("flora-trellis-web-communities_own"), "{uri}");
+    }
+}
+
+#[tokio::test]
 async fn an_unknown_session_cookie_renders_the_signed_out_header() {
     let response = request_on(
         &state_with_session(),
@@ -1193,4 +1349,242 @@ async fn other_routes_stay_outside_the_notifications_trellis_scope() {
             "{uri}"
         );
     }
+}
+
+/// Two recommendation cards: the measured repeat state for `/communities`.
+struct RecommendedCommunities {
+    items: Vec<CommunityCardDto>,
+}
+
+impl CommunitiesUpstream for RecommendedCommunities {
+    fn recommended<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _take: u16,
+    ) -> BoxFuture<'a, Result<CommunitiesOutcome, CommunitiesUpstreamError>> {
+        let items = self.items.clone();
+        Box::pin(async move {
+            Ok(CommunitiesOutcome::Loaded(RecommendedCommunitiesDto {
+                expires_at: "2026-12-13T10:05:00.000Z".to_string(),
+                generated_at: "2026-12-13T10:00:00.000Z".to_string(),
+                items,
+            }))
+        })
+    }
+}
+
+/// Recommendation read that fails without touching the transport.
+#[derive(Clone, Copy)]
+enum CommunityVerdict {
+    Unauthenticated,
+    Unavailable,
+}
+
+struct RejectingCommunities(CommunityVerdict);
+
+impl CommunitiesUpstream for RejectingCommunities {
+    fn recommended<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _take: u16,
+    ) -> BoxFuture<'a, Result<CommunitiesOutcome, CommunitiesUpstreamError>> {
+        Box::pin(async move {
+            Ok(match self.0 {
+                CommunityVerdict::Unauthenticated => CommunitiesOutcome::Unauthenticated,
+                CommunityVerdict::Unavailable => CommunitiesOutcome::Unavailable,
+            })
+        })
+    }
+}
+
+fn community_cards() -> Vec<CommunityCardDto> {
+    vec![
+        CommunityCardDto {
+            avatar_uuid: Some("9d7c0f2e-5a3b-4c8d-8e1f-2b3a4c5d6e7f".to_string()),
+            community_id: "0b5a1d5e-1f4e-4d59-9f2a-6c1f2a7f4c11".to_string(),
+            member_count: 48,
+            name: "Rustaceans".to_string(),
+            slug: "rustaceans".to_string(),
+        },
+        CommunityCardDto {
+            avatar_uuid: None,
+            community_id: "1c6b2e6f-2a5f-4e6a-8f3b-7d2f3b8f5d22".to_string(),
+            member_count: 0,
+            name: "Quiet Corner".to_string(),
+            slug: "quiet-corner".to_string(),
+        },
+    ]
+}
+
+fn communities_router(upstream: Arc<dyn CommunitiesUpstream>) -> axum::Router {
+    let sessions = Arc::new(MemorySessions::new());
+    sessions.insert_with_id(
+        "session-1",
+        SessionTokens {
+            access_token: "access-1".to_string(),
+            refresh_token: "refresh-1".to_string(),
+            expires_at: flora_shell::service_jwt::unix_now() + 600,
+        },
+    );
+    let key = SigningKey::from_bytes(&[7_u8; 32]);
+    let state = ShellState::new(
+        ShellPolicy::social(),
+        sessions,
+        Arc::new(NoUpstream),
+        Arc::new(UpstreamKeyRing::new("test-kid", key).expect("ring")),
+    )
+    .with_communities(upstream);
+    app_with(RouteFlags::all()).with_state(state)
+}
+
+const COMMUNITIES_SESSION: &str = "__Host-flora_refresh=session-1";
+
+#[tokio::test]
+async fn communities_carries_the_trellis_web_communities_scope_and_cards() {
+    let router = communities_router(Arc::new(RecommendedCommunities {
+        items: community_cards(),
+    }));
+    let response = request_on(&router, "/communities", &[("cookie", COMMUNITIES_SESSION)]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(header_value(&response, header::CONTENT_TYPE).starts_with("text/html; charset=utf-8"));
+    assert_eq!(
+        header_value(&response, header::CACHE_CONTROL),
+        "private, no-store"
+    );
+    assert_eq!(
+        header_value(&response, header::VARY),
+        "Cookie, Accept-Language"
+    );
+    assert_eq!(header_value(&response, header::CONTENT_LANGUAGE), "ru");
+
+    let html = body_text(response).await;
+    assert!(html.contains("<html lang=\"ru\" dir=\"ltr\">"));
+    assert!(html.contains("class=\"flora-page flora-trellis-web-communities\""));
+    let body = document_body(&html);
+    for class in [
+        "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-communities-title",
+        "flora-communities__list flora-trellis-web-communities-list",
+        "flora-communities__own flora-trellis-web-communities-own",
+        "flora-page__empty flora-communities__empty flora-trellis-web-communities-empty",
+    ] {
+        assert!(body.contains(class), "missing communities class {class}");
+    }
+    assert_eq!(
+        body.matches("class=\"flora-communities__card flora-trellis-web-communities-card\"")
+            .count(),
+        2,
+        "one generated box class per recommended card"
+    );
+    for text in [
+        "Rustaceans",
+        "48 участников",
+        "Quiet Corner",
+        "0 участников",
+        "Пока нет рекомендаций. Загляните позже или создайте своё во вкладке «Ваши сообщества».",
+    ] {
+        assert!(body.contains(text), "missing communities text {text}");
+    }
+    assert!(body.contains("href=\"/communities/own\""));
+    assert!(body.contains(">Ваши сообщества</a>"));
+    assert!(!body.contains("flora-trellis-web-communities_own"));
+    assert!(html.contains("name=\"robots\" content=\"noindex,nofollow\""));
+    assert!(!html.contains("<link rel=\"canonical\""));
+    assert!(!html.contains("data-flora-payload="));
+    assert!(!html.contains("data-flora-view="));
+    assert!(!html.contains("<script"));
+    assert!(!html.contains(" style=\""));
+    assert!(!html.contains('\u{2014}'));
+}
+
+#[tokio::test]
+async fn an_empty_communities_page_renders_the_source_hint() {
+    let router = communities_router(Arc::new(RecommendedCommunities { items: Vec::new() }));
+    let response = request_on(&router, "/communities", &[("cookie", COMMUNITIES_SESSION)]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("class=\"flora-page flora-trellis-web-communities\""));
+    assert!(html.contains(
+        "Пока нет рекомендаций. Загляните позже или создайте своё во вкладке «Ваши сообщества»."
+    ));
+    assert!(!document_body(&html).contains("flora-trellis-web-communities-card"));
+}
+
+#[tokio::test]
+async fn anonymous_communities_requests_are_sent_to_the_form() {
+    let router = communities_router(Arc::new(RecommendedCommunities {
+        items: community_cards(),
+    }));
+    let response = request_on(&router, "/communities", &[]).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(header_value(&response, header::LOCATION), "/login");
+    assert_eq!(header_value(&response, header::CACHE_CONTROL), "no-store");
+    assert_eq!(header_value(&response, header::VARY), "Cookie");
+}
+
+#[tokio::test]
+async fn a_rejected_communities_token_signs_the_session_out() {
+    let router = communities_router(Arc::new(RejectingCommunities(
+        CommunityVerdict::Unauthenticated,
+    )));
+    let response = request_on(&router, "/communities", &[("cookie", COMMUNITIES_SESSION)]).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(header_value(&response, header::LOCATION), "/login");
+    assert_eq!(header_value(&response, header::CACHE_CONTROL), "no-store");
+}
+
+#[tokio::test]
+async fn an_unavailable_communities_upstream_renders_the_shell_error_page() {
+    let router = communities_router(Arc::new(RejectingCommunities(
+        CommunityVerdict::Unavailable,
+    )));
+    let response = request_on(&router, "/communities", &[("cookie", COMMUNITIES_SESSION)]).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header_value(&response, header::CACHE_CONTROL), "no-store");
+    let html = body_text(response).await;
+    assert!(html.contains("Сообщества недоступны"));
+    assert!(!html.contains("flora-trellis-web-communities\""));
+}
+
+#[tokio::test]
+async fn an_unconfigured_communities_upstream_unmounts_the_page() {
+    let response = request_on(
+        &state_with_session(),
+        "/communities",
+        &[("cookie", COMMUNITIES_SESSION)],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(header_value(&response, header::CACHE_CONTROL), "no-store");
+}
+
+#[tokio::test]
+async fn the_communities_rollback_flag_unmounts_only_that_route() {
+    let sessions = Arc::new(MemorySessions::new());
+    sessions.insert_with_id(
+        "session-1",
+        SessionTokens {
+            access_token: "access-1".to_string(),
+            refresh_token: "refresh-1".to_string(),
+            expires_at: flora_shell::service_jwt::unix_now() + 600,
+        },
+    );
+    let key = SigningKey::from_bytes(&[7_u8; 32]);
+    let state = ShellState::new(
+        ShellPolicy::social(),
+        sessions,
+        Arc::new(NoUpstream),
+        Arc::new(UpstreamKeyRing::new("test-kid", key).expect("ring")),
+    )
+    .with_communities(Arc::new(RecommendedCommunities {
+        items: community_cards(),
+    }));
+    let router = app_with(RouteFlags {
+        communities: false,
+        ..RouteFlags::all()
+    })
+    .with_state(state);
+    let response = request_on(&router, "/communities", &[("cookie", COMMUNITIES_SESSION)]).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let own = request_on(&router, "/communities/own", &[]).await;
+    assert_eq!(own.status(), StatusCode::OK);
 }

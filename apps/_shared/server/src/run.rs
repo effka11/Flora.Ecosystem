@@ -92,6 +92,9 @@ pub async fn serve_with_pages(
             &policy.upstream_api_base,
         )?,
     );
+    let communities = Arc::new(
+        crate::communities_upstream::ReqwestCommunitiesUpstream::new(&policy.upstream_api_base)?,
+    );
     let forms = build_forms(&policy).await?;
     let bridge_replay = build_bridge_replay(&policy).await?;
     let (hub, sse_mode) = build_sse_hub(policy.app).await?;
@@ -118,6 +121,7 @@ pub async fn serve_with_pages(
         .with_auth(auth)
         .with_content(content)
         .with_notifications(notifications)
+        .with_communities(communities)
         .with_forms(forms)
         .with_sse(sse);
     if let Some(front_door) = front_door {

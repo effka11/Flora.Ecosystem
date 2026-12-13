@@ -571,57 +571,41 @@ fn real_repository_loads_the_feed_layout() {
     let sources = load_trellis(&repo_root).expect("real trellis SoT loads");
     assert_eq!(
         sources.layouts.len(),
-        19,
-        "ten web layouts and nine Gov layouts: download plus the nine shell surfaces"
-    );
-    assert_eq!(sources.layouts[0].layout.surface, "download");
-    assert_eq!(sources.layouts[0].path, "design/layout/web/download.json");
-    assert_eq!(sources.layouts[1].layout.surface, "feed");
-    assert_eq!(sources.layouts[1].path, "design/layout/web/feed.json");
-    assert_eq!(sources.layouts[2].layout.surface, "feed_compose");
-    assert_eq!(
-        sources.layouts[2].path,
-        "design/layout/web/feed_compose.json"
-    );
-    assert_eq!(sources.layouts[3].layout.surface, "login");
-    assert_eq!(sources.layouts[3].path, "design/layout/web/login.json");
-    assert_eq!(sources.layouts[4].layout.surface, "notifications");
-    assert_eq!(
-        sources.layouts[4].path,
-        "design/layout/web/notifications.json"
-    );
-    assert_eq!(sources.layouts[5].layout.surface, "people");
-    assert_eq!(sources.layouts[5].path, "design/layout/web/people.json");
-    assert_eq!(sources.layouts[6].layout.surface, "profile");
-    assert_eq!(sources.layouts[6].path, "design/layout/web/profile.json");
-    assert_eq!(sources.layouts[7].layout.surface, "profile_username");
-    assert_eq!(
-        sources.layouts[7].path,
-        "design/layout/web/profile_username.json"
-    );
-    assert_eq!(sources.layouts[8].layout.surface, "rules");
-    assert_eq!(sources.layouts[8].path, "design/layout/web/rules.json");
-    assert_eq!(sources.layouts[9].layout.surface, "settings");
-    assert_eq!(sources.layouts[9].path, "design/layout/web/settings.json");
-    assert_eq!(sources.layouts[10].layout.surface, "circles");
-    assert_eq!(sources.layouts[10].platform, PlatformName::Gov);
-    assert_eq!(sources.layouts[10].path, "design/layout/gov/circles.json");
-    assert_eq!(sources.layouts[11].layout.surface, "constitution");
-    assert_eq!(sources.layouts[11].platform, PlatformName::Gov);
-    assert_eq!(
-        sources.layouts[11].path,
-        "design/layout/gov/constitution.json"
+        27,
+        "thirteen web layouts, nine Gov layouts and five mobile layouts"
     );
     for (index, surface) in [
-        (10, "circles"),
-        (11, "constitution"),
-        (12, "journal"),
-        (13, "login"),
-        (14, "moderation"),
-        (15, "overview"),
-        (16, "proposals"),
-        (17, "sortition"),
-        (18, "treasury"),
+        (0, "communities"),
+        (1, "communities_own"),
+        (2, "compose"),
+        (3, "download"),
+        (4, "feed"),
+        (5, "feed_compose"),
+        (6, "login"),
+        (7, "notifications"),
+        (8, "people"),
+        (9, "profile"),
+        (10, "profile_username"),
+        (11, "rules"),
+        (12, "settings"),
+    ] {
+        assert_eq!(sources.layouts[index].platform, PlatformName::Web);
+        assert_eq!(sources.layouts[index].layout.surface, surface);
+        assert_eq!(
+            sources.layouts[index].path,
+            format!("design/layout/web/{surface}.json")
+        );
+    }
+    for (index, surface) in [
+        (13, "circles"),
+        (14, "constitution"),
+        (15, "journal"),
+        (16, "login"),
+        (17, "moderation"),
+        (18, "overview"),
+        (19, "proposals"),
+        (20, "sortition"),
+        (21, "treasury"),
     ] {
         assert_eq!(sources.layouts[index].platform, PlatformName::Gov);
         assert_eq!(sources.layouts[index].layout.surface, surface);
@@ -634,6 +618,21 @@ fn real_repository_loads_the_feed_layout() {
             "the article is the top-level content box"
         );
         assert_eq!(sources.layouts[index].layout.boxes[1].id, "title");
+    }
+    for (index, surface) in [
+        (22, "complete_profile"),
+        (23, "contribute"),
+        (24, "login"),
+        (25, "not_found"),
+        (26, "upgrade_required"),
+    ] {
+        assert_eq!(sources.layouts[index].platform, PlatformName::Mobile);
+        assert_eq!(sources.layouts[index].layout.surface, surface);
+        assert_eq!(
+            sources.layouts[index].path,
+            format!("design/layout/mobile/{surface}.json")
+        );
+        assert_eq!(sources.layouts[index].layout.boxes[0].id, "top_bar");
     }
     assert_eq!(sources.committed_routes.entries.len(), 79);
     assert_eq!(sources.surfaces.surfaces.len(), 53);

@@ -657,6 +657,16 @@ a:hover { color: var(--flora-white-template); }
 .flora-trellis-web-feed_compose .flora-trellis-web-feed_compose-form { margin: 0; }
 .flora-trellis-web-feed_compose .flora-trellis-web-feed_compose-form .flora-ui-form { max-width: none; margin: 0; }
 .flora-trellis-web-feed_compose .flora-trellis-web-feed_compose-form .flora-ui-textarea { box-sizing: border-box; inline-size: 100%; }
+/* Client trellis: /compose scopes the generated web-compose box classes. The
+   alias renders the same composer DOM as /feed/compose. */
+.flora-page.flora-trellis-web-compose { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-compose .flora-page__title,
+.flora-trellis-web-compose .flora-page__intro,
+.flora-trellis-web-compose .flora-profile__links { margin: 0; overflow: hidden; }
+.flora-trellis-web-compose .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-compose .flora-trellis-web-compose-form { margin: 0; }
+.flora-trellis-web-compose .flora-trellis-web-compose-form .flora-ui-form { max-width: none; margin: 0; }
+.flora-trellis-web-compose .flora-trellis-web-compose-form .flora-ui-textarea { box-sizing: border-box; inline-size: 100%; }
 /* Client trellis: /settings scopes the generated web-settings box classes. */
 .flora-page.flora-trellis-web-settings { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
 .flora-trellis-web-settings .flora-page__title,
@@ -725,6 +735,32 @@ a:hover { color: var(--flora-white-template); }
 .flora-trellis-web-download .flora-download__row-meta { color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); }
 .flora-trellis-web-download .flora-download__row-link { margin-inline-end: calc(2 * var(--flora-grid-step)); color: var(--flora-accent); font-size: var(--flora-sPx-14); text-decoration: none; white-space: nowrap; }
 .flora-trellis-web-download .flora-download__row-link:hover { color: var(--flora-gray-hover); }
+/* Client trellis: /communities/own scopes the generated web-communities_own
+   box classes. The surface is the source empty state: an H1 and one sentence
+   with its link back to the communities list. */
+.flora-page.flora-trellis-web-communities_own { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-communities_own .flora-page__title,
+.flora-trellis-web-communities_own .flora-page__empty { margin: 0; overflow: hidden; }
+.flora-trellis-web-communities_own .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+/* Client trellis: /communities scopes the generated web-communities box
+   classes. The list owns the row rhythm; each card is one measured repeat row
+   whose avatar, name and member counter are content inside the card box. */
+.flora-page.flora-trellis-web-communities { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-communities .flora-page__title,
+.flora-trellis-web-communities .flora-communities__own { margin: 0; overflow: hidden; }
+.flora-trellis-web-communities .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-communities .flora-communities__list { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); row-gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
+.flora-trellis-web-communities .flora-communities__list > li { margin: 0; overflow: hidden; }
+.flora-trellis-web-communities .flora-communities__card { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: calc(2 * var(--flora-grid-step-fine)); box-sizing: border-box; block-size: 100%; padding-block: var(--flora-grid-step-fine); border-block-end: 1px solid var(--flora-accent-dark); }
+.flora-trellis-web-communities .flora-communities__avatar { display: grid; place-items: center; inline-size: calc(6 * var(--flora-grid-step-fine)); block-size: calc(6 * var(--flora-grid-step-fine)); border-radius: 50%; background: var(--flora-accent-dark); color: var(--flora-white-template); font-size: var(--flora-sPx-14); font-weight: 600; }
+.flora-trellis-web-communities .flora-communities__body { display: grid; min-inline-size: 0; }
+.flora-trellis-web-communities .flora-communities__name { overflow: hidden; font-size: var(--flora-sPx-15); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-communities .flora-communities__members { color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); }
+/* The hint keeps its declared box in the loaded state: visibility, not
+   display, so the empty state can never shift the measured rectangles. */
+.flora-trellis-web-communities .flora-communities__empty { margin: 0; overflow: hidden; color: var(--flora-text-secondary); }
+.flora-trellis-web-communities .flora-communities__empty[hidden] { display: block; visibility: hidden; }
+.flora-trellis-web-communities .flora-communities__own .flora-nav-link { padding-block: 0; }
 .flora-people__clear { margin: 0 0 var(--flora-grid-step); }
 .flora-account { margin-inline-start: auto; }
 .flora-account .flora-ui-form { max-width: none; margin: 0; }

@@ -32,8 +32,8 @@ use flora_shell::{
     issue_form_token, verify_form_token,
 };
 use social_web_view::content::{
-    COMPOSE_HREF, COMPOSE_MAX_CHARS, ComposeErrorKind, ComposeRender, PageData, Route, Theme,
-    resolve,
+    COMPOSE_HREF, COMPOSE_MAX_CHARS, ComposeErrorKind, ComposeRender, ComposeSurface, PageData,
+    Route, Theme, resolve,
 };
 use social_web_view::hydration::HydrationAttributes;
 use social_web_view::i18n::Locale;
@@ -57,6 +57,19 @@ const UNAVAILABLE_DIGEST: &str = "compose:unavailable";
 
 /// GET `/feed/compose`.
 pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Response {
+    show_with_surface(state, headers, ComposeSurface::FeedCompose).await
+}
+
+/// GET `/compose`: the same composer form under the `compose` layout surface.
+pub async fn show_alias(State(state): State<ShellState>, headers: HeaderMap) -> Response {
+    show_with_surface(state, headers, ComposeSurface::Compose).await
+}
+
+async fn show_with_surface(
+    state: ShellState,
+    headers: HeaderMap,
+    surface: ComposeSurface,
+) -> Response {
     let page_locale = locale(&headers);
     let Ok(session) = page_session(&state, &headers) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -67,7 +80,7 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
     let Some(session_id) = session_cookie(&state, &headers) else {
         return redirect_to_login();
     };
-    render(
+    render_with_surface(
         &state,
         &session,
         &session_id,
@@ -75,6 +88,7 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
         None,
         "",
         StatusCode::OK,
+        surface,
     )
 }
 
@@ -489,6 +503,30 @@ fn render(
     draft: &str,
     status: StatusCode,
 ) -> Response {
+    render_with_surface(
+        state,
+        session,
+        session_id,
+        page_locale,
+        error,
+        draft,
+        status,
+        ComposeSurface::FeedCompose,
+    )
+}
+
+/// Renders the one composer form under the requested authored layout surface.
+#[allow(clippy::too_many_arguments)]
+fn render_with_surface(
+    state: &ShellState,
+    session: &PageSession,
+    session_id: &str,
+    page_locale: Locale,
+    error: Option<ComposeErrorKind>,
+    draft: &str,
+    status: StatusCode,
+    surface: ComposeSurface,
+) -> Response {
     let Some(account) = &session.account else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -505,6 +543,7 @@ fn render(
     );
     data.account = session.account.clone();
     data.compose = Some(ComposeRender {
+        surface,
         action: COMPOSE_ACTION.to_string(),
         form_id,
         form_token,

@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "communities-contracts",
+  "description": "Communities recommendation wire DTOs emitted by flora-content (CommunityRecommendationService::get_recommended for GET /api/auth/communities/recommended?take=N). Declares $defs only: there is no route definition here. Response objects are closed, every field is required and every nullable field carries an explicit null.",
+  "x-communities-version": 1,
+  "$defs": {
+    "CommunityCardDto": {
+      "title": "CommunityCardDto",
+      "description": "One recommended community card: identity, slug, member counter and avatar uuid.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "communityId",
+        "name",
+        "slug",
+        "memberCount",
+        "avatarUuid"
+      ],
+      "properties": {
+        "communityId": {
+          "description": "Community uuid.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Community display name.",
+          "type": "string"
+        },
+        "slug": {
+          "description": "Community slug; the client resolves community pages from it.",
+          "type": "string"
+        },
+        "memberCount": {
+          "description": "Members of the community.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "avatarUuid": {
+          "description": "Community avatar uuid; null when the community has no avatar.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "RecommendedCommunitiesDto": {
+      "title": "RecommendedCommunitiesDto",
+      "description": "One recommendation page: the GET /api/auth/communities/recommended response body.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "generatedAt",
+        "expiresAt"
+      ],
+      "properties": {
+        "items": {
+          "description": "Recommended community cards in rank order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommunityCardDto"
+          }
+        },
+        "generatedAt": {
+          "description": "ISO 8601 UTC - when the recommendation snapshot was generated.",
+          "type": "string"
+        },
+        "expiresAt": {
+          "description": "ISO 8601 UTC - generatedAt plus the recommendation cache TTL; the client may refresh when now is past it.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}
