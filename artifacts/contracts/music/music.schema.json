@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "music-contracts",
+  "description": "Music wire DTOs emitted by flora-music: the genre catalog (GenreService::catalog for GET /api/music/genres), one genre page (GenreService::page for GET /api/music/genres/{genreId}?subgenreId=), one artist (ArtistService::get for GET /api/music/artists/{artistUuid}), one artist track page (ArtistService::list_tracks for GET /api/music/artists/{artistUuid}/tracks?page=&pageSize=) and one playlist (PlaylistService::get for GET /api/music/playlists/{playlistId}). Declares $defs only: there is no route definition. Response objects are closed. Optional properties are absent from the wire when None, never an explicit null (flora-music-contracts serializes them with skip_serializing_if).",
+  "x-music-version": 2,
+  "$defs": {
+    "TrackArtistCreditDto": {
+      "title": "TrackArtistCreditDto",
+      "description": "One credited artist of a track: identity, display name and the joiner that precedes it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artistUuid", "displayName", "joinerBefore"],
+      "properties": {
+        "artistUuid": {
+          "description": "Artist uuid.",
+          "type": "string"
+        },
+        "displayName": {
+          "description": "Artist display name as shown in the credit line.",
+          "type": "string"
+        },
+        "joinerBefore": {
+          "description": "Joiner between the previous credit and this one (empty for the first credit, ` feat. ` for a featured artist).",
+          "type": "string"
+        }
+      }
+    },
+    "MusicTrackDto": {
+      "title": "MusicTrackDto",
+      "description": "One music track inside a genre collection; optional metadata is absent when the track has none.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trackUuid",
+        "scope",
+        "title",
+        "artistDisplay",
+        "artistCredits",
+        "hasCoverImage",
+        "durationMs",
+        "createdAt"
+      ],
+      "properties": {
+        "trackUuid": {
+          "description": "Track uuid.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Track scope: `personal` or `platform`.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Track title.",
+          "type": "string"
+        },
+        "artistDisplay": {
+          "description": "Flattened artist line built from `artistCredits`.",
+          "type": "string"
+        },
+        "artistCredits": {
+          "description": "Ordered artist credits.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TrackArtistCreditDto"
+          }
+        },
+        "tags": {
+          "description": "Comma-separated free-form tags; absent when the track has none.",
+          "type": "string"
+        },
+        "genreId": {
+          "description": "Genre taxonomy id; absent when the track is not scoped to a genre.",
+          "type": "string"
+        },
+        "licenseId": {
+          "description": "License id; absent when the track has no license.",
+          "type": "string"
+        },
+        "coverColorId": {
+          "description": "Cover palette id; absent when the track has no cover color.",
+          "type": "string"
+        },
+        "trackKindId": {
+          "description": "Track kind id; absent when the track has no kind.",
+          "type": "string"
+        },
+        "hasCoverImage": {
+          "description": "Whether an uploaded cover image exists.",
+          "type": "boolean"
+        },
+        "durationMs": {
+          "description": "Track duration in milliseconds.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "createdAt": {
+          "description": "Creation time, ISO 8601 UTC.",
+          "type": "string"
+        },
+        "publishedAt": {
+          "description": "Publication time, ISO 8601 UTC; absent while the track is unpublished.",
+          "type": "string"
+        }
+      }
+    },
+    "MusicSubgenreDto": {
+      "title": "MusicSubgenreDto",
+      "description": "One subgenre of the static music taxonomy with its platform track counter.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "trackCount"],
+      "properties": {
+        "id": {
+          "description": "Stable subgenre id (`[a-z0-9_-]`).",
+          "type": "string"
+        },
+        "title": {
+          "description": "Subgenre display title.",
+          "type": "string"
+        },
+        "description": {
+          "description": "Subgenre description; absent when the taxonomy has none.",
+          "type": "string"
+        },
+        "trackCount": {
+          "description": "Platform tracks in this subgenre.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      }
+    },
+    "MusicGenreDto": {
+      "title": "MusicGenreDto",
+      "description": "One genre of the static music taxonomy with its subgenres and platform track counter.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "trackCount", "subgenres"],
+      "properties": {
+        "id": {
+          "description": "Stable genre id (`[a-z0-9_-]`).",
+          "type": "string"
+        },
+        "title": {
+          "description": "Genre display title.",
+          "type": "string"
+        },
+        "description": {
+          "description": "Genre description; absent when the taxonomy has none.",
+          "type": "string"
+        },
+        "trackCount": {
+          "description": "Platform tracks in this genre, subgenres included.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "subgenres": {
+          "description": "Subgenres of the genre in taxonomy order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MusicSubgenreDto"
+          }
+        }
+      }
+    },
+    "MusicGenreCollectionDto": {
+      "title": "MusicGenreCollectionDto",
+      "description": "One track collection of a genre page (`popular`, `new`).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "tracks"],
+      "properties": {
+        "id": {
+          "description": "Collection id (`popular` or `new`).",
+          "type": "string"
+        },
+        "title": {
+          "description": "Collection display title.",
+          "type": "string"
+        },
+        "tracks": {
+          "description": "Tracks of the collection in display order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MusicTrackDto"
+          }
+        }
+      }
+    },
+    "MusicGenreCatalogDto": {
+      "title": "MusicGenreCatalogDto",
+      "description": "The GET /api/music/genres response body.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["genres"],
+      "properties": {
+        "genres": {
+          "description": "Genres in taxonomy order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MusicGenreDto"
+          }
+        }
+      }
+    },
+    "MusicGenrePageDto": {
+      "title": "MusicGenrePageDto",
+      "description": "The GET /api/music/genres/{genreId}?subgenreId= response body; `404` when the genre or subgenre is unknown.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["genre", "collections"],
+      "properties": {
+        "genre": {
+          "$ref": "#/$defs/MusicGenreDto"
+        },
+        "activeSubgenre": {
+          "$ref": "#/$defs/MusicSubgenreDto"
+        },
+        "collections": {
+          "description": "Track collections of the page (`popular`, `new`).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MusicGenreCollectionDto"
+          }
+        }
+      }
+    },
+    "MusicArtistDto": {
+      "title": "MusicArtistDto",
+      "description": "The GET /api/music/artists/{uuid} response body; `404` when the artist is unknown.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artistUuid",
+        "displayName",
+        "createdByUserUuid",
+        "tracksCount",
+        "hasCoverImage"
+      ],
+      "properties": {
+        "artistUuid": {
+          "description": "Artist uuid.",
+          "type": "string"
+        },
+        "displayName": {
+          "description": "Artist display name.",
+          "type": "string"
+        },
+        "linkedUserUuid": {
+          "description": "Linked user account uuid; absent when the artist is not linked to a user.",
+          "type": "string"
+        },
+        "createdByUserUuid": {
+          "description": "Uuid of the user who created the artist.",
+          "type": "string"
+        },
+        "tracksCount": {
+          "description": "Published tracks of the artist.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hasCoverImage": {
+          "description": "Whether an uploaded cover image exists.",
+          "type": "boolean"
+        }
+      }
+    },
+    "PagedMusicTracksDto": {
+      "title": "PagedMusicTracksDto",
+      "description": "The GET /api/music/artists/{uuid}/tracks?page=&pageSize= response body; `404` when the artist is unknown.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tracks", "totalCount", "page", "pageSize"],
+      "properties": {
+        "tracks": {
+          "description": "Tracks of the requested page in display order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MusicTrackDto"
+          }
+        },
+        "totalCount": {
+          "description": "Total tracks of the artist across all pages.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "page": {
+          "description": "1-based page number.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "pageSize": {
+          "description": "Requested page size.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      }
+    },
+    "MusicPlaylistDetailDto": {
+      "title": "MusicPlaylistDetailDto",
+      "description": "The GET /api/music/playlists/{id} response body; `404` when the playlist is unknown.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "trackCount",
+        "kind",
+        "variant",
+        "canDelete",
+        "tracks"
+      ],
+      "properties": {
+        "id": {
+          "description": "Stable playlist id (`uploaded-personal` and `uploaded-platform` are system playlists).",
+          "type": "string"
+        },
+        "title": {
+          "description": "Playlist display title.",
+          "type": "string"
+        },
+        "trackCount": {
+          "description": "Tracks in the playlist.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kind": {
+          "description": "Playlist kind.",
+          "type": "string"
+        },
+        "variant": {
+          "description": "Playlist layout variant.",
+          "type": "string"
+        },
+        "canDelete": {
+          "description": "Whether the current user may delete the playlist.",
+          "type": "boolean"
+        },
+        "coverColorId": {
+          "description": "Cover palette id; absent when the playlist has no cover color.",
+          "type": "string"
+        },
+        "tracks": {
+          "description": "Playlist tracks in display order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MusicTrackDto"
+          }
+        }
+      }
+    }
+  }
+}

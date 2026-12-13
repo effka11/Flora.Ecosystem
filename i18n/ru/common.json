@@ -116,6 +116,8 @@
   "error.notifications_unavailable_text": "Не удалось загрузить уведомления. Попробуйте ещё раз.",
   "error.communities_unavailable": "Сообщества недоступны",
   "error.communities_unavailable_text": "Не удалось загрузить сообщества. Попробуйте ещё раз.",
+  "error.music_unavailable": "Музыка недоступна",
+  "error.music_unavailable_text": "Не удалось загрузить жанр. Попробуйте ещё раз.",
   "error.back": "Вернуться к ленте",
   "feed.compose": "Написать",
   "compose.title": "Новый пост",

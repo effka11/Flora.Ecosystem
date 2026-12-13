@@ -1,0 +1,14 @@
+{
+  "surface": "register",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "email_field", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 22, "right": 4 }, "size": { "h": 15 } },
+    { "id": "password_field", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 40, "right": 4 }, "size": { "h": 15 } },
+    { "id": "confirm_password_field", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 58, "right": 4 }, "size": { "h": 15 } },
+    { "id": "submit", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 76, "right": 4 }, "size": { "h": 12 } },
+    { "id": "error", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 91, "right": 4 }, "size": { "h": 12 } },
+    { "id": "footer", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 108, "right": 4 }, "size": { "h": 12 } }
+  ]
+}

@@ -17,7 +17,7 @@ import androidx.compose.runtime.setValue
  * registered only in the debug manifest.
  *
  * The debug-only [FLORA_SHELL_SCREEN_EXTRA] extra starts the shell on a fixed
- * screen (`not_found`, `upgrade_required`, `signin`, `contribute`,
+ * screen (`not_found`, `upgrade_required`, `signin`, `register`, `contribute`,
  * `complete_profile`) so trellis measurements are deterministic; without it the
  * shell opens its Welcome screen. `am start`
  * reuses the running activity and delivers a new intent, so [onNewIntent]

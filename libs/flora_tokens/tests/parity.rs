@@ -237,6 +237,8 @@ fn i18n_keys_and_plural_categories_are_parity() {
             "error.invalid_page_text",
             "error.invalid_query",
             "error.invalid_query_text",
+            "error.music_unavailable",
+            "error.music_unavailable_text",
             "error.notifications_unavailable",
             "error.notifications_unavailable_text",
             "error.title",

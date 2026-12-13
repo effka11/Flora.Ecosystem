@@ -22,6 +22,12 @@
 //   GET  /api/auth/notifications/unread-count    -> 200 {"unreadCount":2}
 //   GET  /api/notifications                      -> 200 [two unread items] (alias)
 //   GET  /api/auth/communities/recommended       -> 200 RecommendedCommunitiesDto (two cards)
+//   GET  /api/auth/communities/slug/{slug}       -> 200 CommunityProfileDto (`rustaceans`), else 404
+//   GET  /api/music/genres                       -> 200 MusicGenreCatalogDto (eight genres)
+//   GET  /api/music/genres/{genreId}             -> 200 MusicGenrePageDto (`rock`), else 404
+//   GET  /api/music/artists/{uuid}               -> 200 MusicArtistDto (one artist), else 404
+//   GET  /api/music/artists/{uuid}/tracks        -> 200 PagedMusicTracksDto (two tracks), else 404
+//   GET  /api/music/playlists/{id}               -> 200 MusicPlaylistDetailDto (`playlist-favorites`), else 404
 //   anything else                                -> 404 {"error":"not_found"}
 //
 // Exit codes: 0 on --help or SIGINT/SIGTERM; 2 bad arguments or bind failure.
@@ -48,6 +54,19 @@ const NOTIFICATIONS_PATH = "/api/auth/notifications";
 const NOTIFICATIONS_UNREAD_PATH = "/api/auth/notifications/unread-count";
 const NOTIFICATIONS_ALIAS_PATH = "/api/notifications";
 const COMMUNITIES_RECOMMENDED_PATH = "/api/auth/communities/recommended";
+export const COMMUNITIES_PROFILE_PATH_PREFIX = "/api/auth/communities/slug/";
+/** The only slug this fixture serves a profile for. */
+export const COMMUNITIES_PROFILE_SLUG = "rustaceans";
+export const MUSIC_CATALOG_PATH = "/api/music/genres";
+export const MUSIC_GENRE_PATH_PREFIX = "/api/music/genres/";
+/** The only genre id this fixture serves a page for. */
+export const MUSIC_GENRE_ID = "rock";
+export const MUSIC_ARTIST_PATH_PREFIX = "/api/music/artists/";
+/** The only artist uuid this fixture serves. */
+export const MUSIC_ARTIST_UUID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+export const MUSIC_PLAYLIST_PATH_PREFIX = "/api/music/playlists/";
+/** The only playlist id this fixture serves. */
+export const MUSIC_PLAYLIST_ID = "playlist-favorites";
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -188,7 +207,222 @@ export const COMMUNITIES_RECOMMENDED_BODY = JSON.stringify({
   expiresAt: "2026-12-13T10:05:00.000Z",
 });
 
-/** Maps a request to the fixture route it serves. */
+/**
+ * Community profile for `/communities/{slug}` conformance.
+ *
+ * The owner sees the private flag, so the measured page carries the privacy
+ * note; the member counter matches the first recommended card.
+ */
+export const COMMUNITIES_PROFILE_BODY = JSON.stringify({
+  avatarUuid: null,
+  communityId: "0b5a1d5e-1f4e-4d59-9f2a-6c1f2a7f4c11",
+  isPrivate: true,
+  memberCount: 48,
+  name: "Rustaceans",
+  role: "Owner",
+  slug: COMMUNITIES_PROFILE_SLUG,
+});
+
+/**
+ * Genre catalog for `/music` conformance.
+ *
+ * The eight genres repeat the source taxonomy order and titles; the track
+ * counters run 0..7 so every card title is measurable, and every subgenre
+ * list stays empty exactly as the generated `MusicGenreDto` allows.
+ */
+export const MUSIC_CATALOG_BODY = JSON.stringify({
+  genres: [
+    { id: "pop", title: "Поп", trackCount: 0, subgenres: [] },
+    { id: "hiphop", title: "Хип-хоп", trackCount: 1, subgenres: [] },
+    { id: "electronics", title: "Электроника", trackCount: 2, subgenres: [] },
+    { id: "rock", title: "Рок", trackCount: 3, subgenres: [] },
+    {
+      id: "instrumental",
+      title: "Инструментальная",
+      trackCount: 4,
+      subgenres: [],
+    },
+    { id: "jazz", title: "Джаз", trackCount: 5, subgenres: [] },
+    { id: "folk", title: "Фолк", trackCount: 6, subgenres: [] },
+    { id: "rnb", title: "R&B", trackCount: 7, subgenres: [] },
+  ],
+});
+
+/**
+ * Genre page for `/music/genre/{genreId}` conformance.
+ *
+ * Two subgenres make the chip repeat measurable, and the two collections keep
+ * the declared popular/fresh boxes populated; optional track fields are absent
+ * exactly as the generated `MusicTrackDto` expects them on the wire.
+ */
+export const MUSIC_GENRE_ROCK_BODY = JSON.stringify({
+  genre: {
+    id: MUSIC_GENRE_ID,
+    title: "Рок",
+    trackCount: 6,
+    subgenres: [
+      { id: "indie", title: "Инди", trackCount: 2 },
+      { id: "punk", title: "Панк", trackCount: 2 },
+    ],
+  },
+  collections: [
+    {
+      id: "popular",
+      title: "Популярное",
+      tracks: [
+        {
+          trackUuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          scope: "platform",
+          title: "Ночной город",
+          artistDisplay: "Аврора",
+          artistCredits: [
+            {
+              artistUuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              displayName: "Аврора",
+              joinerBefore: "",
+            },
+          ],
+          hasCoverImage: false,
+          durationMs: 225000,
+          createdAt: "2026-12-01T10:00:00.000Z",
+        },
+        {
+          trackUuid: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          scope: "platform",
+          title: "Тихий дождь",
+          artistDisplay: "Моно",
+          artistCredits: [
+            {
+              artistUuid: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+              displayName: "Моно",
+              joinerBefore: "",
+            },
+          ],
+          hasCoverImage: false,
+          durationMs: 198000,
+          createdAt: "2026-12-01T09:00:00.000Z",
+        },
+      ],
+    },
+    {
+      id: "new",
+      title: "Новое",
+      tracks: [
+        {
+          trackUuid: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          scope: "platform",
+          title: "Первый свет",
+          artistDisplay: "Аврора",
+          artistCredits: [
+            {
+              artistUuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              displayName: "Аврора",
+              joinerBefore: "",
+            },
+          ],
+          hasCoverImage: false,
+          durationMs: 241000,
+          createdAt: "2026-12-02T10:00:00.000Z",
+        },
+      ],
+    },
+  ],
+});
+
+/**
+ * Artist read for `/music/artist/{uuid}` conformance.
+ *
+ * The linked user and the non-zero track counter exercise the optional field
+ * and the unsigned counter of the generated `MusicArtistDto`.
+ */
+export const MUSIC_ARTIST_BODY = JSON.stringify({
+  artistUuid: MUSIC_ARTIST_UUID,
+  displayName: "Аврора",
+  linkedUserUuid: "11111111-1111-4111-8111-111111111111",
+  createdByUserUuid: "11111111-1111-4111-8111-111111111111",
+  tracksCount: 2,
+  hasCoverImage: false,
+});
+
+/**
+ * Artist track page for `/music/artist/{uuid}` conformance.
+ *
+ * Two tracks and `totalCount: 2` make the page repeat measurable; the page
+ * and size are echoed from the query so the shell query passthrough is visible.
+ */
+export const MUSIC_ARTIST_TRACKS_BODY = JSON.stringify({
+  tracks: [
+    {
+      trackUuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      scope: "platform",
+      title: "Ночной город",
+      artistDisplay: "Аврора",
+      artistCredits: [
+        {
+          artistUuid: MUSIC_ARTIST_UUID,
+          displayName: "Аврора",
+          joinerBefore: "",
+        },
+      ],
+      hasCoverImage: false,
+      durationMs: 225000,
+      createdAt: "2026-12-01T10:00:00.000Z",
+    },
+    {
+      trackUuid: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      scope: "platform",
+      title: "Первый свет",
+      artistDisplay: "Аврора",
+      artistCredits: [
+        {
+          artistUuid: MUSIC_ARTIST_UUID,
+          displayName: "Аврора",
+          joinerBefore: "",
+        },
+      ],
+      hasCoverImage: false,
+      durationMs: 241000,
+      createdAt: "2026-12-02T10:00:00.000Z",
+    },
+  ],
+  totalCount: 2,
+  page: 1,
+  pageSize: 20,
+});
+
+/**
+ * Playlist detail for `/music/playlist/{id}` conformance.
+ *
+ * The cover color and one track exercise the optional field and the non-empty
+ * track list of the generated `MusicPlaylistDetailDto`.
+ */
+export const MUSIC_PLAYLIST_BODY = JSON.stringify({
+  id: MUSIC_PLAYLIST_ID,
+  title: "Избранное",
+  trackCount: 1,
+  kind: "custom",
+  variant: "grid",
+  canDelete: true,
+  coverColorId: "aurora",
+  tracks: [
+    {
+      trackUuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      scope: "platform",
+      title: "Ночной город",
+      artistDisplay: "Аврора",
+      artistCredits: [
+        {
+          artistUuid: MUSIC_ARTIST_UUID,
+          displayName: "Аврора",
+          joinerBefore: "",
+        },
+      ],
+      hasCoverImage: false,
+      durationMs: 225000,
+      createdAt: "2026-12-01T10:00:00.000Z",
+    },
+  ],
+});
 export function classifyRequest(method, pathname) {
   if (method === "POST" && pathname === LOGIN_PATH) return "login";
   if (method === "POST" && pathname === REFRESH_PATH) return "refresh";
@@ -214,6 +448,27 @@ export function classifyRequest(method, pathname) {
   }
   if (method === "GET" && pathname === COMMUNITIES_RECOMMENDED_PATH) {
     return "communities-recommended";
+  }
+  if (
+    method === "GET" &&
+    pathname.startsWith(COMMUNITIES_PROFILE_PATH_PREFIX)
+  ) {
+    return "communities-profile";
+  }
+  if (method === "GET" && pathname === MUSIC_CATALOG_PATH) {
+    return "music-catalog";
+  }
+  if (method === "GET" && pathname.startsWith(MUSIC_GENRE_PATH_PREFIX)) {
+    return "music-genre";
+  }
+  if (method === "GET" && pathname.startsWith(MUSIC_ARTIST_PATH_PREFIX)) {
+    // The track page shares the artist prefix, so the `/tracks` suffix is
+    // classified before the single-artist root.
+    if (pathname.endsWith("/tracks")) return "music-artist-tracks";
+    return "music-artist";
+  }
+  if (method === "GET" && pathname.startsWith(MUSIC_PLAYLIST_PATH_PREFIX)) {
+    return "music-playlist";
   }
   return "not-found";
 }
@@ -325,6 +580,66 @@ export function createFixtureServer({ now = () => Date.now() } = {}) {
         case "communities-recommended":
           sendJson(response, 200, JSON.parse(COMMUNITIES_RECOMMENDED_BODY));
           return;
+        case "communities-profile": {
+          const slug = url.pathname.slice(
+            COMMUNITIES_PROFILE_PATH_PREFIX.length,
+          );
+          if (slug === COMMUNITIES_PROFILE_SLUG) {
+            sendJson(response, 200, JSON.parse(COMMUNITIES_PROFILE_BODY));
+          } else {
+            sendJson(response, 404, { error: "not_found" });
+          }
+          return;
+        }
+        case "music-catalog":
+          sendJson(response, 200, JSON.parse(MUSIC_CATALOG_BODY));
+          return;
+        case "music-genre": {
+          const genreId = url.pathname.slice(MUSIC_GENRE_PATH_PREFIX.length);
+          if (genreId === MUSIC_GENRE_ID) {
+            sendJson(response, 200, JSON.parse(MUSIC_GENRE_ROCK_BODY));
+          } else {
+            sendJson(response, 404, { error: "not_found" });
+          }
+          return;
+        }
+        case "music-artist": {
+          const artistUuid = url.pathname.slice(
+            MUSIC_ARTIST_PATH_PREFIX.length,
+          );
+          if (artistUuid === MUSIC_ARTIST_UUID) {
+            sendJson(response, 200, JSON.parse(MUSIC_ARTIST_BODY));
+          } else {
+            sendJson(response, 404, { error: "not_found" });
+          }
+          return;
+        }
+        case "music-artist-tracks": {
+          const rest = url.pathname.slice(MUSIC_ARTIST_PATH_PREFIX.length);
+          const artistUuid = rest.slice(0, -"tracks".length - 1);
+          if (artistUuid === MUSIC_ARTIST_UUID) {
+            const body = JSON.parse(MUSIC_ARTIST_TRACKS_BODY);
+            const page = url.searchParams.get("page");
+            const pageSize = url.searchParams.get("pageSize");
+            if (page !== null) body.page = Number(page);
+            if (pageSize !== null) body.pageSize = Number(pageSize);
+            sendJson(response, 200, body);
+          } else {
+            sendJson(response, 404, { error: "not_found" });
+          }
+          return;
+        }
+        case "music-playlist": {
+          const playlistId = url.pathname.slice(
+            MUSIC_PLAYLIST_PATH_PREFIX.length,
+          );
+          if (playlistId === MUSIC_PLAYLIST_ID) {
+            sendJson(response, 200, JSON.parse(MUSIC_PLAYLIST_BODY));
+          } else {
+            sendJson(response, 404, { error: "not_found" });
+          }
+          return;
+        }
         default:
           sendJson(response, 404, { error: "not_found" });
       }

@@ -20,16 +20,19 @@ use leptos::prelude::*;
 
 use crate::content::{
     AccountChrome, Active, Body, Chrome, CommunitiesContent, CommunitiesOwnContent, CommunityCard,
-    ComposeSurface, DownloadContent, ErrorContent, FEED_HREF, FeedContent, LOGIN_HREF,
-    LOGOUT_ACTION, LoginContent, NOTIFICATIONS_EMPTY_ID, NOTIFICATIONS_HREF, NOTIFICATIONS_LIST_ID,
-    NOTIFICATIONS_STATUS_ID, NOTIFICATIONS_UNREAD_ID, NotificationsContent, PEOPLE_HREF,
-    PROFILE_HREF, PageContent, Pagination, PeopleContent, PersonCard, PostCard, ProfileContent,
-    ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent, SETTINGS_HREF,
+    CommunityContent, ComposeSurface, DownloadContent, ErrorContent, FEED_HREF, FeedContent,
+    LOGIN_HREF, LOGOUT_ACTION, LoginContent, MusicGenreSurface, NOTIFICATIONS_EMPTY_ID,
+    NOTIFICATIONS_HREF, NOTIFICATIONS_LIST_ID, NOTIFICATIONS_STATUS_ID, NOTIFICATIONS_UNREAD_ID,
+    NotificationsContent, PEOPLE_HREF, PROFILE_HREF, PageContent, Pagination, PeopleContent,
+    PersonCard, PostCard, ProfileContent, ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent,
+    SETTINGS_HREF,
 };
 #[cfg(feature = "leptos-ssr")]
 use crate::content::{
-    ComposeContent, EnrollmentContent, SettingsContent, SettingsField, SettingsFieldKind,
-    SettingsForm,
+    CommunitySettingsCard, CommunitySettingsContent, ComposeContent, EnrollmentContent,
+    MessagesContent, MusicArtistContent, MusicCollectionContent, MusicGenreContent,
+    MusicHubContent, MusicPlaylistContent, MusicTrackCard, SettingsContent, SettingsField,
+    SettingsFieldKind, SettingsForm, music_track_count_label, track_duration_label,
 };
 use crate::hydration::{self, HydrationAttributes, MAIN_ELEMENT_ID};
 
@@ -90,9 +93,49 @@ pub fn main_body(content: PageContent) -> Vec<AnyView> {
         #[cfg(not(feature = "leptos-ssr"))]
         Body::Compose(_) => Vec::new(),
         Body::Communities(communities) => communities_children(communities),
+        Body::Community(community) => community_children(community),
+        // `/communities/{slug}/settings` is SSR-only and never carries a
+        // hydration payload, so the settings view is not linked into the wasm
+        // artifact.
+        #[cfg(feature = "leptos-ssr")]
+        Body::CommunitySettings(settings) => community_settings_children(settings),
+        #[cfg(not(feature = "leptos-ssr"))]
+        Body::CommunitySettings(_) => Vec::new(),
         Body::CommunitiesOwn(own) => communities_own_children(own),
+        // `/music/genre/{genreId}` is SSR-only and never carries a hydration
+        // payload, so the genre view is not linked into the wasm artifact.
+        #[cfg(feature = "leptos-ssr")]
+        Body::MusicGenre(genre) => music_genre_children(genre),
+        #[cfg(not(feature = "leptos-ssr"))]
+        Body::MusicGenre(_) => Vec::new(),
+        // `/music/artist/{artistUuid}` is SSR-only and never carries a
+        // hydration payload, so the artist view is not linked into the wasm
+        // artifact.
+        #[cfg(feature = "leptos-ssr")]
+        Body::MusicArtist(artist) => music_artist_children(artist),
+        #[cfg(not(feature = "leptos-ssr"))]
+        Body::MusicArtist(_) => Vec::new(),
+        // `/music/playlist/{playlistId}` is SSR-only and never carries a
+        // hydration payload, so the playlist view is not linked into the wasm
+        // artifact.
+        #[cfg(feature = "leptos-ssr")]
+        Body::MusicPlaylist(playlist) => music_playlist_children(playlist),
+        #[cfg(not(feature = "leptos-ssr"))]
+        Body::MusicPlaylist(_) => Vec::new(),
+        // `/music` is SSR-only and never carries a hydration payload, so the
+        // hub view is not linked into the wasm artifact.
+        #[cfg(feature = "leptos-ssr")]
+        Body::Music(hub) => music_hub_children(hub),
+        #[cfg(not(feature = "leptos-ssr"))]
+        Body::Music(_) => Vec::new(),
         Body::People(people) => people_children(&route_key, people),
         Body::Notifications(notifications) => notifications_children(&route_key, notifications),
+        // `/messages` is SSR-only and never carries a hydration payload, so the
+        // read-only list shell is not linked into the wasm artifact.
+        #[cfg(feature = "leptos-ssr")]
+        Body::Messages(messages) => messages_children(messages),
+        #[cfg(not(feature = "leptos-ssr"))]
+        Body::Messages(_) => Vec::new(),
         Body::Rules(rules) => rules_children(&route_key, rules),
         Body::Download(download) => download_children(&route_key, download),
         Body::Login(login) => login_children(login),
@@ -270,8 +313,25 @@ enum TrellisSurface {
     Download,
     /// `/communities` recommended list (wave 167).
     Communities,
+    /// `/communities/{slug}` community page (wave 169).
+    Community,
+    /// `/communities/{slug}/settings` owner-only settings page (wave 177).
+    CommunitySettings,
     /// `/communities/own` (wave 164).
     CommunitiesOwn,
+    /// `/music/genre/{genreId}` genre page (wave 171).
+    MusicGenre,
+    /// `/music/genre/{genreId}/{subgenreId}` subgenre-scoped genre page
+    /// (wave 172).
+    MusicSubgenre,
+    /// `/music/artist/{artistUuid}` artist page (wave 175).
+    MusicArtist,
+    /// `/music/playlist/{playlistId}` playlist page (wave 176).
+    MusicPlaylist,
+    /// `/music` hub (wave 173).
+    Music,
+    /// `/messages` read-only list shell (wave 178).
+    Messages,
 }
 
 impl TrellisSurface {
@@ -295,7 +355,17 @@ impl TrellisSurface {
             Body::Notifications(_) => Self::Notifications,
             Body::Download(_) => Self::Download,
             Body::Communities(_) => Self::Communities,
+            Body::Community(_) => Self::Community,
+            Body::CommunitySettings(_) => Self::CommunitySettings,
             Body::CommunitiesOwn(_) => Self::CommunitiesOwn,
+            Body::MusicGenre(genre) => match genre.surface {
+                MusicGenreSurface::Genre => Self::MusicGenre,
+                MusicGenreSurface::Subgenre => Self::MusicSubgenre,
+            },
+            Body::MusicArtist(_) => Self::MusicArtist,
+            Body::MusicPlaylist(_) => Self::MusicPlaylist,
+            Body::Music(_) => Self::Music,
+            Body::Messages(_) => Self::Messages,
             _ => Self::Plain,
         }
     }
@@ -315,7 +385,15 @@ impl TrellisSurface {
             Self::Notifications => "flora-page flora-trellis-web-notifications",
             Self::Download => "flora-page flora-trellis-web-download",
             Self::Communities => "flora-page flora-trellis-web-communities",
+            Self::Community => "flora-page flora-trellis-web-community",
+            Self::CommunitySettings => "flora-page flora-trellis-web-community_settings",
             Self::CommunitiesOwn => "flora-page flora-trellis-web-communities_own",
+            Self::MusicGenre => "flora-page flora-trellis-web-music_genre",
+            Self::MusicSubgenre => "flora-page flora-trellis-web-music_subgenre",
+            Self::MusicArtist => "flora-page flora-trellis-web-music_artist",
+            Self::MusicPlaylist => "flora-page flora-trellis-web-music_playlist",
+            Self::Music => "flora-page flora-trellis-web-music",
+            Self::Messages => "flora-page flora-trellis-web-messages",
         }
     }
 }
@@ -1497,6 +1575,596 @@ fn community_card(card: CommunityCard) -> AnyView {
     .into_any()
 }
 
+/// `/communities/{slug}` header: the community name, the member counter, the
+/// owner-only privacy note and the link back to the list.
+///
+/// The profile is server-rendered upstream data; the page is SSR-only, so no
+/// element carries a hydration node id. The privacy box keeps its declared grid
+/// row in both states: the scoped CSS hides it with `visibility` instead of
+/// removing the grid item.
+fn community_children(community: CommunityContent) -> Vec<AnyView> {
+    let CommunityContent {
+        heading: heading_text,
+        members,
+        private_note,
+        back_label,
+        back_href,
+    } = community;
+    let privacy_hidden = private_note.is_none();
+    vec![
+        view! {
+            <Text
+                content=heading_text
+                heading=Some(Heading::H1)
+                class="flora-page__title flora-trellis-web-community-title"
+            />
+        }
+        .into_any(),
+        view! {
+            <p class="flora-community__members flora-trellis-web-community-members">{members}</p>
+        }
+        .into_any(),
+        view! {
+            <p
+                class="flora-community__privacy flora-trellis-web-community-privacy"
+                hidden=privacy_hidden
+            >
+                {private_note.unwrap_or_default()}
+            </p>
+        }
+        .into_any(),
+        view! {
+            <p class="flora-profile__back flora-trellis-web-community-back">
+                <a class="flora-nav-link" href=back_href>{back_label}</a>
+            </p>
+        }
+        .into_any(),
+    ]
+}
+
+/// `/communities/{slug}/settings`: the source owner-only settings page as a
+/// read-only adaptation. All three sections render at once, so the tab links
+/// are in-page anchors and every declared box keeps its row; save, avatar,
+/// delete and leave affordances stay with the front-door owner.
+///
+/// The community is server-rendered upstream data; the page is SSR-only, so no
+/// element carries a hydration node id and the toggle and delete button are
+/// inert.
+#[cfg(feature = "leptos-ssr")]
+fn community_settings_children(settings: CommunitySettingsContent) -> Vec<AnyView> {
+    let CommunitySettingsContent { community } = settings;
+    let CommunitySettingsCard {
+        name,
+        slug,
+        is_private,
+    } = community;
+    let is_public = !is_private;
+    let toggle_state = if is_public {
+        "Включено"
+    } else {
+        "Выключено"
+    };
+    let address_hint = format!("Адрес сообщества: /communities/{slug}");
+    let community_href = format!("/communities/{slug}");
+    vec![
+        view! {
+            <Text
+                content="Настройки сообщества"
+                heading=Some(Heading::H1)
+                class="flora-page__title flora-trellis-web-community_settings-title"
+            />
+        }
+        .into_any(),
+        view! {
+            <nav
+                class="flora-community-settings__tabs flora-trellis-web-community_settings-tabs"
+                aria-label="Разделы настроек сообщества"
+            >
+                <a class="flora-community-settings__tab" href="#general">"Основное"</a>
+                <a class="flora-community-settings__tab" href="#privacy">"Приватность"</a>
+                <a class="flora-community-settings__tab" href="#danger">"Опасная зона"</a>
+            </nav>
+        }
+        .into_any(),
+        view! {
+            <h2
+                id="general"
+                class="flora-community-settings__heading flora-trellis-web-community_settings-general_heading"
+            >
+                "Основное"
+            </h2>
+        }
+        .into_any(),
+        view! {
+            <div class="flora-community-settings__fields flora-trellis-web-community_settings-general_fields">
+                <p class="flora-community-settings__field">
+                    <span class="flora-community-settings__label">"Название"</span>
+                    <span class="flora-community-settings__value">{name}</span>
+                </p>
+                <p class="flora-community-settings__field">
+                    <span class="flora-community-settings__label">"Ссылка"</span>
+                    <span class="flora-community-settings__value">{slug}</span>
+                </p>
+                <p class="flora-community-settings__hint">{address_hint}</p>
+            </div>
+        }
+        .into_any(),
+        view! {
+            <h2
+                id="privacy"
+                class="flora-community-settings__heading flora-trellis-web-community_settings-privacy_heading"
+            >
+                "Приватность"
+            </h2>
+        }
+        .into_any(),
+        view! {
+            <div class="flora-community-settings__card flora-trellis-web-community_settings-privacy_card">
+                <div class="flora-community-settings__card-info">
+                    <p class="flora-community-settings__card-title">"Публичное сообщество"</p>
+                    <p class="flora-community-settings__card-desc">
+                        "Если включено — сообщество видно в поиске и рекомендациях, на него можно подписаться. Если выключено — доступ только для участников."
+                    </p>
+                </div>
+                <label class="flora-community-settings__toggle">
+                    <input type="checkbox" checked=is_public disabled=true />
+                    <span class="flora-community-settings__toggle-state">{toggle_state}</span>
+                </label>
+            </div>
+        }
+        .into_any(),
+        view! {
+            <h2
+                id="danger"
+                class="flora-community-settings__heading flora-trellis-web-community_settings-danger_heading"
+            >
+                "Опасная зона"
+            </h2>
+        }
+        .into_any(),
+        view! {
+            <div class="flora-community-settings__danger-hint flora-trellis-web-community_settings-danger_hint">
+                <p class="flora-community-settings__card-title">"Удаление сообщества"</p>
+                <p class="flora-community-settings__hint">
+                    "Это действие необратимо. Все участники, посты и настройки сообщества будут удалены."
+                </p>
+            </div>
+        }
+        .into_any(),
+        view! {
+            <div class="flora-community-settings__danger-action flora-trellis-web-community_settings-danger_action">
+                <button
+                    type="button"
+                    class="flora-community-settings__danger"
+                    disabled=true
+                >
+                    "Удалить сообщество"
+                </button>
+            </div>
+        }
+        .into_any(),
+        view! {
+            <p class="flora-profile__back flora-trellis-web-community_settings-back">
+                <a class="flora-nav-link" href=community_href>"К сообществу"</a>
+            </p>
+        }
+        .into_any(),
+    ]
+}
+
+/// `/messages`: the read-only conversation list shell.
+///
+/// The source list header (search, sort and sender filters, folder chips) and
+/// its empty sentence are inert here; the thread, folders, create menu and
+/// composer stay with the front-door owner. The page is SSR-only, so no
+/// element carries a hydration node id.
+#[cfg(feature = "leptos-ssr")]
+fn messages_children(_messages: MessagesContent) -> Vec<AnyView> {
+    vec![
+        view! {
+            <Text
+                content="Сообщения"
+                heading=Some(Heading::H1)
+                class="flora-page__title flora-trellis-web-messages-title"
+            />
+        }
+        .into_any(),
+        view! {
+            <div class="flora-trellis-web-messages-search">
+                <input
+                    class="flora-ui-input flora-trellis-web-messages-search-input"
+                    type="search"
+                    placeholder="Поиск чатов и сообщений"
+                    aria-label="Поиск чатов и сообщений"
+                    readonly=true
+                />
+            </div>
+        }
+        .into_any(),
+        view! {
+            <button type="button" class="flora-trellis-web-messages-sort" disabled=true>
+                "Последние"
+            </button>
+        }
+        .into_any(),
+        view! {
+            <button type="button" class="flora-trellis-web-messages-filter" disabled=true>
+                "От всех"
+            </button>
+        }
+        .into_any(),
+        view! {
+            <div class="flora-trellis-web-messages-folders">
+                <button
+                    type="button"
+                    class="flora-trellis-web-messages-folder"
+                    disabled=true
+                >
+                    "Архив"
+                </button>
+            </div>
+        }
+        .into_any(),
+        view! {
+            <p class="flora-trellis-web-messages-empty">
+                "Пока нет переписок. Найдите человека во вкладке «Люди»."
+            </p>
+        }
+        .into_any(),
+    ]
+}
+
+/// `/music`: the source hub header (title, search, browse tabs) above the
+/// genres carousel; every genre card links to its genre page.
+///
+/// The catalog is server-rendered upstream data; the page is SSR-only, so no
+/// element carries a hydration node id and the tabs stay inert text.
+#[cfg(feature = "leptos-ssr")]
+fn music_hub_children(hub: MusicHubContent) -> Vec<AnyView> {
+    let MusicHubContent {
+        heading: heading_text,
+        search_placeholder,
+        tabs,
+        genres_heading,
+        genres,
+    } = hub;
+    let tab_views: Vec<AnyView> = tabs
+        .into_iter()
+        .map(|tab| {
+            let class = if tab.active {
+                "flora-music__tab flora-music__tab--active"
+            } else {
+                "flora-music__tab"
+            };
+            view! { <span class=class>{tab.label}</span> }.into_any()
+        })
+        .collect();
+    let genre_views: Vec<AnyView> = genres
+        .into_iter()
+        .map(|genre| {
+            view! {
+                <a class="flora-music__genre flora-trellis-web-music-genre" href=genre.href>
+                    <span class="flora-music__genre-art" aria-hidden="true"></span>
+                    <span class="flora-music__genre-title">{genre.title}</span>
+                </a>
+            }
+            .into_any()
+        })
+        .collect();
+    let placeholder = search_placeholder.clone();
+    vec![
+        view! {
+            <div class="flora-music__heading flora-trellis-web-music-title">
+                <h1 class="flora-music__title">{heading_text}</h1>
+            </div>
+        }
+        .into_any(),
+        view! {
+            <div class="flora-music__search flora-trellis-web-music-search">
+                <input
+                    class="flora-ui-input flora-music__search-input"
+                    type="search"
+                    placeholder=placeholder
+                    aria-label=search_placeholder
+                />
+            </div>
+        }
+        .into_any(),
+        view! {
+            <div class="flora-music__tabs flora-trellis-web-music-tabs">{tab_views}</div>
+        }
+        .into_any(),
+        view! {
+            <h2 class="flora-music__genres-heading flora-trellis-web-music-genres_heading">
+                {genres_heading}
+            </h2>
+        }
+        .into_any(),
+        view! {
+            <div class="flora-music__genres flora-trellis-web-music-genres">{genre_views}</div>
+        }
+        .into_any(),
+    ]
+}
+
+/// `/music/genre/{genreId}` and `/music/genre/{genreId}/{subgenreId}`: the
+/// source header (kicker, genre title, inert subgenre chips) and the track
+/// collections; the subgenre route marks its chip active.
+///
+/// The genre page is server-rendered upstream data; the page is SSR-only, so no
+/// element carries a hydration node id. The two collection slots map to the
+/// declared `popular` and `fresh` boxes in wire order; a collection without
+/// tracks keeps its box and shows the source empty sentence inside it.
+#[cfg(feature = "leptos-ssr")]
+fn music_genre_children(genre: MusicGenreContent) -> Vec<AnyView> {
+    let MusicGenreContent {
+        surface,
+        kicker,
+        heading: heading_text,
+        chips,
+        collections,
+        empty,
+    } = genre;
+    let chip_views: Vec<AnyView> = chips
+        .into_iter()
+        .map(|chip| {
+            let class = if chip.active {
+                format!(
+                    "flora-music-genre__chip {} flora-music-genre__chip--active",
+                    surface.box_class("chip")
+                )
+            } else {
+                format!("flora-music-genre__chip {}", surface.box_class("chip"))
+            };
+            view! { <span class=class>{chip.title}</span> }.into_any()
+        })
+        .collect();
+    let title_class = format!("flora-music-genre__heading {}", surface.box_class("title"));
+    let chips_class = format!("flora-music-genre__chips {}", surface.box_class("chips"));
+    let mut children = vec![
+        view! {
+            <div class=title_class>
+                <p class="flora-music-genre__kicker">{kicker}</p>
+                <h1 class="flora-music-genre__title">{heading_text}</h1>
+            </div>
+        }
+        .into_any(),
+        view! {
+            <div class=chips_class>
+                {chip_views}
+            </div>
+        }
+        .into_any(),
+    ];
+    for (index, collection) in collections.into_iter().enumerate() {
+        let slot = match index {
+            0 => "popular",
+            1 => "fresh",
+            _ => "",
+        };
+        children.push(music_genre_collection(
+            surface, index, slot, collection, &empty,
+        ));
+    }
+    children
+}
+
+/// One collection section inside its declared `popular`/`fresh` box.
+#[cfg(feature = "leptos-ssr")]
+fn music_genre_collection(
+    surface: MusicGenreSurface,
+    index: usize,
+    slot: &str,
+    collection: MusicCollectionContent,
+    empty: &str,
+) -> AnyView {
+    let heading_id = format!("music-genre-collection-{index}");
+    let label_id = heading_id.clone();
+    let class = if slot.is_empty() {
+        "flora-music-genre__collection".to_string()
+    } else {
+        format!("flora-music-genre__collection {}", surface.box_class(slot))
+    };
+    let content = if collection.tracks.is_empty() {
+        view! { <p class="flora-music-genre__empty">{empty.to_string()}</p> }.into_any()
+    } else {
+        let tracks: Vec<AnyView> = collection
+            .tracks
+            .into_iter()
+            .map(music_track_card)
+            .collect();
+        view! { <ul class="flora-music-genre__tracks">{tracks}</ul> }.into_any()
+    };
+    view! {
+        <section class=class aria-labelledby=label_id>
+            <h2 id=heading_id class="flora-music-genre__collection-title">
+                {collection.title}
+            </h2>
+            {content}
+        </section>
+    }
+    .into_any()
+}
+
+/// One inert track card: cover initial, title, artist and duration.
+#[cfg(feature = "leptos-ssr")]
+fn music_track_card(track: MusicTrackCard) -> AnyView {
+    view! {
+        <li class="flora-music-genre__track">
+            <span class="flora-music-genre__cover" aria-hidden="true">
+                {track.initial}
+            </span>
+            <span class="flora-music-genre__track-body">
+                <span class="flora-music-genre__track-title">{track.title}</span>
+                <span class="flora-music-genre__track-artist">{track.artist}</span>
+            </span>
+            <span class="flora-music-genre__track-duration">{track.duration}</span>
+        </li>
+    }
+    .into_any()
+}
+
+/// `/music/artist/{artistUuid}`: the source artist header (kicker, name, track
+/// counter, optional profile link and the inert listen button) above the
+/// divider and the first page of the artist's tracks.
+///
+/// The page is server-rendered upstream data; the page is SSR-only, so no
+/// element carries a hydration node id. The track container keeps its declared
+/// box in the empty state and shows the source empty sentence inside it.
+#[cfg(feature = "leptos-ssr")]
+fn music_artist_children(page: MusicArtistContent) -> Vec<AnyView> {
+    let MusicArtistContent { artist, tracks } = page;
+    let heading = artist.display_name;
+    let count = music_track_count_label(artist.tracks_count);
+    let profile = artist.linked_user_uuid.map(|uuid| {
+        view! {
+            <a class="flora-music-artist__profile" href=format!("/profile/{uuid}")>
+                "Профиль"
+            </a>
+        }
+        .into_any()
+    });
+    let empty = tracks.is_empty();
+    let rows: Vec<AnyView> = tracks
+        .into_iter()
+        .map(|track| {
+            view! {
+                <li class="flora-music-artist__track flora-trellis-web-music_artist-track">
+                    <span class="flora-music-artist__track-body">
+                        <span class="flora-music-artist__track-title">{track.title}</span>
+                        <span class="flora-music-artist__track-artist">{track.artist}</span>
+                    </span>
+                    <span class="flora-music-artist__track-duration">
+                        {track_duration_label(track.duration_ms)}
+                    </span>
+                </li>
+            }
+            .into_any()
+        })
+        .collect();
+    let list = if empty {
+        view! { <p class="flora-music-artist__empty">"У этого артиста пока нет треков."</p> }
+            .into_any()
+    } else {
+        view! { <ol class="flora-music-artist__list">{rows}</ol> }.into_any()
+    };
+    vec![
+        view! {
+            <p class="flora-music-artist__kicker flora-trellis-web-music_artist-kicker">"Артист"</p>
+        }
+        .into_any(),
+        view! {
+            <h1 class="flora-music-artist__title flora-trellis-web-music_artist-title">{heading}</h1>
+        }
+        .into_any(),
+        view! {
+            <p class="flora-music-artist__meta flora-trellis-web-music_artist-meta">
+                <span class="flora-music-artist__count">{count}</span>
+                {profile}
+            </p>
+        }
+        .into_any(),
+        view! {
+            <div class="flora-music-artist__actions flora-trellis-web-music_artist-actions">
+                <button type="button" class="flora-music-artist__listen" disabled=empty>
+                    "Слушать"
+                </button>
+            </div>
+        }
+        .into_any(),
+        view! { <hr class="flora-music-artist__divider flora-trellis-web-music_artist-divider"/> }
+            .into_any(),
+        view! {
+            <div class="flora-music-artist__tracks flora-trellis-web-music_artist-tracks">
+                {list}
+            </div>
+        }
+        .into_any(),
+    ]
+}
+
+/// `/music/playlist/{playlistId}`: the source playlist header (plain cover
+/// tile, kicker, title, track counter and the inert listen button) above the
+/// divider and the playlist tracks.
+///
+/// The page is server-rendered upstream data; the page is SSR-only, so no
+/// element carries a hydration node id. The track container keeps its declared
+/// box in the empty state and shows the source empty sentence inside it.
+#[cfg(feature = "leptos-ssr")]
+fn music_playlist_children(page: MusicPlaylistContent) -> Vec<AnyView> {
+    let MusicPlaylistContent { playlist } = page;
+    let heading = playlist.title;
+    let count = music_track_count_label(playlist.track_count);
+    let empty = playlist.tracks.is_empty();
+    let rows: Vec<AnyView> = playlist
+        .tracks
+        .into_iter()
+        .map(|track| {
+            view! {
+                <li class="flora-music-playlist__track flora-trellis-web-music_playlist-track">
+                    <span class="flora-music-playlist__track-body">
+                        <span class="flora-music-playlist__track-title">{track.title}</span>
+                        <span class="flora-music-playlist__track-artist">{track.artist}</span>
+                    </span>
+                    <span class="flora-music-playlist__track-duration">
+                        {track_duration_label(track.duration_ms)}
+                    </span>
+                </li>
+            }
+            .into_any()
+        })
+        .collect();
+    let list = if empty {
+        view! {
+            <p class="flora-music-playlist__empty">"В этом плейлисте пока нет треков."</p>
+        }
+        .into_any()
+    } else {
+        view! { <ol class="flora-music-playlist__list">{rows}</ol> }.into_any()
+    };
+    vec![
+        view! {
+            <div
+                class="flora-music-playlist__cover flora-trellis-web-music_playlist-cover"
+                aria-hidden="true"
+            ></div>
+        }
+        .into_any(),
+        view! {
+            <p class="flora-music-playlist__kicker flora-trellis-web-music_playlist-kicker">
+                "Плейлист"
+            </p>
+        }
+        .into_any(),
+        view! {
+            <h1 class="flora-music-playlist__title flora-trellis-web-music_playlist-title">{heading}</h1>
+        }
+        .into_any(),
+        view! {
+            <p class="flora-music-playlist__meta flora-trellis-web-music_playlist-meta">{count}</p>
+        }
+        .into_any(),
+        view! {
+            <div class="flora-music-playlist__actions flora-trellis-web-music_playlist-actions">
+                <button type="button" class="flora-music-playlist__listen" disabled=empty>
+                    "Слушать"
+                </button>
+            </div>
+        }
+        .into_any(),
+        view! {
+            <hr class="flora-music-playlist__divider flora-trellis-web-music_playlist-divider"/>
+        }
+        .into_any(),
+        view! {
+            <div class="flora-music-playlist__tracks flora-trellis-web-music_playlist-tracks">
+                {list}
+            </div>
+        }
+        .into_any(),
+    ]
+}
+
 /// Owned-communities empty surface: the H1 and the source "not found"
 /// sentence with its link back to the list. No data is fetched.
 fn communities_own_children(own: CommunitiesOwnContent) -> Vec<AnyView> {
@@ -1693,9 +2361,13 @@ fn pagination_view(pagination: Pagination) -> AnyView {
 mod tests {
     use super::*;
     use crate::content::{
-        AccountRender, CommunityCard, EnrollmentRender, ErrorKind, LoginErrorKind, LoginRender,
-        NotificationRow, NotificationsRender, PageData, Route, SettingsErrorKind,
-        SettingsFormRender, SettingsRender, Theme, resolve, resolve_communities,
+        AccountRender, CommunityCard, CommunityProfileCard, CommunitySettingsCard,
+        EnrollmentRender, ErrorKind, LoginErrorKind, LoginRender, MusicArtistCard,
+        MusicCollectionCard, MusicGenreCard, MusicGenreLinkSource, MusicHubCard, MusicPlaylistCard,
+        MusicSubgenreSourceCard, MusicTrackSourceCard, NotificationRow, NotificationsRender,
+        PageData, Route, SettingsErrorKind, SettingsFormRender, SettingsRender, Theme, resolve,
+        resolve_communities, resolve_community, resolve_community_settings, resolve_messages,
+        resolve_music_artist, resolve_music_genre, resolve_music_hub, resolve_music_playlist,
     };
     use crate::i18n::Locale;
 
@@ -3188,6 +3860,616 @@ mod tests {
         assert!(!html.contains("flora-trellis-web-communities_own"));
         assert!(!html.contains("data-flora-payload=\""));
         assert!(!html.contains("data-flora-view=\""));
+    }
+
+    #[test]
+    fn a_community_body_carries_the_trellis_web_community_classes() {
+        let data = PageData::new(
+            Route::Community {
+                slug: "rustaceans".to_string(),
+            },
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        let content = resolve_community(
+            &data,
+            CommunityProfileCard {
+                name: "Rustaceans".to_string(),
+                member_count: 48,
+                is_private: true,
+            },
+        )
+        .expect("community");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-community\""));
+        for class in [
+            "flora-page__title flora-trellis-web-community-title",
+            "flora-community__members flora-trellis-web-community-members",
+            "flora-community__privacy flora-trellis-web-community-privacy",
+            "flora-profile__back flora-trellis-web-community-back",
+        ] {
+            assert!(html.contains(class), "missing community class {class}");
+        }
+        assert!(html.contains("Rustaceans"));
+        assert!(html.contains("48 участников"));
+        assert!(html.contains("Приватное сообщество"));
+        assert!(html.contains("href=\"/communities\""));
+        assert!(html.contains(">К списку</a>"));
+        assert!(!html.contains("class=\"flora-page flora-trellis-web-communities\""));
+        assert!(!html.contains("class=\"flora-page flora-trellis-web-communities_own\""));
+        assert!(!html.contains("data-flora-payload=\""));
+        assert!(!html.contains("data-flora-view=\""));
+    }
+
+    #[test]
+    fn a_public_community_keeps_the_privacy_box_without_its_note() {
+        let data = PageData::new(
+            Route::Community {
+                slug: "quiet-corner".to_string(),
+            },
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        let content = resolve_community(
+            &data,
+            CommunityProfileCard {
+                name: "Quiet Corner".to_string(),
+                member_count: 0,
+                is_private: false,
+            },
+        )
+        .expect("community");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("flora-community__privacy flora-trellis-web-community-privacy"));
+        assert!(!html.contains("Приватное сообщество"));
+        assert!(html.contains("0 участников"));
+    }
+
+    #[test]
+    fn a_messages_body_carries_the_trellis_web_messages_shell() {
+        let data = PageData::new(
+            Route::Messages,
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        let content = resolve_messages(&data).expect("messages");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-messages\""));
+        for class in [
+            "flora-page__title flora-trellis-web-messages-title",
+            "flora-trellis-web-messages-search",
+            "flora-trellis-web-messages-sort",
+            "flora-trellis-web-messages-filter",
+            "flora-trellis-web-messages-folders",
+            "flora-trellis-web-messages-empty",
+        ] {
+            assert!(html.contains(class), "missing messages class {class}");
+        }
+        assert!(html.contains("placeholder=\"Поиск чатов и сообщений\""));
+        assert!(html.contains("readonly"));
+        for text in [
+            "Сообщения",
+            "Последние",
+            "От всех",
+            "Архив",
+            "Пока нет переписок. Найдите человека во вкладке «Люди».",
+        ] {
+            assert!(html.contains(text), "missing messages text {text}");
+        }
+        assert!(!html.contains("data-flora-payload="));
+        assert!(!html.contains("data-flora-view="));
+        assert!(!html.contains("<script"));
+    }
+
+    fn community_settings_html(is_private: bool) -> String {
+        let data = PageData::new(
+            Route::CommunitySettings {
+                slug: "rustaceans".to_string(),
+            },
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        let content = resolve_community_settings(
+            &data,
+            CommunitySettingsCard {
+                name: "Rustaceans".to_string(),
+                slug: "rustaceans".to_string(),
+                is_private,
+            },
+        )
+        .expect("community settings");
+        body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html()
+    }
+
+    #[test]
+    fn a_community_settings_body_carries_the_trellis_web_community_settings_classes() {
+        let html = community_settings_html(true);
+        assert!(html.contains("class=\"flora-page flora-trellis-web-community_settings\""));
+        for class in [
+            "flora-page__title flora-trellis-web-community_settings-title",
+            "flora-community-settings__tabs flora-trellis-web-community_settings-tabs",
+            "flora-community-settings__heading flora-trellis-web-community_settings-general_heading",
+            "flora-community-settings__fields flora-trellis-web-community_settings-general_fields",
+            "flora-community-settings__heading flora-trellis-web-community_settings-privacy_heading",
+            "flora-community-settings__card flora-trellis-web-community_settings-privacy_card",
+            "flora-community-settings__heading flora-trellis-web-community_settings-danger_heading",
+            "flora-community-settings__danger-hint flora-trellis-web-community_settings-danger_hint",
+            "flora-community-settings__danger-action flora-trellis-web-community_settings-danger_action",
+            "flora-profile__back flora-trellis-web-community_settings-back",
+        ] {
+            assert!(
+                html.contains(class),
+                "missing community settings class {class}"
+            );
+        }
+        for text in [
+            "Настройки сообщества",
+            "Основное",
+            "Приватность",
+            "Опасная зона",
+            "Название",
+            "Ссылка",
+            "Rustaceans",
+            "Адрес сообщества: /communities/rustaceans",
+            "Публичное сообщество",
+            "Удаление сообщества",
+            "Это действие необратимо. Все участники, посты и настройки сообщества будут удалены.",
+            "Удалить сообщество",
+            "К сообществу",
+        ] {
+            assert!(
+                html.contains(text),
+                "missing community settings text {text}"
+            );
+        }
+        for anchor in ["general", "privacy", "danger"] {
+            assert!(html.contains(&format!("id=\"{anchor}\"")));
+            assert!(html.contains(&format!("href=\"#{anchor}\"")));
+        }
+        assert!(html.contains("href=\"/communities/rustaceans\""));
+        assert!(html.contains("type=\"checkbox\""));
+        assert!(html.contains("disabled"));
+        assert!(!html.contains("checked"));
+        assert!(!html.contains("<form"));
+        assert!(!html.contains("data-flora-payload=\""));
+        assert!(!html.contains("data-flora-view=\""));
+    }
+
+    #[test]
+    fn a_public_community_settings_toggle_is_checked_and_read_only() {
+        let html = community_settings_html(false);
+        assert!(html.contains("checked"));
+        assert!(html.contains("Включено"));
+        assert!(!html.contains("Выключено"));
+        assert!(html.contains("disabled"));
+        assert!(!html.contains("<form"));
+    }
+
+    fn music_hub_card() -> MusicHubCard {
+        MusicHubCard {
+            genres: [
+                "pop",
+                "hiphop",
+                "electronics",
+                "rock",
+                "instrumental",
+                "jazz",
+                "folk",
+                "rnb",
+            ]
+            .into_iter()
+            .zip([
+                "Поп",
+                "Хип-хоп",
+                "Электроника",
+                "Рок",
+                "Инструментальная",
+                "Джаз",
+                "Фолк",
+                "R&B",
+            ])
+            .map(|(id, title)| MusicGenreLinkSource {
+                id: id.to_string(),
+                title: title.to_string(),
+            })
+            .collect(),
+        }
+    }
+
+    #[test]
+    fn a_music_hub_body_carries_the_trellis_web_music_classes_and_genre_links() {
+        let data = PageData::new(
+            Route::Music,
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        let content = resolve_music_hub(&data, music_hub_card()).expect("music hub");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-music\""));
+        for class in [
+            "flora-music__heading flora-trellis-web-music-title",
+            "flora-music__search flora-trellis-web-music-search",
+            "flora-music__tabs flora-trellis-web-music-tabs",
+            "flora-music__genres-heading flora-trellis-web-music-genres_heading",
+            "flora-music__genres flora-trellis-web-music-genres",
+            "flora-music__genre flora-trellis-web-music-genre",
+        ] {
+            assert!(html.contains(class), "missing music hub class {class}");
+        }
+        for text in [
+            "Музыка",
+            "Поиск по музыке",
+            "Рекомендации",
+            "Моя музыка",
+            "Жанры",
+            "Поп",
+            "Хип-хоп",
+            "Электроника",
+            "Рок",
+            "Инструментальная",
+            "Джаз",
+            "Фолк",
+            "R&amp;B",
+        ] {
+            assert!(html.contains(text), "missing music hub text {text}");
+        }
+        assert_eq!(
+            html.matches("flora-trellis-web-music-genre\"").count(),
+            8,
+            "one card per catalog genre"
+        );
+        assert_eq!(
+            html.matches("flora-music__tab--active").count(),
+            1,
+            "only «Рекомендации» is active"
+        );
+        assert!(html.contains("flora-music__tab--active\">Рекомендации<"));
+        assert!(html.contains("href=\"/music/genre/rock\""));
+        assert!(!html.contains("data-flora-payload=\""));
+        assert!(!html.contains("data-flora-view=\""));
+        assert!(!html.contains("<script"));
+    }
+
+    fn music_genre_card() -> MusicGenreCard {
+        MusicGenreCard {
+            title: "Рок".to_string(),
+            subgenres: vec![
+                MusicSubgenreSourceCard {
+                    id: "indie".to_string(),
+                    title: "Инди".to_string(),
+                },
+                MusicSubgenreSourceCard {
+                    id: "punk".to_string(),
+                    title: "Панк".to_string(),
+                },
+            ],
+            collections: vec![
+                MusicCollectionCard {
+                    title: "Популярное".to_string(),
+                    tracks: vec![MusicTrackSourceCard {
+                        title: "Ночной город".to_string(),
+                        artist: "Аврора".to_string(),
+                        duration_ms: 225_000,
+                    }],
+                },
+                MusicCollectionCard {
+                    title: "Новое".to_string(),
+                    tracks: Vec::new(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_music_genre_body_carries_the_trellis_web_music_genre_classes() {
+        let data = PageData::new(
+            Route::MusicGenre {
+                genre_id: "rock".to_string(),
+            },
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        let content = resolve_music_genre(&data, music_genre_card(), None).expect("music genre");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-music_genre\""));
+        for class in [
+            "flora-music-genre__heading flora-trellis-web-music_genre-title",
+            "flora-music-genre__chips flora-trellis-web-music_genre-chips",
+            "flora-music-genre__collection flora-trellis-web-music_genre-popular",
+            "flora-music-genre__collection flora-trellis-web-music_genre-fresh",
+            "flora-music-genre__chip flora-trellis-web-music_genre-chip",
+        ] {
+            assert!(html.contains(class), "missing music genre class {class}");
+        }
+        for text in [
+            "Жанр",
+            "Рок",
+            "Всё",
+            "Инди",
+            "Панк",
+            "Популярное",
+            "Новое",
+            "Ночной город",
+            "Аврора",
+            "3:45",
+            "Н",
+            "Здесь появятся треки жанра.",
+        ] {
+            assert!(html.contains(text), "missing music genre text {text}");
+        }
+        assert_eq!(
+            html.matches("flora-music-genre__chip ").count(),
+            3,
+            "«Всё» plus two subgenre chips"
+        );
+        assert_eq!(
+            html.matches("flora-music-genre__chip--active").count(),
+            1,
+            "only «Всё» is active on the genre route"
+        );
+        assert!(html.contains("flora-music-genre__chip--active\">Всё<"));
+        assert!(!html.contains("data-flora-payload=\""));
+        assert!(!html.contains("data-flora-view=\""));
+        assert!(!html.contains("<script"));
+    }
+
+    #[test]
+    fn a_music_subgenre_body_carries_the_trellis_web_music_subgenre_classes() {
+        let data = PageData::new(
+            Route::MusicSubgenre {
+                genre_id: "rock".to_string(),
+                subgenre_id: "punk".to_string(),
+            },
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        );
+        let content =
+            resolve_music_genre(&data, music_genre_card(), Some("punk")).expect("music subgenre");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-music_subgenre\""));
+        for class in [
+            "flora-music-genre__heading flora-trellis-web-music_subgenre-title",
+            "flora-music-genre__chips flora-trellis-web-music_subgenre-chips",
+            "flora-music-genre__collection flora-trellis-web-music_subgenre-popular",
+            "flora-music-genre__collection flora-trellis-web-music_subgenre-fresh",
+            "flora-music-genre__chip flora-trellis-web-music_subgenre-chip",
+        ] {
+            assert!(html.contains(class), "missing music subgenre class {class}");
+        }
+        assert_eq!(
+            html.matches("flora-music-genre__chip ").count(),
+            3,
+            "«Всё» plus two subgenre chips"
+        );
+        assert_eq!(
+            html.matches("flora-music-genre__chip--active").count(),
+            1,
+            "exactly one matching chip is active"
+        );
+        assert!(html.contains("flora-music-genre__chip--active\">Панк<"));
+        assert!(!html.contains("flora-music-genre__chip--active\">Всё<"));
+        assert!(!html.contains("flora-trellis-web-music_genre-"));
+        assert!(!html.contains("data-flora-payload=\""));
+        assert!(!html.contains("<script"));
+    }
+
+    fn music_artist_card(linked: bool) -> MusicArtistCard {
+        MusicArtistCard {
+            display_name: "Аврора".to_string(),
+            tracks_count: 2,
+            linked_user_uuid: linked.then(|| "11111111-1111-4111-8111-111111111111".to_string()),
+        }
+    }
+
+    fn music_artist_tracks() -> Vec<MusicTrackSourceCard> {
+        vec![
+            MusicTrackSourceCard {
+                title: "Ночной город".to_string(),
+                artist: "Аврора".to_string(),
+                duration_ms: 225_000,
+            },
+            MusicTrackSourceCard {
+                title: "Первый свет".to_string(),
+                artist: "Аврора".to_string(),
+                duration_ms: 241_000,
+            },
+        ]
+    }
+
+    fn music_artist_page() -> PageData {
+        PageData::new(
+            Route::MusicArtist {
+                artist_uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+            },
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        )
+    }
+
+    #[test]
+    fn a_music_artist_body_carries_the_trellis_web_music_artist_classes() {
+        let content = resolve_music_artist(
+            &music_artist_page(),
+            music_artist_card(true),
+            music_artist_tracks(),
+        )
+        .expect("music artist");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-music_artist\""));
+        for class in [
+            "flora-music-artist__kicker flora-trellis-web-music_artist-kicker",
+            "flora-music-artist__title flora-trellis-web-music_artist-title",
+            "flora-music-artist__meta flora-trellis-web-music_artist-meta",
+            "flora-music-artist__actions flora-trellis-web-music_artist-actions",
+            "flora-music-artist__divider flora-trellis-web-music_artist-divider",
+            "flora-music-artist__tracks flora-trellis-web-music_artist-tracks",
+            "flora-music-artist__track flora-trellis-web-music_artist-track",
+        ] {
+            assert!(html.contains(class), "missing music artist class {class}");
+        }
+        for text in [
+            "Артист",
+            "Аврора",
+            "2 трека",
+            "Слушать",
+            "Ночной город",
+            "3:45",
+            "Первый свет",
+            "4:01",
+            "Профиль",
+        ] {
+            assert!(html.contains(text), "missing music artist text {text}");
+        }
+        assert!(html.contains("href=\"/profile/11111111-1111-4111-8111-111111111111\""));
+        assert_eq!(
+            html.matches("flora-music-artist__track flora-trellis")
+                .count(),
+            2,
+            "one row per artist track"
+        );
+        assert!(!html.contains("disabled"));
+        assert!(!html.contains("data-flora-payload=\""));
+        assert!(!html.contains("data-flora-view=\""));
+        assert!(!html.contains("<script"));
+    }
+
+    #[test]
+    fn a_music_artist_without_a_linked_user_renders_no_profile_link() {
+        let content = resolve_music_artist(
+            &music_artist_page(),
+            music_artist_card(false),
+            music_artist_tracks(),
+        )
+        .expect("music artist");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("Аврора"));
+        assert!(!html.contains("flora-music-artist__profile"));
+        assert!(!html.contains(">Профиль<"));
+    }
+
+    #[test]
+    fn an_empty_music_artist_renders_the_source_hint_and_disables_listening() {
+        let content =
+            resolve_music_artist(&music_artist_page(), music_artist_card(true), Vec::new())
+                .expect("music artist");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("У этого артиста пока нет треков."));
+        assert!(html.contains("flora-music-artist__tracks flora-trellis-web-music_artist-tracks"));
+        assert!(html.contains("disabled"));
+        assert!(!html.contains("flora-music-artist__track flora-trellis"));
+    }
+
+    fn music_playlist_card() -> MusicPlaylistCard {
+        MusicPlaylistCard {
+            title: "Избранное".to_string(),
+            track_count: 1,
+            tracks: vec![MusicTrackSourceCard {
+                title: "Ночной город".to_string(),
+                artist: "Аврора".to_string(),
+                duration_ms: 225_000,
+            }],
+        }
+    }
+
+    fn music_playlist_page() -> PageData {
+        PageData::new(
+            Route::MusicPlaylist {
+                playlist_id: "playlist-favorites".to_string(),
+            },
+            Locale::Ru,
+            "https://social.flora-s.net".to_string(),
+            Theme::Dark,
+        )
+    }
+
+    #[test]
+    fn a_music_playlist_body_carries_the_trellis_web_music_playlist_classes() {
+        let content = resolve_music_playlist(&music_playlist_page(), music_playlist_card())
+            .expect("music playlist");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("class=\"flora-page flora-trellis-web-music_playlist\""));
+        for class in [
+            "flora-music-playlist__cover flora-trellis-web-music_playlist-cover",
+            "flora-music-playlist__kicker flora-trellis-web-music_playlist-kicker",
+            "flora-music-playlist__title flora-trellis-web-music_playlist-title",
+            "flora-music-playlist__meta flora-trellis-web-music_playlist-meta",
+            "flora-music-playlist__actions flora-trellis-web-music_playlist-actions",
+            "flora-music-playlist__divider flora-trellis-web-music_playlist-divider",
+            "flora-music-playlist__tracks flora-trellis-web-music_playlist-tracks",
+            "flora-music-playlist__track flora-trellis-web-music_playlist-track",
+        ] {
+            assert!(html.contains(class), "missing music playlist class {class}");
+        }
+        for text in [
+            "Плейлист",
+            "Избранное",
+            "1 трек",
+            "Слушать",
+            "Ночной город",
+            "Аврора",
+            "3:45",
+        ] {
+            assert!(html.contains(text), "missing music playlist text {text}");
+        }
+        assert_eq!(
+            html.matches("flora-music-playlist__track flora-trellis")
+                .count(),
+            1,
+            "one row per playlist track"
+        );
+        assert!(!html.contains("disabled"));
+        assert!(!html.contains("data-flora-payload=\""));
+        assert!(!html.contains("data-flora-view=\""));
+        assert!(!html.contains("<script"));
+    }
+
+    #[test]
+    fn an_empty_music_playlist_renders_the_source_hint_and_disables_listening() {
+        let mut playlist = music_playlist_card();
+        playlist.track_count = 0;
+        playlist.tracks = Vec::new();
+        let content =
+            resolve_music_playlist(&music_playlist_page(), playlist).expect("music playlist");
+        let html = body(content, HydrationAttributes::ssr_only())
+            .into_view()
+            .to_html();
+        assert!(html.contains("В этом плейлисте пока нет треков."));
+        assert!(
+            html.contains("flora-music-playlist__tracks flora-trellis-web-music_playlist-tracks")
+        );
+        assert!(html.contains("disabled"));
+        assert!(!html.contains("flora-music-playlist__track flora-trellis"));
+        assert!(html.contains("0 треков"));
     }
 
     #[test]

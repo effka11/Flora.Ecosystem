@@ -1,0 +1,29 @@
+{
+  "genres": [
+    {
+      "id": "pop",
+      "title": "Поп",
+      "description": "Популярная музыка.",
+      "trackCount": 3,
+      "subgenres": [
+        {
+          "id": "pop-indie",
+          "title": "Инди-поп",
+          "description": "Независимый поп.",
+          "trackCount": 1
+        },
+        {
+          "id": "pop-synth",
+          "title": "Синти-поп",
+          "trackCount": 2
+        }
+      ]
+    },
+    {
+      "id": "jazz",
+      "title": "Джаз",
+      "trackCount": 0,
+      "subgenres": []
+    }
+  ]
+}

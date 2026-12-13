@@ -1,0 +1,11 @@
+{
+  "surface": "notifications",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "search", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 22, "right": 4 }, "size": { "h": 15 } },
+    { "id": "tabs", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 40, "right": 4 }, "size": { "h": 12 } },
+    { "id": "empty", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 55, "right": 4 }, "size": { "h": 24 } }
+  ]
+}

@@ -13,7 +13,9 @@
 // shell on a fixed screen before the hierarchy is dumped.
 //
 // The app exposes Compose test tags as resource ids (`testTagsAsResourceId`);
-// box ids of the authored layout must appear in the dump as resource ids.
+// non-template box ids of the authored layout must appear in the dump as
+// resource ids. A `repeat.item` template is rendered once per row under the
+// same resource id, so rows are emitted as `<item>[0]` … `<item>[n-1]`.
 // Geometry is measured from the app content root tagged `shell_root` (falling
 // back to the window root when that tag is not exposed).
 //
@@ -259,6 +261,38 @@ export function cellOf(edge, k) {
   return edge % k === 0 ? edge / k : null;
 }
 
+/** Ids of repeat rows: `<item>[0]` … `<item>[count-1]`. */
+export function assignRepeatIds(item, count) {
+  const ids = [];
+  for (let index = 0; index < count; index += 1) {
+    ids.push(`${item}[${index}]`);
+  }
+  return ids;
+}
+
+/**
+ * Rendered boxes of the authored layout: every non-template box once, plus one
+ * entry per row of a repeating container. The template itself is not a box the
+ * resolver expects.
+ */
+function measurementPlan(boxes) {
+  const templates = new Set();
+  for (const box of boxes) {
+    if (isPlainObject(box.repeat) && typeof box.repeat.item === "string") {
+      templates.add(box.repeat.item);
+    }
+  }
+  const plan = [];
+  for (const box of boxes) {
+    if (templates.has(box.id)) continue;
+    plan.push({
+      id: box.id,
+      repeat: isPlainObject(box.repeat) ? box.repeat.item : null,
+    });
+  }
+  return plan;
+}
+
 /** Builds the exact measurements document the Rust conformance job reads. */
 export function measurementDocument({ surface, k, boxes }) {
   return {
@@ -336,22 +370,37 @@ export function buildMeasurements({
       byResourceId.set(node.resourceId, node);
     }
   }
-  const missing = layout.boxes
-    .map((box) => box.id)
-    .filter((id) => !byResourceId.has(id));
+  const plan = measurementPlan(layout.boxes);
+  const rowsByTemplate = new Map();
+  for (const entry of plan) {
+    if (entry.repeat === null || rowsByTemplate.has(entry.repeat)) continue;
+    rowsByTemplate.set(
+      entry.repeat,
+      nodes.filter(
+        (node) => node.resourceId === entry.repeat && node.bounds !== null,
+      ),
+    );
+  }
+  const missing = [];
+  for (const entry of plan) {
+    if (entry.repeat === null) {
+      if (!byResourceId.has(entry.id)) missing.push(entry.id);
+    } else if (rowsByTemplate.get(entry.repeat).length === 0) {
+      missing.push(entry.repeat);
+    }
+  }
   if (missing.length > 0) {
     throw new Error(
       `missing box id(s) in the UI hierarchy: ${missing.join(", ")}; is the ${surface} surface on screen?`,
     );
   }
 
-  const boxes = layout.boxes.map((box) => {
-    const node = byResourceId.get(box.id);
+  const measureNode = (id, node) => {
     if (node.bounds === null) {
-      throw new Error(`box "${box.id}" has no parseable bounds`);
+      throw new Error(`box "${id}" has no parseable bounds`);
     }
     const measured = {
-      id: box.id,
+      id,
       left: edgeDp(node.bounds.left, origin.left, densityDpi),
       top: edgeDp(node.bounds.top, origin.top, densityDpi),
       right: edgeDp(node.bounds.right, origin.left, densityDpi),
@@ -360,17 +409,30 @@ export function buildMeasurements({
     for (const edge of ["left", "top", "right", "bottom"]) {
       if (cellOf(measured[edge], k) === null) {
         throw new Error(
-          `box "${box.id}": ${edge} edge ${measured[edge]} dp is not a multiple of k=${k}`,
+          `box "${id}": ${edge} edge ${measured[edge]} dp is not a multiple of k=${k}`,
         );
       }
     }
     if (measured.right <= measured.left || measured.bottom <= measured.top) {
       throw new Error(
-        `box "${box.id}" has a non-positive measured extent (${measured.left},${measured.top})-(${measured.right},${measured.bottom})`,
+        `box "${id}" has a non-positive measured extent (${measured.left},${measured.top})-(${measured.right},${measured.bottom})`,
       );
     }
     return measured;
-  });
+  };
+
+  const boxes = [];
+  for (const entry of plan) {
+    boxes.push(measureNode(entry.id, byResourceId.get(entry.id)));
+    if (entry.repeat === null) continue;
+    const rows = rowsByTemplate.get(entry.repeat);
+    for (const [index, id] of assignRepeatIds(
+      entry.repeat,
+      rows.length,
+    ).entries()) {
+      boxes.push(measureNode(id, rows[index]));
+    }
+  }
 
   return measurementDocument({ surface, k, boxes });
 }
@@ -422,6 +484,23 @@ function loadLayout(layoutPath, surface) {
       throw new Error(`layout ${layoutPath} repeats box id "${box.id}"`);
     }
     ids.add(box.id);
+  }
+  for (const box of doc.boxes) {
+    if (box.repeat === undefined) continue;
+    if (
+      !isPlainObject(box.repeat) ||
+      typeof box.repeat.item !== "string" ||
+      !NAME_PATTERN.test(box.repeat.item)
+    ) {
+      throw new Error(
+        `layout ${layoutPath}: box "${box.id}" needs a snake_case repeat.item`,
+      );
+    }
+    if (!ids.has(box.repeat.item)) {
+      throw new Error(
+        `layout ${layoutPath}: box "${box.id}" repeats undeclared box "${box.repeat.item}"`,
+      );
+    }
   }
   return { path: layoutPath, frame: doc.frame, boxes: doc.boxes };
 }

@@ -22,6 +22,36 @@ pub struct CommunityCardDto {
     ///Community slug; the client resolves community pages from it.
     pub slug: ::std::string::String,
 }
+///One community profile: the GET /api/auth/communities/slug/{slug} response body.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct CommunityProfileDto {
+    ///Community avatar uuid; null when the community has no avatar.
+    #[serde(
+        rename = "avatarUuid",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub avatar_uuid: ::std::option::Option<::std::string::String>,
+    ///Community uuid.
+    #[serde(rename = "communityId")]
+    pub community_id: ::std::string::String,
+    ///Whether the community is private; the owner sees the flag, null for every other viewer.
+    #[serde(
+        rename = "isPrivate",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub is_private: ::std::option::Option<bool>,
+    ///Members of the community.
+    #[serde(rename = "memberCount")]
+    pub member_count: u64,
+    ///Community display name.
+    pub name: ::std::string::String,
+    ///Viewer role in the community; null when the viewer is not a member.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub role: ::std::option::Option<::std::string::String>,
+    ///Community slug; the client resolves community pages from it.
+    pub slug: ::std::string::String,
+}
 ///One recommendation page: the GET /api/auth/communities/recommended response body.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]

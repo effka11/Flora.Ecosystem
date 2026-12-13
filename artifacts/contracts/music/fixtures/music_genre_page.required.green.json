@@ -1,0 +1,38 @@
+{
+  "genre": {
+    "id": "jazz",
+    "title": "Джаз",
+    "trackCount": 1,
+    "subgenres": [
+      {
+        "id": "jazz-cool",
+        "title": "Кул-джаз",
+        "trackCount": 0
+      }
+    ]
+  },
+  "collections": [
+    {
+      "id": "new",
+      "title": "Новое",
+      "tracks": [
+        {
+          "trackUuid": "0190b1a1-b162-7d7e-b8fa-0e1f2a3b4c5d",
+          "scope": "platform",
+          "title": "Blue Hour",
+          "artistDisplay": "Midnight Quartet",
+          "artistCredits": [
+            {
+              "artistUuid": "0190b1a1-c273-7e8f-9a0b-1f2a3b4c5d6e",
+              "displayName": "Midnight Quartet",
+              "joinerBefore": ""
+            }
+          ],
+          "hasCoverImage": false,
+          "durationMs": 312000,
+          "createdAt": "2026-12-04T10:00:00.000Z"
+        }
+      ]
+    }
+  ]
+}

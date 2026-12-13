@@ -40,10 +40,13 @@ import social.flora.mobile.shell.auth.ShellSessionController
 import social.flora.mobile.shell.auth.ShellSessionState
 
 /**
- * Debug-only native shell: Welcome -> SignIn/Tabs/About/NotFound/UpgradeRequired/
- * Contribute/CompleteProfile over a pure session reducer. Authentication is not
- * implemented; [DebugShellAuthGateway] always reports `Unavailable` until the DPoP
- * token-binding gate closes.
+ * Debug-only native shell: Welcome -> SignIn/Register/Tabs/About/NotFound/
+ * UpgradeRequired/Contribute/CompleteProfile/Notifications/Feed/FeedCompose/
+ * CommunitySettings/Communities/People/Music/MusicGenre/MusicSubgenre/
+ * MusicArtist/MusicPlaylist/Profile/ProfileUsername/Settings over a pure session
+ * reducer.
+ * Authentication is not implemented; [DebugShellAuthGateway] always reports
+ * `Unavailable` until the DPoP token-binding gate closes.
  *
  * Navigation state is hoisted to the host (`FloraShellActivity`), so the
  * debug-only `flora_shell_screen` intent extra can start and re-target the shell
@@ -100,6 +103,12 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
         val contentModifier = Modifier
             .fillMaxSize()
             .padding(innerPadding)
+        // The settings hub is laid out against the full 156-cell frame
+        // (`design/layout/mobile/settings.json` ends at cell 153), so the
+        // navigation-bar inset must not shrink its declared rows.
+        val fullFrameModifier = Modifier
+            .fillMaxSize()
+            .padding(top = innerPadding.calculateTopPadding())
         when (screen) {
             FloraShellScreen.Welcome -> WelcomeScreen(
                 modifier = contentModifier,
@@ -114,6 +123,11 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
                 onSubmit = { email, password ->
                     scope.launch { controller.signIn(email, password) }
                 },
+            )
+
+            FloraShellScreen.Register -> RegisterScreen(
+                modifier = contentModifier,
+                onSignIn = { onScreenChange(REGISTER_FOOTER_TARGET) },
             )
 
             FloraShellScreen.Tabs -> TabsScreen(
@@ -142,6 +156,37 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
                 modifier = contentModifier,
                 onBack = { onScreenChange(FloraShellScreen.SignIn) },
             )
+
+            FloraShellScreen.Notifications -> NotificationsScreen(modifier = contentModifier)
+
+            FloraShellScreen.Feed -> FeedScreen(modifier = contentModifier)
+
+            FloraShellScreen.FeedCompose -> FeedComposeScreen(modifier = contentModifier)
+
+            FloraShellScreen.CommunitySettings -> CommunitySettingsScreen(
+                modifier = contentModifier,
+                onBack = { onScreenChange(COMMUNITY_SETTINGS_BACK_TARGET) },
+            )
+
+            FloraShellScreen.Communities -> CommunitiesScreen(modifier = contentModifier)
+
+            FloraShellScreen.People -> PeopleScreen(modifier = contentModifier)
+
+            FloraShellScreen.Music -> MusicScreen(modifier = contentModifier)
+
+            FloraShellScreen.MusicGenre -> MusicGenreScreen(modifier = contentModifier)
+
+            FloraShellScreen.MusicSubgenre -> MusicSubgenreScreen(modifier = contentModifier)
+
+            FloraShellScreen.MusicArtist -> MusicArtistScreen(modifier = contentModifier)
+
+            FloraShellScreen.MusicPlaylist -> MusicPlaylistScreen(modifier = contentModifier)
+
+            FloraShellScreen.Profile -> ProfileScreen(modifier = contentModifier)
+
+            FloraShellScreen.ProfileUsername -> ProfileUsernameScreen(modifier = contentModifier)
+
+            FloraShellScreen.Settings -> SettingsScreen(modifier = fullFrameModifier)
         }
     }
 }
@@ -151,11 +196,26 @@ private fun titleFor(screen: FloraShellScreen): String = stringResource(
     when (screen) {
         FloraShellScreen.Welcome, FloraShellScreen.Tabs -> R.string.flora_shell_title
         FloraShellScreen.SignIn -> R.string.flora_shell_sign_in_title
+        FloraShellScreen.Register -> R.string.flora_shell_register_bar_title
         FloraShellScreen.About -> R.string.flora_shell_about_title
         FloraShellScreen.NotFound -> R.string.flora_shell_not_found_bar_title
         FloraShellScreen.UpgradeRequired -> R.string.flora_shell_upgrade_bar_title
         FloraShellScreen.Contribute -> R.string.flora_shell_contribute_bar_title
         FloraShellScreen.CompleteProfile -> R.string.flora_shell_complete_profile_bar_title
+        FloraShellScreen.Notifications -> R.string.flora_shell_notifications_bar_title
+        FloraShellScreen.Feed -> R.string.flora_shell_feed_bar_title
+        FloraShellScreen.FeedCompose -> R.string.flora_shell_feed_compose_bar_title
+        FloraShellScreen.CommunitySettings -> R.string.flora_shell_community_settings_bar_title
+        FloraShellScreen.Communities -> R.string.flora_shell_communities_bar_title
+        FloraShellScreen.People -> R.string.flora_shell_people_bar_title
+        FloraShellScreen.Music -> R.string.flora_shell_music_bar_title
+        FloraShellScreen.MusicGenre -> R.string.flora_shell_music_genre_bar_title
+        FloraShellScreen.MusicSubgenre -> R.string.flora_shell_music_subgenre_bar_title
+        FloraShellScreen.MusicArtist -> R.string.flora_shell_music_artist_bar_title
+        FloraShellScreen.MusicPlaylist -> R.string.flora_shell_music_playlist_bar_title
+        FloraShellScreen.Profile -> R.string.flora_shell_profile_bar_title
+        FloraShellScreen.ProfileUsername -> R.string.flora_shell_profile_username_bar_title
+        FloraShellScreen.Settings -> R.string.flora_shell_settings_bar_title
     },
 )
 

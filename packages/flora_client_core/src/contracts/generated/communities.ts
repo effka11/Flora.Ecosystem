@@ -15,6 +15,24 @@ export interface CommunityCardDto {
   avatarUuid: string | null;
 }
 
+/** One community profile: the GET /api/auth/communities/slug/{slug} response body. */
+export interface CommunityProfileDto {
+  /** Community uuid. */
+  communityId: string;
+  /** Community display name. */
+  name: string;
+  /** Community slug; the client resolves community pages from it. */
+  slug: string;
+  /** Members of the community. */
+  memberCount: number;
+  /** Viewer role in the community; null when the viewer is not a member. */
+  role: string | null;
+  /** Community avatar uuid; null when the community has no avatar. */
+  avatarUuid: string | null;
+  /** Whether the community is private; the owner sees the flag, null for every other viewer. */
+  isPrivate: boolean | null;
+}
+
 /** One recommendation page: the GET /api/auth/communities/recommended response body. */
 export interface RecommendedCommunitiesDto {
   /** Recommended community cards in rank order. */

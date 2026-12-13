@@ -1,0 +1,27 @@
+{
+  "id": "playlist-favorites",
+  "title": "Избранное",
+  "trackCount": 1,
+  "kind": "custom",
+  "variant": "grid",
+  "canDelete": true,
+  "coverColorId": "aurora",
+  "tracks": [
+    {
+      "trackUuid": "0190b1a0-a051-7c6d-a7f9-9d8e3b4c5d6e",
+      "scope": "platform",
+      "title": "Static Bloom",
+      "artistDisplay": "Kite Choir",
+      "artistCredits": [
+        {
+          "artistUuid": "0190b1a0-9e40-7b5c-9d6e-8c7d2a3b4c5d",
+          "displayName": "Kite Choir",
+          "joinerBefore": ""
+        }
+      ],
+      "hasCoverImage": false,
+      "durationMs": 95000,
+      "createdAt": "2026-12-03T10:00:00.000Z"
+    }
+  ]
+}

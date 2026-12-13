@@ -38,11 +38,17 @@ use crate::generated::bridge_contracts::{
     FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest, SessionSignOutRequest,
     SessionStateDto, StateSnapshotDto, StateSnapshotRequest,
 };
-use crate::generated::communities::{CommunityCardDto, RecommendedCommunitiesDto};
+use crate::generated::communities::{
+    CommunityCardDto, CommunityProfileDto, RecommendedCommunitiesDto,
+};
 use crate::generated::epoch_check::{FscpEpochCheckRequest, FscpEpochCheckResponse};
 use crate::generated::feed::{
     CreatePostRequest, CreatePostResponse, FeedPageDto, FeedPostDto, FollowedReposterDto,
     PostVideoDto,
+};
+use crate::generated::music::{
+    MusicArtistDto, MusicGenreCatalogDto, MusicGenrePageDto, MusicPlaylistDetailDto,
+    PagedMusicTracksDto,
 };
 use crate::generated::shell_contract::{
     BridgeExchangeRequest, BridgeTicket, BridgeTicketGrant, BridgeToken, ClientCacheSnapshot,
@@ -327,6 +333,8 @@ pub const MEDIA_SIGNING_SCHEMA: &str =
 pub const FEED_SCHEMA: &str = "artifacts/contracts/feed/feed.schema.json";
 /// Hand-authored communities recommendation wire DTO schema (`$defs` only).
 pub const COMMUNITIES_SCHEMA: &str = "artifacts/contracts/communities/communities.schema.json";
+/// Hand-authored music catalog/genre-page wire DTO schema (`$defs` only).
+pub const MUSIC_SCHEMA: &str = "artifacts/contracts/music/music.schema.json";
 /// Hand-authored chat data-plane schema (`$defs` only).
 pub const MESSAGING_CHAT_SCHEMA: &str = "artifacts/contracts/messaging/chat.schema.json";
 /// Hand-authored notification inbox schema (`$defs` only).
@@ -526,6 +534,68 @@ pub const COMMUNITIES_CARD_MISSING_SLUG: &str =
 /// `CommunityCardDto` with a negative `memberCount`; must be rejected.
 pub const COMMUNITIES_CARD_NEGATIVE_MEMBER_COUNT: &str =
     "artifacts/contracts/communities/fixtures/community_card.red.negative_member_count.json";
+/// Valid `CommunityProfileDto` for a public community the viewer has not joined: every
+/// nullable field is an explicit `null`.
+pub const COMMUNITIES_PROFILE_GREEN: &str =
+    "artifacts/contracts/communities/fixtures/community_profile.green.json";
+/// Valid `CommunityProfileDto` for the owner of a private community.
+pub const COMMUNITIES_PROFILE_OWNER_GREEN: &str =
+    "artifacts/contracts/communities/fixtures/community_profile.owner.green.json";
+/// `CommunityProfileDto` with an undeclared field; must be rejected.
+pub const COMMUNITIES_PROFILE_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/communities/fixtures/community_profile.red.unknown_field.json";
+/// `CommunityProfileDto` without `slug`; must be rejected.
+pub const COMMUNITIES_PROFILE_MISSING_SLUG: &str =
+    "artifacts/contracts/communities/fixtures/community_profile.red.missing_slug.json";
+/// `CommunityProfileDto` with a negative `memberCount`; must be rejected.
+pub const COMMUNITIES_PROFILE_NEGATIVE_MEMBER_COUNT: &str =
+    "artifacts/contracts/communities/fixtures/community_profile.red.negative_member_count.json";
+
+/// Valid `MusicGenreCatalogDto` with two genres; the second has no description.
+pub const MUSIC_GENRE_CATALOG_GREEN: &str =
+    "artifacts/contracts/music/fixtures/music_genre_catalog.green.json";
+/// Valid `MusicGenrePageDto` with optional description/activeSubgenre and a track without optional
+/// metadata.
+pub const MUSIC_GENRE_PAGE_GREEN: &str =
+    "artifacts/contracts/music/fixtures/music_genre_page.green.json";
+/// Valid `MusicGenrePageDto` with required fields only: every optional key is absent.
+pub const MUSIC_GENRE_PAGE_REQUIRED_GREEN: &str =
+    "artifacts/contracts/music/fixtures/music_genre_page.required.green.json";
+/// `MusicGenrePageDto` with an undeclared field; must be rejected.
+pub const MUSIC_GENRE_PAGE_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/music/fixtures/music_genre_page.red.unknown_field.json";
+/// `MusicGenrePageDto` without `genre`; must be rejected.
+pub const MUSIC_GENRE_PAGE_MISSING_REQUIRED: &str =
+    "artifacts/contracts/music/fixtures/music_genre_page.red.missing_required.json";
+/// `MusicGenreDto` with a negative `trackCount`; must be rejected.
+pub const MUSIC_GENRE_NEGATIVE_TRACK_COUNT: &str =
+    "artifacts/contracts/music/fixtures/music_genre_page.red.negative_track_count.json";
+/// Valid `MusicArtistDto` with a linked user and three tracks.
+pub const MUSIC_ARTIST_GREEN: &str = "artifacts/contracts/music/fixtures/music_artist.green.json";
+/// Valid `MusicArtistDto` with required fields only: `linkedUserUuid` is absent.
+pub const MUSIC_ARTIST_REQUIRED_GREEN: &str =
+    "artifacts/contracts/music/fixtures/music_artist.required.green.json";
+/// `MusicArtistDto` with an undeclared field; must be rejected.
+pub const MUSIC_ARTIST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/music/fixtures/music_artist.red.unknown_field.json";
+/// `MusicArtistDto` with a negative `tracksCount`; must be rejected.
+pub const MUSIC_ARTIST_NEGATIVE_TRACKS_COUNT: &str =
+    "artifacts/contracts/music/fixtures/music_artist.red.negative_tracks_count.json";
+/// Valid `PagedMusicTracksDto` with two tracks, one carrying every optional field.
+pub const MUSIC_PAGED_TRACKS_GREEN: &str =
+    "artifacts/contracts/music/fixtures/music_paged_tracks.green.json";
+/// `PagedMusicTracksDto` without `page`; must be rejected.
+pub const MUSIC_PAGED_TRACKS_MISSING_REQUIRED: &str =
+    "artifacts/contracts/music/fixtures/music_paged_tracks.red.missing_required.json";
+/// Valid `MusicPlaylistDetailDto` with a cover color and one track.
+pub const MUSIC_PLAYLIST_GREEN: &str =
+    "artifacts/contracts/music/fixtures/music_playlist.green.json";
+/// Valid `MusicPlaylistDetailDto` with required fields only: no cover color, no tracks.
+pub const MUSIC_PLAYLIST_REQUIRED_GREEN: &str =
+    "artifacts/contracts/music/fixtures/music_playlist.required.green.json";
+/// `MusicPlaylistDetailDto` with an undeclared field; must be rejected.
+pub const MUSIC_PLAYLIST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/music/fixtures/music_playlist.red.unknown_field.json";
 
 /// Valid `ConversationsPageDto`.
 pub const MESSAGING_CONVERSATIONS_PAGE_GREEN: &str =
@@ -623,6 +693,13 @@ const FEED_CLIENT_RUST: &str =
 /// (`next_architecture.md` §5).
 const COMMUNITIES_CLIENT_RUST: &str =
     "products/flora_client/crates/flora_client_api_contracts/src/generated/communities.rs";
+/// Checked-in `typify` output for the music catalog/genre page, owned by the client contract
+/// crate.
+///
+/// The shell cannot import `flora-music-contracts` (`module-contracts`); this generated copy is
+/// its music read surface (`next_architecture.md` §5).
+const MUSIC_CLIENT_RUST: &str =
+    "products/flora_client/crates/flora_client_api_contracts/src/generated/music.rs";
 /// Checked-in `typify` output for the notification inbox, owned by the client contract crate.
 ///
 /// The shell cannot import `flora-notifications-contracts` (`module-contracts`); this generated
@@ -662,6 +739,7 @@ const TS_GENERATED_MEDIA_SIGNING: &str =
 const TS_GENERATED_FEED: &str = "packages/flora_client_core/src/contracts/generated/feed.ts";
 const TS_GENERATED_COMMUNITIES: &str =
     "packages/flora_client_core/src/contracts/generated/communities.ts";
+const TS_GENERATED_MUSIC: &str = "packages/flora_client_core/src/contracts/generated/music.ts";
 const TS_GENERATED_INDEX: &str = "packages/flora_client_core/src/contracts/generated/index.ts";
 
 /// The `$defs` the shell contract must publish (`implementation_plan.md` §4 P1-6).
@@ -1295,10 +1373,22 @@ const FEED_COUNTERS: [(&str, &str); 7] = [
     ("PostVideoDto", "durationMs"),
 ];
 /// The communities `$defs` objects and their field allowlists, sorted; every field is required.
-const COMMUNITIES_OBJECT_FIELDS: [(&str, &[&str]); 2] = [
+const COMMUNITIES_OBJECT_FIELDS: [(&str, &[&str]); 3] = [
     (
         "CommunityCardDto",
         &["avatarUuid", "communityId", "memberCount", "name", "slug"],
+    ),
+    (
+        "CommunityProfileDto",
+        &[
+            "avatarUuid",
+            "communityId",
+            "isPrivate",
+            "memberCount",
+            "name",
+            "role",
+            "slug",
+        ],
     ),
     (
         "RecommendedCommunitiesDto",
@@ -1306,9 +1396,108 @@ const COMMUNITIES_OBJECT_FIELDS: [(&str, &[&str]); 2] = [
     ),
 ];
 /// Fields that carry an explicit `null` on the wire (`architecture.md` §4.3).
-const COMMUNITIES_NULLABLE: [(&str, &str); 1] = [("CommunityCardDto", "avatarUuid")];
-/// The only communities counter; it is unsigned on the wire.
-const COMMUNITIES_COUNTERS: [(&str, &str); 1] = [("CommunityCardDto", "memberCount")];
+const COMMUNITIES_NULLABLE: [(&str, &str); 4] = [
+    ("CommunityCardDto", "avatarUuid"),
+    ("CommunityProfileDto", "avatarUuid"),
+    ("CommunityProfileDto", "isPrivate"),
+    ("CommunityProfileDto", "role"),
+];
+/// The communities counters; they are unsigned on the wire.
+const COMMUNITIES_COUNTERS: [(&str, &str); 2] = [
+    ("CommunityCardDto", "memberCount"),
+    ("CommunityProfileDto", "memberCount"),
+];
+/// The music `$defs` objects and their field allowlists; optional fields are absent, never null.
+const MUSIC_OBJECT_FIELDS: [(&str, &[&str]); 10] = [
+    (
+        "MusicArtistDto",
+        &[
+            "artistUuid",
+            "createdByUserUuid",
+            "displayName",
+            "hasCoverImage",
+            "linkedUserUuid",
+            "tracksCount",
+        ],
+    ),
+    ("MusicGenreCatalogDto", &["genres"]),
+    ("MusicGenreCollectionDto", &["id", "title", "tracks"]),
+    (
+        "MusicGenreDto",
+        &["description", "id", "subgenres", "title", "trackCount"],
+    ),
+    (
+        "MusicGenrePageDto",
+        &["activeSubgenre", "collections", "genre"],
+    ),
+    (
+        "MusicPlaylistDetailDto",
+        &[
+            "canDelete",
+            "coverColorId",
+            "id",
+            "kind",
+            "title",
+            "trackCount",
+            "tracks",
+            "variant",
+        ],
+    ),
+    (
+        "MusicSubgenreDto",
+        &["description", "id", "title", "trackCount"],
+    ),
+    (
+        "MusicTrackDto",
+        &[
+            "artistCredits",
+            "artistDisplay",
+            "coverColorId",
+            "createdAt",
+            "durationMs",
+            "genreId",
+            "hasCoverImage",
+            "licenseId",
+            "publishedAt",
+            "scope",
+            "tags",
+            "title",
+            "trackKindId",
+            "trackUuid",
+        ],
+    ),
+    (
+        "PagedMusicTracksDto",
+        &["page", "pageSize", "totalCount", "tracks"],
+    ),
+    (
+        "TrackArtistCreditDto",
+        &["artistUuid", "displayName", "joinerBefore"],
+    ),
+];
+/// Music optional fields: absent from `required` and from the wire when `None`.
+const MUSIC_OPTIONAL: [(&str, &str); 11] = [
+    ("MusicArtistDto", "linkedUserUuid"),
+    ("MusicGenreDto", "description"),
+    ("MusicGenrePageDto", "activeSubgenre"),
+    ("MusicPlaylistDetailDto", "coverColorId"),
+    ("MusicSubgenreDto", "description"),
+    ("MusicTrackDto", "coverColorId"),
+    ("MusicTrackDto", "genreId"),
+    ("MusicTrackDto", "licenseId"),
+    ("MusicTrackDto", "publishedAt"),
+    ("MusicTrackDto", "tags"),
+    ("MusicTrackDto", "trackKindId"),
+];
+/// Music counters and durations; they are unsigned on the wire.
+const MUSIC_COUNTERS: [(&str, &str); 6] = [
+    ("MusicArtistDto", "tracksCount"),
+    ("MusicGenreDto", "trackCount"),
+    ("MusicSubgenreDto", "trackCount"),
+    ("MusicTrackDto", "durationMs"),
+    ("PagedMusicTracksDto", "pageSize"),
+    ("PagedMusicTracksDto", "totalCount"),
+];
 /// The chat `$defs` objects and their field allowlists; every field is required.
 const MESSAGING_CHAT_OBJECT_FIELDS: [(&str, &[&str]); 10] = [
     (
@@ -1507,6 +1696,7 @@ pub fn check() -> Result<()> {
     let mut media_signing_schema = None;
     let mut feed_schema = None;
     let mut communities_schema = None;
+    let mut music_schema = None;
     let mut messaging_chat_schema = None;
     let mut notifications_schema = None;
 
@@ -1521,6 +1711,7 @@ pub fn check() -> Result<()> {
         MEDIA_SIGNING_SCHEMA,
         FEED_SCHEMA,
         COMMUNITIES_SCHEMA,
+        MUSIC_SCHEMA,
         MESSAGING_CHAT_SCHEMA,
         NOTIFICATIONS_SCHEMA,
     ];
@@ -1561,6 +1752,8 @@ pub fn check() -> Result<()> {
             feed_schema = Some(schema);
         } else if name == COMMUNITIES_SCHEMA {
             communities_schema = Some(schema);
+        } else if name == MUSIC_SCHEMA {
+            music_schema = Some(schema);
         } else if name == MESSAGING_CHAT_SCHEMA {
             messaging_chat_schema = Some(schema);
         } else if name == NOTIFICATIONS_SCHEMA {
@@ -1590,6 +1783,8 @@ pub fn check() -> Result<()> {
     let communities_schema =
         communities_schema.with_context(|| format!("{COMMUNITIES_SCHEMA}: not validated"))?;
     assert_communities_contract(&communities_schema)?;
+    let music_schema = music_schema.with_context(|| format!("{MUSIC_SCHEMA}: not validated"))?;
+    assert_music_contract(&music_schema)?;
     let messaging_chat_schema =
         messaging_chat_schema.with_context(|| format!("{MESSAGING_CHAT_SCHEMA}: not validated"))?;
     assert_messaging_chat_contract(&messaging_chat_schema)?;
@@ -1627,6 +1822,7 @@ pub fn check() -> Result<()> {
     check_media_signing_fixtures(&media_signing_schema)?;
     check_feed_fixtures(&feed_schema)?;
     check_communities_fixtures(&communities_schema)?;
+    check_music_fixtures(&music_schema)?;
     check_messaging_chat_fixtures(&messaging_chat_schema)?;
     check_notifications_fixtures(&notifications_schema)?;
     Ok(())
@@ -2627,12 +2823,12 @@ fn assert_feed_contract(schema: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Communities recommendation is a closed `$defs` inventory: every object fully required and
-/// closed, camelCase fields, an explicit null avatar and an unsigned member counter
-/// (`architecture.md` §4.3; `CommunityRecommendationService` is the wire SoT).
+/// Communities reads are a closed `$defs` inventory: every object fully required and closed,
+/// camelCase fields, explicit nulls for nullable fields and unsigned member counters
+/// (`architecture.md` §4.3; the `flora-content` services are the wire SoT).
 fn assert_communities_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-communities-version").and_then(Value::as_u64) != Some(1) {
-        bail!("{COMMUNITIES_SCHEMA}: x-communities-version must be 1");
+    if schema.get("x-communities-version").and_then(Value::as_u64) != Some(2) {
+        bail!("{COMMUNITIES_SCHEMA}: x-communities-version must be 2");
     }
     let defs = defs_of(COMMUNITIES_SCHEMA, schema)?;
     let mut inventory = COMMUNITIES_OBJECT_FIELDS
@@ -2688,6 +2884,107 @@ fn assert_communities_contract(schema: &Value) -> Result<()> {
         )?,
         "#/$defs/CommunityCardDto",
     )?;
+    Ok(())
+}
+
+/// Music reads are a closed `$defs` inventory: every object closed and camelCase, optional fields
+/// absent from `required` and never nullable, unsigned counters
+/// (`architecture.md` §4.3; `flora-music` is the wire SoT).
+fn assert_music_contract(schema: &Value) -> Result<()> {
+    if schema.get("x-music-version").and_then(Value::as_u64) != Some(2) {
+        bail!("{MUSIC_SCHEMA}: x-music-version must be 2");
+    }
+    let defs = defs_of(MUSIC_SCHEMA, schema)?;
+    let mut inventory = MUSIC_OBJECT_FIELDS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>();
+    inventory.sort_unstable();
+    assert_defs_inventory(MUSIC_SCHEMA, defs, &inventory)?;
+
+    for (name, fields) in MUSIC_OBJECT_FIELDS {
+        assert_object_definition(MUSIC_SCHEMA, defs, name)?;
+        assert_closed_properties(MUSIC_SCHEMA, defs, name, fields)?;
+        let required = fields
+            .iter()
+            .copied()
+            .filter(|field| {
+                !MUSIC_OPTIONAL
+                    .iter()
+                    .any(|(owner, candidate)| *owner == name && candidate == field)
+            })
+            .collect::<Vec<_>>();
+        assert_required_set(MUSIC_SCHEMA, defs, name, &required)?;
+        for field in fields {
+            assert_camel_case(MUSIC_SCHEMA, name, field)?;
+            let property = property_of(MUSIC_SCHEMA, defs, name, field)?;
+            // Music optional fields are omitted, never sent as an explicit null; every other
+            // field is required and non-null.
+            if declares_null(property) {
+                bail!("{MUSIC_SCHEMA}: $defs.{name}.{field} must not declare null");
+            }
+        }
+    }
+
+    for (name, field) in MUSIC_COUNTERS {
+        let counter = property_of(MUSIC_SCHEMA, defs, name, field)?;
+        if counter.get("type").and_then(Value::as_str) != Some("integer") {
+            bail!("{MUSIC_SCHEMA}: $defs.{name}.{field} must be an integer");
+        }
+        // `format: uint32` is what makes `typify` emit `u32`; a negative music counter is not
+        // representable.
+        if counter.get("format").and_then(Value::as_str) != Some("uint32") {
+            bail!("{MUSIC_SCHEMA}: $defs.{name}.{field} must declare format uint32");
+        }
+        if counter.get("minimum").and_then(Value::as_u64) != Some(0) {
+            bail!("{MUSIC_SCHEMA}: $defs.{name}.{field} must declare minimum 0");
+        }
+    }
+
+    // `page` is a counter but starts at 1, so it is validated separately from `MUSIC_COUNTERS`.
+    let page = property_of(MUSIC_SCHEMA, defs, "PagedMusicTracksDto", "page")?;
+    if page.get("type").and_then(Value::as_str) != Some("integer") {
+        bail!("{MUSIC_SCHEMA}: $defs.PagedMusicTracksDto.page must be an integer");
+    }
+    if page.get("format").and_then(Value::as_str) != Some("uint32") {
+        bail!("{MUSIC_SCHEMA}: $defs.PagedMusicTracksDto.page must declare format uint32");
+    }
+    if page.get("minimum").and_then(Value::as_u64) != Some(1) {
+        bail!("{MUSIC_SCHEMA}: $defs.PagedMusicTracksDto.page must declare minimum 1");
+    }
+
+    for (name, field, expected) in [
+        (
+            "MusicTrackDto",
+            "artistCredits",
+            "#/$defs/TrackArtistCreditDto",
+        ),
+        ("MusicGenreDto", "subgenres", "#/$defs/MusicSubgenreDto"),
+        ("MusicGenreCollectionDto", "tracks", "#/$defs/MusicTrackDto"),
+        ("MusicGenreCatalogDto", "genres", "#/$defs/MusicGenreDto"),
+        (
+            "MusicGenrePageDto",
+            "collections",
+            "#/$defs/MusicGenreCollectionDto",
+        ),
+        ("PagedMusicTracksDto", "tracks", "#/$defs/MusicTrackDto"),
+        ("MusicPlaylistDetailDto", "tracks", "#/$defs/MusicTrackDto"),
+    ] {
+        assert_array_ref(
+            MUSIC_SCHEMA,
+            &format!("{name}.{field}"),
+            property_of(MUSIC_SCHEMA, defs, name, field)?,
+            expected,
+        )?;
+    }
+
+    // The active subgenre is optional, so the property is a bare reference (no null branch).
+    let active = property_of(MUSIC_SCHEMA, defs, "MusicGenrePageDto", "activeSubgenre")?;
+    if active.get("$ref").and_then(Value::as_str) != Some("#/$defs/MusicSubgenreDto") {
+        bail!(
+            "{MUSIC_SCHEMA}: $defs.MusicGenrePageDto.activeSubgenre must reference #/$defs/MusicSubgenreDto"
+        );
+    }
     Ok(())
 }
 
@@ -3658,6 +3955,18 @@ fn check_communities_fixtures(schema: &Value) -> Result<()> {
     accept_instance(
         COMMUNITIES_SCHEMA,
         schema,
+        "CommunityProfileDto",
+        COMMUNITIES_PROFILE_GREEN,
+    )?;
+    accept_instance(
+        COMMUNITIES_SCHEMA,
+        schema,
+        "CommunityProfileDto",
+        COMMUNITIES_PROFILE_OWNER_GREEN,
+    )?;
+    accept_instance(
+        COMMUNITIES_SCHEMA,
+        schema,
         "RecommendedCommunitiesDto",
         COMMUNITIES_RECOMMENDED_GREEN,
     )?;
@@ -3684,6 +3993,21 @@ fn check_communities_fixtures(schema: &Value) -> Result<()> {
             COMMUNITIES_CARD_NEGATIVE_MEMBER_COUNT,
             "memberCount is non-negative",
         ),
+        (
+            "CommunityProfileDto",
+            COMMUNITIES_PROFILE_UNKNOWN_FIELD,
+            "the community profile is closed",
+        ),
+        (
+            "CommunityProfileDto",
+            COMMUNITIES_PROFILE_MISSING_SLUG,
+            "slug is required",
+        ),
+        (
+            "CommunityProfileDto",
+            COMMUNITIES_PROFILE_NEGATIVE_MEMBER_COUNT,
+            "memberCount is non-negative",
+        ),
     ] {
         reject_instance(COMMUNITIES_SCHEMA, schema, definition, fixture, why)?;
     }
@@ -3699,8 +4023,137 @@ fn check_communities_fixtures(schema: &Value) -> Result<()> {
         COMMUNITIES_CARD_NEGATIVE_MEMBER_COUNT,
         "memberCount is non-negative",
     )?;
+    accept_fixture::<CommunityProfileDto>(COMMUNITIES_PROFILE_GREEN)?;
+    accept_fixture::<CommunityProfileDto>(COMMUNITIES_PROFILE_OWNER_GREEN)?;
+    reject_fixture::<CommunityProfileDto>(
+        COMMUNITIES_PROFILE_UNKNOWN_FIELD,
+        "the community profile is closed",
+    )?;
+    reject_fixture::<CommunityProfileDto>(COMMUNITIES_PROFILE_MISSING_SLUG, "slug is required")?;
+    reject_fixture::<CommunityProfileDto>(
+        COMMUNITIES_PROFILE_NEGATIVE_MEMBER_COUNT,
+        "memberCount is non-negative",
+    )?;
 
     println!("contract-schema: communities green fixtures accepted, red fixtures rejected");
+    Ok(())
+}
+
+fn check_music_fixtures(schema: &Value) -> Result<()> {
+    accept_instance(
+        MUSIC_SCHEMA,
+        schema,
+        "MusicGenreCatalogDto",
+        MUSIC_GENRE_CATALOG_GREEN,
+    )?;
+    accept_instance(
+        MUSIC_SCHEMA,
+        schema,
+        "MusicGenrePageDto",
+        MUSIC_GENRE_PAGE_GREEN,
+    )?;
+    accept_instance(
+        MUSIC_SCHEMA,
+        schema,
+        "MusicGenrePageDto",
+        MUSIC_GENRE_PAGE_REQUIRED_GREEN,
+    )?;
+    accept_instance(MUSIC_SCHEMA, schema, "MusicArtistDto", MUSIC_ARTIST_GREEN)?;
+    accept_instance(
+        MUSIC_SCHEMA,
+        schema,
+        "MusicArtistDto",
+        MUSIC_ARTIST_REQUIRED_GREEN,
+    )?;
+    accept_instance(
+        MUSIC_SCHEMA,
+        schema,
+        "PagedMusicTracksDto",
+        MUSIC_PAGED_TRACKS_GREEN,
+    )?;
+    accept_instance(
+        MUSIC_SCHEMA,
+        schema,
+        "MusicPlaylistDetailDto",
+        MUSIC_PLAYLIST_GREEN,
+    )?;
+    accept_instance(
+        MUSIC_SCHEMA,
+        schema,
+        "MusicPlaylistDetailDto",
+        MUSIC_PLAYLIST_REQUIRED_GREEN,
+    )?;
+
+    for (definition, fixture, why) in [
+        (
+            "MusicGenrePageDto",
+            MUSIC_GENRE_PAGE_UNKNOWN_FIELD,
+            "the genre page is closed",
+        ),
+        (
+            "MusicGenrePageDto",
+            MUSIC_GENRE_PAGE_MISSING_REQUIRED,
+            "genre is required",
+        ),
+        (
+            "MusicGenreDto",
+            MUSIC_GENRE_NEGATIVE_TRACK_COUNT,
+            "trackCount is unsigned",
+        ),
+        (
+            "MusicArtistDto",
+            MUSIC_ARTIST_UNKNOWN_FIELD,
+            "the artist is closed",
+        ),
+        (
+            "MusicArtistDto",
+            MUSIC_ARTIST_NEGATIVE_TRACKS_COUNT,
+            "tracksCount is unsigned",
+        ),
+        (
+            "PagedMusicTracksDto",
+            MUSIC_PAGED_TRACKS_MISSING_REQUIRED,
+            "page is required",
+        ),
+        (
+            "MusicPlaylistDetailDto",
+            MUSIC_PLAYLIST_UNKNOWN_FIELD,
+            "the playlist is closed",
+        ),
+    ] {
+        reject_instance(MUSIC_SCHEMA, schema, definition, fixture, why)?;
+    }
+
+    accept_fixture::<MusicGenreCatalogDto>(MUSIC_GENRE_CATALOG_GREEN)?;
+    accept_fixture::<MusicGenrePageDto>(MUSIC_GENRE_PAGE_GREEN)?;
+    accept_fixture::<MusicGenrePageDto>(MUSIC_GENRE_PAGE_REQUIRED_GREEN)?;
+    reject_fixture::<MusicGenrePageDto>(
+        MUSIC_GENRE_PAGE_UNKNOWN_FIELD,
+        "the genre page is closed",
+    )?;
+    reject_fixture::<MusicGenrePageDto>(MUSIC_GENRE_PAGE_MISSING_REQUIRED, "genre is required")?;
+    reject_fixture::<MusicGenrePageDto>(
+        MUSIC_GENRE_NEGATIVE_TRACK_COUNT,
+        "trackCount is unsigned",
+    )?;
+
+    accept_fixture::<MusicArtistDto>(MUSIC_ARTIST_GREEN)?;
+    accept_fixture::<MusicArtistDto>(MUSIC_ARTIST_REQUIRED_GREEN)?;
+    reject_fixture::<MusicArtistDto>(MUSIC_ARTIST_UNKNOWN_FIELD, "the artist is closed")?;
+    reject_fixture::<MusicArtistDto>(
+        MUSIC_ARTIST_NEGATIVE_TRACKS_COUNT,
+        "tracksCount is unsigned",
+    )?;
+    accept_fixture::<PagedMusicTracksDto>(MUSIC_PAGED_TRACKS_GREEN)?;
+    reject_fixture::<PagedMusicTracksDto>(MUSIC_PAGED_TRACKS_MISSING_REQUIRED, "page is required")?;
+    accept_fixture::<MusicPlaylistDetailDto>(MUSIC_PLAYLIST_GREEN)?;
+    accept_fixture::<MusicPlaylistDetailDto>(MUSIC_PLAYLIST_REQUIRED_GREEN)?;
+    reject_fixture::<MusicPlaylistDetailDto>(
+        MUSIC_PLAYLIST_UNKNOWN_FIELD,
+        "the playlist is closed",
+    )?;
+
+    println!("contract-schema: music green fixtures accepted, red fixtures rejected");
     Ok(())
 }
 
@@ -4026,6 +4479,9 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
     let communities_schema = read_json(COMMUNITIES_SCHEMA)?;
     validate_schema_document(COMMUNITIES_SCHEMA, &communities_schema)?;
     assert_communities_contract(&communities_schema)?;
+    let music_schema = read_json(MUSIC_SCHEMA)?;
+    validate_schema_document(MUSIC_SCHEMA, &music_schema)?;
+    assert_music_contract(&music_schema)?;
     let messaging_chat_schema = read_json(MESSAGING_CHAT_SCHEMA)?;
     validate_schema_document(MESSAGING_CHAT_SCHEMA, &messaging_chat_schema)?;
     assert_messaging_chat_contract(&messaging_chat_schema)?;
@@ -4079,6 +4535,10 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
             contents: rust_from_defs(COMMUNITIES_SCHEMA, &communities_schema)?,
         },
         GeneratedFile {
+            path: MUSIC_CLIENT_RUST,
+            contents: rust_from_defs(MUSIC_SCHEMA, &music_schema)?,
+        },
+        GeneratedFile {
             path: MESSAGING_CHAT_CLIENT_RUST,
             contents: rust_from_defs(MESSAGING_CHAT_SCHEMA, &messaging_chat_schema)?,
         },
@@ -4113,6 +4573,10 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
         GeneratedFile {
             path: TS_GENERATED_COMMUNITIES,
             contents: typescript::render_module(COMMUNITIES_SCHEMA, &communities_schema)?,
+        },
+        GeneratedFile {
+            path: TS_GENERATED_MUSIC,
+            contents: typescript::render_module(MUSIC_SCHEMA, &music_schema)?,
         },
         GeneratedFile {
             path: TS_GENERATED_INDEX,

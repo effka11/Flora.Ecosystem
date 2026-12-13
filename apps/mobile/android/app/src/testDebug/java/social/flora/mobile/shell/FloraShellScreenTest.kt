@@ -14,10 +14,38 @@ class FloraShellScreenTest {
         )
         assertEquals(FloraShellScreen.SignIn, floraShellScreenFromExtra("signin"))
         assertEquals(FloraShellScreen.Contribute, floraShellScreenFromExtra("contribute"))
+        assertEquals(FloraShellScreen.Feed, floraShellScreenFromExtra("feed"))
+        assertEquals(
+            FloraShellScreen.FeedCompose,
+            floraShellScreenFromExtra("feed_compose"),
+        )
         assertEquals(
             FloraShellScreen.CompleteProfile,
             floraShellScreenFromExtra("complete_profile"),
         )
+        assertEquals(FloraShellScreen.Music, floraShellScreenFromExtra("music"))
+        assertEquals(
+            FloraShellScreen.MusicGenre,
+            floraShellScreenFromExtra("music_genre"),
+        )
+        assertEquals(
+            FloraShellScreen.MusicSubgenre,
+            floraShellScreenFromExtra("music_subgenre"),
+        )
+        assertEquals(
+            FloraShellScreen.MusicArtist,
+            floraShellScreenFromExtra("music_artist"),
+        )
+        assertEquals(
+            FloraShellScreen.MusicPlaylist,
+            floraShellScreenFromExtra("music_playlist"),
+        )
+        assertEquals(FloraShellScreen.Profile, floraShellScreenFromExtra("profile"))
+        assertEquals(
+            FloraShellScreen.ProfileUsername,
+            floraShellScreenFromExtra("profile_username"),
+        )
+        assertEquals(FloraShellScreen.Settings, floraShellScreenFromExtra("settings"))
     }
 
     @Test

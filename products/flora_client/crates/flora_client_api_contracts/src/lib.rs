@@ -39,6 +39,10 @@
 //!   `artifacts/contracts/communities/communities.schema.json`. Owner `flora-content`
 //!   (`CommunityRecommendationService`); the shell and the mobile UI read
 //!   `/api/auth/communities/recommended` (165a).
+//! - [`generated::music`] — generated copy of the music catalog and genre page
+//!   (`MusicGenreCatalogDto`/`MusicGenrePageDto`/…) from
+//!   `artifacts/contracts/music/music.schema.json`. Owner `flora-music` (`GenreService`);
+//!   the shell reads `GET /api/music/genres` and `GET /api/music/genres/{genreId}` (170a).
 //!
 //! Deliberately absent in this scaffold (`documents/plan/w0b_scaffold_plan.md` §3, item P1-2):
 //!
@@ -70,6 +74,11 @@ pub mod generated {
     /// Notification inbox DTOs; nested for the same generated-helper isolation.
     pub mod notifications {
         include!("generated/notifications.rs");
+    }
+
+    /// Music catalog/genre-page DTOs; nested for the same generated-helper isolation.
+    pub mod music {
+        include!("generated/music.rs");
     }
 }
 

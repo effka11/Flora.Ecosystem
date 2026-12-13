@@ -35,6 +35,10 @@ pub enum ErrorKind {
     /// The communities upstream is unavailable or broke its contract.
     /// The page fails closed with a retry link instead of showing an empty list.
     CommunitiesUnavailable,
+    /// The music upstream is unavailable or broke its contract.
+    /// The genre page fails closed with a retry link instead of showing an
+    /// empty genre.
+    MusicUnavailable,
 }
 
 /// Login failure shown on the re-rendered form.
@@ -90,8 +94,45 @@ pub enum Route {
     Compose,
     /// `/communities` (authenticated recommended-communities list; SSR-only).
     Communities,
+    /// `/communities/{slug}` (authenticated community page; SSR-only).
+    Community {
+        /// URL slug.
+        slug: String,
+    },
+    /// `/communities/{slug}/settings` (owner-only community settings;
+    /// SSR-only).
+    CommunitySettings {
+        /// URL slug.
+        slug: String,
+    },
     /// `/communities/own` (empty owned-communities surface; SSR-only).
     CommunitiesOwn,
+    /// `/music/genre/{genreId}` (authenticated genre page; SSR-only).
+    MusicGenre {
+        /// URL genre id.
+        genre_id: String,
+    },
+    /// `/music/genre/{genreId}/{subgenreId}` (the genre page scoped to one
+    /// subgenre; SSR-only).
+    MusicSubgenre {
+        /// URL genre id.
+        genre_id: String,
+        /// URL subgenre id.
+        subgenre_id: String,
+    },
+    /// `/music/artist/{artistUuid}` (authenticated artist page; SSR-only).
+    MusicArtist {
+        /// URL artist uuid.
+        artist_uuid: String,
+    },
+    /// `/music/playlist/{playlistId}` (authenticated playlist page;
+    /// SSR-only).
+    MusicPlaylist {
+        /// URL playlist id.
+        playlist_id: String,
+    },
+    /// `/music` (authenticated music hub; SSR-only).
+    Music,
     /// `/people` or `/people?q=…`.
     People {
         /// Search text; absent when the list is unfiltered.
@@ -100,6 +141,9 @@ pub enum Route {
     },
     /// `/notifications` (authenticated Tier 1 shell).
     Notifications,
+    /// `/messages` (authenticated read-only conversation list shell;
+    /// SSR-only).
+    Messages,
     /// `/rules`.
     Rules,
     /// `/download` (public static APK channel page; SSR-only).
@@ -124,12 +168,23 @@ impl Route {
             Self::Settings => "settings".to_string(),
             Self::Compose => "compose".to_string(),
             Self::Communities => "communities".to_string(),
+            Self::Community { slug } => format!("community:{slug}"),
+            Self::CommunitySettings { slug } => format!("community_settings:{slug}"),
             Self::CommunitiesOwn => "communities_own".to_string(),
+            Self::MusicGenre { genre_id } => format!("music_genre:{genre_id}"),
+            Self::MusicSubgenre {
+                genre_id,
+                subgenre_id,
+            } => format!("music_subgenre:{genre_id}:{subgenre_id}"),
+            Self::MusicArtist { artist_uuid } => format!("music_artist:{artist_uuid}"),
+            Self::MusicPlaylist { playlist_id } => format!("music_playlist:{playlist_id}"),
+            Self::Music => "music".to_string(),
             Self::People { query } => match query {
                 Some(query) => format!("people:{query}"),
                 None => "people".to_string(),
             },
             Self::Notifications => "notifications".to_string(),
+            Self::Messages => "messages".to_string(),
             Self::Rules => "rules".to_string(),
             Self::Download => "download".to_string(),
             Self::Login => "login".to_string(),
@@ -146,6 +201,7 @@ const fn error_key(kind: ErrorKind) -> &'static str {
         ErrorKind::InvalidQuery => "invalid-query",
         ErrorKind::NotificationsUnavailable => "notifications-unavailable",
         ErrorKind::CommunitiesUnavailable => "communities-unavailable",
+        ErrorKind::MusicUnavailable => "music-unavailable",
     }
 }
 
@@ -485,6 +541,11 @@ impl SettingsNotice {
 
 /// Primary navigation href for `/feed`.
 pub const FEED_HREF: &str = "/feed";
+
+/// Document title separator: two non-breaking spaces, an en dash and two more
+/// non-breaking spaces, the same shape as the app `FLORA_TITLE_SEPARATOR`.
+/// Ordinary spaces are collapsed by HTML; the long dash is not the separator.
+pub const FLORA_TITLE_SEPARATOR: &str = "\u{00A0}\u{00A0}\u{2013}\u{00A0}\u{00A0}";
 
 /// Primary navigation href for `/people`.
 pub const PEOPLE_HREF: &str = "/people";
@@ -1010,6 +1071,15 @@ pub struct NotificationsContent {
     pub items: Vec<NotificationCard>,
 }
 
+/// Messages page body: the read-only conversation list shell (SSR-only).
+///
+/// The source page is the FSCP chat; this slice renders only the list
+/// surface, so the body is a marker. The inert search, sort, sender filter and
+/// archive controls and the empty sentence live in the view. The thread,
+/// folders, create menu and composer stay with the front-door owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessagesContent;
+
 /// People page body: search form plus the filtered list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeopleContent {
@@ -1170,6 +1240,64 @@ pub struct CommunityCard {
     pub members: String,
 }
 
+/// One community profile read from the upstream for `/communities/{slug}`.
+///
+/// The shell maps the closed upstream DTO into this card before the view
+/// formats it; the raw counter stays numeric so the view owns the Russian
+/// grouping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunityProfileCard {
+    /// Community display name.
+    pub name: String,
+    /// Member counter.
+    pub member_count: u64,
+    /// Whether the viewer sees the private flag.
+    pub is_private: bool,
+}
+
+/// One community read from the upstream for `/communities/{slug}/settings`.
+///
+/// The settings page is the owner's read-only adaptation of the source tabs;
+/// the toggle state is derived from the private flag (`checked = !is_private`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunitySettingsCard {
+    /// Community display name.
+    pub name: String,
+    /// Community slug; the page renders it as the «Ссылка» value and the
+    /// address hint.
+    pub slug: String,
+    /// Whether the community is private.
+    pub is_private: bool,
+}
+
+/// Community settings body (`/communities/{slug}/settings`, SSR-only).
+///
+/// The community is read from the upstream per session, so the page renders
+/// once on the server and carries no hydration payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunitySettingsContent {
+    /// The owner's community.
+    pub community: CommunitySettingsCard,
+}
+
+/// Community page body (`/communities/{slug}`, SSR-only).
+///
+/// The profile is read from the upstream per session, so the page renders once
+/// on the server and carries no hydration payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunityContent {
+    /// H1: the community name.
+    pub heading: String,
+    /// Localized member counter (`N участников`).
+    pub members: String,
+    /// Owner-only privacy note; absent for a public community.
+    pub private_note: Option<String>,
+    /// Link label back to the communities list.
+    pub back_label: String,
+    /// Link target (`/communities`).
+    pub back_href: String,
+}
+
 /// Recommended-communities page body (`/communities`, SSR-only).
 ///
 /// The cards are read from the recommendation upstream per session, so the page
@@ -1207,6 +1335,229 @@ pub struct CommunitiesOwnContent {
     pub link_href: String,
 }
 
+/// One track read from the upstream for a genre collection.
+///
+/// The raw duration stays in milliseconds so the view owns the source `m:ss`
+/// formatting, like the community member counter keeps its numeric value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicTrackSourceCard {
+    /// Track title.
+    pub title: String,
+    /// Flattened artist line (`artistDisplay`).
+    pub artist: String,
+    /// Track duration in milliseconds.
+    pub duration_ms: u32,
+}
+
+/// One collection read from the upstream for a genre page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicCollectionCard {
+    /// Collection display title from the wire.
+    pub title: String,
+    /// Tracks of the collection in display order.
+    pub tracks: Vec<MusicTrackSourceCard>,
+}
+
+/// One subgenre of a genre page read from the upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicSubgenreSourceCard {
+    /// Stable subgenre id from the wire.
+    pub id: String,
+    /// Subgenre display title.
+    pub title: String,
+}
+
+/// One genre page read from the upstream for the genre routes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicGenreCard {
+    /// Genre display title.
+    pub title: String,
+    /// Subgenres in taxonomy order.
+    pub subgenres: Vec<MusicSubgenreSourceCard>,
+    /// Track collections in wire order (`popular`, `new`).
+    pub collections: Vec<MusicCollectionCard>,
+}
+
+/// One genre of the catalog read from the upstream for the `/music` hub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicGenreLinkSource {
+    /// Stable genre id from the wire.
+    pub id: String,
+    /// Genre display title.
+    pub title: String,
+}
+
+/// Genre catalog read from the upstream for the `/music` hub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicHubCard {
+    /// Genres in taxonomy order.
+    pub genres: Vec<MusicGenreLinkSource>,
+}
+
+/// One rendered subgenre chip: the label and whether it marks the active scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicChip {
+    /// Chip label from the wire (`Всё` for the unscoped chip).
+    pub title: String,
+    /// Whether the chip marks the page's active scope.
+    pub active: bool,
+}
+
+/// Authored layout the shared genre page body renders under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MusicGenreSurface {
+    /// `/music/genre/{genreId}`.
+    Genre,
+    /// `/music/genre/{genreId}/{subgenreId}`.
+    Subgenre,
+}
+
+impl MusicGenreSurface {
+    /// Surface segment of the generated web box classes.
+    #[must_use]
+    pub const fn box_prefix(self) -> &'static str {
+        match self {
+            Self::Genre => "music_genre",
+            Self::Subgenre => "music_subgenre",
+        }
+    }
+
+    /// Full box class (`flora-trellis-web-<surface>-<box>`).
+    #[must_use]
+    pub fn box_class(self, box_id: &str) -> String {
+        format!("flora-trellis-web-{}-{box_id}", self.box_prefix())
+    }
+}
+
+/// One track card of a genre collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicTrackCard {
+    /// Track title.
+    pub title: String,
+    /// Flattened artist line (`artistDisplay`).
+    pub artist: String,
+    /// Duration formatted like the source (`m:ss`).
+    pub duration: String,
+    /// First uppercase character of the title (the source cover fallback).
+    pub initial: String,
+}
+
+/// One collection section of a genre page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicCollectionContent {
+    /// Collection display title from the wire.
+    pub title: String,
+    /// Formatted track cards in display order.
+    pub tracks: Vec<MusicTrackCard>,
+}
+
+/// Genre page body (`/music/genre/{genreId}` and its subgenre scope,
+/// SSR-only).
+///
+/// The genre page is read from the upstream per session, so the page renders
+/// once on the server and carries no hydration payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicGenreContent {
+    /// Authored layout this body renders under.
+    pub surface: MusicGenreSurface,
+    /// Source kicker above the genre title («Жанр»).
+    pub kicker: String,
+    /// H1: the genre title.
+    pub heading: String,
+    /// Inert subgenre chips: «Всё» followed by the subgenre titles in wire
+    /// order; the chip of the active scope is marked active.
+    pub chips: Vec<MusicChip>,
+    /// Track collections in wire order; titles come from the wire.
+    pub collections: Vec<MusicCollectionContent>,
+    /// Empty-state sentence of a collection without tracks.
+    pub empty: String,
+}
+
+/// One tab of the music hub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicTab {
+    /// Tab label from the source.
+    pub label: String,
+    /// Whether the tab marks the page's active scope.
+    pub active: bool,
+}
+
+/// One genre card of the music hub, linked to its genre page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicGenreLink {
+    /// Stable genre id from the wire.
+    pub id: String,
+    /// Genre display title.
+    pub title: String,
+    /// Genre page href (`/music/genre/{id}`).
+    pub href: String,
+}
+
+/// Music hub body (`/music`, SSR-only).
+///
+/// The genre catalog is read from the upstream per session, so the page
+/// renders once on the server and carries no hydration payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicHubContent {
+    /// H1: the source page title («Музыка»).
+    pub heading: String,
+    /// Search field placeholder («Поиск по музыке»).
+    pub search_placeholder: String,
+    /// Browse tabs; «Рекомендации» is active on the source page.
+    pub tabs: Vec<MusicTab>,
+    /// Section title of the genres carousel («Жанры»).
+    pub genres_heading: String,
+    /// Genre cards in catalog order, linked to `/music/genre/{id}`.
+    pub genres: Vec<MusicGenreLink>,
+}
+
+/// One artist read from the upstream for `/music/artist/{artistUuid}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicArtistCard {
+    /// Artist display name.
+    pub display_name: String,
+    /// Published tracks of the artist across all pages.
+    pub tracks_count: u32,
+    /// Linked user account uuid; absent when the artist is not linked.
+    pub linked_user_uuid: Option<String>,
+}
+
+/// Artist page body (`/music/artist/{artistUuid}`, SSR-only).
+///
+/// The artist and the first track page are read from the upstream per
+/// session, so the page renders once on the server and carries no hydration
+/// payload. Track durations stay in milliseconds; the view owns the source
+/// `m:ss` formatting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicArtistContent {
+    /// Artist header data.
+    pub artist: MusicArtistCard,
+    /// Tracks of the first page in wire order.
+    pub tracks: Vec<MusicTrackSourceCard>,
+}
+
+/// One playlist read from the upstream for `/music/playlist/{playlistId}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicPlaylistCard {
+    /// Playlist display title.
+    pub title: String,
+    /// Playlist track counter from the wire (`trackCount`).
+    pub track_count: u32,
+    /// Playlist tracks in display order.
+    pub tracks: Vec<MusicTrackSourceCard>,
+}
+
+/// Playlist page body (`/music/playlist/{playlistId}`, SSR-only).
+///
+/// The playlist is read from the upstream per session, so the page renders
+/// once on the server and carries no hydration payload. Track durations stay
+/// in milliseconds; the view owns the source `m:ss` formatting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicPlaylistContent {
+    /// Playlist header data and its tracks.
+    pub playlist: MusicPlaylistCard,
+}
+
 /// Route body variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
@@ -1222,12 +1573,26 @@ pub enum Body {
     Compose(ComposeContent),
     /// `/communities` (SSR-only)
     Communities(CommunitiesContent),
+    /// `/communities/{slug}` (SSR-only)
+    Community(CommunityContent),
+    /// `/communities/{slug}/settings` (SSR-only)
+    CommunitySettings(CommunitySettingsContent),
     /// `/communities/own` (SSR-only)
     CommunitiesOwn(CommunitiesOwnContent),
+    /// `/music/genre/{genreId}` (SSR-only)
+    MusicGenre(MusicGenreContent),
+    /// `/music/artist/{artistUuid}` (SSR-only)
+    MusicArtist(MusicArtistContent),
+    /// `/music/playlist/{playlistId}` (SSR-only)
+    MusicPlaylist(MusicPlaylistContent),
+    /// `/music` (SSR-only)
+    Music(MusicHubContent),
     /// `/people`
     People(PeopleContent),
     /// `/notifications`
     Notifications(NotificationsContent),
+    /// `/messages` (SSR-only)
+    Messages(MessagesContent),
     /// `/rules`
     Rules(RulesContent),
     /// `/download` (SSR-only)
@@ -1285,6 +1650,25 @@ pub enum ContentError {
     /// A composer request reached the view without render-only form state.
     #[error("compose route requires form state")]
     MissingComposeForm,
+    /// A community request reached the view without the upstream profile.
+    #[error("community route requires profile state")]
+    MissingCommunityProfile,
+    /// A community settings request reached the view without the upstream
+    /// profile.
+    #[error("community settings route requires profile state")]
+    MissingCommunitySettings,
+    /// A music genre request reached the view without the upstream page.
+    #[error("music genre route requires page state")]
+    MissingMusicGenre,
+    /// A music hub request reached the view without the upstream catalog.
+    #[error("music hub route requires catalog state")]
+    MissingMusicHub,
+    /// An artist request reached the view without the upstream artist page.
+    #[error("music artist route requires artist state")]
+    MissingMusicArtist,
+    /// A playlist request reached the view without the upstream playlist.
+    #[error("music playlist route requires playlist state")]
+    MissingMusicPlaylist,
 }
 
 /// Resolves a request into localized content.
@@ -1726,6 +2110,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 }),
             })
         }
+        Route::Messages => Ok(messages_page(data, chrome, account)),
         Route::Download => {
             let latest = DownloadRelease {
                 version: DOWNLOAD_LATEST.0.to_string(),
@@ -1768,6 +2153,26 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
             })
         }
         Route::Communities => communities_page(data, chrome, account, Vec::new()),
+        // The community page is read from the upstream per session; the shell
+        // route builds it through [`resolve_community`] instead.
+        Route::Community { .. } => Err(ContentError::MissingCommunityProfile),
+        // The community settings page is read from the upstream per session;
+        // the shell route builds it through [`resolve_community_settings`].
+        Route::CommunitySettings { .. } => Err(ContentError::MissingCommunitySettings),
+        // The genre page is read from the upstream per session; the shell
+        // routes build it through [`resolve_music_genre`] instead.
+        Route::MusicGenre { .. } | Route::MusicSubgenre { .. } => {
+            Err(ContentError::MissingMusicGenre)
+        }
+        // The artist page is read from the upstream per session; the shell
+        // route builds it through [`resolve_music_artist`] instead.
+        Route::MusicArtist { .. } => Err(ContentError::MissingMusicArtist),
+        // The playlist is read from the upstream per session; the shell route
+        // builds it through [`resolve_music_playlist`] instead.
+        Route::MusicPlaylist { .. } => Err(ContentError::MissingMusicPlaylist),
+        // The hub catalog is read from the upstream per session; the shell
+        // route builds it through [`resolve_music_hub`] instead.
+        Route::Music => Err(ContentError::MissingMusicHub),
         Route::CommunitiesOwn => {
             let heading = "Ваши сообщества".to_string();
             Ok(PageContent {
@@ -1864,6 +2269,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 ErrorKind::CommunitiesUnavailable => {
                     Some(t(locale, "error.communities_unavailable_text")?)
                 }
+                ErrorKind::MusicUnavailable => Some(t(locale, "error.music_unavailable_text")?),
                 ErrorKind::NotFound | ErrorKind::ProfileNotFound => None,
             };
             Ok(PageContent {
@@ -1873,7 +2279,7 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                 active: match kind {
                     ErrorKind::InvalidQuery => Active::People,
                     ErrorKind::NotificationsUnavailable => Active::Notifications,
-                    ErrorKind::CommunitiesUnavailable => Active::None,
+                    ErrorKind::CommunitiesUnavailable | ErrorKind::MusicUnavailable => Active::None,
                     ErrorKind::NotFound | ErrorKind::ProfileNotFound | ErrorKind::InvalidPage => {
                         Active::Feed
                     }
@@ -1917,6 +2323,45 @@ fn account_chrome(data: &PageData) -> Option<AccountChrome> {
     })
 }
 
+/// Resolves `/messages`, the read-only conversation list shell.
+///
+/// The page reads no upstream and has no missing-state precondition: the
+/// inert controls and the empty sentence are fixed, so the only failure left
+/// is the shared catalog lookup. The source page is Russian-only and the shell
+/// route pins that locale, like `/communities`.
+///
+/// # Errors
+///
+/// Returns [`ContentError`] when a catalog key is missing.
+pub fn resolve_messages(data: &PageData) -> Result<PageContent, ContentError> {
+    Ok(messages_page(
+        data,
+        chrome(data.locale)?,
+        account_chrome(data),
+    ))
+}
+
+fn messages_page(data: &PageData, chrome: Chrome, account: Option<AccountChrome>) -> PageContent {
+    let locale = data.locale;
+    let heading = "Сообщения".to_string();
+    let title = format!("{heading}{FLORA_TITLE_SEPARATOR}{}", chrome.site_name);
+    PageContent {
+        route_key: data.route.key(),
+        locale,
+        dir: locale.dir(),
+        active: Active::None,
+        chrome,
+        title,
+        description: "Сообщения во Flora.".to_string(),
+        // A per-account page is not indexable and carries no canonical URL.
+        canonical: None,
+        robots: Robots::NoIndexNoFollow,
+        theme: data.theme,
+        account,
+        body: Body::Messages(MessagesContent),
+    }
+}
+
 /// Resolves `/communities` with the cards read from the recommendation upstream.
 ///
 /// The cards are per-user upstream data and must not enter the hydration
@@ -1931,6 +2376,331 @@ pub fn resolve_communities(
     items: Vec<CommunityCard>,
 ) -> Result<PageContent, ContentError> {
     communities_page(data, chrome(data.locale)?, account_chrome(data), items)
+}
+
+/// Resolves `/communities/{slug}` with the profile read from the upstream.
+///
+/// The profile is per-user upstream data and must not enter the hydration
+/// payload; the shell route calls this instead of [`resolve`], whose bare
+/// [`Route::Community`] arm rejects the route.
+///
+/// # Errors
+///
+/// Returns [`ContentError`] when a catalog key is missing.
+pub fn resolve_community(
+    data: &PageData,
+    profile: CommunityProfileCard,
+) -> Result<PageContent, ContentError> {
+    let locale = data.locale;
+    let chrome = chrome(locale)?;
+    let heading = profile.name;
+    let title = format!("{heading} – {}", chrome.site_name);
+    Ok(PageContent {
+        route_key: data.route.key(),
+        locale,
+        dir: locale.dir(),
+        active: Active::None,
+        chrome,
+        title,
+        description: format!("Сообщество {heading} во Flora."),
+        // A per-account page is not indexable and carries no canonical URL.
+        canonical: None,
+        robots: Robots::NoIndexNoFollow,
+        theme: data.theme,
+        account: account_chrome(data),
+        body: Body::Community(CommunityContent {
+            heading,
+            members: member_count_label(profile.member_count),
+            private_note: profile
+                .is_private
+                .then(|| "Приватное сообщество".to_string()),
+            back_label: "К списку".to_string(),
+            back_href: "/communities".to_string(),
+        }),
+    })
+}
+
+/// Resolves `/communities/{slug}/settings` with the profile read from the
+/// upstream.
+///
+/// The profile is per-user upstream data and must not enter the hydration
+/// payload; the shell route calls this instead of [`resolve`], whose bare
+/// [`Route::CommunitySettings`] arm rejects the route. The source page is
+/// Russian-only, so the document title keeps the shared separator and the
+/// labels live in the view.
+///
+/// # Errors
+///
+/// Returns [`ContentError`] when a catalog key is missing.
+pub fn resolve_community_settings(
+    data: &PageData,
+    community: CommunitySettingsCard,
+) -> Result<PageContent, ContentError> {
+    let locale = data.locale;
+    let chrome = chrome(locale)?;
+    let title = format!(
+        "{}{FLORA_TITLE_SEPARATOR}{}",
+        community.name, chrome.site_name
+    );
+    let description = format!("Настройки сообщества {} во Flora.", community.name);
+    Ok(PageContent {
+        route_key: data.route.key(),
+        locale,
+        dir: locale.dir(),
+        active: Active::None,
+        chrome,
+        title,
+        description,
+        // An owner-only page is not indexable and carries no canonical URL.
+        canonical: None,
+        robots: Robots::NoIndexNoFollow,
+        theme: data.theme,
+        account: account_chrome(data),
+        body: Body::CommunitySettings(CommunitySettingsContent { community }),
+    })
+}
+
+/// Resolves `/music/genre/{genreId}` and `/music/genre/{genreId}/{subgenreId}`
+/// with the genre page read from the upstream.
+///
+/// The page is per-user upstream data and must not enter the hydration payload;
+/// the shell routes call this instead of [`resolve`], whose bare genre arms
+/// reject the route. Durations and cover initials are derived here so the shell
+/// maps the closed DTO into one card model and the view stays formatting-free.
+/// `active_subgenre_id` selects the active chip: `None` marks «Всё», `Some(id)`
+/// marks the subgenre with that id.
+///
+/// # Errors
+///
+/// Returns [`ContentError`] when a catalog key is missing.
+pub fn resolve_music_genre(
+    data: &PageData,
+    genre: MusicGenreCard,
+    active_subgenre_id: Option<&str>,
+) -> Result<PageContent, ContentError> {
+    let locale = data.locale;
+    let chrome = chrome(locale)?;
+    let surface = match data.route {
+        Route::MusicSubgenre { .. } => MusicGenreSurface::Subgenre,
+        _ => MusicGenreSurface::Genre,
+    };
+    let heading = genre.title;
+    let title = format!("{heading} – {}", chrome.site_name);
+    let description = format!("Жанр {heading} во Flora.");
+    let mut chips = Vec::with_capacity(genre.subgenres.len() + 1);
+    chips.push(MusicChip {
+        title: "Всё".to_string(),
+        active: active_subgenre_id.is_none(),
+    });
+    chips.extend(genre.subgenres.into_iter().map(|subgenre| MusicChip {
+        active: active_subgenre_id == Some(subgenre.id.as_str()),
+        title: subgenre.title,
+    }));
+    let collections = genre
+        .collections
+        .into_iter()
+        .map(|collection| MusicCollectionContent {
+            title: collection.title,
+            tracks: collection
+                .tracks
+                .into_iter()
+                .map(music_track_card)
+                .collect(),
+        })
+        .collect();
+    Ok(PageContent {
+        route_key: data.route.key(),
+        locale,
+        dir: locale.dir(),
+        active: Active::None,
+        chrome,
+        title,
+        description,
+        // A per-account page is not indexable and carries no canonical URL.
+        canonical: None,
+        robots: Robots::NoIndexNoFollow,
+        theme: data.theme,
+        account: account_chrome(data),
+        body: Body::MusicGenre(MusicGenreContent {
+            surface,
+            kicker: "Жанр".to_string(),
+            heading,
+            chips,
+            collections,
+            empty: "Здесь появятся треки жанра.".to_string(),
+        }),
+    })
+}
+
+/// Resolves `/music/artist/{artistUuid}` with the artist read from the
+/// upstream.
+///
+/// The artist and the first track page are per-user upstream data and must not
+/// enter the hydration payload; the shell route calls this instead of
+/// [`resolve`], whose bare artist arm rejects the route. The source page is
+/// Russian-only, so the labels are the page's own strings.
+///
+/// # Errors
+///
+/// Returns [`ContentError`] when a catalog key is missing.
+pub fn resolve_music_artist(
+    data: &PageData,
+    artist: MusicArtistCard,
+    tracks: Vec<MusicTrackSourceCard>,
+) -> Result<PageContent, ContentError> {
+    let locale = data.locale;
+    let chrome = chrome(locale)?;
+    let heading = artist.display_name.clone();
+    let title = format!("{heading}{FLORA_TITLE_SEPARATOR}{}", chrome.site_name);
+    let description = format!("Артист {heading} во Flora.");
+    Ok(PageContent {
+        route_key: data.route.key(),
+        locale,
+        dir: locale.dir(),
+        active: Active::None,
+        chrome,
+        title,
+        description,
+        // A per-account page is not indexable and carries no canonical URL.
+        canonical: None,
+        robots: Robots::NoIndexNoFollow,
+        theme: data.theme,
+        account: account_chrome(data),
+        body: Body::MusicArtist(MusicArtistContent { artist, tracks }),
+    })
+}
+
+/// Resolves `/music/playlist/{playlistId}` with the playlist read from the
+/// upstream.
+///
+/// The playlist is per-user upstream data and must not enter the hydration
+/// payload; the shell route calls this instead of [`resolve`], whose bare
+/// playlist arm rejects the route. The source page is Russian-only, so the
+/// labels are the page's own strings.
+///
+/// # Errors
+///
+/// Returns [`ContentError`] when a catalog key is missing.
+pub fn resolve_music_playlist(
+    data: &PageData,
+    playlist: MusicPlaylistCard,
+) -> Result<PageContent, ContentError> {
+    let locale = data.locale;
+    let chrome = chrome(locale)?;
+    let heading = playlist.title.clone();
+    let title = format!("{heading}{FLORA_TITLE_SEPARATOR}{}", chrome.site_name);
+    let description = format!("Плейлист {heading} во Flora.");
+    Ok(PageContent {
+        route_key: data.route.key(),
+        locale,
+        dir: locale.dir(),
+        active: Active::None,
+        chrome,
+        title,
+        description,
+        // A per-account page is not indexable and carries no canonical URL.
+        canonical: None,
+        robots: Robots::NoIndexNoFollow,
+        theme: data.theme,
+        account: account_chrome(data),
+        body: Body::MusicPlaylist(MusicPlaylistContent { playlist }),
+    })
+}
+
+/// Resolves `/music` with the genre catalog read from the upstream.
+///
+/// The catalog is per-user upstream data and must not enter the hydration
+/// payload; the shell route calls this instead of [`resolve`], whose bare
+/// [`Route::Music`] arm rejects the route. The source page is Russian-only, so
+/// the labels are the page's own strings, like the genre pages.
+///
+/// # Errors
+///
+/// Returns [`ContentError`] when a catalog key is missing.
+pub fn resolve_music_hub(data: &PageData, hub: MusicHubCard) -> Result<PageContent, ContentError> {
+    let locale = data.locale;
+    let chrome = chrome(locale)?;
+    let heading = "Музыка".to_string();
+    let tab = |label: &str, active: bool| MusicTab {
+        label: label.to_string(),
+        active,
+    };
+    Ok(PageContent {
+        route_key: data.route.key(),
+        locale,
+        dir: locale.dir(),
+        active: Active::None,
+        title: format!("{heading} – {}", chrome.site_name),
+        description: "Музыка во Flora.".to_string(),
+        // A per-account page is not indexable and carries no canonical URL.
+        canonical: None,
+        robots: Robots::NoIndexNoFollow,
+        theme: data.theme,
+        account: account_chrome(data),
+        chrome,
+        body: Body::Music(MusicHubContent {
+            heading,
+            search_placeholder: "Поиск по музыке".to_string(),
+            tabs: vec![tab("Рекомендации", true), tab("Моя музыка", false)],
+            genres_heading: "Жанры".to_string(),
+            genres: hub
+                .genres
+                .into_iter()
+                .map(|genre| MusicGenreLink {
+                    href: format!("/music/genre/{}", genre.id),
+                    id: genre.id,
+                    title: genre.title,
+                })
+                .collect(),
+        }),
+    })
+}
+
+/// Maps one upstream track to its formatted card.
+fn music_track_card(track: MusicTrackSourceCard) -> MusicTrackCard {
+    let initial = track_initial(&track.title);
+    MusicTrackCard {
+        title: track.title,
+        artist: track.artist,
+        duration: track_duration_label(track.duration_ms),
+        initial,
+    }
+}
+
+/// Artist track counter as the source `formatArtistTrackCount` renders it:
+/// `1 трек`, `2–4 трека`, `5+ треков` (with the 11–14 exception).
+#[must_use]
+pub fn music_track_count_label(count: u32) -> String {
+    let mod10 = count % 10;
+    let mod100 = count % 100;
+    let suffix = if mod10 == 1 && mod100 != 11 {
+        "трек"
+    } else if (2..=4).contains(&mod10) && !(10..20).contains(&mod100) {
+        "трека"
+    } else {
+        "треков"
+    };
+    format!("{count} {suffix}")
+}
+
+/// Track duration as the source `formatTrackDuration` renders it (`m:ss`).
+///
+/// The source rounds milliseconds to whole seconds before splitting them, so a
+/// 225 000 ms track renders as `3:45`.
+#[must_use]
+pub fn track_duration_label(duration_ms: u32) -> String {
+    let seconds = (u64::from(duration_ms) + 500) / 1000;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// First character of a track title, uppercased; empty when the title is empty.
+#[must_use]
+pub fn track_initial(title: &str) -> String {
+    title
+        .chars()
+        .next()
+        .map(|first| first.to_uppercase().collect())
+        .unwrap_or_default()
 }
 
 fn communities_page(
@@ -2022,6 +2792,7 @@ fn error_heading(kind: ErrorKind) -> &'static str {
         ErrorKind::InvalidQuery => "error.invalid_query",
         ErrorKind::NotificationsUnavailable => "error.notifications_unavailable",
         ErrorKind::CommunitiesUnavailable => "error.communities_unavailable",
+        ErrorKind::MusicUnavailable => "error.music_unavailable",
     }
 }
 
@@ -2618,6 +3389,24 @@ mod tests {
     }
 
     #[test]
+    fn messages_resolves_the_read_only_list_shell() {
+        let content = resolve(&data(Route::Messages)).expect("messages");
+        assert_eq!(
+            content.title,
+            format!("Сообщения{FLORA_TITLE_SEPARATOR}Flora")
+        );
+        assert_eq!(content.description, "Сообщения во Flora.");
+        assert!(content.canonical.is_none());
+        assert_eq!(content.robots, Robots::NoIndexNoFollow);
+        assert_eq!(content.active, Active::None);
+        assert_eq!(content.route_key, "messages");
+        assert!(matches!(content.body, Body::Messages(MessagesContent)));
+
+        let standalone = resolve_messages(&data(Route::Messages)).expect("messages resolver");
+        assert_eq!(standalone, content);
+    }
+
+    #[test]
     fn communities_resolve_the_source_empty_state_without_cards() {
         let content = resolve(&data(Route::Communities)).expect("communities empty");
         assert_eq!(content.title, "Сообщества – Flora");
@@ -2666,6 +3455,517 @@ mod tests {
         assert_eq!(body.items[1].members, "0 участников");
         assert_eq!(member_count_label(1234), "1\u{a0}234 участников");
         assert!(!body.items[0].members.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn a_community_profile_resolves_the_source_header() {
+        let mut request = data(Route::Community {
+            slug: "rustaceans".to_string(),
+        });
+        request.locale = Locale::Ru;
+        let content = resolve_community(
+            &request,
+            CommunityProfileCard {
+                name: "Rustaceans".to_string(),
+                member_count: 48,
+                is_private: true,
+            },
+        )
+        .expect("community loaded");
+        assert_eq!(content.title, "Rustaceans – Flora");
+        assert!(content.canonical.is_none());
+        assert_eq!(content.robots, Robots::NoIndexNoFollow);
+        assert_eq!(content.active, Active::None);
+        assert_eq!(content.route_key, "community:rustaceans");
+
+        let Body::Community(body) = &content.body else {
+            panic!("community body");
+        };
+        assert_eq!(body.heading, "Rustaceans");
+        assert_eq!(body.members, "48 участников");
+        assert_eq!(body.private_note.as_deref(), Some("Приватное сообщество"));
+        assert_eq!(body.back_label, "К списку");
+        assert_eq!(body.back_href, "/communities");
+    }
+
+    #[test]
+    fn a_public_community_has_no_privacy_note_and_the_plain_resolver_rejects_it() {
+        let request = data(Route::Community {
+            slug: "quiet-corner".to_string(),
+        });
+        let content = resolve_community(
+            &request,
+            CommunityProfileCard {
+                name: "Quiet Corner".to_string(),
+                member_count: 0,
+                is_private: false,
+            },
+        )
+        .expect("community loaded");
+        let Body::Community(body) = &content.body else {
+            panic!("community body");
+        };
+        assert_eq!(body.members, "0 участников");
+        assert!(body.private_note.is_none());
+        assert_eq!(
+            resolve(&request).expect_err("plain resolver").to_string(),
+            "community route requires profile state"
+        );
+    }
+
+    fn community_settings_card(is_private: bool) -> CommunitySettingsCard {
+        CommunitySettingsCard {
+            name: "Rustaceans".to_string(),
+            slug: "rustaceans".to_string(),
+            is_private,
+        }
+    }
+
+    #[test]
+    fn community_settings_resolve_the_source_page() {
+        let request = data(Route::CommunitySettings {
+            slug: "rustaceans".to_string(),
+        });
+        let content = resolve_community_settings(&request, community_settings_card(true))
+            .expect("community settings");
+        assert_eq!(
+            content.title,
+            format!("Rustaceans{FLORA_TITLE_SEPARATOR}Flora")
+        );
+        assert_eq!(
+            content.description,
+            "Настройки сообщества Rustaceans во Flora."
+        );
+        assert_eq!(content.route_key, "community_settings:rustaceans");
+        assert!(content.canonical.is_none());
+        assert_eq!(content.robots, Robots::NoIndexNoFollow);
+        assert_eq!(content.active, Active::None);
+
+        let Body::CommunitySettings(body) = &content.body else {
+            panic!("community settings body");
+        };
+        assert_eq!(body.community.name, "Rustaceans");
+        assert_eq!(body.community.slug, "rustaceans");
+        assert!(body.community.is_private);
+    }
+
+    #[test]
+    fn the_plain_resolver_rejects_community_settings_without_the_profile() {
+        let request = data(Route::CommunitySettings {
+            slug: "rustaceans".to_string(),
+        });
+        assert_eq!(
+            resolve(&request).expect_err("plain resolver").to_string(),
+            "community settings route requires profile state"
+        );
+    }
+
+    fn music_hub_card() -> MusicHubCard {
+        MusicHubCard {
+            genres: vec![
+                MusicGenreLinkSource {
+                    id: "pop".to_string(),
+                    title: "Поп".to_string(),
+                },
+                MusicGenreLinkSource {
+                    id: "rock".to_string(),
+                    title: "Рок".to_string(),
+                },
+            ],
+        }
+    }
+
+    fn music_genre_card() -> MusicGenreCard {
+        MusicGenreCard {
+            title: "Рок".to_string(),
+            subgenres: vec![
+                MusicSubgenreSourceCard {
+                    id: "indie".to_string(),
+                    title: "Инди".to_string(),
+                },
+                MusicSubgenreSourceCard {
+                    id: "punk".to_string(),
+                    title: "Панк".to_string(),
+                },
+            ],
+            collections: vec![
+                MusicCollectionCard {
+                    title: "Популярное".to_string(),
+                    tracks: vec![
+                        MusicTrackSourceCard {
+                            title: "Ночной город".to_string(),
+                            artist: "Аврора".to_string(),
+                            duration_ms: 225_000,
+                        },
+                        MusicTrackSourceCard {
+                            title: "Тихий дождь".to_string(),
+                            artist: "Моно".to_string(),
+                            duration_ms: 198_000,
+                        },
+                    ],
+                },
+                MusicCollectionCard {
+                    title: "Новое".to_string(),
+                    tracks: Vec::new(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_music_genre_resolves_the_source_page() {
+        let request = data(Route::MusicGenre {
+            genre_id: "rock".to_string(),
+        });
+        let content =
+            resolve_music_genre(&request, music_genre_card(), None).expect("music genre loaded");
+        assert_eq!(content.title, "Рок – Flora");
+        assert!(content.canonical.is_none());
+        assert_eq!(content.robots, Robots::NoIndexNoFollow);
+        assert_eq!(content.active, Active::None);
+        assert_eq!(content.route_key, "music_genre:rock");
+
+        let Body::MusicGenre(body) = &content.body else {
+            panic!("music genre body");
+        };
+        assert_eq!(body.surface, MusicGenreSurface::Genre);
+        assert_eq!(body.kicker, "Жанр");
+        assert_eq!(body.heading, "Рок");
+        assert_eq!(
+            body.chips,
+            [
+                MusicChip {
+                    title: "Всё".to_string(),
+                    active: true,
+                },
+                MusicChip {
+                    title: "Инди".to_string(),
+                    active: false,
+                },
+                MusicChip {
+                    title: "Панк".to_string(),
+                    active: false,
+                },
+            ]
+        );
+        assert_eq!(body.empty, "Здесь появятся треки жанра.");
+        assert_eq!(body.collections.len(), 2);
+        assert_eq!(body.collections[0].title, "Популярное");
+        assert_eq!(body.collections[0].tracks[0].title, "Ночной город");
+        assert_eq!(body.collections[0].tracks[0].artist, "Аврора");
+        assert_eq!(body.collections[0].tracks[0].duration, "3:45");
+        assert_eq!(body.collections[0].tracks[0].initial, "Н");
+        assert_eq!(body.collections[0].tracks[1].duration, "3:18");
+        assert_eq!(body.collections[1].title, "Новое");
+        assert!(body.collections[1].tracks.is_empty());
+        assert!(!body.heading.contains('\u{2014}'));
+
+        assert_eq!(track_duration_label(0), "0:00");
+        assert_eq!(track_duration_label(59_400), "0:59");
+        assert_eq!(track_duration_label(3_600_000), "60:00");
+        assert_eq!(track_initial("ночь"), "Н");
+        assert_eq!(track_initial(""), "");
+    }
+
+    #[test]
+    fn a_music_subgenre_scopes_the_genre_page_to_the_active_chip() {
+        let request = data(Route::MusicSubgenre {
+            genre_id: "rock".to_string(),
+            subgenre_id: "punk".to_string(),
+        });
+        let content = resolve_music_genre(&request, music_genre_card(), Some("punk"))
+            .expect("music subgenre loaded");
+        assert_eq!(content.title, "Рок – Flora");
+        assert_eq!(content.route_key, "music_subgenre:rock:punk");
+        assert!(content.canonical.is_none());
+        assert_eq!(content.robots, Robots::NoIndexNoFollow);
+
+        let Body::MusicGenre(body) = &content.body else {
+            panic!("music subgenre body");
+        };
+        assert_eq!(body.surface, MusicGenreSurface::Subgenre);
+        assert_eq!(body.heading, "Рок");
+        assert_eq!(
+            body.chips,
+            [
+                MusicChip {
+                    title: "Всё".to_string(),
+                    active: false,
+                },
+                MusicChip {
+                    title: "Инди".to_string(),
+                    active: false,
+                },
+                MusicChip {
+                    title: "Панк".to_string(),
+                    active: true,
+                },
+            ]
+        );
+        assert_eq!(body.collections.len(), 2);
+        assert_eq!(body.collections[0].tracks[0].title, "Ночной город");
+    }
+
+    #[test]
+    fn a_music_hub_resolves_the_source_page() {
+        let mut request = data(Route::Music);
+        request.locale = Locale::Ru;
+        let content = resolve_music_hub(&request, music_hub_card()).expect("music hub loaded");
+        assert_eq!(content.title, "Музыка – Flora");
+        assert!(content.canonical.is_none());
+        assert_eq!(content.robots, Robots::NoIndexNoFollow);
+        assert_eq!(content.active, Active::None);
+        assert_eq!(content.route_key, "music");
+
+        let Body::Music(body) = &content.body else {
+            panic!("music hub body");
+        };
+        assert_eq!(body.heading, "Музыка");
+        assert_eq!(body.search_placeholder, "Поиск по музыке");
+        assert_eq!(
+            body.tabs,
+            [
+                MusicTab {
+                    label: "Рекомендации".to_string(),
+                    active: true,
+                },
+                MusicTab {
+                    label: "Моя музыка".to_string(),
+                    active: false,
+                },
+            ]
+        );
+        assert_eq!(body.genres_heading, "Жанры");
+        assert_eq!(
+            body.genres,
+            [
+                MusicGenreLink {
+                    id: "pop".to_string(),
+                    title: "Поп".to_string(),
+                    href: "/music/genre/pop".to_string(),
+                },
+                MusicGenreLink {
+                    id: "rock".to_string(),
+                    title: "Рок".to_string(),
+                    href: "/music/genre/rock".to_string(),
+                },
+            ]
+        );
+        assert!(!body.heading.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn the_plain_resolver_rejects_a_music_hub_route() {
+        assert!(matches!(
+            resolve(&data(Route::Music)),
+            Err(ContentError::MissingMusicHub)
+        ));
+    }
+
+    #[test]
+    fn the_plain_resolver_rejects_a_music_genre_route() {
+        let request = data(Route::MusicGenre {
+            genre_id: "rock".to_string(),
+        });
+        assert!(matches!(
+            resolve(&request),
+            Err(ContentError::MissingMusicGenre)
+        ));
+        let subgenre = data(Route::MusicSubgenre {
+            genre_id: "rock".to_string(),
+            subgenre_id: "punk".to_string(),
+        });
+        assert!(matches!(
+            resolve(&subgenre),
+            Err(ContentError::MissingMusicGenre)
+        ));
+    }
+
+    fn music_artist_card() -> MusicArtistCard {
+        MusicArtistCard {
+            display_name: "Аврора".to_string(),
+            tracks_count: 2,
+            linked_user_uuid: Some("11111111-1111-4111-8111-111111111111".to_string()),
+        }
+    }
+
+    fn music_artist_tracks() -> Vec<MusicTrackSourceCard> {
+        vec![
+            MusicTrackSourceCard {
+                title: "Ночной город".to_string(),
+                artist: "Аврора".to_string(),
+                duration_ms: 225_000,
+            },
+            MusicTrackSourceCard {
+                title: "Первый свет".to_string(),
+                artist: "Аврора".to_string(),
+                duration_ms: 241_000,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_music_artist_resolves_the_source_page() {
+        let request = data(Route::MusicArtist {
+            artist_uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+        });
+        let content = resolve_music_artist(&request, music_artist_card(), music_artist_tracks())
+            .expect("music artist loaded");
+        assert_eq!(content.title, format!("Аврора{FLORA_TITLE_SEPARATOR}Flora"));
+        assert_eq!(content.description, "Артист Аврора во Flora.");
+        assert!(content.canonical.is_none());
+        assert_eq!(content.robots, Robots::NoIndexNoFollow);
+        assert_eq!(content.active, Active::None);
+        assert_eq!(
+            content.route_key,
+            "music_artist:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        );
+
+        let Body::MusicArtist(body) = &content.body else {
+            panic!("music artist body");
+        };
+        assert_eq!(body.artist.display_name, "Аврора");
+        assert_eq!(body.artist.tracks_count, 2);
+        assert_eq!(
+            body.artist.linked_user_uuid.as_deref(),
+            Some("11111111-1111-4111-8111-111111111111")
+        );
+        assert_eq!(body.tracks.len(), 2);
+        assert_eq!(body.tracks[0].title, "Ночной город");
+        assert_eq!(body.tracks[0].artist, "Аврора");
+        assert_eq!(body.tracks[0].duration_ms, 225_000);
+        assert_eq!(track_duration_label(body.tracks[0].duration_ms), "3:45");
+        assert_eq!(body.tracks[1].title, "Первый свет");
+        assert_eq!(track_duration_label(body.tracks[1].duration_ms), "4:01");
+        assert!(!content.title.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn a_music_artist_without_a_linked_user_keeps_the_link_absent() {
+        let mut artist = music_artist_card();
+        artist.linked_user_uuid = None;
+        let request = data(Route::MusicArtist {
+            artist_uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+        });
+        let content = resolve_music_artist(&request, artist, Vec::new()).expect("music artist");
+        let Body::MusicArtist(body) = &content.body else {
+            panic!("music artist body");
+        };
+        assert!(body.artist.linked_user_uuid.is_none());
+        assert!(body.tracks.is_empty());
+    }
+
+    #[test]
+    fn a_music_artist_track_counter_declines_like_the_source() {
+        for (count, label) in [
+            (0, "0 треков"),
+            (1, "1 трек"),
+            (2, "2 трека"),
+            (4, "4 трека"),
+            (5, "5 треков"),
+            (11, "11 треков"),
+            (21, "21 трек"),
+            (22, "22 трека"),
+            (25, "25 треков"),
+            (101, "101 трек"),
+            (111, "111 треков"),
+            (112, "112 треков"),
+            (121, "121 трек"),
+            (122, "122 трека"),
+        ] {
+            assert_eq!(music_track_count_label(count), label, "count {count}");
+        }
+    }
+
+    #[test]
+    fn the_plain_resolver_rejects_a_music_artist_route() {
+        let request = data(Route::MusicArtist {
+            artist_uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+        });
+        assert!(matches!(
+            resolve(&request),
+            Err(ContentError::MissingMusicArtist)
+        ));
+        assert_eq!(
+            resolve(&request).expect_err("plain resolver").to_string(),
+            "music artist route requires artist state"
+        );
+    }
+
+    fn music_playlist_card() -> MusicPlaylistCard {
+        MusicPlaylistCard {
+            title: "Избранное".to_string(),
+            track_count: 1,
+            tracks: vec![MusicTrackSourceCard {
+                title: "Ночной город".to_string(),
+                artist: "Аврора".to_string(),
+                duration_ms: 225_000,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_music_playlist_resolves_the_source_page() {
+        let request = data(Route::MusicPlaylist {
+            playlist_id: "playlist-favorites".to_string(),
+        });
+        let content =
+            resolve_music_playlist(&request, music_playlist_card()).expect("music playlist loaded");
+        assert_eq!(
+            content.title,
+            format!("Избранное{FLORA_TITLE_SEPARATOR}Flora")
+        );
+        assert_eq!(content.description, "Плейлист Избранное во Flora.");
+        assert!(content.canonical.is_none());
+        assert_eq!(content.robots, Robots::NoIndexNoFollow);
+        assert_eq!(content.active, Active::None);
+        assert_eq!(content.route_key, "music_playlist:playlist-favorites");
+
+        let Body::MusicPlaylist(body) = &content.body else {
+            panic!("music playlist body");
+        };
+        assert_eq!(body.playlist.title, "Избранное");
+        assert_eq!(body.playlist.track_count, 1);
+        assert_eq!(music_track_count_label(body.playlist.track_count), "1 трек");
+        assert_eq!(body.playlist.tracks.len(), 1);
+        assert_eq!(body.playlist.tracks[0].title, "Ночной город");
+        assert_eq!(body.playlist.tracks[0].artist, "Аврора");
+        assert_eq!(
+            track_duration_label(body.playlist.tracks[0].duration_ms),
+            "3:45"
+        );
+        assert!(!content.title.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn an_empty_music_playlist_keeps_the_wire_track_count() {
+        let mut playlist = music_playlist_card();
+        playlist.track_count = 0;
+        playlist.tracks = Vec::new();
+        let request = data(Route::MusicPlaylist {
+            playlist_id: "playlist-favorites".to_string(),
+        });
+        let content = resolve_music_playlist(&request, playlist).expect("empty playlist");
+        let Body::MusicPlaylist(body) = &content.body else {
+            panic!("music playlist body");
+        };
+        assert_eq!(body.playlist.track_count, 0);
+        assert!(body.playlist.tracks.is_empty());
+    }
+
+    #[test]
+    fn the_plain_resolver_rejects_a_music_playlist_route() {
+        let request = data(Route::MusicPlaylist {
+            playlist_id: "playlist-favorites".to_string(),
+        });
+        assert!(matches!(
+            resolve(&request),
+            Err(ContentError::MissingMusicPlaylist)
+        ));
+        assert_eq!(
+            resolve(&request).expect_err("plain resolver").to_string(),
+            "music playlist route requires playlist state"
+        );
     }
 
     #[test]

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   PLATFORM,
   ROOT_RESOURCE_ID,
+  assignRepeatIds,
   buildMeasurements,
   cellOf,
   edgeDp,
@@ -391,6 +392,95 @@ test("buildMeasurements rejects a layout frame that does not match the window", 
   assert.throws(
     () => measure(HIERARCHY, { layout: { frame: { cols: 72, rows: 155 } } }),
     /content root frame 72x156 cells does not match the layout frame 72x155/,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// repeat rows
+// ---------------------------------------------------------------------------
+
+const REPEAT_LAYOUT = {
+  path: "design/layout/mobile/settings.json",
+  frame: { cols: 72, rows: 156 },
+  boxes: [
+    { id: "top_bar" },
+    {
+      id: "sections",
+      repeat: { item: "section", axis: "y", item_h: 17, gap: 2 },
+    },
+    { id: "section" },
+  ],
+};
+
+const REPEAT_HIERARCHY = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="social.flora.mobile.dev" bounds="[0,0][1080,2340]">
+    <node index="0" text="" resource-id="shell_root" class="android.view.View" package="social.flora.mobile.dev" bounds="[0,0][1080,2340]">
+      <node index="0" text="" resource-id="top_bar" class="android.view.View" package="social.flora.mobile.dev" bounds="[0,0][1080,255]" />
+      <node index="1" text="" resource-id="sections" class="android.view.View" package="social.flora.mobile.dev" bounds="[60,330][1020,2295]" />
+      <node index="2" text="Account" resource-id="section" class="android.view.View" package="social.flora.mobile.dev" bounds="[60,330][1020,585]" />
+      <node index="3" text="Privacy" resource-id="section" class="android.view.View" package="social.flora.mobile.dev" bounds="[60,600][1020,855]" />
+      <node index="4" text="Security" resource-id="section" class="android.view.View" package="social.flora.mobile.dev" bounds="[60,870][1020,1125]" />
+    </node>
+  </node>
+</hierarchy>`;
+
+function measureRepeat(xml = REPEAT_HIERARCHY) {
+  return buildMeasurements({
+    surface: "settings",
+    k: K,
+    layout: REPEAT_LAYOUT,
+    sizePx: SIZE_PX,
+    densityDpi: DPI,
+    xml,
+  });
+}
+
+test("assignRepeatIds numbers rows from zero", () => {
+  assert.deepEqual(assignRepeatIds("section", 3), [
+    "section[0]",
+    "section[1]",
+    "section[2]",
+  ]);
+  assert.deepEqual(assignRepeatIds("section", 0), []);
+});
+
+test("buildMeasurements expands a repeat template into numbered rows", () => {
+  const document = measureRepeat();
+  assert.deepEqual(
+    document.boxes.map((box) => box.id),
+    ["top_bar", "sections", "section[0]", "section[1]", "section[2]"],
+  );
+  assert.deepEqual(document.boxes[2], {
+    id: "section[0]",
+    left: 20,
+    top: 110,
+    right: 340,
+    bottom: 195,
+  });
+  assert.deepEqual(document.boxes[3], {
+    id: "section[1]",
+    left: 20,
+    top: 200,
+    right: 340,
+    bottom: 285,
+  });
+  assert.deepEqual(document.boxes[4], {
+    id: "section[2]",
+    left: 20,
+    top: 290,
+    right: 340,
+    bottom: 375,
+  });
+});
+
+test("buildMeasurements rejects a repeat template with no rendered rows", () => {
+  assert.throws(
+    () =>
+      measureRepeat(
+        REPEAT_HIERARCHY.replaceAll('resource-id="section"', 'resource-id=""'),
+      ),
+    /missing box id\(s\) in the UI hierarchy: section/,
   );
 });
 

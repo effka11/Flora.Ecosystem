@@ -67,9 +67,24 @@ pub struct RouteFlags {
     pub communities_own: bool,
     /// Mount `/communities` on this shell.
     pub communities: bool,
+    /// Mount `/communities/{slug}` on this shell.
+    pub community: bool,
+    /// Mount `/communities/{slug}/settings` on this shell.
+    pub community_settings: bool,
+    /// Mount `/music/genre/{genre_id}` on this shell.
+    pub music_genre: bool,
+    /// Mount `/music/genre/{genre_id}/{subgenre_id}` on this shell.
+    pub music_subgenre: bool,
+    /// Mount `/music/artist/{artist_uuid}` on this shell.
+    pub music_artist: bool,
+    /// Mount `/music/playlist/{playlist_id}` on this shell.
+    pub music_playlist: bool,
+    /// Mount the `/music` hub on this shell.
+    pub music: bool,
     /// Mount `/notifications` on this shell.
     pub notifications: bool,
-    /// Mount the shell `/messages` opener and its script on this shell.
+    /// Mount `/messages` (the read-only conversation list shell) and the
+    /// residual opener script on this shell.
     pub messages: bool,
 }
 
@@ -90,6 +105,13 @@ impl RouteFlags {
             compose: !disabled("SHELL_ROUTE_COMPOSE"),
             communities_own: !disabled("SHELL_ROUTE_COMMUNITIES_OWN"),
             communities: !disabled("SHELL_ROUTE_COMMUNITIES"),
+            community: !disabled("SHELL_ROUTE_COMMUNITY"),
+            community_settings: !disabled("SHELL_ROUTE_COMMUNITY_SETTINGS"),
+            music_genre: !disabled("SHELL_ROUTE_MUSIC_GENRE"),
+            music_subgenre: !disabled("SHELL_ROUTE_MUSIC_SUBGENRE"),
+            music_artist: !disabled("SHELL_ROUTE_MUSIC_ARTIST"),
+            music_playlist: !disabled("SHELL_ROUTE_MUSIC_PLAYLIST"),
+            music: !disabled("SHELL_ROUTE_MUSIC"),
             notifications: !disabled("SHELL_ROUTE_NOTIFICATIONS"),
             messages: !disabled("SHELL_ROUTE_MESSAGES"),
         }
@@ -111,6 +133,13 @@ impl RouteFlags {
             compose: true,
             communities_own: true,
             communities: true,
+            community: true,
+            community_settings: true,
+            music_genre: true,
+            music_subgenre: true,
+            music_artist: true,
+            music_playlist: true,
+            music: true,
             notifications: true,
             messages: true,
         }
@@ -177,6 +206,44 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
     if flags.communities {
         router = router.route("/communities", get(crate::communities::show));
     }
+    if flags.community {
+        // The static `/communities/own` route wins over this dynamic segment
+        // (matchit gives static segments priority).
+        router = router.route(
+            "/communities/{slug}",
+            get(crate::communities::show_community),
+        );
+    }
+    if flags.community_settings {
+        router = router.route(
+            "/communities/{slug}/settings",
+            get(crate::communities::show_community_settings),
+        );
+    }
+    if flags.music {
+        router = router.route("/music", get(crate::music::show_hub));
+    }
+    if flags.music_genre {
+        router = router.route("/music/genre/{genre_id}", get(crate::music::show_genre));
+    }
+    if flags.music_subgenre {
+        router = router.route(
+            "/music/genre/{genre_id}/{subgenre_id}",
+            get(crate::music::show_subgenre),
+        );
+    }
+    if flags.music_artist {
+        router = router.route(
+            "/music/artist/{artist_uuid}",
+            get(crate::music::show_artist),
+        );
+    }
+    if flags.music_playlist {
+        router = router.route(
+            "/music/playlist/{playlist_id}",
+            get(crate::music::show_playlist),
+        );
+    }
     if flags.notifications {
         router = router
             .route("/notifications", get(crate::notifications::show))
@@ -190,7 +257,7 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
         router = router.route("/login", get(crate::login::show).post(crate::login::submit));
     }
     if flags.messages {
-        router = router.route("/messages", get(crate::opener::show)).route(
+        router = router.route("/messages", get(crate::messages::show)).route(
             crate::opener::OPENER_SCRIPT_PATH,
             get(crate::opener::script),
         );
@@ -549,18 +616,26 @@ pub(crate) fn respond_content(
     state: &ShellState,
     status: StatusCode,
 ) -> Response {
-    // `/notifications`, `/download`, the composers and both `/communities`
-    // surfaces are SSR-only. The notification and recommendation rows are
-    // per-user data read from upstreams, not route data the client entry could
-    // re-render from the payload; `/download` and `/communities/own` render
-    // static snapshots with no client router state; the composer carries
-    // single-use form tokens. None of these pages links the wasm loader, and the
-    // live script belongs to notifications only.
+    // `/notifications`, `/download`, the composers, every `/communities`
+    // surface and every `/music` page are SSR-only. The notification, community
+    // and music rows are per-user data read from upstreams, not route data the
+    // client entry could re-render from the payload; `/download` and
+    // `/communities/own` render static snapshots with no client router state;
+    // the composer carries single-use form tokens. None of these pages links the
+    // wasm loader, and the live script belongs to notifications only.
     let ssr_only = matches!(
         data.route,
         Route::Communities
+            | Route::Community { .. }
+            | Route::CommunitySettings { .. }
             | Route::CommunitiesOwn
+            | Route::MusicGenre { .. }
+            | Route::MusicSubgenre { .. }
+            | Route::MusicArtist { .. }
+            | Route::MusicPlaylist { .. }
+            | Route::Music
             | Route::Notifications
+            | Route::Messages
             | Route::Download
             | Route::Compose
     );
@@ -753,8 +828,19 @@ mod tests {
         assert!(all.compose);
         assert!(all.communities_own);
         assert!(all.communities);
+        assert!(all.community);
+        assert!(all.community_settings);
         assert!(all.notifications);
         assert!(all.messages);
+    }
+
+    #[test]
+    fn the_music_genre_rollback_flag_is_on_by_default() {
+        assert!(RouteFlags::all().music_genre);
+        assert!(RouteFlags::all().music_subgenre);
+        assert!(RouteFlags::all().music_artist);
+        assert!(RouteFlags::all().music_playlist);
+        assert!(RouteFlags::all().music);
     }
 
     #[tokio::test]
@@ -967,6 +1053,29 @@ mod tests {
         assert_eq!(profile.status(), StatusCode::OK);
         let rules = app.oneshot(get("/rules", None)).await.expect("rules");
         assert_eq!(rules.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_community_settings_rollback_flag_unmounts_only_that_route() {
+        let app = app_with(RouteFlags {
+            community_settings: false,
+            ..RouteFlags::all()
+        })
+        .with_state(state_with_session());
+        let settings = app
+            .clone()
+            .oneshot(get(
+                "/communities/rustaceans/settings",
+                Some("__Host-flora_refresh=session-1"),
+            ))
+            .await
+            .expect("community settings");
+        assert_eq!(settings.status(), StatusCode::NOT_FOUND);
+        let own = app
+            .oneshot(get("/communities/own", None))
+            .await
+            .expect("communities own");
+        assert_eq!(own.status(), StatusCode::OK);
     }
 
     #[tokio::test]

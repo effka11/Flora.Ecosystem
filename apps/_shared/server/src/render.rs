@@ -761,6 +761,234 @@ a:hover { color: var(--flora-white-template); }
 .flora-trellis-web-communities .flora-communities__empty { margin: 0; overflow: hidden; color: var(--flora-text-secondary); }
 .flora-trellis-web-communities .flora-communities__empty[hidden] { display: block; visibility: hidden; }
 .flora-trellis-web-communities .flora-communities__own .flora-nav-link { padding-block: 0; }
+/* Client trellis: /communities/{slug} scopes the generated web-community box
+   classes. The page is the source profile-card header: the community name, the
+   member counter, the owner-only privacy note and the link back to the list. */
+.flora-page.flora-trellis-web-community { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-community .flora-page__title,
+.flora-trellis-web-community .flora-community__members,
+.flora-trellis-web-community .flora-community__privacy,
+.flora-trellis-web-community .flora-profile__back { margin: 0; overflow: hidden; }
+.flora-trellis-web-community .flora-page__title { line-height: calc(var(--flora-trellis-size-h) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-community .flora-community__members { color: var(--flora-text-secondary); }
+.flora-trellis-web-community .flora-community__privacy { color: var(--flora-text-secondary); }
+/* The note keeps its declared box in the public state: visibility, not
+   display, so the measured rectangles never depend on the privacy flag. */
+.flora-trellis-web-community .flora-community__privacy[hidden] { display: block; visibility: hidden; }
+/* Client trellis: /communities/{slug}/settings scopes the generated
+   web-community_settings box classes. The page is the read-only adaptation of
+   the source owner-only settings tabs: all three sections render at once, so
+   the tab links are in-page anchors and every box always occupies its declared
+   row. The box rectangles mirror
+   design/layout/web/community_settings.json. */
+.flora-page.flora-trellis-web-community_settings { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-community_settings-title { grid-column: 49 / span 288; grid-row: 4 / span 9; }
+.flora-trellis-web-community_settings-tabs { grid-column: 49 / span 288; grid-row: 16 / span 9; }
+.flora-trellis-web-community_settings-general_heading { grid-column: 49 / span 288; grid-row: 28 / span 8; }
+.flora-trellis-web-community_settings-general_fields { grid-column: 49 / span 288; grid-row: 39 / span 21; }
+.flora-trellis-web-community_settings-privacy_heading { grid-column: 49 / span 288; grid-row: 63 / span 8; }
+.flora-trellis-web-community_settings-privacy_card { grid-column: 49 / span 288; grid-row: 74 / span 24; }
+.flora-trellis-web-community_settings-danger_heading { grid-column: 49 / span 288; grid-row: 101 / span 8; }
+.flora-trellis-web-community_settings-danger_hint { grid-column: 49 / span 288; grid-row: 112 / span 10; }
+.flora-trellis-web-community_settings-danger_action { grid-column: 49 / span 288; grid-row: 125 / span 9; }
+.flora-trellis-web-community_settings-back { grid-column: 49 / span 288; grid-row: 154 / span 7; }
+.flora-trellis-web-community_settings .flora-page__title,
+.flora-trellis-web-community_settings .flora-community-settings__tabs,
+.flora-trellis-web-community_settings .flora-community-settings__heading,
+.flora-trellis-web-community_settings .flora-community-settings__fields,
+.flora-trellis-web-community_settings .flora-community-settings__card,
+.flora-trellis-web-community_settings .flora-community-settings__danger-hint,
+.flora-trellis-web-community_settings .flora-community-settings__danger-action,
+.flora-trellis-web-community_settings .flora-profile__back { margin: 0; overflow: hidden; }
+.flora-trellis-web-community_settings .flora-page__title { line-height: calc(9 * var(--flora-grid-step-fine)); }
+.flora-trellis-web-community_settings .flora-community-settings__tabs { display: flex; align-items: stretch; gap: calc(4 * var(--flora-grid-step-fine)); }
+.flora-trellis-web-community_settings .flora-community-settings__tab { display: inline-flex; align-items: center; padding-inline: calc(1 * var(--flora-grid-step-fine)); color: var(--flora-text-secondary); font-size: var(--flora-sPx-15); text-decoration: none; white-space: nowrap; }
+.flora-trellis-web-community_settings .flora-community-settings__tab:hover { color: var(--flora-white-template); }
+.flora-trellis-web-community_settings .flora-community-settings__heading { font-size: 1.25rem; font-weight: 500; line-height: calc(8 * var(--flora-grid-step-fine)); text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-community_settings .flora-community-settings__fields { display: grid; grid-template-rows: calc(6 * var(--flora-grid-step-fine)) calc(6 * var(--flora-grid-step-fine)) calc(5 * var(--flora-grid-step-fine)); row-gap: calc(2 * var(--flora-grid-step-fine)); align-content: start; }
+.flora-trellis-web-community_settings .flora-community-settings__field { display: flex; align-items: center; gap: calc(2 * var(--flora-grid-step-fine)); min-inline-size: 0; margin: 0; }
+.flora-trellis-web-community_settings .flora-community-settings__label { flex: none; inline-size: calc(24 * var(--flora-grid-step-fine)); color: var(--flora-text-secondary); font-size: var(--flora-sPx-15); }
+.flora-trellis-web-community_settings .flora-community-settings__value { overflow: hidden; font-size: var(--flora-sPx-15); text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-community_settings .flora-community-settings__hint { margin: 0; color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); }
+.flora-trellis-web-community_settings .flora-community-settings__card { display: flex; align-items: center; justify-content: space-between; gap: calc(4 * var(--flora-grid-step-fine)); box-sizing: border-box; padding-inline: calc(3 * var(--flora-grid-step-fine)); border: 1px solid var(--flora-accent-dark); border-radius: var(--flora-sPx-16); }
+.flora-trellis-web-community_settings .flora-community-settings__card-info { display: grid; row-gap: calc(1 * var(--flora-grid-step-fine)); min-inline-size: 0; }
+.flora-trellis-web-community_settings .flora-community-settings__card-title { margin: 0; font-size: var(--flora-sPx-15); font-weight: 500; }
+.flora-trellis-web-community_settings .flora-community-settings__card-desc { margin: 0; color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); }
+.flora-trellis-web-community_settings .flora-community-settings__toggle { display: inline-flex; flex: none; align-items: center; gap: calc(2 * var(--flora-grid-step-fine)); color: var(--flora-text-secondary); font-size: var(--flora-sPx-14); }
+.flora-trellis-web-community_settings .flora-community-settings__toggle input { inline-size: calc(3 * var(--flora-grid-step-fine)); block-size: calc(3 * var(--flora-grid-step-fine)); margin: 0; accent-color: var(--flora-accent); }
+.flora-trellis-web-community_settings .flora-community-settings__danger-hint { display: grid; align-content: start; row-gap: calc(1 * var(--flora-grid-step-fine)); }
+.flora-trellis-web-community_settings .flora-community-settings__danger-action { display: flex; align-items: center; }
+.flora-trellis-web-community_settings .flora-community-settings__danger { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; block-size: 100%; padding-inline: calc(4 * var(--flora-grid-step-fine)); border: 1px solid var(--flora-signal); border-radius: 999px; background: transparent; color: var(--flora-signal); font: inherit; font-size: var(--flora-sPx-15); white-space: nowrap; }
+.flora-trellis-web-community_settings .flora-community-settings__danger:disabled { opacity: 0.5; }
+.flora-trellis-web-community_settings .flora-profile__back .flora-nav-link { padding-block: 0; }
+/* Client trellis: /music/genre/{genreId} and
+   /music/genre/{genreId}/{subgenreId} share the genre view and scope the
+   generated web-music_genre / web-music_subgenre box classes. The page is the
+   source genre header (kicker, title, inert subgenre chips) above the
+   popular/new track collections; the subgenre route only marks one chip
+   active, and the two collection boxes keep their declared height with and
+   without tracks. */
+.flora-page.flora-trellis-web-music_genre,
+.flora-page.flora-trellis-web-music_subgenre { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-music_genre .flora-music-genre__heading,
+.flora-trellis-web-music_subgenre .flora-music-genre__heading,
+.flora-trellis-web-music_genre .flora-music-genre__chips,
+.flora-trellis-web-music_subgenre .flora-music-genre__chips,
+.flora-trellis-web-music_genre .flora-music-genre__collection,
+.flora-trellis-web-music_subgenre .flora-music-genre__collection { margin: 0; overflow: hidden; }
+.flora-trellis-web-music_genre .flora-music-genre__heading,
+.flora-trellis-web-music_subgenre .flora-music-genre__heading { display: flex; flex-direction: column; justify-content: flex-start; }
+.flora-trellis-web-music_genre .flora-music-genre__kicker,
+.flora-trellis-web-music_subgenre .flora-music-genre__kicker { margin: 0; color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); line-height: calc(3 * var(--flora-grid-step-fine)); }
+.flora-trellis-web-music_genre .flora-music-genre__title,
+.flora-trellis-web-music_subgenre .flora-music-genre__title { margin: 0; overflow: hidden; font-size: 1.5rem; font-weight: 500; line-height: calc(6 * var(--flora-grid-step-fine)); text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-music_genre .flora-music-genre__chips,
+.flora-trellis-web-music_subgenre .flora-music-genre__chips { display: flex; align-items: stretch; gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); }
+.flora-trellis-web-music_genre .flora-music-genre__chip,
+.flora-trellis-web-music_subgenre .flora-music-genre__chip { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; inline-size: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); block-size: 100%; padding-inline: calc(1 * var(--flora-grid-step-fine)); overflow: hidden; border: 1px solid var(--flora-accent-dark); border-radius: 999px; color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-music_genre .flora-music-genre__chip--active,
+.flora-trellis-web-music_subgenre .flora-music-genre__chip--active { border-color: var(--flora-accent); background: var(--flora-accent); color: var(--flora-on-accent); }
+.flora-trellis-web-music_genre .flora-music-genre__collection,
+.flora-trellis-web-music_subgenre .flora-music-genre__collection { display: grid; grid-template-rows: auto auto; align-content: start; row-gap: calc(2 * var(--flora-grid-step-fine)); }
+.flora-trellis-web-music_genre .flora-music-genre__collection-title,
+.flora-trellis-web-music_subgenre .flora-music-genre__collection-title { margin: 0; overflow: hidden; font-size: 1.25rem; font-weight: 500; line-height: calc(6 * var(--flora-grid-step-fine)); text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-music_genre .flora-music-genre__tracks,
+.flora-trellis-web-music_subgenre .flora-music-genre__tracks { display: grid; grid-auto-flow: column; grid-auto-columns: calc(42 * var(--flora-grid-step-fine)); align-items: start; column-gap: calc(4 * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
+.flora-trellis-web-music_genre .flora-music-genre__track,
+.flora-trellis-web-music_subgenre .flora-music-genre__track { display: grid; row-gap: calc(1 * var(--flora-grid-step-fine)); min-inline-size: 0; }
+.flora-trellis-web-music_genre .flora-music-genre__cover,
+.flora-trellis-web-music_subgenre .flora-music-genre__cover { display: grid; place-items: center; block-size: calc(33 * var(--flora-grid-step-fine)); border-radius: var(--flora-sPx-18); background: var(--flora-accent-dark); color: var(--flora-white-template); font-size: 2rem; font-weight: 600; }
+.flora-trellis-web-music_genre .flora-music-genre__track-body,
+.flora-trellis-web-music_subgenre .flora-music-genre__track-body { display: grid; min-inline-size: 0; }
+.flora-trellis-web-music_genre .flora-music-genre__track-title,
+.flora-trellis-web-music_subgenre .flora-music-genre__track-title { overflow: hidden; font-size: var(--flora-sPx-15); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-music_genre .flora-music-genre__track-artist,
+.flora-trellis-web-music_subgenre .flora-music-genre__track-artist,
+.flora-trellis-web-music_genre .flora-music-genre__track-duration,
+.flora-trellis-web-music_subgenre .flora-music-genre__track-duration { color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); }
+.flora-trellis-web-music_genre .flora-music-genre__empty,
+.flora-trellis-web-music_subgenre .flora-music-genre__empty { margin: 0; color: var(--flora-text-secondary); }
+/* Client trellis: /music hub. The page is the source music header (title,
+   search, browse tabs) above the "Жанры" carousel; every genre card is a
+   square token-coloured tile linked to its genre page. The carousel repeats on
+   the x axis, so a card is one square `item_h` wide and fills the declared
+   container height. */
+.flora-page.flora-trellis-web-music { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-music .flora-music__heading,
+.flora-trellis-web-music .flora-music__search,
+.flora-trellis-web-music .flora-music__tabs,
+.flora-trellis-web-music .flora-music__genres-heading,
+.flora-trellis-web-music .flora-music__genres { margin: 0; overflow: hidden; }
+.flora-trellis-web-music .flora-music__heading { display: flex; flex-direction: column; justify-content: flex-start; }
+.flora-trellis-web-music .flora-music__title { margin: 0; overflow: hidden; font-size: 1.5rem; font-weight: 500; line-height: calc(6 * var(--flora-grid-step-fine)); text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-music .flora-music__search { display: grid; align-items: center; }
+.flora-trellis-web-music .flora-music__search-input { box-sizing: border-box; inline-size: 100%; block-size: 100%; margin: 0; }
+.flora-trellis-web-music .flora-music__tabs { display: flex; align-items: stretch; gap: calc(4 * var(--flora-grid-step-fine)); }
+.flora-trellis-web-music .flora-music__tab { display: inline-flex; align-items: center; padding-inline: calc(1 * var(--flora-grid-step-fine)); color: var(--flora-text-secondary); font-size: var(--flora-sPx-15); white-space: nowrap; }
+.flora-trellis-web-music .flora-music__tab--active { border-block-end: 2px solid var(--flora-accent); color: var(--flora-white-template); }
+.flora-trellis-web-music .flora-music__genres-heading { font-size: 1.25rem; font-weight: 500; line-height: calc(6 * var(--flora-grid-step-fine)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-music .flora-music__genres { display: flex; align-items: stretch; gap: calc(var(--flora-trellis-repeat-gap) * var(--flora-grid-step-fine)); min-inline-size: 0; }
+.flora-trellis-web-music .flora-music__genre { position: relative; display: block; flex: 0 0 calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); inline-size: calc(var(--flora-trellis-repeat-item-h) * var(--flora-grid-step-fine)); block-size: 100%; overflow: hidden; border-radius: var(--flora-sPx-16); background: #101011; text-decoration: none; }
+.flora-trellis-web-music .flora-music__genre-art { position: absolute; inset: 0; background: var(--flora-accent-dark); }
+.flora-trellis-web-music .flora-music__genre-title { position: absolute; inset-inline: 0; inset-block-end: 0; padding: calc(2 * var(--flora-grid-step-fine)); overflow: hidden; color: var(--flora-white-template); font-size: var(--flora-sPx-15); font-weight: 500; line-height: calc(4 * var(--flora-grid-step-fine)); text-overflow: ellipsis; white-space: nowrap; }
+/* Client trellis: /music/artist/{artistUuid} scopes the generated
+   web-music_artist box classes. The page is the source artist header (kicker,
+   name, track counter, optional profile link and the inert listen button)
+   above the divider and the first page of artist tracks; the track container
+   keeps its declared height with and without tracks. The box rectangles mirror
+   design/layout/web/music_artist.json. */
+.flora-page.flora-trellis-web-music_artist { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-music_artist-kicker { grid-column: 49 / span 288; grid-row: 4 / span 9; }
+.flora-trellis-web-music_artist-title { grid-column: 49 / span 288; grid-row: 13 / span 12; }
+.flora-trellis-web-music_artist-meta { grid-column: 49 / span 288; grid-row: 28 / span 6; }
+.flora-trellis-web-music_artist-actions { grid-column: 49 / span 288; grid-row: 37 / span 9; }
+.flora-trellis-web-music_artist-divider { grid-column: 49 / span 288; grid-row: 49 / span 3; }
+.flora-trellis-web-music_artist-tracks { grid-column: 49 / span 288; grid-row: 55 / span 60; }
+.flora-trellis-web-music_artist .flora-music-artist__kicker,
+.flora-trellis-web-music_artist .flora-music-artist__title,
+.flora-trellis-web-music_artist .flora-music-artist__meta,
+.flora-trellis-web-music_artist .flora-music-artist__actions,
+.flora-trellis-web-music_artist .flora-music-artist__tracks { margin: 0; overflow: hidden; }
+.flora-trellis-web-music_artist .flora-music-artist__kicker { color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); line-height: calc(9 * var(--flora-grid-step-fine)); }
+.flora-trellis-web-music_artist .flora-music-artist__title { font-size: 1.5rem; font-weight: 500; line-height: calc(12 * var(--flora-grid-step-fine)); text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-music_artist .flora-music-artist__meta { display: flex; align-items: center; gap: calc(3 * var(--flora-grid-step-fine)); color: var(--flora-text-secondary); font-size: var(--flora-sPx-15); }
+.flora-trellis-web-music_artist .flora-music-artist__profile { color: var(--flora-accent); text-decoration: none; white-space: nowrap; }
+.flora-trellis-web-music_artist .flora-music-artist__profile:hover { color: var(--flora-gray-hover); }
+.flora-trellis-web-music_artist .flora-music-artist__actions { display: flex; align-items: stretch; }
+.flora-trellis-web-music_artist .flora-music-artist__listen { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; block-size: 100%; padding-inline: calc(4 * var(--flora-grid-step-fine)); border: 1px solid var(--flora-accent-dark); border-radius: 999px; background: var(--flora-accent-dark); color: var(--flora-accent); font-size: var(--flora-sPx-15); white-space: nowrap; }
+.flora-trellis-web-music_artist .flora-music-artist__listen:disabled { opacity: 0.5; }
+.flora-trellis-web-music_artist .flora-music-artist__divider { margin: 0; border: 0; border-block-start: 1px solid var(--flora-accent-dark); }
+.flora-trellis-web-music_artist .flora-music-artist__list { display: grid; grid-auto-rows: calc(18 * var(--flora-grid-step-fine)); row-gap: calc(3 * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
+.flora-trellis-web-music_artist .flora-music-artist__track { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: calc(3 * var(--flora-grid-step-fine)); min-inline-size: 0; overflow: hidden; }
+.flora-trellis-web-music_artist .flora-music-artist__track-body { display: grid; min-inline-size: 0; }
+.flora-trellis-web-music_artist .flora-music-artist__track-title { overflow: hidden; font-size: var(--flora-sPx-15); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-music_artist .flora-music-artist__track-artist,
+.flora-trellis-web-music_artist .flora-music-artist__track-duration { color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); }
+.flora-trellis-web-music_artist .flora-music-artist__track-duration { white-space: nowrap; }
+.flora-trellis-web-music_artist .flora-music-artist__empty { margin: 0; color: var(--flora-text-secondary); font-size: var(--flora-sPx-15); }
+/* Client trellis: /music/playlist/{playlistId} scopes the generated
+   web-music_playlist box classes. The page is the source playlist header (a
+   plain cover tile, kicker, title, track counter and the inert listen button)
+   above the divider and the playlist tracks; the track container keeps its
+   declared height with and without tracks. The box rectangles mirror
+   design/layout/web/music_playlist.json. */
+.flora-page.flora-trellis-web-music_playlist { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-music_playlist-cover { grid-column: 49 / span 24; grid-row: 14 / span 12; }
+.flora-trellis-web-music_playlist-kicker { grid-column: 79 / span 258; grid-row: 4 / span 9; }
+.flora-trellis-web-music_playlist-title { grid-column: 79 / span 258; grid-row: 13 / span 12; }
+.flora-trellis-web-music_playlist-meta { grid-column: 79 / span 258; grid-row: 28 / span 6; }
+.flora-trellis-web-music_playlist-actions { grid-column: 79 / span 258; grid-row: 37 / span 9; }
+.flora-trellis-web-music_playlist-divider { grid-column: 49 / span 288; grid-row: 49 / span 3; }
+.flora-trellis-web-music_playlist-tracks { grid-column: 49 / span 288; grid-row: 55 / span 60; }
+.flora-trellis-web-music_playlist .flora-music-playlist__cover,
+.flora-trellis-web-music_playlist .flora-music-playlist__kicker,
+.flora-trellis-web-music_playlist .flora-music-playlist__title,
+.flora-trellis-web-music_playlist .flora-music-playlist__meta,
+.flora-trellis-web-music_playlist .flora-music-playlist__actions,
+.flora-trellis-web-music_playlist .flora-music-playlist__tracks { margin: 0; overflow: hidden; }
+.flora-trellis-web-music_playlist .flora-music-playlist__cover { border: 1px solid var(--flora-accent-dark); border-radius: var(--flora-sPx-16); background: var(--flora-accent-dark); }
+.flora-trellis-web-music_playlist .flora-music-playlist__kicker { color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); line-height: calc(9 * var(--flora-grid-step-fine)); }
+.flora-trellis-web-music_playlist .flora-music-playlist__title { font-size: 1.5rem; font-weight: 500; line-height: calc(12 * var(--flora-grid-step-fine)); text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-music_playlist .flora-music-playlist__meta { color: var(--flora-text-secondary); font-size: var(--flora-sPx-15); line-height: calc(6 * var(--flora-grid-step-fine)); }
+.flora-trellis-web-music_playlist .flora-music-playlist__actions { display: flex; align-items: stretch; }
+.flora-trellis-web-music_playlist .flora-music-playlist__listen { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; block-size: 100%; padding-inline: calc(4 * var(--flora-grid-step-fine)); border: 1px solid var(--flora-accent-dark); border-radius: 999px; background: var(--flora-accent-dark); color: var(--flora-accent); font-size: var(--flora-sPx-15); white-space: nowrap; }
+.flora-trellis-web-music_playlist .flora-music-playlist__listen:disabled { opacity: 0.5; }
+.flora-trellis-web-music_playlist .flora-music-playlist__divider { margin: 0; border: 0; border-block-start: 1px solid var(--flora-accent-dark); }
+.flora-trellis-web-music_playlist .flora-music-playlist__list { display: grid; grid-auto-rows: calc(18 * var(--flora-grid-step-fine)); row-gap: calc(3 * var(--flora-grid-step-fine)); margin: 0; padding: 0; list-style: none; }
+.flora-trellis-web-music_playlist .flora-music-playlist__track { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: calc(3 * var(--flora-grid-step-fine)); min-inline-size: 0; overflow: hidden; }
+.flora-trellis-web-music_playlist .flora-music-playlist__track-body { display: grid; min-inline-size: 0; }
+.flora-trellis-web-music_playlist .flora-music-playlist__track-title { overflow: hidden; font-size: var(--flora-sPx-15); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.flora-trellis-web-music_playlist .flora-music-playlist__track-artist,
+.flora-trellis-web-music_playlist .flora-music-playlist__track-duration { color: var(--flora-text-secondary); font-size: var(--flora-sPx-13); }
+.flora-trellis-web-music_playlist .flora-music-playlist__track-duration { white-space: nowrap; }
+.flora-trellis-web-music_playlist .flora-music-playlist__empty { margin: 0; color: var(--flora-text-secondary); font-size: var(--flora-sPx-15); }
+/* Client trellis: /messages scopes the generated web-messages box classes. The
+   page is the source conversation list shell: the search field, the inert sort
+   and sender filters, the archive chip and the empty sentence. The thread,
+   folders, create menu and composer stay with the front-door owner; every
+   declared box always renders. The box rectangles mirror
+   design/layout/web/messages.json. */
+.flora-page.flora-trellis-web-messages { display: grid; grid-auto-flow: row; grid-auto-columns: var(--flora-grid-step-fine); grid-auto-rows: var(--flora-grid-step-fine); max-inline-size: none; margin: 0; padding: 0; }
+.flora-trellis-web-messages-title { grid-column: 49 / span 288; grid-row: 4 / span 9; }
+.flora-trellis-web-messages-search { grid-column: 49 / span 288; grid-row: 16 / span 6; }
+.flora-trellis-web-messages-sort { grid-column: 49 / span 75; grid-row: 24 / span 9; }
+.flora-trellis-web-messages-filter { grid-column: 130 / span 90; grid-row: 24 / span 9; }
+.flora-trellis-web-messages-folders { grid-column: 49 / span 288; grid-row: 36 / span 9; }
+.flora-trellis-web-messages-empty { grid-column: 49 / span 288; grid-row: 48 / span 12; }
+.flora-trellis-web-messages .flora-page__title,
+.flora-trellis-web-messages .flora-trellis-web-messages-search,
+.flora-trellis-web-messages .flora-trellis-web-messages-sort,
+.flora-trellis-web-messages .flora-trellis-web-messages-filter,
+.flora-trellis-web-messages .flora-trellis-web-messages-folders,
+.flora-trellis-web-messages .flora-trellis-web-messages-empty { margin: 0; overflow: hidden; }
+.flora-trellis-web-messages .flora-page__title { line-height: calc(9 * var(--flora-grid-step-fine)); }
+.flora-trellis-web-messages .flora-trellis-web-messages-search { display: grid; align-items: center; }
+.flora-trellis-web-messages .flora-trellis-web-messages-search-input { box-sizing: border-box; inline-size: 100%; block-size: 100%; margin: 0; padding-inline: calc(2 * var(--flora-grid-step-fine)); border: 1px solid var(--flora-accent-dark); border-radius: 999px; background: var(--flora-accent-dark); color: var(--flora-white-template); font: inherit; font-size: var(--flora-sPx-15); }
+.flora-trellis-web-messages .flora-trellis-web-messages-sort,
+.flora-trellis-web-messages .flora-trellis-web-messages-filter { display: inline-flex; align-items: center; box-sizing: border-box; inline-size: 100%; block-size: 100%; padding-inline: calc(2 * var(--flora-grid-step-fine)); border: 1px solid var(--flora-accent-dark); border-radius: 999px; background: transparent; color: var(--flora-white-template); font: inherit; font-size: var(--flora-sPx-14); white-space: nowrap; }
+.flora-trellis-web-messages .flora-trellis-web-messages-folders { display: flex; align-items: stretch; gap: calc(2 * var(--flora-grid-step-fine)); }
+.flora-trellis-web-messages .flora-trellis-web-messages-folder { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; block-size: 100%; padding-inline: calc(3 * var(--flora-grid-step-fine)); border: 1px solid var(--flora-accent-dark); border-radius: 999px; background: transparent; color: var(--flora-text-secondary); font: inherit; font-size: var(--flora-sPx-14); white-space: nowrap; }
+.flora-trellis-web-messages .flora-trellis-web-messages-empty { color: var(--flora-text-secondary); font-size: var(--flora-sPx-15); }
 .flora-people__clear { margin: 0 0 var(--flora-grid-step); }
 .flora-account { margin-inline-start: auto; }
 .flora-account .flora-ui-form { max-width: none; margin: 0; }

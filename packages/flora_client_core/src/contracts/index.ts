@@ -17,3 +17,5 @@ export * from "./generated/index.js";
 export * as feedWire from "./generated/feed.js";
 // Wire copy of `/communities/recommended`; the normalized `./communities.js` types keep their semantics.
 export * as communitiesWire from "./generated/communities.js";
+// Wire copy of the music catalog/genre page; the normalized `./music.js` types keep their semantics.
+export * as musicWire from "./generated/music.js";

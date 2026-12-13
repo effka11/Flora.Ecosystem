@@ -159,6 +159,9 @@ pub struct ShellState {
     /// Community recommendation upstream; `None` keeps the recommendations read
     /// unmounted (fail closed).
     pub communities: Option<Arc<dyn crate::communities_upstream::CommunitiesUpstream>>,
+    /// Music catalog/genre-page upstream; `None` keeps the music reads unmounted
+    /// (fail closed).
+    pub music: Option<Arc<dyn crate::music_upstream::MusicUpstream>>,
 }
 
 impl ShellState {
@@ -195,6 +198,7 @@ impl ShellState {
             notifications: None,
             notifications_rate,
             communities: None,
+            music: None,
         }
     }
 
@@ -278,6 +282,13 @@ impl ShellState {
         communities: Arc<dyn crate::communities_upstream::CommunitiesUpstream>,
     ) -> Self {
         self.communities = Some(communities);
+        self
+    }
+
+    /// Mounts the music catalog/genre-page upstream used by the music routes.
+    #[must_use]
+    pub fn with_music(mut self, music: Arc<dyn crate::music_upstream::MusicUpstream>) -> Self {
+        self.music = Some(music);
         self
     }
 }
@@ -733,6 +744,7 @@ mod tests {
                 notifications: None,
                 notifications_rate: Arc::new(RateLimiter::new(120)),
                 communities: None,
+                music: None,
             },
             upstream,
         )

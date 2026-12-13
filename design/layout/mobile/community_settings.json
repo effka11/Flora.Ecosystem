@@ -1,0 +1,10 @@
+{
+  "surface": "community_settings",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "message", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 64, "right": 4 }, "size": { "h": 12 } },
+    { "id": "back", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 80, "right": 4 }, "size": { "h": 12 } }
+  ]
+}

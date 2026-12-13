@@ -1,0 +1,10 @@
+{
+  "id": "playlist-favorites",
+  "title": "Избранное",
+  "trackCount": 0,
+  "kind": "custom",
+  "variant": "grid",
+  "canDelete": true,
+  "tracks": [],
+  "description": "Pinned tracks."
+}

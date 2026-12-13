@@ -3,6 +3,9 @@ import { test } from "node:test";
 
 import {
   classifyRequest,
+  COMMUNITIES_PROFILE_BODY,
+  COMMUNITIES_PROFILE_PATH_PREFIX,
+  COMMUNITIES_PROFILE_SLUG,
   COMMUNITIES_RECOMMENDED_BODY,
   createFixtureServer,
   DEFAULT_PORT,
@@ -10,6 +13,18 @@ import {
   FIXTURE_TOTP_SECRET,
   loginResponse,
   meResponse,
+  MUSIC_ARTIST_BODY,
+  MUSIC_ARTIST_PATH_PREFIX,
+  MUSIC_ARTIST_TRACKS_BODY,
+  MUSIC_ARTIST_UUID,
+  MUSIC_CATALOG_BODY,
+  MUSIC_CATALOG_PATH,
+  MUSIC_GENRE_ID,
+  MUSIC_GENRE_PATH_PREFIX,
+  MUSIC_GENRE_ROCK_BODY,
+  MUSIC_PLAYLIST_BODY,
+  MUSIC_PLAYLIST_ID,
+  MUSIC_PLAYLIST_PATH_PREFIX,
   NOTIFICATIONS_LIST_BODY,
   NOTIFICATIONS_UNREAD_BODY,
   parseArguments,
@@ -173,6 +188,115 @@ test("the fixture recommendation page is the two-card measured state", () => {
   }
 });
 
+test("the fixture community profile is the measured owner state", () => {
+  const profile = JSON.parse(COMMUNITIES_PROFILE_BODY);
+  assert.deepEqual(Object.keys(profile).sort(), [
+    "avatarUuid",
+    "communityId",
+    "isPrivate",
+    "memberCount",
+    "name",
+    "role",
+    "slug",
+  ]);
+  assert.equal(profile.slug, COMMUNITIES_PROFILE_SLUG);
+  assert.equal(profile.name, "Rustaceans");
+  assert.equal(profile.memberCount, 48);
+  assert.equal(profile.isPrivate, true);
+  assert.equal(profile.role, "Owner");
+  assert.equal(profile.avatarUuid, null);
+});
+
+test("the fixture genre catalog is the source taxonomy", () => {
+  const catalog = JSON.parse(MUSIC_CATALOG_BODY);
+  assert.deepEqual(Object.keys(catalog), ["genres"]);
+  assert.deepEqual(
+    catalog.genres.map((genre) => genre.id),
+    [
+      "pop",
+      "hiphop",
+      "electronics",
+      "rock",
+      "instrumental",
+      "jazz",
+      "folk",
+      "rnb",
+    ],
+  );
+  assert.deepEqual(
+    catalog.genres.map((genre) => genre.title),
+    [
+      "Поп",
+      "Хип-хоп",
+      "Электроника",
+      "Рок",
+      "Инструментальная",
+      "Джаз",
+      "Фолк",
+      "R&B",
+    ],
+  );
+  assert.deepEqual(
+    catalog.genres.map((genre) => genre.trackCount),
+    [0, 1, 2, 3, 4, 5, 6, 7],
+  );
+  for (const genre of catalog.genres) {
+    assert.deepEqual(Object.keys(genre).sort(), [
+      "id",
+      "subgenres",
+      "title",
+      "trackCount",
+    ]);
+    assert.deepEqual(genre.subgenres, []);
+  }
+});
+
+test("the fixture genre page is the measured rock state", () => {
+  const page = JSON.parse(MUSIC_GENRE_ROCK_BODY);
+  assert.deepEqual(Object.keys(page).sort(), ["collections", "genre"]);
+  assert.deepEqual(Object.keys(page.genre).sort(), [
+    "id",
+    "subgenres",
+    "title",
+    "trackCount",
+  ]);
+  assert.equal(page.genre.id, MUSIC_GENRE_ID);
+  assert.equal(page.genre.title, "Рок");
+  assert.equal(page.genre.trackCount, 6);
+  assert.equal(page.genre.subgenres.length, 2);
+  assert.deepEqual(
+    page.collections.map((collection) => collection.id),
+    ["popular", "new"],
+  );
+  assert.deepEqual(
+    page.collections.map((collection) => collection.tracks.length),
+    [2, 1],
+  );
+  const requiredTrackKeys = [
+    "artistCredits",
+    "artistDisplay",
+    "createdAt",
+    "durationMs",
+    "hasCoverImage",
+    "scope",
+    "title",
+    "trackUuid",
+  ].sort();
+  for (const collection of page.collections) {
+    for (const track of collection.tracks) {
+      assert.deepEqual(
+        Object.keys(track).sort(),
+        requiredTrackKeys,
+        "optional track fields stay absent on the wire",
+      );
+      assert.equal(track.hasCoverImage, false);
+      assert.equal(track.scope, "platform");
+      assert.equal(track.artistCredits.length, 1);
+      assert.equal(track.artistCredits[0].joinerBefore, "");
+    }
+  }
+});
+
 test("classifyRequest maps the upstream routes", () => {
   assert.equal(classifyRequest("POST", "/api/auth/login"), "login");
   assert.equal(classifyRequest("POST", "/api/auth/refresh"), "refresh");
@@ -190,6 +314,76 @@ test("classifyRequest maps the upstream routes", () => {
   assert.equal(
     classifyRequest("GET", "/api/auth/communities/recommended"),
     "communities-recommended",
+  );
+  assert.equal(
+    classifyRequest(
+      "GET",
+      `${COMMUNITIES_PROFILE_PATH_PREFIX}${COMMUNITIES_PROFILE_SLUG}`,
+    ),
+    "communities-profile",
+  );
+  assert.equal(
+    classifyRequest("GET", `${COMMUNITIES_PROFILE_PATH_PREFIX}other`),
+    "communities-profile",
+  );
+  assert.equal(
+    classifyRequest(
+      "POST",
+      `${COMMUNITIES_PROFILE_PATH_PREFIX}${COMMUNITIES_PROFILE_SLUG}`,
+    ),
+    "not-found",
+  );
+  assert.equal(
+    classifyRequest("GET", "/api/auth/communities/slug"),
+    "not-found",
+  );
+  assert.equal(
+    classifyRequest("GET", `${MUSIC_GENRE_PATH_PREFIX}${MUSIC_GENRE_ID}`),
+    "music-genre",
+  );
+  assert.equal(
+    classifyRequest("GET", `${MUSIC_GENRE_PATH_PREFIX}other`),
+    "music-genre",
+  );
+  assert.equal(
+    classifyRequest("POST", `${MUSIC_GENRE_PATH_PREFIX}${MUSIC_GENRE_ID}`),
+    "not-found",
+  );
+  assert.equal(classifyRequest("GET", MUSIC_CATALOG_PATH), "music-catalog");
+  assert.equal(classifyRequest("POST", MUSIC_CATALOG_PATH), "not-found");
+  assert.equal(
+    classifyRequest("GET", `${MUSIC_ARTIST_PATH_PREFIX}${MUSIC_ARTIST_UUID}`),
+    "music-artist",
+  );
+  assert.equal(
+    classifyRequest("GET", `${MUSIC_ARTIST_PATH_PREFIX}other`),
+    "music-artist",
+  );
+  assert.equal(
+    classifyRequest(
+      "GET",
+      `${MUSIC_ARTIST_PATH_PREFIX}${MUSIC_ARTIST_UUID}/tracks`,
+    ),
+    "music-artist-tracks",
+  );
+  assert.equal(
+    classifyRequest("POST", `${MUSIC_ARTIST_PATH_PREFIX}${MUSIC_ARTIST_UUID}`),
+    "not-found",
+  );
+  assert.equal(
+    classifyRequest("GET", `${MUSIC_PLAYLIST_PATH_PREFIX}${MUSIC_PLAYLIST_ID}`),
+    "music-playlist",
+  );
+  assert.equal(
+    classifyRequest("GET", `${MUSIC_PLAYLIST_PATH_PREFIX}other`),
+    "music-playlist",
+  );
+  assert.equal(
+    classifyRequest(
+      "POST",
+      `${MUSIC_PLAYLIST_PATH_PREFIX}${MUSIC_PLAYLIST_ID}`,
+    ),
+    "not-found",
   );
   assert.equal(classifyRequest("GET", "/api/auth/me/2fa"), "not-found");
   assert.equal(classifyRequest("POST", "/api/auth/notifications"), "not-found");
@@ -291,9 +485,79 @@ test("the fixture serves the frozen upstream routes", async (context) => {
   assert.equal(logout.status, 204);
   assert.equal(await logout.text(), "");
 
+  const profile = await fetch(
+    json(`${COMMUNITIES_PROFILE_PATH_PREFIX}${COMMUNITIES_PROFILE_SLUG}`),
+  );
+  assert.equal(profile.status, 200);
+  assert.deepEqual(await profile.json(), JSON.parse(COMMUNITIES_PROFILE_BODY));
+
+  const missingProfile = await fetch(
+    json(`${COMMUNITIES_PROFILE_PATH_PREFIX}quiet-corner`),
+  );
+  assert.equal(missingProfile.status, 404);
+  assert.deepEqual(await missingProfile.json(), { error: "not_found" });
+
+  const catalog = await fetch(json(MUSIC_CATALOG_PATH));
+  assert.equal(catalog.status, 200);
+  assert.deepEqual(await catalog.json(), JSON.parse(MUSIC_CATALOG_BODY));
+
+  const genre = await fetch(
+    json(`${MUSIC_GENRE_PATH_PREFIX}${MUSIC_GENRE_ID}`),
+  );
+  assert.equal(genre.status, 200);
+  assert.deepEqual(await genre.json(), JSON.parse(MUSIC_GENRE_ROCK_BODY));
+
+  const missingGenre = await fetch(json(`${MUSIC_GENRE_PATH_PREFIX}jazz`));
+  assert.equal(missingGenre.status, 404);
+  assert.deepEqual(await missingGenre.json(), { error: "not_found" });
+
   const missing = await fetch(json("/api/unknown"));
   assert.equal(missing.status, 404);
   assert.deepEqual(await missing.json(), { error: "not_found" });
+});
+
+test("the fixture serves the music artist and playlist reads", async (context) => {
+  const fixture = await startFixture(0);
+  context.after(() => closeFixture(fixture));
+  const url = (path) => `${fixture.baseUrl}${path}`;
+
+  const artist = await fetch(
+    url(`${MUSIC_ARTIST_PATH_PREFIX}${MUSIC_ARTIST_UUID}`),
+  );
+  assert.equal(artist.status, 200);
+  assert.deepEqual(await artist.json(), JSON.parse(MUSIC_ARTIST_BODY));
+
+  const missingArtist = await fetch(url(`${MUSIC_ARTIST_PATH_PREFIX}missing`));
+  assert.equal(missingArtist.status, 404);
+  assert.deepEqual(await missingArtist.json(), { error: "not_found" });
+
+  const tracks = await fetch(
+    url(
+      `${MUSIC_ARTIST_PATH_PREFIX}${MUSIC_ARTIST_UUID}/tracks?page=2&pageSize=20`,
+    ),
+  );
+  assert.equal(tracks.status, 200);
+  const trackPage = await tracks.json();
+  const expectedTracks = JSON.parse(MUSIC_ARTIST_TRACKS_BODY);
+  assert.deepEqual(trackPage, { ...expectedTracks, page: 2 });
+
+  const missingTracks = await fetch(
+    url(`${MUSIC_ARTIST_PATH_PREFIX}missing/tracks`),
+  );
+  assert.equal(missingTracks.status, 404);
+  assert.deepEqual(await missingTracks.json(), { error: "not_found" });
+
+  const playlist = await fetch(
+    url(`${MUSIC_PLAYLIST_PATH_PREFIX}${MUSIC_PLAYLIST_ID}`),
+  );
+  assert.equal(playlist.status, 200);
+  assert.deepEqual(await playlist.json(), JSON.parse(MUSIC_PLAYLIST_BODY));
+
+  const missingPlaylist = await fetch(
+    url(`${MUSIC_PLAYLIST_PATH_PREFIX}missing`),
+  );
+  assert.equal(missingPlaylist.status, 404);
+  assert.deepEqual(await missingPlaylist.json(), { error: "not_found" });
 });
 
 test("the fixture serves the two-factor enrolment routes", async (context) => {

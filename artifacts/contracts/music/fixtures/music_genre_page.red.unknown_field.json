@@ -1,0 +1,10 @@
+{
+  "genre": {
+    "id": "rock",
+    "title": "Рок",
+    "trackCount": 0,
+    "subgenres": []
+  },
+  "collections": [],
+  "mood": "calm"
+}

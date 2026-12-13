@@ -571,23 +571,31 @@ fn real_repository_loads_the_feed_layout() {
     let sources = load_trellis(&repo_root).expect("real trellis SoT loads");
     assert_eq!(
         sources.layouts.len(),
-        27,
-        "thirteen web layouts, nine Gov layouts and five mobile layouts"
+        50,
+        "twenty-one web layouts, nine Gov layouts and twenty mobile layouts"
     );
     for (index, surface) in [
         (0, "communities"),
         (1, "communities_own"),
-        (2, "compose"),
-        (3, "download"),
-        (4, "feed"),
-        (5, "feed_compose"),
-        (6, "login"),
-        (7, "notifications"),
-        (8, "people"),
-        (9, "profile"),
-        (10, "profile_username"),
-        (11, "rules"),
-        (12, "settings"),
+        (2, "community"),
+        (3, "community_settings"),
+        (4, "compose"),
+        (5, "download"),
+        (6, "feed"),
+        (7, "feed_compose"),
+        (8, "login"),
+        (9, "messages"),
+        (10, "music"),
+        (11, "music_artist"),
+        (12, "music_genre"),
+        (13, "music_playlist"),
+        (14, "music_subgenre"),
+        (15, "notifications"),
+        (16, "people"),
+        (17, "profile"),
+        (18, "profile_username"),
+        (19, "rules"),
+        (20, "settings"),
     ] {
         assert_eq!(sources.layouts[index].platform, PlatformName::Web);
         assert_eq!(sources.layouts[index].layout.surface, surface);
@@ -597,15 +605,15 @@ fn real_repository_loads_the_feed_layout() {
         );
     }
     for (index, surface) in [
-        (13, "circles"),
-        (14, "constitution"),
-        (15, "journal"),
-        (16, "login"),
-        (17, "moderation"),
-        (18, "overview"),
-        (19, "proposals"),
-        (20, "sortition"),
-        (21, "treasury"),
+        (21, "circles"),
+        (22, "constitution"),
+        (23, "journal"),
+        (24, "login"),
+        (25, "moderation"),
+        (26, "overview"),
+        (27, "proposals"),
+        (28, "sortition"),
+        (29, "treasury"),
     ] {
         assert_eq!(sources.layouts[index].platform, PlatformName::Gov);
         assert_eq!(sources.layouts[index].layout.surface, surface);
@@ -620,11 +628,26 @@ fn real_repository_loads_the_feed_layout() {
         assert_eq!(sources.layouts[index].layout.boxes[1].id, "title");
     }
     for (index, surface) in [
-        (22, "complete_profile"),
-        (23, "contribute"),
-        (24, "login"),
-        (25, "not_found"),
-        (26, "upgrade_required"),
+        (30, "communities"),
+        (31, "community_settings"),
+        (32, "complete_profile"),
+        (33, "contribute"),
+        (34, "feed"),
+        (35, "feed_compose"),
+        (36, "login"),
+        (37, "music"),
+        (38, "music_artist"),
+        (39, "music_genre"),
+        (40, "music_playlist"),
+        (41, "music_subgenre"),
+        (42, "not_found"),
+        (43, "notifications"),
+        (44, "people"),
+        (45, "profile"),
+        (46, "profile_username"),
+        (47, "register"),
+        (48, "settings"),
+        (49, "upgrade_required"),
     ] {
         assert_eq!(sources.layouts[index].platform, PlatformName::Mobile);
         assert_eq!(sources.layouts[index].layout.surface, surface);

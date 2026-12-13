@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
-//! Shell-origin `/messages` opener (P6-2, `origin_bridge.md` §1–§3).
+//! Shell-origin chat opener (P6-2, `origin_bridge.md` §1–§3), residual after
+//! wave 178.
 //!
-//! The opener is the product entry on the shell origin and not a second auth
+//! The shell `/messages` route renders the read-only conversation list; this
+//! module keeps the framed chat entry and its script for the residual chat
+//! cut. The opener is the product entry on the shell origin and not a second auth
 //! edge: the page is SSR-only (no hydration payload, no chat artifact), needs a
 //! live shell session and hands the framed messaging origin a one-time ticket
 //! minted through the existing `/api/bridge/ticket` endpoint. Chat state, keys
@@ -62,7 +65,8 @@ static SCRIPT_ASSET: LazyLock<ScriptAsset> = LazyLock::new(|| {
     }
 });
 
-/// GET `/messages`: the framed chat entry for a signed-in browser.
+/// The framed chat entry for a signed-in browser; retained for the residual
+/// chat cut and no longer mounted on `/messages`.
 pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Response {
     let Some(origin) = state.policy.messaging_origin.clone() else {
         return not_found();
@@ -230,15 +234,12 @@ pub fn script_integrity() -> &'static str {
 mod tests {
     use std::sync::Arc;
 
-    use axum::body::Body;
-    use axum::http::Request;
     use ed25519_dalek::SigningKey;
     use flora_shell::{
         InMemoryReplayStore, MemorySessions, ReqwestEpochUpstream, SessionTokens, ShellPolicy,
         UpstreamKeyRing, service_jwt::unix_now,
     };
     use social_web_view::opener as view;
-    use tower::ServiceExt;
 
     use super::*;
 
@@ -288,18 +289,23 @@ mod tests {
         )
     }
 
-    fn get(uri: &str, cookie: Option<&str>) -> Request<Body> {
-        let mut builder = Request::builder().uri(uri);
+    /// Runs the opener handler directly: the shell `/messages` route now
+    /// renders the conversation list, while the framed chat entry stays in
+    /// this module for the residual chat cut.
+    async fn show_with(state: ShellState, cookie: Option<&str>) -> Response {
+        let mut headers = HeaderMap::new();
         if let Some(cookie) = cookie {
-            builder = builder.header(header::COOKIE, cookie);
+            headers.insert(
+                header::COOKIE,
+                HeaderValue::from_str(cookie).expect("cookie header"),
+            );
         }
-        builder.body(Body::empty()).expect("request")
+        show(State(state), headers).await
     }
 
     #[tokio::test]
     async fn anonymous_browsers_are_sent_to_the_form() {
-        let app = crate::routes::app_with(crate::routes::RouteFlags::all()).with_state(state());
-        let response = app.oneshot(get("/messages", None)).await.expect("response");
+        let response = show_with(state(), None).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(
             response
@@ -319,12 +325,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_opener_frames_only_the_messaging_origin_and_pins_the_script() {
-        let app = crate::routes::app_with(crate::routes::RouteFlags::all())
-            .with_state(state_with_session());
-        let response = app
-            .oneshot(get("/messages", Some("__Host-flora_refresh=session-1")))
-            .await
-            .expect("response");
+        let response =
+            show_with(state_with_session(), Some("__Host-flora_refresh=session-1")).await;
         let (status, headers, html) = body(response).await;
         assert_eq!(status, StatusCode::OK);
         let csp = headers
@@ -390,21 +392,16 @@ mod tests {
     async fn the_opener_is_not_served_without_the_bridge_configuration() {
         let mut no_origin = ShellPolicy::social();
         no_origin.messaging_origin = None;
-        let app = crate::routes::app_with(crate::routes::RouteFlags::all()).with_state(
-            ShellState::new(
-                no_origin,
-                Arc::new(MemorySessions::new()),
-                Arc::new(ReqwestEpochUpstream::new("http://127.0.0.1:9").expect("base")),
-                Arc::new(
-                    UpstreamKeyRing::new("kid", SigningKey::from_bytes(&[7_u8; 32])).expect("ring"),
-                ),
-            )
-            .with_replay(Arc::new(InMemoryReplayStore::new())),
-        );
-        let response = app
-            .oneshot(get("/messages", Some("__Host-flora_refresh=session-1")))
-            .await
-            .expect("response");
+        let no_origin_state = ShellState::new(
+            no_origin,
+            Arc::new(MemorySessions::new()),
+            Arc::new(ReqwestEpochUpstream::new("http://127.0.0.1:9").expect("base")),
+            Arc::new(
+                UpstreamKeyRing::new("kid", SigningKey::from_bytes(&[7_u8; 32])).expect("ring"),
+            ),
+        )
+        .with_replay(Arc::new(InMemoryReplayStore::new()));
+        let response = show_with(no_origin_state, Some("__Host-flora_refresh=session-1")).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             response
@@ -425,19 +422,15 @@ mod tests {
                 expires_at: unix_now() + 600,
             },
         );
-        let app =
-            crate::routes::app_with(crate::routes::RouteFlags::all()).with_state(ShellState::new(
-                ShellPolicy::social(),
-                sessions,
-                Arc::new(ReqwestEpochUpstream::new("http://127.0.0.1:9").expect("base")),
-                Arc::new(
-                    UpstreamKeyRing::new("kid", SigningKey::from_bytes(&[7_u8; 32])).expect("ring"),
-                ),
-            ));
-        let response = app
-            .oneshot(get("/messages", Some("__Host-flora_refresh=session-1")))
-            .await
-            .expect("response");
+        let without_replay = ShellState::new(
+            ShellPolicy::social(),
+            sessions,
+            Arc::new(ReqwestEpochUpstream::new("http://127.0.0.1:9").expect("base")),
+            Arc::new(
+                UpstreamKeyRing::new("kid", SigningKey::from_bytes(&[7_u8; 32])).expect("ring"),
+            ),
+        );
+        let response = show_with(without_replay, Some("__Host-flora_refresh=session-1")).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 

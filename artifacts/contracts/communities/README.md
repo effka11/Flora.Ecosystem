@@ -1,24 +1,27 @@
-# `artifacts/contracts/communities` — community recommendation wire DTO SoT
+# `artifacts/contracts/communities` — community wire DTO SoT
 
-**Owner:** 165a (community recommendation read contract). **Wire SoT:**
+**Owner:** 165a/168a (community read contracts). **Wire SoT:**
 [`CommunityRecommendationService::get_recommended`](../../../products/flora_social/crates/modules/flora_content/src/application/community_recommendation.rs)
-and the [`CommunitiesService`](../../../products/flora_social/crates/modules/flora_content/src/application/communities.rs)
-passthrough behind the [HTTP route](../../../products/flora_social/crates/modules/flora_content/src/http/mod.rs)
-(`GET /api/auth/communities/recommended`).
+and
+[`CommunitiesService::by_slug`](../../../products/flora_social/crates/modules/flora_content/src/application/communities.rs)
+behind the [HTTP route](../../../products/flora_social/crates/modules/flora_content/src/http/mod.rs)
+(`GET /api/auth/communities/recommended`, `GET /api/auth/communities/slug/{slug}`).
 
-`communities.schema.json` is hand-authored JSON Schema 2020-12 for the recommendation page served
-by `flora-content`. It declares `$defs` only: there is no route definition.
+`communities.schema.json` is hand-authored JSON Schema 2020-12 for the reads served by
+`flora-content`. It declares `$defs` only: there is no route definition.
 
-## `$defs` inventory (version `x-communities-version: 1`)
+## `$defs` inventory (version `x-communities-version: 2`)
 
 | `$defs` entry | Fields |
 | --- | --- |
 | `CommunityCardDto` | `communityId`, `name`, `slug`, `memberCount`, `avatarUuid` (nullable) |
+| `CommunityProfileDto` | `communityId`, `name`, `slug`, `memberCount`, `role` (nullable), `avatarUuid` (nullable), `isPrivate` (nullable) |
 | `RecommendedCommunitiesDto` | `items` (`CommunityCardDto[]`), `generatedAt`, `expiresAt` |
 
 Response objects are `additionalProperties: false` and every field is required
-([`architecture.md`](../../../architecture.md) §4.3); the nullable response field carries an
-explicit `null`: a community without an avatar sends `"avatarUuid": null`, never an absent key.
+([`architecture.md`](../../../architecture.md) §4.3); every nullable response field carries an
+explicit `null`: a community without an avatar sends `"avatarUuid": null`, a viewer without a role
+sends `"role": null`, and a non-owner sends `"isPrivate": null` — never an absent key.
 `memberCount` is `type: integer`, `format: uint64`, `minimum: 0` — `format: uint64` is what makes
 `typify` emit `u64`; without it the generated client copy would accept a negative counter.
 `generatedAt` and `expiresAt` are ISO 8601 UTC (`CommunityRecommendationService` formats them with
@@ -30,8 +33,11 @@ recommendation cache TTL, so the client may refresh once `now` is past it.
 | DTO | Route |
 | --- | --- |
 | `RecommendedCommunitiesDto` | `GET /api/auth/communities/recommended?take=N` (Bearer) |
+| `CommunityProfileDto` | `GET /api/auth/communities/slug/{slug}` (Bearer) |
 
-`take` is clamped by `flora-content` to `1..=100`; the request has no DTO here, only the response.
+`take` is clamped by `flora-content` to `1..=100`; the recommendation request has no DTO here, only
+the response. The profile route answers `404` when the community is absent **or** private and the
+viewer is not a member; the shell maps both to the same miss.
 
 ## Fixtures
 
@@ -42,6 +48,11 @@ recommendation cache TTL, so the client may refresh once `now` is past it.
 | `fixtures/recommended.red.unknown_field.json` | **rejected** — `total` |
 | `fixtures/community_card.red.missing_slug.json` | **rejected** — `slug` is required |
 | `fixtures/community_card.red.negative_member_count.json` | **rejected** — `memberCount: -1` |
+| `fixtures/community_profile.green.json` | accepted, round-trips (public community, viewer is not a member: `role`, `avatarUuid` and `isPrivate` are `null`) |
+| `fixtures/community_profile.owner.green.json` | accepted, round-trips (private community, owner: `role: "Owner"`, `isPrivate: true`) |
+| `fixtures/community_profile.red.unknown_field.json` | **rejected** — `description` |
+| `fixtures/community_profile.red.missing_slug.json` | **rejected** — `slug` is required |
+| `fixtures/community_profile.red.negative_member_count.json` | **rejected** — `memberCount: -1` |
 
 ## Generated artifacts
 
@@ -73,6 +84,6 @@ cargo test -p flora-client-api-contracts                       # generated clien
 ## Non-goals
 
 No route table, ranking formula or cache policy here — those live in `flora-content`
-(`CommunityRecommendationService`) and `flora-api`. No normalized client view: the parser in
-`packages/flora_client_core/src/api/social_ext.ts` stays a tolerant layer and is not generated
-from this schema. Consumer wiring (upstream/SSR) is a separate item (166).
+(`CommunityRecommendationService`, `CommunitiesService`) and `flora-api`. No normalized client
+view: the parser in `packages/flora_client_core/src/api/social_ext.ts` stays a tolerant layer and
+is not generated from this schema. Consumer wiring (upstream/SSR) is a separate item.

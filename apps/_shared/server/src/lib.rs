@@ -65,6 +65,7 @@ pub mod headers;
 mod html;
 pub mod kill_switch;
 pub mod messaging_proxy;
+pub mod music_upstream;
 pub mod no_js_form;
 pub mod notifications_upstream;
 pub mod policy;
@@ -172,6 +173,11 @@ pub use kill_switch::{
 pub use messaging_proxy::{
     MESSAGING_PROXY_CONNECT_TIMEOUT_SECONDS, MESSAGING_PROXY_REQUEST_HEADERS,
     MESSAGING_PROXY_RESPONSE_HEADERS, MessagingProxy, MessagingProxyError, is_forwardable_path,
+};
+pub use music_upstream::{
+    MUSIC_ARTIST_PATH_PREFIX, MUSIC_CATALOG_PATH, MUSIC_GENRE_PATH_PREFIX,
+    MUSIC_PLAYLIST_PATH_PREFIX, MUSIC_UPSTREAM_MAX_BODY_BYTES, MUSIC_UPSTREAM_TIMEOUT_SECONDS,
+    MusicOutcome, MusicUpstream, MusicUpstreamError, ReqwestMusicUpstream,
 };
 pub use no_js_form::{
     DEFAULT_FORM_MIN_FILL_SECONDS, FORM_CSRF_FIELD, FORM_ENCTYPE, FORM_HONEYPOT_FIELD,
