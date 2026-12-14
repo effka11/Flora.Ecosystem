@@ -2081,6 +2081,50 @@
   --flora-trellis-size-h: 24;
 }
 
+.flora-trellis-mobile-community-top_bar {
+  grid-column: 1 / span 72;
+  grid-row: 1 / span 17;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 0;
+  --flora-trellis-anchor-top: 0;
+  --flora-trellis-anchor-right: 0;
+  --flora-trellis-size-h: 17;
+}
+
+.flora-trellis-mobile-community-header {
+  grid-column: 5 / span 64;
+  grid-row: 23 / span 28;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 4;
+  --flora-trellis-anchor-top: 22;
+  --flora-trellis-anchor-right: 4;
+  --flora-trellis-size-h: 28;
+}
+
+.flora-trellis-mobile-community-heading {
+  grid-column: 5 / span 64;
+  grid-row: 54 / span 12;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 4;
+  --flora-trellis-anchor-top: 53;
+  --flora-trellis-anchor-right: 4;
+  --flora-trellis-size-h: 12;
+}
+
+.flora-trellis-mobile-community-empty {
+  grid-column: 5 / span 64;
+  grid-row: 69 / span 24;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 4;
+  --flora-trellis-anchor-top: 68;
+  --flora-trellis-anchor-right: 4;
+  --flora-trellis-size-h: 24;
+}
+
 .flora-trellis-mobile-community_settings-top_bar {
   grid-column: 1 / span 72;
   grid-row: 1 / span 17;
@@ -2398,6 +2442,83 @@
   --flora-trellis-anchor-top: 73;
   --flora-trellis-anchor-right: 4;
   --flora-trellis-size-h: 12;
+}
+
+.flora-trellis-mobile-messages-top_bar {
+  grid-column: 1 / span 72;
+  grid-row: 1 / span 17;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 0;
+  --flora-trellis-anchor-top: 0;
+  --flora-trellis-anchor-right: 0;
+  --flora-trellis-size-h: 17;
+}
+
+.flora-trellis-mobile-messages-search {
+  grid-column: 5 / span 64;
+  grid-row: 23 / span 15;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 4;
+  --flora-trellis-anchor-top: 22;
+  --flora-trellis-anchor-right: 4;
+  --flora-trellis-size-h: 15;
+}
+
+.flora-trellis-mobile-messages-sort {
+  grid-column: 5 / span 64;
+  grid-row: 41 / span 12;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 4;
+  --flora-trellis-anchor-top: 40;
+  --flora-trellis-anchor-right: 4;
+  --flora-trellis-size-h: 12;
+}
+
+.flora-trellis-mobile-messages-empty {
+  grid-column: 5 / span 64;
+  grid-row: 56 / span 24;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 4;
+  --flora-trellis-anchor-top: 55;
+  --flora-trellis-anchor-right: 4;
+  --flora-trellis-size-h: 24;
+}
+
+.flora-trellis-mobile-messages_thread-top_bar {
+  grid-column: 1 / span 72;
+  grid-row: 1 / span 17;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 0;
+  --flora-trellis-anchor-top: 0;
+  --flora-trellis-anchor-right: 0;
+  --flora-trellis-size-h: 17;
+}
+
+.flora-trellis-mobile-messages_thread-empty {
+  grid-column: 5 / span 64;
+  grid-row: 69 / span 24;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 4;
+  --flora-trellis-anchor-top: 68;
+  --flora-trellis-anchor-right: 4;
+  --flora-trellis-size-h: 24;
+}
+
+.flora-trellis-mobile-messages_thread-composer {
+  grid-column: 1 / span 72;
+  grid-row: 132 / span 15;
+  --flora-trellis-kind: content;
+  --flora-trellis-gap: 0;
+  --flora-trellis-anchor-left: 0;
+  --flora-trellis-anchor-top: 131;
+  --flora-trellis-anchor-right: 0;
+  --flora-trellis-size-h: 15;
 }
 
 .flora-trellis-mobile-music-top_bar {

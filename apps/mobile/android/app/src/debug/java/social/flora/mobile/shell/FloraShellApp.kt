@@ -187,6 +187,12 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
             FloraShellScreen.ProfileUsername -> ProfileUsernameScreen(modifier = contentModifier)
 
             FloraShellScreen.Settings -> SettingsScreen(modifier = fullFrameModifier)
+
+            FloraShellScreen.Community -> CommunityScreen(modifier = contentModifier)
+
+            FloraShellScreen.Messages -> MessagesScreen(modifier = contentModifier)
+
+            FloraShellScreen.MessagesThread -> MessagesThreadScreen(modifier = contentModifier)
         }
     }
 }
@@ -216,6 +222,9 @@ private fun titleFor(screen: FloraShellScreen): String = stringResource(
         FloraShellScreen.Profile -> R.string.flora_shell_profile_bar_title
         FloraShellScreen.ProfileUsername -> R.string.flora_shell_profile_username_bar_title
         FloraShellScreen.Settings -> R.string.flora_shell_settings_bar_title
+        FloraShellScreen.Community -> R.string.flora_shell_community_bar_title
+        FloraShellScreen.Messages -> R.string.flora_shell_messages_bar_title
+        FloraShellScreen.MessagesThread -> R.string.flora_shell_messages_thread_bar_title
     },
 )
 

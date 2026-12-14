@@ -571,8 +571,8 @@ fn real_repository_loads_the_feed_layout() {
     let sources = load_trellis(&repo_root).expect("real trellis SoT loads");
     assert_eq!(
         sources.layouts.len(),
-        50,
-        "twenty-one web layouts, nine Gov layouts and twenty mobile layouts"
+        53,
+        "twenty-one web layouts, nine Gov layouts and twenty-three mobile layouts"
     );
     for (index, surface) in [
         (0, "communities"),
@@ -629,25 +629,28 @@ fn real_repository_loads_the_feed_layout() {
     }
     for (index, surface) in [
         (30, "communities"),
-        (31, "community_settings"),
-        (32, "complete_profile"),
-        (33, "contribute"),
-        (34, "feed"),
-        (35, "feed_compose"),
-        (36, "login"),
-        (37, "music"),
-        (38, "music_artist"),
-        (39, "music_genre"),
-        (40, "music_playlist"),
-        (41, "music_subgenre"),
-        (42, "not_found"),
-        (43, "notifications"),
-        (44, "people"),
-        (45, "profile"),
-        (46, "profile_username"),
-        (47, "register"),
-        (48, "settings"),
-        (49, "upgrade_required"),
+        (31, "community"),
+        (32, "community_settings"),
+        (33, "complete_profile"),
+        (34, "contribute"),
+        (35, "feed"),
+        (36, "feed_compose"),
+        (37, "login"),
+        (38, "messages"),
+        (39, "messages_thread"),
+        (40, "music"),
+        (41, "music_artist"),
+        (42, "music_genre"),
+        (43, "music_playlist"),
+        (44, "music_subgenre"),
+        (45, "not_found"),
+        (46, "notifications"),
+        (47, "people"),
+        (48, "profile"),
+        (49, "profile_username"),
+        (50, "register"),
+        (51, "settings"),
+        (52, "upgrade_required"),
     ] {
         assert_eq!(sources.layouts[index].platform, PlatformName::Mobile);
         assert_eq!(sources.layouts[index].layout.surface, surface);

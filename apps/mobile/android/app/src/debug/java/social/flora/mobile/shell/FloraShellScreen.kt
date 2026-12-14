@@ -5,7 +5,8 @@ package social.flora.mobile.shell
  *
  * The value is a snake_case screen id (`not_found`, `upgrade_required`,
  * `signin`, `register`, `contribute`, `complete_profile`, `notifications`,
- * `feed`, `feed_compose`, `community_settings`, `communities`, `people`,
+ * `feed`, `feed_compose`, `community_settings`, `communities`, `community`,
+ * `messages`, `messages_thread`, `people`,
  * `music`, `music_genre`, `music_subgenre`, `music_artist`, `music_playlist`,
  * `profile`, `profile_username`, `settings`); anything else opens the shell
  * [FloraShellScreen.Welcome].
@@ -38,6 +39,9 @@ internal enum class FloraShellScreen {
     Profile,
     ProfileUsername,
     Settings,
+    Community,
+    Messages,
+    MessagesThread,
 }
 
 private val EXTRA_SCREENS: Map<String, FloraShellScreen> = mapOf(
@@ -61,6 +65,9 @@ private val EXTRA_SCREENS: Map<String, FloraShellScreen> = mapOf(
     "profile" to FloraShellScreen.Profile,
     "profile_username" to FloraShellScreen.ProfileUsername,
     "settings" to FloraShellScreen.Settings,
+    "community" to FloraShellScreen.Community,
+    "messages" to FloraShellScreen.Messages,
+    "messages_thread" to FloraShellScreen.MessagesThread,
 )
 
 /** Maps the [FLORA_SHELL_SCREEN_EXTRA] value to a start screen; unknown opens Welcome. */

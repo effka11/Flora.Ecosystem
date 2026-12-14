@@ -234,4 +234,17 @@
     <string name="flora_shell_settings_feed_description">Рекомендации, свежесть и скрытые авторы.</string>
     <string name="flora_shell_settings_customization_label">Кастомизация</string>
     <string name="flora_shell_settings_customization_description">Тема оформления интерфейса.</string>
+    <string name="flora_shell_community_bar_title">Сообщество</string>
+    <string name="flora_shell_community_name">Сообщество</string>
+    <string name="flora_shell_community_members">0 участников</string>
+    <string name="flora_shell_community_subscribe">Подписаться</string>
+    <string name="flora_shell_community_posts">Посты</string>
+    <string name="flora_shell_community_empty">Пока нет постов.</string>
+    <string name="flora_shell_messages_bar_title">Сообщения</string>
+    <string name="flora_shell_messages_search">Поиск чатов и сообщений</string>
+    <string name="flora_shell_messages_sort">Последние</string>
+    <string name="flora_shell_messages_empty">Пока нет переписок. Найдите человека во вкладке «Люди».</string>
+    <string name="flora_shell_messages_thread_bar_title">Пользователь</string>
+    <string name="flora_shell_messages_thread_empty">Напишите первое сообщение</string>
+    <string name="flora_shell_messages_thread_composer">Сообщение</string>
 </resources>

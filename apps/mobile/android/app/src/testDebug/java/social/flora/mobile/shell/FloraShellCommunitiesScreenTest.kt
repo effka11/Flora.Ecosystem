@@ -24,7 +24,7 @@ class FloraShellCommunitiesScreenTest {
     @Test
     fun `communities extra stays distinct from the other screens`() {
         assertEquals(FloraShellScreen.Welcome, floraShellScreenFromExtra("Communities"))
-        assertEquals(FloraShellScreen.Welcome, floraShellScreenFromExtra("community"))
+        assertEquals(FloraShellScreen.Community, floraShellScreenFromExtra("community"))
         assertEquals(FloraShellScreen.Welcome, floraShellScreenFromExtra("community-settings"))
         assertEquals(
             FloraShellScreen.CommunitySettings,
