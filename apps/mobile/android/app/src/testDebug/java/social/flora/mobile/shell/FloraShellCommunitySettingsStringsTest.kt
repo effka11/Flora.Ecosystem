@@ -30,6 +30,36 @@ class FloraShellCommunitySettingsStringsTest {
         assertStrings(File("src/debug/res/values-ru/strings.xml"))
     }
 
+    @Test
+    fun `community settings keys are unique in both catalogs`() {
+        for (locale in listOf("values", "values-ru")) {
+            val file = File("src/debug/res/$locale/strings.xml")
+            assertTrue(
+                "missing ${file.absolutePath} (user.dir=${System.getProperty("user.dir")})",
+                file.isFile,
+            )
+            val keys = Regex("<string name=\"([^\"]+)\">")
+                .findAll(file.readText())
+                .map { it.groupValues[1] }
+                .toList()
+            for (name in expected.keys) {
+                assertEquals(
+                    "$name must be declared once in ${file.path}",
+                    1,
+                    keys.count { it == name },
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `both locales carry identical community settings text`() {
+        val default = stringValues(File("src/debug/res/values/strings.xml"))
+        val russian = stringValues(File("src/debug/res/values-ru/strings.xml"))
+        assertEquals(expected, default)
+        assertEquals(default, russian)
+    }
+
     private fun assertStrings(file: File) {
         assertTrue(
             "missing ${file.absolutePath} (user.dir=${System.getProperty("user.dir")})",
@@ -43,6 +73,22 @@ class FloraShellCommunitySettingsStringsTest {
             ).find(text)
             assertTrue("$name is missing in ${file.path}", match != null)
             assertEquals(value, match!!.groupValues[1].replace("\\'", "'"))
+        }
+    }
+
+    private fun stringValues(file: File): Map<String, String> {
+        assertTrue(
+            "missing ${file.absolutePath} (user.dir=${System.getProperty("user.dir")})",
+            file.isFile,
+        )
+        val text = file.readText()
+        return expected.keys.associateWith { name ->
+            val match = Regex(
+                "<string name=\"$name\">(.*?)</string>",
+                RegexOption.DOT_MATCHES_ALL,
+            ).find(text)
+            assertTrue("$name is missing in ${file.path}", match != null)
+            match!!.groupValues[1].replace("\\'", "'")
         }
     }
 }

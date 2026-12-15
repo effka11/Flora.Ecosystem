@@ -43,9 +43,23 @@ class FloraShellMusicPlaylistGridTest {
         val text = layoutText()
 
         assertBox(box(text, "top_bar"), left = 0, top = 0, right = 0, height = 17)
-        assertBox(box(text, "hero"), left = 4, top = 22, right = 4, height = 28)
-        assertBox(box(text, "heading"), left = 4, top = 53, right = 4, height = 12)
-        assertBox(box(text, "empty"), left = 4, top = 68, right = 4, height = 24)
+        assertBox(box(text, "hero"), left = 0, top = 22, right = 0, height = 24)
+        assertBox(box(text, "heading"), left = 0, top = 48, right = 0, height = 7)
+        assertBox(box(text, "empty"), left = 0, top = 55, right = 0, height = 101)
+    }
+
+    @Test
+    fun `music playlist content boxes span the full frame width`() {
+        val text = layoutText()
+
+        // Four boxes: chrome host, hero card, tracks heading and track viewport.
+        assertEquals(4, Regex("\"id\": \"").findAll(text).count())
+        for (id in listOf("top_bar", "hero", "heading", "empty")) {
+            val declared = box(text, id)
+            assertEquals(id, 0, declared.left)
+            assertEquals(id, 0, declared.right)
+        }
+        assertTrue(text.contains("\"parent\": null"))
     }
 
     @Test
@@ -59,21 +73,28 @@ class FloraShellMusicPlaylistGridTest {
         assertEquals(topBar.top + topBar.height, boxes.CONTENT_TOP)
 
         val hero = box(text, "hero")
-        assertEquals(hero.left, boxes.INSET_LEFT)
-        assertEquals(hero.right, boxes.INSET_RIGHT)
+        assertEquals(hero.left, 0)
+        assertEquals(hero.right, 0)
         assertEquals(hero.top, boxes.HERO_TOP)
         assertEquals(hero.height, boxes.HERO_HEIGHT)
         assertEquals(hero.top - boxes.CONTENT_TOP, boxes.HERO_GAP)
+        assertEquals(5, boxes.HERO_GAP)
 
         val heading = box(text, "heading")
+        assertEquals(heading.left, 0)
+        assertEquals(heading.right, 0)
         assertEquals(heading.top, boxes.HEADING_TOP)
         assertEquals(heading.height, boxes.HEADING_HEIGHT)
         assertEquals(heading.top - (hero.top + hero.height), boxes.HEADING_GAP)
+        assertEquals(2, boxes.HEADING_GAP)
 
         val empty = box(text, "empty")
+        assertEquals(empty.left, 0)
+        assertEquals(empty.right, 0)
         assertEquals(empty.top, boxes.EMPTY_TOP)
         assertEquals(empty.height, boxes.EMPTY_HEIGHT)
         assertEquals(empty.top - (heading.top + heading.height), boxes.EMPTY_GAP)
+        assertEquals(0, boxes.EMPTY_GAP)
     }
 
     @Test
@@ -84,58 +105,55 @@ class FloraShellMusicPlaylistGridTest {
         assertEquals(85.dp, FloraShellGrid.span(boxes.TOP_BAR_TOP, boxes.TOP_BAR_HEIGHT - 1))
         assertEquals(85.dp, FloraShellGrid.edge(boxes.CONTENT_TOP))
 
-        assertEquals(20.dp, FloraShellGrid.cells(boxes.INSET_LEFT))
-        assertEquals(320.dp, FloraShellGrid.span(boxes.INSET_LEFT, 71 - boxes.INSET_RIGHT))
-
         assertEquals(5, boxes.HERO_GAP)
         assertEquals(110.dp, FloraShellGrid.edge(boxes.HERO_TOP))
         assertEquals(
-            140.dp,
+            120.dp,
             FloraShellGrid.span(boxes.HERO_TOP, boxes.HERO_TOP + boxes.HERO_HEIGHT - 1),
         )
-        assertEquals(250.dp, FloraShellGrid.edge(boxes.HERO_TOP + boxes.HERO_HEIGHT))
+        assertEquals(230.dp, FloraShellGrid.edge(boxes.HERO_TOP + boxes.HERO_HEIGHT))
 
-        assertEquals(3, boxes.HEADING_GAP)
-        assertEquals(265.dp, FloraShellGrid.edge(boxes.HEADING_TOP))
+        assertEquals(2, boxes.HEADING_GAP)
+        assertEquals(240.dp, FloraShellGrid.edge(boxes.HEADING_TOP))
         assertEquals(
-            60.dp,
+            35.dp,
             FloraShellGrid.span(
                 boxes.HEADING_TOP,
                 boxes.HEADING_TOP + boxes.HEADING_HEIGHT - 1,
             ),
         )
         assertEquals(
-            325.dp,
+            275.dp,
             FloraShellGrid.edge(boxes.HEADING_TOP + boxes.HEADING_HEIGHT),
         )
 
-        assertEquals(3, boxes.EMPTY_GAP)
-        assertEquals(340.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
+        assertEquals(0, boxes.EMPTY_GAP)
+        assertEquals(275.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
         assertEquals(
-            120.dp,
+            505.dp,
             FloraShellGrid.span(boxes.EMPTY_TOP, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT - 1),
         )
-        assertEquals(460.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
+        assertEquals(780.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
     }
 
     @Test
     fun `music playlist stack stays inside the declared frame`() {
         val boxes = FloraShellMusicPlaylistGrid
 
-        assertTrue(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT <= 156)
+        assertEquals(156, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT)
         assertTrue(boxes.HERO_TOP >= boxes.CONTENT_TOP)
         assertTrue(boxes.HEADING_TOP >= boxes.HERO_TOP + boxes.HERO_HEIGHT)
         assertTrue(boxes.EMPTY_TOP >= boxes.HEADING_TOP + boxes.HEADING_HEIGHT)
     }
 
     @Test
-    fun `music playlist empty box holds four body lines`() {
-        // The source tracks empty text fits one line, and the same 24-cell box
-        // keeps room for the residual track list; Material 3 bodyLarge line
-        // height is 24dp.
-        assertTrue(
-            FloraShellGrid.cells(FloraShellMusicPlaylistGrid.EMPTY_HEIGHT) >= 96.dp,
-        )
+    fun `music playlist empty box holds the track list viewport down to the frame end`() {
+        val boxes = FloraShellMusicPlaylistGrid
+
+        // The track list viewport starts at cell 55 and reaches the frame end;
+        // one 64 dp fixture row and the source empty hint fit inside it.
+        assertEquals(156, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT)
+        assertTrue(FloraShellGrid.cells(boxes.EMPTY_HEIGHT) >= 96.dp)
     }
 
     private fun layoutText(): String {

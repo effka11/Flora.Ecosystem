@@ -3,12 +3,16 @@ package social.flora.mobile.shell
 import androidx.compose.ui.unit.dp
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.flora.mobile.shell.chrome.FloraChrome
 
 /**
- * Pins `design/layout/mobile/messages.json` to the `messages` grid geometry and
- * the [FloraShellMessagesGrid] constants used by the debug `messages` surface.
+ * Pins `design/layout/mobile/messages.json` to the source messages stack: the
+ * chrome host, one 35 dp swap row (sort/folders or search tags) and the list
+ * viewport down to the frame end, plus the [FloraShellMessagesGrid] constants
+ * used by the debug `messages` surface.
  */
 class FloraShellMessagesGridTest {
 
@@ -42,9 +46,22 @@ class FloraShellMessagesGridTest {
         val text = layoutText()
 
         assertBox(box(text, "top_bar"), left = 0, top = 0, right = 0, height = 17)
-        assertBox(box(text, "search"), left = 4, top = 22, right = 4, height = 15)
-        assertBox(box(text, "sort"), left = 4, top = 40, right = 4, height = 12)
-        assertBox(box(text, "empty"), left = 4, top = 55, right = 4, height = 24)
+        assertBox(box(text, "search"), left = 0, top = 18, right = 0, height = 7)
+        assertBox(box(text, "empty"), left = 0, top = 25, right = 0, height = 131)
+    }
+
+    @Test
+    fun `messages layout merges search and sort into one full-width swap row`() {
+        val text = layoutText()
+
+        assertFalse(text.contains("\"id\": \"sort\""))
+        // Three boxes: top_bar, the swap row and the list viewport.
+        assertEquals(3, Regex("\"id\": \"").findAll(text).count())
+        for (id in listOf("search", "empty")) {
+            val declared = box(text, id)
+            assertEquals(id, 0, declared.left)
+            assertEquals(id, 0, declared.right)
+        }
     }
 
     @Test
@@ -58,21 +75,14 @@ class FloraShellMessagesGridTest {
         assertEquals(topBar.top + topBar.height, boxes.CONTENT_TOP)
 
         val search = box(text, "search")
-        assertEquals(search.left, boxes.INSET_LEFT)
-        assertEquals(search.right, boxes.INSET_RIGHT)
         assertEquals(search.top, boxes.SEARCH_TOP)
         assertEquals(search.height, boxes.SEARCH_HEIGHT)
         assertEquals(search.top - boxes.CONTENT_TOP, boxes.SEARCH_GAP)
 
-        val sort = box(text, "sort")
-        assertEquals(sort.top, boxes.SORT_TOP)
-        assertEquals(sort.height, boxes.SORT_HEIGHT)
-        assertEquals(sort.top - (search.top + search.height), boxes.SORT_GAP)
-
         val empty = box(text, "empty")
         assertEquals(empty.top, boxes.EMPTY_TOP)
         assertEquals(empty.height, boxes.EMPTY_HEIGHT)
-        assertEquals(empty.top - (sort.top + sort.height), boxes.EMPTY_GAP)
+        assertEquals(empty.top - (search.top + search.height), boxes.EMPTY_GAP)
     }
 
     @Test
@@ -83,51 +93,45 @@ class FloraShellMessagesGridTest {
         assertEquals(85.dp, FloraShellGrid.span(boxes.TOP_BAR_TOP, boxes.TOP_BAR_HEIGHT - 1))
         assertEquals(85.dp, FloraShellGrid.edge(boxes.CONTENT_TOP))
 
-        assertEquals(20.dp, FloraShellGrid.cells(boxes.INSET_LEFT))
-        assertEquals(320.dp, FloraShellGrid.span(boxes.INSET_LEFT, 71 - boxes.INSET_RIGHT))
-
-        assertEquals(5, boxes.SEARCH_GAP)
-        assertEquals(110.dp, FloraShellGrid.edge(boxes.SEARCH_TOP))
+        assertEquals(1, boxes.SEARCH_GAP)
+        assertEquals(90.dp, FloraShellGrid.edge(boxes.SEARCH_TOP))
         assertEquals(
-            75.dp,
+            35.dp,
             FloraShellGrid.span(boxes.SEARCH_TOP, boxes.SEARCH_TOP + boxes.SEARCH_HEIGHT - 1),
         )
-        assertEquals(185.dp, FloraShellGrid.edge(boxes.SEARCH_TOP + boxes.SEARCH_HEIGHT))
+        assertEquals(125.dp, FloraShellGrid.edge(boxes.SEARCH_TOP + boxes.SEARCH_HEIGHT))
 
-        assertEquals(3, boxes.SORT_GAP)
-        assertEquals(200.dp, FloraShellGrid.edge(boxes.SORT_TOP))
+        assertEquals(0, boxes.EMPTY_GAP)
+        assertEquals(125.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
         assertEquals(
-            60.dp,
-            FloraShellGrid.span(boxes.SORT_TOP, boxes.SORT_TOP + boxes.SORT_HEIGHT - 1),
-        )
-        assertEquals(260.dp, FloraShellGrid.edge(boxes.SORT_TOP + boxes.SORT_HEIGHT))
-
-        assertEquals(3, boxes.EMPTY_GAP)
-        assertEquals(275.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
-        assertEquals(
-            120.dp,
+            655.dp,
             FloraShellGrid.span(boxes.EMPTY_TOP, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT - 1),
         )
-        assertEquals(395.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
+        assertEquals(780.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
     }
 
     @Test
     fun `messages stack stays inside the declared frame`() {
         val boxes = FloraShellMessagesGrid
 
-        assertTrue(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT <= 156)
+        assertEquals(156, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT)
         assertTrue(boxes.SEARCH_TOP >= boxes.CONTENT_TOP)
-        assertTrue(boxes.SORT_TOP >= boxes.SEARCH_TOP + boxes.SEARCH_HEIGHT)
-        assertTrue(boxes.EMPTY_TOP >= boxes.SORT_TOP + boxes.SORT_HEIGHT)
+        assertEquals(boxes.SEARCH_TOP + boxes.SEARCH_HEIGHT, boxes.EMPTY_TOP)
     }
 
     @Test
-    fun `messages empty box holds four body lines`() {
-        // The source no-conversations empty text wraps to three lines at the
-        // 320dp reference width; Material 3 bodyLarge line height is 24dp.
-        assertTrue(
-            FloraShellGrid.cells(FloraShellMessagesGrid.EMPTY_HEIGHT) >= 96.dp,
+    fun `messages search box is the 35 dp swap row`() {
+        assertEquals(
+            FloraChrome.Metrics.CHIP_STRIP_DP.dp,
+            FloraShellGrid.cells(FloraShellMessagesGrid.SEARCH_HEIGHT),
         )
+    }
+
+    @Test
+    fun `messages empty box holds the list viewport`() {
+        // The viewport starts at cell 25 and reaches the frame end; the empty
+        // hint's 45 dp top margin and the row metrics fit inside it.
+        assertTrue(FloraShellGrid.cells(FloraShellMessagesGrid.EMPTY_HEIGHT) >= 96.dp)
     }
 
     private fun layoutText(): String {

@@ -43,9 +43,9 @@ class FloraShellMusicGenreGridTest {
         val text = layoutText()
 
         assertBox(box(text, "top_bar"), left = 0, top = 0, right = 0, height = 17)
-        assertBox(box(text, "flow"), left = 4, top = 22, right = 4, height = 24)
-        assertBox(box(text, "subgenres"), left = 4, top = 49, right = 4, height = 12)
-        assertBox(box(text, "empty"), left = 4, top = 64, right = 4, height = 24)
+        assertBox(box(text, "flow"), left = 0, top = 22, right = 0, height = 24)
+        assertBox(box(text, "subgenres"), left = 0, top = 48, right = 0, height = 7)
+        assertBox(box(text, "empty"), left = 0, top = 55, right = 0, height = 101)
     }
 
     @Test
@@ -59,18 +59,22 @@ class FloraShellMusicGenreGridTest {
         assertEquals(topBar.top + topBar.height, boxes.CONTENT_TOP)
 
         val flow = box(text, "flow")
-        assertEquals(flow.left, boxes.INSET_LEFT)
-        assertEquals(flow.right, boxes.INSET_RIGHT)
+        assertEquals(0, flow.left)
+        assertEquals(0, flow.right)
         assertEquals(flow.top, boxes.FLOW_TOP)
         assertEquals(flow.height, boxes.FLOW_HEIGHT)
         assertEquals(flow.top - boxes.CONTENT_TOP, boxes.FLOW_GAP)
 
         val subgenres = box(text, "subgenres")
+        assertEquals(0, subgenres.left)
+        assertEquals(0, subgenres.right)
         assertEquals(subgenres.top, boxes.SUBGENRES_TOP)
         assertEquals(subgenres.height, boxes.SUBGENRES_HEIGHT)
         assertEquals(subgenres.top - (flow.top + flow.height), boxes.SUBGENRES_GAP)
 
         val empty = box(text, "empty")
+        assertEquals(0, empty.left)
+        assertEquals(0, empty.right)
         assertEquals(empty.top, boxes.EMPTY_TOP)
         assertEquals(empty.height, boxes.EMPTY_HEIGHT)
         assertEquals(empty.top - (subgenres.top + subgenres.height), boxes.EMPTY_GAP)
@@ -84,9 +88,6 @@ class FloraShellMusicGenreGridTest {
         assertEquals(85.dp, FloraShellGrid.span(boxes.TOP_BAR_TOP, boxes.TOP_BAR_HEIGHT - 1))
         assertEquals(85.dp, FloraShellGrid.edge(boxes.CONTENT_TOP))
 
-        assertEquals(20.dp, FloraShellGrid.cells(boxes.INSET_LEFT))
-        assertEquals(320.dp, FloraShellGrid.span(boxes.INSET_LEFT, 71 - boxes.INSET_RIGHT))
-
         assertEquals(5, boxes.FLOW_GAP)
         assertEquals(110.dp, FloraShellGrid.edge(boxes.FLOW_TOP))
         assertEquals(
@@ -95,27 +96,30 @@ class FloraShellMusicGenreGridTest {
         )
         assertEquals(230.dp, FloraShellGrid.edge(boxes.FLOW_TOP + boxes.FLOW_HEIGHT))
 
-        assertEquals(3, boxes.SUBGENRES_GAP)
-        assertEquals(245.dp, FloraShellGrid.edge(boxes.SUBGENRES_TOP))
+        assertEquals(2, boxes.SUBGENRES_GAP)
+        assertEquals(240.dp, FloraShellGrid.edge(boxes.SUBGENRES_TOP))
         assertEquals(
-            60.dp,
+            35.dp,
             FloraShellGrid.span(
                 boxes.SUBGENRES_TOP,
                 boxes.SUBGENRES_TOP + boxes.SUBGENRES_HEIGHT - 1,
             ),
         )
         assertEquals(
-            305.dp,
+            275.dp,
             FloraShellGrid.edge(boxes.SUBGENRES_TOP + boxes.SUBGENRES_HEIGHT),
         )
 
-        assertEquals(3, boxes.EMPTY_GAP)
-        assertEquals(320.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
+        assertEquals(0, boxes.EMPTY_GAP)
+        assertEquals(275.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
         assertEquals(
-            120.dp,
+            505.dp,
             FloraShellGrid.span(boxes.EMPTY_TOP, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT - 1),
         )
-        assertEquals(440.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
+        assertEquals(780.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
+
+        // Every box spans the full 72-cell frame width.
+        assertEquals(360.dp, FloraShellGrid.span(0, 71))
     }
 
     @Test
@@ -126,15 +130,20 @@ class FloraShellMusicGenreGridTest {
         assertTrue(boxes.FLOW_TOP >= boxes.CONTENT_TOP)
         assertTrue(boxes.SUBGENRES_TOP >= boxes.FLOW_TOP + boxes.FLOW_HEIGHT)
         assertTrue(boxes.EMPTY_TOP >= boxes.SUBGENRES_TOP + boxes.SUBGENRES_HEIGHT)
+        assertEquals(156, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT)
     }
 
     @Test
-    fun `music genre empty box holds four body lines`() {
-        // The source tracks empty text fits one line, and the same 24-cell box
-        // keeps room for the residual collection lists; Material 3 bodyLarge
-        // line height is 24dp.
-        assertTrue(
-            FloraShellGrid.cells(FloraShellMusicGenreGrid.EMPTY_HEIGHT) >= 96.dp,
+    fun `music genre empty box reaches the frame end for the collection viewport`() {
+        assertEquals(
+            505.dp,
+            FloraShellGrid.cells(FloraShellMusicGenreGrid.EMPTY_HEIGHT),
+        )
+        assertEquals(
+            780.dp,
+            FloraShellGrid.edge(
+                FloraShellMusicGenreGrid.EMPTY_TOP + FloraShellMusicGenreGrid.EMPTY_HEIGHT,
+            ),
         )
     }
 

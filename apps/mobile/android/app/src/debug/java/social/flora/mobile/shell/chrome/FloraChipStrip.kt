@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,8 +43,10 @@ import kotlin.math.roundToInt
  * `whiteTemplate`, inactive in `gray`, and a 2 dp accent underline that follows
  * the selected label bounds with a 200 ms energetic settle.
  *
- * Label bounds are measured with `onGloballyPositioned`; no Material TabRow or
- * pager is involved.
+ * The row scrolls horizontally when the chips exceed the viewport (the source
+ * strip pans and follows the pager), while the underline stays anchored to the
+ * selected label inside the scrolled content. Label bounds are measured with
+ * `onGloballyPositioned`; no Material TabRow or pager is involved.
  */
 @Composable
 internal fun FloraChipStrip(
@@ -51,14 +55,15 @@ internal fun FloraChipStrip(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var stripRootX by remember { mutableFloatStateOf(0f) }
+    val scrollState = rememberScrollState()
+    var contentRootX by remember { mutableFloatStateOf(0f) }
     val labelRootXs = remember { mutableStateMapOf<Int, Float>() }
     val labelWidths = remember { mutableStateMapOf<Int, Float>() }
     val underlineX = remember { Animatable(0f) }
     val underlineWidth = remember { Animatable(0f) }
     var measured by remember { mutableStateOf(false) }
 
-    val targetX = (labelRootXs[selectedIndex] ?: stripRootX) - stripRootX
+    val targetX = (labelRootXs[selectedIndex] ?: contentRootX) - contentRootX
     val targetWidth = labelWidths[selectedIndex] ?: 0f
 
     LaunchedEffect(targetX, targetWidth) {
@@ -92,62 +97,72 @@ internal fun FloraChipStrip(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(FloraChrome.Metrics.CHIP_STRIP_DP.dp)
-            .onGloballyPositioned { coordinates ->
-                stripRootX = coordinates.positionInRoot().x
-            },
+            .height(FloraChrome.Metrics.CHIP_STRIP_DP.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(FloraChrome.Metrics.CHIP_STRIP_DP.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            chips.forEachIndexed { index, label ->
-                val selected = index == selectedIndex
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .clickable(
-                            interactionSource = null,
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = { onSelect(index) },
-                        )
-                        .padding(horizontal = 24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        color = if (selected) {
-                            FloraChrome.Colors.WhiteTemplate
-                        } else {
-                            FloraChrome.Colors.Gray
-                        },
-                        fontSize = FloraChrome.Type.CHIP_LABEL_SP.sp,
-                        fontWeight = FontWeight.Light,
-                        letterSpacing = FloraChrome.Type.BODY_TRACKING_SP.sp,
-                        lineHeight = FloraChrome.Type.CHIP_LABEL_SP.sp,
-                        maxLines = 1,
-                        modifier = Modifier.onGloballyPositioned { coordinates ->
-                            labelRootXs[index] = coordinates.positionInRoot().x
-                            labelWidths[index] = coordinates.size.width.toFloat()
-                        },
-                    )
-                }
-            }
-        }
-
         Box(
             modifier = Modifier
-                .offset { IntOffset(underlineX.value.roundToInt(), 0) }
-                .align(Alignment.BottomStart)
-                .width(with(density) { underlineWidth.value.toDp() })
-                .height(2.dp)
-                .background(
-                    color = FloraChrome.Colors.WhiteTemplate,
-                    shape = RoundedCornerShape(1.dp),
-                ),
-        )
+                .fillMaxWidth()
+                .height(FloraChrome.Metrics.CHIP_STRIP_DP.dp)
+                .horizontalScroll(scrollState),
+        ) {
+            Box(
+                modifier = Modifier
+                    .height(FloraChrome.Metrics.CHIP_STRIP_DP.dp)
+                    .onGloballyPositioned { coordinates ->
+                        contentRootX = coordinates.positionInRoot().x
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.height(FloraChrome.Metrics.CHIP_STRIP_DP.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    chips.forEachIndexed { index, label ->
+                        val selected = index == selectedIndex
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .clickable(
+                                    interactionSource = null,
+                                    indication = null,
+                                    role = Role.Tab,
+                                    onClick = { onSelect(index) },
+                                )
+                                .padding(horizontal = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) {
+                                    FloraChrome.Colors.WhiteTemplate
+                                } else {
+                                    FloraChrome.Colors.Gray
+                                },
+                                fontSize = FloraChrome.Type.CHIP_LABEL_SP.sp,
+                                fontWeight = FontWeight.Light,
+                                letterSpacing = FloraChrome.Type.BODY_TRACKING_SP.sp,
+                                lineHeight = FloraChrome.Type.CHIP_LABEL_SP.sp,
+                                maxLines = 1,
+                                modifier = Modifier.onGloballyPositioned { coordinates ->
+                                    labelRootXs[index] = coordinates.positionInRoot().x
+                                    labelWidths[index] = coordinates.size.width.toFloat()
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(underlineX.value.roundToInt(), 0) }
+                        .align(Alignment.BottomStart)
+                        .width(with(density) { underlineWidth.value.toDp() })
+                        .height(2.dp)
+                        .background(
+                            color = FloraChrome.Colors.WhiteTemplate,
+                            shape = RoundedCornerShape(1.dp),
+                        ),
+                )
+            }
+        }
     }
 }

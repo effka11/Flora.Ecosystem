@@ -52,10 +52,12 @@ import social.flora.mobile.shell.auth.DebugShellAuthGateway
 import social.flora.mobile.shell.auth.ShellSessionController
 import social.flora.mobile.shell.auth.ShellSessionState
 import social.flora.mobile.shell.chrome.FloraChrome
+import social.flora.mobile.shell.chrome.FloraDetailHeader
 import social.flora.mobile.shell.chrome.FloraDrawer
 import social.flora.mobile.shell.chrome.FloraSurfaceHeader
 import social.flora.mobile.shell.chrome.FloraSurfaceTab
 import social.flora.mobile.shell.chrome.FloraTabBar
+import social.flora.mobile.shell.chrome.FloraThreadHeader
 import social.flora.mobile.shell.chrome.surfaceTabOrNull
 
 /**
@@ -231,7 +233,10 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
                         onBack = { onScreenChange(FloraShellScreen.SignIn) },
                     )
 
-                    FloraShellScreen.Notifications -> NotificationsScreen(modifier = contentModifier)
+                    FloraShellScreen.Notifications -> NotificationsScreen(
+                        modifier = fullFrameModifier,
+                        searchQuery = chromeSearchQuery,
+                    )
 
                     FloraShellScreen.Feed -> FeedScreen(
                         modifier = fullFrameModifier,
@@ -250,17 +255,23 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
                         searchQuery = chromeSearchQuery,
                     )
 
-                    FloraShellScreen.People -> PeopleScreen(modifier = contentModifier)
+                    FloraShellScreen.People -> PeopleScreen(
+                        modifier = fullFrameModifier,
+                        searchQuery = chromeSearchQuery,
+                    )
 
-                    FloraShellScreen.Music -> MusicScreen(modifier = contentModifier)
+                    FloraShellScreen.Music -> MusicScreen(
+                        modifier = fullFrameModifier,
+                        searchQuery = chromeSearchQuery,
+                    )
 
-                    FloraShellScreen.MusicGenre -> MusicGenreScreen(modifier = contentModifier)
+                    FloraShellScreen.MusicGenre -> MusicGenreScreen(modifier = fullFrameModifier)
 
-                    FloraShellScreen.MusicSubgenre -> MusicSubgenreScreen(modifier = contentModifier)
+                    FloraShellScreen.MusicSubgenre -> MusicSubgenreScreen(modifier = fullFrameModifier)
 
-                    FloraShellScreen.MusicArtist -> MusicArtistScreen(modifier = contentModifier)
+                    FloraShellScreen.MusicArtist -> MusicArtistScreen(modifier = fullFrameModifier)
 
-                    FloraShellScreen.MusicPlaylist -> MusicPlaylistScreen(modifier = contentModifier)
+                    FloraShellScreen.MusicPlaylist -> MusicPlaylistScreen(modifier = fullFrameModifier)
 
                     FloraShellScreen.Profile -> ProfileScreen(modifier = fullFrameModifier)
 
@@ -270,7 +281,10 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
 
                     FloraShellScreen.Community -> CommunityScreen(modifier = fullFrameModifier)
 
-                    FloraShellScreen.Messages -> MessagesScreen(modifier = contentModifier)
+                    FloraShellScreen.Messages -> MessagesScreen(
+                        modifier = fullFrameModifier,
+                        searchQuery = chromeSearchQuery,
+                    )
 
                     FloraShellScreen.MessagesThread -> MessagesThreadScreen(modifier = contentModifier)
                 }
@@ -337,6 +351,54 @@ private fun ShellTopBar(
             onSearchQueryChange = onSearchQueryChange,
             onMenu = onMenu,
             onCreate = {},
+        )
+        return
+    }
+    if (screen == FloraShellScreen.Contribute) {
+        ChromeHostBox {
+            key(screen) {
+                FloraSurfaceHeader(
+                    title = stringResource(R.string.flora_shell_contribute_bar_title),
+                    onMenu = onMenu,
+                    modifier = Modifier.statusBarsPadding().padding(top = 15.dp),
+                )
+            }
+        }
+        return
+    }
+    if (screen == FloraShellScreen.MessagesThread) {
+        ChromeHostBox {
+            FloraThreadHeader(
+                onBack = onBack,
+                onMore = {},
+            )
+        }
+        return
+    }
+    if (
+        screen == FloraShellScreen.MusicArtist ||
+        screen == FloraShellScreen.MusicGenre ||
+        screen == FloraShellScreen.MusicPlaylist ||
+        screen == FloraShellScreen.MusicSubgenre
+    ) {
+        ChromeHostBox {
+            FloraDetailHeader(
+                screen = screen,
+                onBack = onBack,
+            )
+        }
+        return
+    }
+    if (screen == FloraShellScreen.People) {
+        SearchHeaderTopBar(
+            key = screen,
+            title = stringResource(R.string.flora_shell_people_bar_title),
+            searchPlaceholder = stringResource(R.string.flora_shell_people_search_placeholder),
+            createContentDescription = null,
+            searchQuery = searchQuery,
+            onSearchQueryChange = onSearchQueryChange,
+            onMenu = onMenu,
+            onCreate = null,
         )
         return
     }

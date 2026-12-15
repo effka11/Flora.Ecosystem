@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wave 188 music-subgenre detail fixture strings from
+     apps/mobile/app/(tabs)/music/genre/[genreId]/[subgenreId].tsx. The Expo
+     screen has no locale split, so both catalogs carry the same verbatim
+     Russian text. -->
+<resources>
+    <string name="flora_shell_music_subgenre_flow_title_punk">Панк: поток</string>
+    <string name="flora_shell_music_subgenre_collection_popular">Популярное в поджанре</string>
+    <string name="flora_shell_music_subgenre_collection_new">Новое</string>
+    <string name="flora_shell_music_subgenre_fixture_track_morning_title">Утренний свет</string>
+    <string name="flora_shell_music_subgenre_fixture_track_morning_artist">Лев</string>
+</resources>

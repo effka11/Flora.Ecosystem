@@ -3,13 +3,15 @@ package social.flora.mobile.shell
 import androidx.compose.ui.unit.dp
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * Pins `design/layout/mobile/messages_thread.json` to the `messages_thread` grid
  * geometry and the [FloraShellMessagesThreadGrid] constants used by the debug
- * `messages_thread` surface.
+ * `messages_thread` surface: the chrome host, the full-width message list
+ * viewport and the composer strip above the navigation inset.
  */
 class FloraShellMessagesThreadGridTest {
 
@@ -43,8 +45,23 @@ class FloraShellMessagesThreadGridTest {
         val text = layoutText()
 
         assertBox(box(text, "top_bar"), left = 0, top = 0, right = 0, height = 17)
-        assertBox(box(text, "empty"), left = 4, top = 68, right = 4, height = 24)
+        assertBox(box(text, "empty"), left = 0, top = 18, right = 0, height = 113)
         assertBox(box(text, "composer"), left = 0, top = 131, right = 0, height = 15)
+    }
+
+    @Test
+    fun `messages thread layout has three full-width boxes`() {
+        val text = layoutText()
+
+        assertFalse(text.contains("\"id\": \"search\""))
+        assertFalse(text.contains("\"id\": \"tabs\""))
+        // Three boxes: top_bar, the list viewport and the composer strip.
+        assertEquals(3, Regex("\"id\": \"").findAll(text).count())
+        for (id in listOf("empty", "composer")) {
+            val declared = box(text, id)
+            assertEquals(id, 0, declared.left)
+            assertEquals(id, 0, declared.right)
+        }
     }
 
     @Test
@@ -58,8 +75,6 @@ class FloraShellMessagesThreadGridTest {
         assertEquals(topBar.top + topBar.height, boxes.CONTENT_TOP)
 
         val empty = box(text, "empty")
-        assertEquals(empty.left, boxes.INSET_LEFT)
-        assertEquals(empty.right, boxes.INSET_RIGHT)
         assertEquals(empty.top, boxes.EMPTY_TOP)
         assertEquals(empty.height, boxes.EMPTY_HEIGHT)
         assertEquals(empty.top - boxes.CONTENT_TOP, boxes.EMPTY_GAP)
@@ -67,7 +82,7 @@ class FloraShellMessagesThreadGridTest {
         val composer = box(text, "composer")
         assertEquals(composer.top, boxes.COMPOSER_TOP)
         assertEquals(composer.height, boxes.COMPOSER_HEIGHT)
-        assertEquals(39, boxes.COMPOSER_GAP)
+        assertEquals(composer.top - (empty.top + empty.height), boxes.COMPOSER_GAP)
     }
 
     @Test
@@ -78,17 +93,15 @@ class FloraShellMessagesThreadGridTest {
         assertEquals(85.dp, FloraShellGrid.span(boxes.TOP_BAR_TOP, boxes.TOP_BAR_HEIGHT - 1))
         assertEquals(85.dp, FloraShellGrid.edge(boxes.CONTENT_TOP))
 
-        assertEquals(20.dp, FloraShellGrid.cells(boxes.INSET_LEFT))
-        assertEquals(320.dp, FloraShellGrid.span(boxes.INSET_LEFT, 71 - boxes.INSET_RIGHT))
-
-        assertEquals(51, boxes.EMPTY_GAP)
-        assertEquals(340.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
+        assertEquals(1, boxes.EMPTY_GAP)
+        assertEquals(90.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
         assertEquals(
-            120.dp,
+            565.dp,
             FloraShellGrid.span(boxes.EMPTY_TOP, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT - 1),
         )
-        assertEquals(460.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
+        assertEquals(655.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
 
+        assertEquals(0, boxes.COMPOSER_GAP)
         assertEquals(655.dp, FloraShellGrid.edge(boxes.COMPOSER_TOP))
         assertEquals(
             75.dp,
@@ -98,7 +111,16 @@ class FloraShellMessagesThreadGridTest {
             ),
         )
         assertEquals(730.dp, FloraShellGrid.edge(boxes.COMPOSER_TOP + boxes.COMPOSER_HEIGHT))
-        assertEquals(195.dp, FloraShellGrid.cells(boxes.COMPOSER_GAP))
+        assertEquals(0.dp, FloraShellGrid.cells(boxes.COMPOSER_GAP))
+    }
+
+    @Test
+    fun `messages thread list viewport fills the space above the composer`() {
+        val boxes = FloraShellMessagesThreadGrid
+
+        assertEquals(boxes.COMPOSER_TOP, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT)
+        assertTrue(boxes.EMPTY_TOP >= boxes.CONTENT_TOP)
+        assertTrue(FloraShellGrid.cells(boxes.EMPTY_HEIGHT) >= 96.dp)
     }
 
     @Test
