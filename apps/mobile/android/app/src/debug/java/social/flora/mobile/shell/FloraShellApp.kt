@@ -1,11 +1,20 @@
 package social.flora.mobile.shell
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
@@ -19,7 +28,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -27,26 +38,42 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import social.flora.mobile.R
 import social.flora.mobile.shell.auth.DebugShellAuthGateway
 import social.flora.mobile.shell.auth.ShellSessionController
 import social.flora.mobile.shell.auth.ShellSessionState
+import social.flora.mobile.shell.chrome.FloraChrome
+import social.flora.mobile.shell.chrome.FloraDrawer
+import social.flora.mobile.shell.chrome.FloraSurfaceHeader
+import social.flora.mobile.shell.chrome.FloraSurfaceTab
+import social.flora.mobile.shell.chrome.FloraTabBar
+import social.flora.mobile.shell.chrome.surfaceTabOrNull
 
 /**
  * Debug-only native shell: Welcome -> SignIn/Register/Tabs/About/NotFound/
  * UpgradeRequired/Contribute/CompleteProfile/Notifications/Feed/FeedCompose/
  * CommunitySettings/Communities/People/Music/MusicGenre/MusicSubgenre/
- * MusicArtist/MusicPlaylist/Profile/ProfileUsername/Settings over a pure session
- * reducer.
+ * MusicArtist/MusicPlaylist/Profile/ProfileUsername/Settings/Community/
+ * Messages/MessagesThread over a pure session reducer.
  * Authentication is not implemented; [DebugShellAuthGateway] always reports
  * `Unavailable` until the DPoP token-binding gate closes.
+ *
+ * The shell chrome (`shell/chrome`) mirrors the Expo reference: the five tab
+ * surfaces (feed, music, messages, notifications, profile) get the source
+ * surface header inside the 17-cell `top_bar`, an absolute bottom [FloraTabBar]
+ * and the hamburger [FloraDrawer]; a switch between two tab surfaces plays the
+ * cover -> reveal transition (1 -> 20 ms delay -> 450 ms fade), every other
+ * route change fades the content in over 180 ms. Secondary screens keep the
+ * Material top bar.
  *
  * Navigation state is hoisted to the host (`FloraShellActivity`), so the
  * debug-only `flora_shell_screen` intent extra can start and re-target the shell
@@ -62,139 +89,371 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
     val scope = rememberCoroutineScope()
 
     var tab by remember { mutableStateOf(FloraShellTab.Chats) }
+    var drawerOpen by remember { mutableStateOf(false) }
+    // The header search query is hoisted so tab surfaces can filter their
+    // fixture content; each surface starts with an empty query.
+    var chromeSearchQuery by remember(screen) { mutableStateOf("") }
+    var previousScreen by remember { mutableStateOf(screen) }
+    val coverAlpha = remember { Animatable(0f) }
+    val contentAlpha = remember { Animatable(1f) }
 
     fun returnToWelcome() {
         onScreenChange(FloraShellScreen.Welcome)
     }
 
-    BackHandler(enabled = screen != FloraShellScreen.Welcome) {
-        returnToWelcome()
-    }
-
-    Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .semantics { testTagsAsResourceId = true }
-            .testTag("shell_root"),
-        topBar = {
-            TopAppBar(
-                modifier = Modifier
-                    .height(FloraShellGrid.cells(FloraShellGrid.TOP_BAR_HEIGHT))
-                    .testTag("top_bar"),
-                title = { Text(titleFor(screen)) },
-                navigationIcon = {
-                    if (screen != FloraShellScreen.Welcome && screen != FloraShellScreen.Tabs) {
-                        IconButton(onClick = { returnToWelcome() }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.flora_shell_back),
-                            )
-                        }
-                    }
-                },
-            )
-        },
-        bottomBar = {
-            if (screen == FloraShellScreen.Tabs) {
-                FloraShellTabBar(selected = tab, onSelect = { tab = it })
-            }
-        },
-    ) { innerPadding ->
-        val contentModifier = Modifier
-            .fillMaxSize()
-            .padding(innerPadding)
-        // The settings hub is laid out against the full 156-cell frame
-        // (`design/layout/mobile/settings.json` ends at cell 153), so the
-        // navigation-bar inset must not shrink its declared rows.
-        val fullFrameModifier = Modifier
-            .fillMaxSize()
-            .padding(top = innerPadding.calculateTopPadding())
-        when (screen) {
-            FloraShellScreen.Welcome -> WelcomeScreen(
-                modifier = contentModifier,
-                onSignIn = { onScreenChange(FloraShellScreen.SignIn) },
-                onContinue = { onScreenChange(FloraShellScreen.Tabs) },
-                onAbout = { onScreenChange(FloraShellScreen.About) },
-            )
-
-            FloraShellScreen.SignIn -> SignInScreen(
-                modifier = contentModifier,
-                session = session.value,
-                onSubmit = { email, password ->
-                    scope.launch { controller.signIn(email, password) }
-                },
-            )
-
-            FloraShellScreen.Register -> RegisterScreen(
-                modifier = contentModifier,
-                onSignIn = { onScreenChange(REGISTER_FOOTER_TARGET) },
-            )
-
-            FloraShellScreen.Tabs -> TabsScreen(
-                modifier = contentModifier,
-                tab = tab,
-                session = session.value,
-                onSignIn = { onScreenChange(FloraShellScreen.SignIn) },
-                onSignOut = {
-                    controller.signOut()
-                    returnToWelcome()
-                },
-            )
-
-            FloraShellScreen.About -> AboutScreen(modifier = contentModifier)
-
-            FloraShellScreen.NotFound -> NotFoundScreen(
-                modifier = contentModifier,
-                onHome = { returnToWelcome() },
-            )
-
-            FloraShellScreen.UpgradeRequired -> UpgradeRequiredScreen(modifier = contentModifier)
-
-            FloraShellScreen.Contribute -> ContributeScreen(modifier = contentModifier)
-
-            FloraShellScreen.CompleteProfile -> CompleteProfileScreen(
-                modifier = contentModifier,
-                onBack = { onScreenChange(FloraShellScreen.SignIn) },
-            )
-
-            FloraShellScreen.Notifications -> NotificationsScreen(modifier = contentModifier)
-
-            FloraShellScreen.Feed -> FeedScreen(modifier = contentModifier)
-
-            FloraShellScreen.FeedCompose -> FeedComposeScreen(modifier = contentModifier)
-
-            FloraShellScreen.CommunitySettings -> CommunitySettingsScreen(
-                modifier = contentModifier,
-                onBack = { onScreenChange(COMMUNITY_SETTINGS_BACK_TARGET) },
-            )
-
-            FloraShellScreen.Communities -> CommunitiesScreen(modifier = contentModifier)
-
-            FloraShellScreen.People -> PeopleScreen(modifier = contentModifier)
-
-            FloraShellScreen.Music -> MusicScreen(modifier = contentModifier)
-
-            FloraShellScreen.MusicGenre -> MusicGenreScreen(modifier = contentModifier)
-
-            FloraShellScreen.MusicSubgenre -> MusicSubgenreScreen(modifier = contentModifier)
-
-            FloraShellScreen.MusicArtist -> MusicArtistScreen(modifier = contentModifier)
-
-            FloraShellScreen.MusicPlaylist -> MusicPlaylistScreen(modifier = contentModifier)
-
-            FloraShellScreen.Profile -> ProfileScreen(modifier = contentModifier)
-
-            FloraShellScreen.ProfileUsername -> ProfileUsernameScreen(modifier = contentModifier)
-
-            FloraShellScreen.Settings -> SettingsScreen(modifier = fullFrameModifier)
-
-            FloraShellScreen.Community -> CommunityScreen(modifier = contentModifier)
-
-            FloraShellScreen.Messages -> MessagesScreen(modifier = contentModifier)
-
-            FloraShellScreen.MessagesThread -> MessagesThreadScreen(modifier = contentModifier)
+    BackHandler(enabled = drawerOpen || screen != FloraShellScreen.Welcome) {
+        if (drawerOpen) {
+            drawerOpen = false
+        } else {
+            returnToWelcome()
         }
     }
+
+    LaunchedEffect(screen) {
+        val previous = previousScreen
+        previousScreen = screen
+        if (previous == screen) return@LaunchedEffect
+        val previousTab = previous.surfaceTabOrNull()
+        val nextTab = screen.surfaceTabOrNull()
+        if (previousTab != null && nextTab != null) {
+            contentAlpha.snapTo(1f)
+            coverAlpha.snapTo(1f)
+            delay(FloraChrome.Motion.TAB_DELAY_MS.toLong())
+            coverAlpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = FloraChrome.Motion.TAB_REVEAL_MS,
+                    easing = FloraChrome.EnergeticOpenEasing,
+                ),
+            )
+        } else {
+            coverAlpha.snapTo(0f)
+            contentAlpha.snapTo(0f)
+            contentAlpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = FloraChrome.Motion.ROUTE_FADE_MS,
+                    easing = FloraChrome.EnergeticOpenEasing,
+                ),
+            )
+        }
+    }
+
+    val navigationBarBottom = WindowInsets.navigationBars
+        .asPaddingValues()
+        .calculateBottomPadding()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .semantics { testTagsAsResourceId = true },
+    ) {
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .semantics { testTagsAsResourceId = true }
+                .testTag("shell_root"),
+            topBar = {
+                ShellTopBar(
+                    screen = screen,
+                    searchQuery = chromeSearchQuery,
+                    onSearchQueryChange = { chromeSearchQuery = it },
+                    onMenu = { drawerOpen = true },
+                    onBack = { returnToWelcome() },
+                    onScreenChange = onScreenChange,
+                )
+            },
+            bottomBar = {
+                if (screen == FloraShellScreen.Tabs) {
+                    FloraShellTabBar(selected = tab, onSelect = { tab = it })
+                }
+            },
+        ) { innerPadding ->
+            val contentModifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+            // The settings hub is laid out against the full 156-cell frame
+            // (`design/layout/mobile/settings.json` ends at cell 153), so the
+            // navigation-bar inset must not shrink its declared rows.
+            val fullFrameModifier = Modifier
+                .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding())
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = contentAlpha.value },
+            ) {
+                when (screen) {
+                    FloraShellScreen.Welcome -> WelcomeScreen(
+                        modifier = contentModifier,
+                        onSignIn = { onScreenChange(FloraShellScreen.SignIn) },
+                        onContinue = { onScreenChange(FloraShellScreen.Tabs) },
+                        onAbout = { onScreenChange(FloraShellScreen.About) },
+                    )
+
+                    FloraShellScreen.SignIn -> SignInScreen(
+                        modifier = contentModifier,
+                        session = session.value,
+                        onSubmit = { email, password ->
+                            scope.launch { controller.signIn(email, password) }
+                        },
+                    )
+
+                    FloraShellScreen.Register -> RegisterScreen(
+                        modifier = contentModifier,
+                        onSignIn = { onScreenChange(REGISTER_FOOTER_TARGET) },
+                    )
+
+                    FloraShellScreen.Tabs -> TabsScreen(
+                        modifier = contentModifier,
+                        tab = tab,
+                        session = session.value,
+                        onSignIn = { onScreenChange(FloraShellScreen.SignIn) },
+                        onSignOut = {
+                            controller.signOut()
+                            returnToWelcome()
+                        },
+                    )
+
+                    FloraShellScreen.About -> AboutScreen(modifier = contentModifier)
+
+                    FloraShellScreen.NotFound -> NotFoundScreen(
+                        modifier = contentModifier,
+                        onHome = { returnToWelcome() },
+                    )
+
+                    FloraShellScreen.UpgradeRequired -> UpgradeRequiredScreen(modifier = contentModifier)
+
+                    FloraShellScreen.Contribute -> ContributeScreen(modifier = contentModifier)
+
+                    FloraShellScreen.CompleteProfile -> CompleteProfileScreen(
+                        modifier = contentModifier,
+                        onBack = { onScreenChange(FloraShellScreen.SignIn) },
+                    )
+
+                    FloraShellScreen.Notifications -> NotificationsScreen(modifier = contentModifier)
+
+                    FloraShellScreen.Feed -> FeedScreen(
+                        modifier = fullFrameModifier,
+                        searchQuery = chromeSearchQuery,
+                    )
+
+                    FloraShellScreen.FeedCompose -> FeedComposeScreen(modifier = contentModifier)
+
+                    FloraShellScreen.CommunitySettings -> CommunitySettingsScreen(
+                        modifier = contentModifier,
+                        onBack = { onScreenChange(COMMUNITY_SETTINGS_BACK_TARGET) },
+                    )
+
+                    FloraShellScreen.Communities -> CommunitiesScreen(
+                        modifier = fullFrameModifier,
+                        searchQuery = chromeSearchQuery,
+                    )
+
+                    FloraShellScreen.People -> PeopleScreen(modifier = contentModifier)
+
+                    FloraShellScreen.Music -> MusicScreen(modifier = contentModifier)
+
+                    FloraShellScreen.MusicGenre -> MusicGenreScreen(modifier = contentModifier)
+
+                    FloraShellScreen.MusicSubgenre -> MusicSubgenreScreen(modifier = contentModifier)
+
+                    FloraShellScreen.MusicArtist -> MusicArtistScreen(modifier = contentModifier)
+
+                    FloraShellScreen.MusicPlaylist -> MusicPlaylistScreen(modifier = contentModifier)
+
+                    FloraShellScreen.Profile -> ProfileScreen(modifier = fullFrameModifier)
+
+                    FloraShellScreen.ProfileUsername -> ProfileUsernameScreen(modifier = fullFrameModifier)
+
+                    FloraShellScreen.Settings -> SettingsScreen(modifier = fullFrameModifier)
+
+                    FloraShellScreen.Community -> CommunityScreen(modifier = fullFrameModifier)
+
+                    FloraShellScreen.Messages -> MessagesScreen(modifier = contentModifier)
+
+                    FloraShellScreen.MessagesThread -> MessagesThreadScreen(modifier = contentModifier)
+                }
+            }
+        }
+
+        // Tab switch cover: opaque `bg` from the top edge down to the tab bar
+        // (59 dp + navigation-bar inset); the tab bar stays visible above it.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    bottom = (FloraChrome.Metrics.TAB_BAR_DP + FloraChrome.Metrics.TAB_BAR_TOP_PAD_DP).dp +
+                        navigationBarBottom,
+                )
+                .graphicsLayer { alpha = coverAlpha.value }
+                .background(FloraChrome.Colors.Bg),
+        )
+
+        screen.surfaceTabOrNull()?.let { surfaceTab ->
+            FloraTabBar(
+                selected = surfaceTab,
+                onSelect = { onScreenChange(it.screen) },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+
+        FloraDrawer(
+            open = drawerOpen,
+            onDismiss = { drawerOpen = false },
+            onNavigate = onScreenChange,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShellTopBar(
+    screen: FloraShellScreen,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onMenu: () -> Unit,
+    onBack: () -> Unit,
+    onScreenChange: (FloraShellScreen) -> Unit,
+) {
+    val tab = screen.surfaceTabOrNull()
+    if (tab != null) {
+        TabSurfaceTopBar(
+            tab = tab,
+            searchQuery = searchQuery,
+            onSearchQueryChange = onSearchQueryChange,
+            onMenu = onMenu,
+            onScreenChange = onScreenChange,
+        )
+        return
+    }
+    if (screen == FloraShellScreen.Communities) {
+        SearchHeaderTopBar(
+            key = screen,
+            title = stringResource(R.string.flora_shell_communities_bar_title),
+            searchPlaceholder = stringResource(R.string.flora_shell_communities_search_placeholder),
+            createContentDescription = stringResource(R.string.flora_shell_communities_create),
+            searchQuery = searchQuery,
+            onSearchQueryChange = onSearchQueryChange,
+            onMenu = onMenu,
+            onCreate = {},
+        )
+        return
+    }
+    if (screen == FloraShellScreen.ProfileUsername || screen == FloraShellScreen.Community) {
+        ChromeHostBox()
+        return
+    }
+    TopAppBar(
+        modifier = Modifier
+            .height(FloraShellGrid.cells(FloraShellGrid.TOP_BAR_HEIGHT))
+            .testTag("top_bar"),
+        title = { Text(titleFor(screen)) },
+        navigationIcon = {
+            if (screen != FloraShellScreen.Welcome && screen != FloraShellScreen.Tabs) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.flora_shell_back),
+                    )
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun ChromeHostBox(content: @Composable () -> Unit = {}) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(FloraShellGrid.cells(FloraShellGrid.TOP_BAR_HEIGHT))
+            .testTag("top_bar"),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun SearchHeaderTopBar(
+    key: Any,
+    title: String,
+    searchPlaceholder: String?,
+    createContentDescription: String?,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onMenu: () -> Unit,
+    onCreate: (() -> Unit)?,
+) {
+    ChromeHostBox {
+        if (searchPlaceholder != null) {
+            key(key) {
+                FloraSurfaceHeader(
+                    title = title,
+                    onMenu = onMenu,
+                    modifier = Modifier.statusBarsPadding().padding(top = 15.dp),
+                    searchPlaceholder = searchPlaceholder,
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = onSearchQueryChange,
+                    onCreate = onCreate,
+                    createContentDescription = createContentDescription,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabSurfaceTopBar(
+    tab: FloraSurfaceTab,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onMenu: () -> Unit,
+    onScreenChange: (FloraShellScreen) -> Unit,
+) {
+    val searchPlaceholderRes = tab.searchPlaceholderResOrNull()
+    val createDescriptionRes = tab.createContentDescriptionResOrNull()
+    SearchHeaderTopBar(
+        key = tab,
+        title = stringResource(tab.labelRes),
+        searchPlaceholder = searchPlaceholderRes?.let { stringResource(it) },
+        createContentDescription = createDescriptionRes?.let { stringResource(it) },
+        searchQuery = searchQuery,
+        onSearchQueryChange = onSearchQueryChange,
+        onMenu = onMenu,
+        onCreate = when (tab) {
+            FloraSurfaceTab.Feed -> {
+                { onScreenChange(FloraShellScreen.FeedCompose) }
+            }
+
+            FloraSurfaceTab.Music,
+            FloraSurfaceTab.Messages,
+            -> {
+                {}
+            }
+
+            FloraSurfaceTab.Notifications,
+            FloraSurfaceTab.Profile,
+            -> null
+        },
+    )
+}
+
+private fun FloraSurfaceTab.searchPlaceholderResOrNull(): Int? = when (this) {
+    FloraSurfaceTab.Feed -> R.string.flora_shell_feed_search_placeholder
+    FloraSurfaceTab.Music -> R.string.flora_shell_music_search_placeholder
+    FloraSurfaceTab.Messages -> R.string.flora_shell_messages_search_placeholder
+    FloraSurfaceTab.Notifications -> R.string.flora_shell_notifications_search_placeholder
+    FloraSurfaceTab.Profile -> null
+}
+
+private fun FloraSurfaceTab.createContentDescriptionResOrNull(): Int? = when (this) {
+    FloraSurfaceTab.Feed -> R.string.flora_shell_feed_create
+    FloraSurfaceTab.Music -> R.string.flora_shell_music_create
+    FloraSurfaceTab.Messages -> R.string.flora_shell_messages_create
+    FloraSurfaceTab.Notifications,
+    FloraSurfaceTab.Profile,
+    -> null
 }
 
 @Composable

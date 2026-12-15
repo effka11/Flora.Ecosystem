@@ -3,13 +3,15 @@ package social.flora.mobile.shell
 import androidx.compose.ui.unit.dp
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pins `design/layout/mobile/community.json` to the `community` grid geometry
- * and the [FloraShellCommunityGrid] constants used by the debug `community`
- * surface.
+ * Pins `design/layout/mobile/community.json` to the source community stack:
+ * the transparent chrome host, the community card header and the post list
+ * viewport down to the frame end, plus the [FloraShellCommunityGrid] constants
+ * used by the debug `community` surface.
  */
 class FloraShellCommunityGridTest {
 
@@ -43,9 +45,22 @@ class FloraShellCommunityGridTest {
         val text = layoutText()
 
         assertBox(box(text, "top_bar"), left = 0, top = 0, right = 0, height = 17)
-        assertBox(box(text, "header"), left = 4, top = 22, right = 4, height = 28)
-        assertBox(box(text, "heading"), left = 4, top = 53, right = 4, height = 12)
-        assertBox(box(text, "empty"), left = 4, top = 68, right = 4, height = 24)
+        assertBox(box(text, "header"), left = 0, top = 18, right = 0, height = 65)
+        assertBox(box(text, "empty"), left = 0, top = 83, right = 0, height = 73)
+    }
+
+    @Test
+    fun `community layout has full-width content and no heading box`() {
+        val text = layoutText()
+
+        assertFalse(text.contains("\"id\": \"heading\""))
+        // Three boxes: top_bar, the community card and the post viewport.
+        assertEquals(3, Regex("\"id\": \"").findAll(text).count())
+        for (id in listOf("header", "empty")) {
+            val declared = box(text, id)
+            assertEquals(id, 0, declared.left)
+            assertEquals(id, 0, declared.right)
+        }
     }
 
     @Test
@@ -59,21 +74,14 @@ class FloraShellCommunityGridTest {
         assertEquals(topBar.top + topBar.height, boxes.CONTENT_TOP)
 
         val header = box(text, "header")
-        assertEquals(header.left, boxes.INSET_LEFT)
-        assertEquals(header.right, boxes.INSET_RIGHT)
         assertEquals(header.top, boxes.HEADER_TOP)
         assertEquals(header.height, boxes.HEADER_HEIGHT)
         assertEquals(header.top - boxes.CONTENT_TOP, boxes.HEADER_GAP)
 
-        val heading = box(text, "heading")
-        assertEquals(heading.top, boxes.HEADING_TOP)
-        assertEquals(heading.height, boxes.HEADING_HEIGHT)
-        assertEquals(heading.top - (header.top + header.height), boxes.HEADING_GAP)
-
         val empty = box(text, "empty")
         assertEquals(empty.top, boxes.EMPTY_TOP)
         assertEquals(empty.height, boxes.EMPTY_HEIGHT)
-        assertEquals(empty.top - (heading.top + heading.height), boxes.EMPTY_GAP)
+        assertEquals(empty.top - (header.top + header.height), boxes.EMPTY_GAP)
     }
 
     @Test
@@ -84,58 +92,30 @@ class FloraShellCommunityGridTest {
         assertEquals(85.dp, FloraShellGrid.span(boxes.TOP_BAR_TOP, boxes.TOP_BAR_HEIGHT - 1))
         assertEquals(85.dp, FloraShellGrid.edge(boxes.CONTENT_TOP))
 
-        assertEquals(20.dp, FloraShellGrid.cells(boxes.INSET_LEFT))
-        assertEquals(320.dp, FloraShellGrid.span(boxes.INSET_LEFT, 71 - boxes.INSET_RIGHT))
-
-        assertEquals(5, boxes.HEADER_GAP)
-        assertEquals(110.dp, FloraShellGrid.edge(boxes.HEADER_TOP))
-        assertEquals(
-            140.dp,
-            FloraShellGrid.span(boxes.HEADER_TOP, boxes.HEADER_TOP + boxes.HEADER_HEIGHT - 1),
-        )
-        assertEquals(250.dp, FloraShellGrid.edge(boxes.HEADER_TOP + boxes.HEADER_HEIGHT))
-
-        assertEquals(3, boxes.HEADING_GAP)
-        assertEquals(265.dp, FloraShellGrid.edge(boxes.HEADING_TOP))
-        assertEquals(
-            60.dp,
-            FloraShellGrid.span(
-                boxes.HEADING_TOP,
-                boxes.HEADING_TOP + boxes.HEADING_HEIGHT - 1,
-            ),
-        )
+        assertEquals(1, boxes.HEADER_GAP)
+        assertEquals(90.dp, FloraShellGrid.edge(boxes.HEADER_TOP))
         assertEquals(
             325.dp,
-            FloraShellGrid.edge(boxes.HEADING_TOP + boxes.HEADING_HEIGHT),
+            FloraShellGrid.span(boxes.HEADER_TOP, boxes.HEADER_TOP + boxes.HEADER_HEIGHT - 1),
         )
+        assertEquals(415.dp, FloraShellGrid.edge(boxes.HEADER_TOP + boxes.HEADER_HEIGHT))
 
-        assertEquals(3, boxes.EMPTY_GAP)
-        assertEquals(340.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
+        assertEquals(0, boxes.EMPTY_GAP)
+        assertEquals(415.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
         assertEquals(
-            120.dp,
+            365.dp,
             FloraShellGrid.span(boxes.EMPTY_TOP, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT - 1),
         )
-        assertEquals(460.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
+        assertEquals(780.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
     }
 
     @Test
     fun `community stack stays inside the declared frame`() {
         val boxes = FloraShellCommunityGrid
 
-        assertTrue(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT <= 156)
+        assertEquals(156, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT)
         assertTrue(boxes.HEADER_TOP >= boxes.CONTENT_TOP)
-        assertTrue(boxes.HEADING_TOP >= boxes.HEADER_TOP + boxes.HEADER_HEIGHT)
-        assertTrue(boxes.EMPTY_TOP >= boxes.HEADING_TOP + boxes.HEADING_HEIGHT)
-    }
-
-    @Test
-    fun `community empty box holds four body lines`() {
-        // The source posts empty text fits one line, and the same 24-cell box
-        // keeps room for the residual post list; Material 3 bodyLarge line
-        // height is 24dp.
-        assertTrue(
-            FloraShellGrid.cells(FloraShellCommunityGrid.EMPTY_HEIGHT) >= 96.dp,
-        )
+        assertEquals(boxes.HEADER_TOP + boxes.HEADER_HEIGHT, boxes.EMPTY_TOP)
     }
 
     private fun layoutText(): String {

@@ -3,12 +3,15 @@ package social.flora.mobile.shell
 import androidx.compose.ui.unit.dp
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.flora.mobile.shell.chrome.FloraChrome
 
 /**
- * Pins `design/layout/mobile/feed.json` to the `people` grid geometry and the
- * [FloraShellFeedGrid] constants used by the debug `feed` surface.
+ * Pins `design/layout/mobile/feed.json` to the source feed stack: the chrome
+ * host, one 35 dp swap row and the list viewport down to the frame end, plus
+ * the [FloraShellFeedGrid] constants used by the debug `feed` surface.
  */
 class FloraShellFeedGridTest {
 
@@ -42,9 +45,22 @@ class FloraShellFeedGridTest {
         val text = layoutText()
 
         assertBox(box(text, "top_bar"), left = 0, top = 0, right = 0, height = 17)
-        assertBox(box(text, "search"), left = 4, top = 22, right = 4, height = 15)
-        assertBox(box(text, "tabs"), left = 4, top = 40, right = 4, height = 12)
-        assertBox(box(text, "empty"), left = 4, top = 55, right = 4, height = 24)
+        assertBox(box(text, "search"), left = 0, top = 18, right = 0, height = 7)
+        assertBox(box(text, "empty"), left = 0, top = 25, right = 0, height = 131)
+    }
+
+    @Test
+    fun `feed layout has one full-width swap row and no tabs box`() {
+        val text = layoutText()
+
+        assertFalse(text.contains("\"id\": \"tabs\""))
+        // Three boxes: top_bar, the swap row and the list viewport.
+        assertEquals(3, Regex("\"id\": \"").findAll(text).count())
+        for (id in listOf("search", "empty")) {
+            val declared = box(text, id)
+            assertEquals(id, 0, declared.left)
+            assertEquals(id, 0, declared.right)
+        }
     }
 
     @Test
@@ -58,21 +74,14 @@ class FloraShellFeedGridTest {
         assertEquals(topBar.top + topBar.height, boxes.CONTENT_TOP)
 
         val search = box(text, "search")
-        assertEquals(search.left, boxes.INSET_LEFT)
-        assertEquals(search.right, boxes.INSET_RIGHT)
         assertEquals(search.top, boxes.SEARCH_TOP)
         assertEquals(search.height, boxes.SEARCH_HEIGHT)
         assertEquals(search.top - boxes.CONTENT_TOP, boxes.SEARCH_GAP)
 
-        val tabs = box(text, "tabs")
-        assertEquals(tabs.top, boxes.TABS_TOP)
-        assertEquals(tabs.height, boxes.TABS_HEIGHT)
-        assertEquals(tabs.top - (search.top + search.height), boxes.TABS_GAP)
-
         val empty = box(text, "empty")
         assertEquals(empty.top, boxes.EMPTY_TOP)
         assertEquals(empty.height, boxes.EMPTY_HEIGHT)
-        assertEquals(empty.top - (tabs.top + tabs.height), boxes.EMPTY_GAP)
+        assertEquals(empty.top - (search.top + search.height), boxes.EMPTY_GAP)
     }
 
     @Test
@@ -83,48 +92,36 @@ class FloraShellFeedGridTest {
         assertEquals(85.dp, FloraShellGrid.span(boxes.TOP_BAR_TOP, boxes.TOP_BAR_HEIGHT - 1))
         assertEquals(85.dp, FloraShellGrid.edge(boxes.CONTENT_TOP))
 
-        assertEquals(20.dp, FloraShellGrid.cells(boxes.INSET_LEFT))
-        assertEquals(320.dp, FloraShellGrid.span(boxes.INSET_LEFT, 71 - boxes.INSET_RIGHT))
-
-        assertEquals(5, boxes.SEARCH_GAP)
-        assertEquals(110.dp, FloraShellGrid.edge(boxes.SEARCH_TOP))
+        assertEquals(1, boxes.SEARCH_GAP)
+        assertEquals(90.dp, FloraShellGrid.edge(boxes.SEARCH_TOP))
         assertEquals(
-            75.dp,
+            35.dp,
             FloraShellGrid.span(boxes.SEARCH_TOP, boxes.SEARCH_TOP + boxes.SEARCH_HEIGHT - 1),
         )
 
-        assertEquals(3, boxes.TABS_GAP)
-        assertEquals(200.dp, FloraShellGrid.edge(boxes.TABS_TOP))
+        assertEquals(0, boxes.EMPTY_GAP)
+        assertEquals(125.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
         assertEquals(
-            60.dp,
-            FloraShellGrid.span(boxes.TABS_TOP, boxes.TABS_TOP + boxes.TABS_HEIGHT - 1),
-        )
-
-        assertEquals(3, boxes.EMPTY_GAP)
-        assertEquals(275.dp, FloraShellGrid.edge(boxes.EMPTY_TOP))
-        assertEquals(
-            120.dp,
+            655.dp,
             FloraShellGrid.span(boxes.EMPTY_TOP, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT - 1),
         )
-        assertEquals(395.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
+        assertEquals(780.dp, FloraShellGrid.edge(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT))
     }
 
     @Test
     fun `feed stack stays inside the declared frame`() {
         val boxes = FloraShellFeedGrid
 
-        assertTrue(boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT <= 156)
+        assertEquals(156, boxes.EMPTY_TOP + boxes.EMPTY_HEIGHT)
         assertTrue(boxes.SEARCH_TOP >= boxes.CONTENT_TOP)
-        assertTrue(boxes.TABS_TOP >= boxes.SEARCH_TOP + boxes.SEARCH_HEIGHT)
-        assertTrue(boxes.EMPTY_TOP >= boxes.TABS_TOP + boxes.TABS_HEIGHT)
+        assertEquals(boxes.SEARCH_TOP + boxes.SEARCH_HEIGHT, boxes.EMPTY_TOP)
     }
 
     @Test
-    fun `feed empty box holds four body lines`() {
-        // The longest source empty state wraps to three lines at the 320dp
-        // reference width; Material 3 bodyLarge line height is 24dp.
-        assertTrue(
-            FloraShellGrid.cells(FloraShellFeedGrid.EMPTY_HEIGHT) >= 96.dp,
+    fun `feed search box is the 35 dp swap row`() {
+        assertEquals(
+            FloraChrome.Metrics.CHIP_STRIP_DP.dp,
+            FloraShellGrid.cells(FloraShellFeedGrid.SEARCH_HEIGHT),
         )
     }
 

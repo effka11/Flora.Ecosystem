@@ -21,6 +21,8 @@ class FloraShellFeedStringsTest {
         "flora_shell_feed_empty_recommendations" to "Лента пуста",
         "flora_shell_feed_empty_subscriptions" to "Пока нет постов в подписках.",
         "flora_shell_feed_empty_search" to "Ничего не найдено",
+        "flora_shell_feed_search_tag_general" to "Общий поиск",
+        "flora_shell_feed_search_tag_exact" to "Точный поиск",
     )
 
     @Test

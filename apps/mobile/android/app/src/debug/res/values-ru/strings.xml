@@ -126,6 +126,7 @@
          see the default locale for the provenance comment. -->
     <string name="flora_shell_communities_bar_title">Сообщества</string>
     <string name="flora_shell_communities_search_placeholder">Поиск по названию или ссылке</string>
+    <string name="flora_shell_communities_create">Создать сообщество</string>
     <string name="flora_shell_communities_tab_recommended">Рекомендации</string>
     <string name="flora_shell_communities_tab_subscriptions">Подписки</string>
     <string name="flora_shell_communities_empty_recommended">Пока нет рекомендаций. Загляните позже или создайте своё через кнопку «+».</string>
@@ -156,6 +157,8 @@
     <string name="flora_shell_feed_empty_recommendations">Лента пуста</string>
     <string name="flora_shell_feed_empty_subscriptions">Пока нет постов в подписках.</string>
     <string name="flora_shell_feed_empty_search">Ничего не найдено</string>
+    <string name="flora_shell_feed_search_tag_general">Общий поиск</string>
+    <string name="flora_shell_feed_search_tag_exact">Точный поиск</string>
 
     <!-- Music surface (tabs/music/index.tsx and
          components/music/music_sections.tsx), verbatim source text; see the
@@ -247,4 +250,21 @@
     <string name="flora_shell_messages_thread_bar_title">Пользователь</string>
     <string name="flora_shell_messages_thread_empty">Напишите первое сообщение</string>
     <string name="flora_shell_messages_thread_composer">Сообщение</string>
+
+    <!-- Wave 182 chrome: source headers, bottom tab bar and drawer. The Expo
+         surfaces have no locale split, so both catalogs carry the same
+         verbatim Russian text. -->
+    <string name="flora_shell_header_menu">Меню</string>
+    <string name="flora_shell_header_search">Поиск</string>
+    <string name="flora_shell_header_search_clear">Очистить и закрыть поиск</string>
+    <string name="flora_shell_messages_search_placeholder">Поиск чатов и сообщений</string>
+    <string name="flora_shell_feed_create">Создать пост</string>
+    <string name="flora_shell_music_create">Добавить трек</string>
+    <string name="flora_shell_messages_create">Создать папку или группу</string>
+    <string name="flora_shell_drawer_people">Люди</string>
+    <string name="flora_shell_drawer_communities">Сообщества</string>
+    <string name="flora_shell_drawer_settings">Настройки</string>
+    <string name="flora_shell_drawer_contribute">Помощь проекту</string>
+    <string name="flora_shell_drawer_account">Настройки аккаунта</string>
+    <string name="flora_shell_drawer_close">Закрыть меню</string>
 </resources>

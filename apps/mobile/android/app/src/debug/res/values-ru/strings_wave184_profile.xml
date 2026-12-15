@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wave 184 profile/profile_username actions. The Expo screens have no locale
+     split, so both catalogs carry the same verbatim Russian text. -->
+<resources>
+    <string name="flora_shell_profile_details">Подробнее о профиле</string>
+    <string name="flora_shell_profile_write">Написать</string>
+</resources>
