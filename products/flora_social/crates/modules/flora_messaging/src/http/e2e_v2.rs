@@ -194,6 +194,24 @@ pub async fn put_device_bundle(
     }
 }
 
+/// `GET .../epochs/{keyEpochId}/devices/{deviceUuid}`: owner-scoped read of
+/// one stored bundle plus its lifecycle status for the D2D source flow. A
+/// foreign or unknown row yields `404` without an existence leak.
+pub async fn get_device_bundle(
+    State(state): State<MessagingState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((key_epoch_id, device_uuid)): Path<(Uuid, Uuid)>,
+) -> Response {
+    match state
+        .fscp_v2_devices
+        .get_device_bundle(user.0, key_epoch_id, device_uuid)
+        .await
+    {
+        Ok(dto) => Json(dto).into_response(),
+        Err(reject) => lifecycle_reject(reject),
+    }
+}
+
 pub async fn approve_device(
     State(state): State<MessagingState>,
     Extension(user): Extension<CurrentUser>,
@@ -248,6 +266,27 @@ pub async fn get_user_devices_v2(
     Path(user_uuid): Path<Uuid>,
 ) -> Response {
     match state.fscp_v2_devices.list_devices(user_uuid).await {
+        Ok(dto) => Json(dto).into_response(),
+        Err(error) => crate::http::internal(error),
+    }
+}
+
+// ── Pending device list (D2D source) ───────────────────────────────────────
+
+/// `GET .../e2e/epochs/{keyEpochId}/pending-devices` (fcs2): pending devices of
+/// the caller's own account in one epoch. Owner-scoped strictly by
+/// `CurrentUser`; an account/epoch without rows yields an empty list, never
+/// `404`.
+pub async fn list_pending_devices(
+    State(state): State<MessagingState>,
+    Extension(user): Extension<CurrentUser>,
+    Path(key_epoch_id): Path<Uuid>,
+) -> Response {
+    match state
+        .fscp_v2_devices
+        .list_pending_devices(user.0, key_epoch_id)
+        .await
+    {
         Ok(dto) => Json(dto).into_response(),
         Err(error) => crate::http::internal(error),
     }

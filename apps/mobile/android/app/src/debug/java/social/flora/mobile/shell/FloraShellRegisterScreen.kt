@@ -1,10 +1,8 @@
 package social.flora.mobile.shell
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,12 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,21 +22,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import social.flora.mobile.R
 import social.flora.mobile.shell.auth.ShellFieldError
 import social.flora.mobile.shell.auth.validateCredentials
+import social.flora.mobile.shell.chrome.FloraAuthErrorToast
+import social.flora.mobile.shell.chrome.FloraAuthField
+import social.flora.mobile.shell.chrome.FloraAuthFieldIcon
+import social.flora.mobile.shell.chrome.FloraAuthFooterLinks
+import social.flora.mobile.shell.chrome.FloraAuthLogo
+import social.flora.mobile.shell.chrome.FloraAuthSubmitButton
 
 /** Screen opened by the register footer link, mirroring `AuthFooterLinks variant="register"`. */
 internal val REGISTER_FOOTER_TARGET: FloraShellScreen = FloraShellScreen.SignIn
+
+/** Box ids of `design/layout/mobile/register.json` exposed as Compose test tags. */
+internal object FloraShellRegisterTags {
+    const val LOGO = "logo"
+    const val EMAIL_FIELD = "email_field"
+    const val PASSWORD_FIELD = "password_field"
+    const val CONFIRM_PASSWORD_FIELD = "confirm_password_field"
+    const val SUBMIT = "submit"
+    const val FOOTER = "footer"
+    const val ERROR = "error"
+}
 
 /** Failures the debug register form reports after local validation. */
 internal enum class ShellRegisterError {
@@ -53,8 +55,8 @@ internal enum class ShellRegisterError {
 }
 
 /**
- * Validation outcome of [validateRegistration]. Field errors sit next to their
- * inputs; [passwordMismatch] is the source `Пароли не совпадают` check.
+ * Validation outcome of [validateRegistration]. Field errors are attributed to
+ * their inputs; [passwordMismatch] is the source `Пароли не совпадают` check.
  */
 internal data class ShellRegisterValidation(
     val emailError: ShellFieldError?,
@@ -93,6 +95,36 @@ internal fun registerSubmitError(validation: ShellRegisterValidation): ShellRegi
     else -> ShellRegisterError.Unavailable
 }
 
+/** First field-level validation failure; the source shows one error at a time. */
+internal fun registerFieldError(validation: ShellRegisterValidation): ShellFieldError? =
+    validation.emailError ?: validation.passwordError
+
+internal fun registerFieldErrorMessageRes(error: ShellFieldError): Int = when (error) {
+    ShellFieldError.EmailRequired -> R.string.flora_shell_register_error_email_required
+    ShellFieldError.EmailInvalid -> R.string.flora_shell_register_error_email_invalid
+    ShellFieldError.PasswordRequired -> R.string.flora_shell_register_error_password_required
+}
+
+internal fun registerErrorMessageRes(error: ShellRegisterError): Int = when (error) {
+    ShellRegisterError.PasswordMismatch -> R.string.flora_shell_register_error_password_mismatch
+    ShellRegisterError.Unavailable -> R.string.flora_shell_register_error_unavailable
+}
+
+/** A local field error wins over the submit outcome shown in the error toast. */
+internal fun registerErrorRes(
+    fieldError: ShellFieldError?,
+    submitError: ShellRegisterError?,
+): Int? = when {
+    fieldError != null -> registerFieldErrorMessageRes(fieldError)
+    submitError != null -> registerErrorMessageRes(submitError)
+    else -> null
+}
+
+/** Source field glyphs: mail for Email, lock for both password fields. */
+internal val REGISTER_EMAIL_ICON: FloraAuthFieldIcon = FloraAuthFieldIcon.Mail
+internal val REGISTER_PASSWORD_ICON: FloraAuthFieldIcon = FloraAuthFieldIcon.Lock
+internal val REGISTER_CONFIRM_PASSWORD_ICON: FloraAuthFieldIcon = FloraAuthFieldIcon.Lock
+
 /** Declared boxes of `design/layout/mobile/register.json`, in fine cells. */
 internal object FloraShellRegisterGrid {
     const val TOP_BAR_TOP = FloraShellGrid.TOP_BAR_TOP
@@ -102,28 +134,34 @@ internal object FloraShellRegisterGrid {
     const val INSET_LEFT = 4
     const val INSET_RIGHT = 4
 
-    const val FIELD_HEIGHT = 15
+    const val LOGO_TOP = 28
+    const val LOGO_HEIGHT = 13
+    const val LOGO_GAP = LOGO_TOP - CONTENT_TOP
 
-    const val EMAIL_TOP = 22
-    const val EMAIL_GAP = EMAIL_TOP - CONTENT_TOP
+    const val FIELD_HEIGHT = 9
 
-    const val PASSWORD_TOP = 40
+    const val EMAIL_TOP = 44
+    const val EMAIL_GAP = EMAIL_TOP - (LOGO_TOP + LOGO_HEIGHT)
+
+    const val PASSWORD_TOP = 56
     const val PASSWORD_GAP = PASSWORD_TOP - (EMAIL_TOP + FIELD_HEIGHT)
 
-    const val CONFIRM_PASSWORD_TOP = 58
+    const val CONFIRM_PASSWORD_TOP = 68
     const val CONFIRM_PASSWORD_GAP = CONFIRM_PASSWORD_TOP - (PASSWORD_TOP + FIELD_HEIGHT)
 
-    const val SUBMIT_TOP = 76
-    const val SUBMIT_HEIGHT = 12
-    const val SUBMIT_GAP = SUBMIT_TOP - (CONFIRM_PASSWORD_TOP + FIELD_HEIGHT)
+    const val PRE_SUBMIT_TOP = CONFIRM_PASSWORD_TOP + FIELD_HEIGHT
+    const val SUBMIT_TOP = 84
+    const val SUBMIT_HEIGHT = 10
+    const val SUBMIT_GAP = SUBMIT_TOP - PRE_SUBMIT_TOP
+    const val PRE_SUBMIT_HEIGHT = SUBMIT_GAP
 
-    const val ERROR_TOP = 91
+    const val FOOTER_TOP = 98
+    const val FOOTER_HEIGHT = 7
+    const val FOOTER_GAP = FOOTER_TOP - (SUBMIT_TOP + SUBMIT_HEIGHT)
+
+    const val ERROR_TOP = 130
     const val ERROR_HEIGHT = 12
-    const val ERROR_GAP = ERROR_TOP - (SUBMIT_TOP + SUBMIT_HEIGHT)
-
-    const val FOOTER_TOP = 108
-    const val FOOTER_HEIGHT = 12
-    const val FOOTER_GAP = FOOTER_TOP - (ERROR_TOP + ERROR_HEIGHT)
+    const val ERROR_GAP = ERROR_TOP - (FOOTER_TOP + FOOTER_HEIGHT)
 }
 
 /**
@@ -161,6 +199,12 @@ internal fun RegisterScreen(modifier: Modifier, onSignIn: () -> Unit) {
         submitError = registerSubmitError(validation)
     }
 
+    val errorRes = registerErrorRes(
+        fieldError = emailError ?: passwordError,
+        submitError = submitError,
+    )
+    val errorMessage = if (errorRes != null) stringResource(errorRes) else null
+
     Column(
         modifier = modifier
             .imePadding()
@@ -171,34 +215,33 @@ internal fun RegisterScreen(modifier: Modifier, onSignIn: () -> Unit) {
             ),
         verticalArrangement = Arrangement.Top,
     ) {
+        Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.LOGO_GAP)))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(FloraShellGrid.cells(boxes.LOGO_HEIGHT))
+                .testTag(FloraShellRegisterTags.LOGO),
+            contentAlignment = Alignment.Center,
+        ) {
+            FloraAuthLogo(modifier = Modifier.fillMaxWidth())
+        }
+
         Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.EMAIL_GAP)))
 
-        val currentEmailError = emailError
-        val emailSupportingText: (@Composable () -> Unit)? = if (currentEmailError != null) {
-            {
-                Text(
-                    text = stringResource(currentEmailError.messageRes()),
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            }
-        } else {
-            null
-        }
-        OutlinedTextField(
+        FloraAuthField(
             value = email,
             onValueChange = { value ->
                 email = value
                 emailError = null
                 submitError = null
             },
+            placeholder = stringResource(R.string.flora_shell_register_email_label),
+            icon = REGISTER_EMAIL_ICON,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(FloraShellGrid.cells(boxes.FIELD_HEIGHT))
-                .testTag("email_field"),
-            label = { Text(stringResource(R.string.flora_shell_register_email_label)) },
-            singleLine = true,
-            isError = currentEmailError != null,
-            supportingText = emailSupportingText,
+                .testTag(FloraShellRegisterTags.EMAIL_FIELD),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Email,
                 imeAction = ImeAction.Next,
@@ -207,55 +250,26 @@ internal fun RegisterScreen(modifier: Modifier, onSignIn: () -> Unit) {
 
         Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.PASSWORD_GAP)))
 
-        val currentPasswordError = passwordError
-        val passwordSupportingText: (@Composable () -> Unit)? = if (currentPasswordError != null) {
-            {
-                Text(
-                    text = stringResource(currentPasswordError.messageRes()),
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            }
-        } else {
-            null
-        }
-        OutlinedTextField(
+        FloraAuthField(
             value = password,
             onValueChange = { value ->
                 password = value
                 passwordError = null
                 submitError = null
             },
+            placeholder = stringResource(R.string.flora_shell_register_password_label),
+            icon = REGISTER_PASSWORD_ICON,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(FloraShellGrid.cells(boxes.FIELD_HEIGHT))
-                .testTag("password_field"),
-            label = { Text(stringResource(R.string.flora_shell_register_password_label)) },
-            singleLine = true,
-            isError = currentPasswordError != null,
-            supportingText = passwordSupportingText,
-            visualTransformation = if (passwordVisible) {
-                VisualTransformation.None
-            } else {
-                PasswordVisualTransformation()
-            },
-            trailingIcon = {
-                IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                    Icon(
-                        imageVector = if (passwordVisible) {
-                            ShellIcons.VisibilityOff
-                        } else {
-                            ShellIcons.Visibility
-                        },
-                        contentDescription = stringResource(
-                            if (passwordVisible) {
-                                R.string.flora_shell_register_hide_password
-                            } else {
-                                R.string.flora_shell_register_show_password
-                            },
-                        ),
-                    )
-                }
-            },
+                .testTag(FloraShellRegisterTags.PASSWORD_FIELD),
+            password = true,
+            passwordVisible = passwordVisible,
+            onTogglePassword = { passwordVisible = !passwordVisible },
+            showPasswordContentDescription =
+                stringResource(R.string.flora_shell_register_show_password),
+            hidePasswordContentDescription =
+                stringResource(R.string.flora_shell_register_hide_password),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Next,
@@ -264,21 +278,21 @@ internal fun RegisterScreen(modifier: Modifier, onSignIn: () -> Unit) {
 
         Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.CONFIRM_PASSWORD_GAP)))
 
-        OutlinedTextField(
+        FloraAuthField(
             value = confirmPassword,
             onValueChange = { value ->
                 confirmPassword = value
                 submitError = null
             },
+            placeholder = stringResource(R.string.flora_shell_register_confirm_password_label),
+            icon = REGISTER_CONFIRM_PASSWORD_ICON,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(FloraShellGrid.cells(boxes.FIELD_HEIGHT))
-                .testTag("confirm_password_field"),
-            label = {
-                Text(stringResource(R.string.flora_shell_register_confirm_password_label))
-            },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
+                .testTag(FloraShellRegisterTags.CONFIRM_PASSWORD_FIELD),
+            password = true,
+            passwordVisible = false,
+            onTogglePassword = null,
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Done,
@@ -286,17 +300,30 @@ internal fun RegisterScreen(modifier: Modifier, onSignIn: () -> Unit) {
             keyboardActions = KeyboardActions(onDone = { submit() }),
         )
 
-        Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.SUBMIT_GAP)))
+        Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.PRE_SUBMIT_HEIGHT)))
 
-        Button(
+        FloraAuthSubmitButton(
+            label = stringResource(R.string.flora_shell_register_submit),
             onClick = { submit() },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(FloraShellGrid.cells(boxes.SUBMIT_HEIGHT))
-                .testTag("submit"),
-        ) {
-            Text(stringResource(R.string.flora_shell_register_submit))
-        }
+                .testTag(FloraShellRegisterTags.SUBMIT),
+            enabled = true,
+        )
+
+        Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.FOOTER_GAP)))
+
+        FloraAuthFooterLinks(
+            mutedText = stringResource(R.string.flora_shell_register_have_account),
+            accentText = stringResource(R.string.flora_shell_register_sign_in),
+            onAccentClick = onSignIn,
+            onMutedClick = onSignIn,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(FloraShellGrid.cells(boxes.FOOTER_HEIGHT))
+                .testTag(FloraShellRegisterTags.FOOTER),
+        )
 
         Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.ERROR_GAP)))
 
@@ -304,64 +331,14 @@ internal fun RegisterScreen(modifier: Modifier, onSignIn: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(FloraShellGrid.cells(boxes.ERROR_HEIGHT))
-                .testTag("error"),
+                .testTag(FloraShellRegisterTags.ERROR),
         ) {
-            val currentError = submitError
-            if (currentError != null) {
-                Text(
-                    text = stringResource(currentError.messageRes()),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Start,
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.FOOTER_GAP)))
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(FloraShellGrid.cells(boxes.FOOTER_HEIGHT))
-                .testTag("footer")
-                .clickable(onClick = onSignIn),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(FloraShellGrid.cells(1)),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.flora_shell_register_have_account),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-                Text(
-                    text = "\u2192",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-                Text(
-                    text = stringResource(R.string.flora_shell_register_sign_in),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    textDecoration = TextDecoration.Underline,
-                )
-            }
+            FloraAuthErrorToast(
+                message = errorMessage,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
+            )
         }
     }
-}
-
-private fun ShellFieldError.messageRes(): Int = when (this) {
-    ShellFieldError.EmailRequired -> R.string.flora_shell_error_email_required
-    ShellFieldError.EmailInvalid -> R.string.flora_shell_error_email_invalid
-    ShellFieldError.PasswordRequired -> R.string.flora_shell_error_password_required
-}
-
-private fun ShellRegisterError.messageRes(): Int = when (this) {
-    ShellRegisterError.PasswordMismatch -> R.string.flora_shell_register_error_password_mismatch
-    ShellRegisterError.Unavailable -> R.string.flora_shell_register_error_unavailable
 }

@@ -8,7 +8,8 @@ import org.junit.Test
 /**
  * Pins the visible strings of the `complete_profile` surface to
  * `apps/mobile/app/(auth)/complete-profile.tsx`. The Expo screen has no locale
- * split, so both resource files carry the same verbatim Russian text.
+ * split, so both resource files carry the same verbatim Russian text and no
+ * wave catalog is created for this surface.
  */
 class FloraShellCompleteProfileStringsTest {
 
@@ -34,6 +35,54 @@ class FloraShellCompleteProfileStringsTest {
     fun `russian locale carries the verbatim source strings`() {
         assertStrings(File("src/debug/res/values-ru/strings.xml"))
     }
+
+    @Test
+    fun `complete profile keys appear once per locale and match the expected set`() {
+        for (path in listOf(
+            "src/debug/res/values/strings.xml",
+            "src/debug/res/values-ru/strings.xml",
+        )) {
+            val file = File(path)
+            assertTrue(
+                "missing ${file.absolutePath} (user.dir=${System.getProperty("user.dir")})",
+                file.isFile,
+            )
+            val names = allStringNames(file.readText())
+            for (name in expected.keys) {
+                assertEquals("$name repeats in ${file.path}", 1, names.count { it == name })
+            }
+            assertEquals(
+                "${file.path} complete_profile key set changed",
+                expected.keys,
+                names.filter { it.startsWith("flora_shell_complete_profile_") }.toSet(),
+            )
+        }
+    }
+
+    @Test
+    fun `no wave catalog declares a complete profile key`() {
+        for (locale in listOf("values", "values-ru")) {
+            val directory = File("src/debug/res/$locale")
+            assertTrue("missing ${directory.absolutePath}", directory.isDirectory)
+            val waveNames = directory.listFiles()
+                ?.filter {
+                    it.isFile && it.name.startsWith("strings_wave") && it.name.endsWith(".xml")
+                }
+                ?.flatMap { allStringNames(it.readText()) }
+                ?.toSet()
+                .orEmpty()
+            val collisions = expected.keys intersect waveNames
+            assertTrue(
+                "wave catalogs in $locale collide with complete_profile keys: $collisions",
+                collisions.isEmpty(),
+            )
+        }
+    }
+
+    private fun allStringNames(text: String): List<String> =
+        Regex("<string name=\"([^\"]+)\">").findAll(text)
+            .map { it.groupValues[1] }
+            .toList()
 
     private fun assertStrings(file: File) {
         assertTrue(

@@ -52,8 +52,10 @@ import social.flora.mobile.shell.auth.DebugShellAuthGateway
 import social.flora.mobile.shell.auth.ShellSessionController
 import social.flora.mobile.shell.auth.ShellSessionState
 import social.flora.mobile.shell.chrome.FloraChrome
+import social.flora.mobile.shell.chrome.FloraComposeHeader
 import social.flora.mobile.shell.chrome.FloraDetailHeader
 import social.flora.mobile.shell.chrome.FloraDrawer
+import social.flora.mobile.shell.chrome.FloraSettingsHeader
 import social.flora.mobile.shell.chrome.FloraSurfaceHeader
 import social.flora.mobile.shell.chrome.FloraSurfaceTab
 import social.flora.mobile.shell.chrome.FloraTabBar
@@ -95,6 +97,7 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
     // The header search query is hoisted so tab surfaces can filter their
     // fixture content; each surface starts with an empty query.
     var chromeSearchQuery by remember(screen) { mutableStateOf("") }
+    val settingsState = remember(screen) { FloraSettingsScreenState() }
     var previousScreen by remember { mutableStateOf(screen) }
     val coverAlpha = remember { Animatable(0f) }
     val contentAlpha = remember { Animatable(1f) }
@@ -160,6 +163,7 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
                     screen = screen,
                     searchQuery = chromeSearchQuery,
                     onSearchQueryChange = { chromeSearchQuery = it },
+                    settingsState = settingsState,
                     onMenu = { drawerOpen = true },
                     onBack = { returnToWelcome() },
                     onScreenChange = onScreenChange,
@@ -199,6 +203,7 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
                         onSubmit = { email, password ->
                             scope.launch { controller.signIn(email, password) }
                         },
+                        onCreate = { onScreenChange(FloraShellScreen.Register) },
                     )
 
                     FloraShellScreen.Register -> RegisterScreen(
@@ -277,7 +282,10 @@ internal fun FloraShellApp(screen: FloraShellScreen, onScreenChange: (FloraShell
 
                     FloraShellScreen.ProfileUsername -> ProfileUsernameScreen(modifier = fullFrameModifier)
 
-                    FloraShellScreen.Settings -> SettingsScreen(modifier = fullFrameModifier)
+                    FloraShellScreen.Settings -> SettingsScreen(
+                        modifier = fullFrameModifier,
+                        state = settingsState,
+                    )
 
                     FloraShellScreen.Community -> CommunityScreen(modifier = fullFrameModifier)
 
@@ -326,6 +334,7 @@ private fun ShellTopBar(
     screen: FloraShellScreen,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
+    settingsState: FloraSettingsScreenState,
     onMenu: () -> Unit,
     onBack: () -> Unit,
     onScreenChange: (FloraShellScreen) -> Unit,
@@ -373,6 +382,34 @@ private fun ShellTopBar(
                 onMore = {},
             )
         }
+        return
+    }
+    if (screen == FloraShellScreen.FeedCompose) {
+        ChromeHostBox {
+            FloraComposeHeader(
+                onBack = onBack,
+                onMenu = {},
+                modifier = Modifier.statusBarsPadding().padding(top = 15.dp),
+            )
+        }
+        return
+    }
+    if (screen == FloraShellScreen.Settings) {
+        ChromeHostBox {
+            FloraSettingsHeader(
+                state = settingsState,
+                onMenu = onMenu,
+                modifier = Modifier.statusBarsPadding().padding(top = 15.dp),
+            )
+        }
+        return
+    }
+    if (
+        screen == FloraShellScreen.SignIn ||
+        screen == FloraShellScreen.Register ||
+        screen == FloraShellScreen.CompleteProfile
+    ) {
+        ChromeHostBox()
         return
     }
     if (

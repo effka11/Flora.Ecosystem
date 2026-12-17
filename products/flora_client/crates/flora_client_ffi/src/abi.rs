@@ -118,8 +118,11 @@ pub mod event_kind {
     /// `fscp.v2.receivedPreview`: the same verdict as `fscp.v2.receiveDm`, computed against a
     /// discarded store copy; payload is the bridge `FscpV2ReceivedDto`.
     pub const FSCP_V2_RECEIVED_PREVIEW: u32 = 18;
+    /// `fscp.v2.d2dApplied`: redacted outcome of `fscp.v2.applyD2dEnvelope`; payload is the bridge
+    /// `FscpV2D2dAppliedDto`.
+    pub const FSCP_V2_D2D_APPLIED: u32 = 19;
     /// Number of defined event kinds.
-    pub const COUNT: u32 = 18;
+    pub const COUNT: u32 = 19;
 }
 
 /// Numeric command kinds.
@@ -182,6 +185,9 @@ pub mod command_kind {
     /// answers with the `fscp.v2.receivedPreview` event and persists nothing
     /// (`feature = "fcs2"`).
     pub const FSCP_V2_RECEIVE_DM_PREVIEW: u32 = 21;
+    /// `fscp.v2.applyD2dEnvelope`: payload is the bridge `FscpV2ApplyD2dEnvelopeRequest`;
+    /// asynchronous, answers with the `fscp.v2.d2dApplied` event (`feature = "fcs2"`).
+    pub const FSCP_V2_APPLY_D2D_ENVELOPE: u32 = 22;
 }
 
 /// One event frame header: a fixed `#[repr(C)]` prefix followed by `payload_len` UTF-8 JSON
@@ -298,9 +304,11 @@ mod tests {
         assert_eq!(event_mask(event_kind::FSCP_V2_SEND_RETRY), 1 << 15);
         assert_eq!(event_mask(event_kind::FSCP_V2_DEVICE_APPROVAL), 1 << 16);
         assert_eq!(event_mask(event_kind::FSCP_V2_RECEIVED_PREVIEW), 1 << 17);
-        assert_eq!(all_events_mask(), 0x3ffff);
+        assert_eq!(event_mask(event_kind::FSCP_V2_D2D_APPLIED), 1 << 18);
+        assert_eq!(event_mask(19), 1 << 18);
+        assert_eq!(all_events_mask(), 0x7ffff);
         assert_eq!(event_mask(0), 0);
-        assert_eq!(event_mask(19), 0);
+        assert_eq!(event_mask(20), 0);
         assert_eq!(event_mask(event_kind::COUNT + 1), 0);
     }
 
@@ -309,8 +317,8 @@ mod tests {
         assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
         assert_eq!(
             event_kind::COUNT,
-            18,
-            "nine FCS-2 result events were appended"
+            19,
+            "ten FCS-2 result events were appended"
         );
         assert_eq!(command_kind::FSCP_V2_RECEIVE_DM, 16);
         assert_eq!(command_kind::FSCP_V2_DEVICE_BUNDLES, 17);
@@ -318,6 +326,7 @@ mod tests {
         assert_eq!(command_kind::FSCP_V2_SEND_RETRY, 19);
         assert_eq!(command_kind::FSCP_V2_SIGN_DEVICE_APPROVAL, 20);
         assert_eq!(command_kind::FSCP_V2_RECEIVE_DM_PREVIEW, 21);
+        assert_eq!(command_kind::FSCP_V2_APPLY_D2D_ENVELOPE, 22);
         let header = include_str!("../include/flora_client_ffi.h");
         assert!(
             header.contains("FLORA_FFI_MAX_PAYLOAD (256u * 1024u)"),
@@ -428,6 +437,14 @@ mod tests {
         );
         assert!(
             header.contains("FLORA_FFI_COMMAND_FSCP_V2_RECEIVE_DM_PREVIEW = 21"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_EVENT_FSCP_V2_D2D_APPLIED = 19"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_V2_APPLY_D2D_ENVELOPE = 22"),
             "{header}"
         );
     }

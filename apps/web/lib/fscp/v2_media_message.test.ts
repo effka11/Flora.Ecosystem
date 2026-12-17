@@ -190,6 +190,18 @@ function makeKernelClass(log: Log, options: FakeKernelOptions): FscpWasmGlue["Fs
       throw new Error("own_plaintext_for_wire must not be called by the media send");
     }
 
+    approve_device(): string {
+      throw new Error("approve_device must not be called by the media send");
+    }
+
+    async prepare_d2d_target(): Promise<string> {
+      throw new Error("prepare_d2d_target must not be called by the media send");
+    }
+
+    async send_d2d_recovery(): Promise<string> {
+      throw new Error("send_d2d_recovery must not be called by the media send");
+    }
+
     free(): void {}
   }
   return FakeV2Handle;

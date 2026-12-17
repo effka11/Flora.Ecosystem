@@ -159,7 +159,7 @@ internal class FloraClientFfiPoller(
     const val INITIAL_CAPACITY = 64 * 1024
 
     /** One queue limit worth of frames: `FLORA_FFI_CRITICAL_QUEUE_LIMIT` * (envelope + payload). */
-    const val MAX_DRAIN_BYTES = 64 * (24 + 64 * 1024)
+    const val MAX_DRAIN_BYTES = 64 * (24 + 256 * 1024)
 
     const val SAFETY_TICK_MS = 250L
     const val STOP_JOIN_MS = 500L

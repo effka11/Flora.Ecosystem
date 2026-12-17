@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   COMMAND_KIND,
@@ -11,6 +11,8 @@ import {
 import type {
   FloraClientFfiFrame,
   FloraClientFfiNativeModule,
+  FscpV2ApplyD2dEnvelopeRequest,
+  FscpV2D2dAppliedDto,
   FscpV2DeviceBundlesRequest,
   FscpV2EstablishInboundRequest,
   FscpV2EstablishOutboundRequest,
@@ -23,6 +25,15 @@ import type {
 } from "./bridge";
 import { FscpV2BridgeError, createFscpV2Commands } from "./v2";
 import type { FscpV2Commands } from "./v2";
+
+beforeAll(() => {
+  // Pin the wall clock so freshly created bridges seed request ids at 1 for the assertions below.
+  vi.spyOn(Date, "now").mockReturnValue(0);
+});
+
+afterAll(() => {
+  vi.restoreAllMocks();
+});
 
 type CommandCall = { kind: number; requestId: number; payload: string | null };
 
@@ -169,6 +180,15 @@ const SIGN_APPROVAL_REQUEST: FscpV2SignDeviceApprovalRequest = {
   newDeviceSigningMlDsa65PublicKeyBase64Url: "ml-dsa-public",
 };
 
+const APPLY_D2D_REQUEST: FscpV2ApplyD2dEnvelopeRequest = {
+  ownerUserUuid: "owner-1",
+  recoveryRequestId: "recovery-request-1",
+  sourceDeviceUuid: "source-device-1",
+  expiresAtUnixSeconds: 1_796_552_430,
+  envelope: { version: 2, recoveryRequestId: "recovery-request-1" },
+  sourceBundle: { bundleRevision: 2, deviceKeyId: "source-device-key" },
+};
+
 function materialState(requestId: number) {
   return {
     deviceKeyId: "device-key-1",
@@ -231,6 +251,14 @@ function deviceApprovalDto(requestId: number) {
   };
 }
 
+function d2dAppliedDto(requestId: number): FscpV2D2dAppliedDto {
+  return {
+    requestId,
+    recoveryRequestId: `recovery-request-${requestId}`,
+    epochsApplied: 3,
+  };
+}
+
 function completed(requestId: number, status: "ok" | "rejected" | "cancelled", errorCode: number | null = null, error: string | null = null) {
   return frame(EVENT_KIND.commandCompleted, { requestId, status, errorCode, error });
 }
@@ -252,8 +280,9 @@ describe("the v2 command layer", () => {
       eventMask(EVENT_KIND.fscpV2SendRetry) |
       eventMask(EVENT_KIND.fscpV2DeviceApproval) |
       eventMask(EVENT_KIND.fscpV2ReceivedPreview) |
+      eventMask(EVENT_KIND.fscpV2D2dApplied) |
       eventMask(EVENT_KIND.commandCompleted);
-    expect(expectedMask).toBe(0x3fe08);
+    expect(expectedMask).toBe(0x7fe08);
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenCalledWith(expectedMask);
     expect(native.listenerCount()).toBe(1);
@@ -708,6 +737,131 @@ describe("the v2 command layer", () => {
       expect(commands.pendingCount()).toBe(0);
       commands.dispose();
     }
+  });
+
+  it("correlates applyD2dEnvelope by request id and serializes the exact request", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const applied = commands.applyD2dEnvelope(APPLY_D2D_REQUEST);
+
+    expect(COMMAND_KIND.fscpV2ApplyD2dEnvelope).toBe(22);
+    expect(EVENT_KIND.fscpV2D2dApplied).toBe(19);
+    expect(native.commands).toEqual([
+      {
+        kind: COMMAND_KIND.fscpV2ApplyD2dEnvelope,
+        requestId: 1,
+        payload: JSON.stringify(APPLY_D2D_REQUEST),
+      },
+    ]);
+    expect(JSON.parse(String(native.commands[0].payload))).toEqual(APPLY_D2D_REQUEST);
+    expect(Object.keys(JSON.parse(String(native.commands[0].payload)) as Record<string, unknown>)).toEqual([
+      "ownerUserUuid",
+      "recoveryRequestId",
+      "sourceDeviceUuid",
+      "expiresAtUnixSeconds",
+      "envelope",
+      "sourceBundle",
+    ]);
+    expect(commands.pendingCount()).toBe(1);
+
+    native.emit(frame(EVENT_KIND.fscpV2D2dApplied, d2dAppliedDto(1)));
+
+    await expect(applied).resolves.toEqual(d2dAppliedDto(1));
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
+  });
+
+  it("rejects malformed d2d-applied payloads without settling other pendings", async () => {
+    const badPayloads: readonly unknown[] = [
+      { ...d2dAppliedDto(1), recoveryRequestId: "" },
+      { ...d2dAppliedDto(1), recoveryRequestId: "   " },
+      { ...d2dAppliedDto(1), recoveryRequestId: null },
+      { ...d2dAppliedDto(1), recoveryRequestId: 42 },
+      { ...d2dAppliedDto(1), epochsApplied: -1 },
+      { ...d2dAppliedDto(1), epochsApplied: 1.5 },
+      { ...d2dAppliedDto(1), epochsApplied: Number.MAX_SAFE_INTEGER + 1 },
+      { ...d2dAppliedDto(1), epochsApplied: "3" },
+      { ...d2dAppliedDto(1), epochsApplied: null },
+      { ...d2dAppliedDto(1), requestId: 999 },
+    ];
+
+    for (const payload of badPayloads) {
+      const native = fakeNative();
+      const bridge = createFloraClientFfiBridge(native);
+      const commands = createFscpV2Commands(bridge);
+
+      const applied = commands.applyD2dEnvelope(APPLY_D2D_REQUEST);
+      const sent = commands.sendDm(SEND_REQUEST);
+      let sentSettled = false;
+      void sent.then(() => {
+        sentSettled = true;
+      });
+
+      const assertion = expect(applied).rejects.toMatchObject({ code: "malformed" });
+      native.emit(frame(EVENT_KIND.fscpV2D2dApplied, payload));
+      await assertion;
+
+      await Promise.resolve();
+      expect(sentSettled).toBe(false);
+      expect(commands.pendingCount()).toBe(1);
+
+      native.emit(frame(EVENT_KIND.fscpV2Sent, sentDto(2)));
+      await expect(sent).resolves.toEqual(sentDto(2));
+      expect(commands.pendingCount()).toBe(0);
+      commands.dispose();
+    }
+  });
+
+  it("maps a command.completed rejection for applyD2dEnvelope to FscpV2BridgeError", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const promise = commands.applyD2dEnvelope(APPLY_D2D_REQUEST);
+    native.emit(completed(1, "rejected", FFI_STATUS.fscpError, "d2d apply failed"));
+    const error = await promise.catch((value: unknown) => value);
+
+    expect(error).toBeInstanceOf(FscpV2BridgeError);
+    expect(error).toMatchObject({
+      code: "rejected",
+      ffiStatus: FFI_STATUS.fscpError,
+      errorCode: FFI_STATUS.fscpError,
+    });
+    expect(commands.pendingCount()).toBe(0);
+  });
+
+  it("maps an unsupported kind for applyD2dEnvelope to unsupported_kind without a pending", async () => {
+    const native = fakeNative();
+    native.command = () => FFI_STATUS.unsupportedKind;
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const error = await commands
+      .applyD2dEnvelope(APPLY_D2D_REQUEST)
+      .catch((value: unknown) => value);
+
+    expect(error).toBeInstanceOf(FscpV2BridgeError);
+    expect(error).toMatchObject({
+      code: "unsupported_kind",
+      ffiStatus: FFI_STATUS.unsupportedKind,
+      errorCode: null,
+    });
+    expect(commands.pendingCount()).toBe(0);
+  });
+
+  it("times out applyD2dEnvelope and asks the core to cancel", async () => {
+    const native = fakeNative();
+    const cancel = vi.spyOn(native, "cancel");
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge, { timeoutMs: 5 });
+
+    await expect(commands.applyD2dEnvelope(APPLY_D2D_REQUEST)).rejects.toMatchObject({
+      code: "timeout",
+    });
+    expect(cancel).toHaveBeenCalledWith(1);
+    expect(commands.pendingCount()).toBe(0);
   });
 
   it("rejects as malformed when a result event carries a foreign request id", async () => {

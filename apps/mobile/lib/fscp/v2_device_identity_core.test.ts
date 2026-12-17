@@ -9,7 +9,7 @@ import {
 const CANONICAL_UUID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const CANONICAL_UUID_UPPER = CANONICAL_UUID.toUpperCase();
 const FRESH_UUID = "123e4567-e89b-42d3-a456-426614174000";
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 type MemoryStorage = {
   storage: V2DeviceUuidStorage;
@@ -89,6 +89,15 @@ describe("getOrCreateV2DeviceUuid", () => {
     },
   );
 
+  it("replaces a stored UUIDv7 with a fresh UUIDv4", () => {
+    const fake = memoryStorage("01a2839b-51c5-7518-98a8-fc41bf7d2227");
+
+    const value = getOrCreateV2DeviceUuid(fake.storage, () => FRESH_UUID);
+
+    expect(value).toBe(FRESH_UUID);
+    expect(fake.values.get(V2_DEVICE_UUID_STORAGE_KEY)).toBe(FRESH_UUID);
+  });
+
   it("returns the fresh identifier when the read throws", () => {
     const writes: string[] = [];
     const storage: V2DeviceUuidStorage = {
@@ -124,7 +133,7 @@ describe("getOrCreateV2DeviceUuid", () => {
     expect(newUuid).toHaveBeenCalledTimes(1);
   });
 
-  it("uses floraNewUuid as the default generator", () => {
+  it("uses a UUIDv4 generator by default", () => {
     const value = getOrCreateV2DeviceUuid(null);
 
     expect(value).toMatch(UUID_PATTERN);

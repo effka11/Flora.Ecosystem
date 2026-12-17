@@ -9,7 +9,8 @@ import Foundation
 enum FloraClientFfiFrames {
   static let envelopeSize = 24
   static let envelopeVersion: UInt32 = 1
-  static let maxPayload = 64 * 1024
+  // Mirrors FLORA_FFI_MAX_PAYLOAD (ffi_abi.md §1, bridge v6): events may carry full v2 bundles.
+  static let maxPayload = 256 * 1024
 
   static func decode(_ data: Data) -> [[String: Any]] {
     var frames: [[String: Any]] = []

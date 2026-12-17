@@ -72,7 +72,9 @@ pub use fscp_client::v2::{
 // `EnvelopeRecipientPolicyV2` names these per-device entries; hosts build the
 // policy snapshot, so the entry type is part of the same public surface.
 use fscp_core::v2::EnvelopeErrorV2;
-pub use fscp_core::v2::{DeviceKeyRefV2, FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES};
+pub use fscp_core::v2::{
+    DeviceKeyRefV2, FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES, conversation_uuid_dm_v2,
+};
 // The RNG trait and the key/ciphertext types the v2 orchestration signatures name. Adapters bound
 // their own RNG wrapper on the trait and name the crypto types through this crate, without adding
 // a direct `fscp-crypto` edge (`next_architecture.md` §8.1).
@@ -304,6 +306,57 @@ impl FscpV2SessionRecordV2 {
             status: session.status(),
             consecutive_key_mismatches: session.consecutive_key_mismatches(),
         })
+    }
+
+    /// Convert one §10.1 `conversationSessions[]` object to a persisted record
+    /// and validate it without touching any store.
+    ///
+    /// `ownDeviceUuid` and `sessionIdBase64Url` come from the record around the
+    /// base64url-encoded canonical `ratchetStateBase64Url` JSON, which becomes
+    /// `state`. The record starts `Ready` with zero mismatches, as a recovered
+    /// session does, and is validated through [`Self::into_session`] before it
+    /// is returned, so a malformed ratchet state is refused before any caller
+    /// can commit it.
+    ///
+    /// # Errors
+    ///
+    /// [`StateBackupError::Malformed`] when a field is missing or not the
+    /// expected shape, the state is not base64url JSON, or [`Self::into_session`]
+    /// rejects the reconstructed session.
+    pub fn from_backup_json_v2(value: &Value) -> Result<Self, StateBackupError> {
+        let object = value
+            .as_object()
+            .ok_or(StateBackupError::Malformed("conversationSession"))?;
+        let own_device_raw = object
+            .get("ownDeviceUuid")
+            .and_then(Value::as_str)
+            .ok_or(StateBackupError::Malformed("ownDeviceUuid"))?;
+        let own_device_uuid = Uuid::parse_str(own_device_raw)
+            .map_err(|_| StateBackupError::Malformed("ownDeviceUuid"))?;
+        if own_device_uuid.to_string() != own_device_raw {
+            return Err(StateBackupError::Malformed("ownDeviceUuid"));
+        }
+        let session_id = object
+            .get("sessionIdBase64Url")
+            .and_then(Value::as_str)
+            .ok_or(StateBackupError::Malformed("sessionIdBase64Url"))?;
+        let state_encoded = object
+            .get("ratchetStateBase64Url")
+            .and_then(Value::as_str)
+            .ok_or(StateBackupError::Malformed("ratchetStateBase64Url"))?;
+        let state_bytes = decode_base64url_strict_v2(state_encoded)
+            .map_err(|_| StateBackupError::Malformed("ratchetStateBase64Url"))?;
+        let state: Value = serde_json::from_slice(&state_bytes)
+            .map_err(|_| StateBackupError::Malformed("ratchetStateBase64Url"))?;
+        let record = Self {
+            session_id: session_id.to_owned(),
+            own_device_uuid,
+            state,
+            status: FscpV2SessionStatus::Ready,
+            consecutive_key_mismatches: 0,
+        };
+        record.into_session()?;
+        Ok(record)
     }
 
     /// Rebuild the live session.

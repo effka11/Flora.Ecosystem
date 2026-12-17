@@ -25,6 +25,7 @@ import {
 import { AuthScreenLayout } from "./auth_screen_layout";
 import { AuthSubmitButton } from "./auth_submit_button";
 import { authStyles } from "./styles";
+import { provisionV2DeviceForOwner } from "@/lib/fscp/v2_device_provisioning";
 import { useSPx } from "@/lib/flora_grid_provider";
 import { mobileSessionStore } from "@/lib/session";
 import { useSessionStore } from "@/stores/session_store";
@@ -191,6 +192,10 @@ export function AuthFlow({ initialMode = "login" }: AuthFlowProps) {
       } else {
         await useFscpStore.getState().bootstrap(me.userUuid);
       }
+    }
+
+    if (me?.userUuid) {
+      void provisionV2DeviceForOwner(me.userUuid).catch(() => {});
     }
 
     router.replace(requiresProfileCompletion ? "/(auth)/complete-profile" : "/(tabs)/feed");

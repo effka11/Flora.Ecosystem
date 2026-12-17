@@ -1166,6 +1166,12 @@ export type FscpWasmV2Handle = {
   own_plaintext(messageUuid: string): Promise<string | null>;
   /** Same lookup keyed by the wire prefix the caller holds (Rust truncates the wire itself). */
   own_plaintext_for_wire(wire: string): Promise<string | null>;
+  /** Sign the §3.4 approval of a new device; answers the closed approve-device JSON. */
+  approve_device(requestJson: string): string;
+  /** Prepare the D2D target bundle and fingerprint; answers the closed target JSON. */
+  prepare_d2d_target(requestJson: string): Promise<string>;
+  /** Send a D2D recovery request; answers the `DeviceToDeviceRecoveryEnvelopeV2` JSON. */
+  send_d2d_recovery(requestJson: string): Promise<string>;
 };
 
 /**

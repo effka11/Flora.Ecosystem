@@ -1679,6 +1679,28 @@ impl<'de> ::serde::Deserialize<'de> for FscpSyncOnLoginRequestOwnerUserUuid {
             })
     }
 }
+///Payload of the fscp.v2.applyD2dEnvelope command: the owner whose stored device material opens one D2D recovery envelope, the server-visible recovery request and source device ids, the envelope expiry and the verified public source bundle. Private key material, passphrases and ratchet state never cross the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2ApplyD2dEnvelopeRequest {
+    ///Sealed D2D recovery envelope JSON object as received from the backup source.
+    pub envelope: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ///Envelope expiry recorded by the source device, Unix seconds.
+    #[serde(rename = "expiresAtUnixSeconds")]
+    pub expires_at_unix_seconds: i64,
+    ///Owner whose stored device material opens and applies the recovered epochs.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///recoveryRequestId bound to the opened D2D recovery envelope.
+    #[serde(rename = "recoveryRequestId")]
+    pub recovery_request_id: ::std::string::String,
+    ///Verified public source-device bundle JSON object; public halves only.
+    #[serde(rename = "sourceBundle")]
+    pub source_bundle: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ///Source device whose signature the kernel verifies against sourceBundle.
+    #[serde(rename = "sourceDeviceUuid")]
+    pub source_device_uuid: ::std::string::String,
+}
 ///Payload of the fscp.v2.deviceApproval event, correlated with the fscp.v2.signDeviceApproval request_id (ADR-27, fscp_v2.md 3.4): the approving device and both signature halves over the exact device-approve preimage. Private key material never crosses the bridge.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -2542,6 +2564,20 @@ pub struct FscpV2SignDeviceApprovalRequest {
     ///Account the new device is enrolled into.
     #[serde(rename = "ownerUserUuid")]
     pub owner_user_uuid: ::std::string::String,
+}
+///Payload of the fscp.v2.d2dApplied event, correlated with the fscp.v2.applyD2dEnvelope request_id: the server-visible recoveryRequestId and the number of epochs applied in the one atomic transaction. Private key material and ratchet state never cross the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2d2dAppliedDto {
+    ///Number of recovered epochs applied by the command.
+    #[serde(rename = "epochsApplied")]
+    pub epochs_applied: u64,
+    ///recoveryRequestId of the applied recovery envelope.
+    #[serde(rename = "recoveryRequestId")]
+    pub recovery_request_id: ::std::string::String,
+    ///request_id of the fscp.v2.applyD2dEnvelope command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
 }
 ///Optional payload of the session.sign_out command. wipeLocalMaterial erases the FSCP profile of ownerUserUuid, or every stored profile when ownerUserUuid is null; the command completes only after the erase. An empty payload keeps the v1 behavior: sign out without erasing local material.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]

@@ -26,6 +26,7 @@ import {
   syncOnLogin,
   takeProvenAccountPassword,
 } from "@/lib/fscp/facade";
+import { isFcs2Server } from "@/lib/fscp/fcs2_server_probe";
 import { getTelemetry } from "@flora/client-core/telemetry";
 
 /** Reasons that justify auto-opening the unlock modal without an explicit user click. */
@@ -321,14 +322,19 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       try {
         // A device that already holds v2 material is a v2 device. On an `fcs2` server the v1
         // key-backup route answers with a v2 record the v1 facade cannot parse: the wasm panics
-        // and poisons the shared instance the v2 send path runs on. Skip the legacy resolve for
-        // those devices; DM sends read the v2 material directly.
-        if (await hasStoredV2Material(ownerNorm).catch(() => false)) {
+        // and poisons the shared instance the v2 send path runs on. The same route is served by
+        // the v2 handler for every account on such a server, so the legacy password resolve and
+        // unlock modal can never succeed there: skip them and let the v2 bootstrap gate own the
+        // entry. A definite non-fcs2 answer keeps the legacy flow; a failed probe fails open.
+        const storedV2 = await hasStoredV2Material(ownerNorm).catch(() => false);
+        const fcs2 = storedV2 || (await isFcs2Server(ownerNorm).catch(() => false));
+        if (fcs2) {
           if (cancelledRef.current || !getAccessToken()) return;
           applyFscpReadiness(null);
-          setFscpV2Ready(true);
+          setFscpV2Ready(storedV2);
           setFscpStatus(null);
           setFscpBootstrapError(null);
+          setFscpUnlockOpen(false);
           return;
         }
         setFscpV2Ready(false);
@@ -380,7 +386,10 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       if (!me?.userUuid) throw new Error("Нет активного пользователя.");
       // Same `fcs2` guard as the resolve effect: a v1 restore fetches the v2 key-backup record,
       // which the v1 facade cannot parse, and the wasm panic takes the v2 send path down with it.
-      if (await hasStoredV2Material(me.userUuid).catch(() => false)) {
+      if (
+        (await hasStoredV2Material(me.userUuid).catch(() => false)) ||
+        (await isFcs2Server(me.userUuid).catch(() => false))
+      ) {
         throw new Error(
           "Это устройство уже использует новое шифрование: парольная фраза не требуется.",
         );

@@ -4,6 +4,11 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { useCurrentUser } from "@/app/_dashboard/current_user_context";
 import { ApiRequestError } from "@/lib/auth";
 import { ensureKeyBackup } from "@/lib/fscp/facade";
+import {
+  listPendingV2DevicesForOwner,
+  recoverPendingV2Device,
+  type V2RecoverPendingStage,
+} from "@/lib/fscp/v2_device_recovery_source";
 import { resetFscpLocalProfile } from "@/lib/fscp_profile_reset";
 import { msgGetE2EState, msgGetKeyBackup, msgGetRecoveryBackups } from "@/lib/messaging_api";
 import styles from "./settings.module.css";
@@ -14,11 +19,35 @@ type SettingsFscpKeysModalProps = {
   onClose: () => void;
 };
 
+type PendingV2Device = { deviceUuid: string; deviceKeyId: string };
+
 function readBackupRevision(raw: unknown): number {
   if (!raw || typeof raw !== "object") return 0;
   const o = raw as Record<string, unknown>;
   const v = o.backupRevision ?? o.BackupRevision;
   return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
+function v2RecoverFailureText(stage: V2RecoverPendingStage): string {
+  switch (stage) {
+    case "material":
+      return "Ключи FCS-2 на этом устройстве не готовы.";
+    case "source":
+      return "Это устройство ещё не активно в текущей FCS-2 эпохе.";
+    case "target":
+      return "Устройство не найдено или отозвано.";
+    case "approve":
+      return "Сервер отклонил подтверждение устройства.";
+    case "prepare":
+    case "send":
+    case "confirm":
+      return "Не удалось подтвердить или собрать конверт ключей.";
+    case "post":
+      return "Сервер отклонил передачу ключей.";
+    case "params":
+    case "unexpected":
+      return "Не удалось передать ключи. Попробуйте ещё раз.";
+  }
 }
 
 export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKeysModalProps) {
@@ -33,6 +62,15 @@ export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKe
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const ownerUserUuid = me?.userUuid ?? null;
+  const [v2PendingDevices, setV2PendingDevices] = useState<readonly PendingV2Device[]>([]);
+  const [v2PrimaryEpochId, setV2PrimaryEpochId] = useState<string | null>(null);
+  const [v2PendingLoaded, setV2PendingLoaded] = useState(false);
+  const [v2PendingError, setV2PendingError] = useState<string | null>(null);
+  const [v2TransferBusyUuid, setV2TransferBusyUuid] = useState<string | null>(null);
+  const [v2SentUuids, setV2SentUuids] = useState<readonly string[]>([]);
+  const [v2TransferError, setV2TransferError] = useState<string | null>(null);
+  const [v2TransferSuccess, setV2TransferSuccess] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -53,15 +91,52 @@ export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKe
     }
   }, []);
 
+  const loadPendingV2 = useCallback(async () => {
+    if (!ownerUserUuid) return;
+    try {
+      const result = await listPendingV2DevicesForOwner(ownerUserUuid);
+      setV2PendingDevices(result.devices);
+      setV2PrimaryEpochId(result.primaryKeyEpochId);
+      setV2PendingError(null);
+    } catch {
+      setV2PendingDevices([]);
+      setV2PrimaryEpochId(null);
+      setV2PendingError("Не удалось загрузить список новых устройств.");
+    } finally {
+      setV2PendingLoaded(true);
+    }
+  }, [ownerUserUuid]);
+
   useEffect(() => {
     if (!open) {
       setBackupPassword("");
       setError(null);
       setSuccess(null);
+      setV2TransferError(null);
+      setV2TransferSuccess(null);
+      setV2TransferBusyUuid(null);
+      setV2PendingLoaded(false);
+      setV2PendingDevices([]);
+      setV2PrimaryEpochId(null);
+      setV2PendingError(null);
       return;
     }
     void load();
   }, [open, load]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void (async () => {
+      // Defer past the render commit so the load does not set state synchronously in the effect.
+      await Promise.resolve();
+      if (cancelled) return;
+      await loadPendingV2();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, loadPendingV2]);
 
   const onUploadPasswordBackup = async () => {
     if (!me?.userUuid || !fscpReady) {
@@ -99,6 +174,43 @@ export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKe
       );
     } finally {
       setBusy(false);
+    }
+  };
+
+  const onRecoverV2Device = async (device: PendingV2Device) => {
+    if (!ownerUserUuid || !v2PrimaryEpochId || v2TransferBusyUuid) return;
+    setV2TransferBusyUuid(device.deviceUuid);
+    setV2TransferError(null);
+    setV2TransferSuccess(null);
+    try {
+      const result = await recoverPendingV2Device(
+        {
+          ownerUserUuid,
+          keyEpochId: v2PrimaryEpochId,
+          targetDeviceUuid: device.deviceUuid,
+        },
+        {
+          confirm: async (fp) =>
+            window.confirm(
+              `Fingerprint: ${fp.fingerprintHex}\nУстройство: ${fp.deviceUuid}\n\nПодтвердите, что код совпадает на новом устройстве. Передать ключи?`,
+            ),
+        },
+      );
+      if (result.kind === "sent") {
+        setV2SentUuids((prev) =>
+          prev.includes(device.deviceUuid) ? prev : [...prev, device.deviceUuid],
+        );
+        setV2TransferSuccess(
+          "Ключи отправлены. Откройте приложение на новом устройстве, чтобы завершить активацию.",
+        );
+        await loadPendingV2();
+      } else if (result.kind === "failed") {
+        setV2TransferError(v2RecoverFailureText(result.stage));
+      }
+    } catch {
+      setV2TransferError("Не удалось передать ключи. Попробуйте ещё раз.");
+    } finally {
+      setV2TransferBusyUuid(null);
     }
   };
 
@@ -177,6 +289,57 @@ export function SettingsFscpKeysModal({ open, closing, onClose }: SettingsFscpKe
                 </p>
               </div>
             </div>
+            <div className={styles.listCard}>
+              <div className={styles.listCardInfo}>
+                <p className={styles.listCardTitle}>Новые устройства (FCS-2)</p>
+                {!v2PendingLoaded ? (
+                  <p className={styles.listCardDesc}>Загрузка…</p>
+                ) : null}
+                {v2PendingLoaded && !v2PendingError && v2PendingDevices.length === 0 ? (
+                  <p className={styles.listCardDesc}>Ожидающих устройств нет.</p>
+                ) : null}
+              </div>
+            </div>
+            {v2PendingError ? (
+              <p className={styles.formFeedbackError} role="alert">
+                {v2PendingError}
+              </p>
+            ) : null}
+            {v2PendingLoaded && !v2PendingError
+              ? v2PendingDevices.map((device) => {
+                  const sent = v2SentUuids.includes(device.deviceUuid);
+                  const deviceBusy = v2TransferBusyUuid === device.deviceUuid;
+                  return (
+                    <div key={device.deviceUuid} className={styles.listCard}>
+                      <div className={styles.listCardInfo}>
+                        <p className={styles.listCardDesc}>{device.deviceUuid}</p>
+                      </div>
+                      <button
+                        type="button"
+                        className={`${styles.btn} ${styles.btnPrimary}`}
+                        disabled={sent || v2TransferBusyUuid !== null || !v2PrimaryEpochId}
+                        onClick={() => void onRecoverV2Device(device)}
+                      >
+                        {deviceBusy
+                          ? "Передача…"
+                          : sent
+                            ? "Ключи отправлены"
+                            : "Подтвердить и передать ключи"}
+                      </button>
+                    </div>
+                  );
+                })
+              : null}
+            {v2TransferError ? (
+              <p className={styles.formFeedbackError} role="alert">
+                {v2TransferError}
+              </p>
+            ) : null}
+            {v2TransferSuccess ? (
+              <p className={styles.formFeedbackSuccess} role="status">
+                {v2TransferSuccess}
+              </p>
+            ) : null}
             {fscpBootstrapLoading ? <p className={styles.formHint}>Инициализация ключей…</p> : null}
             {fscpBootstrapError ? (
               <p className={styles.formFeedbackError} role="alert">

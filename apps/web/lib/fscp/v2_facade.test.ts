@@ -198,6 +198,18 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       throw new Error("own_plaintext_for_wire is not exercised by this test");
     }
 
+    approve_device(): string {
+      throw new Error("approve_device is not exercised by this test");
+    }
+
+    async prepare_d2d_target(): Promise<string> {
+      throw new Error("prepare_d2d_target is not exercised by this test");
+    }
+
+    async send_d2d_recovery(): Promise<string> {
+      throw new Error("send_d2d_recovery is not exercised by this test");
+    }
+
     free(): void {
       calls.freeCalls += 1;
     }

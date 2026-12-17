@@ -287,6 +287,8 @@ import {
   mergeV2IdentityWarning,
 } from "@/lib/fscp/v2_chat_warnings";
 import { createV2DmSend } from "@/lib/fscp/v2_dm_send";
+import { retryV2DeviceProvisioning } from "@/lib/fscp/v2_device_provisioning";
+import { v2ProvisioningOwnsEncryption, v2ThreadBlockedText } from "@/lib/fscp/v2_provisioning_status";
 import {
   drainV2IdentityWarnings,
   recordV2IdentityWarning,
@@ -294,7 +296,7 @@ import {
   type V2IdentityWarning,
 } from "@/lib/fscp/v2_identity_warnings";
 import { createV2OwnReceive } from "@/lib/fscp/v2_own_receive";
-import { activeDeviceUuidFromBundles } from "@/lib/fscp/v2_runtime";
+import { isThreadLocked, resolveActiveDeviceUuid } from "@/lib/fscp/v2_runtime";
 import { floraV2Runtime } from "@/lib/fscp/v2_runtime_expo";
 import { createV2SafetyService } from "@/lib/fscp/v2_safety_service";
 import { createV2SafetyStateStorage } from "@/lib/fscp/v2_safety_state_storage";
@@ -302,6 +304,7 @@ import type { V2SafetyViewState } from "@/lib/fscp/v2_safety_ui";
 import { createV2TextSendMessage } from "@/lib/fscp/v2_send_message";
 import { createV2SenderFactsResolver } from "@/lib/fscp/v2_sender_facts";
 import { createV2ThreadReceive } from "@/lib/fscp/v2_thread_receive";
+import { createV2ThreadProvisioningRetry } from "@/lib/fscp/v2_thread_provisioning_core";
 import { THREAD_REVEAL_WINDOW, messageDecryptCacheKey, useThreadMessageDecrypt } from "@/lib/use_thread_message_decrypt";
 import {
   messageThreadCache,
@@ -311,7 +314,23 @@ import {
 import { useFscpStore } from "@/stores/fscp_store";
 import { FscpUnlockSheet } from "@/components/fscp/fscp_unlock_sheet";
 import { useSessionStore } from "@/stores/session_store";
+import { useV2ProvisioningStore } from "@/stores/v2_provisioning_store";
 import { FRC_I_MIME } from "@flora/client-core/frc_i";
+
+/**
+ * Shared thread/foreground retry gate: one provisioning attempt per owner+conversation cooldown,
+ * re-reading the active device uuid after the attempt settles. Module-level so remounts share the
+ * cooldown and the in-flight attempt itself is deduped by the provisioning runner.
+ */
+const v2ThreadProvisioningRetry = createV2ThreadProvisioningRetry({
+  isAvailable: () => floraV2Runtime.available(),
+  provision: (ownerUserUuid) => retryV2DeviceProvisioning(ownerUserUuid),
+  resolveActiveDeviceUuid: (ownerUserUuid) =>
+    resolveActiveDeviceUuid({
+      ownerUserUuid,
+      host: () => floraV2Runtime.host(),
+    }),
+});
 
 function previewKind(blocks: FscpMessageBlock[]): NotificationPreviewKind {
   const kinds = new Set(
@@ -1262,12 +1281,74 @@ export function ThreadScreen({
   }, [hydrateOverlay, me?.userUuid]);
   const fscpStatus = useFscpStore((s) => s.status);
   const fscpReady = useFscpStore((s) => s.status === "ready");
+  const v2Provisioning = useV2ProvisioningStore((s) =>
+    me?.userUuid ? s.byOwner[me.userUuid.trim().toLowerCase()] : undefined,
+  );
+  const v2OwnsEncryption = v2ProvisioningOwnsEncryption(v2Provisioning);
   const fscpMaterial = useFscpStore((s) => s.material);
   const fscpCanDecrypt = useFscpStore((s) => s.canDecrypt);
   const fscpDecryptKey = useFscpStore((s) => s.localPubKey);
   const canSend = useFscpStore((s) => s.canSend);
   const decryptWirePlaintext = useFscpStore((s) => s.decryptWirePlaintext);
   const organizerKeysReady = Boolean(fscpMaterial && fscpCanDecrypt());
+
+  /**
+   * Active v2 device of the owner for DM threads. A DM with usable v2 material works without
+   * v1 keys, so the blocked banner, decrypt hint and composer placeholder follow this alongside
+   * v1 readiness; group chats keep requiring v1 readiness. Probe rejections count as not ready.
+   */
+  const [v2DmActiveDeviceUuid, setV2DmActiveDeviceUuid] = useState<string | null>(null);
+  const v2DmActiveDeviceUuidRef = useRef<string | null>(null);
+  useEffect(() => {
+    v2DmActiveDeviceUuidRef.current = null;
+    setV2DmActiveDeviceUuid(null);
+    const owner = me?.userUuid?.trim() ?? "";
+    if (isGroupChat || owner.length === 0 || !conversationUuid) return;
+    let cancelled = false;
+    const applyActiveDeviceUuid = (deviceUuid: string | null) => {
+      if (cancelled) return;
+      v2DmActiveDeviceUuidRef.current = deviceUuid;
+      setV2DmActiveDeviceUuid(deviceUuid);
+    };
+    const resolveActive = () =>
+      resolveActiveDeviceUuid({
+        ownerUserUuid: owner,
+        host: () => floraV2Runtime.host(),
+      }).then((deviceUuid) => {
+        if (cancelled) return;
+        // Keep a known device when a transient probe failure answers null.
+        if (deviceUuid === null && v2DmActiveDeviceUuidRef.current !== null) return;
+        applyActiveDeviceUuid(deviceUuid);
+      });
+    const retryProvisioning = () => {
+      if (cancelled || v2DmActiveDeviceUuidRef.current !== null) return;
+      void v2ThreadProvisioningRetry
+        .retry({
+          ownerUserUuid: owner,
+          conversationUuid,
+          isGroupChat,
+          activeDeviceUuid: v2DmActiveDeviceUuidRef.current,
+        })
+        .then((outcome) => {
+          if (cancelled || outcome.kind !== "settled") return;
+          if (outcome.activeDeviceUuid !== null) {
+            v2DmActiveDeviceUuidRef.current = outcome.activeDeviceUuid;
+            setV2DmActiveDeviceUuid(outcome.activeDeviceUuid);
+          }
+        })
+        .catch(() => undefined);
+    };
+    void resolveActive();
+    retryProvisioning();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") retryProvisioning();
+    });
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, [conversationUuid, isGroupChat, me?.userUuid]);
+  const blocked = isThreadLocked({ fscpReady, isGroupChat, v2DmActiveDeviceUuid });
 
   useEffect(() => {
     if (fscpMaterial && fscpCanDecrypt()) {
@@ -1736,6 +1817,7 @@ export function ThreadScreen({
     fscpDecryptKey,
     decryptWirePlaintext,
     receiveV2Wire,
+    v2ActiveDeviceUuid: v2DmActiveDeviceUuid,
     // Фоновая дорасшифровка истории — не просто после показа, а после паузы
     // (WAVES_RELEASE_DELAY_MS): волна, отпущенная в кадр показа, коммитила
     // десятки строк ровно в момент, когда пользователь начинает скроллить.
@@ -1893,8 +1975,8 @@ export function ThreadScreen({
   }, [listData]);
 
   const hasDecryptFailures = useMemo(
-    () => fscpReady && decrypted.some((row) => row.decryptState === "failed"),
-    [decrypted, fscpReady],
+    () => !blocked && decrypted.some((row) => row.decryptState === "failed"),
+    [blocked, decrypted],
   );
 
   /**
@@ -3111,11 +3193,11 @@ export function ThreadScreen({
     if (v2Send === null) {
       v2Send = createV2DmSend({
         enabled: () => floraV2Runtime.host() !== null,
-        resolveSenderDeviceUuid: async (owner) => {
-          const host = floraV2Runtime.host();
-          if (!host) return null;
-          return activeDeviceUuidFromBundles(await host.deviceBundles(owner));
-        },
+        resolveSenderDeviceUuid: (owner) =>
+          resolveActiveDeviceUuid({
+            ownerUserUuid: owner,
+            host: () => floraV2Runtime.host(),
+          }),
         sendMessage: (params) => {
           const host = floraV2Runtime.host();
           if (!host) throw new Error("FCS-2 runtime is not available.");
@@ -3579,15 +3661,25 @@ export function ThreadScreen({
     }
   };
 
-  const blocked = !fscpReady;
-  const blockedText =
-    fscpStatus === "backup_not_found"
+  const blockedText = v2OwnsEncryption
+    ? v2ThreadBlockedText(v2Provisioning)
+    : fscpStatus === "backup_not_found"
       ? "Резервная копия ключей не найдена. Войдите с паролем на вебе, затем нажмите, чтобы повторить."
       : fscpStatus === "key_mismatch"
         ? "Ключи не совпадают с аккаунтом. Нажмите, чтобы восстановить паролем."
         : "Расшифровка недоступна. Нажмите, чтобы ввести пароль и восстановить ключи.";
-  const decryptFailHint =
-    "Не удалось расшифровать. Нажмите, чтобы ввести пароль и восстановить ключи.";
+  const decryptFailHint = v2OwnsEncryption
+    ? "Не удалось расшифровать"
+    : "Не удалось расшифровать. Нажмите, чтобы ввести пароль и восстановить ключи.";
+  const onBlockedPress = () => {
+    if (v2OwnsEncryption) {
+      if (v2Provisioning?.kind === "pending" && me?.userUuid) {
+        void retryV2DeviceProvisioning(me.userUuid);
+      }
+      return;
+    }
+    setUnlockOpen(true);
+  };
   const insertEmoji = useCallback((emoji: string) => {
     composeRef.current?.insertToken(emoji);
   }, []);
@@ -3691,13 +3783,13 @@ export function ThreadScreen({
 
       <View style={menuTarget != null ? styles.chromeDismissHost : undefined}>
       {blocked ? (
-        <Pressable style={styles.blockedBanner} onPress={() => setUnlockOpen(true)}>
+        <Pressable style={styles.blockedBanner} onPress={onBlockedPress}>
           <Text style={styles.blockedText}>{blockedText}</Text>
         </Pressable>
       ) : null}
 
       {!blocked && hasDecryptFailures ? (
-        <Pressable style={styles.blockedBanner} onPress={() => setUnlockOpen(true)}>
+        <Pressable style={styles.blockedBanner} onPress={onBlockedPress}>
           <Text style={styles.blockedText}>{decryptFailHint}</Text>
         </Pressable>
       ) : null}

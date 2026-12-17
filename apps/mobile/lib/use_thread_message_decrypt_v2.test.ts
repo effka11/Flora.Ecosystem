@@ -1,9 +1,13 @@
 import type { MsgMessageDto } from "@flora/client-core/contracts";
 import type { FscpMessagePlaintext } from "@flora/client-core/fscp";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ThreadBubbleItem } from "@/components/messages/chat_message_bubble";
 import { messageThreadCache, messageThreadDecryptCache } from "@/stores/message_thread_cache";
 import {
+  canRunThreadDecryptWave,
+  isThreadRowDecryptAllowed,
   messageDecryptCacheKey,
+  resetFailedV2ThreadRows,
   warmThreadDecryptRows,
 } from "./use_thread_message_decrypt";
 
@@ -33,6 +37,25 @@ function message(messageUuid: string, encryptedPayload: string): MsgMessageDto {
     createdAt: "2026-12-09T10:00:00.000Z",
     isFromMe: false,
     isRead: false,
+  };
+}
+
+function bubbleRow(
+  m: MsgMessageDto,
+  decryptState: ThreadBubbleItem["decryptState"],
+  text = "",
+): ThreadBubbleItem {
+  return {
+    messageUuid: m.messageUuid,
+    clientMessageKey: m.messageUuid,
+    text,
+    previewText: text,
+    imageBlocks: [],
+    isFromMe: m.isFromMe,
+    createdAt: m.createdAt,
+    decryptState,
+    isRead: m.isRead,
+    senderUserUuid: m.senderUserUuid,
   };
 }
 
@@ -131,5 +154,113 @@ describe("warmThreadDecryptRows v2 receive seam", () => {
     expect(decryptWirePlaintext).toHaveBeenCalledTimes(1);
     expect(decryptWirePlaintext).toHaveBeenCalledWith(V1_WIRE, VIEWER);
     expect(receiveV2Wire).not.toHaveBeenCalled();
+  });
+});
+
+describe("thread v2 readiness gate", () => {
+  it("allows an fscp2 row while v1 is not ready when the v2 seam is present", () => {
+    expect(isThreadRowDecryptAllowed(V2_WIRE, false, true)).toBe(true);
+  });
+
+  it("does not allow an fscp2 row without a v2 seam while v1 is not ready", () => {
+    expect(isThreadRowDecryptAllowed(V2_WIRE, false, false)).toBe(false);
+  });
+
+  it("keeps v1, preview and empty rows waiting for v1 readiness", () => {
+    expect(isThreadRowDecryptAllowed(V1_WIRE, false, true)).toBe(false);
+    expect(isThreadRowDecryptAllowed("plain preview", false, true)).toBe(false);
+    expect(isThreadRowDecryptAllowed("", false, true)).toBe(false);
+    expect(isThreadRowDecryptAllowed(undefined, false, true)).toBe(false);
+    expect(isThreadRowDecryptAllowed(null, false, true)).toBe(false);
+  });
+
+  it("allows every row when v1 is ready with or without the v2 seam", () => {
+    for (const hasV2Seam of [true, false]) {
+      expect(isThreadRowDecryptAllowed(V1_WIRE, true, hasV2Seam)).toBe(true);
+      expect(isThreadRowDecryptAllowed(V2_WIRE, true, hasV2Seam)).toBe(true);
+      expect(isThreadRowDecryptAllowed("plain preview", true, hasV2Seam)).toBe(true);
+      expect(isThreadRowDecryptAllowed(undefined, true, hasV2Seam)).toBe(true);
+    }
+  });
+
+  it("requires a viewer plus either v1 readiness or the v2 seam to run a wave", () => {
+    expect(canRunThreadDecryptWave(undefined, true, true)).toBe(false);
+    expect(canRunThreadDecryptWave(undefined, false, true)).toBe(false);
+    expect(canRunThreadDecryptWave(VIEWER, false, false)).toBe(false);
+    expect(canRunThreadDecryptWave(VIEWER, false, true)).toBe(true);
+    expect(canRunThreadDecryptWave(VIEWER, true, false)).toBe(true);
+    expect(canRunThreadDecryptWave(VIEWER, true, true)).toBe(true);
+  });
+});
+
+describe("resetFailedV2ThreadRows", () => {
+  it("clears only failed fscp2 rows of the conversation and lets the seam re-open them", async () => {
+    const failedV2 = message("m-failed-v2", V2_WIRE);
+    const okV2 = message("m-ok-v2", V2_WIRE);
+    const failedV1 = message("m-failed-v1", V1_WIRE);
+    const unrelated: MsgMessageDto = {
+      ...message("m-other", V2_WIRE),
+      conversationUuid: "conv-2",
+    };
+    const failedRow = bubbleRow(failedV2, "failed");
+    const okRow = bubbleRow(okV2, "ok", "hello");
+    const v1Row = bubbleRow(failedV1, "failed");
+    const unrelatedRow = bubbleRow(unrelated, "failed");
+
+    messageThreadDecryptCache.setMessage(messageDecryptCacheKey(failedV2), failedRow);
+    messageThreadDecryptCache.setMessage(messageDecryptCacheKey(okV2), okRow);
+    messageThreadDecryptCache.setMessage(messageDecryptCacheKey(failedV1), v1Row);
+    messageThreadDecryptCache.setMessage(messageDecryptCacheKey(unrelated), unrelatedRow);
+    messageThreadDecryptCache.set(CONVERSATION, [failedRow, okRow, v1Row]);
+
+    const reset = resetFailedV2ThreadRows(
+      CONVERSATION,
+      [failedV2, okV2, failedV1],
+      [failedRow, okRow, v1Row],
+    );
+
+    expect(reset.changed).toBe(true);
+    expect(reset.rows.map((row) => row.messageUuid)).toEqual([
+      okV2.messageUuid,
+      failedV1.messageUuid,
+    ]);
+    expect(messageThreadDecryptCache.getMessage(messageDecryptCacheKey(failedV2))).toBeUndefined();
+    expect(messageThreadDecryptCache.getMessage(messageDecryptCacheKey(okV2))).toBe(okRow);
+    expect(messageThreadDecryptCache.getMessage(messageDecryptCacheKey(failedV1))).toBe(v1Row);
+    expect(
+      messageThreadDecryptCache.getMessage(messageDecryptCacheKey(unrelated)),
+    ).toBe(unrelatedRow);
+    expect(messageThreadDecryptCache.get(CONVERSATION)).toBeUndefined();
+
+    const receiveV2Wire = vi.fn<ReceiveV2Wire>(async () => PLAIN);
+    await warmThread([failedV2], { receiveV2Wire });
+    expect(receiveV2Wire).toHaveBeenCalledTimes(1);
+    expect(messageThreadDecryptCache.getMessage(messageDecryptCacheKey(failedV2))?.decryptState).toBe(
+      "ok",
+    );
+  });
+
+  it("leaves the conversation cache and rows untouched without failed fscp2 rows", () => {
+    const okV2 = message("m-ok", V2_WIRE);
+    const failedV1 = message("m-v1", V1_WIRE);
+    const okRow = bubbleRow(okV2, "ok", "hello");
+    const v1Failed = bubbleRow(failedV1, "failed");
+
+    messageThreadDecryptCache.setMessage(messageDecryptCacheKey(okV2), okRow);
+    messageThreadDecryptCache.setMessage(messageDecryptCacheKey(failedV1), v1Failed);
+    messageThreadDecryptCache.set(CONVERSATION, [okRow, v1Failed]);
+
+    const reset = resetFailedV2ThreadRows(CONVERSATION, [okV2, failedV1], [okRow, v1Failed]);
+
+    expect(reset.changed).toBe(false);
+    expect(reset.rows).toEqual([okRow, v1Failed]);
+    expect(messageThreadDecryptCache.getMessage(messageDecryptCacheKey(okV2))).toBe(okRow);
+    expect(messageThreadDecryptCache.getMessage(messageDecryptCacheKey(failedV1))).toBe(v1Failed);
+    expect(messageThreadDecryptCache.get(CONVERSATION)).toEqual([okRow, v1Failed]);
+  });
+
+  it("ignores blank conversations and empty message lists", () => {
+    expect(resetFailedV2ThreadRows("  ", [], []).changed).toBe(false);
+    expect(resetFailedV2ThreadRows(CONVERSATION, [], []).changed).toBe(false);
   });
 });

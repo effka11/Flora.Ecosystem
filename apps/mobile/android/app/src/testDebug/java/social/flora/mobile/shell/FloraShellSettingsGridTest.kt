@@ -5,11 +5,12 @@ import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.flora.mobile.shell.chrome.FloraChrome
 
 /**
- * Pins `design/layout/mobile/settings.json` to the mobile frame, the repeat
- * declaration of the `sections` container and the [FloraShellSettingsGrid]
- * constants used by the debug `settings` hub.
+ * Pins `design/layout/mobile/settings.json` to the source settings hub stack:
+ * the chrome host, the 35 dp chip strip and the 620 dp section viewport, plus
+ * the [FloraShellSettingsGrid] constants used by the debug `settings` hub.
  */
 class FloraShellSettingsGridTest {
 
@@ -43,22 +44,39 @@ class FloraShellSettingsGridTest {
         val text = layoutText()
 
         assertBox(box(text, "top_bar"), left = 0, top = 0, right = 0, height = 17)
-        assertBox(box(text, "sections"), left = 4, top = 22, right = 4, height = 131)
+        assertBox(box(text, "search"), left = 0, top = 18, right = 0, height = 7)
+        assertBox(box(text, "sections"), left = 0, top = 25, right = 0, height = 124)
+    }
 
-        assertTrue(
-            "the sections container must repeat the section template down the y axis",
-            text.contains(
-                "\"repeat\": { \"axis\": \"y\", \"item\": \"section\", " +
-                    "\"item_h\": 17, \"gap\": 2, \"fill\": false }",
-            ),
-        )
-        assertTrue(
-            "the section template must span the sections container",
-            text.contains(
-                "{ \"id\": \"section\", \"parent\": \"sections\", \"kind\": \"content\", " +
-                    "\"anchor\": { \"left\": 0, \"right\": 0 }, \"size\": { \"h\": 17 } }",
-            ),
-        )
+    @Test
+    fun `settings layout has three full-width content boxes in source order`() {
+        val text = layoutText()
+
+        val ids = Regex("\"id\": \"([^\"]+)\"").findAll(text)
+            .map { it.groupValues[1] }
+            .toList()
+        assertEquals(listOf("top_bar", "search", "sections"), ids)
+        for (id in listOf("search", "sections")) {
+            val declared = box(text, id)
+            assertEquals(id, 0, declared.left)
+            assertEquals(id, 0, declared.right)
+        }
+    }
+
+    @Test
+    fun `settings boxes do not overlap and stay inside the frame`() {
+        val text = layoutText()
+        val topBar = box(text, "top_bar")
+        val search = box(text, "search")
+        val sections = box(text, "sections")
+
+        assertTrue(topBar.top + topBar.height <= search.top)
+        assertTrue(search.top + search.height <= sections.top)
+        assertTrue(sections.top + sections.height <= 156)
+        assertEquals(17, topBar.top + topBar.height)
+        assertEquals(25, search.top + search.height)
+        assertEquals(149, sections.top + sections.height)
+        assertEquals(7, 156 - (sections.top + sections.height))
     }
 
     @Test
@@ -71,33 +89,18 @@ class FloraShellSettingsGridTest {
         assertEquals(topBar.height, boxes.TOP_BAR_HEIGHT)
         assertEquals(topBar.top + topBar.height, boxes.CONTENT_TOP)
 
+        val search = box(text, "search")
+        assertEquals(search.top, boxes.SEARCH_TOP)
+        assertEquals(search.height, boxes.SEARCH_HEIGHT)
+        assertEquals(search.top - boxes.CONTENT_TOP, boxes.SEARCH_GAP)
+
         val sections = box(text, "sections")
-        assertEquals(sections.left, boxes.INSET_LEFT)
-        assertEquals(sections.right, boxes.INSET_RIGHT)
         assertEquals(sections.top, boxes.SECTIONS_TOP)
         assertEquals(sections.height, boxes.SECTIONS_HEIGHT)
-        assertEquals(sections.top - boxes.CONTENT_TOP, boxes.SECTIONS_GAP)
+        assertEquals(sections.top - (search.top + search.height), boxes.SECTIONS_GAP)
 
-        assertEquals(17, boxes.SECTION_HEIGHT)
-        assertEquals(2, boxes.SECTION_GAP)
         assertEquals(7, boxes.SECTION_COUNT)
         assertEquals(FloraSettingsSection.entries.size, boxes.SECTION_COUNT)
-    }
-
-    @Test
-    fun `settings rows fill the declared sections box`() {
-        val boxes = FloraShellSettingsGrid
-
-        assertEquals(
-            boxes.SECTIONS_HEIGHT,
-            boxes.SECTION_COUNT * boxes.SECTION_HEIGHT +
-                (boxes.SECTION_COUNT - 1) * boxes.SECTION_GAP,
-        )
-        assertEquals(133, boxes.SECTIONS_HEIGHT + boxes.SECTION_GAP)
-        assertEquals(
-            (boxes.SECTIONS_HEIGHT + boxes.SECTION_GAP) / (boxes.SECTION_HEIGHT + boxes.SECTION_GAP),
-            boxes.SECTION_COUNT,
-        )
     }
 
     @Test
@@ -108,32 +111,32 @@ class FloraShellSettingsGridTest {
         assertEquals(85.dp, FloraShellGrid.span(boxes.TOP_BAR_TOP, boxes.TOP_BAR_HEIGHT - 1))
         assertEquals(85.dp, FloraShellGrid.edge(boxes.CONTENT_TOP))
 
-        assertEquals(20.dp, FloraShellGrid.cells(boxes.INSET_LEFT))
-        assertEquals(320.dp, FloraShellGrid.span(boxes.INSET_LEFT, 71 - boxes.INSET_RIGHT))
-
-        assertEquals(5, boxes.SECTIONS_GAP)
-        assertEquals(110.dp, FloraShellGrid.edge(boxes.SECTIONS_TOP))
+        assertEquals(1, boxes.SEARCH_GAP)
+        assertEquals(5.dp, FloraShellGrid.cells(boxes.SEARCH_GAP))
+        assertEquals(90.dp, FloraShellGrid.edge(boxes.SEARCH_TOP))
         assertEquals(
-            655.dp,
+            35.dp,
+            FloraShellGrid.span(boxes.SEARCH_TOP, boxes.SEARCH_TOP + boxes.SEARCH_HEIGHT - 1),
+        )
+        assertEquals(125.dp, FloraShellGrid.edge(boxes.SEARCH_TOP + boxes.SEARCH_HEIGHT))
+
+        assertEquals(0, boxes.SECTIONS_GAP)
+        assertEquals(125.dp, FloraShellGrid.edge(boxes.SECTIONS_TOP))
+        assertEquals(
+            620.dp,
             FloraShellGrid.span(boxes.SECTIONS_TOP, boxes.SECTIONS_TOP + boxes.SECTIONS_HEIGHT - 1),
         )
-        assertEquals(765.dp, FloraShellGrid.edge(boxes.SECTIONS_TOP + boxes.SECTIONS_HEIGHT))
+        assertEquals(745.dp, FloraShellGrid.edge(boxes.SECTIONS_TOP + boxes.SECTIONS_HEIGHT))
 
-        assertEquals(10.dp, FloraShellGrid.cells(boxes.SECTION_GAP))
+        // Every box spans the full 72-cell frame width.
+        assertEquals(360.dp, FloraShellGrid.span(0, 71))
+    }
+
+    @Test
+    fun `settings search box is the 35 dp chip strip`() {
         assertEquals(
-            680.dp,
-            FloraShellGrid.edge(
-                boxes.SECTIONS_TOP +
-                    (boxes.SECTION_COUNT - 1) * (boxes.SECTION_HEIGHT + boxes.SECTION_GAP),
-            ),
-        )
-        assertEquals(
-            765.dp,
-            FloraShellGrid.edge(
-                boxes.SECTIONS_TOP +
-                    (boxes.SECTION_COUNT - 1) * (boxes.SECTION_HEIGHT + boxes.SECTION_GAP) +
-                    boxes.SECTION_HEIGHT,
-            ),
+            FloraChrome.Metrics.CHIP_STRIP_DP.dp,
+            FloraShellGrid.cells(FloraShellSettingsGrid.SEARCH_HEIGHT),
         )
     }
 
@@ -141,14 +144,16 @@ class FloraShellSettingsGridTest {
     fun `settings stack stays inside the declared frame`() {
         val boxes = FloraShellSettingsGrid
 
-        assertTrue(boxes.SECTIONS_TOP >= boxes.CONTENT_TOP)
+        assertTrue(boxes.SEARCH_TOP >= boxes.CONTENT_TOP)
+        assertTrue(boxes.SECTIONS_TOP >= boxes.SEARCH_TOP + boxes.SEARCH_HEIGHT)
         assertTrue(boxes.SECTIONS_TOP + boxes.SECTIONS_HEIGHT <= 156)
+        assertEquals(149, boxes.SECTIONS_TOP + boxes.SECTIONS_HEIGHT)
     }
 
     @Test
     fun `settings boxes carry their layout ids as test tags`() {
+        assertEquals("search", FloraShellSettingsTags.SEARCH)
         assertEquals("sections", FloraShellSettingsTags.SECTIONS)
-        assertEquals("section", FloraShellSettingsTags.SECTION)
     }
 
     private fun layoutText(): String {

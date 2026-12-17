@@ -47,11 +47,12 @@
 use std::collections::BTreeSet;
 
 use fscp_client::v2::{
-    DeviceApproveHalvesV2, DeviceApproveSignerV2, DeviceIdentityError, EnvelopeSignerV2,
-    EpochRotationErrorV2, EpochRotationSignerV2, FSCP_V2_MAX_ONE_TIME_PREKEYS,
-    PendingDeviceBundleV2, RotationDevicePublicKeysV2, RotationOneTimePreKeyV2,
-    RotationPreviewKeyV2, RotationSignatureHalvesV2, build_rotation_device_bundle_v2,
-    canonical_json_v2_bytes, device_key_id_v2, encode_base64url_v2,
+    D2dRecoverySignerV2, D2dSignatureHalvesV2, D2dTargetPrivateKeysV2, DeviceApproveHalvesV2,
+    DeviceApproveSignerV2, DeviceIdentityError, EnvelopeSignerV2, EpochRotationErrorV2,
+    EpochRotationSignerV2, FSCP_V2_MAX_ONE_TIME_PREKEYS, PendingDeviceBundleV2,
+    RotationDevicePublicKeysV2, RotationOneTimePreKeyV2, RotationPreviewKeyV2,
+    RotationSignatureHalvesV2, build_rotation_device_bundle_v2, canonical_json_v2_bytes,
+    device_key_id_v2, encode_base64url_v2,
 };
 use fscp_core::v2::bundle::DEVICE_KEY_BUNDLE_DOMAIN;
 use fscp_core::v2::{SenderSignatureV2, SenderSigningPublicKeyV2};
@@ -82,6 +83,12 @@ const ML_DSA_65_SEED_BYTES: usize = 32;
 
 /// One private pre-key: `(id, X25519 secret, ML-KEM-768 decapsulation key)`.
 type PreKeyMaterialV2 = (Uuid, X25519SecretKey, MlKem768DecapsulationKey);
+
+/// Validated account-identity seeds: `(Ed25519 seed, ML-DSA-65 seed)`.
+type RecoveredAccountIdentitySeedsV2 = (
+    Zeroizing<[u8; ED25519_SEED_BYTES]>,
+    Zeroizing<[u8; ML_DSA_65_SEED_BYTES]>,
+);
 
 /// Everything [`FscpV2DeviceMaterialV2::from_parts`] imports, keyed by id.
 ///
@@ -634,6 +641,50 @@ impl FscpV2DeviceMaterialV2 {
         self.signed_pre_key_ml_kem.encapsulation_key()
     }
 
+    /// Borrow the D2D target unwrap keys without exposing a private half.
+    ///
+    /// Crate-internal only: [`crate::v2_d2d`] hands the borrow straight to the
+    /// kernel's opener, so callers of the orchestration cannot read or copy the
+    /// identity DH secret or the signed pre-key ML-KEM secret.
+    pub(crate) fn d2d_target_private_keys_v2(&self) -> D2dTargetPrivateKeysV2<'_> {
+        D2dTargetPrivateKeysV2 {
+            identity_dh_secret: &self.identity_dh_secret_key,
+            signed_pre_key_ml_kem: &self.signed_pre_key_ml_kem,
+        }
+    }
+
+    /// Rebuild this device with the recovered epoch's account identity keys.
+    ///
+    /// Device signing, identity-DH and pre-key halves stay exactly as stored;
+    /// only the account identity halves are replaced. The recovered halves must
+    /// be canonical 32-byte seeds whose derived public halves equal the expected
+    /// ones (fail closed otherwise). The returned value owns the new private
+    /// halves; no seed is copied into an error or `Debug` output.
+    ///
+    /// # Errors
+    ///
+    /// [`FscpV2DeviceMaterialError::Malformed`] when a recovered seed has the
+    /// wrong length or derives a different public half, and the pre-key pool
+    /// errors of [`Self::from_owned_parts`].
+    pub fn with_recovered_account_identity(
+        &self,
+        ed25519_private_key: &[u8],
+        ml_dsa_65_private_key: &[u8],
+        ed25519_public_key: &[u8],
+        ml_dsa_65_public_key: &[u8],
+    ) -> Result<Self, FscpV2DeviceMaterialError> {
+        let (ed25519_seed, ml_dsa_65_seed) = validated_account_identity_seeds(
+            ed25519_private_key,
+            ml_dsa_65_private_key,
+            ed25519_public_key,
+            ml_dsa_65_public_key,
+        )?;
+        let mut parts = self.export_parts();
+        parts.account_identity_ed25519_secret_key = ed25519_seed;
+        parts.account_identity_ml_dsa_65_seed = ml_dsa_65_seed;
+        Self::from_owned_parts(parts)
+    }
+
     /// Assemble and verify the §3.2 pending `UserDeviceKey`.
     ///
     /// The signature covers `DEVICE_KEY_BUNDLE_DOMAIN | canonical_json(bundle
@@ -1054,6 +1105,24 @@ impl DeviceApproveSignerV2 for FscpV2DeviceMaterialV2 {
     }
 }
 
+impl D2dRecoverySignerV2 for FscpV2DeviceMaterialV2 {
+    fn signing_public_key(&self) -> D2dSignatureHalvesV2 {
+        D2dSignatureHalvesV2 {
+            ed25519_base64_url: encode_base64url_v2(&self.signing_ed25519_public_key()),
+            ml_dsa65_base64_url: encode_base64url_v2(&self.signing_ml_dsa_65_public_key()),
+        }
+    }
+
+    fn sign_recovery_envelope(&self, preimage: &[u8]) -> Result<D2dSignatureHalvesV2, String> {
+        let (ed25519_signature, ml_dsa_65_signature) =
+            sign_hybrid(&self.signing_ed25519, &self.signing_ml_dsa, preimage)?;
+        Ok(D2dSignatureHalvesV2 {
+            ed25519_base64_url: encode_base64url_v2(&ed25519_signature),
+            ml_dsa65_base64_url: encode_base64url_v2(&ml_dsa_65_signature),
+        })
+    }
+}
+
 /// Owned input of the private constructors; validates ids once and then moves
 /// the keys into the material.
 struct OwnedParts {
@@ -1196,6 +1265,64 @@ fn ml_dsa_signing_key(
         .map_err(|_| FscpV2DeviceMaterialError::Malformed(field))?;
     let seed = Zeroizing::new(seed);
     Ok(ml_dsa::SigningKey::from_seed(&ml_dsa::Seed::from(*seed)))
+}
+
+/// Verify recovered account-identity seed halves derive the expected public halves.
+///
+/// Recovered Ed25519 halves must be canonical 32-byte seeds and ML-DSA-65 halves
+/// canonical 32-byte FIPS 204 `ξ` seeds; any other encoding fails closed with a
+/// static field error instead of being guessed. No seed is returned or printed.
+///
+/// # Errors
+///
+/// [`FscpV2DeviceMaterialError::Malformed`] when a recovered seed has the wrong
+/// length or derives a different public half.
+pub fn verify_recovered_account_identity_v2(
+    ed25519_private_key: &[u8],
+    ml_dsa_65_private_key: &[u8],
+    ed25519_public_key: &[u8],
+    ml_dsa_65_public_key: &[u8],
+) -> Result<(), FscpV2DeviceMaterialError> {
+    let _ = validated_account_identity_seeds(
+        ed25519_private_key,
+        ml_dsa_65_private_key,
+        ed25519_public_key,
+        ml_dsa_65_public_key,
+    )?;
+    Ok(())
+}
+
+fn validated_account_identity_seeds(
+    ed25519_private_key: &[u8],
+    ml_dsa_65_private_key: &[u8],
+    ed25519_public_key: &[u8],
+    ml_dsa_65_public_key: &[u8],
+) -> Result<RecoveredAccountIdentitySeedsV2, FscpV2DeviceMaterialError> {
+    let ed25519_seed: [u8; ED25519_SEED_BYTES] = ed25519_private_key
+        .try_into()
+        .map_err(|_| FscpV2DeviceMaterialError::Malformed("accountIdentityEd25519PrivateKey"))?;
+    let ed25519_seed = Zeroizing::new(ed25519_seed);
+    let ed25519_keypair = Ed25519Keypair::from_seed_slice(&ed25519_seed[..])
+        .map_err(|_| FscpV2DeviceMaterialError::Malformed("accountIdentityEd25519PrivateKey"))?;
+    let expected_ed25519: [u8; ED25519_PUBLIC_KEY_BYTES] = ed25519_public_key
+        .try_into()
+        .map_err(|_| FscpV2DeviceMaterialError::Malformed("accountIdentityEd25519PublicKey"))?;
+    if ed25519_keypair.public_key().as_bytes() != &expected_ed25519 {
+        return Err(FscpV2DeviceMaterialError::Malformed(
+            "accountIdentityEd25519PublicKey",
+        ));
+    }
+    let ml_dsa_65_seed: [u8; ML_DSA_65_SEED_BYTES] = ml_dsa_65_private_key
+        .try_into()
+        .map_err(|_| FscpV2DeviceMaterialError::Malformed("accountIdentityMlDsa65PrivateKey"))?;
+    let ml_dsa_65_seed = Zeroizing::new(ml_dsa_65_seed);
+    let signing_key = ml_dsa_signing_key(&ml_dsa_65_seed[..], "accountIdentityMlDsa65PrivateKey")?;
+    if signing_key.verifying_key().encode().as_slice() != ml_dsa_65_public_key {
+        return Err(FscpV2DeviceMaterialError::Malformed(
+            "accountIdentityMlDsa65PublicKey",
+        ));
+    }
+    Ok((ed25519_seed, ml_dsa_65_seed))
 }
 
 /// Canonical 32-byte seed of an Ed25519 keypair (`seed ‖ public`, first half).

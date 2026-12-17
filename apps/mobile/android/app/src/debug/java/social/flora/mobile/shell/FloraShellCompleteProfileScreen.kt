@@ -1,6 +1,5 @@
 package social.flora.mobile.shell
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -12,10 +11,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,29 +21,56 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import social.flora.mobile.R
 import social.flora.mobile.shell.auth.ShellProfileError
 import social.flora.mobile.shell.auth.normalizeProfileUsername
 import social.flora.mobile.shell.auth.profileSubmitError
 import social.flora.mobile.shell.auth.validateProfile
+import social.flora.mobile.shell.chrome.FloraAuthBackLink
+import social.flora.mobile.shell.chrome.FloraAuthErrorToast
+import social.flora.mobile.shell.chrome.FloraAuthField
+import social.flora.mobile.shell.chrome.FloraAuthFieldIcon
+import social.flora.mobile.shell.chrome.FloraAuthLogo
+import social.flora.mobile.shell.chrome.FloraAuthSubmitButton
+
+/** Box ids of `design/layout/mobile/complete_profile.json` exposed as Compose test tags. */
+internal object FloraShellCompleteProfileTags {
+    const val LOGO = "logo"
+    const val NAME_FIELD = "name_field"
+    const val USERNAME_FIELD = "username_field"
+    const val SUBMIT = "submit"
+    const val BACK_LINK = "back_link"
+    const val ERROR = "error"
+}
+
+/**
+ * Screen opened by the profile-mode back link, mirroring the source
+ * `logout(false)` followed by `router.replace("/(auth)/login")`.
+ */
+internal val COMPLETE_PROFILE_BACK_TARGET: FloraShellScreen = FloraShellScreen.SignIn
+
+internal fun profileErrorMessageRes(error: ShellProfileError): Int = when (error) {
+    ShellProfileError.NameRequired -> R.string.flora_shell_complete_profile_error_name_required
+    ShellProfileError.UsernameRequired -> R.string.flora_shell_complete_profile_error_username_required
+    ShellProfileError.UsernameInvalid -> R.string.flora_shell_complete_profile_error_username_invalid
+    ShellProfileError.SaveFailed -> R.string.flora_shell_complete_profile_error_save
+}
 
 /**
  * Debug `complete_profile` surface (source:
- * `apps/mobile/app/(auth)/complete-profile.tsx`).
+ * `apps/mobile/app/(auth)/complete-profile.tsx`, `components/auth` and `styles.ts`).
  *
  * Geometry is the declared trellis surface
  * `design/layout/mobile/complete_profile.json`: every box is a whole number of
  * fine cells and carries its box id as a test tag, which is exposed to
- * UIAutomator as the resource id. Validation is local and synchronous; a valid
- * form ends in the source generic save error because the profile API is not
- * connected to the debug shell before the DPoP token-binding gate closes.
+ * UIAutomator as the resource id. The content reuses the shared auth chrome:
+ * centered `FLORA ID` logo, white-theme underline fields, the pill submit, the
+ * profile-mode back link and the error toast anchored at the bottom of the
+ * error box. Validation is local and synchronous; a valid form ends in the
+ * source generic save error because the profile API is not connected to the
+ * debug shell before the DPoP token-binding gate closes.
  */
 @Composable
 internal fun CompleteProfileScreen(modifier: Modifier, onBack: () -> Unit) {
@@ -61,6 +83,9 @@ internal fun CompleteProfileScreen(modifier: Modifier, onBack: () -> Unit) {
         error = profileSubmitError(validateProfile(displayName = displayName, username = username))
     }
 
+    val errorRes = error?.let(::profileErrorMessageRes)
+    val errorMessage = if (errorRes != null) stringResource(errorRes) else null
+
     Column(
         modifier = modifier
             .imePadding()
@@ -70,19 +95,30 @@ internal fun CompleteProfileScreen(modifier: Modifier, onBack: () -> Unit) {
                 end = FloraShellGrid.cells(boxes.INSET_RIGHT),
             ),
     ) {
+        Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.LOGO_GAP)))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(FloraShellGrid.cells(boxes.LOGO_HEIGHT))
+                .testTag(FloraShellCompleteProfileTags.LOGO),
+            contentAlignment = Alignment.Center,
+        ) {
+            FloraAuthLogo(modifier = Modifier.fillMaxWidth())
+        }
+
         Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.NAME_GAP)))
 
-        OutlinedTextField(
+        FloraAuthField(
             value = displayName,
             onValueChange = { displayName = it },
+            placeholder = stringResource(R.string.flora_shell_complete_profile_name_placeholder),
+            icon = FloraAuthFieldIcon.User,
+            whiteTheme = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(FloraShellGrid.cells(boxes.FIELD_HEIGHT))
-                .testTag("name_field"),
-            placeholder = {
-                Text(stringResource(R.string.flora_shell_complete_profile_name_placeholder))
-            },
-            singleLine = true,
+                .testTag(FloraShellCompleteProfileTags.NAME_FIELD),
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Words,
                 imeAction = ImeAction.Next,
@@ -91,17 +127,18 @@ internal fun CompleteProfileScreen(modifier: Modifier, onBack: () -> Unit) {
 
         Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.USERNAME_GAP)))
 
-        OutlinedTextField(
+        FloraAuthField(
             value = username,
             onValueChange = { value -> username = normalizeProfileUsername(value) },
+            placeholder = stringResource(
+                R.string.flora_shell_complete_profile_username_placeholder,
+            ),
+            icon = FloraAuthFieldIcon.At,
+            whiteTheme = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(FloraShellGrid.cells(boxes.FIELD_HEIGHT))
-                .testTag("username_field"),
-            placeholder = {
-                Text(stringResource(R.string.flora_shell_complete_profile_username_placeholder))
-            },
-            singleLine = true,
+                .testTag(FloraShellCompleteProfileTags.USERNAME_FIELD),
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.None,
                 autoCorrectEnabled = false,
@@ -112,14 +149,30 @@ internal fun CompleteProfileScreen(modifier: Modifier, onBack: () -> Unit) {
 
         Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.SUBMIT_GAP)))
 
-        Button(
+        FloraAuthSubmitButton(
+            label = stringResource(R.string.flora_shell_complete_profile_submit),
             onClick = { submit() },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(FloraShellGrid.cells(boxes.SUBMIT_HEIGHT))
-                .testTag("submit"),
+                .testTag(FloraShellCompleteProfileTags.SUBMIT),
+            whiteTheme = true,
+        )
+
+        Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.BACK_GAP)))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(FloraShellGrid.cells(boxes.BACK_HEIGHT))
+                .testTag(FloraShellCompleteProfileTags.BACK_LINK),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(stringResource(R.string.flora_shell_complete_profile_submit))
+            FloraAuthBackLink(
+                text = stringResource(R.string.flora_shell_complete_profile_back),
+                onClick = onBack,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
 
         Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.ERROR_GAP)))
@@ -128,46 +181,14 @@ internal fun CompleteProfileScreen(modifier: Modifier, onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(FloraShellGrid.cells(boxes.ERROR_HEIGHT))
-                .testTag("error"),
+                .testTag(FloraShellCompleteProfileTags.ERROR),
         ) {
-            val currentError = error
-            if (currentError != null) {
-                Text(
-                    text = stringResource(currentError.messageRes()),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Start,
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(FloraShellGrid.cells(boxes.BACK_GAP)))
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(FloraShellGrid.cells(boxes.BACK_HEIGHT))
-                .testTag("back_link")
-                .clickable(onClick = onBack),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stringResource(R.string.flora_shell_complete_profile_back),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-                textAlign = TextAlign.Center,
-                textDecoration = TextDecoration.Underline,
+            FloraAuthErrorToast(
+                message = errorMessage,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
             )
         }
     }
-}
-
-private fun ShellProfileError.messageRes(): Int = when (this) {
-    ShellProfileError.NameRequired -> R.string.flora_shell_complete_profile_error_name_required
-    ShellProfileError.UsernameRequired -> R.string.flora_shell_complete_profile_error_username_required
-    ShellProfileError.UsernameInvalid -> R.string.flora_shell_complete_profile_error_username_invalid
-    ShellProfileError.SaveFailed -> R.string.flora_shell_complete_profile_error_save
 }

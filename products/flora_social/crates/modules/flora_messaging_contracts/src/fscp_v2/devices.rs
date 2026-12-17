@@ -197,6 +197,16 @@ pub struct UserDevicesV2Dto {
     pub devices: Vec<UserDeviceRefV2Dto>,
 }
 
+/// Response of `GET .../e2e/epochs/{keyEpochId}/pending-devices` (fcs2):
+/// pending devices of the caller's own account in one epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDevicesV2Dto {
+    /// Pending devices sorted by `deviceUuid`; empty when the account has no
+    /// pending rows for that epoch.
+    pub devices: Vec<UserDeviceRefV2Dto>,
+}
+
 /// Approve v2 (`fscp_v2.md` §3.4; e2e_security.md §Devices; D30).
 ///
 /// Canonical payload `flora.messaging.device-approve.v2 | userUuid | keyEpochId |

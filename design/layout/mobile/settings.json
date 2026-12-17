@@ -4,8 +4,7 @@
   "frame": { "cols": 72, "rows": 156 },
   "boxes": [
     { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
-    { "id": "sections", "parent": null, "kind": "container", "anchor": { "left": 4, "top": 22, "right": 4 }, "size": { "h": 131 },
-      "repeat": { "axis": "y", "item": "section", "item_h": 17, "gap": 2, "fill": false } },
-    { "id": "section", "parent": "sections", "kind": "content", "anchor": { "left": 0, "right": 0 }, "size": { "h": 17 } }
+    { "id": "search", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 18, "right": 0 }, "size": { "h": 7 } },
+    { "id": "sections", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 25, "right": 0 }, "size": { "h": 124 } }
   ]
 }

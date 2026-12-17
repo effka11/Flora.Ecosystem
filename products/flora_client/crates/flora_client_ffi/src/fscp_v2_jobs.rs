@@ -12,17 +12,19 @@
 //! is the outcome the UI has to render.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use flora_client_bridge_contracts::generated::FscpV2SafetyNumberDtoSafetyNumber;
 use flora_client_bridge_contracts::{
-    FscpV2DeviceApprovalDto, FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto,
-    FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto, FscpV2EstablishInboundRequest,
-    FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2IdentityBindingVerdict,
-    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2ReceiveDmRequest,
-    FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto,
-    FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome, FscpV2SendDmRequest,
-    FscpV2SendRecipientDto, FscpV2SendRetryAction, FscpV2SendRetryDto, FscpV2SendRetryRequest,
-    FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
+    FscpV2ApplyD2dEnvelopeRequest, FscpV2D2dAppliedDto, FscpV2DeviceApprovalDto,
+    FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
+    FscpV2DeviceRefDto, FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest,
+    FscpV2HandshakeDto, FscpV2IdentityBindingVerdict, FscpV2MaterialEnsureRequest,
+    FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto,
+    FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
+    FscpV2SendAttemptOutcome, FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction,
+    FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto,
+    FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
 };
 use flora_client_native::{
     AccountIdentityPublicV2, FscpV2DeviceMaterialSpecV2, FscpV2ReceiveOutcomeV2, HandshakeInputV2,
@@ -375,6 +377,69 @@ pub(crate) fn receive_dm_preview(request_id: u64, request: FscpV2ReceiveDmReques
             detail: format!("fscp.v2.receivePreview: {error}"),
         },
         Err(error) => failed("fscp.v2.receivePreview", format!("{error}")),
+    }
+}
+
+/// `fscp.v2.applyD2dEnvelope`: open and apply one verified D2D recovery envelope.
+///
+/// The envelope and the public source bundle cross as JSON objects; the store's own device
+/// material opens them inside the kernel and only the redacted recovery id and epoch count leave.
+pub(crate) fn apply_d2d_envelope(
+    request_id: u64,
+    request: FscpV2ApplyD2dEnvelopeRequest,
+) -> JobOutcome {
+    let store = match store_of(&request.owner_user_uuid) {
+        Ok(store) => store,
+        Err(error) => return blank_owner(error),
+    };
+    let recovery_request_id = match parse_uuid("recoveryRequestId", &request.recovery_request_id) {
+        Ok(uuid) => uuid,
+        Err(error) => return failed("fscp.v2.applyD2dEnvelope", error),
+    };
+    let source_device_uuid = match parse_uuid("sourceDeviceUuid", &request.source_device_uuid) {
+        Ok(uuid) => uuid,
+        Err(error) => return failed("fscp.v2.applyD2dEnvelope", error),
+    };
+    let now_unix_seconds = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => match i64::try_from(duration.as_secs()) {
+            Ok(seconds) => seconds,
+            Err(_) => {
+                return failed(
+                    "fscp.v2.applyD2dEnvelope",
+                    "the system clock is out of range".to_owned(),
+                );
+            }
+        },
+        Err(_) => {
+            return failed(
+                "fscp.v2.applyD2dEnvelope",
+                "the system clock is before the Unix epoch".to_owned(),
+            );
+        }
+    };
+    let envelope = serde_json::Value::Object(request.envelope);
+    let source_bundle = serde_json::Value::Object(request.source_bundle);
+    let mut store = lock_store(&store);
+    match block_on(store.apply_d2d_envelope(
+        recovery_request_id,
+        source_device_uuid,
+        request.expires_at_unix_seconds,
+        now_unix_seconds,
+        &envelope,
+        &source_bundle,
+    )) {
+        Ok(summary) => match u64::try_from(summary.epochs_applied) {
+            Ok(epochs_applied) => JobOutcome::V2D2dApplied(FscpV2D2dAppliedDto {
+                request_id,
+                recovery_request_id: summary.recovery_request_id.to_string(),
+                epochs_applied,
+            }),
+            Err(_) => failed(
+                "fscp.v2.applyD2dEnvelope",
+                "the applied epoch count does not fit the bridge counter".to_owned(),
+            ),
+        },
+        Err(error) => failed("fscp.v2.applyD2dEnvelope", format!("{error}")),
     }
 }
 

@@ -494,6 +494,18 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
       return options.own("wire", wire) ?? null;
     }
 
+    approve_device(): string {
+      throw new Error("approve_device must not be called by the v1 branch");
+    }
+
+    async prepare_d2d_target(): Promise<string> {
+      throw new Error("prepare_d2d_target must not be called by the v1 branch");
+    }
+
+    async send_d2d_recovery(): Promise<string> {
+      throw new Error("send_d2d_recovery must not be called by the v1 branch");
+    }
+
     free(): void {
       freed += 1;
     }

@@ -93,3 +93,50 @@ export function activeDeviceUuidFromBundles(bundles: FscpV2DeviceBundlesDto): st
   const trimmed = value.trim();
   return trimmed.length === 0 ? null : trimmed;
 }
+
+/** Seams of one active-device probe: the owner, the lazy host and its bundle reader. */
+export type V2ActiveDeviceProbeDeps = Readonly<{
+  ownerUserUuid: string | null | undefined;
+  host: () => Pick<FscpV2Host, "deviceBundles"> | null;
+}>;
+
+/**
+ * Resolve the published active device uuid for one owner through the v2 host.
+ *
+ * A blank owner, an unavailable host, a throwing host, a rejected `deviceBundles` call and an
+ * active bundle without a usable uuid all answer `null`, so callers treat them as "no v2 active
+ * material" and never see an exception from the probe.
+ */
+export async function resolveActiveDeviceUuid(
+  deps: V2ActiveDeviceProbeDeps,
+): Promise<string | null> {
+  const owner = deps.ownerUserUuid?.trim();
+  if (!owner) return null;
+  try {
+    const host = deps.host();
+    if (host === null) return null;
+    return activeDeviceUuidFromBundles(await host.deviceBundles(owner));
+  } catch {
+    return null;
+  }
+}
+
+/** Inputs of the thread blocker: v1 readiness, chat kind and the DM's active v2 device. */
+export type ThreadLockInput = Readonly<{
+  fscpReady: boolean;
+  isGroupChat: boolean;
+  v2DmActiveDeviceUuid: string | null;
+}>;
+
+/**
+ * Whether a thread is blocked by missing v1 material.
+ *
+ * A DM with an active v2 device bundle is usable without v1 readiness; group chats and DMs
+ * without active v2 material keep waiting for v1 readiness.
+ */
+export function isThreadLocked(input: ThreadLockInput): boolean {
+  if (input.fscpReady) return false;
+  if (input.isGroupChat) return true;
+  const active = input.v2DmActiveDeviceUuid;
+  return active === null || active.trim().length === 0;
+}

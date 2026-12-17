@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type {
+  FscpV2ApplyD2dEnvelopeRequest,
+  FscpV2D2dAppliedDto,
   FscpV2DeviceApprovalDto,
   FscpV2DeviceBundlesDto,
   FscpV2DeviceBundlesRequest,
@@ -124,6 +126,15 @@ const SIGN_APPROVAL_REQUEST: FscpV2SignDeviceApprovalRequest = {
   newDeviceSigningMlDsa65PublicKeyBase64Url: "ml-dsa-public",
 };
 
+const APPLY_D2D_REQUEST: FscpV2ApplyD2dEnvelopeRequest = {
+  ownerUserUuid: OWNER,
+  recoveryRequestId: "recovery-request-1",
+  sourceDeviceUuid: "source-device-1",
+  expiresAtUnixSeconds: 1_796_552_430,
+  envelope: { version: 2, recoveryRequestId: "recovery-request-1" },
+  sourceBundle: { bundleRevision: 2, deviceKeyId: "source-device-key" },
+};
+
 type EstablishOutboundHandler = (
   request: FscpV2EstablishOutboundRequest,
 ) => Promise<FscpV2SessionDto>;
@@ -173,6 +184,7 @@ class FakeV2Commands implements FscpV2Commands {
   readonly safetyNumberCalls: FscpV2SafetyNumberRequest[] = [];
   readonly sendRetryCalls: FscpV2SendRetryRequest[] = [];
   readonly signDeviceApprovalCalls: FscpV2SignDeviceApprovalRequest[] = [];
+  readonly applyD2dEnvelopeCalls: FscpV2ApplyD2dEnvelopeRequest[] = [];
 
   establishHandler: EstablishOutboundHandler = (request) =>
     Promise.resolve(defaultSession(request));
@@ -266,6 +278,15 @@ class FakeV2Commands implements FscpV2Commands {
       approvingDeviceUuid: request.approvingDeviceUuid,
       approvalSignatureBase64Url: "ed25519-signature",
       approvalMlDsa65SignatureBase64Url: "ml-dsa-65-signature",
+    });
+  }
+
+  applyD2dEnvelope(request: FscpV2ApplyD2dEnvelopeRequest): Promise<FscpV2D2dAppliedDto> {
+    this.applyD2dEnvelopeCalls.push(request);
+    return Promise.resolve({
+      requestId: 1,
+      recoveryRequestId: request.recoveryRequestId,
+      epochsApplied: 3,
     });
   }
 
@@ -932,5 +953,35 @@ describe("the v2 host facade", () => {
       expect(error).toMatchObject({ code: "malformed", name: "FscpV2HostError" });
     }
     expect(fake.signDeviceApprovalCalls).toEqual([]);
+  });
+
+  it("passes applyD2dEnvelope through unchanged with all six fields", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+
+    const applied = await host.applyD2dEnvelope(APPLY_D2D_REQUEST);
+
+    expect(applied).toEqual({
+      requestId: 1,
+      recoveryRequestId: "recovery-request-1",
+      epochsApplied: 3,
+    });
+    expect(fake.applyD2dEnvelopeCalls).toEqual([APPLY_D2D_REQUEST]);
+    expect(fake.applyD2dEnvelopeCalls[0]).toBe(APPLY_D2D_REQUEST);
+    expect(Object.keys(fake.applyD2dEnvelopeCalls[0] ?? {})).toHaveLength(6);
+  });
+
+  it("rejects a blank d2d-envelope owner before any command call", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+
+    for (const ownerUserUuid of ["", "   ", "\t\n"]) {
+      const error = await host
+        .applyD2dEnvelope({ ...APPLY_D2D_REQUEST, ownerUserUuid })
+        .catch((value: unknown) => value);
+      expect(error).toBeInstanceOf(FscpV2HostError);
+      expect(error).toMatchObject({ code: "malformed", name: "FscpV2HostError" });
+    }
+    expect(fake.applyD2dEnvelopeCalls).toEqual([]);
   });
 });

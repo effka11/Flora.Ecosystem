@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wave 189 settings hub strings from apps/mobile/app/(tabs)/settings/index.tsx,
+     components/settings/account_settings_tab.tsx and
+     components/tab_screen_search_header.tsx. The Expo screens have no locale
+     split, so both catalogs carry the same verbatim Russian text. -->
+<resources>
+    <string name="flora_shell_settings_discard">Сбросить изменения</string>
+    <string name="flora_shell_settings_save">Сохранить настройки</string>
+    <string name="flora_shell_settings_avatar_title">Аватар</string>
+    <string name="flora_shell_settings_avatar_change">Изменить аватар</string>
+    <string name="flora_shell_settings_avatar_delete">Удалить аватар</string>
+    <string name="flora_shell_settings_profile_title">Личная информация</string>
+    <string name="flora_shell_settings_profile_name_label">Имя</string>
+    <string name="flora_shell_settings_profile_username_label">Никнейм</string>
+    <string name="flora_shell_settings_session_title">Сессия</string>
+    <string name="flora_shell_settings_session_hint">Завершить текущую сессию на этом устройстве</string>
+    <string name="flora_shell_settings_session_logout">Выйти</string>
+    <string name="flora_shell_settings_session_logout_description">Выйти из аккаунта</string>
+    <string name="flora_shell_settings_empty_search">Ничего не найдено. Измените запрос в поиске.</string>
+</resources>

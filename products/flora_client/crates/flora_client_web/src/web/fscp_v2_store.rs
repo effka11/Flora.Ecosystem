@@ -87,7 +87,9 @@ use flora_client_fscp::v2_rotation::{
     BackupAccountIdentityKeysV2, FscpV2AppliedRotationV2, FscpV2PendingRotationV2,
     FscpV2RotationEpochMaterialV2, FscpV2RotationVault,
 };
+use fscp_client::v2::BackupSessionEntryV2;
 use fscp_crypto::random::SecureRandom;
+use fscp_crypto::v2::RootKey;
 use uuid::Uuid;
 
 use super::WebSecureRandom;
@@ -177,6 +179,39 @@ pub(super) struct WebV2OwnPlaintext {
     pub(super) plaintext: serde_json::Value,
 }
 
+/// DM binding metadata of one directed session (§10.1 `conversationSessions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct WebV2SessionMetadata {
+    pub(super) conversation_uuid: Uuid,
+    pub(super) peer_user_uuid: Uuid,
+    pub(super) peer_device_uuid: Uuid,
+}
+
+/// Owned applied-epoch material and its §10.1 `conversationSessions` for D2D.
+///
+/// Private halves stay in [`Zeroizing`] buffers; [`Debug`] never prints them.
+pub(super) struct WebV2D2dEpochData {
+    pub(super) root_key: RootKey,
+    pub(super) ed25519_private_key: Zeroizing<Vec<u8>>,
+    pub(super) ml_dsa_65_private_key: Zeroizing<Vec<u8>>,
+    pub(super) ed25519_public_key: [u8; 32],
+    pub(super) ml_dsa_65_public_key: Vec<u8>,
+    pub(super) conversation_sessions: Vec<serde_json::Value>,
+}
+
+impl core::fmt::Debug for WebV2D2dEpochData {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WebV2D2dEpochData")
+            .field("root_key", &"<redacted>")
+            .field("ed25519_private_key", &"<redacted>")
+            .field("ml_dsa_65_private_key", &"<redacted>")
+            .field("ed25519_public_key", &"<redacted>")
+            .field("ml_dsa_65_public_key", &"<redacted>")
+            .field("conversation_sessions", &self.conversation_sessions.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Every map the ports write, plus the one device/epoch of private material.
 #[derive(Default)]
 pub(super) struct WebFscpV2State {
@@ -190,6 +225,8 @@ pub(super) struct WebFscpV2State {
     pub(super) sealed_identities: BTreeMap<Uuid, SealedAccountIdentityV2>,
     /// Directed sessions keyed by `sessionId` (base64url, 32 bytes).
     pub(super) sessions: BTreeMap<String, FscpV2SessionRecordV2>,
+    /// DM binding metadata of each stored session, keyed by `sessionId`.
+    pub(super) session_metadata: BTreeMap<String, WebV2SessionMetadata>,
     /// One rotation persisted before the first `POST .../epochs`.
     pub(super) pending_rotation: Option<FscpV2PendingRotationV2>,
     /// One bootstrap persisted before the first `POST .../epochs`.
@@ -226,6 +263,7 @@ impl Clone for WebFscpV2State {
             devices: self.devices.clone(),
             sealed_identities: self.sealed_identities.clone(),
             sessions: self.sessions.clone(),
+            session_metadata: self.session_metadata.clone(),
             pending_rotation: None,
             pending_bootstrap: None,
             applied_epochs: BTreeMap::new(),
@@ -393,6 +431,93 @@ impl WebFscpV2Store {
     /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed.
     pub fn has_device_material(&self) -> Result<bool, WebFscpV2StoreError> {
         self.read(|state| state.device_material.is_some())
+    }
+
+    /// Record the §10.1 DM binding metadata of a stored session.
+    ///
+    /// The write is ignored when the session is not stored, keeping the metadata map keyed by
+    /// live session ids only.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed.
+    pub(super) fn set_session_metadata(
+        &self,
+        session_id: &str,
+        conversation_uuid: Uuid,
+        peer_user_uuid: Uuid,
+        peer_device_uuid: Uuid,
+    ) -> Result<(), WebFscpV2StoreError> {
+        self.write(|state| {
+            if state.sessions.contains_key(session_id) {
+                state.session_metadata.insert(
+                    session_id.to_owned(),
+                    WebV2SessionMetadata {
+                        conversation_uuid,
+                        peer_user_uuid,
+                        peer_device_uuid,
+                    },
+                );
+            }
+        })
+    }
+
+    /// All stored directed-session ids in ascending order.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed.
+    pub(super) fn session_ids(&self) -> Result<BTreeSet<String>, WebFscpV2StoreError> {
+        self.read(|state| state.sessions.keys().cloned().collect())
+    }
+
+    /// Applied epoch material and its §10.1 `conversationSessions` for D2D recovery.
+    ///
+    /// Sessions without metadata are skipped; a stored session that cannot be restored fails
+    /// closed with [`WebFscpV2StoreError::Corrupt`].
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed and
+    /// [`WebFscpV2StoreError::Corrupt`] when a session record or its exported state is malformed.
+    pub(super) fn d2d_epoch_data(
+        &self,
+        key_epoch_id: Uuid,
+    ) -> Result<Option<WebV2D2dEpochData>, WebFscpV2StoreError> {
+        let state = self.borrowed()?;
+        let Some(material) = state.applied_epochs.get(&key_epoch_id) else {
+            return Ok(None);
+        };
+        let mut conversation_sessions = Vec::new();
+        for (session_id, record) in &state.sessions {
+            if Self::session_own_epoch(record) != Some(key_epoch_id) {
+                continue;
+            }
+            let Some(metadata) = state.session_metadata.get(session_id) else {
+                continue;
+            };
+            let session = record
+                .into_session()
+                .map_err(|_| WebFscpV2StoreError::Corrupt)?;
+            let entry = BackupSessionEntryV2 {
+                own_device_uuid: record.own_device_uuid,
+                conversation_uuid: metadata.conversation_uuid,
+                peer_user_uuid: metadata.peer_user_uuid,
+                peer_device_uuid: metadata.peer_device_uuid,
+                session: &session,
+            }
+            .to_json_v2()
+            .map_err(|_| WebFscpV2StoreError::Corrupt)?;
+            conversation_sessions.push(entry);
+        }
+        Ok(Some(WebV2D2dEpochData {
+            root_key: RootKey::from_bytes(*material.root_key.as_bytes()),
+            ed25519_private_key: Zeroizing::new(material.ed25519_private_key().to_vec()),
+            ml_dsa_65_private_key: Zeroizing::new(material.ml_dsa_65_private_key().to_vec()),
+            ed25519_public_key: material.ed25519_public_key,
+            ml_dsa_65_public_key: material.ml_dsa_65_public_key.clone(),
+            conversation_sessions,
+        }))
     }
 
     /// Return the stored v2 device material, generating it from `spec` if the store is empty.
@@ -796,6 +921,7 @@ impl WebFscpV2Store {
             state.devices.clear();
             state.sealed_identities.clear();
             state.sessions.clear();
+            state.session_metadata.clear();
             state.stored_inbound.clear();
             state.ratchet_positions.clear();
             state.outbox.clear();
@@ -1000,6 +1126,7 @@ impl FscpV2SessionStore for WebFscpV2Store {
     ) -> impl Future<Output = Result<(), Self::Error>> {
         ready(self.write_for_owner(owner_norm, |state| {
             state.sessions.remove(session_id);
+            state.session_metadata.remove(session_id);
         }))
     }
 }
@@ -1091,6 +1218,10 @@ impl FscpV2RotationVault for WebFscpV2Store {
             state.sessions.retain(|_, record| {
                 Self::session_own_epoch(record).is_some_and(|epoch| epoch != previous)
             });
+            let sessions = &state.sessions;
+            state
+                .session_metadata
+                .retain(|session_id, _| sessions.contains_key(session_id));
             // Conservative purge: replay keys and the outbox carry no epoch tag, so the previous
             // epoch's entries cannot be filtered out. Dropping them wholesale keeps the port
             // invariant: after the rotation nothing local decrypts previous-epoch history and a
@@ -1339,15 +1470,230 @@ impl FscpV2SessionStore for &WebFscpV2Store {
     ) -> impl Future<Output = Result<(), Self::Error>> {
         ready(self.write_for_owner(owner_norm, |state| {
             state.sessions.remove(session_id);
+            state.session_metadata.remove(session_id);
         }))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread::{self, Thread};
+
+    use flora_client_fscp::v2::{
+        FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2StoredDeviceStatus,
+    };
+    use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
+    use flora_client_fscp::v2_bootstrap::{
+        FscpV2AppliedBootstrapV2, FscpV2BootstrapVault, FscpV2PendingBootstrapV2,
+    };
+    use flora_client_fscp::v2_rotation::{
+        BackupAccountIdentityKeysV2, FscpV2AppliedRotationV2, FscpV2PendingRotationV2,
+        FscpV2RotationEpochMaterialV2, FscpV2RotationVault,
+    };
+    use fscp_client::v2::EpochRotationResetV2;
+    use fscp_crypto::v2::RootKey;
+    use serde_json::json;
+
     use crate::web::fscp_v2_persist::FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS;
 
     use super::*;
+
+    const OWNER: &str = "11111111-1111-4111-8111-111111111111";
+    const DEVICE: &str = "22222222-2222-4222-8222-222222222222";
+    const OTHER_DEVICE: &str = "33333333-3333-4333-8333-333333333333";
+    const PREVIOUS_EPOCH: &str = "66666666-6666-4666-8666-666666666666";
+    const NEW_EPOCH: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const OTHER_EPOCH: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const BOOTSTRAP_IDEMPOTENCY: &str = "87654321-4321-4432-8432-210987654321";
+    const ROTATION_IDEMPOTENCY: &str = "12345678-1234-4234-8234-123456789abc";
+
+    struct ThreadWaker(Thread);
+
+    impl Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = pin!(future);
+        let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+        let mut context = Context::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => thread::park(),
+            }
+        }
+    }
+
+    fn uuid(value: &str) -> Uuid {
+        Uuid::parse_str(value).expect("fixture uuid")
+    }
+
+    fn epoch_material(key_epoch_id: Uuid, seed: u8) -> FscpV2RotationEpochMaterialV2 {
+        let ed_private = [seed.wrapping_add(1); 32];
+        let ml_dsa_private = [seed.wrapping_add(2); 32];
+        let ed_public = [seed.wrapping_add(3); 32];
+        let ml_dsa_public = [seed.wrapping_add(4); 1952];
+        FscpV2RotationEpochMaterialV2::new(
+            key_epoch_id,
+            RootKey::from_bytes([seed; 32]),
+            &BackupAccountIdentityKeysV2 {
+                ed25519_private_key: &ed_private,
+                ml_dsa65_private_key: &ml_dsa_private,
+                ed25519_public_key: &ed_public,
+                ml_dsa65_public_key: &ml_dsa_public,
+            },
+        )
+        .expect("fixture epoch material")
+    }
+
+    fn device(device_uuid: Uuid, key_epoch_id: Uuid) -> FscpV2StoredDeviceRecord {
+        FscpV2StoredDeviceRecord {
+            device_uuid,
+            key_epoch_id,
+            status: FscpV2StoredDeviceStatus::Active,
+            bundle: json!({"version": 2}),
+        }
+    }
+
+    fn session(
+        session_id: &str,
+        initiator_epoch: Uuid,
+        responder_epoch: Uuid,
+    ) -> FscpV2SessionRecordV2 {
+        FscpV2SessionRecordV2 {
+            session_id: session_id.to_owned(),
+            own_device_uuid: uuid(DEVICE),
+            state: json!({
+                "initiatorDeviceUuid": DEVICE,
+                "initiatorKeyEpochId": initiator_epoch.to_string(),
+                "responderKeyEpochId": responder_epoch.to_string(),
+            }),
+            status: FscpV2SessionStatus::Ready,
+            consecutive_key_mismatches: 0,
+        }
+    }
+
+    fn set_metadata(store: &WebFscpV2Store, session_id: &str) {
+        store
+            .set_session_metadata(
+                session_id,
+                uuid(OTHER_EPOCH),
+                uuid(DEVICE),
+                uuid(OTHER_DEVICE),
+            )
+            .expect("set metadata");
+    }
+
+    #[test]
+    fn session_metadata_stays_keyed_by_live_sessions() {
+        let mut store = WebFscpV2Store::new(OWNER).expect("store");
+        set_metadata(&store, "missing-session");
+        assert!(store.state.borrow().session_metadata.is_empty());
+
+        let record = session("session-a", uuid(NEW_EPOCH), uuid(NEW_EPOCH));
+        block_on(store.put_session(OWNER, &record)).expect("put session");
+        assert_eq!(
+            store.session_ids().expect("ids"),
+            BTreeSet::from(["session-a".to_owned()])
+        );
+        set_metadata(&store, "session-a");
+        assert_eq!(store.state.borrow().session_metadata.len(), 1);
+
+        block_on(store.delete_session(OWNER, "session-a")).expect("delete session");
+        assert!(store.state.borrow().sessions.is_empty());
+        assert!(store.state.borrow().session_metadata.is_empty());
+
+        let mut shared: &WebFscpV2Store = &store;
+        block_on(shared.put_session(OWNER, &record)).expect("put via shared");
+        set_metadata(&store, "session-a");
+        assert_eq!(store.state.borrow().session_metadata.len(), 1);
+        block_on(shared.delete_session(OWNER, "session-a")).expect("delete via shared");
+        assert!(store.state.borrow().session_metadata.is_empty());
+    }
+
+    #[test]
+    fn rotation_and_bootstrap_drop_removed_session_metadata() {
+        let mut store = WebFscpV2Store::new(OWNER).expect("store");
+        let dropped = session("dropped-session", uuid(PREVIOUS_EPOCH), uuid(NEW_EPOCH));
+        let kept = session("kept-session", uuid(OTHER_EPOCH), uuid(NEW_EPOCH));
+        block_on(store.put_session(OWNER, &dropped)).expect("put dropped");
+        block_on(store.put_session(OWNER, &kept)).expect("put kept");
+        set_metadata(&store, "dropped-session");
+        set_metadata(&store, "kept-session");
+
+        let pending_rotation = FscpV2PendingRotationV2 {
+            new_key_epoch_id: uuid(NEW_EPOCH),
+            idempotency_key: uuid(ROTATION_IDEMPOTENCY),
+            body: json!({}),
+            reset: EpochRotationResetV2 {
+                previous_primary_key_epoch_id: uuid(PREVIOUS_EPOCH),
+                new_key_epoch_id: uuid(NEW_EPOCH),
+                backup_watermark: BackupWatermarkV2::empty(uuid(NEW_EPOCH)),
+                revision_pin: BackupRevisionPinV2::initial(uuid(NEW_EPOCH), 1, 0, 1),
+            },
+            new_device: device(uuid(DEVICE), uuid(NEW_EPOCH)),
+            epoch_material: epoch_material(uuid(NEW_EPOCH), 0x31),
+        };
+        let applied_rotation = FscpV2AppliedRotationV2 {
+            reset: pending_rotation.reset,
+            new_device: pending_rotation.new_device.clone(),
+        };
+        block_on(store.put_pending_rotation(OWNER, &pending_rotation)).expect("put rotation");
+        block_on(store.apply_rotation(OWNER, &applied_rotation)).expect("apply rotation");
+
+        assert!(
+            !store
+                .state
+                .borrow()
+                .sessions
+                .contains_key("dropped-session")
+        );
+        assert!(store.state.borrow().sessions.contains_key("kept-session"));
+        assert!(
+            !store
+                .state
+                .borrow()
+                .session_metadata
+                .contains_key("dropped-session")
+        );
+        assert!(
+            store
+                .state
+                .borrow()
+                .session_metadata
+                .contains_key("kept-session")
+        );
+
+        let pending_bootstrap = FscpV2PendingBootstrapV2 {
+            new_key_epoch_id: uuid(NEW_EPOCH),
+            idempotency_key: uuid(BOOTSTRAP_IDEMPOTENCY),
+            body: json!({}),
+            new_device: device(uuid(OTHER_DEVICE), uuid(NEW_EPOCH)),
+            epoch_material: epoch_material(uuid(NEW_EPOCH), 0x41),
+            revision_pin: BackupRevisionPinV2::initial(uuid(NEW_EPOCH), 1, 0, 1),
+            backup_watermark: BackupWatermarkV2::empty(uuid(NEW_EPOCH)),
+        };
+        let applied_bootstrap = FscpV2AppliedBootstrapV2 {
+            new_device: pending_bootstrap.new_device.clone(),
+            revision_pin: pending_bootstrap.revision_pin,
+            backup_watermark: pending_bootstrap.backup_watermark,
+        };
+        block_on(store.put_pending_bootstrap(OWNER, &pending_bootstrap)).expect("put bootstrap");
+        block_on(store.apply_bootstrap(OWNER, &applied_bootstrap)).expect("apply bootstrap");
+        assert!(store.state.borrow().sessions.is_empty());
+        assert!(store.state.borrow().session_metadata.is_empty());
+    }
 
     // A borrow that is already taken must surface as `Borrowed`, not as a `RefCell` panic: the
     // realm is single-threaded, but a re-entrant call is still a programming error the ports must

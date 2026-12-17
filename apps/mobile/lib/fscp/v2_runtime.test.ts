@@ -5,6 +5,8 @@ import type { FscpV2Host } from "../../modules/flora_client_ffi/src/v2_host";
 import {
   activeDeviceUuidFromBundles,
   createV2Runtime,
+  isThreadLocked,
+  resolveActiveDeviceUuid,
   type V2RuntimeDeps,
 } from "./v2_runtime";
 
@@ -30,6 +32,7 @@ function makeHost(): FakeHost {
     safetyNumber: unused,
     sendRetry: unused,
     signDeviceApproval: unused,
+    applyD2dEnvelope: unused,
     forgetSessions,
   };
   return { forgetSessions, host };
@@ -220,5 +223,114 @@ describe("activeDeviceUuidFromBundles", () => {
   it("returns null for a non-string device uuid", () => {
     expect(activeDeviceUuidFromBundles(bundlesWith({ deviceUuid: 42 }))).toBeNull();
     expect(activeDeviceUuidFromBundles(bundlesWith({ deviceUuid: null }))).toBeNull();
+  });
+});
+
+type DeviceBundlesFn = (ownerUserUuid: string) => Promise<FscpV2DeviceBundlesDto>;
+
+describe("resolveActiveDeviceUuid", () => {
+  it("reads the active bundle of the trimmed owner through the host", async () => {
+    const deviceBundles = vi.fn<DeviceBundlesFn>(async () =>
+      bundlesWith({ deviceUuid: DEVICE_UUID }),
+    );
+    const host = vi.fn(() => ({ deviceBundles }));
+
+    await expect(
+      resolveActiveDeviceUuid({ ownerUserUuid: `  ${OWNER_USER_UUID} `, host }),
+    ).resolves.toBe(DEVICE_UUID);
+    expect(host).toHaveBeenCalledTimes(1);
+    expect(deviceBundles).toHaveBeenCalledTimes(1);
+    expect(deviceBundles).toHaveBeenCalledWith(OWNER_USER_UUID);
+  });
+
+  it("returns null without touching the host for a blank or missing owner", async () => {
+    const host = vi.fn(() => null);
+
+    for (const ownerUserUuid of ["  ", null, undefined]) {
+      await expect(resolveActiveDeviceUuid({ ownerUserUuid, host })).resolves.toBeNull();
+    }
+    expect(host).not.toHaveBeenCalled();
+  });
+
+  it("returns null when the host is unavailable", async () => {
+    await expect(
+      resolveActiveDeviceUuid({ ownerUserUuid: OWNER_USER_UUID, host: () => null }),
+    ).resolves.toBeNull();
+  });
+
+  it("returns null when reading the host throws", async () => {
+    const host = vi.fn((): { deviceBundles: DeviceBundlesFn } | null => {
+      throw new Error("bridge failed");
+    });
+
+    await expect(
+      resolveActiveDeviceUuid({ ownerUserUuid: OWNER_USER_UUID, host }),
+    ).resolves.toBeNull();
+    expect(host).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns null when deviceBundles rejects", async () => {
+    const deviceBundles = vi.fn<DeviceBundlesFn>(async () => {
+      throw new Error("material missing");
+    });
+
+    await expect(
+      resolveActiveDeviceUuid({
+        ownerUserUuid: OWNER_USER_UUID,
+        host: () => ({ deviceBundles }),
+      }),
+    ).resolves.toBeNull();
+    expect(deviceBundles).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns null when the active bundle has no usable device uuid", async () => {
+    const deviceBundles = vi.fn<DeviceBundlesFn>(async () => bundlesWith({}));
+
+    await expect(
+      resolveActiveDeviceUuid({
+        ownerUserUuid: OWNER_USER_UUID,
+        host: () => ({ deviceBundles }),
+      }),
+    ).resolves.toBeNull();
+  });
+});
+
+describe("isThreadLocked", () => {
+  it("keeps a v1-ready thread unblocked for DMs and groups", () => {
+    expect(
+      isThreadLocked({ fscpReady: true, isGroupChat: false, v2DmActiveDeviceUuid: null }),
+    ).toBe(false);
+    expect(
+      isThreadLocked({ fscpReady: true, isGroupChat: true, v2DmActiveDeviceUuid: null }),
+    ).toBe(false);
+  });
+
+  it("unblocks a DM with active v2 material even without v1 readiness", () => {
+    expect(
+      isThreadLocked({
+        fscpReady: false,
+        isGroupChat: false,
+        v2DmActiveDeviceUuid: DEVICE_UUID,
+      }),
+    ).toBe(false);
+  });
+
+  it("blocks a DM without v1 readiness or a usable v2 active device", () => {
+    expect(
+      isThreadLocked({ fscpReady: false, isGroupChat: false, v2DmActiveDeviceUuid: null }),
+    ).toBe(true);
+    expect(
+      isThreadLocked({ fscpReady: false, isGroupChat: false, v2DmActiveDeviceUuid: " \t " }),
+    ).toBe(true);
+  });
+
+  it("keeps group chats requiring v1 readiness even with a v2 device", () => {
+    expect(
+      isThreadLocked({
+        fscpReady: false,
+        isGroupChat: true,
+        v2DmActiveDeviceUuid: DEVICE_UUID,
+      }),
+    ).toBe(true);
   });
 });

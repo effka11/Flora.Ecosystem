@@ -37,11 +37,14 @@ use std::future::Future;
 
 use flora_client::TransportError;
 use fscp_client::v2::{
-    ActiveDeviceBundleV2, D2dBuildInputV2, D2dEpochInputV2, D2dEpochMaterialV2, D2dRecoveryError,
-    D2dRecoverySignerV2, D2dSealParamsV2, D2dTargetExpectationV2, D2dTargetPrivateKeysV2,
-    D2dTargetV2, D2dUserConfirmationV2, DeviceApproveApproverStatusV2, DeviceApproveError,
-    DeviceApproveRecordContextV2, DeviceApproveRecordV2, DeviceApproveVerifierV2,
-    build_d2d_recovery_v2, encode_base64url_v2, open_d2d_recovery_v2, resolve_d2d_target_v2,
+    ActiveDeviceBundleV2, D2dBuildInputV2, D2dEpochInputV2, D2dRecoverySignerV2, D2dSealParamsV2,
+    D2dTargetPrivateKeysV2, D2dTargetV2, D2dUserConfirmationV2, DeviceApproveApproverStatusV2,
+    DeviceApproveError, DeviceApproveRecordContextV2, DeviceApproveRecordV2,
+    DeviceApproveVerifierV2, build_d2d_recovery_v2, encode_base64url_v2, open_d2d_recovery_v2,
+    resolve_d2d_target_v2,
+};
+pub use fscp_client::v2::{
+    D2dEpochMaterialV2, D2dRecoveryError, D2dTargetExpectationV2, OpenedD2dRecoveryV2,
 };
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -50,6 +53,7 @@ use uuid::Uuid;
 
 use crate::keys::normalize_owner;
 use crate::v2::FscpV2StoredDeviceStatus;
+use crate::v2_material::FscpV2DeviceMaterialV2;
 
 /// One published device bundle plus the server lifecycle status beside it (§3.2:
 /// `status` is not part of the signed bundle).
@@ -638,4 +642,37 @@ where
         epochs_applied,
         envelope_cleared,
     })
+}
+
+/// Verify a source active bundle and open a D2D envelope with this device's
+/// stored material.
+///
+/// The source bundle is verified with [`ActiveDeviceBundleV2::verify`] before
+/// the opener runs, so the envelope's own `sourceSigningPublicKey` is compared
+/// with a verified account-bound bundle. The target unwrap keys stay borrowed
+/// from `material`; no private half is copied into a result or a log line.
+///
+/// The TTL boundary is checked before the source bundle or envelope is touched,
+/// matching the kernel opener's own first check: at or past
+/// `expires_at_unix_seconds` the call fails with [`D2dRecoveryError::Expired`].
+///
+/// # Errors
+///
+/// [`D2dRecoveryError::Expired`] at or past the TTL,
+/// [`D2dRecoveryError::EnvelopeRejectedOwned`] when the source bundle does not
+/// verify, and every error of [`open_d2d_recovery_v2`].
+pub fn open_d2d_recovery_for_device_v2(
+    envelope: &Value,
+    expectation: &D2dTargetExpectationV2,
+    source_bundle: &Value,
+    material: &FscpV2DeviceMaterialV2,
+) -> Result<OpenedD2dRecoveryV2, D2dRecoveryError> {
+    if expectation.now_unix_seconds >= expectation.expires_at_unix_seconds {
+        return Err(D2dRecoveryError::Expired);
+    }
+    let source_bundle = ActiveDeviceBundleV2::verify(source_bundle).map_err(|error| {
+        D2dRecoveryError::EnvelopeRejectedOwned(format!("source bundle: {error}"))
+    })?;
+    let keys = material.d2d_target_private_keys_v2();
+    open_d2d_recovery_v2(envelope, expectation, &source_bundle, &keys)
 }

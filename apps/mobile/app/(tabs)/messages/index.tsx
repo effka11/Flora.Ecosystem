@@ -102,6 +102,8 @@ import { messageDecryptCacheKey } from "@/lib/use_thread_message_decrypt";
 import { PagerOverlayScroll } from "@/lib/pager_flash_list_scroll";
 import { openGroupChat } from "@/lib/open_group_chat";
 import { createV2Preview } from "@/lib/fscp/v2_preview";
+import { provisionV2DeviceForOwner } from "@/lib/fscp/v2_device_provisioning";
+import { v2ProvisioningBanner, v2ProvisioningOwnsEncryption } from "@/lib/fscp/v2_provisioning_status";
 import { floraV2Runtime } from "@/lib/fscp/v2_runtime_expo";
 import { useMessagesListPreviewDecrypt } from "@/lib/use_messages_list_preview_decrypt";
 
@@ -112,6 +114,7 @@ import { requestTabBadgesRefresh } from "@/lib/use_tab_badges";
 import { useFscpStore } from "@/stores/fscp_store";
 import { messageThreadDecryptCache } from "@/stores/message_thread_cache";
 import { useSessionStore } from "@/stores/session_store";
+import { useV2ProvisioningStore } from "@/stores/v2_provisioning_store";
 
 type SortBy = "recent" | "unread";
 
@@ -266,6 +269,10 @@ export default function MessagesScreen() {
   const listPaddingBottom = floraTabBarContentPadding(tabBarBottomInset);
   const me = useSessionStore((s) => s.me);
   const fscpStatus = useFscpStore((s) => s.status);
+  const v2Provisioning = useV2ProvisioningStore((s) =>
+    me?.userUuid ? s.byOwner[me.userUuid.trim().toLowerCase()] : undefined,
+  );
+  const v2OwnsEncryption = v2ProvisioningOwnsEncryption(v2Provisioning);
   const publishLocalKeyConfirmed = useFscpStore((s) => s.publishLocalKeyConfirmed);
   const retryPendingOperation = useFscpStore((s) => s.retryPendingOperation);
 
@@ -359,10 +366,12 @@ export default function MessagesScreen() {
   const hasSearch = search.trim().length > 0;
 
   // Авто-показ строго по «нужен пароль» статусам; сетевые/500/registration не триггерят (ревью п.5).
+  // На fcs2-аккаунте (v2-провижининг ответил lifecycle-статусом) legacy v1-пароль не поможет.
   const needsPassword =
-    fscpStatus === "needs_restore" ||
-    fscpStatus === "wrong_password" ||
-    fscpStatus === "backup_not_found";
+    !v2OwnsEncryption &&
+    (fscpStatus === "needs_restore" ||
+      fscpStatus === "wrong_password" ||
+      fscpStatus === "backup_not_found");
 
   useEffect(() => {
     if (needsPassword && tabFocused && !unlockDismissedRef.current) {
@@ -868,7 +877,9 @@ export default function MessagesScreen() {
   const chatPushDimStyle = useAnimatedStyle(() => ({
     opacity: CHAT_PUSH_DIM * chatPushProgress.value,
   }));
-  const banner = fscpBannerMessage(fscpStatus);
+  const banner = v2OwnsEncryption
+    ? v2ProvisioningBanner(v2Provisioning)
+    : fscpBannerMessage(fscpStatus);
 
   const filterFolderList = useCallback(
     (folder: ChatListFolderId) => {
@@ -1043,6 +1054,12 @@ export default function MessagesScreen() {
   }, [closeMenu]);
 
   const onBannerAction = () => {
+    if (v2OwnsEncryption) {
+      if (v2Provisioning?.kind === "pending" && me?.userUuid) {
+        void provisionV2DeviceForOwner(me.userUuid);
+      }
+      return;
+    }
     if (fscpStatus === "orphan_local_profile") {
       void publishLocalKeyConfirmed();
       return;

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wave 190 register surface field-error strings from the auth validation
+     flow. The Expo auth screens have no locale split, so both catalogs carry
+     the same verbatim Russian text. -->
+<resources>
+    <string name="flora_shell_register_error_email_required">Введите адрес эл. почты.</string>
+    <string name="flora_shell_register_error_email_invalid">Введите корректный адрес эл. почты.</string>
+    <string name="flora_shell_register_error_password_required">Введите пароль.</string>
+</resources>

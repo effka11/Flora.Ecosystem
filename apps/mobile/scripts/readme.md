@@ -6,8 +6,9 @@ these scripts and stay out of git; the Kotlin/Swift sources are committed.
 
 ## Android
 
-Prerequisites: Rust (`cargo`, `rustup`), the Android NDK (`ANDROID_NDK_HOME` or
-`ANDROID_NDK_ROOT`) and `cargo-ndk` (`cargo install cargo-ndk`).
+Prerequisites: Rust (`cargo`, `rustup`), the Android NDK (found via `ANDROID_NDK_HOME`/
+`ANDROID_NDK_ROOT`, otherwise the highest installed version under `<ANDROID_HOME>\ndk` or
+`%LOCALAPPDATA%\Android\Sdk\ndk`) and `cargo-ndk` (`cargo install cargo-ndk`).
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File apps/mobile/scripts/build_flora_client_ffi_android.ps1

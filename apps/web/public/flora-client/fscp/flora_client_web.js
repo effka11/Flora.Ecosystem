@@ -341,6 +341,35 @@ export class FscpV2Handle {
         wasm.__wbg_fscpv2handle_free(ptr, 0);
     }
     /**
+     * Build and sign one §3.4 device approve v2 record; returns its six-field JSON body.
+     *
+     * # Errors
+     *
+     * Throws the `Approve`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    approve_device(request_json) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.fscpv2handle_approve_device(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * Drop a persisted bootstrap attempt without touching the local history.
      *
      * # Errors
@@ -562,6 +591,21 @@ export class FscpV2Handle {
         return ret;
     }
     /**
+     * Resolve and verify a §10.4 D2D target; returns `{ deviceUuid, deviceKeyId, fingerprintHex }`.
+     *
+     * # Errors
+     *
+     * Throws the `D2d`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+     * @param {string} request_json
+     * @returns {Promise<string>}
+     */
+    prepare_d2d_target(request_json) {
+        const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_prepare_d2d_target(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
      * Gate, verify and decrypt one DM; returns `{ outcome, plaintextJson }`.
      *
      * # Errors
@@ -641,6 +685,21 @@ export class FscpV2Handle {
         const ptr2 = passStringToWasm0(regenerated_message_uuid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len2 = WASM_VECTOR_LEN;
         const ret = wasm.fscpv2handle_retry_pending_send(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        return ret;
+    }
+    /**
+     * Build and sign one §10.4 D2D recovery envelope; returns the public envelope object.
+     *
+     * # Errors
+     *
+     * Throws the `D2d`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+     * @param {string} request_json
+     * @returns {Promise<string>}
+     */
+    send_d2d_recovery(request_json) {
+        const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_send_d2d_recovery(this.__wbg_ptr, ptr0, len0);
         return ret;
     }
     /**
@@ -2079,7 +2138,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 418, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 440, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },

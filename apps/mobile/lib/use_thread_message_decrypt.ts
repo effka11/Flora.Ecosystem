@@ -38,6 +38,33 @@ function isDecryptableFscpWire(enc: string | null | undefined): boolean {
   return isFscpWirePayload(t) || isFscpGroupWirePayload(t);
 }
 
+/**
+ * Whether a decrypt wave may run at all: it always needs a viewer, and either v1 readiness
+ * or the v2 seam (the only path that can open `fscp2:` rows without v1 material).
+ */
+export function canRunThreadDecryptWave(
+  viewerUserUuid: string | undefined,
+  fscpReady: boolean,
+  hasV2Seam: boolean,
+): boolean {
+  if (!viewerUserUuid) return false;
+  return fscpReady || hasV2Seam;
+}
+
+/**
+ * Row-level wave gate. With v1 readiness every row keeps its existing branch. Without it only
+ * an `fscp2:` row with an available v2 seam is processed; v1, group, optimistic and plain
+ * preview rows wait for v1 readiness and stay unresolved rather than failing.
+ */
+export function isThreadRowDecryptAllowed(
+  encryptedPayload: string | null | undefined,
+  fscpReady: boolean,
+  hasV2Seam: boolean,
+): boolean {
+  if (fscpReady) return true;
+  return hasV2Seam && isFscpV2WirePayload(encryptedPayload);
+}
+
 function missingFrankReceiptFromDto(m: MsgMessageDto, isGroupChat: boolean): boolean {
   return frankingMissingReceiptWarning({
     isGroupChat,
@@ -196,6 +223,61 @@ function isConversationFullyResolved(
     if (enc && isDecryptableFscpWire(enc)) return isRowTerminal(row);
     return row.decryptState === "ok";
   });
+}
+
+function normalizeV2ActiveDeviceKey(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? "";
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Drop failed `fscp2:` rows of one conversation from the wire cache and the conversation fast
+ * path after the v2 device activates, so the decrypt wave can re-run them through the v2 seam.
+ * Only failed `fscp2:` rows are touched: v1/group rows, ok rows and other conversations keep
+ * their cache entries.
+ */
+export function resetFailedV2ThreadRows(
+  conversationUuid: string,
+  messages: readonly MsgMessageDto[],
+  rows: readonly ThreadBubbleItem[],
+): { rows: ThreadBubbleItem[]; changed: boolean } {
+  if (conversationUuid.trim().length === 0 || messages.length === 0) {
+    return { rows: [...rows], changed: false };
+  }
+  const rowByUuid = new Map<string, ThreadBubbleItem>();
+  for (const row of rows) {
+    rowByUuid.set(row.messageUuid, row);
+  }
+  const failedUuids = new Set<string>();
+  let changed = false;
+  for (const message of messages) {
+    const enc = message.encryptedPayload?.trim();
+    if (!enc || !isFscpV2WirePayload(enc)) continue;
+    const cacheKey = messageDecryptCacheKey(message);
+    const cached = messageThreadDecryptCache.getMessage(cacheKey);
+    const cachedFailed =
+      cached?.messageUuid === message.messageUuid && cached.decryptState === "failed";
+    const currentRow = rowByUuid.get(message.messageUuid);
+    const currentFailed =
+      currentRow?.messageUuid === message.messageUuid && currentRow.decryptState === "failed";
+    if (!cachedFailed && !currentFailed) continue;
+    if (cachedFailed) {
+      messageThreadDecryptCache.deleteMessage(cacheKey);
+      changed = true;
+    }
+    if (currentFailed) {
+      failedUuids.add(message.messageUuid);
+      changed = true;
+    }
+  }
+  if (!changed) {
+    return { rows: [...rows], changed: false };
+  }
+  messageThreadDecryptCache.clearConversation(conversationUuid);
+  return {
+    rows: rows.filter((row) => !failedUuids.has(row.messageUuid)),
+    changed: true,
+  };
 }
 
 function withMessageMeta(
@@ -408,6 +490,12 @@ type Args = {
    * которую удержание отменяет.
    */
   shouldHoldBackgroundWaves?: () => boolean;
+  /**
+   * Active v2 DM device of the owner. A transition from null to a device UUID means the device
+   * activated after a background retry, so failed `fscp2:` rows of this conversation are reset
+   * once and re-run through the v2 seam.
+   */
+  v2ActiveDeviceUuid?: string | null;
 };
 
 const HOLD_POLL_MS = 64;
@@ -429,6 +517,7 @@ export function useThreadMessageDecrypt({
   receiveV2Wire,
   holdBackgroundWaves,
   shouldHoldBackgroundWaves,
+  v2ActiveDeviceUuid,
 }: Args): ThreadBubbleItem[] {
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -447,6 +536,9 @@ export function useThreadMessageDecrypt({
 
   const prevMessagesKeyRef = useRef<string | null>(null);
   const prevFscpDecryptKeyRef = useRef<string | null | undefined>(undefined);
+  const prevV2ActiveDeviceUuidRef = useRef<string | null>(
+    normalizeV2ActiveDeviceKey(v2ActiveDeviceUuid),
+  );
 
   const [rows, setRows] = useState<ThreadBubbleItem[]>(() => {
     if (!conversationUuid || messages.length === 0) return [];
@@ -464,6 +556,19 @@ export function useThreadMessageDecrypt({
     if (!messagesKey) {
       setRows([]);
       return;
+    }
+
+    const nextV2ActiveDeviceUuid = normalizeV2ActiveDeviceKey(v2ActiveDeviceUuid);
+    const v2DeviceActivated =
+      nextV2ActiveDeviceUuid !== null &&
+      prevV2ActiveDeviceUuidRef.current !== nextV2ActiveDeviceUuid;
+    prevV2ActiveDeviceUuidRef.current = nextV2ActiveDeviceUuid;
+    if (v2DeviceActivated) {
+      const reset = resetFailedV2ThreadRows(conversationUuid, currentMessages, rowsRef.current);
+      if (reset.changed) {
+        rowsRef.current = reset.rows;
+        setRows(reset.rows);
+      }
     }
 
     const conversationCached = rowsFromWireCache(
@@ -490,7 +595,7 @@ export function useThreadMessageDecrypt({
     prevMessagesKeyRef.current = messagesKey;
     prevFscpDecryptKeyRef.current = fscpDecryptKey;
 
-    if (messagesKeyChanged || fscpKeyChanged) {
+    if (messagesKeyChanged || fscpKeyChanged || v2DeviceActivated) {
       const seeded = rowsMergingCurrent(currentMessages, rowsRef.current, isGroupChat);
       // Все строки совпали по identity (тёплое повторное открытие) — коммит
       // не нужен, иначе весь вьюпорт ячеек ре-рендерится впустую.
@@ -510,13 +615,17 @@ export function useThreadMessageDecrypt({
       }
     }
 
-    if (!viewerUserUuid || !fscpReady) return;
+    // Without v1 readiness only `fscp2:` rows may run, and only through the v2 seam;
+    // everything else waits for `fscpReady` to flip (the effect re-runs on it).
+    const hasV2Seam = receiveV2WireRef.current !== undefined;
+    if (!viewerUserUuid || !canRunThreadDecryptWave(viewerUserUuid, fscpReady, hasV2Seam)) return;
 
     let cancelled = false;
     const pending = currentMessages
       .map((m, index) => ({ m, index }))
       .filter(({ m, index }) => {
         if (isOptimisticPayloadSentinel(m.encryptedPayload)) return false;
+        if (!isThreadRowDecryptAllowed(m.encryptedPayload, fscpReady, hasV2Seam)) return false;
         const cacheKey = messageDecryptCacheKey(m);
         const cached = messageThreadDecryptCache.getMessage(cacheKey);
         if (cached && isRowTerminal(cached)) return false;
@@ -576,9 +685,11 @@ export function useThreadMessageDecrypt({
             }
             if (enc && isFscpV2WirePayload(enc)) {
               // The seam is the only v2 path: without it, or without a plaintext result,
-              // the row is terminally failed here.
+              // the row is terminally failed here. While v1 is locked a vanished seam
+              // leaves the row unresolved instead of failing it.
               const receiveV2Wire = receiveV2WireRef.current;
               if (!receiveV2Wire) {
+                if (!fscpReady) return;
                 row = buildFailedRow(m, isGroupChat);
               } else {
                 try {
@@ -637,7 +748,15 @@ export function useThreadMessageDecrypt({
     return () => {
       cancelled = true;
     };
-  }, [conversationUuid, fscpDecryptKey, fscpReady, isGroupChat, messagesKey, viewerUserUuid]);
+  }, [
+    conversationUuid,
+    fscpDecryptKey,
+    fscpReady,
+    isGroupChat,
+    messagesKey,
+    v2ActiveDeviceUuid,
+    viewerUserUuid,
+  ]);
 
   return rows;
 }

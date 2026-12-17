@@ -398,9 +398,34 @@ mod tests {
             assert_eq!(command(99, 2, b""), FFI_UNSUPPORTED_KIND);
             // The FCS-2 kinds are part of the command table only in a `fcs2` build.
             #[cfg(not(feature = "fcs2"))]
+            {
+                assert_eq!(
+                    command(command_kind::FSCP_V2_MATERIAL_ENSURE, 3, b"{}"),
+                    FFI_UNSUPPORTED_KIND
+                );
+                assert_eq!(
+                    command(command_kind::FSCP_V2_APPLY_D2D_ENVELOPE, 4, b"{}"),
+                    FFI_UNSUPPORTED_KIND
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn the_d2d_event_kind_is_subscribable_and_the_next_kind_is_not() {
+        scoped(|| {
+            extern "C" fn noop(_user_data: *mut c_void) {}
+            let id = flora_ffi_subscribe(
+                event_mask(event_kind::FSCP_V2_D2D_APPLIED),
+                Some(noop),
+                std::ptr::null_mut(),
+            );
+            assert_ne!(id, 0, "event kind 19 is a defined subscription bit");
+            assert_eq!(flora_ffi_unsubscribe(id), FFI_OK);
             assert_eq!(
-                command(command_kind::FSCP_V2_MATERIAL_ENSURE, 3, b"{}"),
-                FFI_UNSUPPORTED_KIND
+                flora_ffi_subscribe(1 << 19, Some(noop), std::ptr::null_mut()),
+                0,
+                "event kind 20 is undefined"
             );
         });
     }
@@ -1628,6 +1653,22 @@ mod tests {
             })
         }
 
+        fn d2d_request(
+            owner: &str,
+            recovery_request_id: &str,
+            source_device_uuid: &str,
+            expires_at_unix_seconds: i64,
+        ) -> serde_json::Value {
+            serde_json::json!({
+                "ownerUserUuid": owner,
+                "recoveryRequestId": recovery_request_id,
+                "sourceDeviceUuid": source_device_uuid,
+                "expiresAtUnixSeconds": expires_at_unix_seconds,
+                "envelope": {"envelopeVersion": 1},
+                "sourceBundle": {"deviceUuid": source_device_uuid},
+            })
+        }
+
         /// Both ends ensured, A's outbound session established and one real DM sent.
         struct SentDm {
             facts_a: DeviceFacts,
@@ -2316,7 +2357,7 @@ mod tests {
                     "the preview reuses the receive bridge DTO"
                 );
 
-                // The command table gained kind 21; 19 stays in it and 22 is outside.
+                // The command table gained kind 21; 19 stays in it and 23 is outside.
                 let retry = serde_json::json!({
                     "ownerUserUuid": sent.facts_a.user_uuid,
                     "messageUuid": MESSAGE_UUID,
@@ -2329,7 +2370,7 @@ mod tests {
                 );
                 let frames = wait_for_completion(607);
                 assert_eq!(frames_of(&frames, event_kind::FSCP_V2_SEND_RETRY).len(), 1);
-                assert_eq!(command(22, 608, b"{}"), FFI_UNSUPPORTED_KIND);
+                assert_eq!(command(23, 608, b"{}"), FFI_UNSUPPORTED_KIND);
             });
         }
 
@@ -2731,9 +2772,9 @@ mod tests {
             scoped(|| {
                 assert_eq!(handshake(1), FFI_OK);
                 assert_eq!(
-                    command(22, 71, b"{}"),
+                    command(23, 71, b"{}"),
                     FFI_UNSUPPORTED_KIND,
-                    "the command table ends at fscp.v2.receivePreview"
+                    "the command table ends at fscp.v2.applyD2dEnvelope"
                 );
                 assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
                 let oversized = vec![b'x'; FFI_MAX_PAYLOAD + 1];
@@ -2931,6 +2972,106 @@ mod tests {
                     "0192f3a4-5b6c-7d8e-9f01-0000000006a4"
                 );
                 assert!(events[0]["wire"].is_null());
+            });
+        }
+
+        #[test]
+        fn the_d2d_apply_command_without_material_is_rejected() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+
+                let request = d2d_request(
+                    C_USER,
+                    "0192f3a4-5b6c-7d8e-9f01-0000000006b0",
+                    A_DEVICE,
+                    1_900_000_000,
+                );
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_APPLY_D2D_ENVELOPE,
+                        701,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(701);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_D2D_APPLIED).is_empty(),
+                    "a store without material produces no result event"
+                );
+                let completion = completion_for(&frames, 701).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+                assert!(
+                    completion["error"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("device material")),
+                    "{completion}"
+                );
+            });
+        }
+
+        #[test]
+        fn a_d2d_apply_with_malformed_ids_or_payload_is_rejected_without_a_panic() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+
+                let bad_recovery = d2d_request(C_USER, "not-a-uuid", A_DEVICE, 1_900_000_000);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_APPLY_D2D_ENVELOPE,
+                        711,
+                        &payload(&bad_recovery)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(711);
+                assert!(frames_of(&frames, event_kind::FSCP_V2_D2D_APPLIED).is_empty());
+                let completion = completion_for(&frames, 711).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+                assert!(
+                    completion["error"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("recoveryRequestId")),
+                    "{completion}"
+                );
+
+                let bad_source = d2d_request(
+                    C_USER,
+                    "0192f3a4-5b6c-7d8e-9f01-0000000006b1",
+                    "not-a-uuid",
+                    1_900_000_000,
+                );
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_APPLY_D2D_ENVELOPE,
+                        712,
+                        &payload(&bad_source)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(712);
+                let completion = completion_for(&frames, 712).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+                assert!(
+                    completion["error"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("sourceDeviceUuid")),
+                    "{completion}"
+                );
+
+                assert_eq!(
+                    command(command_kind::FSCP_V2_APPLY_D2D_ENVELOPE, 713, b"{}"),
+                    FFI_OK
+                );
+                let frames = poll_frames();
+                let completion = completion_for(&frames, 713).expect("rejection completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_INVALID_ARGUMENT);
             });
         }
 

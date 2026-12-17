@@ -528,3 +528,37 @@ function Invoke-ExpoAndroidPrebuildClean {
         Write-Host "warning: could not remove staging folder (safe to ignore): $($_.Exception.Message)"
     }
 }
+
+# The dev prebuild replaces apps/mobile/android with a generated project. Snapshot the
+# working tree first (tracked native-shell sources, tests and uncommitted changes) and
+# restore it after the install so the prebuild stays non-destructive.
+function Backup-FloraAndroidProject {
+    param([string]$MobileDir)
+    $androidDir = Join-Path $MobileDir "android"
+    if (-not (Test-Path -LiteralPath $androidDir)) { return $null }
+    $backup = Join-Path $MobileDir (".prebuild-stage-backup-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+    New-Item -ItemType Directory -Path $backup -Force | Out-Null
+    Write-Host "Backup android/ (working tree, incl. uncommitted files) ..."
+    & robocopy $androidDir $backup /E /XD build .gradle .kotlin .cxx .idea /NFL /NDL /NJH /NJS /nc /ns /np /R:3 /W:1 | Out-Null
+    if ($LASTEXITCODE -ge 8) {
+        Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+        throw "robocopy android backup failed with exit code $LASTEXITCODE"
+    }
+    return $backup
+}
+
+function Restore-FloraAndroidProject {
+    param(
+        [string]$MobileDir,
+        [string]$BackupDir
+    )
+    if (-not $BackupDir -or -not (Test-Path -LiteralPath $BackupDir)) { return }
+    $androidDir = Join-Path $MobileDir "android"
+    Stop-AndroidGradleDaemons $MobileDir
+    Write-Host "Restore android/ from backup (undo dev prebuild) ..."
+    & robocopy $BackupDir $androidDir /MIR /E /XD build .gradle .kotlin .cxx .idea /NFL /NDL /NJH /NJS /nc /ns /np /R:10 /W:2 | Out-Null
+    if ($LASTEXITCODE -ge 8) {
+        throw "robocopy android restore failed with exit code $LASTEXITCODE; backup kept at $BackupDir"
+    }
+    Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
+}

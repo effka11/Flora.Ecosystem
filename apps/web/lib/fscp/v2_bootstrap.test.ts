@@ -127,6 +127,9 @@ function fakeFacade(log: FacadeLog, options: FakeFacadeOptions = {}): FscpV2Faca
     receiveDmChecked: async () => unexpected("receiveDmChecked"),
     receiveDmPreview: async () => unexpected("receiveDmPreview"),
     retryPendingSend: async () => unexpected("retryPendingSend"),
+    approveDevice: () => unexpected("approveDevice"),
+    prepareD2dTarget: async () => unexpected("prepareD2dTarget"),
+    sendD2dRecovery: async () => unexpected("sendD2dRecovery"),
     setTransport: (handler) => {
       log.order.push("transport");
       log.transports.push(handler);

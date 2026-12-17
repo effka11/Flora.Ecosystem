@@ -21,7 +21,7 @@ use flora_messaging_contracts::{
 };
 use flora_users_contracts::{BoxFuture as UsersBoxFuture, MessagesAccess};
 use fscp_core::v2::envelope::{FSCP_V2_WIRE_PREFIX, encode_fscp2_wire_v2, parse_fscp2_wire_v2};
-use fscp_core::v2::ids::{decode_base64url_strict_v2, encode_base64url_v2};
+use fscp_core::v2::ids::{decode_base64url_strict_v2, device_key_id_v2, encode_base64url_v2};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime, macros::datetime};
@@ -3057,6 +3057,248 @@ fn list_devices_propagates_a_store_error() {
 
     let error = block_on(service.list_devices(SENDER)).expect_err("store failure");
     assert_eq!(error, "store unavailable");
+}
+
+// ---------------------------------------------------------------------------
+// Wave 193d: owner-scoped pending device list (D2D source)
+// ---------------------------------------------------------------------------
+
+/// `list_pending_devices` maps the owner's pending rows of one epoch, derives
+/// `deviceKeyId` server-side from `(user, device, epoch)` (ignoring the stored
+/// value) and sorts by `deviceUuid` for deterministic output.
+#[test]
+fn list_pending_devices_maps_owner_rows_derives_key_ids_and_sorts_by_device_uuid() {
+    let low = Uuid::from_u128(0x91);
+    let mid = Uuid::from_u128(0x92);
+    let high = Uuid::from_u128(0x93);
+    let mut state = base_state();
+    for device_uuid in [high, low, mid] {
+        state.records.push(record(
+            SENDER,
+            SENDER_EPOCH,
+            device_uuid,
+            Uuid::from_u128(0xdead),
+            DeviceKeyStatusV2::Pending,
+            1,
+            json!({}),
+        ));
+    }
+    let service = device_service(store(state));
+
+    let dto =
+        block_on(service.list_pending_devices(SENDER, SENDER_EPOCH)).expect("pending devices");
+    let devices: Vec<_> = dto
+        .devices
+        .iter()
+        .map(|device| (device.device_uuid, device.device_key_id))
+        .collect();
+    let expected: Vec<_> = [low, mid, high]
+        .into_iter()
+        .map(|device_uuid| {
+            (
+                device_uuid,
+                device_key_id_v2(&SENDER, &device_uuid, &SENDER_EPOCH),
+            )
+        })
+        .collect();
+    assert_eq!(devices, expected);
+
+    let response = serde_json::to_value(&dto).expect("response json");
+    assert_eq!(
+        response,
+        json!({
+            "devices": [
+                {
+                    "deviceUuid": low.to_string(),
+                    "deviceKeyId": device_key_id_v2(&SENDER, &low, &SENDER_EPOCH).to_string(),
+                },
+                {
+                    "deviceUuid": mid.to_string(),
+                    "deviceKeyId": device_key_id_v2(&SENDER, &mid, &SENDER_EPOCH).to_string(),
+                },
+                {
+                    "deviceUuid": high.to_string(),
+                    "deviceKeyId": device_key_id_v2(&SENDER, &high, &SENDER_EPOCH).to_string(),
+                },
+            ]
+        })
+    );
+}
+
+/// Owner and epoch scoping: foreign-account or other-epoch pending rows never
+/// appear, and an owner/epoch without pending rows yields an empty list.
+#[test]
+fn list_pending_devices_is_owner_and_epoch_scoped_and_empty_without_rows() {
+    let foreign_owner = Uuid::from_u128(0xbeef_0001);
+    let foreign_pending = Uuid::from_u128(0xbeef_0002);
+    let other_epoch_pending = Uuid::from_u128(0xbeef_0003);
+    let mut state = base_state();
+    state.records.push(record(
+        foreign_owner,
+        SENDER_EPOCH,
+        foreign_pending,
+        Uuid::from_u128(0xbeef_0004),
+        DeviceKeyStatusV2::Pending,
+        1,
+        json!({}),
+    ));
+    state.records.push(record(
+        SENDER,
+        OTHER_EPOCH,
+        other_epoch_pending,
+        Uuid::from_u128(0xbeef_0005),
+        DeviceKeyStatusV2::Pending,
+        1,
+        json!({}),
+    ));
+    let service = device_service(store(state));
+
+    let own = block_on(service.list_pending_devices(SENDER, SENDER_EPOCH))
+        .expect("owner pending devices");
+    assert!(
+        own.devices.is_empty(),
+        "foreign/other-epoch pending rows leaked: {own:?}"
+    );
+
+    let foreign = block_on(service.list_pending_devices(foreign_owner, SENDER_EPOCH))
+        .expect("foreign pending devices");
+    assert_eq!(
+        foreign
+            .devices
+            .iter()
+            .map(|device| device.device_uuid)
+            .collect::<Vec<_>>(),
+        vec![foreign_pending]
+    );
+
+    let wrong_epoch = block_on(service.list_pending_devices(foreign_owner, OTHER_EPOCH))
+        .expect("wrong-epoch pending devices");
+    assert!(wrong_epoch.devices.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// D2D source flow: owner-scoped single device bundle read
+// ---------------------------------------------------------------------------
+
+/// `get_device_bundle` returns the stored bundle verbatim and the lowercase
+/// lifecycle status for pending, active and revoked rows of the owner.
+#[test]
+fn get_device_bundle_returns_status_and_bundle_for_every_owner_status() {
+    let cases = [
+        (
+            Uuid::from_u128(0x81),
+            Uuid::from_u128(0x181),
+            DeviceKeyStatusV2::Pending,
+            "pending",
+        ),
+        (
+            Uuid::from_u128(0x82),
+            Uuid::from_u128(0x182),
+            DeviceKeyStatusV2::Active,
+            "active",
+        ),
+        (
+            Uuid::from_u128(0x83),
+            Uuid::from_u128(0x183),
+            DeviceKeyStatusV2::Revoked,
+            "revoked",
+        ),
+    ];
+    let mut state = base_state();
+    for (device_uuid, device_key_id, status, _) in cases {
+        let mut bundle = sender_published_bundle();
+        bundle["deviceUuid"] = json!(device_uuid.to_string());
+        bundle["deviceKeyId"] = json!(device_key_id.to_string());
+        state.records.push(record(
+            SENDER,
+            SENDER_EPOCH,
+            device_uuid,
+            device_key_id,
+            status,
+            1,
+            bundle,
+        ));
+    }
+    let service = device_service(store(state));
+
+    for (device_uuid, device_key_id, _, expected_status) in cases {
+        let dto = block_on(service.get_device_bundle(SENDER, SENDER_EPOCH, device_uuid))
+            .expect("device bundle");
+        assert_eq!(dto.status, expected_status);
+        assert_eq!(dto.bundle["deviceUuid"], device_uuid.to_string());
+        assert_eq!(dto.bundle["deviceKeyId"], device_key_id.to_string());
+        let json = serde_json::to_value(&dto).expect("response json");
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .expect("response object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["bundle", "status"]);
+        assert_eq!(json["status"], expected_status);
+        assert_eq!(json["bundle"]["deviceUuid"], device_uuid.to_string());
+    }
+}
+
+/// Missing, foreign or wrong-epoch lookups yield `404` and never expose another
+/// owner's stored bundle.
+#[test]
+fn get_device_bundle_is_owner_and_epoch_scoped() {
+    let foreign_owner = Uuid::from_u128(0xdead_0200);
+    let foreign_device = Uuid::from_u128(0xdead_0201);
+    let mut state = base_state();
+    state.records.push(record(
+        foreign_owner,
+        SENDER_EPOCH,
+        foreign_device,
+        Uuid::from_u128(0xdead_0202),
+        DeviceKeyStatusV2::Active,
+        1,
+        sender_published_bundle(),
+    ));
+    let service = device_service(store(state));
+
+    for (owner, epoch, device) in [
+        (SENDER, OTHER_EPOCH, SENDER_DEVICE),
+        (SENDER, SENDER_EPOCH, Uuid::from_u128(0xdead_0203)),
+        (SENDER, SENDER_EPOCH, foreign_device),
+        (foreign_owner, SENDER_EPOCH, SENDER_DEVICE),
+        (Uuid::from_u128(0xdead_0204), SENDER_EPOCH, SENDER_DEVICE),
+    ] {
+        match block_on(service.get_device_bundle(owner, epoch, device)) {
+            Err(reject) => assert_eq!(reject.status(), 404, "{reject:?}"),
+            Ok(value) => panic!("expected 404, got {value:?}"),
+        }
+    }
+
+    let own = block_on(service.get_device_bundle(foreign_owner, SENDER_EPOCH, foreign_device))
+        .expect("foreign owner reads its own bundle");
+    assert_eq!(own.status, "active");
+}
+
+/// Broken stored canonical JSON fails closed as an internal error.
+#[test]
+fn get_device_bundle_fails_closed_on_broken_stored_json() {
+    let device = Uuid::from_u128(0x91);
+    let mut state = FakeState::default();
+    let mut stored = record(
+        SENDER,
+        SENDER_EPOCH,
+        device,
+        Uuid::from_u128(0x92),
+        DeviceKeyStatusV2::Active,
+        1,
+        json!({}),
+    );
+    stored.bundle_canonical_json = "{broken".into();
+    state.records.push(stored);
+    let service = device_service(store(state));
+
+    match block_on(service.get_device_bundle(SENDER, SENDER_EPOCH, device)) {
+        Err(reject) => assert_eq!(reject.status(), 500, "{reject:?}"),
+        Ok(value) => panic!("expected internal error, got {value:?}"),
+    }
 }
 
 #[path = "lifecycle_tests.rs"]

@@ -146,6 +146,14 @@ export class FscpV2Handle {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Build and sign one §3.4 device approve v2 record; returns its six-field JSON body.
+     *
+     * # Errors
+     *
+     * Throws the `Approve`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+     */
+    approve_device(request_json: string): string;
+    /**
      * Drop a persisted bootstrap attempt without touching the local history.
      *
      * # Errors
@@ -257,6 +265,14 @@ export class FscpV2Handle {
      */
     persist(): Promise<void>;
     /**
+     * Resolve and verify a §10.4 D2D target; returns `{ deviceUuid, deviceKeyId, fingerprintHex }`.
+     *
+     * # Errors
+     *
+     * Throws the `D2d`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+     */
+    prepare_d2d_target(request_json: string): Promise<string>;
+    /**
      * Gate, verify and decrypt one DM; returns `{ outcome, plaintextJson }`.
      *
      * # Errors
@@ -304,6 +320,14 @@ export class FscpV2Handle {
      * unknown outcome, a missing persisted record or a rebuild that reuses the stored id.
      */
     retry_pending_send(message_uuid: string, outcome: string, regenerated_message_uuid: string): Promise<string>;
+    /**
+     * Build and sign one §10.4 D2D recovery envelope; returns the public envelope object.
+     *
+     * # Errors
+     *
+     * Throws the `D2d`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+     */
+    send_d2d_recovery(request_json: string): Promise<string>;
     /**
      * Build, sign and persist one DM; returns the exact `fscp2:` wire.
      *
@@ -947,6 +971,7 @@ export interface InitOutput {
     readonly fscpsessionstate_openDmEnvelope: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly fscpsessionstate_openDmEnvelopeGated: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly fscpsessionstate_persistSessionState: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
+    readonly fscpv2handle_approve_device: (a: number, b: number, c: number) => [number, number, number, number];
     readonly fscpv2handle_bootstrap_discard: (a: number) => any;
     readonly fscpv2handle_bootstrap_epoch: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_device_bundle: (a: number) => [number, number, number, number];
@@ -959,10 +984,12 @@ export interface InitOutput {
     readonly fscpv2handle_own_plaintext: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_own_plaintext_for_wire: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_persist: (a: number) => any;
+    readonly fscpv2handle_prepare_d2d_target: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_receive_dm: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_receive_dm_checked: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_receive_dm_preview: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_retry_pending_send: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
+    readonly fscpv2handle_send_d2d_recovery: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_send_dm: (a: number, b: number, c: number) => any;
     readonly planShadowImport: (a: number, b: number) => [number, number, number, number];
     readonly signalscore_new: () => [number, number, number];

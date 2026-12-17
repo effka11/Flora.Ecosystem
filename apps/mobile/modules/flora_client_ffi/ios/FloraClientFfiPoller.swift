@@ -18,7 +18,7 @@ private func floraClientFfiWake(_ raw: UnsafeMutableRawPointer?) {
 final class FloraClientFfiPoller {
   static let initialCapacity = 64 * 1024
   /// One queue worth of bytes: `FLORA_FFI_CRITICAL_QUEUE_LIMIT` * (envelope + payload).
-  static let maxDrainBytes = 64 * (24 + 64 * 1024)
+  static let maxDrainBytes = 64 * (24 + 256 * 1024)
   static let safetyTick: TimeInterval = 0.25
   static let maxSafeRequestId: Double = 9_007_199_254_740_991
 

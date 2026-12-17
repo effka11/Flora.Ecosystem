@@ -216,6 +216,18 @@ function makeV2Class(log: Log, options: FakeOptions): FscpWasmGlue["FscpV2Handle
       throw new Error("own_plaintext_for_wire must not be called by the send flow");
     }
 
+    approve_device(): string {
+      throw new Error("approve_device must not be called by the send flow");
+    }
+
+    async prepare_d2d_target(): Promise<string> {
+      throw new Error("prepare_d2d_target must not be called by the send flow");
+    }
+
+    async send_d2d_recovery(): Promise<string> {
+      throw new Error("send_d2d_recovery must not be called by the send flow");
+    }
+
     free(): void {}
   }
   return FakeV2Handle;

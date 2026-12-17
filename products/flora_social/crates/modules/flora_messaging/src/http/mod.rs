@@ -381,6 +381,12 @@ pub fn protected_router(
             "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/bundle",
             put(e2e_v2::put_device_bundle),
         )
+        // D2D source flow: owner-scoped read of one device bundle plus status,
+        // merged with the legacy DELETE route on the same path.
+        .route(
+            "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}",
+            get(e2e_v2::get_device_bundle),
+        )
         .route(
             "/api/messaging/e2e/epochs/{key_epoch_id}/devices/{device_uuid}/pre-key",
             get(e2e_v2::get_pre_key_lease).post(e2e_v2::get_pre_key_lease),
@@ -389,6 +395,12 @@ pub fn protected_router(
         .route(
             "/api/messaging/e2e/users/{user_uuid}/devices",
             get(e2e_v2::get_user_devices_v2),
+        )
+        // Wave 193d: owner-scoped pending devices of the caller's account in
+        // one epoch for the D2D source flow (distinct from POST `.../devices/pending`).
+        .route(
+            "/api/messaging/e2e/epochs/{key_epoch_id}/pending-devices",
+            get(e2e_v2::list_pending_devices),
         )
         // G1: pending-target D2D read of the durable approve record (owner-scoped).
         .route(
@@ -1290,6 +1302,49 @@ mod route_tests {
         }
     }
 
+    /// D2D source flow: `GET .../epochs/{keyEpochId}/devices/{deviceUuid}` is
+    /// mounted only in the `fcs2` profile, merged with the legacy DELETE route.
+    #[cfg(feature = "fcs2")]
+    #[tokio::test]
+    async fn device_bundle_read_route_is_wired_in_the_fcs2_profile() {
+        let status: Arc<dyn AccountSanctionStatus> = Arc::new(StubSanctionStatus);
+        let router = protected_router(test_state(), status);
+        let path = "/api/messaging/e2e/epochs/00000000-0000-4000-8000-0000000000e1/devices/00000000-0000-4000-8000-0000000000e2";
+
+        // Without `CurrentUser` the handler cannot pass the extractor, so 404 is excluded.
+        assert_eq!(
+            send(&router, Method::GET, path).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "GET {path}: handler reached"
+        );
+        assert_eq!(
+            send(&router, Method::POST, path).await,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "POST {path}: the route is registered for GET only"
+        );
+        assert_eq!(
+            send(&router, Method::DELETE, path).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DELETE {path}: legacy revoke handler stays mounted on the same path"
+        );
+    }
+
+    /// Default profile (no `fcs2`): the bundle read route is not mounted; the
+    /// legacy path stays DELETE-only.
+    #[cfg(not(feature = "fcs2"))]
+    #[tokio::test]
+    async fn device_bundle_read_route_is_absent_without_fcs2() {
+        let status: Arc<dyn AccountSanctionStatus> = Arc::new(StubSanctionStatus);
+        let router = protected_router(test_state(), status);
+        let path = "/api/messaging/e2e/epochs/00000000-0000-4000-8000-0000000000e1/devices/00000000-0000-4000-8000-0000000000e2";
+
+        assert_eq!(
+            send(&router, Method::GET, path).await,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "GET {path}: no GET handler outside fcs2"
+        );
+    }
+
     /// G1: `GET .../devices/{deviceId}/approve` is mounted only in the `fcs2` profile.
     #[cfg(feature = "fcs2")]
     #[tokio::test]
@@ -1331,6 +1386,43 @@ mod route_tests {
             send(&router, Method::POST, path).await,
             StatusCode::METHOD_NOT_ALLOWED,
             "POST {path}: the route is registered for GET only"
+        );
+    }
+
+    /// Wave 193d: `GET .../e2e/epochs/{keyEpochId}/pending-devices` is mounted
+    /// only in the `fcs2` profile and owner-scoped via `CurrentUser`.
+    #[cfg(feature = "fcs2")]
+    #[tokio::test]
+    async fn pending_devices_route_is_wired_in_the_fcs2_profile() {
+        let status: Arc<dyn AccountSanctionStatus> = Arc::new(StubSanctionStatus);
+        let router = protected_router(test_state(), status);
+        let path = "/api/messaging/e2e/epochs/00000000-0000-4000-8000-0000000000e1/pending-devices";
+
+        // Without `CurrentUser` the handler cannot pass the extractor, so 404 is excluded.
+        assert_eq!(
+            send(&router, Method::GET, path).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "GET {path}: handler reached"
+        );
+        assert_eq!(
+            send(&router, Method::POST, path).await,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "POST {path}: the route is registered for GET only"
+        );
+    }
+
+    /// Default profile (no `fcs2`): the pending-devices read route is not mounted.
+    #[cfg(not(feature = "fcs2"))]
+    #[tokio::test]
+    async fn pending_devices_route_is_absent_without_fcs2() {
+        let status: Arc<dyn AccountSanctionStatus> = Arc::new(StubSanctionStatus);
+        let router = protected_router(test_state(), status);
+        let path = "/api/messaging/e2e/epochs/00000000-0000-4000-8000-0000000000e1/pending-devices";
+
+        assert_eq!(
+            send(&router, Method::GET, path).await,
+            StatusCode::NOT_FOUND,
+            "GET {path}: no route outside fcs2"
         );
     }
 

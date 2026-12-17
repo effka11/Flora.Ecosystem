@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flora-bridge-contracts",
-  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged. Version 7 adds the device-approval signing surface (fscp.v2.signDeviceApproval and the fscp.v2.deviceApproval event) with the closed approver-status vocabulary; it is additive too: v6 kinds, payloads and layouts are unchanged. Version 8 adds the verified sender account identity and the D54 identity-binding verdict to the fscp.v2.received event; it is additive too: v7 kinds, payloads and layouts are unchanged.",
-  "x-bridge-version": 8,
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged. Version 7 adds the device-approval signing surface (fscp.v2.signDeviceApproval and the fscp.v2.deviceApproval event) with the closed approver-status vocabulary; it is additive too: v6 kinds, payloads and layouts are unchanged. Version 8 adds the verified sender account identity and the D54 identity-binding verdict to the fscp.v2.received event; it is additive too: v7 kinds, payloads and layouts are unchanged. Version 9 adds the D2D recovery envelope apply surface (fscp.v2.applyD2dEnvelope and the fscp.v2.d2dApplied event) with the redacted recoveryRequestId and epochsApplied result; it is additive too: v8 kinds, payloads and layouts are unchanged.",
+  "x-bridge-version": 9,
   "$defs": {
     "BridgeHandshake": {
       "title": "BridgeHandshake",
@@ -1406,7 +1406,80 @@
           "type": "string"
         }
       }
+    },
+    "FscpV2ApplyD2dEnvelopeRequest": {
+      "title": "FscpV2ApplyD2dEnvelopeRequest",
+      "description": "Payload of the fscp.v2.applyD2dEnvelope command: the owner whose stored device material opens one D2D recovery envelope, the server-visible recovery request and source device ids, the envelope expiry and the verified public source bundle. Private key material, passphrases and ratchet state never cross the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "envelope",
+        "expiresAtUnixSeconds",
+        "ownerUserUuid",
+        "recoveryRequestId",
+        "sourceBundle",
+        "sourceDeviceUuid"
+      ],
+      "properties": {
+        "envelope": {
+          "description": "Sealed D2D recovery envelope JSON object as received from the backup source.",
+          "type": "object"
+        },
+        "expiresAtUnixSeconds": {
+          "description": "Envelope expiry recorded by the source device, Unix seconds.",
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ownerUserUuid": {
+          "description": "Owner whose stored device material opens and applies the recovered epochs.",
+          "type": "string"
+        },
+        "recoveryRequestId": {
+          "description": "recoveryRequestId bound to the opened D2D recovery envelope.",
+          "type": "string"
+        },
+        "sourceBundle": {
+          "description": "Verified public source-device bundle JSON object; public halves only.",
+          "type": "object"
+        },
+        "sourceDeviceUuid": {
+          "description": "Source device whose signature the kernel verifies against sourceBundle.",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2D2dAppliedDto": {
+      "title": "FscpV2D2dAppliedDto",
+      "description": "Payload of the fscp.v2.d2dApplied event, correlated with the fscp.v2.applyD2dEnvelope request_id: the server-visible recoveryRequestId and the number of epochs applied in the one atomic transaction. Private key material and ratchet state never cross the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "epochsApplied",
+        "recoveryRequestId",
+        "requestId"
+      ],
+      "properties": {
+        "epochsApplied": {
+          "description": "Number of recovered epochs applied by the command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "recoveryRequestId": {
+          "description": "recoveryRequestId of the applied recovery envelope.",
+          "type": "string"
+        },
+        "requestId": {
+          "description": "request_id of the fscp.v2.applyD2dEnvelope command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
     }
-
   }
 }

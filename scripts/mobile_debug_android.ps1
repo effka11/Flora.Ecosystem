@@ -14,9 +14,68 @@ param(
 $ErrorActionPreference = "Stop"
 $root = (Split-Path $PSScriptRoot -Parent | Resolve-Path).Path
 
+function Test-DockerReady {
+    & docker info *> $null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Ensure-DockerDesktop {
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        throw "docker not found. Install Docker Desktop and add it to PATH."
+    }
+    if (Test-DockerReady) {
+        return
+    }
+
+    $candidates = @()
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe")
+    }
+    if (${env:ProgramFiles(x86)}) {
+        $candidates += (Join-Path ${env:ProgramFiles(x86)} "Docker\Docker\Docker Desktop.exe")
+    }
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA "Docker\Docker\Docker Desktop.exe")
+    }
+    $dockerDesktop = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($dockerDesktop) {
+        Write-Host "Docker engine is not ready. Starting Docker Desktop..."
+        Start-Process -FilePath $dockerDesktop | Out-Null
+    } else {
+        Write-Host "Docker engine is not ready. Start Docker Desktop to continue."
+    }
+
+    $deadline = (Get-Date).AddSeconds(180)
+    do {
+        if (Test-DockerReady) {
+            Write-Host "Docker engine ready."
+            return
+        }
+        Start-Sleep -Seconds 3
+    } while ((Get-Date) -lt $deadline)
+
+    throw "Docker engine did not become ready within 180s. Start Docker Desktop and retry."
+}
+
+function Stop-ConflictingDbContainer {
+    $names = @(
+        & docker ps --filter "publish=5432" --format "{{.Names}}" 2>$null |
+            Where-Object { $_ -and $_ -ne "flora-local-postgres" }
+    )
+    foreach ($name in $names) {
+        Write-Host "Flora DB: port 5432 is held by container '$name'; stopping it ..."
+        & docker stop $name | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not stop container '$name' holding port 5432."
+        }
+    }
+}
+
 function Start-FloraDb {
+    Ensure-DockerDesktop
     Push-Location $root
     try {
+        Stop-ConflictingDbContainer
         Write-Host "Flora DB: docker compose up -d ..."
         docker compose up -d
         if ($LASTEXITCODE -ne 0) {

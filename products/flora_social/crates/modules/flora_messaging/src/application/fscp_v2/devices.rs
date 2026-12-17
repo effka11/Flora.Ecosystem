@@ -13,7 +13,7 @@ use std::sync::Arc;
 use flora_messaging_contracts::{
     ApproveDeviceResponseDto, ApproveDeviceV2RequestDto, DeviceKeyStatusV2,
     FSCP_V2_MAX_DEVICE_BUNDLE_BYTES, FSCP_V2_MAX_ONE_TIME_PREKEYS, FscpV2ErrorCode,
-    UserDeviceKeyV2Dto, UserDeviceRefV2Dto, UserDevicesV2Dto,
+    PendingDevicesV2Dto, UserDeviceKeyV2Dto, UserDeviceRefV2Dto, UserDevicesV2Dto,
 };
 use flora_shared::time_fmt::format_utc_millis;
 use fscp_core::v2::bundle::{DEVICE_KEY_BUNDLE_DOMAIN, verify_active_device_bundle_v2};
@@ -87,6 +87,14 @@ pub struct DeviceApprovalV2ResponseDto {
     pub approval_signature_base64_url: String,
     pub approval_ml_dsa65_signature_base64_url: String,
     pub approved_at: String,
+}
+
+/// Response of `GET .../epochs/{keyEpochId}/devices/{deviceUuid}`: the stored
+/// published bundle and the server-side lifecycle status beside it (§3.2).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DeviceBundleV2ResponseDto {
+    pub status: &'static str,
+    pub bundle: Value,
 }
 
 /// Pending/approve/active-bundle v2 устройства.
@@ -319,6 +327,61 @@ impl FscpV2DeviceService {
         })
     }
 
+    /// `GET .../epochs/{keyEpochId}/pending-devices` (owner-scoped): pending
+    /// enrollments of `user_uuid` in `key_epoch_id` for the D2D source flow.
+    /// `deviceKeyId` is derived server-side from `(user, device, epoch)` rather
+    /// than read from stored JSON. An account/epoch without rows yields an empty
+    /// list, never `404`.
+    pub async fn list_pending_devices(
+        &self,
+        user_uuid: Uuid,
+        key_epoch_id: Uuid,
+    ) -> Result<PendingDevicesV2Dto, String> {
+        let mut devices: Vec<UserDeviceRefV2Dto> = self
+            .store
+            .pending_devices(user_uuid, key_epoch_id)
+            .await?
+            .into_iter()
+            .map(|device| UserDeviceRefV2Dto {
+                device_uuid: device.device_uuid,
+                device_key_id: device_key_id_v2(&user_uuid, &device.device_uuid, &key_epoch_id),
+            })
+            .collect();
+        devices.sort_by_key(|device| device.device_uuid);
+        Ok(PendingDevicesV2Dto { devices })
+    }
+
+    /// `GET .../epochs/{keyEpochId}/devices/{deviceUuid}`: owner-scoped read of
+    /// one published bundle plus its lifecycle status for the D2D source flow.
+    /// A foreign or unknown `(key_epoch_id, device_uuid)` yields `404` without
+    /// an existence leak; broken stored JSON fails closed as an internal error.
+    pub async fn get_device_bundle(
+        &self,
+        user_uuid: Uuid,
+        key_epoch_id: Uuid,
+        device_uuid: Uuid,
+    ) -> Result<DeviceBundleV2ResponseDto, FscpV2LifecycleReject> {
+        let records = self
+            .store
+            .device_records(user_uuid, device_uuid)
+            .await
+            .map_err(lifecycle_internal)?;
+        let record = records
+            .iter()
+            .find(|record| record.key_epoch_id == key_epoch_id)
+            .ok_or_else(|| {
+                FscpV2LifecycleReject::NotFound(format!(
+                    "Device {device_uuid} not found for epoch {key_epoch_id}."
+                ))
+            })?;
+        let bundle: Value = serde_json::from_str(&record.bundle_canonical_json)
+            .map_err(|error| lifecycle_internal(format!("stored device bundle: {error}")))?;
+        Ok(DeviceBundleV2ResponseDto {
+            status: device_status_str(record.status),
+            bundle,
+        })
+    }
+
     /// `POST .../devices/{deviceId}/approve` v2 (D30).
     pub async fn approve(
         &self,
@@ -495,6 +558,14 @@ impl FscpV2DeviceService {
             });
         }
         Ok(())
+    }
+}
+
+fn device_status_str(status: DeviceKeyStatusV2) -> &'static str {
+    match status {
+        DeviceKeyStatusV2::Pending => "pending",
+        DeviceKeyStatusV2::Active => "active",
+        DeviceKeyStatusV2::Revoked => "revoked",
     }
 }
 

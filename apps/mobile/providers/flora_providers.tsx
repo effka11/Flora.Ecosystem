@@ -29,6 +29,7 @@ import { isSideloadUpdatesEnabled } from "@/lib/apk_update/capabilities";
 import { startChatCachePersist } from "@/lib/chat_cache_persist";
 import { startDecryptWarmPersist } from "@/lib/decrypt_warm_persist";
 import { initMobileSodium } from "@/lib/fscp/sodium";
+import { provisionV2DeviceForOwner } from "@/lib/fscp/v2_device_provisioning";
 import { startMessageTextMeasurePersist } from "@/lib/message_text_measure_persist";
 import { initStorageMigrations } from "@/lib/mmkv";
 import { hydrateChatDiskCache } from "@/stores/chat_disk_cache";
@@ -115,6 +116,9 @@ export function FloraProviders({ children }: { children: ReactNode }) {
       fscp.passwordSyncedForOwner === norm ||
       (fscp.ownerUserUuid === norm && fscp.status === "ready");
     if (!alreadyReady) void fscp.bootstrap(userUuid);
+    // Cold start and account switch: refresh the FCS-2 device verdict so the Messages UI
+    // knows whether the legacy v1 banner applies. The runner dedupes an in-flight login attempt.
+    void provisionV2DeviceForOwner(userUuid);
     prevUserUuidRef.current = norm;
   }, [ready, isAuthenticated, userUuid]);
 

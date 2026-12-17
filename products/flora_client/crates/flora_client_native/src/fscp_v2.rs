@@ -106,10 +106,13 @@ use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2, FscpV
 use flora_client_fscp::v2_bootstrap::{
     FscpV2AppliedBootstrapV2, FscpV2BootstrapVault, FscpV2PendingBootstrapV2,
 };
-use flora_client_fscp::v2_d2d::{FscpV2D2dEnvelopeStore, FscpV2D2dStoredEnvelopeV2};
+use flora_client_fscp::v2_d2d::{
+    D2dEpochMaterialV2, D2dRecoveryError, D2dTargetExpectationV2, FscpV2D2dEnvelopeStore,
+    FscpV2D2dRecoveryVault, FscpV2D2dStoredEnvelopeV2, open_d2d_recovery_for_device_v2,
+};
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialError, FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialSpecV2,
-    FscpV2DeviceMaterialV2, FscpV2MaterialSessionError,
+    FscpV2DeviceMaterialV2, FscpV2MaterialSessionError, verify_recovered_account_identity_v2,
 };
 use flora_client_fscp::v2_rotation::{
     BackupAccountIdentityKeysV2, FscpV2AppliedRotationV2, FscpV2PendingRotationV2,
@@ -164,6 +167,42 @@ pub enum NativeV2StoreError {
     /// panicking if the invariant is ever broken.
     #[error("native FCS-2 pending bootstrap material is malformed")]
     MalformedPendingBootstrap,
+    /// A recovered D2D epoch or session failed validation; nothing was applied.
+    #[error("native FCS-2 store: malformed recovered D2D material")]
+    MalformedRecoveredD2d,
+    /// Applying recovered D2D epochs requires stored v2 device material.
+    #[error("native FCS-2 store has no v2 device material")]
+    MissingDeviceMaterial,
+}
+
+/// Redacted outcome of one native D2D envelope apply.
+///
+/// Carries only the server-visible recovery request id and the number of
+/// epochs written; no key half or ratchet state can leave through it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeV2D2dApplySummary {
+    /// `recoveryRequestId` of the opened and applied envelope.
+    pub recovery_request_id: Uuid,
+    /// Number of recovered epochs applied in the one transaction.
+    pub epochs_applied: usize,
+}
+
+/// Failure of one native D2D envelope apply.
+///
+/// Every variant is safe to map across FFI later: ids, counts and typed
+/// redacted errors only, never a private key half or ratchet state.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum NativeV2D2dError {
+    /// The store refused the apply or held malformed recovered material.
+    #[error(transparent)]
+    Store(#[from] NativeV2StoreError),
+    /// The envelope, source bundle or TTL check rejected the recovery.
+    #[error(transparent)]
+    D2d(#[from] D2dRecoveryError),
+    /// The store holds no v2 device material to recover into.
+    #[error("native FCS-2 D2D: the store holds no device material")]
+    MissingDeviceMaterial,
 }
 
 #[derive(Default)]
@@ -771,6 +810,89 @@ impl FscpV2D2dEnvelopeStore for NativeV2Stores {
     ) -> impl Future<Output = Result<(), Self::Error>> {
         ready(self.with_owner_state(owner_norm, |state| {
             state.pending_envelope = None;
+        }))
+    }
+}
+
+impl FscpV2D2dRecoveryVault for NativeV2Stores {
+    type Error = NativeV2StoreError;
+
+    fn apply_recovered_epochs(
+        &mut self,
+        owner_norm: &str,
+        epochs: &[D2dEpochMaterialV2],
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.with_owner_checked(owner_norm, |state| {
+            let existing_material = state
+                .device_material
+                .clone()
+                .ok_or(NativeV2StoreError::MissingDeviceMaterial)?;
+            if epochs.is_empty() {
+                return Err(NativeV2StoreError::MalformedRecoveredD2d);
+            }
+            let target_epoch_id = existing_material.key_epoch_id();
+            let mut epoch_materials = Vec::with_capacity(epochs.len());
+            let mut seen_epochs = BTreeSet::new();
+            let mut session_records = Vec::new();
+            let mut rebuilt_material = None;
+            // Validate and build every piece before the first mutation, so a
+            // malformed epoch or session leaves the store exactly as it was.
+            for epoch in epochs {
+                if !seen_epochs.insert(epoch.key_epoch_id) {
+                    return Err(NativeV2StoreError::MalformedRecoveredD2d);
+                }
+                verify_recovered_account_identity_v2(
+                    epoch.ed25519_private_key(),
+                    epoch.ml_dsa_65_private_key(),
+                    &epoch.ed25519_public_key,
+                    &epoch.ml_dsa_65_public_key,
+                )
+                .map_err(|_| NativeV2StoreError::MalformedRecoveredD2d)?;
+                let epoch_material = FscpV2RotationEpochMaterialV2::new(
+                    epoch.key_epoch_id,
+                    epoch.root_key.clone(),
+                    &BackupAccountIdentityKeysV2 {
+                        ed25519_private_key: epoch.ed25519_private_key(),
+                        ml_dsa65_private_key: epoch.ml_dsa_65_private_key(),
+                        ed25519_public_key: &epoch.ed25519_public_key,
+                        ml_dsa65_public_key: &epoch.ml_dsa_65_public_key,
+                    },
+                )
+                .map_err(|_| NativeV2StoreError::MalformedRecoveredD2d)?;
+                epoch_materials.push(epoch_material);
+                for session in epoch.conversation_sessions() {
+                    let record = FscpV2SessionRecordV2::from_backup_json_v2(session)
+                        .map_err(|_| NativeV2StoreError::MalformedRecoveredD2d)?;
+                    session_records.push(record);
+                }
+                if epoch.key_epoch_id == target_epoch_id {
+                    if rebuilt_material.is_some() {
+                        return Err(NativeV2StoreError::MalformedRecoveredD2d);
+                    }
+                    rebuilt_material = Some(
+                        existing_material
+                            .with_recovered_account_identity(
+                                epoch.ed25519_private_key(),
+                                epoch.ml_dsa_65_private_key(),
+                                &epoch.ed25519_public_key,
+                                &epoch.ml_dsa_65_public_key,
+                            )
+                            .map_err(|_| NativeV2StoreError::MalformedRecoveredD2d)?,
+                    );
+                }
+            }
+            let rebuilt_material =
+                rebuilt_material.ok_or(NativeV2StoreError::MalformedRecoveredD2d)?;
+            for epoch_material in epoch_materials {
+                state
+                    .applied_epochs
+                    .insert(epoch_material.key_epoch_id, epoch_material);
+            }
+            for record in session_records {
+                state.sessions.insert(record.session_id.clone(), record);
+            }
+            state.device_material = Some(Arc::new(rebuilt_material));
+            Ok(())
         }))
     }
 }
@@ -1672,6 +1794,62 @@ impl NativeV2Stores {
         })
     }
 
+    /// Open and atomically apply one verified FCS-2 D2D recovery envelope.
+    ///
+    /// Requires the store's own device material: its user/device/deviceKeyId
+    /// build the kernel expectation, and its unwrap keys open the envelope
+    /// without exposing a private half. The envelope is checked against the
+    /// caller's `source_device_uuid`, `recovery_request_id` and TTL before any
+    /// crypto, then opened with the verified `source_bundle`; the whole epoch
+    /// set is applied under one lock only after every epoch, rebuilt device
+    /// material and session record validates. The returned summary carries the
+    /// recovery request id and epoch count only.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2D2dError::MissingDeviceMaterial`] when the store holds no
+    /// material, [`NativeV2D2dError::D2d`] for the TTL, envelope, source
+    /// signature or target-id refusal, and [`NativeV2D2dError::Store`] for a
+    /// poisoned lock, foreign owner or malformed recovered epoch/session.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn apply_d2d_envelope(
+        &mut self,
+        recovery_request_id: Uuid,
+        source_device_uuid: Uuid,
+        expires_at_unix_seconds: i64,
+        now_unix_seconds: i64,
+        envelope: &serde_json::Value,
+        source_bundle: &serde_json::Value,
+    ) -> Result<NativeV2D2dApplySummary, NativeV2D2dError> {
+        let material = self
+            .device_material()?
+            .ok_or(NativeV2D2dError::MissingDeviceMaterial)?;
+        let expectation = D2dTargetExpectationV2 {
+            user_uuid: material.user_uuid(),
+            device_uuid: material.device_uuid(),
+            device_key_id: material.device_key_id(),
+            recovery_request_id,
+            source_device_uuid,
+            expires_at_unix_seconds,
+            now_unix_seconds,
+        };
+        let opened = open_d2d_recovery_for_device_v2(
+            envelope,
+            &expectation,
+            source_bundle,
+            material.as_ref(),
+        )?;
+        let recovery_request_id = opened.recovery_request_id();
+        let epochs_applied = opened.epochs().len();
+        let owner = self.owner_norm().to_owned();
+        let epochs = opened.into_epochs();
+        <Self as FscpV2D2dRecoveryVault>::apply_recovered_epochs(self, &owner, &epochs).await?;
+        Ok(NativeV2D2dApplySummary {
+            recovery_request_id,
+            epochs_applied,
+        })
+    }
+
     /// Establish the initiator side of a directed session against `recipient_bundle`.
     ///
     /// The bundle is re-verified with the single kernel verifier
@@ -2076,5 +2254,600 @@ impl NativeV2Stores {
             wire: retry.wire,
             code,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread::{self, Thread};
+
+    use flora_client_fscp::v2::{
+        ActiveDeviceBundleV2, FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2SessionStore,
+        encode_base64url_v2,
+    };
+    use flora_client_fscp::v2_material::{FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialV2};
+    use fscp_client::v2::{
+        BackupAccountIdentityKeysV2, D2dBuildInputV2, D2dEpochInputV2, D2dRecoveryError,
+        D2dSealParamsV2, D2dUserConfirmationV2, build_d2d_recovery_v2, resolve_d2d_target_v2,
+    };
+    use fscp_core::v2::canonical_json_v2_bytes;
+    use fscp_crypto::v2::{RootKey, SecureRandom, X25519SecretKey};
+    use serde_json::{Value, json};
+
+    use super::{NativeV2D2dApplySummary, NativeV2D2dError, NativeV2StoreError, NativeV2Stores};
+
+    const OWNER: &str = "11111111-1111-4111-8111-111111111111";
+    const SOURCE_DEVICE: &str = "11111111-1111-4111-8111-111111111112";
+    const TARGET_DEVICE: &str = "11111111-1111-4111-8111-111111111113";
+    const EPOCH: &str = "11111111-1111-4111-8111-111111111114";
+    const SOURCE_SIGNED_PRE_KEY: &str = "11111111-1111-4111-8111-111111111115";
+    const TARGET_SIGNED_PRE_KEY: &str = "11111111-1111-4111-8111-111111111116";
+    const RECOVERY_REQUEST: &str = "11111111-1111-4111-8111-111111111117";
+    const CONVERSATION: &str = "11111111-1111-4111-8111-111111111118";
+    const OTHER_DEVICE: &str = "11111111-1111-4111-8111-111111111119";
+
+    const SOURCE_IDENTITY_DH: [u8; 32] = [0x11; 32];
+    const SOURCE_SIGNING_ED25519: [u8; 32] = [0x12; 32];
+    const SOURCE_SIGNING_ML_DSA: [u8; 32] = [0x13; 32];
+    const SOURCE_SIGNED_PRE_KEY_DH: [u8; 32] = [0x14; 32];
+    const SOURCE_SIGNED_PRE_KEY_ML_KEM: [u8; 64] = [0x15; 64];
+    const SOURCE_ACCOUNT_ED25519: [u8; 32] = [0x51; 32];
+    const SOURCE_ACCOUNT_ML_DSA: [u8; 32] = [0x52; 32];
+
+    const TARGET_IDENTITY_DH: [u8; 32] = [0x21; 32];
+    const TARGET_SIGNING_ED25519: [u8; 32] = [0x22; 32];
+    const TARGET_SIGNING_ML_DSA: [u8; 32] = [0x23; 32];
+    const TARGET_SIGNED_PRE_KEY_DH: [u8; 32] = [0x24; 32];
+    const TARGET_SIGNED_PRE_KEY_ML_KEM: [u8; 64] = [0x25; 64];
+    const TARGET_ACCOUNT_ED25519: [u8; 32] = [0x61; 32];
+    const TARGET_ACCOUNT_ML_DSA: [u8; 32] = [0x62; 32];
+
+    const RECOVERED_ROOT_KEY: [u8; 32] = [0x71; 32];
+
+    struct ThreadWaker(Thread);
+
+    impl Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = pin!(future);
+        let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+        let mut context = Context::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => thread::park(),
+            }
+        }
+    }
+
+    fn uuid(value: &str) -> uuid::Uuid {
+        uuid::Uuid::parse_str(value).expect("fixture uuid")
+    }
+
+    struct SeedRandom;
+
+    impl SecureRandom for SeedRandom {
+        fn fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), fscp_crypto::CryptoError> {
+            for (index, byte) in dst.iter_mut().enumerate() {
+                *byte = 0x70_u8.wrapping_add(index as u8);
+            }
+            Ok(())
+        }
+    }
+
+    fn source_parts() -> FscpV2DeviceMaterialPartsV2<'static> {
+        FscpV2DeviceMaterialPartsV2 {
+            user_uuid: uuid(OWNER),
+            device_uuid: uuid(SOURCE_DEVICE),
+            key_epoch_id: uuid(EPOCH),
+            signed_pre_key_id: uuid(SOURCE_SIGNED_PRE_KEY),
+            identity_dh_secret_key: &SOURCE_IDENTITY_DH,
+            signing_ed25519_secret_key: &SOURCE_SIGNING_ED25519,
+            signing_ml_dsa_65_seed: &SOURCE_SIGNING_ML_DSA,
+            signed_pre_key_dh_secret_key: &SOURCE_SIGNED_PRE_KEY_DH,
+            signed_pre_key_ml_kem_seed: &SOURCE_SIGNED_PRE_KEY_ML_KEM,
+            one_time_pre_keys: &[],
+            account_identity_ed25519_secret_key: &SOURCE_ACCOUNT_ED25519,
+            account_identity_ml_dsa_65_seed: &SOURCE_ACCOUNT_ML_DSA,
+            preview_key: None,
+        }
+    }
+
+    fn target_parts() -> FscpV2DeviceMaterialPartsV2<'static> {
+        FscpV2DeviceMaterialPartsV2 {
+            user_uuid: uuid(OWNER),
+            device_uuid: uuid(TARGET_DEVICE),
+            key_epoch_id: uuid(EPOCH),
+            signed_pre_key_id: uuid(TARGET_SIGNED_PRE_KEY),
+            identity_dh_secret_key: &TARGET_IDENTITY_DH,
+            signing_ed25519_secret_key: &TARGET_SIGNING_ED25519,
+            signing_ml_dsa_65_seed: &TARGET_SIGNING_ML_DSA,
+            signed_pre_key_dh_secret_key: &TARGET_SIGNED_PRE_KEY_DH,
+            signed_pre_key_ml_kem_seed: &TARGET_SIGNED_PRE_KEY_ML_KEM,
+            one_time_pre_keys: &[],
+            account_identity_ed25519_secret_key: &TARGET_ACCOUNT_ED25519,
+            account_identity_ml_dsa_65_seed: &TARGET_ACCOUNT_ML_DSA,
+            preview_key: None,
+        }
+    }
+
+    fn source_material() -> FscpV2DeviceMaterialV2 {
+        FscpV2DeviceMaterialV2::from_parts(source_parts()).expect("source material")
+    }
+
+    fn target_store() -> (NativeV2Stores, Arc<FscpV2DeviceMaterialV2>) {
+        let store = NativeV2Stores::new(OWNER).expect("target store");
+        let material = store
+            .import_device_material(target_parts())
+            .expect("target material");
+        (store, material)
+    }
+
+    fn session_entry(tag: u8, dh_self_public: [u8; 32]) -> Value {
+        let session_id = encode_base64url_v2(&[tag; 32]);
+        let dh_self_private = X25519SecretKey::from_bytes([tag.wrapping_add(1); 32]);
+        let state = json!({
+            "version": 2,
+            "sessionIdBase64Url": session_id,
+            "initiatorDeviceUuid": uuid(SOURCE_DEVICE).to_string(),
+            "initiatorKeyEpochId": uuid(EPOCH).to_string(),
+            "responderKeyEpochId": uuid(EPOCH).to_string(),
+            "rootKey": encode_base64url_v2(&[tag.wrapping_add(2); 32]),
+            "dhSelfPrivate": encode_base64url_v2(dh_self_private.as_bytes()),
+            "dhSelfPublic": encode_base64url_v2(&dh_self_public),
+            "dhPeerPublic": encode_base64url_v2(&[tag.wrapping_add(3); 32]),
+            "sendChainKey": encode_base64url_v2(&[tag.wrapping_add(4); 32]),
+            "recvChainKey": encode_base64url_v2(&[tag.wrapping_add(5); 32]),
+            "sendN": 0,
+            "recvN": 0,
+            "pn": 0,
+            "skipped": [],
+        });
+        let canonical = canonical_json_v2_bytes(&state).expect("state canonical");
+        json!({
+            "ownDeviceUuid": uuid(TARGET_DEVICE).to_string(),
+            "conversationUuid": uuid(CONVERSATION).to_string(),
+            "peerUserUuid": uuid(OWNER).to_string(),
+            "peerDeviceUuid": uuid(SOURCE_DEVICE).to_string(),
+            "sessionIdBase64Url": session_id,
+            "initiatorDeviceUuid": uuid(SOURCE_DEVICE).to_string(),
+            "initiatorKeyEpochId": uuid(EPOCH).to_string(),
+            "responderKeyEpochId": uuid(EPOCH).to_string(),
+            "ratchetStateBase64Url": encode_base64url_v2(&canonical),
+        })
+    }
+
+    fn valid_session_entry(tag: u8) -> Value {
+        let dh_self_private = X25519SecretKey::from_bytes([tag.wrapping_add(1); 32]);
+        session_entry(tag, *dh_self_private.public_key().as_bytes())
+    }
+
+    fn malformed_session_entry(tag: u8) -> Value {
+        // The kernel backup shape check does not re-derive `dhSelfPublic`; the
+        // session restore does, so this entry passes the envelope wrapper and
+        // must fail the native pre-commit conversion.
+        session_entry(tag, [0x99; 32])
+    }
+
+    fn build_envelope(
+        source: &FscpV2DeviceMaterialV2,
+        target_material: &FscpV2DeviceMaterialV2,
+        sessions: &[Value],
+    ) -> (Value, Value) {
+        let source_parts = source.export_parts();
+        build_envelope_with_identity(
+            source,
+            target_material,
+            sessions,
+            &source_parts.account_identity_ed25519_secret_key[..],
+            &source_parts.account_identity_ml_dsa_65_seed[..],
+        )
+    }
+
+    fn build_envelope_with_identity(
+        source: &FscpV2DeviceMaterialV2,
+        target_material: &FscpV2DeviceMaterialV2,
+        sessions: &[Value],
+        ed25519_private_key: &[u8],
+        ml_dsa_65_private_key: &[u8],
+    ) -> (Value, Value) {
+        let source_bundle = source.active_device_bundle().expect("source active bundle");
+        let target_bundle = target_material
+            .active_device_bundle()
+            .expect("target active bundle");
+        let target = resolve_d2d_target_v2(
+            uuid(OWNER),
+            target_material.device_uuid(),
+            target_material.device_key_id(),
+            &target_bundle,
+            None,
+            None,
+        )
+        .expect("resolve target");
+        let (ed25519_public_key, ml_dsa_65_public_key) = source.account_identity_public();
+        let root_key = RootKey::from_bytes(RECOVERED_ROOT_KEY);
+        let epochs = [D2dEpochInputV2 {
+            key_epoch_id: uuid(EPOCH),
+            root_key: &root_key,
+            identity: BackupAccountIdentityKeysV2 {
+                ed25519_private_key,
+                ml_dsa65_private_key: ml_dsa_65_private_key,
+                ed25519_public_key: &ed25519_public_key,
+                ml_dsa65_public_key: &ml_dsa_65_public_key,
+            },
+            conversation_sessions: sessions,
+        }];
+        let confirmation = D2dUserConfirmationV2::confirmed(target.fingerprint(uuid(OWNER)).hex);
+        let seal = D2dSealParamsV2 {
+            salt: [0x51; 32],
+            nonce: [0x52; 24],
+        };
+        let input = D2dBuildInputV2 {
+            recovery_request_id: uuid(RECOVERY_REQUEST),
+            user_uuid: uuid(OWNER),
+            source_device_uuid: source.device_uuid(),
+            target: &target,
+            confirmation: Some(&confirmation),
+            epochs: &epochs,
+            seal: &seal,
+        };
+        let built = build_d2d_recovery_v2(&input, source, &mut SeedRandom).expect("build envelope");
+        (built.into_envelope(), source_bundle)
+    }
+
+    fn apply<'a>(
+        store: &'a mut NativeV2Stores,
+        envelope: &'a Value,
+        source_bundle: &'a Value,
+        expires_at: i64,
+        now: i64,
+    ) -> impl Future<Output = Result<NativeV2D2dApplySummary, NativeV2D2dError>> + 'a {
+        store.apply_d2d_envelope(
+            uuid(RECOVERY_REQUEST),
+            uuid(SOURCE_DEVICE),
+            expires_at,
+            now,
+            envelope,
+            source_bundle,
+        )
+    }
+
+    struct Snapshot {
+        material: Arc<FscpV2DeviceMaterialV2>,
+        active: Value,
+        applied_epochs: Vec<uuid::Uuid>,
+        sessions: BTreeMap<String, FscpV2SessionRecordV2>,
+    }
+
+    fn snapshot(store: &NativeV2Stores) -> Snapshot {
+        let state = store.lock().expect("store state");
+        let material = Arc::clone(
+            state
+                .device_material
+                .as_ref()
+                .expect("stored target material"),
+        );
+        Snapshot {
+            active: material.active_device_bundle().expect("active bundle"),
+            material,
+            applied_epochs: state.applied_epochs.keys().copied().collect(),
+            sessions: state.sessions.clone(),
+        }
+    }
+
+    fn assert_unchanged(store: &NativeV2Stores, snapshot: &Snapshot) {
+        let state = store.lock().expect("store state");
+        let material = state
+            .device_material
+            .as_ref()
+            .expect("stored target material");
+        assert!(
+            Arc::ptr_eq(material, &snapshot.material),
+            "a failed apply must not replace the device material"
+        );
+        assert_eq!(
+            material.active_device_bundle().expect("active bundle"),
+            snapshot.active,
+            "the active bundle must be byte-identical after a failed apply"
+        );
+        assert_eq!(
+            state.applied_epochs.keys().copied().collect::<Vec<_>>(),
+            snapshot.applied_epochs,
+            "a failed apply must not write a recovered epoch"
+        );
+        assert_eq!(state.sessions, snapshot.sessions);
+    }
+
+    #[test]
+    fn apply_d2d_envelope_rebuilds_identity_stores_epoch_and_imports_sessions() {
+        let (mut store, target_material) = target_store();
+        let source = source_material();
+        let (target_old_ed25519, target_old_ml_dsa) = target_material.account_identity_public();
+        let (source_ed25519, source_ml_dsa) = source.account_identity_public();
+        let old_sign_ed25519 = target_material.signing_ed25519_public_key();
+        let old_sign_ml_dsa = target_material.signing_ml_dsa_65_public_key();
+        let sessions = vec![valid_session_entry(0x90)];
+        let (envelope, source_bundle) = build_envelope(&source, &target_material, &sessions);
+
+        let summary = block_on(apply(
+            &mut store,
+            &envelope,
+            &source_bundle,
+            2_000_000_000,
+            1_999_999_999,
+        ))
+        .expect("apply");
+        assert_eq!(
+            summary,
+            NativeV2D2dApplySummary {
+                recovery_request_id: uuid(RECOVERY_REQUEST),
+                epochs_applied: 1,
+            }
+        );
+
+        let session_id = sessions[0]["sessionIdBase64Url"]
+            .as_str()
+            .expect("session id")
+            .to_owned();
+        {
+            let state = store.lock().expect("store state");
+            let epoch_material = state
+                .applied_epochs
+                .get(&uuid(EPOCH))
+                .expect("recovered epoch stored");
+            assert_eq!(epoch_material.key_epoch_id, uuid(EPOCH));
+            assert_eq!(
+                encode_base64url_v2(epoch_material.root_key.as_bytes()),
+                encode_base64url_v2(&RECOVERED_ROOT_KEY)
+            );
+            assert_eq!(epoch_material.ed25519_public_key, source_ed25519);
+            assert_eq!(epoch_material.ml_dsa_65_public_key, source_ml_dsa);
+            let stored_session = state
+                .sessions
+                .get(&session_id)
+                .expect("recovered session stored");
+            assert_eq!(stored_session.status, FscpV2SessionStatus::Ready);
+            assert_eq!(stored_session.consecutive_key_mismatches, 0);
+            assert_eq!(stored_session.own_device_uuid, uuid(TARGET_DEVICE));
+        }
+
+        let new_material = store
+            .device_material()
+            .expect("read material")
+            .expect("rebuilt material");
+        assert!(!Arc::ptr_eq(&target_material, &new_material));
+        assert_eq!(
+            new_material.account_identity_public(),
+            (source_ed25519, source_ml_dsa.clone())
+        );
+        assert_ne!(
+            new_material.account_identity_public(),
+            (target_old_ed25519, target_old_ml_dsa.clone())
+        );
+        assert_eq!(new_material.device_uuid(), target_material.device_uuid());
+        assert_eq!(
+            new_material.device_key_id(),
+            target_material.device_key_id()
+        );
+        assert_eq!(new_material.signing_ed25519_public_key(), old_sign_ed25519);
+        assert_eq!(new_material.signing_ml_dsa_65_public_key(), old_sign_ml_dsa);
+
+        let active = new_material.active_device_bundle().expect("active bundle");
+        let verified = ActiveDeviceBundleV2::verify(&active).expect("active bundle verifies");
+        assert_eq!(verified.device_uuid(), uuid(TARGET_DEVICE));
+        assert_eq!(verified.device_key_id(), target_material.device_key_id());
+        assert_eq!(
+            verified.verified().account_identity_ed25519_public_key,
+            source_ed25519
+        );
+        assert_eq!(
+            verified.verified().account_identity_ml_dsa_65_public_key,
+            source_ml_dsa
+        );
+        assert_ne!(
+            verified.verified().account_identity_ed25519_public_key,
+            target_old_ed25519
+        );
+        assert_ne!(
+            verified.verified().account_identity_ml_dsa_65_public_key,
+            target_old_ml_dsa
+        );
+
+        let loaded = block_on(store.get_session(OWNER, &session_id))
+            .expect("read session")
+            .expect("imported session");
+        assert_eq!(loaded.session_id, session_id);
+        let restored = loaded.into_session().expect("session restores");
+        assert_eq!(restored.session_id(), session_id);
+        assert_eq!(restored.status(), FscpV2SessionStatus::Ready);
+    }
+
+    #[test]
+    fn apply_d2d_envelope_stores_the_epoch_even_without_sessions() {
+        let (mut store, target_material) = target_store();
+        let source = source_material();
+        let (source_ed25519, source_ml_dsa) = source.account_identity_public();
+        let (envelope, source_bundle) = build_envelope(&source, &target_material, &[]);
+
+        let summary = block_on(apply(
+            &mut store,
+            &envelope,
+            &source_bundle,
+            2_000_000_000,
+            1_999_999_999,
+        ))
+        .expect("apply without sessions");
+        assert_eq!(summary.epochs_applied, 1);
+        {
+            let state = store.lock().expect("store state");
+            assert!(state.sessions.is_empty());
+            let epoch_material = state
+                .applied_epochs
+                .get(&uuid(EPOCH))
+                .expect("epoch stored without sessions");
+            assert_eq!(epoch_material.ed25519_public_key, source_ed25519);
+            assert_eq!(epoch_material.ml_dsa_65_public_key, source_ml_dsa);
+        }
+        let new_material = store
+            .device_material()
+            .expect("read material")
+            .expect("rebuilt material");
+        assert_eq!(
+            new_material.account_identity_public(),
+            (source_ed25519, source_ml_dsa.clone())
+        );
+    }
+
+    #[test]
+    fn rejected_d2d_envelopes_leave_material_epochs_and_sessions_unchanged() {
+        let (mut store, target_material) = target_store();
+        let source = source_material();
+        let existing = FscpV2SessionRecordV2::from_backup_json_v2(&valid_session_entry(0x89))
+            .expect("existing session record");
+        let existing_session_id = existing.session_id.clone();
+        block_on(store.put_session(OWNER, &existing)).expect("seed existing session");
+        let before = snapshot(&store);
+
+        let sessions = vec![valid_session_entry(0x90)];
+        let (valid_envelope, source_bundle) = build_envelope(&source, &target_material, &sessions);
+
+        // Wrong target device id.
+        let mut wrong_target = valid_envelope.clone();
+        wrong_target["targetDeviceUuid"] = json!(uuid(OTHER_DEVICE).to_string());
+        let error = block_on(apply(
+            &mut store,
+            &wrong_target,
+            &source_bundle,
+            2_000_000_000,
+            1_999_999_999,
+        ))
+        .expect_err("wrong target device rejects");
+        assert!(
+            matches!(
+                error,
+                NativeV2D2dError::D2d(D2dRecoveryError::EnvelopeRejected("targetDeviceUuid"))
+            ),
+            "unexpected wrong-target error: {error:?}"
+        );
+        assert_unchanged(&store, &before);
+
+        // Expired envelope at the TTL boundary.
+        let error = block_on(apply(
+            &mut store,
+            &valid_envelope,
+            &source_bundle,
+            2_000_000_000,
+            2_000_000_000,
+        ))
+        .expect_err("expired envelope rejects");
+        assert!(
+            matches!(error, NativeV2D2dError::D2d(D2dRecoveryError::Expired)),
+            "unexpected expiry error: {error:?}"
+        );
+        assert_unchanged(&store, &before);
+
+        // Malformed hybrid signature half.
+        let mut bad_signature = valid_envelope.clone();
+        bad_signature["sourceDeviceSignature"]["ed25519Base64Url"] =
+            json!(encode_base64url_v2(&[0_u8; 64]));
+        let error = block_on(apply(
+            &mut store,
+            &bad_signature,
+            &source_bundle,
+            2_000_000_000,
+            1_999_999_999,
+        ))
+        .expect_err("malformed signature rejects");
+        assert!(
+            matches!(
+                error,
+                NativeV2D2dError::D2d(D2dRecoveryError::EnvelopeRejected("sourceDeviceSignature"))
+            ),
+            "unexpected signature error: {error:?}"
+        );
+        assert_unchanged(&store, &before);
+
+        // Malformed session ratchet state: the envelope wrapper accepts the
+        // shape, the native session conversion must fail before any commit.
+        let malformed_sessions = vec![malformed_session_entry(0x91)];
+        let (malformed_session_envelope, malformed_session_source) =
+            build_envelope(&source, &target_material, &malformed_sessions);
+        let error = block_on(apply(
+            &mut store,
+            &malformed_session_envelope,
+            &malformed_session_source,
+            2_000_000_000,
+            1_999_999_999,
+        ))
+        .expect_err("malformed session rejects");
+        assert!(
+            matches!(
+                error,
+                NativeV2D2dError::Store(NativeV2StoreError::MalformedRecoveredD2d)
+            ),
+            "unexpected malformed-session error: {error:?}"
+        );
+        assert_unchanged(&store, &before);
+
+        // Malformed recovered identity seed: 64-byte Ed25519 secret key is not
+        // the canonical 32-byte seed the native apply accepts.
+        let legacy_ed25519_secret = [SOURCE_ACCOUNT_ED25519; 2].concat();
+        let (malformed_epoch_envelope, malformed_epoch_source) = build_envelope_with_identity(
+            &source,
+            &target_material,
+            &sessions,
+            &legacy_ed25519_secret,
+            &SOURCE_ACCOUNT_ML_DSA,
+        );
+        let error = block_on(apply(
+            &mut store,
+            &malformed_epoch_envelope,
+            &malformed_epoch_source,
+            2_000_000_000,
+            1_999_999_999,
+        ))
+        .expect_err("malformed recovered seed rejects");
+        assert!(
+            matches!(
+                error,
+                NativeV2D2dError::Store(NativeV2StoreError::MalformedRecoveredD2d)
+            ),
+            "unexpected malformed-epoch error: {error:?}"
+        );
+        assert_unchanged(&store, &before);
+
+        // The store is still usable after every failed apply.
+        let summary = block_on(apply(
+            &mut store,
+            &valid_envelope,
+            &source_bundle,
+            2_000_000_000,
+            1_999_999_999,
+        ))
+        .expect("store remains usable");
+        assert_eq!(summary.epochs_applied, 1);
+        let after = snapshot(&store);
+        assert_eq!(after.applied_epochs, vec![uuid(EPOCH)]);
+        assert!(after.sessions.contains_key(&existing_session_id));
+        assert!(
+            after.sessions.contains_key(
+                sessions[0]["sessionIdBase64Url"]
+                    .as_str()
+                    .expect("session id")
+            )
+        );
     }
 }

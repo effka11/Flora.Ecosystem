@@ -48,11 +48,12 @@ use flora_client_bridge_contracts::{
 };
 #[cfg(feature = "fcs2")]
 use flora_client_bridge_contracts::{
-    FscpV2DeviceApprovalDto, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
-    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest,
-    FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceivedDto, FscpV2SafetyNumberDto,
-    FscpV2SafetyNumberRequest, FscpV2SendDmRequest, FscpV2SendRetryDto, FscpV2SendRetryRequest,
-    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
+    FscpV2ApplyD2dEnvelopeRequest, FscpV2D2dAppliedDto, FscpV2DeviceApprovalDto,
+    FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2EstablishInboundRequest,
+    FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto,
+    FscpV2ReceiveDmRequest, FscpV2ReceivedDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
+    FscpV2SendDmRequest, FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SentDto,
+    FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
 };
 use flora_client_native::{
     FscpClientEpoch, FscpEpochOutcome, FscpResolveOptions, FscpSyncOnLoginOptions,
@@ -106,6 +107,9 @@ pub(crate) enum AsyncJob {
     /// `fscp.v2.signDeviceApproval` (`feature = "fcs2"`).
     #[cfg(feature = "fcs2")]
     V2SignDeviceApproval(FscpV2SignDeviceApprovalRequest),
+    /// `fscp.v2.applyD2dEnvelope` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2ApplyD2dEnvelope(FscpV2ApplyD2dEnvelopeRequest),
 }
 
 struct Job {
@@ -280,6 +284,9 @@ pub(crate) enum JobOutcome {
     /// Both hybrid halves of one v2 device approval.
     #[cfg(feature = "fcs2")]
     V2DeviceApproval(FscpV2DeviceApprovalDto),
+    /// The redacted outcome of one v2 D2D envelope apply.
+    #[cfg(feature = "fcs2")]
+    V2D2dApplied(FscpV2D2dAppliedDto),
     /// A local operation with nothing to report beyond the `ok` completion.
     Done,
     Failed(String),
@@ -327,6 +334,9 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
         }
         AsyncJob::V2SignDeviceApproval(request) => {
             return crate::fscp_v2_jobs::sign_device_approval(request_id, request);
+        }
+        AsyncJob::V2ApplyD2dEnvelope(request) => {
+            return crate::fscp_v2_jobs::apply_d2d_envelope(request_id, request);
         }
         other => other,
     };
@@ -411,7 +421,8 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
         | AsyncJob::V2DeviceBundles(_)
         | AsyncJob::V2SafetyNumber(_)
         | AsyncJob::V2SendRetry(_)
-        | AsyncJob::V2SignDeviceApproval(_) => {
+        | AsyncJob::V2SignDeviceApproval(_)
+        | AsyncJob::V2ApplyD2dEnvelope(_) => {
             JobOutcome::Failed("an FCS-2 job reached the v1 facade".to_owned())
         }
     };
@@ -468,6 +479,10 @@ fn build_completion(request_id: u64, outcome: JobOutcome) -> Completion {
         #[cfg(feature = "fcs2")]
         JobOutcome::V2DeviceApproval(event) => {
             event_completion(event_kind::FSCP_V2_DEVICE_APPROVAL, &event)
+        }
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2D2dApplied(event) => {
+            event_completion(event_kind::FSCP_V2_D2D_APPLIED, &event)
         }
         JobOutcome::Done => Completion::Done,
         JobOutcome::Failed(error) => Completion::Failed(error),

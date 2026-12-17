@@ -633,14 +633,14 @@ fn an_unsupported_version_and_an_unknown_field_fail_closed() {
         let vault = MemoryVault::default();
         sealed_payload(
             &vault,
-            r#"{"version":4,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
+            r#"{"version":5,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
         );
         let error = WebFscpV2Store::open_with_platform(USER, platform(&vault, SEAL_KEY))
             .await
-            .expect_err("version 4 must fail closed");
+            .expect_err("version 5 must fail closed");
         assert!(matches!(
             error,
-            WebFscpV2StoreError::UnsupportedVersion { found: 4 }
+            WebFscpV2StoreError::UnsupportedVersion { found: 5 }
         ));
 
         let vault = MemoryVault::default();
@@ -810,7 +810,7 @@ fn sender_identity_anchors_survive_persist_and_reopen() {
     });
 
     let value = sealed_payload_value(&vault);
-    assert_eq!(value["version"], json!(3));
+    assert_eq!(value["version"], json!(4));
     let anchors = value["senderIdentityAnchors"]
         .as_array()
         .expect("senderIdentityAnchors array");
@@ -1309,6 +1309,68 @@ fn the_own_plaintext_survives_persist_and_reopen() {
                 .own_plaintext_by_wire_prefix(&prefix)
                 .expect("read"),
             Some(before)
+        );
+    });
+}
+
+#[test]
+fn session_metadata_survives_persist_and_reopen_and_clears_on_delete() {
+    block_on(async {
+        let vault = MemoryVault::default();
+        let store_a = durable_sender(&vault);
+        let store_b = peer_store();
+        let mut rng = CountingRandom::new(0x5eed_a123);
+        let established = store_a
+            .establish_outbound_session_with_rng(
+                &mut rng,
+                &active_bundle(&store_b),
+                Some(PEER_ONE_TIME_PRE_KEY),
+            )
+            .await
+            .expect("outbound session");
+        let session_id = established["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        store_a.persist().await.expect("persist");
+        let value = sealed_payload_value(&vault);
+        assert_eq!(value["version"], json!(4));
+        let metadata = value["sessionMetadata"]
+            .as_array()
+            .expect("sessionMetadata array");
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0]["sessionId"], json!(session_id.as_str()));
+        assert_eq!(
+            metadata[0]["conversationUuid"],
+            json!(dm_conversation_uuid(&uuid(USER), &uuid(PEER_USER)).to_string())
+        );
+        assert_eq!(metadata[0]["peerUserUuid"], json!(PEER_USER));
+        assert_eq!(metadata[0]["peerDeviceUuid"], json!(PEER_DEVICE));
+
+        drop(store_a);
+        let reopened = WebFscpV2Store::open_with_platform(USER, platform(&vault, SEAL_KEY))
+            .await
+            .expect("reopen");
+        reopened.persist().await.expect("persist decoded state");
+        let value = sealed_payload_value(&vault);
+        assert_eq!(
+            value["sessionMetadata"][0]["sessionId"],
+            json!(session_id.as_str())
+        );
+
+        let mut shared: &WebFscpV2Store = &reopened;
+        shared
+            .delete_session(USER, &session_id)
+            .await
+            .expect("delete session");
+        reopened.persist().await.expect("persist delete");
+        let value = sealed_payload_value(&vault);
+        assert!(
+            value["sessionMetadata"]
+                .as_array()
+                .expect("sessionMetadata array")
+                .is_empty()
         );
     });
 }

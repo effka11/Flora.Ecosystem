@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wave 189 login surface strings, verbatim source text; see the default
+     locale for the provenance comment. -->
+<resources>
+    <string name="flora_shell_login_email">Email</string>
+    <string name="flora_shell_login_password">Пароль</string>
+    <string name="flora_shell_login_submit">Войти</string>
+    <string name="flora_shell_login_forgot_password">Забыли пароль?</string>
+    <string name="flora_shell_login_forgot_password_description">Восстановить пароль</string>
+    <string name="flora_shell_login_no_account">У меня нет аккаунта</string>
+    <string name="flora_shell_login_create">Создать</string>
+    <string name="flora_shell_login_show_password">Показать пароль</string>
+    <string name="flora_shell_login_hide_password">Скрыть пароль</string>
+    <string name="flora_shell_login_error_rejected">Эти учётные данные отклонены.</string>
+    <string name="flora_shell_login_error_unavailable">Вход недоступен в debug-оболочке. Сессия не создана.</string>
+    <string name="flora_shell_login_error_email_required">Введите адрес эл. почты.</string>
+    <string name="flora_shell_login_error_email_invalid">Введите корректный адрес эл. почты.</string>
+    <string name="flora_shell_login_error_password_required">Введите пароль.</string>
+</resources>

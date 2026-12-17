@@ -13,6 +13,8 @@
  */
 
 import type {
+  FscpV2ApplyD2dEnvelopeRequest,
+  FscpV2D2dAppliedDto,
   FscpV2DeviceApprovalDto,
   FscpV2DeviceBundlesDto,
   FscpV2DeviceRefDto,
@@ -116,6 +118,7 @@ export type FscpV2Host = {
   safetyNumber(request: FscpV2SafetyNumberRequest): Promise<FscpV2SafetyNumberDto>;
   sendRetry(request: FscpV2SendRetryRequest): Promise<FscpV2SendRetryDto>;
   signDeviceApproval(request: FscpV2SignDeviceApprovalRequest): Promise<FscpV2DeviceApprovalDto>;
+  applyD2dEnvelope(request: FscpV2ApplyD2dEnvelopeRequest): Promise<FscpV2D2dAppliedDto>;
   forgetSessions(ownerUserUuid?: string): void;
 };
 
@@ -425,6 +428,15 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
     return commands.signDeviceApproval(request);
   };
 
+  const applyD2dEnvelope = async (
+    request: FscpV2ApplyD2dEnvelopeRequest,
+  ): Promise<FscpV2D2dAppliedDto> => {
+    if (typeof request.ownerUserUuid !== "string" || request.ownerUserUuid.trim().length === 0) {
+      throw malformed("applyD2dEnvelope requires a non-empty ownerUserUuid");
+    }
+    return commands.applyD2dEnvelope(request);
+  };
+
   const forgetSessions = (ownerUserUuid?: string): void => {
     if (ownerUserUuid === undefined) {
       sessions.clear();
@@ -451,6 +463,7 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
     safetyNumber: (request) => commands.safetyNumber(request),
     sendRetry: (request) => commands.sendRetry(request),
     signDeviceApproval,
+    applyD2dEnvelope,
     forgetSessions,
   };
 }

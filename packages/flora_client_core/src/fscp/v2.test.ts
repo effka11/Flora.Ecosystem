@@ -13,9 +13,14 @@ import {
   fscpV2DecryptErrorText,
   initFscpV2,
   newFscpV2,
+  type FscpV2ApproveDeviceRequest,
+  type FscpV2ApproveDeviceRequestDto,
   type FscpV2BootstrapOutcome,
   type FscpV2BootstrapRequest,
   type FscpV2CheckedReceiveOutcome,
+  type FscpV2D2dSendRequest,
+  type FscpV2D2dTargetPrepared,
+  type FscpV2D2dTargetRequest,
   type FscpV2Handshake,
   type FscpV2InboundRequest,
   type FscpV2MaterialSpec,
@@ -112,6 +117,9 @@ type FakeStats = {
   discards: number;
   ownUuidLookups: string[];
   ownWireLookups: string[];
+  approveCalls: string[];
+  prepareD2dCalls: string[];
+  sendD2dCalls: string[];
 };
 
 type FakeOptions = {
@@ -134,6 +142,9 @@ type FakeOptions = {
   discardError?: unknown;
   ownUuid?: (messageUuid: string) => string | null | undefined;
   ownWire?: (wire: string) => string | null | undefined;
+  approve?: (requestJson: string) => string;
+  prepareD2d?: (requestJson: string) => string;
+  sendD2d?: (requestJson: string) => string;
 };
 
 /**
@@ -232,6 +243,28 @@ function makeV2Class(stats: FakeStats, options: FakeOptions): FscpWasmGlue["Fscp
       return options.ownWire(wire) ?? null;
     }
 
+    approve_device(requestJson: string): string {
+      stats.approveCalls.push(requestJson);
+      if (!options.approve) throw new Error("approve_device is not exercised by this test");
+      return options.approve(requestJson);
+    }
+
+    async prepare_d2d_target(requestJson: string): Promise<string> {
+      stats.prepareD2dCalls.push(requestJson);
+      if (!options.prepareD2d) {
+        throw new Error("prepare_d2d_target is not exercised by this test");
+      }
+      return options.prepareD2d(requestJson);
+    }
+
+    async send_d2d_recovery(requestJson: string): Promise<string> {
+      stats.sendD2dCalls.push(requestJson);
+      if (!options.sendD2d) {
+        throw new Error("send_d2d_recovery is not exercised by this test");
+      }
+      return options.sendD2d(requestJson);
+    }
+
     free(): void {
       stats.freeCalls += 1;
     }
@@ -249,6 +282,9 @@ function freshStats(): FakeStats {
     discards: 0,
     ownUuidLookups: [],
     ownWireLookups: [],
+    approveCalls: [],
+    prepareD2dCalls: [],
+    sendD2dCalls: [],
   };
 }
 
@@ -1638,6 +1674,464 @@ describe("ownPlaintext", () => {
     ).rejects.toMatchObject({
       name: "FscpV2FacadeError",
       code: FSCP_V2_FACADE_ERROR_CODES.store,
+    });
+  });
+});
+
+const APPROVE_REQUEST: FscpV2ApproveDeviceRequest = {
+  userUuid: OWNER,
+  keyEpochId: "00000000-0000-4000-8000-000000000001",
+  approverStatus: "active",
+  newDeviceUuid: "00000000-0000-4000-8000-000000000002",
+  newDeviceKeyId: "00000000-0000-4000-8000-000000000003",
+  newDeviceSigningEd25519PublicKeyBase64Url: "bmV3LWVkMjU1MTk",
+  newDeviceSigningMlDsa65PublicKeyBase64Url: "bmV3LW1sZHNhNjU",
+};
+
+const APPROVE_ANSWER: FscpV2ApproveDeviceRequestDto = {
+  approvingDeviceUuid: SELF_DEVICE,
+  newDeviceKeyId: APPROVE_REQUEST.newDeviceKeyId,
+  newDeviceSigningEd25519PublicKeyBase64Url:
+    APPROVE_REQUEST.newDeviceSigningEd25519PublicKeyBase64Url,
+  newDeviceSigningMlDsa65PublicKeyBase64Url:
+    APPROVE_REQUEST.newDeviceSigningMlDsa65PublicKeyBase64Url,
+  approvalSignatureBase64Url: "YXBwcm92YWwtZWQyNTUxOQ",
+  approvalMlDsa65SignatureBase64Url: "YXBwcm92YWwtbWxkc2E2NQ",
+};
+
+const D2D_TARGET_REQUEST: FscpV2D2dTargetRequest = {
+  userUuid: OWNER,
+  keyEpochId: "00000000-0000-4000-8000-000000000001",
+  targetDeviceUuid: "00000000-0000-4000-8000-000000000002",
+  targetDeviceKeyId: "00000000-0000-4000-8000-000000000003",
+  targetBundle: {
+    bundleRevision: 4,
+    deviceKeyId: "00000000-0000-4000-8000-000000000003",
+  },
+  targetStatus: "pending",
+  approveRecord: null,
+  approverBundle: null,
+  approverStatus: null,
+};
+
+const D2D_FILLED_TARGET_REQUEST: FscpV2D2dTargetRequest = {
+  ...D2D_TARGET_REQUEST,
+  approveRecord: { approvalSignatureBase64Url: APPROVE_ANSWER.approvalSignatureBase64Url },
+  approverBundle: { deviceKeyId: "00000000-0000-4000-8000-0000000000ab" },
+  approverStatus: "active",
+};
+
+const D2D_TARGET_PREPARED: FscpV2D2dTargetPrepared = {
+  deviceUuid: D2D_TARGET_REQUEST.targetDeviceUuid,
+  deviceKeyId: D2D_TARGET_REQUEST.targetDeviceKeyId,
+  fingerprintHex: "0123456789abcdef",
+};
+
+const D2D_SEND_REQUEST: FscpV2D2dSendRequest = {
+  ...D2D_TARGET_REQUEST,
+  recoveryRequestId: "00000000-0000-4000-8000-000000000009",
+  confirmationHex: "fedcba9876543210",
+  trustedDeviceApprovalToken: null,
+};
+
+const D2D_ENVELOPE = {
+  version: 2,
+  recoveryRequestId: D2D_SEND_REQUEST.recoveryRequestId,
+  envelopeId: "00000000-0000-4000-8000-0000000000aa",
+  payload: { wrappedKey: "d3JhcHBlZC1rZXk" },
+};
+
+describe("approveDevice", () => {
+  it("freezes the additive approve 12 and d2d 13 codes", () => {
+    expect(FSCP_V2_FACADE_ERROR_CODES.approve).toBe(12);
+    expect(FSCP_V2_FACADE_ERROR_CODES.d2d).toBe(13);
+  });
+
+  it("sends exactly the seven camelCase fields and parses the closed answer", () => {
+    const stats = freshStats();
+    let sent = "";
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        approve: (requestJson) => {
+          sent = requestJson;
+          return JSON.stringify(APPROVE_ANSWER);
+        },
+      }),
+    );
+
+    const result = newFscpV2(glue, OWNER).approveDevice(APPROVE_REQUEST);
+    const parsed = JSON.parse(sent) as Record<string, unknown>;
+
+    expect(Object.keys(parsed)).toEqual([
+      "userUuid",
+      "keyEpochId",
+      "approverStatus",
+      "newDeviceUuid",
+      "newDeviceKeyId",
+      "newDeviceSigningEd25519PublicKeyBase64Url",
+      "newDeviceSigningMlDsa65PublicKeyBase64Url",
+    ]);
+    expect(parsed).toEqual({
+      userUuid: APPROVE_REQUEST.userUuid,
+      keyEpochId: APPROVE_REQUEST.keyEpochId,
+      approverStatus: APPROVE_REQUEST.approverStatus,
+      newDeviceUuid: APPROVE_REQUEST.newDeviceUuid,
+      newDeviceKeyId: APPROVE_REQUEST.newDeviceKeyId,
+      newDeviceSigningEd25519PublicKeyBase64Url:
+        APPROVE_REQUEST.newDeviceSigningEd25519PublicKeyBase64Url,
+      newDeviceSigningMlDsa65PublicKeyBase64Url:
+        APPROVE_REQUEST.newDeviceSigningMlDsa65PublicKeyBase64Url,
+    });
+    expect(Object.keys(result)).toEqual([
+      "approvingDeviceUuid",
+      "newDeviceKeyId",
+      "newDeviceSigningEd25519PublicKeyBase64Url",
+      "newDeviceSigningMlDsa65PublicKeyBase64Url",
+      "approvalSignatureBase64Url",
+      "approvalMlDsa65SignatureBase64Url",
+    ]);
+    expect(result).toEqual(APPROVE_ANSWER);
+    expect(stats.approveCalls).toEqual([sent]);
+  });
+
+  it("rejects a malformed, extra or missing answer field with the malformed code", () => {
+    const missing = {
+      approvingDeviceUuid: APPROVE_ANSWER.approvingDeviceUuid,
+      newDeviceKeyId: APPROVE_ANSWER.newDeviceKeyId,
+      newDeviceSigningEd25519PublicKeyBase64Url:
+        APPROVE_ANSWER.newDeviceSigningEd25519PublicKeyBase64Url,
+      newDeviceSigningMlDsa65PublicKeyBase64Url:
+        APPROVE_ANSWER.newDeviceSigningMlDsa65PublicKeyBase64Url,
+      approvalSignatureBase64Url: APPROVE_ANSWER.approvalSignatureBase64Url,
+    };
+    const answers = [
+      "not-json",
+      "[]",
+      "null",
+      "42",
+      JSON.stringify({ ...APPROVE_ANSWER, extra: 1 }),
+      JSON.stringify(missing),
+      JSON.stringify({ ...APPROVE_ANSWER, newDeviceKeyId: 7 }),
+      JSON.stringify({ ...APPROVE_ANSWER, approvalMlDsa65SignatureBase64Url: null }),
+    ];
+    for (const answer of answers) {
+      const glue = makeGlue(makeV2Class(freshStats(), { durable: false, approve: () => answer }));
+
+      expect(() => newFscpV2(glue, OWNER).approveDevice(APPROVE_REQUEST)).toThrowError(
+        expect.objectContaining({
+          name: "FscpV2FacadeError",
+          code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+        }),
+      );
+    }
+  });
+
+  it("maps the numeric approve failure onto code 12", () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        approve: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.approve;
+        },
+      }),
+    );
+
+    expect(() => newFscpV2(glue, OWNER).approveDevice(APPROVE_REQUEST)).toThrowError(
+      expect.objectContaining({
+        name: "FscpV2FacadeError",
+        code: 12,
+      }),
+    );
+  });
+});
+
+describe("prepareD2dTarget", () => {
+  it("sends exactly the nine camelCase fields with explicit nulls and parses the answer", async () => {
+    const stats = freshStats();
+    let sent = "";
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        prepareD2d: (requestJson) => {
+          sent = requestJson;
+          return JSON.stringify(D2D_TARGET_PREPARED);
+        },
+      }),
+    );
+
+    const result = await newFscpV2(glue, OWNER).prepareD2dTarget(D2D_TARGET_REQUEST);
+    const parsed = JSON.parse(sent) as Record<string, unknown>;
+
+    expect(Object.keys(parsed)).toEqual([
+      "userUuid",
+      "keyEpochId",
+      "targetDeviceUuid",
+      "targetDeviceKeyId",
+      "targetBundle",
+      "targetStatus",
+      "approveRecord",
+      "approverBundle",
+      "approverStatus",
+    ]);
+    expect(parsed).toEqual({
+      userUuid: D2D_TARGET_REQUEST.userUuid,
+      keyEpochId: D2D_TARGET_REQUEST.keyEpochId,
+      targetDeviceUuid: D2D_TARGET_REQUEST.targetDeviceUuid,
+      targetDeviceKeyId: D2D_TARGET_REQUEST.targetDeviceKeyId,
+      targetBundle: D2D_TARGET_REQUEST.targetBundle,
+      targetStatus: D2D_TARGET_REQUEST.targetStatus,
+      approveRecord: null,
+      approverBundle: null,
+      approverStatus: null,
+    });
+    expect(Object.keys(result)).toEqual(["deviceUuid", "deviceKeyId", "fingerprintHex"]);
+    expect(result).toEqual(D2D_TARGET_PREPARED);
+    expect(stats.prepareD2dCalls).toEqual([sent]);
+  });
+
+  it("keeps provided approve record, approver bundle and approver status", async () => {
+    let sent = "";
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        prepareD2d: (requestJson) => {
+          sent = requestJson;
+          return JSON.stringify(D2D_TARGET_PREPARED);
+        },
+      }),
+    );
+
+    await newFscpV2(glue, OWNER).prepareD2dTarget(D2D_FILLED_TARGET_REQUEST);
+
+    const parsed = JSON.parse(sent) as Record<string, unknown>;
+    expect(Object.keys(parsed)).toHaveLength(9);
+    expect(parsed).toEqual({
+      userUuid: D2D_FILLED_TARGET_REQUEST.userUuid,
+      keyEpochId: D2D_FILLED_TARGET_REQUEST.keyEpochId,
+      targetDeviceUuid: D2D_FILLED_TARGET_REQUEST.targetDeviceUuid,
+      targetDeviceKeyId: D2D_FILLED_TARGET_REQUEST.targetDeviceKeyId,
+      targetBundle: D2D_FILLED_TARGET_REQUEST.targetBundle,
+      targetStatus: D2D_FILLED_TARGET_REQUEST.targetStatus,
+      approveRecord: D2D_FILLED_TARGET_REQUEST.approveRecord,
+      approverBundle: D2D_FILLED_TARGET_REQUEST.approverBundle,
+      approverStatus: D2D_FILLED_TARGET_REQUEST.approverStatus,
+    });
+  });
+
+  it("rejects a non-plain target or nullable object before calling the handle", async () => {
+    const invalidRequests: unknown[] = [
+      { ...D2D_TARGET_REQUEST, targetBundle: [] },
+      { ...D2D_TARGET_REQUEST, targetBundle: null },
+      { ...D2D_TARGET_REQUEST, targetBundle: "bundle" },
+      { ...D2D_TARGET_REQUEST, approveRecord: [] },
+      { ...D2D_TARGET_REQUEST, approveRecord: "record" },
+      { ...D2D_TARGET_REQUEST, approverBundle: [] },
+      { ...D2D_TARGET_REQUEST, approverBundle: undefined },
+    ];
+    for (const invalid of invalidRequests) {
+      const stats = freshStats();
+      const glue = makeGlue(
+        makeV2Class(stats, {
+          durable: false,
+          prepareD2d: () => JSON.stringify(D2D_TARGET_PREPARED),
+        }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).prepareD2dTarget(invalid as FscpV2D2dTargetRequest),
+      ).rejects.toMatchObject({
+        name: "FscpV2FacadeError",
+        code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+      });
+      expect(stats.prepareD2dCalls).toEqual([]);
+    }
+  });
+
+  it("rejects a malformed, extra or missing answer field with the malformed code", async () => {
+    const answers = [
+      "not-json",
+      "[]",
+      "null",
+      "42",
+      JSON.stringify({ ...D2D_TARGET_PREPARED, extra: 1 }),
+      JSON.stringify({ deviceUuid: D2D_TARGET_PREPARED.deviceUuid }),
+      JSON.stringify({ ...D2D_TARGET_PREPARED, fingerprintHex: null }),
+      JSON.stringify({ ...D2D_TARGET_PREPARED, deviceKeyId: 9 }),
+    ];
+    for (const answer of answers) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), { durable: false, prepareD2d: () => answer }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).prepareD2dTarget(D2D_TARGET_REQUEST),
+      ).rejects.toMatchObject({
+        name: "FscpV2FacadeError",
+        code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+      });
+    }
+  });
+
+  it("maps the numeric d2d failure onto code 13", async () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        prepareD2d: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.d2d;
+        },
+      }),
+    );
+
+    await expect(
+      newFscpV2(glue, OWNER).prepareD2dTarget(D2D_TARGET_REQUEST),
+    ).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: 13,
+    });
+  });
+});
+
+describe("sendD2dRecovery", () => {
+  it("sends exactly the twelve camelCase fields with an explicit null token and parses the envelope", async () => {
+    const stats = freshStats();
+    let sent = "";
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        sendD2d: (requestJson) => {
+          sent = requestJson;
+          return JSON.stringify(D2D_ENVELOPE);
+        },
+      }),
+    );
+
+    const result = await newFscpV2(glue, OWNER).sendD2dRecovery(D2D_SEND_REQUEST);
+    const parsed = JSON.parse(sent) as Record<string, unknown>;
+
+    expect(Object.keys(parsed)).toEqual([
+      "userUuid",
+      "keyEpochId",
+      "targetDeviceUuid",
+      "targetDeviceKeyId",
+      "targetBundle",
+      "targetStatus",
+      "approveRecord",
+      "approverBundle",
+      "approverStatus",
+      "recoveryRequestId",
+      "confirmationHex",
+      "trustedDeviceApprovalToken",
+    ]);
+    expect(parsed).toEqual({
+      userUuid: D2D_SEND_REQUEST.userUuid,
+      keyEpochId: D2D_SEND_REQUEST.keyEpochId,
+      targetDeviceUuid: D2D_SEND_REQUEST.targetDeviceUuid,
+      targetDeviceKeyId: D2D_SEND_REQUEST.targetDeviceKeyId,
+      targetBundle: D2D_SEND_REQUEST.targetBundle,
+      targetStatus: D2D_SEND_REQUEST.targetStatus,
+      approveRecord: null,
+      approverBundle: null,
+      approverStatus: null,
+      recoveryRequestId: D2D_SEND_REQUEST.recoveryRequestId,
+      confirmationHex: D2D_SEND_REQUEST.confirmationHex,
+      trustedDeviceApprovalToken: null,
+    });
+    expect(result).toEqual(D2D_ENVELOPE);
+    expect(Object.keys(result)).toEqual(Object.keys(D2D_ENVELOPE));
+    expect(stats.sendD2dCalls).toEqual([sent]);
+  });
+
+  it("emits a provided approval token and the provided nullable fields", async () => {
+    let sent = "";
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        sendD2d: (requestJson) => {
+          sent = requestJson;
+          return JSON.stringify(D2D_ENVELOPE);
+        },
+      }),
+    );
+    const request: FscpV2D2dSendRequest = {
+      ...D2D_FILLED_TARGET_REQUEST,
+      recoveryRequestId: D2D_SEND_REQUEST.recoveryRequestId,
+      confirmationHex: D2D_SEND_REQUEST.confirmationHex,
+      trustedDeviceApprovalToken: "approval-token",
+    };
+
+    await newFscpV2(glue, OWNER).sendD2dRecovery(request);
+
+    const parsed = JSON.parse(sent) as Record<string, unknown>;
+    expect(Object.keys(parsed)).toHaveLength(12);
+    expect(parsed).toEqual({
+      userUuid: request.userUuid,
+      keyEpochId: request.keyEpochId,
+      targetDeviceUuid: request.targetDeviceUuid,
+      targetDeviceKeyId: request.targetDeviceKeyId,
+      targetBundle: request.targetBundle,
+      targetStatus: request.targetStatus,
+      approveRecord: request.approveRecord,
+      approverBundle: request.approverBundle,
+      approverStatus: request.approverStatus,
+      recoveryRequestId: request.recoveryRequestId,
+      confirmationHex: request.confirmationHex,
+      trustedDeviceApprovalToken: "approval-token",
+    });
+  });
+
+  it("rejects a non-object envelope with the malformed code", async () => {
+    for (const answer of ["not-json", "[]", "null", "42", '"fscp2:WIRE"']) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), { durable: false, sendD2d: () => answer }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).sendD2dRecovery(D2D_SEND_REQUEST),
+      ).rejects.toMatchObject({
+        name: "FscpV2FacadeError",
+        code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+      });
+    }
+  });
+
+  it("rejects a non-plain target object or absent token before calling the handle", async () => {
+    const invalidRequests: unknown[] = [
+      { ...D2D_SEND_REQUEST, targetBundle: [] },
+      { ...D2D_SEND_REQUEST, approveRecord: [] },
+      { ...D2D_SEND_REQUEST, trustedDeviceApprovalToken: undefined },
+    ];
+    for (const invalid of invalidRequests) {
+      const stats = freshStats();
+      const glue = makeGlue(
+        makeV2Class(stats, { durable: false, sendD2d: () => JSON.stringify(D2D_ENVELOPE) }),
+      );
+
+      await expect(
+        newFscpV2(glue, OWNER).sendD2dRecovery(invalid as FscpV2D2dSendRequest),
+      ).rejects.toMatchObject({
+        name: "FscpV2FacadeError",
+        code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+      });
+      expect(stats.sendD2dCalls).toEqual([]);
+    }
+  });
+
+  it("maps the numeric d2d failure onto code 13", async () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        sendD2d: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.d2d;
+        },
+      }),
+    );
+
+    await expect(
+      newFscpV2(glue, OWNER).sendD2dRecovery(D2D_SEND_REQUEST),
+    ).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: 13,
     });
   });
 });

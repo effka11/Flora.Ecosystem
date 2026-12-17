@@ -17,9 +17,10 @@
  * # Slice boundary
  *
  * Durability, persistence, device material, outbound/inbound PQXDH establishment, one DM send,
- * one DM receive and the first-epoch `POST .../epochs` bootstrap. Every request and answer is a
- * closed camelCase object mirroring the Rust `WebV2*` structs; this module only serializes
- * requests and parses answers. v2 groups, backups and organizer state stay outside this wrapper.
+ * one DM receive, the first-epoch `POST .../epochs` bootstrap, device approval and device-to-device
+ * recovery preparation/send. Every request and answer is a closed camelCase object mirroring the
+ * Rust `WebV2*` structs; this module only serializes requests and parses answers. v2 groups,
+ * backups and organizer state stay outside this wrapper.
  *
  * # Errors
  *
@@ -66,6 +67,10 @@ export const FSCP_V2_FACADE_ERROR_CODES = Object.freeze({
   bootstrap: 10,
   /** The sender bundle rebinds a different account identity than the stored anchor (D54). */
   senderIdentityRebind: 11,
+  /** The active-device approval failed (`WebFscpV2FacadeErrorCode::Approve`). */
+  approve: 12,
+  /** The device-to-device recovery preparation or send failed (`WebFscpV2FacadeErrorCode::D2d`). */
+  d2d: 13,
 } as const);
 
 /** Union of the known stable v2 codes; a newer wasm build may report a number outside it. */
@@ -416,8 +421,104 @@ export type FscpV2OwnPlaintext = Readonly<{
 }>;
 
 /**
- * Typed session surface: durability, persistence, device material, establishment, DM I/O and the
- * one-time first-epoch bootstrap.
+ * Input of {@link FscpV2Facade.approveDevice}, mirroring `FscpV2ApproveDeviceRequest`.
+ *
+ * Closed camelCase object: exactly these seven fields cross the boundary.
+ */
+export type FscpV2ApproveDeviceRequest = Readonly<{
+  /** Owner account id. */
+  userUuid: string;
+  /** Primary epoch the approving device signs in. */
+  keyEpochId: string;
+  /** Registry status of the approving device. */
+  approverStatus: "active" | "pending" | "revoked";
+  /** Device being approved. */
+  newDeviceUuid: string;
+  /** `deviceKeyId` of the new device. */
+  newDeviceKeyId: string;
+  /** Ed25519 signing public key of the new device (base64url). */
+  newDeviceSigningEd25519PublicKeyBase64Url: string;
+  /** ML-DSA-65 signing public key of the new device (base64url). */
+  newDeviceSigningMlDsa65PublicKeyBase64Url: string;
+}>;
+
+/**
+ * Answer of {@link FscpV2Facade.approveDevice}, mirroring `FscpV2ApproveDeviceRequestDto`.
+ *
+ * Closed camelCase object: exactly these six string fields cross the boundary.
+ */
+export type FscpV2ApproveDeviceRequestDto = Readonly<{
+  /** Approving device that produced the signatures. */
+  approvingDeviceUuid: string;
+  /** `deviceKeyId` of the new device. */
+  newDeviceKeyId: string;
+  /** Ed25519 signing public key of the new device (base64url). */
+  newDeviceSigningEd25519PublicKeyBase64Url: string;
+  /** ML-DSA-65 signing public key of the new device (base64url). */
+  newDeviceSigningMlDsa65PublicKeyBase64Url: string;
+  /** Ed25519 approval signature (base64url). */
+  approvalSignatureBase64Url: string;
+  /** ML-DSA-65 approval signature (base64url). */
+  approvalMlDsa65SignatureBase64Url: string;
+}>;
+
+/**
+ * Input of {@link FscpV2Facade.prepareD2dTarget}, mirroring `FscpV2D2dTargetRequest`.
+ *
+ * Closed camelCase object: exactly these nine fields cross the boundary; the nullable fields are
+ * emitted as explicit `null`.
+ */
+export type FscpV2D2dTargetRequest = Readonly<{
+  /** Owner account id. */
+  userUuid: string;
+  /** Primary epoch the recovery runs in. */
+  keyEpochId: string;
+  /** Device receiving the recovered material. */
+  targetDeviceUuid: string;
+  /** `deviceKeyId` of the target device. */
+  targetDeviceKeyId: string;
+  /** Target device bundle object. */
+  targetBundle: Record<string, unknown>;
+  /** Registry status of the target device. */
+  targetStatus: "pending" | "active" | "revoked";
+  /** Stored approve record of the target device, or `null` when none exists. */
+  approveRecord: Record<string, unknown> | null;
+  /** Approving device bundle object, or `null` when none exists. */
+  approverBundle: Record<string, unknown> | null;
+  /** Registry status of the approving device, or `null` when there is none. */
+  approverStatus: "pending" | "active" | "revoked" | null;
+}>;
+
+/** Answer of {@link FscpV2Facade.prepareD2dTarget}, mirroring `FscpV2D2dTargetPrepared`. */
+export type FscpV2D2dTargetPrepared = Readonly<{
+  /** Device the prepared bundle belongs to. */
+  deviceUuid: string;
+  /** `deviceKeyId` of the prepared device. */
+  deviceKeyId: string;
+  /** Fingerprint of the prepared target bundle (hex). */
+  fingerprintHex: string;
+}>;
+
+/**
+ * Input of {@link FscpV2Facade.sendD2dRecovery}, mirroring `FscpV2D2dSendRequest`.
+ *
+ * The nine target fields plus the recovery request id, confirmation hex and nullable trusted-device
+ * approval token; the serializer emits all twelve camelCase keys.
+ */
+export type FscpV2D2dSendRequest = Readonly<
+  FscpV2D2dTargetRequest & {
+    /** Recovery request id this send answers. */
+    recoveryRequestId: string;
+    /** Confirmation hex of the recovery attempt. */
+    confirmationHex: string;
+    /** Trusted-device approval token, or `null` when the attempt carries none. */
+    trustedDeviceApprovalToken: string | null;
+  }
+>;
+
+/**
+ * Typed session surface: durability, persistence, device material, establishment, DM I/O, the
+ * one-time first-epoch bootstrap, device approval and device-to-device recovery.
  */
 export type FscpV2Facade = {
   /** Whether the handle is durable ({@link initFscpV2}) rather than realm-local ({@link newFscpV2}). */
@@ -465,6 +566,12 @@ export type FscpV2Facade = {
     outcome: FscpV2SendAttemptOutcome,
     regeneratedMessageUuid: string,
   ): Promise<FscpV2SendRetryAction>;
+  /** Sign the §3.4 approval of a new device with the active approving device (synchronous). */
+  approveDevice(request: FscpV2ApproveDeviceRequest): FscpV2ApproveDeviceRequestDto;
+  /** Prepare the D2D target bundle and fingerprint of a recovery attempt. */
+  prepareD2dTarget(request: FscpV2D2dTargetRequest): Promise<FscpV2D2dTargetPrepared>;
+  /** Send a D2D recovery request; answers the open `DeviceToDeviceRecoveryEnvelopeV2` object. */
+  sendD2dRecovery(request: FscpV2D2dSendRequest): Promise<Record<string, unknown>>;
   /** Install the host transport callback the epoch bootstrap exchanges through. */
   setTransport(handler: FscpTransportHandler): void;
   /** Create the first v2 primary epoch (§3.5/§3.6) through the installed transport. */
@@ -589,6 +696,19 @@ function malformedAnswer(detail: string): FscpV2FacadeError {
   );
 }
 
+/** Fail a request whose fields do not match the closed camelCase shape, with `malformed`. */
+function malformedRequest(detail: string): FscpV2FacadeError {
+  return new FscpV2FacadeError(
+    `FSCP v2 facade rejected a malformed ${detail} request`,
+    FSCP_V2_FACADE_ERROR_CODES.malformed,
+  );
+}
+
+/** True when `value` is a plain JSON object (not null and not an array). */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** Parse an answer string into a JSON object, rejecting non-JSON and non-objects. */
 function parseJsonObject(raw: string, what: string): Record<string, unknown> {
   let value: unknown;
@@ -685,6 +805,69 @@ function serializeReceiveRequest(request: FscpV2ReceiveRequest): string {
     senderEpochCurrent: request.senderEpochCurrent,
     senderBundleRevisionRetained: request.senderBundleRevisionRetained,
     receivedAtUnixSeconds: request.receivedAtUnixSeconds,
+  });
+}
+
+/** Serialize exactly the seven closed camelCase fields of an approve-device request. */
+function serializeApproveDeviceRequest(request: FscpV2ApproveDeviceRequest): string {
+  return JSON.stringify({
+    userUuid: request.userUuid,
+    keyEpochId: request.keyEpochId,
+    approverStatus: request.approverStatus,
+    newDeviceUuid: request.newDeviceUuid,
+    newDeviceKeyId: request.newDeviceKeyId,
+    newDeviceSigningEd25519PublicKeyBase64Url:
+      request.newDeviceSigningEd25519PublicKeyBase64Url,
+    newDeviceSigningMlDsa65PublicKeyBase64Url:
+      request.newDeviceSigningMlDsa65PublicKeyBase64Url,
+  });
+}
+
+/**
+ * Serialize the nine closed camelCase fields of a D2D target request, validating that the object
+ * fields are plain JSON objects (or `null` where nullable) and emitting explicit `null`s.
+ */
+function serializeD2dTargetFields(request: FscpV2D2dTargetRequest): Record<string, unknown> {
+  if (!isPlainObject(request.targetBundle)) {
+    throw malformedRequest("device-to-device target bundle");
+  }
+  if (request.approveRecord !== null && !isPlainObject(request.approveRecord)) {
+    throw malformedRequest("device-to-device approve record");
+  }
+  if (request.approverBundle !== null && !isPlainObject(request.approverBundle)) {
+    throw malformedRequest("device-to-device approver bundle");
+  }
+  return {
+    userUuid: request.userUuid,
+    keyEpochId: request.keyEpochId,
+    targetDeviceUuid: request.targetDeviceUuid,
+    targetDeviceKeyId: request.targetDeviceKeyId,
+    targetBundle: request.targetBundle,
+    targetStatus: request.targetStatus,
+    approveRecord: request.approveRecord,
+    approverBundle: request.approverBundle,
+    approverStatus: request.approverStatus,
+  };
+}
+
+/** Serialize exactly the nine closed camelCase fields of a D2D target request. */
+function serializeD2dTargetRequest(request: FscpV2D2dTargetRequest): string {
+  return JSON.stringify(serializeD2dTargetFields(request));
+}
+
+/** Serialize exactly the twelve closed camelCase fields of a D2D send request. */
+function serializeD2dSendRequest(request: FscpV2D2dSendRequest): string {
+  if (
+    request.trustedDeviceApprovalToken !== null &&
+    typeof request.trustedDeviceApprovalToken !== "string"
+  ) {
+    throw malformedRequest("device-to-device approval token");
+  }
+  return JSON.stringify({
+    ...serializeD2dTargetFields(request),
+    recoveryRequestId: request.recoveryRequestId,
+    confirmationHex: request.confirmationHex,
+    trustedDeviceApprovalToken: request.trustedDeviceApprovalToken,
   });
 }
 
@@ -972,6 +1155,78 @@ function parseOwnPlaintextAnswer(raw: string | null | undefined): FscpV2OwnPlain
   return parseOwnPlaintext(raw);
 }
 
+/** Exact closed key set of an approve-device answer. */
+const APPROVE_DEVICE_ANSWER_KEYS = [
+  "approvingDeviceUuid",
+  "newDeviceKeyId",
+  "newDeviceSigningEd25519PublicKeyBase64Url",
+  "newDeviceSigningMlDsa65PublicKeyBase64Url",
+  "approvalSignatureBase64Url",
+  "approvalMlDsa65SignatureBase64Url",
+] as const;
+
+/**
+ * Parse the closed approve-device answer, rejecting a non-object, a missing/extra key and a value
+ * of the wrong JSON type.
+ */
+function parseApproveDeviceDto(raw: string): FscpV2ApproveDeviceRequestDto {
+  const what = "approve-device answer";
+  const record = parseJsonObject(raw, what);
+  if (
+    !hasClosedKeys(record, APPROVE_DEVICE_ANSWER_KEYS) ||
+    typeof record.approvingDeviceUuid !== "string" ||
+    typeof record.newDeviceKeyId !== "string" ||
+    typeof record.newDeviceSigningEd25519PublicKeyBase64Url !== "string" ||
+    typeof record.newDeviceSigningMlDsa65PublicKeyBase64Url !== "string" ||
+    typeof record.approvalSignatureBase64Url !== "string" ||
+    typeof record.approvalMlDsa65SignatureBase64Url !== "string"
+  ) {
+    throw malformedAnswer(what);
+  }
+  return {
+    approvingDeviceUuid: record.approvingDeviceUuid,
+    newDeviceKeyId: record.newDeviceKeyId,
+    newDeviceSigningEd25519PublicKeyBase64Url:
+      record.newDeviceSigningEd25519PublicKeyBase64Url,
+    newDeviceSigningMlDsa65PublicKeyBase64Url:
+      record.newDeviceSigningMlDsa65PublicKeyBase64Url,
+    approvalSignatureBase64Url: record.approvalSignatureBase64Url,
+    approvalMlDsa65SignatureBase64Url: record.approvalMlDsa65SignatureBase64Url,
+  };
+}
+
+/** Exact closed key set of a prepared D2D target answer. */
+const D2D_TARGET_PREPARED_KEYS = ["deviceUuid", "deviceKeyId", "fingerprintHex"] as const;
+
+/**
+ * Parse the closed D2D target answer, rejecting a non-object, a missing/extra key and a value of
+ * the wrong JSON type.
+ */
+function parseD2dTargetPrepared(raw: string): FscpV2D2dTargetPrepared {
+  const what = "device-to-device target";
+  const record = parseJsonObject(raw, what);
+  if (
+    !hasClosedKeys(record, D2D_TARGET_PREPARED_KEYS) ||
+    typeof record.deviceUuid !== "string" ||
+    typeof record.deviceKeyId !== "string" ||
+    typeof record.fingerprintHex !== "string"
+  ) {
+    throw malformedAnswer(what);
+  }
+  return {
+    deviceUuid: record.deviceUuid,
+    deviceKeyId: record.deviceKeyId,
+    fingerprintHex: record.fingerprintHex,
+  };
+}
+
+/**
+ * Parse the `DeviceToDeviceRecoveryEnvelopeV2` answer: a JSON object whose protocol keys stay open.
+ */
+function parseD2dRecoveryEnvelope(raw: string): Record<string, unknown> {
+  return parseJsonObject(raw, "device-to-device recovery envelope");
+}
+
 /** Bridge the raw handle to the typed session surface. */
 function createFacade(raw: FscpWasmV2Handle, glue: FscpWasmGlue): FscpV2Facade {
   return {
@@ -1009,6 +1264,18 @@ function createFacade(raw: FscpWasmV2Handle, glue: FscpWasmGlue): FscpV2Facade {
         parseSendRetryAction(
           await raw.retry_pending_send(messageUuid, outcome, regeneratedMessageUuid),
         ),
+      ),
+    approveDevice: (request) =>
+      guarded(() =>
+        parseApproveDeviceDto(raw.approve_device(serializeApproveDeviceRequest(request))),
+      ),
+    prepareD2dTarget: (request) =>
+      guardedAsync(async () =>
+        parseD2dTargetPrepared(await raw.prepare_d2d_target(serializeD2dTargetRequest(request))),
+      ),
+    sendD2dRecovery: (request) =>
+      guardedAsync(async () =>
+        parseD2dRecoveryEnvelope(await raw.send_d2d_recovery(serializeD2dSendRequest(request))),
       ),
     setTransport: (handler) => installFscpTransport(glue, handler),
     bootstrapEpoch: (request) =>

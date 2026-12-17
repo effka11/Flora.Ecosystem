@@ -20,7 +20,8 @@ internal data class FloraClientFfiFrame(
 internal object FloraClientFfiFrames {
   const val ENVELOPE_SIZE = 24
   const val ENVELOPE_VERSION = 1
-  const val MAX_PAYLOAD = 64 * 1024
+  // Mirrors FLORA_FFI_MAX_PAYLOAD (ffi_abi.md §1, bridge v6): events may carry full v2 bundles.
+  const val MAX_PAYLOAD = 256 * 1024
 
   fun decode(bytes: ByteArray): List<FloraClientFfiFrame> {
     val frames = ArrayList<FloraClientFfiFrame>()

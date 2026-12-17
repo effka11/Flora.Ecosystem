@@ -80,14 +80,23 @@ $env:CI = "1"
 Push-Location $mobile
 try {
     Enter-FloraAndroidWorkspaceLock $mobile
-    Write-Host "expo prebuild (android, development variant) ..."
-    Invoke-ExpoAndroidPrebuildClean $mobile
-    # prebuild /MIR пересоздаёт android/ и стирает libs/*.aar — вернуть до Gradle.
-    Ensure-FfmpegAndroid $root $mobile
+    $androidBackup = $null
+    try {
+        $androidBackup = Backup-FloraAndroidProject $mobile
+        Write-Host "expo prebuild (android, development variant) ..."
+        Invoke-ExpoAndroidPrebuildClean $mobile
+        # prebuild /MIR пересоздаёт android/ и стирает libs/*.aar — вернуть до Gradle.
+        Ensure-FfmpegAndroid $root $mobile
 
-    npx expo run:android --no-bundler
-    if ($LASTEXITCODE -ne 0) {
-        throw "expo run:android failed with exit code $LASTEXITCODE"
+        npx expo run:android --no-bundler
+        if ($LASTEXITCODE -ne 0) {
+            throw "expo run:android failed with exit code $LASTEXITCODE"
+        }
+    }
+    finally {
+        if ($androidBackup) {
+            Restore-FloraAndroidProject -MobileDir $mobile -BackupDir $androidBackup
+        }
     }
 }
 finally {

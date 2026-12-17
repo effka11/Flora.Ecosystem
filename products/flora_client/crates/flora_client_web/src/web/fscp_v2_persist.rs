@@ -20,15 +20,18 @@
 //!
 //! # Format
 //!
-//! The payload is versioned camelCase JSON. Version 3 is
-//! `{"version":3,"material":…|null,"sessions":[…],"storedInbound":[…],"ratchetPositions":[…],
+//! The payload is versioned camelCase JSON. Version 4 is
+//! `{"version":4,"material":…|null,"sessions":[…],"storedInbound":[…],"ratchetPositions":[…],
 //! "outbox":[…],"ownPlaintexts":[…],"devices":[…],"sealedIdentities":[…],
 //! "pendingRotation":…|null,"pendingBootstrap":…|null,"appliedEpochs":[…],
-//! "revisionPin":…|null,"watermark":…|null,"senderIdentityAnchors":[…]}`.
+//! "revisionPin":…|null,"watermark":…|null,"senderIdentityAnchors":[…],
+//! "sessionMetadata":[…]}`.
+//! Version 3 payloads are still read: they carry no session metadata (absent or empty).
 //! Version 2 payloads are still read: they carry no sender identity anchors (absent or empty).
 //! Version 1 payloads are still read: their epoch state and own plaintexts are absent (or empty)
 //! and rebuild an empty counterpart. Anchors are public account identity halves, written once and
-//! sorted by `(senderUserUuid, keyEpochId)`. Every byte and secret key is strict unpadded
+//! sorted by `(senderUserUuid, keyEpochId)`; session metadata is written once and sorted by
+//! `sessionId`. Every byte and secret key is strict unpadded
 //! base64url; private halves are deserialized straight into [`Zeroizing`] buffers, so no base64
 //! `String` survives in the rebuilt state. An unknown version, an unknown field, a bad key length
 //! or a duplicated map key fails closed: the store is never silently reset to empty.
@@ -73,7 +76,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::fscp::WebSecureRandom;
-use super::fscp_v2_store::{WebFscpV2State, WebFscpV2StoreError, WebV2OwnPlaintext};
+use super::fscp_v2_store::{
+    WebFscpV2State, WebFscpV2StoreError, WebV2OwnPlaintext, WebV2SessionMetadata,
+};
 use super::state::WebCryptoAead;
 use super::state_store::{IdbStateStore, StateStoreError};
 
@@ -84,13 +89,16 @@ pub const FSCP_V2_KIND: StateKind = StateKind::FscpV2;
 pub const FSCP_V2_DEK_ID: &str = "fscp-v2-dek-v1";
 
 /// Format version of the sealed `fscp.v2` payload this build reads and writes.
-const STATE_VERSION: u8 = 3;
+const STATE_VERSION: u8 = 4;
 
 /// First format version, still readable: it has no epoch state.
 const STATE_VERSION_V1: u8 = 1;
 
 /// Second format version, still readable: it has no sender identity anchors.
 const STATE_VERSION_V2: u8 = 2;
+
+/// Third format version, still readable: it has no session metadata.
+const STATE_VERSION_V3: u8 = 3;
 
 /// Upper bound of own sent plaintexts kept for the local sender read path.
 pub(super) const FSCP_V2_MAX_OWN_PLAINTEXTS: usize = 256;
@@ -382,6 +390,8 @@ struct PersistedV2StateV2 {
     watermark: Option<PersistedWatermarkV2>,
     #[serde(default, rename = "senderIdentityAnchors")]
     sender_identity_anchors: Vec<PersistedSenderIdentityAnchorV2>,
+    #[serde(default)]
+    session_metadata: Vec<PersistedSessionMetadataV2>,
 }
 
 /// Private halves of [`FscpV2DeviceMaterialV2`]; all secrets are [`Zeroizing`].
@@ -588,6 +598,16 @@ struct PersistedPendingRotationV2 {
     reset: PersistedEpochResetV2,
     new_device: PersistedDeviceRecordV2,
     epoch_material: PersistedEpochMaterialV2,
+}
+
+/// One stored session's DM binding metadata (§10.1 `conversationSessions`).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedSessionMetadataV2 {
+    session_id: String,
+    conversation_uuid: Uuid,
+    peer_user_uuid: Uuid,
+    peer_device_uuid: Uuid,
 }
 
 /// Public account identity a sender presented for one `(senderUserUuid, keyEpochId)`.
@@ -1042,6 +1062,16 @@ pub(super) fn encode_state(
             .iter()
             .map(|(key, identity)| PersistedSenderIdentityAnchorV2::from_anchor(*key, identity))
             .collect(),
+        session_metadata: state
+            .session_metadata
+            .iter()
+            .map(|(session_id, metadata)| PersistedSessionMetadataV2 {
+                session_id: session_id.clone(),
+                conversation_uuid: metadata.conversation_uuid,
+                peer_user_uuid: metadata.peer_user_uuid,
+                peer_device_uuid: metadata.peer_device_uuid,
+            })
+            .collect(),
     };
     serde_json::to_string(&persisted)
         .map(Zeroizing::new)
@@ -1057,7 +1087,7 @@ pub(super) fn decode_state(
         serde_json::from_slice(plaintext).map_err(|_| WebFscpV2StoreError::Corrupt)?;
     if !matches!(
         persisted.version,
-        STATE_VERSION_V1 | STATE_VERSION_V2 | STATE_VERSION
+        STATE_VERSION_V1 | STATE_VERSION_V2 | STATE_VERSION_V3 | STATE_VERSION
     ) {
         return Err(WebFscpV2StoreError::UnsupportedVersion {
             found: persisted.version,
@@ -1072,12 +1102,19 @@ pub(super) fn decode_state(
             || persisted.revision_pin.is_some()
             || persisted.watermark.is_some()
             || !persisted.own_plaintexts.is_empty()
-            || !persisted.sender_identity_anchors.is_empty())
+            || !persisted.sender_identity_anchors.is_empty()
+            || !persisted.session_metadata.is_empty())
     {
         return Err(WebFscpV2StoreError::Corrupt);
     }
     // Version 2 added the epoch state and own plaintexts but not the anchors.
-    if persisted.version == STATE_VERSION_V2 && !persisted.sender_identity_anchors.is_empty() {
+    if persisted.version == STATE_VERSION_V2
+        && (!persisted.sender_identity_anchors.is_empty() || !persisted.session_metadata.is_empty())
+    {
+        return Err(WebFscpV2StoreError::Corrupt);
+    }
+    // Version 3 added the anchors but not the session metadata.
+    if persisted.version == STATE_VERSION_V3 && !persisted.session_metadata.is_empty() {
         return Err(WebFscpV2StoreError::Corrupt);
     }
 
@@ -1185,6 +1222,29 @@ pub(super) fn decode_state(
         if state.identity_anchors.insert(key, identity).is_some() {
             return Err(WebFscpV2StoreError::Corrupt);
         }
+    }
+
+    let mut previous_session_id: Option<String> = None;
+    for metadata in persisted.session_metadata {
+        let session_id = metadata.session_id;
+        if previous_session_id
+            .as_deref()
+            .is_some_and(|previous| session_id.as_str() <= previous)
+        {
+            return Err(WebFscpV2StoreError::Corrupt);
+        }
+        if !state.sessions.contains_key(&session_id) {
+            return Err(WebFscpV2StoreError::Corrupt);
+        }
+        previous_session_id = Some(session_id.clone());
+        state.session_metadata.insert(
+            session_id,
+            WebV2SessionMetadata {
+                conversation_uuid: metadata.conversation_uuid,
+                peer_user_uuid: metadata.peer_user_uuid,
+                peer_device_uuid: metadata.peer_device_uuid,
+            },
+        );
     }
 
     Ok(state)
@@ -1393,6 +1453,7 @@ impl core::fmt::Debug for PersistedV2StateV2 {
                 "sender_identity_anchors",
                 &self.sender_identity_anchors.len(),
             )
+            .field("session_metadata", &self.session_metadata.len())
             .finish_non_exhaustive()
     }
 }
@@ -1401,7 +1462,10 @@ impl core::fmt::Debug for PersistedV2StateV2 {
 mod tests {
     use std::collections::BTreeMap;
 
-    use flora_client_fscp::v2::{FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus};
+    use flora_client_fscp::v2::{
+        FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2StoredDeviceRecord,
+        FscpV2StoredDeviceStatus,
+    };
     use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
     use flora_client_fscp::v2_bootstrap::FscpV2PendingBootstrapV2;
     use flora_client_fscp::v2_rotation::{
@@ -1546,14 +1610,14 @@ mod tests {
     #[test]
     fn an_unknown_version_fails_closed() {
         let error = decode_state(
-            br#"{"version":4,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
+            br#"{"version":5,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
             "owner",
         )
         .err()
-        .expect("version 4 must be rejected");
+        .expect("version 5 must be rejected");
         assert!(matches!(
             error,
-            WebFscpV2StoreError::UnsupportedVersion { found: 4 }
+            WebFscpV2StoreError::UnsupportedVersion { found: 5 }
         ));
     }
 
@@ -1654,7 +1718,7 @@ mod tests {
 
         let encoded = encode_state(&state).expect("encode");
         let value: Value = serde_json::from_str(encoded.as_str()).expect("json");
-        assert_eq!(value["version"], json!(3));
+        assert_eq!(value["version"], json!(STATE_VERSION));
 
         let decoded = decode_state(encoded.as_bytes(), OWNER).expect("decode");
         let expected_rotation = pending_rotation(new_epoch, previous_epoch);
@@ -1993,6 +2057,154 @@ mod tests {
         ));
     }
 
+    fn session(session_id: &str) -> FscpV2SessionRecordV2 {
+        FscpV2SessionRecordV2 {
+            session_id: session_id.to_owned(),
+            own_device_uuid: uuid(DEVICE),
+            state: json!({}),
+            status: FscpV2SessionStatus::Ready,
+            consecutive_key_mismatches: 0,
+        }
+    }
+
+    fn metadata() -> WebV2SessionMetadata {
+        WebV2SessionMetadata {
+            conversation_uuid: uuid(OTHER_EPOCH),
+            peer_user_uuid: uuid(ANCHOR_SENDER),
+            peer_device_uuid: uuid(DEVICE),
+        }
+    }
+
+    #[test]
+    fn session_metadata_round_trips_sorted_by_session_id() {
+        let state = WebFscpV2State {
+            sessions: BTreeMap::from([
+                ("session-a".to_owned(), session("session-a")),
+                ("session-b".to_owned(), session("session-b")),
+            ]),
+            session_metadata: BTreeMap::from([
+                ("session-b".to_owned(), metadata()),
+                ("session-a".to_owned(), metadata()),
+            ]),
+            ..WebFscpV2State::default()
+        };
+        let encoded = encode_state(&state).expect("encode");
+        let value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        assert_eq!(value["version"], json!(STATE_VERSION));
+        let entries = value["sessionMetadata"]
+            .as_array()
+            .expect("sessionMetadata array");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["sessionId"], json!("session-a"));
+        assert_eq!(entries[1]["sessionId"], json!("session-b"));
+        assert_eq!(entries[0]["conversationUuid"], json!(OTHER_EPOCH));
+        assert_eq!(entries[0]["peerUserUuid"], json!(ANCHOR_SENDER));
+        assert_eq!(entries[0]["peerDeviceUuid"], json!(DEVICE));
+
+        let decoded = decode_state(encoded.as_bytes(), OWNER).expect("decode");
+        assert_eq!(decoded.session_metadata, state.session_metadata);
+    }
+
+    #[test]
+    fn a_v3_payload_without_session_metadata_decodes_empty() {
+        let state = WebFscpV2State {
+            sessions: BTreeMap::from([("v3-session".to_owned(), session("v3-session"))]),
+            identity_anchors: BTreeMap::from([(
+                (uuid(ANCHOR_SENDER), uuid(ANCHOR_EPOCH_LOW)),
+                anchor_identity_a(),
+            )]),
+            ..WebFscpV2State::default()
+        };
+        let encoded = encode_state(&state).expect("encode");
+        let mut value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        value["version"] = json!(STATE_VERSION_V3);
+        value
+            .as_object_mut()
+            .expect("payload object")
+            .remove("sessionMetadata");
+        let payload = serde_json::to_string(&value).expect("reserialize");
+        let decoded = decode_state(payload.as_bytes(), OWNER).expect("v3 decode");
+        assert_eq!(decoded.sessions.len(), 1);
+        assert_eq!(decoded.identity_anchors.len(), 1);
+        assert!(decoded.session_metadata.is_empty());
+    }
+
+    #[test]
+    fn older_versions_reject_session_metadata() {
+        let state = WebFscpV2State {
+            sessions: BTreeMap::from([("session-a".to_owned(), session("session-a"))]),
+            session_metadata: BTreeMap::from([("session-a".to_owned(), metadata())]),
+            ..WebFscpV2State::default()
+        };
+        let encoded = encode_state(&state).expect("encode");
+        let base: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        for version in [STATE_VERSION_V1, STATE_VERSION_V2, STATE_VERSION_V3] {
+            let mut value = base.clone();
+            value["version"] = json!(version);
+            let payload = serde_json::to_string(&value).expect("reserialize");
+            assert!(
+                matches!(
+                    decode_state(payload.as_bytes(), OWNER),
+                    Err(WebFscpV2StoreError::Corrupt)
+                ),
+                "version {version} accepted session metadata"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_session_metadata_fails_closed() {
+        let state = WebFscpV2State {
+            sessions: BTreeMap::from([
+                ("session-a".to_owned(), session("session-a")),
+                ("session-b".to_owned(), session("session-b")),
+            ]),
+            session_metadata: BTreeMap::from([
+                ("session-a".to_owned(), metadata()),
+                ("session-b".to_owned(), metadata()),
+            ]),
+            ..WebFscpV2State::default()
+        };
+        let encoded = encode_state(&state).expect("encode");
+        let base: Value = serde_json::from_str(encoded.as_str()).expect("json");
+
+        let mut reordered = base.clone();
+        reordered["sessionMetadata"]
+            .as_array_mut()
+            .expect("sessionMetadata array")
+            .swap(0, 1);
+        let payload = serde_json::to_string(&reordered).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+
+        let mut duplicated = base.clone();
+        let first = duplicated["sessionMetadata"][0].clone();
+        duplicated["sessionMetadata"][1] = first;
+        let payload = serde_json::to_string(&duplicated).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+
+        let mut unknown_field = base.clone();
+        unknown_field["sessionMetadata"][0]["extra"] = json!(true);
+        let payload = serde_json::to_string(&unknown_field).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+
+        let mut orphan = base.clone();
+        orphan["sessionMetadata"][0]["sessionId"] = json!("missing-session");
+        let payload = serde_json::to_string(&orphan).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+    }
+
     #[test]
     fn debug_never_prints_epoch_private_halves() {
         let rotation = pending_rotation(uuid(NEW_EPOCH), uuid(PREVIOUS_EPOCH));
@@ -2017,6 +2229,7 @@ mod tests {
             revision_pin: None,
             watermark: None,
             sender_identity_anchors: Vec::new(),
+            session_metadata: Vec::new(),
         };
         let debug = format!("{persisted:?}");
         for secret in [[0x31_u8; 32], [0x32_u8; 32], [0x51_u8; 32], [0x52_u8; 32]] {

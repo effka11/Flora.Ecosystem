@@ -38,7 +38,7 @@ function needsMaterialProbe(state: V2BootstrapGateState): boolean {
  */
 export function V2BootstrapGate() {
   const pathname = usePathname();
-  const { me, fscpUnlockOpen } = useCurrentUser();
+  const { me, fscpUnlockOpen, closeFscpUnlock } = useCurrentUser();
   const ownerUserUuid = me?.userUuid ?? null;
   const active = isMessagesPath(pathname);
 
@@ -54,7 +54,6 @@ export function V2BootstrapGate() {
   }, []);
 
   const refresh = useCallback(async () => {
-    if (fscpUnlockOpen) return;
     const owner = ownerUserUuid;
     const seq = (requestSeqRef.current += 1);
     if (!owner) return;
@@ -66,15 +65,18 @@ export function V2BootstrapGate() {
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       const action = decideV2BootstrapGate(serverState.state, hasLocalMaterial);
       setGate(action === "none" ? null : { action, ownerUserUuid: owner });
+      // The v2 bootstrap owns message encryption on an fcs2 server: the legacy v1 password
+      // modal (needs_restore/backup_not_found) must neither hide nor preempt it.
+      if (action !== "none" && fscpUnlockOpen) closeFscpUnlock();
     } catch {
       // Fail open: an unreadable state or material probe must never block the chat.
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setGate(null);
     }
-  }, [fscpUnlockOpen, ownerUserUuid]);
+  }, [closeFscpUnlock, fscpUnlockOpen, ownerUserUuid]);
 
   useEffect(() => {
-    if (!active || !ownerUserUuid || fscpUnlockOpen) {
+    if (!active || !ownerUserUuid) {
       // Invalidate an in-flight refresh that belongs to the previous route or owner.
       requestSeqRef.current += 1;
       setGate(null);
@@ -84,7 +86,7 @@ export function V2BootstrapGate() {
     return subscribeV2BootstrapGate(() => {
       void refresh();
     });
-  }, [active, fscpUnlockOpen, ownerUserUuid, refresh]);
+  }, [active, ownerUserUuid, refresh]);
 
   const close = useCallback(() => {
     setGate(null);
@@ -95,7 +97,7 @@ export function V2BootstrapGate() {
     window.location.reload();
   }, []);
 
-  if (!gate || !active || fscpUnlockOpen || gate.ownerUserUuid !== ownerUserUuid) return null;
+  if (!gate || !active || gate.ownerUserUuid !== ownerUserUuid) return null;
 
   return (
     <V2BootstrapModal

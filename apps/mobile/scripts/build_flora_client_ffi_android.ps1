@@ -20,16 +20,62 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     throw "cargo is required: install Rust from https://rustup.rs"
 }
 
-$ndk = $env:ANDROID_NDK_HOME
-if (-not $ndk) { $ndk = $env:ANDROID_NDK_ROOT }
+# Mirrors cargo-ndk's own NDK discovery: explicit NDK env vars first, then the
+# highest installed version under <sdk>\ndk for ANDROID_HOME/ANDROID_SDK_ROOT or
+# the default %LOCALAPPDATA%\Android\Sdk location.
+function Find-HighestNdk {
+    param([string] $Root)
+    if ([string]::IsNullOrWhiteSpace($Root) -or -not (Test-Path $Root)) {
+        return $null
+    }
+    $best = $null
+    foreach ($dir in Get-ChildItem -Path $Root -Directory -ErrorAction SilentlyContinue) {
+        $version = $null
+        if ([Version]::TryParse($dir.Name, [ref]$version)) {
+            if (-not $best -or $version -gt $best.Version) {
+                $best = [pscustomobject]@{ Version = $version; Path = $dir.FullName }
+            }
+        }
+    }
+    if ($best) { return $best.Path }
+    return $null
+}
+
+$ndk = @(
+    $env:ANDROID_NDK_HOME,
+    $env:ANDROID_NDK_ROOT,
+    $env:ANDROID_NDK_PATH,
+    $env:NDK_HOME
+) | Where-Object { $_ } | Select-Object -First 1
+if ($ndk -and (Test-Path $ndk)) {
+    $versionedNdk = Find-HighestNdk $ndk
+    if ($versionedNdk) { $ndk = $versionedNdk }
+}
+if (-not $ndk) {
+    $sdkRoots = @(
+        $env:ANDROID_HOME,
+        $env:ANDROID_SDK_ROOT,
+        $env:ANDROID_SDK_HOME
+    ) | Where-Object { $_ }
+    if ($env:LOCALAPPDATA) {
+        $sdkRoots += (Join-Path $env:LOCALAPPDATA "Android\Sdk")
+    }
+    foreach ($sdkRoot in $sdkRoots) {
+        $ndk = Find-HighestNdk (Join-Path $sdkRoot "ndk")
+        if ($ndk) { break }
+    }
+}
 if (-not $ndk) {
     throw ("Android NDK not found: set ANDROID_NDK_HOME (or ANDROID_NDK_ROOT) to the NDK " +
-        "directory, e.g. `$env:LOCALAPPDATA\Android\Sdk\ndk\<version>. Install it from the " +
-        "Android Studio SDK Manager or the command-line tools.")
+        "directory, or install the NDK under `$env:LOCALAPPDATA\Android\Sdk\ndk. Install it " +
+        "from the Android Studio SDK Manager or the command-line tools.")
 }
 if (-not (Test-Path $ndk)) {
     throw "Android NDK path does not exist: $ndk"
 }
+# Pin cargo-ndk to the exact NDK validated above.
+$env:ANDROID_NDK_HOME = $ndk
+Write-Host "Android NDK: $ndk"
 
 if (-not (Get-Command cargo-ndk -ErrorAction SilentlyContinue)) {
     throw ("cargo-ndk is required: install it with 'cargo install cargo-ndk'. It invokes " +

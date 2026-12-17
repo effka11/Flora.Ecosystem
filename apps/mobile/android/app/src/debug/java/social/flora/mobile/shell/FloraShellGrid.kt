@@ -42,19 +42,31 @@ internal object FloraShellGrid {
 
         const val FIELD_LEFT = 4
         const val FIELD_RIGHT_INSET = 4
-        const val FIELD_HEIGHT = 15
-        const val EMAIL_TOP = 22
-        const val EMAIL_GAP = EMAIL_TOP - CONTENT_TOP
-        const val PASSWORD_TOP = 40
+        const val FIELD_HEIGHT = 9
+
+        const val LOGO_TOP = 38
+        const val LOGO_HEIGHT = 13
+        const val LOGO_GAP = LOGO_TOP - CONTENT_TOP
+
+        const val EMAIL_TOP = 54
+        const val EMAIL_GAP = EMAIL_TOP - (LOGO_TOP + LOGO_HEIGHT)
+
+        const val PASSWORD_TOP = 66
         const val PASSWORD_GAP = PASSWORD_TOP - (EMAIL_TOP + FIELD_HEIGHT)
 
-        const val SUBMIT_TOP = 58
-        const val SUBMIT_HEIGHT = 12
-        const val SUBMIT_GAP = SUBMIT_TOP - (PASSWORD_TOP + FIELD_HEIGHT)
+        const val PRE_SUBMIT_TOP = PASSWORD_TOP + FIELD_HEIGHT
+        const val SUBMIT_TOP = 82
+        const val SUBMIT_HEIGHT = 10
+        const val SUBMIT_GAP = SUBMIT_TOP - PRE_SUBMIT_TOP
+        const val PRE_SUBMIT_HEIGHT = SUBMIT_GAP
 
-        const val ERROR_TOP = 73
+        const val FOOTER_TOP = 96
+        const val FOOTER_HEIGHT = 7
+        const val FOOTER_GAP = FOOTER_TOP - (SUBMIT_TOP + SUBMIT_HEIGHT)
+
+        const val ERROR_TOP = 130
         const val ERROR_HEIGHT = 12
-        const val ERROR_GAP = ERROR_TOP - (SUBMIT_TOP + SUBMIT_HEIGHT)
+        const val ERROR_GAP = ERROR_TOP - (FOOTER_TOP + FOOTER_HEIGHT)
     }
 
     /** Declared boxes of `design/layout/mobile/not_found.json`, in fine cells. */
@@ -132,24 +144,28 @@ internal object FloraShellGrid {
         const val INSET_LEFT = 4
         const val INSET_RIGHT = 4
 
-        const val FIELD_HEIGHT = 15
+        const val LOGO_TOP = 38
+        const val LOGO_HEIGHT = 13
+        const val LOGO_GAP = LOGO_TOP - CONTENT_TOP
 
-        const val NAME_TOP = 22
-        const val NAME_GAP = NAME_TOP - CONTENT_TOP
+        const val FIELD_HEIGHT = 9
 
-        const val USERNAME_TOP = 40
+        const val NAME_TOP = 54
+        const val NAME_GAP = NAME_TOP - (LOGO_TOP + LOGO_HEIGHT)
+
+        const val USERNAME_TOP = 66
         const val USERNAME_GAP = USERNAME_TOP - (NAME_TOP + FIELD_HEIGHT)
 
-        const val SUBMIT_TOP = 58
-        const val SUBMIT_HEIGHT = 12
+        const val SUBMIT_TOP = 82
+        const val SUBMIT_HEIGHT = 10
         const val SUBMIT_GAP = SUBMIT_TOP - (USERNAME_TOP + FIELD_HEIGHT)
 
-        const val ERROR_TOP = 73
-        const val ERROR_HEIGHT = 12
-        const val ERROR_GAP = ERROR_TOP - (SUBMIT_TOP + SUBMIT_HEIGHT)
+        const val BACK_TOP = 96
+        const val BACK_HEIGHT = 8
+        const val BACK_GAP = BACK_TOP - (SUBMIT_TOP + SUBMIT_HEIGHT)
 
-        const val BACK_TOP = 90
-        const val BACK_HEIGHT = 12
-        const val BACK_GAP = BACK_TOP - (ERROR_TOP + ERROR_HEIGHT)
+        const val ERROR_TOP = 130
+        const val ERROR_HEIGHT = 12
+        const val ERROR_GAP = ERROR_TOP - (BACK_TOP + BACK_HEIGHT)
     }
 }

@@ -38,24 +38,41 @@
 //!
 //! [`Debug`]: core::fmt::Debug
 
+use std::collections::BTreeSet;
+use std::future::{Future, ready};
+use std::rc::Rc;
+
+use flora_client_fscp::TransportError;
 use flora_client_fscp::v2::{
-    AccountIdentityPublicV2, ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2,
-    FscpV2CheckedReceiveError, FscpV2FirstContactError, FscpV2IdentityAnchorSourceV2,
-    FscpV2OutboundError, FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2,
-    FscpV2SendDmInputV2, FscpV2SendError, FscpV2SendRecipientV2, FscpV2SendRetryV2,
+    AccountIdentityPublicV2, ActiveDeviceBundleV2, DeviceApproveApproverStatusV2,
+    DeviceApproveApproverV2, DeviceApproveError, DeviceApproveInputV2, DeviceApproveRecordV2,
+    DeviceApproveTargetV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FscpV2CheckedReceiveError,
+    FscpV2FirstContactError, FscpV2IdentityAnchorSourceV2, FscpV2OutboundError,
+    FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2SendDmInputV2,
+    FscpV2SendError, FscpV2SendRecipientV2, FscpV2SendRetryV2, FscpV2StoredDeviceStatus,
     HandshakeInputV2, IdentityBindingVerdictV2, IdentityVerdictActionV2, MlKem768Ciphertext,
     OwnEnvelopeRecipientV2, PqxdhError, SecureRandom, SenderBundleError, SenderDeviceStatusV2,
     SenderInboundStateV2, V2CryptoError, X25519PublicKey, answer_inbound_handshake_v2,
-    decode_base64url_strict_v2, encode_base64url_v2, identity_verdict_action_v2,
-    receive_dm_checked_v2, receive_dm_v2, retry_outbound_send_v2, send_dm_v2,
+    build_device_approve_v2, conversation_uuid_dm_v2, decode_base64url_strict_v2,
+    encode_base64url_v2, identity_verdict_action_v2, receive_dm_checked_v2, receive_dm_v2,
+    retry_outbound_send_v2, send_dm_v2,
 };
 // The outcome/action vocabulary is defined by the v2 kernel; the facade names those kernel types
 // directly, as `fscp_facade` already does for the v1/v2 wire helpers.
 use flora_client_fscp::v2_bootstrap::FscpV2BootstrapError;
-use flora_client_fscp::v2_material::{
-    FscpV2DeviceMaterialError, FscpV2DeviceMaterialSpecV2, FscpV2MaterialSessionError,
+use flora_client_fscp::v2_d2d::{
+    FscpV2D2dDevicesApi, FscpV2D2dError, FscpV2D2dTargetLookupV2, FscpV2DeviceBundleV2,
+    prepare_d2d_target_v2,
 };
-use fscp_client::v2::{OutboundError, SendAttemptOutcomeV2, SendRetryActionV2};
+use flora_client_fscp::v2_material::{
+    FscpV2DeviceMaterialError, FscpV2DeviceMaterialSpecV2, FscpV2DeviceMaterialV2,
+    FscpV2MaterialSessionError,
+};
+use fscp_client::v2::{
+    BackupAccountIdentityKeysV2, D2dBuildInputV2, D2dEpochInputV2, D2dSealParamsV2, D2dTargetV2,
+    D2dUserConfirmationV2, OutboundError, SendAttemptOutcomeV2, SendRetryActionV2,
+    build_d2d_recovery_v2,
+};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -100,6 +117,12 @@ pub enum WebFscpV2FacadeError {
     /// The fresh envelope's sender bundle did not verify or rebinds the account identity (D54).
     #[error(transparent)]
     SenderIdentityRebind(#[from] SenderBundleError),
+    /// A device approve v2 build or sign was refused.
+    #[error(transparent)]
+    Approve(#[from] DeviceApproveError),
+    /// A D2D target resolution or envelope build was refused.
+    #[error("web FCS-2 facade: D2D failed: {0}")]
+    D2d(String),
 }
 
 /// Stable numeric category of [`WebFscpV2FacadeError`] thrown across the wasm boundary.
@@ -131,6 +154,10 @@ pub enum WebFscpV2FacadeErrorCode {
     Bootstrap = 10,
     /// [`WebFscpV2FacadeError::SenderIdentityRebind`].
     SenderIdentityRebind = 11,
+    /// [`WebFscpV2FacadeError::Approve`].
+    Approve = 12,
+    /// [`WebFscpV2FacadeError::D2d`].
+    D2d = 13,
 }
 
 impl WebFscpV2FacadeError {
@@ -149,6 +176,8 @@ impl WebFscpV2FacadeError {
             Self::MissingDeviceMaterial => WebFscpV2FacadeErrorCode::MissingDeviceMaterial,
             Self::Bootstrap(_) => WebFscpV2FacadeErrorCode::Bootstrap,
             Self::SenderIdentityRebind(_) => WebFscpV2FacadeErrorCode::SenderIdentityRebind,
+            Self::Approve(_) => WebFscpV2FacadeErrorCode::Approve,
+            Self::D2d(_) => WebFscpV2FacadeErrorCode::D2d,
         }
     }
 }
@@ -973,6 +1002,302 @@ impl WebV2MaterialState {
 }
 
 // ---------------------------------------------------------------------------
+// Device approve v2 and D2D recovery DTOs (§3.4/§10.4)
+// ---------------------------------------------------------------------------
+
+fn parse_stored_device_status(
+    raw: &str,
+    field: &'static str,
+) -> Result<FscpV2StoredDeviceStatus, WebFscpV2FacadeError> {
+    match raw {
+        "pending" => Ok(FscpV2StoredDeviceStatus::Pending),
+        "active" => Ok(FscpV2StoredDeviceStatus::Active),
+        "revoked" => Ok(FscpV2StoredDeviceStatus::Revoked),
+        _ => Err(WebFscpV2FacadeError::Malformed(field)),
+    }
+}
+
+/// Closed request to build and sign a §3.4 device approve v2 record.
+#[derive(Clone)]
+pub struct WebV2ApproveDeviceRequest {
+    /// Account the approve belongs to.
+    pub user_uuid: Uuid,
+    /// Epoch of both devices.
+    pub key_epoch_id: Uuid,
+    /// Registry lifecycle of the approving device.
+    pub approver_status: DeviceApproveApproverStatusV2,
+    /// Pending device the approve covers.
+    pub new_device_uuid: Uuid,
+    /// `newDeviceKeyId` of the pending device.
+    pub new_device_key_id: Uuid,
+    /// `newDeviceSigningEd25519PublicKeyBase64Url` of the pending device.
+    pub new_device_signing_ed25519_public_key_base64_url: String,
+    /// `newDeviceSigningMlDsa65PublicKeyBase64Url` of the pending device.
+    pub new_device_signing_ml_dsa_65_public_key_base64_url: String,
+}
+
+impl WebV2ApproveDeviceRequest {
+    /// Parse the closed camelCase object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] for an unknown key, a missing field,
+    /// a non-UUID id or an unknown `approverStatus`.
+    pub fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "approve_device_request")?;
+        reject_unknown(
+            object,
+            &[
+                "userUuid",
+                "keyEpochId",
+                "approverStatus",
+                "newDeviceUuid",
+                "newDeviceKeyId",
+                "newDeviceSigningEd25519PublicKeyBase64Url",
+                "newDeviceSigningMlDsa65PublicKeyBase64Url",
+            ],
+            "approve_device_request",
+        )?;
+        let approver_status = match required_string(object, "approverStatus")?.as_str() {
+            "active" => DeviceApproveApproverStatusV2::Active,
+            "pending" => DeviceApproveApproverStatusV2::Pending,
+            "revoked" => DeviceApproveApproverStatusV2::Revoked,
+            _ => return Err(WebFscpV2FacadeError::Malformed("approverStatus")),
+        };
+        Ok(Self {
+            user_uuid: required_uuid(object, "userUuid")?,
+            key_epoch_id: required_uuid(object, "keyEpochId")?,
+            approver_status,
+            new_device_uuid: required_uuid(object, "newDeviceUuid")?,
+            new_device_key_id: required_uuid(object, "newDeviceKeyId")?,
+            new_device_signing_ed25519_public_key_base64_url: required_string(
+                object,
+                "newDeviceSigningEd25519PublicKeyBase64Url",
+            )?,
+            new_device_signing_ml_dsa_65_public_key_base64_url: required_string(
+                object,
+                "newDeviceSigningMlDsa65PublicKeyBase64Url",
+            )?,
+        })
+    }
+}
+
+const D2D_TARGET_REQUEST_KEYS: &[&str] = &[
+    "userUuid",
+    "keyEpochId",
+    "targetDeviceUuid",
+    "targetDeviceKeyId",
+    "targetBundle",
+    "targetStatus",
+    "approveRecord",
+    "approverBundle",
+    "approverStatus",
+];
+
+const D2D_SEND_REQUEST_KEYS: &[&str] = &[
+    "userUuid",
+    "keyEpochId",
+    "targetDeviceUuid",
+    "targetDeviceKeyId",
+    "targetBundle",
+    "targetStatus",
+    "approveRecord",
+    "approverBundle",
+    "approverStatus",
+    "recoveryRequestId",
+    "confirmationHex",
+    "trustedDeviceApprovalToken",
+];
+
+/// Closed request to resolve and fingerprint a §10.4 D2D target.
+#[derive(Clone)]
+pub struct WebV2D2dTargetRequest {
+    /// Account both devices belong to.
+    pub user_uuid: Uuid,
+    /// Epoch of the recovery.
+    pub key_epoch_id: Uuid,
+    /// Target device.
+    pub target_device_uuid: Uuid,
+    /// `deviceKeyId` of the target.
+    pub target_device_key_id: Uuid,
+    /// Published target bundle (active or pending).
+    pub target_bundle: Value,
+    /// Registry lifecycle of the target.
+    pub target_status: FscpV2StoredDeviceStatus,
+    /// Approve record of a pending target, if any.
+    pub approve_record: Option<Value>,
+    /// Active bundle of the approving device, if any.
+    pub approver_bundle: Option<Value>,
+    /// Registry lifecycle of the approving device.
+    pub approver_status: Option<FscpV2StoredDeviceStatus>,
+}
+
+impl WebV2D2dTargetRequest {
+    /// Parse the closed camelCase object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] for an unknown key, a missing field,
+    /// a non-object bundle/record or an unknown status literal.
+    pub fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "d2d_target_request")?;
+        reject_unknown(object, D2D_TARGET_REQUEST_KEYS, "d2d_target_request")?;
+        Self::from_object(object)
+    }
+
+    fn from_object(object: &JsonObject) -> Result<Self, WebFscpV2FacadeError> {
+        let target_bundle = object
+            .get("targetBundle")
+            .filter(|value| value.is_object())
+            .cloned()
+            .ok_or(WebFscpV2FacadeError::Malformed("targetBundle"))?;
+        let approve_record =
+            optional_object(object, "approveRecord")?.map(|record| Value::Object(record.clone()));
+        let approver_bundle =
+            optional_object(object, "approverBundle")?.map(|bundle| Value::Object(bundle.clone()));
+        let approver_status = optional_string(object, "approverStatus")?
+            .map(|raw| parse_stored_device_status(&raw, "approverStatus"))
+            .transpose()?;
+        let target_status_raw = required_string(object, "targetStatus")?;
+        let target_status = parse_stored_device_status(&target_status_raw, "targetStatus")?;
+        Ok(Self {
+            user_uuid: required_uuid(object, "userUuid")?,
+            key_epoch_id: required_uuid(object, "keyEpochId")?,
+            target_device_uuid: required_uuid(object, "targetDeviceUuid")?,
+            target_device_key_id: required_uuid(object, "targetDeviceKeyId")?,
+            target_bundle,
+            target_status,
+            approve_record,
+            approver_bundle,
+            approver_status,
+        })
+    }
+}
+
+/// Closed request to build one §10.4 D2D recovery envelope.
+#[derive(Clone)]
+pub struct WebV2D2dSendRequest {
+    /// Target fields shared with [`WebV2D2dTargetRequest`].
+    pub target: WebV2D2dTargetRequest,
+    /// `recoveryRequestId` the envelope is bound to.
+    pub recovery_request_id: Uuid,
+    /// Fingerprint the user explicitly confirmed.
+    pub confirmation_hex: String,
+    /// Approve token sent beside the envelope, if any.
+    pub trusted_device_approval_token: Option<String>,
+}
+
+impl WebV2D2dSendRequest {
+    /// Parse the closed camelCase object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] for an unknown key, a missing field,
+    /// a non-object bundle/record or an unknown status literal.
+    pub fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "d2d_send_request")?;
+        reject_unknown(object, D2D_SEND_REQUEST_KEYS, "d2d_send_request")?;
+        Ok(Self {
+            target: WebV2D2dTargetRequest::from_object(object)?,
+            recovery_request_id: required_uuid(object, "recoveryRequestId")?,
+            confirmation_hex: required_string(object, "confirmationHex")?,
+            trusted_device_approval_token: optional_string(object, "trustedDeviceApprovalToken")?,
+        })
+    }
+}
+
+/// Closed target fingerprint shown to the user before any D2D build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebV2D2dTargetFingerprint {
+    /// `deviceUuid` of the target.
+    pub device_uuid: Uuid,
+    /// `deviceKeyId` of the target.
+    pub device_key_id: Uuid,
+    /// 64 lowercase hex characters over ids and signing keys.
+    pub fingerprint_hex: String,
+}
+
+impl WebV2D2dTargetFingerprint {
+    /// Serialize to the closed camelCase object.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "deviceUuid": self.device_uuid.to_string(),
+            "deviceKeyId": self.device_key_id.to_string(),
+            "fingerprintHex": self.fingerprint_hex,
+        })
+    }
+}
+
+/// In-memory device-registry view built from the closed D2D request JSON.
+struct WebV2D2dDevicesApi {
+    key_epoch_id: Uuid,
+    target_device_uuid: Uuid,
+    target_bundle: Value,
+    target_status: FscpV2StoredDeviceStatus,
+    approve_record: Option<Value>,
+    approver_bundle: Option<Value>,
+    approver_status: Option<FscpV2StoredDeviceStatus>,
+}
+
+impl FscpV2D2dDevicesApi for WebV2D2dDevicesApi {
+    fn get_device_bundle(
+        &self,
+        key_epoch_id: &Uuid,
+        device_uuid: &Uuid,
+    ) -> impl Future<Output = Result<Option<FscpV2DeviceBundleV2>, TransportError>> {
+        let result = if key_epoch_id == &self.key_epoch_id {
+            if device_uuid == &self.target_device_uuid {
+                Some(FscpV2DeviceBundleV2 {
+                    bundle: self.target_bundle.clone(),
+                    status: self.target_status,
+                })
+            } else {
+                match (&self.approver_bundle, self.approver_status) {
+                    (Some(bundle), Some(status)) => Some(FscpV2DeviceBundleV2 {
+                        bundle: bundle.clone(),
+                        status,
+                    }),
+                    _ => None,
+                }
+            }
+        } else {
+            None
+        };
+        ready(Ok(result))
+    }
+
+    fn get_approve_record(
+        &self,
+        key_epoch_id: &Uuid,
+        device_uuid: &Uuid,
+    ) -> impl Future<Output = Result<Option<Value>, TransportError>> {
+        let result =
+            if key_epoch_id == &self.key_epoch_id && device_uuid == &self.target_device_uuid {
+                self.approve_record.clone()
+            } else {
+                None
+            };
+        ready(Ok(result))
+    }
+}
+
+fn map_d2d_error(error: FscpV2D2dError<WebFscpV2StoreError>) -> WebFscpV2FacadeError {
+    match error {
+        FscpV2D2dError::D2d(error) => WebFscpV2FacadeError::D2d(error.to_string()),
+        FscpV2D2dError::Approve(error) => WebFscpV2FacadeError::D2d(error.to_string()),
+        FscpV2D2dError::MissingTarget { device_uuid } => {
+            WebFscpV2FacadeError::D2d(format!("target device {device_uuid} has no bundle"))
+        }
+        FscpV2D2dError::Owner => WebFscpV2FacadeError::D2d("owner id is empty".to_owned()),
+        FscpV2D2dError::Storage(error) => WebFscpV2FacadeError::D2d(error.to_string()),
+        FscpV2D2dError::Transport(_) => WebFscpV2FacadeError::D2d("transport failed".to_owned()),
+        // A future orchestration failure is still a refused D2D operation.
+        _ => WebFscpV2FacadeError::D2d("D2D request failed".to_owned()),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Persisted-wire retry/ack DTOs (`fscp_v2.md` §7.16a, D37/D42)
 // ---------------------------------------------------------------------------
 
@@ -1235,6 +1560,222 @@ impl WebFscpV2Store {
         Ok(material.envelope_device_bundle()?)
     }
 
+    /// Build and sign one §3.4 device approve v2 record with the stored device material.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material,
+    /// [`WebFscpV2FacadeError::Approve`] when the request names another user/epoch or the
+    /// kernel refuses the approver, key id, keys or signature, and
+    /// [`WebFscpV2FacadeError::Store`] when the store cannot be read.
+    pub fn approve_device(
+        &self,
+        request: &WebV2ApproveDeviceRequest,
+    ) -> Result<DeviceApproveRecordV2, WebFscpV2FacadeError> {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        if material.user_uuid() != request.user_uuid {
+            return Err(WebFscpV2FacadeError::Approve(
+                DeviceApproveError::Malformed("userUuid"),
+            ));
+        }
+        if material.key_epoch_id() != request.key_epoch_id {
+            return Err(WebFscpV2FacadeError::Approve(
+                DeviceApproveError::ApproverEpochMismatch,
+            ));
+        }
+        let new_device = DeviceApproveTargetV2 {
+            device_uuid: request.new_device_uuid,
+            device_key_id: request.new_device_key_id,
+            signing_ed25519_public_key_base64_url: request
+                .new_device_signing_ed25519_public_key_base64_url
+                .clone(),
+            signing_ml_dsa_65_public_key_base64_url: request
+                .new_device_signing_ml_dsa_65_public_key_base64_url
+                .clone(),
+        };
+        let approving_device = DeviceApproveApproverV2 {
+            device_uuid: material.device_uuid(),
+            key_epoch_id: request.key_epoch_id,
+            status: request.approver_status,
+        };
+        let input = DeviceApproveInputV2 {
+            user_uuid: request.user_uuid,
+            key_epoch_id: request.key_epoch_id,
+            new_device: &new_device,
+            approving_device: &approving_device,
+        };
+        build_device_approve_v2(&input, material.as_ref()).map_err(WebFscpV2FacadeError::from)
+    }
+
+    fn d2d_source_material(
+        &self,
+        user_uuid: Uuid,
+        key_epoch_id: Uuid,
+    ) -> Result<Rc<FscpV2DeviceMaterialV2>, WebFscpV2FacadeError> {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        if material.user_uuid() != user_uuid {
+            return Err(WebFscpV2FacadeError::D2d(
+                "source device material belongs to another user".to_owned(),
+            ));
+        }
+        if material.key_epoch_id() != key_epoch_id {
+            return Err(WebFscpV2FacadeError::D2d(
+                "source device material belongs to another epoch".to_owned(),
+            ));
+        }
+        Ok(material)
+    }
+
+    async fn resolve_d2d_target(
+        &self,
+        request: &WebV2D2dTargetRequest,
+    ) -> Result<D2dTargetV2, WebFscpV2FacadeError> {
+        if request.approver_bundle.is_some() && request.approver_status.is_none() {
+            return Err(WebFscpV2FacadeError::D2d(
+                "approverStatus is required when approverBundle is present".to_owned(),
+            ));
+        }
+        let devices = WebV2D2dDevicesApi {
+            key_epoch_id: request.key_epoch_id,
+            target_device_uuid: request.target_device_uuid,
+            target_bundle: request.target_bundle.clone(),
+            target_status: request.target_status,
+            approve_record: request.approve_record.clone(),
+            approver_bundle: request.approver_bundle.clone(),
+            approver_status: request.approver_status,
+        };
+        let lookup = FscpV2D2dTargetLookupV2 {
+            owner_user_uuid: self.owner_norm(),
+            user_uuid: request.user_uuid,
+            key_epoch_id: request.key_epoch_id,
+            target_device_uuid: request.target_device_uuid,
+            target_device_key_id: request.target_device_key_id,
+        };
+        prepare_d2d_target_v2::<_, WebFscpV2StoreError>(&devices, &lookup)
+            .await
+            .map_err(map_d2d_error)
+    }
+
+    /// Resolve and verify the D2D target and return its closed fingerprint object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material,
+    /// [`WebFscpV2FacadeError::D2d`] for a refused target, approval or source/epoch mismatch,
+    /// and [`WebFscpV2FacadeError::Store`] when the store cannot be read.
+    pub async fn prepare_d2d_target(
+        &self,
+        request: &WebV2D2dTargetRequest,
+    ) -> Result<WebV2D2dTargetFingerprint, WebFscpV2FacadeError> {
+        self.d2d_source_material(request.user_uuid, request.key_epoch_id)?;
+        let target = self.resolve_d2d_target(request).await?;
+        let fingerprint = target.fingerprint(request.user_uuid);
+        Ok(WebV2D2dTargetFingerprint {
+            device_uuid: fingerprint.device_uuid,
+            device_key_id: fingerprint.device_key_id,
+            fingerprint_hex: fingerprint.hex,
+        })
+    }
+
+    /// Build and sign one §10.4 D2D recovery envelope for the verified target.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material,
+    /// [`WebFscpV2FacadeError::D2d`] for a refused target/confirmation/epoch or a missing
+    /// applied epoch material, and [`WebFscpV2FacadeError::Store`] when the store cannot be read.
+    pub async fn send_d2d_recovery(
+        &self,
+        request: &WebV2D2dSendRequest,
+    ) -> Result<Value, WebFscpV2FacadeError> {
+        self.send_d2d_recovery_with_rng(&mut WebSecureRandom, request)
+            .await
+    }
+
+    /// [`Self::send_d2d_recovery`] with an explicit host entropy source.
+    ///
+    /// # Errors
+    ///
+    /// The same variants as [`Self::send_d2d_recovery`].
+    pub async fn send_d2d_recovery_with_rng<R>(
+        &self,
+        rng: &mut R,
+        request: &WebV2D2dSendRequest,
+    ) -> Result<Value, WebFscpV2FacadeError>
+    where
+        R: SecureRandom + ?Sized,
+    {
+        let material =
+            self.d2d_source_material(request.target.user_uuid, request.target.key_epoch_id)?;
+        let target = self.resolve_d2d_target(&request.target).await?;
+        let epoch_data = self
+            .d2d_epoch_data(request.target.key_epoch_id)?
+            .ok_or_else(|| {
+                WebFscpV2FacadeError::D2d("applied epoch material is missing".to_owned())
+            })?;
+        let mut salt = [0_u8; 32];
+        let mut nonce = [0_u8; 24];
+        rng.fill_bytes(&mut salt)
+            .map_err(|_| WebFscpV2FacadeError::D2d("seal salt entropy source failed".to_owned()))?;
+        rng.fill_bytes(&mut nonce).map_err(|_| {
+            WebFscpV2FacadeError::D2d("seal nonce entropy source failed".to_owned())
+        })?;
+        let seal = D2dSealParamsV2 { salt, nonce };
+        let identity = BackupAccountIdentityKeysV2 {
+            ed25519_private_key: epoch_data.ed25519_private_key.as_slice(),
+            ml_dsa65_private_key: epoch_data.ml_dsa_65_private_key.as_slice(),
+            ed25519_public_key: &epoch_data.ed25519_public_key,
+            ml_dsa65_public_key: &epoch_data.ml_dsa_65_public_key,
+        };
+        let epochs = [D2dEpochInputV2 {
+            key_epoch_id: request.target.key_epoch_id,
+            root_key: &epoch_data.root_key,
+            identity,
+            conversation_sessions: &epoch_data.conversation_sessions,
+        }];
+        let confirmation = D2dUserConfirmationV2::confirmed(request.confirmation_hex.clone());
+        let input = D2dBuildInputV2 {
+            recovery_request_id: request.recovery_request_id,
+            user_uuid: request.target.user_uuid,
+            source_device_uuid: material.device_uuid(),
+            target: &target,
+            confirmation: Some(&confirmation),
+            epochs: &epochs,
+            seal: &seal,
+        };
+        let built = build_d2d_recovery_v2(&input, material.as_ref(), rng)
+            .map_err(|error| WebFscpV2FacadeError::D2d(error.to_string()))?;
+        let envelope = built.into_envelope();
+        if !envelope.is_object() {
+            return Err(WebFscpV2FacadeError::Malformed("envelope"));
+        }
+        Ok(envelope)
+    }
+
+    fn annotate_new_sessions(
+        &self,
+        sessions_before: &BTreeSet<String>,
+        own_user_uuid: Uuid,
+        peer_user_uuid: Uuid,
+        peer_device_uuid: Uuid,
+    ) -> Result<(), WebFscpV2FacadeError> {
+        let conversation_uuid = conversation_uuid_dm_v2(&own_user_uuid, &peer_user_uuid);
+        let sessions_after = self.session_ids()?;
+        for session_id in sessions_after.difference(sessions_before) {
+            self.set_session_metadata(
+                session_id,
+                conversation_uuid,
+                peer_user_uuid,
+                peer_device_uuid,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Establish the initiator side of a directed session against `recipient_bundle`.
     ///
     /// The bundle is re-verified with the single kernel verifier; a rejected bundle writes
@@ -1288,6 +1829,12 @@ impl WebFscpV2Store {
                 recipient_one_time_pre_key_id,
             )
             .await?;
+        self.set_session_metadata(
+            &established.session_id,
+            conversation_uuid_dm_v2(&material.user_uuid(), &recipient.user_uuid()),
+            recipient.user_uuid(),
+            recipient.device_uuid(),
+        )?;
         Ok(json!({
             "sessionId": established.session_id,
             "handshake": WebV2Handshake::from_kernel(&established.handshake).to_json(),
@@ -1335,6 +1882,12 @@ impl WebFscpV2Store {
                 initiator_ratchet_dh_public_key,
             )
             .await?;
+        self.set_session_metadata(
+            &established.session_id,
+            conversation_uuid_dm_v2(&material.user_uuid(), &request.sender_user_uuid),
+            request.sender_user_uuid,
+            request.sender_device_uuid,
+        )?;
         Ok(established.session_id)
     }
 
@@ -1431,6 +1984,14 @@ impl WebFscpV2Store {
             created_at: request.created_at.clone(),
             plaintext: request.plaintext.clone(),
         });
+        for recipient in &request.recipients {
+            self.set_session_metadata(
+                &recipient.session_id,
+                request.conversation_uuid,
+                recipient.user_uuid,
+                recipient.device_uuid,
+            )?;
+        }
         Ok(sent.built.wire)
     }
 
@@ -1538,6 +2099,9 @@ impl WebFscpV2Store {
         let material = self
             .device_material()?
             .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        let sender_user_uuid = request.sender_user_uuid;
+        let sender_device_uuid = request.sender_device_uuid;
+        let sessions_before = self.session_ids()?;
         let owner = self.owner_norm().to_owned();
         let own = OwnEnvelopeRecipientV2 {
             user_uuid: material.user_uuid(),
@@ -1577,23 +2141,30 @@ impl WebFscpV2Store {
             }
             Err(error) => return Err(error.into()),
         };
-        match outcome {
-            FscpV2ReceiveOutcomeV2::Opened(opened) => Ok(WebV2ReceiveOutcome {
+        let outcome = match outcome {
+            FscpV2ReceiveOutcomeV2::Opened(opened) => WebV2ReceiveOutcome {
                 outcome: WebV2ReceiveOutcomeKind::Opened,
                 plaintext_json: Some(opened.opened.plaintext_json),
-            }),
-            FscpV2ReceiveOutcomeV2::Stored(stored) => Ok(WebV2ReceiveOutcome {
+            },
+            FscpV2ReceiveOutcomeV2::Stored(stored) => WebV2ReceiveOutcome {
                 outcome: WebV2ReceiveOutcomeKind::Stored,
                 plaintext_json: Some(stored.plaintext_json),
-            }),
-            FscpV2ReceiveOutcomeV2::Duplicate => Ok(WebV2ReceiveOutcome {
+            },
+            FscpV2ReceiveOutcomeV2::Duplicate => WebV2ReceiveOutcome {
                 outcome: WebV2ReceiveOutcomeKind::Dropped,
                 plaintext_json: None,
-            }),
+            },
             // A future kernel verdict is not treated as fresh: an unknown result must not be
             // reported as an opened message.
-            _ => Err(WebFscpV2FacadeError::Malformed("outcome")),
-        }
+            _ => return Err(WebFscpV2FacadeError::Malformed("outcome")),
+        };
+        self.annotate_new_sessions(
+            &sessions_before,
+            material.user_uuid(),
+            sender_user_uuid,
+            sender_device_uuid,
+        )?;
+        Ok(outcome)
     }
 
     /// [`Self::receive_dm`] with the D54 account-identity check on a fresh wire.
@@ -1634,9 +2205,24 @@ impl WebFscpV2Store {
     where
         R: SecureRandom + ?Sized,
     {
+        self.receive_dm_checked_inner(rng, request, true).await
+    }
+
+    async fn receive_dm_checked_inner<R>(
+        &self,
+        rng: &mut R,
+        request: WebV2ReceiveRequest,
+        annotate_session_metadata: bool,
+    ) -> Result<WebV2CheckedReceiveOutcome, WebFscpV2FacadeError>
+    where
+        R: SecureRandom + ?Sized,
+    {
         let material = self
             .device_material()?
             .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        let sender_user_uuid = request.sender_user_uuid;
+        let sender_device_uuid = request.sender_device_uuid;
+        let sessions_before = self.session_ids()?;
         let owner = self.owner_norm().to_owned();
         let own = OwnEnvelopeRecipientV2 {
             user_uuid: material.user_uuid(),
@@ -1725,6 +2311,14 @@ impl WebFscpV2Store {
             // reported as an opened message.
             _ => return Err(WebFscpV2FacadeError::Malformed("outcome")),
         };
+        if annotate_session_metadata {
+            self.annotate_new_sessions(
+                &sessions_before,
+                material.user_uuid(),
+                sender_user_uuid,
+                sender_device_uuid,
+            )?;
+        }
         Ok(WebV2CheckedReceiveOutcome {
             outcome,
             identity: checked.identity,
@@ -1767,7 +2361,7 @@ impl WebFscpV2Store {
         R: SecureRandom + ?Sized,
     {
         let preview = self.preview_clone()?;
-        preview.receive_dm_checked_with_rng(rng, request).await
+        preview.receive_dm_checked_inner(rng, request, false).await
     }
 }
 
@@ -1836,7 +2430,8 @@ mod wasm {
     use wasm_bindgen::prelude::wasm_bindgen;
 
     use super::{
-        Value, WebFscpV2FacadeError, WebFscpV2Store, WebV2InboundRequest, WebV2MaterialSpec,
+        Value, WebFscpV2FacadeError, WebFscpV2Store, WebV2ApproveDeviceRequest,
+        WebV2D2dSendRequest, WebV2D2dTargetRequest, WebV2InboundRequest, WebV2MaterialSpec,
         WebV2ReceiveRequest, WebV2SendAttemptOutcome, WebV2SendRequest,
     };
     #[cfg(feature = "bindings")]
@@ -1962,6 +2557,53 @@ mod wasm {
                 .device_bundle()
                 .map_err(|error| js_error(&error))?;
             to_js_json(&bundle).map_err(|error| js_error(&error))
+        }
+
+        /// Build and sign one §3.4 device approve v2 record; returns its six-field JSON body.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Approve`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+        pub fn approve_device(&self, request_json: &str) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2ApproveDeviceRequest::from_json)
+                .map_err(|error| js_error(&error))?;
+            let record = self
+                .inner
+                .approve_device(&request)
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&record.to_request_json_v2()).map_err(|error| js_error(&error))
+        }
+
+        /// Resolve and verify a §10.4 D2D target; returns `{ deviceUuid, deviceKeyId, fingerprintHex }`.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `D2d`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+        pub async fn prepare_d2d_target(&self, request_json: &str) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2D2dTargetRequest::from_json)
+                .map_err(|error| js_error(&error))?;
+            let fingerprint = self
+                .inner
+                .prepare_d2d_target(&request)
+                .await
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&fingerprint.to_json()).map_err(|error| js_error(&error))
+        }
+
+        /// Build and sign one §10.4 D2D recovery envelope; returns the public envelope object.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `D2d`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+        pub async fn send_d2d_recovery(&self, request_json: &str) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2D2dSendRequest::from_json)
+                .map_err(|error| js_error(&error))?;
+            let envelope = self
+                .inner
+                .send_d2d_recovery(&request)
+                .await
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&envelope).map_err(|error| js_error(&error))
         }
 
         /// Establish the initiator side and return `{ sessionId, handshake }`.
@@ -2217,6 +2859,7 @@ mod tests {
         }
         actual.sort_unstable();
         let mut expected = vec![
+            "approve_device",
             "device_bundle",
             "ensure_material",
             "establish_inbound",
@@ -2227,10 +2870,12 @@ mod tests {
             "own_plaintext",
             "own_plaintext_for_wire",
             "persist",
+            "prepare_d2d_target",
             "receive_dm",
             "receive_dm_checked",
             "receive_dm_preview",
             "retry_pending_send",
+            "send_d2d_recovery",
             "send_dm",
         ];
         if cfg!(feature = "bindings") {
@@ -2258,6 +2903,8 @@ mod tests {
             (Code::MissingDeviceMaterial, 9),
             (Code::Bootstrap, 10),
             (Code::SenderIdentityRebind, 11),
+            (Code::Approve, 12),
+            (Code::D2d, 13),
         ] {
             assert_eq!(code as u32, expected);
         }

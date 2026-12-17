@@ -27,12 +27,16 @@
 //! device-approval signing surface (`fscp.v2.signDeviceApproval` with
 //! `fscp.v2.deviceApproval` and the closed approver-status vocabulary); version 8 adds the
 //! verified sender account identity and the D54 identity-binding verdict to the
-//! `fscp.v2.received` event; none changes an earlier DTO, so the ABI version stays 1.
+//! `fscp.v2.received` event; version 9 adds the D2D recovery envelope apply request and the
+//! redacted applied-count event (`fscp.v2.applyD2dEnvelope`/`fscp.v2.d2dApplied`); none changes
+//! an earlier DTO, so the ABI version stays 1.
 
 pub mod generated {
     include!("generated/bridge.rs");
 }
 
+// `typify` normalizes the `D2d` acronym in the generated item name; the contract keeps the
+// published `FscpV2D2dAppliedDto` name on the crate surface.
 pub use generated::{
     BridgeCommandStatus, BridgeFscpBackupSkipReason, BridgeFscpBootstrapStatus,
     BridgeFscpEpochStatus, BridgeFscpFailureClass, BridgeFscpPendingOperation, BridgeHandshake,
@@ -40,23 +44,24 @@ pub use generated::{
     BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, FscpV2DeviceApprovalDto, FscpV2DeviceApproverStatus,
-    FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto,
-    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
-    FscpV2IdentityBindingVerdict, FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto,
-    FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyIdentityDto,
-    FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome,
-    FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction, FscpV2SendRetryDto,
-    FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto,
-    FscpV2SignDeviceApprovalRequest, SessionSignOutRequest, SessionStateDto,
-    SessionStateDtoChallengeError, StateSnapshotDto, StateSnapshotRequest,
+    FscpSyncOnLoginRequest, FscpV2ApplyD2dEnvelopeRequest, FscpV2DeviceApprovalDto,
+    FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
+    FscpV2DeviceRefDto, FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest,
+    FscpV2HandshakeDto, FscpV2IdentityBindingVerdict, FscpV2MaterialEnsureRequest,
+    FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto,
+    FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
+    FscpV2SendAttemptOutcome, FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction,
+    FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto,
+    FscpV2SessionDto, FscpV2SignDeviceApprovalRequest, FscpV2d2dAppliedDto as FscpV2D2dAppliedDto,
+    SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError, StateSnapshotDto,
+    StateSnapshotRequest,
 };
 
 /// ABI version of the bridge command/event surface (`bridge_abi_version`).
 pub const BRIDGE_ABI_VERSION: u32 = 1;
 
 /// Revision of the bridge payload schema in `artifacts/contracts/bridge/bridge.schema.json`.
-pub const BRIDGE_SCHEMA_VERSION: u32 = 8;
+pub const BRIDGE_SCHEMA_VERSION: u32 = 9;
 
 #[cfg(test)]
 mod tests {
@@ -75,7 +80,7 @@ mod tests {
     #[test]
     fn the_published_abi_and_schema_versions_are_pinned() {
         assert_eq!(BRIDGE_ABI_VERSION, 1);
-        assert_eq!(BRIDGE_SCHEMA_VERSION, 8);
+        assert_eq!(BRIDGE_SCHEMA_VERSION, 9);
     }
 
     #[test]
@@ -737,6 +742,73 @@ mod tests {
             ))
             .is_err(),
             "request ids are non-negative"
+        );
+    }
+
+    #[test]
+    fn the_d2d_recovery_surface_applies_a_redacted_epoch_count() {
+        let request: FscpV2ApplyD2dEnvelopeRequest =
+            serde_json::from_value(fixture("fscp_v2_apply_d2d_envelope_request.green.json"))
+                .expect("the D2D envelope request parses");
+        assert_eq!(
+            request.owner_user_uuid,
+            "3f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b"
+        );
+        assert_eq!(
+            request.recovery_request_id,
+            "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+        );
+        assert_eq!(
+            request.source_device_uuid,
+            "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+        );
+        assert_eq!(request.expires_at_unix_seconds, 1_767_225_600);
+        assert!(request.envelope.contains_key("envelopeVersion"));
+        assert!(request.source_bundle.contains_key("deviceUuid"));
+        assert!(
+            serde_json::from_value::<FscpV2ApplyD2dEnvelopeRequest>(fixture(
+                "fscp_v2_apply_d2d_envelope_request.red.unknown_field.json"
+            ))
+            .is_err(),
+            "the D2D envelope request is closed and carries no private key"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2ApplyD2dEnvelopeRequest>(fixture(
+                "fscp_v2_apply_d2d_envelope_request.red.non_object_envelope.json"
+            ))
+            .is_err(),
+            "the sealed D2D envelope is a JSON object"
+        );
+
+        let applied: FscpV2D2dAppliedDto =
+            serde_json::from_value(fixture("fscp_v2_d2d_applied.green.json"))
+                .expect("the D2D applied event parses");
+        assert_eq!(applied.request_id, 44);
+        assert_eq!(
+            applied.recovery_request_id,
+            "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+        );
+        assert_eq!(applied.epochs_applied, 2);
+        assert!(
+            serde_json::from_value::<FscpV2D2dAppliedDto>(fixture(
+                "fscp_v2_d2d_applied.red.unknown_field.json"
+            ))
+            .is_err(),
+            "the D2D applied event is closed and carries no ratchet state"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2D2dAppliedDto>(fixture(
+                "fscp_v2_d2d_applied.red.negative_request_id.json"
+            ))
+            .is_err(),
+            "request ids are non-negative"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2D2dAppliedDto>(fixture(
+                "fscp_v2_d2d_applied.red.negative_epochs.json"
+            ))
+            .is_err(),
+            "the applied epoch count is non-negative"
         );
     }
 }

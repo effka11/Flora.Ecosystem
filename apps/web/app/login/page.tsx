@@ -155,6 +155,13 @@ async function provisionFscpBackupAfterAuth(
   userUuid: string,
   accountPassword: string,
 ): Promise<FscpBackupProvisionOutcome> {
+  // On an `fcs2` server the v1 key-backup route is served by the v2 handler: the legacy login
+  // sync would only publish a dead v1 key or fail the backup upload. The v2 bootstrap gate owns
+  // the first v2 epoch on web, so skip the legacy provisioning here.
+  const { isFcs2Server } = await import("@/lib/fscp/fcs2_server_probe");
+  if (await isFcs2Server(userUuid).catch(() => false)) {
+    return { ok: true };
+  }
   const { syncOnLogin, stashProvenAccountPassword } = await import("@/lib/fscp/facade");
   const res = await syncOnLogin(userUuid, accountPassword, { authoritativeOverwrite: true });
 
