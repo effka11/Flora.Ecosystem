@@ -205,6 +205,34 @@ pub struct PendingDevicesV2Dto {
     /// Pending devices sorted by `deviceUuid`; empty when the account has no
     /// pending rows for that epoch.
     pub devices: Vec<UserDeviceRefV2Dto>,
+    /// Pending devices of the same epoch that currently hold a live
+    /// auto-approve consent, sorted by `deviceUuid`. `#[serde(default)]` keeps
+    /// older payloads (without the field) readable as an empty list.
+    #[serde(default)]
+    pub auto_approve_device_uuids: Vec<Uuid>,
+}
+
+/// Body of `POST .../epochs/{keyEpochId}/devices/{deviceUuid}/auto-approve-consent`
+/// (fcs2): an opaque Auth-issued step-up token.
+///
+/// `deny_unknown_fields` and the non-blank check keep the body closed: unknown
+/// keys, a missing `stepUpToken` and a blank token are rejected with `400`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutoApproveConsentV2RequestDto {
+    #[serde(deserialize_with = "deserialize_non_blank_step_up_token")]
+    pub step_up_token: String,
+}
+
+fn deserialize_non_blank_step_up_token<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let token = String::deserialize(deserializer)?;
+    if token.trim().is_empty() {
+        return Err(serde::de::Error::custom("stepUpToken must not be empty"));
+    }
+    Ok(token)
 }
 
 /// Approve v2 (`fscp_v2.md` §3.4; e2e_security.md §Devices; D30).

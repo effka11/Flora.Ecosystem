@@ -324,6 +324,62 @@ fn approve_v2_carries_both_signature_halves() {
 }
 
 #[test]
+fn pending_devices_carries_auto_approve_uuids_and_defaults_when_absent() {
+    let dto = PendingDevicesV2Dto {
+        devices: vec![UserDeviceRefV2Dto {
+            device_uuid: uuid(2),
+            device_key_id: uuid(3),
+        }],
+        auto_approve_device_uuids: vec![uuid(2), uuid(8)],
+    };
+    let value = serde_json::to_value(&dto).expect("pending devices serialize");
+    assert_keys(&value, &["devices", "autoApproveDeviceUuids"]);
+    assert_eq!(value["autoApproveDeviceUuids"], json!([uuid(2), uuid(8)]));
+
+    let parsed: PendingDevicesV2Dto = serde_json::from_value(value).expect("deserializes");
+    assert_eq!(parsed, dto);
+
+    let legacy = json!({ "devices": [] });
+    let parsed: PendingDevicesV2Dto =
+        serde_json::from_value(legacy).expect("payload without autoApproveDeviceUuids parses");
+    assert!(parsed.auto_approve_device_uuids.is_empty());
+}
+
+#[test]
+fn auto_approve_consent_request_is_closed_camel_case_and_requires_step_up_token() {
+    let parsed: AutoApproveConsentV2RequestDto =
+        serde_json::from_value(json!({ "stepUpToken": "opaque" })).expect("valid request");
+    assert_eq!(parsed.step_up_token, "opaque");
+
+    assert!(
+        serde_json::from_value::<AutoApproveConsentV2RequestDto>(json!({
+            "stepUpToken": "opaque",
+            "deviceUuid": uuid(2).to_string(),
+        }))
+        .is_err(),
+        "unknown keys are rejected"
+    );
+    assert!(
+        serde_json::from_value::<AutoApproveConsentV2RequestDto>(json!({})).is_err(),
+        "stepUpToken is required"
+    );
+    assert!(
+        serde_json::from_value::<AutoApproveConsentV2RequestDto>(json!({
+            "step_up_token": "opaque"
+        }))
+        .is_err(),
+        "snake_case is not the wire name"
+    );
+    assert!(
+        serde_json::from_value::<AutoApproveConsentV2RequestDto>(json!({
+            "stepUpToken": "   "
+        }))
+        .is_err(),
+        "blank stepUpToken is rejected"
+    );
+}
+
+#[test]
 fn epoch_set_manifest_uses_commitment_field_names() {
     let manifest = EpochSetManifestV2Dto {
         primary_key_epoch_id: uuid(4),

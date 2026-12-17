@@ -16,23 +16,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flora_client_bridge_contracts::generated::FscpV2SafetyNumberDtoSafetyNumber;
 use flora_client_bridge_contracts::{
-    FscpV2ApplyD2dEnvelopeRequest, FscpV2D2dAppliedDto, FscpV2DeviceApprovalDto,
-    FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
-    FscpV2DeviceRefDto, FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest,
-    FscpV2HandshakeDto, FscpV2IdentityBindingVerdict, FscpV2MaterialEnsureRequest,
-    FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto,
-    FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
-    FscpV2SendAttemptOutcome, FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction,
-    FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto,
-    FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
+    FscpV2ApplyD2dEnvelopeRequest, FscpV2BootstrapEpochRequest, FscpV2BootstrapOutcomeCode,
+    FscpV2BootstrapOutcomeDto, FscpV2BootstrapStatus, FscpV2D2dAppliedDto,
+    FscpV2D2dEnvelopeBuiltDto, FscpV2D2dEnvelopeBuiltDtoRecoveryRequestId,
+    FscpV2D2dTargetPreparedDto, FscpV2D2dTargetPreparedDtoDeviceKeyId,
+    FscpV2D2dTargetPreparedDtoDeviceUuid, FscpV2D2dTargetPreparedDtoFingerprintHex,
+    FscpV2DeviceApprovalDto, FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto,
+    FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto, FscpV2EstablishInboundRequest,
+    FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2IdentityBindingVerdict,
+    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2PrepareD2dTargetRequest,
+    FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyIdentityDto,
+    FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome,
+    FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest, FscpV2SendRecipientDto,
+    FscpV2SendRetryAction, FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SenderDeviceStatus,
+    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
+    FscpV2StoredDeviceStatus as BridgeStoredDeviceStatus,
 };
 use flora_client_native::{
-    AccountIdentityPublicV2, FscpV2DeviceMaterialSpecV2, FscpV2ReceiveOutcomeV2, HandshakeInputV2,
-    IdentityBindingVerdictV2, NativeV2DeviceRef, NativeV2Handshake, NativeV2InboundSessionRequest,
+    AccountIdentityPublicV2, EpochRotationRejectV2, FscpV2DeviceMaterialSpecV2,
+    FscpV2ReceiveOutcomeV2, FscpV2StoredDeviceStatus as NativeStoredDeviceStatus, HandshakeInputV2,
+    IdentityBindingVerdictV2, NativeV2BootstrapOutcome, NativeV2BootstrapRequest,
+    NativeV2D2dPreparedTarget, NativeV2D2dRecoveryEnvelope, NativeV2D2dSendRequest,
+    NativeV2D2dTargetRequest, NativeV2DeviceRef, NativeV2Handshake, NativeV2InboundSessionRequest,
     NativeV2ReceiveDmRequest, NativeV2ReceiveDmV2, NativeV2SafetyIdentity,
     NativeV2SendAttemptOutcome, NativeV2SendDmRequest, NativeV2SendRecipient,
     NativeV2SendRetryAction, NativeV2SenderDeviceStatus, NativeV2SessionError,
-    NativeV2SignDeviceApproval, NativeV2Stores, encode_base64url_v2, safety_number_v2_hex,
+    NativeV2SignDeviceApproval, NativeV2Stores, bootstrap_epoch_v2_native, encode_base64url_v2,
+    prepare_d2d_target_v2_native, safety_number_v2_hex,
 };
 use uuid::Uuid;
 
@@ -440,6 +450,253 @@ pub(crate) fn apply_d2d_envelope(
             ),
         },
         Err(error) => failed("fscp.v2.applyD2dEnvelope", format!("{error}")),
+    }
+}
+
+/// `fscp.v2.bootstrapEpoch`: create the first v2 primary epoch for the owner.
+///
+/// The native orchestration (`flora_client_native::bootstrap_epoch_v2_native`) generates the
+/// genesis device material and the backup passphrase inside Rust, posts the exact request over
+/// the host transport seam (`operation = "postEpochs"`) and applies the accepted epoch to the
+/// owner store. Only the closed outcome (status, epoch id or refusal code) leaves this function;
+/// no passphrase, key half or recovery token crosses the bridge.
+pub(crate) fn bootstrap_epoch(request_id: u64, request: FscpV2BootstrapEpochRequest) -> JobOutcome {
+    let store = match store_of(&request.owner_user_uuid) {
+        Ok(store) => store,
+        Err(error) => return blank_owner(error),
+    };
+    let native = match bootstrap_request(&request) {
+        Ok(native) => native,
+        Err(error) => return failed("fscp.v2.bootstrapEpoch", error),
+    };
+    let transport = crate::async_engine::ffi_transport();
+    let mut store = lock_store(&store);
+    let owner_user_uuid = store.owner_norm().to_owned();
+    match block_on(bootstrap_epoch_v2_native(&mut store, &transport, &native)) {
+        Ok(NativeV2BootstrapOutcome::Bootstrapped { new_key_epoch_id }) => {
+            JobOutcome::V2BootstrapOutcome(FscpV2BootstrapOutcomeDto {
+                request_id,
+                owner_user_uuid,
+                status: FscpV2BootstrapStatus::Bootstrapped,
+                new_key_epoch_id: Some(new_key_epoch_id.to_string()),
+                code: None,
+            })
+        }
+        Ok(NativeV2BootstrapOutcome::Rejected(reject)) => {
+            JobOutcome::V2BootstrapOutcome(FscpV2BootstrapOutcomeDto {
+                request_id,
+                owner_user_uuid,
+                status: FscpV2BootstrapStatus::Rejected,
+                new_key_epoch_id: None,
+                code: Some(bootstrap_reject_code(reject)),
+            })
+        }
+        // `NativeV2BootstrapOutcome` is non-exhaustive: a future outcome is a refusal this build
+        // cannot classify, reported through the closed `unknown` code with no epoch id.
+        Ok(_) => JobOutcome::V2BootstrapOutcome(FscpV2BootstrapOutcomeDto {
+            request_id,
+            owner_user_uuid,
+            status: FscpV2BootstrapStatus::Rejected,
+            new_key_epoch_id: None,
+            code: Some(FscpV2BootstrapOutcomeCode::Unknown),
+        }),
+        Err(error) => failed("fscp.v2.bootstrapEpoch", format!("{error}")),
+    }
+}
+
+/// Parse the bridge bootstrap request into the native request; only UUID fields and timestamps.
+fn bootstrap_request(
+    request: &FscpV2BootstrapEpochRequest,
+) -> Result<NativeV2BootstrapRequest, String> {
+    let mut one_time_pre_key_ids = Vec::with_capacity(request.one_time_pre_key_ids.len());
+    for id in &request.one_time_pre_key_ids {
+        one_time_pre_key_ids.push(parse_uuid("oneTimePreKeyIds", id)?);
+    }
+    Ok(NativeV2BootstrapRequest {
+        device_uuid: parse_uuid("deviceUuid", &request.device_uuid)?,
+        new_key_epoch_id: parse_uuid("newKeyEpochId", &request.new_key_epoch_id)?,
+        idempotency_key: parse_uuid("idempotencyKey", &request.idempotency_key)?,
+        ux_confirmation_id: parse_uuid("uxConfirmationId", &request.ux_confirmation_id)?,
+        signed_pre_key_id: parse_uuid("signedPreKeyId", &request.signed_pre_key_id)?,
+        one_time_pre_key_ids,
+        backup_key_id: parse_uuid("backupKeyId", &request.backup_key_id)?,
+        created_at: request.created_at.clone(),
+        updated_at: request.updated_at.clone(),
+    })
+}
+
+/// Map the native refusal vocabulary onto the closed bridge outcome code.
+fn bootstrap_reject_code(reject: EpochRotationRejectV2) -> FscpV2BootstrapOutcomeCode {
+    match reject {
+        EpochRotationRejectV2::NotAllowed => FscpV2BootstrapOutcomeCode::NotAllowed,
+        EpochRotationRejectV2::StepUpRequired => FscpV2BootstrapOutcomeCode::StepUpRequired,
+        EpochRotationRejectV2::RevisionConflict => FscpV2BootstrapOutcomeCode::RevisionConflict,
+        EpochRotationRejectV2::EpochMismatch => FscpV2BootstrapOutcomeCode::EpochMismatch,
+        EpochRotationRejectV2::IdentityConflict => FscpV2BootstrapOutcomeCode::IdentityConflict,
+        EpochRotationRejectV2::UnsupportedVersion => FscpV2BootstrapOutcomeCode::UnsupportedVersion,
+        EpochRotationRejectV2::KdfNotAllowed => FscpV2BootstrapOutcomeCode::KdfNotAllowed,
+        EpochRotationRejectV2::Unknown => FscpV2BootstrapOutcomeCode::Unknown,
+        _ => FscpV2BootstrapOutcomeCode::Unknown,
+    }
+}
+
+/// Map the closed bridge stored-device status onto the kernel vocabulary.
+fn stored_status(status: BridgeStoredDeviceStatus) -> NativeStoredDeviceStatus {
+    match status {
+        BridgeStoredDeviceStatus::Pending => NativeStoredDeviceStatus::Pending,
+        BridgeStoredDeviceStatus::Active => NativeStoredDeviceStatus::Active,
+        BridgeStoredDeviceStatus::Revoked => NativeStoredDeviceStatus::Revoked,
+    }
+}
+
+/// Build the native D2D target request from the closed public bridge fields.
+#[allow(clippy::too_many_arguments)]
+fn d2d_target_request(
+    user_uuid: &str,
+    key_epoch_id: &str,
+    target_device_uuid: &str,
+    target_device_key_id: &str,
+    target_bundle: &serde_json::Map<String, serde_json::Value>,
+    target_status: BridgeStoredDeviceStatus,
+    approve_record: Option<&serde_json::Map<String, serde_json::Value>>,
+    approver_bundle: Option<&serde_json::Map<String, serde_json::Value>>,
+    approver_status: Option<BridgeStoredDeviceStatus>,
+) -> Result<NativeV2D2dTargetRequest, String> {
+    if approver_bundle.is_some() != approver_status.is_some() {
+        return Err("approverBundle and approverStatus must be present together".to_owned());
+    }
+    Ok(NativeV2D2dTargetRequest {
+        user_uuid: parse_uuid("userUuid", user_uuid)?,
+        key_epoch_id: parse_uuid("keyEpochId", key_epoch_id)?,
+        target_device_uuid: parse_uuid("targetDeviceUuid", target_device_uuid)?,
+        target_device_key_id: parse_uuid("targetDeviceKeyId", target_device_key_id)?,
+        target_bundle: serde_json::Value::Object(target_bundle.clone()),
+        target_status: stored_status(target_status),
+        approve_record: approve_record.map(|record| serde_json::Value::Object(record.clone())),
+        approver_bundle: approver_bundle.map(|bundle| serde_json::Value::Object(bundle.clone())),
+        approver_status: approver_status.map(stored_status),
+    })
+}
+
+/// Narrow the kernel's verified target ids and fingerprint to the closed event DTO.
+fn d2d_target_prepared_dto(
+    request_id: u64,
+    prepared: &NativeV2D2dPreparedTarget,
+) -> Result<FscpV2D2dTargetPreparedDto, String> {
+    let device_uuid = prepared.device_uuid.to_string();
+    let device_key_id = prepared.device_key_id.to_string();
+    let device_uuid = FscpV2D2dTargetPreparedDtoDeviceUuid::try_from(device_uuid.as_str())
+        .map_err(|_| "the kernel produced a blank target deviceUuid".to_owned())?;
+    let device_key_id = FscpV2D2dTargetPreparedDtoDeviceKeyId::try_from(device_key_id.as_str())
+        .map_err(|_| "the kernel produced a blank target deviceKeyId".to_owned())?;
+    let fingerprint_hex =
+        FscpV2D2dTargetPreparedDtoFingerprintHex::try_from(prepared.fingerprint_hex.as_str())
+            .map_err(|_| "the kernel produced an off-contract D2D fingerprint".to_owned())?;
+    Ok(FscpV2D2dTargetPreparedDto {
+        request_id,
+        device_uuid,
+        device_key_id,
+        fingerprint_hex,
+    })
+}
+
+/// Narrow the kernel's built recovery envelope to the closed event DTO.
+fn d2d_envelope_built_dto(
+    request_id: u64,
+    built: NativeV2D2dRecoveryEnvelope,
+) -> Result<FscpV2D2dEnvelopeBuiltDto, String> {
+    let NativeV2D2dRecoveryEnvelope {
+        recovery_request_id,
+        envelope,
+    } = built;
+    let envelope = match envelope {
+        serde_json::Value::Object(map) => map,
+        _ => return Err("the kernel produced a non-object D2D recovery envelope".to_owned()),
+    };
+    let recovery_text = recovery_request_id.to_string();
+    let recovery_request_id =
+        FscpV2D2dEnvelopeBuiltDtoRecoveryRequestId::try_from(recovery_text.as_str())
+            .map_err(|_| "the kernel produced a blank recoveryRequestId".to_owned())?;
+    Ok(FscpV2D2dEnvelopeBuiltDto {
+        request_id,
+        recovery_request_id,
+        envelope,
+    })
+}
+
+/// `fscp.v2.prepareD2dTarget`: resolve and fingerprint one D2D target without any store.
+///
+/// The request carries only public registry fields, so no owner store is opened and no material
+/// is read; the kernel returns the verified target ids and the confirmation fingerprint.
+pub(crate) fn prepare_d2d_target(
+    request_id: u64,
+    request: FscpV2PrepareD2dTargetRequest,
+) -> JobOutcome {
+    let native = match d2d_target_request(
+        &request.user_uuid,
+        &request.key_epoch_id,
+        &request.target_device_uuid,
+        &request.target_device_key_id,
+        &request.target_bundle,
+        request.target_status,
+        request.approve_record.as_ref(),
+        request.approver_bundle.as_ref(),
+        request.approver_status,
+    ) {
+        Ok(native) => native,
+        Err(error) => return failed("fscp.v2.prepareD2dTarget", error),
+    };
+    match block_on(prepare_d2d_target_v2_native(&native)) {
+        Ok(prepared) => match d2d_target_prepared_dto(request_id, &prepared) {
+            Ok(dto) => JobOutcome::V2D2dTargetPrepared(dto),
+            Err(error) => failed("fscp.v2.prepareD2dTarget", error),
+        },
+        Err(error) => failed("fscp.v2.prepareD2dTarget", format!("{error}")),
+    }
+}
+
+/// `fscp.v2.sendD2dRecovery`: seal one D2D recovery envelope from the owner's stored material.
+///
+/// The owner store is locked for the build. Only the public envelope object leaves; the
+/// trusted-device approval token stays with the host and is never part of this request.
+pub(crate) fn send_d2d_recovery(
+    request_id: u64,
+    request: FscpV2SendD2dRecoveryRequest,
+) -> JobOutcome {
+    let store = match store_of(&request.owner_user_uuid) {
+        Ok(store) => store,
+        Err(error) => return blank_owner(error),
+    };
+    let target = match d2d_target_request(
+        &request.user_uuid,
+        &request.key_epoch_id,
+        &request.target_device_uuid,
+        &request.target_device_key_id,
+        &request.target_bundle,
+        request.target_status,
+        request.approve_record.as_ref(),
+        request.approver_bundle.as_ref(),
+        request.approver_status,
+    ) {
+        Ok(target) => target,
+        Err(error) => return failed("fscp.v2.sendD2dRecovery", error),
+    };
+    let recovery_request_id = match parse_uuid("recoveryRequestId", &request.recovery_request_id) {
+        Ok(uuid) => uuid,
+        Err(error) => return failed("fscp.v2.sendD2dRecovery", error),
+    };
+    let native = NativeV2D2dSendRequest {
+        target,
+        recovery_request_id,
+        confirmation_hex: request.confirmation_hex,
+    };
+    let mut store = lock_store(&store);
+    match block_on(store.send_d2d_recovery(&native)) {
+        Ok(built) => match d2d_envelope_built_dto(request_id, built) {
+            Ok(dto) => JobOutcome::V2D2dEnvelopeBuilt(dto),
+            Err(error) => failed("fscp.v2.sendD2dRecovery", error),
+        },
+        Err(error) => failed("fscp.v2.sendD2dRecovery", format!("{error}")),
     }
 }
 

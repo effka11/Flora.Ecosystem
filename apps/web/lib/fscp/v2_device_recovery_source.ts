@@ -40,6 +40,7 @@ import { getV2Facade } from "./v2_facade";
 export type V2PendingDevicesForOwner = Readonly<{
   primaryKeyEpochId: string | null;
   devices: readonly UserDeviceRefV2[];
+  autoApproveDeviceUuids: readonly string[];
 }>;
 
 /** Everything one source-side recovery needs: owner, epoch and pending target device. */
@@ -160,8 +161,9 @@ function nonBlankString(value: unknown): string | null {
  * List the pending v2 devices of the owner's current primary epoch.
  *
  * Reads the primary epoch through the existing recipient-device adapter; an account without a v2
- * epoch answers `{ primaryKeyEpochId: null, devices: [] }` without a second request. Transport and
- * HTTP errors propagate unchanged so the caller can show a non-blocking hint.
+ * epoch answers `{ primaryKeyEpochId: null, devices: [], autoApproveDeviceUuids: [] }` without a
+ * second request. Transport and HTTP errors propagate unchanged so the caller can show a
+ * non-blocking hint.
  */
 export async function listPendingV2DevicesForOwner(
   ownerUserUuid: string,
@@ -169,10 +171,14 @@ export async function listPendingV2DevicesForOwner(
 ): Promise<V2PendingDevicesForOwner> {
   const userDevices = await getUserDevicesV2(ownerUserUuid, deps.fetchImpl);
   if (userDevices.primaryKeyEpochId === null) {
-    return { primaryKeyEpochId: null, devices: [] };
+    return { primaryKeyEpochId: null, devices: [], autoApproveDeviceUuids: [] };
   }
   const pending = await listV2PendingDevicesV2(userDevices.primaryKeyEpochId, deps.fetchImpl);
-  return { primaryKeyEpochId: userDevices.primaryKeyEpochId, devices: pending.devices };
+  return {
+    primaryKeyEpochId: userDevices.primaryKeyEpochId,
+    devices: pending.devices,
+    autoApproveDeviceUuids: pending.autoApproveDeviceUuids,
+  };
 }
 
 /**

@@ -13,7 +13,12 @@ import {
   isFloraClientFfiAvailable,
 } from "flora-client-ffi";
 import { getFloraSocialAppVersion } from "@/lib/app_links";
+import { installV2FfiTransport } from "@/lib/fscp/v2_ffi_transport";
 import { createV2Runtime } from "@/lib/fscp/v2_runtime";
+
+// The bootstrap command reaches the core over `transport.request`, so the host handler must be
+// installed before the first host is created.
+installV2FfiTransport();
 
 export const floraV2Runtime = createV2Runtime({
   isAvailable: isFloraClientFfiAvailable,

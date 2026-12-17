@@ -1,10 +1,12 @@
 # ADR-27 — FCS-2 mobile bootstrap: секретная граница bridge
 
-- Статус: `accepted` (делегировано пользователем 2026-12-06; «выбирай как лучше»)
+- Статус: `accepted` (делегировано пользователем 2026-12-06; «выбирай как лучше»); часть «bootstrap остаётся web-only» (вариант C, §Решение п.2/п.6) `superseded by ADR-30` (2026-12-17); секретная граница bridge §6 сохраняется
 - Дата: 2026-12-06
 - Владелец: архитектор экосистемы + security review
 - Связанные разделы: [`fscp_v2.md`](../security/fscp_v2.md) §3.5/§10; [`ffi_abi.md`](../security/ffi_abi.md) §1/§2.4/§6; [`fcs2_decision_record.md`](../plan/fcs2_decision_record.md) D30/D40; [`implementation_plan.md`](../plan/implementation_plan.md) `FCS2-5b`/`FCS2-7a`; [`adr_26_fcs2_only_cutover.md`](adr_26_fcs2_only_cutover.md)
 - Не меняет: wire-формат FCS-2, серверные маршруты, ABI layout/версию конверта, правила `ffi_abi.md` §6 для state/events, поведение v1-команд до `FCS2-7a`
+
+> **Superseded by [ADR-30](adr_30_fcs2_automatic_mobile_onboarding.md) (2026-12-17) в части mobile-first bootstrap.** `POST epochs` больше не web-only: mobile создаёт первую v2 primary epoch через bridge v10 `fscp.v2.bootstrapEpoch` (passphrase/private halves не пересекают bridge). Вариант C и §Решение п.2/п.6 заменены; §Решение п.1 (секретная граница) сохраняется.
 
 ## Контекст
 

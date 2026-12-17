@@ -44,43 +44,45 @@ describe("v2 identity warning store", () => {
     expect(V2_IDENTITY_WARNING_LIMIT).toBe(20);
   });
 
-  it("ignores bound verdicts", () => {
+  it("ignores bound and first-contact verdicts", () => {
     recordV2IdentityWarning(OWNER, info("bound"));
+    recordV2IdentityWarning(OWNER, info("firstContact"));
 
     expect(drainV2IdentityWarnings(OWNER)).toEqual([]);
   });
 
-  it("records first contact and rebind in recording order", () => {
+  it("records rebind verdicts in recording order", () => {
     recordV2IdentityWarning(OWNER, info("firstContact"));
     recordV2IdentityWarning(OWNER, info("rebind"));
+    recordV2IdentityWarning(OWNER, info("rebind", OTHER_SENDER));
 
     expect(drainV2IdentityWarnings(OWNER)).toEqual([
-      { peerUserUuid: SENDER, senderDeviceUuid: DEVICE, kind: "firstContact" },
       { peerUserUuid: SENDER, senderDeviceUuid: DEVICE, kind: "rebind" },
+      { peerUserUuid: OTHER_SENDER, senderDeviceUuid: DEVICE, kind: "rebind" },
     ]);
   });
 
   it("deduplicates by peer, device and kind and keeps the first position", () => {
-    recordV2IdentityWarning(OWNER, info("firstContact"));
     recordV2IdentityWarning(OWNER, info("rebind"));
-    recordV2IdentityWarning(OWNER, info("firstContact", ` ${SENDER} `, `\n${DEVICE} `));
+    recordV2IdentityWarning(OWNER, info("rebind", OTHER_SENDER));
+    recordV2IdentityWarning(OWNER, info("rebind", ` ${SENDER} `, `\n${DEVICE} `));
 
     expect(drainV2IdentityWarnings(OWNER)).toEqual([
-      { peerUserUuid: SENDER, senderDeviceUuid: DEVICE, kind: "firstContact" },
       { peerUserUuid: SENDER, senderDeviceUuid: DEVICE, kind: "rebind" },
+      { peerUserUuid: OTHER_SENDER, senderDeviceUuid: DEVICE, kind: "rebind" },
     ]);
   });
 
   it("keeps different sender devices of one peer apart", () => {
-    recordV2IdentityWarning(OWNER, info("firstContact", SENDER, DEVICE));
-    recordV2IdentityWarning(OWNER, info("firstContact", SENDER, OTHER_DEVICE));
+    recordV2IdentityWarning(OWNER, info("rebind", SENDER, DEVICE));
+    recordV2IdentityWarning(OWNER, info("rebind", SENDER, OTHER_DEVICE));
 
     expect(drainV2IdentityWarnings(OWNER)).toHaveLength(2);
   });
 
   it("caps one owner at 20 warnings and drops the oldest", () => {
     for (let index = 1; index <= V2_IDENTITY_WARNING_LIMIT + 1; index += 1) {
-      recordV2IdentityWarning(OWNER, info("firstContact", peer(index)));
+      recordV2IdentityWarning(OWNER, info("rebind", peer(index)));
     }
 
     const warnings = drainV2IdentityWarnings(OWNER);
@@ -93,10 +95,12 @@ describe("v2 identity warning store", () => {
   });
 
   it("drains one owner without touching another", () => {
-    recordV2IdentityWarning(OWNER, info("firstContact"));
+    recordV2IdentityWarning(OWNER, info("rebind"));
     recordV2IdentityWarning(OTHER_OWNER, info("rebind", OTHER_SENDER, OTHER_DEVICE));
 
-    expect(drainV2IdentityWarnings(OWNER)).toHaveLength(1);
+    expect(drainV2IdentityWarnings(OWNER)).toEqual([
+      { peerUserUuid: SENDER, senderDeviceUuid: DEVICE, kind: "rebind" },
+    ]);
     expect(drainV2IdentityWarnings(OWNER)).toEqual([]);
     expect(drainV2IdentityWarnings(OTHER_OWNER)).toEqual([
       { peerUserUuid: OTHER_SENDER, senderDeviceUuid: OTHER_DEVICE, kind: "rebind" },
@@ -104,7 +108,7 @@ describe("v2 identity warning store", () => {
   });
 
   it("clears every owner", () => {
-    recordV2IdentityWarning(OWNER, info("firstContact"));
+    recordV2IdentityWarning(OWNER, info("rebind"));
     recordV2IdentityWarning(OTHER_OWNER, info("rebind", OTHER_SENDER, OTHER_DEVICE));
 
     clearV2IdentityWarnings();
@@ -113,25 +117,26 @@ describe("v2 identity warning store", () => {
     expect(drainV2IdentityWarnings(OTHER_OWNER)).toEqual([]);
   });
 
-  it("notifies subscribers only about new records", () => {
+  it("notifies subscribers only about new rebind records", () => {
     const listener = vi.fn<(warning: V2IdentityWarning) => void>();
     const unsubscribe = subscribeV2IdentityWarnings(LISTENER_OWNER, listener);
 
     recordV2IdentityWarning(LISTENER_OWNER, info("bound"));
     recordV2IdentityWarning(LISTENER_OWNER, info("firstContact"));
-    recordV2IdentityWarning(LISTENER_OWNER, info("firstContact"));
-    recordV2IdentityWarning(LISTENER_OWNER, info("firstContact", OTHER_SENDER));
+    recordV2IdentityWarning(LISTENER_OWNER, info("rebind"));
+    recordV2IdentityWarning(LISTENER_OWNER, info("rebind"));
+    recordV2IdentityWarning(LISTENER_OWNER, info("rebind", OTHER_SENDER));
 
     expect(listener).toHaveBeenCalledTimes(2);
     expect(listener).toHaveBeenNthCalledWith(1, {
       peerUserUuid: SENDER,
       senderDeviceUuid: DEVICE,
-      kind: "firstContact",
+      kind: "rebind",
     });
     expect(listener).toHaveBeenNthCalledWith(2, {
       peerUserUuid: OTHER_SENDER,
       senderDeviceUuid: DEVICE,
-      kind: "firstContact",
+      kind: "rebind",
     });
 
     unsubscribe();
@@ -160,7 +165,7 @@ describe("v2 identity warning store", () => {
 
     unsubscribe();
     unsubscribe();
-    recordV2IdentityWarning(UNSUBSCRIBE_OWNER, info("firstContact"));
+    recordV2IdentityWarning(UNSUBSCRIBE_OWNER, info("rebind"));
 
     expect(listener).not.toHaveBeenCalled();
   });
@@ -170,30 +175,32 @@ describe("v2 identity warning store", () => {
     const unsubscribe = subscribeV2IdentityWarnings("   ", listener);
 
     expect(() => unsubscribe()).not.toThrow();
-    recordV2IdentityWarning("   ", info("firstContact"));
-    recordV2IdentityWarning(OWNER, info("firstContact"));
+    recordV2IdentityWarning("   ", info("rebind"));
+    recordV2IdentityWarning(OWNER, info("rebind"));
 
     expect(listener).not.toHaveBeenCalled();
-    expect(drainV2IdentityWarnings(OWNER)).toHaveLength(1);
+    expect(drainV2IdentityWarnings(OWNER)).toEqual([
+      { peerUserUuid: SENDER, senderDeviceUuid: DEVICE, kind: "rebind" },
+    ]);
   });
 
   it("ignores a record with a blank peer or device", () => {
-    recordV2IdentityWarning(OWNER, info("firstContact", "   ", DEVICE));
-    recordV2IdentityWarning(OWNER, info("firstContact", SENDER, "   "));
+    recordV2IdentityWarning(OWNER, info("rebind", "   ", DEVICE));
+    recordV2IdentityWarning(OWNER, info("rebind", SENDER, "   "));
 
     expect(drainV2IdentityWarnings(OWNER)).toEqual([]);
   });
 
   it("normalizes the owner and the ids for the key and the stored record", () => {
     recordV2IdentityWarning(` ${OWNER.toUpperCase()} `, {
-      verdict: "firstContact",
+      verdict: "rebind",
       userUuid: ` ${SENDER.toUpperCase()} `,
       deviceUuid: ` ${DEVICE.toUpperCase()} `,
     });
-    recordV2IdentityWarning(OWNER, info("firstContact", SENDER, DEVICE));
+    recordV2IdentityWarning(OWNER, info("rebind", SENDER, DEVICE));
 
     expect(drainV2IdentityWarnings(OWNER.toUpperCase())).toEqual([
-      { peerUserUuid: SENDER, senderDeviceUuid: DEVICE, kind: "firstContact" },
+      { peerUserUuid: SENDER, senderDeviceUuid: DEVICE, kind: "rebind" },
     ]);
   });
 });

@@ -28,8 +28,12 @@
 //! `fscp.v2.deviceApproval` and the closed approver-status vocabulary); version 8 adds the
 //! verified sender account identity and the D54 identity-binding verdict to the
 //! `fscp.v2.received` event; version 9 adds the D2D recovery envelope apply request and the
-//! redacted applied-count event (`fscp.v2.applyD2dEnvelope`/`fscp.v2.d2dApplied`); none changes
-//! an earlier DTO, so the ABI version stays 1.
+//! redacted applied-count event (`fscp.v2.applyD2dEnvelope`/`fscp.v2.d2dApplied`); version 10 adds
+//! the mobile-first v2 bootstrap pair (`fscp.v2.bootstrapEpoch`/`fscp.v2.bootstrapOutcome`), the
+//! closed outcome status/code vocabularies and the `postEpochs` transport operation; version 11
+//! adds the active-device D2D recovery source surface (`fscp.v2.prepareD2dTarget` /
+//! `fscp.v2.d2dTargetPrepared` and `fscp.v2.sendD2dRecovery` / `fscp.v2.d2dEnvelopeBuilt`) with the
+//! closed stored-device status vocabulary; none changes an earlier DTO, so the ABI version stays 1.
 
 pub mod generated {
     include!("generated/bridge.rs");
@@ -44,15 +48,24 @@ pub use generated::{
     BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, FscpV2ApplyD2dEnvelopeRequest, FscpV2DeviceApprovalDto,
-    FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
-    FscpV2DeviceRefDto, FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest,
-    FscpV2HandshakeDto, FscpV2IdentityBindingVerdict, FscpV2MaterialEnsureRequest,
-    FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto,
-    FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
-    FscpV2SendAttemptOutcome, FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction,
-    FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto,
-    FscpV2SessionDto, FscpV2SignDeviceApprovalRequest, FscpV2d2dAppliedDto as FscpV2D2dAppliedDto,
+    FscpSyncOnLoginRequest, FscpV2ApplyD2dEnvelopeRequest, FscpV2BootstrapEpochRequest,
+    FscpV2BootstrapOutcomeCode, FscpV2BootstrapOutcomeDto, FscpV2BootstrapStatus,
+    FscpV2DeviceApprovalDto, FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto,
+    FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto, FscpV2EstablishInboundRequest,
+    FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2IdentityBindingVerdict,
+    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2PrepareD2dTargetRequest,
+    FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyIdentityDto,
+    FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome,
+    FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest, FscpV2SendRecipientDto,
+    FscpV2SendRetryAction, FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SenderDeviceStatus,
+    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest, FscpV2StoredDeviceStatus,
+    FscpV2d2dAppliedDto as FscpV2D2dAppliedDto,
+    FscpV2d2dEnvelopeBuiltDto as FscpV2D2dEnvelopeBuiltDto,
+    FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId as FscpV2D2dEnvelopeBuiltDtoRecoveryRequestId,
+    FscpV2d2dTargetPreparedDto as FscpV2D2dTargetPreparedDto,
+    FscpV2d2dTargetPreparedDtoDeviceKeyId as FscpV2D2dTargetPreparedDtoDeviceKeyId,
+    FscpV2d2dTargetPreparedDtoDeviceUuid as FscpV2D2dTargetPreparedDtoDeviceUuid,
+    FscpV2d2dTargetPreparedDtoFingerprintHex as FscpV2D2dTargetPreparedDtoFingerprintHex,
     SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError, StateSnapshotDto,
     StateSnapshotRequest,
 };
@@ -61,7 +74,7 @@ pub use generated::{
 pub const BRIDGE_ABI_VERSION: u32 = 1;
 
 /// Revision of the bridge payload schema in `artifacts/contracts/bridge/bridge.schema.json`.
-pub const BRIDGE_SCHEMA_VERSION: u32 = 9;
+pub const BRIDGE_SCHEMA_VERSION: u32 = 11;
 
 #[cfg(test)]
 mod tests {
@@ -80,7 +93,7 @@ mod tests {
     #[test]
     fn the_published_abi_and_schema_versions_are_pinned() {
         assert_eq!(BRIDGE_ABI_VERSION, 1);
-        assert_eq!(BRIDGE_SCHEMA_VERSION, 9);
+        assert_eq!(BRIDGE_SCHEMA_VERSION, 11);
     }
 
     #[test]
@@ -810,5 +823,350 @@ mod tests {
             .is_err(),
             "the applied epoch count is non-negative"
         );
+    }
+
+    fn bootstrap_outcome_consistent(outcome: &FscpV2BootstrapOutcomeDto) -> bool {
+        match outcome.status {
+            FscpV2BootstrapStatus::Bootstrapped => {
+                matches!(
+                    outcome.new_key_epoch_id.as_deref(),
+                    Some(epoch) if !epoch.trim().is_empty()
+                ) && outcome.code.is_none()
+            }
+            FscpV2BootstrapStatus::Rejected => {
+                outcome.new_key_epoch_id.is_none() && outcome.code.is_some()
+            }
+        }
+    }
+
+    #[test]
+    fn a_transport_request_can_post_epochs_for_the_first_v2_epoch() {
+        let request: BridgeTransportRequestDto =
+            serde_json::from_value(fixture("bridge_transport_request.post_epochs.green.json"))
+                .expect("the postEpochs transport request parses");
+        assert_eq!(request.transport_id, 12);
+        assert_eq!(request.operation, BridgeTransportOperation::PostEpochs);
+        assert_eq!(request.operation.to_string(), "postEpochs");
+        assert_eq!(
+            BridgeTransportOperation::from_str("postEpochs").expect("postEpochs is published"),
+            BridgeTransportOperation::PostEpochs
+        );
+        assert!(request.subject.is_none());
+        let body: serde_json::Value = serde_json::from_str(
+            request
+                .body
+                .as_deref()
+                .expect("postEpochs carries a JSON body"),
+        )
+        .expect("the transport body is JSON text");
+        assert_eq!(
+            body["newKeyEpochId"],
+            "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+        );
+        assert!(BridgeTransportOperation::from_str("postSecrets").is_err());
+    }
+
+    #[test]
+    fn the_bootstrap_epoch_surface_creates_the_first_v2_epoch_without_secrets() {
+        let request: FscpV2BootstrapEpochRequest =
+            serde_json::from_value(fixture("fscp_v2_bootstrap_epoch_request.green.json"))
+                .expect("the bootstrap epoch request parses");
+        assert_eq!(
+            request.owner_user_uuid,
+            "3f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b"
+        );
+        assert_eq!(request.device_uuid, "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d");
+        assert_eq!(
+            request.new_key_epoch_id,
+            "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+        );
+        assert_eq!(
+            request.idempotency_key,
+            "8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a"
+        );
+        assert_eq!(
+            request.ux_confirmation_id,
+            "9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b"
+        );
+        assert_eq!(
+            request.signed_pre_key_id,
+            "4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a"
+        );
+        assert_eq!(
+            request.one_time_pre_key_ids,
+            vec![
+                "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c".to_owned(),
+                "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d".to_owned(),
+            ]
+        );
+        assert_eq!(
+            request.backup_key_id,
+            "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+        );
+        assert_eq!(request.created_at, "2026-12-17T10:11:12.123Z");
+        assert_eq!(request.updated_at, "2026-12-17T10:11:12.123Z");
+        assert!(
+            serde_json::from_value::<FscpV2BootstrapEpochRequest>(fixture(
+                "fscp_v2_bootstrap_epoch_request.red.unknown_field.json"
+            ))
+            .is_err(),
+            "the bootstrap request is closed and carries no passphrase or secret"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2BootstrapEpochRequest>(fixture(
+                "fscp_v2_bootstrap_epoch_request.red.missing_field.json"
+            ))
+            .is_err(),
+            "every bootstrap request field is required"
+        );
+
+        let bootstrapped: FscpV2BootstrapOutcomeDto =
+            serde_json::from_value(fixture("fscp_v2_bootstrap_outcome.bootstrapped.green.json"))
+                .expect("the bootstrapped outcome parses");
+        assert_eq!(bootstrapped.request_id, 71);
+        assert_eq!(
+            bootstrapped.owner_user_uuid,
+            "3f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b"
+        );
+        assert_eq!(bootstrapped.status, FscpV2BootstrapStatus::Bootstrapped);
+        assert_eq!(
+            bootstrapped.new_key_epoch_id.as_deref(),
+            Some("7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f")
+        );
+        assert_eq!(bootstrapped.code, None);
+        assert!(bootstrap_outcome_consistent(&bootstrapped));
+
+        let rejected: FscpV2BootstrapOutcomeDto =
+            serde_json::from_value(fixture("fscp_v2_bootstrap_outcome.rejected.green.json"))
+                .expect("the rejected outcome parses");
+        assert_eq!(rejected.request_id, 72);
+        assert_eq!(rejected.status, FscpV2BootstrapStatus::Rejected);
+        assert_eq!(rejected.new_key_epoch_id, None);
+        assert_eq!(
+            rejected.code,
+            Some(FscpV2BootstrapOutcomeCode::StepUpRequired)
+        );
+        assert!(bootstrap_outcome_consistent(&rejected));
+
+        for name in [
+            "fscp_v2_bootstrap_outcome.red.unknown_status.json",
+            "fscp_v2_bootstrap_outcome.red.unknown_code.json",
+            "fscp_v2_bootstrap_outcome.red.unknown_field.json",
+            "fscp_v2_bootstrap_outcome.red.negative_request_id.json",
+            "fscp_v2_bootstrap_outcome.red.missing_new_key_epoch_id.json",
+        ] {
+            assert!(
+                serde_json::from_value::<FscpV2BootstrapOutcomeDto>(fixture(name)).is_err(),
+                "{name} must be rejected by the generated DTO"
+            );
+        }
+        for name in [
+            "fscp_v2_bootstrap_outcome.red.bootstrapped_with_code.json",
+            "fscp_v2_bootstrap_outcome.red.rejected_with_epoch.json",
+        ] {
+            let outcome: FscpV2BootstrapOutcomeDto =
+                serde_json::from_value(fixture(name)).expect("the red fixture decodes as a DTO");
+            assert!(
+                !bootstrap_outcome_consistent(&outcome),
+                "{name} violates the bootstrapped/rejected invariant"
+            );
+        }
+    }
+
+    fn d2d_approver_fields_consistent(
+        approver_bundle_present: bool,
+        approver_status_present: bool,
+    ) -> bool {
+        approver_bundle_present == approver_status_present
+    }
+
+    #[test]
+    fn the_d2d_target_prepare_request_is_closed_and_pairs_the_approver_fields() {
+        let request: FscpV2PrepareD2dTargetRequest =
+            serde_json::from_value(fixture("fscp_v2_prepare_d2d_target_request.green.json"))
+                .expect("the prepare D2D target request parses");
+        assert_eq!(request.user_uuid, "3f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b");
+        assert_eq!(request.key_epoch_id, "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f");
+        assert_eq!(
+            request.target_device_uuid,
+            "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+        );
+        assert_eq!(
+            request.target_device_key_id,
+            "6b7c8d9e-0f1a-4b2c-8d3e-4f5a6b7c8d9e"
+        );
+        assert_eq!(request.target_status, FscpV2StoredDeviceStatus::Pending);
+        assert!(request.target_bundle.contains_key("deviceKeyId"));
+        assert!(request.approve_record.is_some());
+        assert!(request.approver_bundle.is_some());
+        assert_eq!(
+            request.approver_status,
+            Some(FscpV2StoredDeviceStatus::Active)
+        );
+        assert!(d2d_approver_fields_consistent(
+            request.approver_bundle.is_some(),
+            request.approver_status.is_some()
+        ));
+
+        for name in [
+            "fscp_v2_prepare_d2d_target_request.red.unknown_field.json",
+            "fscp_v2_prepare_d2d_target_request.red.missing_field.json",
+            "fscp_v2_prepare_d2d_target_request.red.non_object_target_bundle.json",
+            "fscp_v2_prepare_d2d_target_request.red.non_object_approve_record.json",
+            "fscp_v2_prepare_d2d_target_request.red.non_object_approver_bundle.json",
+            "fscp_v2_prepare_d2d_target_request.red.unknown_status.json",
+        ] {
+            assert!(
+                serde_json::from_value::<FscpV2PrepareD2dTargetRequest>(fixture(name)).is_err(),
+                "{name} must be rejected by the generated DTO"
+            );
+        }
+        for name in [
+            "fscp_v2_prepare_d2d_target_request.red.approver_bundle_without_status.json",
+            "fscp_v2_prepare_d2d_target_request.red.approver_status_without_bundle.json",
+        ] {
+            let request: FscpV2PrepareD2dTargetRequest =
+                serde_json::from_value(fixture(name)).expect("the invariant red fixture decodes");
+            assert!(
+                !d2d_approver_fields_consistent(
+                    request.approver_bundle.is_some(),
+                    request.approver_status.is_some()
+                ),
+                "{name} violates the approver pair invariant"
+            );
+        }
+    }
+
+    #[test]
+    fn the_prepared_target_event_carries_non_empty_ids_and_a_lowercase_fingerprint() {
+        let prepared: FscpV2D2dTargetPreparedDto =
+            serde_json::from_value(fixture("fscp_v2_d2d_target_prepared.green.json"))
+                .expect("the prepared target event parses");
+        assert_eq!(prepared.request_id, 81);
+        assert_eq!(
+            prepared.device_uuid.as_str(),
+            "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+        );
+        assert_eq!(
+            prepared.device_key_id.as_str(),
+            "6b7c8d9e-0f1a-4b2c-8d3e-4f5a6b7c8d9e"
+        );
+        assert_eq!(
+            prepared.fingerprint_hex.as_str(),
+            "0123456789abcdef".repeat(4)
+        );
+
+        for name in [
+            "fscp_v2_d2d_target_prepared.red.unknown_field.json",
+            "fscp_v2_d2d_target_prepared.red.negative_request_id.json",
+            "fscp_v2_d2d_target_prepared.red.blank_device_uuid.json",
+            "fscp_v2_d2d_target_prepared.red.blank_device_key_id.json",
+            "fscp_v2_d2d_target_prepared.red.bad_fingerprint_hex.json",
+            "fscp_v2_d2d_target_prepared.red.short_fingerprint_hex.json",
+        ] {
+            assert!(
+                serde_json::from_value::<FscpV2D2dTargetPreparedDto>(fixture(name)).is_err(),
+                "{name} must be rejected by the generated DTO"
+            );
+        }
+    }
+
+    #[test]
+    fn the_send_d2d_recovery_request_has_no_approval_token_and_keeps_the_approver_pair() {
+        let value = fixture("fscp_v2_send_d2d_recovery_request.green.json");
+        assert!(
+            !value
+                .as_object()
+                .is_some_and(|object| object.contains_key("trustedDeviceApprovalToken"))
+        );
+        let request: FscpV2SendD2dRecoveryRequest =
+            serde_json::from_value(value).expect("the send D2D recovery request parses");
+        assert_eq!(
+            request.owner_user_uuid,
+            "3f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b"
+        );
+        assert_eq!(request.user_uuid, request.owner_user_uuid);
+        assert_eq!(request.key_epoch_id, "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f");
+        assert_eq!(
+            request.target_device_uuid,
+            "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+        );
+        assert_eq!(
+            request.target_device_key_id,
+            "6b7c8d9e-0f1a-4b2c-8d3e-4f5a6b7c8d9e"
+        );
+        assert_eq!(request.target_status, FscpV2StoredDeviceStatus::Pending);
+        assert!(request.target_bundle.contains_key("deviceKeyId"));
+        assert!(request.approve_record.is_some());
+        assert!(request.approver_bundle.is_some());
+        assert_eq!(
+            request.approver_status,
+            Some(FscpV2StoredDeviceStatus::Active)
+        );
+        assert_eq!(
+            request.recovery_request_id,
+            "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+        );
+        assert_eq!(request.confirmation_hex, "0123456789abcdef".repeat(4));
+        assert!(d2d_approver_fields_consistent(
+            request.approver_bundle.is_some(),
+            request.approver_status.is_some()
+        ));
+
+        for name in [
+            "fscp_v2_send_d2d_recovery_request.red.unknown_field.json",
+            "fscp_v2_send_d2d_recovery_request.red.missing_field.json",
+            "fscp_v2_send_d2d_recovery_request.red.non_object_target_bundle.json",
+            "fscp_v2_send_d2d_recovery_request.red.unknown_status.json",
+        ] {
+            assert!(
+                serde_json::from_value::<FscpV2SendD2dRecoveryRequest>(fixture(name)).is_err(),
+                "{name} must be rejected by the generated DTO"
+            );
+        }
+        for name in [
+            "fscp_v2_send_d2d_recovery_request.red.approver_bundle_without_status.json",
+            "fscp_v2_send_d2d_recovery_request.red.approver_status_without_bundle.json",
+        ] {
+            let request: FscpV2SendD2dRecoveryRequest =
+                serde_json::from_value(fixture(name)).expect("the invariant red fixture decodes");
+            assert!(
+                !d2d_approver_fields_consistent(
+                    request.approver_bundle.is_some(),
+                    request.approver_status.is_some()
+                ),
+                "{name} violates the approver pair invariant"
+            );
+        }
+    }
+
+    #[test]
+    fn the_built_envelope_event_carries_the_public_envelope_object_only() {
+        let built: FscpV2D2dEnvelopeBuiltDto =
+            serde_json::from_value(fixture("fscp_v2_d2d_envelope_built.green.json"))
+                .expect("the built envelope event parses");
+        assert_eq!(built.request_id, 82);
+        assert_eq!(
+            built.recovery_request_id.as_str(),
+            "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+        );
+        assert_eq!(built.envelope["version"], 2);
+        assert_eq!(
+            built.envelope["targetDeviceUuid"],
+            "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+        );
+        assert!(!built.envelope.contains_key("PrivateKey"));
+
+        for name in [
+            "fscp_v2_d2d_envelope_built.red.unknown_field.json",
+            "fscp_v2_d2d_envelope_built.red.negative_request_id.json",
+            "fscp_v2_d2d_envelope_built.red.non_object_envelope.json",
+            "fscp_v2_d2d_envelope_built.red.blank_recovery_request_id.json",
+        ] {
+            assert!(
+                serde_json::from_value::<FscpV2D2dEnvelopeBuiltDto>(fixture(name)).is_err(),
+                "{name} must be rejected by the generated DTO"
+            );
+        }
     }
 }

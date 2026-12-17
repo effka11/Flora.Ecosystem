@@ -1,0 +1,688 @@
+//! Native FCS-2 first-epoch bootstrap (`FCS2-5b`): the mobile-first creator of the first v2
+//! primary epoch.
+//!
+//! Owner: `Flora.Client`. The kernel (`flora-client-fscp::v2_bootstrap`) owns every byte and
+//! state decision: the exact `POST .../epochs` body, the pending-first resume, the FSM proof
+//! rules and the apply-before-clear order. This module supplies the native side effects:
+//!
+//! - [`HostTransport`] is the host's transport port (the `transport.request` /
+//!   `transport.response` seam of `flora-client-ffi`); [`NativeV2EpochApi`] turns its answer into
+//!   the kernel's [`FscpV2EpochApi`] outcome: `200`/`201`/`204` is accepted, a `4xx` JSON `code`
+//!   is classified by the kernel vocabulary, and anything else is a transport/protocol failure so
+//!   the pending body stays retryable.
+//! - [`bootstrap_epoch_v2_native`] drives the `not_initialized` account state through the kernel:
+//!   a persisted pending bootstrap is resumed first, stale device material is dropped, the
+//!   genesis device material is generated from the fail-closed [`NativeCryptoRng`], and the
+//!   first-epoch root key, salt, nonce and passphrase are drawn from the same source.
+//!
+//! # Secrets
+//!
+//! The backup passphrase is generated inside this module (32 random bytes, unpadded base64url)
+//! and lives in a [`Zeroizing`] buffer only for the kernel's seal call: it never leaves the
+//! process, never appears in the outcome, and no `Debug` implementation prints it. The device
+//! private halves stay in the store's material; only public halves are borrowed to build the
+//! genesis bundle.
+
+use std::mem::size_of;
+
+use flora_client::{Rng, TransportError};
+use flora_client_fscp::v2::{SecureRandom, encode_base64url_v2};
+use flora_client_fscp::v2_bootstrap::{
+    AEAD_NONCE_BYTES, BackupAccountIdentityKeysV2, BackupSealParamsV2, CryptoError,
+    FscpV2BootstrapAccountStateV2, FscpV2BootstrapError, FscpV2BootstrapVault,
+    FscpV2EpochBootstrapOutcomeV2, FscpV2EpochBootstrapV2, RootKey, RotationDevicePublicKeysV2,
+    RotationOneTimePreKeyV2, bootstrap_epoch_v2, classify_epoch_rotation_code_v2,
+    retry_pending_epoch_bootstrap_v2,
+};
+// Re-exported so the FFI layer maps the refusal vocabulary through this crate without a direct
+// `flora-client-fscp` edge.
+pub use flora_client_fscp::v2_bootstrap::EpochRotationRejectV2;
+use flora_client_fscp::v2_material::FscpV2DeviceMaterialSpecV2;
+use flora_client_fscp::v2_rotation::{FscpV2EpochApi, FscpV2EpochPostOutcomeV2};
+use serde_json::Value;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::fscp_v2::{NativeV2StoreError, NativeV2Stores};
+use crate::rng::NativeCryptoRng;
+use crate::transport::{
+    FscpTransportFailure, FscpTransportOperation, FscpTransportResponse, HostTransport,
+};
+
+/// Argon2id salt length of the first-epoch backup (`fscp_v2.md` §10.1).
+const BACKUP_SALT_BYTES: usize = 16;
+/// Root key length of one epoch (`fscp_v2.md` §10.1).
+const ROOT_KEY_BYTES: usize = 32;
+/// Passphrase seed length: 32 random bytes encode to 43 unpadded base64url characters.
+const PASSPHRASE_SEED_BYTES: usize = 32;
+
+/// Closed input of [`bootstrap_epoch_v2_native`]: the public genesis ids and timestamps.
+///
+/// The owner comes from the bound store; no secret, passphrase or token field exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeV2BootstrapRequest {
+    /// Genesis device of the new epoch.
+    pub device_uuid: Uuid,
+    /// New primary epoch to create.
+    pub new_key_epoch_id: Uuid,
+    /// Caller-generated idempotency key; retries reuse it.
+    pub idempotency_key: Uuid,
+    /// Explicit UI confirmation id of the data-loss message.
+    pub ux_confirmation_id: Uuid,
+    /// Signed pre-key id of the genesis device.
+    pub signed_pre_key_id: Uuid,
+    /// One-time pre-key ids of the genesis device (0..=48, unique).
+    pub one_time_pre_key_ids: Vec<Uuid>,
+    /// `backupKeyId` of the first-epoch backup record.
+    pub backup_key_id: Uuid,
+    /// `createdAt` of the backup record (ISO-8601 UTC).
+    pub created_at: String,
+    /// `updatedAt` of this write (ISO-8601 UTC).
+    pub updated_at: String,
+}
+
+/// Outcome of one native bootstrap call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NativeV2BootstrapOutcome {
+    /// The server created the first v2 primary epoch; the store now holds the fresh history.
+    Bootstrapped {
+        /// New primary epoch.
+        new_key_epoch_id: Uuid,
+    },
+    /// The server refused the bootstrap; a terminal refusal drops the pending record.
+    Rejected(EpochRotationRejectV2),
+}
+
+/// Failure of one native bootstrap call.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum NativeV2BootstrapError {
+    /// The bound store refused the operation or rejected the material spec.
+    #[error(transparent)]
+    Store(#[from] NativeV2StoreError),
+    /// The kernel bootstrap orchestration failed (including transport failures).
+    #[error(transparent)]
+    Bootstrap(#[from] FscpV2BootstrapError<NativeV2StoreError>),
+    /// The store's owner is not a UUID or the entropy draw failed.
+    #[error("native FCS-2 bootstrap: {0}")]
+    Malformed(&'static str),
+}
+
+/// The kernel's [`FscpV2EpochApi`] over one [`HostTransport`].
+struct NativeV2EpochApi<'a, T: HostTransport + ?Sized> {
+    transport: &'a T,
+}
+
+impl<'a, T: HostTransport + ?Sized> NativeV2EpochApi<'a, T> {
+    fn new(transport: &'a T) -> Self {
+        Self { transport }
+    }
+}
+
+impl<T: HostTransport + ?Sized> FscpV2EpochApi for NativeV2EpochApi<'_, T> {
+    async fn post_epochs(&self, body: &Value) -> Result<FscpV2EpochPostOutcomeV2, TransportError> {
+        let response = self
+            .transport
+            .request(FscpTransportOperation::EpochsPost, None, Some(body))
+            .await
+            .map_err(|failure| match failure {
+                FscpTransportFailure::Network => TransportError::Network,
+                FscpTransportFailure::Timeout => TransportError::Deadline,
+                FscpTransportFailure::Protocol => TransportError::Protocol,
+            })?;
+        classify_post_epochs(response)
+    }
+}
+
+/// Map a `POST /api/messaging/e2e/epochs` answer onto the kernel outcome (`fscp_v2.md` §3.5/§3.7,
+/// §16).
+///
+/// `200`/`201`/`204` is accepted; a `4xx` carrying `{"code": "..."}` is a refusal classified by
+/// the kernel vocabulary (an unknown code is [`EpochRotationRejectV2::Unknown`]); any other
+/// status or body is a protocol failure, so the pending body stays retryable.
+fn classify_post_epochs(
+    response: FscpTransportResponse,
+) -> Result<FscpV2EpochPostOutcomeV2, TransportError> {
+    match response.status {
+        200 | 201 | 204 => Ok(FscpV2EpochPostOutcomeV2::Accepted),
+        400..=499 => {
+            let body = response.body.ok_or(TransportError::Protocol)?;
+            let value: Value = serde_json::from_str(&body).map_err(|_| TransportError::Protocol)?;
+            let code = value
+                .get("code")
+                .and_then(Value::as_str)
+                .filter(|code| !code.is_empty())
+                .ok_or(TransportError::Protocol)?;
+            Ok(FscpV2EpochPostOutcomeV2::Rejected(
+                classify_epoch_rotation_code_v2(code).unwrap_or(EpochRotationRejectV2::Unknown),
+            ))
+        }
+        _ => Err(TransportError::Protocol),
+    }
+}
+
+/// [`SecureRandom`] over the fail-closed OS source used for device material and D2D seals.
+pub(crate) struct NativeV2SecureRandom(pub(crate) NativeCryptoRng);
+
+impl SecureRandom for NativeV2SecureRandom {
+    fn fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), CryptoError> {
+        for chunk in dst.chunks_mut(size_of::<u64>()) {
+            let word = self.0.next_u64().to_le_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+/// Create the first v2 primary epoch for the store's owner.
+///
+/// Order of operations (`fscp_v2.md` §3.5/§3.6, D18/D29/D32):
+///
+/// 1. a persisted pending bootstrap wins: it is re-sent byte-for-byte, without regenerating
+///    material and without re-running the FSM presence checks;
+/// 2. otherwise the `not_initialized` FSM proof presence is checked;
+/// 3. stale device material is dropped and the genesis device material of the new epoch is
+///    generated from the fail-closed OS source;
+/// 4. the first-epoch root key, salt, nonce and passphrase are drawn from the same source and
+///    the kernel builds, seals, persists, posts and applies the bootstrap;
+/// 5. a `Bootstrapped` outcome leaves the store holding the applied epoch/device record and the
+///    genesis device material; a `Rejected` outcome leaves the local history unchanged (a
+///    terminal refusal drops the pending record, a retryable one keeps it for the next call).
+///
+/// # Errors
+///
+/// [`NativeV2BootstrapError::Store`] for a store failure or a refused material spec,
+/// [`NativeV2BootstrapError::Bootstrap`] for the kernel validation/transport/vault failure (a
+/// transport failure keeps the pending body for a retry), and
+/// [`NativeV2BootstrapError::Malformed`] for a non-UUID owner or a failed entropy draw.
+pub async fn bootstrap_epoch_v2_native<T>(
+    store: &mut NativeV2Stores,
+    transport: &T,
+    request: &NativeV2BootstrapRequest,
+) -> Result<NativeV2BootstrapOutcome, NativeV2BootstrapError>
+where
+    T: HostTransport + ?Sized,
+{
+    let owner = store.owner_norm().to_owned();
+    let user_uuid =
+        Uuid::parse_str(&owner).map_err(|_| NativeV2BootstrapError::Malformed("owner"))?;
+    let api = NativeV2EpochApi::new(transport);
+
+    if store.get_pending_bootstrap(&owner).await?.is_some() {
+        let outcome = retry_pending_epoch_bootstrap_v2(&api, store, &owner)
+            .await
+            .map_err(NativeV2BootstrapError::Bootstrap)?;
+        return Ok(outcome_from_kernel(outcome));
+    }
+
+    if let Some(reject) = FscpV2BootstrapAccountStateV2::NotInitialized
+        .check_proof_presence(None, None)
+        .map_err(|error| {
+            NativeV2BootstrapError::Bootstrap(FscpV2BootstrapError::Bootstrap(error))
+        })?
+    {
+        return Ok(NativeV2BootstrapOutcome::Rejected(reject));
+    }
+
+    // A bootstrap starts a fresh device/epoch: any material of an earlier attempt must not leak
+    // into the new bundle.
+    store.clear_device_material()?;
+    let spec = FscpV2DeviceMaterialSpecV2 {
+        user_uuid,
+        device_uuid: request.device_uuid,
+        key_epoch_id: request.new_key_epoch_id,
+        signed_pre_key_id: request.signed_pre_key_id,
+        one_time_pre_key_ids: request.one_time_pre_key_ids.clone(),
+    };
+    let material = store.ensure_device_material(&spec)?;
+
+    let mut rng = NativeV2SecureRandom(NativeCryptoRng);
+    let mut root = [0_u8; ROOT_KEY_BYTES];
+    rng.fill_bytes(&mut root)
+        .map_err(|_| NativeV2BootstrapError::Malformed("random"))?;
+    let root_key = RootKey::from_bytes(root);
+
+    // Client-only backup passphrase (D40): generated here, never returned, wiped on drop.
+    let mut passphrase_seed = Zeroizing::new([0_u8; PASSPHRASE_SEED_BYTES]);
+    rng.fill_bytes(&mut passphrase_seed[..])
+        .map_err(|_| NativeV2BootstrapError::Malformed("random"))?;
+    let passphrase = Zeroizing::new(encode_base64url_v2(&passphrase_seed[..]));
+
+    let mut salt = [0_u8; BACKUP_SALT_BYTES];
+    rng.fill_bytes(&mut salt)
+        .map_err(|_| NativeV2BootstrapError::Malformed("random"))?;
+    let mut nonce = [0_u8; AEAD_NONCE_BYTES];
+    rng.fill_bytes(&mut nonce)
+        .map_err(|_| NativeV2BootstrapError::Malformed("random"))?;
+
+    let identity_dh_public_key = *material.identity_dh_public_key().as_bytes();
+    let signing_ed25519_public_key = material.signing_ed25519_public_key();
+    let signing_ml_dsa_65_public_key = material.signing_ml_dsa_65_public_key();
+    let signed_pre_key_dh_public_key = *material.signed_pre_key_dh_public_key().as_bytes();
+    let signed_pre_key_ml_kem_public_key = material.signed_pre_key_ml_kem_public_key().to_bytes();
+    let one_time_pre_key_publics = material.one_time_pre_key_publics();
+    let one_time_pre_keys: Vec<RotationOneTimePreKeyV2<'_>> = one_time_pre_key_publics
+        .iter()
+        .map(|entry| RotationOneTimePreKeyV2 {
+            pre_key_id: entry.pre_key_id,
+            dh_public_key: &entry.dh_public_key,
+            ml_kem_public_key: &entry.ml_kem_public_key,
+        })
+        .collect();
+    let device = RotationDevicePublicKeysV2 {
+        device_uuid: material.device_uuid(),
+        identity_dh_public_key: &identity_dh_public_key,
+        signing_ed25519_public_key: &signing_ed25519_public_key,
+        signing_ml_dsa_65_public_key: &signing_ml_dsa_65_public_key,
+        signed_pre_key_id: material.signed_pre_key_id(),
+        signed_pre_key_dh_public_key: &signed_pre_key_dh_public_key,
+        signed_pre_key_ml_kem_public_key: &signed_pre_key_ml_kem_public_key,
+        one_time_pre_keys: &one_time_pre_keys,
+        // The native host publishes no preview key (§3.3, D28/D39).
+        preview_key: None,
+    };
+
+    let parts = material.export_parts();
+    let (identity_ed25519_public_key, identity_ml_dsa_65_public_key) =
+        material.account_identity_public();
+    let identity = BackupAccountIdentityKeysV2 {
+        ed25519_private_key: &parts.account_identity_ed25519_secret_key[..],
+        ml_dsa65_private_key: &parts.account_identity_ml_dsa_65_seed[..],
+        ed25519_public_key: &identity_ed25519_public_key,
+        ml_dsa65_public_key: &identity_ml_dsa_65_public_key,
+    };
+
+    let seal = BackupSealParamsV2::backup_defaults(salt, nonce);
+    let params = FscpV2EpochBootstrapV2 {
+        owner_user_uuid: &owner,
+        user_uuid,
+        account_state: FscpV2BootstrapAccountStateV2::NotInitialized,
+        new_key_epoch_id: request.new_key_epoch_id,
+        idempotency_key: request.idempotency_key,
+        ux_confirmation_id: request.ux_confirmation_id,
+        account_recovery_session_id: None,
+        step_up_token: None,
+        identity,
+        root_key: &root_key,
+        device: &device,
+        signer: material.as_ref(),
+        passphrase: passphrase.as_str(),
+        seal: &seal,
+        backup_key_id: request.backup_key_id,
+        created_at: &request.created_at,
+        updated_at: &request.updated_at,
+    };
+
+    let outcome = bootstrap_epoch_v2(&api, store, &params)
+        .await
+        .map_err(NativeV2BootstrapError::Bootstrap)?;
+    Ok(outcome_from_kernel(outcome))
+}
+
+fn outcome_from_kernel(outcome: FscpV2EpochBootstrapOutcomeV2) -> NativeV2BootstrapOutcome {
+    match outcome {
+        FscpV2EpochBootstrapOutcomeV2::Bootstrapped { new_key_epoch_id } => {
+            NativeV2BootstrapOutcome::Bootstrapped { new_key_epoch_id }
+        }
+        FscpV2EpochBootstrapOutcomeV2::Rejected(reject) => {
+            NativeV2BootstrapOutcome::Rejected(reject)
+        }
+        // `FscpV2EpochBootstrapOutcomeV2` is non-exhaustive: a future outcome is a refusal this
+        // build cannot classify, reported through the closed `unknown` code.
+        _ => NativeV2BootstrapOutcome::Rejected(EpochRotationRejectV2::Unknown),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::future::Future;
+
+    use fscp_crypto::v2::SecureRandom;
+    use serde_json::Value;
+
+    use super::*;
+
+    const OWNER: &str = "abababab-abab-4bab-8bab-abababababab";
+    const DEVICE: &str = "abababab-abab-4bab-8bab-abababababac";
+    const EPOCH: &str = "abababab-abab-4bab-8bab-abababababad";
+    const IDEMPOTENCY: &str = "abababab-abab-4bab-8bab-abababababae";
+    const UX_CONFIRMATION: &str = "abababab-abab-4bab-8bab-abababababaf";
+    const SIGNED_PRE_KEY: &str = "abababab-abab-4bab-8bab-abababababb0";
+    const ONE_TIME_PRE_KEY_1: &str = "abababab-abab-4bab-8bab-abababababb1";
+    const ONE_TIME_PRE_KEY_2: &str = "abababab-abab-4bab-8bab-abababababb2";
+    const BACKUP_KEY: &str = "abababab-abab-4bab-8bab-abababababb3";
+
+    type Call = (FscpTransportOperation, Option<String>, Option<Value>);
+
+    struct ScriptedTransport {
+        responses: RefCell<Vec<Result<FscpTransportResponse, FscpTransportFailure>>>,
+        calls: RefCell<Vec<Call>>,
+    }
+
+    impl ScriptedTransport {
+        fn new(responses: Vec<Result<FscpTransportResponse, FscpTransportFailure>>) -> Self {
+            Self {
+                responses: RefCell::new(responses),
+                calls: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl HostTransport for ScriptedTransport {
+        async fn request(
+            &self,
+            operation: FscpTransportOperation,
+            subject: Option<&str>,
+            body: Option<&Value>,
+        ) -> Result<FscpTransportResponse, FscpTransportFailure> {
+            self.calls
+                .borrow_mut()
+                .push((operation, subject.map(str::to_owned), body.cloned()));
+            self.responses.borrow_mut().remove(0)
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+                return output;
+            }
+        }
+    }
+
+    fn uuid(value: &str) -> Uuid {
+        Uuid::parse_str(value).expect("valid UUID")
+    }
+
+    fn bootstrap_request() -> NativeV2BootstrapRequest {
+        NativeV2BootstrapRequest {
+            device_uuid: uuid(DEVICE),
+            new_key_epoch_id: uuid(EPOCH),
+            idempotency_key: uuid(IDEMPOTENCY),
+            ux_confirmation_id: uuid(UX_CONFIRMATION),
+            signed_pre_key_id: uuid(SIGNED_PRE_KEY),
+            one_time_pre_key_ids: vec![uuid(ONE_TIME_PRE_KEY_1), uuid(ONE_TIME_PRE_KEY_2)],
+            backup_key_id: uuid(BACKUP_KEY),
+            created_at: "2026-12-17T10:11:12.123Z".to_owned(),
+            updated_at: "2026-12-17T10:11:12.125Z".to_owned(),
+        }
+    }
+
+    fn accepted(status: u16) -> Result<FscpTransportResponse, FscpTransportFailure> {
+        Ok(FscpTransportResponse { status, body: None })
+    }
+
+    #[test]
+    fn the_first_epoch_bootstrap_posts_the_exact_body_and_applies_the_genesis_device() {
+        let mut store = NativeV2Stores::new(OWNER).expect("store");
+        let transport = ScriptedTransport::new(vec![accepted(204)]);
+        let request = bootstrap_request();
+
+        let outcome = block_on(bootstrap_epoch_v2_native(&mut store, &transport, &request))
+            .expect("the first bootstrap succeeds");
+        assert_eq!(
+            outcome,
+            NativeV2BootstrapOutcome::Bootstrapped {
+                new_key_epoch_id: request.new_key_epoch_id,
+            }
+        );
+
+        let calls = transport.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, FscpTransportOperation::EpochsPost);
+        assert_eq!(calls[0].1, None);
+        let body = calls[0].2.as_ref().expect("the exact body is posted");
+        let keys: BTreeSet<&str> = body
+            .as_object()
+            .expect("the body is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            BTreeSet::from([
+                "idempotencyKey",
+                "keyBackup",
+                "newDeviceKeyBundle",
+                "newDeviceKeyId",
+                "newEpochAccountIdentityMlDsa65PublicKeyBase64Url",
+                "newEpochAccountIdentityPublicKeyBase64Url",
+                "newKeyEpochId",
+                "uxConfirmationId",
+            ])
+        );
+        assert_eq!(body["newKeyEpochId"], EPOCH);
+        assert_eq!(body["idempotencyKey"], IDEMPOTENCY);
+        assert_eq!(body["uxConfirmationId"], UX_CONFIRMATION);
+        assert_eq!(body["keyBackup"]["primaryKeyEpochId"], EPOCH);
+        assert_eq!(body["keyBackup"]["backupKeyId"], BACKUP_KEY);
+        let rendered = body.to_string();
+        assert!(!rendered.contains("passphrase"), "{rendered}");
+        assert!(!rendered.contains("rootKeyBase64Url"), "{rendered}");
+        assert!(!rendered.contains("PrivateKey"), "{rendered}");
+        assert!(!rendered.contains("stepUpToken"), "{rendered}");
+
+        let material = store
+            .device_material()
+            .expect("the store is readable")
+            .expect("the bootstrap stored genesis material");
+        assert_eq!(material.device_uuid(), request.device_uuid);
+        assert_eq!(material.key_epoch_id(), request.new_key_epoch_id);
+        assert_eq!(material.signed_pre_key_id(), request.signed_pre_key_id);
+        assert_eq!(material.one_time_pre_key_count(), 2);
+        assert!(!material.has_preview_key());
+        let bundles = store.device_bundles().expect("both bundles verify");
+        assert_eq!(bundles.active["deviceUuid"], DEVICE);
+        assert_eq!(bundles.active["keyEpochId"], EPOCH);
+        assert_eq!(bundles.active["userUuid"], OWNER);
+        assert_eq!(
+            bundles.active["oneTimePreKeys"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert!(bundles.active["previewKey"].is_null());
+        let pending = block_on(store.get_pending_bootstrap(store.owner_norm()))
+            .expect("the store is readable");
+        assert!(
+            pending.is_none(),
+            "the applied bootstrap drops its pending record"
+        );
+        let (applied_epochs, devices) = store
+            .stored_bootstrap_state_for_test()
+            .expect("the store is readable");
+        assert_eq!(applied_epochs, vec![request.new_key_epoch_id]);
+        assert_eq!(devices, vec![request.device_uuid]);
+    }
+
+    #[test]
+    fn a_transport_failure_keeps_the_pending_body_and_the_next_call_replays_it_byte_for_byte() {
+        let mut store = NativeV2Stores::new(OWNER).expect("store");
+        let request = bootstrap_request();
+        let failing = ScriptedTransport::new(vec![Err(FscpTransportFailure::Timeout)]);
+        let error = block_on(bootstrap_epoch_v2_native(&mut store, &failing, &request))
+            .expect_err("a timeout is a transport failure");
+        assert!(
+            matches!(
+                error,
+                NativeV2BootstrapError::Bootstrap(FscpV2BootstrapError::Transport(
+                    TransportError::Deadline
+                ))
+            ),
+            "{error:?}"
+        );
+        let first_body = failing.calls.borrow()[0]
+            .2
+            .clone()
+            .expect("the failed attempt posted the body");
+        assert!(
+            block_on(store.get_pending_bootstrap(store.owner_norm()))
+                .expect("the store is readable")
+                .is_some(),
+            "a transport failure keeps the pending body for the retry"
+        );
+
+        let retrying = ScriptedTransport::new(vec![accepted(200)]);
+        let outcome = block_on(bootstrap_epoch_v2_native(&mut store, &retrying, &request))
+            .expect("the retry applies the persisted bootstrap");
+        assert_eq!(
+            outcome,
+            NativeV2BootstrapOutcome::Bootstrapped {
+                new_key_epoch_id: request.new_key_epoch_id,
+            }
+        );
+        let calls = retrying.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].2,
+            Some(first_body),
+            "the retry re-sends the exact persisted body"
+        );
+        assert!(
+            block_on(store.get_pending_bootstrap(store.owner_norm()))
+                .expect("the store is readable")
+                .is_none(),
+            "the applied replay drops the pending record"
+        );
+    }
+
+    #[test]
+    fn a_refusal_maps_to_the_closed_code_and_only_terminal_refusals_drop_the_pending_record() {
+        let request = bootstrap_request();
+        for (status, body, expected, terminal) in [
+            (
+                409_u16,
+                r#"{"code":"messaging.e2e.epochs.not_allowed_in_current_account_state"}"#,
+                EpochRotationRejectV2::NotAllowed,
+                true,
+            ),
+            (
+                403,
+                r#"{"code":"messaging.e2e.epochs.step_up_required"}"#,
+                EpochRotationRejectV2::StepUpRequired,
+                false,
+            ),
+            (
+                409,
+                r#"{"code":"messaging.e2e.keys.rebound"}"#,
+                EpochRotationRejectV2::Unknown,
+                false,
+            ),
+        ] {
+            let mut store = NativeV2Stores::new(OWNER).expect("store");
+            let transport = ScriptedTransport::new(vec![Ok(FscpTransportResponse {
+                status,
+                body: Some(body.to_owned()),
+            })]);
+            let outcome = block_on(bootstrap_epoch_v2_native(&mut store, &transport, &request))
+                .expect("a refusal is an outcome, not an error");
+            assert_eq!(
+                outcome,
+                NativeV2BootstrapOutcome::Rejected(expected),
+                "status {status}"
+            );
+            let pending = block_on(store.get_pending_bootstrap(store.owner_norm()))
+                .expect("the store is readable");
+            assert_eq!(
+                pending.is_none(),
+                terminal,
+                "status {status}: terminal={terminal}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unexpected_status_or_body_is_a_transport_protocol_failure() {
+        for (status, body) in [
+            (500_u16, Some("{}".to_owned())),
+            (409, Some("not json".to_owned())),
+            (409, Some(r#"{"error":"no code"}"#.to_owned())),
+            (409, Some(r#"{"code":""}"#.to_owned())),
+            (409, None),
+        ] {
+            let mut store = NativeV2Stores::new(OWNER).expect("store");
+            let transport = ScriptedTransport::new(vec![Ok(FscpTransportResponse {
+                status,
+                body: body.clone(),
+            })]);
+            let error = block_on(bootstrap_epoch_v2_native(
+                &mut store,
+                &transport,
+                &bootstrap_request(),
+            ))
+            .expect_err("an unexpected answer is a protocol failure");
+            assert!(
+                matches!(
+                    error,
+                    NativeV2BootstrapError::Bootstrap(FscpV2BootstrapError::Transport(
+                        TransportError::Protocol
+                    ))
+                ),
+                "status {status} body {body:?}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_material_spec_is_refused_before_any_request_is_sent() {
+        for one_time_pre_key_ids in [
+            (0..49_u128).map(Uuid::from_u128).collect::<Vec<_>>(),
+            vec![uuid(ONE_TIME_PRE_KEY_1), uuid(ONE_TIME_PRE_KEY_1)],
+            vec![uuid(SIGNED_PRE_KEY)],
+        ] {
+            let mut store = NativeV2Stores::new(OWNER).expect("store");
+            let transport = ScriptedTransport::new(Vec::new());
+            let mut request = bootstrap_request();
+            request.one_time_pre_key_ids = one_time_pre_key_ids;
+            let error = block_on(bootstrap_epoch_v2_native(&mut store, &transport, &request))
+                .expect_err("a malformed pool is refused");
+            assert!(
+                matches!(
+                    error,
+                    NativeV2BootstrapError::Store(NativeV2StoreError::DeviceMaterial(_))
+                ),
+                "{error:?}"
+            );
+            assert!(transport.calls.borrow().is_empty());
+            assert!(
+                store
+                    .device_material()
+                    .expect("the store is readable")
+                    .is_none(),
+                "nothing is stored when the spec is refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_uuid_owner_is_malformed_and_never_posts() {
+        let mut store =
+            NativeV2Stores::new("not-a-uuid").expect("any non-empty owner binds a store");
+        let transport = ScriptedTransport::new(Vec::new());
+        let error = block_on(bootstrap_epoch_v2_native(
+            &mut store,
+            &transport,
+            &bootstrap_request(),
+        ))
+        .expect_err("the owner must be a UUID to encode the backup");
+        assert!(
+            matches!(error, NativeV2BootstrapError::Malformed("owner")),
+            "{error:?}"
+        );
+        assert!(transport.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_secure_random_adapter_fills_every_byte() {
+        let mut rng = NativeV2SecureRandom(NativeCryptoRng);
+        let mut first = [0_u8; 37];
+        rng.fill_bytes(&mut first).expect("the OS source fills");
+        let mut second = [0_u8; 37];
+        rng.fill_bytes(&mut second).expect("the OS source fills");
+        assert_ne!(first, [0_u8; 37]);
+        assert_ne!(first, second);
+    }
+}

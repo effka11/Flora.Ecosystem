@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import type {
   FscpV2ApplyD2dEnvelopeRequest,
+  FscpV2BootstrapEpochRequest,
+  FscpV2BootstrapOutcomeDto,
   FscpV2D2dAppliedDto,
+  FscpV2D2dEnvelopeBuiltDto,
+  FscpV2D2dTargetPreparedDto,
   FscpV2DeviceApprovalDto,
   FscpV2DeviceBundlesDto,
   FscpV2DeviceBundlesRequest,
@@ -11,10 +15,12 @@ import type {
   FscpV2EstablishOutboundRequest,
   FscpV2MaterialEnsureRequest,
   FscpV2MaterialStateDto,
+  FscpV2PrepareD2dTargetRequest,
   FscpV2ReceiveDmRequest,
   FscpV2ReceivedDto,
   FscpV2SafetyNumberDto,
   FscpV2SafetyNumberRequest,
+  FscpV2SendD2dRecoveryRequest,
   FscpV2SendDmRequest,
   FscpV2SendRetryDto,
   FscpV2SendRetryRequest,
@@ -185,6 +191,9 @@ class FakeV2Commands implements FscpV2Commands {
   readonly sendRetryCalls: FscpV2SendRetryRequest[] = [];
   readonly signDeviceApprovalCalls: FscpV2SignDeviceApprovalRequest[] = [];
   readonly applyD2dEnvelopeCalls: FscpV2ApplyD2dEnvelopeRequest[] = [];
+  readonly bootstrapEpochCalls: FscpV2BootstrapEpochRequest[] = [];
+  readonly prepareD2dTargetCalls: FscpV2PrepareD2dTargetRequest[] = [];
+  readonly sendD2dRecoveryCalls: FscpV2SendD2dRecoveryRequest[] = [];
 
   establishHandler: EstablishOutboundHandler = (request) =>
     Promise.resolve(defaultSession(request));
@@ -287,6 +296,40 @@ class FakeV2Commands implements FscpV2Commands {
       requestId: 1,
       recoveryRequestId: request.recoveryRequestId,
       epochsApplied: 3,
+    });
+  }
+
+  bootstrapEpoch(request: FscpV2BootstrapEpochRequest): Promise<FscpV2BootstrapOutcomeDto> {
+    this.bootstrapEpochCalls.push(request);
+    return Promise.resolve({
+      requestId: 1,
+      ownerUserUuid: request.ownerUserUuid,
+      status: "bootstrapped",
+      newKeyEpochId: request.newKeyEpochId,
+      code: null,
+    });
+  }
+
+  prepareD2dTarget(
+    request: FscpV2PrepareD2dTargetRequest,
+  ): Promise<FscpV2D2dTargetPreparedDto> {
+    this.prepareD2dTargetCalls.push(request);
+    return Promise.resolve({
+      requestId: 1,
+      deviceUuid: request.targetDeviceUuid,
+      deviceKeyId: request.targetDeviceKeyId,
+      fingerprintHex: "0123456789abcdef".repeat(4),
+    });
+  }
+
+  sendD2dRecovery(
+    request: FscpV2SendD2dRecoveryRequest,
+  ): Promise<FscpV2D2dEnvelopeBuiltDto> {
+    this.sendD2dRecoveryCalls.push(request);
+    return Promise.resolve({
+      requestId: 1,
+      recoveryRequestId: request.recoveryRequestId,
+      envelope: { version: 2, recoveryRequestId: request.recoveryRequestId },
     });
   }
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type {
   FscpV2ApplyD2dEnvelopeRequest,
@@ -10,6 +10,7 @@ import type {
 import { FSCP_V2_ACTIVATION_CODES } from "../../modules/flora_client_ffi/src/v2_activation";
 import { FSCP_V2_ENROLLMENT_CODES } from "../../modules/flora_client_ffi/src/v2_enrollment";
 import type { FscpV2Host } from "../../modules/flora_client_ffi/src/v2_host";
+import type { V2DeviceBootstrapResult } from "./v2_device_bootstrap";
 import {
   createV2DeviceProvisioning,
   type V2DeviceProvisioningDeps,
@@ -520,6 +521,134 @@ describe("createV2DeviceProvisioning", () => {
     expect(httpSequence(server)).toEqual([`GET ${DEVICES_PATH}`]);
     expect(host.calls).toEqual(["deviceBundles"]);
     expect(host.ensureMaterialRequests).toEqual([]);
+  });
+
+  it("bootstraps the first epoch beside local material and reports active without recovery or activation", async () => {
+    const host = new FakeProvisioningHost();
+    const server = new FakeProvisioningServer();
+    server.primaryKeyEpochId = null;
+    const bootstrapEpoch = vi.fn(
+      async (): Promise<V2DeviceBootstrapResult> => ({
+        kind: "bootstrapped",
+        newKeyEpochId: KEY_EPOCH_ID,
+      }),
+    );
+    const provisioning = createV2DeviceProvisioning({
+      host: () => host,
+      deviceUuid: () => DEVICE_UUID,
+      fetchImpl: server.fetchImpl,
+      bootstrapEpoch,
+    });
+
+    await expect(provisioning.provision(`  ${OWNER_USER_UUID}  `)).resolves.toEqual({
+      kind: "active",
+    });
+
+    expect(bootstrapEpoch).toHaveBeenCalledTimes(1);
+    expect(bootstrapEpoch).toHaveBeenCalledWith(OWNER_USER_UUID, DEVICE_UUID);
+    expect(httpSequence(server)).toEqual([`GET ${DEVICES_PATH}`]);
+    expect(host.calls).toEqual(["deviceBundles"]);
+    expect(host.ensureMaterialRequests).toEqual([]);
+    expect(host.applyRequests).toEqual([]);
+  });
+
+  it("bootstraps the first epoch from the enrollment needs-bootstrap branch and reports active", async () => {
+    const host = new FakeProvisioningHost();
+    host.failDeviceBundlesCount = 1;
+    const server = new FakeProvisioningServer();
+    server.primaryKeyEpochId = null;
+    const bootstrapEpoch = vi.fn(
+      async (): Promise<V2DeviceBootstrapResult> => ({
+        kind: "bootstrapped",
+        newKeyEpochId: KEY_EPOCH_ID,
+      }),
+    );
+    const provisioning = createV2DeviceProvisioning({
+      host: () => host,
+      deviceUuid: () => DEVICE_UUID,
+      fetchImpl: server.fetchImpl,
+      bootstrapEpoch,
+    });
+
+    await expect(provisioning.provision(OWNER_USER_UUID)).resolves.toEqual({ kind: "active" });
+
+    expect(bootstrapEpoch).toHaveBeenCalledTimes(1);
+    expect(bootstrapEpoch).toHaveBeenCalledWith(OWNER_USER_UUID, DEVICE_UUID);
+    expect(httpSequence(server)).toEqual([`GET ${DEVICES_PATH}`]);
+    expect(host.calls).toEqual(["deviceBundles"]);
+    expect(host.ensureMaterialRequests).toEqual([]);
+    expect(host.applyRequests).toEqual([]);
+  });
+
+  it("fails the bootstrap stage with the rejection code", async () => {
+    const host = new FakeProvisioningHost();
+    const server = new FakeProvisioningServer();
+    server.primaryKeyEpochId = null;
+    const bootstrapEpoch = vi.fn(
+      async (): Promise<V2DeviceBootstrapResult> => ({
+        kind: "rejected",
+        code: "stepUpRequired",
+      }),
+    );
+    const provisioning = createV2DeviceProvisioning({
+      host: () => host,
+      deviceUuid: () => DEVICE_UUID,
+      fetchImpl: server.fetchImpl,
+      bootstrapEpoch,
+    });
+
+    await expect(provisioning.provision(OWNER_USER_UUID)).resolves.toEqual({
+      kind: "failed",
+      stage: "bootstrap",
+      code: "stepUpRequired",
+    });
+
+    expect(bootstrapEpoch).toHaveBeenCalledTimes(1);
+    expect(host.calls).toEqual(["deviceBundles"]);
+    expect(host.applyRequests).toEqual([]);
+  });
+
+  it("fails the bootstrap stage with the failure code", async () => {
+    const host = new FakeProvisioningHost();
+    host.failDeviceBundlesCount = 1;
+    const server = new FakeProvisioningServer();
+    server.primaryKeyEpochId = null;
+    const bootstrapEpoch = vi.fn(
+      async (): Promise<V2DeviceBootstrapResult> => ({ kind: "failed", code: "params" }),
+    );
+    const provisioning = createV2DeviceProvisioning({
+      host: () => host,
+      deviceUuid: () => DEVICE_UUID,
+      fetchImpl: server.fetchImpl,
+      bootstrapEpoch,
+    });
+
+    await expect(provisioning.provision(OWNER_USER_UUID)).resolves.toEqual({
+      kind: "failed",
+      stage: "bootstrap",
+      code: "params",
+    });
+  });
+
+  it("maps a throwing bootstrap to failed bootstrap with a null code", async () => {
+    const host = new FakeProvisioningHost();
+    const server = new FakeProvisioningServer();
+    server.primaryKeyEpochId = null;
+    const bootstrapEpoch = vi.fn(async (): Promise<V2DeviceBootstrapResult> => {
+      throw new Error("bootstrap failed");
+    });
+    const provisioning = createV2DeviceProvisioning({
+      host: () => host,
+      deviceUuid: () => DEVICE_UUID,
+      fetchImpl: server.fetchImpl,
+      bootstrapEpoch,
+    });
+
+    await expect(provisioning.provision(OWNER_USER_UUID)).resolves.toEqual({
+      kind: "failed",
+      stage: "bootstrap",
+      code: null,
+    });
   });
 
   it("fails the epoch stage when the primary epoch read is refused", async () => {

@@ -36,7 +36,7 @@ int32_t ffi_poll_events(uint8_t *buffer, size_t capacity, size_t *out_written);
 ### 1.1. Event kinds
 
 Номер — часть ABI: значение не переиспользуется и не перенумеровывается; breaking — новый номер и
-новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 19`, `all_events_mask = 0x7ffff`.
+новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 22`, `all_events_mask = 0x3fffff`.
 Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artifacts/contracts/bridge`, §2.4).
 
 | kind | событие | payload (bridge DTO) | семантика |
@@ -60,10 +60,13 @@ Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artif
 | 17 | `fscp.v2.deviceApproval` | `FscpV2DeviceApprovalDto` | обе половины подписи approving device для нового enrollment (`fcs2`) |
 | 18 | `fscp.v2.receivedPreview` | `FscpV2ReceivedDto` | тот же вердикт приёма, что у `fscp.v2.receiveDm`, вычисленный без записи в стор (`fcs2`) |
 | 19 | `fscp.v2.d2dApplied` | `FscpV2D2dAppliedDto` | redacted итог `fscp.v2.applyD2dEnvelope`: `recoveryRequestId` и `epochsApplied` (`fcs2`) |
+| 20 | `fscp.v2.bootstrapOutcome` | `FscpV2BootstrapOutcomeDto` | closed outcome `fscp.v2.bootstrapEpoch`: `bootstrapped` с новым epoch или `rejected` с closed-кодом; passphrase не пересекает bridge (`fcs2`) |
+| 21 | `fscp.v2.d2dTargetPrepared` | `FscpV2D2dTargetPreparedDto` | проверенные ids цели и 64-символьный lowercase hex fingerprint для подтверждения перед сборкой recovery envelope (`fcs2`) |
+| 22 | `fscp.v2.d2dEnvelopeBuilt` | `FscpV2D2dEnvelopeBuiltDto` | публичный `DeviceToDeviceRecoveryEnvelopeV2` для `POST .../recover-key`; приватные ключи, ratchet state и approval token не пересекают bridge (`fcs2`) |
 
-- Типизированный результат асинхронной команды (7–19) приходит отдельным событием непосредственно
+- Типизированный результат асинхронной команды (7–22) приходит отдельным событием непосредственно
   перед `command.completed`; оба replay-ятся при идемпотентном повторе `requestId`.
-- events 10–19 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
+- events 10–22 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
   закреплён), но такие события не эмитит никогда.
 
 ## 2. Command ABI
@@ -101,12 +104,14 @@ int32_t ffi_cancel(uint64_t request_id);
 
 - Event `transport.request` (`BridgeTransportRequestDto`): `transportId`, `operation` из закрытой
   таблицы (`e2eState`, `keyBackup.get`, `keyBackup.put`, `agreementKey.put`, `userAgreementKey`,
-  `epochCheck`), `subject` (owner uuid только для `userAgreementKey`) и `body` — JSON-текст.
+  `epochCheck`, `postEpochs`), `subject` (owner uuid только для `userAgreementKey`) и `body` —
+  JSON-текст.
 - Command `transport.response` (`BridgeTransportResponseDto`): `transportId`, `outcome`
   (`ok`/`network`/`timeout`/`protocol`), `status` (nullable, 100..=599) и `body` (nullable).
   `ok` требует `status`; `network`/`timeout`/`protocol` не несут `status`/`body`.
-- Host владеет origin, путями (`/api/messaging/e2e/*`, `/api/auth/me/e2e-public-key`,
-  `/api/auth/users/{uuid}/e2e-public-key`, `/api/fscp/epoch-check`), авторизацией и HTTP-таймаутом.
+- Host владеет origin, путями (`/api/messaging/e2e/*`, `/api/messaging/e2e/epochs` (POST),
+  `/api/auth/me/e2e-public-key`, `/api/auth/users/{uuid}/e2e-public-key`, `/api/fscp/epoch-check`),
+  авторизацией и HTTP-таймаутом.
   В payload нет токенов, ключей и cookies; FFI отклоняет ответ с неизвестным `transportId`.
 - Ядро ждёт ответ не дольше `FFI_TRANSPORT_TIMEOUT_MS` (30 s); отсутствие ответа — transient
   transport failure, а не потеря состояния.
@@ -134,12 +139,13 @@ int32_t ffi_cancel(uint64_t request_id);
 - Добавление additive: номера событий/команд v1–v2 не менялись, `FFI_ABI_VERSION` остаётся 1,
   revision контракта — `BRIDGE_SCHEMA_VERSION`. Версия 3 добавила material lifecycle
   (status/clear/wipe и опциональный sign-out wipe), версия 4 — FCS-2 directed-session surface
-  (§2.4); версии 5–9 — device-bundle read surface, safety number v2/exact-wire send retry,
-  device-approval, D54-вердикт на `fscp.v2.received` и D2D recovery apply (там же).
+  (§2.4); версии 5–11 — device-bundle read surface, safety number v2/exact-wire send retry,
+  device-approval, D54-вердикт на `fscp.v2.received`, D2D recovery apply, mobile-first bootstrap
+  первой v2 epoch и D2D-источник восстановления с активного устройства (там же).
 
 ### 2.3. Command kinds
 
-Номер — часть ABI; значения 1–22 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
+Номер — часть ABI; значения 1–25 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
 `FFI_MAX_PAYLOAD` даёт `FFI_PAYLOAD_TOO_LARGE` до разбора.
 
 | kind | команда | payload | исполнение | результат |
@@ -166,10 +172,13 @@ int32_t ffi_cancel(uint64_t request_id);
 | 20 | `fscp.v2.signDeviceApproval` | `FscpV2SignDeviceApprovalRequest` | асинхронно, `fcs2` | `fscp.v2.deviceApproval` → `command.completed` |
 | 21 | `fscp.v2.receivePreview` | `FscpV2ReceiveDmRequest` | асинхронно, `fcs2` | `fscp.v2.receivedPreview` → `command.completed` |
 | 22 | `fscp.v2.applyD2dEnvelope` | `FscpV2ApplyD2dEnvelopeRequest` | асинхронно, `fcs2` | `fscp.v2.d2dApplied` → `command.completed` |
+| 23 | `fscp.v2.bootstrapEpoch` | `FscpV2BootstrapEpochRequest` | асинхронно, `fcs2` | `fscp.v2.bootstrapOutcome` → `command.completed` |
+| 24 | `fscp.v2.prepareD2dTarget` | `FscpV2PrepareD2dTargetRequest` | асинхронно, `fcs2` | `fscp.v2.d2dTargetPrepared` → `command.completed` |
+| 25 | `fscp.v2.sendD2dRecovery` | `FscpV2SendD2dRecoveryRequest` | асинхронно, `fcs2` | `fscp.v2.d2dEnvelopeBuilt` → `command.completed` |
 
 #### FCS-2 (`fcs2`) behavior
 
-- **Feature gate.** Номера 12–22 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
+- **Feature gate.** Номера 12–25 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
   без неё тот же номер даёт `FFI_UNSUPPORTED_KIND` (−3), номер не переиспользуется и не
   смягчается до no-op (`an_unknown_command_kind_is_refused` в `flora_client_ffi/src/lib.rs`).
 - **Execution.** Команды идут на общий worker, подчиняются тому же in-flight limit (`FFI_ASYNC_INFLIGHT_LIMIT`
@@ -220,22 +229,95 @@ int32_t ffi_cancel(uint64_t request_id);
   `command.completed` `rejected` с `FFI_FSCP_IDENTITY_REBIND` (−12) и без result-события; wire не
   расшифровывается, plaintext не возникает, ничего не записывается. Код −12 зарезервирован только
   за этой командой, generic-отказ остаётся −11.
+- **Bootstrap.** `fscp.v2.bootstrapEpoch` (23) — mobile-first создание первой v2 primary epoch:
+  ядро само генерирует genesis material и backup passphrase (внутри Rust, passphrase не пересекает
+  bridge), отправляет точный `POST .../epochs` через `transport.request` с `operation:
+  "postEpochs"` и применяет epoch к owner-стору; ответ — событие `fscp.v2.bootstrapOutcome` (20) с
+  closed `status`/`code` и инвариантом §2.4. Транспортный сбой — `command.completed` `rejected` +
+  `FFI_FSCP_ERROR` без result-события (pending сохраняется для повтора).
+- **D2D recovery source.** `fscp.v2.prepareD2dTarget` (24) — локальный resolve/fingerprint цели
+  §10.4 по публичной registry-вью (target bundle/status, опциональные approve record и
+  approver bundle/status); стор не требуется, наружу уходят `deviceUuid`, `deviceKeyId` и
+  `fingerprintHex` (64 lowercase hex). `fscp.v2.sendD2dRecovery` (25) — сборка публичного
+  `DeviceToDeviceRecoveryEnvelopeV2` из material/epoch-стора owner-а по подтверждённому
+  `confirmationHex`; неверный fingerprint или revoked target отклоняются ядром без
+  result-события (`FFI_FSCP_ERROR`). `trustedDeviceApprovalToken` намеренно не входит в
+  bridge-запрос: хост хранит его у себя и отправляет рядом с envelope в `POST .../recover-key`.
+  Нарушение пары `approverBundle` ↔ `approverStatus` и malformed payload отклоняются на границе
+  `FFI_INVALID_ARGUMENT` до помещения в worker.
 - **Replay.** Завершённый `requestId` повторно отдаёт то же result-событие и `command.completed`
   (`a_completed_v2_request_id_replays_its_event`).
 
-### 2.4. Bridge schema v9
+### 2.4. Bridge schema v11
 
-Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 9`), Rust-константа
-`BRIDGE_SCHEMA_VERSION = 9` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1, DTO
-генерируются из схемы (`cargo run -p flora-contracts-schema -- generate`), ручные зеркала запрещены.
+Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 11`), Rust-константа
+`BRIDGE_SCHEMA_VERSION = 11` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1,
+DTO генерируются из схемы (`cargo run -p flora-contracts-schema -- generate`), ручные зеркала
+запрещены.
 
 - Аддитивная цепь: v2 — асинхронные результаты FSCP и transport seam, v3 — material lifecycle и
   опциональный sign-out wipe, v4 — FCS-2 directed-session surface (`fscp.v2.*` с событиями
   material/session/sent/received), v5 — read surface device-бандлов (`fscp.v2.deviceBundles` с
   событием `fscp.v2.bundles`), v6 — safety number v2 и exact-wire send retry, v7 — подпись
   device-approval, v8 — проверенная sender identity и D54-вердикт на `fscp.v2.received`, v9 —
-  применение D2D recovery envelope (`fscp.v2.applyD2dEnvelope`/`fscp.v2.d2dApplied`). Ранние
-  DTO, kind-номера и layouts не менялись.
+  применение D2D recovery envelope (`fscp.v2.applyD2dEnvelope`/`fscp.v2.d2dApplied`), v10 —
+  mobile-first bootstrap первой v2 primary epoch (`fscp.v2.bootstrapEpoch`/`fscp.v2.bootstrapOutcome`)
+  и операция транспорта `postEpochs`, v11 — D2D-источник восстановления с активного устройства
+  (`fscp.v2.prepareD2dTarget`/`fscp.v2.d2dTargetPrepared` и
+  `fscp.v2.sendD2dRecovery`/`fscp.v2.d2dEnvelopeBuilt`). Ранние DTO, kind-номера и layouts не
+  менялись.
+- Новые `$defs` v11: enum `FscpV2StoredDeviceStatus` (`pending|active|revoked`);
+  `FscpV2PrepareD2dTargetRequest` (закрытый: `userUuid`, `keyEpochId`, `targetDeviceUuid`,
+  `targetDeviceKeyId`, `targetBundle` — JSON-объект, `targetStatus`, `approveRecord`: object|null,
+  `approverBundle`: object|null, `approverStatus`: `FscpV2StoredDeviceStatus|null`);
+  `FscpV2D2dTargetPreparedDto` (закрытый: `requestId`, `deviceUuid`/`deviceKeyId` — непустые
+  строки, `fingerprintHex` — ровно 64 lowercase hex); `FscpV2SendD2dRecoveryRequest` (закрытый:
+  `ownerUserUuid`, `userUuid`, `keyEpochId`, `targetDeviceUuid`, `targetDeviceKeyId`,
+  `targetBundle`, `targetStatus`, `approveRecord`, `approverBundle`, `approverStatus`,
+  `recoveryRequestId`, `confirmationHex` — 12 полей; поля `trustedDeviceApprovalToken` нет:
+  токен остаётся у хоста и уходит в `POST .../recover-key` отдельно) и
+  `FscpV2D2dEnvelopeBuiltDto` (закрытый: `requestId`, `recoveryRequestId` — непустая строка,
+  `envelope` — точный публичный `DeviceToDeviceRecoveryEnvelopeV2` JSON-объект). Инвариант пары:
+  `approverBundle` и `approverStatus` присутствуют или `null` вместе (генерируемый serde его не
+  выражает; отклоняется в `runtime.rs` как `FFI_INVALID_ARGUMENT` и повторно ядром). Команды 24
+  (`fscp.v2.prepareD2dTarget`) и 25 (`fscp.v2.sendD2dRecovery`), события 21
+  (`fscp.v2.d2dTargetPrepared`) и 22 (`fscp.v2.d2dEnvelopeBuilt`); `COUNT = 22`,
+  `all_events_mask = 0x3fffff`, `FFI_ABI_VERSION` — 1.
+- Native v11: `prepare_d2d_target_v2_native` работает поверх локального адаптера публичных
+  полей запроса и не открывает ни material, ни owner-стор; `NativeV2Stores::send_d2d_recovery`
+  повторяет web-порт `send_d2d_recovery_with_rng` (material/epoch owner-а, `applied_epochs`,
+  DM-метаданные сохранённых сессий, salt 32 B/nonce 24 B из fail-closed OS CSPRNG,
+  `D2dUserConfirmationV2::confirmed(confirmationHex)`, `build_d2d_recovery_v2`) и отдаёт только
+  публичный envelope; ошибки ядра — `command.completed` `rejected` + `FFI_FSCP_ERROR` без
+  result-события.
+- Новые `$defs` v10: `FscpV2BootstrapEpochRequest` (закрытый: `ownerUserUuid`, `deviceUuid`,
+  `newKeyEpochId`, `idempotencyKey`, `uxConfirmationId`, `signedPreKeyId`, `oneTimePreKeyIds` —
+  0..=48 уникальных UUID-строк, `backupKeyId`, `createdAt`, `updatedAt`; ни одного поля
+  passphrase/token/secret), `FscpV2BootstrapOutcomeDto` (закрытый: `requestId`, `ownerUserUuid`,
+  `status`: `bootstrapped|rejected`, `newKeyEpochId`: string|null, `code`: closed код или null),
+  enum `FscpV2BootstrapStatus` (`bootstrapped|rejected`) и enum `FscpV2BootstrapOutcomeCode`
+  (`notAllowed|stepUpRequired|revisionConflict|epochMismatch|identityConflict|unsupportedVersion|
+  kdfNotAllowed|unknown`); в `BridgeTransportOperation` добавлена операция `postEpochs`. Инвариант
+  исхода: `bootstrapped` ⇒ `newKeyEpochId != null` и `code == null`; `rejected` ⇒
+  `newKeyEpochId == null` и `code != null` (проверяется валидатором моста и TS-слоем). Команда 23
+  (`fscp.v2.bootstrapEpoch`) и событие 20 (`fscp.v2.bootstrapOutcome`); `COUNT = 20`,
+  `all_events_mask = 0xfffff`, `FFI_ABI_VERSION` — 1.
+- Mobile-first bootstrap (`fcs2`): `flora_client_native::bootstrap_epoch_v2_native` для
+  `NativeV2Stores` повторяет web-оркестрацию `bootstrap_epoch_with`: pending bootstrap сначала
+  ретраится через API, иначе `check_proof_presence(NotInitialized)`, `clear_device_material` +
+  `ensure_device_material` (genesis material из fail-closed OS CSPRNG),
+  `BackupAccountIdentityKeysV2`/`RotationDevicePublicKeysV2` (`preview_key: None`),
+  `BackupSealParamsV2::backup_defaults` (16 B salt, 24 B nonce), 32-байтовый root key и passphrase
+  32 random bytes → unpadded base64url. Passphrase генерируется внутри Rust, живёт в `Zeroizing`
+  только для seal-вызова ядра и не возвращается в outcome/event/logs и не пересекает bridge.
+  Исход `POST /api/messaging/e2e/epochs` идёт через host transport seam операцией `postEpochs`
+  (`transport.request` → `transport.response`): `200/201/204` → accepted; `4xx` с JSON
+  `{"code":"messaging.e2e...."}` классифицируется `classify_epoch_rotation_code_v2` (неизвестный
+  код → `unknown`); сеть/таймаут/протокол → `TransportError`, pending остаётся для повтора.
+  `bootstrapped` применяет epoch/device record в `NativeV2Stores` (active bundle genesis-устройства
+  доступен через `deviceBundles`), `rejected` историю не меняет (терминальный `notAllowed` снимает
+  pending). Отказ до типизированного исхода (сеть, malformed spec) — `command.completed` `rejected`
+  + `FFI_FSCP_ERROR` (−11) без result-события.
 - Новые `$defs` v9: `FscpV2ApplyD2dEnvelopeRequest` (закрытый: `ownerUserUuid`,
   `recoveryRequestId`, `sourceDeviceUuid`, `expiresAtUnixSeconds` — неотрицательные Unix-секунды
   int64, `envelope` и `sourceBundle` — ненулевые JSON-объекты) и `FscpV2D2dAppliedDto`

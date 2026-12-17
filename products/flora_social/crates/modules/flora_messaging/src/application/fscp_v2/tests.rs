@@ -51,7 +51,7 @@ use crate::application::test_ports::{
     StubProfiles, lazy_pool,
 };
 use crate::application::{ConversationService, SendMessageError};
-use crate::infrastructure::{E2eProofTokens, FrankingRepo, MessagingRepo};
+use crate::infrastructure::{AutoApproveConsents, E2eProofTokens, FrankingRepo, MessagingRepo};
 
 const SENDER: Uuid = uuid::uuid!("11111111-1111-4111-8111-111111111111");
 const SENDER_DEVICE: Uuid = uuid::uuid!("22222222-2222-4222-8222-222222222222");
@@ -284,7 +284,39 @@ pub(super) fn send_service(store: Arc<FakeStore>, can_send: bool) -> FscpV2SendS
 }
 
 fn device_service(store: Arc<FakeStore>) -> FscpV2DeviceService {
-    FscpV2DeviceService::new(store, Arc::new(E2eProofTokens::disabled()))
+    FscpV2DeviceService::new(
+        store,
+        Arc::new(E2eProofTokens::disabled()),
+        None,
+        Arc::new(AutoApproveConsents::new()),
+    )
+}
+
+/// Minimal in-memory state for the HTTP route-level auto-approve-consent test:
+/// an active account with one pending device in `key_epoch_id`.
+pub(crate) fn auto_approve_route_store(
+    user_uuid: Uuid,
+    key_epoch_id: Uuid,
+    device_uuid: Uuid,
+) -> Arc<dyn FscpV2Store> {
+    let mut state = FakeState::default();
+    state.accounts.insert(
+        user_uuid,
+        FscpV2AccountState {
+            state: "Active".into(),
+            freeze: false,
+        },
+    );
+    state.records.push(record(
+        user_uuid,
+        key_epoch_id,
+        device_uuid,
+        device_key_id_v2(&user_uuid, &device_uuid, &key_epoch_id),
+        DeviceKeyStatusV2::Pending,
+        1,
+        json!({}),
+    ));
+    store(state)
 }
 
 fn franking_service() -> Arc<FrankingService> {
@@ -3085,8 +3117,8 @@ fn list_pending_devices_maps_owner_rows_derives_key_ids_and_sorts_by_device_uuid
     }
     let service = device_service(store(state));
 
-    let dto =
-        block_on(service.list_pending_devices(SENDER, SENDER_EPOCH)).expect("pending devices");
+    let dto = block_on(service.list_pending_devices(SENDER, SENDER_EPOCH, now()))
+        .expect("pending devices");
     let devices: Vec<_> = dto
         .devices
         .iter()
@@ -3120,7 +3152,8 @@ fn list_pending_devices_maps_owner_rows_derives_key_ids_and_sorts_by_device_uuid
                     "deviceUuid": high.to_string(),
                     "deviceKeyId": device_key_id_v2(&SENDER, &high, &SENDER_EPOCH).to_string(),
                 },
-            ]
+            ],
+            "autoApproveDeviceUuids": []
         })
     );
 }
@@ -3153,14 +3186,14 @@ fn list_pending_devices_is_owner_and_epoch_scoped_and_empty_without_rows() {
     ));
     let service = device_service(store(state));
 
-    let own = block_on(service.list_pending_devices(SENDER, SENDER_EPOCH))
+    let own = block_on(service.list_pending_devices(SENDER, SENDER_EPOCH, now()))
         .expect("owner pending devices");
     assert!(
         own.devices.is_empty(),
         "foreign/other-epoch pending rows leaked: {own:?}"
     );
 
-    let foreign = block_on(service.list_pending_devices(foreign_owner, SENDER_EPOCH))
+    let foreign = block_on(service.list_pending_devices(foreign_owner, SENDER_EPOCH, now()))
         .expect("foreign pending devices");
     assert_eq!(
         foreign
@@ -3171,7 +3204,7 @@ fn list_pending_devices_is_owner_and_epoch_scoped_and_empty_without_rows() {
         vec![foreign_pending]
     );
 
-    let wrong_epoch = block_on(service.list_pending_devices(foreign_owner, OTHER_EPOCH))
+    let wrong_epoch = block_on(service.list_pending_devices(foreign_owner, OTHER_EPOCH, now()))
         .expect("wrong-epoch pending devices");
     assert!(wrong_epoch.devices.is_empty());
 }

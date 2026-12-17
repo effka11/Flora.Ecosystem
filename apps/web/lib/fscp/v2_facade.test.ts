@@ -362,26 +362,30 @@ test("receiveV2 returns the plain outcome for opened, stored and dropped and per
   }
 });
 
-test("receiveV2 queues one first-contact warning and never duplicates it", async () => {
+test("receiveV2 ignores a first-contact identity verdict and persists", async () => {
   const calls = install(freshCalls(), {
     checkedReceive: () =>
       checkedReceiveOutcome("opened", '{"body":"hi"}', "firstContact", true),
   });
 
-  await receiveV2(` ${OWNER.toUpperCase()} `, RECEIVE_REQUEST);
+  const result = await receiveV2(` ${OWNER.toUpperCase()} `, RECEIVE_REQUEST);
   await receiveV2(OWNER, RECEIVE_REQUEST);
 
-  assert.deepEqual(drainV2IdentityWarnings(OWNER), [
-    { peerUserUuid: PEER, senderDeviceUuid: PEER_DEVICE, kind: "firstContact" },
-  ]);
+  assert.deepEqual(result, { outcome: "opened", plaintextJson: '{"body":"hi"}' });
   assert.deepEqual(drainV2IdentityWarnings(OWNER), []);
   assert.deepEqual(calls.order, ["receiveChecked", "persist", "receiveChecked", "persist"]);
 });
 
-test("receiveV2 queues nothing for bound and absent identities", async () => {
-  for (const identity of ["bound", null] as const) {
+test("receiveV2 queues nothing for bound, first-contact and absent identities", async () => {
+  for (const identity of ["bound", "firstContact", null] as const) {
     install(freshCalls(), {
-      checkedReceive: () => checkedReceiveOutcome("opened", '{"body":"hi"}', identity),
+      checkedReceive: () =>
+        checkedReceiveOutcome(
+          "opened",
+          '{"body":"hi"}',
+          identity,
+          identity === "firstContact",
+        ),
     });
 
     await receiveV2(OWNER, RECEIVE_REQUEST);
@@ -405,7 +409,6 @@ test("receiveV2 queues a rebind warning and rethrows the same error without pers
   await assert.rejects(receiveV2(OWNER, RECEIVE_REQUEST), (error: unknown) => error === rebind);
 
   assert.deepEqual(drainV2IdentityWarnings(OWNER), [
-    { peerUserUuid: PEER, senderDeviceUuid: PEER_DEVICE, kind: "firstContact" },
     { peerUserUuid: PEER, senderDeviceUuid: PEER_DEVICE, kind: "rebind" },
   ]);
   assert.deepEqual(calls.order, ["receiveChecked", "persist", "receiveChecked"]);
@@ -461,16 +464,18 @@ test("receiveV2Preview propagates a rebind error without persist or warning", as
 
 test("drainV2IdentityWarnings isolates owners and ignores a blank owner", async () => {
   const other = "33333333-3333-4333-8333-333333333333";
+  const rebind = new FscpV2FacadeError("rebind", FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind);
   install(freshCalls(), {
-    checkedReceive: () =>
-      checkedReceiveOutcome("opened", '{"body":"hi"}', "firstContact", true),
+    checkedReceive: () => {
+      throw rebind;
+    },
   });
 
-  await receiveV2(OWNER, RECEIVE_REQUEST);
-  await receiveV2(other, RECEIVE_REQUEST);
+  await assert.rejects(receiveV2(OWNER, RECEIVE_REQUEST), (error: unknown) => error === rebind);
+  await assert.rejects(receiveV2(other, RECEIVE_REQUEST), (error: unknown) => error === rebind);
 
   assert.deepEqual(drainV2IdentityWarnings(OWNER), [
-    { peerUserUuid: PEER, senderDeviceUuid: PEER_DEVICE, kind: "firstContact" },
+    { peerUserUuid: PEER, senderDeviceUuid: PEER_DEVICE, kind: "rebind" },
   ]);
   assert.deepEqual(drainV2IdentityWarnings(OWNER), []);
   assert.equal(drainV2IdentityWarnings(other).length, 1);
@@ -478,13 +483,18 @@ test("drainV2IdentityWarnings isolates owners and ignores a blank owner", async 
 });
 
 test("the identity warning queue keeps the newest 100 entries", async () => {
+  const rebind = new FscpV2FacadeError("rebind", FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind);
   install(freshCalls(), {
-    checkedReceive: () =>
-      checkedReceiveOutcome("opened", '{"body":"hi"}', "firstContact", true),
+    checkedReceive: () => {
+      throw rebind;
+    },
   });
 
   for (let index = 0; index <= 100; index += 1) {
-    await receiveV2(OWNER, { ...RECEIVE_REQUEST, senderDeviceUuid: `device-${index}` });
+    await assert.rejects(
+      receiveV2(OWNER, { ...RECEIVE_REQUEST, senderDeviceUuid: `device-${index}` }),
+      (error: unknown) => error === rebind,
+    );
   }
 
   const warnings = drainV2IdentityWarnings(OWNER);
@@ -494,16 +504,18 @@ test("the identity warning queue keeps the newest 100 entries", async () => {
 });
 
 test("forgetV2Facades and the harness reset clear queued identity warnings", async () => {
+  const rebind = new FscpV2FacadeError("rebind", FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind);
   install(freshCalls(), {
-    checkedReceive: () =>
-      checkedReceiveOutcome("opened", '{"body":"hi"}', "firstContact", true),
+    checkedReceive: () => {
+      throw rebind;
+    },
   });
 
-  await receiveV2(OWNER, RECEIVE_REQUEST);
+  await assert.rejects(receiveV2(OWNER, RECEIVE_REQUEST), (error: unknown) => error === rebind);
   forgetV2Facades();
   assert.deepEqual(drainV2IdentityWarnings(OWNER), []);
 
-  await receiveV2(OWNER, RECEIVE_REQUEST);
+  await assert.rejects(receiveV2(OWNER, RECEIVE_REQUEST), (error: unknown) => error === rebind);
   setFscpV2FacadeHarnessForTests(null);
   assert.deepEqual(drainV2IdentityWarnings(OWNER), []);
 });

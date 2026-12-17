@@ -37,14 +37,18 @@ use std::future::Future;
 
 use flora_client::TransportError;
 use fscp_client::v2::{
-    ActiveDeviceBundleV2, D2dBuildInputV2, D2dEpochInputV2, D2dRecoverySignerV2, D2dSealParamsV2,
-    D2dTargetPrivateKeysV2, D2dTargetV2, D2dUserConfirmationV2, DeviceApproveApproverStatusV2,
-    DeviceApproveError, DeviceApproveRecordContextV2, DeviceApproveRecordV2,
-    DeviceApproveVerifierV2, build_d2d_recovery_v2, encode_base64url_v2, open_d2d_recovery_v2,
-    resolve_d2d_target_v2,
+    ActiveDeviceBundleV2, D2dRecoverySignerV2, D2dTargetPrivateKeysV2,
+    DeviceApproveApproverStatusV2, DeviceApproveError, DeviceApproveRecordContextV2,
+    DeviceApproveRecordV2, DeviceApproveVerifierV2, encode_base64url_v2, open_d2d_recovery_v2,
 };
+// The D2D source-side build types and the §10.1 session entry are re-exported so native
+// adapters reach them through this orchestration crate without a direct `fscp-client` edge.
 pub use fscp_client::v2::{
-    D2dEpochMaterialV2, D2dRecoveryError, D2dTargetExpectationV2, OpenedD2dRecoveryV2,
+    BackupAccountIdentityKeysV2, BackupSessionEntryV2, BuiltD2dRecoveryV2, D2dBuildInputV2,
+    D2dEpochInputV2, D2dEpochMaterialV2, D2dRecoveryError, D2dRecoveryPhraseReasonV2,
+    D2dSealParamsV2, D2dTargetApprovalV2, D2dTargetExpectationV2, D2dTargetFingerprintV2,
+    D2dTargetV2, D2dUserConfirmationV2, OpenedD2dRecoveryV2, build_d2d_recovery_v2,
+    resolve_d2d_target_v2,
 };
 use serde_json::Value;
 use time::OffsetDateTime;

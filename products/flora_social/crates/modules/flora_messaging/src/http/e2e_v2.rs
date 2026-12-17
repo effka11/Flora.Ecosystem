@@ -14,9 +14,9 @@ use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use flora_messaging_contracts::{
-    ApproveDeviceV2RequestDto, CreateEpochV2RequestDto, FscpV2ErrorCode,
-    PostDeviceRecoveryEnvelopeRequestDto, PreKeyLeaseRequestV2Dto, PutKeyBackupV2RequestDto,
-    RecoveryBackupV2Dto, UnlockCompleteV2RequestDto, UserDeviceKeyV2Dto,
+    ApproveDeviceV2RequestDto, AutoApproveConsentV2RequestDto, CreateEpochV2RequestDto,
+    FscpV2ErrorCode, PostDeviceRecoveryEnvelopeRequestDto, PreKeyLeaseRequestV2Dto,
+    PutKeyBackupV2RequestDto, RecoveryBackupV2Dto, UnlockCompleteV2RequestDto, UserDeviceKeyV2Dto,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -238,6 +238,35 @@ pub async fn approve_device(
     }
 }
 
+/// `POST .../epochs/{keyEpochId}/devices/{deviceUuid}/auto-approve-consent`
+/// (fcs2): records a short-lived consent that lets the pending device appear in
+/// `pending-devices.autoApproveDeviceUuids` after a fresh step-up.
+pub async fn register_auto_approve_consent(
+    State(state): State<MessagingState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((key_epoch_id, device_uuid)): Path<(Uuid, Uuid)>,
+    body: Result<Json<AutoApproveConsentV2RequestDto>, JsonRejection>,
+) -> Response {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return body_rejected("auto-approve-consent", rejection),
+    };
+    match state
+        .fscp_v2_devices
+        .register_auto_approve_consent(
+            user.0,
+            key_epoch_id,
+            device_uuid,
+            request,
+            OffsetDateTime::now_utc(),
+        )
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(reject) => lifecycle_reject(reject),
+    }
+}
+
 /// `GET .../devices/{deviceId}/approve` (G1): the approve record for the
 /// pending-target D2D. Owner-scoped read; another account gets `404` without an
 /// existence leak.
@@ -284,7 +313,7 @@ pub async fn list_pending_devices(
 ) -> Response {
     match state
         .fscp_v2_devices
-        .list_pending_devices(user.0, key_epoch_id)
+        .list_pending_devices(user.0, key_epoch_id, OffsetDateTime::now_utc())
         .await
     {
         Ok(dto) => Json(dto).into_response(),

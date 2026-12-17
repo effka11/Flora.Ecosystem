@@ -407,25 +407,44 @@ mod tests {
                     command(command_kind::FSCP_V2_APPLY_D2D_ENVELOPE, 4, b"{}"),
                     FFI_UNSUPPORTED_KIND
                 );
+                assert_eq!(
+                    command(command_kind::FSCP_V2_BOOTSTRAP_EPOCH, 5, b"{}"),
+                    FFI_UNSUPPORTED_KIND
+                );
+                assert_eq!(
+                    command(command_kind::FSCP_V2_PREPARE_D2D_TARGET, 6, b"{}"),
+                    FFI_UNSUPPORTED_KIND
+                );
+                assert_eq!(
+                    command(command_kind::FSCP_V2_SEND_D2D_RECOVERY, 7, b"{}"),
+                    FFI_UNSUPPORTED_KIND
+                );
             }
         });
     }
 
     #[test]
-    fn the_d2d_event_kind_is_subscribable_and_the_next_kind_is_not() {
+    fn the_d2d_envelope_built_event_kind_is_subscribable_and_the_next_kind_is_not() {
         scoped(|| {
             extern "C" fn noop(_user_data: *mut c_void) {}
             let id = flora_ffi_subscribe(
-                event_mask(event_kind::FSCP_V2_D2D_APPLIED),
+                event_mask(event_kind::FSCP_V2_D2D_ENVELOPE_BUILT),
                 Some(noop),
                 std::ptr::null_mut(),
             );
-            assert_ne!(id, 0, "event kind 19 is a defined subscription bit");
+            assert_ne!(id, 0, "event kind 22 is a defined subscription bit");
             assert_eq!(flora_ffi_unsubscribe(id), FFI_OK);
+            let previous = flora_ffi_subscribe(
+                event_mask(event_kind::FSCP_V2_D2D_TARGET_PREPARED),
+                Some(noop),
+                std::ptr::null_mut(),
+            );
+            assert_ne!(previous, 0, "event kind 21 is a defined subscription bit");
+            assert_eq!(flora_ffi_unsubscribe(previous), FFI_OK);
             assert_eq!(
-                flora_ffi_subscribe(1 << 19, Some(noop), std::ptr::null_mut()),
+                flora_ffi_subscribe(1 << 22, Some(noop), std::ptr::null_mut()),
                 0,
-                "event kind 20 is undefined"
+                "event kind 23 is undefined"
             );
         });
     }
@@ -2357,7 +2376,7 @@ mod tests {
                     "the preview reuses the receive bridge DTO"
                 );
 
-                // The command table gained kind 21; 19 stays in it and 23 is outside.
+                // The command table gained kinds 24 and 25; 19 stays in it and 26 is outside.
                 let retry = serde_json::json!({
                     "ownerUserUuid": sent.facts_a.user_uuid,
                     "messageUuid": MESSAGE_UUID,
@@ -2370,7 +2389,7 @@ mod tests {
                 );
                 let frames = wait_for_completion(607);
                 assert_eq!(frames_of(&frames, event_kind::FSCP_V2_SEND_RETRY).len(), 1);
-                assert_eq!(command(23, 608, b"{}"), FFI_UNSUPPORTED_KIND);
+                assert_eq!(command(26, 608, b"{}"), FFI_UNSUPPORTED_KIND);
             });
         }
 
@@ -2772,9 +2791,9 @@ mod tests {
             scoped(|| {
                 assert_eq!(handshake(1), FFI_OK);
                 assert_eq!(
-                    command(23, 71, b"{}"),
+                    command(26, 71, b"{}"),
                     FFI_UNSUPPORTED_KIND,
-                    "the command table ends at fscp.v2.applyD2dEnvelope"
+                    "the command table ends at fscp.v2.sendD2dRecovery"
                 );
                 assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
                 let oversized = vec![b'x'; FFI_MAX_PAYLOAD + 1];
@@ -3075,6 +3094,252 @@ mod tests {
             });
         }
 
+        const BOOTSTRAP_IDEMPOTENCY: &str = "1192f3a4-5b6c-7d8e-9f01-0000000007a1";
+        const BOOTSTRAP_UX_CONFIRMATION: &str = "1192f3a4-5b6c-7d8e-9f01-0000000007a2";
+        const BOOTSTRAP_BACKUP_KEY: &str = "1192f3a4-5b6c-7d8e-9f01-0000000007a3";
+        const BOOTSTRAP_PREKEY_1: &str = "1192f3a4-5b6c-7d8e-9f01-0000000007a4";
+        const BOOTSTRAP_PREKEY_2: &str = "1192f3a4-5b6c-7d8e-9f01-0000000007a5";
+
+        fn bootstrap_request(
+            owner: &str,
+            device: &str,
+            epoch: &str,
+            signed_pre_key_id: &str,
+        ) -> serde_json::Value {
+            serde_json::json!({
+                "ownerUserUuid": owner,
+                "deviceUuid": device,
+                "newKeyEpochId": epoch,
+                "idempotencyKey": BOOTSTRAP_IDEMPOTENCY,
+                "uxConfirmationId": BOOTSTRAP_UX_CONFIRMATION,
+                "signedPreKeyId": signed_pre_key_id,
+                "oneTimePreKeyIds": [BOOTSTRAP_PREKEY_1, BOOTSTRAP_PREKEY_2],
+                "backupKeyId": BOOTSTRAP_BACKUP_KEY,
+                "createdAt": CREATED_AT,
+                "updatedAt": CREATED_AT,
+            })
+        }
+
+        fn bootstrap_accepted_response(request: &serde_json::Value) -> serde_json::Value {
+            ok_response(&request["transportId"], 204, None)
+        }
+
+        fn bootstrap_step_up_response(request: &serde_json::Value) -> serde_json::Value {
+            ok_response(
+                &request["transportId"],
+                403,
+                Some(r#"{"code":"messaging.e2e.epochs.step_up_required"}"#),
+            )
+        }
+
+        fn bootstrap_unknown_refusal_response(request: &serde_json::Value) -> serde_json::Value {
+            ok_response(
+                &request["transportId"],
+                409,
+                Some(r#"{"code":"messaging.e2e.epochs.future_refusal"}"#),
+            )
+        }
+
+        #[test]
+        fn the_bootstrap_epoch_command_creates_the_first_epoch_through_the_transport() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let request = bootstrap_request(A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_BOOTSTRAP_EPOCH,
+                        901,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = drive_async(901, bootstrap_accepted_response);
+
+                let transports = frames_of(&frames, event_kind::TRANSPORT_REQUEST);
+                assert_eq!(transports.len(), 1);
+                assert_eq!(transports[0]["operation"], "postEpochs");
+                assert!(transports[0]["subject"].is_null());
+                let body: serde_json::Value = serde_json::from_str(
+                    transports[0]["body"]
+                        .as_str()
+                        .expect("the postEpochs request carries JSON text"),
+                )
+                .expect("the transport body is JSON");
+                assert_eq!(body["newKeyEpochId"], A_EPOCH);
+                assert_eq!(body["idempotencyKey"], BOOTSTRAP_IDEMPOTENCY);
+                assert_eq!(body["uxConfirmationId"], BOOTSTRAP_UX_CONFIRMATION);
+                assert_eq!(body["newDeviceKeyBundle"]["deviceUuid"], A_DEVICE);
+                assert!(
+                    !transports[0].to_string().contains("passphrase"),
+                    "the passphrase never crosses the bridge: {}",
+                    transports[0]
+                );
+                assert!(
+                    !transports[0].to_string().contains("rootKeyBase64Url"),
+                    "the epoch root key never crosses the bridge: {}",
+                    transports[0]
+                );
+
+                let outcomes = frames_of(&frames, event_kind::FSCP_V2_BOOTSTRAP_OUTCOME);
+                assert_eq!(outcomes.len(), 1);
+                assert_eq!(outcomes[0]["requestId"], 901);
+                assert_eq!(outcomes[0]["ownerUserUuid"], A_USER);
+                assert_eq!(outcomes[0]["status"], "bootstrapped");
+                assert_eq!(outcomes[0]["newKeyEpochId"], A_EPOCH);
+                assert!(outcomes[0]["code"].is_null());
+                assert_eq!(
+                    completion_for(&frames, 901).expect("completion")["status"],
+                    "ok"
+                );
+
+                let store = v2_store(A_USER).expect("the bootstrap created the owner store");
+                let store = store.lock().unwrap_or_else(|poison| poison.into_inner());
+                let material = store
+                    .device_material()
+                    .expect("the store is readable")
+                    .expect("the genesis device material is stored");
+                assert_eq!(material.device_uuid().to_string(), A_DEVICE);
+                assert_eq!(material.key_epoch_id().to_string(), A_EPOCH);
+                let bundles = store.device_bundles().expect("both public bundles verify");
+                assert_eq!(bundles.active["deviceUuid"], A_DEVICE);
+                assert_eq!(bundles.active["keyEpochId"], A_EPOCH);
+                assert_eq!(
+                    bundles.active["oneTimePreKeys"].as_array().map(Vec::len),
+                    Some(2)
+                );
+            });
+        }
+
+        #[test]
+        fn the_bootstrap_epoch_command_maps_a_step_up_refusal_to_the_closed_code() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+
+                let step_up = bootstrap_request(A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_BOOTSTRAP_EPOCH,
+                        902,
+                        &payload(&step_up)
+                    ),
+                    FFI_OK
+                );
+                let frames = drive_async(902, bootstrap_step_up_response);
+                let outcomes = frames_of(&frames, event_kind::FSCP_V2_BOOTSTRAP_OUTCOME);
+                assert_eq!(outcomes.len(), 1);
+                assert_eq!(outcomes[0]["requestId"], 902);
+                assert_eq!(outcomes[0]["ownerUserUuid"], A_USER);
+                assert_eq!(outcomes[0]["status"], "rejected");
+                assert!(outcomes[0]["newKeyEpochId"].is_null());
+                assert_eq!(outcomes[0]["code"], "stepUpRequired");
+                assert_eq!(
+                    completion_for(&frames, 902).expect("completion")["status"],
+                    "ok"
+                );
+            });
+        }
+
+        #[test]
+        fn the_bootstrap_epoch_command_maps_an_unknown_refusal_to_unknown() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+
+                let unknown = bootstrap_request(C_USER, C_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_BOOTSTRAP_EPOCH,
+                        903,
+                        &payload(&unknown)
+                    ),
+                    FFI_OK
+                );
+                let frames = drive_async(903, bootstrap_unknown_refusal_response);
+                let outcomes = frames_of(&frames, event_kind::FSCP_V2_BOOTSTRAP_OUTCOME);
+                assert_eq!(outcomes.len(), 1);
+                assert_eq!(outcomes[0]["requestId"], 903);
+                assert_eq!(outcomes[0]["ownerUserUuid"], C_USER);
+                assert_eq!(outcomes[0]["status"], "rejected");
+                assert!(outcomes[0]["newKeyEpochId"].is_null());
+                assert_eq!(outcomes[0]["code"], "unknown");
+                assert_eq!(
+                    completion_for(&frames, 903).expect("completion")["status"],
+                    "ok"
+                );
+            });
+        }
+
+        #[test]
+        fn a_bootstrap_transport_failure_and_a_malformed_request_are_rejected_without_an_outcome_event()
+         {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+
+                let request = bootstrap_request(A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_BOOTSTRAP_EPOCH,
+                        904,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = drive_async(904, timeout_response);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_BOOTSTRAP_OUTCOME).is_empty(),
+                    "a transport failure produces no outcome event"
+                );
+                let completion = completion_for(&frames, 904).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+
+                let duplicate = {
+                    let mut duplicate =
+                        bootstrap_request(B_USER, B_DEVICE, B_EPOCH, B_SIGNED_PRE_KEY);
+                    duplicate["oneTimePreKeyIds"] =
+                        serde_json::json!([BOOTSTRAP_PREKEY_1, BOOTSTRAP_PREKEY_1]);
+                    payload(&duplicate)
+                };
+                let too_many = {
+                    let mut too_many =
+                        bootstrap_request(B_USER, B_DEVICE, B_EPOCH, B_SIGNED_PRE_KEY);
+                    too_many["oneTimePreKeyIds"] = serde_json::Value::Array(
+                        (0..49_u64)
+                            .map(|index| {
+                                serde_json::json!(format!(
+                                    "2192f3a4-5b6c-7d8e-9f01-0000000000{index:02x}"
+                                ))
+                            })
+                            .collect(),
+                    );
+                    payload(&too_many)
+                };
+                for (request_id, malformed) in
+                    [(905_u64, b"{}".to_vec()), (906, duplicate), (907, too_many)]
+                {
+                    assert_eq!(
+                        command(
+                            command_kind::FSCP_V2_BOOTSTRAP_EPOCH,
+                            request_id,
+                            &malformed
+                        ),
+                        FFI_OK
+                    );
+                    let frames = wait_for_completion(request_id);
+                    assert!(
+                        frames_of(&frames, event_kind::FSCP_V2_BOOTSTRAP_OUTCOME).is_empty(),
+                        "a malformed request produces no outcome event"
+                    );
+                    let completion = completion_for(&frames, request_id).expect("completion");
+                    assert_eq!(completion["status"], "rejected");
+                    assert_eq!(completion["errorCode"], FFI_INVALID_ARGUMENT);
+                }
+            });
+        }
+
         #[test]
         fn signing_out_with_wipe_clears_the_v2_store() {
             scoped(|| {
@@ -3113,6 +3378,306 @@ mod tests {
                 // ...and the next epoch generates a different deviceKeyId.
                 let second = ensure(84, A_USER, A_DEVICE, A_EPOCH_NEXT, A_SIGNED_PRE_KEY);
                 assert_ne!(second.device_key_id, first.device_key_id);
+            });
+        }
+
+        const D2D_RECOVERY_REQUEST_ID: &str = "0192f3a4-5b6c-7d8e-9f01-000000000b01";
+
+        struct D2dTargetFacts {
+            device_uuid: String,
+            device_key_id: String,
+            bundle: serde_json::Value,
+        }
+
+        /// An active target material of the same owner and epoch, built in a throwaway local
+        /// store so the runtime store stays untouched.
+        fn d2d_target_facts() -> D2dTargetFacts {
+            let store = flora_client_native::NativeV2Stores::new(A_USER).expect("target store");
+            let material = store
+                .ensure_device_material(&flora_client_native::FscpV2DeviceMaterialSpecV2 {
+                    user_uuid: uuid::Uuid::parse_str(A_USER).expect("owner uuid"),
+                    device_uuid: uuid::Uuid::parse_str(APPROVAL_TARGET_DEVICE)
+                        .expect("target uuid"),
+                    key_epoch_id: uuid::Uuid::parse_str(A_EPOCH).expect("epoch uuid"),
+                    signed_pre_key_id: uuid::Uuid::parse_str(APPROVAL_TARGET_SIGNED_PRE_KEY)
+                        .expect("signed pre-key uuid"),
+                    one_time_pre_key_ids: Vec::new(),
+                })
+                .expect("target material");
+            D2dTargetFacts {
+                device_uuid: material.device_uuid().to_string(),
+                device_key_id: material.device_key_id().to_string(),
+                bundle: material
+                    .active_device_bundle()
+                    .expect("target active bundle"),
+            }
+        }
+
+        fn prepare_d2d_request(target: &D2dTargetFacts, status: &str) -> serde_json::Value {
+            serde_json::json!({
+                "userUuid": A_USER,
+                "keyEpochId": A_EPOCH,
+                "targetDeviceUuid": target.device_uuid,
+                "targetDeviceKeyId": target.device_key_id,
+                "targetBundle": target.bundle.clone(),
+                "targetStatus": status,
+                "approveRecord": null,
+                "approverBundle": null,
+                "approverStatus": null,
+            })
+        }
+
+        fn send_d2d_request(
+            target: &D2dTargetFacts,
+            status: &str,
+            confirmation_hex: &str,
+        ) -> serde_json::Value {
+            let mut request = prepare_d2d_request(target, status);
+            request["ownerUserUuid"] = serde_json::json!(A_USER);
+            request["recoveryRequestId"] = serde_json::json!(D2D_RECOVERY_REQUEST_ID);
+            request["confirmationHex"] = serde_json::json!(confirmation_hex);
+            request
+        }
+
+        #[test]
+        fn the_prepare_d2d_target_command_returns_a_fingerprint_without_a_store() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let target = d2d_target_facts();
+                assert!(
+                    v2_store(A_USER).is_none(),
+                    "prepare must not need an owner store"
+                );
+
+                let request = prepare_d2d_request(&target, "active");
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_PREPARE_D2D_TARGET,
+                        801,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(801);
+                let events = frames_of(&frames, event_kind::FSCP_V2_D2D_TARGET_PREPARED);
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0]["requestId"], 801);
+                assert_eq!(events[0]["deviceUuid"], target.device_uuid.as_str());
+                assert_eq!(events[0]["deviceKeyId"], target.device_key_id.as_str());
+                let fingerprint = events[0]["fingerprintHex"]
+                    .as_str()
+                    .expect("the prepared fingerprint");
+                assert_eq!(fingerprint.len(), 64);
+                assert!(
+                    fingerprint
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                    "{fingerprint}"
+                );
+                assert_eq!(
+                    completion_for(&frames, 801).expect("completion")["status"],
+                    "ok"
+                );
+                assert!(v2_store(A_USER).is_none(), "prepare created no owner store");
+
+                let mut bad_pair = prepare_d2d_request(&target, "active");
+                bad_pair["approverStatus"] = serde_json::json!("active");
+                let unknown_status = prepare_d2d_request(&target, "suspended");
+                for (request_id, malformed) in [
+                    (802_u64, serde_json::json!({})),
+                    (803, bad_pair),
+                    (804, unknown_status),
+                ] {
+                    assert_eq!(
+                        command(
+                            command_kind::FSCP_V2_PREPARE_D2D_TARGET,
+                            request_id,
+                            &payload(&malformed)
+                        ),
+                        FFI_OK
+                    );
+                    let frames = wait_for_completion(request_id);
+                    assert!(
+                        frames_of(&frames, event_kind::FSCP_V2_D2D_TARGET_PREPARED).is_empty(),
+                        "a malformed prepare request produces no result event"
+                    );
+                    let completion = completion_for(&frames, request_id).expect("completion");
+                    assert_eq!(completion["status"], "rejected");
+                    assert_eq!(completion["errorCode"], FFI_INVALID_ARGUMENT);
+                }
+
+                let revoked = prepare_d2d_request(&target, "revoked");
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_PREPARE_D2D_TARGET,
+                        805,
+                        &payload(&revoked)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(805);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_D2D_TARGET_PREPARED).is_empty(),
+                    "a revoked target produces no result event"
+                );
+                let completion = completion_for(&frames, 805).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+            });
+        }
+
+        #[test]
+        fn the_send_d2d_recovery_command_returns_the_public_envelope_only() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                // Bootstrap the owner's genesis device so the store holds applied epoch
+                // material to wrap into the recovery envelope.
+                let bootstrap = bootstrap_request(A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_BOOTSTRAP_EPOCH,
+                        811,
+                        &payload(&bootstrap)
+                    ),
+                    FFI_OK
+                );
+                let frames = drive_async(811, bootstrap_accepted_response);
+                assert_eq!(
+                    frames_of(&frames, event_kind::FSCP_V2_BOOTSTRAP_OUTCOME).len(),
+                    1
+                );
+
+                let target = d2d_target_facts();
+                let prepare = prepare_d2d_request(&target, "active");
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_PREPARE_D2D_TARGET,
+                        812,
+                        &payload(&prepare)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(812);
+                let prepared = frames_of(&frames, event_kind::FSCP_V2_D2D_TARGET_PREPARED);
+                assert_eq!(prepared.len(), 1);
+                let fingerprint = prepared[0]["fingerprintHex"]
+                    .as_str()
+                    .expect("the prepared fingerprint")
+                    .to_owned();
+
+                let send = send_d2d_request(&target, "active", &fingerprint);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SEND_D2D_RECOVERY,
+                        813,
+                        &payload(&send)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(813);
+                let built = frames_of(&frames, event_kind::FSCP_V2_D2D_ENVELOPE_BUILT);
+                assert_eq!(built.len(), 1);
+                assert_eq!(built[0]["requestId"], 813);
+                assert_eq!(built[0]["recoveryRequestId"], D2D_RECOVERY_REQUEST_ID);
+                let envelope = &built[0]["envelope"];
+                assert!(envelope.is_object());
+                assert_eq!(envelope["version"], 2);
+                assert_eq!(envelope["recoveryRequestId"], D2D_RECOVERY_REQUEST_ID);
+                assert_eq!(envelope["targetDeviceUuid"], target.device_uuid.as_str());
+                assert_eq!(envelope["targetDeviceKeyId"], target.device_key_id.as_str());
+                assert_eq!(envelope["sourceDeviceUuid"], A_DEVICE);
+                assert_eq!(envelope["userUuid"], A_USER);
+                let rendered = built[0].to_string();
+                assert!(!rendered.contains("PrivateKey"), "{rendered}");
+                assert!(
+                    !rendered.contains("trustedDeviceApprovalToken"),
+                    "{rendered}"
+                );
+                assert_eq!(
+                    completion_for(&frames, 813).expect("completion")["status"],
+                    "ok"
+                );
+
+                // A confirmation that is not the target fingerprint is refused by the kernel.
+                let wrong = send_d2d_request(&target, "active", &"0".repeat(64));
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SEND_D2D_RECOVERY,
+                        814,
+                        &payload(&wrong)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(814);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_D2D_ENVELOPE_BUILT).is_empty(),
+                    "a wrong confirmation produces no result event"
+                );
+                let completion = completion_for(&frames, 814).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+
+                // A revoked target is refused by the kernel.
+                let revoked = send_d2d_request(&target, "revoked", &fingerprint);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SEND_D2D_RECOVERY,
+                        815,
+                        &payload(&revoked)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(815);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_D2D_ENVELOPE_BUILT).is_empty(),
+                    "a revoked target produces no result event"
+                );
+                let completion = completion_for(&frames, 815).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+
+                // The approval token is not part of the bridge request and is refused.
+                let mut with_token = send.clone();
+                with_token["trustedDeviceApprovalToken"] =
+                    serde_json::json!("token-must-not-cross");
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SEND_D2D_RECOVERY,
+                        816,
+                        &payload(&with_token)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(816);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_D2D_ENVELOPE_BUILT).is_empty(),
+                    "a payload carrying the approval token produces no result event"
+                );
+                let completion = completion_for(&frames, 816).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_INVALID_ARGUMENT);
+
+                // The approver pair invariant is refused at the boundary.
+                let mut bad_pair = send_d2d_request(&target, "active", &fingerprint);
+                bad_pair["approverStatus"] = serde_json::json!("active");
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SEND_D2D_RECOVERY,
+                        817,
+                        &payload(&bad_pair)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(817);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_D2D_ENVELOPE_BUILT).is_empty(),
+                    "a bad approver pair produces no result event"
+                );
+                let completion = completion_for(&frames, 817).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_INVALID_ARGUMENT);
             });
         }
     }

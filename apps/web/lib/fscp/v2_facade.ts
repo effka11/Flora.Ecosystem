@@ -185,9 +185,9 @@ export async function sendV2(
  * Gate, verify and decrypt one inbound DM with the D54 identity check, then persist the
  * replay/ratchet state.
  *
- * The public answer stays the plain receive outcome: the identity verdict is recorded out-of-band
- * for {@link drainV2IdentityWarnings}. A `senderIdentityRebind` failure is queued as a `rebind`
- * warning and rethrown unchanged, so the caller keeps the typed code-11 flow.
+ * The public answer stays the plain receive outcome. Only a `senderIdentityRebind` failure is
+ * queued as a `rebind` warning for {@link drainV2IdentityWarnings} and rethrown unchanged, so the
+ * caller keeps the typed code-11 flow; a `firstContact` verdict is not warned about.
  */
 export async function receiveV2(
   ownerUserUuid: string,
@@ -209,13 +209,6 @@ export async function receiveV2(
       });
     }
     throw error;
-  }
-  if (checked.identity === "firstContact" && checked.keyChangeWarning) {
-    recordV2IdentityWarning(ownerUserUuid, {
-      peerUserUuid: request.senderUserUuid,
-      senderDeviceUuid: request.senderDeviceUuid,
-      kind: "firstContact",
-    });
   }
   await facade.persist();
   return { outcome: checked.outcome, plaintextJson: checked.plaintextJson };

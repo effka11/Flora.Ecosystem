@@ -9,7 +9,8 @@
  * - `GET /api/messaging/devices/{deviceUuid}/approve` -> `DeviceApprovalV2ResponseDto` (sealed
  *   seven-field record) or `404`.
  * - `GET /api/messaging/e2e/epochs/{keyEpochId}/pending-devices` -> `{ devices: [{ deviceUuid,
- *   deviceKeyId }] }`.
+ *   deviceKeyId }], autoApproveDeviceUuids?: string[] }`; an absent `autoApproveDeviceUuids`
+ *   defaults to `[]`.
  * - `POST /api/messaging/e2e/epochs/{keyEpochId}/devices/{deviceUuid}/approve` with
  *   `ApproveDeviceV2RequestDto` -> `ApproveDeviceResponseDto`.
  * - `POST /api/messaging/e2e/epochs/{keyEpochId}/devices/{deviceUuid}/recover-key` with
@@ -52,8 +53,11 @@ export type V2DeviceApprovalReadV2 =
   | Readonly<{ found: false }>
   | Readonly<{ found: true; record: V2DeviceApprovalRecordV2 }>;
 
-/** Pending devices of one primary epoch. */
-export type V2PendingDevices = Readonly<{ devices: UserDeviceRefV2[] }>;
+/** Pending devices of one primary epoch plus the devices the server may auto-approve. */
+export type V2PendingDevices = Readonly<{
+  devices: UserDeviceRefV2[];
+  autoApproveDeviceUuids: string[];
+}>;
 
 /** Answer of the approve POST with the optional short-lived trusted-device token normalized. */
 export type V2ApproveDeviceResponse = Readonly<{
@@ -110,6 +114,9 @@ function hasOnlyKeys(record: Record<string, unknown>, keys: readonly string[]): 
 function normalizeId(value: string): string {
   return value.trim().toLowerCase();
 }
+
+/** Canonical 8-4-4-4-12 hex UUID, case-insensitive. */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function readJson(response: Response): Promise<unknown> {
   try {
@@ -173,12 +180,40 @@ function parseApprovalRecordV2(raw: unknown): V2DeviceApprovalRecordV2 {
   };
 }
 
+function parseAutoApproveDeviceUuidsV2(raw: Record<string, unknown>): string[] {
+  if (!Object.prototype.hasOwnProperty.call(raw, "autoApproveDeviceUuids")) return [];
+  const value = raw.autoApproveDeviceUuids;
+  if (!Array.isArray(value)) {
+    throw new Error("FCS2 v2 D2D API: autoApproveDeviceUuids must be an array.");
+  }
+  const seen = new Set<string>();
+  const uuids: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") {
+      throw new Error("FCS2 v2 D2D API: autoApproveDeviceUuids entries must be UUID strings.");
+    }
+    const normalized = normalizeId(entry);
+    if (!UUID_PATTERN.test(normalized)) {
+      throw new Error("FCS2 v2 D2D API: autoApproveDeviceUuids entries must be UUID strings.");
+    }
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    uuids.push(normalized);
+  }
+  return uuids;
+}
+
 function parsePendingDevicesV2(raw: unknown): V2PendingDevices {
   if (!isRecord(raw)) {
     throw new Error("FCS2 v2 D2D API: pending devices response must be a JSON object.");
   }
-  if (!hasExactKeys(raw, ["devices"])) {
-    throw new Error("FCS2 v2 D2D API: pending devices response must contain exactly devices.");
+  if (
+    !Object.prototype.hasOwnProperty.call(raw, "devices") ||
+    !hasOnlyKeys(raw, ["devices", "autoApproveDeviceUuids"])
+  ) {
+    throw new Error(
+      "FCS2 v2 D2D API: pending devices response must contain devices and an optional autoApproveDeviceUuids.",
+    );
   }
   if (!Array.isArray(raw.devices)) {
     throw new Error("FCS2 v2 D2D API: devices must be an array.");
@@ -194,7 +229,8 @@ function parsePendingDevicesV2(raw: unknown): V2PendingDevices {
       deviceKeyId: requireNonEmptyString(entry.deviceKeyId, "devices[].deviceKeyId"),
     };
   });
-  return { devices };
+  const autoApproveDeviceUuids = parseAutoApproveDeviceUuidsV2(raw);
+  return { devices, autoApproveDeviceUuids };
 }
 
 function parseOptionalNonBlankString(

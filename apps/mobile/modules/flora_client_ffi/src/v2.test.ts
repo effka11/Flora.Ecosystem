@@ -12,13 +12,19 @@ import type {
   FloraClientFfiFrame,
   FloraClientFfiNativeModule,
   FscpV2ApplyD2dEnvelopeRequest,
+  FscpV2BootstrapEpochRequest,
+  FscpV2BootstrapOutcomeDto,
   FscpV2D2dAppliedDto,
+  FscpV2D2dEnvelopeBuiltDto,
+  FscpV2D2dTargetPreparedDto,
   FscpV2DeviceBundlesRequest,
   FscpV2EstablishInboundRequest,
   FscpV2EstablishOutboundRequest,
   FscpV2MaterialEnsureRequest,
+  FscpV2PrepareD2dTargetRequest,
   FscpV2ReceiveDmRequest,
   FscpV2SafetyNumberRequest,
+  FscpV2SendD2dRecoveryRequest,
   FscpV2SendDmRequest,
   FscpV2SendRetryRequest,
   FscpV2SignDeviceApprovalRequest,
@@ -189,6 +195,38 @@ const APPLY_D2D_REQUEST: FscpV2ApplyD2dEnvelopeRequest = {
   sourceBundle: { bundleRevision: 2, deviceKeyId: "source-device-key" },
 };
 
+const BOOTSTRAP_REQUEST: FscpV2BootstrapEpochRequest = {
+  ownerUserUuid: "owner-1",
+  deviceUuid: "device-1",
+  newKeyEpochId: "epoch-new",
+  idempotencyKey: "idem-1",
+  uxConfirmationId: "ux-1",
+  signedPreKeyId: "signed-pre-key-1",
+  oneTimePreKeyIds: ["pre-key-1", "pre-key-2"],
+  backupKeyId: "backup-1",
+  createdAt: "2026-12-17T10:11:12.123Z",
+  updatedAt: "2026-12-17T10:11:12.125Z",
+};
+
+const PREPARE_D2D_REQUEST: FscpV2PrepareD2dTargetRequest = {
+  userUuid: "owner-1",
+  keyEpochId: "epoch-1",
+  targetDeviceUuid: "target-device",
+  targetDeviceKeyId: "target-device-key",
+  targetBundle: { deviceUuid: "target-device", deviceKeyId: "target-device-key" },
+  targetStatus: "pending",
+  approveRecord: { approvingDeviceUuid: "approver" },
+  approverBundle: { deviceUuid: "approver", deviceKeyId: "approver-key" },
+  approverStatus: "active",
+};
+
+const SEND_D2D_REQUEST: FscpV2SendD2dRecoveryRequest = {
+  ownerUserUuid: "owner-1",
+  ...PREPARE_D2D_REQUEST,
+  recoveryRequestId: "recovery-request-1",
+  confirmationHex: "0123456789abcdef".repeat(4),
+};
+
 function materialState(requestId: number) {
   return {
     deviceKeyId: "device-key-1",
@@ -259,6 +297,33 @@ function d2dAppliedDto(requestId: number): FscpV2D2dAppliedDto {
   };
 }
 
+function bootstrapOutcomeDto(requestId: number): FscpV2BootstrapOutcomeDto {
+  return {
+    requestId,
+    ownerUserUuid: "owner-1",
+    status: "bootstrapped",
+    newKeyEpochId: "epoch-new",
+    code: null,
+  };
+}
+
+function d2dTargetPreparedDto(requestId: number): FscpV2D2dTargetPreparedDto {
+  return {
+    requestId,
+    deviceUuid: "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
+    deviceKeyId: "6b7c8d9e-0f1a-4b2c-8d3e-4f5a6b7c8d9e",
+    fingerprintHex: "0123456789abcdef".repeat(4),
+  };
+}
+
+function d2dEnvelopeBuiltDto(requestId: number): FscpV2D2dEnvelopeBuiltDto {
+  return {
+    requestId,
+    recoveryRequestId: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+    envelope: { version: 2, recoveryRequestId: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d" },
+  };
+}
+
 function completed(requestId: number, status: "ok" | "rejected" | "cancelled", errorCode: number | null = null, error: string | null = null) {
   return frame(EVENT_KIND.commandCompleted, { requestId, status, errorCode, error });
 }
@@ -281,8 +346,11 @@ describe("the v2 command layer", () => {
       eventMask(EVENT_KIND.fscpV2DeviceApproval) |
       eventMask(EVENT_KIND.fscpV2ReceivedPreview) |
       eventMask(EVENT_KIND.fscpV2D2dApplied) |
+      eventMask(EVENT_KIND.fscpV2BootstrapOutcome) |
+      eventMask(EVENT_KIND.fscpV2D2dTargetPrepared) |
+      eventMask(EVENT_KIND.fscpV2D2dEnvelopeBuilt) |
       eventMask(EVENT_KIND.commandCompleted);
-    expect(expectedMask).toBe(0x7fe08);
+    expect(expectedMask).toBe(0x3ffe08);
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenCalledWith(expectedMask);
     expect(native.listenerCount()).toBe(1);
@@ -1166,6 +1234,380 @@ describe("the v2 command layer", () => {
       expect(commands.pendingCount()).toBe(0);
       commands.dispose();
     }
+  });
+
+  it("correlates bootstrapEpoch by request id and serializes its exact ten public fields", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const outcome = commands.bootstrapEpoch(BOOTSTRAP_REQUEST);
+
+    expect(COMMAND_KIND.fscpV2BootstrapEpoch).toBe(23);
+    expect(EVENT_KIND.fscpV2BootstrapOutcome).toBe(20);
+    expect(native.commands).toEqual([
+      {
+        kind: COMMAND_KIND.fscpV2BootstrapEpoch,
+        requestId: 1,
+        payload: JSON.stringify(BOOTSTRAP_REQUEST),
+      },
+    ]);
+    expect(
+      Object.keys(JSON.parse(String(native.commands[0].payload)) as Record<string, unknown>),
+    ).toEqual([
+      "ownerUserUuid",
+      "deviceUuid",
+      "newKeyEpochId",
+      "idempotencyKey",
+      "uxConfirmationId",
+      "signedPreKeyId",
+      "oneTimePreKeyIds",
+      "backupKeyId",
+      "createdAt",
+      "updatedAt",
+    ]);
+    expect(String(native.commands[0].payload)).not.toContain("passphrase");
+    expect(commands.pendingCount()).toBe(1);
+
+    native.emit(frame(EVENT_KIND.fscpV2BootstrapOutcome, bootstrapOutcomeDto(1)));
+
+    await expect(outcome).resolves.toEqual(bootstrapOutcomeDto(1));
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
+  });
+
+  it("resolves a rejected bootstrap outcome with its closed refusal code", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const outcome = commands.bootstrapEpoch(BOOTSTRAP_REQUEST);
+    const rejected: FscpV2BootstrapOutcomeDto = {
+      requestId: 1,
+      ownerUserUuid: "owner-1",
+      status: "rejected",
+      newKeyEpochId: null,
+      code: "stepUpRequired",
+    };
+    native.emit(frame(EVENT_KIND.fscpV2BootstrapOutcome, rejected));
+
+    await expect(outcome).resolves.toEqual(rejected);
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
+  });
+
+  it("rejects malformed bootstrap outcomes without settling other pendings", async () => {
+    const bootstrapped = bootstrapOutcomeDto(1);
+    const badPayloads: readonly unknown[] = [
+      { ...bootstrapped, ownerUserUuid: "" },
+      { ...bootstrapped, ownerUserUuid: "   " },
+      { ...bootstrapped, ownerUserUuid: null },
+      { ...bootstrapped, status: "pending" },
+      { ...bootstrapped, status: null },
+      { ...bootstrapped, newKeyEpochId: null },
+      { ...bootstrapped, newKeyEpochId: "   " },
+      { ...bootstrapped, newKeyEpochId: 42 },
+      { ...bootstrapped, code: "unknown" },
+      { ...bootstrapped, code: "stepUpRequired" },
+      { ...bootstrapped, status: "rejected", newKeyEpochId: null, code: null },
+      { ...bootstrapped, status: "rejected", newKeyEpochId: null, code: "rebound" },
+      { ...bootstrapped, status: "rejected", newKeyEpochId: "epoch-1", code: "unknown" },
+      { ...bootstrapped, status: "rejected", code: "unknown" },
+      { ...bootstrapped, requestId: 999 },
+      { requestId: 1, ownerUserUuid: "owner-1", status: "bootstrapped" },
+    ];
+
+    for (const payload of badPayloads) {
+      const native = fakeNative();
+      const bridge = createFloraClientFfiBridge(native);
+      const commands = createFscpV2Commands(bridge);
+
+      const outcome = commands.bootstrapEpoch(BOOTSTRAP_REQUEST);
+      const sent = commands.sendDm(SEND_REQUEST);
+      let sentSettled = false;
+      void sent.then(() => {
+        sentSettled = true;
+      });
+
+      const assertion = expect(outcome).rejects.toMatchObject({ code: "malformed" });
+      native.emit(frame(EVENT_KIND.fscpV2BootstrapOutcome, payload));
+      await assertion;
+
+      await Promise.resolve();
+      expect(sentSettled).toBe(false);
+      expect(commands.pendingCount()).toBe(1);
+
+      native.emit(frame(EVENT_KIND.fscpV2Sent, sentDto(2)));
+      await expect(sent).resolves.toEqual(sentDto(2));
+      expect(commands.pendingCount()).toBe(0);
+      commands.dispose();
+    }
+  });
+
+  it("times out bootstrapEpoch and asks the core to cancel", async () => {
+    const native = fakeNative();
+    const cancel = vi.spyOn(native, "cancel");
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge, { timeoutMs: 5 });
+
+    await expect(commands.bootstrapEpoch(BOOTSTRAP_REQUEST)).rejects.toMatchObject({
+      code: "timeout",
+    });
+    expect(cancel).toHaveBeenCalledWith(1);
+    expect(commands.pendingCount()).toBe(0);
+  });
+
+  it("maps an unsupported kind for bootstrapEpoch to unsupported_kind without a pending", async () => {
+    const native = fakeNative();
+    native.command = () => FFI_STATUS.unsupportedKind;
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const error = await commands
+      .bootstrapEpoch(BOOTSTRAP_REQUEST)
+      .catch((value: unknown) => value);
+
+    expect(error).toBeInstanceOf(FscpV2BridgeError);
+    expect(error).toMatchObject({
+      code: "unsupported_kind",
+      ffiStatus: FFI_STATUS.unsupportedKind,
+      errorCode: null,
+    });
+    expect(commands.pendingCount()).toBe(0);
+  });
+
+  it("maps a command.completed rejection for bootstrapEpoch to FscpV2BridgeError", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const promise = commands.bootstrapEpoch(BOOTSTRAP_REQUEST);
+    native.emit(completed(1, "rejected", FFI_STATUS.fscpError, "bootstrap transport failed"));
+    const error = await promise.catch((value: unknown) => value);
+
+    expect(error).toBeInstanceOf(FscpV2BridgeError);
+    expect(error).toMatchObject({
+      code: "rejected",
+      ffiStatus: FFI_STATUS.fscpError,
+      errorCode: FFI_STATUS.fscpError,
+    });
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
+  });
+
+  it("correlates prepareD2dTarget by request id and serializes the exact nine fields", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const prepared = commands.prepareD2dTarget(PREPARE_D2D_REQUEST);
+
+    expect(COMMAND_KIND.fscpV2PrepareD2dTarget).toBe(24);
+    expect(EVENT_KIND.fscpV2D2dTargetPrepared).toBe(21);
+    expect(native.commands).toEqual([
+      {
+        kind: COMMAND_KIND.fscpV2PrepareD2dTarget,
+        requestId: 1,
+        payload: JSON.stringify(PREPARE_D2D_REQUEST),
+      },
+    ]);
+    const serialized = JSON.parse(String(native.commands[0].payload)) as Record<string, unknown>;
+    expect(Object.keys(serialized)).toEqual([
+      "userUuid",
+      "keyEpochId",
+      "targetDeviceUuid",
+      "targetDeviceKeyId",
+      "targetBundle",
+      "targetStatus",
+      "approveRecord",
+      "approverBundle",
+      "approverStatus",
+    ]);
+    expect(Object.keys(serialized)).toHaveLength(9);
+    expect(String(native.commands[0].payload)).not.toContain("trustedDeviceApprovalToken");
+    expect(commands.pendingCount()).toBe(1);
+
+    native.emit(frame(EVENT_KIND.fscpV2D2dTargetPrepared, d2dTargetPreparedDto(1)));
+
+    await expect(prepared).resolves.toEqual(d2dTargetPreparedDto(1));
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
+  });
+
+  it("correlates sendD2dRecovery by request id and serializes the exact twelve fields", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const built = commands.sendD2dRecovery(SEND_D2D_REQUEST);
+
+    expect(COMMAND_KIND.fscpV2SendD2dRecovery).toBe(25);
+    expect(EVENT_KIND.fscpV2D2dEnvelopeBuilt).toBe(22);
+    expect(native.commands).toEqual([
+      {
+        kind: COMMAND_KIND.fscpV2SendD2dRecovery,
+        requestId: 1,
+        payload: JSON.stringify(SEND_D2D_REQUEST),
+      },
+    ]);
+    const serialized = JSON.parse(String(native.commands[0].payload)) as Record<string, unknown>;
+    expect(Object.keys(serialized)).toHaveLength(12);
+    expect(Object.keys(serialized)).toEqual([
+      "ownerUserUuid",
+      "userUuid",
+      "keyEpochId",
+      "targetDeviceUuid",
+      "targetDeviceKeyId",
+      "targetBundle",
+      "targetStatus",
+      "approveRecord",
+      "approverBundle",
+      "approverStatus",
+      "recoveryRequestId",
+      "confirmationHex",
+    ]);
+    expect(String(native.commands[0].payload)).not.toContain("trustedDeviceApprovalToken");
+    expect(commands.pendingCount()).toBe(1);
+
+    native.emit(frame(EVENT_KIND.fscpV2D2dEnvelopeBuilt, d2dEnvelopeBuiltDto(1)));
+
+    await expect(built).resolves.toEqual(d2dEnvelopeBuiltDto(1));
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
+  });
+
+  it("rejects malformed prepared-target payloads without settling other pendings", async () => {
+    const good = d2dTargetPreparedDto(1);
+    const badPayloads: readonly unknown[] = [
+      { ...good, requestId: 999 },
+      { ...good, deviceUuid: "" },
+      { ...good, deviceUuid: "   " },
+      { ...good, deviceUuid: null },
+      { ...good, deviceKeyId: "" },
+      { ...good, deviceKeyId: 42 },
+      { ...good, fingerprintHex: "" },
+      { ...good, fingerprintHex: "0123456789ABCDEF".repeat(4) },
+      { ...good, fingerprintHex: "0123456789abcdef".repeat(4).slice(1) },
+      { ...good, fingerprintHex: null },
+    ];
+
+    for (const payload of badPayloads) {
+      const native = fakeNative();
+      const bridge = createFloraClientFfiBridge(native);
+      const commands = createFscpV2Commands(bridge);
+
+      const prepared = commands.prepareD2dTarget(PREPARE_D2D_REQUEST);
+      const sent = commands.sendDm(SEND_REQUEST);
+      let sentSettled = false;
+      void sent.then(() => {
+        sentSettled = true;
+      });
+
+      const assertion = expect(prepared).rejects.toMatchObject({ code: "malformed" });
+      native.emit(frame(EVENT_KIND.fscpV2D2dTargetPrepared, payload));
+      await assertion;
+
+      await Promise.resolve();
+      expect(sentSettled).toBe(false);
+      expect(commands.pendingCount()).toBe(1);
+
+      native.emit(frame(EVENT_KIND.fscpV2Sent, sentDto(2)));
+      await expect(sent).resolves.toEqual(sentDto(2));
+      expect(commands.pendingCount()).toBe(0);
+      commands.dispose();
+    }
+  });
+
+  it("rejects malformed envelope-built payloads without settling other pendings", async () => {
+    const good = d2dEnvelopeBuiltDto(1);
+    const badPayloads: readonly unknown[] = [
+      { ...good, requestId: 999 },
+      { ...good, recoveryRequestId: "" },
+      { ...good, recoveryRequestId: "   " },
+      { ...good, recoveryRequestId: null },
+      { ...good, recoveryRequestId: 42 },
+      { ...good, envelope: null },
+      { ...good, envelope: "sealed" },
+      { ...good, envelope: [] },
+      { requestId: 1, recoveryRequestId: "recovery-request-1" },
+    ];
+
+    for (const payload of badPayloads) {
+      const native = fakeNative();
+      const bridge = createFloraClientFfiBridge(native);
+      const commands = createFscpV2Commands(bridge);
+
+      const built = commands.sendD2dRecovery(SEND_D2D_REQUEST);
+      const sent = commands.sendDm(SEND_REQUEST);
+      let sentSettled = false;
+      void sent.then(() => {
+        sentSettled = true;
+      });
+
+      const assertion = expect(built).rejects.toMatchObject({ code: "malformed" });
+      native.emit(frame(EVENT_KIND.fscpV2D2dEnvelopeBuilt, payload));
+      await assertion;
+
+      await Promise.resolve();
+      expect(sentSettled).toBe(false);
+      expect(commands.pendingCount()).toBe(1);
+
+      native.emit(frame(EVENT_KIND.fscpV2Sent, sentDto(2)));
+      await expect(sent).resolves.toEqual(sentDto(2));
+      expect(commands.pendingCount()).toBe(0);
+      commands.dispose();
+    }
+  });
+
+  it("maps a command.completed rejection for sendD2dRecovery to FscpV2BridgeError", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const promise = commands.sendD2dRecovery(SEND_D2D_REQUEST);
+    native.emit(completed(1, "rejected", FFI_STATUS.fscpError, "d2d send failed"));
+    const error = await promise.catch((value: unknown) => value);
+
+    expect(error).toBeInstanceOf(FscpV2BridgeError);
+    expect(error).toMatchObject({
+      code: "rejected",
+      ffiStatus: FFI_STATUS.fscpError,
+      errorCode: FFI_STATUS.fscpError,
+    });
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
+  });
+
+  it("maps an unsupported kind for prepareD2dTarget to unsupported_kind without a pending", async () => {
+    const native = fakeNative();
+    native.command = () => FFI_STATUS.unsupportedKind;
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const error = await commands
+      .prepareD2dTarget(PREPARE_D2D_REQUEST)
+      .catch((value: unknown) => value);
+
+    expect(error).toBeInstanceOf(FscpV2BridgeError);
+    expect(error).toMatchObject({
+      code: "unsupported_kind",
+      ffiStatus: FFI_STATUS.unsupportedKind,
+      errorCode: null,
+    });
+    expect(commands.pendingCount()).toBe(0);
+  });
+
+  it("times out prepareD2dTarget and asks the core to cancel", async () => {
+    const native = fakeNative();
+    const cancel = vi.spyOn(native, "cancel");
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge, { timeoutMs: 5 });
+
+    await expect(commands.prepareD2dTarget(PREPARE_D2D_REQUEST)).rejects.toMatchObject({
+      code: "timeout",
+    });
+    expect(cancel).toHaveBeenCalledWith(1);
+    expect(commands.pendingCount()).toBe(0);
   });
 
   it("times out and asks the core to cancel", async () => {

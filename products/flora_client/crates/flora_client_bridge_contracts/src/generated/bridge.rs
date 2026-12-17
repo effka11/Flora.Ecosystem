@@ -588,7 +588,7 @@ impl ::std::convert::TryFrom<::std::string::String> for BridgeStateKind {
         value.parse()
     }
 }
-///The closed operation table of the host transport seam. The core names an operation, never a URL: the host glue owns the base origin, the path and the authorization header (ffi_abi.md 2.1). Ops map to /api/messaging/e2e/state (GET), /api/messaging/e2e/key-backup (GET/PUT), /api/auth/me/e2e-public-key (PUT), /api/auth/users/{uuid}/e2e-public-key (GET) and /api/fscp/epoch-check (POST).
+///The closed operation table of the host transport seam. The core names an operation, never a URL: the host glue owns the base origin, the path and the authorization header (ffi_abi.md 2.1). Ops map to /api/messaging/e2e/state (GET), /api/messaging/e2e/key-backup (GET/PUT), /api/auth/me/e2e-public-key (PUT), /api/auth/users/{uuid}/e2e-public-key (GET), /api/fscp/epoch-check (POST) and /api/messaging/e2e/epochs (POST).
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -614,6 +614,8 @@ pub enum BridgeTransportOperation {
     UserAgreementKey,
     #[serde(rename = "epochCheck")]
     EpochCheck,
+    #[serde(rename = "postEpochs")]
+    PostEpochs,
 }
 impl ::std::fmt::Display for BridgeTransportOperation {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -624,6 +626,7 @@ impl ::std::fmt::Display for BridgeTransportOperation {
             Self::AgreementKeyPut => f.write_str("agreementKey.put"),
             Self::UserAgreementKey => f.write_str("userAgreementKey"),
             Self::EpochCheck => f.write_str("epochCheck"),
+            Self::PostEpochs => f.write_str("postEpochs"),
         }
     }
 }
@@ -639,6 +642,7 @@ impl ::std::str::FromStr for BridgeTransportOperation {
             "agreementKey.put" => Ok(Self::AgreementKeyPut),
             "userAgreementKey" => Ok(Self::UserAgreementKey),
             "epochCheck" => Ok(Self::EpochCheck),
+            "postEpochs" => Ok(Self::PostEpochs),
             _ => Err("invalid value".into()),
         }
     }
@@ -1701,6 +1705,196 @@ pub struct FscpV2ApplyD2dEnvelopeRequest {
     #[serde(rename = "sourceDeviceUuid")]
     pub source_device_uuid: ::std::string::String,
 }
+///Payload of the fscp.v2.bootstrapEpoch command: the owner and genesis device ids of the first v2 primary epoch. The core generates the root key, backup salt/nonce and the client-only backup passphrase internally; no passphrase, token or private key field may cross the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2BootstrapEpochRequest {
+    ///backupKeyId of the first-epoch backup record.
+    #[serde(rename = "backupKeyId")]
+    pub backup_key_id: ::std::string::String,
+    ///createdAt of the new backup record (ISO-8601 UTC).
+    #[serde(rename = "createdAt")]
+    pub created_at: ::std::string::String,
+    ///Genesis device of the new epoch.
+    #[serde(rename = "deviceUuid")]
+    pub device_uuid: ::std::string::String,
+    ///Caller-generated idempotency key; retries reuse it.
+    #[serde(rename = "idempotencyKey")]
+    pub idempotency_key: ::std::string::String,
+    ///New primary v2 epoch to create.
+    #[serde(rename = "newKeyEpochId")]
+    pub new_key_epoch_id: ::std::string::String,
+    ///Signed one-time pre-key ids of the genesis device (0..=48, unique, distinct from the signed pre-key).
+    #[serde(rename = "oneTimePreKeyIds")]
+    pub one_time_pre_key_ids: ::std::vec::Vec<::std::string::String>,
+    ///Account owner; normalized inside the core.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///Signed pre-key id of the genesis device.
+    #[serde(rename = "signedPreKeyId")]
+    pub signed_pre_key_id: ::std::string::String,
+    ///updatedAt of this write (ISO-8601 UTC).
+    #[serde(rename = "updatedAt")]
+    pub updated_at: ::std::string::String,
+    ///Explicit UI confirmation id of the data-loss message.
+    #[serde(rename = "uxConfirmationId")]
+    pub ux_confirmation_id: ::std::string::String,
+}
+///Closed refusal vocabulary of the epoch bootstrap (fscp_v2.md 16), mapped from the kernel EpochRotationRejectV2: an unknown server code is reported as unknown.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2BootstrapOutcomeCode {
+    #[serde(rename = "notAllowed")]
+    NotAllowed,
+    #[serde(rename = "stepUpRequired")]
+    StepUpRequired,
+    #[serde(rename = "revisionConflict")]
+    RevisionConflict,
+    #[serde(rename = "epochMismatch")]
+    EpochMismatch,
+    #[serde(rename = "identityConflict")]
+    IdentityConflict,
+    #[serde(rename = "unsupportedVersion")]
+    UnsupportedVersion,
+    #[serde(rename = "kdfNotAllowed")]
+    KdfNotAllowed,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl ::std::fmt::Display for FscpV2BootstrapOutcomeCode {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::NotAllowed => f.write_str("notAllowed"),
+            Self::StepUpRequired => f.write_str("stepUpRequired"),
+            Self::RevisionConflict => f.write_str("revisionConflict"),
+            Self::EpochMismatch => f.write_str("epochMismatch"),
+            Self::IdentityConflict => f.write_str("identityConflict"),
+            Self::UnsupportedVersion => f.write_str("unsupportedVersion"),
+            Self::KdfNotAllowed => f.write_str("kdfNotAllowed"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2BootstrapOutcomeCode {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "notAllowed" => Ok(Self::NotAllowed),
+            "stepUpRequired" => Ok(Self::StepUpRequired),
+            "revisionConflict" => Ok(Self::RevisionConflict),
+            "epochMismatch" => Ok(Self::EpochMismatch),
+            "identityConflict" => Ok(Self::IdentityConflict),
+            "unsupportedVersion" => Ok(Self::UnsupportedVersion),
+            "kdfNotAllowed" => Ok(Self::KdfNotAllowed),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2BootstrapOutcomeCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2BootstrapOutcomeCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Payload of the fscp.v2.bootstrapOutcome event, correlated with the fscp.v2.bootstrapEpoch request_id: bootstrapped means newKeyEpochId is present and code is null; rejected means code is present and newKeyEpochId is null. No passphrase, key or backup plaintext ever crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2BootstrapOutcomeDto {
+    ///Closed refusal code for a rejected outcome; null for a bootstrapped outcome.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub code: ::std::option::Option<FscpV2BootstrapOutcomeCode>,
+    ///Created primary epoch for a bootstrapped outcome; null for a rejected outcome.
+    #[serde(
+        rename = "newKeyEpochId",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub new_key_epoch_id: ::std::option::Option<::std::string::String>,
+    ///Account owner the outcome belongs to.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///request_id of the fscp.v2.bootstrapEpoch command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+    pub status: FscpV2BootstrapStatus,
+}
+///Outcome status of the fscp.v2.bootstrapOutcome event: bootstrapped carries the new epoch id and no refusal code; rejected carries a closed refusal code and no epoch id (fscp_v2.md 3.5/3.6).
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2BootstrapStatus {
+    #[serde(rename = "bootstrapped")]
+    Bootstrapped,
+    #[serde(rename = "rejected")]
+    Rejected,
+}
+impl ::std::fmt::Display for FscpV2BootstrapStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Bootstrapped => f.write_str("bootstrapped"),
+            Self::Rejected => f.write_str("rejected"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2BootstrapStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "bootstrapped" => Ok(Self::Bootstrapped),
+            "rejected" => Ok(Self::Rejected),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2BootstrapStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2BootstrapStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///Payload of the fscp.v2.deviceApproval event, correlated with the fscp.v2.signDeviceApproval request_id (ADR-27, fscp_v2.md 3.4): the approving device and both signature halves over the exact device-approve preimage. Private key material never crosses the bridge.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -1977,6 +2171,51 @@ pub struct FscpV2MaterialStateDto {
     ///request_id of the fscp.v2.materialEnsure command.
     #[serde(rename = "requestId")]
     pub request_id: u64,
+}
+///Payload of the fscp.v2.prepareD2dTarget command: the public target registry view (target bundle and status, optional approve record and optional approver bundle/status) that the native core resolves and fingerprints locally without reading any store material. No private key, passphrase, token or recovery confirmation crosses the bridge; approverBundle and approverStatus are present or null together.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2PrepareD2dTargetRequest {
+    ///Device-approve v2 record of a pending target; null when the target needs none.
+    #[serde(
+        rename = "approveRecord",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub approve_record: ::std::option::Option<
+        ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    >,
+    ///Active public device bundle of the approving device; null when no approver is named.
+    #[serde(
+        rename = "approverBundle",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub approver_bundle: ::std::option::Option<
+        ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    >,
+    ///Registry lifecycle of the approving device; null exactly when approverBundle is null.
+    #[serde(
+        rename = "approverStatus",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub approver_status: ::std::option::Option<FscpV2StoredDeviceStatus>,
+    ///Key epoch of the recovery.
+    #[serde(rename = "keyEpochId")]
+    pub key_epoch_id: ::std::string::String,
+    ///Published pending or active public device bundle of the target.
+    #[serde(rename = "targetBundle")]
+    pub target_bundle: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ///deviceKeyId of the target in the recovery epoch.
+    #[serde(rename = "targetDeviceKeyId")]
+    pub target_device_key_id: ::std::string::String,
+    ///Device being recovered.
+    #[serde(rename = "targetDeviceUuid")]
+    pub target_device_uuid: ::std::string::String,
+    ///Registry lifecycle of the target device.
+    #[serde(rename = "targetStatus")]
+    pub target_status: FscpV2StoredDeviceStatus,
+    ///Account both devices belong to.
+    #[serde(rename = "userUuid")]
+    pub user_uuid: ::std::string::String,
 }
 ///Payload of the fscp.v2.receiveDm command: the exact fscp2: wire plus the verified sender facts. The core owns the replay gate, verification, unwrap and both persistence writes.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -2268,6 +2507,60 @@ impl ::std::convert::TryFrom<::std::string::String> for FscpV2SendAttemptOutcome
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+///Payload of the fscp.v2.sendD2dRecovery command: the owner whose stored material seals the 10.4 recovery envelope, the public target/approver view, the recoveryRequestId and the confirmed target fingerprint. The trusted-device approval token is not part of this bridge request: the host keeps it and posts it beside the returned envelope to POST .../recover-key. No private key or passphrase crosses the bridge; approverBundle and approverStatus are present or null together.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SendD2dRecoveryRequest {
+    ///Device-approve v2 record of a pending target; null when the target needs none.
+    #[serde(
+        rename = "approveRecord",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub approve_record: ::std::option::Option<
+        ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    >,
+    ///Active public device bundle of the approving device; null when no approver is named.
+    #[serde(
+        rename = "approverBundle",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub approver_bundle: ::std::option::Option<
+        ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    >,
+    ///Registry lifecycle of the approving device; null exactly when approverBundle is null.
+    #[serde(
+        rename = "approverStatus",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub approver_status: ::std::option::Option<FscpV2StoredDeviceStatus>,
+    ///Target fingerprint the user confirmed; the kernel refuses a mismatch.
+    #[serde(rename = "confirmationHex")]
+    pub confirmation_hex: ::std::string::String,
+    ///Key epoch of the recovery.
+    #[serde(rename = "keyEpochId")]
+    pub key_epoch_id: ::std::string::String,
+    ///Owner whose stored device material seals the recovery envelope.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///recoveryRequestId the built envelope is bound to.
+    #[serde(rename = "recoveryRequestId")]
+    pub recovery_request_id: ::std::string::String,
+    ///Published pending or active public device bundle of the target.
+    #[serde(rename = "targetBundle")]
+    pub target_bundle: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ///deviceKeyId of the target in the recovery epoch.
+    #[serde(rename = "targetDeviceKeyId")]
+    pub target_device_key_id: ::std::string::String,
+    ///Device being recovered.
+    #[serde(rename = "targetDeviceUuid")]
+    pub target_device_uuid: ::std::string::String,
+    ///Registry lifecycle of the target device.
+    #[serde(rename = "targetStatus")]
+    pub target_status: FscpV2StoredDeviceStatus,
+    ///Account both devices belong to.
+    #[serde(rename = "userUuid")]
+    pub user_uuid: ::std::string::String,
 }
 ///Payload of the fscp.v2.sendDm command: everything the native host hands over to build, sign and persist one directed-session DM. plaintext is the compact envelope JSON object (6.2); the message text never appears in an event.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -2565,6 +2858,65 @@ pub struct FscpV2SignDeviceApprovalRequest {
     #[serde(rename = "ownerUserUuid")]
     pub owner_user_uuid: ::std::string::String,
 }
+///Registry lifecycle of a device in one key epoch (mirror of the kernel FscpV2StoredDeviceStatus, fscp_v2.md 10.4): pending awaits approval, active is approved, revoked is closed; any other literal is refused.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2StoredDeviceStatus {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "revoked")]
+    Revoked,
+}
+impl ::std::fmt::Display for FscpV2StoredDeviceStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Pending => f.write_str("pending"),
+            Self::Active => f.write_str("active"),
+            Self::Revoked => f.write_str("revoked"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2StoredDeviceStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            "active" => Ok(Self::Active),
+            "revoked" => Ok(Self::Revoked),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2StoredDeviceStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2StoredDeviceStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///Payload of the fscp.v2.d2dApplied event, correlated with the fscp.v2.applyD2dEnvelope request_id: the server-visible recoveryRequestId and the number of epochs applied in the one atomic transaction. Private key material and ratchet state never cross the bridge.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -2578,6 +2930,272 @@ pub struct FscpV2d2dAppliedDto {
     ///request_id of the fscp.v2.applyD2dEnvelope command.
     #[serde(rename = "requestId")]
     pub request_id: u64,
+}
+///Payload of the fscp.v2.d2dEnvelopeBuilt event, correlated with the fscp.v2.sendD2dRecovery request_id: the recoveryRequestId and the exact public DeviceToDeviceRecoveryEnvelopeV2 JSON object the host posts to POST .../recover-key. No private key, ratchet state or approval token crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2d2dEnvelopeBuiltDto {
+    ///Exact public D2D recovery envelope JSON object for POST .../recover-key.
+    pub envelope: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ///recoveryRequestId the built envelope is bound to.
+    #[serde(rename = "recoveryRequestId")]
+    pub recovery_request_id: FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId,
+    ///request_id of the fscp.v2.sendD2dRecovery command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+}
+///recoveryRequestId the built envelope is bound to.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId(::std::string::String);
+impl ::std::ops::Deref for FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId>
+for ::std::string::String {
+    fn from(value: FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Payload of the fscp.v2.d2dTargetPrepared event, correlated with the fscp.v2.prepareD2dTarget request_id: the verified target ids and the 64-character lowercase hex fingerprint the user confirms before any recovery envelope is built. No private key, ratchet state or token crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2d2dTargetPreparedDto {
+    ///deviceKeyId of the verified target device.
+    #[serde(rename = "deviceKeyId")]
+    pub device_key_id: FscpV2d2dTargetPreparedDtoDeviceKeyId,
+    ///deviceUuid of the verified target device.
+    #[serde(rename = "deviceUuid")]
+    pub device_uuid: FscpV2d2dTargetPreparedDtoDeviceUuid,
+    ///Lowercase hex SHA-256 fingerprint over the target ids and signing keys (64 characters).
+    #[serde(rename = "fingerprintHex")]
+    pub fingerprint_hex: FscpV2d2dTargetPreparedDtoFingerprintHex,
+    ///request_id of the fscp.v2.prepareD2dTarget command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+}
+///deviceKeyId of the verified target device.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpV2d2dTargetPreparedDtoDeviceKeyId(::std::string::String);
+impl ::std::ops::Deref for FscpV2d2dTargetPreparedDtoDeviceKeyId {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpV2d2dTargetPreparedDtoDeviceKeyId>
+for ::std::string::String {
+    fn from(value: FscpV2d2dTargetPreparedDtoDeviceKeyId) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpV2d2dTargetPreparedDtoDeviceKeyId {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2d2dTargetPreparedDtoDeviceKeyId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpV2d2dTargetPreparedDtoDeviceKeyId {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpV2d2dTargetPreparedDtoDeviceKeyId {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///deviceUuid of the verified target device.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpV2d2dTargetPreparedDtoDeviceUuid(::std::string::String);
+impl ::std::ops::Deref for FscpV2d2dTargetPreparedDtoDeviceUuid {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpV2d2dTargetPreparedDtoDeviceUuid>
+for ::std::string::String {
+    fn from(value: FscpV2d2dTargetPreparedDtoDeviceUuid) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpV2d2dTargetPreparedDtoDeviceUuid {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2d2dTargetPreparedDtoDeviceUuid {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpV2d2dTargetPreparedDtoDeviceUuid {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpV2d2dTargetPreparedDtoDeviceUuid {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///Lowercase hex SHA-256 fingerprint over the target ids and signing keys (64 characters).
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FscpV2d2dTargetPreparedDtoFingerprintHex(::std::string::String);
+impl ::std::ops::Deref for FscpV2d2dTargetPreparedDtoFingerprintHex {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FscpV2d2dTargetPreparedDtoFingerprintHex>
+for ::std::string::String {
+    fn from(value: FscpV2d2dTargetPreparedDtoFingerprintHex) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FscpV2d2dTargetPreparedDtoFingerprintHex {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2d2dTargetPreparedDtoFingerprintHex {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        if value.chars().count() < 64usize {
+            return Err("shorter than 64 characters".into());
+        }
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> = ::std::sync::LazyLock::new(||
+        { ::regress::Regex::with_flags("^[0-9a-f]{64}$", "u").unwrap() });
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[0-9a-f]{64}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FscpV2d2dTargetPreparedDtoFingerprintHex {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FscpV2d2dTargetPreparedDtoFingerprintHex {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 ///Optional payload of the session.sign_out command. wipeLocalMaterial erases the FSCP profile of ownerUserUuid, or every stored profile when ownerUserUuid is null; the command completes only after the erase. An empty payload keeps the v1 behavior: sign out without erasing local material.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]

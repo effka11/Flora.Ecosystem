@@ -1,11 +1,11 @@
 /**
  * Process-local queue of D54 sender-identity warnings (mobile slice 142c).
  *
- * The v2 receive path reports `firstContact` and `rebind` verdicts through the identity sink. This
- * module keeps those verdicts until a screen drains them: records are scoped by the normalized
- * owner, deduplicated by `(peerUserUuid, senderDeviceUuid, kind)` and capped at
- * {@link V2_IDENTITY_WARNING_LIMIT} per owner, dropping the oldest first. A `bound` verdict is
- * never stored.
+ * The v2 receive path reports `firstContact` and `rebind` verdicts through the identity sink. Only
+ * `rebind` is a user-facing warning: `bound` is the steady state and `firstContact` is not warned
+ * about, so both are ignored. Records are scoped by the normalized owner, deduplicated by
+ * `(peerUserUuid, senderDeviceUuid, kind)` and capped at {@link V2_IDENTITY_WARNING_LIMIT} per
+ * owner, dropping the oldest first.
  *
  * The queue is memory only: no AsyncStorage, no MMKV, no disk and no logs of the peer ids. The
  * store never crosses owners; a subscription is scoped to one normalized owner, listener errors
@@ -65,15 +65,16 @@ function notifyOwner(owner: string, warning: V2IdentityWarning): void {
 /**
  * Record one identity verdict for an owner.
  *
- * `bound` is the expected steady state and is ignored. A blank owner, peer user or sender device
- * could never be rendered or scoped, so such a verdict is ignored as well. A repeated
- * `(peerUserUuid, senderDeviceUuid, kind)` keeps its original position and is not re-notified.
+ * `bound` is the expected steady state and `firstContact` is not warned about, so both are
+ * ignored. A blank owner, peer user or sender device could never be rendered or scoped, so such
+ * a verdict is ignored as well. A repeated `(peerUserUuid, senderDeviceUuid, kind)` keeps its
+ * original position and is not re-notified.
  */
 export function recordV2IdentityWarning(
   ownerUserUuid: string,
   info: V2ReceiveIdentityInfo,
 ): void {
-  if (info.verdict === "bound") {
+  if (info.verdict !== "rebind") {
     return;
   }
 

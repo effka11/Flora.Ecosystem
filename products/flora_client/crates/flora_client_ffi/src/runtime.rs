@@ -20,14 +20,15 @@ use flora_client_bridge_contracts::{
 };
 #[cfg(feature = "fcs2")]
 use flora_client_bridge_contracts::{
-    FscpV2ApplyD2dEnvelopeRequest, FscpV2DeviceBundlesRequest, FscpV2EstablishInboundRequest,
-    FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest, FscpV2ReceiveDmRequest,
-    FscpV2SafetyNumberRequest, FscpV2SendDmRequest, FscpV2SendRetryRequest,
+    FscpV2ApplyD2dEnvelopeRequest, FscpV2BootstrapEpochRequest, FscpV2DeviceBundlesRequest,
+    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest,
+    FscpV2PrepareD2dTargetRequest, FscpV2ReceiveDmRequest, FscpV2SafetyNumberRequest,
+    FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest, FscpV2SendRetryRequest,
     FscpV2SignDeviceApprovalRequest,
 };
-use flora_client_native::{NativeClock, SessionController, SessionState};
 #[cfg(feature = "fcs2")]
-use flora_client_native::{NativeV2Stores, normalize_owner};
+use flora_client_native::{FSCP_V2_MAX_ONE_TIME_PREKEYS, NativeV2Stores, normalize_owner};
+use flora_client_native::{NativeClock, SessionController, SessionState};
 
 use crate::abi::{
     FFI_ASYNC_INFLIGHT_LIMIT, FFI_BACKPRESSURE, FFI_COMPLETED_LIMIT, FFI_CRITICAL_QUEUE_LIMIT,
@@ -328,6 +329,18 @@ impl Runtime {
             #[cfg(feature = "fcs2")]
             command_kind::FSCP_V2_APPLY_D2D_ENVELOPE => {
                 self.submit_async(request_id, payload, parse_v2_apply_d2d_envelope)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_BOOTSTRAP_EPOCH => {
+                self.submit_async(request_id, payload, parse_v2_bootstrap_epoch)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_PREPARE_D2D_TARGET => {
+                self.submit_async(request_id, payload, parse_v2_prepare_d2d_target)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_SEND_D2D_RECOVERY => {
+                self.submit_async(request_id, payload, parse_v2_send_d2d_recovery)
             }
             command_kind::TRANSPORT_RESPONSE => self.transport_response(request_id, payload),
             #[cfg(test)]
@@ -928,4 +941,42 @@ fn parse_v2_apply_d2d_envelope(payload: &[u8]) -> Option<AsyncJob> {
     serde_json::from_slice::<FscpV2ApplyD2dEnvelopeRequest>(payload)
         .ok()
         .map(AsyncJob::V2ApplyD2dEnvelope)
+}
+
+/// Parse the closed bootstrap request; its one-time pre-key pool keeps the §3.3 cap and
+/// uniqueness the generated `Vec` does not express (the schema enforces both).
+#[cfg(feature = "fcs2")]
+fn parse_v2_bootstrap_epoch(payload: &[u8]) -> Option<AsyncJob> {
+    let request = serde_json::from_slice::<FscpV2BootstrapEpochRequest>(payload).ok()?;
+    let pool = &request.one_time_pre_key_ids;
+    if pool.len() > FSCP_V2_MAX_ONE_TIME_PREKEYS {
+        return None;
+    }
+    let mut seen = HashSet::with_capacity(pool.len());
+    if !pool.iter().all(|id| seen.insert(id.as_str())) {
+        return None;
+    }
+    Some(AsyncJob::V2BootstrapEpoch(request))
+}
+
+/// Parse the closed D2D target prepare request; the approver pair invariant is validated here so
+/// a malformed payload is refused at the boundary before the kernel sees it (bridge v11).
+#[cfg(feature = "fcs2")]
+fn parse_v2_prepare_d2d_target(payload: &[u8]) -> Option<AsyncJob> {
+    let request = serde_json::from_slice::<FscpV2PrepareD2dTargetRequest>(payload).ok()?;
+    if request.approver_bundle.is_some() != request.approver_status.is_some() {
+        return None;
+    }
+    Some(AsyncJob::V2PrepareD2dTarget(request))
+}
+
+/// Parse the closed D2D send request; the approver pair invariant is validated here so a
+/// malformed payload is refused at the boundary before the kernel sees it (bridge v11).
+#[cfg(feature = "fcs2")]
+fn parse_v2_send_d2d_recovery(payload: &[u8]) -> Option<AsyncJob> {
+    let request = serde_json::from_slice::<FscpV2SendD2dRecoveryRequest>(payload).ok()?;
+    if request.approver_bundle.is_some() != request.approver_status.is_some() {
+        return None;
+    }
+    Some(AsyncJob::V2SendD2dRecovery(request))
 }

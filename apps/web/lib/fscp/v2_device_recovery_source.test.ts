@@ -357,11 +357,29 @@ test("listPendingV2DevicesForOwner reads the primary epoch and lists pending dev
   assert.deepEqual(result, {
     primaryKeyEpochId: EPOCH,
     devices: [{ deviceUuid: TARGET, deviceKeyId: TARGET_KEY }],
+    autoApproveDeviceUuids: [],
   });
   assert.deepEqual(
     calls.map((call) => `${call.method} ${call.path}`),
     [`GET ${USER_DEVICES_PATH}`, `GET ${PENDING_DEVICES_PATH}`],
   );
+});
+
+test("listPendingV2DevicesForOwner forwards autoApproveDeviceUuids", async () => {
+  const { fetchImpl } = makeFetch({
+    pendingDevices: {
+      devices: [{ deviceUuid: TARGET, deviceKeyId: TARGET_KEY }],
+      autoApproveDeviceUuids: [TARGET],
+    },
+  });
+
+  const result = await listPendingV2DevicesForOwner(OWNER, { fetchImpl });
+
+  assert.deepEqual(result, {
+    primaryKeyEpochId: EPOCH,
+    devices: [{ deviceUuid: TARGET, deviceKeyId: TARGET_KEY }],
+    autoApproveDeviceUuids: [TARGET],
+  });
 });
 
 test("listPendingV2DevicesForOwner returns no devices without calling the pending route when no epoch exists", async () => {
@@ -371,7 +389,11 @@ test("listPendingV2DevicesForOwner returns no devices without calling the pendin
 
   const result = await listPendingV2DevicesForOwner(OWNER, { fetchImpl });
 
-  assert.deepEqual(result, { primaryKeyEpochId: null, devices: [] });
+  assert.deepEqual(result, {
+    primaryKeyEpochId: null,
+    devices: [],
+    autoApproveDeviceUuids: [],
+  });
   assert.deepEqual(
     calls.map((call) => `${call.method} ${call.path}`),
     [`GET ${USER_DEVICES_PATH}`],

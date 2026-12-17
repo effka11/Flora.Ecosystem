@@ -46,13 +46,12 @@ use std::future::Future;
 
 use flora_client::TransportError;
 use fscp_client::v2::{
-    BackupRevisionPinV2, BackupSealError, BackupSealInputV2, BackupSealParamsV2, BackupWatermarkV2,
-    BootstrapBackupInputV2, BootstrapPlanV2, EpochRotationErrorV2, EpochRotationRejectV2,
-    EpochRotationSignerV2, FSCP_V2_ROTATION_BACKUP_REVISION, FSCP_V2_ROTATION_EPOCH_SET_REVISION,
-    RotationDevicePublicKeysV2, build_bootstrap_backup_plaintext_v2, build_bootstrap_request_v2,
+    BackupRevisionPinV2, BackupSealError, BackupSealInputV2, BackupWatermarkV2,
+    BootstrapBackupInputV2, BootstrapPlanV2, EpochRotationErrorV2, EpochRotationSignerV2,
+    FSCP_V2_ROTATION_BACKUP_REVISION, FSCP_V2_ROTATION_EPOCH_SET_REVISION,
+    build_bootstrap_backup_plaintext_v2, build_bootstrap_request_v2,
     build_rotation_device_bundle_v2, device_key_id_v2, seal_backup_v2,
 };
-use fscp_crypto::v2::RootKey;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -61,6 +60,16 @@ use uuid::Uuid;
 // so adapters reach the kernel through this orchestration crate instead of
 // adding a direct `fscp-client` edge (`next_architecture.md` §8.1).
 pub use fscp_client::v2::BackupAccountIdentityKeysV2;
+// The payload types a platform adapter names to drive the bootstrap through this crate: the seal
+// parameters, the refusal vocabulary and its classifier, the rotation device public block, the
+// one-time pre-key cap, the root key/nonce sizes and the host CSPRNG error. Re-exported so
+// adapters (`flora-client-native`) add no direct `fscp-client`/`fscp-crypto` edge.
+pub use fscp_client::v2::{
+    BackupSealParamsV2, EpochRotationRejectV2, FSCP_V2_MAX_ONE_TIME_PREKEYS,
+    RotationDevicePublicKeysV2, RotationOneTimePreKeyV2, classify_epoch_rotation_code_v2,
+};
+pub use fscp_crypto::CryptoError;
+pub use fscp_crypto::v2::{AEAD_NONCE_BYTES, RootKey};
 
 use crate::keys::normalize_owner;
 use crate::v2::{FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus};

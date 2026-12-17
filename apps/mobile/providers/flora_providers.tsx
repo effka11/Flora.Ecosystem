@@ -29,7 +29,14 @@ import { isSideloadUpdatesEnabled } from "@/lib/apk_update/capabilities";
 import { startChatCachePersist } from "@/lib/chat_cache_persist";
 import { startDecryptWarmPersist } from "@/lib/decrypt_warm_persist";
 import { initMobileSodium } from "@/lib/fscp/sodium";
-import { provisionV2DeviceForOwner } from "@/lib/fscp/v2_device_provisioning";
+import {
+  autoApprovePendingV2DevicesForOwner,
+  V2_AUTO_APPROVE_INTERVAL_MS,
+} from "@/lib/fscp/v2_auto_approve_source";
+import {
+  provisionV2DeviceForOwner,
+  retryV2DeviceProvisioning,
+} from "@/lib/fscp/v2_device_provisioning";
 import { startMessageTextMeasurePersist } from "@/lib/message_text_measure_persist";
 import { initStorageMigrations } from "@/lib/mmkv";
 import { hydrateChatDiskCache } from "@/stores/chat_disk_cache";
@@ -37,6 +44,10 @@ import { hydrateDecryptWarmDisk } from "@/stores/decrypt_warm_disk_cache";
 import { initSentry, initTelemetry } from "@/lib/sentry";
 import { useSessionStore } from "@/stores/session_store";
 import { useFscpStore } from "@/stores/fscp_store";
+import { useV2ProvisioningStore } from "@/stores/v2_provisioning_store";
+
+/** Poll cadence while a v2 device is pending approval on an active device. */
+const V2_PROVISIONING_RETRY_INTERVAL_MS = 15_000;
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
@@ -120,6 +131,104 @@ export function FloraProviders({ children }: { children: ReactNode }) {
     // knows whether the legacy v1 banner applies. The runner dedupes an in-flight login attempt.
     void provisionV2DeviceForOwner(userUuid);
     prevUserUuidRef.current = norm;
+  }, [ready, isAuthenticated, userUuid]);
+
+  // While the latest v2 verdict for the signed-in owner is `pending`, poll provisioning so a
+  // device approved by an active device becomes active without a manual tap. Stop on any
+  // terminal verdict or when the owner/auth state changes.
+  useEffect(() => {
+    if (!ready || !isAuthenticated || !userUuid) return;
+    const owner = userUuid.trim().toLowerCase();
+    if (!owner) return;
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const isPending = () =>
+      useV2ProvisioningStore.getState().byOwner[owner]?.kind === "pending";
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const sync = () => {
+      if (!isPending()) {
+        stop();
+        return;
+      }
+      if (timer !== null) return;
+      timer = setInterval(() => {
+        if (!isPending()) {
+          stop();
+          return;
+        }
+        void retryV2DeviceProvisioning(userUuid).then((result) => {
+          if (
+            result.kind === "active" ||
+            result.kind === "already-active" ||
+            result.kind === "failed"
+          ) {
+            stop();
+          }
+        });
+      }, V2_PROVISIONING_RETRY_INTERVAL_MS);
+    };
+
+    sync();
+    const unsubscribe = useV2ProvisioningStore.subscribe(sync);
+    return () => {
+      unsubscribe();
+      stop();
+    };
+  }, [ready, isAuthenticated, userUuid]);
+
+  // While this installation is an active v2 device of the signed-in owner, approve pending
+  // devices the server marked for auto-approve (fresh step-up consent) and deliver their keys
+  // through the D2D recovery envelope. Stop on logout, owner switch, unmount or when the
+  // verdict stops being active.
+  useEffect(() => {
+    if (!ready || !isAuthenticated || !userUuid) return;
+    const owner = userUuid.trim().toLowerCase();
+    if (!owner) return;
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let inFlight = false;
+    let cancelled = false;
+    const isActive = () => {
+      const kind = useV2ProvisioningStore.getState().byOwner[owner]?.kind;
+      return kind === "active" || kind === "already-active";
+    };
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const run = () => {
+      if (cancelled || inFlight || !isActive()) return;
+      inFlight = true;
+      void autoApprovePendingV2DevicesForOwner(userUuid)
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    const sync = () => {
+      if (!isActive()) {
+        stop();
+        return;
+      }
+      if (timer !== null) return;
+      run();
+      timer = setInterval(run, V2_AUTO_APPROVE_INTERVAL_MS);
+    };
+
+    sync();
+    const unsubscribe = useV2ProvisioningStore.subscribe(sync);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      stop();
+    };
   }, [ready, isAuthenticated, userUuid]);
 
   // Write-through персист messaging-кэшей на диск (см. lib/chatCachePersist).

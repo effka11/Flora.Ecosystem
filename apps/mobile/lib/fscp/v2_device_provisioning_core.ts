@@ -16,6 +16,7 @@
 
 import type { FscpV2DeviceBundlesDto } from "../../modules/flora_client_ffi/src/bridge";
 import type { FscpV2Host } from "../../modules/flora_client_ffi/src/v2_host";
+import type { V2DeviceBootstrapResult } from "./v2_device_bootstrap";
 import { createV2DeviceHost } from "./v2_device_host";
 import { createV2DeviceLinking } from "./v2_device_linking_core";
 import { createV2DeviceRecovery } from "./v2_device_recovery";
@@ -31,7 +32,15 @@ export type V2DeviceProvisioningResult =
   | { kind: "needs-bootstrap" }
   | {
       kind: "failed";
-      stage: "params" | "material" | "enroll" | "epoch" | "recovery" | "activate" | "unexpected";
+      stage:
+        | "params"
+        | "material"
+        | "enroll"
+        | "epoch"
+        | "bootstrap"
+        | "recovery"
+        | "activate"
+        | "unexpected";
       code: string | null;
     };
 
@@ -40,6 +49,8 @@ export type V2DeviceProvisioningDeps = Readonly<{
   host: () => FscpV2Host | null;
   deviceUuid: () => string;
   fetchImpl?: (path: string, init?: RequestInit) => Promise<Response>;
+  /** Creates the first v2 epoch for an account that has none; absent keeps `needs-bootstrap`. */
+  bootstrapEpoch?: (ownerUserUuid: string, deviceUuid: string) => Promise<V2DeviceBootstrapResult>;
 }>;
 
 type V2DeviceProvisioningStage = Extract<
@@ -138,6 +149,24 @@ export function createV2DeviceProvisioning(deps: V2DeviceProvisioningDeps): {
         getDeviceBundle: (params) => getV2DeviceBundle(params, deps.fetchImpl),
       });
 
+      const bootstrap = async (): Promise<V2DeviceProvisioningResult> => {
+        if (deps.bootstrapEpoch === undefined) {
+          return { kind: "needs-bootstrap" };
+        }
+        try {
+          const outcome = await deps.bootstrapEpoch(owner, device);
+          if (outcome.kind === "bootstrapped") {
+            return { kind: "active" };
+          }
+          if (outcome.kind === "rejected" || outcome.kind === "failed") {
+            return failed("bootstrap", outcome.code);
+          }
+          return failed("bootstrap", null);
+        } catch {
+          return failed("bootstrap", null);
+        }
+      };
+
       let keyEpochId: string | null = null;
 
       let bundles: FscpV2DeviceBundlesDto | null = null;
@@ -154,7 +183,7 @@ export function createV2DeviceProvisioning(deps: V2DeviceProvisioningDeps): {
         }
         const primaryKeyEpochId = primary.primaryKeyEpochId;
         if (primaryKeyEpochId === null) {
-          return { kind: "needs-bootstrap" };
+          return bootstrap();
         }
 
         const pending = bundles.pendingBundle;
@@ -190,7 +219,7 @@ export function createV2DeviceProvisioning(deps: V2DeviceProvisioningDeps): {
       if (keyEpochId === null) {
         const outcome = await linking.enrollThisDevice(owner);
         if (outcome.kind === "needs-bootstrap") {
-          return { kind: "needs-bootstrap" };
+          return bootstrap();
         }
         if (outcome.kind !== "pending") {
           if (

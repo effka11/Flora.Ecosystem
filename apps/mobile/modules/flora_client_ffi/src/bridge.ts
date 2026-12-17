@@ -3,9 +3,11 @@
  *
  * Contract: `documents/security/ffi_abi.md` (envelope, command/event kinds, delivery policy) and
  * `flora-client-bridge-contracts` (payload DTOs, `BRIDGE_ABI_VERSION = 1`,
- * `BRIDGE_SCHEMA_VERSION = 9`). Event kind 19 (`fscp.v2.d2dApplied`) and command kind 22
- * (`fscp.v2.applyD2dEnvelope`) are the additive v9 kinds carrying the D2D recovery apply result and
- * request; the v8 receive-preview kinds (event 18 / command 21) stay unchanged. This file is plain
+ * `BRIDGE_SCHEMA_VERSION = 11`). Event kinds 21 (`fscp.v2.d2dTargetPrepared`) and 22
+ * (`fscp.v2.d2dEnvelopeBuilt`) and command kinds 24 (`fscp.v2.prepareD2dTarget`) and 25
+ * (`fscp.v2.sendD2dRecovery`) are the additive v11 kinds carrying the active-device D2D
+ * fingerprint and public recovery envelope; the v10 bootstrap kinds (event 20 / command 23)
+ * stay unchanged. This file is plain
  * TypeScript without Expo imports so the wrapper can be exercised with a fake native module;
  * `index.ts` binds it to the real Expo module.
  *
@@ -23,8 +25,8 @@ export const FFI_ENVELOPE_SIZE = 24;
 /** Maximum JSON payload of one command or event (`FFI_MAX_PAYLOAD`, bridge v6: 256 KiB). */
 export const FFI_MAX_PAYLOAD = 256 * 1024;
 
-/** Mask of every defined event kind (`event_kind::COUNT = 19`). */
-export const ALL_EVENTS_MASK = 0x7ffff;
+/** Mask of every defined event kind (`event_kind::COUNT = 22`). */
+export const ALL_EVENTS_MASK = 0x3fffff;
 
 /** Return codes of the ABI (`flora_ffi_status`). */
 export const FFI_STATUS = {
@@ -67,6 +69,9 @@ export const EVENT_KIND = {
   fscpV2DeviceApproval: 17,
   fscpV2ReceivedPreview: 18,
   fscpV2D2dApplied: 19,
+  fscpV2BootstrapOutcome: 20,
+  fscpV2D2dTargetPrepared: 21,
+  fscpV2D2dEnvelopeBuilt: 22,
 } as const;
 
 export type FfiEventKind = (typeof EVENT_KIND)[keyof typeof EVENT_KIND];
@@ -95,13 +100,16 @@ export const COMMAND_KIND = {
   fscpV2SignDeviceApproval: 20,
   fscpV2ReceiveDmPreview: 21,
   fscpV2ApplyD2dEnvelope: 22,
+  fscpV2BootstrapEpoch: 23,
+  fscpV2PrepareD2dTarget: 24,
+  fscpV2SendD2dRecovery: 25,
 } as const;
 
 export type FfiCommandKind = (typeof COMMAND_KIND)[keyof typeof COMMAND_KIND];
 
 /** Subscription bit of one event kind; `0` for an undefined kind. */
 export function eventMask(kind: number): number {
-  return kind >= 1 && kind <= EVENT_KIND.fscpV2D2dApplied ? 1 << (kind - 1) : 0;
+  return kind >= 1 && kind <= EVENT_KIND.fscpV2D2dEnvelopeBuilt ? 1 << (kind - 1) : 0;
 }
 
 const FFI_STATUS_VALUES: readonly number[] = Object.values(FFI_STATUS);
@@ -126,7 +134,8 @@ export type BridgeTransportOperation =
   | "keyBackup.put"
   | "agreementKey.put"
   | "userAgreementKey"
-  | "epochCheck";
+  | "epochCheck"
+  | "postEpochs";
 
 export type BridgeTransportOutcome = "ok" | "network" | "timeout" | "protocol";
 
@@ -554,6 +563,112 @@ export type FscpV2D2dAppliedDto = {
   epochsApplied: number;
 };
 
+/** Outcome status of `fscp.v2.bootstrapOutcome`: either the first epoch exists or it was refused. */
+export type FscpV2BootstrapStatus = "bootstrapped" | "rejected";
+
+/** Closed refusal vocabulary of a rejected first-epoch bootstrap. */
+export type FscpV2BootstrapOutcomeCode =
+  | "notAllowed"
+  | "stepUpRequired"
+  | "revisionConflict"
+  | "epochMismatch"
+  | "identityConflict"
+  | "unsupportedVersion"
+  | "kdfNotAllowed"
+  | "unknown";
+
+/**
+ * `FscpV2BootstrapEpochRequest` — public genesis ids and timestamps of the mobile-first first v2
+ * primary epoch. It carries no passphrase, token or secret-shaped field: the backup passphrase is
+ * generated inside the native core and never crosses the bridge.
+ */
+export type FscpV2BootstrapEpochRequest = {
+  ownerUserUuid: string;
+  deviceUuid: string;
+  newKeyEpochId: string;
+  idempotencyKey: string;
+  uxConfirmationId: string;
+  signedPreKeyId: string;
+  oneTimePreKeyIds: string[];
+  backupKeyId: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/**
+ * `FscpV2BootstrapOutcomeDto` — closed outcome of `fscp.v2.bootstrapEpoch`. `bootstrapped` carries
+ * the new epoch id and a null code; `rejected` carries a closed refusal code and a null epoch id.
+ */
+export type FscpV2BootstrapOutcomeDto = {
+  requestId: number;
+  ownerUserUuid: string;
+  status: FscpV2BootstrapStatus;
+  newKeyEpochId: string | null;
+  code: FscpV2BootstrapOutcomeCode | null;
+};
+
+/** Registry lifecycle of a device in one key epoch (kernel `FscpV2StoredDeviceStatus`). */
+export type FscpV2StoredDeviceStatus = "pending" | "active" | "revoked";
+
+/**
+ * `FscpV2PrepareD2dTargetRequest` — the public target registry view resolved and fingerprinted
+ * locally by the core without reading any store material. `approverBundle` and `approverStatus`
+ * are present or null together; no private key, token or confirmation crosses the bridge.
+ */
+export type FscpV2PrepareD2dTargetRequest = {
+  userUuid: string;
+  keyEpochId: string;
+  targetDeviceUuid: string;
+  targetDeviceKeyId: string;
+  targetBundle: Record<string, unknown>;
+  targetStatus: FscpV2StoredDeviceStatus;
+  approveRecord: Record<string, unknown> | null;
+  approverBundle: Record<string, unknown> | null;
+  approverStatus: FscpV2StoredDeviceStatus | null;
+};
+
+/**
+ * `FscpV2D2dTargetPreparedDto` — the verified target ids and the 64-character lowercase hex
+ * fingerprint the user confirms before any recovery envelope is built.
+ */
+export type FscpV2D2dTargetPreparedDto = {
+  requestId: number;
+  deviceUuid: string;
+  deviceKeyId: string;
+  fingerprintHex: string;
+};
+
+/**
+ * `FscpV2SendD2dRecoveryRequest` — the owner whose stored material seals the recovery envelope
+ * plus the public target view, the `recoveryRequestId` and the confirmed fingerprint. The
+ * trusted-device approval token is deliberately absent: the host keeps it and posts it beside
+ * the returned envelope to `POST .../recover-key`.
+ */
+export type FscpV2SendD2dRecoveryRequest = {
+  ownerUserUuid: string;
+  userUuid: string;
+  keyEpochId: string;
+  targetDeviceUuid: string;
+  targetDeviceKeyId: string;
+  targetBundle: Record<string, unknown>;
+  targetStatus: FscpV2StoredDeviceStatus;
+  approveRecord: Record<string, unknown> | null;
+  approverBundle: Record<string, unknown> | null;
+  approverStatus: FscpV2StoredDeviceStatus | null;
+  recoveryRequestId: string;
+  confirmationHex: string;
+};
+
+/**
+ * `FscpV2D2dEnvelopeBuiltDto` — the `recoveryRequestId` and the exact public
+ * `DeviceToDeviceRecoveryEnvelopeV2` JSON object the host posts to `POST .../recover-key`.
+ */
+export type FscpV2D2dEnvelopeBuiltDto = {
+  requestId: number;
+  recoveryRequestId: string;
+  envelope: Record<string, unknown>;
+};
+
 /** Payload type per event kind, mirroring the numeric ABI numbering. */
 export type BridgeEventPayloads = {
   // 1 bridge.ready
@@ -594,6 +709,12 @@ export type BridgeEventPayloads = {
   18: FscpV2ReceivedDto;
   // 19 fscp.v2.d2dApplied
   19: FscpV2D2dAppliedDto;
+  // 20 fscp.v2.bootstrapOutcome
+  20: FscpV2BootstrapOutcomeDto;
+  // 21 fscp.v2.d2dTargetPrepared
+  21: FscpV2D2dTargetPreparedDto;
+  // 22 fscp.v2.d2dEnvelopeBuilt
+  22: FscpV2D2dEnvelopeBuiltDto;
 };
 
 /** One drained frame: the ABI envelope header plus the UTF-8 JSON payload it carries. */
@@ -678,6 +799,9 @@ const ALL_EVENT_KINDS: readonly FfiEventKind[] = [
   EVENT_KIND.fscpV2DeviceApproval,
   EVENT_KIND.fscpV2ReceivedPreview,
   EVENT_KIND.fscpV2D2dApplied,
+  EVENT_KIND.fscpV2BootstrapOutcome,
+  EVENT_KIND.fscpV2D2dTargetPrepared,
+  EVENT_KIND.fscpV2D2dEnvelopeBuilt,
 ];
 
 /** Decode one frame payload into its contract DTO; throws on malformed JSON. */
@@ -696,7 +820,7 @@ function isFrame(value: unknown): value is FloraClientFfiFrame {
     typeof frame.kind === "number" &&
     Number.isInteger(frame.kind) &&
     frame.kind >= 1 &&
-    frame.kind <= EVENT_KIND.fscpV2D2dApplied &&
+    frame.kind <= EVENT_KIND.fscpV2D2dEnvelopeBuilt &&
     typeof frame.generation === "number" &&
     Number.isSafeInteger(frame.generation) &&
     typeof frame.payloadVersion === "number" &&

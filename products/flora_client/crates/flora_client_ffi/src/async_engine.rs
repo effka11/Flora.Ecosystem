@@ -48,12 +48,14 @@ use flora_client_bridge_contracts::{
 };
 #[cfg(feature = "fcs2")]
 use flora_client_bridge_contracts::{
-    FscpV2ApplyD2dEnvelopeRequest, FscpV2D2dAppliedDto, FscpV2DeviceApprovalDto,
-    FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2EstablishInboundRequest,
-    FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto,
-    FscpV2ReceiveDmRequest, FscpV2ReceivedDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
-    FscpV2SendDmRequest, FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SentDto,
-    FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
+    FscpV2ApplyD2dEnvelopeRequest, FscpV2BootstrapEpochRequest, FscpV2BootstrapOutcomeDto,
+    FscpV2D2dAppliedDto, FscpV2D2dEnvelopeBuiltDto, FscpV2D2dTargetPreparedDto,
+    FscpV2DeviceApprovalDto, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
+    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest,
+    FscpV2MaterialStateDto, FscpV2PrepareD2dTargetRequest, FscpV2ReceiveDmRequest,
+    FscpV2ReceivedDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
+    FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest, FscpV2SendRetryDto, FscpV2SendRetryRequest,
+    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
 };
 use flora_client_native::{
     FscpClientEpoch, FscpEpochOutcome, FscpResolveOptions, FscpSyncOnLoginOptions,
@@ -110,6 +112,15 @@ pub(crate) enum AsyncJob {
     /// `fscp.v2.applyD2dEnvelope` (`feature = "fcs2"`).
     #[cfg(feature = "fcs2")]
     V2ApplyD2dEnvelope(FscpV2ApplyD2dEnvelopeRequest),
+    /// `fscp.v2.bootstrapEpoch` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2BootstrapEpoch(FscpV2BootstrapEpochRequest),
+    /// `fscp.v2.prepareD2dTarget` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2PrepareD2dTarget(FscpV2PrepareD2dTargetRequest),
+    /// `fscp.v2.sendD2dRecovery` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2SendD2dRecovery(FscpV2SendD2dRecoveryRequest),
 }
 
 struct Job {
@@ -287,6 +298,15 @@ pub(crate) enum JobOutcome {
     /// The redacted outcome of one v2 D2D envelope apply.
     #[cfg(feature = "fcs2")]
     V2D2dApplied(FscpV2D2dAppliedDto),
+    /// The closed outcome of one v2 first-epoch bootstrap.
+    #[cfg(feature = "fcs2")]
+    V2BootstrapOutcome(FscpV2BootstrapOutcomeDto),
+    /// The verified target ids and fingerprint of one v2 D2D prepare.
+    #[cfg(feature = "fcs2")]
+    V2D2dTargetPrepared(FscpV2D2dTargetPreparedDto),
+    /// The public D2D recovery envelope of one v2 send.
+    #[cfg(feature = "fcs2")]
+    V2D2dEnvelopeBuilt(FscpV2D2dEnvelopeBuiltDto),
     /// A local operation with nothing to report beyond the `ok` completion.
     Done,
     Failed(String),
@@ -337,6 +357,15 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
         }
         AsyncJob::V2ApplyD2dEnvelope(request) => {
             return crate::fscp_v2_jobs::apply_d2d_envelope(request_id, request);
+        }
+        AsyncJob::V2BootstrapEpoch(request) => {
+            return crate::fscp_v2_jobs::bootstrap_epoch(request_id, request);
+        }
+        AsyncJob::V2PrepareD2dTarget(request) => {
+            return crate::fscp_v2_jobs::prepare_d2d_target(request_id, request);
+        }
+        AsyncJob::V2SendD2dRecovery(request) => {
+            return crate::fscp_v2_jobs::send_d2d_recovery(request_id, request);
         }
         other => other,
     };
@@ -422,7 +451,10 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
         | AsyncJob::V2SafetyNumber(_)
         | AsyncJob::V2SendRetry(_)
         | AsyncJob::V2SignDeviceApproval(_)
-        | AsyncJob::V2ApplyD2dEnvelope(_) => {
+        | AsyncJob::V2ApplyD2dEnvelope(_)
+        | AsyncJob::V2BootstrapEpoch(_)
+        | AsyncJob::V2PrepareD2dTarget(_)
+        | AsyncJob::V2SendD2dRecovery(_) => {
             JobOutcome::Failed("an FCS-2 job reached the v1 facade".to_owned())
         }
     };
@@ -483,6 +515,18 @@ fn build_completion(request_id: u64, outcome: JobOutcome) -> Completion {
         #[cfg(feature = "fcs2")]
         JobOutcome::V2D2dApplied(event) => {
             event_completion(event_kind::FSCP_V2_D2D_APPLIED, &event)
+        }
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2BootstrapOutcome(event) => {
+            event_completion(event_kind::FSCP_V2_BOOTSTRAP_OUTCOME, &event)
+        }
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2D2dTargetPrepared(event) => {
+            event_completion(event_kind::FSCP_V2_D2D_TARGET_PREPARED, &event)
+        }
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2D2dEnvelopeBuilt(event) => {
+            event_completion(event_kind::FSCP_V2_D2D_ENVELOPE_BUILT, &event)
         }
         JobOutcome::Done => Completion::Done,
         JobOutcome::Failed(error) => Completion::Failed(error),
@@ -853,6 +897,19 @@ fn bridge_operation(operation: FscpTransportOperation) -> BridgeTransportOperati
         FscpTransportOperation::AgreementKeyPut => BridgeTransportOperation::AgreementKeyPut,
         FscpTransportOperation::UserAgreementKey => BridgeTransportOperation::UserAgreementKey,
         FscpTransportOperation::EpochCheck => BridgeTransportOperation::EpochCheck,
+        FscpTransportOperation::EpochsPost => BridgeTransportOperation::PostEpochs,
+    }
+}
+
+/// A [`HostTransport`] over this process's pending-transport table.
+///
+/// FCS-2 jobs that run on the worker call it directly: the worker thread's `CURRENT_REQUEST`
+/// names the in-flight command, so cancellation and the 30 s deadline apply exactly as they do
+/// for the v1 facade.
+#[cfg(feature = "fcs2")]
+pub(crate) fn ffi_transport() -> impl HostTransport {
+    FfiTransport {
+        pending: Arc::clone(&engine().pending),
     }
 }
 

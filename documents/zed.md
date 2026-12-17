@@ -44,7 +44,7 @@ Skills Zed берёт из `.agents/skills/` (проект) и `%USERPROFILE%\.a
 
 `Ctrl+Shift+T`.
 
-**Один клик:** `Flora: API + Web dev localhost (Zed)` — DB + Rust `flora-api` `:5290` + Web (`scripts/zed_dev_api_web.ps1`).
+**Один клик:** `Flora Social Web: Debug` — DB + Rust `flora-api` `:5290` + Web `:3000` (`scripts/zed_dev_api_web.ps1`).
 
 **По шагам:**
 

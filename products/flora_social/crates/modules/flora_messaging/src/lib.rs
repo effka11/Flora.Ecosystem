@@ -253,7 +253,9 @@ pub fn compose_with_step_up(
         sent_notifier,
     ));
     #[cfg(feature = "fcs2")]
-    let step_up_gate = Arc::new(crate::application::fscp_v2::StepUpGate::new(step_up));
+    let step_up_gate = Arc::new(crate::application::fscp_v2::StepUpGate::new(
+        step_up.clone(),
+    ));
     #[cfg(feature = "fcs2")]
     let recovery_gate = Arc::new(crate::application::fscp_v2::RecoverySessionGate::new(
         recovery_session,
@@ -308,6 +310,8 @@ pub fn compose_with_step_up(
                 fscp_v2_devices: Arc::new(crate::application::fscp_v2::FscpV2DeviceService::new(
                     fscp_v2_store.clone(),
                     proof_tokens,
+                    step_up,
+                    Arc::new(infrastructure::AutoApproveConsents::new()),
                 )),
                 #[cfg(feature = "fcs2")]
                 fscp_v2_d2d: Arc::new(crate::application::fscp_v2::FscpV2D2dService::new(

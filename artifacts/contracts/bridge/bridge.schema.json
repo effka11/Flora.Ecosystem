@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flora-bridge-contracts",
-  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged. Version 7 adds the device-approval signing surface (fscp.v2.signDeviceApproval and the fscp.v2.deviceApproval event) with the closed approver-status vocabulary; it is additive too: v6 kinds, payloads and layouts are unchanged. Version 8 adds the verified sender account identity and the D54 identity-binding verdict to the fscp.v2.received event; it is additive too: v7 kinds, payloads and layouts are unchanged. Version 9 adds the D2D recovery envelope apply surface (fscp.v2.applyD2dEnvelope and the fscp.v2.d2dApplied event) with the redacted recoveryRequestId and epochsApplied result; it is additive too: v8 kinds, payloads and layouts are unchanged.",
-  "x-bridge-version": 9,
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged. Version 7 adds the device-approval signing surface (fscp.v2.signDeviceApproval and the fscp.v2.deviceApproval event) with the closed approver-status vocabulary; it is additive too: v6 kinds, payloads and layouts are unchanged. Version 8 adds the verified sender account identity and the D54 identity-binding verdict to the fscp.v2.received event; it is additive too: v7 kinds, payloads and layouts are unchanged. Version 9 adds the D2D recovery envelope apply surface (fscp.v2.applyD2dEnvelope and the fscp.v2.d2dApplied event) with the redacted recoveryRequestId and epochsApplied result; it is additive too: v8 kinds, payloads and layouts are unchanged. Version 10 adds the mobile-first v2 epoch bootstrap surface (fscp.v2.bootstrapEpoch and the fscp.v2.bootstrapOutcome event) with the postEpochs host transport operation; it is additive too: v9 kinds, payloads and layouts are unchanged. Version 11 adds the active-device D2D recovery source surface (fscp.v2.prepareD2dTarget and fscp.v2.sendD2dRecovery with the fscp.v2.d2dTargetPrepared and fscp.v2.d2dEnvelopeBuilt events) and the closed stored-device status vocabulary; it is additive too: v10 kinds, payloads and layouts are unchanged.",
+  "x-bridge-version": 11,
   "$defs": {
     "BridgeHandshake": {
       "title": "BridgeHandshake",
@@ -187,7 +187,7 @@
     },
     "BridgeTransportOperation": {
       "title": "BridgeTransportOperation",
-      "description": "The closed operation table of the host transport seam. The core names an operation, never a URL: the host glue owns the base origin, the path and the authorization header (ffi_abi.md 2.1). Ops map to /api/messaging/e2e/state (GET), /api/messaging/e2e/key-backup (GET/PUT), /api/auth/me/e2e-public-key (PUT), /api/auth/users/{uuid}/e2e-public-key (GET) and /api/fscp/epoch-check (POST).",
+      "description": "The closed operation table of the host transport seam. The core names an operation, never a URL: the host glue owns the base origin, the path and the authorization header (ffi_abi.md 2.1). Ops map to /api/messaging/e2e/state (GET), /api/messaging/e2e/key-backup (GET/PUT), /api/auth/me/e2e-public-key (PUT), /api/auth/users/{uuid}/e2e-public-key (GET), /api/fscp/epoch-check (POST) and /api/messaging/e2e/epochs (POST).",
       "type": "string",
       "enum": [
         "e2eState",
@@ -195,7 +195,8 @@
         "keyBackup.put",
         "agreementKey.put",
         "userAgreementKey",
-        "epochCheck"
+        "epochCheck",
+        "postEpochs"
       ]
     },
     "BridgeTransportOutcome": {
@@ -1474,6 +1475,342 @@
         },
         "requestId": {
           "description": "request_id of the fscp.v2.applyD2dEnvelope command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "FscpV2BootstrapStatus": {
+      "title": "FscpV2BootstrapStatus",
+      "description": "Outcome status of the fscp.v2.bootstrapOutcome event: bootstrapped carries the new epoch id and no refusal code; rejected carries a closed refusal code and no epoch id (fscp_v2.md 3.5/3.6).",
+      "type": "string",
+      "enum": ["bootstrapped", "rejected"]
+    },
+    "FscpV2BootstrapOutcomeCode": {
+      "title": "FscpV2BootstrapOutcomeCode",
+      "description": "Closed refusal vocabulary of the epoch bootstrap (fscp_v2.md 16), mapped from the kernel EpochRotationRejectV2: an unknown server code is reported as unknown.",
+      "type": "string",
+      "enum": [
+        "notAllowed",
+        "stepUpRequired",
+        "revisionConflict",
+        "epochMismatch",
+        "identityConflict",
+        "unsupportedVersion",
+        "kdfNotAllowed",
+        "unknown"
+      ]
+    },
+    "FscpV2BootstrapEpochRequest": {
+      "title": "FscpV2BootstrapEpochRequest",
+      "description": "Payload of the fscp.v2.bootstrapEpoch command: the owner and genesis device ids of the first v2 primary epoch. The core generates the root key, backup salt/nonce and the client-only backup passphrase internally; no passphrase, token or private key field may cross the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backupKeyId",
+        "createdAt",
+        "deviceUuid",
+        "idempotencyKey",
+        "newKeyEpochId",
+        "oneTimePreKeyIds",
+        "ownerUserUuid",
+        "signedPreKeyId",
+        "updatedAt",
+        "uxConfirmationId"
+      ],
+      "properties": {
+        "backupKeyId": {
+          "description": "backupKeyId of the first-epoch backup record.",
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "createdAt of the new backup record (ISO-8601 UTC).",
+          "type": "string"
+        },
+        "deviceUuid": {
+          "description": "Genesis device of the new epoch.",
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "description": "Caller-generated idempotency key; retries reuse it.",
+          "type": "string"
+        },
+        "newKeyEpochId": {
+          "description": "New primary v2 epoch to create.",
+          "type": "string"
+        },
+        "oneTimePreKeyIds": {
+          "description": "Signed one-time pre-key ids of the genesis device (0..=48, unique, distinct from the signed pre-key).",
+          "type": "array",
+          "maxItems": 48,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "ownerUserUuid": {
+          "description": "Account owner; normalized inside the core.",
+          "type": "string"
+        },
+        "signedPreKeyId": {
+          "description": "Signed pre-key id of the genesis device.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "updatedAt of this write (ISO-8601 UTC).",
+          "type": "string"
+        },
+        "uxConfirmationId": {
+          "description": "Explicit UI confirmation id of the data-loss message.",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2BootstrapOutcomeDto": {
+      "title": "FscpV2BootstrapOutcomeDto",
+      "description": "Payload of the fscp.v2.bootstrapOutcome event, correlated with the fscp.v2.bootstrapEpoch request_id: bootstrapped means newKeyEpochId is present and code is null; rejected means code is present and newKeyEpochId is null. No passphrase, key or backup plaintext ever crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "newKeyEpochId", "ownerUserUuid", "requestId", "status"],
+      "properties": {
+        "code": {
+          "description": "Closed refusal code for a rejected outcome; null for a bootstrapped outcome.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FscpV2BootstrapOutcomeCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "newKeyEpochId": {
+          "description": "Created primary epoch for a bootstrapped outcome; null for a rejected outcome.",
+          "type": ["string", "null"]
+        },
+        "ownerUserUuid": {
+          "description": "Account owner the outcome belongs to.",
+          "type": "string"
+        },
+        "requestId": {
+          "description": "request_id of the fscp.v2.bootstrapEpoch command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "$ref": "#/$defs/FscpV2BootstrapStatus"
+        }
+      }
+    },
+    "FscpV2StoredDeviceStatus": {
+      "title": "FscpV2StoredDeviceStatus",
+      "description": "Registry lifecycle of a device in one key epoch (mirror of the kernel FscpV2StoredDeviceStatus, fscp_v2.md 10.4): pending awaits approval, active is approved, revoked is closed; any other literal is refused.",
+      "type": "string",
+      "enum": ["pending", "active", "revoked"]
+    },
+    "FscpV2PrepareD2dTargetRequest": {
+      "title": "FscpV2PrepareD2dTargetRequest",
+      "description": "Payload of the fscp.v2.prepareD2dTarget command: the public target registry view (target bundle and status, optional approve record and optional approver bundle/status) that the native core resolves and fingerprints locally without reading any store material. No private key, passphrase, token or recovery confirmation crosses the bridge; approverBundle and approverStatus are present or null together.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approveRecord",
+        "approverBundle",
+        "approverStatus",
+        "keyEpochId",
+        "targetBundle",
+        "targetDeviceKeyId",
+        "targetDeviceUuid",
+        "targetStatus",
+        "userUuid"
+      ],
+      "properties": {
+        "approveRecord": {
+          "description": "Device-approve v2 record of a pending target; null when the target needs none.",
+          "type": ["object", "null"]
+        },
+        "approverBundle": {
+          "description": "Active public device bundle of the approving device; null when no approver is named.",
+          "type": ["object", "null"]
+        },
+        "approverStatus": {
+          "description": "Registry lifecycle of the approving device; null exactly when approverBundle is null.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FscpV2StoredDeviceStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keyEpochId": {
+          "description": "Key epoch of the recovery.",
+          "type": "string"
+        },
+        "targetBundle": {
+          "description": "Published pending or active public device bundle of the target.",
+          "type": "object"
+        },
+        "targetDeviceKeyId": {
+          "description": "deviceKeyId of the target in the recovery epoch.",
+          "type": "string"
+        },
+        "targetDeviceUuid": {
+          "description": "Device being recovered.",
+          "type": "string"
+        },
+        "targetStatus": {
+          "description": "Registry lifecycle of the target device.",
+          "$ref": "#/$defs/FscpV2StoredDeviceStatus"
+        },
+        "userUuid": {
+          "description": "Account both devices belong to.",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2D2dTargetPreparedDto": {
+      "title": "FscpV2D2dTargetPreparedDto",
+      "description": "Payload of the fscp.v2.d2dTargetPrepared event, correlated with the fscp.v2.prepareD2dTarget request_id: the verified target ids and the 64-character lowercase hex fingerprint the user confirms before any recovery envelope is built. No private key, ratchet state or token crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deviceKeyId",
+        "deviceUuid",
+        "fingerprintHex",
+        "requestId"
+      ],
+      "properties": {
+        "deviceKeyId": {
+          "description": "deviceKeyId of the verified target device.",
+          "type": "string",
+          "minLength": 1
+        },
+        "deviceUuid": {
+          "description": "deviceUuid of the verified target device.",
+          "type": "string",
+          "minLength": 1
+        },
+        "fingerprintHex": {
+          "description": "Lowercase hex SHA-256 fingerprint over the target ids and signing keys (64 characters).",
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "requestId": {
+          "description": "request_id of the fscp.v2.prepareD2dTarget command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "FscpV2SendD2dRecoveryRequest": {
+      "title": "FscpV2SendD2dRecoveryRequest",
+      "description": "Payload of the fscp.v2.sendD2dRecovery command: the owner whose stored material seals the 10.4 recovery envelope, the public target/approver view, the recoveryRequestId and the confirmed target fingerprint. The trusted-device approval token is not part of this bridge request: the host keeps it and posts it beside the returned envelope to POST .../recover-key. No private key or passphrase crosses the bridge; approverBundle and approverStatus are present or null together.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approveRecord",
+        "approverBundle",
+        "approverStatus",
+        "confirmationHex",
+        "keyEpochId",
+        "ownerUserUuid",
+        "recoveryRequestId",
+        "targetBundle",
+        "targetDeviceKeyId",
+        "targetDeviceUuid",
+        "targetStatus",
+        "userUuid"
+      ],
+      "properties": {
+        "approveRecord": {
+          "description": "Device-approve v2 record of a pending target; null when the target needs none.",
+          "type": ["object", "null"]
+        },
+        "approverBundle": {
+          "description": "Active public device bundle of the approving device; null when no approver is named.",
+          "type": ["object", "null"]
+        },
+        "approverStatus": {
+          "description": "Registry lifecycle of the approving device; null exactly when approverBundle is null.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FscpV2StoredDeviceStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "confirmationHex": {
+          "description": "Target fingerprint the user confirmed; the kernel refuses a mismatch.",
+          "type": "string"
+        },
+        "keyEpochId": {
+          "description": "Key epoch of the recovery.",
+          "type": "string"
+        },
+        "ownerUserUuid": {
+          "description": "Owner whose stored device material seals the recovery envelope.",
+          "type": "string"
+        },
+        "recoveryRequestId": {
+          "description": "recoveryRequestId the built envelope is bound to.",
+          "type": "string"
+        },
+        "targetBundle": {
+          "description": "Published pending or active public device bundle of the target.",
+          "type": "object"
+        },
+        "targetDeviceKeyId": {
+          "description": "deviceKeyId of the target in the recovery epoch.",
+          "type": "string"
+        },
+        "targetDeviceUuid": {
+          "description": "Device being recovered.",
+          "type": "string"
+        },
+        "targetStatus": {
+          "description": "Registry lifecycle of the target device.",
+          "$ref": "#/$defs/FscpV2StoredDeviceStatus"
+        },
+        "userUuid": {
+          "description": "Account both devices belong to.",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2D2dEnvelopeBuiltDto": {
+      "title": "FscpV2D2dEnvelopeBuiltDto",
+      "description": "Payload of the fscp.v2.d2dEnvelopeBuilt event, correlated with the fscp.v2.sendD2dRecovery request_id: the recoveryRequestId and the exact public DeviceToDeviceRecoveryEnvelopeV2 JSON object the host posts to POST .../recover-key. No private key, ratchet state or approval token crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "envelope",
+        "recoveryRequestId",
+        "requestId"
+      ],
+      "properties": {
+        "envelope": {
+          "description": "Exact public D2D recovery envelope JSON object for POST .../recover-key.",
+          "type": "object"
+        },
+        "recoveryRequestId": {
+          "description": "recoveryRequestId the built envelope is bound to.",
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "description": "request_id of the fscp.v2.sendD2dRecovery command.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0,

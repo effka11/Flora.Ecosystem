@@ -83,22 +83,24 @@ use std::future::{Future, ready};
 use std::mem::size_of;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use flora_client::Rng;
+use flora_client::{Rng, TransportError};
 use flora_client_fscp::normalize_owner;
+use flora_client_fscp::v2::FscpV2StoredDeviceStatus;
 use flora_client_fscp::v2::{
     AccountIdentityPublicV2, ActiveDeviceBundleV2, DeviceApproveApproverStatusV2,
-    DeviceApproveApproverV2, DeviceApproveInputV2, DeviceApproveTargetV2, DeviceKeyRefV2,
-    EnvelopeRecipientPolicyV2, FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES, FscpV2CheckedReceiveError,
-    FscpV2DeviceStore, FscpV2EstablishedInboundSessionV2, FscpV2EstablishedOutboundSessionV2,
-    FscpV2FirstContactError, FscpV2IdentityAnchorSourceV2, FscpV2OutboundError, FscpV2OutboxStore,
-    FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2ReplayStore,
-    FscpV2SendDmInputV2, FscpV2SendError, FscpV2SendRecipientV2, FscpV2SentDmV2,
-    FscpV2SessionRecordV2, FscpV2SessionStore, FscpV2StoredDeviceRecord, HandshakeInputV2,
-    IdentityBindingVerdictV2, MessageReplayKeyV2, MlKem768Ciphertext, OwnEnvelopeRecipientV2,
-    PersistedOutboundSendV2, PqxdhError, RatchetPositionV2, SafetyNumberError,
-    SafetyNumberIdentityV2, SealedAccountIdentityV2, SendAttemptOutcomeV2, SendRetryActionV2,
-    SenderBundleError, SenderDeviceStatusV2, SenderInboundStateV2, StoredInboundResultV2,
-    V2CryptoError, X25519PublicKey, answer_inbound_handshake_v2, build_device_approve_v2,
+    DeviceApproveApproverV2, DeviceApproveError, DeviceApproveInputV2, DeviceApproveTargetV2,
+    DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES,
+    FscpV2CheckedReceiveError, FscpV2DeviceStore, FscpV2EstablishedInboundSessionV2,
+    FscpV2EstablishedOutboundSessionV2, FscpV2FirstContactError, FscpV2IdentityAnchorSourceV2,
+    FscpV2OutboundError, FscpV2OutboxStore, FscpV2ReceiveDmInputV2, FscpV2ReceiveError,
+    FscpV2ReceiveOutcomeV2, FscpV2ReplayStore, FscpV2SendDmInputV2, FscpV2SendError,
+    FscpV2SendRecipientV2, FscpV2SentDmV2, FscpV2SessionRecordV2, FscpV2SessionStore,
+    FscpV2StoredDeviceRecord, HandshakeInputV2, IdentityBindingVerdictV2, MessageReplayKeyV2,
+    MlKem768Ciphertext, OwnEnvelopeRecipientV2, PersistedOutboundSendV2, PqxdhError,
+    RatchetPositionV2, SafetyNumberError, SafetyNumberIdentityV2, SealedAccountIdentityV2,
+    SendAttemptOutcomeV2, SendRetryActionV2, SenderBundleError, SenderDeviceStatusV2,
+    SenderInboundStateV2, StoredInboundResultV2, V2CryptoError, X25519PublicKey,
+    answer_inbound_handshake_v2, build_device_approve_v2, conversation_uuid_dm_v2,
     decode_base64url_strict_v2, receive_dm_checked_v2, retry_outbound_send_v2, safety_number_v2,
     send_dm_v2,
 };
@@ -107,8 +109,11 @@ use flora_client_fscp::v2_bootstrap::{
     FscpV2AppliedBootstrapV2, FscpV2BootstrapVault, FscpV2PendingBootstrapV2,
 };
 use flora_client_fscp::v2_d2d::{
-    D2dEpochMaterialV2, D2dRecoveryError, D2dTargetExpectationV2, FscpV2D2dEnvelopeStore,
-    FscpV2D2dRecoveryVault, FscpV2D2dStoredEnvelopeV2, open_d2d_recovery_for_device_v2,
+    BackupSessionEntryV2, D2dBuildInputV2, D2dEpochInputV2, D2dEpochMaterialV2, D2dRecoveryError,
+    D2dSealParamsV2, D2dTargetExpectationV2, D2dTargetV2, D2dUserConfirmationV2,
+    FscpV2D2dDevicesApi, FscpV2D2dEnvelopeStore, FscpV2D2dError, FscpV2D2dRecoveryVault,
+    FscpV2D2dStoredEnvelopeV2, FscpV2D2dTargetLookupV2, FscpV2DeviceBundleV2,
+    build_d2d_recovery_v2, open_d2d_recovery_for_device_v2, prepare_d2d_target_v2,
 };
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialError, FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialSpecV2,
@@ -120,6 +125,7 @@ use flora_client_fscp::v2_rotation::{
 };
 use uuid::Uuid;
 
+use crate::fscp_v2_bootstrap::NativeV2SecureRandom;
 use crate::rng::NativeCryptoRng;
 
 /// Why the native FCS-2 store refused an operation.
@@ -203,6 +209,236 @@ pub enum NativeV2D2dError {
     /// The store holds no v2 device material to recover into.
     #[error("native FCS-2 D2D: the store holds no device material")]
     MissingDeviceMaterial,
+    /// The source material belongs to another user or epoch than the request.
+    #[error("native FCS-2 D2D: source device material belongs to another {0}")]
+    SourceMaterial(&'static str),
+    /// The registry view has no published bundle for the target device.
+    #[error("native FCS-2 D2D: target device {device_uuid} has no published bundle")]
+    MissingTarget { device_uuid: Uuid },
+    /// The target's approve record did not parse or did not verify.
+    #[error(transparent)]
+    Approve(#[from] DeviceApproveError),
+    /// The owner id is empty.
+    #[error("native FCS-2 D2D: owner is empty")]
+    Owner,
+    /// The request's public target/approver fields violate a closed invariant.
+    #[error("native FCS-2 D2D: {0}")]
+    Invalid(&'static str),
+    /// Applied epoch material for the target epoch is missing from the store.
+    #[error("native FCS-2 D2D: applied epoch material is missing")]
+    MissingEpochMaterial,
+    /// A stored directed session could not be exported into a §10.1 backup entry.
+    #[error("native FCS-2 D2D: stored session state is malformed")]
+    MalformedSession,
+    /// The host entropy source failed while drawing the seal salt/nonce.
+    #[error("native FCS-2 D2D: seal entropy source failed")]
+    Entropy,
+}
+
+/// Public fields of one §10.4 D2D target resolve (prepare) request.
+///
+/// Only published bundles, server statuses and the optional approve record travel here; no key
+/// half or token is part of the type.
+#[derive(Debug, Clone)]
+pub struct NativeV2D2dTargetRequest {
+    /// Account both devices belong to.
+    pub user_uuid: Uuid,
+    /// Epoch of the recovery.
+    pub key_epoch_id: Uuid,
+    /// Target device.
+    pub target_device_uuid: Uuid,
+    /// `deviceKeyId` of the target.
+    pub target_device_key_id: Uuid,
+    /// Published target bundle (active or pending).
+    pub target_bundle: serde_json::Value,
+    /// Registry lifecycle of the target.
+    pub target_status: FscpV2StoredDeviceStatus,
+    /// Approve record of a pending target, if any.
+    pub approve_record: Option<serde_json::Value>,
+    /// Active bundle of the approving device, if any.
+    pub approver_bundle: Option<serde_json::Value>,
+    /// Registry lifecycle of the approving device.
+    pub approver_status: Option<FscpV2StoredDeviceStatus>,
+}
+
+/// Public outcome of one native §10.4 target prepare: ids and the fingerprint only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeV2D2dPreparedTarget {
+    /// `deviceUuid` of the verified target.
+    pub device_uuid: Uuid,
+    /// `deviceKeyId` of the verified target.
+    pub device_key_id: Uuid,
+    /// 64 lowercase hex characters over the target ids and signing keys.
+    pub fingerprint_hex: String,
+}
+
+/// Request of one native §10.4 D2D recovery envelope build (the owner comes from the store).
+#[derive(Debug, Clone)]
+pub struct NativeV2D2dSendRequest {
+    /// Target and approver fields shared with prepare.
+    pub target: NativeV2D2dTargetRequest,
+    /// `recoveryRequestId` the envelope is bound to.
+    pub recovery_request_id: Uuid,
+    /// Fingerprint the user explicitly confirmed.
+    pub confirmation_hex: String,
+}
+
+/// Built §10.4 recovery envelope ready for `POST .../recover-key`.
+///
+/// The envelope is the public sealed `DeviceToDeviceRecoveryEnvelopeV2` JSON object; no private
+/// key or ratchet state is part of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeV2D2dRecoveryEnvelope {
+    /// `recoveryRequestId` the envelope was built for.
+    pub recovery_request_id: Uuid,
+    /// Exact wire object for `POST .../recover-key`.
+    pub envelope: serde_json::Value,
+}
+
+/// In-memory device-registry view built from the public D2D target fields.
+struct NativeV2LocalD2dDevices<'a> {
+    request: &'a NativeV2D2dTargetRequest,
+}
+
+impl FscpV2D2dDevicesApi for NativeV2LocalD2dDevices<'_> {
+    fn get_device_bundle(
+        &self,
+        key_epoch_id: &Uuid,
+        device_uuid: &Uuid,
+    ) -> impl Future<Output = Result<Option<FscpV2DeviceBundleV2>, TransportError>> {
+        let result = if key_epoch_id == &self.request.key_epoch_id {
+            if device_uuid == &self.request.target_device_uuid {
+                Some(FscpV2DeviceBundleV2 {
+                    bundle: self.request.target_bundle.clone(),
+                    status: self.request.target_status,
+                })
+            } else {
+                match (&self.request.approver_bundle, self.request.approver_status) {
+                    (Some(bundle), Some(status)) => Some(FscpV2DeviceBundleV2 {
+                        bundle: bundle.clone(),
+                        status,
+                    }),
+                    _ => None,
+                }
+            }
+        } else {
+            None
+        };
+        ready(Ok(result))
+    }
+
+    fn get_approve_record(
+        &self,
+        key_epoch_id: &Uuid,
+        device_uuid: &Uuid,
+    ) -> impl Future<Output = Result<Option<serde_json::Value>, TransportError>> {
+        let result = if key_epoch_id == &self.request.key_epoch_id
+            && device_uuid == &self.request.target_device_uuid
+        {
+            self.request.approve_record.clone()
+        } else {
+            None
+        };
+        ready(Ok(result))
+    }
+}
+
+/// Map one kernel prepare failure onto the native D2D error vocabulary.
+fn map_prepare_d2d_error(error: FscpV2D2dError<NativeV2StoreError>) -> NativeV2D2dError {
+    match error {
+        FscpV2D2dError::Transport(_) => {
+            NativeV2D2dError::Invalid("local device registry transport failed")
+        }
+        FscpV2D2dError::D2d(error) => NativeV2D2dError::D2d(error),
+        FscpV2D2dError::Approve(error) => NativeV2D2dError::Approve(error),
+        FscpV2D2dError::MissingTarget { device_uuid } => {
+            NativeV2D2dError::MissingTarget { device_uuid }
+        }
+        FscpV2D2dError::Owner => NativeV2D2dError::Owner,
+        FscpV2D2dError::Storage(error) => NativeV2D2dError::Store(error),
+        // A future orchestration failure is still a refused D2D operation.
+        _ => NativeV2D2dError::Invalid("D2D request failed"),
+    }
+}
+
+/// Resolve and verify one §10.4 target from the request's public fields.
+async fn resolve_native_d2d_target(
+    request: &NativeV2D2dTargetRequest,
+) -> Result<D2dTargetV2, NativeV2D2dError> {
+    match (&request.approver_bundle, request.approver_status) {
+        (Some(_), None) => {
+            return Err(NativeV2D2dError::Invalid(
+                "approverStatus is required when approverBundle is present",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(NativeV2D2dError::Invalid(
+                "approverBundle is required when approverStatus is present",
+            ));
+        }
+        _ => {}
+    }
+    let devices = NativeV2LocalD2dDevices { request };
+    let user_uuid = request.user_uuid.to_string();
+    let lookup = FscpV2D2dTargetLookupV2 {
+        owner_user_uuid: &user_uuid,
+        user_uuid: request.user_uuid,
+        key_epoch_id: request.key_epoch_id,
+        target_device_uuid: request.target_device_uuid,
+        target_device_key_id: request.target_device_key_id,
+    };
+    prepare_d2d_target_v2::<_, NativeV2StoreError>(&devices, &lookup)
+        .await
+        .map_err(map_prepare_d2d_error)
+}
+
+/// Resolve and fingerprint one §10.4 D2D target without touching any store.
+///
+/// The request carries only public fields, so no material, owner store or ratchet state is
+/// required; the fingerprint is the value the UI shows before the user confirms it.
+///
+/// # Errors
+///
+/// [`NativeV2D2dError::Invalid`] for inconsistent approver fields, missing target bundle or a
+/// revoked target; [`NativeV2D2dError::Approve`] when the approve record does not parse or
+/// verify; and the kernel's [`D2dRecoveryError`] for target key or id refusals.
+pub async fn prepare_d2d_target_v2_native(
+    request: &NativeV2D2dTargetRequest,
+) -> Result<NativeV2D2dPreparedTarget, NativeV2D2dError> {
+    let target = resolve_native_d2d_target(request).await?;
+    let fingerprint = target.fingerprint(request.user_uuid);
+    Ok(NativeV2D2dPreparedTarget {
+        device_uuid: fingerprint.device_uuid,
+        device_key_id: fingerprint.device_key_id,
+        fingerprint_hex: fingerprint.hex,
+    })
+}
+
+/// DM binding metadata of one directed session (§10.1 `conversationSessions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NativeV2SessionMetadata {
+    conversation_uuid: Uuid,
+    peer_user_uuid: Uuid,
+    peer_device_uuid: Uuid,
+}
+
+/// Extract the session id and §10.1 DM binding metadata of one backup session object.
+fn session_metadata_from_backup(
+    session: &serde_json::Value,
+) -> Option<(String, NativeV2SessionMetadata)> {
+    let object = session.as_object()?;
+    let session_id = object.get("sessionIdBase64Url")?.as_str()?.to_owned();
+    let conversation_uuid = Uuid::parse_str(object.get("conversationUuid")?.as_str()?).ok()?;
+    let peer_user_uuid = Uuid::parse_str(object.get("peerUserUuid")?.as_str()?).ok()?;
+    let peer_device_uuid = Uuid::parse_str(object.get("peerDeviceUuid")?.as_str()?).ok()?;
+    Some((
+        session_id,
+        NativeV2SessionMetadata {
+            conversation_uuid,
+            peer_user_uuid,
+            peer_device_uuid,
+        },
+    ))
 }
 
 #[derive(Default)]
@@ -220,6 +456,8 @@ struct NativeV2State {
     applied_epochs: BTreeMap<Uuid, FscpV2RotationEpochMaterialV2>,
     /// Directed sessions keyed by `sessionId` (base64url, 32 bytes).
     sessions: BTreeMap<String, FscpV2SessionRecordV2>,
+    /// DM binding metadata of each stored session, keyed by `sessionId`.
+    session_metadata: BTreeMap<String, NativeV2SessionMetadata>,
     /// Private v2 device material of this store's one device/epoch, shared with signers by `Arc`.
     device_material: Option<Arc<FscpV2DeviceMaterialV2>>,
     /// Cached sender account identities keyed by `(senderUserUuid, keyEpochId)` (D54).
@@ -412,6 +650,36 @@ impl NativeV2Stores {
         if let Ok(mut state) = self.lock() {
             state.identity_anchors.clear();
         }
+    }
+
+    /// Record the §10.1 DM binding metadata of a stored session.
+    ///
+    /// The write is ignored when the session is not stored, so the metadata map stays keyed by
+    /// live session ids only.
+    fn set_session_metadata(
+        &self,
+        session_id: &str,
+        conversation_uuid: Uuid,
+        peer_user_uuid: Uuid,
+        peer_device_uuid: Uuid,
+    ) -> Result<(), NativeV2StoreError> {
+        self.with_state(|state| {
+            if state.sessions.contains_key(session_id) {
+                state.session_metadata.insert(
+                    session_id.to_owned(),
+                    NativeV2SessionMetadata {
+                        conversation_uuid,
+                        peer_user_uuid,
+                        peer_device_uuid,
+                    },
+                );
+            }
+        })
+    }
+
+    /// All stored directed-session ids in ascending order.
+    fn session_ids(&self) -> Result<BTreeSet<String>, NativeV2StoreError> {
+        self.with_state(|state| state.sessions.keys().cloned().collect())
     }
 
     /// Clone the sender account-identity anchors for one checked receive.
@@ -742,6 +1010,7 @@ impl FscpV2SessionStore for NativeV2Stores {
     ) -> impl Future<Output = Result<(), Self::Error>> {
         ready(self.with_owner_state(owner_norm, |state| {
             state.sessions.remove(session_id);
+            state.session_metadata.remove(session_id);
         }))
     }
 }
@@ -834,6 +1103,7 @@ impl FscpV2D2dRecoveryVault for NativeV2Stores {
             let mut epoch_materials = Vec::with_capacity(epochs.len());
             let mut seen_epochs = BTreeSet::new();
             let mut session_records = Vec::new();
+            let mut session_metadata = Vec::new();
             let mut rebuilt_material = None;
             // Validate and build every piece before the first mutation, so a
             // malformed epoch or session leaves the store exactly as it was.
@@ -863,7 +1133,10 @@ impl FscpV2D2dRecoveryVault for NativeV2Stores {
                 for session in epoch.conversation_sessions() {
                     let record = FscpV2SessionRecordV2::from_backup_json_v2(session)
                         .map_err(|_| NativeV2StoreError::MalformedRecoveredD2d)?;
+                    let metadata = session_metadata_from_backup(session)
+                        .ok_or(NativeV2StoreError::MalformedRecoveredD2d)?;
                     session_records.push(record);
+                    session_metadata.push(metadata);
                 }
                 if epoch.key_epoch_id == target_epoch_id {
                     if rebuilt_material.is_some() {
@@ -890,6 +1163,9 @@ impl FscpV2D2dRecoveryVault for NativeV2Stores {
             }
             for record in session_records {
                 state.sessions.insert(record.session_id.clone(), record);
+            }
+            for (session_id, metadata) in session_metadata {
+                state.session_metadata.insert(session_id, metadata);
             }
             state.device_material = Some(Arc::new(rebuilt_material));
             Ok(())
@@ -981,6 +1257,10 @@ impl FscpV2RotationVault for NativeV2Stores {
             state.sessions.retain(|_, record| {
                 Self::session_own_epoch(record).is_some_and(|epoch| epoch != previous)
             });
+            let sessions = &state.sessions;
+            state
+                .session_metadata
+                .retain(|session_id, _| sessions.contains_key(session_id));
             // Conservative purge: replay keys and the outbox carry no epoch tag, so the previous
             // epoch's entries cannot be filtered out. Dropping them wholesale keeps the port
             // invariant: after the rotation nothing local decrypts previous-epoch history and a
@@ -1062,6 +1342,7 @@ impl FscpV2BootstrapVault for NativeV2Stores {
             state.devices.clear();
             state.sealed_identities.clear();
             state.sessions.clear();
+            state.session_metadata.clear();
             state.stored_inbound.clear();
             state.ratchet_positions.clear();
             state.outbox.clear();
@@ -1850,6 +2131,109 @@ impl NativeV2Stores {
         })
     }
 
+    /// Build and sign one §10.4 D2D recovery envelope from this store's material and epoch.
+    ///
+    /// The source material must belong to the request's user and epoch; the target is resolved
+    /// and verified from the request's public fields before any seal. The applied epoch material
+    /// of the same epoch and the §10.1 `conversationSessions` of every live directed session
+    /// annotated with its DM binding metadata are wrapped; salt (32 B) and nonce (24 B) come from
+    /// the fail-closed OS source. Only the public sealed envelope leaves this method.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2D2dError::MissingDeviceMaterial`] when the store holds no material,
+    /// [`NativeV2D2dError::SourceMaterial`] when it belongs to another user/epoch,
+    /// [`NativeV2D2dError::MissingEpochMaterial`] when the applied epoch material is absent,
+    /// [`NativeV2D2dError::MalformedSession`] when a stored session cannot be exported,
+    /// [`NativeV2D2dError::D2d`] for a refused target, confirmation mismatch or seal failure,
+    /// and the prepare/approve errors for an invalid target or approve record.
+    pub async fn send_d2d_recovery(
+        &mut self,
+        request: &NativeV2D2dSendRequest,
+    ) -> Result<NativeV2D2dRecoveryEnvelope, NativeV2D2dError> {
+        let material = self
+            .device_material()?
+            .ok_or(NativeV2D2dError::MissingDeviceMaterial)?;
+        if material.user_uuid() != request.target.user_uuid {
+            return Err(NativeV2D2dError::SourceMaterial("user"));
+        }
+        if material.key_epoch_id() != request.target.key_epoch_id {
+            return Err(NativeV2D2dError::SourceMaterial("epoch"));
+        }
+        let target = resolve_native_d2d_target(&request.target).await?;
+        let key_epoch_id = request.target.key_epoch_id;
+        let state = self.lock()?;
+        let epoch_material = state
+            .applied_epochs
+            .get(&key_epoch_id)
+            .ok_or(NativeV2D2dError::MissingEpochMaterial)?;
+        let mut conversation_sessions = Vec::new();
+        for (session_id, record) in &state.sessions {
+            if Self::session_own_epoch(record) != Some(key_epoch_id) {
+                continue;
+            }
+            let Some(metadata) = state.session_metadata.get(session_id) else {
+                continue;
+            };
+            let session = record
+                .into_session()
+                .map_err(|_| NativeV2D2dError::MalformedSession)?;
+            let entry = BackupSessionEntryV2 {
+                own_device_uuid: record.own_device_uuid,
+                conversation_uuid: metadata.conversation_uuid,
+                peer_user_uuid: metadata.peer_user_uuid,
+                peer_device_uuid: metadata.peer_device_uuid,
+                session: &session,
+            }
+            .to_json_v2()
+            .map_err(|_| NativeV2D2dError::MalformedSession)?;
+            conversation_sessions.push(entry);
+        }
+        let identity = BackupAccountIdentityKeysV2 {
+            ed25519_private_key: epoch_material.ed25519_private_key(),
+            ml_dsa65_private_key: epoch_material.ml_dsa_65_private_key(),
+            ed25519_public_key: &epoch_material.ed25519_public_key,
+            ml_dsa65_public_key: &epoch_material.ml_dsa_65_public_key,
+        };
+        let epochs = [D2dEpochInputV2 {
+            key_epoch_id,
+            root_key: &epoch_material.root_key,
+            identity,
+            conversation_sessions: &conversation_sessions,
+        }];
+        let mut rng = NativeV2SecureRandom(NativeCryptoRng);
+        let mut salt = [0_u8; 32];
+        let mut nonce = [0_u8; 24];
+        {
+            use flora_client_fscp::v2::SecureRandom;
+            rng.fill_bytes(&mut salt)
+                .map_err(|_| NativeV2D2dError::Entropy)?;
+            rng.fill_bytes(&mut nonce)
+                .map_err(|_| NativeV2D2dError::Entropy)?;
+        }
+        let seal = D2dSealParamsV2 { salt, nonce };
+        let confirmation = D2dUserConfirmationV2::confirmed(request.confirmation_hex.clone());
+        let input = D2dBuildInputV2 {
+            recovery_request_id: request.recovery_request_id,
+            user_uuid: request.target.user_uuid,
+            source_device_uuid: material.device_uuid(),
+            target: &target,
+            confirmation: Some(&confirmation),
+            epochs: &epochs,
+            seal: &seal,
+        };
+        let built = build_d2d_recovery_v2(&input, material.as_ref(), &mut rng)
+            .map_err(NativeV2D2dError::D2d)?;
+        let envelope = built.into_envelope();
+        if !envelope.is_object() {
+            return Err(NativeV2D2dError::Invalid("D2D envelope is not an object"));
+        }
+        Ok(NativeV2D2dRecoveryEnvelope {
+            recovery_request_id: request.recovery_request_id,
+            envelope,
+        })
+    }
+
     /// Establish the initiator side of a directed session against `recipient_bundle`.
     ///
     /// The bundle is re-verified with the single kernel verifier
@@ -1891,6 +2275,12 @@ impl NativeV2Stores {
                 recipient_one_time_pre_key_id,
             )
             .await?;
+        self.set_session_metadata(
+            &established.session_id,
+            conversation_uuid_dm_v2(&material.user_uuid(), &recipient.user_uuid()),
+            recipient.user_uuid(),
+            recipient.device_uuid(),
+        )?;
         Ok(established)
     }
 
@@ -1937,6 +2327,12 @@ impl NativeV2Stores {
                 initiator_ratchet_dh_public_key,
             )
             .await?;
+        self.set_session_metadata(
+            &established.session_id,
+            conversation_uuid_dm_v2(&material.user_uuid(), &request.sender_user_uuid),
+            request.sender_user_uuid,
+            request.sender_device_uuid,
+        )?;
         Ok(established)
     }
 
@@ -2027,6 +2423,14 @@ impl NativeV2Stores {
             &policy,
         )
         .await?;
+        for recipient in &request.recipients {
+            self.set_session_metadata(
+                &recipient.session_id,
+                request.conversation_uuid,
+                recipient.user_uuid,
+                recipient.device_uuid,
+            )?;
+        }
         Ok(sent)
     }
 
@@ -2053,6 +2457,7 @@ impl NativeV2Stores {
                 ratchet_positions: state.ratchet_positions.clone(),
                 devices: state.devices.clone(),
                 sessions: state.sessions.clone(),
+                session_metadata: state.session_metadata.clone(),
                 device_material: state.device_material.clone(),
                 identity_anchors: state.identity_anchors.clone(),
                 // The epoch vault is never read on the receive path; the copy starts empty.
@@ -2135,6 +2540,9 @@ impl NativeV2Stores {
             .device_material()?
             .ok_or(NativeV2SessionError::MissingDeviceMaterial)?;
         let owner = self.owner_norm().to_owned();
+        let sender_user_uuid = request.sender_user_uuid;
+        let sender_device_uuid = request.sender_device_uuid;
+        let sessions_before = self.session_ids()?;
         let own = OwnEnvelopeRecipientV2 {
             user_uuid: material.user_uuid(),
             device_uuid: material.device_uuid(),
@@ -2192,6 +2600,16 @@ impl NativeV2Stores {
                 opened.opened.envelope.key_epoch_id,
                 identity.clone(),
             );
+        }
+        let sessions_after = self.session_ids()?;
+        let conversation_uuid = conversation_uuid_dm_v2(&material.user_uuid(), &sender_user_uuid);
+        for session_id in sessions_after.difference(&sessions_before) {
+            self.set_session_metadata(
+                session_id,
+                conversation_uuid,
+                sender_user_uuid,
+                sender_device_uuid,
+            )?;
         }
         Ok(NativeV2ReceiveDmV2 {
             outcome: checked.outcome,
@@ -2258,6 +2676,22 @@ impl NativeV2Stores {
 }
 
 #[cfg(test)]
+impl NativeV2Stores {
+    /// Applied epoch ids and stored device record ids (test-only: the state `apply_bootstrap`
+    /// writes; no private half is read).
+    pub(crate) fn stored_bootstrap_state_for_test(
+        &self,
+    ) -> Result<(Vec<Uuid>, Vec<Uuid>), NativeV2StoreError> {
+        self.with_state(|state| {
+            (
+                state.applied_epochs.keys().copied().collect(),
+                state.devices.keys().copied().collect(),
+            )
+        })
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::future::Future;
@@ -2268,18 +2702,26 @@ mod tests {
 
     use flora_client_fscp::v2::{
         ActiveDeviceBundleV2, FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2SessionStore,
-        encode_base64url_v2,
+        FscpV2StoredDeviceStatus, conversation_uuid_dm_v2, encode_base64url_v2,
     };
+    use flora_client_fscp::v2_d2d::open_d2d_recovery_for_device_v2;
     use flora_client_fscp::v2_material::{FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialV2};
     use fscp_client::v2::{
         BackupAccountIdentityKeysV2, D2dBuildInputV2, D2dEpochInputV2, D2dRecoveryError,
-        D2dSealParamsV2, D2dUserConfirmationV2, build_d2d_recovery_v2, resolve_d2d_target_v2,
+        D2dSealParamsV2, D2dTargetExpectationV2, D2dUserConfirmationV2,
+        DeviceApproveApproverStatusV2, DeviceApproveApproverV2, DeviceApproveInputV2,
+        DeviceApproveTargetV2, build_d2d_recovery_v2, build_device_approve_v2,
+        resolve_d2d_target_v2,
     };
     use fscp_core::v2::canonical_json_v2_bytes;
     use fscp_crypto::v2::{RootKey, SecureRandom, X25519SecretKey};
     use serde_json::{Value, json};
 
-    use super::{NativeV2D2dApplySummary, NativeV2D2dError, NativeV2StoreError, NativeV2Stores};
+    use super::{
+        FscpV2RotationEpochMaterialV2, NativeV2D2dApplySummary, NativeV2D2dError,
+        NativeV2D2dSendRequest, NativeV2D2dTargetRequest, NativeV2StoreError, NativeV2Stores,
+        prepare_d2d_target_v2_native,
+    };
 
     const OWNER: &str = "11111111-1111-4111-8111-111111111111";
     const SOURCE_DEVICE: &str = "11111111-1111-4111-8111-111111111112";
@@ -2848,6 +3290,286 @@ mod tests {
                     .as_str()
                     .expect("session id")
             )
+        );
+    }
+
+    fn source_store() -> (NativeV2Stores, Arc<FscpV2DeviceMaterialV2>) {
+        let store = NativeV2Stores::new(OWNER).expect("source store");
+        let material = store
+            .import_device_material(source_parts())
+            .expect("source material");
+        (store, material)
+    }
+
+    fn source_epoch_material(material: &FscpV2DeviceMaterialV2) -> FscpV2RotationEpochMaterialV2 {
+        let parts = material.export_parts();
+        let (ed25519_public_key, ml_dsa_65_public_key) = material.account_identity_public();
+        FscpV2RotationEpochMaterialV2::new(
+            uuid(EPOCH),
+            RootKey::from_bytes(RECOVERED_ROOT_KEY),
+            &BackupAccountIdentityKeysV2 {
+                ed25519_private_key: &parts.account_identity_ed25519_secret_key[..],
+                ml_dsa65_private_key: &parts.account_identity_ml_dsa_65_seed[..],
+                ed25519_public_key: &ed25519_public_key,
+                ml_dsa65_public_key: &ml_dsa_65_public_key,
+            },
+        )
+        .expect("epoch material")
+    }
+
+    fn source_session_entry(tag: u8) -> Value {
+        let mut entry = valid_session_entry(tag);
+        entry["ownDeviceUuid"] = json!(uuid(SOURCE_DEVICE).to_string());
+        entry
+    }
+
+    fn approve_record_for(
+        target: &FscpV2DeviceMaterialV2,
+        source: &FscpV2DeviceMaterialV2,
+    ) -> Value {
+        let new_device = DeviceApproveTargetV2 {
+            device_uuid: uuid(TARGET_DEVICE),
+            device_key_id: target.device_key_id(),
+            signing_ed25519_public_key_base64_url: encode_base64url_v2(
+                &target.signing_ed25519_public_key(),
+            ),
+            signing_ml_dsa_65_public_key_base64_url: encode_base64url_v2(
+                &target.signing_ml_dsa_65_public_key(),
+            ),
+        };
+        let approving_device = DeviceApproveApproverV2 {
+            device_uuid: uuid(SOURCE_DEVICE),
+            key_epoch_id: uuid(EPOCH),
+            status: DeviceApproveApproverStatusV2::Active,
+        };
+        let record = build_device_approve_v2(
+            &DeviceApproveInputV2 {
+                user_uuid: uuid(OWNER),
+                key_epoch_id: uuid(EPOCH),
+                new_device: &new_device,
+                approving_device: &approving_device,
+            },
+            source,
+        )
+        .expect("approve record");
+        let mut server = record.to_request_json_v2();
+        server["approvedAt"] = json!("2026-12-06T10:20:30.400Z");
+        server
+    }
+
+    fn pending_target_request(
+        target: &FscpV2DeviceMaterialV2,
+        source: &FscpV2DeviceMaterialV2,
+    ) -> NativeV2D2dTargetRequest {
+        NativeV2D2dTargetRequest {
+            user_uuid: uuid(OWNER),
+            key_epoch_id: uuid(EPOCH),
+            target_device_uuid: uuid(TARGET_DEVICE),
+            target_device_key_id: target.device_key_id(),
+            target_bundle: target
+                .pending_device_bundle()
+                .expect("pending target bundle"),
+            target_status: FscpV2StoredDeviceStatus::Pending,
+            approve_record: Some(approve_record_for(target, source)),
+            approver_bundle: Some(source.active_device_bundle().expect("source active bundle")),
+            approver_status: Some(FscpV2StoredDeviceStatus::Active),
+        }
+    }
+
+    #[test]
+    fn prepare_and_send_d2d_recovery_build_an_openable_envelope() {
+        let (mut store, source) = source_store();
+        store
+            .lock()
+            .expect("store state")
+            .applied_epochs
+            .insert(uuid(EPOCH), source_epoch_material(&source));
+        let session_value = source_session_entry(0xA0);
+        let record =
+            FscpV2SessionRecordV2::from_backup_json_v2(&session_value).expect("source session");
+        let session_id = record.session_id.clone();
+        block_on(store.put_session(OWNER, &record)).expect("store source session");
+        let conversation = conversation_uuid_dm_v2(&uuid(OWNER), &uuid(OWNER));
+        store
+            .set_session_metadata(&session_id, conversation, uuid(OWNER), uuid(TARGET_DEVICE))
+            .expect("session metadata");
+
+        let target = FscpV2DeviceMaterialV2::from_parts(target_parts()).expect("target material");
+        let request = pending_target_request(&target, &source);
+        let prepared = block_on(prepare_d2d_target_v2_native(&request)).expect("prepare");
+        assert_eq!(prepared.device_uuid, uuid(TARGET_DEVICE));
+        assert_eq!(prepared.device_key_id, target.device_key_id());
+        assert_eq!(prepared.fingerprint_hex.len(), 64);
+        assert!(
+            prepared
+                .fingerprint_hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            "{}",
+            prepared.fingerprint_hex
+        );
+
+        let built = block_on(store.send_d2d_recovery(&NativeV2D2dSendRequest {
+            target: request,
+            recovery_request_id: uuid(RECOVERY_REQUEST),
+            confirmation_hex: prepared.fingerprint_hex.clone(),
+        }))
+        .expect("send D2D recovery");
+        assert_eq!(built.recovery_request_id, uuid(RECOVERY_REQUEST));
+        assert_eq!(built.envelope["recoveryRequestId"], RECOVERY_REQUEST);
+        assert_eq!(
+            built.envelope["targetDeviceUuid"],
+            target.device_uuid().to_string()
+        );
+        assert_eq!(
+            built.envelope["sourceDeviceUuid"],
+            source.device_uuid().to_string()
+        );
+        assert_eq!(built.envelope["version"], 2);
+        assert!(!built.envelope.to_string().contains("PrivateKey"));
+
+        let source_bundle = source.active_device_bundle().expect("source active bundle");
+        let expectation = D2dTargetExpectationV2 {
+            user_uuid: uuid(OWNER),
+            device_uuid: target.device_uuid(),
+            device_key_id: target.device_key_id(),
+            recovery_request_id: uuid(RECOVERY_REQUEST),
+            source_device_uuid: uuid(SOURCE_DEVICE),
+            expires_at_unix_seconds: 2_000_000_000,
+            now_unix_seconds: 1_000_000_000,
+        };
+        let opened =
+            open_d2d_recovery_for_device_v2(&built.envelope, &expectation, &source_bundle, &target)
+                .expect("open envelope with target material");
+        assert_eq!(opened.recovery_request_id(), uuid(RECOVERY_REQUEST));
+        let epochs = opened.epochs();
+        assert_eq!(epochs.len(), 1);
+        assert_eq!(epochs[0].key_epoch_id, uuid(EPOCH));
+        assert_eq!(epochs[0].conversation_sessions().len(), 1);
+        assert_eq!(
+            epochs[0].conversation_sessions()[0]["sessionIdBase64Url"],
+            session_id.as_str()
+        );
+        assert_eq!(
+            epochs[0].conversation_sessions()[0]["ownDeviceUuid"],
+            uuid(SOURCE_DEVICE).to_string()
+        );
+    }
+
+    #[test]
+    fn d2d_source_refuses_wrong_confirmation_revoked_target_and_bad_approver_fields() {
+        let (mut store, source) = source_store();
+        store
+            .lock()
+            .expect("store state")
+            .applied_epochs
+            .insert(uuid(EPOCH), source_epoch_material(&source));
+        let target = FscpV2DeviceMaterialV2::from_parts(target_parts()).expect("target material");
+        let request = pending_target_request(&target, &source);
+        let prepared = block_on(prepare_d2d_target_v2_native(&request)).expect("prepare");
+
+        let error = block_on(store.send_d2d_recovery(&NativeV2D2dSendRequest {
+            target: request.clone(),
+            recovery_request_id: uuid(RECOVERY_REQUEST),
+            confirmation_hex: "00".repeat(32),
+        }))
+        .expect_err("wrong confirmation must fail");
+        assert!(
+            matches!(
+                error,
+                NativeV2D2dError::D2d(D2dRecoveryError::FingerprintMismatch)
+            ),
+            "{error:?}"
+        );
+
+        let mut revoked = request.clone();
+        revoked.target_status = FscpV2StoredDeviceStatus::Revoked;
+        let error =
+            block_on(prepare_d2d_target_v2_native(&revoked)).expect_err("revoked target must fail");
+        assert!(
+            matches!(
+                error,
+                NativeV2D2dError::D2d(D2dRecoveryError::EnvelopeRejected(
+                    "target device is revoked"
+                ))
+            ),
+            "{error:?}"
+        );
+
+        let mut approver_without_status = request.clone();
+        approver_without_status.approver_status = None;
+        let error = block_on(prepare_d2d_target_v2_native(&approver_without_status))
+            .expect_err("approver bundle without status must fail");
+        assert!(
+            matches!(error, NativeV2D2dError::Invalid(message) if message.contains("approverStatus")),
+            "{error:?}"
+        );
+
+        let mut status_without_approver = request.clone();
+        status_without_approver.approver_bundle = None;
+        let error = block_on(prepare_d2d_target_v2_native(&status_without_approver))
+            .expect_err("approver status without bundle must fail");
+        assert!(
+            matches!(error, NativeV2D2dError::Invalid(message) if message.contains("approverBundle")),
+            "{error:?}"
+        );
+
+        let mut wrong_epoch = request.clone();
+        wrong_epoch.key_epoch_id = uuid(RECOVERY_REQUEST);
+        let error = block_on(store.send_d2d_recovery(&NativeV2D2dSendRequest {
+            target: wrong_epoch,
+            recovery_request_id: uuid(RECOVERY_REQUEST),
+            confirmation_hex: prepared.fingerprint_hex,
+        }))
+        .expect_err("wrong source epoch must fail");
+        assert!(
+            matches!(error, NativeV2D2dError::SourceMaterial("epoch")),
+            "{error:?}"
+        );
+
+        let (mut without_epoch, source_without_epoch) = source_store();
+        let request = pending_target_request(&target, &source_without_epoch);
+        let prepared = block_on(prepare_d2d_target_v2_native(&request)).expect("prepare");
+        let error = block_on(without_epoch.send_d2d_recovery(&NativeV2D2dSendRequest {
+            target: request,
+            recovery_request_id: uuid(RECOVERY_REQUEST),
+            confirmation_hex: prepared.fingerprint_hex,
+        }))
+        .expect_err("missing epoch material must fail");
+        assert!(
+            matches!(error, NativeV2D2dError::MissingEpochMaterial),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn session_metadata_is_cleaned_with_the_session() {
+        let (mut store, _) = source_store();
+        let record = FscpV2SessionRecordV2::from_backup_json_v2(&source_session_entry(0xB0))
+            .expect("session record");
+        block_on(store.put_session(OWNER, &record)).expect("store session");
+        store
+            .set_session_metadata(
+                &record.session_id,
+                uuid(CONVERSATION),
+                uuid(OWNER),
+                uuid(TARGET_DEVICE),
+            )
+            .expect("set metadata");
+        assert!(
+            store
+                .lock()
+                .expect("store state")
+                .session_metadata
+                .contains_key(&record.session_id)
+        );
+        block_on(store.delete_session(OWNER, &record.session_id)).expect("delete session");
+        assert!(
+            store
+                .lock()
+                .expect("store state")
+                .session_metadata
+                .is_empty()
         );
     }
 }

@@ -36,6 +36,8 @@ pub enum FscpTransportOperation {
     UserAgreementKey,
     /// `POST` the FSCP epoch check (`/api/fscp/epoch-check`).
     EpochCheck,
+    /// `POST` the FCS-2 epoch bootstrap/rotation (`/api/messaging/e2e/epochs`).
+    EpochsPost,
 }
 
 impl FscpTransportOperation {
@@ -49,6 +51,7 @@ impl FscpTransportOperation {
             Self::AgreementKeyPut => "agreementKey.put",
             Self::UserAgreementKey => "userAgreementKey",
             Self::EpochCheck => "epochCheck",
+            Self::EpochsPost => "postEpochs",
         }
     }
 
@@ -282,6 +285,7 @@ mod tests {
             FscpTransportOperation::AgreementKeyPut,
             FscpTransportOperation::UserAgreementKey,
             FscpTransportOperation::EpochCheck,
+            FscpTransportOperation::EpochsPost,
         ]
         .map(FscpTransportOperation::as_str);
         assert_eq!(
@@ -293,6 +297,7 @@ mod tests {
                 "agreementKey.put",
                 "userAgreementKey",
                 "epochCheck",
+                "postEpochs",
             ]
         );
         assert!(FscpTransportOperation::E2eState.expects_body());

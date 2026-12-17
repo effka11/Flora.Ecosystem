@@ -22,7 +22,12 @@ import {
   type FloraClientFfiCommandTicket,
   type FloraClientFfiFrame,
   type FscpV2ApplyD2dEnvelopeRequest,
+  type FscpV2BootstrapEpochRequest,
+  type FscpV2BootstrapOutcomeCode,
+  type FscpV2BootstrapOutcomeDto,
   type FscpV2D2dAppliedDto,
+  type FscpV2D2dEnvelopeBuiltDto,
+  type FscpV2D2dTargetPreparedDto,
   type FscpV2DeviceApprovalDto,
   type FscpV2DeviceBundlesDto,
   type FscpV2DeviceBundlesRequest,
@@ -30,6 +35,7 @@ import {
   type FscpV2EstablishOutboundRequest,
   type FscpV2MaterialEnsureRequest,
   type FscpV2MaterialStateDto,
+  type FscpV2PrepareD2dTargetRequest,
   type FscpV2ReceiveDmRequest,
   type FscpV2ReceiveIdentityVerdict,
   type FscpV2ReceiveOutcome,
@@ -37,6 +43,7 @@ import {
   type FscpV2SafetyIdentityDto,
   type FscpV2SafetyNumberDto,
   type FscpV2SafetyNumberRequest,
+  type FscpV2SendD2dRecoveryRequest,
   type FscpV2SendDmRequest,
   type FscpV2SendRetryAction,
   type FscpV2SendRetryDto,
@@ -99,6 +106,9 @@ export type FscpV2Commands = {
   sendRetry(request: FscpV2SendRetryRequest): Promise<FscpV2SendRetryDto>;
   signDeviceApproval(request: FscpV2SignDeviceApprovalRequest): Promise<FscpV2DeviceApprovalDto>;
   applyD2dEnvelope(request: FscpV2ApplyD2dEnvelopeRequest): Promise<FscpV2D2dAppliedDto>;
+  bootstrapEpoch(request: FscpV2BootstrapEpochRequest): Promise<FscpV2BootstrapOutcomeDto>;
+  prepareD2dTarget(request: FscpV2PrepareD2dTargetRequest): Promise<FscpV2D2dTargetPreparedDto>;
+  sendD2dRecovery(request: FscpV2SendD2dRecoveryRequest): Promise<FscpV2D2dEnvelopeBuiltDto>;
   cancel(requestId: number): void;
   dispose(): void;
   pendingCount(): number;
@@ -115,6 +125,9 @@ const V2_EVENT_KINDS: readonly FfiEventKind[] = [
   EVENT_KIND.fscpV2DeviceApproval,
   EVENT_KIND.fscpV2ReceivedPreview,
   EVENT_KIND.fscpV2D2dApplied,
+  EVENT_KIND.fscpV2BootstrapOutcome,
+  EVENT_KIND.fscpV2D2dTargetPrepared,
+  EVENT_KIND.fscpV2D2dEnvelopeBuilt,
   EVENT_KIND.commandCompleted,
 ];
 
@@ -324,6 +337,81 @@ function isD2dApplied(payload: unknown, requestId: number): payload is FscpV2D2d
   );
 }
 
+const BOOTSTRAP_OUTCOME_CODES: readonly FscpV2BootstrapOutcomeCode[] = [
+  "notAllowed",
+  "stepUpRequired",
+  "revisionConflict",
+  "epochMismatch",
+  "identityConflict",
+  "unsupportedVersion",
+  "kdfNotAllowed",
+  "unknown",
+];
+
+function isBootstrapOutcomeCode(value: unknown): value is FscpV2BootstrapOutcomeCode {
+  return (
+    typeof value === "string" &&
+    (BOOTSTRAP_OUTCOME_CODES as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * Closed outcome invariant: `bootstrapped` carries the new epoch id and a null code while
+ * `rejected` carries a closed refusal code and a null epoch id. An outcome breaking either half
+ * is refused as malformed instead of resolving a command promise.
+ */
+function isBootstrapOutcome(
+  payload: unknown,
+  requestId: number,
+): payload is FscpV2BootstrapOutcomeDto {
+  if (!isRecord(payload)) {
+    return false;
+  }
+  if (
+    payload.requestId !== requestId ||
+    !isNonBlankString(payload.ownerUserUuid) ||
+    (payload.status !== "bootstrapped" && payload.status !== "rejected")
+  ) {
+    return false;
+  }
+  if (payload.status === "bootstrapped") {
+    return isNonBlankString(payload.newKeyEpochId) && payload.code === null;
+  }
+  return payload.newKeyEpochId === null && isBootstrapOutcomeCode(payload.code);
+}
+
+const D2D_FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
+
+function isD2dTargetPrepared(
+  payload: unknown,
+  requestId: number,
+): payload is FscpV2D2dTargetPreparedDto {
+  if (!isRecord(payload)) {
+    return false;
+  }
+  return (
+    payload.requestId === requestId &&
+    isNonBlankString(payload.deviceUuid) &&
+    isNonBlankString(payload.deviceKeyId) &&
+    typeof payload.fingerprintHex === "string" &&
+    D2D_FINGERPRINT_PATTERN.test(payload.fingerprintHex)
+  );
+}
+
+function isD2dEnvelopeBuilt(
+  payload: unknown,
+  requestId: number,
+): payload is FscpV2D2dEnvelopeBuiltDto {
+  if (!isRecord(payload)) {
+    return false;
+  }
+  return (
+    payload.requestId === requestId &&
+    isNonBlankString(payload.recoveryRequestId) &&
+    isRecord(payload.envelope)
+  );
+}
+
 function isResultPayload(kind: number, payload: unknown, requestId: number): boolean {
   switch (kind) {
     case EVENT_KIND.fscpV2MaterialState:
@@ -346,6 +434,12 @@ function isResultPayload(kind: number, payload: unknown, requestId: number): boo
       return isReceived(payload, requestId);
     case EVENT_KIND.fscpV2D2dApplied:
       return isD2dApplied(payload, requestId);
+    case EVENT_KIND.fscpV2BootstrapOutcome:
+      return isBootstrapOutcome(payload, requestId);
+    case EVENT_KIND.fscpV2D2dTargetPrepared:
+      return isD2dTargetPrepared(payload, requestId);
+    case EVENT_KIND.fscpV2D2dEnvelopeBuilt:
+      return isD2dEnvelopeBuilt(payload, requestId);
     default:
       return false;
   }
@@ -373,7 +467,7 @@ function toFfiStatus(code: number | null): FfiStatus | null {
 /**
  * Bind the correlated layer to a bridge.
  *
- * Subscribes once to the ten v2 result kinds plus `command.completed`; every method returns a
+ * Subscribes once to the thirteen v2 result kinds plus `command.completed`; every method returns a
  * promise settled by the event carrying its `requestId`. Options are validated here, so a bad
  * `timeoutMs` fails before any native subscription exists.
  */
@@ -531,7 +625,7 @@ export function createFscpV2Commands(
     }
     if (
       frame.kind >= EVENT_KIND.fscpV2MaterialState &&
-      frame.kind <= EVENT_KIND.fscpV2D2dApplied
+      frame.kind <= EVENT_KIND.fscpV2D2dEnvelopeBuilt
     ) {
       handleResultEvent(frame);
     }
@@ -630,6 +724,20 @@ export function createFscpV2Commands(
       run(COMMAND_KIND.fscpV2SignDeviceApproval, request, EVENT_KIND.fscpV2DeviceApproval),
     applyD2dEnvelope: (request) =>
       run(COMMAND_KIND.fscpV2ApplyD2dEnvelope, request, EVENT_KIND.fscpV2D2dApplied),
+    bootstrapEpoch: (request) =>
+      run(COMMAND_KIND.fscpV2BootstrapEpoch, request, EVENT_KIND.fscpV2BootstrapOutcome),
+    prepareD2dTarget: (request) =>
+      run(
+        COMMAND_KIND.fscpV2PrepareD2dTarget,
+        request,
+        EVENT_KIND.fscpV2D2dTargetPrepared,
+      ),
+    sendD2dRecovery: (request) =>
+      run(
+        COMMAND_KIND.fscpV2SendD2dRecovery,
+        request,
+        EVENT_KIND.fscpV2D2dEnvelopeBuilt,
+      ),
     cancel: (requestId) => {
       cancelBestEffort(requestId);
       const entry = pending.get(requestId);

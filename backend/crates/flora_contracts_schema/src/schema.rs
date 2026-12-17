@@ -30,14 +30,18 @@ use crate::generated::bridge_contracts::{
     BridgeHandshake, BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, FscpV2ApplyD2dEnvelopeRequest, FscpV2DeviceApprovalDto,
+    FscpSyncOnLoginRequest, FscpV2ApplyD2dEnvelopeRequest, FscpV2BootstrapEpochRequest,
+    FscpV2BootstrapOutcomeDto, FscpV2BootstrapStatus, FscpV2DeviceApprovalDto,
     FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2EstablishInboundRequest,
     FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2MaterialEnsureRequest,
-    FscpV2MaterialStateDto, FscpV2ReceiveDmRequest, FscpV2ReceivedDto, FscpV2SafetyIdentityDto,
-    FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendDmRequest, FscpV2SendRetryDto,
-    FscpV2SendRetryRequest, FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
-    FscpV2d2dAppliedDto as FscpV2D2dAppliedDto, SessionSignOutRequest, SessionStateDto,
-    StateSnapshotDto, StateSnapshotRequest,
+    FscpV2MaterialStateDto, FscpV2PrepareD2dTargetRequest, FscpV2ReceiveDmRequest,
+    FscpV2ReceivedDto, FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
+    FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest, FscpV2SendRetryDto, FscpV2SendRetryRequest,
+    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
+    FscpV2d2dAppliedDto as FscpV2D2dAppliedDto,
+    FscpV2d2dEnvelopeBuiltDto as FscpV2D2dEnvelopeBuiltDto,
+    FscpV2d2dTargetPreparedDto as FscpV2D2dTargetPreparedDto, SessionSignOutRequest,
+    SessionStateDto, StateSnapshotDto, StateSnapshotRequest,
 };
 use crate::generated::communities::{
     CommunityCardDto, CommunityProfileDto, RecommendedCommunitiesDto,
@@ -128,6 +132,9 @@ pub const BRIDGE_TRANSPORT_REQUEST_GREEN: &str =
 /// `BridgeTransportRequestDto` with an undeclared operation; must be rejected.
 pub const BRIDGE_TRANSPORT_REQUEST_UNKNOWN_OPERATION: &str =
     "artifacts/contracts/bridge/fixtures/bridge_transport_request.red.unknown_operation.json";
+/// Valid `BridgeTransportRequestDto` carrying the `postEpochs` operation.
+pub const BRIDGE_TRANSPORT_REQUEST_POST_EPOCHS_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_transport_request.post_epochs.green.json";
 /// `BridgeTransportRequestDto` with a negative `transportId`; must be rejected.
 pub const BRIDGE_TRANSPORT_REQUEST_NEGATIVE_ID: &str =
     "artifacts/contracts/bridge/fixtures/bridge_transport_request.red.negative_id.json";
@@ -338,6 +345,118 @@ pub const FSCP_V2_D2D_APPLIED_NEGATIVE_REQUEST_ID: &str =
 /// `FscpV2D2dAppliedDto` with a negative epoch count; must be rejected.
 pub const FSCP_V2_D2D_APPLIED_NEGATIVE_EPOCHS: &str =
     "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_applied.red.negative_epochs.json";
+/// Valid `FscpV2BootstrapEpochRequest` (mobile-first first v2 primary epoch).
+pub const FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_epoch_request.green.json";
+/// `FscpV2BootstrapEpochRequest` with a secret-shaped undeclared field; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_epoch_request.red.unknown_field.json";
+/// `FscpV2BootstrapEpochRequest` missing a required field; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_MISSING_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_epoch_request.red.missing_field.json";
+/// `FscpV2BootstrapEpochRequest` with more than 48 one-time pre-key ids; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_TOO_MANY_PREKEYS: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_epoch_request.red.too_many_one_time_prekeys.json";
+/// `FscpV2BootstrapEpochRequest` with a repeated one-time pre-key id; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_DUPLICATE_PREKEY: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_epoch_request.red.duplicate_one_time_prekey.json";
+/// Valid bootstrapped `FscpV2BootstrapOutcomeDto`.
+pub const FSCP_V2_BOOTSTRAP_OUTCOME_BOOTSTRAPPED_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_outcome.bootstrapped.green.json";
+/// Valid rejected `FscpV2BootstrapOutcomeDto`.
+pub const FSCP_V2_BOOTSTRAP_OUTCOME_REJECTED_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_outcome.rejected.green.json";
+/// `FscpV2BootstrapOutcomeDto` with an undeclared status; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_OUTCOME_UNKNOWN_STATUS: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_outcome.red.unknown_status.json";
+/// `FscpV2BootstrapOutcomeDto` with an undeclared refusal code; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_OUTCOME_UNKNOWN_CODE: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_outcome.red.unknown_code.json";
+/// `FscpV2BootstrapOutcomeDto` with an undeclared (secret-shaped) field; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_OUTCOME_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_outcome.red.unknown_field.json";
+/// `FscpV2BootstrapOutcomeDto` with a negative request id; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_OUTCOME_NEGATIVE_REQUEST_ID: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_outcome.red.negative_request_id.json";
+/// `FscpV2BootstrapOutcomeDto` missing `newKeyEpochId`; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_OUTCOME_MISSING_EPOCH: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_outcome.red.missing_new_key_epoch_id.json";
+/// Bootstrapped outcome carrying a refusal code; violates the closed invariant.
+pub const FSCP_V2_BOOTSTRAP_OUTCOME_BOOTSTRAPPED_WITH_CODE: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_outcome.red.bootstrapped_with_code.json";
+/// Rejected outcome carrying an epoch id; violates the closed invariant.
+pub const FSCP_V2_BOOTSTRAP_OUTCOME_REJECTED_WITH_EPOCH: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_outcome.red.rejected_with_epoch.json";
+/// Valid `FscpV2PrepareD2dTargetRequest` (pending target with its approve record and approver).
+pub const FSCP_V2_PREPARE_D2D_TARGET_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_prepare_d2d_target_request.green.json";
+/// `FscpV2PrepareD2dTargetRequest` with an undeclared field; must be rejected.
+pub const FSCP_V2_PREPARE_D2D_TARGET_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_prepare_d2d_target_request.red.unknown_field.json";
+/// `FscpV2PrepareD2dTargetRequest` missing a required field; must be rejected.
+pub const FSCP_V2_PREPARE_D2D_TARGET_REQUEST_MISSING_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_prepare_d2d_target_request.red.missing_field.json";
+/// `FscpV2PrepareD2dTargetRequest` whose `targetBundle` is not an object; must be rejected.
+pub const FSCP_V2_PREPARE_D2D_TARGET_REQUEST_NON_OBJECT_TARGET_BUNDLE: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_prepare_d2d_target_request.red.non_object_target_bundle.json";
+/// `FscpV2PrepareD2dTargetRequest` whose `approveRecord` is not an object or null; must be rejected.
+pub const FSCP_V2_PREPARE_D2D_TARGET_REQUEST_NON_OBJECT_APPROVE_RECORD: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_prepare_d2d_target_request.red.non_object_approve_record.json";
+/// `FscpV2PrepareD2dTargetRequest` whose `approverBundle` is not an object or null; must be rejected.
+pub const FSCP_V2_PREPARE_D2D_TARGET_REQUEST_NON_OBJECT_APPROVER_BUNDLE: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_prepare_d2d_target_request.red.non_object_approver_bundle.json";
+/// `FscpV2PrepareD2dTargetRequest` with an undeclared target status; must be rejected.
+pub const FSCP_V2_PREPARE_D2D_TARGET_REQUEST_UNKNOWN_STATUS: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_prepare_d2d_target_request.red.unknown_status.json";
+/// `FscpV2PrepareD2dTargetRequest` carrying an approver bundle without a status.
+pub const FSCP_V2_PREPARE_D2D_TARGET_REQUEST_APPROVER_BUNDLE_WITHOUT_STATUS: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_prepare_d2d_target_request.red.approver_bundle_without_status.json";
+/// `FscpV2PrepareD2dTargetRequest` carrying an approver status without a bundle.
+pub const FSCP_V2_PREPARE_D2D_TARGET_REQUEST_APPROVER_STATUS_WITHOUT_BUNDLE: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_prepare_d2d_target_request.red.approver_status_without_bundle.json";
+/// Valid `FscpV2D2dTargetPreparedDto` (verified target ids and fingerprint).
+pub const FSCP_V2_D2D_TARGET_PREPARED_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_target_prepared.green.json";
+/// `FscpV2D2dTargetPreparedDto` with an undeclared field; must be rejected.
+pub const FSCP_V2_D2D_TARGET_PREPARED_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_target_prepared.red.unknown_field.json";
+/// `FscpV2D2dTargetPreparedDto` with a negative request id; must be rejected.
+pub const FSCP_V2_D2D_TARGET_PREPARED_NEGATIVE_REQUEST_ID: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_target_prepared.red.negative_request_id.json";
+/// `FscpV2D2dTargetPreparedDto` with a blank device uuid; must be rejected.
+pub const FSCP_V2_D2D_TARGET_PREPARED_BLANK_DEVICE_UUID: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_target_prepared.red.blank_device_uuid.json";
+/// `FscpV2D2dTargetPreparedDto` with a blank device key id; must be rejected.
+pub const FSCP_V2_D2D_TARGET_PREPARED_BLANK_DEVICE_KEY_ID: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_target_prepared.red.blank_device_key_id.json";
+/// `FscpV2D2dTargetPreparedDto` with an uppercase fingerprint; must be rejected.
+pub const FSCP_V2_D2D_TARGET_PREPARED_BAD_FINGERPRINT_HEX: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_target_prepared.red.bad_fingerprint_hex.json";
+/// `FscpV2D2dTargetPreparedDto` with a short fingerprint; must be rejected.
+pub const FSCP_V2_D2D_TARGET_PREPARED_SHORT_FINGERPRINT_HEX: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_target_prepared.red.short_fingerprint_hex.json";
+/// Valid `FscpV2SendD2dRecoveryRequest` (all public target fields and confirmation).
+pub const FSCP_V2_SEND_D2D_RECOVERY_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_send_d2d_recovery_request.green.json";
+/// `FscpV2SendD2dRecoveryRequest` carrying an approval token; must be rejected.
+pub const FSCP_V2_SEND_D2D_RECOVERY_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_send_d2d_recovery_request.red.unknown_field.json";
+/// `FscpV2SendD2dRecoveryRequest` missing a required field; must be rejected.
+pub const FSCP_V2_SEND_D2D_RECOVERY_REQUEST_MISSING_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_send_d2d_recovery_request.red.missing_field.json";
+/// `FscpV2SendD2dRecoveryRequest` whose `targetBundle` is not an object; must be rejected.
+pub const FSCP_V2_SEND_D2D_RECOVERY_REQUEST_NON_OBJECT_TARGET_BUNDLE: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_send_d2d_recovery_request.red.non_object_target_bundle.json";
+/// `FscpV2SendD2dRecoveryRequest` with an undeclared target status; must be rejected.
+pub const FSCP_V2_SEND_D2D_RECOVERY_REQUEST_UNKNOWN_STATUS: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_send_d2d_recovery_request.red.unknown_status.json";
+/// `FscpV2SendD2dRecoveryRequest` carrying an approver bundle without a status.
+pub const FSCP_V2_SEND_D2D_RECOVERY_REQUEST_APPROVER_BUNDLE_WITHOUT_STATUS: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_send_d2d_recovery_request.red.approver_bundle_without_status.json";
+/// `FscpV2SendD2dRecoveryRequest` carrying an approver status without a bundle.
+pub const FSCP_V2_SEND_D2D_RECOVERY_REQUEST_APPROVER_STATUS_WITHOUT_BUNDLE: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_send_d2d_recovery_request.red.approver_status_without_bundle.json";
+/// Valid `FscpV2D2dEnvelopeBuiltDto` (recovery id and public envelope).
+pub const FSCP_V2_D2D_ENVELOPE_BUILT_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_envelope_built.green.json";
+/// `FscpV2D2dEnvelopeBuiltDto` with an undeclared field; must be rejected.
+pub const FSCP_V2_D2D_ENVELOPE_BUILT_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_envelope_built.red.unknown_field.json";
+/// `FscpV2D2dEnvelopeBuiltDto` with a negative request id; must be rejected.
+pub const FSCP_V2_D2D_ENVELOPE_BUILT_NEGATIVE_REQUEST_ID: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_envelope_built.red.negative_request_id.json";
+/// `FscpV2D2dEnvelopeBuiltDto` whose `envelope` is not an object; must be rejected.
+pub const FSCP_V2_D2D_ENVELOPE_BUILT_NON_OBJECT_ENVELOPE: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_envelope_built.red.non_object_envelope.json";
+/// `FscpV2D2dEnvelopeBuiltDto` with a blank recovery request id; must be rejected.
+pub const FSCP_V2_D2D_ENVELOPE_BUILT_BLANK_RECOVERY_REQUEST_ID: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_envelope_built.red.blank_recovery_request_id.json";
 /// Generated `FscpContractsManifest` schema.
 pub const FSCP_CONTRACTS_SCHEMA: &str = "artifacts/contracts/fscp-contracts.schema.json";
 
@@ -926,8 +1045,10 @@ const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// safety-number v2 and exact-wire send-retry surfaces; version 7 the device-approval signing
 /// surface (`FCS2-5b`); version 8 the verified sender identity and the D54 binding verdict on the
 /// `fscp.v2.received` event; version 9 the D2D recovery envelope apply surface
-/// (`fscp.v2.applyD2dEnvelope`/`fscp.v2.d2dApplied`).
-const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 40] = [
+/// (`fscp.v2.applyD2dEnvelope`/`fscp.v2.d2dApplied`); version 11 the active-device D2D
+/// target/recovery source surface (`fscp.v2.prepareD2dTarget`/`fscp.v2.sendD2dRecovery` and
+/// the `fscp.v2.d2dTargetPrepared`/`fscp.v2.d2dEnvelopeBuilt` events).
+const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 46] = [
     ("BridgeHandshake", &["bridge_abi_version", "ui_build_id"]),
     (
         "BridgeTransportRequestDto",
@@ -1015,8 +1136,41 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 40] = [
         ],
     ),
     (
+        "FscpV2BootstrapEpochRequest",
+        &[
+            "backupKeyId",
+            "createdAt",
+            "deviceUuid",
+            "idempotencyKey",
+            "newKeyEpochId",
+            "oneTimePreKeyIds",
+            "ownerUserUuid",
+            "signedPreKeyId",
+            "updatedAt",
+            "uxConfirmationId",
+        ],
+    ),
+    (
+        "FscpV2BootstrapOutcomeDto",
+        &[
+            "code",
+            "newKeyEpochId",
+            "ownerUserUuid",
+            "requestId",
+            "status",
+        ],
+    ),
+    (
         "FscpV2D2dAppliedDto",
         &["epochsApplied", "recoveryRequestId", "requestId"],
+    ),
+    (
+        "FscpV2D2dEnvelopeBuiltDto",
+        &["envelope", "recoveryRequestId", "requestId"],
+    ),
+    (
+        "FscpV2D2dTargetPreparedDto",
+        &["deviceKeyId", "deviceUuid", "fingerprintHex", "requestId"],
     ),
     (
         "FscpV2DeviceApprovalDto",
@@ -1089,6 +1243,20 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 40] = [
         ],
     ),
     (
+        "FscpV2PrepareD2dTargetRequest",
+        &[
+            "approveRecord",
+            "approverBundle",
+            "approverStatus",
+            "keyEpochId",
+            "targetBundle",
+            "targetDeviceKeyId",
+            "targetDeviceUuid",
+            "targetStatus",
+            "userUuid",
+        ],
+    ),
+    (
         "FscpV2ReceiveDmRequest",
         &[
             "ownerUserUuid",
@@ -1125,6 +1293,23 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 40] = [
     (
         "FscpV2SafetyNumberRequest",
         &["conversationUuid", "first", "second"],
+    ),
+    (
+        "FscpV2SendD2dRecoveryRequest",
+        &[
+            "approveRecord",
+            "approverBundle",
+            "approverStatus",
+            "confirmationHex",
+            "keyEpochId",
+            "ownerUserUuid",
+            "recoveryRequestId",
+            "targetBundle",
+            "targetDeviceKeyId",
+            "targetDeviceUuid",
+            "targetStatus",
+            "userUuid",
+        ],
     ),
     (
         "FscpV2SendDmRequest",
@@ -1212,7 +1397,7 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 40] = [
     ("StateSnapshotRequest", &["kinds"]),
 ];
 /// The bridge command/event `$defs` enums and their closed vocabularies, in declaration order.
-const BRIDGE_ENUMS: [(&str, &[&str]); 16] = [
+const BRIDGE_ENUMS: [(&str, &[&str]); 19] = [
     ("BridgeCommandStatus", &["ok", "rejected", "cancelled"]),
     (
         "BridgeFscpBackupSkipReason",
@@ -1268,12 +1453,27 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 16] = [
             "agreementKey.put",
             "userAgreementKey",
             "epochCheck",
+            "postEpochs",
         ],
     ),
     (
         "BridgeTransportOutcome",
         &["ok", "network", "timeout", "protocol"],
     ),
+    (
+        "FscpV2BootstrapOutcomeCode",
+        &[
+            "notAllowed",
+            "stepUpRequired",
+            "revisionConflict",
+            "epochMismatch",
+            "identityConflict",
+            "unsupportedVersion",
+            "kdfNotAllowed",
+            "unknown",
+        ],
+    ),
+    ("FscpV2BootstrapStatus", &["bootstrapped", "rejected"]),
     (
         "FscpV2DeviceApproverStatus",
         &["active", "pending", "revoked"],
@@ -1301,9 +1501,13 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 16] = [
         "FscpV2SendRetryAction",
         &["clearStored", "retryPersistedWire", "rebuild", "fail"],
     ),
+    (
+        "FscpV2StoredDeviceStatus",
+        &["pending", "active", "revoked"],
+    ),
 ];
 /// Bridge counter fields: non-negative `uint64` inside the JS safe-integer range.
-const BRIDGE_COUNTERS: [(&str, &str); 26] = [
+const BRIDGE_COUNTERS: [(&str, &str); 29] = [
     ("BridgeTransportRequestDto", "transportId"),
     ("BridgeTransportResponseDto", "transportId"),
     ("CommandResultDto", "requestId"),
@@ -1317,8 +1521,11 @@ const BRIDGE_COUNTERS: [(&str, &str); 26] = [
     ("FscpEpochEventDto", "requestId"),
     ("FscpEpochEventDto", "sequence"),
     ("FscpMaterialEventDto", "requestId"),
+    ("FscpV2BootstrapOutcomeDto", "requestId"),
     ("FscpV2D2dAppliedDto", "epochsApplied"),
     ("FscpV2D2dAppliedDto", "requestId"),
+    ("FscpV2D2dEnvelopeBuiltDto", "requestId"),
+    ("FscpV2D2dTargetPreparedDto", "requestId"),
     ("FscpV2DeviceApprovalDto", "requestId"),
     ("FscpV2DeviceBundlesDto", "requestId"),
     ("FscpV2MaterialStateDto", "requestId"),
@@ -1956,11 +2163,13 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
 /// request names its kinds (`ffi_abi.md` §1-§4, ADR-22). Version 2 adds the async FSCP commands
 /// and the host transport seam, version 3 the local material lifecycle, version 5 the
 /// device-bundle read surface, version 6 the safety-number v2 and exact-wire send-retry
-/// surfaces, version 7 the device-approval signing surface and version 9 the D2D recovery
-/// envelope apply surface, without touching an earlier kind, field or layout.
+/// surface, version 6 the safety-number v2 and exact-wire send-retry
+/// surfaces, version 7 the device-approval signing surface, version 9 the D2D recovery
+/// envelope apply surface and version 11 the active-device D2D target/recovery source
+/// surface, without touching an earlier kind, field or layout.
 fn assert_bridge_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(9) {
-        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 9");
+    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(11) {
+        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 11");
     }
     let defs = defs_of(BRIDGE_SCHEMA, schema)?;
     let mut inventory = BRIDGE_OBJECT_FIELDS
@@ -2072,11 +2281,71 @@ fn assert_bridge_contract(schema: &Value) -> Result<()> {
         );
     }
     assert_bridge_async_surface(defs)?;
+    assert_bridge_bootstrap_surface(defs)?;
     assert_bridge_v2_surface(defs)?;
     assert_bridge_device_bundles(defs)?;
     assert_bridge_safety_and_retry(defs)?;
     assert_bridge_device_approval(defs)?;
     assert_bridge_d2d_recovery(defs)?;
+    assert_bridge_d2d_source(defs)?;
+    Ok(())
+}
+
+/// The mobile-first v2 epoch bootstrap surface: the request carries the genesis device ids and
+/// no secret-shaped field, the one-time pre-key pool keeps the §3.3 cap and the outcome allows
+/// the two closed statuses with nullable epoch id and refusal code (`ffi_abi.md` §2.4).
+fn assert_bridge_bootstrap_surface(defs: &serde_json::Map<String, Value>) -> Result<()> {
+    let pre_keys = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2BootstrapEpochRequest",
+        "oneTimePreKeyIds",
+    )?;
+    if pre_keys.get("type").and_then(Value::as_str) != Some("array")
+        || pre_keys.get("maxItems").and_then(Value::as_u64) != Some(48)
+        || pre_keys.get("uniqueItems") != Some(&Value::Bool(true))
+        || pre_keys
+            .get("items")
+            .and_then(|items| items.get("type"))
+            .and_then(Value::as_str)
+            != Some("string")
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2BootstrapEpochRequest.oneTimePreKeyIds must be a unique string array capped at 48"
+        );
+    }
+    let status = property_of(BRIDGE_SCHEMA, defs, "FscpV2BootstrapOutcomeDto", "status")?;
+    if status.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpV2BootstrapStatus") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2BootstrapOutcomeDto.status must reference FscpV2BootstrapStatus"
+        );
+    }
+    let code = property_of(BRIDGE_SCHEMA, defs, "FscpV2BootstrapOutcomeDto", "code")?;
+    if !declares_null(code) || !refers_to(code, "FscpV2BootstrapOutcomeCode") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2BootstrapOutcomeDto.code must allow FscpV2BootstrapOutcomeCode or null"
+        );
+    }
+    let epoch = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2BootstrapOutcomeDto",
+        "newKeyEpochId",
+    )?;
+    if !declares_nullable_string(epoch) {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2BootstrapOutcomeDto.newKeyEpochId must be a string or null"
+        );
+    }
+    for (name, field) in [
+        ("FscpV2BootstrapEpochRequest", "ownerUserUuid"),
+        ("FscpV2BootstrapOutcomeDto", "ownerUserUuid"),
+    ] {
+        let property = property_of(BRIDGE_SCHEMA, defs, name, field)?;
+        if property.get("type").and_then(Value::as_str) != Some("string") {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.{field} must be a string");
+        }
+    }
     Ok(())
 }
 
@@ -2293,6 +2562,129 @@ fn assert_bridge_d2d_recovery(defs: &serde_json::Map<String, Value>) -> Result<(
     {
         bail!(
             "{BRIDGE_SCHEMA}: $defs.FscpV2ApplyD2dEnvelopeRequest.expiresAtUnixSeconds must be non-negative Unix seconds inside the JS safe-integer range"
+        );
+    }
+    Ok(())
+}
+
+/// The active-device D2D recovery source surface (bridge v11): the target/approver fields
+/// travel as public objects with the closed stored-device status vocabulary, the prepared
+/// result carries non-empty target ids and the 64-character lowercase hex fingerprint, and
+/// the built envelope result carries the exact public envelope object only; the
+/// trusted-device approval token is deliberately absent from the bridge request
+/// (`ffi_abi.md` §2.4, §6, `fscp_v2.md` §10.4).
+fn assert_bridge_d2d_source(defs: &serde_json::Map<String, Value>) -> Result<()> {
+    for name in [
+        "FscpV2PrepareD2dTargetRequest",
+        "FscpV2SendD2dRecoveryRequest",
+    ] {
+        let status = property_of(BRIDGE_SCHEMA, defs, name, "targetStatus")?;
+        if status.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpV2StoredDeviceStatus") {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.{name}.targetStatus must reference FscpV2StoredDeviceStatus"
+            );
+        }
+        let bundle = property_of(BRIDGE_SCHEMA, defs, name, "targetBundle")?;
+        if bundle.get("type").and_then(Value::as_str) != Some("object") || declares_null(bundle) {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.targetBundle must be a non-nullable JSON object");
+        }
+        let approve_record = property_of(BRIDGE_SCHEMA, defs, name, "approveRecord")?;
+        if !declares_nullable_object(approve_record) {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.approveRecord must be a JSON object or null");
+        }
+        let approver_bundle = property_of(BRIDGE_SCHEMA, defs, name, "approverBundle")?;
+        if !declares_nullable_object(approver_bundle) {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.approverBundle must be a JSON object or null");
+        }
+        let approver_status = property_of(BRIDGE_SCHEMA, defs, name, "approverStatus")?;
+        if !declares_null(approver_status)
+            || !refers_to(approver_status, "FscpV2StoredDeviceStatus")
+        {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.{name}.approverStatus must allow FscpV2StoredDeviceStatus or null"
+            );
+        }
+        for field in [
+            "userUuid",
+            "keyEpochId",
+            "targetDeviceUuid",
+            "targetDeviceKeyId",
+        ] {
+            let property = property_of(BRIDGE_SCHEMA, defs, name, field)?;
+            if property.get("type").and_then(Value::as_str) != Some("string")
+                || declares_null(property)
+            {
+                bail!("{BRIDGE_SCHEMA}: $defs.{name}.{field} must be a non-nullable string");
+            }
+        }
+    }
+    for field in ["ownerUserUuid", "recoveryRequestId", "confirmationHex"] {
+        let property = property_of(BRIDGE_SCHEMA, defs, "FscpV2SendD2dRecoveryRequest", field)?;
+        if property.get("type").and_then(Value::as_str) != Some("string") || declares_null(property)
+        {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.FscpV2SendD2dRecoveryRequest.{field} must be a non-nullable string"
+            );
+        }
+    }
+    let send = schema_def(BRIDGE_SCHEMA, defs, "FscpV2SendD2dRecoveryRequest")?;
+    let send_properties = send
+        .get("properties")
+        .and_then(Value::as_object)
+        .with_context(|| {
+            format!(
+                "{BRIDGE_SCHEMA}: $defs.FscpV2SendD2dRecoveryRequest.properties must be an object"
+            )
+        })?;
+    if send_properties.contains_key("trustedDeviceApprovalToken") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2SendD2dRecoveryRequest must not carry trustedDeviceApprovalToken; the host keeps the token beside the bridge (ffi_abi.md §6)"
+        );
+    }
+    for field in ["deviceUuid", "deviceKeyId"] {
+        let property = property_of(BRIDGE_SCHEMA, defs, "FscpV2D2dTargetPreparedDto", field)?;
+        if property.get("type").and_then(Value::as_str) != Some("string")
+            || property.get("minLength").and_then(Value::as_u64) != Some(1)
+            || declares_null(property)
+        {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.FscpV2D2dTargetPreparedDto.{field} must be a non-empty string"
+            );
+        }
+    }
+    let fingerprint = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2D2dTargetPreparedDto",
+        "fingerprintHex",
+    )?;
+    if fingerprint.get("type").and_then(Value::as_str) != Some("string")
+        || fingerprint.get("minLength").and_then(Value::as_u64) != Some(64)
+        || fingerprint.get("maxLength").and_then(Value::as_u64) != Some(64)
+        || fingerprint.get("pattern").and_then(Value::as_str) != Some("^[0-9a-f]{64}$")
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2D2dTargetPreparedDto.fingerprintHex must be the 64-character lowercase hex form"
+        );
+    }
+    let envelope = property_of(BRIDGE_SCHEMA, defs, "FscpV2D2dEnvelopeBuiltDto", "envelope")?;
+    if envelope.get("type").and_then(Value::as_str) != Some("object") || declares_null(envelope) {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2D2dEnvelopeBuiltDto.envelope must be a non-nullable JSON object"
+        );
+    }
+    let recovery = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2D2dEnvelopeBuiltDto",
+        "recoveryRequestId",
+    )?;
+    if recovery.get("type").and_then(Value::as_str) != Some("string")
+        || recovery.get("minLength").and_then(Value::as_u64) != Some(1)
+        || declares_null(recovery)
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2D2dEnvelopeBuiltDto.recoveryRequestId must be a non-empty string"
         );
     }
     Ok(())
@@ -2601,6 +2993,17 @@ fn declares_nullable_string(property: &Value) -> bool {
         .and_then(Value::as_array)
         .is_some_and(|names| {
             names.iter().any(|name| name.as_str() == Some("string"))
+                && names.iter().any(|name| name.as_str() == Some("null"))
+        })
+}
+
+/// The property is a `type` array that pairs an object with `null`.
+fn declares_nullable_object(property: &Value) -> bool {
+    property
+        .get("type")
+        .and_then(Value::as_array)
+        .is_some_and(|names| {
+            names.iter().any(|name| name.as_str() == Some("object"))
                 && names.iter().any(|name| name.as_str() == Some("null"))
         })
 }
@@ -3358,6 +3761,10 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
         ("DropCountersDto", DROP_COUNTERS_GREEN),
         ("BridgeTransportRequestDto", BRIDGE_TRANSPORT_REQUEST_GREEN),
         (
+            "BridgeTransportRequestDto",
+            BRIDGE_TRANSPORT_REQUEST_POST_EPOCHS_GREEN,
+        ),
+        (
             "BridgeTransportResponseDto",
             BRIDGE_TRANSPORT_RESPONSE_GREEN,
         ),
@@ -3414,6 +3821,30 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             FSCP_V2_APPLY_D2D_ENVELOPE_REQUEST_GREEN,
         ),
         ("FscpV2D2dAppliedDto", FSCP_V2_D2D_APPLIED_GREEN),
+        (
+            "FscpV2BootstrapEpochRequest",
+            FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_GREEN,
+        ),
+        (
+            "FscpV2BootstrapOutcomeDto",
+            FSCP_V2_BOOTSTRAP_OUTCOME_BOOTSTRAPPED_GREEN,
+        ),
+        (
+            "FscpV2BootstrapOutcomeDto",
+            FSCP_V2_BOOTSTRAP_OUTCOME_REJECTED_GREEN,
+        ),
+        (
+            "FscpV2PrepareD2dTargetRequest",
+            FSCP_V2_PREPARE_D2D_TARGET_REQUEST_GREEN,
+        ),
+        (
+            "FscpV2SendD2dRecoveryRequest",
+            FSCP_V2_SEND_D2D_RECOVERY_REQUEST_GREEN,
+        ),
+        (
+            "FscpV2D2dEnvelopeBuiltDto",
+            FSCP_V2_D2D_ENVELOPE_BUILT_GREEN,
+        ),
     ] {
         accept_instance(BRIDGE_SCHEMA, schema, definition, fixture)?;
     }
@@ -3425,6 +3856,7 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<CommandResultDto>(COMMAND_RESULT_GREEN)?;
     accept_fixture::<DropCountersDto>(DROP_COUNTERS_GREEN)?;
     accept_fixture::<BridgeTransportRequestDto>(BRIDGE_TRANSPORT_REQUEST_GREEN)?;
+    accept_fixture::<BridgeTransportRequestDto>(BRIDGE_TRANSPORT_REQUEST_POST_EPOCHS_GREEN)?;
     accept_fixture::<BridgeTransportResponseDto>(BRIDGE_TRANSPORT_RESPONSE_GREEN)?;
     accept_fixture::<FscpResolveRequest>(FSCP_RESOLVE_REQUEST_GREEN)?;
     accept_fixture::<FscpSyncOnLoginRequest>(FSCP_SYNC_ON_LOGIN_REQUEST_GREEN)?;
@@ -3456,6 +3888,91 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<FscpV2DeviceApprovalDto>(FSCP_V2_DEVICE_APPROVAL_GREEN)?;
     accept_fixture::<FscpV2ApplyD2dEnvelopeRequest>(FSCP_V2_APPLY_D2D_ENVELOPE_REQUEST_GREEN)?;
     accept_fixture::<FscpV2D2dAppliedDto>(FSCP_V2_D2D_APPLIED_GREEN)?;
+    accept_fixture::<FscpV2BootstrapEpochRequest>(FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2BootstrapOutcomeDto>(FSCP_V2_BOOTSTRAP_OUTCOME_BOOTSTRAPPED_GREEN)?;
+    accept_fixture::<FscpV2BootstrapOutcomeDto>(FSCP_V2_BOOTSTRAP_OUTCOME_REJECTED_GREEN)?;
+    accept_fixture::<FscpV2PrepareD2dTargetRequest>(FSCP_V2_PREPARE_D2D_TARGET_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2D2dTargetPreparedDto>(FSCP_V2_D2D_TARGET_PREPARED_GREEN)?;
+    accept_fixture::<FscpV2SendD2dRecoveryRequest>(FSCP_V2_SEND_D2D_RECOVERY_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2D2dEnvelopeBuiltDto>(FSCP_V2_D2D_ENVELOPE_BUILT_GREEN)?;
+    for fixture in [
+        FSCP_V2_BOOTSTRAP_OUTCOME_BOOTSTRAPPED_GREEN,
+        FSCP_V2_BOOTSTRAP_OUTCOME_REJECTED_GREEN,
+    ] {
+        let outcome = serde_json::from_value::<FscpV2BootstrapOutcomeDto>(read_json(fixture)?)
+            .with_context(|| format!("{fixture}: green bootstrap outcome must decode"))?;
+        if !bootstrap_outcome_consistent(&outcome) {
+            bail!(
+                "{fixture}: green bootstrap outcome violates the bootstrapped/rejected invariant"
+            );
+        }
+    }
+    for fixture in [
+        FSCP_V2_BOOTSTRAP_OUTCOME_BOOTSTRAPPED_WITH_CODE,
+        FSCP_V2_BOOTSTRAP_OUTCOME_REJECTED_WITH_EPOCH,
+    ] {
+        let outcome = serde_json::from_value::<FscpV2BootstrapOutcomeDto>(read_json(fixture)?)
+            .with_context(|| {
+                format!("{fixture}: invariant red fixture must still decode as an outcome")
+            })?;
+        if bootstrap_outcome_consistent(&outcome) {
+            bail!(
+                "{fixture}: the outcome violates the bootstrapped/rejected invariant but was consistent"
+            );
+        }
+    }
+    let prepare_green: FscpV2PrepareD2dTargetRequest =
+        serde_json::from_value(read_json(FSCP_V2_PREPARE_D2D_TARGET_REQUEST_GREEN)?)
+            .with_context(|| "green prepare D2D target request must decode")?;
+    if !d2d_approver_fields_consistent(
+        prepare_green.approver_bundle.is_some(),
+        prepare_green.approver_status.is_some(),
+    ) {
+        bail!("the green prepare D2D target request violates the approver pair invariant");
+    }
+    let send_green: FscpV2SendD2dRecoveryRequest =
+        serde_json::from_value(read_json(FSCP_V2_SEND_D2D_RECOVERY_REQUEST_GREEN)?)
+            .with_context(|| "green send D2D recovery request must decode")?;
+    if !d2d_approver_fields_consistent(
+        send_green.approver_bundle.is_some(),
+        send_green.approver_status.is_some(),
+    ) {
+        bail!("the green send D2D recovery request violates the approver pair invariant");
+    }
+    for fixture in [
+        FSCP_V2_PREPARE_D2D_TARGET_REQUEST_APPROVER_BUNDLE_WITHOUT_STATUS,
+        FSCP_V2_PREPARE_D2D_TARGET_REQUEST_APPROVER_STATUS_WITHOUT_BUNDLE,
+    ] {
+        let request: FscpV2PrepareD2dTargetRequest = serde_json::from_value(read_json(fixture)?)
+            .with_context(|| {
+                format!("{fixture}: invariant red fixture must still decode as a prepare request")
+            })?;
+        if d2d_approver_fields_consistent(
+            request.approver_bundle.is_some(),
+            request.approver_status.is_some(),
+        ) {
+            bail!(
+                "{fixture}: the prepare request violates the approver pair invariant but was consistent"
+            );
+        }
+    }
+    for fixture in [
+        FSCP_V2_SEND_D2D_RECOVERY_REQUEST_APPROVER_BUNDLE_WITHOUT_STATUS,
+        FSCP_V2_SEND_D2D_RECOVERY_REQUEST_APPROVER_STATUS_WITHOUT_BUNDLE,
+    ] {
+        let request: FscpV2SendD2dRecoveryRequest = serde_json::from_value(read_json(fixture)?)
+            .with_context(|| {
+                format!("{fixture}: invariant red fixture must still decode as a send request")
+            })?;
+        if d2d_approver_fields_consistent(
+            request.approver_bundle.is_some(),
+            request.approver_status.is_some(),
+        ) {
+            bail!(
+                "{fixture}: the send request violates the approver pair invariant but was consistent"
+            );
+        }
+    }
 
     for (definition, fixture, why) in [
         (
@@ -3719,6 +4236,121 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             FSCP_V2_D2D_APPLIED_NEGATIVE_EPOCHS,
             "the applied epoch count is non-negative",
         ),
+        (
+            "FscpV2BootstrapEpochRequest",
+            FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_UNKNOWN_FIELD,
+            "the bootstrap request is closed and carries no passphrase or secret",
+        ),
+        (
+            "FscpV2BootstrapEpochRequest",
+            FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_MISSING_FIELD,
+            "every bootstrap request field is required",
+        ),
+        (
+            "FscpV2BootstrapEpochRequest",
+            FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_TOO_MANY_PREKEYS,
+            "the one-time pre-key pool is capped at 48",
+        ),
+        (
+            "FscpV2BootstrapEpochRequest",
+            FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_DUPLICATE_PREKEY,
+            "the one-time pre-key pool is unique",
+        ),
+        (
+            "FscpV2BootstrapOutcomeDto",
+            FSCP_V2_BOOTSTRAP_OUTCOME_UNKNOWN_STATUS,
+            "the bootstrap status vocabulary is closed",
+        ),
+        (
+            "FscpV2BootstrapOutcomeDto",
+            FSCP_V2_BOOTSTRAP_OUTCOME_UNKNOWN_CODE,
+            "the bootstrap refusal code vocabulary is closed",
+        ),
+        (
+            "FscpV2BootstrapOutcomeDto",
+            FSCP_V2_BOOTSTRAP_OUTCOME_UNKNOWN_FIELD,
+            "the bootstrap outcome is closed and carries no passphrase or secret",
+        ),
+        (
+            "FscpV2BootstrapOutcomeDto",
+            FSCP_V2_BOOTSTRAP_OUTCOME_NEGATIVE_REQUEST_ID,
+            "request ids are non-negative",
+        ),
+        (
+            "FscpV2BootstrapOutcomeDto",
+            FSCP_V2_BOOTSTRAP_OUTCOME_MISSING_EPOCH,
+            "the outcome always carries its nullable epoch id",
+        ),
+        (
+            "FscpV2PrepareD2dTargetRequest",
+            FSCP_V2_PREPARE_D2D_TARGET_REQUEST_UNKNOWN_FIELD,
+            "the prepare D2D target request is closed and carries no secret",
+        ),
+        (
+            "FscpV2PrepareD2dTargetRequest",
+            FSCP_V2_PREPARE_D2D_TARGET_REQUEST_MISSING_FIELD,
+            "every prepare D2D target request field is required",
+        ),
+        (
+            "FscpV2PrepareD2dTargetRequest",
+            FSCP_V2_PREPARE_D2D_TARGET_REQUEST_NON_OBJECT_TARGET_BUNDLE,
+            "the target bundle is a JSON object",
+        ),
+        (
+            "FscpV2PrepareD2dTargetRequest",
+            FSCP_V2_PREPARE_D2D_TARGET_REQUEST_NON_OBJECT_APPROVE_RECORD,
+            "the approve record is a JSON object or null",
+        ),
+        (
+            "FscpV2PrepareD2dTargetRequest",
+            FSCP_V2_PREPARE_D2D_TARGET_REQUEST_NON_OBJECT_APPROVER_BUNDLE,
+            "the approver bundle is a JSON object or null",
+        ),
+        (
+            "FscpV2PrepareD2dTargetRequest",
+            FSCP_V2_PREPARE_D2D_TARGET_REQUEST_UNKNOWN_STATUS,
+            "the stored device status vocabulary is closed",
+        ),
+        (
+            "FscpV2SendD2dRecoveryRequest",
+            FSCP_V2_SEND_D2D_RECOVERY_REQUEST_UNKNOWN_FIELD,
+            "the send D2D recovery request is closed and carries no approval token",
+        ),
+        (
+            "FscpV2SendD2dRecoveryRequest",
+            FSCP_V2_SEND_D2D_RECOVERY_REQUEST_MISSING_FIELD,
+            "every send D2D recovery request field is required",
+        ),
+        (
+            "FscpV2SendD2dRecoveryRequest",
+            FSCP_V2_SEND_D2D_RECOVERY_REQUEST_NON_OBJECT_TARGET_BUNDLE,
+            "the target bundle is a JSON object",
+        ),
+        (
+            "FscpV2SendD2dRecoveryRequest",
+            FSCP_V2_SEND_D2D_RECOVERY_REQUEST_UNKNOWN_STATUS,
+            "the stored device status vocabulary is closed",
+        ),
+        (
+            "FscpV2D2dEnvelopeBuiltDto",
+            FSCP_V2_D2D_ENVELOPE_BUILT_UNKNOWN_FIELD,
+            "the built envelope event is closed and carries no approval token",
+        ),
+        (
+            "FscpV2D2dEnvelopeBuiltDto",
+            FSCP_V2_D2D_ENVELOPE_BUILT_NEGATIVE_REQUEST_ID,
+            "request ids are non-negative",
+        ),
+        (
+            "FscpV2D2dEnvelopeBuiltDto",
+            FSCP_V2_D2D_ENVELOPE_BUILT_NON_OBJECT_ENVELOPE,
+            "the D2D envelope is a JSON object",
+        ),
+        (
+            "FscpV2D2dEnvelopeBuiltDto",
+            FSCP_V2_D2D_ENVELOPE_BUILT_BLANK_RECOVERY_REQUEST_ID,
+            "the recoveryRequestId is a non-empty string",
+        ),
     ] {
         reject_instance(BRIDGE_SCHEMA, schema, definition, fixture, why)?;
     }
@@ -3869,6 +4501,122 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     reject_fixture::<FscpV2D2dAppliedDto>(
         FSCP_V2_D2D_APPLIED_NEGATIVE_EPOCHS,
         "the applied epoch count is non-negative",
+    )?;
+
+    reject_fixture::<FscpV2BootstrapEpochRequest>(
+        FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_UNKNOWN_FIELD,
+        "the bootstrap request is closed and carries no passphrase or secret",
+    )?;
+    reject_fixture::<FscpV2BootstrapEpochRequest>(
+        FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_MISSING_FIELD,
+        "every bootstrap request field is required",
+    )?;
+    // `fscp_v2_bootstrap_epoch_request.red.too_many_one_time_prekeys.json` and
+    // `fscp_v2_bootstrap_epoch_request.red.duplicate_one_time_prekey.json` are rejected by the
+    // schema only: typify has no `maxItems`/`uniqueItems` for a `Vec`, so the generated type
+    // accepts them and the FFI runtime validates the request before executing it.
+    reject_fixture::<FscpV2BootstrapOutcomeDto>(
+        FSCP_V2_BOOTSTRAP_OUTCOME_UNKNOWN_STATUS,
+        "the bootstrap status vocabulary is closed",
+    )?;
+    reject_fixture::<FscpV2BootstrapOutcomeDto>(
+        FSCP_V2_BOOTSTRAP_OUTCOME_UNKNOWN_CODE,
+        "the bootstrap refusal code vocabulary is closed",
+    )?;
+    reject_fixture::<FscpV2BootstrapOutcomeDto>(
+        FSCP_V2_BOOTSTRAP_OUTCOME_UNKNOWN_FIELD,
+        "the bootstrap outcome is closed and carries no passphrase or secret",
+    )?;
+    reject_fixture::<FscpV2BootstrapOutcomeDto>(
+        FSCP_V2_BOOTSTRAP_OUTCOME_NEGATIVE_REQUEST_ID,
+        "request ids are non-negative",
+    )?;
+    reject_fixture::<FscpV2BootstrapOutcomeDto>(
+        FSCP_V2_BOOTSTRAP_OUTCOME_MISSING_EPOCH,
+        "the outcome always carries its nullable epoch id",
+    )?;
+    reject_fixture::<FscpV2PrepareD2dTargetRequest>(
+        FSCP_V2_PREPARE_D2D_TARGET_REQUEST_UNKNOWN_FIELD,
+        "the prepare D2D target request is closed and carries no secret",
+    )?;
+    reject_fixture::<FscpV2PrepareD2dTargetRequest>(
+        FSCP_V2_PREPARE_D2D_TARGET_REQUEST_MISSING_FIELD,
+        "every prepare D2D target request field is required",
+    )?;
+    reject_fixture::<FscpV2PrepareD2dTargetRequest>(
+        FSCP_V2_PREPARE_D2D_TARGET_REQUEST_NON_OBJECT_TARGET_BUNDLE,
+        "the target bundle is a JSON object",
+    )?;
+    reject_fixture::<FscpV2PrepareD2dTargetRequest>(
+        FSCP_V2_PREPARE_D2D_TARGET_REQUEST_NON_OBJECT_APPROVE_RECORD,
+        "the approve record is a JSON object or null",
+    )?;
+    reject_fixture::<FscpV2PrepareD2dTargetRequest>(
+        FSCP_V2_PREPARE_D2D_TARGET_REQUEST_NON_OBJECT_APPROVER_BUNDLE,
+        "the approver bundle is a JSON object or null",
+    )?;
+    reject_fixture::<FscpV2PrepareD2dTargetRequest>(
+        FSCP_V2_PREPARE_D2D_TARGET_REQUEST_UNKNOWN_STATUS,
+        "the stored device status vocabulary is closed",
+    )?;
+    // `fscp_v2_d2d_target_prepared.*` is checked by `accept_fixture`/`reject_fixture` only:
+    // `instance.rs` is fail-closed and does not implement `pattern`, while the generated newtypes
+    // enforce non-empty ids and the 64-character lowercase hex fingerprint as one contract.
+    reject_fixture::<FscpV2D2dTargetPreparedDto>(
+        FSCP_V2_D2D_TARGET_PREPARED_UNKNOWN_FIELD,
+        "the prepared target event is closed and carries no ratchet state",
+    )?;
+    reject_fixture::<FscpV2D2dTargetPreparedDto>(
+        FSCP_V2_D2D_TARGET_PREPARED_NEGATIVE_REQUEST_ID,
+        "request ids are non-negative",
+    )?;
+    reject_fixture::<FscpV2D2dTargetPreparedDto>(
+        FSCP_V2_D2D_TARGET_PREPARED_BLANK_DEVICE_UUID,
+        "the verified deviceUuid is non-empty",
+    )?;
+    reject_fixture::<FscpV2D2dTargetPreparedDto>(
+        FSCP_V2_D2D_TARGET_PREPARED_BLANK_DEVICE_KEY_ID,
+        "the verified deviceKeyId is non-empty",
+    )?;
+    reject_fixture::<FscpV2D2dTargetPreparedDto>(
+        FSCP_V2_D2D_TARGET_PREPARED_BAD_FINGERPRINT_HEX,
+        "the fingerprint is 64 lowercase hex characters",
+    )?;
+    reject_fixture::<FscpV2D2dTargetPreparedDto>(
+        FSCP_V2_D2D_TARGET_PREPARED_SHORT_FINGERPRINT_HEX,
+        "the fingerprint is 64 lowercase hex characters",
+    )?;
+    reject_fixture::<FscpV2SendD2dRecoveryRequest>(
+        FSCP_V2_SEND_D2D_RECOVERY_REQUEST_UNKNOWN_FIELD,
+        "the send D2D recovery request is closed and carries no approval token",
+    )?;
+    reject_fixture::<FscpV2SendD2dRecoveryRequest>(
+        FSCP_V2_SEND_D2D_RECOVERY_REQUEST_MISSING_FIELD,
+        "every send D2D recovery request field is required",
+    )?;
+    reject_fixture::<FscpV2SendD2dRecoveryRequest>(
+        FSCP_V2_SEND_D2D_RECOVERY_REQUEST_NON_OBJECT_TARGET_BUNDLE,
+        "the target bundle is a JSON object",
+    )?;
+    reject_fixture::<FscpV2SendD2dRecoveryRequest>(
+        FSCP_V2_SEND_D2D_RECOVERY_REQUEST_UNKNOWN_STATUS,
+        "the stored device status vocabulary is closed",
+    )?;
+    reject_fixture::<FscpV2D2dEnvelopeBuiltDto>(
+        FSCP_V2_D2D_ENVELOPE_BUILT_UNKNOWN_FIELD,
+        "the built envelope event is closed and carries no approval token",
+    )?;
+    reject_fixture::<FscpV2D2dEnvelopeBuiltDto>(
+        FSCP_V2_D2D_ENVELOPE_BUILT_NEGATIVE_REQUEST_ID,
+        "request ids are non-negative",
+    )?;
+    reject_fixture::<FscpV2D2dEnvelopeBuiltDto>(
+        FSCP_V2_D2D_ENVELOPE_BUILT_NON_OBJECT_ENVELOPE,
+        "the D2D envelope is a JSON object",
+    )?;
+    reject_fixture::<FscpV2D2dEnvelopeBuiltDto>(
+        FSCP_V2_D2D_ENVELOPE_BUILT_BLANK_RECOVERY_REQUEST_ID,
+        "the recoveryRequestId is a non-empty string",
     )?;
     // `state_snapshot_request.red.empty_kinds.json` is rejected by the schema only: typify has
     // no `minItems` for a `Vec`, so the generated type accepts an empty list and the FFI
@@ -4491,6 +5239,31 @@ where
         bail!("{fixture}: red fixture was accepted — {why}");
     }
     Ok(())
+}
+
+/// The closed bootstrap outcome invariant: `bootstrapped` carries the new epoch id and no
+/// refusal code; `rejected` carries a refusal code and no epoch id (`ffi_abi.md` §2.4).
+fn bootstrap_outcome_consistent(outcome: &FscpV2BootstrapOutcomeDto) -> bool {
+    match outcome.status {
+        FscpV2BootstrapStatus::Bootstrapped => {
+            matches!(
+                outcome.new_key_epoch_id.as_deref(),
+                Some(epoch) if !epoch.trim().is_empty()
+            ) && outcome.code.is_none()
+        }
+        FscpV2BootstrapStatus::Rejected => {
+            outcome.new_key_epoch_id.is_none() && outcome.code.is_some()
+        }
+    }
+}
+
+/// The closed D2D approver pair invariant: `approverBundle` and `approverStatus` are present
+/// together or null together (`ffi_abi.md` §2.4, bridge v11).
+fn d2d_approver_fields_consistent(
+    approver_bundle_present: bool,
+    approver_status_present: bool,
+) -> bool {
+    approver_bundle_present == approver_status_present
 }
 
 fn check_shell_fixtures() -> Result<()> {

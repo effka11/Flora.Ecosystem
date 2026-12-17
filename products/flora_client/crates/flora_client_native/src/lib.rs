@@ -27,6 +27,8 @@ mod clock;
 mod fscp;
 #[cfg(feature = "fcs2")]
 mod fscp_v2;
+#[cfg(feature = "fcs2")]
+mod fscp_v2_bootstrap;
 mod rng;
 mod telemetry;
 mod token_store;
@@ -39,17 +41,29 @@ pub use fscp::{
 };
 #[cfg(feature = "fcs2")]
 pub use fscp_v2::{
-    NativeV2D2dApplySummary, NativeV2D2dError, NativeV2DeviceApproval, NativeV2DeviceBundles,
-    NativeV2DeviceRef, NativeV2Handshake, NativeV2InboundSessionRequest, NativeV2ReceiveDmRequest,
-    NativeV2ReceiveDmV2, NativeV2SafetyIdentity, NativeV2SafetyNumberError,
-    NativeV2SendAttemptOutcome, NativeV2SendDmRequest, NativeV2SendRecipient,
-    NativeV2SendRetryAction, NativeV2SendRetryDecision, NativeV2SenderDeviceStatus,
-    NativeV2SessionError, NativeV2SignDeviceApproval, NativeV2StoreError, NativeV2Stores,
+    NativeV2D2dApplySummary, NativeV2D2dError, NativeV2D2dPreparedTarget,
+    NativeV2D2dRecoveryEnvelope, NativeV2D2dSendRequest, NativeV2D2dTargetRequest,
+    NativeV2DeviceApproval, NativeV2DeviceBundles, NativeV2DeviceRef, NativeV2Handshake,
+    NativeV2InboundSessionRequest, NativeV2ReceiveDmRequest, NativeV2ReceiveDmV2,
+    NativeV2SafetyIdentity, NativeV2SafetyNumberError, NativeV2SendAttemptOutcome,
+    NativeV2SendDmRequest, NativeV2SendRecipient, NativeV2SendRetryAction,
+    NativeV2SendRetryDecision, NativeV2SenderDeviceStatus, NativeV2SessionError,
+    NativeV2SignDeviceApproval, NativeV2StoreError, NativeV2Stores, prepare_d2d_target_v2_native,
     safety_number_v2_hex,
 };
+#[cfg(feature = "fcs2")]
+pub use fscp_v2_bootstrap::{
+    EpochRotationRejectV2, NativeV2BootstrapError, NativeV2BootstrapOutcome,
+    NativeV2BootstrapRequest, bootstrap_epoch_v2_native,
+};
+// The §3.3 one-time pre-key cap the bridge runtime validates before a bootstrap is enqueued.
+#[cfg(feature = "fcs2")]
+pub use flora_client_fscp::v2_bootstrap::FSCP_V2_MAX_ONE_TIME_PREKEYS;
 // The FCS-2 values the FFI names when it validates a bridge payload and builds a result event:
 // the material spec, the replay verdict, the kernel handshake block and the two base64url
 // helpers. Types stay owned by `flora-client-fscp`; this is a re-export, not a new contract.
+#[cfg(feature = "fcs2")]
+pub use flora_client_fscp::v2::FscpV2StoredDeviceStatus;
 #[cfg(feature = "fcs2")]
 pub use flora_client_fscp::v2::{
     AccountIdentityPublicV2, FscpV2ReceiveOutcomeV2, HandshakeInputV2, IdentityBindingVerdictV2,

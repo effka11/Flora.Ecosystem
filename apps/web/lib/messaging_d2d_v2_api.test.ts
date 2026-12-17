@@ -266,7 +266,10 @@ test("listV2PendingDevicesV2 calls the pending devices route and parses the list
 
   const result = await listV2PendingDevicesV2(` ${EPOCH} `, fetchImpl);
 
-  assert.deepEqual(result, { devices: [{ deviceUuid: DEVICE, deviceKeyId: KEY_ID }] });
+  assert.deepEqual(result, {
+    devices: [{ deviceUuid: DEVICE, deviceKeyId: KEY_ID }],
+    autoApproveDeviceUuids: [],
+  });
   assert.equal(
     calls[0]?.path,
     `/api/messaging/e2e/epochs/${EPOCH}/pending-devices`,
@@ -280,11 +283,40 @@ test("listV2PendingDevicesV2 encodes the epoch segment and accepts an empty list
 
   const result = await listV2PendingDevicesV2("epoch/one two", fetchImpl);
 
-  assert.deepEqual(result, { devices: [] });
+  assert.deepEqual(result, { devices: [], autoApproveDeviceUuids: [] });
   assert.equal(
     calls[0]?.path,
     `/api/messaging/e2e/epochs/${encodeURIComponent("epoch/one two")}/pending-devices`,
   );
+});
+
+test("listV2PendingDevicesV2 reads and deduplicates autoApproveDeviceUuids", async () => {
+  const first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const second = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const { fetchImpl, calls } = recordingFetch(() =>
+    jsonResponse({
+      devices: [{ deviceUuid: DEVICE, deviceKeyId: KEY_ID }],
+      autoApproveDeviceUuids: [` ${first.toUpperCase()} `, second, first],
+    }),
+  );
+
+  const result = await listV2PendingDevicesV2(EPOCH, fetchImpl);
+
+  assert.deepEqual(result, {
+    devices: [{ deviceUuid: DEVICE, deviceKeyId: KEY_ID }],
+    autoApproveDeviceUuids: [first, second],
+  });
+  assert.equal(calls.length, 1);
+});
+
+test("listV2PendingDevicesV2 defaults absent autoApproveDeviceUuids to an empty list", async () => {
+  const { fetchImpl } = recordingFetch(() =>
+    jsonResponse({ devices: [{ deviceUuid: DEVICE, deviceKeyId: KEY_ID }] }),
+  );
+
+  const result = await listV2PendingDevicesV2(EPOCH, fetchImpl);
+
+  assert.deepEqual(result.autoApproveDeviceUuids, []);
 });
 
 test("listV2PendingDevicesV2 propagates an HTTP error as an ApiRequestError", async () => {
@@ -312,6 +344,30 @@ test("listV2PendingDevicesV2 rejects malformed responses", async () => {
     { label: "entry extra key", body: { devices: [{ deviceUuid: DEVICE, deviceKeyId: KEY_ID, x: 1 }] } },
     { label: "empty deviceUuid", body: { devices: [{ deviceUuid: " ", deviceKeyId: KEY_ID }] } },
     { label: "empty deviceKeyId", body: { devices: [{ deviceUuid: DEVICE, deviceKeyId: "" }] } },
+    {
+      label: "autoApproveDeviceUuids not an array",
+      body: { devices: [], autoApproveDeviceUuids: "x" },
+    },
+    {
+      label: "autoApproveDeviceUuids null",
+      body: { devices: [], autoApproveDeviceUuids: null },
+    },
+    {
+      label: "autoApproveDeviceUuids non-string entry",
+      body: { devices: [], autoApproveDeviceUuids: [1] },
+    },
+    {
+      label: "autoApproveDeviceUuids blank entry",
+      body: { devices: [], autoApproveDeviceUuids: [" "] },
+    },
+    {
+      label: "autoApproveDeviceUuids non-UUID entry",
+      body: { devices: [], autoApproveDeviceUuids: ["not-a-uuid"] },
+    },
+    {
+      label: "extra key next to autoApproveDeviceUuids",
+      body: { devices: [], autoApproveDeviceUuids: [], extra: true },
+    },
   ];
 
   for (const { label, body } of cases) {
